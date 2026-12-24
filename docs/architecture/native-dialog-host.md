@@ -729,7 +729,9 @@ handle, the X/Y tilt handle) and the stretch box (`ObjectResizeInputPopover`: a 
 resize handle) are drawn in the page, not in a native window of their own. An earlier design with a
 native window for the box was dropped: moving the typing into a second window lost keys and pastes.
 This is a deliberate exception to "dialogs float" (AGENTS.md section 12). The typing, paste, Enter,
-Escape and Undo are unchanged and nothing waits for anything native.
+Escape and Undo are unchanged. When the document lacks focus and native toolbars are in use, Rotate
+molecule gives the focused toolbar up to 250 ms to commit its number before opening the box and
+requesting the keyboard if the app is active.
 
 The floating windows are native windows above the document window, so one can lie over a box. While
 a box is open and a floating window covers it, the floating windows hide (the utility suspension in
@@ -797,8 +799,8 @@ and come back when the box closes:
   empty space between the parts), that part's top edge is the bottom of the area and the box goes to
   the other side of the object or moves up; otherwise nothing changes. The text's places are part of
   the box's signature, so the box moves when the status wraps or changes.
-- **Selecting the first number.** `useEntryFieldClaim` selects the first field's text once per
-  opening, and reclaims focus without selecting after the person edited it. "Edited" is that the
-  field got an input event since the opening, not that its value differs: a first key equal to the
-  opening value (a 4 over a selected 4) or a paste of it is an edit, and selecting again would let
-  the next key replace it.
+- **Selecting the first number.** After placement, `useEntryFieldClaim` focuses the first field
+  with `preventScroll`, selects its text once per opening, and reclaims focus without selecting
+  after the person edited it. An input event counts as an edit even if the value stays the same.
+  If the person types or pastes a 4 over a selected 4, selecting again would let the next key
+  replace it.

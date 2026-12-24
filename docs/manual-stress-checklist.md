@@ -2878,6 +2878,8 @@ closing the window saves the session as before and the relaunch restores it.
 
 ## Rotate and stretch boxes under floating windows (macOS, Windows and Linux)
 
+- Select benzene, type 3 in Drawn Structure Settings > Line width without Enter, then right-click benzene and choose Rotate molecule. The width changes once and the box stays open with 0 selected. Type 45 and press Enter. Undo removes the rotation first, then the width change. Repeat with Settings over the box and well away from it.
+- With rulers on and a molecule near the bottom of the visible page, double-click a corner handle and press Escape. The stretch box opens in view and the page, tabs and rulers stay in place throughout. Repeat with the Z and X/Y rotation handles near the top.
 - Select a molecule and drag a floating toolbar (and the Molecular Inspector, if you use it) so it
   lies over the place the rotate box opens (above the molecule). Right-click the molecule, Rotate
   molecule: the floating windows hide, the box is visible and the keyboard is in it. Type 45 (and

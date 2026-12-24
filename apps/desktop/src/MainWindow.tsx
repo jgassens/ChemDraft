@@ -909,6 +909,7 @@ import {
   isDesktopRuntime,
   listToolsetWindowStates,
   listenForPaletteCommandCancels,
+  requestPaletteSettle,
   sendPaletteCommandCancel,
   listenForPaletteInspectorActions,
   listenForPaletteCommandCommits,
@@ -13900,6 +13901,59 @@ export function MainWindow({
     return true;
   }, [directElectronMarkEditing, activeToolState.activeKind, selectedNativeMoleculePart, snapshotDragRefs, updateRotationInput]);
 
+  const waitingForPaletteRef = useRef(false);
+  const rotationToFocusRef = useRef<RotationInputState | undefined>(undefined);
+  useLayoutEffect(() => {
+    // The box has placed and selected its field. Only raise the native window and webview.
+    if (rotationInput && rotationToFocusRef.current === rotationInput) {
+      void focusCurrentWindowAndWebview({ onlyIfAppActive: true }).catch(() => undefined);
+    }
+    rotationToFocusRef.current = undefined;
+  }, [rotationInput]);
+
+  const rotateSelectedMolecule = useCallback(async () => {
+    if (waitingForPaletteRef.current) return;
+    const target = () => {
+      const current = documentRef.current;
+      // The molecule's own marks may be selected with it when the rotation carries all of them.
+      const ids = singleMoleculeTransformSelection(current).objectIds;
+      const object = ids.length === 1 && ids[0] ? findDocumentObject(current, ids[0]) : undefined;
+      return object?.type === "molecule" && isNativeMoleculeGraph(object) && !selectedNativeMoleculePartRef.current
+        ? object.id : undefined;
+    };
+    const objectId = target();
+    if (!objectId) {
+      setStatus("Select one whole molecule to rotate");
+      return;
+    }
+    // Refuse before switching tools, which would leave the drag running.
+    const dragging = () => snapshotDragRefs.some(ref => ref.current);
+    if (dragging()) {
+      setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
+      return;
+    }
+    if (rotationInputRef.current) return;
+    const ask = effectiveNativePalette && isDesktopRuntime() && !window.document.hasFocus();
+    if (ask) {
+      // A system menu can leave the keyboard in Settings. Its write must precede the box's snapshot.
+      const identity = documentIdentityRef.current; // Changes on a tab switch or replacement, even a switch back.
+      const stretch = objectResizeInputRef.current;
+      waitingForPaletteRef.current = true;
+      try {
+        await requestPaletteSettle();
+      } finally {
+        waitingForPaletteRef.current = false;
+      }
+      // Right-click holds no commit. Leave a new primary press and its pending value to the release.
+      if (!mountedRef.current || quitInteractionRef.current || documentIdentityRef.current !== identity ||
+          rotationInputRef.current || (objectResizeInputRef.current && objectResizeInputRef.current !== stretch) || paletteCommitHold.isHolding() ||
+          dragging() || target() !== objectId) return;
+    }
+    // Only the selection tool draws the box.
+    if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
+    if (openObjectRotateInput(objectId, true) && ask) rotationToFocusRef.current = rotationInputRef.current;
+  }, [effectiveNativePalette, openObjectRotateInput, paletteCommitHold, snapshotDragRefs, switchToSelectTool]);
+
   const coreCommandBindingsRef = useRef<Map<string, { spec: CommandSpec; run: () => Promise<void> }>>(
     new Map()
   );
@@ -14595,28 +14649,7 @@ export function MainWindow({
           return;
         }
 
-        if (action.id === "layout.rotateMolecule") {
-          const current = documentRef.current;
-          // The molecule's own marks may be selected with it, when the rotation carries every one of them.
-          const rotationIds = singleMoleculeTransformSelection(current).objectIds;
-          const objectId = rotationIds[0];
-          const object = objectId ? findDocumentObject(current, objectId) : undefined;
-          if (rotationIds.length !== 1 || object?.type !== "molecule" ||
-            !isNativeMoleculeGraph(object) || selectedNativeMoleculePart) {
-            setStatus("Select one whole molecule to rotate");
-            return;
-          }
-          // Refused during a drag before the tool switch, which would leave the drag running.
-          if (snapshotDragRefs.some(ref => ref.current)) {
-            setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
-            return;
-          }
-          // The entry box renders only under a selection tool. Opened from a menu while a drawing
-          // tool is active, it would otherwise stay open but hidden.
-          if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
-          if (!rotationInputRef.current) openObjectRotateInput(object.id, true);
-          return;
-        }
+        if (action.id === "layout.rotateMolecule") return rotateSelectedMolecule();
 
         if (action.id === "layout.rotate90") {
           commitSelectionTransform(rotateSelectedDocumentObjects90, "No selected object", "turn");
@@ -14995,9 +15028,7 @@ export function MainWindow({
     document,
     flashArtPaintTargetControls,
     layerActions,
-    openObjectRotateInput,
-    switchToSelectTool,
-    snapshotDragRefs,
+    rotateSelectedMolecule,
     compoundLayoutsEnabled,
     nativePalette,
     openExportDialog,

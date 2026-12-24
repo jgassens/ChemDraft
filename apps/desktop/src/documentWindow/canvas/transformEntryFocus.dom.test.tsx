@@ -4,7 +4,7 @@
 // over a stretch of "100" must give 150, not 100150 (owner report: double-click a resize handle,
 // type 150, Enter). That happens once per opening: typing, the linked second value, the Home button,
 // a preview and React StrictMode's second run of the effect never select the text again or move the
-// caret, and focus is never taken from the second field or from another text field.
+// caret. Later claims leave the second field and other text fields alone.
 //
 // Typing here is what a person does: each key replaces the field's current selection (from
 // selectionStart to selectionEnd). Setting the whole value at once would hide the bug.
@@ -22,7 +22,7 @@ import { ObjectResizeInputPopover, RotationInputPopover } from "./transformContr
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Kind = "stretch" | "rotate";
+type Kind = "stretch" | "rotate" | "tilt";
 const startDocument = () => ({ id: "start" }) as unknown as ChemDraftDocument;
 const stretchInput = (linkedAxes = false): ObjectResizeInputState => ({
   objectId: "m", targetLabel: "selected molecule", corner: "bottom-right", startDocument: startDocument(),
@@ -35,7 +35,10 @@ const rotateInput = (opening = "0"): RotationInputState => ({
 /** The parent's part: holds the entry and applies each change, the way the app does while it previews. */
 function Entry({ kind, linkedAxes, opening, onKeep }: { kind: Kind; linkedAxes: boolean; opening?: string; onKeep: (input: unknown) => void }) {
   const [stretch, setStretch] = useState(() => stretchInput(linkedAxes));
-  const [rotate, setRotate] = useState(() => rotateInput(opening));
+  const [rotate, setRotate] = useState<RotationInputState>(() => kind === "tilt" ? {
+    kind: "xy", objectId: "m", targetLabel: "selected molecule", startDocument: startDocument(),
+    draftXDegrees: "0", draftYDegrees: "0", homeXDegrees: "0", homeYDegrees: "0"
+  } : rotateInput(opening));
   const noop = () => undefined;
   return kind === "stretch"
     ? createElement(ObjectResizeInputPopover, {
@@ -79,7 +82,7 @@ describe("the number boxes select their first number on opening", () => {
     return onKeep;
   };
   const field = (label: string) => container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
-  const first = (kind: Kind) => field(kind === "stretch" ? "X stretch percent" : "Z rotation degrees");
+  const first = (kind: Kind) => field(kind === "stretch" ? "X stretch percent" : kind === "tilt" ? "X rotation degrees" : "Z rotation degrees");
   const selection = (input: HTMLInputElement) => [input.selectionStart, input.selectionEnd];
   /** Advances the fake clock so the box's reclaim timers (the last at 250 ms) all run, and no earlier than the test says. */
   const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
@@ -103,6 +106,34 @@ describe("the number boxes select their first number on opening", () => {
   const typeKeys = async (text: string) => { for (const character of text) await typeKey(character); };
   /** What Tab does in a browser: focus moves in and the field's whole text is selected. */
   const tabTo = (target: HTMLInputElement) => act(async () => { target.focus(); target.select(); });
+
+  it.each(["rotate", "tilt", "stretch"] as const)("places the %s box before taking focus from a text field without scrolling", async kind => {
+    container.className = "canvas-region";
+    Object.defineProperties(container, { clientWidth: { value: 600 }, clientHeight: { value: 400 } });
+    // The box starts outside the drawing area. Placement must move it before the first focus.
+    vi.spyOn(HTMLFormElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 720, 120, 30));
+    const other = document.createElement("input");
+    container.before(other);
+    other.focus();
+    const focus = HTMLInputElement.prototype.focus;
+    const calls: unknown[] = [];
+    vi.spyOn(HTMLInputElement.prototype, "focus").mockImplementation(function (this: HTMLInputElement, options) {
+      calls.push({ options, placement: this.form?.dataset.entryPlacement });
+      focus.call(this, options);
+    });
+    try {
+      await mount(kind);
+      expect(document.activeElement).toBe(first(kind));
+      expect(selection(first(kind))).toEqual([0, first(kind).value.length]);
+      await act(async () => first(kind).blur());
+      await settle();
+      expect(document.activeElement).toBe(first(kind));
+      expect(calls.length).toBeGreaterThanOrEqual(2);
+      for (const call of calls) expect(call).toMatchObject({ options: { preventScroll: true }, placement: expect.any(String) });
+    } finally {
+      other.remove();
+    }
+  });
 
   describe.each(["stretch", "rotate"] as const)("%s box", (kind) => {
     it("opens with focus in the first field and its whole text selected", async () => {

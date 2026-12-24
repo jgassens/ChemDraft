@@ -170,12 +170,9 @@ export function ObjectResizeHandles({
 const NOT_OPENED = Symbol("not opened");
 
 /**
- * Each opening of a number box (a new `entryKey`, the entry's start document) takes focus into its
- * first field with the text selected, so typing replaces it. Both boxes use this; without it a
- * field that only has autoFocus puts the caret behind the old value (typing 150 into "100" gives
- * 100150). A native context menu closing, or the handle's own press, can move focus back to the
- * canvas or the handle just after the entry mounts; reclaim it then, but never from the box's other
- * field or from another text field the user moved to.
+ * After useTransformEntryBox places the box, each opening takes focus from any field and selects
+ * the first number. Focusing during mount could scroll the entire page to the box's old position.
+ * A closing menu or a handle press can take focus back. Later claims leave other text fields alone.
  *
  * The text is selected once per opening. After that the caret is the person's: typing, the linked
  * second value, the Home button, a preview or a scroll never select or move it, and the second run
@@ -194,11 +191,8 @@ function useEntryFieldClaim(formRef: RefObject<HTMLFormElement | null>, entryKey
       const field = firstField();
       if (!form || !field) return;
       const active = form.ownerDocument.activeElement;
-      if (active && form.contains(active)) {
-        if (opening && active === field) field.select();
-        return;
-      }
-      if (active && active !== form.ownerDocument.body && isEditableTarget(active)) return;
+      if (!opening && active && (form.contains(active) ||
+          (active !== form.ownerDocument.body && isEditableTarget(active)))) return;
       field.focus({ preventScroll: true });
       if (opening || !edited.current) field.select();
     };
@@ -276,7 +270,6 @@ export function RotationInputPopover({
           <span>Z</span>
           <input
             aria-label="Z rotation degrees"
-            autoFocus
             inputMode="decimal"
             type="text"
             value={input.draftZDegrees}
@@ -289,7 +282,6 @@ export function RotationInputPopover({
             <span>X</span>
             <input
               aria-label="X rotation degrees"
-              autoFocus
               inputMode="decimal"
               type="text"
               value={input.draftXDegrees}
@@ -396,7 +388,6 @@ export function ObjectResizeInputPopover({
         <span>X</span>
         <input
           aria-label="X stretch percent"
-          autoFocus
           inputMode="decimal"
           type="text"
           value={input.draftXPercent}

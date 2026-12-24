@@ -4,9 +4,8 @@
 // opens first ends the entry (the typed value kept, one Undo step) and waits for the windows to be back.
 // Typing, Enter, Escape and Undo are as on main; the existing suites of both boxes pin that.
 //
-// jsdom has no layout and no native side. The page is in browser mode (`isDesktopRuntime` is false, as
-// in the other document-window suites) and only the hold's own native side is faked: `isTauri` and an
-// `invoke` that answers the two commands it uses, with the box drawn at a fixed place.
+// jsdom has no layout and no native side. The box has a fixed place. The page starts in browser mode
+// and tests enable native menus, toolbar events and focus as needed.
 //
 // The native restore is a promise the test holds. A window opener must not run before it settles, so the
 // mock records "restore started" when the call arrives and "restore finished" only when the held promise
@@ -20,18 +19,24 @@ import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { createToolsetToggleCommandId } from "@chemdraft/toolset-registry";
 import { MainWindow } from "./MainWindow";
-import { PAGE_CUSTOM_SIZE_COMMAND_ID, PREFERENCES_COMMAND_ID } from "./commands";
-import { createPhase4Document } from "./documentWorkflow";
+import { moleculeStructureBondStrokeWidthCommandId, PAGE_CUSTOM_SIZE_COMMAND_ID, PREFERENCES_COMMAND_ID } from "./commands";
+import { createPhase4Document, nativeMoleculeTransformState } from "./documentWorkflow";
 import { PLUGIN_DIAGNOSTICS_COMMAND_ID } from "./plugins/pluginMenuModel";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { readFileSync } from "node:fs";
 import { TOGGLE_OPEN_WARNINGS_COMMAND_ID } from "./openWarnings";
-import { DEFAULT_TOOLSET_ID, DOM_COMMAND_EVENT, TOOLSET_CUSTOMIZE_MODE_EVENT } from "./window-manager";
+import {
+  DEFAULT_TOOLSET_ID, DOM_COMMAND_EVENT, PALETTE_COMMAND_COMMIT_EVENT, PALETTE_SETTLE_REQUEST_EVENT,
+  PALETTE_SETTLE_TIMEOUT_MS, PALETTE_SETTLED_EVENT, TOOLSET_CUSTOMIZE_MODE_EVENT
+} from "./window-manager";
 
 const native = vi.hoisted(() => ({
   tauri: false,
   desktop: false,
   invoke: vi.fn(),
+  emit: vi.fn(),
+  focus: vi.fn(async () => {}),
+  onHide: undefined as (() => void) | undefined,
   /** What the native side reads: a floating window over the box, or none. */
   covering: true,
   /** The restore (`suspend_toolset_windows`, `suspended: false`) answers only once this settles. */
@@ -59,7 +64,15 @@ vi.mock("@tauri-apps/api/core", async original => ({
   Channel: class { onmessage: unknown }
 }));
 vi.mock("./window-manager", async original => ({
-  ...await original<typeof import("./window-manager")>(), isDesktopRuntime: () => native.desktop
+  ...await original<typeof import("./window-manager")>(), isDesktopRuntime: () => native.desktop, focusCurrentWindowAndWebview: native.focus
+}));
+vi.mock("@tauri-apps/api/event", async original => ({
+  ...await original<typeof import("@tauri-apps/api/event")>(), emit: native.emit,
+  listen: async (name: string, receive: (event: { payload: string }) => void) => {
+    const listener = (event: Event) => receive({ payload: (event as CustomEvent<string>).detail });
+    window.addEventListener(name, listener);
+    return () => window.removeEventListener(name, listener);
+  }
 }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("./plugins/rdkitAppLoader", () => ({ loadRdkitWithAppLoader: (load: () => Promise<unknown>) => load() }));
@@ -87,13 +100,19 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
   beforeEach(() => {
     native.tauri = false;
     native.desktop = false;
+    native.onHide = undefined;
+    native.emit.mockReset();
+    native.focus.mockReset();
     native.covering = true;
     native.restoreGate = undefined;
     native.releaseRestore = undefined;
     native.toolsetGate = undefined;
     native.openToolset = "opens";
     native.log = [];
-    native.invoke.mockReset().mockImplementation(async (command: string, args?: { suspended?: boolean; toolsetId?: string; request?: unknown }) => {
+    native.invoke.mockReset().mockImplementation(async (command: string, args?: {
+      suspended?: boolean; toolsetId?: string; request?: unknown; items?: Array<{ label?: string; id?: string }>
+    }) => {
+      if (command === "popup_canvas_context_menu") return args?.items?.find(item => item.label === "Rotate molecule…")?.id;
       if (command === "document_canvas_occlusion") {
         return { documentFrame: { x: 0, y: 0, width: 1000, height: 700 }, webviewOffset: [0, 0], screenUnitsPerCssPixel: 1,
           clientSize: [window.innerWidth, window.innerHeight], // the client area is the page: no menu bar inside it
@@ -101,7 +120,10 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
           coveringRects: native.covering ? [{ x: 280, y: 190, width: 100, height: 50 }] : [], positionsKnown: true };
       }
       if (command === "suspend_toolset_windows") {
-        if (args?.suspended) native.log.push("hide");
+        if (args?.suspended) {
+          native.log.push("hide");
+          native.onHide?.();
+        }
         else {
           native.log.push("restore started");
           await native.restoreGate; // undefined: the windows are back at once
@@ -143,6 +165,7 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     root = undefined;
     container.remove();
     native.tauri = false;
+    vi.useRealTimers();
     if (formRect) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", formRect);
     delete window.__CHEMDRAFT_AGENT__;
     window.history.replaceState(null, "", "/");
@@ -215,6 +238,159 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
   }
   const submit = () => act(async () => { container.querySelector(rotationPopover)!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   const escape = () => act(async () => { container.querySelector(rotationPopover)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+
+  describe("Rotate molecule and the toolbar keyboard", () => {
+    const requests = () => native.emit.mock.calls.filter(([event]) => event === PALETTE_SETTLE_REQUEST_EVENT);
+    const answer = (id: string) => window.dispatchEvent(new CustomEvent(PALETTE_SETTLED_EVENT, { detail: id }));
+    const rotate = () => command("layout.rotateMolecule");
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const sendWidth = () => window.dispatchEvent(new CustomEvent(PALETTE_COMMAND_COMMIT_EVENT, { detail: {
+      commandId: moleculeStructureBondStrokeWidthCommandId(3),
+      moleculeTargets: { moleculeObjectIds: ["rotate-me"], atomTargets: [], atomLabelTargets: [], bondTargets: [], ringTargets: [] }
+    } }));
+    async function startWaiting() {
+      await rotate();
+      await advance(0);
+      expect(field()).toBeNull();
+      expect(requests()).toHaveLength(1);
+      return requests()[0]![1] as string;
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      await mount(true);
+      native.desktop = true;
+      native.tauri = true;
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    });
+
+    it.each([true, false])("keeps the box open after a waiting Line width, then undoes 45 before the width (covered: %s)", async covering => {
+      native.covering = covering;
+      const before = molecule();
+      let focusedAtRaise = false;
+      native.focus.mockImplementationOnce(async () => { focusedAtRaise = document.activeElement === field(); });
+      let dirty = true;
+      const settleWidth = () => {
+        if (!dirty) return;
+        dirty = false;
+        native.log.push(field() ? "width while open" : "width before opening");
+        sendWidth();
+      };
+      // On the old path the menu left the keyboard in Settings. Hiding it caused the blur and the first commit.
+      native.onHide = settleWidth;
+      native.emit.mockImplementation(async (event, id) => {
+        if (event !== PALETTE_SETTLE_REQUEST_EVENT) return;
+        settleWidth();
+        answer(id);
+      });
+      const scale = (bridge().snapshot().viewport as { scale: number }).scale;
+      await act(async () => {
+        const object = container.querySelector(".native-molecule-object")!;
+        const rightClick = { bubbles: true, cancelable: true, button: 2, clientX: before.atoms[0].x * scale, clientY: before.atoms[0].y * scale };
+        object.dispatchEvent(new MouseEvent("pointerdown", rightClick));
+        object.dispatchEvent(new MouseEvent("contextmenu", rightClick));
+      });
+      await advance(0);
+      expect(molecule().style.bondStrokeWidthPx).toBe(3);
+      expect(field()?.value).toBe("0");
+      expect(native.log).toEqual(covering ? ["width before opening", "hide"] : ["width before opening"]);
+      expect(native.focus).toHaveBeenCalledExactlyOnceWith({ onlyIfAppActive: true });
+      expect(focusedAtRaise).toBe(true);
+      expect(document.activeElement).toBe(field());
+      expect([field()!.selectionStart, field()!.selectionEnd]).toEqual([0, 1]);
+      const withWidth = molecule();
+      await type("45");
+      await advance(300);
+      expect(field()!.selectionStart).toBe(2);
+      expect(native.focus).toHaveBeenCalledTimes(1);
+      await act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      expect(field()).toBeNull();
+      expect(nativeMoleculeTransformState(molecule()).rotationDegrees).toBe(45);
+      expect(molecule().style.bondStrokeWidthPx).toBe(3);
+      await command("edit.undo");
+      expect(molecule()).toEqual(withWidth);
+      await command("edit.undo");
+      expect(molecule()).toEqual(before);
+      expect(canUndo()).toBe("false");
+    });
+
+    it("opens at the deadline and ignores a late answer after Escape", async () => {
+      const id = await startWaiting();
+      expect(PALETTE_SETTLE_TIMEOUT_MS).toBeLessThanOrEqual(250);
+      await advance(PALETTE_SETTLE_TIMEOUT_MS - 1);
+      expect(field()).toBeNull();
+      await advance(1);
+      expect(field()?.value).toBe("0");
+      await escape();
+      await act(async () => { answer(id); });
+      expect(field()).toBeNull();
+      expect(native.focus).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["focused document", "browser"])("opens in the same task without asking or raising the window (%s)", async mode => {
+      if (mode === "browser") native.desktop = native.tauri = false;
+      else vi.mocked(document.hasFocus).mockReturnValue(true);
+      act(() => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "layout.rotateMolecule" } })); });
+      expect(field()?.value).toBe("0");
+      await advance(0);
+      expect(requests()).toHaveLength(0);
+      expect(native.focus).not.toHaveBeenCalled();
+    });
+
+    it("ignores another choice and an unrelated answer while waiting", async () => {
+      const id = await startWaiting();
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+      await rotate();
+      await act(async () => { answer("another-request"); });
+      expect(field()).toBeNull();
+      expect(requests()).toHaveLength(1);
+      await act(async () => { sendWidth(); });
+      expect(molecule().style.bondStrokeWidthPx).toBe(3);
+      expect(field()).toBeNull();
+      await act(async () => { answer(id); });
+      expect(field()?.value).toBe("0");
+      expect(native.focus).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["tab", "selection", "stretch box"])("does not open over a changed %s", async change => {
+      const id = await startWaiting();
+      if (change === "tab") {
+        await command("document.new");
+        await command("document.previousTab");
+        expect(molecule().id).toBe("rotate-me");
+      } else if (change === "selection") {
+        await act(async () => {
+          bridge().pointerDown({ page: { x: 500, y: 450 } });
+          bridge().pointerUp({ page: { x: 500, y: 450 } });
+        });
+        await advance(1);
+        expect(bridge().snapshot().document.selection.objectIds).toEqual([]);
+      } else {
+        await act(async () => { container.querySelector(".object-resize-handle")!
+          .dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })); });
+        expect(container.querySelector("[data-scale-input-popover]")).not.toBeNull();
+      }
+      await act(async () => { answer(id); });
+      expect(field()).toBeNull();
+      expect(native.focus).not.toHaveBeenCalled();
+    });
+
+    it("leaves a new primary press alone and applies its number on release", async () => {
+      const id = await startWaiting();
+      const strip = container.querySelector(".document-tab-strip")!;
+      await act(async () => {
+        strip.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, buttons: 1 }));
+        sendWidth();
+        answer(id);
+      });
+      expect(molecule().style.bondStrokeWidthPx).not.toBe(3);
+      expect(field()).toBeNull();
+      await act(async () => { strip.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })); });
+      await advance(0);
+      expect(molecule().style.bondStrokeWidthPx).toBe(3);
+      expect(field()).toBeNull();
+    });
+  });
 
   it("the box opens with the keyboard in it and takes typing before any native answer", async () => {
     await mount();
@@ -385,6 +561,7 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
 
     // The toolbar is shown first (an open toolbar toggles off the next time); the page then has one.
     async function showToolbar() {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true); // Showing a toolbar leaves the keyboard in the document.
       native.desktop = true;
       vi.stubGlobal("__TAURI_INTERNALS__", {});
       await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));

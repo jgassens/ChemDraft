@@ -63,6 +63,7 @@ import {
 } from "./toolsets";
 import {
   DEFAULT_TOOLSET_ID,
+  answerPaletteSettle,
   closeToolsetWindow,
   closeToolsetPopoverWindow,
   isToolsetPopoverWindowVisible,
@@ -91,6 +92,7 @@ import {
   prewarmToolsetPopoverWindow,
   prewarmToolsetTooltipWindow,
   listenForPalettePointer,
+  listenForPaletteSettleRequests,
   listenForCurrentWindowWorkAreaChanges,
   listenForDocumentWindowResize,
   listenForPalettePointerLeave,
@@ -349,6 +351,25 @@ export function PaletteWindow({
     };
   }, [platform, fixedToolbar]);
   const settlingBeforeForwardRef = useRef(false);
+  const numberDrafts = () => shellRef.current?.querySelectorAll<HTMLElement>('[data-palette-number-draft="true"]');
+  const settleDrafts = (drafts: ReturnType<typeof numberDrafts>) => {
+    drafts?.forEach(control => control.dispatchEvent(new Event(PALETTE_INPUT_FOCUS_COMMIT_EVENT)));
+  };
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let active = true;
+    const listening = listenForPaletteSettleRequests(id => {
+      if (!active || !document.hasFocus()) return;
+      // Keep the number's original targets on the commit event. The shortcut route drops them.
+      // The control clears its draft synchronously, so losing focus cannot send it again.
+      settleDrafts(numberDrafts());
+      void answerPaletteSettle(id).catch(() => undefined);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      void listening.then(stop => stop?.());
+    };
+  }, []);
   const lastLoggedSizeRef = useRef<string>("");
   const sizeAnimationFrameRef = useRef<number | undefined>(undefined);
   // Windows: the page ratio of the last fit native accepted. Kept outside the sizing effect, so an
@@ -1350,15 +1371,14 @@ export function PaletteWindow({
           window.dispatchEvent(new Event(PALETTE_INPUT_FOCUS_CANCEL_EVENT));
           cancelPreviewCommand();
         }
-        const drafts = changesTab ? undefined
-          : shellRef.current?.querySelectorAll<HTMLElement>('[data-palette-number-draft="true"]');
+        const drafts = changesTab ? undefined : numberDrafts();
         // Settle into the document before Save/Export, never before a tab change. Commits
         // and commands share ordered IPC; suppress AppKit's menu only when settling a draft.
         if (paletteLeavesChordToNativeMenu(menuCommand, platform) && !drafts?.length) return;
         event.preventDefault();
         settlingBeforeForwardRef.current = true;
         try {
-          drafts?.forEach((control) => control.dispatchEvent(new Event(PALETTE_INPUT_FOCUS_COMMIT_EVENT)));
+          settleDrafts(drafts);
         } finally {
           settlingBeforeForwardRef.current = false;
         }
