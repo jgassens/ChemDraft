@@ -26,10 +26,11 @@ it.each(["ball-stick", "stick", "wireframe"] as const)("separates rails in %s ev
   for (const order of ["double", "triple", "aromatic"] as const) {
     const { fragments } = layoutModel3D({ ...input, atoms: [...input.atoms, atom("c", 1, 0, 1)],
       bonds: [bond(order), { a: "b", b: "c", order: "single" }], settings: { style, perspective: 0 } });
-    const rails = fragments.filter(f => f.key.startsWith("bond-0-") && f.key.endsWith("-a"));
+    const rails = fragments.filter(f => f.key.startsWith("bond-0-")
+      && (f.key.endsWith("-a") || f.key.endsWith("-dash0")));
     expect(rails).toHaveLength(order === "triple" ? 3 : 2);
     expect(new Set(rails.map(r => r.attrs.d ?? r.attrs.y1)).size).toBe(rails.length);
-    expect(rails.some(r => r.attrs["stroke-dasharray"])).toBe(order === "aromatic");
+    expect(rails.some(r => r.key.includes("-dash"))).toBe(order === "aromatic");
   }
 });
 
@@ -98,8 +99,7 @@ it("puts a dashed aromatic rail inside the ring and follows its tilt", () => {
       atoms: [...input.atoms, atom("c", 1, 1, z)],
       bonds: [bond("aromatic"), { a: "b", b: "c", order: "aromatic" }] });
     const outer = fragments.find(f => f.key === "bond-0-0-a")!;
-    const inner = fragments.find(f => f.key === "bond-0-1-a")!;
-    expect(inner.attrs["stroke-dasharray"]).toBeDefined();
+    const inner = fragments.find(f => f.key === "bond-0-1-dash0")!;
     return Number(outer.attrs.y1) - Number(inner.attrs.y1);
   }
   expect(gap(0)).toBeCloseTo(6);
@@ -127,7 +127,9 @@ it("fades far balls toward light or dark paper", () => {
 
 it.each(["hydrogen", "dative", "ionic"] as const)("draws %s contacts as one dashed connection", order => {
   const { fragments } = layoutModel3D({ ...input, bonds: [bond(order)] });
-  expect(fragments.filter(f => f.attrs["stroke-dasharray"])).toHaveLength(2);
+  const parts = fragments.filter(f => f.key.startsWith("bond-"));
+  expect(parts.length).toBeGreaterThan(1);
+  expect(parts.every(f => f.key.startsWith("bond-0-0-dash"))).toBe(true);
 });
 
 it("shades glossy wires across their width", () => {
@@ -136,4 +138,65 @@ it("shades glossy wires across their width", () => {
   expect(stroke).toBe("url(#test-g0)");
   expect(fragments[0].children[0]).toMatchObject({ tag: "linearGradient",
     attrs: { id: "test-g0", gradientUnits: "userSpaceOnUse" } });
+});
+
+it.each(["aromatic", "hydrogen", "ionic", "dative"] as const)("fits shaded %s dashes between the balls", order => {
+  for (const look of ["flat", "glossy"] as const) {
+    const atoms = [atom("a", -1.5, 0, -0.5), atom("b", 1.5, 0, 0.5)];
+    const { fragments, atoms: [a, b] } = layoutModel3D({ ...input, atoms, bonds: [bond(order)],
+      settings: { look, perspective: 1 } });
+    const parts = fragments.filter(f => f.key.includes("-dash"));
+    expect(parts.length).toBeGreaterThan(3);
+    const spans = parts.map(({ tag, attrs }) => {
+      expect(tag).toBe("path");
+      expect(attrs.fill).toMatch(/^url\(#test-g/);
+      expect(Boolean(attrs.stroke)).toBe(look === "flat");
+      const xs = String(attrs.d).split(/[MLZ ]/).filter(Boolean).map(Number).filter((_, i) => i % 2 === 0);
+      return [Math.min(...xs), Math.max(...xs)];
+    });
+    const width = spans[0][1] - spans[0][0], pitch = spans[1][0] - spans[0][0];
+    for (const [i, [left, right]] of spans.entries()) {
+      expect(left).toBeGreaterThan(a.x + a.radius);
+      expect(right).toBeLessThan(b.x - b.radius);
+      expect(right - left).toBeCloseTo(width, 2);
+      expect(left - spans[0][0]).toBeCloseTo(i * pitch, 1);
+    }
+  }
+});
+
+it("keeps dashes off the face of an intervening ball even when its centre is farther away", () => {
+  for (const z of [-0.2, 0.2]) {
+    const { fragments } = layoutModel3D({ ...input, atoms: [...input.atoms, atom("c", 0, 0, z)],
+      bonds: [bond("ionic")], settings: { perspective: 0 } });
+    const parts = fragments.filter(f => f.key.includes("-dash"));
+    expect(parts.length).toBeGreaterThan(0);
+    for (const { attrs } of parts) {
+      const xs = String(attrs.d).split(/[MLZ ]/).filter(Boolean).map(Number).filter((_, i) => i % 2 === 0);
+      expect(Math.min(...xs) > 13.2 || Math.max(...xs) < -13.2).toBe(true);
+    }
+  }
+});
+
+it.each(["flat", "glossy"] as const)("joins sticks and rounds H tips with the same shading in %s", look => {
+  for (const rotation of [input.view.rotation, { w: 1, x: 0.02, y: 0.97, z: 0.01 }]) {
+    const atoms = [atom("a", 0), atom("b", 1.3, 0, 0.1, "O"), atom("c", -0.8, 1), atom("d", -0.8, -1, 0, "H")];
+    const { fragments } = layoutModel3D({ ...input, atoms, settings: { style: "stick", look },
+      view: { ...input.view, rotation }, bonds: [bond("double"), { a: "a", b: "c", order: "single" },
+        { a: "a", b: "d", order: "single" }] });
+    expect(fragments.some(f => f.tag === "circle")).toBe(false);
+    expect(fragments[0].children.every(f => f.kind === "element" && f.tag === "linearGradient")).toBe(true);
+    const keys = fragments.map(f => f.key);
+    expect(keys.indexOf("bond-0-1-a")).toBeLessThan(keys.indexOf("bond-1-0-a"));
+    const tip = fragments.find(f => f.key === "bond-2-0-b")!;
+    expect(tip.attrs.d).toMatch(/C.*C/);
+    expect(tip.attrs.fill).toMatch(/^url/);
+    expect(keys.includes("rim")).toBe(look === "flat");
+  }
+});
+
+it("uses stick shading for a hydrogen seen directly end-on", () => {
+  const atoms = [atom("a", 0), atom("b", 0, 0, 1, "H")];
+  const { fragments } = layoutModel3D({ ...input, atoms, settings: { style: "stick" } });
+  expect(fragments[0].children.every(f => f.kind === "element" && f.tag === "linearGradient")).toBe(true);
+  expect(fragments.at(-1)?.key).toBe("atom-1");
 });

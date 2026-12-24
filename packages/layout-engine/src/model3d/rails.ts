@@ -1,5 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import type { Ball } from "./balls";
+import { stickRadius } from "./elements";
 import type { Paint } from "./paint";
 import { difference, length, offset } from "./projection";
 import type { Rail } from "./sticks";
@@ -28,7 +29,7 @@ function localPlane(a: Ball, b: Ball, axis: Point, neighbors: Neighbors, aromati
 
 export function bondRails(paint: Paint, a: Ball, b: Ball, order: Model3DBond["order"], neighbors: Neighbors): Rail[] {
   const wire = paint.settings.style === "wireframe", stick = paint.settings.style === "stick";
-  if (order === "single") return [{ shift: zero, radius: wire ? 0.024 : stick ? 0.16 : 0.085, dashed: false }];
+  if (order === "single") return [{ shift: zero, radius: wire ? 0.024 : stick ? stickRadius : 0.085, dashed: false }];
   if (order === "hydrogen" || order === "ionic" || order === "dative") {
     return [{ shift: zero, radius: wire ? 0.02 : 0.045, dashed: true }];
   }
@@ -46,8 +47,11 @@ export function bondRails(paint: Paint, a: Ball, b: Ball, order: Model3DBond["or
   const triple = order === "triple";
   const gap = wire ? 0.075 : triple ? 0.125 : stick ? 0.1 : 0.095;
   const radius = wire ? 0.019 : triple ? 0.039 : stick ? 0.061 : 0.051;
-  const minimum = (radius + (triple ? 0.018 : 0.015)) * (triple ? 2 : 1) / gap;
-  if (Math.abs(separation) < minimum) {
+  const minimum = (radius + (stick && !triple ? 0.035 : triple ? 0.018 : 0.015)) * (triple ? 2 : 1) / gap;
+  if (stick) {
+    // Keep the ends of the bundle centred on both joints.
+    across = offset(zero, normal, Math.sign(separation || 1) * Math.max(minimum, Math.abs(separation)));
+  } else if (Math.abs(separation) < minimum) {
     across = offset(across, normal, Math.sign(separation || 1) * minimum - separation);
   }
   const side = (sign: number): Rail => ({ shift: offset(zero, across, sign * gap), radius, dashed: aromatic && sign > 0 });

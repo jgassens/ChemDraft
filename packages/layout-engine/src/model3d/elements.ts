@@ -45,8 +45,10 @@ const elements: Record<string, [number, number, number]> = {
   Pb: [0x525866, 0.60, 2.60]
 };
 
+export const stickRadius = 0.16;
+
 export function element(symbol: string, style: Model3DSettings["style"], dark: boolean) {
   const [color, ball, vdw] = Object.hasOwn(elements, symbol) ? elements[symbol] : [0x999999, 0.45, 1.95];
-  const radius = style === "stick" ? 0.16 : style === "wireframe" ? 0.02 : style === "space-filling" ? vdw : ball;
+  const radius = style === "stick" ? stickRadius : style === "wireframe" ? 0.02 : style === "space-filling" ? vdw : ball;
   return { color: dark && symbol === "H" ? 0xd9dee3 : color, radius };
 }

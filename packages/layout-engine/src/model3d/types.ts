@@ -29,6 +29,8 @@ export interface Model3DSettings {
 }
 
 export interface Model3DView {
+  pivot?: Model3DPoint;
+  reach?: number;
   rotation: { w: number; x: number; y: number; z: number };
   center: LayoutPoint;
   unitsPerAngstrom: number;

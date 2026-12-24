@@ -21,17 +21,31 @@ export function length(p: Model3DPoint): number {
 
 const finite = (n: number) => Math.abs(n) <= 1e12 ? n : 0;
 
-export function createModel3DProjection({ atoms, view, settings }: Pick<Model3DInput, "atoms" | "view" | "settings">) {
+export function model3DFrame(atoms: Model3DInput["atoms"]) {
+  return frame(atoms);
+}
+
+function frame(atoms: Model3DInput["atoms"], pivot?: Model3DPoint, fixedReach?: number) {
+  const fixed = pivot && validPoint(pivot);
+  const distance = finite(fixedReach ?? 0);
+  if (fixed && distance >= 1e-6) return { pivot: { ...pivot }, reach: distance };
   const points = atoms.map(atom => atom.position).filter(validPoint);
-  const center = { x: 0, y: 0, z: 0 };
-  for (const p of points) {
-    center.x += p.x / points.length;
-    center.y += p.y / points.length;
-    center.z += p.z / points.length;
+  const center = fixed ? { ...pivot } : { x: 0, y: 0, z: 0 };
+  if (!fixed) {
+    for (const p of points) {
+      center.x += p.x / points.length;
+      center.y += p.y / points.length;
+      center.z += p.z / points.length;
+    }
   }
+  if (distance >= 1e-6) return { pivot: center, reach: distance };
   let reach = 1;
   for (const p of points) reach = Math.max(reach, length(difference(p, center)) + 0.65);
+  return { pivot: center, reach };
+}
 
+export function createModel3DProjection({ atoms, view, settings }: Pick<Model3DInput, "atoms" | "view" | "settings">) {
+  const { pivot: center, reach } = frame(atoms, view.pivot, view.reach);
   const { w, x, y, z } = view.rotation;
   const norm = Math.hypot(w, x, y, z);
   function rotate(p: Model3DPoint, inverse = false): Model3DPoint {
@@ -57,7 +71,7 @@ export function createModel3DProjection({ atoms, view, settings }: Pick<Model3DI
     const y = Number.isFinite(page.y) ? (origin.y - page.y) / scale : 0;
     return offset(center, rotate({ x, y, z }, true), 1);
   }
-  return { project: (p: Model3DPoint) => projectView(toView(p)), unproject, toView, projectView, reach, origin, units };
+  return { project: (p: Model3DPoint) => projectView(toView(p)), unproject, toView, projectView, reach, origin, units, strength };
 }
 
 export type Model3DProjection = ReturnType<typeof createModel3DProjection>;

@@ -10,7 +10,7 @@ function chargeText(charge = 0): string {
     + (charge > 0 ? "⁺" : "⁻");
 }
 
-export function drawLabel(paint: Paint, ball: Ball, key: string) {
+export function drawLabel(paint: Paint, ball: Ball, key: string, depth = ball.page.depth) {
   const { atomLabels, style } = paint.settings;
   const { atom, page, color, opacity } = ball;
   if (atomLabels === "none" || (atomLabels === "heteroatoms" && (atom.element === "C" || atom.element === "H"))) return;
@@ -28,5 +28,5 @@ export function drawLabel(paint: Paint, ball: Ball, key: string) {
     "stroke-width": size * halo, "stroke-linejoin": "round"
   }, [{ kind: "text", key: key + "-text", text }]);
   paint.include(page, size * (em / 2 + 0.25), size * 0.9);
-  paint.add(shape, page.depth, 2, opacity);
+  paint.add(shape, depth, 2, opacity);
 }

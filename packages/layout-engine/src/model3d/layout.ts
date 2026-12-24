@@ -1,12 +1,13 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { drawBall, type Ball } from "./balls";
+import { contacts } from "./contact";
 import { drawLabel } from "./labels";
 import { element } from "./elements";
 import { createPaint } from "./paint";
 import { createModel3DProjection, difference, offset, validPoint } from "./projection";
 import { bondRails, type Neighbors } from "./rails";
 import { cleanModel3DSettings, fraction } from "./settings";
-import { drawRail } from "./sticks";
+import { drawJoint, drawRail } from "./sticks";
 import type { Model3DAtom, Model3DBond, Model3DInput, Model3DLayout } from "./types";
 
 function hydrogenParents(atoms: Map<string, Model3DAtom>, bonds: readonly Model3DBond[]) {
@@ -67,16 +68,20 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
       connected.add(start);
       connected.add(end);
       bondRails(paint, start, end, order, neighbors).forEach((rail, i) =>
-        drawRail(paint, "bond-" + index + "-" + i, start, end, rail, visible));
+        drawRail(paint, "bond-" + index + "-" + i, start, end, rail, visible, neighbors));
     });
   }
 
+  const surfaces = settings.style === "space-filling" ? contacts(paint, visible) : undefined;
   let index = 0;
   for (const ball of balls.values()) {
     if (settings.style === "wireframe" && !connected.has(ball)) ball.page.radius *= 2;
+    const contact = surfaces?.[index];
     const key = "atom-" + index++;
-    drawBall(paint, ball, key);
-    drawLabel(paint, ball, key + "-label");
+    if (contact === null || contact?.region === "") continue;
+    if (settings.style === "stick") drawJoint(paint, key, ball, neighbors);
+    else drawBall(paint, ball, key, contact);
+    drawLabel(paint, ball, key + "-label", contact?.depth);
   }
   const projected = Array.from(balls.values(), ball => ball.page).sort((a, b) => a.depth - b.depth);
   return { ...paint.finish(), atoms: projected };

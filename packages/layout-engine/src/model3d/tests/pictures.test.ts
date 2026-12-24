@@ -80,7 +80,7 @@ it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("contain
         inside(Number(attrs.x2), Number(attrs.y2), stroke);
       }
       if (tag === "path") {
-        const xy = String(attrs.d).split(/[MLC ]/).filter(Boolean).map(Number);
+        const xy = String(attrs.d).split(/[MLCZ ]/).filter(Boolean).map(Number);
         for (let i = 0; i < xy.length; i += 2) inside(xy[i], xy[i + 1], stroke);
       }
       if (tag === "text" && children[0].kind === "text") {

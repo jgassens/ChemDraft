@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createModel3DProjection } from "../projection";
+import { createModel3DProjection, layoutModel3D, model3DFrame } from "../index";
 
 const atoms = [{ id: "a", element: "C", position: { x: -2, y: -3, z: 3 } },
   { id: "b", element: "O", position: { x: 4, y: 7, z: -5 } }];
@@ -23,4 +23,36 @@ it("projects positive y upward and positive depth closer", () => {
   const { project } = createModel3DProjection({ atoms, view });
   expect(project(atoms[1].position).y).toBeLessThan(40);
   expect(project(atoms[0].position).scale).toBeGreaterThan(project(atoms[1].position).scale);
+});
+
+it("keeps unattached atoms and their ink fixed while dragging with perspective", () => {
+  const original = [...atoms, { id: "c", element: "N", position: { x: 0, y: 2, z: 1 } }];
+  const input = { atoms: original, bonds: [], idPrefix: "drag", settings: { perspective: 1 },
+    view: { ...view, ...model3DFrame(original), rotation: { w: 1, x: 0.2, y: 0.4, z: 0.3 } } };
+  const camera = createModel3DProjection(input);
+  const before = layoutModel3D(input);
+  const start = camera.project(original[0].position);
+  const target = { x: start.x + 800, y: start.y - 450 };
+  const position = camera.unproject(target, start.depth);
+  const moved = { ...input, atoms: [{ ...original[0], position }, ...original.slice(1)] };
+  const after = layoutModel3D(moved);
+  expect(createModel3DProjection(moved).reach).toEqual(input.view.reach);
+  expect(after.atoms.filter(a => a.id !== "a")).toEqual(before.atoms.filter(a => a.id !== "a"));
+  for (const key of ["atom-1", "atom-2"]) {
+    expect(after.fragments.find(f => f.key === key)).toEqual(before.fragments.find(f => f.key === key));
+  }
+  const hit = after.atoms.find(a => a.id === "a")!;
+  expect(hit.x).toBeCloseTo(target.x);
+  expect(hit.y).toBeCloseTo(target.y);
+  expect(after.bounds.x + after.bounds.width).toBeGreaterThanOrEqual(hit.x + hit.radius);
+});
+
+it("defaults pivot and reach independently", () => {
+  const frame = model3DFrame(atoms);
+  expect(frame.pivot).toEqual({ x: 1, y: 2, z: -1 });
+  const pivot = { x: 2, y: 0, z: 0 };
+  const camera = createModel3DProjection({ atoms, view: { ...view, pivot } });
+  expect(camera.project(pivot)).toMatchObject(view.center);
+  expect(camera.reach).toBeCloseTo(Math.hypot(2, 7, -5) + 0.65);
+  expect(createModel3DProjection({ atoms, view: { ...view, reach: 50 } }).reach).toBe(50);
 });

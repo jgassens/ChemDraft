@@ -1,4 +1,5 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
+import type { Contact } from "./contact";
 import type { Model3DAtom, Model3DPoint, ProjectedModel3DAtom } from "./types";
 import { hex, mix, svg, type Paint } from "./paint";
 
@@ -14,13 +15,23 @@ export function wireColor(ball: Ball, base: number) {
   return mix(base, 0, ball.atom.element === "C" ? 0.35 : 0.1);
 }
 
-export function drawBall(paint: Paint, ball: Ball, key: string) {
+export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contact, endOn = false) {
   const { x: cx, y: cy, radius: r, depth } = ball.page;
   const { line, alpha, settings: { style } } = paint;
   const base = paint.base(ball.color, depth);
   const geometry = { cx, cy, r };
   const fill = style === "wireframe" ? hex(wireColor(ball, base))
+    : endOn ? paint.gradient(false, { x1: cx, y1: cy - r, x2: cx, y2: cy + r }, base)
     : paint.gradient(true, { ...geometry, fx: cx - r * 0.38, fy: cy - r * 0.42 }, base);
+  if (contact) {
+    const path = svg(key, "path", { d: contact.region, fill, "fill-rule": "evenodd",
+      stroke: fill, "stroke-width": line * 0.6, "stroke-linejoin": "round" });
+    paint.add(path, contact.depth, 1, ball.opacity);
+    if (contact.outline) paint.add(svg(key + "-rim", "path", { d: contact.outline, fill: "none",
+      stroke: paint.rim, "stroke-width": line, "stroke-linecap": "round", "stroke-opacity": alpha }),
+      contact.depth, 1, ball.opacity);
+    return;
+  }
   const circle = svg(key, "circle", { ...geometry, fill });
   if (alpha && style === "stick") {
     paint.contour.push(svg(key + "-rim", "circle", { ...geometry, opacity: ball.opacity }));
