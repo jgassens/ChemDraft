@@ -10,7 +10,8 @@ import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { isScrolledToBottom } from "./pluginPanelAutoscroll";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import type { OverlayAttachments } from "../assistantFiles/overlayAttachments";
-import { AttachmentDropLayer, TranscriptFiles, useOverlayAttachments, type PickAttachments } from "./PluginCanvasOverlayAttachments";
+import { AttachmentDropLayer, AttachmentNotesView, attachmentNotes, TranscriptFiles, useOverlayAttachments,
+  type AttachmentNotes, type PickAttachments } from "./PluginCanvasOverlayAttachments";
 import { canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
 
 type Position = { x: number; y: number };
@@ -30,6 +31,8 @@ export const CANVAS_OVERLAY_MIN_HEIGHT = 320;
 const COMPOSER_MAX_HEIGHT = 190;
 /** The composer never grows past the point where the conversation would be shorter than this. */
 const CONVERSATION_MIN_HEIGHT = 64;
+/** The space between a conversation and the sections below it. */
+const SECTION_GAP = 14;
 const PALETTE_CLEARANCE = 72;
 const KEY_STEP = 10;
 const KEY_STEP_LARGE = 50;
@@ -199,6 +202,12 @@ function OverlayCard({ section, onAction }: { section: PluginOverlayCardSection;
   </section>;
 }
 
+/** What makes a section the same one after an update. */
+function sectionIdentity(section: CanvasOverlayContentSection, index: number): string {
+  if ("id" in section && section.id) return `${section.kind}:id:${section.id}`;
+  return "title" in section && section.title ? `${section.kind}:title:${section.title}` : `${section.kind}:${index}`;
+}
+
 function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasOverlayContentSection, { kind: "prompt" }>; onAction: PluginPanelActionHandler }) {
   if (section.kind === "card") return <OverlayCard section={section} onAction={onAction} />;
   if (section.kind === "actions") return <ActionsSection section={section} onAction={onAction} />;
@@ -206,7 +215,7 @@ function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasO
 }
 
 function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
-  onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, fitKey }: {
+  onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, startRef, fitKey }: {
   section: Extract<PluginPanelSection, { kind: "prompt" }>;
   onAction: PluginPanelActionHandler;
   requestPending: boolean;
@@ -217,13 +226,15 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   onDraftChange: () => void;
   onDraftRestored?: (applied: boolean) => void;
   slots?: CanvasOverlayComposerSlots;
-  /** What the composer says about the draft's files, one sentence or more each. Undefined when it takes none. */
-  notes?: readonly string[];
+  /** What the composer says about the draft's files. Undefined when it takes none. */
+  notes?: AttachmentNotes;
   /** Why Send waits for the draft's files. */
   blockedReason?: string;
   hint?: string;
   panelLink: ReactNode;
   conversationRef: RefObject<HTMLElement | null>;
+  /** Set while the conversation is held at the start of a section, even one that is close to its end. */
+  startRef: RefObject<Element | null>;
   /** Changes when something outside the composer changes the room it has. */
   fitKey: unknown;
 }) {
@@ -237,10 +248,11 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
     if (!textarea) return;
     const conversation = conversationRef.current;
     const scrollTop = conversation?.scrollTop ?? 0;
-    const following = !!conversation && scrollTop > 0 && isScrolledToBottom(conversation);
+    const following = !!conversation && !startRef.current && scrollTop > 0 && isScrolledToBottom(conversation);
     textarea.style.height = "auto";
     let limit = COMPOSER_MAX_HEIGHT;
-    if (conversation && conversation.offsetHeight > 0) {
+    // A refusal can leave the conversation no height at all; only an unmeasurable text box is not laid out.
+    if (conversation && textarea.offsetHeight > 0) {
       limit = Math.min(limit, textarea.offsetHeight + Math.max(0, conversation.offsetHeight - CONVERSATION_MIN_HEIGHT));
     }
     const height = Math.min(limit, textarea.scrollHeight);
@@ -250,14 +262,14 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
       const next = following ? conversation.scrollHeight : scrollTop;
       if (conversation.scrollTop !== next) conversation.scrollTop = next;
     }
-  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef]);
+  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef, startRef]);
   const select = section.select;
   const errorId = `plugin-prompt-${section.id}-error`;
   const blockedId = `plugin-prompt-${section.id}-blocked`;
   // A sentence already standing in the notes is not said twice.
-  const alert = composer.alert !== undefined && notes?.includes(composer.alert) ? undefined : composer.alert;
+  const alert = composer.alert !== undefined && notes?.messages.includes(composer.alert) ? undefined : composer.alert;
   return <div className="plugin-canvas-overlay-composer" data-files={notes ? true : undefined}>
-    <div className="plugin-canvas-overlay-composer-box">
+    <div className="plugin-canvas-overlay-composer-box" data-chips={notes && slots?.above ? true : undefined}>
       {slots?.above ? <div className="plugin-canvas-overlay-composer-above">{slots.above}</div> : null}
       <textarea ref={textareaRef}
         id={`plugin-prompt-${section.id}`}
@@ -292,9 +304,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
       </div>
     </div>
     {blockedReason ? <span id={blockedId} hidden>{blockedReason}</span> : null}
-    {notes ? <div className="plugin-canvas-overlay-composer-notes" role="status">
-      {notes.map((note, index) => <p key={index}>{note}</p>)}
-    </div> : null}
+    {notes ? <AttachmentNotesView notes={notes} /> : null}
     {composer.showCounter ? <p className="plugin-canvas-overlay-counter">
       {composer.draft.length.toLocaleString("en-US")} / {section.maxLength.toLocaleString("en-US")}
     </p> : null}
@@ -390,7 +400,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const elementRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
   const { snapshot: files, slots: fileSlots } = useOverlayAttachments(attachments, onPickAttachments, elementRef);
-  const fileNotes = useMemo(() => attachments && [...files.refusals, ...(files.notice ? [files.notice] : [])],
+  const fileNotes = useMemo(() => attachments && attachmentNotes({ refusals: files.refusals, notice: files.notice }),
     [attachments, files.refusals, files.notice]);
   useEffect(() => {
     const element = elementRef.current;
@@ -657,19 +667,50 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const followingRef = useRef(following);
   followingRef.current = following;
   useLayoutEffect(() => { atBottomRef.current = true; }, [ownSubmit, following]);
+  // New sections below a conversation are read from their start: this one stays in view until the reader scrolls.
+  const sectionsRef = useRef<HTMLDivElement>(null);
+  const startRef = useRef<Element | null>(null);
+  const placedTopRef = useRef(0);
+  const shownContentRef = useRef(emptyContent);
+  const followConversation = () => {
+    const scroller = conversationRef.current;
+    if (!scroller || !followingRef.current || !atBottomRef.current) return;
+    let top = scroller.scrollHeight;
+    if (startRef.current) {
+      const start = startRef.current.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      // The browser stops at the end when the sections fit, so the conversation above them shows too.
+      top = Math.min(top, Math.max(0, start - SECTION_GAP));
+    }
+    scroller.scrollTop = top;
+    placedTopRef.current = scroller.scrollTop;
+  };
   useLayoutEffect(() => {
+    startRef.current = null;
     if (!following && conversationRef.current) conversationRef.current.scrollTop = 0;
   }, [following]);
   useLayoutEffect(() => {
-    const scroller = conversationRef.current;
-    if (expanded && following && atBottomRef.current && scroller) scroller.scrollTop = scroller.scrollHeight;
+    const previous = new Map(shownContentRef.current.map((section, index) => [sectionIdentity(section, index), section]));
+    shownContentRef.current = content;
+    if (startRef.current && !startRef.current.isConnected) startRef.current = null;
+    if (!followingRef.current || !atBottomRef.current) return;
+    const firstNew = scrollingContent.findIndex(section => !previous.has(sectionIdentity(section, content.indexOf(section))));
+    if (firstNew >= 0) {
+      startRef.current = sectionsRef.current?.children[firstNew] ?? null;
+      return;
+    }
+    // An answer written into a section grows like one in the transcript: follow its end.
+    const last = scrollingContent.at(-1);
+    const before = last && previous.get(sectionIdentity(last, content.indexOf(last)));
+    if (last?.kind === "text" && before?.kind === "text" && last.body.length > before.body.length
+      && last.body.startsWith(before.body)) startRef.current = null;
+  }, [content]);
+  useLayoutEffect(() => {
+    if (expanded) followConversation();
   }, [entries, content, expanded, ownSubmit, displaySize, following]);
   useLayoutEffect(() => {
     const scroller = conversationRef.current;
     if (!expanded || !scroller || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (followingRef.current && atBottomRef.current) scroller.scrollTop = scroller.scrollHeight;
-    });
+    const observer = new ResizeObserver(followConversation);
     // The body and the status line after it both change the scrolled height.
     observer.observe(scroller);
     for (const child of scroller.children) observer.observe(child);
@@ -887,6 +928,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     className="plugin-canvas-overlay"
     data-expanded={expanded}
     data-attachments={attachments ? overlay.id : undefined}
+    data-file-notes={fileNotes?.messages.length ? true : undefined}
     onCompositionStartCapture={trackComposition}
     onCompositionUpdateCapture={trackComposition}
     onCompositionEndCapture={endComposition}
@@ -978,11 +1020,18 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
         </button>
       </div>
       <div className="plugin-canvas-overlay-conversation" ref={conversationRef}
-        onScroll={() => { if (conversationRef.current) atBottomRef.current = isScrolledToBottom(conversationRef.current); }}>
+        onScroll={() => {
+          const scroller = conversationRef.current;
+          if (!scroller || !expanded) return;
+          // The browser also reports the placement above; only a reader's own scroll ends it.
+          if (startRef.current && Math.abs(scroller.scrollTop - placedTopRef.current) <= 1) return;
+          startRef.current = null;
+          atBottomRef.current = isScrolledToBottom(scroller);
+        }}>
         <div className="plugin-canvas-overlay-conversation-body" data-suggestions={suggesting || undefined}>
           <OverlayTranscript entries={entries} />
           {scrollingContent.length > 0 ? <div className="plugin-canvas-overlay-content">
-            <div className="plugin-report">
+            <div className="plugin-report" ref={sectionsRef}>
               {scrollingContent.map((section, index) => <OverlayContentSection
                 key={section.kind === "actions" || section.kind === "card" ? `ctl:${section.id}` : `idx:${index}`}
                 section={section} onAction={runAction} />)}
@@ -1009,7 +1058,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
         }}
         onDraftRestored={applied => attachments?.finishRestore(applied)}
         slots={fileSlots ?? composerSlots} notes={fileNotes} blockedReason={files.blocked} hint={prompt.hint} panelLink={panelLink}
-        conversationRef={conversationRef}
+        conversationRef={conversationRef} startRef={startRef}
         fitKey={`${expanded}:${displaySize.width}:${displaySize.height}:${firstActions ? JSON.stringify(firstActions) : ""}`} />
       {files.dropping && expanded ? <AttachmentDropLayer /> : null}
     </div>

@@ -9,7 +9,7 @@ import type { AttachmentSource } from "../assistantFiles/attachmentSources";
 import { OverlayAttachments, type PrepareAttachment } from "../assistantFiles/overlayAttachments";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { PluginCanvasOverlay } from "./PluginCanvasOverlay";
-import type { PickAttachments } from "./PluginCanvasOverlayAttachments";
+import { attachmentNotes, type PickAttachments } from "./PluginCanvasOverlayAttachments";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -183,6 +183,92 @@ describe("chips", () => {
   });
 });
 
+describe("the number of files", () => {
+  const count = () => query(".plugin-canvas-overlay-file-count");
+  let resized: (() => void)[];
+  let visible: number;
+  beforeEach(() => {
+    resized = [];
+    visible = 74;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resized.push(callback); }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    // One 40 px chip in each row, 8 px between rows, 10 px above and below.
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this.matches(".plugin-canvas-overlay-composer-above") ? 12 + chips().length * 48 : 0;
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this.matches(".plugin-canvas-overlay-composer-above") ? visible : 0;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows while some are out of view, once for a screen reader, and follows the window's size", async () => {
+    await add("a.txt");
+    expect(count()).toBeNull();
+    await add(...Array.from({ length: 9 }, (_, index) => `${index}.txt`));
+    expect(count()!.textContent).toBe("10 files, scroll to see all");
+    // The list already tells a screen reader how many items it has.
+    expect(count()!.getAttribute("aria-hidden")).toBe("true");
+    expect(query('ul[aria-label="Attached files"]')!.contains(count())).toBe(false);
+    visible = 500;
+    await act(async () => resized.forEach(callback => callback()));
+    expect(count()).toBeNull();
+    visible = 74;
+    await act(async () => resized.forEach(callback => callback()));
+    expect(count()).not.toBeNull();
+  });
+
+  it("does not show when only the space below the last chip is out of view", async () => {
+    visible = 50;
+    await add("a.txt");
+    expect(count()).toBeNull();
+    visible = 30;
+    await act(async () => resized.forEach(callback => callback()));
+    expect(count()!.textContent).toBe("1 file, scroll to see it");
+  });
+});
+
+describe("refusals", () => {
+  const tooMany = (name: string) => `${name} can't be added. One request can include at most 10 files.`;
+
+  it("show the first in full and how many more there are, and give a screen reader each once", async () => {
+    await add(...Array.from({ length: 15 }, (_, index) => `f${index}.txt`));
+    await act(async () => vi.waitFor(() => expect(notes()).not.toBe("")));
+    const status = query('.plugin-canvas-overlay-composer-notes[role="status"]')!;
+    const [first, ...others] = [...status.querySelectorAll("p")];
+    const more = first!.querySelector('[aria-hidden="true"]')!;
+    expect(first!.textContent).toBe(`${tooMany("f10.txt")} 4 more files were not added.`);
+    expect(more.textContent).toBe("4 more files were not added.");
+    expect(others.map(item => item.textContent)).toEqual([tooMany("f11.txt"), tooMany("f12.txt"), "2 more files were not added."]);
+    expect(others.every(item => item.className === "visually-hidden")).toBe(true);
+    expect(query(".plugin-canvas-overlay")!.hasAttribute("data-file-notes")).toBe(true);
+    await type("D");
+    expect(query(".plugin-canvas-overlay")!.hasAttribute("data-file-notes")).toBe(false);
+  });
+
+  it("are told apart in the store's one text, whatever the names hold", () => {
+    const messages = [
+      "Dr. Smith 1.5.zip can't be added. Use an image, PDF, Word, text or structure file.",
+      "Spectra is a folder. Add the files inside it instead.",
+      "b.pdf can't be added: PDFs aren't accepted here.",
+      "c.docx isn't a Word document; it may be damaged. Open it in Word and save it again as .docx.",
+      "d.txt can't be added: the text in this request would be 1.5 MB, and one request can include at most 1 MB. Remove a file or use a shorter one.",
+      "e.png is a JPEG picture, not a picture. Rename it to end in .jpg and add it again."
+    ];
+    expect(attachmentNotes({ refusals: [], notice: messages.join(" ") }))
+      .toEqual({ messages, more: "5 more files were not added." });
+    expect(attachmentNotes({ refusals: [], notice: messages[0] })).toEqual({ messages: [messages[0]] });
+    expect(attachmentNotes({ refusals: ["This AI can't read PDFs."], notice: messages[1] }))
+      .toEqual({ messages: ["This AI can't read PDFs.", messages[1]], more: "1 more problem." });
+    // A sentence worded in a new way is never lost.
+    expect(attachmentNotes({ refusals: [], notice: "The file window couldn't be opened. Drag the files onto this window instead." }).messages)
+      .toEqual(["The file window couldn't be opened. Drag the files onto this window instead."]);
+    expect(attachmentNotes({ refusals: [] })).toEqual({ messages: [] });
+  });
+});
+
 it("still needs text, whatever is attached", async () => {
   await add("a.txt");
   expect(sendButton().disabled).toBe(true);
@@ -219,7 +305,8 @@ it("shows none of this for a plugin that declares no attachments", async () => {
   store = undefined;
   await render();
   expect(query(".plugin-canvas-overlay")!.hasAttribute("data-attachments")).toBe(false);
-  for (const selector of [".plugin-canvas-overlay-add-files", ".plugin-canvas-overlay-composer-notes", ".plugin-canvas-overlay-composer-above", "input[type=file]"]) {
+  for (const selector of [".plugin-canvas-overlay-add-files", ".plugin-canvas-overlay-composer-notes", ".plugin-canvas-overlay-composer-above", "input[type=file]",
+    ".plugin-canvas-overlay-file-count", "[data-file-notes]", "[data-chips]"]) {
     expect(query(selector)).toBeNull();
   }
   expect(query(".plugin-canvas-overlay-composer")!.hasAttribute("data-files")).toBe(false);

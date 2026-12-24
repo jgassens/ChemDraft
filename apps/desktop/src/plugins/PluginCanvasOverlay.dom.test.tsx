@@ -1669,6 +1669,110 @@ describe("PluginCanvasOverlay", () => {
     expect(conversation.scrollTop).toBe(0);
   });
 
+  describe("sections below a conversation", () => {
+    // A 100 px window onto a transcript and sections of the heights given, 14 px apart.
+    let transcript: number;
+    let sections: number[];
+    let top: number;
+    let conversation: HTMLElement;
+    const end = () => Math.max(0, total() - 100);
+    const total = () => transcript + sections.reduce((sum, height) => sum + 14 + height, 0);
+    const start = (index: number) => transcript + sections.slice(0, index).reduce((sum, height) => sum + 14 + height, 0);
+    const api = () => contentRuntime.host.createCommandContext("widget").overlays!;
+    const setContent = (...content: Parameters<ReturnType<typeof api>["setContent"]>[0]["sections"]) =>
+      act(async () => api().setContent({ overlayId: overlay.id, sections: content }));
+    const text = (title: string, body = "Text") => ({ kind: "text" as const, title, body });
+    const card = (id: string, status = "Ready") => ({ kind: "card" as const, id, title: id, status: { text: status, tone: "ok" as const } });
+    const scrollTo = (value: number) => act(async () => { conversation.scrollTop = value; conversation.dispatchEvent(new Event("scroll")); });
+    const say = (...lines: string[]) => act(async () => transcriptSource.set(lines.map(line => ({ role: "assistant", text: line }))));
+
+    beforeEach(async () => {
+      transcript = 300; sections = []; top = 0;
+      await expand();
+      conversation = container.querySelector<HTMLElement>(".plugin-canvas-overlay-conversation")!;
+      Object.defineProperties(conversation, {
+        scrollHeight: { configurable: true, get: total }, clientHeight: { configurable: true, value: 100 },
+        scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, end())); } }
+      });
+      const measure = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this === conversation) return new DOMRect(0, 50, 300, 100);
+        const index = this.parentElement?.matches(".plugin-canvas-overlay-content > .plugin-report")
+          ? [...this.parentElement.children].indexOf(this) : -1;
+        return index < 0 ? measure.call(this) : new DOMRect(0, 50 + start(index) + 14 - top, 300, sections[index]!);
+      });
+      await say("Answer");
+      expect(top).toBe(200);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("show from their start when they are taller than the window, and stay there through updates", async () => {
+      sections = [40, 80, 80];
+      await setContent(text("Choose your AI"), card("one"), card("two"));
+      expect(top).toBe(300);
+      // The browser reports the placement as a scroll; an update of the same cards or the text box moves nothing.
+      await scrollTo(top);
+      await setContent(text("Choose your AI"), card("one", "Signing in"), card("two"));
+      expect(top).toBe(300);
+      await act(async () => enterText("Draw"));
+      expect(top).toBe(300);
+      // A step above them keeps them in view.
+      transcript = 330;
+      await say("Answer", "Step");
+      expect(top).toBe(330);
+      sections = [];
+      await setContent();
+      expect(top).toBe(230);
+      transcript = 400;
+      await say("Answer", "Step", "More");
+      expect(top).toBe(300);
+    });
+
+    it("show whole with the end of the conversation above them when they fit", async () => {
+      sections = [40];
+      await setContent(card("problem"));
+      expect(top).toBe(254);
+    });
+
+    it("start at the first new one when others were there", async () => {
+      sections = [40];
+      await setContent(card("one"));
+      sections = [40, 200];
+      await setContent(card("one"), card("two"));
+      expect(top).toBe(354);
+    });
+
+    it("do not move a reader who scrolled up, or on through the sections", async () => {
+      await scrollTo(20);
+      sections = [40, 200];
+      await setContent(text("Choose your AI"), card("one"));
+      expect(top).toBe(20);
+      await scrollTo(end());
+      await setContent();
+      await setContent(text("Choose your AI"), card("one"));
+      expect(top).toBe(300);
+      await scrollTo(350);
+      await setContent(text("Choose your AI"), card("one", "Signing in"));
+      expect(top).toBe(350);
+    });
+
+    it("follow an answer that grows inside a section to its end", async () => {
+      sections = [40];
+      await setContent(text("Answer", "One"));
+      sections = [400];
+      await setContent(text("Answer", "One and much more"));
+      expect(top).toBe(end());
+    });
+  });
+
+  it("fits the text box when a refusal leaves the conversation no height", async () => {
+    await expand();
+    const textarea = container.querySelector("textarea")!;
+    Object.defineProperties(textarea, { scrollHeight: { configurable: true, value: 400 }, offsetHeight: { configurable: true, value: 56 } });
+    await act(async () => enterText("A long request"));
+    expect(textarea.style.height).toBe("56px");
+  });
+
   it("keeps focus on a used checkbox, and restores it to the prompt when the card goes away", async () => {
     await expand();
     const api = contentRuntime.host.createCommandContext("widget").overlays!;

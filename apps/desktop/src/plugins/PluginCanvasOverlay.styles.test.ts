@@ -50,12 +50,40 @@ it("lets the chips and notes shrink and scroll, never the text box or Send, and 
   expect(rule(`${files} > .plugin-canvas-overlay-composer-box > *`)).toContain("flex-shrink: 0");
   expect(rule(`${files} .plugin-canvas-overlay-composer-above`)).toContain("flex-shrink: 1");
   expect(rule(".plugin-canvas-overlay-composer-above")).toContain("overflow-y: auto");
-  expect(rule(`${files} > .plugin-canvas-overlay-composer-notes`)).toMatch(/max-height: 76px; overflow-y: auto/);
+  expect(rule(`${files} > .plugin-canvas-overlay-composer-notes`)).toMatch(/flex-shrink: 1;.*max-height: 160px; overflow-y: auto/);
   expect(rule('.plugin-canvas-overlay-file-name > span[data-part="head"]')).toContain("text-overflow: ellipsis");
   expect(rule('.plugin-canvas-overlay-file-name > span[data-part="tail"]')).toContain("flex-shrink: 0");
   expect(rule(".plugin-canvas-overlay-drop")).toMatch(/inset: 0;.*pointer-events: none/);
   expect(rule(".plugin-canvas-overlay-add-files")).toMatch(/width: 32px; height: 32px/);
   expect(rule(".plugin-canvas-overlay-file > button")).toMatch(/width: 28px; height: 28px/);
+});
+
+it("draws focus once, around the box of the text box, and as an outline where shadows are not drawn", () => {
+  const textarea = rule(".plugin-canvas-overlay-composer textarea");
+  expect(textarea).toContain("outline: none");
+  expect(textarea).toContain("box-shadow: none");
+  // The same specificity as the global ring, so it must come later.
+  expect(css.indexOf(".plugin-canvas-overlay-composer textarea {")).toBeGreaterThan(css.indexOf("textarea:focus-visible,"));
+  const forced = overlayCss.slice(overlayCss.lastIndexOf("@media (forced-colors: active)"));
+  expect(forced).toContain(".plugin-canvas-overlay-composer-box:focus-within { outline: 2px solid Highlight; }");
+});
+
+it("leaves the same space around the chips and keeps the number of files in view above them", () => {
+  expect(rule(".plugin-canvas-overlay-composer-above")).toContain("padding: 10px 10px 0");
+  expect(rule(".plugin-canvas-overlay-composer-above ul")).toContain("padding: 0 0 10px");
+  expect(rule(".plugin-canvas-overlay-file-count")).toMatch(/position: sticky; top: 0;/);
+});
+
+it("takes a refusal's height from the conversation, then the chips, and only then from the refusal", () => {
+  const notes = ".plugin-canvas-overlay[data-file-notes]";
+  const box = ".plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips]";
+  expect(rule(`${notes} .plugin-canvas-overlay-conversation`)).toMatch(/min-height: 0; padding-top: 0; padding-bottom: 0/);
+  // The space its padding gave is still there while there is room.
+  expect(rule(`${notes} .plugin-canvas-overlay-conversation::after`)).toContain("flex: 0 0 16px");
+  expect(rule(box)).toMatch(/flex-shrink: 99999; min-height: 144px/);
+  // The box never gets smaller than the text box, the row with Send and the least height of the chips.
+  expect(rule(`${notes} ${box}`)).toContain("min-height: 124px");
+  expect(rule(`${notes} .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above`)).toContain("min-height: 24px");
 });
 
 it("uses theme tokens, keeps text at 12 px or more and targets at 28 px or more, and honours reduced motion", () => {

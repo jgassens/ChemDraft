@@ -1,7 +1,7 @@
 /** The attachment controls of an overlay whose plugin declares `attachments`: chips, the + button,
  * refusals and the drop layer. File names are untrusted and drawn as text only. */
 
-import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import type { PluginOverlayAttachmentKind } from "@chemdraft/plugin-api";
 import { attachmentName, splitAttachmentName } from "../assistantFiles/attachmentNames";
 import { attachmentExtensions, browserAttachmentSource, type AttachmentSource } from "../assistantFiles/attachmentSources";
@@ -41,10 +41,27 @@ function AttachmentChip({ item, onRemove }: { item: OverlayAttachmentItem; onRem
   </li>;
 }
 
-function AttachmentChips({ store, items, focusText }: {
+/** Space below the last chip. A list that only lacks this much still shows every file. */
+const CHIPS_GAP = 10;
+
+function AttachmentChips({ store, items, focusText, clipped, onClipped }: {
   store: OverlayAttachments; items: readonly OverlayAttachmentItem[]; focusText: () => void;
+  /** Not every chip is in view. Kept by the caller, because the text box is fitted again when it changes. */
+  clipped: boolean; onClipped: (clipped: boolean) => void;
 }) {
   const listRef = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    const scroller = listRef.current?.parentElement;
+    if (!scroller) return;
+    // The count takes height itself, so it can only keep the list clipped: this never flips back and forth.
+    const measure = () => onClipped(scroller.scrollHeight - scroller.clientHeight > CHIPS_GAP);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    observer.observe(listRef.current!);
+    return () => observer.disconnect();
+  }, [items, clipped, onClipped]);
   const focusIndex = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (focusIndex.current === undefined) return;
@@ -52,14 +69,47 @@ function AttachmentChips({ store, items, focusText }: {
     buttons[Math.min(focusIndex.current, buttons.length - 1)]?.focus({ preventScroll: false });
     focusIndex.current = undefined;
   }, [items]);
-  return <ul ref={listRef} role="list" aria-label="Attached files">
-    {items.map((item, index) => <AttachmentChip key={item.key} item={item} onRemove={() => {
+  return <>
+    {/* A screen reader already says how many items the list has. */}
+    {clipped ? <p className="plugin-canvas-overlay-file-count" aria-hidden="true">
+      {items.length === 1 ? "1 file, scroll to see it" : `${items.length} files, scroll to see all`}</p> : null}
+    <ul ref={listRef} role="list" aria-label="Attached files">{items.map((item, index) => <AttachmentChip key={item.key} item={item} onRemove={() => {
       // Focus moves to the next file's button, or to the text box after the last one.
       if (items.length > 1) focusIndex.current = index;
       else focusText();
       store.remove(item.key);
-    }} />)}
-  </ul>;
+    }} />)}</ul>
+  </>;
+}
+
+/** Every refusal but the last kind ends with advice, which starts with one of these words. */
+const REFUSAL = /.+?(?:aren't accepted here\.|\. (?:Add|Check|Choose|One request can|Open|Remove|Rename|Save|Unzip|Use) .*?\.)(?=\s|$)|.+$/gsu;
+const FOLDED = /^(\d+) more files? (?:was|were) not added\.$/u;
+
+export interface AttachmentNotes {
+  /** Every message in full: the first is shown, the others are there for a screen reader. */
+  readonly messages: readonly string[];
+  /** What the window says in place of the others. */
+  readonly more?: string;
+}
+
+/** What the composer says about the draft's files. The store joins its refusals into one text; one it words in a way
+ *  not known here stays joined to the next, so nothing is lost. */
+export function attachmentNotes({ refusals, notice }: Pick<OverlayAttachmentsSnapshot, "refusals" | "notice">): AttachmentNotes {
+  const messages = [...refusals, ...(notice?.match(REFUSAL) ?? []).map(message => message.trim())];
+  const folded = Number(FOLDED.exec(messages.at(-1) ?? "")?.[1] ?? 0);
+  const more = messages.length - 1 - (folded ? 1 : 0) + folded;
+  if (more <= 0) return { messages };
+  return { messages, more: refusals.length ? `${more} more ${more === 1 ? "problem" : "problems"}.`
+    : `${more} more ${more === 1 ? "file was" : "files were"} not added.` };
+}
+
+export function AttachmentNotesView({ notes: { messages: [first, ...others], more } }: { notes: AttachmentNotes }) {
+  return <div className="plugin-canvas-overlay-composer-notes" role="status">
+    {first === undefined ? null : <p>{first}{more ? <>{" "}
+      <span className="plugin-canvas-overlay-notes-more" aria-hidden="true" title={others.join("\n")}>{more}</span></> : null}</p>}
+    {others.map((message, index) => <p key={index} className="visually-hidden">{message}</p>)}
+  </div>;
 }
 
 function AddFilesButton({ store, onPick, focusText }: { store: OverlayAttachments; onPick?: PickAttachments; focusText: () => void }) {
@@ -110,6 +160,7 @@ export function useOverlayAttachments(store: OverlayAttachments | undefined, onP
   const pickRef = useRef(onPick);
   pickRef.current = onPick;
   const native = onPick !== undefined;
+  const [clipped, setClipped] = useState(false);
   const slots = useMemo(() => {
     if (!store) return undefined;
     const focusText = () => {
@@ -117,10 +168,10 @@ export function useOverlayAttachments(store: OverlayAttachments | undefined, onP
       if (root?.dataset.expanded === "true") root.querySelector("textarea")?.focus({ preventScroll: true });
     };
     return {
-      ...(items.length ? { above: <AttachmentChips store={store} items={items} focusText={focusText} /> } : {}),
+      ...(items.length ? { above: <AttachmentChips store={store} items={items} focusText={focusText} clipped={clipped} onClipped={setClipped} /> } : {}),
       start: <AddFilesButton store={store} focusText={focusText} onPick={native ? kinds => pickRef.current!(kinds) : undefined} />
     };
-  }, [store, items, native, rootRef]);
+  }, [store, items, native, rootRef, clipped]);
   return { snapshot, slots };
 }
 
