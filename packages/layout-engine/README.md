@@ -80,6 +80,26 @@ Known limit: where an atom has three ordinary bonds (a trimethylammonium N-H+) n
 still ends a little nearer the H than the element, because the places that keep every bond away from the H do not exist; the
 rules above then take the place where the bonds come least near, of those that keep off foreign lines and letters.
 
+The charge sign of such a label follows two more rules, both display only. (1) Where the H stands left of the element or on a
+line of its own (`AtomLabelAnchor.hydrogens`), the sign goes by one rule (`elementChargeRunClearOfBonds`, its `hydrogens`, set by
+`hydrogenSideChargeRun`). The candidates are the bare element's four places (raised, then lowered, after the letters; raised, then
+lowered, before them), each at the least move that clears every bond and the ink of the H and its count, and allowed the rise or drop
+that takes it clear of the letters' top or bottom by 0.06 em (at most 0.1 em past the usual 0.4); and two more, straight over and
+straight under the element's letters, centered on them. Each of those two is taken at the first move, in the order of
+`signPlaceOverOrUnderLetters`, that clears the bonds and keeps 0.06 em from other labels' ink: no move; then, in steps of 0.025 em, a
+rise or drop away from the letters of up to 0.4 em, alone and together with a move across of up to 0.2 em to either side (the
+farthest to the left first; no move across without one away). A candidate that does not keep every bond's gap, comes within 0.06 em of
+another label's ink, or touches the letters is dropped; then so is one whose ink's middle is not nearer the element's letters (their
+ink box) than every H letter's and count digit's ink box, so a "+" never reads as an H's. Of the rest the sign takes the one
+nearest the element's letters (the gap between the ink boxes), and of those within 0.1 em of that gap the first in the order given
+(`HYDROGEN_SIDE_SIGN_EQUAL_EM`), the two over and under the letters last. Where no candidate is left, the places of a bare
+element's sign (`elementChargeRunClearOfBonds`) decide as before. The sign of a label whose H was not moved clear of its bonds, and a
+label without a sign, are not read by this rule and keep their place. (2) The sign counts for foreign ink as the H does: a
+place whose sign lies on more lines of other bonds or letters of other atoms than the centered label's sign does is out, and
+the next place the tiers allow is taken, else the centered label. The sign's place is read only for a charged label and only
+where such ink is near, from the resolution alone (`hydrogenSideSignInk`), and a line is on the sign only where it overlaps the
+sign's glyph shapes, not the box around them.
+
 `src/valence.ts` is the one implementation of how many bonds an atom uses: the element table,
 `nativeAtomValenceForCharge`, and `nativeBondOrderResolution`, which replaces each aromatic bond
 (MOL type 4, CDXML Order=1.5) with its Kekulé order once per molecule. The drawn atom label, the

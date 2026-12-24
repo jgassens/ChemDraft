@@ -18,8 +18,10 @@ import {
   type MoleculeObject,
   type NativeDrawingStyle
 } from "@chemdraft/chem-core";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  atomLabelBondDirections,
   atomLabelBondGapPx,
   atomLabelInkBoxes,
   atomLabelLayout,
@@ -31,7 +33,7 @@ import {
   type AtomLabelLayoutRun,
   type AtomLabelPlan
 } from "./index";
-import { boxStrokeGap, chargeSignShapesOnPage, plannedBondStrokes, pointShapeGap, strokeShapesGap } from "./testing";
+import { atomLabelPlanningWorkForTesting, boxStrokeGap, chargeSignShapesOnPage, plannedBondStrokes, pointShapeGap, strokeShapesGap } from "./testing";
 
 type Style = Record<string, unknown>;
 /** The margin the rule keeps, in em: a bond ends that much nearer to the element than to an H. */
@@ -115,7 +117,8 @@ function labelInk({ layout, drawingStyle }: Pick<AtomLabelPlan, "layout" | "draw
  * `counts`: which of its bonds are read (all, as it was, or not a hydrogen bond's, whose line ends at the H). */
 function drawnMargin(molecule: MoleculeObject, plan = planOf(molecule), counts: (bond: MoleculeObject["bonds"][number]) => boolean = () => true): number {
   const { element, hydrogens } = labelInk(plan);
-  const own = new Map(molecule.bonds.filter(counts).flatMap((bond) => bond.fromAtomId === "n" ? [[bond.id, true] as const] : bond.toAtomId === "n" ? [[bond.id, false] as const] : []));
+  const own = new Map<string, boolean>(molecule.bonds.filter(counts).flatMap((bond): [string, boolean][] =>
+    bond.fromAtomId === "n" ? [[bond.id, true]] : bond.toAtomId === "n" ? [[bond.id, false]] : []));
   const gap = (point: { x: number; y: number }, shapes: AtomLabelClipShape[]) => Math.min(...shapes.map((shape) => pointShapeGap(point, shape)));
   const margins = plannedBondStrokes(molecule).flatMap((line) => {
     const from = own.get(line.bondId);
@@ -1113,6 +1116,44 @@ describe("the H is kept off a line another bond draws and another atom's label",
     const [here, was] = [meetsAt(molecule, plan, place, within), meetsAt(molecule, plan, "centered", within + 0.03)];
     return here.lines <= was.lines && here.letters <= was.letters;
   };
+  /** The gaps, in px, from the charge sign to the lines of other bonds and to the letters of other atoms (by their ink boxes, 0.1 px less than a
+   * line's gap counts) were the label of `plan` laid out with its hydrogens at `place`: the sign where `atomLabelLayout` stands it there, off
+   * the bonds. Read once for a molecule and place. */
+  const signGaps = new Map<MoleculeObject, Map<Place, { lines: number[]; letters: number[] }>>();
+  const signGapsAt = (molecule: MoleculeObject, plan: AtomLabelPlan, place: Place) => {
+    const known = signGaps.get(molecule)?.get(place);
+    if (known) return known;
+    const { drawingStyle } = plan;
+    const anchor = place === "centered" ? undefined
+      : { side: "start" as const, length: plan.atom.element.length, ...(place === "right" ? {} : { hydrogens: place }) };
+    const atomById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
+    const layout = atomLabelLayout(plan.label, drawingStyle, anchor, atomLabelBondDirections(plan.atom, molecule.bonds, atomById, drawingStyle, { molecule }));
+    const sign = chargeSignShapesOnPage({ ...plan, layout });
+    const box = { x: Math.min(...sign.map((shape) => shape.box.x)), y: Math.min(...sign.map((shape) => shape.box.y)), width: 0, height: 0 };
+    box.width = Math.max(...sign.map((shape) => shape.box.x + shape.box.width)) - box.x;
+    box.height = Math.max(...sign.map((shape) => shape.box.y + shape.box.height)) - box.y;
+    const own = new Set(molecule.bonds.filter((bond) => bond.fromAtomId === plan.atom.id || bond.toAtomId === plan.atom.id).map((bond) => bond.id));
+    const lines = plannedBondStrokes(molecule).filter((stroke) => !own.has(stroke.bondId))
+      .map((stroke) => (boxStrokeGap(box, stroke) > 3 ? Number.POSITIVE_INFINITY : strokeShapesGap(stroke, sign)));
+    const letters = planMoleculeAtomLabels(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
+      (atomLabelRunClipShapes(other.layout.runs, other.drawingStyle) ?? []).map((shape) => ({ x: shape.box.x + other.anchor.x, y: shape.box.y + other.anchor.y, width: shape.box.width, height: shape.box.height })))
+      .map((ink) => Math.min(...sign.map((shape) => Math.hypot(Math.max(0, shape.box.x - ink.x - ink.width, ink.x - shape.box.x - shape.box.width),
+        Math.max(0, shape.box.y - ink.y - ink.height, ink.y - shape.box.y - shape.box.height))))).map((gap) => gap - 0.1);
+    const gaps = { lines, letters };
+    signGaps.set(molecule, (signGaps.get(molecule) ?? new Map()).set(place, gaps));
+    return gaps;
+  };
+  /** What the sign at `place` lies on (an overlap, `within` px counting as one: lines of other bonds, and letters of other atoms by 0.1 px more). */
+  const signMeetsAt = (molecule: MoleculeObject, plan: AtomLabelPlan, place: Place, within = 0) => {
+    const { lines, letters } = signGapsAt(molecule, plan, place);
+    return { lines: lines.filter((gap) => gap <= within).length, letters: letters.filter((gap) => gap <= within).length };
+  };
+  /** Whether the sign at `place` lies on no more lines and letters than the centered label's does (that one judged `within + 0.03` px more
+   * loosely, as the hydrogens' ink is: the planner reads whole bond paths and this the page's strokes). */
+  const signNoWorse = (molecule: MoleculeObject, plan: AtomLabelPlan, place: Place, within = 0) => {
+    const [here, was] = [signMeetsAt(molecule, plan, place, within), signMeetsAt(molecule, plan, "centered", within + 0.03)];
+    return here.lines <= was.lines && here.letters <= was.letters;
+  };
 
   it("puts the H of a protonated tropinone on no more lines of other bonds or letters than the centered label has, and keeps the N's own bonds as well, turned by every degree", () => {
     // Foreign lines and letters come first: a place whose H meets more of them than the centered label's H does is out (main drew the
@@ -1136,10 +1177,11 @@ describe("the H is kept off a line another bond draws and another atom's label",
       if (was.lines > 0) onLineCentered++;
       // Its own bonds: never worse than the centered label's, and level with the best place among those that are not out.
       expect(ownMargin(chosen), name).toBeGreaterThanOrEqual(Math.min(ownMargin("centered"), margin) - 0.005);
-      const allowed = places.filter((place) => noMoreThan(molecule, plan, place));
+      // A place whose sign lies on more of them than the centered label's sign does is out as well.
+      const allowed = places.filter((place) => noMoreThan(molecule, plan, place) && signNoWorse(molecule, plan, place));
       expect(allowed, name).toContain(chosen);
       // The places surely not out: judged a little more strictly than the planner, so that this one never names a place it kept out.
-      const surely = places.filter((place) => noMoreThan(molecule, plan, place, 0.13));
+      const surely = places.filter((place) => noMoreThan(molecule, plan, place, 0.13) && signNoWorse(molecule, plan, place, 0.03));
       expect(ownMargin(chosen), name).toBeGreaterThanOrEqual(Math.max(...surely.map(ownMargin)) - margin / 2 - 0.005);
       if (chosen === "centered") kept++; else moved++;
     }
@@ -1335,394 +1377,386 @@ describe("the H is kept off a line another bond draws and another atom's label",
   });
 });
 
-// ---- No ordinary bond: a water or an ammonium gives its hydrogens to an acceptor as an N-H does ------------------------------
+// ---- Where the charge sign of a label whose hydrogens were moved stands ------------------------------------------------------
 
-describe("a water or an ammonium turns its H to its acceptor", () => {
-  /** An O with its two H (a water), or an N+ with its four (an ammonium), and nothing bonded to it. */
-  const giver = (element: "O" | "N", style: Style = documentStyle) =>
-    star(element, element === "O" ? 2 : 4, [], { charge: element === "N" ? 1 : 0, style });
-  /** How many of the hydrogen bonds `ids` end at the H at `plan`'s label, by the drawn lines. */
-  const linesAtH = (molecule: MoleculeObject, plan: AtomLabelPlan, ids: string[]) => ids.filter((id) => lineAtH(molecule, plan, id) >= margin - 0.002).length;
+/** One atom of a pasted fixture: its id, element, position and formal charge. */
+type Atom = [id: string, element: string, x: number, y: number, charge: number];
+/** A pasted molecule's atoms and Kekulé bonds, and the `pivot` atom it is turned about. */
+type Cation = { pivot: string; atoms: Atom[]; bonds: [id: string, from: string, to: string, order: MoleculeObject["bonds"][number]["order"]][] };
+/** The atoms of a regular hexagon of 22 px sides about (`x`, `y`), the first at the top. */
+const hexagonAbout = (x: number, y: number): [number, number][] => [-90, -30, 30, 90, 150, 210].map((degrees): [number, number] =>
+  [+(x + 22 * Math.cos(degrees * Math.PI / 180)).toFixed(4), +(y + 22 * Math.sin(degrees * Math.PI / 180)).toFixed(4)]);
+const piperidineRing = hexagonAbout(300, 322);
+const benzeneRing = hexagonAbout(300, 300);
+/** The atoms and Kekulé bonds that pasting c1c[nH+]c[nH]1, c1cc[nH+]cc1, NC(Cc1c[nH+]c[nH]1)C(=O)O and C1CC[NH2+]C1 gives (22 px bonds),
+ * `pivot` the charged N, which `pastedCation` turns the molecule about; and three drawn the same way: C1CC[NH2+]CC1, C[NH+]=C(N)N
+ * (N-methylguanidine protonated on the N that carries the methyl) and tropinone with its N protonated. */
+const cations = {
+  imidazolium: { pivot: "a2", atoms: [["a0", "C", 283.0727, 289, 0], ["a1", "C", 283.0727, 311, 0], ["a2", "N", 303.996, 317.7984, 1], ["a3", "C", 316.9273, 300, 0],
+    ["a4", "N", 303.996, 282.2016, 0]], bonds: [["b0", "a0", "a1", "double"], ["b1", "a1", "a2", "single"], ["b2", "a2", "a3", "double"], ["b3", "a3", "a4", "single"],
+    ["b4", "a0", "a4", "single"]] },
+  pyridinium: { pivot: "a3", atoms: [["a0", "C", 280.9474, 289, 0], ["a1", "C", 280.9474, 311, 0], ["a2", "C", 300, 322, 0], ["a3", "N", 319.0526, 311, 1],
+    ["a4", "C", 319.0526, 289, 0], ["a5", "C", 300, 278, 0]], bonds: [["b0", "a0", "a1", "double"], ["b1", "a1", "a2", "single"], ["b2", "a2", "a3", "double"],
+    ["b3", "a3", "a4", "single"], ["b4", "a4", "a5", "double"], ["b5", "a0", "a5", "single"]] },
+  histidinium: { pivot: "a5", atoms: [["a0", "N", 282.5906, 325.2732, 0], ["a1", "C", 282.5906, 303.2732, 0], ["a2", "C", 301.6431, 292.2732, 0],
+    ["a3", "C", 320.6957, 303.2732, 0], ["a4", "C", 322.9953, 325.1527, 0], ["a5", "N", 344.5146, 329.7268, 1], ["a6", "C", 355.5146, 310.6742, 0],
+    ["a7", "N", 340.7937, 294.325, 0], ["a8", "C", 263.538, 292.2732, 0], ["a9", "O", 263.538, 270.2732, 0], ["a10", "O", 244.4854, 303.2732, 0]],
+  bonds: [["b0", "a0", "a1", "single"], ["b1", "a1", "a2", "single"], ["b2", "a2", "a3", "single"], ["b3", "a3", "a4", "double"], ["b4", "a4", "a5", "single"],
+    ["b5", "a5", "a6", "double"], ["b6", "a6", "a7", "single"], ["b7", "a3", "a7", "single"], ["b8", "a1", "a8", "single"], ["b9", "a8", "a9", "double"],
+    ["b10", "a8", "a10", "single"]] },
+  pyrrolidinium: { pivot: "a3", atoms: [["a0", "C", 283.0727, 289, 0], ["a1", "C", 283.0727, 311, 0], ["a2", "C", 303.996, 317.7984, 0], ["a3", "N", 316.9273, 300, 1],
+    ["a4", "C", 303.996, 282.2016, 0]], bonds: [["b0", "a0", "a1", "single"], ["b1", "a1", "a2", "single"], ["b2", "a2", "a3", "single"], ["b3", "a3", "a4", "single"],
+    ["b4", "a0", "a4", "single"]] },
+  piperidinium: { pivot: "a0", atoms: piperidineRing.map(([x, y], index): Atom => [`a${index}`, index === 0 ? "N" : "C", x, y, index === 0 ? 1 : 0]),
+    bonds: piperidineRing.map((_, index): Cation["bonds"][number] => [`b${index}`, `a${index}`, `a${(index + 1) % 6}`, "single"]) },
+  methylguanidinium: { pivot: "a1", atoms: [["a0", "C", 338.1052, 300, 0], ["a1", "N", 319.0526, 289, 1], ["a2", "C", 300, 300, 0], ["a3", "N", 280.9474, 289, 0],
+    ["a4", "N", 300, 322, 0]], bonds: [["b0", "a0", "a1", "single"], ["b1", "a1", "a2", "double"], ["b2", "a2", "a3", "single"], ["b3", "a2", "a4", "single"]] },
+  tropinonium: { pivot: "n", atoms: [["c0", "C", 311.96, 290.09, 0], ["n", "N", 295.97, 299.32, 1], ["c1", "C", 276.93, 290.85, 0],
+    ["c2", "C", 262.99, 306.33, 0], ["c3", "C", 273.41, 324.37, 0], ["c4", "C", 293.79, 320.04, 0], ["c5", "C", 318.96, 306.88, 0],
+    ["c6", "C", 319.97, 285.46, 0], ["o", "O", 337.01, 275.63, 0], ["c7", "C", 300.92, 275.63, 0]], bonds: [["b0", "c0", "n", "single"], ["b1", "n", "c1", "single"],
+    ["b2", "c1", "c2", "single"], ["b3", "c2", "c3", "single"], ["b4", "c3", "c4", "single"], ["b5", "n", "c4", "single"], ["b6", "c4", "c5", "single"],
+    ["b7", "c5", "c6", "single"], ["b8", "c6", "o", "double"], ["b9", "c6", "c7", "single"], ["b10", "c1", "c7", "single"]] }
+} satisfies Record<string, Cation>;
+type CationName = keyof typeof cations;
+/** Two molecules whose labels carry no hydrogens that move and no sign they are asked about, drawn the same way: piperidine (its NH has no
+ * sign) and nitrobenzene (its =O has none; its N+ and O- have signs and no hydrogens). */
+const neutrals = {
+  piperidine: { pivot: "a0", atoms: piperidineRing.map(([x, y], index): Atom => [`a${index}`, index === 0 ? "N" : "C", x, y, 0]),
+    bonds: piperidineRing.map((_, index): Cation["bonds"][number] => [`b${index}`, `a${index}`, `a${(index + 1) % 6}`, "single"]) },
+  nitrobenzene: { pivot: "n", atoms: [["n", "N", 300, 256, 1], ["o1", "O", 280.9474, 245, 0], ["o2", "O", 319.0526, 245, -1],
+    ...benzeneRing.map(([x, y], index): Atom => [`c${index}`, "C", x, y, 0])], bonds: [["bn1", "n", "o1", "double"], ["bn2", "n", "o2", "single"], ["bnc", "n", "c0", "single"],
+    ...benzeneRing.map((_, index): Cation["bonds"][number] => [`r${index}`, `c${index}`, `c${(index + 1) % 6}`, index % 2 === 0 ? "double" : "single"])] }
+} satisfies Record<string, Cation>;
 
-  const cases = [
-    { name: "a water between two carbonyl O, 120 degrees apart", element: "O" as const, acceptors: [[120, "a"], [240, "b"]] as const, text: "OH2" },
-    { name: "a water to one O", element: "O" as const, acceptors: [[0, "a"]] as const, text: "OH2" },
-    { name: "an ammonium to an acetate O", element: "N" as const, acceptors: [[0, "a"]] as const, text: "NH4+" }
+/** A fixture as pasted, turned counter-clockwise by `degrees` about its pivot; `scale` for another style's bond length. */
+function turnedAbout({ atoms, bonds, pivot }: Cation, degrees: number, style: Style, scale: number): MoleculeObject {
+  const [, , px, py] = atoms.find(([id]) => id === pivot)!;
+  const [cos, sin] = [Math.cos(degrees * Math.PI / 180) * scale, Math.sin(degrees * Math.PI / 180) * scale];
+  return moleculeOf(atoms.map(([id, element, x, y, formalCharge]): MoleculeAtom => ({ id, element, formalCharge,
+    x: px + (x - px) * cos + (y - py) * sin, y: py - (x - px) * sin + (y - py) * cos })),
+  bonds.map(([id, fromAtomId, toAtomId, order]) => ({ id, fromAtomId, toAtomId, order })), style);
+}
+/** A cation as pasted, turned counter-clockwise by `degrees` about its charged N; `scale` for another style's bond length. */
+const pastedCation = (name: CationName, degrees: number, style: Style = documentStyle, scale = 1): MoleculeObject =>
+  turnedAbout(cations[name] as Cation, degrees, style, scale);
+
+describe("the sign of a label whose hydrogens were moved stands near its element", () => {
+  const planOfCation = (molecule: MoleculeObject, name: CationName): AtomLabelPlan =>
+    planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === (cations[name] as Cation).pivot)!;
+  /** The gap from a plan's sign to the letters of its element (the run that starts with it: "NH" where the H is beside it), in em of the
+   * label's font, between their ink boxes. */
+  const signToElement = (plan: AtomLabelPlan): number => {
+    const boxes = runInk(plan);
+    return apart(boxes.at(-1)!, boxes[plan.layout.runs.findIndex((run) => run.text.startsWith(plan.atom.element))]!) / plan.fontSizePx;
+  };
+
+  /**
+   * What the one rule asks of a sign's place, read here from the glyph ink alone (`atomLabelRunClipShapes` and the planned bond lines, none of the
+   * layout code's own helpers): whether the middle of the sign's ink is no nearer an H letter or a count digit than the element's letters (ink
+   * boxes; a mass number is not an H), how many lines (every bond's, the N's own too) and letters (every label's, the N's own beside the sign) its
+   * glyphs lie on, within 0.1 px for a letter, and the gap between its ink box and the element's, in em of the label's font.
+   */
+  function signReading(molecule: MoleculeObject, plans: readonly AtomLabelPlan[], plan: AtomLabelPlan) {
+    const ink = runInk(plan);
+    const sign = ink.at(-1)!;
+    const element = ink[plan.layout.runs.findIndex((run) => run.text.startsWith(plan.atom.element))]!;
+    const middle = { x: sign.x + sign.width / 2, y: sign.y + sign.height / 2, width: 0, height: 0 };
+    const hydrogens = ink.slice(0, -1).filter((box, index) => box !== element && plan.layout.runs[index]!.script !== "superscript");
+    const shapes = chargeSignShapesOnPage(plan);
+    const letters = plans.flatMap((other) => (other === plan ? other.layout.runs.slice(0, -1) : other.layout.runs).flatMap((run) =>
+      (atomLabelRunClipShapes([run], other.drawingStyle) ?? []).map(({ box }) => ({ x: box.x + other.anchor.x, y: box.y + other.anchor.y, width: box.width, height: box.height }))));
+    return {
+      nearerToAnH: hydrogens.some((box) => apart(middle, box) <= apart(middle, element)),
+      onLines: plannedBondStrokes(molecule).filter((stroke) => strokeShapesGap(stroke, shapes) <= 0).length,
+      onLetters: letters.filter((box) => shapes.some((shape) => apart(shape.box, box) <= 0.1)).length,
+      gap: apart(sign, element) / plan.fontSizePx
+    };
+  }
+
+  it.each(presetStyles)("puts the + of seven protonated rings and cages nearer its N than any H, on no line or letter, within 0.45 em of the N, turned by every degree: $name", ({ style, bondLength }) => {
+    // The sign of a label whose H stands left of the N or above or below it goes by one rule: of the four corners and the places straight over
+    // and under the N, each with its moves, those that touch a letter or a bond are out, then those nearer an H than the N; the nearest the N
+    // wins, and within 0.1 em of it the first in the old order. Main left such a sign up to 0.52 em from the N; the corner within 0.25 em that
+    // came next stood it over or under the H at some turns, nearer the H than the N, where a "+" reads as the H's.
+    const ions: CationName[] = ["imidazolium", "pyridinium", "histidinium", "pyrrolidinium", "piperidinium", "methylguanidinium", "tropinonium"];
+    for (const name of ions) {
+      const offences: string[] = [];
+      let moved = 0, largest = 0, largestAt = 0;
+      for (const degrees of everyDegree) {
+        const molecule = pastedCation(name, degrees, style, bondLength / 22);
+        const plans = planMoleculeAtomLabels(molecule);
+        const plan = plans.find(({ atom }) => atom.id === cations[name].pivot)!;
+        expect(plan.label, `${name} turned ${degrees}`).toMatch(/^NH2?\+$/u);
+        if (!plan.labelAnchor?.hydrogens) continue;
+        moved++;
+        const { nearerToAnH, onLines, onLetters, gap } = signReading(molecule, plans, plan);
+        if (nearerToAnH) offences.push(`${degrees}: nearer an H than the N`);
+        if (onLines > 0) offences.push(`${degrees}: on ${onLines} line(s)`);
+        if (onLetters > 0) offences.push(`${degrees}: on ${onLetters} letter(s)`);
+        if (gap > largest) [largest, largestAt] = [gap, degrees];
+      }
+      expect(offences, name).toEqual([]);
+      expect(largest, `${name}: the largest gap is at ${largestAt} degrees`).toBeLessThanOrEqual(0.45);
+      // The hydrogens stand beside or on a line of their own at about two turns of three: the rule is read at most of them.
+      expect(moved, name).toBeGreaterThan(200);
+    }
+  }, 30_000);
+
+  it("stands the + under the N, not over the H, where the ring bonds leave no room beside it: imidazolium turned by 270 degrees, histidinium by 265", () => {
+    // In the default style, which a new document has, turned by 90 and 95 degrees as the document turns a pasted molecule (the other way about
+    // from here). Main stood the + 0.52 em below the N; the corner rule stood it at the upper left corner of the N, over the H (0.20 em from the
+    // N, but nearer the H than the N): a "+" there reads as the H's. Now it stands under the N, at its lower left (0.37 em from the N).
+    for (const [name, degrees] of [["imidazolium", 270], ["histidinium", 265]] as const) {
+      const plan = planOfCation(pastedCation(name, degrees, styles[3]!.style, styles[3]!.bondLength / 22), name);
+      const em = plan.fontSizePx;
+      expect(plan.labelAnchor, name).toEqual({ side: "start", length: 1, hydrogens: "left" });
+      expect(plan.layout.runs.map(({ text }) => text), name).toEqual(["H", "N", "+"]);
+      const [h, n, sign] = runInk(plan);
+      // Just clear of the H and the N above it (0.06 em, as of any ink): under the letters, not beside them.
+      expect((sign!.y - Math.max(h!.y + h!.height, n!.y + n!.height)) / em, name).toBeGreaterThanOrEqual(0.06 - 1e-6);
+      // Under the N, within its width, and nearer the N than the H.
+      const middle = { x: sign!.x + sign!.width / 2, y: sign!.y + sign!.height / 2, width: 0, height: 0 };
+      expect(middle.x, name).toBeGreaterThan(n!.x);
+      expect(middle.x, name).toBeLessThan(n!.x + n!.width);
+      expect(apart(middle, n!), name).toBeLessThan(apart(middle, h!));
+      // Farther from the N than the 0.25 em the corner rule allowed, within the 0.45 em the rule is read to.
+      expect(signToElement(plan), name).toBeGreaterThan(0.25);
+      expect(signToElement(plan), name).toBeLessThanOrEqual(0.45);
+    }
+  });
+
+  it("stands the + over the N, not at the lower left corner under the H, where that corner is nearer the H than the N: imidazolium turned by 232 degrees in bold", () => {
+    // The corner rule put the + at the lower left corner under the H (0.105 em from the N, nearer the H than the N); now it stands straight over
+    // the N, centered on it (0.124 em from the N).
+    const plan = planOfCation(pastedCation("imidazolium", 232, styles[1]!.style, styles[1]!.bondLength / 22), "imidazolium");
+    const em = plan.fontSizePx;
+    expect(plan.labelAnchor).toEqual({ side: "start", length: 1, hydrogens: "left" });
+    const [h, n, sign] = runInk(plan);
+    expect((Math.min(h!.y, n!.y) - (sign!.y + sign!.height)) / em).toBeGreaterThanOrEqual(0.06 - 1e-6);
+    expect(sign!.x).toBeGreaterThanOrEqual(n!.x);
+    expect(sign!.x + sign!.width).toBeLessThanOrEqual(n!.x + n!.width);
+    const middle = { x: sign!.x + sign!.width / 2, y: sign!.y + sign!.height / 2, width: 0, height: 0 };
+    expect(apart(middle, n!)).toBeLessThan(apart(middle, h!));
+    expect(signToElement(plan)).toBeLessThan(0.15);
+  });
+
+  // Each sign here stood where it is listed in main's layout, and the one rule takes the same place: the label's runs, in em from the
+  // element, by cation, style, turn and the same label as drawn then. So does any label whose hydrogens were not moved clear of its
+  // bonds ("NH" beside them, "NH2+" drawn to the right too), which the rule does not read: to the thousandth of an em.
+  const kept: [CationName, string, number, string][] = [
+  ["imidazolium", "document", 0, "N(0.000,0.000) H(0.000,0.840) +(0.367,0.176)"], // below|start|down|1
+  ["imidazolium", "document", 11, "NH(-0.361,0.000) +(1.163,-0.258)"], // right|start|up|1
+  ["imidazolium", "document", 49, "NH(0.000,0.000) +(0.728,-0.258)"], // centered|start|up|1
+  ["imidazolium", "document", 131, "N(0.000,0.000) H(0.000,-0.840) +(0.367,-0.258)"], // above|start|up|1
+  ["imidazolium", "document", 194, "H(-0.361,0.000) N(0.000,0.000) +(0.441,-0.458)"], // left|start|up|1
+  ["pyridinium", "document", 0, "NH(-0.361,0.000) +(1.163,-0.258)"], // right|start|up|1
+  ["pyridinium", "document", 12, "NH(0.000,0.000) +(0.728,-0.258)"], // centered|start|up|1
+  ["pyridinium", "document", 83, "N(0.000,0.000) H(0.000,-0.840) +(0.367,-0.258)"], // above|start|up|1
+  ["pyridinium", "document", 138, "N(0.000,0.000) H(0.000,-0.840) +(-0.367,-0.258)"], // above|end|up|-1
+  ["pyrrolidinium", "document", 0, "NH(0.000,0.000) 2(0.660,0.340) +(1.050,-0.258)"], // centered|start|up|1
+  ["pyrrolidinium", "document", 22, "NH(-0.361,0.000) 2(1.103,0.340) +(1.583,-0.258)"], // right|start|up|1
+  ["pyrrolidinium", "document", 59, "N(0.000,0.000) H(0.000,-1.020) 2(0.361,-0.680) +(0.417,0.176)"], // above|start|down|1
+  ["pyrrolidinium", "document", 73, "N(0.000,0.000) H(0.000,-1.020) 2(0.361,-0.680) +(-0.367,-0.358)"], // above|end|up|-1
+  ["pyrrolidinium", "document", 131, "H(-0.761,0.000) 2(-0.361,0.340) N(0.000,0.000) +(0.441,-0.558)"], // left|start|up|1
+  ["imidazolium", "default", 0, "N(0.000,0.000) H(0.000,0.840) +(0.438,0.246)"], // below|start|down|1
+  ["imidazolium", "default", 14, "NH(-0.361,0.000) +(1.163,-0.258)"], // right|start|up|1
+  ["imidazolium", "default", 49, "NH(0.000,0.000) +(0.728,-0.258)"], // centered|start|up|1
+  ["imidazolium", "default", 128, "N(0.000,0.000) H(0.000,-0.840) +(0.367,-0.258)"], // above|start|up|1
+  ["imidazolium", "default", 197, "H(-0.361,0.000) N(0.000,0.000) +(0.441,-0.533)"], // left|start|up|1
+  ["pyridinium", "default", 0, "NH(-0.361,0.000) +(1.163,-0.258)"], // right|start|up|1
+  ["pyridinium", "default", 12, "NH(0.000,0.000) +(0.728,-0.258)"], // centered|start|up|1
+  ["pyridinium", "default", 127, "N(0.000,0.000) H(0.000,-0.840) +(-0.367,-0.283)"], // above|end|up|-1
+  ["pyrrolidinium", "default", 0, "NH(0.000,0.000) 2(0.660,0.340) +(1.050,-0.258)"], // centered|start|up|1
+  ["pyrrolidinium", "default", 22, "NH(-0.361,0.000) 2(1.103,0.340) +(1.583,-0.258)"], // right|start|up|1
+  ["pyrrolidinium", "default", 56, "N(0.000,0.000) H(0.000,-1.020) 2(0.361,-0.680) +(0.417,0.176)"], // above|start|down|1
+  ["pyrrolidinium", "default", 69, "N(0.000,0.000) H(0.000,-1.020) 2(0.361,-0.680) +(-0.367,-0.433)"], // above|end|up|-1
   ];
 
-  it.each(cases)("turns the H of $name to them at every turn, never ending fewer lines at the H than the centered label does", ({ element, acceptors, text }) => {
-    let ended = 0, endedCentered = 0, total = 0;
-    for (const degrees of everyDegree) {
-      const molecule = acceptors.reduce((drawn, [offset, id]) => withAcceptor(drawn, degrees + offset, { id, ...(element === "N" ? { atom: { formalCharge: -1 } } : {}) }), giver(element));
-      const ids = acceptors.map(([, id]) => `h${id}`);
-      const plan = planOf(molecule), main = planOf(centered(molecule)), name = `at ${degrees}`;
-      expect(plan.label, name).toBe(text);
-      // The place by the ink alone: of the five, the one where the most lines end at the H (the label stays where all of them do).
-      const lines = acceptors.map(([offset]) => degrees + offset);
-      const atH = (place: Place) => lines.filter((line) => -marginAtPlace(plan, place, [line]) >= margin - 1e-6).length;
-      expect(atH(placeOf(plan)), name).toBe(atH("centered") === lines.length ? lines.length : Math.max(...places.map(atH)));
-      const [here, was] = [linesAtH(molecule, plan, ids), linesAtH(centered(molecule), main, ids)];
-      expect(here, name).toBeGreaterThanOrEqual(was);
-      ended += here; endedCentered += was; total += ids.length;
+  it("keeps the sign of a label where main put it where the rule takes that place too, or its hydrogens were not moved", () => {
+    expect(kept.length).toBeGreaterThan(20);
+    for (const [name, styleName, degrees, runs] of kept) {
+      const { style, bondLength } = presetStyles.find(({ name: candidate }) => candidate === `the ${styleName} style`)!;
+      const plan = planOfCation(pastedCation(name, degrees, style, bondLength / 22), name);
+      const em = plan.fontSizePx;
+      expect(plan.layout.runs.map((run) => `${run.text}(${(run.x / em).toFixed(3)},${(run.y / em).toFixed(3)})`).join(" "), `${name}, ${styleName}, turned ${degrees}`).toBe(runs);
     }
-    // On main the H of a water to one O stood away from it ("H2O"), and ended no line at the H.
-    expect(ended).toBeGreaterThan(endedCentered);
-    expect(ended / total).toBeGreaterThan(acceptors.length === 1 ? 0.8 : 0.45);
   });
 
-  it("writes OH2 or H2O with the acceptor straight right or left, NH4+ with it right, and the H between N and O with it straight up or down", () => {
-    const at = (element: "O" | "N", degrees: number) => {
-      const molecule = withAcceptor(giver(element), degrees, element === "N" ? { atom: { formalCharge: -1 } } : {});
-      return { molecule, plan: planOf(molecule), ...labelInk(planOf(molecule)) };
+  // Four of the 30 signs listed in main's layout (26 are above) that the rule takes elsewhere: the label's runs as the rule draws them, then
+  // the sign's place in main's layout and now, (x, y) in em from the element, and its gap to the N's letters (between the ink boxes).
+  const changed: [CationName, string, number, string, string, string][] = [
+    // Over the N, moved left: the lower right of the N is the first place in the old order within 0.1 em of the nearest.
+    ["pyridinium", "document", 158, "H(-0.361,0.000) N(0.000,0.000) +(0.441,0.601)", "+(-0.219,-0.754), gap 0.124", "+(0.441,0.601), gap 0.202"],
+    // The place raised after the N, which main kept unmoved at half a line width from the N's bonds: the rule keeps their whole gap, one step
+    // (0.025 em) farther out.
+    ["pyridinium", "default", 80, "N(0.000,0.000) H(0.000,-0.840) +(0.392,-0.258)", "+(0.367,-0.258), gap 0.111", "+(0.392,-0.258), gap 0.136"],
+    // Over the N, moved left: without the pure move across, it is three steps farther left and one step higher.
+    ["pyridinium", "default", 161, "H(-0.361,0.000) N(0.000,0.000) +(-0.419,-0.779)", "+(-0.344,-0.754), gap 0.124", "+(-0.419,-0.779), gap 0.149"],
+    // The place raised after the N, which main could not raise far enough to clear the H's count (0.4 em), is first in the old order and
+    // within 0.1 em of the nearest: raised 0.43 em instead of lowered after the N.
+    ["pyrrolidinium", "default", 136, "H(-0.761,0.000) 2(-0.361,0.340) N(0.000,0.000) +(0.441,-0.683)", "+(0.441,0.376), gap 0.185", "+(0.441,-0.683), gap 0.193"]
+  ];
+
+  it("takes another place than main's for these four signs, by the rule", () => {
+    for (const [name, styleName, degrees, runs] of changed) {
+      const { style, bondLength } = presetStyles.find(({ name: candidate }) => candidate === `the ${styleName} style`)!;
+      const plan = planOfCation(pastedCation(name, degrees, style, bondLength / 22), name);
+      const em = plan.fontSizePx;
+      expect(plan.layout.runs.map((run) => `${run.text}(${(run.x / em).toFixed(3)},${(run.y / em).toFixed(3)})`).join(" "), `${name}, ${styleName}, turned ${degrees}`).toBe(runs);
+    }
+  });
+
+  it("places a label without a sign as it was: a pasted pyrrole's hydrogen, in every style, turned by every degree", () => {
+    // Its places in runs of degrees, as main gave them: no sign is read for it, so nothing about it changed.
+    const was: Record<string, string> = {
+      "the document style": "left 0-25, below 26-82, right 83-119, centered 120-165, right 166-202, above 203-265, left 266-359",
+      "the document style in bold": "left 0-17, below 18-90, right 91-128, centered 129-159, right 160-197, above 198-270, left 271-359",
+      "ACS 1996": "left 0-25, below 26-82, right 83-119, centered 120-165, right 166-203, above 204-264, left 265-359",
+      "the default style": "left 0-22, below 23-85, right 86-119, centered 120-165, right 166-199, above 200-268, left 269-359",
+      "the handwriting style": "left 0-8, below 9-98, right 99-123, centered 124-165, right 166-189, above 190-280, left 281-359",
+      "the RSC journal style": "left 0-22, below 23-85, right 86-119, centered 120-165, right 166-200, above 201-267, left 268-359"
     };
-    // Main wrote "H2O" with the acceptor on the right, its H away from it.
-    expect(planOf(centered(withAcceptor(giver("O"), 0))).label).toBe("H2O");
-    const right = at("O", 0);
-    expect(right.plan.label).toBe("OH2");
-    expect(["centered", "right"]).toContain(placeOf(right.plan));
-    expect(Math.min(...right.hydrogens.map(({ box }) => box.x))).toBeGreaterThan(Math.min(...right.element.map(({ box }) => box.x)));
-    expect(lineAtH(right.molecule, right.plan)).toBeGreaterThan(margin);
-    const left = at("O", 180);
-    expect(placeOf(left.plan)).toBe("left");
-    expect(Math.max(...left.hydrogens.map(({ box }) => box.x + box.width))).toBeLessThan(Math.min(...left.element.map(({ box }) => box.x)));
-    expect(lineAtH(left.molecule, left.plan)).toBeGreaterThan(margin);
-    for (const [degrees, side] of [[90, "above"], [270, "below"]] as const) {
-      const vertical = at("N", degrees);
-      expect(placeOf(vertical.plan)).toBe(side);
-      expect(vertical.plan.label).toBe("NH4+");
-      expect(lineAtH(vertical.molecule, vertical.plan)).toBeGreaterThan(margin);
-    }
-  });
-
-  it("leaves a water hydrogen-bonded to a water, which has an H to give, as it was: the label as it is drawn otherwise", () => {
-    for (const degrees of every(15)) {
-      const molecule = withAcceptor(giver("O"), degrees, { hydrogens: 2 });
-      expect(planOf(molecule).label, `at ${degrees}`).toBe(planOf(centered(molecule)).label);
-      expect(planOf(molecule).layout, `at ${degrees}`).toEqual(planOf(centered(molecule)).layout);
-    }
-  });
-
-  it("keeps the label's text and the molecule's atoms, bonds and hydrogen counts as they are", () => {
-    const molecule = withAcceptor(withAcceptor(giver("O"), 120), 240, { id: "b" });
-    const before = JSON.stringify(molecule);
-    planMoleculeAtomLabels(molecule);
-    plannedBondStrokes(molecule);
-    expect(JSON.stringify(molecule)).toBe(before);
-    expect(molecule.atoms.find((atom) => atom.id === "n")!.hydrogenCount).toBe(2);
-  });
-});
-
-// ---- A hydrogen bond that disappears: a place that leaves less than two dashes and a gap of the line is out ---------------
-
-describe("a hydrogen bond keeps its line visible", () => {
-  /**
-   * Two amides (or, with an O for the N, two acids) facing each other, level: each unit's carbonyl O is above or below its N, and the two
-   * hydrogen bonds run between the units, `stretch` bond lengths long, side by side. Turned `degrees` about the middle.
-   */
-  function dimer(donor: "N" | "O", stretch: number, degrees: number, style: Style = documentStyle): MoleculeObject {
-    const length = 22, run = stretch * length, rise = length * Math.sin(Math.PI / 3), reach = length * Math.cos(Math.PI / 6);
-    const [top, bottom] = [200 - rise, 200 + rise];
-    const hydrogens = donor === "N" ? 2 : 1;
-    const atoms: MoleculeAtom[] = [
-      { id: "o1", element: "O", x: 200, y: top, formalCharge: 0, hydrogenCount: 0 }, { id: "d1", element: donor, x: 200, y: bottom, formalCharge: 0, hydrogenCount: hydrogens, labelVisible: true },
-      { id: "c1", element: "C", x: 200 - reach, y: 200, formalCharge: 0 }, { id: "m1", element: "C", x: 200 - reach - length, y: 200, formalCharge: 0 },
-      { id: "d2", element: donor, x: 200 + run, y: top, formalCharge: 0, hydrogenCount: hydrogens, labelVisible: true }, { id: "o2", element: "O", x: 200 + run, y: bottom, formalCharge: 0, hydrogenCount: 0 },
-      { id: "c2", element: "C", x: 200 + run + reach, y: 200, formalCharge: 0 }, { id: "m2", element: "C", x: 200 + run + reach + length, y: 200, formalCharge: 0 }
-    ];
-    const [cx, cy, cos, sin] = [200 + run / 2, 200, Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
-    const turned = atoms.map((atom) => ({ ...atom, x: cx + (atom.x - cx) * cos + (atom.y - cy) * sin, y: cy - (atom.x - cx) * sin + (atom.y - cy) * cos }));
-    const bond = (id: string, fromAtomId: string, toAtomId: string, order: MoleculeObject["bonds"][number]["order"] = "single") => ({ id, fromAtomId, toAtomId, order });
-    return moleculeOf(turned, [bond("c1o1", "c1", "o1", "double"), bond("c1d1", "c1", "d1"), bond("c1m1", "c1", "m1"), bond("c2d2", "c2", "d2"),
-      bond("c2o2", "c2", "o2", "double"), bond("c2m2", "c2", "m2"), bond("h1", "d1", "o2", "hydrogen"), bond("h2", "d2", "o1", "hydrogen")], style);
-  }
-  const visibleOf = (molecule: MoleculeObject, id: string) => plannedBondStrokes(molecule).filter((line) => line.bondId === id)
-    .reduce((sum, line) => sum + Math.hypot(line.x2 - line.x1, line.y2 - line.y1), 0);
-  /** Two dashes and the gap between them, as the style draws a hydrogen bond's. */
-  const floorOf = (style: NativeDrawingStyle) => 2 * Math.max(1.5, style.bondStrokeWidthPx * 1.25) + Math.max(1, style.bondStrokeWidthPx * 0.75);
-
-  it.each([
-    { name: "an acetic acid dimer with its O...O one bond length apart", donor: "O" as const, stretch: 1, leastBefore: 0.25 },
-    { name: "an acetamide dimer with its N...O 1.5 bond lengths apart", donor: "N" as const, stretch: 1.5, leastBefore: 6.6 }
-  ])("never leaves a line of $name shorter than the centered label leaves it unless it shows two dashes and a gap, at every degree", ({ donor, stretch }) => {
-    const planOfDonor = (molecule: MoleculeObject) => planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === "d1")!;
-    let least = Number.POSITIVE_INFINITY, leastMain = Number.POSITIVE_INFINITY;
-    for (const degrees of everyDegree) {
-      const molecule = dimer(donor, stretch, degrees), main = centered(molecule), plan = planOfDonor(molecule), floor = floorOf(plan.drawingStyle);
-      expect(plan.label, `at ${degrees}`).toBe(donor === "N" ? "NH2" : "OH");
-      for (const id of ["h1", "h2"]) {
-        const [here, was] = [visibleOf(molecule, id), visibleOf(main, id)];
-        least = Math.min(least, here); leastMain = Math.min(leastMain, was);
-        // A half pixel for the planner's estimate of where the labels end the line.
-        expect(here, `${id} at ${degrees}`).toBeGreaterThanOrEqual(Math.min(floor, was) - 0.5);
+    for (const { name, style, bondLength } of presetStyles) {
+      const runs: { place: Place; from: number; to: number }[] = [];
+      for (const degrees of everyDegree) {
+        const place = placeOf(planOf(pastedPyrrole(degrees, style, bondLength / 22)));
+        if (runs.at(-1)?.place === place) runs.at(-1)!.to = degrees;
+        else runs.push({ place, from: degrees, to: degrees });
       }
+      expect(runs.map(({ place, from, to }) => `${place} ${from}-${to}`).join(", "), name).toBe(was[name]);
     }
-    expect(least).toBeGreaterThanOrEqual(Math.min(floorOf(planOfDonor(dimer(donor, stretch, 0)).drawingStyle), leastMain) - 0.5);
+  });
+
+  it("places the labels of a piperidine and a nitrobenzene that carry no sign as they were, in every style, turned by every degree", () => {
+    // Piperidine's NH has no sign: its places in runs of degrees, as main gave them. Nitrobenzene's =O has none and is a bare O whatever the turn.
+    // Its N+ and O- have signs and no hydrogens to move: the rule does not read them, so their layouts are pinned too, each as the first 12
+    // hex digits of the SHA-1 of the 360 layouts (label, anchor and runs in em), written from main.
+    const piperidineWas: Record<string, string> = {
+      "the document style": "above 0-37, left 38-145, below 146-214, right 215-251, centered 252-285, right 286-322, above 323-359",
+      "the document style in bold": "above 0-42, left 43-137, below 138-222, right 223-260, centered 261-279, right 280-317, above 318-359",
+      "ACS 1996": "above 0-36, left 37-145, below 146-214, right 215-251, centered 252-285, right 286-323, above 324-359",
+      "the default style": "above 0-40, left 41-142, below 143-217, right 218-251, centered 252-285, right 286-319, above 320-359",
+      "the handwriting style": "above 0-52, left 53-128, below 129-230, right 231-255, centered 256-285, right 286-309, above 310-359",
+      "the RSC journal style": "above 0-39, left 40-142, below 143-217, right 218-251, centered 252-285, right 286-320, above 321-359"
+    };
+    const nitroSignsWas: Record<string, { n: string; o2: string }> = {
+      "the document style": { n: "b59e71755dec", o2: "1517b6246ac5" },
+      "the document style in bold": { n: "24430a9d6983", o2: "7f1b973cebf1" },
+      "ACS 1996": { n: "837c0028690b", o2: "1293ee41a92a" },
+      "the default style": { n: "fae1914cc149", o2: "761345c1dd0a" },
+      "the handwriting style": { n: "40712d0d3170", o2: "a4fb7226761b" },
+      "the RSC journal style": { n: "ead78f1edd48", o2: "ceffc8144ea2" }
+    };
+    const layoutOf = (plan: AtomLabelPlan) => `${plan.label}|${JSON.stringify(plan.labelAnchor ?? null)}|${plan.layout.runs.map((run) =>
+      `${run.text}(${(run.x / plan.fontSizePx).toFixed(3)},${(run.y / plan.fontSizePx).toFixed(3)},${run.textAnchor})`).join(" ")}`;
+    const digest = (layouts: string[]) => createHash("sha1").update(layouts.join("\n")).digest("hex").slice(0, 12);
+    for (const { name, style, bondLength } of presetStyles) {
+      const runs: { place: Place; from: number; to: number }[] = [];
+      const nitro: Record<"n" | "o1" | "o2", string[]> = { n: [], o1: [], o2: [] };
+      for (const degrees of everyDegree) {
+        const piperidine = turnedAbout(neutrals.piperidine as Cation, degrees, style, bondLength / 22);
+        const place = placeOf(planMoleculeAtomLabels(piperidine).find(({ atom }) => atom.id === "a0")!);
+        if (runs.at(-1)?.place === place) runs.at(-1)!.to = degrees;
+        else runs.push({ place, from: degrees, to: degrees });
+        const plans = planMoleculeAtomLabels(turnedAbout(neutrals.nitrobenzene as Cation, degrees, style, bondLength / 22));
+        for (const id of ["n", "o1", "o2"] as const) nitro[id].push(layoutOf(plans.find(({ atom }) => atom.id === id)!));
+      }
+      expect(runs.map(({ place, from, to }) => `${place} ${from}-${to}`).join(", "), `piperidine, ${name}`).toBe(piperidineWas[name]);
+      expect(new Set(nitro.o1), `nitrobenzene's =O, ${name}`).toEqual(new Set(["O|null|O(0.000,0.000,middle)"]));
+      expect({ n: digest(nitro.n), o2: digest(nitro.o2) }, `nitrobenzene's N+ and O-, ${name}`).toEqual(nitroSignsWas[name]);
+    }
+  });
+
+  it("reads a sign's place only for a charged label, and only where another bond or label is near", () => {
+    // `signPlacements` counts the signs placed clear of bonds: the one a charged label's layout places, and one for each place read here.
+    const work = (molecule: MoleculeObject) => {
+      const before = { ...atomLabelPlanningWorkForTesting() };
+      planMoleculeAtomLabels(molecule);
+      const after = atomLabelPlanningWorkForTesting();
+      return { signPlacements: after.signPlacements - before.signPlacements, signBondsExamined: after.signBondsExamined - before.signBondsExamined };
+    };
+    // A neutral NH between two bonds, a charged NH2+ between them with no other bond or letter within three em: its sign is placed once, in its
+    // own layout, and none is read for the places of its hydrogens.
+    expect(work(star("N", 1, [30, 150]))).toEqual({ signPlacements: 0, signBondsExamined: 0 });
+    expect(work(star("N", 2, [30, 150], { charge: 1 }))).toEqual({ signPlacements: 1, signBondsExamined: 2 });
+    // The same two bonds with a third atom's bond and its letter near: the sign's place is read for the places that are tried.
+    const crowded = (charge: number): MoleculeObject => {
+      const alone = star("N", charge ? 2 : 1, [30, 150], { charge });
+      return { ...alone, atoms: [...alone.atoms, { id: "f1", element: "C", formalCharge: 0, x: 200, y: 214 }, { id: "f2", element: "O", formalCharge: 0, x: 212, y: 226, hydrogenCount: 0, labelVisible: true }],
+        bonds: [...alone.bonds, { id: "foreign", fromAtomId: "f1", toAtomId: "f2", order: "single" }] };
+    };
+    expect(work(crowded(0)).signPlacements).toBe(0);
+    expect(work(crowded(1)).signPlacements).toBeGreaterThan(1);
   });
 });
 
-// ---- A place also fails when the H lands on a line another bond draws, or on another atom's label --------------------------
-
-describe("the H is kept off a line another bond draws and another atom's label", () => {
-  /** Tropinone with its N protonated, as it is drawn on a page (a bridgehead N inside a cage), turned `degrees` about the N: the
-   * N's two ring bonds and its methyl leave at 120 degrees or less, and cage bonds run past the places beside it. */
-  const cage = (degrees: number, style: Style = styles[3]!.style): MoleculeObject => {
-    const atoms: [string, string, number, number, number][] = [["c0", "C", 311.96, 290.09, 0], ["n", "N", 295.97, 299.32, 1], ["c1", "C", 276.93, 290.85, 0],
-      ["c2", "C", 262.99, 306.33, 0], ["c3", "C", 273.41, 324.37, 0], ["c4", "C", 293.79, 320.04, 0], ["c5", "C", 318.96, 306.88, 0],
-      ["c6", "C", 319.97, 285.46, 0], ["o", "O", 337.01, 275.63, 0], ["c7", "C", 300.92, 275.63, 0]];
-    const bonds: [string, string, string, MoleculeObject["bonds"][number]["order"]][] = [["b0", "c0", "n", "single"], ["b1", "n", "c1", "single"],
-      ["b2", "c1", "c2", "single"], ["b3", "c2", "c3", "single"], ["b4", "c3", "c4", "single"], ["b5", "n", "c4", "single"], ["b6", "c4", "c5", "single"],
-      ["b7", "c5", "c6", "single"], ["b8", "c6", "o", "double"], ["b9", "c6", "c7", "single"], ["b10", "c1", "c7", "single"]];
+describe("a charge sign stands on no more lines and letters than the centered label's does", () => {
+  /** Tropinone with its N protonated, as it is drawn on a page, turned `degrees` about the N: its N's two ring bonds and its methyl leave at
+   * 120 degrees or less, and cage bonds run beside the places the H may take. */
+  const cage = (degrees: number, style: Style): MoleculeObject => {
+    const { atoms, bonds } = cations.tropinonium as Cation;
     const [cos, sin] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
     return moleculeOf(atoms.map(([id, element, x, y, formalCharge]): MoleculeAtom => ({ id, element, formalCharge,
       x: 295.97 + (x - 295.97) * cos - (y - 299.32) * sin, y: 299.32 + (x - 295.97) * sin + (y - 299.32) * cos })),
     bonds.map(([id, fromAtomId, toAtomId, order]) => ({ id, fromAtomId, toAtomId, order })), style);
   };
-
-  /** The H's ink (its count's included) were the label of `plan` laid out with its hydrogens at `place`, on the page. */
-  const hydrogenInkAt = (plan: AtomLabelPlan, place: Place): AtomLabelClipShape[] => {
-    const { drawingStyle } = plan;
-    const anchor = place === "centered" ? undefined
-      : { side: "start" as const, length: plan.atom.element.length, ...(place === "right" ? {} : { hydrogens: place }) };
-    return labelInk({ layout: atomLabelLayout(plan.label, drawingStyle, anchor), drawingStyle }).hydrogens
-      .map((shape) => ({ ...shape, box: { ...shape.box, x: shape.box.x + plan.anchor.x, y: shape.box.y + plan.anchor.y } }));
-  };
-  /** The lines of bonds that do not end at the atom which meet (touch) that ink. */
-  const foreignLines = (molecule: MoleculeObject, plan: AtomLabelPlan, ink: AtomLabelClipShape[], within = 0): number => {
+  /** The lines of the bonds that do not end at the N which a sign's ink lies on (an overlap), and the letters of other atoms it is within
+   * 0.1 px of, on the page. */
+  const onWhat = (molecule: MoleculeObject, plan: AtomLabelPlan, sign: AtomLabelClipShape[]) => {
     const own = new Set(molecule.bonds.filter((bond) => bond.fromAtomId === plan.atom.id || bond.toAtomId === plan.atom.id).map((bond) => bond.id));
-    // By the letters' ink boxes, as the planner reads them (a rounded corner of a glyph's ink is a tenth of a pixel from its box).
-    return plannedBondStrokes(molecule).filter((line) => !own.has(line.bondId) && ink.some((shape) => boxStrokeGap(shape.box, line) <= within)).length;
+    const lines = plannedBondStrokes(molecule).filter((stroke) => !own.has(stroke.bondId) && strokeShapesGap(stroke, sign) <= 0).length;
+    const letters = planMoleculeAtomLabels(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
+      (atomLabelRunClipShapes(other.layout.runs, other.drawingStyle) ?? []).map(({ box }) => ({ x: box.x + other.anchor.x, y: box.y + other.anchor.y, width: box.width, height: box.height })))
+      .filter((box) => sign.some((shape) => Math.hypot(Math.max(0, shape.box.x - box.x - box.width, box.x - shape.box.x - shape.box.width),
+        Math.max(0, shape.box.y - box.y - box.height, box.y - shape.box.y - shape.box.height)) <= 0.1)).length;
+    return { lines, letters };
   };
-  const bondDirections = (molecule: MoleculeObject) => molecule.bonds.flatMap((bond) => {
-    const other = bond.fromAtomId === "n" ? bond.toAtomId : bond.toAtomId === "n" ? bond.fromAtomId : undefined;
-    const [from, to] = [molecule.atoms.find((atom) => atom.id === "n")!, molecule.atoms.find((atom) => atom.id === other)];
-    return to ? [Math.atan2(-(to.y - from.y), to.x - from.x) * 180 / Math.PI] : [];
-  });
-
-  /** Another atom's letters (their ink boxes) that `ink` meets on the page: the labels of every atom but the plan's own. */
-  const foreignLetters = (molecule: MoleculeObject, plan: AtomLabelPlan, ink: AtomLabelClipShape[], within = 0): number =>
-    planMoleculeAtomLabels(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
-      (atomLabelRunClipShapes(other.layout.runs, other.drawingStyle) ?? []).map((shape) => ({ ...shape.box, x: shape.box.x + other.anchor.x, y: shape.box.y + other.anchor.y })))
-      .filter((box) => ink.some((shape) => touches(shape, { x: box.x - within, y: box.y - within, width: box.width + 2 * within, height: box.height + 2 * within }))).length;
-  /** What the H at `place` meets of other ink: the lines of other bonds and the letters of other atoms, `within` px counting as a meeting.
-   * The planner reads the bonds' whole paths and this reads the page's strokes, whose ends differ by a hundredth of a pixel, so a place is
-   * judged "no more than the centered label" with a margin of three hundredths for that: its own ink at `within`, the label's at `within + 0.03`. */
-  const meetsAt = (molecule: MoleculeObject, plan: AtomLabelPlan, place: Place, within = 0.1) => {
-    const ink = hydrogenInkAt(plan, place);
-    return { lines: foreignLines(molecule, plan, ink, within), letters: foreignLetters(molecule, plan, ink, within) };
-  };
-  const noMoreThan = (molecule: MoleculeObject, plan: AtomLabelPlan, place: Place, within = 0.1) => {
-    const [here, was] = [meetsAt(molecule, plan, place, within), meetsAt(molecule, plan, "centered", within + 0.03)];
-    return here.lines <= was.lines && here.letters <= was.letters;
+  /** What the planned sign lies on, and what the sign of the centered label (main's, the layout before the hydrogens moved, which keeps its
+   * sign off the bonds too) lies on. */
+  const signOn = (molecule: MoleculeObject) => {
+    const [plan, centeredPlan] = [molecule, centered(molecule)].map((candidate) => planMoleculeAtomLabels(candidate).find(({ atom }) => atom.id === "n")!);
+    return { plan: plan!, now: onWhat(molecule, plan!, chargeSignShapesOnPage(plan!)), centered: onWhat(molecule, plan!, chargeSignShapesOnPage(centeredPlan!)) };
   };
 
-  it("puts the H of a protonated tropinone on no more lines of other bonds or letters than the centered label has, and keeps the N's own bonds as well, turned by every degree", () => {
-    // Foreign lines and letters come first: a place whose H meets more of them than the centered label's H does is out (main drew the
-    // centered label). Three bonds 109 to 125 degrees apart leave no place free (the known limit in the README), so among the rest the
-    // atom's own bonds decide: a place level with the best of them.
-    let kept = 0, moved = 0, onLine = 0, onLineCentered = 0;
-    for (let degrees = 0; degrees < 360; degrees++) {
-      const molecule = cage(degrees);
-      const plan = planOf(molecule);
-      const name = `turned ${degrees}`;
-      expect(plan.label, name).toBe("NH+");
-      const ownMargin = (place: Place) => marginAtPlace(plan, place, bondDirections(molecule), false);
-      const chosen = placeOf(plan);
-      // The ink the planner chose is the ink of its place.
-      const drawn = labelInk(plan).hydrogens.map((shape) => ({ ...shape, box: { ...shape.box, x: shape.box.x + plan.anchor.x, y: shape.box.y + plan.anchor.y } }));
-      expect(foreignLines(molecule, plan, drawn, 0.1), name).toBe(meetsAt(molecule, plan, chosen).lines);
-      const [here, was] = [meetsAt(molecule, plan, chosen), meetsAt(molecule, plan, "centered", 0.13)];
-      expect(here.lines, name).toBeLessThanOrEqual(was.lines);
-      expect(here.letters, name).toBeLessThanOrEqual(was.letters);
-      if (here.lines > 0) onLine++;
-      if (was.lines > 0) onLineCentered++;
-      // Its own bonds: never worse than the centered label's, and level with the best place among those that are not out.
-      expect(ownMargin(chosen), name).toBeGreaterThanOrEqual(Math.min(ownMargin("centered"), margin) - 0.005);
-      const allowed = places.filter((place) => noMoreThan(molecule, plan, place));
-      expect(allowed, name).toContain(chosen);
-      // The places surely not out: judged a little more strictly than the planner, so that this one never names a place it kept out.
-      const surely = places.filter((place) => noMoreThan(molecule, plan, place, 0.13));
-      expect(ownMargin(chosen), name).toBeGreaterThanOrEqual(Math.max(...surely.map(ownMargin)) - margin / 2 - 0.005);
-      if (chosen === "centered") kept++; else moved++;
+  it.each(presetStyles)("never lies on a foreign line or letter where the centered label's sign does not, protonated tropinone turned by every degree: $name", ({ style }) => {
+    // The H to the right of the N, which no bond came near, put the sign on a cage bond at 21 to 91 of 360 turns (none in the RSC style)
+    // where the centered label's sign was clear; a place that does that is out, and the next place the tiers allow is taken, else the
+    // centered label.
+    let moved = 0;
+    for (const degrees of everyDegree) {
+      const { plan, now, centered } = signOn(cage(degrees, style));
+      expect(plan.label).toBe("NH+");
+      if (plan.labelAnchor) moved++;
+      expect(now.lines, `turned ${degrees}: lines`).toBeLessThanOrEqual(centered.lines);
+      expect(now.letters, `turned ${degrees}: letters`).toBeLessThanOrEqual(centered.letters);
     }
-    expect(onLine).toBeLessThanOrEqual(onLineCentered);
-    // The centered label has the N's own bonds at an H at every turn here, so the H moves at every one, to a place no worse for foreign ink.
-    expect(kept + moved).toBe(360);
-    expect(moved).toBeGreaterThan(300);
+    expect(moved).toBeGreaterThan(200);
   });
-
-  it("takes the place beside the cage rather than the one above or below it, at the turns where those lay on a cage bond", () => {
-    // Before this rule: "above" at 24 and 25 (on bond b10), "below" at 36 and 37 (b6), 203 and 204 (b10), "above" at 215 and 216 (b6).
-    for (const degrees of [24, 25, 36, 37, 203, 204, 215, 216]) {
-      const molecule = cage(degrees);
-      const plan = planOf(molecule);
-      const name = `turned ${degrees}`;
-      expect(["left", "right"], name).toContain(placeOf(plan));
-      expect(foreignLines(molecule, plan, hydrogenInkAt(plan, placeOf(plan))), name).toBe(0);
-      // Not a place that spares a line by keeping the atom's own bonds worse: level with the best of them.
-      const margins = places.map((place) => marginAtPlace(plan, place, bondDirections(molecule), false));
-      expect(marginAtPlace(plan, placeOf(plan), bondDirections(molecule), false), name).toBeGreaterThanOrEqual(Math.max(...margins) - margin / 2 - 0.005);
-    }
-  });
-
-  // A bond of two carbons that are not the N's, at the page x of `x` from the page y `top` to `bottom`.
-  const withLine = (molecule: MoleculeObject, x: number, top: number, bottom: number): MoleculeObject => ({ ...molecule,
-    atoms: [...molecule.atoms, { id: "f1", element: "C", formalCharge: 0, x, y: top }, { id: "f2", element: "C", formalCharge: 0, x, y: bottom }],
-    bonds: [...molecule.bonds, { id: "foreign", fromAtomId: "f1", toAtomId: "f2", order: "single" }] });
-  // An atom drawn as the letter `element` at (x, y), joined to nothing.
-  const withLetter = (molecule: MoleculeObject, element: string, x: number, y: number): MoleculeObject => ({ ...molecule,
-    atoms: [...molecule.atoms, { id: "letter", element, formalCharge: 0, x, y, hydrogenCount: 0, labelVisible: true }] });
-  const letterBoxes = (molecule: MoleculeObject) => planMoleculeAtomLabels(molecule).filter(({ atom }) => atom.id === "letter")
-    .flatMap((plan) => atomLabelInkBoxes(plan).map((box) => ({ ...box, x: box.x + plan.anchor.x, y: box.y + plan.anchor.y })));
-  const touches = (shape: AtomLabelClipShape, box: { x: number; y: number; width: number; height: number }) =>
-    shape.box.x < box.x + box.width && shape.box.x + shape.box.width > box.x && shape.box.y < box.y + box.height && shape.box.y + shape.box.height > box.y;
-
-  it("leaves a label that stands right where it is, whatever line crosses its H", () => {
-    // Two bonds to the upper and lower left: "NH" centered has its H to the right, and every bond ends at the N.
-    for (const { name, style } of styles) {
-      const alone = star("N", 1, [150, 210], { style });
-      const ink = hydrogenInkAt(planOf(alone), "centered");
-      const [left, right] = [Math.min(...ink.map(({ box }) => box.x)), Math.max(...ink.map(({ box }) => box.x + box.width))];
-      const crossed = withLine(alone, (left + right) / 2, 190, 212);
-      const plan = planOf(crossed);
-      expect(placeOf(planOf(alone)), name).toBe("centered");
-      // The line is on the H, as the setup needs...
-      expect(foreignLines(crossed, plan, hydrogenInkAt(plan, "centered")), name).toBeGreaterThan(0);
-      // ...and the label does not move for it: nothing else is looked at before the label has failed.
-      expect(plan.labelAnchor, name).toBeUndefined();
-      expect(plan.layout, name).toEqual(planOf(alone).layout);
-    }
-  });
-
-  it("takes the other place where a line stands on the first and not on the centered label's H, at every style", () => {
-    // Bonds to the right and the left: the H cannot stand beside the N, so it goes below it, and above where a line crosses that. The
-    // centered label is the reference now: a line on its H too leaves the first place as good as the label was.
-    for (const { name, style } of styles) {
-      const alone = star("N", 1, [0, 180], { style });
-      const first = placeOf(planOf(alone));
-      expect(["below", "above"], name).toContain(first);
-      const ink = hydrogenInkAt(planOf(alone), first);
-      const [left, right] = [Math.min(...ink.map(({ box }) => box.x)), Math.max(...ink.map(({ box }) => box.x + box.width))];
-      const wanted = first === "below" ? 210 : 190, other = first === "below" ? "above" : "below";
-      // A line down the first place's H and not on the centered one's: the quarter of its width from its left edge on, whichever.
-      const x = [0.25, 0.5, 0.75].map((share) => left + (right - left) * share).find((candidate) => {
-        const crossed = withLine(alone, candidate, wanted - 8, wanted + 30), plan = planOf(crossed);
-        return meetsAt(crossed, plan, first).lines > 0 && meetsAt(crossed, plan, "centered").lines === 0;
-      });
-      expect(x, `${name}: a line on the ${first} H and not on the centered one`).toBeDefined();
-      const crossed = withLine(alone, x!, wanted - 8, wanted + 30);
-      const plan = planOf(crossed);
-      expect(placeOf(plan), name).toBe(other);
-      expect(foreignLines(crossed, plan, hydrogenInkAt(plan, other)), name).toBe(0);
-      expect(ordinaryMargin(crossed, plan), name).toBeGreaterThanOrEqual(margin - 0.002);
-    }
-  });
-
-  it("keeps the first place where a line stands on the centered label's H as well", () => {
-    // Bonds to the right and the left, and a line that crosses the centered H and the first place alike (the bold style puts them side
-    // by side): the first place meets no more than the label did, so it stays what the tiers give.
-    const alone = star("N", 1, [0, 180]);
-    const first = placeOf(planOf(alone));
-    const centeredInk = hydrogenInkAt(planOf(alone), "centered"), firstInk = hydrogenInkAt(planOf(alone), first);
-    const lowest = Math.max(...firstInk.map(({ box }) => box.x)), highest = Math.min(...centeredInk.map(({ box }) => box.x + box.width));
-    // Both inks are 6 px or more wide and stand over each other from the middle of the first place to the centered one's right edge.
-    const x = (Math.max(lowest, Math.min(...centeredInk.map(({ box }) => box.x))) + highest) / 2;
-    const crossed = withLine(alone, x, first === "below" ? 200 : 170, first === "below" ? 230 : 205);
-    const plan = planOf(crossed);
-    const [onFirst, onCentered] = [meetsAt(crossed, plan, first), meetsAt(crossed, plan, "centered")];
-    expect(onCentered.lines).toBeGreaterThan(0);
-    expect(onFirst.lines).toBeLessThanOrEqual(onCentered.lines);
-    expect(placeOf(plan)).toBe(first);
-  });
-
-  it("keeps the H off another atom's label as it does off another bond's line", () => {
-    for (const { name, style } of styles) {
-      const alone = star("N", 1, [0, 180], { style });
-      const first = placeOf(planOf(alone));
-      const lowest = hydrogenInkAt(planOf(alone), first);
-      // An S drawn on the middle of the H's first place.
-      const x = lowest.reduce((sum, { box }) => sum + box.x + box.width / 2, 0) / lowest.length;
-      const y = lowest.reduce((sum, { box }) => sum + box.y + box.height / 2, 0) / lowest.length;
-      const crowded = withLetter(alone, "S", x, y + 3);
-      const plan = planOf(crowded);
-      const meets = (place: Place) => hydrogenInkAt(plan, place).some((shape) => letterBoxes(crowded).some((box) => touches(shape, box)));
-      expect(meets(first), `${name}: ${first}`).toBe(true);
-      expect(meets(placeOf(plan)), name).toBe(false);
-      expect(placeOf(plan), name).not.toBe(first);
-      expect(ordinaryMargin(crowded, plan), name).toBeGreaterThanOrEqual(margin - 0.002);
-    }
-  });
-
-  /** The pasted `C1CC2CCC1N2` (7-azanorbornane), or with `oxygen` the pasted `O1CC2CCC1N2` (its bridging atom's neighbor an O), turned
-   * `degrees` about its N, in `style`. The N stands in the cage: cage bonds run past the places beside it, and the O's letter is near. */
-  function norbornane(degrees: number, oxygen: boolean, style: Style): MoleculeObject {
-    const points: [string, string, number, number][] = [["a0", oxygen ? "O" : "C", 316.683, 281.179], ["a1", "C", 297.566, 274.968], ["a2", "C", 283.317, 298.72],
-      ["a3", "C", 283.317, 318.821], ["a4", "C", 302.434, 325.032], ["a5", "C", 314.249, 308.771], ["n", "N", 302.434, 292.509]];
-    const [cos, sin] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
-    const bonds: [string, string, string][] = [["b0", "a0", "a1"], ["b1", "a1", "a2"], ["b2", "a2", "a3"], ["b3", "a3", "a4"], ["b4", "a4", "a5"],
-      ["b5", "a0", "a5"], ["b6", "a5", "n"], ["b7", "a2", "n"]];
-    return moleculeOf(points.map(([id, element, x, y]): MoleculeAtom => ({ id, element, formalCharge: 0,
-      x: 302.434 + (x - 302.434) * cos - (y - 292.509) * sin, y: 292.509 + (x - 302.434) * sin + (y - 292.509) * cos })),
-    bonds.map(([id, fromAtomId, toAtomId]) => ({ id, fromAtomId, toAtomId, order: "single" as const })), style);
-  }
 
   it.each([
-    { name: "a pasted 7-azanorbornane", oxygen: false }, { name: "its 7-oxa neighbor, the N beside the letter of an O", oxygen: true }
-  ])("never puts the H of $name on more lines of other bonds or letters of other atoms than the centered label has, turned by every degree", ({ oxygen }) => {
-    // Main drew the centered label, whose H met no line at any turn; the first rule moved the H onto a cage bond at 314 of the 360 turns
-    // of the 7-azanorbornane (and onto the O at 160 of the oxa's). Foreign ink comes first now: a place that meets more of it than the
-    // centered label is out, and among the rest the atom's own bonds decide, as they did.
-    for (const { style } of [styles[0]!, styles[3]!]) {
-      let kept = 0, moved = 0, centeredOnLines = 0, centeredOnLetters = 0, onLines = 0, onLetters = 0;
-      for (let degrees = 0; degrees < 360; degrees++) {
-        const molecule = norbornane(degrees, oxygen, style);
-        const plan = planOf(molecule);
-        const name = `turned ${degrees}`;
-        expect(plan.label, name).toBe("NH");
-        const [here, was] = [meetsAt(molecule, plan, placeOf(plan)), meetsAt(molecule, plan, "centered", 0.13)];
-        expect(here.lines, name).toBeLessThanOrEqual(was.lines);
-        expect(here.letters, name).toBeLessThanOrEqual(was.letters);
-        onLines += here.lines > 0 ? 1 : 0; onLetters += here.letters > 0 ? 1 : 0;
-        centeredOnLines += was.lines > 0 ? 1 : 0; centeredOnLetters += was.letters > 0 ? 1 : 0;
-        // The N's own bonds are no worse than they were: ended at the element, or as far from the H as the centered label has them.
-        const directions = bondDirections(molecule);
-        expect(marginAtPlace(plan, placeOf(plan), directions), name)
-          .toBeGreaterThanOrEqual(Math.min(marginAtPlace(plan, "centered", directions), margin) - 0.005);
-        if (placeOf(plan) === "centered") kept++; else moved++;
-      }
-      expect(onLines).toBeLessThanOrEqual(centeredOnLines);
-      expect(onLetters).toBeLessThanOrEqual(centeredOnLetters);
-      // Mostly the centered label, as no place is clear of the cage; moved where one is.
-      expect(kept).toBeGreaterThan(150);
-      expect(moved).toBeGreaterThan(100);
-    }
+    { name: "ACS 1996", degrees: 90, place: "centered" }, { name: "the handwriting style", degrees: 90, place: "centered" },
+    { name: "the document style", degrees: 90, place: "centered" }, { name: "the default style", degrees: 90, place: "centered" },
+    { name: "the document style", degrees: 0, place: "left" }, { name: "the document style", degrees: 62, place: "centered" },
+    { name: "the document style", degrees: 84, place: "below" }, { name: "the document style", degrees: 100, place: "above" },
+    // Where the sign beside the H is clear of every line, the H stays there.
+    { name: "the handwriting style", degrees: 62, place: "right" }
+  ])("takes the next place, or the centered label, where the H beside the N put the sign on a cage bond: $name, turned by $degrees degrees", ({ name, degrees, place }) => {
+    const { style } = presetStyles.find((candidate) => candidate.name === name)!;
+    const { plan, now, centered: centeredSign } = signOn(cage(degrees, style));
+    // The H to the right put the sign on a ring bond (b7, b9 and b10, or b10) where the centered label's sign was on none.
+    expect(centeredSign).toEqual({ lines: 0, letters: 0 });
+    expect(placeOf(plan)).toBe(place);
+    expect(now).toEqual({ lines: 0, letters: 0 });
   });
 
-  it("keeps the H of the oxa's N off the O's letter at the turns where the first rule drew it there", () => {
-    // 134 to 161 degrees: the first rule put the H below the N, on a cage bond and on the O's letter (the H on the O of the
-    // finding: O1CC2CCC1N2). The centered label met neither there, nor does the place taken now.
-    for (const degrees of [134, 140, 150, 158]) {
-      const molecule = norbornane(degrees, true, documentStyle);
-      const plan = planOf(molecule);
-      expect(meetsAt(molecule, plan, placeOf(plan), 0), `turned ${degrees}`).toEqual({ lines: 0, letters: 0 });
-      expect(meetsAt(molecule, plan, "below", 0).letters, `turned ${degrees}`).toBeGreaterThan(0);
-      expect(placeOf(plan), `turned ${degrees}`).not.toBe("below");
-    }
-  });
-
-  it("reads other bonds at the style's plain line width, not a depth cue's", () => {
-    // The Spin 3D overlay's bonds carry a depth cue (`display.depthWeight`) the flattened page's carry too once it is committed; the
-    // cue makes the drawn line wider or thinner. The H is judged against the line as the style draws it, so the overlay and the page
-    // choose alike: the same molecule with its bonds cued as near or as far chooses the same place at every turn.
-    const cued = (molecule: MoleculeObject, depthWeight: number): MoleculeObject =>
-      ({ ...molecule, bonds: molecule.bonds.map((bond) => ({ ...bond, display: { ...bond.display, depthWeight } })) });
-    let differed = 0;
-    for (const degrees of everyDegree) {
-      const molecule = norbornane(degrees, false, styles[0]!.style);
-      const plain = placeOf(planOf(molecule));
-      for (const depthWeight of [0, 0.5, 1]) {
-        if (placeOf(planOf(cued(molecule, depthWeight))) !== plain) differed++;
-      }
-    }
-    expect(differed).toBe(0);
+  it("leaves the H to the right where the sign lies on no line there: the cage turned by 90 degrees without the bond b10 the sign lay on", () => {
+    // Turned by 90 degrees (ACS 1996) the H to the right is the place the tiers take, and the sign lies on b10 there, so the place is out
+    // for the sign alone and the centered label is drawn. The same cage without b10 leaves the H to the right.
+    const molecule = cage(90, styles[2]!.style);
+    expect(signOn(molecule).plan.labelAnchor).toBeUndefined();
+    const without: MoleculeObject = { ...molecule, bonds: molecule.bonds.filter((bond) => bond.id !== "b10") };
+    const plan = planMoleculeAtomLabels(without).find(({ atom }) => atom.id === "n")!;
+    expect(placeOf(plan)).toBe("right");
+    expect(onWhat(without, plan, chargeSignShapesOnPage(plan))).toEqual({ lines: 0, letters: 0 });
   });
 });

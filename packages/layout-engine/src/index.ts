@@ -12648,6 +12648,20 @@ function moleculeSignBondDirections(
  * ink inside a band counting by how deep it reaches), then the one farthest from the nearest other label's ink,
  * the earlier place and the smaller move on a tie. The bond the sign still meets is then clipped past it
  * (`labelEndpointClearance`).
+ *
+ * `hydrogens`, set only for an element whose hydrogens were moved clear of its bonds (`hydrogenSideChargeRun`: their
+ * letters and count), has the sign go by one rule before any of the above, which is kept for where the rule finds no place:
+ * (1) the candidates are the four places above, each at the least move that clears the bonds (every band, the hydrogens'
+ * ink among them), allowed the rise or drop that takes it clear of the letters' top or bottom by the other labels' gap (at
+ * most 0.1 em past the usual 0.4), and two more, straight over and straight under the element's letters, centered on them
+ * (`signPlaceOverOrUnderLetters`). Each of the two more is taken at the first move, in that function's order, that clears the
+ * bonds and keeps 0.06 em from the other labels' ink: no move, then a drop or rise away from the letters (up to 0.4 em) and
+ * the same with a move across (up to 0.2 em, to either side) together with it, each in steps of 0.025 em; (2) a candidate that
+ * does not keep every band's gap, or comes within 0.06 em of another label's ink, or touches the letters, is dropped; (3) of
+ * the rest, one whose ink's middle is not nearer the element's letters' ink box than every hydrogen letter's and count
+ * digit's ink box is dropped, so a "+" never reads as an H's; (4) the one nearest the letters (the gap between the ink boxes)
+ * is taken, and of those within 0.1 em of the nearest gap the first in the order above, the two more last
+ * (`HYDROGEN_SIDE_SIGN_EQUAL_EM`).
  */
 function elementChargeRunClearOfBonds(
   ordinary: AtomLabelLayoutRun,
@@ -12655,7 +12669,8 @@ function elementChargeRunClearOfBonds(
   bonds: readonly AtomLabelBondDirection[] | undefined,
   neighbourInk: readonly LayoutBounds[] = [],
   /** The label's other runs, its letters, which clip the bonds at its atom. */
-  bodyRuns: readonly AtomLabelLayoutRun[] = []
+  bodyRuns: readonly AtomLabelLayoutRun[] = [],
+  hydrogens?: readonly AtomLabelLayoutRun[]
 ): AtomLabelLayoutRun {
   if (!bonds?.length && !neighbourInk.length) return ordinary;
   atomLabelPlanningWork.signPlacements++;
@@ -12804,6 +12819,75 @@ function elementChargeRunClearOfBonds(
     }
     return undefined;
   };
+  // The sign of an element whose hydrogens were moved (`hydrogens`) goes by the one rule of this function's comment, ahead of the
+  // places below, which a sign that no candidate of it survives is left to.
+  const besideElement = (): AtomLabelLayoutRun | undefined => {
+    const letterShapes = hydrogens ? lettersOf() : [];
+    if (!hydrogens || !letterShapes.length) return undefined;
+    const letterBox = enclosingBounds(letterShapes.map((shape) => shape.box));
+    // Each hydrogen letter's and count digit's ink box (a run's own where its glyphs are not known).
+    const hydrogenShapes = signLabelLetterShapes(hydrogens, drawingStyle);
+    const hydrogenBoxes = hydrogenShapes.length ? hydrogenShapes.map(({ box }) => box)
+      : hydrogens.map((run) => atomLabelSingleRunInkBox(run, drawingStyle) ?? atomLabelRunLayoutBox(run, drawingStyle));
+    interface Candidate { run: AtomLabelLayoutRun; gap: number }
+    const candidates: Candidate[] = [];
+    // A candidate, its sign's ink `base` moved with it from `from`: kept where it is clear of the letters and nearer them than
+    // every hydrogen letter and count digit, from the middle of its ink.
+    const offer = (run: AtomLabelLayoutRun, from: AtomLabelLayoutRun, base: LayoutBounds) => {
+      const ink = { ...base, x: base.x + run.x - from.x, y: base.y + run.y - from.y };
+      const gap = layoutBoundsDistance(letterBox, ink);
+      if (!(gap > 0)) return;
+      const middle = { x: ink.x + ink.width / 2, y: ink.y + ink.height / 2, width: 0, height: 0 };
+      const toElement = layoutBoundsDistance(middle, letterBox);
+      if (hydrogenBoxes.some((box) => !(toElement < layoutBoundsDistance(middle, box)))) return;
+      candidates.push({ run, gap });
+    };
+    for (const place of [places[0]!, places[2]!, places[1]!, places[3]!]) {
+      const away = place.place >= 2 ? 1 : -1;
+      const outward = place.place % 2 === 1 ? -1 : 1;
+      const ink = place.bondInkOf();
+      // The move away from the middle line that puts the sign's ink wholly above or below the letters' by the other labels' gap.
+      const toLetters = away < 0 ? ink.y + ink.height - (letterBox.y - neighbourGap) : letterBox.y + letterBox.height + neighbourGap - ink.y;
+      const limit = Math.min(awaySteps + 4, Math.max(awaySteps, Math.ceil(toLetters / step - 1e-9)));
+      let dx = 0;
+      let dy = 0;
+      const margin = marginAt(place, 0, 0);
+      if (margin < 0) {
+        let cleared = false;
+        for (let k = Math.max(1, Math.ceil(-margin / step - 1e-9)); !cleared && k <= limit; k++) {
+          const length = k * step;
+          const tries: (readonly [number, number])[] = k <= moveSteps
+            ? [[0, away * length], [outward * length, 0], [outward * length * Math.SQRT1_2, away * length * Math.SQRT1_2]]
+            : [[0, away * length]];
+          for (const [tryX, tryY] of tries) {
+            if (marginAt(place, tryX, tryY) < 0) continue;
+            dx = tryX;
+            dy = tryY;
+            cleared = true;
+            break;
+          }
+        }
+        if (!cleared) continue;
+      }
+      if (!neighbourInk.every((other) => layoutBoundsGap(other, place.inkOf(), dx, dy) >= neighbourGap)) continue;
+      offer(moved(place, dx, dy), place.run, ink);
+    }
+    // Straight over and straight under the letters, the last in the order.
+    if (bonds?.length) {
+      for (const side of [-1, 1] as const) {
+        const run = signPlaceOverOrUnderLetters(ordinary, places[0]!.bondInkOf(), lettersOf(), bonds, lettersOf, neighbourInk,
+          neighbourGap, drawingStyle, { step, moveSteps, awaySteps }, side);
+        if (run) offer(run, ordinary, places[0]!.bondInkOf());
+      }
+    }
+    // The nearest to the letters; of those about as near (within `HYDROGEN_SIDE_SIGN_EQUAL_EM`), the first in the order.
+    const nearest = Math.min(...candidates.map(({ gap }) => gap));
+    return candidates.find(({ gap }) => gap - nearest < HYDROGEN_SIDE_SIGN_EQUAL_EM * drawingStyle.atomLabelFontSizePx)?.run;
+  };
+  if (hydrogens) {
+    const beside = besideElement();
+    if (beside) return beside;
+  }
   // Beside the symbol (#655 b r27): the raised place after it, unmoved, is kept wherever its ink clears each of its own
   // atom's bonds by half a line width (`atomLabelBondMinimumGapPx`, the least gap a bond end keeps from the letters)
   // and every other atom's bond by its whole gap, and keeps 0.06 em from the other labels' ink. The owner's
@@ -12892,7 +12976,8 @@ function elementChargeRunClearOfBonds(
 
 /**
  * A sign's place centred over its label's letters (then under them), for `elementChargeRunClearOfBonds` where none of
- * its four places beside the letters clears the bonds: `ink` is the sign's glyph ink at its ordinary place, which the
+ * its four places beside the letters clears the bonds, and, one side at a time (`onlySide`), as two candidates of the sign
+ * of an element whose hydrogens were moved: `ink` is the sign's glyph ink at its ordinary place, which the
  * place moves; its ink keeps the sign's own gap from the letters (`ATOM_LABEL_CHARGE_SIGN_INK_GAP_EM`, as after them).
  * Each place may move away from the letters by up to `awaySteps` steps, or across by up to `moveSteps`, and is taken at
  * the least move whose ink keeps every bond band's gap (`signBondBands`, read over these places' reach) and 0.06 em
@@ -12900,6 +12985,12 @@ function elementChargeRunClearOfBonds(
  * bonds whose ink does not touch any other label's ink (#655 b r18: in r17 the first move clear of the bonds was kept
  * even where it overlapped another label). Undefined where none is, or the letters' ink is unknown: the least-bad
  * place (`elementChargeRunClearOfBonds`), which keeps off the other labels first, is taken instead.
+ *
+ * `onlySide` (-1 over, 1 under) tries that side alone, and:
+ * - takes only a move that is also 0.06 em from the other labels' ink, never one that merely does not touch it;
+ * - tries a move across together with each move away, not across alone: at each of the `awaySteps` lengths away, the move
+ *   straight away first, then the same with each move across of 1 to `moveSteps` steps, the farthest to the left first and
+ *   the farthest to the right last (so across and away may be as large as `moveSteps` and `awaySteps` steps at once).
  */
 function signPlaceOverOrUnderLetters(
   ordinary: AtomLabelLayoutRun,
@@ -12910,13 +13001,14 @@ function signPlaceOverOrUnderLetters(
   neighbourInk: readonly LayoutBounds[],
   neighbourGap: number,
   drawingStyle: NativeDrawingStyle,
-  moves: { step: number; moveSteps: number; awaySteps: number }
+  moves: { step: number; moveSteps: number; awaySteps: number },
+  onlySide?: -1 | 1
 ): AtomLabelLayoutRun | undefined {
   if (!letters.length) return undefined;
   const letterBox = enclosingBounds(letters.map((shape) => shape.box));
   const gap = ATOM_LABEL_CHARGE_SIGN_INK_GAP_EM[atomLabelChargeSignOf(ordinary.text)] * drawingStyle.atomLabelFontSizePx;
   const dx = letterBox.x + letterBox.width / 2 - (ink.x + ink.width / 2);
-  const sides = [-1, 1].map((side) => ({
+  const sides = [-1, 1].filter((side) => onlySide === undefined || side === onlySide).map((side) => ({
     side,
     dx,
     dy: side < 0 ? letterBox.y - gap - (ink.y + ink.height) : letterBox.y + letterBox.height + gap - ink.y
@@ -12933,14 +13025,25 @@ function signPlaceOverOrUnderLetters(
     if (apart > 0 && apart >= band.gap) return true;
     return boxSignBondBandDistance(ink.x + moveX, ink.y + moveY, ink.width, ink.height, band) - band.gap >= 0;
   });
+  // The moves, [across, away], tried at `k` steps away from the letters on `side`, in order.
+  const triesAt = (side: number, k: number): (readonly [number, number])[] => {
+    const length = k * moves.step;
+    if (k === 0) return [[0, 0]];
+    if (onlySide === undefined) {
+      return k <= moves.moveSteps ? [[0, side * length], [length, 0], [-length, 0]] : [[0, side * length]];
+    }
+    // `onlySide`: straight away, then each move across (farthest left to farthest right, none at 0) together with the move away.
+    const tries: (readonly [number, number])[] = [[0, side * length]];
+    for (let acrossSteps = -moves.moveSteps; acrossSteps <= moves.moveSteps; acrossSteps++) {
+      if (acrossSteps !== 0) tries.push([acrossSteps * moves.step, side * length]);
+    }
+    return tries;
+  };
   // Clear of the bonds and off every other label's ink, though nearer one than its gap.
   let offLabels: AtomLabelLayoutRun | undefined;
   for (const { side, dx: placeX, dy: placeY } of sides) {
     for (let k = 0; k <= moves.awaySteps; k++) {
-      const length = k * moves.step;
-      const tries: (readonly [number, number])[] = k === 0 ? [[0, 0]]
-        : k <= moves.moveSteps ? [[0, side * length], [length, 0], [-length, 0]] : [[0, side * length]];
-      for (const [tryX, tryY] of tries) {
+      for (const [tryX, tryY] of triesAt(side, k)) {
         const moveX = placeX + tryX;
         const moveY = placeY + tryY;
         if (!clear(moveX, moveY)) continue;
@@ -12948,7 +13051,7 @@ function signPlaceOverOrUnderLetters(
         for (const other of neighbourInk) nearest = Math.min(nearest, layoutBoundsGap(other, ink, moveX, moveY));
         const run = { ...ordinary, x: ordinary.x + moveX, y: ordinary.y + moveY };
         if (nearest >= neighbourGap) return run;
-        if (nearest > 0) offLabels ??= run;
+        if (nearest > 0 && onlySide === undefined) offLabels ??= run;
       }
     }
   }
@@ -13271,10 +13374,17 @@ function stackedHydrogenRuns(countRun: AtomLabelRun | undefined, side: "below" |
   ];
 }
 
+/** How much nearer, in em of the label's font, to the element's letters (the gap between the ink boxes) one place of the sign of an
+ * element whose hydrogens were moved must be than another to be taken ahead of it; places within it of the nearest count as equally
+ * near (`elementChargeRunClearOfBonds`'s `hydrogens`). */
+const HYDROGEN_SIDE_SIGN_EQUAL_EM = 0.1;
+
 /**
  * The place of an element's charge sign where its hydrogens are written clear of its bonds (`AtomLabelAnchor.hydrogens`):
  * the bare element's (`elementChargeRunClearOfBonds`), with the ink of the label's other runs (`runs`: hydrogens, their
- * count, a mass number) kept off as a bond passing there would be, 0.06 em away.
+ * count, a mass number) kept off as a bond passing there would be, 0.06 em away. It goes by the one rule for such a label
+ * (`elementChargeRunClearOfBonds`'s `hydrogens`: the hydrogen letters and count digits among `runs`, which are neither the
+ * element's letters nor a mass number): the place nearest the element's letters that is clear and nearer them than any hydrogen.
  */
 function hydrogenSideChargeRun(
   ordinary: AtomLabelLayoutRun,
@@ -13290,7 +13400,7 @@ function hydrogenSideChargeRun(
     gapPx: drawingStyle.atomLabelFontSizePx * 0.06, passing: true
   }));
   return elementChargeRunClearOfBonds(ordinary, drawingStyle, [...bonds, ...inkBands], neighbourInk,
-    runs.filter((run) => run.text === element));
+    runs.filter((run) => run.text === element), runs.filter((run) => run.text !== element && run.script !== "superscript"));
 }
 
 function atomLabelScriptOffsetY(script: AtomLabelScript, drawingStyle: NativeDrawingStyle): number {
@@ -13839,10 +13949,11 @@ export function atomDisplayLabelPlacement(
   // Among two or more bonds, the hydrogens go where no bond ends at them. A hydrogen bond from an atom that has an
   // ordinary bond too is read by its own rule (`hydrogenBondSideAnchor`): the H points to the atom it is bonded to.
   const foreignAtoms = foreignInk ? atoms : undefined;
+  const sign = chargeLabelSuffix(labelCharge);
   const anchor = partners.length > 0 && (chemicalNeighbors.length > 0 || donatesToAcceptor)
-    ? hydrogenBondSideAnchor(atom, symbol, implicitHydrogens, chemicalNeighbors, partners, originAnchor, drawingStyle, atoms, resolution, foreignAtoms)
+    ? hydrogenBondSideAnchor(atom, symbol, implicitHydrogens, chemicalNeighbors, partners, originAnchor, drawingStyle, atoms, resolution, foreignAtoms, sign)
     : sideNeighbors.length > 1
-      ? hydrogenSideAnchor(atom, symbol, implicitHydrogens, sideNeighbors, originAnchor, drawingStyle, resolution, foreignAtoms)
+      ? hydrogenSideAnchor(atom, symbol, implicitHydrogens, sideNeighbors, originAnchor, drawingStyle, resolution, foreignAtoms, undefined, sign)
       : originAnchor;
   return {
     label: hydrogenBeforeElement
@@ -14132,6 +14243,10 @@ const HYDROGEN_SIDE_MARGIN_EM = 0.1;
  * places are ranked by the atom's own bonds first (a place that passes, then those level with the best that does not),
  * then by the fewest letters on it, then by the tiers above. A place that was clear of both stays as it was.
  *
+ * The same holds for a charged label's sign (`charge`, its text): its ink at a place, where the label lays it out there
+ * (`hydrogenSideSignInk`), is read as the hydrogens' are, and a place that leaves it on more of those lines or letters than the
+ * centered label's sign is out, whatever it spares the hydrogens. Read only for a charged label, and only where such ink is near.
+ *
  * "Near" is read from the ink, where the label's own clipping would end each bond (`hydrogenSideMarginEm`), at each line
  * the bond draws, so it holds for every element, count and font without a table of angles; for one single bond to "NH" in
  * regular Arial it is near within about 100 degrees of the H of the centered label, about 65 of the H beside the N, and
@@ -14153,7 +14268,9 @@ function hydrogenSideAnchor(
   foreignAtoms?: readonly MoleculeAtom[],
   /** A place the caller rules out for a reason of its own (a hydrogen bond's line left too short), by its index in
    * `[unmoved, after, before, below, above]`; unset, none is. */
-  keep?: (index: number) => boolean
+  keep?: (index: number) => boolean,
+  /** The text of the label's charge sign ("+", "2-"), where it has one; the sign's place is then read for foreign ink too. */
+  charge?: string
 ): AtomLabelAnchor | undefined {
   if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic"
     || hydrogenCountElement(atom) === "H") return unmoved;
@@ -14195,7 +14312,7 @@ function hydrogenSideAnchor(
     else take(3);
     return best;
   };
-  const foreignOut = hydrogenSideForeignOut(hydrogenSideMeets(atom, places, measure, drawingStyle, resolution, foreignAtoms));
+  const foreignOut = hydrogenSideForeignOut(hydrogenSideMeets(atom, places, measure, drawingStyle, resolution, foreignAtoms, charge));
   return places[Math.max(0, pickHydrogenPlace(choose, (index) => !foreignOut(index) && (keep?.(index) ?? true)))];
 }
 
@@ -14231,11 +14348,13 @@ function hydrogenBondSideAnchor(
   drawingStyle: NativeDrawingStyle,
   atoms: readonly MoleculeAtom[],
   resolution: NativeBondOrderResolution,
-  foreignAtoms?: readonly MoleculeAtom[]
+  foreignAtoms?: readonly MoleculeAtom[],
+  /** The text of the label's charge sign (`hydrogenSideAnchor`'s `charge`). */
+  charge?: string
 ): AtomLabelAnchor | undefined {
   const acceptors = partners.filter((partner) => !hydrogenBondEndGives(partner, drawingStyle, atoms, resolution));
   const ordinaryOnly = (keep?: (index: number) => boolean) => ordinary.length > 1
-    ? hydrogenSideAnchor(atom, symbol, hydrogens, ordinary, unmoved, drawingStyle, resolution, foreignAtoms, keep) : unmoved;
+    ? hydrogenSideAnchor(atom, symbol, hydrogens, ordinary, unmoved, drawingStyle, resolution, foreignAtoms, keep, charge) : unmoved;
   if (acceptors.length === 0) return ordinaryOnly();
   if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic"
     || hydrogenCountElement(atom) === "H") return unmoved;
@@ -14262,7 +14381,7 @@ function hydrogenBondSideAnchor(
   // clearest; the earlier of two equal.
   const choose = (allowed: (index: number) => boolean) => indices.reduce((best, index) => allowed(index) && passes(index) && (best < 0
     || atHydrogen(index) > atHydrogen(best) || (atHydrogen(index) === atHydrogen(best) && leastClear(index) > leastClear(best))) ? index : best, -1);
-  const foreignOut = hydrogenSideForeignOut(hydrogenSideMeets(atom, places, measure, drawingStyle, resolution, foreignAtoms));
+  const foreignOut = hydrogenSideForeignOut(hydrogenSideMeets(atom, places, measure, drawingStyle, resolution, foreignAtoms, charge));
   // How much of its worst line a place leaves visible between this atom's label and its partner's.
   const farReaches: number[] = [];
   const visibles: number[] = [];
@@ -14391,6 +14510,7 @@ function hydrogenSideMeasure(atom: MoleculeAtom, symbol: string, hydrogens: stri
   const inkOf = (anchor: AtomLabelAnchor | undefined) => hydrogenSideInk(label, symbol, anchor, drawingStyle, styleKey);
   return {
     gap,
+    label,
     inkOf,
     marginOf: (anchor: AtomLabelAnchor | undefined, bonds: readonly HydrogenSideBond[]) =>
       hydrogenSideMarginEm(inkOf(anchor), bonds, atom.labelOffset, halfWidth, gap, drawingStyle.atomLabelFontSizePx),
@@ -14408,8 +14528,9 @@ function hydrogenSideMeasure(atom: MoleculeAtom, symbol: string, hydrogens: stri
   };
 }
 
-/** What the hydrogens at one place meet of other ink near the atom (`hydrogenSideForeignMeets`). */
-interface HydrogenSideMeets { lines: number; letters: number }
+/** What the hydrogens at one place meet of other ink near the atom (`hydrogenSideForeignMeets`), and, where the label has a
+ * charge sign and such ink is near, what its sign meets there (`signLines`, `signLetters`: none where it was not read). */
+interface HydrogenSideMeets { lines: number; letters: number; signLines?: number; signLetters?: number }
 
 /**
  * The place for a label's hydrogens: the one `choose` gives among all (a negative index: none passes), unless `allowed` is
@@ -14427,21 +14548,24 @@ function pickHydrogenPlace(
 
 /**
  * Whether a place is out because its hydrogens' ink meets more of what other bonds and atoms draw near the atom than the
- * label as it is drawn otherwise (place 0) does: more of their lines, or more of their letters. A label is moved only
- * where that makes the picture no worse in either respect. Nothing is out where the label is read as another atom's ink,
- * which does not look in turn (`meets` undefined).
+ * label as it is drawn otherwise (place 0) does: more of their lines, or more of their letters; or, for a charged label, its
+ * sign's ink meets more of either than the centered label's sign does. A label is moved only where that makes the picture no
+ * worse in any of these respects. Nothing is out where the label is read as another atom's ink, which does not look in turn
+ * (`meets` undefined).
  */
 function hydrogenSideForeignOut(meets: ((index: number) => HydrogenSideMeets) | undefined): (index: number) => boolean {
   return (index) => {
     if (!meets || index === 0) return false;
     const [here, centered] = [meets(index), meets(0)];
-    return here.lines > centered.lines || here.letters > centered.letters;
+    return here.lines > centered.lines || here.letters > centered.letters
+      || (here.signLines ?? 0) > (centered.signLines ?? 0) || (here.signLetters ?? 0) > (centered.signLetters ?? 0);
   };
 }
 
 /**
  * What the hydrogens at each place meet of other ink near the atom (`hydrogenSideForeign`), read once for a place and only
- * when asked; undefined where the label is read as another atom's ink, which does not look in turn.
+ * when asked; undefined where the label is read as another atom's ink, which does not look in turn. For a charged label
+ * (`sign`: the text of its charge sign) with such ink near, also what its sign meets at the place (`hydrogenSideSignInk`).
  */
 function hydrogenSideMeets(
   atom: MoleculeAtom,
@@ -14449,14 +14573,78 @@ function hydrogenSideMeets(
   measure: ReturnType<typeof hydrogenSideMeasure>,
   drawingStyle: NativeDrawingStyle,
   resolution: NativeBondOrderResolution,
-  foreignAtoms: readonly MoleculeAtom[] | undefined
+  foreignAtoms: readonly MoleculeAtom[] | undefined,
+  sign?: string
 ): ((index: number) => HydrogenSideMeets) | undefined {
   if (!foreignAtoms) return undefined;
   let foreign: HydrogenSideForeign | undefined;
+  let signBonds: readonly AtomLabelBondDirection[] | undefined;
   const counts: HydrogenSideMeets[] = [];
-  return (index) => counts[index] ??= hydrogenSideForeignMeets(
-    foreign ??= hydrogenSideForeign(atom, drawingStyle, foreignAtoms, resolution), measure.inkOf(places[index]).hydrogens, atom.labelOffset,
-    HYDROGEN_SIDE_FOREIGN_CLEARANCE_PX);
+  return (index) => {
+    if (counts[index]) return counts[index]!;
+    const near = foreign ??= hydrogenSideForeign(atom, drawingStyle, foreignAtoms, resolution);
+    const meets = hydrogenSideForeignMeets(near, measure.inkOf(places[index]).hydrogens, atom.labelOffset, HYDROGEN_SIDE_FOREIGN_CLEARANCE_PX);
+    if (!sign || (near.lines.length === 0 && near.labels.length === 0)) return counts[index] = meets;
+    const ink = hydrogenSideSignInk(measure.label, sign, places[index], drawingStyle,
+      () => signBonds ??= hydrogenSideSignBonds(atom, drawingStyle, resolution));
+    const signMeets = hydrogenSideSignMeets(near, ink, atom.labelOffset, HYDROGEN_SIDE_FOREIGN_CLEARANCE_PX);
+    return counts[index] = { ...meets, signLines: signMeets.lines, signLetters: signMeets.letters };
+  };
+}
+
+/**
+ * The bonds a charged label's sign keeps clear of (`atomLabelBondDirections`), read from the resolution alone: the atom's own
+ * and those passing within reach of it, each at the style's own lines, so that the page and the Spin 3D overlay read the same.
+ */
+function hydrogenSideSignBonds(atom: MoleculeAtom, drawingStyle: NativeDrawingStyle, resolution: NativeBondOrderResolution): AtomLabelBondDirection[] {
+  const origin = { x: atom.x + (atom.labelOffset?.x ?? 0), y: atom.y + (atom.labelOffset?.y ?? 0) };
+  const near = hydrogenSideField(resolution, drawingStyle.atomLabelFontSizePx * 3).grid(origin, atomLabelSignBondReach(drawingStyle));
+  return atomLabelBondDirections(atom, near.map((index) => resolution.bonds[index]!), resolution.atomById, drawingStyle);
+}
+
+/**
+ * What a charge sign's ink (`shapes`, from the label's origin, which is the atom moved by `offset`) meets of other ink near the
+ * atom, counted as `hydrogenSideForeignMeets` counts it for the hydrogens (a letter within `clearance`), except that a line is
+ * read against the sign's glyph shapes (`signGlyphShapesMeetBand`) and not the box enclosing them, and is on the sign only where
+ * it overlaps them: a "+" leaves the corners of its box empty, so a line that crosses a corner of the box, or passes a hair from the
+ * sign, is not on it.
+ */
+function hydrogenSideSignMeets(
+  foreign: HydrogenSideForeign,
+  shapes: readonly AtomLabelClipShape[],
+  offset: LayoutPoint | undefined,
+  clearance: number
+): HydrogenSideMeets {
+  const placed = offset ? shapes.map((shape) => ({ ...shape, box: { ...shape.box, x: shape.box.x + offset.x, y: shape.box.y + offset.y } })) : shapes;
+  const lines = foreign.lines.filter((line) => {
+    const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+    if (!(length > 0)) return false;
+    const direction = { x: (line.x2 - line.x1) / length, y: (line.y2 - line.y1) / length, halfWidth: line.half };
+    return signGlyphShapesMeetBand(placed, {
+      fromX: line.x1, fromY: line.y1, ux: direction.x, uy: direction.y, length, halfWidth: line.half,
+      bounds: signBondBandBounds(direction, { x: line.x1, y: line.y1 }, length), gap: 0
+    }, 0);
+  }).length;
+  return { lines, letters: hydrogenSideForeignMeets({ lines: [], labels: foreign.labels }, shapes, offset, clearance).letters };
+}
+
+/**
+ * The ink of a label's charge sign (`sign`, its text) where the label is laid out with its hydrogens at `anchor`, from the
+ * label's origin: the last run of the layout (`atomLabelLayoutForRuns`), where it stands there. The sign of a bare element
+ * ("NH+" centered, one run) and the sign beside hydrogens that stand clear of the bonds (`AtomLabelAnchor.hydrogens`) are placed
+ * off the atom's bonds, which `bonds` reads (and the second off its hydrogens' ink); the sign of a label with an anchor of its
+ * element alone (hydrogens after it) is not moved.
+ */
+function hydrogenSideSignInk(
+  label: string,
+  sign: string,
+  anchor: AtomLabelAnchor | undefined,
+  drawingStyle: NativeDrawingStyle,
+  bonds: () => readonly AtomLabelBondDirection[]
+): AtomLabelClipShape[] {
+  const run = atomLabelLayoutForRuns(`${label}${sign}`, drawingStyle, anchor, !anchor || anchor.hydrogens ? bonds() : undefined).runs.at(-1);
+  if (!run) return [];
+  return atomLabelRunClipShapes([run], drawingStyle) ?? atomLabelRunClipShapes([run], { ...drawingStyle, atomLabelFontFamily: "Arial" }) ?? [];
 }
 
 /**

@@ -1694,25 +1694,35 @@ describe("a press on a label's letters", () => {
       expect(atoms).toBeGreaterThan(bonds);
     });
 
-    describe("C[NH2+]O in the ACS 1996 style, its N-O bond level and its + right below it", () => {
+    describe("C[NH2+]O in the ACS 1996 style, its N-O bond level and its + at the N's upper left", () => {
+      // Main stood the + below the level N-O bond, its box over that bond's middle (309.6, 300): (0.441, 0.376) em from the N, the box
+      // 305.9 to 311.7 across and 299.8 to 310.2 down. The one rule for a sign beside moved hydrogens stands it nearest the N, raised before
+      // it, over the H2: (-0.419, -0.780) em, the box 294.4 to 300.3 across and 284.4 to 294.8 down. A scan of this molecule in this style, with
+      // each of its two bonds at every 5 degrees, found no turn at which the box of a sign beside moved hydrogens covers the middle of a bond,
+      // so the two tests below take the middle of the bond up and to the right, the N-C bond (the C at 60 degrees), which the sign's box clears.
       const levelBond = () => {
         const drawn = drawnAt(pasted("C[NH2+]O"), [[309.6, 283.372], [300, 300], [319.2, 300]]), [molecule] = molecules(drawn);
         return change(drawn, molecule!.id, { style: { ...stylePresetToObjectStyle(Acs1996StylePreset), source: "chemdraft-native-drawing" } } as Partial<MoleculeObject>);
       };
-      const middle = { x: 309.6, y: 300 };
-      /** The N, its bond to the O, and the middle of its sign's ink, which lies outside the N's circle. */
+      /** The N, its bond to the C, the middle of that bond, and the middle of its sign's ink, which lies outside the N's circle. */
       const parts = (molecule: MoleculeObject) => {
-        const nitrogen = molecule.atoms.find(({ element }) => element === "N")!, oxygen = molecule.atoms.find(({ element }) => element === "O")!;
-        const bond = molecule.bonds.find(({ fromAtomId, toAtomId }) => [fromAtomId, toAtomId].every((id) => id === nitrogen.id || id === oxygen.id))!;
-        const sign = center(inkOf(molecule, nitrogen.id).at(-1)!);
+        const nitrogen = molecule.atoms.find(({ element }) => element === "N")!, carbon = molecule.atoms.find(({ element }) => element === "C")!;
+        const bond = molecule.bonds.find(({ fromAtomId, toAtomId }) => [fromAtomId, toAtomId].every((id) => id === nitrogen.id || id === carbon.id))!;
+        const sign = center(inkOf(molecule, nitrogen.id).at(-1)!), middle = middleOf(molecule, bond.id);
         expect(gap(sign, nitrogen)).toBeGreaterThan(nativeAtomHitRadiusPx);
-        return { nitrogen, bond, sign };
+        expect(gap(middle, nitrogen)).toBeGreaterThan(nativeAtomHitRadiusPx);
+        expect(gap(middle, carbon)).toBeGreaterThan(nativeAtomHitRadiusPx);
+        return { nitrogen, bond, sign, middle };
       };
 
       it("a click at the middle of the bond changes the bond; on the + it draws from the N", async () => {
-        const document = levelBond(), [molecule] = molecules(document), { nitrogen, bond, sign } = parts(molecule!);
+        const document = levelBond(), [molecule] = molecules(document), { nitrogen, bond, sign, middle } = parts(molecule!);
         const [box] = nativeAtomLabelChargeHitBoxes(molecule!);
-        expect(inBox({ left: box!.x, right: box!.x + box!.width, top: box!.y, bottom: box!.y + box!.height }, middle)).toBe(true);
+        // The + stands at the N's upper left, its box clear of the bond's middle and of the level N-O bond's.
+        expect(inBox({ left: box!.x, right: box!.x + box!.width, top: box!.y, bottom: box!.y + box!.height }, middle)).toBe(false);
+        expect(inBox({ left: box!.x, right: box!.x + box!.width, top: box!.y, bottom: box!.y + box!.height }, { x: 309.6, y: 300 })).toBe(false);
+        expect(sign.x).toBeLessThan(nitrogen.x);
+        expect(sign.y).toBeLessThan(nitrogen.y);
         for (const tool of ["tool.bond", "tool.doubleBond"]) {
           await mount(tool, document);
           await hover(middle);
@@ -1732,7 +1742,7 @@ describe("a press on a label's letters", () => {
       });
 
       it("the eraser takes the bond there and the N on its +; selection the same", async () => {
-        const document = levelBond(), [molecule] = molecules(document), { nitrogen, bond, sign } = parts(molecule!);
+        const document = levelBond(), [molecule] = molecules(document), { nitrogen, bond, sign, middle } = parts(molecule!);
         await mount("tool.eraser", document);
         await click(middle);
         const left = molecules(current()).flatMap(({ atoms, bonds }) => [...atoms.map(({ element }) => element), ...bonds.map(({ id }) => id)]);
