@@ -70,3 +70,9 @@ it("uses theme tokens, keeps text at 12 px or more and targets at 28 px or more,
   expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.plugin-canvas-overlay-spinner \{ animation: none; \} \}/);
   expect(css).toContain("@media print { .plugin-canvas-overlay-layer, .plugin-canvas-overlay { display: none !important; } }");
 });
+
+it("keeps the panel composer's counter small, muted and right-aligned, apart from the window's own", () => {
+  expect(rule(".plugin-report-composer-counter")).toContain(
+    "margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: 11px; text-align: right;");
+  expect(rule(".plugin-canvas-overlay-counter")).toContain("font-size: 12px");
+});

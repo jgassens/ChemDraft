@@ -120,11 +120,11 @@ describe("canvas overlay schemas (API 0.1.32)", () => {
     commands: [...manifest.contributes.commands, { id: otherId, title: "Settings" }] } };
   const headerManifest = (headerActions: unknown[], prompt: object = overlay.prompt) => ({ ...withCommands, contributes: {
     ...withCommands.contributes, canvasOverlays: [{ ...overlay, prompt, headerActions }] } });
-  const action = { id: "new-chat", label: "New chat", icon: "new", commandId };
+  const action = { id: "new-chat", label: "New chat", icon: "new", commandId: otherId };
 
   it("accepts up to three header actions with owned commands and bounded labels", () => {
     const actions = [action, { id: "setup", label: "Setup", icon: "settings", commandId: otherId },
-      { id: "third", label: "x".repeat(40), icon: "new", commandId }];
+      { id: "third", label: "x".repeat(40), icon: "new", commandId: otherId }];
     expect(PluginManifestSchema.parse(headerManifest(actions)).contributes.canvasOverlays![0]!.headerActions).toEqual(actions);
     expect(PluginManifestSchema.parse(manifest).contributes.canvasOverlays![0]!.headerActions).toBeUndefined();
     expect(PluginManifestSchema.safeParse(headerManifest([...actions, { ...action, id: "fourth" }])).success).toBe(false);
@@ -151,6 +151,26 @@ describe("canvas overlay schemas (API 0.1.32)", () => {
     // Without header actions, "header" is an ordinary prompt id as before.
     expect(PluginManifestSchema.safeParse({ ...manifest, contributes: { ...manifest.contributes,
       canvasOverlays: [{ ...overlay, prompt: { ...prompt, id: "header" } }] } }).success).toBe(true);
+  });
+
+  it("refuses a header action that shares the command Send runs, and says why", () => {
+    const refused = PluginManifestSchema.safeParse(headerManifest([action, { ...action, id: "again", commandId }]));
+    expect(refused.error?.issues).toEqual([expect.objectContaining({
+      path: ["contributes", "canvasOverlays", 0, "headerActions", 1, "commandId"],
+      message: `Overlay header action "again" needs a command of its own: "${commandId}" is the command Send runs, so the button could not work while a request runs.`
+    })]);
+  });
+
+  it("refuses the select id header beside header actions only", () => {
+    const select = { id: "header", label: "AI", value: "a", options: [{ value: "a", label: "A" }] };
+    const refused = PluginManifestSchema.safeParse(headerManifest([action], { ...prompt, select }));
+    expect(refused.error?.issues).toEqual([expect.objectContaining({
+      path: ["contributes", "canvasOverlays", 0, "prompt", "select", "id"],
+      message: 'An overlay with header actions cannot use the prompt select id "header".'
+    })]);
+    expect(PluginManifestSchema.safeParse(headerManifest([], { ...prompt, select })).success).toBe(true);
+    expect(PluginManifestSchema.safeParse({ ...manifest, contributes: { ...manifest.contributes,
+      canvasOverlays: [{ ...overlay, prompt: { ...prompt, select } }] } }).success).toBe(true);
   });
 
   it("accepts a live prompt select, hint and placeholder, and null to remove the select", () => {

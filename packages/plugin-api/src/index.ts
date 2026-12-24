@@ -521,7 +521,8 @@ const CanvasOverlayIconSchema = z.string().max(64_000).regex(
 ).refine(value => value.length > value.indexOf(",") + 1, "Overlay icons must contain base64 image data.");
 
 /** Host-drawn icon buttons in the overlay header (0.1.32). Pressing one dispatches
- * { source: "overlay", sectionId: "header", control: "button", controlId: id }. */
+ * { source: "overlay", sectionId: "header", control: "button", controlId: id }. The command must not be
+ * the overlay's own `commandId`, which Send runs: it could not start while a request runs. */
 export const PluginCanvasOverlayHeaderActionSchema = z.object({
   id: PluginPanelControlIdSchema,
   label: z.string().min(1).max(40),
@@ -529,7 +530,7 @@ export const PluginCanvasOverlayHeaderActionSchema = z.object({
   commandId: PluginCommandIdSchema
 }).strict();
 export type PluginCanvasOverlayHeaderAction = z.infer<typeof PluginCanvasOverlayHeaderActionSchema>;
-/** The section id header actions dispatch with; content and the prompt may not reuse it. */
+/** The section id header actions dispatch with; content, the prompt and its select may not reuse it. */
 export const PluginCanvasOverlayHeaderSectionId = "header";
 
 /** Files a user can attach to an overlay request (0.1.32). */
@@ -750,7 +751,15 @@ export const PluginManifestSchema = z
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "id"],
             message: `An overlay with header actions cannot use the prompt id "${PluginCanvasOverlayHeaderSectionId}".` });
         }
+        if (overlay.prompt.select?.id === PluginCanvasOverlayHeaderSectionId) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "select", "id"],
+            message: `An overlay with header actions cannot use the prompt select id "${PluginCanvasOverlayHeaderSectionId}".` });
+        }
         overlay.headerActions.forEach((action, actionIndex) => {
+          if (action.commandId === overlay.commandId) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "headerActions", actionIndex, "commandId"],
+              message: `Overlay header action "${action.id}" needs a command of its own: "${action.commandId}" is the command Send runs, so the button could not work while a request runs.` });
+          }
           if (ids.has(action.id)) {
             ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "headerActions", actionIndex, "id"],
               message: `Overlay header action id "${action.id}" must be unique among the overlay's controls.` });

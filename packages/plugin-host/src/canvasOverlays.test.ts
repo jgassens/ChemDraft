@@ -236,7 +236,7 @@ describe("PluginHost canvas overlays (API 0.1.32)", () => {
     canvasOverlays: [{ ...manifest.contributes.canvasOverlays[0], ...(headerActions ? { headerActions } : {}),
       prompt: { kind: "prompt", id: "composer", commandId, select } }]
   } });
-  const headerActions = [{ id: "new-chat", label: "New chat", icon: "new", commandId },
+  const headerActions = [{ id: "new-chat", label: "New chat", icon: "new", commandId: settingsId },
     { id: "setup", label: "Setup", icon: "settings", commandId: settingsId }];
   const setUp = (headers = headerActions) => {
     const setContent = vi.fn();
@@ -309,6 +309,26 @@ describe("PluginHost canvas overlays (API 0.1.32)", () => {
     expect(setContent).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["header", "new-chat", "setup"])("refuses a live select with the id %s and names it", async id => {
+    const { api, setContent } = setUp();
+    await expect(api.setContent({ overlayId, sections: [], prompt: { select: { ...select, id } } }))
+      .rejects.toThrow(`Duplicate overlay control id "${id}".`);
+    expect(setContent).not.toHaveBeenCalled();
+  });
+
+  it("allows a live select with the id header without header actions", async () => {
+    const { api, setContent } = setUp([]);
+    const prompt = { select: { ...select, id: "header" } };
+    await api.setContent({ overlayId, sections: [], prompt });
+    expect(setContent).toHaveBeenCalledWith(manifest.id, overlayId, [], prompt);
+  });
+
+  it("refuses a header action that shares the overlay's Send command at registration", () => {
+    const host = new PluginHost();
+    expect(() => host.registerPlugin(declared([{ id: "x", label: "X", icon: "new", commandId }]))).toThrow(/needs a command of its own/);
+    expect(host.listPlugins()).toEqual([]);
+  });
+
   it("refuses header actions whose commands the plugin does not contribute at registration", () => {
     const host = new PluginHost();
     const candidate = declared([{ id: "x", label: "X", icon: "new", commandId: "plugin.chat.missing" }]);
@@ -325,4 +345,3 @@ describe("PluginHost canvas overlays (API 0.1.32)", () => {
     expect(handler.mock.calls[0]![0].input).toEqual(input);
   });
 });
-

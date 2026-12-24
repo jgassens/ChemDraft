@@ -7408,6 +7408,7 @@ body.file-warnings-window {
 
 .plugin-report-composer-hint { color: var(--cd-text-muted); }
 .plugin-report-composer-error { color: var(--cd-danger-strong); }
+.plugin-report-composer-counter { margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: 11px; text-align: right; }
 
 .plugin-report-image-content {
   display: block;
