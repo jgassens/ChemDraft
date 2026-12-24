@@ -6,7 +6,7 @@
 // runs only with CHEMDRAFT_SPIN_LABEL_BENCH=1, since its assertion is a timing.
 
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   createEmptyDocument, DocumentStylePreset, type MoleculeAtom, type MoleculeObject, type NativeDrawingStyle, nativeDrawingStyleFromObjectStyle,
   NativeStylePresets, stylePresetToObjectStyle
@@ -26,6 +26,12 @@ import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import { type Quaternion, quatFromAxisAngle, quatMultiply, quatNormalize, quatToViewMatrix, type Vec3 } from "./rotation3d";
 import { bondDepthWeights, overlayScale, projectSpin, spinFrameMolecule, spinJoinedBondFragments, type SpinProjection } from "./spinOverlay";
 import { type SpinOverlayLabel, type SpinOverlayLabelSource, spinOverlayLabelLayouts } from "./spinOverlayLabels";
+
+// A file whose tests are all synchronous never returns to Node's event loop, so its worker cannot take the main
+// process's answer, and after 60 s without a pause vitest gives up ("Timeout calling onTaskUpdate"), as on slow CI.
+afterEach(async () => {
+  await new Promise<void>(resolve => setImmediate(resolve));
+});
 
 const triad = "N[C@@H](CO)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H](CC(=O)O)C(=O)";
 const peptideSmiles = `${triad.repeat(19)}O`;

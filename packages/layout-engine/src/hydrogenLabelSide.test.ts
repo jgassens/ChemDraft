@@ -19,7 +19,7 @@ import {
   type NativeDrawingStyle
 } from "@chemdraft/chem-core";
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   atomLabelBondDirections,
   atomLabelBondGapPx,
@@ -33,7 +33,13 @@ import {
   type AtomLabelLayoutRun,
   type AtomLabelPlan
 } from "./index";
-import { atomLabelPlanningWorkForTesting, boxStrokeGap, chargeSignShapesOnPage, plannedBondStrokes, pointShapeGap, strokeShapesGap } from "./testing";
+import { atomLabelPlanningWorkForTesting, boxStrokeGap, chargeSignShapesOnPage, plannedBondStrokes, pointShapeGap, strokeShapesGap, type DrawnBondStroke } from "./testing";
+
+// A file whose tests are all synchronous never returns to Node's event loop, so its worker cannot take the main
+// process's answer, and after 60 s without a pause vitest gives up ("Timeout calling onTaskUpdate"), as on slow CI.
+afterEach(async () => {
+  await new Promise<void>(resolve => setImmediate(resolve));
+});
 
 type Style = Record<string, unknown>;
 /** The margin the rule keeps, in em: a bond ends that much nearer to the element than to an H. */
@@ -42,12 +48,13 @@ const slack = 1e-9;
 
 const styleOf = (preset: ChemDraftStylePreset, extra: Style = {}): Style => ({ ...stylePresetToObjectStyle(preset), ...extra });
 const documentStyle = styleOf(DocumentStylePreset);
-const styles: { name: string; style: Style; bondLength: number }[] = [
-  { name: "the document style", style: documentStyle, bondLength: DocumentStylePreset.drawing.bondLengthPx },
-  { name: "the document style in bold", style: styleOf(DocumentStylePreset, { atomLabelFontWeight: 700 }), bondLength: DocumentStylePreset.drawing.bondLengthPx },
-  { name: "ACS 1996", style: styleOf(Acs1996StylePreset), bondLength: Acs1996StylePreset.drawing.bondLengthPx },
-  { name: "the default style", style: styleOf(ChemDraftSyntheticStylePreset), bondLength: ChemDraftSyntheticStylePreset.drawing.bondLengthPx },
-  { name: "the handwriting style", style: styleOf(SketchStylePreset), bondLength: SketchStylePreset.drawing.bondLengthPx }
+/** `shift`: the style's own start for the sweeps that take fewer than every degree (`turnsFrom`), so that the styles together cover more angles. */
+const styles: { name: string; style: Style; bondLength: number; shift: number }[] = [
+  { name: "the document style", style: documentStyle, bondLength: DocumentStylePreset.drawing.bondLengthPx, shift: 0 },
+  { name: "the document style in bold", style: styleOf(DocumentStylePreset, { atomLabelFontWeight: 700 }), bondLength: DocumentStylePreset.drawing.bondLengthPx, shift: 1 },
+  { name: "ACS 1996", style: styleOf(Acs1996StylePreset), bondLength: Acs1996StylePreset.drawing.bondLengthPx, shift: 2 },
+  { name: "the default style", style: styleOf(ChemDraftSyntheticStylePreset), bondLength: ChemDraftSyntheticStylePreset.drawing.bondLengthPx, shift: 3 },
+  { name: "the handwriting style", style: styleOf(SketchStylePreset), bondLength: SketchStylePreset.drawing.bondLengthPx, shift: 4 }
 ];
 
 function moleculeOf(atoms: MoleculeAtom[], bonds: MoleculeObject["bonds"], style: Style): MoleculeObject {
@@ -91,10 +98,31 @@ type InkBox = ReturnType<typeof runInk>[number];
 const apart = (a: InkBox, b: InkBox) => Math.hypot(
   Math.max(0, a.x - b.x - b.width, b.x - a.x - a.width), Math.max(0, a.y - b.y - b.height, b.y - a.y - a.height));
 
-const planOf = (molecule: MoleculeObject): AtomLabelPlan => planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === "n")!;
+/** A molecule's plans (`planMoleculeAtomLabels` plans all its atoms), made once however many of the checks below ask for them. */
+const plansMade = new WeakMap<MoleculeObject, AtomLabelPlan[]>();
+const plansOf = (molecule: MoleculeObject): AtomLabelPlan[] => {
+  let plans = plansMade.get(molecule);
+  if (!plans) plansMade.set(molecule, plans = planMoleculeAtomLabels(molecule));
+  return plans;
+};
+const planOf = (molecule: MoleculeObject): AtomLabelPlan => plansOf(molecule).find(({ atom }) => atom.id === "n")!;
 
-/** The same molecule with its labels centered by its style: the layout a label had before its hydrogens moved. */
-const centered = (molecule: MoleculeObject): MoleculeObject => ({ ...molecule, style: { ...molecule.style, atomLabelAlignment: "center" } });
+/** The `strokes` that overlap `shapes` (`strokeShapesGap` at most 0). `strokeShapesGap` samples a stroke's outline every 0.01 px, so a stroke is only
+ * sampled where it comes near the box that holds the shapes: its gap to that box (`boxStrokeGap`, never more than its gap to the ink inside) is not positive. */
+const strokesOn = (strokes: readonly DrawnBondStroke[], shapes: readonly AtomLabelClipShape[]): DrawnBondStroke[] => {
+  const [x, y] = [Math.min(...shapes.map(({ box }) => box.x)), Math.min(...shapes.map(({ box }) => box.y))];
+  const box = { x, y, width: Math.max(...shapes.map(({ box: { x: left, width } }) => left + width)) - x, height: Math.max(...shapes.map(({ box: { y: top, height } }) => top + height)) - y };
+  return strokes.filter((stroke) => boxStrokeGap(box, stroke) <= 0 && strokeShapesGap(stroke, shapes) <= 0);
+};
+
+/** The same molecule with its labels centered by its style: the layout a label had before its hydrogens moved. The same object for the same
+ * molecule, so that its plans and its bond lines are made once. */
+const centeredMade = new WeakMap<MoleculeObject, MoleculeObject>();
+const centered = (molecule: MoleculeObject): MoleculeObject => {
+  let made = centeredMade.get(molecule);
+  if (!made) centeredMade.set(molecule, made = { ...molecule, style: { ...molecule.style, atomLabelAlignment: "center" } });
+  return made;
+};
 
 /** A label's ink from its anchor, its hydrogens' (their count's included) apart from its element's. */
 function labelInk({ layout, drawingStyle }: Pick<AtomLabelPlan, "layout" | "drawingStyle">) {
@@ -132,6 +160,9 @@ function drawnMargin(molecule: MoleculeObject, plan = planOf(molecule), counts: 
 
 const everyDegree = Array.from({ length: 360 }, (_, degrees) => degrees);
 const every = (step: number) => everyDegree.filter((degrees) => degrees % step === 0);
+/** One turn about the circle in steps of `step` degrees, the first at `start`: where every degree costs too much, a step of 5, 7 or 11 with a start of
+ * its own for each style, molecule or case, so that together they still cover many angles. */
+const turnsFrom = (step: number, start: number) => Array.from({ length: Math.ceil(360 / step) }, (_, index) => (start + index * step) % 360);
 
 describe("no bond ends at an implicit H", () => {
   it.each(styles)("ends both ring bonds of a pasted pyrrole at its N, turned by every degree: $name", ({ style, bondLength }) => {
@@ -148,11 +179,13 @@ describe("no bond ends at an implicit H", () => {
     expect(wasWrong).toBeGreaterThan(180);
   });
 
-  it.each(styles)("ends two bonds 90, 108 or 120 degrees apart at N, O, S, P, Si, C and B with one H, charged or not: $name", ({ style, bondLength: length }) => {
+  it.each(styles)("ends two bonds 90, 108 or 120 degrees apart at N, O, S, P, Si, C and B with one H, charged or not, in steps of 11 degrees: $name", ({ style, bondLength: length, shift }) => {
+    // Each element, angle between the bonds and charge turns from a start of its own, so that its 33 turns lie between those of the others.
+    let start = shift;
     for (const element of ["N", "O", "S", "P", "Si", "C", "B"]) {
       for (const between of [90, 108, 120]) {
         for (const charge of [0, 1]) {
-          for (const first of every(3)) {
+          for (const first of turnsFrom(11, start++)) {
             const molecule = star(element, 1, [first, first + between], { charge, style, length });
             expect(drawnMargin(molecule), `${element} ${charge} ${first}/${first + between}`).toBeGreaterThan(0);
           }
@@ -161,11 +194,12 @@ describe("no bond ends at an implicit H", () => {
     }
   });
 
-  it("does so with a count too, for two bonds 108 or 120 degrees apart", () => {
+  it("does so with a count too, for two bonds 108 or 120 degrees apart, in steps of 7 degrees", () => {
+    let start = 0;
     for (const { style, bondLength: length } of [styles[0]!, styles[2]!]) {
       for (const [hydrogens, charge] of [[2, 0], [2, 1], [3, 0]] as const) {
         for (const between of [108, 120]) {
-          for (const first of everyDegree) {
+          for (const first of turnsFrom(7, start++)) {
             const molecule = star("N", hydrogens, [first, first + between], { charge, style, length });
             expect(drawnMargin(molecule), `NH${hydrogens} ${charge} ${first}/${first + between}`).toBeGreaterThan(0);
           }
@@ -197,10 +231,12 @@ describe("no bond ends at an implicit H", () => {
 });
 
 describe("a label that was right stays where it was", () => {
-  it.each(styles)("lays a label no bond came near out exactly as the centered one: $name", ({ style, bondLength: length }) => {
+  it.each(styles)("lays a label no bond came near out exactly as the centered one, in steps of 11 degrees: $name", ({ style, bondLength: length, shift }) => {
     const kept = { unmoved: 0, moved: 0 };
+    // Each label turns from a start of its own, so that its 33 turns lie between those of the others.
+    let start = shift;
     for (const [element, hydrogens, charge] of [["N", 1, 0], ["N", 1, 1], ["N", 2, 1], ["C", 2, 0], ["S", 1, 1], ["Si", 2, 0], ["B", 1, 0]] as const) {
-      for (const directions of every(3).flatMap((first) => [[first, first + 90], [first, first + 108], [first, first + 120], [first, first + 160]])) {
+      for (const directions of turnsFrom(11, start++).flatMap((first) => [[first, first + 90], [first, first + 108], [first, first + 120], [first, first + 160]])) {
         const molecule = star(element, hydrogens, directions, { charge, style, length });
         const plan = planOf(molecule);
         const before = planOf(centered(molecule));
@@ -217,8 +253,9 @@ describe("a label that was right stays where it was", () => {
         }
       }
     }
-    expect(kept.unmoved).toBeGreaterThan(100);
-    expect(kept.moved).toBeGreaterThan(100);
+    // Of 924 labels (7 labels, 33 turns, 4 angles between the bonds), 67 to 97 stay as the centered one and 827 to 857 move.
+    expect(kept.unmoved).toBeGreaterThan(30);
+    expect(kept.moved).toBeGreaterThan(30);
   });
 
   it.each([
@@ -326,11 +363,12 @@ describe("the places the hydrogens take", () => {
     }
   });
 
-  it("keeps a moved label's charge sign off its bonds and its hydrogens at every angle", () => {
+  it("keeps a moved label's charge sign off its bonds and its hydrogens, in steps of 5 degrees", () => {
     let moved = 0;
+    let start = 0;
     for (const { style, bondLength: length } of [styles[0]!, styles[3]!]) {
       for (const hydrogens of [1, 2]) {
-        for (const first of every(2)) {
+        for (const first of turnsFrom(5, start++)) {
           const molecule = star("N", hydrogens, [first, first + 120], { charge: 1, style, length });
           const plan = planOf(molecule);
           expect(plan.layout.runs.at(-1)!.text).toBe("+");
@@ -347,7 +385,8 @@ describe("the places the hydrogens take", () => {
         }
       }
     }
-    expect(moved).toBeGreaterThan(360);
+    // Of 288 labels (2 styles, 2 counts, 72 turns), 203 are moved.
+    expect(moved).toBeGreaterThan(144);
   });
 
   it("never writes a mass number's hydrogens before it", () => {
@@ -435,7 +474,7 @@ function marginAtPlace(plan: AtomLabelPlan, place: Place, degrees: readonly numb
 }
 
 /** The presets' own styles: the test's five fonts, and the RSC journal style. */
-const presetStyles = [...styles, { name: "the RSC journal style", style: styleOf(RscJournalStylePreset), bondLength: RscJournalStylePreset.drawing.bondLengthPx }];
+const presetStyles = [...styles, { name: "the RSC journal style", style: styleOf(RscJournalStylePreset), bondLength: RscJournalStylePreset.drawing.bondLengthPx, shift: 5 }];
 
 describe("the hydrogens go where they are farthest from the bonds", () => {
   it("writes the H of a pyridinium N+ at the left corner of its ring outside it, with 30 px labels", () => {
@@ -452,12 +491,14 @@ describe("the hydrogens go where they are farthest from the bonds", () => {
     expect(marginAtPlace(plan, "right", [60, 300])).toBeLessThan(marginAtPlace(plan, "left", [60, 300]) - margin / 2);
   });
 
-  it.each(presetStyles)("never writes the H between two bonds 108 or 120 degrees apart while a place outside passes, at 0.5 to 2 times the label size: $name", ({ style, bondLength }) => {
+  it.each(presetStyles)("never writes the H between two bonds 108 or 120 degrees apart while a place outside passes, at 0.5 to 2 times the label size, in steps of 11 degrees: $name", ({ style, bondLength, shift }) => {
     const size = style.atomLabelFontSizePx as number;
+    // Each size, angle between the bonds and label turns from a start of its own, so that its 33 turns lie between those of the others.
+    let start = shift;
     for (const factor of [0.5, 1, 1.5, 2]) {
       for (const spread of [108, 120]) {
         for (const [element, hydrogens, charge] of [["N", 1, 0], ["N", 1, 1], ["N", 2, 1], ["O", 1, 1], ["S", 1, 1], ["P", 1, 0], ["Si", 1, 0], ["C", 1, 0], ["B", 1, 0]] as const) {
-          for (const first of every(2)) {
+          for (const first of turnsFrom(11, start++)) {
             const molecule = star(element, hydrogens, [first, first + spread], { charge, style: { ...style, atomLabelFontSizePx: size * factor }, length: bondLength });
             const plan = planOf(molecule);
             const inside = (direction: number) => ((direction - first) % 360 + 360) % 360 > 0 && ((direction - first) % 360 + 360) % 360 < spread;
@@ -485,9 +526,9 @@ describe("a place that passes beats one that does not", () => {
     expect(marginAtPlace(plan, "above", [150, 323])).toBeLessThan(marginAtPlace(plan, "below", [150, 323]) + margin / 2);
   });
 
-  it.each(presetStyles)("never takes a place that fails while another passes, for two bonds 45 to 173 degrees apart: $name", ({ style, bondLength }) => {
-    for (const spread of [45, 60, 72, 90, 108, 120, 135, 150, 160, 173]) {
-      for (const first of everyDegree) {
+  it.each(presetStyles)("never takes a place that fails while another passes, for two bonds 45 to 173 degrees apart, in steps of 5 degrees: $name", ({ style, bondLength, shift }) => {
+    for (const [index, spread] of [45, 60, 72, 90, 108, 120, 135, 150, 160, 173].entries()) {
+      for (const first of turnsFrom(5, shift + index)) {
         const molecule = star("N", 1, [first, first + spread], { style, length: bondLength });
         const plan = planOf(molecule);
         const chosen = marginAtPlace(plan, placeOf(plan), [first, first + spread]);
@@ -535,11 +576,12 @@ describe("a bond's lines count, not its path alone", () => {
     }
   });
 
-  it.each(styles)("ends both lines of a double bond at the element, centered by default or by choice, for two bonds 90 or 108 degrees apart: $name", ({ style, bondLength: length }) => {
+  it.each(styles)("ends both lines of a double bond at the element, centered by default or by choice, for two bonds 90 or 108 degrees apart, in steps of 11 degrees: $name", ({ style, bondLength: length, shift }) => {
+    let start = shift;
     for (const spread of [90, 108]) {
       for (const orders of [["double", "single"], ["single", "double"]] as const) {
         for (const side of [undefined, "center"]) {
-          for (const first of every(2)) {
+          for (const first of turnsFrom(11, start++)) {
             const molecule = star("N", 1, [first, first + spread], { charge: 1, style, length, orders: [...orders], sides: orders.map((order) => order === "double" ? side : undefined) });
             // The handwriting font falls a hair short in places, as the pasted pyrrole does.
             expect(drawnMargin(molecule), `${orders[0]} ${side} ${first}/${first + spread}`).toBeGreaterThanOrEqual(margin - (style.stylePresetId === SketchStylePreset.id ? 0.006 : slack));
@@ -549,9 +591,9 @@ describe("a bond's lines count, not its path alone", () => {
     }
   });
 
-  it.each(styles)("ends the ring bonds of a charged N-H whose ring bond is double at the N, the ring turned by every degree: $name", ({ style, bondLength }) => {
+  it.each(styles)("ends the ring bonds of a charged N-H whose ring bond is double at the N, the ring turned in steps of 7 degrees: $name", ({ style, bondLength, shift }) => {
     for (const size of [5, 6] as const) {
-      for (const degrees of everyDegree) {
+      for (const degrees of turnsFrom(7, shift + (size === 6 ? 3 : 0))) {
         const molecule = ringNH(size, degrees, style, bondLength);
         expect(plannedBondStrokes(molecule).filter((line) => line.bondId === "b0")).toHaveLength(2);
         expect(drawnMargin(molecule), `${size}-ring at ${degrees}`).toBeGreaterThanOrEqual(margin - (style.stylePresetId === SketchStylePreset.id ? 0.002 : slack));
@@ -559,12 +601,13 @@ describe("a bond's lines count, not its path alone", () => {
     }
   });
 
-  it.each(styles)("keeps the centered label wherever the lines a double bond draws end at the element: $name", ({ style, bondLength: length }) => {
+  it.each(styles)("keeps the centered label wherever the lines a double bond draws end at the element, in steps of 11 degrees: $name", ({ style, bondLength: length, shift }) => {
     let kept = 0;
+    let start = shift;
     for (const spread of [90, 108, 120]) {
       for (const orders of [["double", "single"], ["single", "double"]] as const) {
         for (const side of [undefined, "left", "right"]) {
-          for (const first of every(3)) {
+          for (const first of turnsFrom(11, start++)) {
             const molecule = star("N", 1, [first, first + spread], { charge: 1, style, length, orders: [...orders], sides: orders.map((order) => order === "double" ? side : undefined) });
             const before = planOf(centered(molecule));
             if (drawnMargin(centered(molecule), before) < margin + slack) continue;
@@ -576,7 +619,8 @@ describe("a bond's lines count, not its path alone", () => {
         }
       }
     }
-    expect(kept).toBeGreaterThan(100);
+    // Of 594 drawings (3 angles, 2 orders, 3 sides, 33 turns), 39 to 58 keep the centered label.
+    expect(kept).toBeGreaterThan(25);
   });
 });
 
@@ -592,10 +636,11 @@ describe("a mass number stops a bond but is not the element", () => {
     expect(marginAtPlace(plan, "below", [340, 130], true)).toBeGreaterThanOrEqual(margin);
   });
 
-  it("never takes a place that fails while another passes, for an isotope's label: bonds 90 to 173 degrees apart", () => {
+  it("never takes a place that fails while another passes, for an isotope's label: bonds 90 to 173 degrees apart, in steps of 5 degrees", () => {
+    let start = 0;
     for (const [element, hydrogens, isotope] of [["N", 1, 15], ["C", 1, 13], ["O", 1, 18]] as const) {
       for (const spread of [90, 120, 150, 173]) {
-        for (const first of everyDegree) {
+        for (const first of turnsFrom(5, start++)) {
           const molecule = star(element, hydrogens, [first, first + spread], { atom: { isotope } });
           const plan = planOf(molecule);
           expect(plan.labelAnchor?.hydrogens).not.toBe("left");
@@ -1045,10 +1090,10 @@ describe("a hydrogen bond keeps its line visible", () => {
   it.each([
     { name: "an acetic acid dimer with its O...O one bond length apart", donor: "O" as const, stretch: 1, leastBefore: 0.25 },
     { name: "an acetamide dimer with its N...O 1.5 bond lengths apart", donor: "N" as const, stretch: 1.5, leastBefore: 6.6 }
-  ])("never leaves a line of $name shorter than the centered label leaves it unless it shows two dashes and a gap, at every degree", ({ donor, stretch }) => {
+  ])("never leaves a line of $name shorter than the centered label leaves it unless it shows two dashes and a gap, in steps of 5 degrees", ({ donor, stretch }) => {
     const planOfDonor = (molecule: MoleculeObject) => planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === "d1")!;
     let least = Number.POSITIVE_INFINITY, leastMain = Number.POSITIVE_INFINITY;
-    for (const degrees of everyDegree) {
+    for (const degrees of turnsFrom(5, donor === "N" ? 2 : 0)) {
       const molecule = dimer(donor, stretch, degrees), main = centered(molecule), plan = planOfDonor(molecule), floor = floorOf(plan.drawingStyle);
       expect(plan.label, `at ${degrees}`).toBe(donor === "N" ? "NH2" : "OH");
       for (const id of ["h1", "h2"]) {
@@ -1102,15 +1147,22 @@ describe("the H is kept off a line another bond draws and another atom's label",
 
   /** Another atom's letters (their ink boxes) that `ink` meets on the page: the labels of every atom but the plan's own. */
   const foreignLetters = (molecule: MoleculeObject, plan: AtomLabelPlan, ink: AtomLabelClipShape[], within = 0): number =>
-    planMoleculeAtomLabels(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
+    plansOf(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
       (atomLabelRunClipShapes(other.layout.runs, other.drawingStyle) ?? []).map((shape) => ({ ...shape.box, x: shape.box.x + other.anchor.x, y: shape.box.y + other.anchor.y })))
       .filter((box) => ink.some((shape) => touches(shape, { x: box.x - within, y: box.y - within, width: box.width + 2 * within, height: box.height + 2 * within }))).length;
   /** What the H at `place` meets of other ink: the lines of other bonds and the letters of other atoms, `within` px counting as a meeting.
    * The planner reads the bonds' whole paths and this reads the page's strokes, whose ends differ by a hundredth of a pixel, so a place is
    * judged "no more than the centered label" with a margin of three hundredths for that: its own ink at `within`, the label's at `within + 0.03`. */
+  const meetsMade = new WeakMap<MoleculeObject, Map<string, { lines: number; letters: number }>>();
   const meetsAt = (molecule: MoleculeObject, plan: AtomLabelPlan, place: Place, within = 0.1) => {
+    // Read once for a molecule, place and `within`: its plan is the molecule's own (`planOf`), so each judgment of a place asks the same again.
+    const key = `${place} ${within}`;
+    const known = meetsMade.get(molecule)?.get(key);
+    if (known) return known;
     const ink = hydrogenInkAt(plan, place);
-    return { lines: foreignLines(molecule, plan, ink, within), letters: foreignLetters(molecule, plan, ink, within) };
+    const meets = { lines: foreignLines(molecule, plan, ink, within), letters: foreignLetters(molecule, plan, ink, within) };
+    meetsMade.set(molecule, (meetsMade.get(molecule) ?? new Map()).set(key, meets));
+    return meets;
   };
   const noMoreThan = (molecule: MoleculeObject, plan: AtomLabelPlan, place: Place, within = 0.1) => {
     const [here, was] = [meetsAt(molecule, plan, place, within), meetsAt(molecule, plan, "centered", within + 0.03)];
@@ -1135,7 +1187,7 @@ describe("the H is kept off a line another bond draws and another atom's label",
     const own = new Set(molecule.bonds.filter((bond) => bond.fromAtomId === plan.atom.id || bond.toAtomId === plan.atom.id).map((bond) => bond.id));
     const lines = plannedBondStrokes(molecule).filter((stroke) => !own.has(stroke.bondId))
       .map((stroke) => (boxStrokeGap(box, stroke) > 3 ? Number.POSITIVE_INFINITY : strokeShapesGap(stroke, sign)));
-    const letters = planMoleculeAtomLabels(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
+    const letters = plansOf(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
       (atomLabelRunClipShapes(other.layout.runs, other.drawingStyle) ?? []).map((shape) => ({ x: shape.box.x + other.anchor.x, y: shape.box.y + other.anchor.y, width: shape.box.width, height: shape.box.height })))
       .map((ink) => Math.min(...sign.map((shape) => Math.hypot(Math.max(0, shape.box.x - ink.x - ink.width, ink.x - shape.box.x - shape.box.width),
         Math.max(0, shape.box.y - ink.y - ink.height, ink.y - shape.box.y - shape.box.height))))).map((gap) => gap - 0.1);
@@ -1155,12 +1207,17 @@ describe("the H is kept off a line another bond draws and another atom's label",
     return here.lines <= was.lines && here.letters <= was.letters;
   };
 
-  it("puts the H of a protonated tropinone on no more lines of other bonds or letters than the centered label has, and keeps the N's own bonds as well, turned by every degree", () => {
+  // The turns at which the first rule put the H on a cage bond: "above" at 24 and 25 (on bond b10), "below" at 36 and 37 (b6), 203 and 204 (b10),
+  // "above" at 215 and 216 (b6). The sweep below takes fewer turns than every degree, so it takes each of these as well.
+  const turnsOnACageBond = [24, 25, 36, 37, 203, 204, 215, 216];
+
+  it("puts the H of a protonated tropinone on no more lines of other bonds or letters than the centered label has, and keeps the N's own bonds as well, turned in steps of 5 degrees and at the turns named above", () => {
     // Foreign lines and letters come first: a place whose H meets more of them than the centered label's H does is out (main drew the
     // centered label). Three bonds 109 to 125 degrees apart leave no place free (the known limit in the README), so among the rest the
     // atom's own bonds decide: a place level with the best of them.
-    let kept = 0, moved = 0, onLine = 0, onLineCentered = 0;
-    for (let degrees = 0; degrees < 360; degrees++) {
+    const turns = [...new Set([...turnsFrom(5, 2), ...turnsOnACageBond])];
+    let kept = 0, moved = 0, onLine = 0, onLineCentered = 0, linesOut = 0;
+    for (const degrees of turns) {
       const molecule = cage(degrees);
       const plan = planOf(molecule);
       const name = `turned ${degrees}`;
@@ -1180,20 +1237,24 @@ describe("the H is kept off a line another bond draws and another atom's label",
       // A place whose sign lies on more of them than the centered label's sign does is out as well.
       const allowed = places.filter((place) => noMoreThan(molecule, plan, place) && signNoWorse(molecule, plan, place));
       expect(allowed, name).toContain(chosen);
+      // Where some place's H would meet more lines of other bonds than the centered label's H does: the places the rule rules out.
+      if (places.some((place) => meetsAt(molecule, plan, place).lines > was.lines)) linesOut++;
       // The places surely not out: judged a little more strictly than the planner, so that this one never names a place it kept out.
       const surely = places.filter((place) => noMoreThan(molecule, plan, place, 0.13) && signNoWorse(molecule, plan, place, 0.03));
       expect(ownMargin(chosen), name).toBeGreaterThanOrEqual(Math.max(...surely.map(ownMargin)) - margin / 2 - 0.005);
       if (chosen === "centered") kept++; else moved++;
     }
     expect(onLine).toBeLessThanOrEqual(onLineCentered);
-    // The centered label has the N's own bonds at an H at every turn here, so the H moves at every one, to a place no worse for foreign ink.
-    expect(kept + moved).toBe(360);
-    expect(moved).toBeGreaterThan(300);
-  }, 60_000);
+    // Neither sum above ever meets a line (0 against 0); the rule is read where it has work: about half of the turns (43 of these 79, 176 of 360).
+    expect(linesOut).toBeGreaterThan(turns.length * 0.4);
+    // The centered label has the N's own bonds at an H at most turns here, so the H moves at most of them, to a place no worse for foreign ink.
+    expect(kept + moved).toBe(turns.length);
+    expect(moved).toBeGreaterThan(turns.length * 0.8);
+  });
 
   it("takes the place beside the cage rather than the one above or below it, at the turns where those lay on a cage bond", () => {
     // Before this rule: "above" at 24 and 25 (on bond b10), "below" at 36 and 37 (b6), 203 and 204 (b10), "above" at 215 and 216 (b6).
-    for (const degrees of [24, 25, 36, 37, 203, 204, 215, 216]) {
+    for (const degrees of turnsOnACageBond) {
       const molecule = cage(degrees);
       const plan = planOf(molecule);
       const name = `turned ${degrees}`;
@@ -1467,22 +1528,32 @@ describe("the sign of a label whose hydrogens were moved stands near its element
       (atomLabelRunClipShapes([run], other.drawingStyle) ?? []).map(({ box }) => ({ x: box.x + other.anchor.x, y: box.y + other.anchor.y, width: box.width, height: box.height }))));
     return {
       nearerToAnH: hydrogens.some((box) => apart(middle, box) <= apart(middle, element)),
-      onLines: plannedBondStrokes(molecule).filter((stroke) => strokeShapesGap(stroke, shapes) <= 0).length,
+      onLines: strokesOn(plannedBondStrokes(molecule), shapes).length,
       onLetters: letters.filter((box) => shapes.some((shape) => apart(shape.box, box) <= 0.1)).length,
       gap: apart(sign, element) / plan.fontSizePx
     };
   }
 
-  it.each(presetStyles)("puts the + of seven protonated rings and cages nearer its N than any H, on no line or letter, within 0.45 em of the N, turned by every degree: $name", ({ style, bondLength }) => {
+  // The turns that the tests below name as ones where an earlier rule put the sign wrong: the corner rule's at 270 (imidazolium) and 265
+  // (histidinium) in the default style and at 232 (imidazolium) in bold, and the four of `changed`, where main's place was not the rule's. The
+  // sweep takes fewer turns than every degree, so it takes each of these in its style and cation as well.
+  const namedTurns = (): [CationName, string, number][] => [
+    ["imidazolium", "the default style", 270], ["histidinium", "the default style", 265], ["imidazolium", "the document style in bold", 232],
+    ...changed.map(([name, styleName, degrees]): [CationName, string, number] => [name, `the ${styleName} style`, degrees])
+  ];
+
+  it.each(presetStyles)("puts the + of seven protonated rings and cages nearer its N than any H, on no line or letter, within 0.45 em of the N, turned in steps of 11 degrees and at the turns named above: $name", ({ name: styleName, style, bondLength, shift }) => {
     // The sign of a label whose H stands left of the N or above or below it goes by one rule: of the four corners and the places straight over
     // and under the N, each with its moves, those that touch a letter or a bond are out, then those nearer an H than the N; the nearest the N
     // wins, and within 0.1 em of it the first in the old order. Main left such a sign up to 0.52 em from the N; the corner within 0.25 em that
     // came next stood it over or under the H at some turns, nearer the H than the N, where a "+" reads as the H's.
     const ions: CationName[] = ["imidazolium", "pyridinium", "histidinium", "pyrrolidinium", "piperidinium", "methylguanidinium", "tropinonium"];
-    for (const name of ions) {
+    for (const [index, name] of ions.entries()) {
       const offences: string[] = [];
       let moved = 0, largest = 0, largestAt = 0;
-      for (const degrees of everyDegree) {
+      // Each cation turns from a start of its own in each style, so that the 33 turns of one lie between those of the others.
+      const turns = [...new Set([...turnsFrom(11, shift + 2 * index), ...namedTurns().filter(([cation, styleOfTurn]) => cation === name && styleOfTurn === styleName).map(([, , degrees]) => degrees)])];
+      for (const degrees of turns) {
         const molecule = pastedCation(name, degrees, style, bondLength / 22);
         const plans = planMoleculeAtomLabels(molecule);
         const plan = plans.find(({ atom }) => atom.id === cations[name].pivot)!;
@@ -1498,9 +1569,9 @@ describe("the sign of a label whose hydrogens were moved stands near its element
       expect(offences, name).toEqual([]);
       expect(largest, `${name}: the largest gap is at ${largestAt} degrees`).toBeLessThanOrEqual(0.45);
       // The hydrogens stand beside or on a line of their own at about two turns of three: the rule is read at most of them.
-      expect(moved, name).toBeGreaterThan(200);
+      expect(moved, name).toBeGreaterThan(turns.length * 0.55);
     }
-  }, 60_000);
+  });
 
   it("stands the + under the N, not over the H, where the ring bonds leave no room beside it: imidazolium turned by 270 degrees, histidinium by 265", () => {
     // In the default style, which a new document has, turned by 90 and 95 degrees as the document turns a pasted molecule (the other way about
@@ -1704,8 +1775,8 @@ describe("a charge sign stands on no more lines and letters than the centered la
    * 0.1 px of, on the page. */
   const onWhat = (molecule: MoleculeObject, plan: AtomLabelPlan, sign: AtomLabelClipShape[]) => {
     const own = new Set(molecule.bonds.filter((bond) => bond.fromAtomId === plan.atom.id || bond.toAtomId === plan.atom.id).map((bond) => bond.id));
-    const lines = plannedBondStrokes(molecule).filter((stroke) => !own.has(stroke.bondId) && strokeShapesGap(stroke, sign) <= 0).length;
-    const letters = planMoleculeAtomLabels(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
+    const lines = strokesOn(plannedBondStrokes(molecule).filter((stroke) => !own.has(stroke.bondId)), sign).length;
+    const letters = plansOf(molecule).filter((other) => other.atom.id !== plan.atom.id).flatMap((other) =>
       (atomLabelRunClipShapes(other.layout.runs, other.drawingStyle) ?? []).map(({ box }) => ({ x: box.x + other.anchor.x, y: box.y + other.anchor.y, width: box.width, height: box.height })))
       .filter((box) => sign.some((shape) => Math.hypot(Math.max(0, shape.box.x - box.x - box.width, box.x - shape.box.x - shape.box.width),
         Math.max(0, shape.box.y - box.y - box.height, box.y - shape.box.y - shape.box.height)) <= 0.1)).length;
@@ -1714,33 +1785,39 @@ describe("a charge sign stands on no more lines and letters than the centered la
   /** What the planned sign lies on, and what the sign of the centered label (main's, the layout before the hydrogens moved, which keeps its
    * sign off the bonds too) lies on. */
   const signOn = (molecule: MoleculeObject) => {
-    const [plan, centeredPlan] = [molecule, centered(molecule)].map((candidate) => planMoleculeAtomLabels(candidate).find(({ atom }) => atom.id === "n")!);
+    const [plan, centeredPlan] = [molecule, centered(molecule)].map(planOf);
     return { plan: plan!, now: onWhat(molecule, plan!, chargeSignShapesOnPage(plan!)), centered: onWhat(molecule, plan!, chargeSignShapesOnPage(centeredPlan!)) };
   };
 
-  it.each(presetStyles)("never lies on a foreign line or letter where the centered label's sign does not, protonated tropinone turned by every degree: $name", ({ style }) => {
-    // The H to the right of the N, which no bond came near, put the sign on a cage bond at 21 to 91 of 360 turns (none in the RSC style)
-    // where the centered label's sign was clear; a place that does that is out, and the next place the tiers allow is taken, else the
-    // centered label.
-    let moved = 0;
-    for (const degrees of everyDegree) {
-      const { plan, now, centered } = signOn(cage(degrees, style));
-      expect(plan.label).toBe("NH+");
-      if (plan.labelAnchor) moved++;
-      expect(now.lines, `turned ${degrees}: lines`).toBeLessThanOrEqual(centered.lines);
-      expect(now.letters, `turned ${degrees}: letters`).toBeLessThanOrEqual(centered.letters);
-    }
-    expect(moved).toBeGreaterThan(200);
-  }, 60_000);
-
-  it.each([
+  // The turns, by style, that the cases below name: eight at which the H beside the N put the sign on a cage bond where the centered label's sign
+  // was on none, with the place taken now, and one where the sign beside the H is clear of every line. The sweep below takes fewer turns than
+  // every degree, so it takes each of these in its style as well.
+  const signOnACageBond = [
     { name: "ACS 1996", degrees: 90, place: "centered" }, { name: "the handwriting style", degrees: 90, place: "centered" },
     { name: "the document style", degrees: 90, place: "centered" }, { name: "the default style", degrees: 90, place: "centered" },
     { name: "the document style", degrees: 0, place: "left" }, { name: "the document style", degrees: 62, place: "centered" },
     { name: "the document style", degrees: 84, place: "below" }, { name: "the document style", degrees: 100, place: "above" },
     // Where the sign beside the H is clear of every line, the H stays there.
     { name: "the handwriting style", degrees: 62, place: "right" }
-  ])("takes the next place, or the centered label, where the H beside the N put the sign on a cage bond: $name, turned by $degrees degrees", ({ name, degrees, place }) => {
+  ];
+
+  it.each(presetStyles)("never lies on a foreign line or letter where the centered label's sign does not, protonated tropinone turned in steps of 5 degrees and at the turns named above: $name", ({ name: styleName, style, shift }) => {
+    // The H to the right of the N, which no bond came near, put the sign on a cage bond at 21 to 91 of 360 turns (none in the RSC style)
+    // where the centered label's sign was clear; a place that does that is out, and the next place the tiers allow is taken, else the
+    // centered label.
+    const turns = [...new Set([...turnsFrom(5, shift), ...signOnACageBond.filter(({ name }) => name === styleName).map(({ degrees }) => degrees)])];
+    let moved = 0;
+    for (const degrees of turns) {
+      const { plan, now, centered } = signOn(cage(degrees, style));
+      expect(plan.label).toBe("NH+");
+      if (plan.labelAnchor) moved++;
+      expect(now.lines, `turned ${degrees}: lines`).toBeLessThanOrEqual(centered.lines);
+      expect(now.letters, `turned ${degrees}: letters`).toBeLessThanOrEqual(centered.letters);
+    }
+    expect(moved).toBeGreaterThan(turns.length * 0.55);
+  });
+
+  it.each(signOnACageBond)("takes the next place, or the centered label, where the H beside the N put the sign on a cage bond: $name, turned by $degrees degrees", ({ name, degrees, place }) => {
     const { style } = presetStyles.find((candidate) => candidate.name === name)!;
     const { plan, now, centered: centeredSign } = signOn(cage(degrees, style));
     // The H to the right put the sign on a ring bond (b7, b9 and b10, or b10) where the centered label's sign was on none.

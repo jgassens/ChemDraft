@@ -8,7 +8,7 @@
 //   5. a mark whose id another object of the document bears is left alone (a patch names its object by id alone);
 //   7. a charge added or removed changes the label: every mark that stands before and after is judged against both.
 // (6, the chain tool's preview, is in electronMarksGiveWayToLetters.dom.test.tsx; 8 in rotateMoleculeWithMarks.dom.test.ts.)
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ChemDraftDocument, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
 import { electronMarkMeetsLabelInk, electronMarkOwnLeadMarginPx, planMoleculeAtomLabels, transformPointForObject } from "@chemdraft/layout-engine";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
@@ -22,6 +22,12 @@ type Kind = "charge" | "lone-pair" | "radical-dot";
 const KINDS: readonly Kind[] = ["charge", "lone-pair", "radical-dot"];
 
 beforeAll(async () => { await ensureOclResources(); });
+
+// A file whose tests are all synchronous never returns to Node's event loop, so its worker cannot take the main
+// process's answer, and after 60 s without a pause vitest gives up ("Timeout calling onTaskUpdate"), as on slow CI.
+afterEach(async () => {
+  await new Promise<void>(resolve => setImmediate(resolve));
+});
 
 const molecules = (document: ChemDraftDocument) =>
   document.pages[0].objects.filter((object): object is MoleculeObject => object.type === "molecule");

@@ -10,7 +10,7 @@
 // (`resolveElectronMarksInSelectionTransform`, `resolveElectronMarksAfterMoleculePartMove`) and the commit
 // funnel after it (`carryElectronMarksWithMovedAtoms`, `clearElectronMarksOfNewBondsForCommit`, then
 // `normalizeCommittedDocument`, as MainWindow's `prepareDocumentCommit` runs them).
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ChemDraftDocument, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
 import { electronMarkMeetsLabelInk, planMoleculeAtomLabels, transformPointForObject } from "@chemdraft/layout-engine";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
@@ -32,6 +32,12 @@ const TURNS = Array.from({ length: 11 }, (_, index) => (index + 1) * 30);
 const CENTER: Point = { x: 300, y: 300 };
 
 beforeAll(async () => { await ensureOclResources(); });
+
+// A file whose tests are all synchronous never returns to Node's event loop, so its worker cannot take the main
+// process's answer, and after 60 s without a pause vitest gives up ("Timeout calling onTaskUpdate"), as on slow CI.
+afterEach(async () => {
+  await new Promise<void>(resolve => setImmediate(resolve));
+});
 
 const molecules = (document: ChemDraftDocument) =>
   document.pages[0].objects.filter((object): object is MoleculeObject => object.type === "molecule");
