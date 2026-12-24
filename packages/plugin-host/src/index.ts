@@ -786,6 +786,11 @@ import type {
   PluginExternalToolPollRequest,
   PluginExternalToolCancelRequest,
   PluginExternalToolClearConversationRequest,
+  PluginExternalToolSignInRequest,
+  PluginExternalToolSignInResult,
+  PluginExternalToolSignInPollRequest,
+  PluginExternalToolSignInCancelRequest,
+  PluginExternalToolSignInState,
   RecognitionConfidenceTier,
   RecognitionProposalReview,
   RecognitionWarning,
@@ -850,7 +855,13 @@ import {
   PluginExternalToolRunPollSchema,
   PluginExternalToolStatusRequestSchema,
   PluginExternalToolInstallRequestSchema,
+  PluginExternalToolSignInRequestSchema,
   PluginExternalToolSignInResultSchema,
+  PluginExternalToolLegacySignInResultSchema,
+  PluginExternalToolSignInPollRequestSchema,
+  PluginExternalToolSignInCancelRequestSchema,
+  PluginExternalToolSignInStateSchema,
+  supportsPluginBrowserSignIn,
   PluginExternalToolPollRequestSchema,
   PluginExternalToolCancelRequestSchema,
   PluginExternalToolClearConversationRequestSchema,
@@ -1149,7 +1160,15 @@ export type HostRecognitionOutcome = PluginRecognitionResult & { hostReview?: Ho
 export interface PluginHostExternalTools {
   status(plugin: { id: string; name: string }, request: PluginExternalToolStatusRequest): PluginExternalToolStatus | Promise<PluginExternalToolStatus>;
   install(plugin: { id: string; name: string }, request: PluginExternalToolInstallRequest, signal: AbortSignal): PluginExternalToolStatus | Promise<PluginExternalToolStatus>;
-  signIn(plugin: { id: string; name: string }, request: PluginExternalToolInstallRequest): { launched: boolean; method: "terminal.command" | "newConsole"; detail?: string } | Promise<{ launched: boolean; method: "terminal.command" | "newConsole"; detail?: string }>;
+  /**
+   * Starts the program's own sign-in. With `legacy`, the plugin declares an API older than 0.1.32: the embedder
+   * signs in the same way but answers in the older shape, with the Terminal or console method of its platform and
+   * no `signInId`, and must notice the end of that sign-in in the plugin's later `status` calls.
+   */
+  signIn(plugin: { id: string; name: string }, request: PluginExternalToolSignInRequest, options?: { legacy?: boolean }): PluginExternalToolSignInResult | Promise<PluginExternalToolSignInResult>;
+  /** Answers at once. Refuses an id that is unknown or that another plugin started. */
+  signInPoll(plugin: { id: string; name: string }, request: PluginExternalToolSignInPollRequest): PluginExternalToolSignInState | Promise<PluginExternalToolSignInState>;
+  signInCancel(plugin: { id: string; name: string }, request: PluginExternalToolSignInCancelRequest): void | Promise<void>;
   /** `attachmentIds`, when present, were given to this plugin in the command now running. The embedder
    * replaces them with the files it holds, and never hands the plugin a file's contents. */
   run(plugin: { id: string; name: string }, request: PluginExternalToolRunRequest): PluginExternalToolRunHandle | Promise<PluginExternalToolRunHandle>;
@@ -2560,6 +2579,8 @@ export class PluginHost {
           status: (request) => this.externalToolStatusForPlugin(pluginId, request),
           install: (request) => this.externalToolInstallForPlugin(pluginId, invocationToken, request),
           signIn: (request) => this.externalToolSignInForPlugin(pluginId, request),
+          signInPoll: (request) => this.externalToolSignInPollForPlugin(pluginId, request),
+          signInCancel: (request) => this.externalToolSignInCancelForPlugin(pluginId, request),
           run: (request) => this.externalToolRunForPlugin(pluginId, invocationToken, request, contextInvocation?.cancelSignal),
           poll: (request) => this.externalToolPollForPlugin(pluginId, request),
           cancel: (request) => this.externalToolCancelForPlugin(pluginId, request),
@@ -3739,10 +3760,25 @@ export class PluginHost {
     }
   }
 
-  private async externalToolSignInForPlugin(pluginId: string, request: PluginExternalToolInstallRequest) {
+  private async externalToolSignInForPlugin(pluginId: string, request: PluginExternalToolSignInRequest): Promise<PluginExternalToolSignInResult> {
     const plugin = this.externalToolsFor(pluginId);
-    const parsed = PluginExternalToolInstallRequestSchema.parse(request);
+    const parsed = PluginExternalToolSignInRequestSchema.parse(request);
+    // A plugin built for an older API validates the older result strictly.
+    if (!supportsPluginBrowserSignIn(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) {
+      return PluginExternalToolLegacySignInResultSchema.parse(await this.externalTools!.signIn(plugin, parsed, { legacy: true }));
+    }
     return PluginExternalToolSignInResultSchema.parse(await this.externalTools!.signIn(plugin, parsed));
+  }
+
+  private async externalToolSignInPollForPlugin(pluginId: string, request: PluginExternalToolSignInPollRequest): Promise<PluginExternalToolSignInState> {
+    const plugin = this.externalToolsFor(pluginId);
+    const parsed = PluginExternalToolSignInPollRequestSchema.parse(request);
+    return PluginExternalToolSignInStateSchema.parse(await this.externalTools!.signInPoll(plugin, parsed));
+  }
+
+  private async externalToolSignInCancelForPlugin(pluginId: string, request: PluginExternalToolSignInCancelRequest): Promise<void> {
+    const plugin = this.externalToolsFor(pluginId);
+    await this.externalTools!.signInCancel(plugin, PluginExternalToolSignInCancelRequestSchema.parse(request));
   }
 
   private async externalToolRunForPlugin(pluginId: string, invocationToken: symbol | undefined, request: PluginExternalToolRunRequest,

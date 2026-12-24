@@ -224,8 +224,43 @@ fn wire_fixtures_are_current() {
             to_value(terminal::SignInLaunch {
                 launched: true,
                 method,
+                sign_in_id: None,
                 detail,
             })
+            .unwrap(),
+        );
+    }
+    fixtures.insert(
+        "sign-in-browser".into(),
+        to_value(terminal::SignInLaunch {
+            launched: true,
+            method: terminal::SignInMethod::Browser,
+            sign_in_id: Some("4242-1766534400000000000-7".into()),
+            detail: None,
+        })
+        .unwrap(),
+    );
+    for (name, state, detail) in [
+        ("waiting", sign_in::SignInState::Waiting, None),
+        ("done", sign_in::SignInState::Done, None),
+        (
+            "failed",
+            sign_in::SignInState::Failed,
+            Some(sign_in::ENDED_SIGNED_OUT),
+        ),
+        ("cancelled", sign_in::SignInState::Cancelled, None),
+        (
+            "timed-out",
+            sign_in::SignInState::TimedOut,
+            Some(sign_in::TIMED_OUT),
+        ),
+    ] {
+        fixtures.insert(
+            format!("sign-in-state-{name}"),
+            to_value(sign_in::SignInReply::State(sign_in::SignInPoll {
+                state,
+                detail: detail.map(str::to_owned),
+            }))
             .unwrap(),
         );
     }

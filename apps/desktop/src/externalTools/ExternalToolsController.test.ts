@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { INSTALL_CHANGED, type ExternalToolsEngine } from "./externalToolsEngine";
-import { ExternalToolsController, type ExternalToolsPresenter } from "./ExternalToolsController";
+import { BROWSER_SIGN_IN_DETAIL, ExternalToolsController, legacySignInResult, type ExternalToolsPresenter } from "./ExternalToolsController";
 
 const status = (consented = false, installId = "installed:a") => ({ tool: "claude" as const, publisher: "Anthropic", state: "installed" as const, pinnedVersion: "2", pinnedDownloadBytes: 274_675_680, freeDiskBytes: 4_000_000_000, canInstall: true, consented, probedAt: "now", installId });
 function engine(): ExternalToolsEngine {
-  return { status: vi.fn(async () => status()), install: vi.fn(async () => ({})), cancelInstall: vi.fn(async () => undefined), uninstall: vi.fn(async () => undefined), signIn: vi.fn(async () => ({ launched: true, method: "terminal.command" as const })), consentSet: vi.fn(async () => undefined), consentRevoke: vi.fn(async () => undefined), consentClearPlugin: vi.fn(async () => undefined), consentList: vi.fn(async () => []), runStart: vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: "now" })), runPoll: vi.fn(async () => ({ lines: [], nextCursor: 0, droppedLines: 0, status: { state: "running" as const } })), runCancel: vi.fn(async () => undefined), conversationClear: vi.fn(async () => undefined) };
+  return { status: vi.fn(async () => status()), install: vi.fn(async () => ({})), cancelInstall: vi.fn(async () => undefined), uninstall: vi.fn(async () => undefined), signIn: vi.fn(async () => ({ launched: true, method: "terminal.command" as const })), signInPoll: vi.fn(async () => ({ state: "waiting" as const })), signInCancel: vi.fn(async () => ({ state: "cancelled" as const })), consentSet: vi.fn(async () => undefined), consentRevoke: vi.fn(async () => undefined), consentClearPlugin: vi.fn(async () => undefined), consentList: vi.fn(async () => []), runStart: vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: "now" })), runPoll: vi.fn(async () => ({ lines: [], nextCursor: 0, droppedLines: 0, status: { state: "running" as const } })), runCancel: vi.fn(async () => undefined), conversationClear: vi.fn(async () => undefined) };
 }
 const plugin = { id: "plugin", name: "Plugin" };
 const request = { tool: "claude" as const, conversationId: "conversation", prompt: "p", systemPrompt: "s", mcpSessionId: "" };
@@ -197,5 +197,70 @@ describe("ExternalToolsController", () => {
       vi.mocked(e.status).mockResolvedValueOnce(fixture as Awaited<ReturnType<ExternalToolsEngine["status"]>>);
       await expect(controller.status(plugin, { tool: (fixture as { tool: "claude" | "codex" }).tool, refresh: true })).resolves.toMatchObject(fixture as object);
     }
+  });
+});
+
+describe("ExternalToolsController sign-in", () => {
+  const browser = { launched: true, method: "browser" as const, signInId: "s1" };
+  const signedIn = { ...status(true), signedIn: true };
+  it("starts the plugin's own browser sign-in and polls and cancels it by id", async () => {
+    const e = engine(); vi.mocked(e.signIn).mockResolvedValue(browser);
+    const controller = new ExternalToolsController(e, undefined, undefined, "windows");
+    await expect(controller.signIn(plugin, { tool: "claude", account: "api" })).resolves.toEqual(browser);
+    expect(e.signIn).toHaveBeenCalledWith("claude", { pluginId: plugin.id, terminal: undefined, account: "api" });
+    await expect(controller.signInPoll(plugin, { tool: "claude", signInId: "s1" })).resolves.toEqual({ state: "waiting" });
+    expect(e.signInPoll).toHaveBeenCalledWith("claude", plugin.id, "s1");
+    await controller.signInCancel(plugin, { tool: "claude", signInId: "s1" });
+    expect(e.signInCancel).toHaveBeenCalledWith("claude", plugin.id, "s1");
+  });
+  it("passes the native refusal of another plugin's or an unknown id on as an Error", async () => {
+    const e = engine();
+    vi.mocked(e.signInPoll).mockRejectedValueOnce("This sign-in belongs to another plugin.").mockRejectedValueOnce("Unknown sign-in.");
+    vi.mocked(e.signIn).mockRejectedValueOnce("ChemDraft cannot give Codex an API key.");
+    const controller = new ExternalToolsController(e);
+    await expect(controller.signInPoll({ id: "other", name: "Other" }, { tool: "claude", signInId: "s1" })).rejects.toThrow("another plugin");
+    expect(e.signInPoll).toHaveBeenCalledWith("claude", "other", "s1");
+    await expect(controller.signInPoll(plugin, { tool: "claude", signInId: "nope" })).rejects.toThrow("Unknown sign-in.");
+    await expect(controller.signIn(plugin, { tool: "codex", account: "api" })).rejects.toThrow("API key");
+  });
+  it("answers a plugin built for an older API in its shape, and its status polling sees the sign-in end", async () => {
+    const e = engine(); vi.mocked(e.signIn).mockResolvedValue(browser);
+    vi.mocked(e.status).mockResolvedValueOnce(status(true)).mockResolvedValueOnce(status(true)).mockResolvedValueOnce(signedIn);
+    const controller = new ExternalToolsController(e, undefined, undefined, "macos");
+    expect(await controller.status(plugin, { tool: "claude" })).not.toHaveProperty("signedIn");
+    await expect(controller.signIn(plugin, { tool: "claude" }, { legacy: true })).resolves.toEqual({ launched: true, method: "terminal.command", detail: BROWSER_SIGN_IN_DETAIL });
+    // Starting drops the cached status once; while waiting, the next read is cached again.
+    await controller.status(plugin, { tool: "claude" });
+    await controller.status(plugin, { tool: "claude" });
+    expect(e.status).toHaveBeenCalledTimes(2);
+    // Done: the cache is dropped and the next read is the native, fresh one, without the plugin asking to refresh.
+    vi.mocked(e.signInPoll).mockResolvedValueOnce({ state: "done" });
+    await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ signedIn: true });
+    expect(e.status).toHaveBeenLastCalledWith("claude", undefined, plugin.id);
+    // Once ended, it is no longer polled or cancelled.
+    const polls = vi.mocked(e.signInPoll).mock.calls.length;
+    await controller.status(plugin, { tool: "claude" });
+    controller.cancelAllForPlugin(plugin.id);
+    expect(e.signInPoll).toHaveBeenCalledTimes(polls);
+    expect(e.signInCancel).not.toHaveBeenCalled();
+  });
+  it("names the older method by platform and keeps a Terminal launch as it was", () => {
+    expect(legacySignInResult(browser, "windows")).toEqual({ launched: true, method: "newConsole", detail: BROWSER_SIGN_IN_DETAIL });
+    expect(legacySignInResult(browser, "macos")).toEqual({ launched: true, method: "terminal.command", detail: BROWSER_SIGN_IN_DETAIL });
+    expect(legacySignInResult({ launched: true, method: "newConsole" }, "windows")).toEqual({ launched: true, method: "newConsole" });
+  });
+  it("stops a plugin's sign-ins when it is unloaded, including one that starts as it unloads", async () => {
+    const e = engine(); vi.mocked(e.signIn).mockResolvedValueOnce(browser);
+    const controller = new ExternalToolsController(e);
+    await controller.signIn(plugin, { tool: "claude" });
+    controller.cancelAllForPlugin(plugin.id);
+    expect(e.signInCancel).toHaveBeenCalledWith("claude", plugin.id, "s1");
+    const late = deferred<typeof browser>();
+    vi.mocked(e.signIn).mockReturnValueOnce(late.promise);
+    const signIn = controller.signIn(plugin, { tool: "codex" });
+    controller.cancelAllForPlugin(plugin.id);
+    late.resolve({ ...browser, signInId: "s2" });
+    await expect(signIn).rejects.toThrow("plugin was unloaded");
+    expect(e.signInCancel).toHaveBeenLastCalledWith("codex", plugin.id, "s2");
   });
 });

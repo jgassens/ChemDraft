@@ -80,6 +80,9 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * It also adds files the user attaches to an overlay request: `attachments` on the overlay contribution, on
  * the prompt's command input and in overlays.setContent, `attachmentIds` in tools.run, and `files` on user
  * transcript entries. The host keeps the files; a plugin sees only their names, kinds and sizes.
+ * It also signs in through the browser: tools.signIn runs the program's own login in the background
+ * (`method: "browser"` with a `signInId`), takes `terminal` and `account`, and adds tools.signInPoll and
+ * tools.signInCancel. A plugin declaring an older API gets the older result shape for the same sign-in.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -2118,7 +2121,41 @@ export const PluginExternalToolRunPollSchema = z
   .strict();
 export const PluginExternalToolStatusRequestSchema = z.object({ tool: PluginExternalToolIdSchema, refresh: z.boolean().optional() }).strict();
 export const PluginExternalToolInstallRequestSchema = z.object({ tool: PluginExternalToolIdSchema }).strict();
-export const PluginExternalToolSignInResultSchema = z.object({ launched: z.boolean(), method: z.enum(["terminal.command", "newConsole"]), detail: z.string().optional() }).strict();
+/**
+ * API 0.1.32: `terminal` opens the Terminal (macOS) or a console (Windows) instead of signing in in the
+ * background, for a sign-in that asks for a code; ChemDraft never reads or forwards that code. `account: "api"`
+ * starts the program's own API key sign-in (Claude Code's Console login); Codex refuses it.
+ */
+export const PluginExternalToolSignInRequestSchema = z.object({
+  tool: PluginExternalToolIdSchema,
+  terminal: z.boolean().optional(),
+  account: z.enum(["subscription", "api"]).optional()
+}).strict();
+export const PluginExternalToolSignInIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+/**
+ * API 0.1.32 adds `method: "browser"`, a sign-in the program runs in the background and finishes in the default
+ * browser, and its `signInId` for signInPoll and signInCancel. A Terminal or console sign-in has no id.
+ */
+export const PluginExternalToolSignInResultSchema = z.object({
+  launched: z.boolean(),
+  method: z.enum(["browser", "terminal.command", "newConsole"]),
+  signInId: PluginExternalToolSignInIdSchema.optional(),
+  detail: z.string().optional()
+}).strict();
+/** The sign-in result before API 0.1.32, which a plugin declaring an older API still receives. */
+export const PluginExternalToolLegacySignInResultSchema = z.object({
+  launched: z.boolean(), method: z.enum(["terminal.command", "newConsole"]), detail: z.string().optional()
+}).strict();
+export const PluginExternalToolSignInPollRequestSchema = z.object({ tool: PluginExternalToolIdSchema, signInId: PluginExternalToolSignInIdSchema }).strict();
+export const PluginExternalToolSignInCancelRequestSchema = PluginExternalToolSignInPollRequestSchema;
+/**
+ * "done" means the program ended well and a fresh status check says it is signed in. `detail` is one of the
+ * host's own plain sentences, never the program's output.
+ */
+export const PluginExternalToolSignInStateSchema = z.object({
+  state: z.enum(["waiting", "done", "failed", "cancelled", "timedOut"]),
+  detail: z.string().optional()
+}).strict();
 export const PluginExternalToolRunErrorSchema = z.object({
   code: z.enum(["notInstalled", "notConsented", "busy", "invalidArgs", "unknownRun", "notOwner", "spawnFailed", "limit"]),
   message: z.string()
@@ -2148,6 +2185,12 @@ export type PluginExternalToolInstallRequest = z.input<typeof PluginExternalTool
 export type PluginExternalToolPollRequest = z.input<typeof PluginExternalToolPollRequestSchema>;
 export type PluginExternalToolCancelRequest = z.input<typeof PluginExternalToolCancelRequestSchema>;
 export type PluginExternalToolClearConversationRequest = z.input<typeof PluginExternalToolClearConversationRequestSchema>;
+export type PluginExternalToolSignInRequest = z.input<typeof PluginExternalToolSignInRequestSchema>;
+export type PluginExternalToolSignInResult = z.infer<typeof PluginExternalToolSignInResultSchema>;
+export type PluginExternalToolLegacySignInResult = z.infer<typeof PluginExternalToolLegacySignInResultSchema>;
+export type PluginExternalToolSignInPollRequest = z.input<typeof PluginExternalToolSignInPollRequestSchema>;
+export type PluginExternalToolSignInCancelRequest = z.input<typeof PluginExternalToolSignInCancelRequestSchema>;
+export type PluginExternalToolSignInState = z.infer<typeof PluginExternalToolSignInStateSchema>;
 
 export const AssistantCapabilityPermissions = [
   "document.read", "document.write", "selection.read", "chemistry.compute", "native.execute", "assistant.run"
@@ -2206,7 +2249,12 @@ export interface PluginAssistantAPI {
 export interface PluginToolsAPI {
   status(request: PluginExternalToolStatusRequest): Promise<PluginExternalToolStatus>;
   install(request: PluginExternalToolInstallRequest): Promise<PluginExternalToolStatus>;
-  signIn(request: PluginExternalToolInstallRequest): Promise<z.infer<typeof PluginExternalToolSignInResultSchema>>;
+  /** Starts the program's own sign-in; see {@link PluginExternalToolSignInRequestSchema}. */
+  signIn(request: PluginExternalToolSignInRequest): Promise<PluginExternalToolSignInResult>;
+  /** API 0.1.32: answers at once. Only the plugin that started the sign-in may poll or cancel it. */
+  signInPoll(request: PluginExternalToolSignInPollRequest): Promise<PluginExternalToolSignInState>;
+  /** API 0.1.32: stops the sign-in and its program; a sign-in that has ended keeps its result. */
+  signInCancel(request: PluginExternalToolSignInCancelRequest): Promise<void>;
   run(request: PluginExternalToolRunRequest): Promise<PluginExternalToolRunHandle>;
   poll(request: PluginExternalToolPollRequest): Promise<PluginExternalToolRunPoll>;
   cancel(request: PluginExternalToolCancelRequest): Promise<void>;
@@ -2429,6 +2477,7 @@ export {
   supportsPluginRequestTools,
   supportsPluginHandoffSelection,
   supportsPluginRefusalFields,
+  supportsPluginBrowserSignIn,
   isPinnedRequestToolCapability,
   checkWorkerHandshake,
   type PluginWorkerCapabilityNamespace,

@@ -183,8 +183,8 @@ the desktop's chemistry check reads a V2000 molfile, which has no dative bond ty
 Plugins that read or write these should declare `^0.1.31`.
 API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, cards, and
 list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132)),
-and files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132));
-plugins using any of them should declare `^0.1.32`.
+files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132)),
+and browser sign-in (see [Signing in](#signing-in-0132)); plugins using any of them should declare `^0.1.32`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -213,6 +213,7 @@ it declares.
 | --- | --- | --- |
 | 0.1.32 | Canvas overlay `headerActions`; `select`, `hint` and `placeholder` in `overlays.setContent`'s `prompt`; the overlay `card` section; `layout` on overlay `actions` | `ui.canvas`, as before |
 | 0.1.32 | Files in an overlay request: `attachments` on the overlay contribution, on prompt input and in `setContent`'s `prompt`; `attachmentIds` in `tools.run`; `files` on user transcript entries | `assistant.run` and `native.execute`, which `tools.run` needs already |
+| 0.1.32 | Browser sign-in: `tools.signIn` takes `terminal` and `account` and returns `method: "browser"` with a `signInId`; `tools.signInPoll` and `tools.signInCancel` (see [Signing in](#signing-in-0132)). A plugin declaring an older API gets the older result for the same sign-in | `assistant.run` and `native.execute`, as `tools.signIn` |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -923,6 +924,49 @@ the fixed command line and owns installation, sign-in, process lifecycle, and ou
 long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
 try to cancel by ending the submitting command.
+
+### Signing in (0.1.32)
+
+`tools.status` reports `signedIn` only for a login a ChemDraft run can use, and `authMethod` names its
+kind: `claude.ai` or `api_key` (a key Claude Code created and keeps itself) for Claude Code, `chatgpt` or
+`api_key` for Codex. Runs get a cleaned environment and, for Claude Code, no settings files, so a key or
+token Claude Code reads from the user's settings file or environment stays signed out, with a `detail` that
+says what to do. Show that `detail` as it is.
+
+`tools.signIn({ tool, terminal?, account? })` starts the program's own login. ChemDraft only starts, watches
+and stops it: the program opens the default browser, finishes through its publisher's own sign-in page, and
+keeps the login itself (the macOS Keychain or its own protected file; Codex its own file or the system's
+store). ChemDraft never sees, stores or passes on a credential, code or sign-in address, and never shows the
+program's output.
+
+```ts
+const started = await context.tools!.signIn({ tool: "claude" });
+if (started.method === "browser") {
+  let state = await context.tools!.signInPoll({ tool: "claude", signInId: started.signInId! });
+  // Poll every second or two from a command that stays active; signInPoll answers at once.
+  // state.state: "waiting" | "done" | "failed" | "cancelled" | "timedOut"; state.detail is a plain sentence.
+}
+```
+
+- By default the login runs in the background with no window (`method: "browser"`, with a `signInId`).
+  `signInPoll` answers at once; `"done"` means the program ended well and a fresh status check says it is
+  signed in, so the next `tools.status` is fresh too. `"failed"`, `"cancelled"` and `"timedOut"` may carry a
+  `detail` such as "The sign-in ended without signing in.". A sign-in is stopped after 10 minutes.
+- `signInCancel({ tool, signInId })` stops it. So do unloading the plugin, withdrawing its permission or
+  consent, installing, updating or removing the program, and quitting ChemDraft.
+- One sign-in per program: starting another ends the first (its state becomes `"cancelled"`, detail "A newer
+  sign-in replaced this one.") and waits for it to be gone.
+- A `signInId` belongs to the plugin that started it; another plugin's id, or an unknown one, is refused.
+- `terminal: true` opens the Terminal (macOS) or a console window (Windows) instead (`method:
+  "terminal.command"` or `"newConsole"`, no `signInId`). Offer it for a user whose browser cannot return
+  to the program and is asked to paste a code; the code goes into the program, never to ChemDraft. Poll
+  `tools.status` until `signedIn` changes.
+- `account: "api"` starts Claude Code's own API key sign-in (`claude auth login --console`), which creates
+  the key and keeps it itself. Codex refuses it with a plain message: Codex takes a key only from the user
+  typing it into Codex (`codex login --with-api-key`), which ChemDraft never collects.
+- A plugin declaring an API before 0.1.32 gets the same background browser sign-in, answered in the older
+  shape (`method: "terminal.command"` on macOS, `"newConsole"` on Windows, with a `detail` saying to continue
+  in the browser, and no `signInId`). Its `tools.status` notices when the sign-in ends, without a refresh.
 
 ## Host-owned image acquisition
 

@@ -88,7 +88,7 @@ export const PLUGIN_WORKER_CAPABILITY_METHODS = {
   dialogs: ["promptText"],
   images: ["requestImage"],
   recognition: ["recognizeStructure"],
-  tools: ["status", "install", "signIn", "run", "poll", "cancel", "clearConversation"],
+  tools: ["status", "install", "signIn", "signInPoll", "signInCancel", "run", "poll", "cancel", "clearConversation"],
   apps: ["chooseApp", "status", "sendFile", "runCompanion", "openCompanionOutput"] satisfies readonly (keyof PluginAppsAPI)[],
   requests: pluginRequestMethods("requests"),
   toolSessions: pluginRequestMethods("toolSessions"),
@@ -313,6 +313,13 @@ export function supportsPluginRequestTools(declaredRange: string): boolean {
 export function supportsPluginRefusalFields(declaredRange: string): boolean {
   const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
   return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 27 }) >= 0;
+}
+
+/** Whether the declared API knows the browser sign-in result (`method: "browser"`, `signInId`). An older
+ * plugin validates tools.signIn strictly, so it gets the older result shape. */
+export function supportsPluginBrowserSignIn(declaredRange: string): boolean {
+  const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
+  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 32 }) >= 0;
 }
 
 /** Whether the plugin opted into the command's drawn atom selection. */

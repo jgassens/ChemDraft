@@ -401,6 +401,8 @@ export function runPluginWorker(
           status: (request) => callTools("status", request) as ReturnType<PluginToolsAPI["status"]>,
           install: (request) => callTools("install", request) as ReturnType<PluginToolsAPI["install"]>,
           signIn: (request) => callTools("signIn", request) as ReturnType<PluginToolsAPI["signIn"]>,
+          signInPoll: (request) => callTools("signInPoll", request) as ReturnType<PluginToolsAPI["signInPoll"]>,
+          signInCancel: (request) => callTools("signInCancel", request) as ReturnType<PluginToolsAPI["signInCancel"]>,
           run: (request) => callTools("run", request) as ReturnType<PluginToolsAPI["run"]>,
           poll: (request) => callTools("poll", request) as ReturnType<PluginToolsAPI["poll"]>,
           cancel: (request) => callTools("cancel", request) as ReturnType<PluginToolsAPI["cancel"]>,

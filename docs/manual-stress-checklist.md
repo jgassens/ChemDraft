@@ -888,9 +888,30 @@ centered on the atom.
 Install Claude Code and Codex from the dialog: confirm download progress, cancel part way through,
 then retry successfully. Confirm the consent dialog names Anthropic or OpenAI and says the page
 leaves the computer. Probe must find Homebrew, npm, WinGet, and `~/.local/bin` installs, while never
-running a `.cmd` shim. Start sign-in: it opens Terminal on macOS / a new console on Windows, then
-refresh status until it flips. Quit during a run and confirm no `claude`, `codex`, or `node` process
+running a `.cmd` shim. Quit during a run and confirm no `claude`, `codex`, or `node` process
 remains. On Windows, confirm no console flash and that the Job Object kills child processes.
+
+Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting signed out:
+
+- Sign in from Setup: no Terminal or console window appears (on Windows not even a flash); the default
+  browser opens on the publisher's own page. Finish there: Setup shows signed in within a few seconds,
+  without a manual refresh. If the browser was not running before, it stays open after the sign-in ends.
+- Stop half way: start a sign-in, leave the browser page unfinished, and press Stop (or close the
+  plugin). Setup says it stopped, and Activity Monitor / Task Manager shows no `claude` or `codex`
+  process left. Then finish the abandoned browser page: nothing changes in ChemDraft and nothing is
+  signed in. Repeat by quitting ChemDraft during a sign-in, and by uninstalling the plugin.
+- Start a second sign-in while the first waits: the first ends, the second opens a new page, and Codex
+  does not report its local port in use. Leave one waiting 10 minutes: it ends as timed out.
+- The Terminal fallback (Setup's code option, `terminal: true`): Terminal opens on macOS and a titled
+  console on Windows, running the program's own login; paste the code there. ChemDraft never asks for it.
+- Claude Code with an API key: the API key sign-in opens the Anthropic Console in the browser, and Setup
+  then reports signed in with `api_key`. With only `ANTHROPIC_API_KEY` in the shell or an `apiKeyHelper`
+  in `~/.claude/settings.json`, Setup stays signed out and says what to do. Codex's API key option says
+  to run `codex login --with-api-key` in a terminal; after doing so, Setup reports signed in.
+- An older Assistant (plugin API 0.1.26): Sign in opens the browser with no Terminal, and its status
+  flips to signed in once the browser page is finished.
+- Nowhere (Setup, plugin panels, the log, `~/Library/Logs` or `%LOCALAPPDATA%` logs) shows a sign-in
+  address or code.
 
 ## ChemDraft Assistant tools (macOS and Windows)
 

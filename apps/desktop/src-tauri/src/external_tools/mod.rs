@@ -14,6 +14,9 @@ mod install_tests;
 pub mod pins;
 pub mod probe;
 pub mod run;
+pub mod sign_in;
+#[cfg(test)]
+mod sign_in_tests;
 pub mod terminal;
 #[cfg(test)]
 mod test_support;
@@ -26,7 +29,7 @@ use crate::{
     assistant_mcp::session::{self, BindError, RunBinding},
     local_engine::InstallError,
 };
-use catalog::{identifier, Effort, RenderedRun, ToolId};
+use catalog::{identifier, Effort, RenderedRun, SignInAccount, ToolId};
 use run::{KillReason, ToolRun};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -226,6 +229,7 @@ pub struct ExternalToolsState {
     #[cfg(test)]
     test_candidates: Mutex<Vec<PathBuf>>,
     codex_processes: Arc<run::CodexProcesses>,
+    sign_ins: sign_in::SignIns,
     installing: AtomicBool,
     cancel_install: AtomicBool,
     install_snapshot: Mutex<Option<(ToolId, Option<ToolInstallProgress>)>>,
@@ -396,6 +400,7 @@ impl ExternalToolsState {
         for run in &runs {
             run.cancel(KillReason::AppExit);
         }
+        self.sign_ins.shutdown();
         self.codex_processes.shutdown();
         for run in &runs {
             run.wait_finished(run::supervision_limit(Duration::from_secs(5)));
@@ -738,6 +743,10 @@ pub async fn external_tool_install<R: Runtime>(
         let _reset = state.begin_install(tool)?;
         let _mutation = state.mutation.lock().unwrap();
         state.stop_runs(tool, None).map_err(InstallError::failed)?;
+        state
+            .sign_ins
+            .stop_tool(tool)
+            .map_err(InstallError::failed)?;
         let result = install::install(
             &base,
             pin,
@@ -775,6 +784,7 @@ fn uninstall_impl(base: &Path, state: &ExternalToolsState, tool: ToolId) -> Resu
         return Err("An external tool installation is running.".into());
     }
     state.stop_runs(tool, None)?;
+    state.sign_ins.stop_tool(tool)?;
     let root = base.join(tool.as_str());
     // Never follow a substituted managed root into a user's installation.
     match fs::symlink_metadata(&root) {
@@ -801,38 +811,131 @@ pub async fn external_tool_uninstall<R: Runtime>(
     .map_err(|e| e.to_string())?
 }
 
+/// Starts, polls or cancels a sign-in. Starting runs the program's own login in the background,
+/// where it opens the default browser; `terminal` opens the Terminal or console fallback instead.
 #[tauri::command]
 pub async fn external_tool_sign_in<R: Runtime>(
     app: tauri::AppHandle<R>,
     tool: ToolId,
-) -> Result<terminal::SignInLaunch, String> {
+    request: sign_in::SignInRequest,
+) -> Result<sign_in::SignInReply, String> {
+    use sign_in::{SignInReply, SignInRequest};
     tauri::async_runtime::spawn_blocking(move || {
-        let base = base_dir(&app)?;
-        let state = app.state::<ExternalToolsState>();
-        let parent = std::env::vars().collect();
-        let status = status_impl(&base, &state, tool, false, None, &parent)?;
-        let _mutation = state.mutation.lock().unwrap();
-        if !matches!(status.state, ToolState::Installed)
-            || !status.path.as_ref().is_some_and(|p| p.is_file())
-            || state.installing.load(Ordering::SeqCst)
-        {
-            return Err("External tool is not installed or is busy.".into());
+        let state = prepared_state(&app)?;
+        match request {
+            SignInRequest::Start {
+                plugin_id,
+                terminal,
+                account,
+            } => {
+                let base = base_dir(&app)?;
+                let parent: env::ParentEnv = std::env::vars().collect();
+                let verify: sign_in::Verify = {
+                    let (app, base, parent) = (app.clone(), base.clone(), parent.clone());
+                    Box::new(move || {
+                        let state = app.state::<ExternalToolsState>();
+                        status_impl(&base, &state, tool, true, None, &parent)
+                            .map(|status| status.signed_in == Some(true))
+                    })
+                };
+                sign_in_start_impl(
+                    &base,
+                    &state,
+                    tool,
+                    &plugin_id,
+                    (terminal, account),
+                    &parent,
+                    verify,
+                    terminal::spawn_terminal,
+                )
+                .map(SignInReply::Launch)
+            }
+            SignInRequest::Poll {
+                plugin_id,
+                sign_in_id,
+            } => state
+                .sign_ins
+                .poll(tool, &plugin_id, &sign_in_id)
+                .map(SignInReply::State),
+            SignInRequest::Cancel {
+                plugin_id,
+                sign_in_id,
+            } => state
+                .sign_ins
+                .cancel(tool, &plugin_id, &sign_in_id)
+                .map(SignInReply::State),
         }
-        let mut spec = tool.spec();
-        spec.program = status.path.ok_or("External tool executable is missing.")?;
-        let launch = terminal::launch_sign_in(
-            probe::ProbePlatform::current(),
-            &spec,
-            &base.join("signin"),
-            &parent,
-            matches!(status.source, Some(ToolSource::Managed)),
-            terminal::spawn_terminal,
-        );
-        state.probes.invalidate(tool);
-        launch
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Starts the program's own login, `(terminal, account)` as asked. At most one sign-in per program
+/// runs: a browser sign-in already running is ended first, and is gone before the next starts.
+#[allow(clippy::too_many_arguments)]
+fn sign_in_start_impl(
+    base: &Path,
+    state: &ExternalToolsState,
+    tool: ToolId,
+    plugin_id: &str,
+    (terminal, account): (bool, SignInAccount),
+    parent: &env::ParentEnv,
+    verify: sign_in::Verify,
+    open_terminal: impl FnOnce(&terminal::TerminalCommand) -> std::io::Result<()>,
+) -> Result<terminal::SignInLaunch, String> {
+    if !valid_plugin_id(plugin_id) {
+        return Err("Invalid plugin id.".into());
+    }
+    let mut spec = tool.spec();
+    spec.login_args = spec.sign_in_args(account)?;
+    let status = status_impl(base, state, tool, false, None, parent)?;
+    // An install holds the mutation lock for its whole download; refuse rather than wait behind it.
+    if state.installing.load(Ordering::SeqCst) {
+        return Err("External tool is not installed or is busy.".into());
+    }
+    let _starting = state.sign_ins.begin(tool)?;
+    let _mutation = state.mutation.lock().unwrap();
+    if !matches!(status.state, ToolState::Installed)
+        || !status.path.as_ref().is_some_and(|p| p.is_file())
+        || state.installing.load(Ordering::SeqCst)
+    {
+        return Err("External tool is not installed or is busy.".into());
+    }
+    spec.program = status.path.ok_or("External tool executable is missing.")?;
+    let managed = matches!(status.source, Some(ToolSource::Managed));
+    let dir = base.join("signin");
+    let platform = probe::ProbePlatform::current();
+    // Before the start, so a sign-in that ends at once keeps the fresh status its check cached.
+    state.probes.invalidate(tool);
+    if terminal {
+        terminal::launch_sign_in(platform, &spec, &dir, parent, managed, open_terminal)
+    } else {
+        private_dir(&dir).map_err(|_| sign_in::COULD_NOT_START.to_owned())?;
+        // The user's real home and login, never the isolated Codex home a run uses.
+        let environment = env::child_env(platform, parent, &spec.program, &dir, managed);
+        let rendered = RenderedRun {
+            program: spec.program.clone(),
+            args: spec.login_args.iter().map(|s| (*s).to_owned()).collect(),
+            env: Vec::new(),
+            stdin: None,
+        };
+        state.sign_ins.launch(
+            tool,
+            plugin_id,
+            |extras| {
+                ToolRun::spawn_bound(
+                    rendered,
+                    &dir,
+                    &environment,
+                    sign_in::SIGN_IN_TIMEOUT,
+                    None,
+                    None,
+                    extras,
+                )
+            },
+            verify,
+        )
+    }
 }
 
 /// Saves a decision for the install the prompt was shown for: `install_id` is the identity the
@@ -913,6 +1016,9 @@ fn consent_set_impl(
             .map_err(|e| e.to_string())
     })?;
     if !granted {
+        state
+            .sign_ins
+            .cancel_plugin(plugin_id, Some(tool), KillReason::Cancelled);
         let runs: Vec<_> = state
             .inner
             .lock()
@@ -964,6 +1070,9 @@ fn consent_clear_plugin_impl(
     for run in runs {
         run.cancel(KillReason::PluginUnregistered);
     }
+    state
+        .sign_ins
+        .cancel_plugin(plugin_id, None, KillReason::PluginUnregistered);
     Ok(())
 }
 
@@ -1280,6 +1389,7 @@ fn run_start_impl(
             files: image_files,
             stdout_observer: block_web_fetch
                 .then(|| attachments::session_recorder(base.to_owned())),
+            ..run::RunExtras::default()
         },
     )?;
     config_cleanup.0.clear();
