@@ -2034,14 +2034,16 @@ textarea:focus-visible,
 .toolbar-select,
 .molecule-inspector-field select,
 .native-dialog-panel-select,
-.lf-select {
+.lf-select,
+.plugin-canvas-overlay-select {
   color-scheme: light;
 }
 
 .toolbar-select option,
 .molecule-inspector-field select option,
 .native-dialog-panel-select option,
-.lf-select option {
+.lf-select option,
+.plugin-canvas-overlay-select option {
   background-color: var(--cd-bg-control);
   color: var(--cd-text-primary);
 }
