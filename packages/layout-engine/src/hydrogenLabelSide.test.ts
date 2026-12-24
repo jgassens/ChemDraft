@@ -1760,3 +1760,66 @@ describe("a charge sign stands on no more lines and letters than the centered la
     expect(onWhat(without, plan, chargeSignShapesOnPage(plan))).toEqual({ lines: 0, letters: 0 });
   });
 });
+
+describe("a label setting changed on the same atoms and bonds is planned as fresh arrays are", () => {
+  type Skeleton = { atoms: [id: string, element: string, x: number, y: number][]; bonds: [id: string, from: string, to: string, order?: MoleculeObject["bonds"][number]["order"]][] };
+  const bondLength = 22;
+  const across = bondLength * Math.sqrt(3) / 2;
+  const onRing = (index: number): [number, number] => [bondLength * Math.cos((-90 + 60 * index) * Math.PI / 180), bondLength * Math.sin((-90 + 60 * index) * Math.PI / 180)];
+  /** The end of a methyl bond on ring atom `index`, 60 degrees to one side (-1 or 1) of the bond that points away from the ring's center. */
+  const methylOn = (index: number, side: number): [number, number] => {
+    const [x, y] = onRing(index);
+    const angle = (-90 + 60 * index + 60 * side) * Math.PI / 180;
+    return [x + bondLength * Math.cos(angle), y + bondLength * Math.sin(angle)];
+  };
+  /** 1,8-bis(methylamino)naphthalene, CNc1cccc2cccc(NC)c12: an N on each peri carbon (C1 and C8, 38 px apart) with both methyls to the left,
+   * so that the H of the right N has the other N's methyl beside it. */
+  const naphthalene: Skeleton = {
+    atoms: [["c1", "C", across, bondLength], ["c2", "C", 2 * across, bondLength / 2], ["c3", "C", 2 * across, -bondLength / 2], ["c4", "C", across, -bondLength],
+      ["c4a", "C", 0, -bondLength / 2], ["c5", "C", -across, -bondLength], ["c6", "C", -2 * across, -bondLength / 2], ["c7", "C", -2 * across, bondLength / 2],
+      ["c8", "C", -across, bondLength], ["c8a", "C", 0, bondLength / 2], ["n1", "N", across, 2 * bondLength], ["m1", "C", 0, 2.5 * bondLength],
+      ["n8", "N", -across, 2 * bondLength], ["m8", "C", -2 * across, 2.5 * bondLength]],
+    bonds: [["b1", "c1", "c2", "double"], ["b2", "c2", "c3"], ["b3", "c3", "c4", "double"], ["b4", "c4", "c4a"], ["b5", "c4a", "c5"], ["b6", "c5", "c6", "double"],
+      ["b7", "c6", "c7"], ["b8", "c7", "c8", "double"], ["b9", "c8", "c8a"], ["b10", "c8a", "c1"], ["b11", "c4a", "c8a", "double"], ["b12", "c1", "n1"],
+      ["b13", "n1", "m1"], ["b14", "c8", "n8"], ["b15", "n8", "m8"]]
+  };
+  /** 2,2,6,6-tetramethylpiperidine, CC1(C)CCCC(C)(C)N1: the N at the top of the ring and a pair of methyls on each carbon beside it. */
+  const piperidine: Skeleton = {
+    atoms: [["n", "N", ...onRing(0)], ["c2", "C", ...onRing(1)], ["c3", "C", ...onRing(2)], ["c4", "C", ...onRing(3)], ["c5", "C", ...onRing(4)], ["c6", "C", ...onRing(5)],
+      ["m2a", "C", ...methylOn(1, -1)], ["m2b", "C", ...methylOn(1, 1)], ["m6a", "C", ...methylOn(5, -1)], ["m6b", "C", ...methylOn(5, 1)]],
+    bonds: [["b1", "n", "c2"], ["b2", "c2", "c3"], ["b3", "c3", "c4"], ["b4", "c4", "c5"], ["b5", "c5", "c6"], ["b6", "c6", "n"],
+      ["b7", "c2", "m2a"], ["b8", "c2", "m2b"], ["b9", "c6", "m6a"], ["b10", "c6", "m6b"]]
+  };
+  /** The skeleton turned by `degrees` about its origin, in new atom and bond arrays. */
+  const turned = ({ atoms, bonds }: Skeleton, degrees: number, style: Style): MoleculeObject => {
+    const [cos, sin] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
+    return moleculeOf(atoms.map(([id, element, x, y]): MoleculeAtom => ({ id, element, formalCharge: 0, x: 300 + x * cos - y * sin, y: 300 + x * sin + y * cos })),
+      bonds.map(([id, fromAtomId, toAtomId, order = "single"]) => ({ id, fromAtomId, toAtomId, order })), style);
+  };
+  /** What a plan says of each label: its text, where its hydrogens stand and its layout. */
+  const planned = (molecule: MoleculeObject) => planMoleculeAtomLabels(molecule).map(({ atom, label, labelAnchor, anchor, layout }) => ({ id: atom.id, label, labelAnchor, anchor, layout }));
+  const nitrogens = (molecule: MoleculeObject) => planned(molecule).filter(({ id }) => id.startsWith("n"));
+  const molecules = [{ name: "1,8-bis(methylamino)naphthalene", skeleton: naphthalene }, { name: "2,2,6,6-tetramethylpiperidine", skeleton: piperidine }];
+  const settings = ["atomLabelShowTerminalCarbons", "atomLabelHideImplicitHydrogens"] as const;
+
+  it.each(molecules.flatMap((molecule) => settings.flatMap((setting) => [false, true].map((first) => ({ ...molecule, setting, first })))))(
+    "plans $name as fresh arrays do with $setting set to $first, then the other way, then back, turned in steps of 15 degrees", ({ skeleton, setting, first }) => {
+      // One molecule's atoms and bonds planned with the setting `first`, then not `first`, then `first` again: only its style changes, so
+      // what an atom found of the labels near it (`hydrogenSideForeign`) is kept from the first plan. Each plan is compared with that of
+      // new arrays, which keep nothing.
+      let differing = 0;
+      for (let degrees = 0; degrees < 360; degrees += 15) {
+        const fresh = (value: boolean) => turned(skeleton, degrees, { ...documentStyle, [setting]: value });
+        const base = fresh(first);
+        for (const value of [first, !first, first]) {
+          const same = { ...base, style: { ...base.style, [setting]: value } };
+          expect(same.atoms).toBe(base.atoms);
+          expect(same.bonds).toBe(base.bonds);
+          expect(planned(same), `turned ${degrees}, ${setting} ${value}`).toEqual(planned(fresh(value)));
+        }
+        // Turns that tell the two apart: the N's plan is not the same with the setting on as off.
+        if (JSON.stringify(nitrogens(fresh(first))) !== JSON.stringify(nitrogens(fresh(!first)))) differing++;
+      }
+      expect(differing).toBeGreaterThanOrEqual(5);
+    });
+});

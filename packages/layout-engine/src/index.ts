@@ -14847,7 +14847,9 @@ function hydrogenSideForeign(
   const here = { x: atom.x, y: atom.y };
   const atomId = atom.id;
   const offset = atom.labelOffset;
-  const key = `${lineStyleKey}\u0001${atomId}\u0001${here.x},${here.y}\u0001${offset ? `${offset.x},${offset.y}` : ""}`;
+  // What this atom found also holds the labels it read (`hydrogenSideLabelShapes`), so it is kept by every setting those depend on.
+  const placementKey = hydrogenSidePlacementStyleKey(drawingStyle);
+  const key = `${placementKey}\u0001${atomId}\u0001${here.x},${here.y}\u0001${offset ? `${offset.x},${offset.y}` : ""}`;
   const known = field.foreign.get(key);
   if (known) return known;
   const reach = drawingStyle.atomLabelFontSizePx * 3 + (offset ? Math.hypot(offset.x, offset.y) : 0);
@@ -14901,7 +14903,7 @@ function hydrogenSideForeign(
     return point && Math.hypot(point.x - here.x, point.y - here.y) <= reach ? [{ id, point, away: Math.hypot(point.x - here.x, point.y - here.y) }] : [];
   }).sort((left, right) => left.away - right.away).slice(0, HYDROGEN_SIDE_FOREIGN_LABELS);
   for (const { id, point } of nearest) {
-    const shapes = hydrogenSideLabelShapes(field, id, drawingStyle, atoms, resolution);
+    const shapes = hydrogenSideLabelShapes(field, id, drawingStyle, atoms, resolution, placementKey);
     const [shiftX, shiftY] = [point.x - here.x, point.y - here.y];
     for (const shape of shapes) labels.push({ ...shape, box: { ...shape.box, x: shape.box.x + shiftX, y: shape.box.y + shiftY } });
   }
@@ -14919,9 +14921,10 @@ function hydrogenSideLabelShapes(
   id: string,
   drawingStyle: NativeDrawingStyle,
   atoms: readonly MoleculeAtom[],
-  resolution: NativeBondOrderResolution
+  resolution: NativeBondOrderResolution,
+  styleKey = hydrogenSidePlacementStyleKey(drawingStyle)
 ): readonly AtomLabelClipShape[] {
-  const shapeKey = `${hydrogenSideInkStyleKey(drawingStyle)}\u0001${id}`;
+  const shapeKey = `${styleKey}\u0001${id}`;
   let shapes = field.shapes.get(shapeKey);
   if (!shapes) {
     shapes = [];
@@ -14976,6 +14979,19 @@ const hydrogenSideInks = new Map<string, HydrogenSideInk>();
 function hydrogenSideInkStyleKey(drawingStyle: NativeDrawingStyle): string {
   return [drawingStyle.atomLabelFontFamily, drawingStyle.atomLabelFontSizePx, drawingStyle.atomLabelFontWeight,
     drawingStyle.atomLabelFontStyle, atomLabelOvalClippingEnabled()].join("\u0001");
+}
+
+/**
+ * The part of the key of what a label's placement keeps (`HydrogenSideField.shapes` and `.foreign`) that the style gives: the ink's
+ * (`hydrogenSideInkStyleKey`) and every other property read on the way from `hydrogenSideLabelShapes` and `hydrogenSideForeign`: which
+ * labels are drawn and what they say (`atomLabelShowTerminalCarbons`, `atomLabelHideImplicitHydrogens`), how they are laid out
+ * (`atomLabelAlignment`, `atomLabelPlacement`, `atomLabelPaddingPx`), and what places each one's hydrogens (the bond stroke, the label's
+ * bond gap, the multiple-bond gap). `hydrogenSideInk` is given its label, so it needs the ink's alone.
+ */
+function hydrogenSidePlacementStyleKey(drawingStyle: NativeDrawingStyle): string {
+  return [hydrogenSideInkStyleKey(drawingStyle), drawingStyle.atomLabelShowTerminalCarbons, drawingStyle.atomLabelHideImplicitHydrogens,
+    drawingStyle.atomLabelAlignment, drawingStyle.atomLabelPlacement, drawingStyle.atomLabelPaddingPx, drawingStyle.bondStrokeWidthPx,
+    drawingStyle.bondMarginWidthPx, drawingStyle.atomLabelBondClearancePx, nativeMultipleBondGapPx(drawingStyle)].join("\u0001");
 }
 
 function hydrogenSideInk(
