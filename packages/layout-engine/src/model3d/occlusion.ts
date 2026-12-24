@@ -4,10 +4,16 @@ import type { ProjectedModel3DPoint as Point } from "./types";
 
 // Buckets contain centres in increasing depth order.
 export function occluders(sorted: Ball[], camera: Model3DProjection) {
-  const cells = new Map<number, Ball[]>();
-  const size = 2 * camera.units;
-  const column = (x: number) => Math.floor((x - camera.origin.x) / size);
-  const row = (y: number) => Math.floor((y - camera.origin.y) / size);
+  return spatialSearch(sorted, camera.units, camera.origin);
+}
+
+export function spatialSearch<T extends { page: Point & { radius: number } }>(
+  sorted: T[], units: number, origin: { x: number; y: number }
+) {
+  const cells = new Map<number, T[]>();
+  const size = 2 * units;
+  const column = (x: number) => Math.floor((x - origin.x) / size);
+  const row = (y: number) => Math.floor((y - origin.y) / size);
   // Valid positions are within ±1e6 Å per axis and magnification is capped at 2.
   const key = (x: number, y: number) => x * 1e7 + y;
   let maxRadius = 0, maxDepthRadius = 0;
@@ -21,15 +27,16 @@ export function occluders(sorted: Ball[], camera: Model3DProjection) {
     maxDepthRadius = Math.max(maxDepthRadius, p.radius / p.scale);
   }
 
-  return function candidates(a: Point, b: Point, width: number, dashRadius?: number) {
+  return function candidates(a: Point, b: Point, width: number, dashRadius?: number, sphere = false) {
     const left = Math.min(a.x, b.x) - width, right = Math.max(a.x, b.x) + width;
     const top = Math.min(a.y, b.y) - width, bottom = Math.max(a.y, b.y) + width;
     const x0 = column(left - maxRadius), x1 = column(right + maxRadius);
     const y0 = row(top - maxRadius), y1 = row(bottom + maxRadius);
     const low = Math.min(a.depth, b.depth) - (dashRadius === undefined ? 0 : maxDepthRadius + dashRadius);
-    const high = dashRadius === undefined ? Math.max(a.depth, b.depth) : Infinity;
-    const hits: Ball[] = [];
-    function scan(cell: Ball[]) {
+    const high = sphere ? a.depth + width + maxDepthRadius
+      : dashRadius === undefined ? Math.max(a.depth, b.depth) : Infinity;
+    const hits: T[] = [];
+    function scan(cell: T[]) {
       let i = 0, end = cell.length;
       while (i < end) {
         const mid = (i + end) >>> 1;

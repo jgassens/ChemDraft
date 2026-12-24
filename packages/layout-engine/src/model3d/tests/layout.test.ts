@@ -188,7 +188,8 @@ it("keeps dashes off the face of an intervening ball even when its centre is far
     expect(parts.length).toBeGreaterThan(0);
     for (const { attrs } of parts) {
       const xs = String(attrs.d).split(/[MLZ ]/).filter(Boolean).map(Number).filter((_, i) => i % 2 === 0);
-      expect(Math.min(...xs) > 13.2 || Math.max(...xs) < -13.2).toBe(true);
+      const chord = 40 * Math.sqrt((0.33 + 0.024) ** 2 - Math.min(0, z) ** 2);
+      expect(Math.min(...xs) >= chord - 0.001 || Math.max(...xs) <= -chord + 0.001).toBe(true);
     }
   }
 });
@@ -290,5 +291,25 @@ it("keeps dash positions continuous as the projected length shortens", () => {
       expect(positions.every((x, i) => Math.abs(x - previous[i]) < 0.5)).toBe(true);
     }
     previous = positions;
+  }
+});
+
+it("keeps the whole inclined contact in front of a receding carbon", () => {
+  for (const z of [-0.106, -0.105]) {
+    const atoms = [atom("a", -1.45, 0, -0.85, "O"), atom("b", 1.45, 0, 2.05, "N"), atom("c", 0, 0, z)];
+    const { fragments } = layoutModel3D({ ...input, atoms, bonds: [bond("hydrogen")], settings: { perspective: 0 } });
+    expect(fragments.filter(f => f.key.includes("-dash"))).toHaveLength(16);
+  }
+});
+
+it("clips a wire dash at the drawn radius of an isolated atom", () => {
+  const atoms = [...input.atoms, atom("c", 0, 0.05, 1)];
+  const { fragments, atoms: hits } = layoutModel3D({ ...input, atoms, bonds: [bond("ionic")],
+    settings: { perspective: 0, style: "wireframe" } });
+  const c = hits.find(h => h.id === "c")!;
+  expect(c.radius).toBeCloseTo(0.04 * c.scale);
+  const gap = Math.sqrt(0.04 ** 2 - 0.03 ** 2) * c.scale;
+  for (const { attrs } of fragments.filter(f => f.key.includes("-dash"))) {
+    expect(Number(attrs.x1) >= c.x + gap - 1e-6 || Number(attrs.x2) <= c.x - gap + 1e-6).toBe(true);
   }
 });

@@ -33,7 +33,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
   const settings = cleanModel3DSettings(input.settings);
   const camera = projection(input, [...atoms.values()]);
   const m = fraction(input.morph, 1);
-  const grown = m < 0.5 ? 4 * m ** 3 : 1 - 4 * (1 - m) ** 3;
+  const grown = m < 0.5 ? 4 * m ** 3 : 1 - 0.5 * Math.max(0, (0.9 - m) / 0.4) ** 3;
   const paint = createPaint(camera, settings, view, idPrefix, Math.max(0, 4 * m - 3));
   const parents = hydrogenParents(atoms, bonds);
   const balls = new Map<string, Ball>();
@@ -48,17 +48,20 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
     const { color, radius } = element(atom.element, settings.style, view?.dark);
     let position = atom.position;
     let opacity = hydrogen ? grown : 1;
-    if (hydrogen && parent && atom.parentAtomId !== undefined && grown < 1) {
+    if (hydrogen && parent && atom.parentAtomId !== undefined) {
       const delta = difference(position, parent.position);
       const parentRadius = element(parent.element, settings.style, view?.dark).radius;
-      const exposed = length(delta) * grown + radius - parentRadius;
+      const distance = length(delta);
+      const exposed = distance * grown + radius - parentRadius;
       if (exposed <= 0) continue;
-      opacity *= Math.min(1, exposed / radius);
-      position = offset(parent.position, delta, grown);
+      if (grown < 1) {
+        opacity *= Math.min(1, exposed / Math.min(radius, distance + radius - parentRadius));
+        position = offset(parent.position, delta, grown);
+      }
     }
     const point = camera.toView(position);
-    const projected = camera.projectView(point);
-    const page = { ...projected, id: atom.id, radius: radius * projected.scale };
+    const { x, y, depth, scale } = camera.projectView(point);
+    const page = { x, y, depth, scale, id: atom.id, radius: radius * scale };
     balls.set(atom.id, { atom, point, page, color, opacity });
   }
 
@@ -73,6 +76,13 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
       neighbors.get(start)?.push({ other: end, order });
       neighbors.get(end)?.push({ other: start, order });
     }
+    if (settings.style === "wireframe") {
+      for (const [ball, edges] of neighbors) {
+        let connected = 0;
+        for (const edge of edges) connected = Math.max(connected, edge.other.opacity);
+        ball.page.radius *= 2 - connected;
+      }
+    }
     const candidates = occluders(sorted, camera);
     bonds.forEach(({ a, b, order }, index) => {
       const start = balls.get(a), end = balls.get(b);
@@ -82,17 +92,27 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
     });
   }
 
+  let capOpacity = 0;
+  if (settings.style === "space-filling" && grown < 1) {
+    for (const ball of visible) {
+      if (ball.opacity < 1) capOpacity = Math.max(capOpacity, ball.opacity);
+    }
+  }
+  const underlay = Math.min(1, 20 * capOpacity, 20 * (1 - grown));
   const surfaces = settings.style === "space-filling" ? contacts(paint, visible) : undefined;
-  let index = 0;
-  for (const ball of balls.values()) {
-    if (settings.style === "wireframe" && !neighbors.get(ball)?.length) ball.page.radius *= 2;
+  const hidden = new Set<Ball>();
+  for (let index = 0; index < visible.length; index++) {
+    const ball = visible[index];
     const contact = surfaces?.[index];
-    const key = "atom-" + index++;
-    if (contact === null || contact?.region === "") continue;
+    const key = "atom-" + index;
+    if (contact === null || contact?.region === "") {
+      hidden.add(ball);
+      continue;
+    }
     if (settings.style === "stick") drawJoint(paint, key, ball, neighbors);
-    else drawBall(paint, ball, key, contact);
+    else drawBall(paint, ball, key, contact, underlay);
     drawLabel(paint, ball, key + "-label", contact?.depth);
   }
-  const projected = sorted.map(ball => ball.page);
+  const projected = (hidden.size ? sorted.filter(ball => !hidden.has(ball)) : sorted).map(ball => ball.page);
   return { ...paint.finish(), atoms: projected };
 }

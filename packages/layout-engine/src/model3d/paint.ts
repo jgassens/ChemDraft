@@ -47,6 +47,7 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
   const definitions: Shape[] = [];
   const contour: Shape[] = [];
   const layers: { depth: number; priority: number; shape: Shape }[] = [];
+  const underlay: { depth: number; shape: Shape }[] = [];
   const prefix = gradientPrefix(idPrefix);
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
 
@@ -61,7 +62,7 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     return mix(color, backdrop, settings.depthFade * Math.max(0, Math.min(1, (1 - depth / camera.reach) / 2)));
   }
 
-  function gradient(radial: boolean, coords: Shape["attrs"], color: number, contrast = 1) {
+  function gradient(radial: boolean, coords: Shape["attrs"], color: number, contrast = 1, bias = 1) {
     const id = prefix + "-g" + definitions.length;
     const stop = (offset: number, shade: number) => svg(id + "-" + offset, "stop", {
       offset, "stop-color": hex(mix(color, shade < 0 ? 0 : 0xffffff, Math.abs(shade) * contrast))
@@ -69,8 +70,8 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     const stops = radial
       ? glossy ? [stop(0, 0.85), stop(0.18, 0.35), stop(0.75, 0), stop(1, -0.45)]
         : [stop(0, 0.45), stop(0.6, 0), stop(1, -0.18)]
-      : glossy ? [stop(0, -0.4), stop(0.3, 0.55), stop(1, -0.45)]
-        : [stop(0, -0.2), stop(0.4, 0.3), stop(1, -0.22)];
+      : glossy ? [stop(0, -0.45 + 0.05 * bias), stop(0.5 - 0.2 * bias, 0.55), stop(1, -0.45)]
+        : [stop(0, -0.22 + 0.02 * bias), stop(0.5 - 0.1 * bias, 0.3), stop(1, -0.22)];
     definitions.push(svg(id, radial ? "radialGradient" : "linearGradient",
       { id, gradientUnits: "userSpaceOnUse", ...coords }, stops));
     return "url(#" + id + ")";
@@ -104,12 +105,16 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     if (definitions.length) fragments.push(svg("defs", "defs", {}, definitions));
     if (contour.length) fragments.push(svg("rim", "g", { stroke: hex(rim), "stroke-width": line * 2,
       "stroke-linejoin": "round", fill: "none", opacity: alpha }, contour));
+    if (underlay.length) {
+      underlay.sort((a, b) => a.depth - b.depth);
+      for (const layer of underlay) fragments.push(layer.shape);
+    }
     layers.sort((a, b) => a.depth - b.depth || a.priority - b.priority);
     for (const layer of layers) fragments.push(layer.shape);
     return { fragments, bounds };
   }
 
-  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, finish };
+  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, underlay, finish };
 }
 
 export type Paint = ReturnType<typeof createPaint>;

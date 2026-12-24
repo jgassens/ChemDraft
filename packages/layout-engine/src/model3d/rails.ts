@@ -42,7 +42,7 @@ export function bondRails(paint: Paint, a: Ball, b: Ball, order: Model3DBond["or
   const axial = plane ?? { x: 0, y: -1, z: 0 };
   const normal = distance ? { x: -dy / distance, y: -dx / distance, z: 0 } : axial;
   const gap = wire ? 0.075 : triple ? 0.125 : stick ? 0.1 : 0.095;
-  const radius = wire ? 0.019 : triple ? (stick ? stickRadius - gap : 0.039) : stick ? 0.061 : 0.051;
+  const radius = wire ? 0.019 : triple ? (stick ? stickRadius - gap : 0.039) : stick ? stickRadius - gap : 0.051;
   let across = normal;
   if (plane) {
     const mid = offset(a.point, axis, 0.5);

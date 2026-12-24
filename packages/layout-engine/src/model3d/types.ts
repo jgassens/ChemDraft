@@ -55,7 +55,11 @@ export interface ProjectedModel3DPoint extends LayoutPoint {
 
 export interface ProjectedModel3DAtom extends ProjectedModel3DPoint {
   id: string;
+  /** Semimajor axis of the projected silhouette. */
   radius: number;
+  /** Present for space-filling ellipses. Angle in page radians. */
+  minorRadius?: number;
+  angle?: number;
 }
 
 export interface Model3DLayout {

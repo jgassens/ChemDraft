@@ -53,6 +53,19 @@ it("defaults pivot and reach independently", () => {
   const pivot = { x: 2, y: 0, z: 0 };
   const camera = createModel3DProjection({ atoms, view: { ...view, pivot } });
   expect(camera.project(pivot)).toMatchObject(view.center);
-  expect(camera.reach).toBeCloseTo(Math.hypot(2, 7, -5) + 0.65);
+  expect(camera.reach).toBeCloseTo(Math.hypot(2, 7, -5) + 1.52);
   expect(createModel3DProjection({ atoms, view: { ...view, reach: 50 } }).reach).toBe(50);
+});
+
+it("frames van der Waals surfaces across styles and clamps an unsafe fixed reach", () => {
+  const salt = [{ id: "cs", element: "Cs", position: { x: 0, y: 0, z: 1.65 } },
+    { id: "cl", element: "Cl", position: { x: 0, y: 0, z: -1.65 } }];
+  expect(model3DFrame(salt).reach).toBeCloseTo(5.13);
+  for (const style of ["stick", "wireframe", "ball-stick", "space-filling"] as const) {
+    for (const reach of [undefined, 0.1, 9]) {
+      const camera = createModel3DProjection({ atoms: salt, view: { ...view, reach }, settings: { perspective: 1, style } });
+      expect(camera.reach).toBeCloseTo(Math.max(5.13, reach ?? 0));
+      expect(camera.strength * 5.13).toBeLessThanOrEqual(0.450001);
+    }
+  }
 });

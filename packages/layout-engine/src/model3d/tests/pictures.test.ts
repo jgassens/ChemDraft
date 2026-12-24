@@ -81,8 +81,22 @@ it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("contain
         inside(Number(attrs.x2), Number(attrs.y2), stroke);
       }
       if (tag === "path") {
-        const xy = String(attrs.d).split(/[MLCZ ]/).filter(Boolean).map(Number);
-        for (let i = 0; i < xy.length; i += 2) inside(xy[i], xy[i + 1], stroke);
+        // Cubic control points may lie outside the ink.
+        let x = 0, y = 0;
+        for (const [, command, coords] of String(attrs.d).matchAll(/([MLC])([^MLCZ]+)/g)) {
+          const p = coords.trim().split(" ").map(Number);
+          if (command === "C") {
+            for (let j = 1; j < 32; j++) {
+              const t = j / 32, u = 1 - t;
+              const at = (start: number, i: number) => start * u ** 3 + 3 * p[i] * t * u ** 2
+                + 3 * p[i + 2] * t ** 2 * u + p[i + 4] * t ** 3;
+              inside(at(x, 0), at(y, 1), stroke);
+            }
+          }
+          x = p[p.length - 2];
+          y = p[p.length - 1];
+          inside(x, y, stroke);
+        }
       }
       if (tag === "text" && children[0].kind === "text") {
         const size = Number(attrs["font-size"]);
@@ -131,4 +145,30 @@ it("keeps the same end-on stick silhouette through the view axis", () => {
       expect(pixels.every((p, i) => Math.abs(p - axial[i]) < 2)).toBe(true);
     }
   }
+});
+
+it("blends the exposed end of a ball-stick bond across the rim", () => {
+  const input = fixture("ethanol", { style: "ball-stick", perspective: 0 });
+  const atoms = [-0.75, 0.75].map((x, i) => ({ id: String(i), element: i ? "O" : "C", position: { x, y: 0, z: 0 } }));
+  function frame(t: number) {
+    const rotation = { w: Math.cos(t / 2), x: 0, y: Math.sin(t / 2), z: 0 };
+    const layout = layoutModel3D({ ...input, view: { ...input.view, rotation }, atoms,
+      bonds: [{ a: "0", b: "1", order: "single" }] });
+    layout.bounds = { x: 224, y: 164, width: 152, height: 152 };
+    return new Resvg(modelSvg(layout), {
+      font: { loadSystemFonts: false }, fitTo: { mode: "width", value: 240 }
+    }).render().pixels;
+  }
+  for (const height of [0.1, 0.2, 0.3]) {
+    const t = Math.asin(height / 1.5);
+    const a = frame(t - 1e-7), b = frame(t + 1e-7);
+    expect(a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0)).toBeLessThan(1020);
+  }
+});
+
+it("keeps the stick caps when hydrogen depths first separate from their parents", () => {
+  const input = fixture("ethanol", { style: "stick", perspective: 1 });
+  const frame = (morph: number) => layoutModel3D({ ...input, morph }).fragments
+    .filter(f => f.key.startsWith("bond-") && f.attrs.opacity === undefined).map(f => f.attrs.d);
+  expect(frame(0.00001)).toEqual(frame(0));
 });

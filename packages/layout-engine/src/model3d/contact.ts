@@ -1,6 +1,7 @@
 // Adapted from ReShiki models3d/contact.rs (6597dd4), MIT. See NOTICE.
 import type { Ball } from "./balls";
 import type { Paint } from "./paint";
+import { spatialSearch } from "./occlusion";
 import { difference } from "./projection";
 import type { Model3DPoint as Point } from "./types";
 
@@ -16,6 +17,7 @@ const cross = (a: Point, b: Point) => ({
 interface Plane {
   n: Point;
   h: number;
+  r: number;
   outline: boolean;
 }
 
@@ -32,7 +34,8 @@ interface Sphere {
   depth: number;
   planes: Plane[];
   hidden: boolean;
-  fallback: boolean;
+  page: { x: number; y: number; depth: number; radius: number; scale: number };
+  index: number;
 }
 
 export interface Contact {
@@ -77,7 +80,7 @@ function loops(arcs: Arc[]) {
         const d = difference(end, arc.start);
         return dot(d, d) < 1e-14;
       });
-      if (index < 0) return undefined;
+      if (index < 0) break;
       const [next] = arcs.splice(index, 1);
       path += next.curve;
       end = next.end;
@@ -101,20 +104,18 @@ function sample(c: Point, e: Point, f: Point, angle: number) {
   return { x: c.x + e.x * u + f.x * v, y: c.y + e.y * u + f.y * v, z: c.z + e.z * u + f.z * v };
 }
 
-function xy(paint: Paint, x: number, y: number) {
-  paint.include({ x, y }, paint.line + 0.001);
+function xy(x: number, y: number) {
   return coord(x) + " " + coord(y);
 }
 
-function surface(paint: Paint, sphere: Sphere, strength: number): Contact | undefined {
+function surface(paint: Paint, sphere: Sphere, strength: number): Contact {
   const { center, radius, depth, planes } = sphere;
   const { origin, units } = paint.camera;
   const arcs: Arc[] = [];
   let outline = "";
   for (const plane of planes) {
-    const { n, h } = plane;
+    const { n, h, r } = plane;
     const c = times(n, h);
-    const r = Math.sqrt(Math.max(0, radius * radius - h * h));
     const axis = Math.abs(n.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
     const u = cross(n, axis);
     const e = times(u, r / Math.sqrt(dot(u, u))), f = cross(n, e);
@@ -123,6 +124,10 @@ function surface(paint: Paint, sphere: Sphere, strength: number): Contact | unde
       if (other === plane) continue;
       trim(spans, dot(e, other.n), dot(f, other.n), other.h - dot(c, other.n));
       if (!spans.length) break;
+    }
+    if (spans.length > 2 && spans[0] === 0 && spans[spans.length - 1] === turn) {
+      spans[0] = spans[spans.length - 2] - turn;
+      spans.length -= 2;
     }
     for (let i = 0; i < spans.length; i += 2) {
       const from = spans[i], to = spans[i + 1];
@@ -136,20 +141,21 @@ function surface(paint: Paint, sphere: Sphere, strength: number): Contact | unde
       let d0 = 1 - strength * (center.z + start.z);
       let x0 = origin.x + (center.x + start.x) * units / d0;
       let y0 = origin.y - (center.y + start.y) * units / d0;
-      const move = "M" + xy(paint, x0, y0);
+      const move = "M" + xy(x0, y0);
       let curve = "";
       for (let j = 1; j <= count; j++) {
+        const prev = end;
         end = sample(c, e, f, from + j * step);
         const d1 = 1 - strength * (center.z + end.z);
         const x1 = origin.x + (center.x + end.x) * units / d1;
         const y1 = origin.y - (center.y + end.y) * units / d1;
-        const mid = sample(c, e, f, from + (j - 0.5) * step);
-        const d = w - strength * ((center.z + c.z) * w + mid.z - c.z);
-        const x = origin.x * d + units * ((center.x + c.x) * w + mid.x - c.x);
-        const y = origin.y * d - units * ((center.y + c.y) * w + mid.y - c.y);
+        // The chord midpoint is w times the radial vector at the arc midpoint.
+        const d = w - strength * ((center.z + c.z) * w + (prev.z + end.z - 2 * c.z) / (2 * w));
+        const x = origin.x * d + units * ((center.x + c.x) * w + (prev.x + end.x - 2 * c.x) / (2 * w));
+        const y = origin.y * d - units * ((center.y + c.y) * w + (prev.y + end.y - 2 * c.y) / (2 * w));
         const k = 4 / (3 * (Math.sqrt(d0 * d1) + d));
-        curve += "C" + xy(paint, x0 + k * (x - x0 * d), y0 + k * (y - y0 * d)) + " "
-          + xy(paint, x1 + k * (x - x1 * d), y1 + k * (y - y1 * d)) + " " + xy(paint, x1, y1);
+        curve += "C" + xy(x0 + k * (x - x0 * d), y0 + k * (y - y0 * d)) + " "
+          + xy(x1 + k * (x - x1 * d), y1 + k * (y - y1 * d)) + " " + xy(x1, y1);
         d0 = d1;
         x0 = x1;
         y0 = y1;
@@ -159,44 +165,70 @@ function surface(paint: Paint, sphere: Sphere, strength: number): Contact | unde
     }
   }
   const region = loops(arcs);
-  return region === undefined ? undefined : { depth, region, outline };
+  return { depth, region, outline };
+}
+
+// The tangent cone cuts the page in an ellipse, offset from the projected centre.
+function silhouette(paint: Paint, ball: Ball, radius: number) {
+  const { point: p, page } = ball;
+  const { strength: k, units, origin } = paint.camera;
+  const d = 1 - k * p.z, den = d * d - (k * radius) ** 2;
+  const x = k * p.x, y = k * p.y;
+  const scale = units * radius / den;
+  page.x = origin.x + p.x * units * d / den;
+  page.y = origin.y - p.y * units * d / den;
+  page.radius = scale * Math.sqrt(den + x * x + y * y);
+  page.minorRadius = scale * Math.sqrt(den);
+  page.angle = Math.atan2(-p.y, p.x);
+  const pad = paint.line / 2 + page.radius * 0.001 + 0.001;
+  paint.include(page, scale * Math.sqrt(den + x * x) + pad, scale * Math.sqrt(den + y * y) + pad);
+}
+
+function clip(sphere: Sphere, n: Point, h: number, outline: boolean) {
+  // Discard caps wholly inside another cut, including coincident circles.
+  const { planes, radius } = sphere;
+  const square = radius * radius;
+  const r = Math.sqrt(Math.max(0, square - h * h));
+  for (let i = planes.length - 1; i >= 0; i--) {
+    const plane = planes[i];
+    if (dot(plane.n, n) * square < plane.h * h + plane.r * r - 1e-14) continue;
+    if (h <= plane.h) return;
+    if (i) planes.splice(i, 1);
+  }
+  planes.push({ n, h, r, outline });
 }
 
 export function contacts(paint: Paint, balls: Ball[]) {
   const k = paint.camera.strength;
-  const spheres: Sphere[] = balls.map(({ page, point: center }) => {
+  const spheres: Sphere[] = balls.map((ball, index) => {
+    const { point: center, page } = ball;
     const radius = page.radius / page.scale;
-    // A sphere reaching the eye uses its ordinary projected disc.
-    const fallback = k * (center.z + radius) >= 0.9 || k * center.z >= 0.5;
+    silhouette(paint, ball, radius);
     const eye = { x: -k * center.x, y: -k * center.y, z: 1 - k * center.z };
-    const inv = fallback ? 0 : 1 / Math.sqrt(dot(eye, eye));
-    const rim = { n: times(eye, inv), h: radius * radius * k * inv, outline: true };
+    const inv = 1 / Math.sqrt(dot(eye, eye));
+    const h = radius * radius * k * inv;
+    const rim = { n: times(eye, inv), h, r: Math.sqrt(radius * radius - h * h), outline: true };
     // Sort by squared tangent distance to the eye, dropping the common term.
     const depth = center.z - k * (dot(center, center) - radius * radius) / 2;
-    return { center, radius, depth, planes: [rim], hidden: false, fallback };
+    const box = { x: center.x, y: center.y, depth: center.z, scale: 1, radius };
+    return { center, radius, depth, planes: [rim], hidden: false, index, page: box };
   });
-  for (let i = 0; i < spheres.length; i++) {
-    const a = spheres[i];
-    if (a.fallback) continue;
-    for (let j = i + 1; j < spheres.length; j++) {
-      const b = spheres[j];
+  const search = spatialSearch(spheres.slice().sort((a, b) => a.center.z - b.center.z), 1.7, { x: 0, y: 0 });
+  for (const a of spheres) {
+    for (const b of search(a.page, a.page, a.radius, a.radius, true)) {
+      if (a.index >= b.index) continue;
       const sum = a.radius + b.radius;
-      if (b.fallback || Math.abs(a.center.x - b.center.x) >= sum) continue;
-      if (Math.abs(a.center.y - b.center.y) >= sum || Math.abs(a.center.z - b.center.z) >= sum) continue;
       const ab = difference(b.center, a.center), square = dot(ab, ab);
       if (square >= sum * sum) continue;
       const d = Math.sqrt(square);
-      const cutA = balls[i].opacity <= balls[j].opacity;
-      const cutB = balls[j].opacity <= balls[i].opacity;
       if (d <= Math.abs(a.radius - b.radius) + epsilon) {
-        if (a.radius <= b.radius && cutA) a.hidden = true;
-        else if (b.radius <= a.radius && cutB) b.hidden = true;
+        (a.radius <= b.radius ? a : b).hidden = true;
         continue;
       }
       const h = (square + a.radius * a.radius - b.radius * b.radius) / (2 * d);
-      if (cutA) a.planes.push({ n: times(ab, -1 / d), h: -h, outline: cutB && a.depth > b.depth });
-      if (cutB) b.planes.push({ n: times(ab, 1 / d), h: h - d, outline: cutA && a.depth <= b.depth });
+      clip(a, times(ab, -1 / d), -h, a.depth > b.depth);
+      clip(b, times(ab, 1 / d), h - d, a.depth <= b.depth);
     }
   }
-  return spheres.map(s => s.hidden ? null : s.fallback ? undefined : surface(paint, s, k));
+  return spheres.map(s => s.hidden ? null : surface(paint, s, k));
 }

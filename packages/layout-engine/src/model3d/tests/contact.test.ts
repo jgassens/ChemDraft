@@ -1,6 +1,6 @@
 import { Resvg } from "@resvg/resvg-js";
 import { expect, it } from "vitest";
-import { layoutModel3D, type Model3DAtom, type Model3DInput } from "../index";
+import { createModel3DProjection, layoutModel3D, type Model3DAtom, type Model3DInput } from "../index";
 import { modelSvg } from "./svg";
 
 const atom = (id: string, element: string, x: number, y: number, z: number): Model3DAtom =>
@@ -23,7 +23,7 @@ it.each(["flat", "glossy"] as const)("shows only the nearest surface along each 
     }
     layout.bounds = { x: 4, y: 4, width: 312, height: 312 };
     const { pixels } = new Resvg(modelSvg(layout), { font: { loadSystemFonts: false } }).render();
-    const k = 0.45 * perspective / view.reach;
+    const k = createModel3DProjection({ atoms, view, settings: { perspective } }).strength;
     let checked = 0;
     for (let y = 50; y < 270; y += 5) for (let x = 50; x < 270; x += 5) {
       const u = (x + 0.5 - 160) / 50, v = (160 - y - 0.5) / 50;
@@ -47,11 +47,13 @@ it.each(["flat", "glossy"] as const)("shows only the nearest surface along each 
 
 it("hides enclosed and coincident balls, including their labels", () => {
   const atoms = [atom("a", "H", 0, 0, 0.2), atom("b", "C", 0, 0, 0), atom("c", "C", 0, 0, 0)];
-  const { fragments } = layoutModel3D({ ...input, atoms, settings: { style: "space-filling", atomLabels: "all" } });
+  const { fragments, atoms: hits } = layoutModel3D({ ...input, atoms,
+    settings: { style: "space-filling", atomLabels: "all" } });
+  expect(hits.map(hit => hit.id)).toEqual(["c"]);
   expect(fragments.map(f => f.key)).toEqual(["defs", "atom-2", "atom-2-rim", "atom-2-label"]);
 });
 
-it("handles a full contact circle and falls back at the eye", () => {
+it("handles a full contact circle and expands an unsafe fixed reach", () => {
   const atoms = [atom("a", "C", 0, 0, 0), atom("b", "H", 0, 0, 1)];
   const settings = { style: "space-filling", perspective: 0 } as const;
   const { fragments } = layoutModel3D({ ...input, atoms, settings });
@@ -59,4 +61,51 @@ it("handles a full contact circle and falls back at the eye", () => {
   const close = layoutModel3D({ ...input, atoms, settings: { ...settings, perspective: 1 },
     view: { ...view, reach: 0.45 } });
   expect(JSON.stringify(close)).not.toMatch(/NaN|Infinity|null/);
+});
+
+it("matches hits to the tangent outline at full perspective, including off-axis spheres", () => {
+  for (const x of [0, 1.3]) {
+    const atoms = [atom("a", "C", x, 0, 0)];
+    const settings = { style: "space-filling", perspective: 1 } as const;
+    const camera = createModel3DProjection({ atoms, settings, view });
+    const { atoms: [hit], fragments } = layoutModel3D({ ...input, atoms, settings });
+    const k = camera.strength;
+    const den = 1 - (1.7 * k) ** 2;
+    expect(hit.x).toBeCloseTo(160 + x * 50 / den);
+    expect(hit.minorRadius).toBeCloseTo(85 / Math.sqrt(den));
+    const d = String(fragments.find(f => f.key === "atom-0")?.attrs.d);
+    const xs = d.slice(1).split("C").map(segment => Number(segment.split(" ").at(-2)));
+    expect(Math.min(...xs)).toBeCloseTo(hit.x - hit.radius);
+    expect(Math.max(...xs)).toBeCloseTo(hit.x + hit.radius);
+  }
+});
+
+it("clips a neighbour only once for coincident atoms and drops the hidden hits", () => {
+  const c = atom("c", "C", 0, 0, 0), o = atom("o", "O", 1.4, 0, 0);
+  const settings = { style: "space-filling", perspective: 0 } as const;
+  const single = layoutModel3D({ ...input, settings, atoms: [c, o] });
+  const repeated = layoutModel3D({ ...input, settings, atoms: [atom("a", "C", 0, 0, 0), c, o] });
+  expect(repeated.atoms).toEqual(single.atoms);
+  expect(repeated.fragments.find(f => f.key === "atom-2")?.attrs.d)
+    .toEqual(single.fragments.find(f => f.key === "atom-1")?.attrs.d);
+});
+
+it("finishes a growing hydrogen and its seam before the final frame", () => {
+  const atoms = [atom("c", "C", 0, 0, 0), { ...atom("h", "H", 0.56, 0, 0.94), parentAtomId: "c" }];
+  const frame = (morph: number) => layoutModel3D({ ...input, atoms, morph, settings: { style: "space-filling" } });
+  const before = frame(0.95);
+  expect(before.fragments.find(f => f.key === "atom-1")?.attrs.opacity).toBeUndefined();
+  expect(before.fragments.find(f => f.key === "atom-1-rim")?.attrs.d)
+    .toEqual(frame(1).fragments.find(f => f.key === "atom-1-rim")!.attrs.d);
+});
+
+it("keeps the parent rim steady as its hydrogen first emerges", () => {
+  const atoms = [atom("c", "C", 0, 0, 0), { ...atom("h", "H", 0.56, 0, 0.94), parentAtomId: "c" }];
+  const emergence = 0.9 - 0.4 * Math.cbrt(2 * (1 - 0.6 / Math.hypot(0.56, 0.94)));
+  function frame(morph: number) {
+    const layout = layoutModel3D({ ...input, atoms, morph, settings: { style: "space-filling" } });
+    return new Resvg(modelSvg(layout), { font: { loadSystemFonts: false } }).render().pixels;
+  }
+  const a = frame(emergence - 1e-7), b = frame(emergence + 1e-7);
+  expect(a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0)).toBeLessThan(1020);
 });

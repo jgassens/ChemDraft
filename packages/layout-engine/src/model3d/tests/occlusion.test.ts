@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { occluders } from "../occlusion";
+import { occluders, spatialSearch } from "../occlusion";
 import { createModel3DProjection } from "../projection";
 import { fixture } from "./fixtures";
 
@@ -22,4 +22,17 @@ it("limits a rail search to nearby cells and the relevant depth interval", () =>
   const dash = candidates(a, b, 4, 0.05);
   expect(dash[0]).toBe(balls[498]);
   expect(dash.at(-1)).toBe(balls[996]);
+});
+
+it("limits a sphere search to neighbours in all three dimensions", () => {
+  let reads = 0;
+  const spheres = Array.from({ length: 1000 }, (_, i) => {
+    const page = { x: i % 2 ? 0 : 50, y: 0, depth: i - 501, radius: 1.7, scale: 1 };
+    return { get page() { reads++; return page; } };
+  });
+  const search = spatialSearch(spheres, 1.7, { x: 0, y: 0 });
+  const p = spheres[501].page;
+  reads = 0;
+  expect(search(p, p, p.radius, p.radius, true).map(s => s.page.depth)).toEqual([-2, 0, 2]);
+  expect(reads).toBeLessThan(30);
 });
