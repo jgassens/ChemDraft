@@ -102,6 +102,12 @@ with `card` sections and an `actions` `layout`. The host checks that every heade
 and live select uses the plugin's own command, and that ids are unique across the prompt, live select,
 header actions and content. Omitted prompt fields fall back to the declaration; the embedding host merges them.
 
+It also lets overlay prompt input carry `attachments` of the kinds the overlay declares, and forwards
+`prompt.attachments.refuse` to `overlays.setContent`. The host accepts `attachmentIds` in `tools.run` only
+from the running command that received them, and otherwise throws with `code: "invalidArgs"`. An embedding
+host that offers attachments makes the ids (random, new for each submission), keeps the files, and in
+`externalTools.run` replaces `attachmentIds` with them. It must never return a file's contents to the plugin.
+
 API 0.1.14 adds `restoreDraft?: string` to that prompt argument, validates it against the owned
 overlay prompt's `maxLength`, and snapshots it before forwarding. Embedding hosts restore once per
 call into an empty draft only; restoration never submits or overwrites a draft typed meanwhile.

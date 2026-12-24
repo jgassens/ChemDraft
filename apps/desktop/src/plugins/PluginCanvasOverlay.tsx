@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { ORPHANED_COMPOSITION_IDLE_MS } from "../imeComposition";
 import { PluginCanvasOverlayHeaderSectionId, type PluginCanvasOverlayContribution, type PluginCanvasOverlayHeaderAction,
   type PluginOverlayCardSection, type PluginOverlayTranscriptEntry, type PluginPanelSection } from "@chemdraft/plugin-api";
@@ -9,6 +9,8 @@ import { isBrowserReloadChord } from "../keyboardShortcuts";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { isScrolledToBottom } from "./pluginPanelAutoscroll";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
+import type { OverlayAttachments } from "../assistantFiles/overlayAttachments";
+import { AttachmentDropLayer, TranscriptFiles, useOverlayAttachments, type PickAttachments } from "./PluginCanvasOverlayAttachments";
 import { canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
 
 type Position = { x: number; y: number };
@@ -137,6 +139,7 @@ function OverlayTranscript({ entries }: { entries: readonly PluginOverlayTranscr
       {entry.role === "tool" ? <CheckIcon /> : null}
       <strong className="visually-hidden">{ROLE_LABELS[entry.role]}: </strong>
       <span><PluginInlineMarkdown text={entry.text} /></span>
+      {entry.files?.length ? <TranscriptFiles files={entry.files} /> : null}
     </div>)}
   </div>;
 }
@@ -203,7 +206,7 @@ function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasO
 }
 
 function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
-  onDraftChange, slots, hint, panelLink, conversationRef, fitKey }: {
+  onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, fitKey }: {
   section: Extract<PluginPanelSection, { kind: "prompt" }>;
   onAction: PluginPanelActionHandler;
   requestPending: boolean;
@@ -212,7 +215,12 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   draftRestore?: CanvasOverlayDraftRestore;
   onConsumeDraftRestore: (restore: CanvasOverlayDraftRestore) => boolean;
   onDraftChange: () => void;
+  onDraftRestored?: (applied: boolean) => void;
   slots?: CanvasOverlayComposerSlots;
+  /** What the composer says about the draft's files, one sentence or more each. Undefined when it takes none. */
+  notes?: readonly string[];
+  /** Why Send waits for the draft's files. */
+  blockedReason?: string;
   hint?: string;
   panelLink: ReactNode;
   conversationRef: RefObject<HTMLElement | null>;
@@ -221,7 +229,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
 }) {
   const composer = usePromptComposer(section, { onAction, includeSelected: true, busyMessage: OVERLAY_BUSY_MESSAGE,
     disabledMessage: OVERLAY_PROMPT_DISABLED_MESSAGE, messageResetKey: documentState, requestPending,
-    draftRestore, onConsumeDraftRestore, onDraftChange });
+    draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Grow with the draft to 190 px, then scroll inside; never push the composer out of the window.
   useLayoutEffect(() => {
@@ -242,10 +250,13 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
       const next = following ? conversation.scrollHeight : scrollTop;
       if (conversation.scrollTop !== next) conversation.scrollTop = next;
     }
-  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, fitKey, conversationRef]);
+  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef]);
   const select = section.select;
   const errorId = `plugin-prompt-${section.id}-error`;
-  return <div className="plugin-canvas-overlay-composer">
+  const blockedId = `plugin-prompt-${section.id}-blocked`;
+  // A sentence already standing in the notes is not said twice.
+  const alert = composer.alert !== undefined && notes?.includes(composer.alert) ? undefined : composer.alert;
+  return <div className="plugin-canvas-overlay-composer" data-files={notes ? true : undefined}>
     <div className="plugin-canvas-overlay-composer-box">
       {slots?.above ? <div className="plugin-canvas-overlay-composer-above">{slots.above}</div> : null}
       <textarea ref={textareaRef}
@@ -255,7 +266,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
         placeholder={section.placeholder}
         rows={2}
         aria-invalid={composer.overLimit || undefined}
-        aria-describedby={composer.alert ? errorId : undefined}
+        aria-describedby={alert ? errorId : undefined}
         onChange={event => composer.changeDraft(event.target.value)}
         onKeyDown={composer.keyDown} />
       <div className="plugin-canvas-overlay-composer-row">
@@ -274,15 +285,20 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
             textareaRef.current?.focus({ preventScroll: true });
           }}>Stop</button>
           : <button key="send" type="button" className="plugin-report-action plugin-report-action-primary plugin-canvas-overlay-send"
-            disabled={composer.sendDisabled} aria-disabled={!composer.canSubmit || undefined} onClick={() => void composer.submit()}>
+            disabled={composer.sendDisabled} aria-disabled={!composer.canSubmit || undefined}
+            title={blockedReason} aria-describedby={blockedReason ? blockedId : undefined} onClick={() => void composer.submit()}>
             {section.submitLabel}
           </button>}
       </div>
     </div>
+    {blockedReason ? <span id={blockedId} hidden>{blockedReason}</span> : null}
+    {notes ? <div className="plugin-canvas-overlay-composer-notes" role="status">
+      {notes.map((note, index) => <p key={index}>{note}</p>)}
+    </div> : null}
     {composer.showCounter ? <p className="plugin-canvas-overlay-counter">
       {composer.draft.length.toLocaleString("en-US")} / {section.maxLength.toLocaleString("en-US")}
     </p> : null}
-    {composer.alert ? <p id={errorId} className="plugin-canvas-overlay-composer-error" role="alert">{composer.alert}</p> : null}
+    {alert ? <p id={errorId} className="plugin-canvas-overlay-composer-error" role="alert">{alert}</p> : null}
     {hint || panelLink ? <p className="plugin-canvas-overlay-hint">{hint ? <span>{hint}</span> : null}{panelLink}</p> : null}
   </div>;
 }
@@ -290,7 +306,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
 /** Host chrome only: actions carry control data; MainWindow resolves the live command declaration. */
 export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, status, onAction,
   overlayLayerRef, statusRowRef, statusSource, transcriptSource, contentSource, openSource, onInitialize, onOpenPanel, panelTitle,
-  onFocusDrawing, shortcutPlatform, onStop, stopCommandId, documentState, composerSlots, dockIndex = 0, dockCount = 1, windowId = window.name || "main" }: {
+  onFocusDrawing, shortcutPlatform, onStop, stopCommandId, documentState, composerSlots, attachments, onPickAttachments, dockIndex = 0, dockCount = 1, windowId = window.name || "main" }: {
   overlay: PluginCanvasOverlayContribution;
   dockIndex?: number;
   dockCount?: number;
@@ -320,8 +336,12 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   stopCommandId?: string;
   /** A document edit or switch invalidates an earlier busy refusal, without discarding the draft. */
   documentState?: unknown;
-  /** Host controls drawn inside the composer (attachments). */
+  /** Host controls drawn inside the composer; `attachments` supplies its own. */
   composerSlots?: CanvasOverlayComposerSlots;
+  /** The files of this overlay's requests, when its plugin declares that it takes them. */
+  attachments?: OverlayAttachments;
+  /** The native file window; without it the browser's file input is used. */
+  onPickAttachments?: PickAttachments;
 }) {
   const requestPending = onStop !== undefined;
   const storageKey = `chemdraft:canvas-overlay:${windowId}:${overlay.id}`;
@@ -369,6 +389,9 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const position = displayPosition;
   const elementRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
+  const { snapshot: files, slots: fileSlots } = useOverlayAttachments(attachments, onPickAttachments, elementRef);
+  const fileNotes = useMemo(() => attachments && [...files.refusals, ...(files.notice ? [files.notice] : [])],
+    [attachments, files.refusals, files.notice]);
   useEffect(() => {
     const element = elementRef.current;
     // A cancelled pointerdown suppresses compatibility mousedown in Chromium/WebKit.
@@ -863,6 +886,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     ref={elementRef}
     className="plugin-canvas-overlay"
     data-expanded={expanded}
+    data-attachments={attachments ? overlay.id : undefined}
     onCompositionStartCapture={trackComposition}
     onCompositionUpdateCapture={trackComposition}
     onCompositionEndCapture={endComposition}
@@ -979,10 +1003,15 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
         }}
         draftRestore={draftRestore}
         onConsumeDraftRestore={restore => contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id, restore) ?? false}
-        onDraftChange={() => { contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id); }}
-        slots={composerSlots} hint={prompt.hint} panelLink={panelLink}
+        onDraftChange={() => {
+          contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id);
+          attachments?.dismissNotice();
+        }}
+        onDraftRestored={applied => attachments?.finishRestore(applied)}
+        slots={fileSlots ?? composerSlots} notes={fileNotes} blockedReason={files.blocked} hint={prompt.hint} panelLink={panelLink}
         conversationRef={conversationRef}
         fitKey={`${expanded}:${displaySize.width}:${displaySize.height}:${firstActions ? JSON.stringify(firstActions) : ""}`} />
+      {files.dropping && expanded ? <AttachmentDropLayer /> : null}
     </div>
   </div>;
 }

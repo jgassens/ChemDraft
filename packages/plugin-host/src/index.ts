@@ -1150,6 +1150,8 @@ export interface PluginHostExternalTools {
   status(plugin: { id: string; name: string }, request: PluginExternalToolStatusRequest): PluginExternalToolStatus | Promise<PluginExternalToolStatus>;
   install(plugin: { id: string; name: string }, request: PluginExternalToolInstallRequest, signal: AbortSignal): PluginExternalToolStatus | Promise<PluginExternalToolStatus>;
   signIn(plugin: { id: string; name: string }, request: PluginExternalToolInstallRequest): { launched: boolean; method: "terminal.command" | "newConsole"; detail?: string } | Promise<{ launched: boolean; method: "terminal.command" | "newConsole"; detail?: string }>;
+  /** `attachmentIds`, when present, were given to this plugin in the command now running. The embedder
+   * replaces them with the files it holds, and never hands the plugin a file's contents. */
   run(plugin: { id: string; name: string }, request: PluginExternalToolRunRequest): PluginExternalToolRunHandle | Promise<PluginExternalToolRunHandle>;
   poll(plugin: { id: string; name: string }, request: PluginExternalToolPollRequest): PluginExternalToolRunPoll | Promise<PluginExternalToolRunPoll>;
   cancel(plugin: { id: string; name: string }, request: PluginExternalToolCancelRequest): void | Promise<void>;
@@ -1843,8 +1845,12 @@ export class PluginHost {
     const plugin = this.requireRegisteredPlugin(pluginId);
     if (input.source === "overlay") {
       this.requirePermission(pluginId, "ui.canvas");
-      if (!plugin.manifest.contributes.canvasOverlays?.some(overlay => overlay.id === input.overlayId)) {
+      const overlay = plugin.manifest.contributes.canvasOverlays?.find(item => item.id === input.overlayId);
+      if (!overlay) {
         throw new PluginHostError(`Plugin "${pluginId}" does not declare overlay "${input.overlayId}".`);
+      }
+      if (input.attachments?.some(file => !overlay.attachments?.kinds.includes(file.kind))) {
+        throw new PluginHostError(`Overlay "${input.overlayId}" does not accept one of the attached files.`);
       }
     } else if (!plugin.manifest.contributes.panels.some(panel => panel.id === input.panelId)) {
       throw new PluginHostError(`Plugin "${pluginId}" does not declare panel "${input.panelId}".`);
@@ -2479,6 +2485,9 @@ export class PluginHost {
               overlay.headerActions.forEach(action => addId(action.id));
             }
             overlayContentControlIds(parsed.sections).forEach(({ id }) => addId(id));
+            if (parsed.prompt?.attachments && !overlay.attachments) {
+              throw new PluginHostError(`Overlay "${overlay.id}" does not declare attachments.`);
+            }
             if (parsed.prompt?.restoreDraft !== undefined && parsed.prompt.restoreDraft.length > overlay.prompt.maxLength) {
               throw new PluginHostError(`Restored draft exceeds the overlay prompt's ${overlay.prompt.maxLength} character limit.`);
             }
@@ -2551,7 +2560,7 @@ export class PluginHost {
           status: (request) => this.externalToolStatusForPlugin(pluginId, request),
           install: (request) => this.externalToolInstallForPlugin(pluginId, invocationToken, request),
           signIn: (request) => this.externalToolSignInForPlugin(pluginId, request),
-          run: (request) => this.externalToolRunForPlugin(pluginId, request, contextInvocation?.cancelSignal),
+          run: (request) => this.externalToolRunForPlugin(pluginId, invocationToken, request, contextInvocation?.cancelSignal),
           poll: (request) => this.externalToolPollForPlugin(pluginId, request),
           cancel: (request) => this.externalToolCancelForPlugin(pluginId, request),
           clearConversation: (request) => this.externalToolClearConversationForPlugin(pluginId, request)
@@ -3589,7 +3598,8 @@ export class PluginHost {
               repeatUnitCleanup: beginScopedRepeatUnitCleanup(document),
               recognized: false,
               writeStop: new AbortController(),
-              recognizedImages: []
+              recognizedImages: [],
+              ...(input?.attachments?.length ? { attachmentIds: new Set(input.attachments.map(file => file.id)) } : {})
             });
             const cancel = () => this.finishCommandInvocation(invocationToken);
             invocationContext.signal?.addEventListener("abort", cancel, { once: true });
@@ -3735,11 +3745,23 @@ export class PluginHost {
     return PluginExternalToolSignInResultSchema.parse(await this.externalTools!.signIn(plugin, parsed));
   }
 
-  private async externalToolRunForPlugin(pluginId: string, request: PluginExternalToolRunRequest,
+  private async externalToolRunForPlugin(pluginId: string, invocationToken: symbol | undefined, request: PluginExternalToolRunRequest,
     signal?: AbortSignal): Promise<PluginExternalToolRunHandle> {
     signal?.throwIfAborted();
     const plugin = this.externalToolsFor(pluginId);
-    const parsed = PluginExternalToolRunRequestSchema.parse(request);
+    const result = PluginExternalToolRunRequestSchema.safeParse(request);
+    if (!result.success) {
+      const issue = result.error.issues.find(item => item.path[0] === "attachmentIds");
+      throw issue ? invalidAttachments("Pass at most 10 different attachment ids, as the command's input gave them.") : result.error;
+    }
+    const parsed = result.data;
+    if (parsed.attachmentIds?.length) {
+      const invocation = invocationToken && this.#activeCommandInvocations.get(invocationToken);
+      const given = invocation && invocation.pluginId === pluginId ? invocation.attachmentIds : undefined;
+      if (!parsed.attachmentIds.every(id => given?.has(id))) {
+        throw invalidAttachments("An attached file is not part of the request that is running. Add it again and send a new request.");
+      }
+    }
     const tools = this.externalTools!;
     const run = PluginExternalToolRunHandleSchema.parse(await tools.run(plugin, parsed));
     if (signal) {
@@ -4231,6 +4253,11 @@ export class PluginHost {
   }
 }
 
+/** A `tools.run` refusal with the native runner's own code for bad arguments. */
+function invalidAttachments(message: string): Error {
+  return Object.assign(new PluginHostError(message), { code: "invalidArgs" });
+}
+
 interface ActiveCommandInvocation {
   execution?: RequestToolExecution;
   /** The base of every write this invocation issues (`DocumentWriteBase`): taken as the host first handed it
@@ -4271,6 +4298,8 @@ interface ActiveCommandInvocation {
    * each insertion's, taken from the document the inserting write committed. */
   writeScopePages?: PluginWriteScopePages;
   repeatUnitCleanup?: ScopedRepeatUnitCleanup;
+  /** Files the user sent with this command; `tools.run` accepts no other ids, and only while it runs. */
+  attachmentIds?: ReadonlySet<string>;
   pluginId: string;
   commandId: string;
   commandTitle: string;

@@ -145,11 +145,15 @@ export type PromptComposerOptions = {
   draftRestore?: { readonly text: string };
   onConsumeDraftRestore?: (restore: { readonly text: string }) => boolean;
   onDraftChange?: () => void;
+  /** After a restore was taken: whether its text went into the box, or a newer draft kept its place. */
+  onDraftRestored?: (applied: boolean) => void;
+  /** Why this draft cannot be sent yet, for a reason outside its text. */
+  blockedReason?: string;
 };
 
 /** Draft, submission and select state shared by the panel prompt and the overlay composer. */
 export function usePromptComposer(section: PromptSection, { onAction, includeSelected = false, busyMessage, disabledMessage,
-  messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange }: PromptComposerOptions) {
+  messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason }: PromptComposerOptions) {
   const [draft, setDraft] = useState("");
   const [message, setMessage] = useState<string>();
   const [pending, setPending] = useState(false);
@@ -159,6 +163,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   }, [section.disabled, disabledMessage]);
   useEffect(() => { if (!requestPending) clearBusyMessage(); }, [requestPending]);
   useEffect(clearBusyMessage, [messageResetKey]);
+  useEffect(() => () => { if (blockedReason) setMessage(current => current === blockedReason ? undefined : current); }, [blockedReason]);
   // React state alone does not guard two events delivered before the next render.
   const submitting = useRef(false);
   const consumedRestore = useRef<typeof draftRestore>(undefined);
@@ -169,6 +174,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
     consumedRestore.current = draftRestore;
     if (onConsumeDraftRestore?.(draftRestore) === false) return;
     setDraft(current => current.length === 0 ? draftRestore.text : current);
+    onDraftRestored?.(draft.length === 0);
   }, [draftRestore, pending, onConsumeDraftRestore]);
   const [selected, setSelected] = useState(section.select?.value);
   useEffect(() => setSelected(section.select?.value), [section.select?.value]);
@@ -178,13 +184,14 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
     ? `Your request is ${draft.length.toLocaleString("en-US")} characters; the limit is ${section.maxLength.toLocaleString("en-US")}. Shorten it to send.`
     : undefined;
   const canAttempt = !!onAction && draft.trim().length > 0;
-  const canSubmit = canAttempt && !busy && !overLimit;
+  const canSubmit = canAttempt && !busy && !overLimit && !blockedReason;
   const submit = async (): Promise<void> => {
     if (busy || submitting.current) {
       if (requestPending && busyMessage) setMessage(busyMessage);
       else if (section.disabled && disabledMessage) setMessage(disabledMessage);
       return;
     }
+    if (canAttempt && blockedReason) setMessage(blockedReason);
     if (!canSubmit || !onAction) return;
     submitting.current = true;
     const submittedDraft = draft;

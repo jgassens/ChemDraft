@@ -67,7 +67,8 @@ const baseManifest = {
 export const fixturePluginManifestWithOverlay = {
   ...baseManifest,
   apiVersion: "^0.1.32",
-  permissions: [...baseManifest.permissions, "ui.canvas", "ui.menu"],
+  // The last two only let the window take files; the demo starts no tool and sends nothing.
+  permissions: [...baseManifest.permissions, "ui.canvas", "ui.menu", "assistant.run", "native.execute"],
   contributes: {
     ...baseManifest.contributes,
     ...fixtureOverlayContributions,

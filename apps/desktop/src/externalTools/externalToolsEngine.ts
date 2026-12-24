@@ -8,6 +8,7 @@ import type {
   PluginExternalToolRunRequest,
   PluginExternalToolStatus
 } from "@chemdraft/plugin-api";
+import type { ExternalToolAttachment } from "../assistantFiles/overlayAttachmentRegistry";
 
 export type ExternalToolInstallProgress = NonNullable<PluginExternalToolStatus["progress"]>;
 /**
@@ -19,6 +20,8 @@ export interface ExternalToolStatus extends PluginExternalToolStatus { publisher
 export const INSTALL_CHANGED_MESSAGE = "The plugin installation changed during the request.";
 /** The `code` of a decision refused because the plugin's install changed after it was asked; ask again. */
 export const INSTALL_CHANGED = "installChanged";
+/** What Rust starts: the plugin's request with its attachment ids replaced by the files they name. */
+export type ExternalToolRunStart = Omit<PluginExternalToolRunRequest, "attachmentIds"> & { pluginId: string; attachments?: ExternalToolAttachment[] };
 export interface ExternalToolConsent { tool: PluginExternalToolId; pluginId: string; granted: boolean; at: string }
 export interface ExternalToolsEngine {
   status(tool: PluginExternalToolId, refresh?: boolean, pluginId?: string): Promise<ExternalToolStatus>;
@@ -31,7 +34,7 @@ export interface ExternalToolsEngine {
   consentRevoke(tool: PluginExternalToolId, pluginId: string): Promise<void>;
   consentClearPlugin(pluginId: string): Promise<void>;
   consentList(): Promise<ExternalToolConsent[]>;
-  runStart(request: PluginExternalToolRunRequest & { pluginId: string }): Promise<PluginExternalToolRunHandle>;
+  runStart(request: ExternalToolRunStart): Promise<PluginExternalToolRunHandle>;
   runPoll(request: PluginExternalToolPollRequest): Promise<PluginExternalToolRunPoll>;
   runCancel(runId: string): Promise<void>;
   conversationClear(request: PluginExternalToolClearConversationRequest & { pluginId: string }): Promise<void>;
@@ -63,7 +66,7 @@ export class TauriExternalToolsEngine implements ExternalToolsEngine {
   async consentRevoke(tool: PluginExternalToolId, pluginId: string): Promise<void> { await this.call<void>("external_tool_consent_revoke", { tool, pluginId }); }
   async consentClearPlugin(pluginId: string): Promise<void> { await this.call<void>("external_tool_consent_clear_plugin", { pluginId }); }
   consentList(): Promise<ExternalToolConsent[]> { return this.call("external_tool_consent_list"); }
-  runStart(request: PluginExternalToolRunRequest & { pluginId: string }): Promise<PluginExternalToolRunHandle> { return this.call("external_tool_run_start", { request }); }
+  runStart(request: ExternalToolRunStart): Promise<PluginExternalToolRunHandle> { return this.call("external_tool_run_start", { request }); }
   runPoll(request: PluginExternalToolPollRequest): Promise<PluginExternalToolRunPoll> { return this.call("external_tool_run_poll", { runId: request.runId, cursor: request.cursor, maxLines: request.maxLines, waitMs: request.waitMs }); }
   async runCancel(runId: string): Promise<void> { await this.call<void>("external_tool_run_cancel", { runId }); }
   async conversationClear(request: PluginExternalToolClearConversationRequest & { pluginId: string }): Promise<void> { await this.call<void>("external_tool_conversation_clear", { tool: request.tool, pluginId: request.pluginId, conversationId: request.conversationId }); }

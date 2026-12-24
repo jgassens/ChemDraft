@@ -35,6 +35,7 @@ export const fixtureOverlayContributions = {
       { id: "new-chat", label: "New chat", icon: "new", commandId: ids.newChat },
       { id: "setup", label: "Setup", icon: "settings", commandId: ids.setup }
     ],
+    attachments: { kinds: ["image", "pdf", "document", "text", "structure"] },
     prompt: { kind: "prompt", id: "request", label: "Your request", commandId: ids.send, placeholder: "Ask for a drawing or a change…" }
   }]
 };
@@ -46,6 +47,7 @@ const suggestions = [
   "Show long text",
   "Show a problem"
 ];
+const kindNames = { image: "picture", pdf: "PDF", document: "Word document", text: "text file", structure: "structure file" };
 const longReply = "A long name, a SMILES and an address, none of which may be cut off: "
   + "methylpropylbutylpentylhexylheptyloctylnonyldecylundecyldodecylbenzenesulfonamide, "
   + `${"CC(C)(C)c1ccc(cc1)".repeat(6)}C and https://example.org/${"long-path/".repeat(12)}.`;
@@ -63,7 +65,8 @@ export function createFixtureOverlayHandlers(stepMs = STEP_MS): NonNullable<Regi
     return {
       select: options.length ? { id: "ai", label: "AI", value: provider, options, commandId: ids.choose } : null,
       hint: options.length ? "Demo: nothing is sent and nothing is drawn." : "Choose a demo AI in Setup.",
-      disabled: options.length === 0
+      disabled: options.length === 0,
+      ...(provider === "two" ? { attachments: { refuse: [{ kind: "pdf" as const, message: "Demo AI two can't read PDFs. Remove the PDF or choose Demo AI one." }] } } : {})
     };
   };
   const show = (context: PluginCommandContext, sections: Sections, restoreDraft?: string) => context.overlays!.setContent({
@@ -121,10 +124,11 @@ export function createFixtureOverlayHandlers(stepMs = STEP_MS): NonNullable<Regi
     [ids.send]: async context => {
       const text = context.input?.text;
       if (!text) return;
+      const files = context.input?.attachments ?? [];
       const step = () => new Promise(resolve => setTimeout(resolve, stepMs));
       running = true;
       try {
-        await say(context, { role: "user", text });
+        await say(context, { role: "user", text, ...(files.length ? { files: files.map(file => file.name) } : {}) });
         await showChat(context);
         await status(context, "Reading your page…");
         await step();
@@ -138,6 +142,8 @@ export function createFixtureOverlayHandlers(stepMs = STEP_MS): NonNullable<Regi
         await status(context, "Drawing…");
         await step();
         await say(context, { role: "tool", text: "Finished the demo step" },
+          ...(files.length ? [{ role: "assistant" as const,
+            text: `Files received: ${files.map(file => `${file.name} (${kindNames[file.kind]})`).join(", ")}.` }] : []),
           { role: "assistant", text: /long/i.test(text) ? longReply : "This is a demo, so nothing was drawn. Answers appear here." },
           ...(/long/i.test(text) ? [{ role: "notice" as const, text: "A quiet note." },
             { role: "error" as const, text: "A problem reported inside the conversation." }] : []));

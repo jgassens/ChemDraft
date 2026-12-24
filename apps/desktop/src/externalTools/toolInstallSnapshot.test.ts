@@ -45,6 +45,10 @@ describe("toolInstallSnapshot", () => {
     expect(snapshot.disclosure).toContain(`Your prompt and the open page, including any unpublished structures, leave this computer and go to ${publisher}`);
     expect(snapshot.disclosure).toContain("The vendor program uses your own account; Clear conversation removes ChemDraft's local conversation files.");
   });
+  it("says that added images and documents are sent too", () => {
+    const status = { ...base, tool: "claude" as const, publisher: "Anthropic", state: "installed" as const };
+    expect(toolInstallSnapshot(status, { id: "plugin", name: "Plugin" }, { status: "consent" }).disclosure).toContain("Images and documents you add to a request are sent with it.");
+  });
   it("uses the pinned size and available disk space reported by the host", () => {
     const snapshot = toolInstallSnapshot({ ...base, tool: "claude", publisher: "Anthropic" }, { id: "plugin", name: "Plugin" });
     expect(snapshot.downloadBytes).toBe(274_675_680);

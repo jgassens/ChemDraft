@@ -77,6 +77,9 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * and a write that sends a molecule's bonds back without them keeps them.
  * 0.1.32 adds overlay header actions, a live prompt select, hint and placeholder in overlays.setContent,
  * the overlay `card` section (with an optional toggle) and an optional `layout` on overlay actions sections.
+ * It also adds files the user attaches to an overlay request: `attachments` on the overlay contribution, on
+ * the prompt's command input and in overlays.setContent, `attachmentIds` in tools.run, and `files` on user
+ * transcript entries. The host keeps the files; a plugin sees only their names, kinds and sizes.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -529,6 +532,26 @@ export type PluginCanvasOverlayHeaderAction = z.infer<typeof PluginCanvasOverlay
 /** The section id header actions dispatch with; content and the prompt may not reuse it. */
 export const PluginCanvasOverlayHeaderSectionId = "header";
 
+/** Files a user can attach to an overlay request (0.1.32). */
+export const PluginOverlayAttachmentLimits = Object.freeze({ count: 10, nameLength: 255, refusalLength: 200 });
+export const PluginOverlayAttachmentKindSchema = z.enum(["image", "pdf", "document", "text", "structure"]);
+export type PluginOverlayAttachmentKind = z.infer<typeof PluginOverlayAttachmentKindSchema>;
+const allUnique = (values: readonly string[]) => new Set(values).size === values.length;
+/** Its presence turns on the overlay's add button, file chips and file drops. */
+export const PluginCanvasOverlayAttachmentsSchema = z.object({
+  kinds: z.array(PluginOverlayAttachmentKindSchema).min(1).max(5).refine(allUnique, "Attachment kinds must be unique.")
+}).strict();
+/** Random and host-made; good only while the command it was given to runs. */
+export const PluginOverlayAttachmentIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+export const PluginOverlayAttachmentSchema = z.object({
+  id: PluginOverlayAttachmentIdSchema,
+  name: z.string().min(1).max(PluginOverlayAttachmentLimits.nameLength),
+  kind: PluginOverlayAttachmentKindSchema,
+  /** Bytes the AI is given, after any conversion. */
+  byteSize: z.number().int().nonnegative()
+}).strict();
+export type PluginOverlayAttachment = z.infer<typeof PluginOverlayAttachmentSchema>;
+
 export const PluginCanvasOverlayContributionSchema = z.object({
   id: PluginCanvasOverlayIdSchema,
   title: z.string().min(1).max(80),
@@ -538,6 +561,8 @@ export const PluginCanvasOverlayContributionSchema = z.object({
   headerActions: z.array(PluginCanvasOverlayHeaderActionSchema).max(3).optional(),
   /** Hide the panel shortcut even when this plugin contributes a panel. Defaults to showing it. */
   showPanelLink: z.boolean().optional(),
+  /** Lets the user add files to a request (0.1.32). Requires the permissions of tools.run. */
+  attachments: PluginCanvasOverlayAttachmentsSchema.optional(),
   defaultCorner: z.enum(["bottom-right", "bottom-left", "top-right", "top-left"]).default("bottom-right"),
   requiredPermissions: OptionalPermissionListSchema
 }).strict();
@@ -549,8 +574,11 @@ export const PluginOverlayStatusRequestSchema = z.object({
 
 export const PluginOverlayTranscriptEntrySchema = z.object({
   role: z.enum(["user", "assistant", "tool", "notice", "error"]),
-  text: z.string().max(4000)
-}).strict();
+  text: z.string().max(4000),
+  /** Names of the files sent with a user entry (0.1.32), drawn as labels under its text. */
+  files: z.array(z.string().min(1).max(PluginOverlayAttachmentLimits.nameLength)).max(PluginOverlayAttachmentLimits.count).optional()
+}).strict().refine(entry => entry.files === undefined || entry.role === "user",
+  { path: ["files"], message: "Only user entries can list files." });
 export type PluginOverlayTranscriptEntry = z.infer<typeof PluginOverlayTranscriptEntrySchema>;
 export const PluginOverlayTranscriptRequestSchema = z.object({
   overlayId: PluginOverlayStatusRequestSchema.shape.overlayId,
@@ -567,7 +595,8 @@ export interface PluginOverlaysAPI {
   setTranscript(request: z.infer<typeof PluginOverlayTranscriptRequestSchema>): Promise<void>;
   /** Replace the overlay's content; [] clears it. Requires ui.canvas and owned commands.
    * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends.
-   * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration. */
+   * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration.
+   * prompt.attachments.refuse (0.1.32) names kinds that cannot be sent now; omitted means none. */
   setContent(request: z.input<typeof PluginOverlayContentRequestSchema>): Promise<void>;
   /** Expand during an owned command. Only focus:true may move keyboard focus to the prompt. */
   open(request: z.infer<typeof PluginOverlayOpenRequestSchema>): Promise<void>;
@@ -706,6 +735,10 @@ export const PluginManifestSchema = z
             message: `Overlay references command "${commandId}" that this plugin does not contribute.` });
         }
       }
+      if (overlay.attachments && !["assistant.run", "native.execute"].every(permission => declaredPermissions.has(permission as PluginPermission))) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "attachments"],
+          message: "Overlay attachments are sent with tools.run and need its permissions: declare assistant.run and native.execute." });
+      }
       if (overlay.prompt.select?.id === overlay.prompt.id) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "select", "id"],
           message: "Overlay prompt and select control ids must be unique." });
@@ -791,12 +824,18 @@ export const PluginCommandInputSchema = z.object({
   controlId: PluginPanelControlIdSchema.optional(),
   text: z.string().max(20000).optional(),
   selected: z.string().max(100).optional(),
-  payload: PluginPanelPayloadSchema.optional()
+  payload: PluginPanelPayloadSchema.optional(),
+  /** Files the user sent with an overlay prompt (0.1.32); pass their ids to tools.run. */
+  attachments: z.array(PluginOverlayAttachmentSchema).max(PluginOverlayAttachmentLimits.count)
+    .refine(files => allUnique(files.map(file => file.id)), "Attachment ids must be unique.").optional()
 }).strict().superRefine((input, ctx) => {
   const id = input.source === "panel" ? "panelId" : "overlayId";
   const otherId = input.source === "panel" ? "overlayId" : "panelId";
   if (!input[id]) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [id], message: `${id} is required for ${input.source} input.` });
   if (input[otherId] !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [otherId], message: `${otherId} does not match input source.` });
+  if (input.attachments !== undefined && (input.source !== "overlay" || input.control !== "prompt")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["attachments"], message: "Only an overlay prompt can carry attachments." });
+  }
 });
 export type PluginCommandInput = z.infer<typeof PluginCommandInputSchema>;
 
@@ -1121,7 +1160,14 @@ export const PluginOverlayContentRequestSchema = z.object({
     /** 0.1.32: replaces the declared select for this content; null removes it. */
     select: PromptSelectSchema.nullable().optional(),
     hint: PluginPanelPromptSectionSchema.shape.hint,
-    placeholder: PluginPanelPromptSectionSchema.shape.placeholder
+    placeholder: PluginPanelPromptSectionSchema.shape.placeholder,
+    /** 0.1.32: file kinds the chosen AI cannot read now, each with the sentence to show. */
+    attachments: z.object({
+      refuse: z.array(z.object({
+        kind: PluginOverlayAttachmentKindSchema,
+        message: z.string().trim().min(1).max(PluginOverlayAttachmentLimits.refusalLength)
+      }).strict()).max(5).refine(entries => allUnique(entries.map(entry => entry.kind)), "Refuse each attachment kind once.").optional()
+    }).strict().optional()
   }).strict().optional(),
   sections: z.array(PluginOverlayContentSectionSchema).max(20).refine(
     sections => new TextEncoder().encode(JSON.stringify(sections)).byteLength <= 64 * 1024,
@@ -2038,7 +2084,10 @@ export const PluginExternalToolRunRequestSchema = z
     model: z.string().regex(/^[a-z0-9.-]{1,64}$/).optional(),
     effort: z.enum(["low", "medium", "high"]).optional(),
     mcpSessionId: z.string().regex(/^[A-Za-z0-9_-]{0,128}$/).optional(),
-    timeoutMs: z.number().int().min(1_000).max(1_800_000).optional()
+    timeoutMs: z.number().int().min(1_000).max(1_800_000).optional(),
+    /** Ids from this command's own `input.attachments` (0.1.32); the host sends the files they name. */
+    attachmentIds: z.array(PluginOverlayAttachmentIdSchema).max(PluginOverlayAttachmentLimits.count)
+      .refine(allUnique, "Attachment ids must be unique.").optional()
   })
   .strict();
 export const PluginExternalToolRunHandleSchema = z

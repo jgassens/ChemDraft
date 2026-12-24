@@ -1017,6 +1017,8 @@ import {
 import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserReloadGuard";
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
 import { useFileDrops } from "./imageDrop/useFileDrops";
+import { useAttachmentDrops } from "./assistantFiles/attachmentDrop";
+import { pickAttachmentSources } from "./assistantFiles/attachmentSources";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
@@ -12512,6 +12514,9 @@ export function MainWindow({
   // The write gate a dropped picture's commit waits at. A function: the gate's ref is declared further down.
   const canvasWriteGate = () => pluginWriteGateRef.current;
 
+  // Drops on a plugin overlay that takes files. The plugin runtime is created further down.
+  const attachmentDropRef = useRef<ReturnType<typeof useAttachmentDrops>>(() => undefined);
+
   // File and picture drops (imageDrop/useFileDrops.ts), called where their text stood so the hooks and effects keep their order.
   useFileDrops({
     activeDocumentTabIdRef, documentIdentityRef, mountedRef, quitInteractionRef, closeTabPromptRef,
@@ -12519,7 +12524,7 @@ export function MainWindow({
     activeTextEditObjectIdRef, canvasRegionRef, pageRef, viewportRef, documentRef, savePayloadCacheRef,
     RULER_THICKNESS, nativePathBasename, setStatus, setTabStatus, viewportCentrePagePoint,
     commitDocumentChangeWithPageFit, resetPasteUiState, canvasWriteGate, openDocumentBatch,
-    openDroppedDocumentPaths
+    openDroppedDocumentPaths, attachmentDrop: client => attachmentDropRef.current(client)
   });
 
   const openDocumentFromNativePicker = useCallback(async () => {
@@ -15403,6 +15408,7 @@ export function MainWindow({
   });
   canvasOverlaysPresentRef.current = pluginRuntime.canvasOverlays.length > 0;
   pluginRuntimeRef.current = pluginRuntime.runtime;
+  attachmentDropRef.current = useAttachmentDrops(pluginRuntime.runtime.attachments);
   // dialogs.promptText asks in its own native window, owned by this document window (AGENTS.md §12),
   // one prompt at a time in queue order. The browser build renders the in-page fallback below. The
   // prompt is modeless, but a command can write only to the document it started on: while another
@@ -16335,7 +16341,7 @@ export function MainWindow({
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
   };
-  const stopOverlayRequest = (pluginId: string, commandId: string) => {
+  const stopOverlayRequest = (pluginId: string, overlayId: string, commandId: string) => {
     const commandKey = `command:${commandId}`;
     const queued = pluginCommandQueuesRef.current.get(commandKey);
     if (!queued?.stop || queued.stopping) return;
@@ -16349,6 +16355,7 @@ export function MainWindow({
       refreshPluginCommandQueues(current => current + 1);
       return;
     }
+    pluginRuntime.runtime.attachments.get(overlayId)?.noteStop();
     // The plugin's Stop command runs bound to the request it stops (this one), never to whichever
     // request is current when it settles: its signal expires with the fallback, and when the next
     // request for this overlay starts, so a late Stop can neither update that request's overlay nor
@@ -16408,7 +16415,17 @@ export function MainWindow({
     // Send acknowledges acceptance immediately so the next draft stays editable. Action buttons
     // instead settle with their command: focus recovery must cover its final content replacement,
     // including Stop. Different commands still run independently, so Stop never waits for Send.
-    const accepted = await acceptPluginInput(resolved.commandId, parsed.data);
+    const files = request.control === "prompt" ? runtime.attachments.get(overlayId) : undefined;
+    const submission = files?.begin(parsed.data.text ?? "");
+    if (submission?.ok === false) return submission;
+    const attached = submission?.attachments ?? [];
+    const accepted = await acceptPluginInput(resolved.commandId, attached.length ? { ...parsed.data, attachments: attached } : parsed.data);
+    if (accepted.ok) {
+      submission?.accept();
+      // A request stopped while it waited in the queue never reaches the plugin runtime, which settles the others.
+      void (pluginCommandQueuesRef.current.get(queueKey)?.completion ?? Promise.resolve())
+        .then(() => files?.settle(attached.map(file => file.id), false));
+    } else submission?.cancel();
     if (accepted.ok && request.control === "button") await pluginCommandQueuesRef.current.get(queueKey)?.completion;
     return accepted;
   };
@@ -26871,9 +26888,11 @@ export function MainWindow({
               contentSource={pluginRuntime.runtime}
               openSource={pluginRuntime.runtime}
               onStop={pluginCommandQueuesRef.current.get(`command:${overlay.commandId}`)?.stop
-                ? () => stopOverlayRequest(pluginId, overlay.commandId) : undefined}
+                ? () => stopOverlayRequest(pluginId, overlay.id, overlay.commandId) : undefined}
               stopCommandId={assistantOverlayStopCommand(manifest)}
               documentState={document}
+              attachments={pluginRuntime.runtime.attachments.get(overlay.id)}
+              onPickAttachments={isDesktopRuntime() ? pickAttachmentSources : undefined}
               onAction={request => dispatchOverlayAction(pluginId, overlay.id, request)}
               onInitialize={openCommandId ? async () => {
                 const queueKey = `command:${openCommandId}`;

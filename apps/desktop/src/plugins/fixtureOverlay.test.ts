@@ -46,6 +46,25 @@ describe("DEV overlay demo", () => {
     expect(content().at(-1)).not.toHaveProperty("select");
   });
 
+  it("lists the names and kinds of the files it received, and one demo AI refuses PDFs", async () => {
+    const { runtime, run, content } = setUp();
+    const attachments = [{ id: "0123456789abcdef-1", name: "photo.jpg", kind: "image" as const, byteSize: 1 },
+      { id: "0123456789abcdef-2", name: "paper.pdf", kind: "pdf" as const, byteSize: 1 }];
+    await run(ids.send, { sectionId: "request", control: "prompt", text: "Read these", attachments });
+    const entries = runtime.getCanvasOverlayTranscripts().get(overlayId)!;
+    expect(entries[0]).toEqual({ role: "user", text: "Read these", files: ["photo.jpg", "paper.pdf"] });
+    expect(entries.some(entry => entry.text === "Files received: photo.jpg (picture), paper.pdf (PDF).")).toBe(true);
+    const store = runtime.attachments.get(overlayId)!;
+    store.add([{ name: "paper.pdf", size: async () => 1, read: async () => new Uint8Array(1) }]);
+    expect(store.getSnapshot().refusals).toEqual([]);
+    await run(ids.choose, { sectionId: "card-two", control: "button", controlId: "use-two", payload: "two" });
+    await run(ids.choose, { sectionId: "request", control: "select", controlId: "ai", selected: "two" });
+    expect(content().at(-1)).toMatchObject({ select: { value: "two" } });
+    expect(store.getSnapshot().refusals).toEqual(["Demo AI two can't read PDFs. Remove the PDF or choose Demo AI one."]);
+    await run(ids.choose, { sectionId: "request", control: "select", controlId: "ai", selected: "one" });
+    expect(store.getSnapshot().refusals).toEqual([]);
+  });
+
   it("plays a request, every conversation role, and a problem that gives the request back", async () => {
     const { runtime, run, content, roles } = setUp();
     const send = (text: string) => run(ids.send, { sectionId: "request", control: "prompt", text });

@@ -35,6 +35,45 @@ describe("ExternalToolsController", () => {
     vi.mocked(e.runStart).mockRejectedValue(error);
     await expect(new ExternalToolsController(e).run(plugin, request)).rejects.toBe(error);
   });
+  it("replaces attachment ids with the prepared files, and sends no such field without them", async () => {
+    const native = engine();
+    vi.mocked(native.status).mockResolvedValue(status(true));
+    const files = [{ kind: "text" as const, name: "a.txt", text: "x" }];
+    const read = vi.fn(() => files);
+    const controller = new ExternalToolsController(native, undefined, read);
+    await controller.run(plugin, { ...request, attachmentIds: ["id-0123456789abcdef"] });
+    expect(native.runStart).toHaveBeenLastCalledWith({ ...request, pluginId: "plugin", attachments: files });
+    expect(read).toHaveBeenLastCalledWith("plugin", ["id-0123456789abcdef"]);
+    read.mockClear();
+    for (const plain of [request, { ...request, attachmentIds: [] }]) {
+      await controller.run(plugin, plain);
+      expect(native.runStart).toHaveBeenLastCalledWith({ ...request, pluginId: "plugin" });
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("starts nothing when the files are refused, before or after the user was asked for permission", async () => {
+    const native = engine();
+    vi.mocked(native.status).mockResolvedValue(status(false));
+    const refusal = Object.assign(new Error("Gone."), { code: "invalidArgs" });
+    const refuse = () => { throw refusal; };
+    const present = vi.fn();
+    const presenter: ExternalToolsPresenter = { consent: present, install: present };
+    await expect(new ExternalToolsController(native, presenter, refuse).run(plugin, { ...request, attachmentIds: ["id-0123456789abcdef"] })).rejects.toBe(refusal);
+    expect(present).not.toHaveBeenCalled();
+    vi.mocked(native.status).mockResolvedValue(status(true));
+    const later = vi.fn(refuse).mockImplementationOnce((() => []) as never);
+    await expect(new ExternalToolsController(native, presenter, later).run(plugin, { ...request, attachmentIds: ["id-0123456789abcdef"] })).rejects.toBe(refusal);
+    await expect(new ExternalToolsController(native).run(plugin, { ...request, attachmentIds: ["id-0123456789abcdef"] })).rejects.toMatchObject({ code: "invalidArgs" });
+    expect(native.runStart).not.toHaveBeenCalled();
+  });
+  it("hands on the sentence of a file Rust refused as an error with its code", async () => {
+    const native = engine();
+    vi.mocked(native.status).mockResolvedValue(status(true));
+    vi.mocked(native.runStart).mockRejectedValue({ code: "invalidArgs", message: "This AI can't read PDFs." });
+    const error = await new ExternalToolsController(native, undefined, () => []).run(plugin, { ...request, attachmentIds: ["id-0123456789abcdef"] }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ code: "invalidArgs", message: "This AI can't read PDFs." });
+  });
   it("does not start after unloading during status discovery", async () => {
     const e = engine(); const pending = deferred<ReturnType<typeof status>>();
     vi.mocked(e.status).mockReturnValue(pending.promise);

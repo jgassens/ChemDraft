@@ -44,6 +44,20 @@ it("draws a 14 px composer that starts at two lines and grows to 190 px, with a 
   expect(overlayCss).toContain(":focus-visible {\n  outline: 2px solid var(--cd-accent);");
 });
 
+it("lets the chips and notes shrink and scroll, never the text box or Send, and keeps the drop layer out of the pointer's way", () => {
+  const files = ".plugin-canvas-overlay-composer[data-files]";
+  expect(rule(files)).toMatch(/flex-shrink: 1; min-height: 0/);
+  expect(rule(`${files} > .plugin-canvas-overlay-composer-box > *`)).toContain("flex-shrink: 0");
+  expect(rule(`${files} .plugin-canvas-overlay-composer-above`)).toContain("flex-shrink: 1");
+  expect(rule(".plugin-canvas-overlay-composer-above")).toContain("overflow-y: auto");
+  expect(rule(`${files} > .plugin-canvas-overlay-composer-notes`)).toMatch(/max-height: 76px; overflow-y: auto/);
+  expect(rule('.plugin-canvas-overlay-file-name > span[data-part="head"]')).toContain("text-overflow: ellipsis");
+  expect(rule('.plugin-canvas-overlay-file-name > span[data-part="tail"]')).toContain("flex-shrink: 0");
+  expect(rule(".plugin-canvas-overlay-drop")).toMatch(/inset: 0;.*pointer-events: none/);
+  expect(rule(".plugin-canvas-overlay-add-files")).toMatch(/width: 32px; height: 32px/);
+  expect(rule(".plugin-canvas-overlay-file > button")).toMatch(/width: 28px; height: 28px/);
+});
+
 it("uses theme tokens, keeps text at 12 px or more and targets at 28 px or more, and honours reduced motion", () => {
   expect(overlayCss).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   for (const size of overlayCss.matchAll(/font-size:\s*(\d+)px/g)) expect(Number(size[1])).toBeGreaterThanOrEqual(12);

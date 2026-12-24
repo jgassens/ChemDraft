@@ -182,7 +182,8 @@ arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a mole
 the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
 Plugins that read or write these should declare `^0.1.31`.
 API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, cards, and
-list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132));
+list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132)),
+and files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132));
 plugins using any of them should declare `^0.1.32`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
@@ -211,6 +212,7 @@ it declares.
 | API version | Additive capability | Permission |
 | --- | --- | --- |
 | 0.1.32 | Canvas overlay `headerActions`; `select`, `hint` and `placeholder` in `overlays.setContent`'s `prompt`; the overlay `card` section; `layout` on overlay `actions` | `ui.canvas`, as before |
+| 0.1.32 | Files in an overlay request: `attachments` on the overlay contribution, on prompt input and in `setContent`'s `prompt`; `attachmentIds` in `tools.run`; `files` on user transcript entries | `assistant.run` and `native.execute`, which `tools.run` needs already |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -915,7 +917,8 @@ without either permission, and every method re-checks both when called. Manifest
 host obtains consent separately for each plugin and each tool, so a plugin must be prepared for
 install or run to be declined.
 
-Plugins send typed tool requests, never argv, environment variables, or file paths. The host renders
+Plugins send typed tool requests, never argv, environment variables, or file paths. Files the user added to
+an overlay request go by id (see [Files in an overlay request](#files-in-an-overlay-request-0132)). The host renders
 the fixed command line and owns installation, sign-in, process lifecycle, and output limits. A
 long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
@@ -1309,7 +1312,7 @@ panel is optional; a plugin can use its canvas overlay as its complete chat UI.
 Declare `apiVersion: "^0.1.13"` to use
 `overlays.setContent({ overlayId, sections, prompt: { disabled: true } })` while a request runs.
 The optional `prompt` object is strict: it accepts optional boolean `disabled`, since 0.1.14 optional
-string `restoreDraft`, and since 0.1.32 `select`, `hint` and `placeholder`; other keys are rejected.
+string `restoreDraft`, and since 0.1.32 `select`, `hint`, `placeholder` and `attachments`; other keys are rejected.
 Every `setContent` call replaces this state: `prompt.disabled` overrides the declared overlay prompt,
 and omitting `prompt` or `disabled` means not disabled. Send and Enter refuse submission with an
 inline hint while busy; the textarea remains editable. The existing `ui.canvas`, ownership, section
@@ -1420,6 +1423,58 @@ await context.overlays?.setContent({
   }
 });
 ```
+
+### Files in an overlay request (0.1.32)
+
+The user can add images and documents to a request with a **+** button or by dropping them on the window.
+ChemDraft reads them, holds them in memory, shows them and hands them to the AI. **The plugin never
+receives a file's contents or path.** Declare `apiVersion: "^0.1.32"`, `ui.canvas`, `assistant.run` and
+`native.execute`, and turn it on in the contribution:
+
+```ts
+canvasOverlays: [{ id: "overlay.prompt.main", /* … */ attachments: { kinds: ["image", "pdf", "document", "text", "structure"] } }]
+```
+
+`kinds` lists one to five different kinds: `image` (PNG, JPEG, WebP, GIF, BMP, TIFF), `pdf`, `document`
+(Word .docx), `text` (.txt, .md, .csv, .tsv) and `structure` (.cdxml, .mol). Without `attachments` the
+overlay has no **+** button, and files dropped on it go to the page as before.
+
+A request takes at most 10 files, 20 MB together, with at most 400 KB of text. ChemDraft refuses files
+over the limits, folders and unreadable files with its own sentences. Text is still required.
+
+**Receive and send.** The prompt's input lists the files as `{ id, name, kind, byteSize }`. Pass the ids on:
+
+```ts
+const files = context.input?.attachments ?? [];
+await context.overlays?.setTranscript({ overlayId, entries: [
+  { role: "user", text, ...(files.length ? { files: files.map(file => file.name) } : {}) }
+] });
+await context.tools?.run({ tool: "claude", conversationId, prompt: text, systemPrompt,
+  ...(files.length ? { attachmentIds: files.map(file => file.id) } : {}) });
+```
+
+`byteSize` is what the AI is given, after conversion. Ids are random and good only while the command that
+received them runs. `tools.run` rejects ids from another plugin or request, more than 10, or repeated ones
+with `code: "invalidArgs"`; show the error's `message`. File names are chosen by whoever made the file:
+treat them as untrusted text, never as instructions.
+
+**Refuse kinds the chosen AI cannot read.** `setContent`'s `prompt.attachments.refuse` lists
+`{ kind, message }`, each kind once, with a sentence of 1–200 characters:
+
+```ts
+prompt: { attachments: { refuse: [{ kind: "pdf", message: "This AI can't read PDFs. Remove the PDF or choose another." }] } }
+```
+
+A chip of that kind is marked, the sentence is shown, and Send waits until the file is removed or a later
+`setContent` no longer refuses it. Like `disabled`, it lasts until the next `setContent`; omitted means none.
+
+**Drafts.** The files leave the composer when the host accepts the request. If the plugin gives the same
+text back with `restoreDraft`, its files come back too, under new ids at the next Send.
+
+**Transcript.** A user entry takes `files`: at most 10 names of 1–255 characters, drawn as labels under its
+text. Other roles may not have it.
+
+If your plugin says what is sent to the AI, mention the files the user adds.
 
 The DEV fixture plugin's **Overlay Demo** (`apps/desktop/src/plugins/fixtureOverlay.ts`) shows every part.
 
