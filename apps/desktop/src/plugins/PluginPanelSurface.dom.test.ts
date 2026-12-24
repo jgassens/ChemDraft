@@ -401,6 +401,32 @@ describe("PluginPanelSurface", () => {
     expect(container!.textContent).toContain("out of date");
   });
 
+  it("starts a different panel or plugin with every block closed, and keeps the state of the same panel run again", () => {
+    const figureReport = (): OpenPluginPanel["report"] => ({
+      title: "Analysis Result",
+      sections: [...linkedFigurePanel.report.sections, { kind: "text", title: "Notes", body: "n" }]
+    });
+    const blocks = (): HTMLButtonElement[] => [...container!.querySelectorAll<HTMLButtonElement>(".plugin-report-collapsible-toggle")];
+    const show = (panel: OpenPluginPanel): void => {
+      act(() => { root!.render(createElement(PluginPanelSurface, surfaceProps({ openPanel: panel }))); });
+    };
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: { ...linkedFigurePanel, report: figureReport() } })));
+    act(() => { blocks()[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
+
+    show({ ...linkedFigurePanel, report: figureReport(), openedAt: "2026-07-08T00:00:00.000Z" });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
+
+    show({ ...linkedFigurePanel, panelId: "panel.other", report: figureReport() });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("false");
+
+    show({ ...linkedFigurePanel, report: figureReport() });
+    act(() => { blocks()[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
+    show({ ...linkedFigurePanel, pluginId: "org.example.other", report: figureReport() });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("renders nothing when neither a panel nor diagnostics is open", () => {
     mount(createElement(PluginPanelSurface, surfaceProps({ plugins: [recognitionFixtureManifest] })));
     expect(container!.querySelector('[data-testid="plugin-surface"]')).toBeNull();

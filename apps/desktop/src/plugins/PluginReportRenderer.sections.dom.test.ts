@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
 
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
-import { PluginReportRenderer } from "./PluginReportRenderer";
+import { PluginReportRenderer, bulletCount, findOmittedStructureNote } from "./PluginReportRenderer";
 
 const figureMounts = vi.hoisted(() => ({ count: 0 }));
 
@@ -327,5 +327,151 @@ describe("the wording of the NMR plugin's figure report", () => {
     await click(toggle("Rule-estimate legend"));
     expect(bodyOf(toggle("About this spectrum (¹H)")).textContent).toBe(near);
     expect(bodyOf(toggle("Rule-estimate legend")).textContent).toBe("Other text.");
+  });
+});
+
+describe("a prompt or actions section when the report gains or loses a figure", () => {
+  const controls = (): PluginPanelSection[] => [
+    { kind: "prompt", id: "composer", commandId: "plugin.x.send", submitLabel: "Send", maxLength: 100, rows: 2 } as PluginPanelSection,
+    { kind: "actions", id: "a", buttons: [{ id: "go", label: "Go", commandId: "plugin.x.go", tone: "primary" }] } as PluginPanelSection
+  ];
+  const onAction = async () => ({ ok: true as const });
+
+  it("keeps its typed text, focus and element when the figure appears and goes", async () => {
+    await show({ title: "T", sections: [{ kind: "text", title: "Notes", body: "n" } as PluginPanelSection, ...controls()] }, { onAction });
+    const area = container!.querySelector("textarea")!;
+    area.focus();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "typed text");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const button = container!.querySelector(".plugin-report-actions button")!;
+    await show({ title: "T", sections: [figure("1H"), { kind: "text", title: "Notes", body: "n" } as PluginPanelSection, ...controls()] }, { onAction });
+    expect(container!.querySelector("textarea")).toBe(area);
+    expect(container!.querySelector(".plugin-report-actions button")).toBe(button);
+    expect(area.value).toBe("typed text");
+    expect(document.activeElement).toBe(area);
+    await show({ title: "T", sections: [{ kind: "text", title: "Notes", body: "n" } as PluginPanelSection, ...controls()] }, { onAction });
+    expect(container!.querySelector("textarea")).toBe(area);
+    expect(area.value).toBe("typed text");
+    expect(document.activeElement).toBe(area);
+  });
+
+  it("keeps a report without a figure exactly as it was drawn before", async () => {
+    await show({ title: "T", sections: [{ kind: "text", title: "Notes", body: "n" } as PluginPanelSection] });
+    expect(container!.innerHTML).toBe(
+      '<div class="plugin-report"><section class="plugin-report-section plugin-report-text"><h4>Notes</h4><p>n</p></section></div>'
+    );
+  });
+});
+
+describe("the keys and the open state of the blocks", () => {
+  it("keeps blocks whose titles would have made the same key apart", async () => {
+    await show({ title: "T", sections: [
+      figure("1H"),
+      { kind: "text", title: "A", body: "first" },
+      { kind: "text", title: "A", body: "second" },
+      { kind: "text", title: "A#2", body: "third" }
+    ] } as PluginPanelReport);
+    await click(toggles()[1]);
+    expect(toggles().map((button) => button.getAttribute("aria-expanded"))).toEqual(["false", "true", "false"]);
+    expect(toggles().map((button) => bodyOf(button).textContent)).toEqual(["first", "second", "third"]);
+  });
+
+  it("warns about no duplicate key when titles are A, A and A#2", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await show({ title: "T", sections: [
+      figure("1H"),
+      { kind: "text", title: "A", body: "1" },
+      { kind: "text", title: "A", body: "2" },
+      { kind: "text", title: "A#2", body: "3" }
+    ] } as PluginPanelReport);
+    expect(errors.mock.calls.map((call) => String(call[0]) + String(call[1])).filter((text) => /same key/.test(text))).toEqual([]);
+    errors.mockRestore();
+  });
+
+  it("keeps a caption's state with its nucleus when a rerun has another set of nuclei", async () => {
+    const report = (...nuclei: string[]): PluginPanelReport => ({ title: "T", sections: nuclei.map((nucleus) => figure(nucleus, `About ${nucleus}.`)) } as PluginPanelReport);
+    await show(report("13C"));
+    await click(toggle("About this spectrum"));
+    await show(report("1H", "13C"));
+    expect(toggle("About this spectrum (¹H)").getAttribute("aria-expanded")).toBe("false");
+    expect(toggle("About this spectrum (¹³C)").getAttribute("aria-expanded")).toBe("true");
+    await show(report("1H"));
+    expect(toggle("About this spectrum").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps an open caption open when the other nucleus is added", async () => {
+    const report = (...nuclei: string[]): PluginPanelReport => ({ title: "T", sections: nuclei.map((nucleus) => figure(nucleus, `About ${nucleus}.`)) } as PluginPanelReport);
+    await show(report("1H"));
+    await click(toggle("About this spectrum"));
+    await show(report("1H", "13C"));
+    expect(toggle("About this spectrum (¹H)").getAttribute("aria-expanded")).toBe("true");
+    expect(toggle("About this spectrum (¹³C)").getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
+describe("a chemical name in a figure report", () => {
+  it("stays open and uncollapsed with its warning, in the plugin's order", async () => {
+    await show({ title: "T", sections: [
+      { kind: "text", title: "Before", body: "b" },
+      figure("1H"),
+      { kind: "chemicalName", label: "IUPAC name", name: "ethanol", kindLabel: "IUPAC", warnings: [{ code: "stereoLimitedEvidence", message: "Stereo evidence is limited." }] }
+    ] } as unknown as PluginPanelReport);
+    expect(toggles().map((button) => button.textContent)).toEqual(["Before"]);
+    expect(container!.textContent).toContain("IUPAC name");
+    expect(container!.textContent).toContain("ethanol");
+    const warning = [...container!.querySelectorAll("p")].find((p) => p.textContent === "Stereo evidence is limited.")!;
+    expect(warning).toBeTruthy();
+    expect(warning.closest(".plugin-report-collapsible")).toBeNull();
+    expect(warning.closest("[hidden]")).toBeNull();
+  });
+});
+
+describe("the sentence about an omitted structure", () => {
+  it("finds the sentence up to the first period that ends a word", () => {
+    expect(findOmittedStructureNote("A. Structure drawing omitted: no 3.5 Å fit. Then more.")).toBe("Structure drawing omitted: no 3.5 Å fit.");
+    expect(findOmittedStructureNote("Structure drawing omitted: ends here.")).toBe("Structure drawing omitted: ends here.");
+    expect(findOmittedStructureNote("Structure drawing omitted: no period")).toBeUndefined();
+    expect(findOmittedStructureNote("Nothing here.")).toBeUndefined();
+    expect(findOmittedStructureNote(undefined)).toBeUndefined();
+  });
+
+  it("is linear in a caption with many starts and no period", () => {
+    const caption = "Structure drawing omitted: x ".repeat(20000);
+    const started = performance.now();
+    expect(findOmittedStructureNote(caption)).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("is looked for once per report, not again on a toggle", async () => {
+    let reads = 0;
+    const withCaption = { kind: "linkedFigure", spectrum: { nucleus: "1H", domain: { min: 0, max: 12 }, peaks: [] } } as Record<string, unknown>;
+    Object.defineProperty(withCaption, "caption", { enumerable: true, get: () => { reads += 1; return "Predicted. Structure drawing omitted: because."; } });
+    await show({ title: "T", sections: [withCaption, { kind: "text", title: "Notes", body: "n" }] } as unknown as PluginPanelReport);
+    const afterFirst = reads;
+    expect(afterFirst).toBeGreaterThan(0);
+    await click(toggle("Notes"));
+    await click(toggle("Notes"));
+    expect(reads).toBe(afterFirst);
+  });
+});
+
+describe("the count in a heading", () => {
+  it("counts the bullet lines of a text, and says nothing when there are none", () => {
+    expect(bulletCount("• a\n• b")).toBe(2);
+    expect(bulletCount("Intro.\n• a\n• b\nclosing words")).toBe(2);
+    expect(bulletCount("  • indented\n\n• b")).toBe(2);
+    expect(bulletCount("Just words. • not at the start of a line")).toBeUndefined();
+    expect(bulletCount("")).toBeUndefined();
+  });
+
+  it("is drawn for a text made of bullets, for a caption made of bullets, and for a text with bullets among other lines", async () => {
+    await show({ title: "T", sections: [
+      figure("1H", "• c1\n• c2"),
+      { kind: "text", title: "Mixed", body: "Read these:\n• one\n• two\n• three" },
+      { kind: "text", title: "Prose", body: "No bullets here." }
+    ] } as PluginPanelReport);
+    expect(toggles().map((button) => button.textContent)).toEqual(["About this spectrum (2)", "Mixed (3)", "Prose"]);
   });
 });

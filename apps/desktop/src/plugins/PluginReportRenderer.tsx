@@ -2,7 +2,7 @@ import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-ap
 
 import { LinkedFigureView } from "./LinkedFigureView";
 import { formatNucleus } from "./LinkedFigureSpectrum";
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
@@ -44,28 +44,61 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
     if (!next.delete(key)) next.add(key);
     return next;
   }), []);
-  if (report.sections.some((section) => section.kind === "linkedFigure")) {
+  const hasFigure = report.sections.some((section) => section.kind === "linkedFigure");
+  // Planned once per report, so opening or closing a block does not plan (and search captions) again.
+  const items = useMemo(
+    () => (hasFigure ? planFigureReport(report.sections, pluginId) : undefined),
+    [hasFigure, report.sections, pluginId]
+  );
+  // One parent element, and the same element type and key for a prompt or actions section on both
+  // paths, so such a section keeps its typed text, focus and pending state when a plugin's report
+  // goes from one layout to the other.
+  if (!items) {
     return (
-      <FigureReport
-        sections={report.sections}
-        pluginId={pluginId}
-        copyText={copyText}
-        onAction={onAction}
-        openHeadings={openHeadings}
-        onToggle={toggleHeading}
-      />
+      <div className="plugin-report">
+        {report.sections.map((section, index) => (
+          <PluginReportSectionView
+            key={controlKey(section) ?? `idx:${index}`}
+            section={section}
+            copyText={copyText}
+            onAction={onAction}
+          />
+        ))}
+      </div>
     );
   }
   return (
-    <div className="plugin-report">
-      {report.sections.map((section, index) => (
-        <PluginReportSectionView
-          key={(section.kind === "prompt" || section.kind === "actions") ? `ctl:${section.id}` : `idx:${index}`}
-          section={section}
-          copyText={copyText}
-          onAction={onAction}
-        />
-      ))}
+    <div className="plugin-report plugin-report-figure-report">
+      {items.map((item) => {
+        switch (item.kind) {
+          case "figure": {
+            const { section } = item;
+            return (
+              <section key={item.key} className="plugin-report-section plugin-report-figure">
+                {section.title ? <h4>{section.title}</h4> : null}
+                <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
+                {item.omitted ? <p className="plugin-report-caption plugin-report-figure-note">{item.omitted}</p> : null}
+              </section>
+            );
+          }
+          case "plain":
+            return <PluginReportSectionView key={item.key} section={item.section} copyText={copyText} onAction={onAction} />;
+          case "block":
+            return (
+              <CollapsibleBlock
+                key={item.key}
+                heading={item.heading}
+                count={item.count}
+                open={openHeadings.has(item.key)}
+                onToggle={() => toggleHeading(item.key)}
+              >
+                {item.caption !== undefined
+                  ? <p className="plugin-report-caption">{item.caption}</p>
+                  : <PluginReportSectionView section={item.section} copyText={copyText} onAction={onAction} hideTitle />}
+              </CollapsibleBlock>
+            );
+        }
+      })}
     </div>
   );
 }
@@ -74,18 +107,44 @@ type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
 
 /** One row of a figure report, in the order it is drawn. */
 type FigureReportItem =
-  | { kind: "figure"; key: string; section: FigureSection; caption: string | undefined }
-  | { kind: "control"; key: string; section: PluginPanelSection }
+  | { kind: "figure"; key: string; section: FigureSection; omitted: string | undefined }
+  /** Drawn as it is without a figure: prompts, actions and chemical names (which can carry a warning). */
+  | { kind: "plain"; key: string; section: PluginPanelSection }
   | { kind: "block"; key: string; heading: string; count?: number; section: PluginPanelSection; caption?: string };
 
 const UNTITLED_HEADING = "More information";
-const OMITTED_STRUCTURE = /Structure drawing omitted:[^]*?\.(?=\s|$)/;
+const OMITTED_MARKER = "Structure drawing omitted:";
 
-/** The number of bullet lines of a text made of "• " lines (the plugin's notices), else undefined. */
-function bulletCount(body: string): number | undefined {
-  const lines = body.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
-  if (lines.length === 0 || !lines[0].startsWith("• ")) return undefined;
-  return lines.filter((line) => line.startsWith("• ")).length;
+/** The React key of a prompt or actions section, which is its id, or undefined for any other section. */
+function controlKey(section: PluginPanelSection): string | undefined {
+  return section.kind === "prompt" || section.kind === "actions" ? `ctl:${section.id}` : undefined;
+}
+
+/**
+ * The sentence "Structure drawing omitted: ... ." of a caption, up to the first period that ends a
+ * word, or undefined. One pass: only the first marker can start it, because a later marker has no
+ * period after it that the first one does not also have.
+ */
+export function findOmittedStructureNote(caption: string | undefined): string | undefined {
+  if (!caption) return undefined;
+  const start = caption.indexOf(OMITTED_MARKER);
+  if (start < 0) return undefined;
+  let dot = caption.indexOf(".", start + OMITTED_MARKER.length);
+  while (dot >= 0) {
+    if (dot + 1 === caption.length || /\s/.test(caption[dot + 1])) return caption.slice(start, dot + 1);
+    dot = caption.indexOf(".", dot + 1);
+  }
+  return undefined;
+}
+
+/**
+ * The number of bullet lines ("• ") of a text, or undefined when it has none. A text of other lines
+ * as well still counts only its bullets: the heading then says how many notices there are, and
+ * never counts a line that is not one.
+ */
+export function bulletCount(body: string): number | undefined {
+  const count = body.split("\n").filter((line) => line.trim().startsWith("• ")).length;
+  return count > 0 ? count : undefined;
 }
 
 function headingOf(title: string | undefined): string | undefined {
@@ -95,36 +154,46 @@ function headingOf(title: string | undefined): string | undefined {
 
 /**
  * Orders a figure report: the figures first, in their order, then everything else in the plugin's
- * order. A figure's caption becomes a block of its own at the figure's place in that order. Prompt and
- * action sections are never collapsed. Each block gets a heading that is unique in the report (the key
- * of its open state); an untitled one is named by where it sits.
+ * order. A figure's caption becomes a block of its own at the figure's place in that order. Prompt,
+ * action and chemical-name sections are never collapsed. The key of a block is the key of its open
+ * state: a caption is named by its nucleus, any other block by its heading and how many blocks before
+ * it have the same heading (an untitled one is named by where it sits). The occurrence number comes
+ * first, so no heading, whatever it contains, can make two keys equal.
  */
 function planFigureReport(sections: readonly PluginPanelSection[], pluginId: string | undefined): FigureReportItem[] {
   const figureCount = sections.filter((section) => section.kind === "linkedFigure").length;
   const seen = new Map<string, number>();
-  const uniqueKey = (heading: string): string => {
-    const occurrence = (seen.get(heading) ?? 0) + 1;
-    seen.set(heading, occurrence);
-    return occurrence === 1 ? `sec:${heading}` : `sec:${heading}#${occurrence}`;
+  const uniqueKey = (prefix: "sec" | "cap", name: string): string => {
+    const id = `${prefix}:${name}`;
+    const occurrence = (seen.get(id) ?? 0) + 1;
+    seen.set(id, occurrence);
+    return `${prefix}:${occurrence}:${name}`;
   };
   const figures: FigureReportItem[] = [];
   const rest: FigureReportItem[] = [];
   sections.forEach((section, index) => {
     if (section.kind === "prompt" || section.kind === "actions") {
-      rest.push({ kind: "control", key: `ctl:${section.id}`, section });
+      rest.push({ kind: "plain", key: controlKey(section) as string, section });
+      return;
+    }
+    if (section.kind === "chemicalName") {
+      rest.push({ kind: "plain", key: `idx:${index}`, section });
       return;
     }
     if (section.kind === "linkedFigure") {
       const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
-      figures.push({ kind: "figure", key: `fig:${index}`, section, caption });
+      // A figure without a structure says why, and that sentence must not hide in a closed block.
+      figures.push({ kind: "figure", key: `fig:${index}`, section, omitted: findOmittedStructureNote(caption) });
       if (caption) {
-        const about = figureCount > 1 ? `About this spectrum (${formatNucleus(section.spectrum.nucleus)})` : "About this spectrum";
-        rest.push({ kind: "block", key: uniqueKey(about), heading: about, section, caption });
+        const nucleus = formatNucleus(section.spectrum.nucleus);
+        const about = figureCount > 1 ? `About this spectrum (${nucleus})` : "About this spectrum";
+        const count = bulletCount(caption);
+        rest.push({ kind: "block", key: uniqueKey("cap", section.spectrum.nucleus), heading: about, ...(count !== undefined ? { count } : {}), section, caption });
       }
       return;
     }
     // A section kind this build does not know can still carry a title.
-    const rawTitle: unknown = section.kind === "chemicalName" ? section.label : (section as { title?: unknown }).title;
+    const rawTitle: unknown = (section as { title?: unknown }).title;
     let heading = typeof rawTitle === "string" ? headingOf(rawTitle) : undefined;
     if (!heading) {
       const previous = sections[index - 1];
@@ -138,56 +207,9 @@ function planFigureReport(sections: readonly PluginPanelSection[], pluginId: str
     }
     const shown = section.kind === "text" ? { ...section, body: reviseReportWording(pluginId, section.body) } : section;
     const count = section.kind === "text" ? bulletCount(section.body) : undefined;
-    rest.push({ kind: "block", key: uniqueKey(heading), heading, ...(count !== undefined ? { count } : {}), section: shown });
+    rest.push({ kind: "block", key: uniqueKey("sec", heading), heading, ...(count !== undefined ? { count } : {}), section: shown });
   });
   return [...figures, ...rest];
-}
-
-function FigureReport({ sections, pluginId, copyText, onAction, openHeadings, onToggle }: {
-  sections: readonly PluginPanelSection[];
-  pluginId: string | undefined;
-  copyText: (text: string) => Promise<boolean>;
-  onAction?: PluginPanelActionHandler;
-  openHeadings: ReadonlySet<string>;
-  onToggle: (key: string) => void;
-}) {
-  const items = planFigureReport(sections, pluginId);
-  return (
-    <div className="plugin-report plugin-report-figure-report">
-      {items.map((item) => {
-        switch (item.kind) {
-          case "figure": {
-            const { section } = item;
-            // A figure without a structure says why, and that sentence must not hide in a closed block.
-            const omitted = item.caption?.match(OMITTED_STRUCTURE)?.[0];
-            return (
-              <section key={item.key} className="plugin-report-section plugin-report-figure">
-                {section.title ? <h4>{section.title}</h4> : null}
-                <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
-                {omitted ? <p className="plugin-report-caption plugin-report-figure-note">{omitted}</p> : null}
-              </section>
-            );
-          }
-          case "control":
-            return <PluginReportSectionView key={item.key} section={item.section} copyText={copyText} onAction={onAction} />;
-          case "block":
-            return (
-              <CollapsibleBlock
-                key={item.key}
-                heading={item.heading}
-                count={item.count}
-                open={openHeadings.has(item.key)}
-                onToggle={() => onToggle(item.key)}
-              >
-                {item.caption !== undefined
-                  ? <p className="plugin-report-caption">{item.caption}</p>
-                  : <PluginReportSectionView section={item.section} copyText={copyText} onAction={onAction} hideTitle />}
-              </CollapsibleBlock>
-            );
-        }
-      })}
-    </div>
-  );
 }
 
 /**

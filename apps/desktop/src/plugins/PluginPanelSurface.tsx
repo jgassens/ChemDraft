@@ -297,7 +297,13 @@ function OpenPanelView({
           This result may be out of date — the structure changed since it was computed. Run again to refresh.
         </div>
       ) : null}
-      <PluginReportRenderer report={panel.report} pluginId={panel.pluginId} onAction={onAction} />
+      {/* The open state of a report belongs to one plugin's panel; another panel starts closed, the same one run again keeps it. */}
+      <PluginReportRenderer
+        key={JSON.stringify([panel.pluginId, panel.panelId])}
+        report={panel.report}
+        pluginId={panel.pluginId}
+        onAction={onAction}
+      />
     </section>
   );
 }
