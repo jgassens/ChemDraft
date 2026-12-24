@@ -7,11 +7,22 @@
  * `analysis.ts` then declines every method that depends on how the atoms are connected and says which
  * bond was left out.
  *
- * What the input holds is not guessed from its text. When the ordinary reading shows such a bond, or
- * fails, the engine reads the input again with no valence check, and that reading says which dative bonds
- * there are, whatever the syntax, and what charge, isotope, radical and hydrogens each atom has. The
- * structure is then handed back as the engine's own JSON, where every atom states its hydrogens, so
- * nothing is left for it to infer. What cannot be settled is declined with a reason.
+ * This is the narrow case, and everything else is read exactly as written, as if this module did not
+ * exist (`engineInput` returns the input itself, with nothing left out and no decline). The rule:
+ *   1. Format: a SMILES that has an arrow (`->` or `<-`), or a V3000 molfile whose ordinary reading shows
+ *      such a bond or fails. V2000 text, and a bond written only in a CXSMILES extension, are read as written.
+ *   2. Acceptor: a nonmetal, or Be, Al, Ga, In, or Sn when its ordinary bond orders and charge add up to
+ *      four (tin(IV)). Every other metal keeps its bond.
+ *   3. Donor: any real atom, a metal too, but not a placeholder. In a molfile also not a thiol, a selenol or a
+ *      pyrrole-type nitrogen that a dative bond joins to a metal, whichever way the arrow points.
+ *   4. No unpaired-electron mark anywhere in the input.
+ * One dative bond that fails 2 or 3 puts the whole input outside the rule.
+ *
+ * What the input holds is not guessed from its text. When the rule may apply, the engine reads the input again
+ * with no valence check, and that reading says which dative bonds there are, whatever the syntax, and what
+ * charge, isotope, radical and hydrogens each atom has. The structure is then handed back as the engine's own
+ * JSON, where every atom states its hydrogens, so nothing is left for it to infer. Inside the rule, what
+ * cannot be settled is declined with a reason.
  */
 import { isMetalSymbol, molfileWithoutHydrogenBonds } from "@chemdraft/chem-core";
 
@@ -29,14 +40,11 @@ export const DATIVE_BOND_UNSUPPORTED_CODE = "structure.dative_bond_unsupported";
 const RDKIT_JSON_DATIVE = 17;
 
 /**
- * The metals RDKit gives a fixed valence that a dative bond can use up. Measured, not derived: every
- * metal of `isMetalSymbol` was drawn with one to four NH3 or dimethyl ether donors on its common
- * chlorides, alkyls and ions, and is listed when keeping the bond made the engine's formula differ from
- * the drawing or the structure unreadable. Every other metal was right with the bond kept, so it keeps
- * it. The sweep in apps/desktop/src/dativeAnalysis.test.ts holds the list to that.
+ * The metals whose dative bond the engine can miscount, and so may be left out. Every other metal keeps its
+ * bond. Of these, tin is left out only as tin(IV): with its bonds and charge adding up to less than four it is
+ * tin(II), whose hydrogens the engine and the drawing count differently, and the input is read as written.
  */
-export const MISCOUNTED_METALS: ReadonlySet<string> =
-  new Set(["Be", "Al", "Ga", "In", "Sn", "Cs", "Ba", "Pb", "Bi", "Po", "Fr"]);
+export const MISCOUNTED_METALS: ReadonlySet<string> = new Set(["Be", "Al", "Ga", "In", "Sn"]);
 
 /** Whether the engine miscounts a dative bond to this element. A placeholder (0) has no valence to spend. */
 function acceptorIsMiscounted(atomicNumber: number): boolean {
@@ -74,16 +82,42 @@ interface ParsingEngine {
 type Atom = ReturnType<typeof rdkitAtoms>[number];
 type Bond = RdkitBondJson & { bo: number };
 
+/** RDKit's bond order in its JSON for a bond it cannot give one: an aromatic bond with no Kekulé form, or a query bond. */
+const RDKIT_JSON_NO_ORDER = 0;
+
 const isDative = ({ bo }: Bond): boolean => bo === RDKIT_JSON_DATIVE;
 const bondsOf = (json: RdkitJson): Bond[] =>
   json.molecules[0]!.bonds.map((bond) => ({ ...bond, bo: bond.bo ?? json.defaults?.bond?.bo ?? 1 }));
 const miscountedBonds = (atoms: readonly Atom[], bonds: readonly Bond[]): Bond[] =>
   bonds.filter((bond) => isDative(bond) && acceptorIsMiscounted(atoms[bond.atoms[1]]!.z));
+const ordinaryBonds = (bonds: readonly Bond[], index: number): Bond[] =>
+  bonds.filter((bond) => !isDative(bond) && bond.atoms.includes(index));
+const otherEnd = ({ atoms: [from, to] }: Bond, index: number): number => from === index ? to : from;
 /** "B2": the atom's symbol and its number, from 1 in input order. */
 const atomName = (atoms: readonly Atom[], index: number): string => {
   const { z, isotope } = atoms[index]!;
   return `${z === 1 && isotope === 2 ? "D" : z === 1 && isotope === 3 ? "T" : elementSymbol(z)}${index + 1}`;
 };
+
+/** Tin whose ordinary bonds and charge add up to less than four is tin(II), which the engine counts apart from the drawing. */
+const isTinBelowFour = (atoms: readonly Atom[], bonds: readonly Bond[], index: number): boolean =>
+  elementSymbol(atoms[index]!.z) === "Sn" &&
+  ordinaryBonds(bonds, index).reduce((sum, { bo }) => sum + bo, atoms[index]!.chg) < 4;
+
+/**
+ * A thiol, a selenol or a pyrrole-type nitrogen that states no hydrogens. A drawing takes one hydrogen off such an
+ * atom when a dative bond joins it to a metal (`dativeDeprotonationCount` in packages/layout-engine/src/index.ts), and
+ * the engine does not, so no reading of the molfile can say what the drawing means. The test is wider than the
+ * drawing's: a charge or a double bond does not take the atom out of it, because the input is handed back either way.
+ */
+function losesHydrogenToMetal(atoms: readonly Atom[], bonds: readonly Bond[], stated: readonly boolean[], index: number): boolean {
+  if (stated[index]) return false;
+  const symbol = elementSymbol(atoms[index]!.z), own = ordinaryBonds(bonds, index);
+  // Each neighbor of a pyrrole nitrogen carries a double bond, unless the ring is written aromatic and has no Kekulé form.
+  const carriesDouble = (bond: Bond) => ordinaryBonds(bonds, otherEnd(bond, index)).some(({ bo }) => bo === 2);
+  return ((symbol === "S" || symbol === "Se") && own.length === 1) || (symbol === "N" && own.length === 2 &&
+    (own.every(({ bo }) => bo === RDKIT_JSON_NO_ORDER) || own.every((bond) => bond.bo === 1 && carriesDouble(bond))));
+}
 
 /**
  * What the engine reads, or the sentence that says why no method may answer. `asRead` is the engine's
@@ -92,9 +126,9 @@ const atomName = (atoms: readonly Atom[], index: number): string => {
 export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJson | undefined, maxHeavyAtoms = Infinity): EngineInput | string {
   const asWritten: EngineInput = { value, leftOut: [], bonds: NO_BONDS_LEFT_OUT, agrees: () => true };
   const molfile = isMolfile(value);
-  // Of a molfile the ordinary reading says whether it holds such a bond. Of a SMILES it does not, because it
-  // folds away an [H] at the bond's end, but a SMILES writes the bond as an arrow or in a CXSMILES extension.
-  if (molfile ? asRead && !needsCloserLook(asRead, value) : !/->|<-|[|{]/.test(value)) return asWritten;
+  // Only a V3000 molfile and a SMILES with an arrow are looked at. Of a molfile the ordinary reading says whether it
+  // holds such a bond. Of a SMILES it does not, because it folds away an [H] at the bond's end.
+  if (molfile ? !isV3000(value) || (asRead && !needsCloserLook(asRead)) : !/->|<-/.test(value)) return asWritten;
   // Over the limit nothing more is read: the run refuses the structure for its size.
   if (asRead && rdkitAtoms(asRead).filter(({ z }) => z !== 1).length > maxHeavyAtoms) return asWritten;
   // The engine reads a signed molfile number ("CHG=+1") as 0, also when the line is continued at its sign.
@@ -104,28 +138,33 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
   // Neither reading worked: the input is unreadable, and the run says so. A failure here alone proves nothing.
   if (!json) return asRead ? MISCOUNTED_DATIVE_BOND_MESSAGE : asWritten;
   const atoms = rdkitAtoms(json), allBonds = bondsOf(json), dative = miscountedBonds(atoms, allBonds), stated = statesHydrogens(text);
-  if (dative.length === 0) return (molfile && asRead && hydrogenFault(rdkitAtoms(asRead), allBonds, stated)) || asWritten;
+  const isMetalAt = (index: number): boolean => atoms[index]!.z > 0 && isMetalSymbol(elementSymbol(atoms[index]!.z));
+  const outside = ({ atoms: [donor, acceptor] }: Bond): boolean => atoms[donor]!.z === 0 || isTinBelowFour(atoms, allBonds, acceptor) ||
+    (molfile && ((isMetalAt(acceptor) && losesHydrogenToMetal(atoms, allBonds, stated, donor)) ||
+      (isMetalAt(donor) && losesHydrogenToMetal(atoms, allBonds, stated, acceptor))));
+  // Where the rule does not apply the engine read the input as written, so it still does. A marked electron is
+  // outside it because the donated pair decides whether that electron stays unpaired.
+  if (dative.length === 0 || dative.some(outside) || atoms.some(({ nRad }) => nRad > 0)) return asWritten;
 
   const leftOut = dative.map(({ atoms: [donor, acceptor] }) => `${atomName(atoms, donor)} to ${atomName(atoms, acceptor)}`);
-  // The donated pair decides whether a marked electron stays unpaired, and the engine does not check that it fits.
-  const radical = atoms.findIndex(({ nRad }) => nRad > 0);
-  if (radical >= 0) return `The radical marked on ${atomName(atoms, radical)} cannot be counted beside ${subject(leftOut)}. No values are given.`;
+  const acceptors = new Set(dative.map((bond) => bond.atoms[1])), ends = new Set(dative.flatMap((bond) => bond.atoms));
+  // An acceptor in an aromatic ring cannot be read without its bond, and writing such a molecule out is fatal to the engine.
+  if ([...aromaticAtoms(json)].some((atom) => acceptors.has(atom))) return MISCOUNTED_DATIVE_BOND_MESSAGE;
   // An aromatic ring with no Kekulé form reads as order 0 too, and writing one is fatal to the engine.
   if (stated.length !== atoms.length || rdkitHasIndeterminateBonds(json) || hasAtomQuery(json)) return MISCOUNTED_DATIVE_BOND_MESSAGE;
   // The engine keeps a stated count, except in a chiral bracket ("[Si@H]"), which it works out from the bonds.
   const asStated = molfile ? atoms.map(({ impHs }) => impHs) : hydrogens(text.replace(/@+(?:[A-Z]{2}\d+)?/g, ""), engine);
-  const ordinary = ordinaryHydrogens(text, engine);
-  const acceptors = new Set(dative.map((bond) => bond.atoms[1])), ends = new Set(dative.flatMap((bond) => bond.atoms));
+  // Only an acceptor that states no count needs the count that follows from its bonds, which takes a molfile written out.
+  const unstated = [...acceptors].filter((end) => !stated[end]);
+  const ordinary = unstated.length > 0 ? ordinaryHydrogens(text, engine) : { withBond: [], withoutBond: [] };
   // An acceptor said to state none must have the count that follows from its bonds; else something unread states one.
-  if (!asStated || !ordinary || [...acceptors].some((end) => !stated[end] && atoms[end]!.impHs !== ordinary.withBond[end])) return MISCOUNTED_DATIVE_BOND_MESSAGE;
+  if (!asStated || !ordinary || unstated.some((end) => atoms[end]!.impHs !== ordinary.withBond[end])) return MISCOUNTED_DATIVE_BOND_MESSAGE;
   // A drawn hydrogen is one atom; left alone it would read as H2.
   const drawnBare = ({ z }: Atom, index: number) =>
     z === 1 ? allBonds.some((bond) => isDative(bond) && bond.atoms.includes(index)) : !DRAWN_WITH_HYDROGENS.has(elementSymbol(z));
   const counted = atoms.map((atom, index) => ({ ...atom, impHs: stated[index] ? asStated[index]!
     // A donor's count never includes the bond.
     : drawnBare(atom, index) ? 0 : acceptors.has(index) ? ordinary.withoutBond[index]! : atom.impHs }));
-  const fault = molfile && hydrogenFault(counted, allBonds, stated);
-  if (fault) return fault;
 
   const bonds = allBonds.filter((bond) => !dative.includes(bond))
     // A double bond's stereo may name the atom that is no longer its neighbor.
@@ -150,51 +189,8 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
   };
 }
 
-/** Whether a molfile's ordinary reading shows a dative bond whose hydrogens may be miscounted. */
-function needsCloserLook(asRead: RdkitJson, text: string): boolean {
-  const atoms = rdkitAtoms(asRead), bonds = bondsOf(asRead);
-  return miscountedBonds(atoms, bonds).length > 0 ||
-    (bonds.some(isDative) && hydrogenFault(atoms, bonds, statesHydrogens(text)) !== undefined);
-}
-
-/**
- * Why the engine's hydrogens are not the drawing's, in a molfile with a dative bond. The drawing takes one
- * off a thiol, a selenol or a pyrrole-type nitrogen that binds a metal (`dativeDeprotonationCount` in
- * packages/layout-engine/src/index.ts, matched here), gives none to a drawn hydrogen atom or to most
- * metals, and counts tin(II) as tin(IV). A count the input states stands, except on tin(II). Tin is tin(II)
- * when its bonds, charge and stated hydrogens add up to two. Where only the engine's own hydrogens bring them
- * there, the sentence says the two count differently, not that the tin is tin(II).
- */
-function hydrogenFault(atoms: readonly Atom[], bonds: readonly Bond[], stated: readonly boolean[]): string | undefined {
-  const dative = bonds.filter(isDative);
-  if (dative.length === 0) return undefined;
-  const added = (index: number) => atoms[index]!.impHs > 0 && !(stated.length === atoms.length && stated[index]);
-  const ordinary = (index: number) => bonds.filter((bond) => !isDative(bond) && bond.atoms.includes(index));
-  const other = ({ atoms: [from, to] }: Bond, index: number) => from === index ? to : from;
-  for (const [index, { z, chg, impHs }] of atoms.entries()) {
-    const symbol = elementSymbol(z), name = atomName(atoms, index);
-    if (symbol === "Sn") {
-      const valence = ordinary(index).reduce((sum, { bo }) => sum + bo, chg);
-      if (valence + (added(index) ? 0 : impHs) === 2) {
-        return `${name} is tin(II), which cannot be calculated in a structure with a dative bond yet. No values are given.`;
-      }
-      // Only the engine's own hydrogens bring it to two (bare Sn, SnCl): the input does not say it is tin(II).
-      if (added(index) && valence + impHs === 2) return `The engine and the drawing count the hydrogens on ${name} differently. No values are given.`;
-    }
-    if (!added(index)) continue;
-    if (!DRAWN_WITH_HYDROGENS.has(symbol)) return `The engine counts hydrogens on ${name} that the structure does not state. No values are given.`;
-    const partners = dative.filter((bond) => bond.atoms.includes(index)).map((bond) => other(bond, index));
-    if (partners.length === 0) continue;
-    const metal = partners.find((partner) => isMetalSymbol(elementSymbol(atoms[partner]!.z))), own = ordinary(index);
-    const losesHydrogen = metal !== undefined && chg === 0 && own.every(({ bo }) => bo === 1) && (
-      ((symbol === "S" || symbol === "Se") && own.length === 1) ||
-      (symbol === "N" && own.length === 2 && own.every((bond) => ordinary(other(bond, index)).some(({ bo }) => bo === 2))));
-    if (losesHydrogen || symbol === "H") {
-      return `The engine counts a hydrogen on ${name} that its dative bond to ${atomName(atoms, metal ?? partners[0]!)} rules out. No values are given.`;
-    }
-  }
-  return undefined;
-}
+/** Whether a molfile's ordinary reading shows a dative bond that may be miscounted. */
+const needsCloserLook = (asRead: RdkitJson): boolean => miscountedBonds(rdkitAtoms(asRead), bondsOf(asRead)).length > 0;
 
 /**
  * Reads something off the input as written: every atom kept, no valence check, nothing inferred. Without
@@ -212,10 +208,12 @@ function unsanitized<T>(text: string, engine: ParsingEngine, read: (mol: Unsanit
 }
 
 const isMolfile = (text: string): boolean => text.includes("M  END");
+/** A molfile's counts line, its fourth, ends in the version. */
+const isV3000 = (molfile: string): boolean => /V3000\s*$/.test(molfile.split(/\r?\n/)[3] ?? "");
 const withoutContinuations = (molfile: string): string => molfile.replace(/-\r?\nM {2}V30 /g, "");
 
 /**
- * Whether the input itself states each atom's hydrogens, in atom order: a SMILES bracket or a molfile
+ * Whether the input itself states each atom's hydrogens, in atom order: a SMILES bracket or a V3000 molfile
  * valence other than 0. This is the one thing the engine does not report.
  */
 function statesHydrogens(text: string): boolean[] {
@@ -223,11 +221,6 @@ function statesHydrogens(text: string): boolean[] {
     return [...text.trim().split(/\s/)[0]!.matchAll(/\[[^\]]*\]|Br|Cl|[A-Za-z*]/g)].map(([atom]) => atom.startsWith("["));
   }
   const lines = withoutContinuations(text).split(/\r?\n/);
-  if (!lines[3]!.includes("V3000")) {
-    const block = lines.slice(4, 4 + Number(lines[3]!.slice(0, 3)));
-    // The engine skips the atom block's own radical code, 4, so such an input settles nothing.
-    return block.some((line) => Number(line.slice(36, 39)) === 4) ? [] : block.map((line) => Number(line.slice(48, 51)) !== 0);
-  }
   const block = (keyword: string) => lines.findIndex((line) => new RegExp(`^M {2}V30 +${keyword} +ATOM\\b`, "i").test(line));
   return lines.slice(block("BEGIN") + 1, block("END"))
     .map((line) => Number([...line.matchAll(/\sVAL=(\S+)/gi)].at(-1)?.[1] ?? 0) !== 0);
@@ -243,6 +236,12 @@ function ordinaryHydrogens(text: string, engine: ParsingEngine): { withBond: num
   const plain = withoutContinuations(molfile).replace(/ VAL=-?\d+/g, "");
   const withBond = hydrogens(plain, engine), withoutBond = hydrogens(plain.replace(/^(M {2}V30 \d+) 9 /gm, "$1 10 "), engine);
   return withBond && withoutBond && { withBond, withoutBond };
+}
+
+/** The atoms the input draws aromatic, which the engine lists apart from the bonds, in the molecule's own numbering. */
+function aromaticAtoms(json: RdkitJson): number[] {
+  const extensions = (json.molecules[0]!.extensions ?? []) as { name?: string; aromaticAtoms?: number[] }[];
+  return extensions.flatMap((extension) => extension.name === "rdkitRepresentation" ? extension.aromaticAtoms ?? [] : []);
 }
 
 /** A placeholder ("*", "R#") matches any atom and states nothing; every other query may state a count. */

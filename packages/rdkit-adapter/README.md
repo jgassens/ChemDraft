@@ -14,27 +14,49 @@ identifiers. CLI/MCP analysis shares this behavior, `createRdkitAdapter().analyz
 as not checked (below), and identifier export also declines. Known bonds, including aromatic bonds and dative
 bonds to a transition metal, keep their existing behavior.
 
-RDKit counts a dative bond in its acceptor's valence, which costs some acceptors a hydrogen (H3N to BH3
-reads BH5N) or makes the structure unreadable (ether to BF3). Analysis therefore leaves a dative bond to a
-nonmetal, or to one of the metals Be, Al, Ga, In, Sn, Cs, Ba, Pb, Bi, Po and Fr, out of what the engine
-reads ([`src/dativeBonds.ts`](src/dativeBonds.ts)). The metal list was measured over every metal; all others
-are right with the bond kept and keep it.
-Every input is read the ordinary way first, and an ordinary structure costs that one read. Only when it shows
-such a bond or fails (for a SMILES: when the text has an arrow or a CXSMILES extension), a reading with no valence
-check says which dative bonds the input holds (`->`, a CXSMILES `C:` list, molfile type 9) and what each atom has.
-The engine is then given that structure as its own JSON without the bond, every atom's hydrogens stated: the count
-of a SMILES bracket or a molfile valence stands, any other follows from the atom's other bonds.
+## Dative bonds
 
-Every method declines with `structure.dative_bond_unsupported` and one sentence of reason when the engine's reading
-of it has other atoms, when the structure holds an atom query or a marked radical, and, in a molfile, when the
-engine and the drawing count its hydrogens differently:
-- a thiol, a selenol or a pyrrole-type nitrogen with a dative bond to a metal, in either direction, that states no
-  count. The drawing takes one hydrogen off it (`dativeDeprotonationCount` in `layout-engine`);
-- a drawn hydrogen atom, or a metal such as Mg, to which the engine gives hydrogens while the bond is kept;
-- tin(II) anywhere in a structure with a dative bond, because the drawing counts it as tin(IV). Tin is tin(II) when
-  its ordinary bonds, its charge and the hydrogens the input states add up to two. Where only the engine's own
-  hydrogens bring them to two (bare Sn, SnCl), the drawing shows SnH4 or SnH3Cl, and the reason says the engine and
-  the drawing count the hydrogens on that tin differently, not that it is tin(II).
+RDKit counts a dative bond in its acceptor's valence, which costs some acceptors a hydrogen (H3N to BH3
+reads BH5N) or makes the structure unreadable (ether to BF3). For the common case, analysis leaves the bond out
+of what the engine reads and says so ([`src/dativeBonds.ts`](src/dativeBonds.ts)). That is a narrow case. Every
+other input is read exactly as written, as if the module did not exist: the same text goes to the engine, nothing
+is left out, and no extra decline is added. The results, warnings and codes equal those of a run with the module
+switched off, and the module asks the engine for nothing beyond what deciding this takes.
+
+**The rule.** A dative bond is left out only when all four hold.
+1. *Format.* The input is a SMILES with an arrow (`->` or `<-`), or a V3000 molfile whose ordinary reading shows a
+   miscounted dative bond or fails. A V2000 molfile, and a bond written only in a CXSMILES extension (`|C:...|`),
+   are read as written.
+2. *Acceptor.* The acceptor is a nonmetal, or Be, Al, Ga, In or Sn, tin only when its ordinary bond orders and
+   charge add up to four (tin(IV)). Every other metal keeps its bond, and so does tin that is not tin(IV).
+   Pb, Bi, Po, Cs, Ba and Fr are no longer on the list.
+3. *Donor.* The donor is any real atom, a metal too, but not a placeholder. In a molfile it is also not a bond that
+   joins a metal to a thiol or a selenol (a sulfur or selenium with one ordinary bond and no stated hydrogen) or to
+   a pyrrole-type nitrogen, whichever way the arrow points. The drawing takes a hydrogen off such an atom, which the
+   engine does not.
+4. *No unpaired electron is marked anywhere in the input* (a radical in a molfile, or in a CXSMILES extension).
+
+One dative bond that fails the second or third condition puts the whole input outside the rule.
+
+**What is handed back.** Inputs outside the rule are read as written, so what the engine counts is the engine's own
+number, right or wrong: a thiol, a selenol or a pyrrole nitrogen to a metal, a molfile in V2000, a coordinate bond
+written only in a CXSMILES extension, a marked radical, tin(II), PbCl2, BiCl3, and the like. Only a drawing can say
+whether that number is the drawn one, so only the app compares it: Validate and the Molecular Inspector refuse a
+formula that is not the drawing's, and name both (see `dativeFormulaDisagreement` in the desktop app). A caller
+that passes a molfile without a drawing, a plugin for example, gets the engine's own number for such an input and
+nothing compares it with anything.
+
+**How the rule is decided.** Every input is read the ordinary way first, and an ordinary structure costs that one
+read. Only when the text has an arrow, or a molfile shows such a bond or fails, a reading with no valence check says
+which dative bonds the input holds and what each atom has. An aromatic bond at an acceptor is declined before any
+writer is called, because writing a molfile from such a structure is fatal to the engine. Only an acceptor that states
+no hydrogens needs the count that follows from its other bonds, and only then is a molfile written to take it. The
+engine is then given the structure as its own JSON without the bond, every atom's hydrogens stated: the count of a
+SMILES bracket or a molfile valence stands, any other follows from the atom's other bonds.
+
+Inside the rule, every method declines with `structure.dative_bond_unsupported` and one sentence of reason when the
+engine's reading of it has other atoms, when the structure holds an atom query, or when an acceptor has an
+aromatic bond.
 
 `createRdkitAdapter().analyzeStructure` rejects such a run, or one declined for an unknown bond order, with
 `RdkitAnalysisIncompleteError`, as it does a size refusal: the structure was not checked, so it is neither valid nor invalid.
@@ -42,7 +64,9 @@ The source interpretation carries a `dative-bonds-left-out` step naming each bon
 `structure.dative_bond_left_out` warning, and only methods whose contract declares
 `dependsOnConnections: false` (formula, masses, isotope envelope, plain ion m/z, atom counts) give a value.
 Every other method, including any added later without the flag, returns `unsupported`. The number of unpaired
-electrons is `null`, not zero, because the donated pair decides it.
+electrons counts only the electrons the ordinary reading finds on atoms away from a left-out bond (`[CH2]N->B` has
+one, so the reaction command refuses it as a radical agent). It is `null`, not zero, when none is found there, because the donated pair
+decides what the atoms at the bond have.
 
 ## Entry points
 
@@ -52,7 +76,7 @@ electrons is `null`, not zero, because the donated pair decides it.
 | `@chemdraft/rdkit-adapter/adapter` | `createRdkitAdapter`, `rdkitAdapterCapabilities`, and `rdkitAdapterStatus`. Use this narrower compatibility shim for the `ChemistryAdapter` contract; its methods load analysis on demand. |
 | `@chemdraft/rdkit-adapter/depiction` | Bounded depiction worker transport, request/reply types, budget constants, and engine-readiness helper. UI callers use this entry to avoid the analysis barrel and pKa model data. No engine is initialized by importing it. |
 | `@chemdraft/rdkit-adapter/identifiers` | `computeStructureIdentifiers` and `StructureIdentifiers`. Use for engine-provided canonical SMILES, InChI, and InChI Key from a molblock. |
-| `@chemdraft/rdkit-adapter/constants` | `MISCOUNTED_METALS`, `ISOTOPE_ENVELOPE_METHOD_ID`, `PINNED_PKA_MODEL_SHA256`, `PINNED_RDKIT_VERSION`, `PINNED_RDKIT_WASM_SHA256`, `SOURCE_INTERPRETATION_ID`, and `sourceInterpretation`. Use when constants or the source interpretation are needed without importing the analysis barrel. |
+| `@chemdraft/rdkit-adapter/constants` | `ISOTOPE_ENVELOPE_METHOD_ID`, `PINNED_PKA_MODEL_SHA256`, `PINNED_RDKIT_VERSION`, `PINNED_RDKIT_WASM_SHA256`, `SOURCE_INTERPRETATION_ID`, and `sourceInterpretation`. Use when constants or the source interpretation are needed without importing the analysis barrel. |
 | `@chemdraft/rdkit-adapter/node` | `installNodeRdkitModuleLoader`. Node callers use it to install the RDKit and IsoSpec loader setup. |
 | `@chemdraft/rdkit-adapter/testing` | `installRealRdkitModuleLoader`. Tests use it to install the vendored Node loaders before exercising the real engine. |
 

@@ -11,7 +11,6 @@
  * This module imports nothing heavier than a type. Consumers that need constants, method ids, or the
  * source interpretation import `@chemdraft/rdkit-adapter/constants`; the worker keeps the barrel.
  */
-export { MISCOUNTED_METALS } from "./dativeBonds";
 export { ISOTOPE_ENVELOPE_METHOD_ID } from "./envelope";
 export {
   PINNED_PKA_MODEL_SHA256,

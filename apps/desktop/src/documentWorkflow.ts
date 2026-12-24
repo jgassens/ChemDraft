@@ -19,7 +19,6 @@ import { readGraph as readRdkitGraph } from "./chemistry3d/model";
 import { parity, stereoGraph, stereoNeighbors } from "./chemistry3d/stereo";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
-import { MISCOUNTED_METALS } from "@chemdraft/rdkit-adapter/constants";
 import { benzeneFusionConditions, benzeneFusionIsBenzene, benzeneFusionStatusText } from "@chemdraft/document-workflow-core";
 import {
   IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, moleculeWithIsotopesCleared, refreshNativeSingleBondGraph,
@@ -278,7 +277,6 @@ import {
   smallestRingAtomIdsByBondId,
   defaultMechanismArrowControls,
   atomDerivedHydrogenCount,
-  dativeDeprotonationCount,
   ElectronMarkPlacementIndex,
   mechanismArrowGeometry,
   nativeAtomValenceForCharge,
@@ -25415,52 +25413,62 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
   // A valid group label ("OMe", "Ph") is analysed as the atoms it stands for, appended after the
   // drawn atoms so every drawn atom keeps its index in the engine's input.
   const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
-  const resolution = nativeBondOrderResolution(expanded.atoms, expanded.bonds);
-  // The hydrogen a thiol, selenol or pyrrole nitrogen loses to a metal is stated, since no reader can
-  // infer it. Only for a metal whose dative bond the analysis leaves out: with the bond kept, the engine
-  // would read the stated count as a radical.
-  const losesHydrogen = (atom: MoleculeAtom) => dativeDeprotonationCount(atom, expanded.bonds, expanded.atoms, resolution) > 0 &&
-    (resolution.bondsByAtom.get(atom.id) ?? []).some((bond) => isDativeBond(bond) && [bond.fromAtomId, bond.toAtomId]
-      .some((id) => MISCOUNTED_METALS.has(resolution.atomById.get(id)?.element ?? "")));
-  const atoms = expanded.atoms.map((atom) => losesHydrogen(atom) ? { ...atom, hydrogenCount: atom.hydrogenCount ?? 0 } : atom);
   return {
     structureFormat: "molfile-v3000",
-    structure: moleculeToMolfileV3000({ ...expanded, atoms }, {
+    structure: moleculeToMolfileV3000(expanded, {
       unknownBondOrders: "refuse",
       fromDocFrame: true,
       abbreviations: "rgroup",
-      kekuleBondOrders: resolution.kekuleOrders,
+      kekuleBondOrders: nativeBondOrderResolution(expanded.atoms, expanded.bonds).kekuleOrders,
       spellLabel: nativeSingleHeavyElementLabelValence,
       placeholderAtoms
     }).contents
   };
 }
 
-/** A formula's elements and counts as either writer spells it: order, isotope marks, D and T and a charge suffix do not count. */
-function formulaElements(formula: string): string | undefined {
+/**
+ * A formula's elements and counts as either writer spells it: order, isotope marks, D and T and a charge suffix do not
+ * count. A placeholder ("*", "[1*]") is not an element, so it is counted apart.
+ */
+function formulaElements(formula: string): { elements: string; placeholders: number } | undefined {
   const text = formula.replace(/\(?(?:[+-]\d*|\d+[+-])\)?$/, ""), counts = new Map<string, number>();
-  const tokens = [...text.matchAll(/(?:\[\d*([A-Z][a-z]?)\]|([A-Z][a-z]?))(\d*)/g)];
-  if (tokens.map(([token]) => token).join("") !== text) return undefined; // A placeholder ("*", "[1*]") is not an element.
+  const tokens = [...text.matchAll(/(?:\[\d*([A-Z][a-z]?|\*)\]|([A-Z][a-z]?|\*))(\d*)/g)];
+  if (tokens.map(([token]) => token).join("") !== text) return undefined;
+  let placeholders = 0;
   for (const [, marked, plain, count] of tokens) {
-    const element = /^[DT]$/.test(marked ?? plain!) ? "H" : marked ?? plain!;
+    const symbol = marked ?? plain!;
+    if (symbol === "*") {
+      placeholders += Number(count || 1);
+      continue;
+    }
+    const element = /^[DT]$/.test(symbol) ? "H" : symbol;
     if (!nativeElementFromAtomLabel(element)) return undefined;
     counts.set(element, (counts.get(element) ?? 0) + Number(count || 1));
   }
-  return [...counts].sort().join();
+  return { elements: [...counts].sort().join(), placeholders };
 }
 
 /**
  * Why the engine's formula cannot stand for the drawing, compared only for a drawing that holds a dative bond: it is not
  * the drawing's own, counted on the atoms `analysisFacingStructure` sends. The sentence names both formulas and claims no
- * cause. Undefined when they agree, with no dative bond, or when either formula is missing or holds a placeholder: a
- * doubtful comparison never refuses.
+ * cause. Undefined when they agree, with no dative bond, or when either formula is missing: a doubtful comparison never
+ * refuses.
+ *
+ * The atoms the engine is sent as placeholders (R, a bonded "Ar", an unrecognized label) are left out of both formulas, so
+ * what is compared is the known atoms and the hydrogens they hold. If the engine counted other placeholders than those
+ * (a spelled label such as "NH2" on an aromatic ring with no Kekulé form is sent as one, though the drawing counts it),
+ * the known atoms are not the same on both sides and nothing is refused.
  */
 export function dativeFormulaDisagreement(molecule: MoleculeObject, engineFormula: string | null | undefined): string | undefined {
   if (!engineFormula || !molecule.bonds.some(isDativeBond)) return undefined;
-  const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
-  const drawn = nativeSingleBondGraphMetadata(expanded.atoms, expanded.bonds).formula;
-  const drawnElements = drawn && formulaElements(drawn), engineElements = formulaElements(engineFormula);
-  if (!drawnElements || !engineElements || drawnElements === engineElements || placeholderAtoms.size > 0) return undefined;
+  const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
+  const placeholderLabels = new Set(nativeMoleculeUnspellableLabels(expanded));
+  const hidden = expanded.atoms.filter((atom) => placeholderLabels.has(atom.element));
+  const known = hidden.length === 0 ? expanded.atoms
+    : expanded.atoms.map((atom) => placeholderLabels.has(atom.element) ? { ...atom, element: "R", labelLiteral: true } : atom);
+  const drawn = nativeSingleBondGraphMetadata(known, expanded.bonds).formula;
+  const drawnCount = drawn && formulaElements(drawn), engineCount = formulaElements(engineFormula);
+  if (!drawnCount || !engineCount || drawnCount.elements === engineCount.elements || engineCount.placeholders !== hidden.length) return undefined;
   return `The drawing is ${drawn}, but the chemistry engine counted ${engineFormula}. No values are given.`;
 }
 

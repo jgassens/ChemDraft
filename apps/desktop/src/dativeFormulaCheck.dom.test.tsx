@@ -68,6 +68,20 @@ const GERMANIUM_SENTENCE = "The drawing is GeH5N, but the chemistry engine count
 /** Ammonia borane, which the engine counts as the drawing does once the bond is left out. */
 const ammoniaBorane = (storedFormula?: string) => drawn([atom("n", "N"), atom("b", "B")], [], ["n-b"], storedFormula);
 
+/**
+ * Drawings the analysis hands back to the engine, which reads each as written. The drawing takes a hydrogen off a thiol,
+ * a selenol or a pyrrole nitrogen that gives its pair to a metal, and the engine does not, so it counts one more. With
+ * the arrow the other way the two agree: methyl thiolate from gold chloride (gold gives the pair) is CH3AuClS.
+ */
+const methylThiolateFromGoldChloride = (storedFormula?: string) =>
+  drawn([atom("c", "C"), atom("s", "S"), atom("au", "Au"), atom("cl", "Cl")], ["c-s", "au-cl"], ["au-s"], storedFormula);
+const handedBack = (): [name: string, document: ChemDraftDocument, drawnFormula: string, engineFormula: string][] => [
+  ["a thiol to gold", drawn([atom("c", "C"), atom("s", "S"), atom("au", "Au")], ["c-s"], ["s-au"], "stored"), "CH3AuS", "CH4AuS"],
+  ["a selenol to zinc", drawn([atom("c", "C"), atom("s", "Se"), atom("zn", "Zn")], ["c-s"], ["s-zn"], "stored"), "CH3SeZn", "CH4SeZn"],
+  ["a pyrrole nitrogen to palladium", drawn([atom("n", "N"), atom("c1", "C"), atom("c2", "C"), atom("c3", "C"), atom("c4", "C"), atom("pd", "Pd")],
+    ["n-c1", "c1=c2", "c2-c3", "c3=c4", "c4-n"], ["n-pd"], "stored"), "C4H4NPd", "C4H5NPd"]
+];
+
 const molecules = (document: ChemDraftDocument) =>
   document.pages.flatMap(page => page.objects.filter((object): object is MoleculeObject => object.type === "molecule"));
 
@@ -125,6 +139,33 @@ describe.each(["macos", "windows"] as const)("Validate beside a dative bond (%s)
       expect(host.status()).toContain("Validated BH6N");
       expect(validationReports()[0]).not.toContain("Not checked");
       await expectHistory(host, { past: 1, future: 0 });
+    });
+  }, 60_000);
+
+  it("validates and writes a drawing handed back to the engine, where the engine's formula is the drawing's", async () => {
+    await withSessionHost({ document: methylThiolateFromGoldChloride("stored"), platform }, async host => {
+      await host.command("chemistry.validateSelection");
+      await until(host, () => molecules(host.document())[0]!.chemistry?.formula === "CH3AuClS");
+      expect(molecules(host.document())[0]!.chemistry?.averageMass).toBeCloseTo(279.52, 2);
+      expect(host.status()).toContain("Validated CH3AuClS");
+      expect(validationReports()[0]).not.toContain("Not checked");
+      await expectHistory(host, { past: 1, future: 0 });
+    });
+  }, 60_000);
+
+  it.each(handedBack())("is not checked for a drawing handed back to the engine, where it counts more or fewer atoms: %s", async (_name, document, drawnFormula, engineFormula) => {
+    const sentence = `The drawing is ${drawnFormula}, but the chemistry engine counted ${engineFormula}. No values are given.`;
+    await withSessionHost({ document, platform }, async host => {
+      const before = readState(host);
+      await host.command("chemistry.validateSelection");
+      await until(host, () => validationReports().length > 0);
+      const after = readState(host);
+      expect(after.status).toBe(sentence);
+      expect(validationReports()[0]).toContain("Not checked");
+      expect(validationReports()[0]).toContain(sentence);
+      expect(molecules(after.document)[0]!.chemistry?.formula).toBe("stored");
+      expect(after.document).toEqual(before.document);
+      await expectHistory(host, { past: 0, future: 0 });
     });
   }, 60_000);
 });
@@ -200,6 +241,33 @@ describe.each(["macos", "windows"] as const)("the Molecular Inspector beside a d
       expect(host.status()).toBe(GERMANIUM_SENTENCE);
       expect(shownReport()).toContain(GERMANIUM_SENTENCE);
       expect(inspectorStates().at(-1)).toMatchObject({ busy: false, stale: false });
+    });
+  }, 60_000);
+
+  it("shows the drawing's formula and mass for a drawing handed back to the engine, where they are the same", async () => {
+    await withSessionHost({ document: methylThiolateFromGoldChloride(), platform }, async host => {
+      await host.command("analyze.molecularProperties");
+      await until(host, () => inspectorStates().some(state => state.report && !state.busy));
+      const run = client.runs.at(-1)!;
+      expect(run.results.find(result => result.kind === "composition")).toMatchObject({ status: "ok", formula: "CH3AuClS" });
+      expect(run.results.find(result => result.id === "rdkit.average-mass")).toMatchObject({ status: "ok", value: expect.closeTo(279.52, 2) as number });
+      expect(run.warnings).toEqual([]);
+      expect(host.status()).not.toContain("the chemistry engine counted");
+      expect(shownReport()).toContain("CH3AuClS");
+    });
+  }, 60_000);
+
+  it.each(handedBack())("gives no values for a drawing handed back to the engine, where it counts more or fewer atoms: %s", async (_name, document, drawnFormula, engineFormula) => {
+    const sentence = `The drawing is ${drawnFormula}, but the chemistry engine counted ${engineFormula}. No values are given.`;
+    await withSessionHost({ document, platform }, async host => {
+      await host.command("analyze.molecularProperties");
+      await until(host, () => inspectorStates().some(state => state.report && !state.busy));
+      const run = client.runs.at(-1)!;
+      expect(run.status).toBe("unsupported");
+      expect(run.results).toEqual([]);
+      expect(run.warnings).toEqual([expect.objectContaining({ code: "structure.dative_bond_unsupported", message: sentence })]);
+      expect(host.status()).toBe(sentence);
+      expect(shownReport()).toContain(sentence);
     });
   }, 60_000);
 

@@ -1,6 +1,8 @@
 /**
  * A dative bond to a nonmetal (or to a metal the engine miscounts) is left out of what the engine
- * reads, the run says so, and only the methods that read nothing but the atoms still answer.
+ * reads, the run says so, and only the methods that read nothing but the atoms still answer. Every other
+ * input is read as it was written, exactly as if the module did not exist: those tests compare a run with
+ * the module on against one with it switched off.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -23,6 +25,15 @@ import { compositionFromRdkitJson, type RdkitJson } from "./composition";
 import { ensureRdkit, resetRdkitForTesting, type RdkitJsMol } from "./conformer";
 import { DATIVE_BOND_LEFT_OUT_CODE, DATIVE_BOND_UNSUPPORTED_CODE, MISCOUNTED_DATIVE_BOND_MESSAGE, engineInput } from "./dativeBonds";
 import { installRealRdkitModuleLoader } from "./testing";
+
+/** While `off` is set, the module hands every input back as it came in: the run as if the module did not exist. */
+const moduleSwitch = vi.hoisted(() => ({ off: false }));
+vi.mock("./dativeBonds", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./dativeBonds")>();
+  const engineInput: typeof original.engineInput = (value, ...rest) => moduleSwitch.off
+    ? { value, leftOut: [], bonds: { ends: [] }, agrees: () => true } : original.engineInput(value, ...rest);
+  return { ...original, engineInput };
+});
 
 beforeAll(() => installRealRdkitModuleLoader());
 afterAll(() => resetRdkitForTesting());
@@ -99,10 +110,10 @@ async function expectDeclined(value: string, reason: string) {
   expect(refusal, value).toMatchObject({ message: reason, sizeRefusal: false });
 }
 
-/** Counts the engine's molecules while `work` runs: every parse, with its options, and every delete. */
+/** Counts the engine's molecules while `work` runs: every parse, with its options, every call on a molecule, and every delete. */
 async function countingHandles<T>(work: () => Promise<T>, parseFails: (details?: string) => boolean = () => false) {
   const engine = await ensureRdkit(), parse = engine.get_mol.bind(engine);
-  const parses: [string, string?][] = [], deletes: number[] = [];
+  const parses: [string, string?][] = [], deletes: number[] = [], calls: string[] = [];
   const spy = vi.spyOn(engine, "get_mol").mockImplementation(((...args: [string, string?]) => {
     parses.push(args);
     const mol = parseFails(args[1]) ? null : (parse as (...args: [string, string?]) => RdkitJsMol | null)(...args);
@@ -113,16 +124,77 @@ async function countingHandles<T>(work: () => Promise<T>, parseFails: (details?:
       if (typeof member !== "function") return member;
       return (...args: unknown[]): unknown => {
         if (key === "delete") deletes[handle]! += 1;
+        else calls.push(String(key));
         return Reflect.apply(member, target, args);
       };
     } });
   }) as typeof engine.get_mol);
   try {
-    return { result: await work(), parses, deletes };
+    return { result: await work(), parses, deletes, calls };
   } finally {
     spy.mockRestore();
   }
 }
+
+/** `work` with the module switched off. */
+async function withModuleOff<T>(work: () => Promise<T>): Promise<T> {
+  moduleSwitch.off = true;
+  try {
+    return await work();
+  } finally {
+    moduleSwitch.off = false;
+  }
+}
+
+const formatOf = (value: string): AnalyzeStructureRequest["format"] =>
+  value.includes("V3000") ? "molfile-v3000" : value.includes("V2000") ? "molfile-v2000" : "smiles";
+
+/**
+ * Inputs the module does not touch: the engine reads each as it is written. A donor that loses a hydrogen to a metal
+ * (a thiol, a selenol, a pyrrole nitrogen) comes with each metal, in both directions.
+ */
+const HANDED_BACK: [name: string, value: string][] = (() => {
+  const table: [string, string][] = [];
+  const kekule = ["1 1 2", "2 2 3", "1 3 4", "2 4 5", "1 5 1"], aromatic = ["4 1 2", "4 2 3", "4 3 4", "4 4 5", "4 5 1"];
+  const donors: [string, string[], string[]][] = [["a thiol", ["S", "C"], ["1 1 2"]], ["a selenol", ["Se", "C"], ["1 1 2"]],
+    ["a pyrrole nitrogen, ring bonds 1 and 2", ["N", "C", "C", "C", "C"], kekule], ["a pyrrole nitrogen, ring bonds 4", ["N", "C", "C", "C", "C"], aromatic]];
+  const metals: [string, string[]][] = [["Au", []], ["Pd", []], ["Zn", []], ["Al", ["Cl", "Cl", "Cl"]]];
+  for (const [donor, atoms, ring] of donors) for (const [metal, ligands] of metals) for (const arrow of ["to", "from"]) {
+    const at = atoms.length + 1, bonds = [...ring, ...ligands.map((_ligand, index) => `1 ${at} ${at + 1 + index}`)];
+    table.push([`${donor} ${arrow} ${metal}`, v3000([...atoms, metal, ...ligands], [...bonds, arrow === "to" ? `9 1 ${at}` : `9 ${at} 1`])]);
+  }
+  const ammonia = (acceptor: string, ligands: string[]) => v3000(["N", acceptor, ...ligands],
+    ["9 1 2", ...ligands.map((_ligand, index) => `1 2 ${3 + index}`)]);
+  table.push(
+    ["V2000 ammonia to boron", v2000("N", "B", "9")], ["a V2000 valence", v2000("N", "B", "9", [], 3)], ["the V2000 zero valence", v2000("N", "B", "9", [], 15)],
+    ["a zero-padded V2000 type", v2000("N", "B", "09")], ["a V2000 thiol to gold", v2000("S", "Au", "9")],
+    ["a V2000 coordinate bond named in an S-group", v2000("N", "B", "8", ["M  STY  1   1 DAT", "M  SAL   1  2   1   2",
+      "M  SDT   1 MRV_COORDINATE_BOND_TYPE", "M  SDD   1     0.0000    0.0000    DR    ALL  0       0", "M  SED   1 1"])],
+    ["a V2000 radical code", v2000("N", "B", "9", [], 4).replace("N   0  0", "N   0  4")], ["a V2000 M  RAD", v2000("N", "B", "9", ["M  RAD  1   2   2"])],
+    ["CXSMILES coordinate bond", "NB |C:0.0|"], ["CXSMILES coordinate bond to BF3", "CCO(CC)B(F)(F)F |C:2.4|"], ["CXSMILES, bond to zinc", "N[Zn+2] |C:0.0|"],
+    ["a radical on the acceptor", v3000(["N", "B RAD=2"], ["9 1 2"])], ["RAD=+2", v3000(["N", "B RAD=+2"], ["9 1 2"])],
+    ["a radical on the donor", v3000(["N RAD=2", "B"], ["9 1 2"])], ["a radical elsewhere", v3000(["N", "B", "C RAD=2"], ["9 1 2"])],
+    ["RAD=1", v3000(["N", "B", "C RAD=1"], ["9 1 2"])], ["RAD=3", v3000(["N", "B", "C RAD=3"], ["9 1 2"])],
+    ["a radical with no room for it", v3000(["N", "B RAD=2", "F", "F", "F"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5"])],
+    ["a CXSMILES radical on the acceptor", "N->B |^1:1|"], ["a CXSMILES radical elsewhere", "N->B.[CH2] |^1:2|"], ["a CXSMILES radical on the donor", "[NH2]->B |^1:0|"],
+    ["tin(II) chloride", ammonia("Sn", ["Cl", "Cl"])], ["tin(2+)", ammonia("Sn CHG=2", [])], ["tin(1+) chloride", ammonia("Sn CHG=1", ["Cl"])],
+    ["one chloride on tin", ammonia("Sn", ["Cl"])], ["bare tin", ammonia("Sn", [])], ["a stated valence 3 on tin(II)", ammonia("Sn VAL=3", ["Cl", "Cl"])],
+    ["a stated valence 5 on tin(II)", ammonia("Sn VAL=5", ["Cl", "Cl"])], ["a stated valence on tin(1+)", ammonia("Sn CHG=1 VAL=4", ["Cl"])],
+    ["tin(II) beside a dative bond to zinc", v3000(["N", "Sn CHG=1", "Cl", "Zn"], ["9 1 4", "1 2 3"])],
+    ["tin with three carbons", ammonia("Sn", ["C", "C", "C"])],
+    ["tin(II) with an arrow written in SMILES", "N->[Sn](Cl)Cl"], ["bare tin in SMILES", "N->[Sn]"], ["tin(2+) in SMILES", "N->[Sn+2]"],
+    ["tin(II) beside a dative bond to boron", v3000(["N", "B", "Sn", "Cl", "Cl", "N"], ["9 1 2", "1 3 4", "1 3 5", "9 6 3"])],
+    ["lead(II) chloride", ammonia("Pb", ["Cl", "Cl"])], ["PbCl2 in SMILES", "N->[Pb](Cl)Cl"], ["bismuth(III) chloride", ammonia("Bi", ["Cl", "Cl", "Cl"])],
+    ["BiCl3 in SMILES", "N->[Bi](Cl)(Cl)Cl"], ["bare lead", ammonia("Pb", [])], ["caesium chloride", ammonia("Cs", ["Cl"])], ["barium chloride", ammonia("Ba", ["Cl", "Cl"])],
+    ["polonium chloride", ammonia("Po", ["Cl", "Cl"])], ["francium chloride", ammonia("Fr", ["Cl"])], ["bare caesium in SMILES", "N->[Cs]"],
+    ["an imide nitrogen to palladium", v3000(["N", "C", "C", "O", "O", "Pd"], ["1 1 2", "1 1 3", "2 2 4", "2 3 5", "9 1 6"])],
+    ["a thiol to gold with three atoms in V2000", v2000("S", "Au", "9").replace("  2  1  0", "  3  2  0").replace("  1  2  9  0",
+      "    2.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  9  0\n  1  3  1  0")],
+    ["a drawn hydrogen to gold", v3000(["H", "Au"], ["9 1 2"])], ["a drawn deuterium to zinc", v3000(["Zn", "D"], ["9 2 1"])],
+    ["bare magnesium", v3000(["N", "Mg"], ["9 1 2"])], ["indium elsewhere, beside a bond to zinc", v3000(["N", "Zn", "In", "Cl"], ["9 1 2", "1 3 4"])],
+    ["a placeholder donor", v3000(["*", "B"], ["9 1 2"])], ["a placeholder donor in SMILES", "*->B"], ["a placeholder donor to a nonmetal with a ligand", "*->B(F)F"]);
+  return table;
+})();
 
 describe("the registry", () => {
   it("declines every method that has not declared it reads only the atoms", async () => {
@@ -247,8 +319,7 @@ describe("the molfile the engine reads", () => {
     expect(await read(v3000(["N", "H"], ["9 1 2"]))).toMatchObject({ formula: "H4N" });
   });
 
-  it("reads a V2000 block that holds a coordination bond, and a V3000 one that holds a hydrogen bond too", async () => {
-    expect((await read(v2000("N", "B", "9"))).formula).toBe("BH6N");
+  it("reads a V3000 block that holds a hydrogen bond too", async () => {
     expect((await read(v3000(["O", "N", "B"], ["10 1 2", "9 2 3"]))).formula).toBe("BH8NO");
   });
 });
@@ -260,12 +331,11 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
     ["a SMILES bracket with no hydrogens", "N->[B](F)F", "BF2H3N", 0, 65.839], ["no bracket", "N->B(F)F", "BF2H4N", 0, 66.847],
     // The engine works out a chiral bracket's hydrogens from its bonds, the dative one included.
     ["a chiral bracket", "N->[Si@H](F)(Cl)C", "CH7ClFNSi", 0, 115.611],
-    ["a chiral donor bracket", "B<-[P@@H](C)CC", "C3H12BP", 0, 89.915], ["a chiral donor short of a bond", "C[C@H](F)->B", "C2H7BF", 0, 60.888],
+    ["a chiral donor bracket", "B<-[P@@H](C)CC", "C3H12BP", 0, 89.915],
+    ["a chiral donor short of a bond", "C[C@H](F)->B", "C2H7BF", 0, 60.888],
     // The same count as F[CH]N.B, where the engine would work out one hydrogen more.
-    ["a chiral bracket away from the bond", "F[C@H]N->B", "CH6BFN", 0, 61.876],
-    ["a chiral bracket two atoms away", "N->BCC[C@@H]F", "C3H10BFN", 0, 89.93],
-    ["a V2000 valence", v2000("N", "B", "9", [], 3), "BH5N", 0, 29.859],
-    ["the V2000 zero valence", v2000("N", "B", "9", [], 15), "BH3N", 0, 27.843],
+    ["a chiral bracket away from the bond", "F[C@H]N->B", "CH6BFN", 0, 61.876, 1],
+    ["a chiral bracket two atoms away", "N->BCC[C@@H]F", "C3H10BFN", 0, 89.93, 1],
     ["a V3000 valence", v3000(["N", "B VAL=3"], ["9 1 2"]), "BH5N", 0, 29.859],
     ["VAL=0, which states nothing", v3000(["N", "B VAL=0"], ["9 1 2"]), "BH6N", 0, 30.867],
     ["VAL=-1, which states zero", v3000(["N", "B VAL=-1"], ["9 1 2"]), "BH3N", 0, 27.843],
@@ -275,20 +345,21 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
     ["MASS=+10 continued after the sign", v3000(["N", "B MASS=+-\nM  V30 10"], ["9 1 2"]), "H6N[10B]", 0, 30.068],
     ["CHG=+1 continued after the sign", v3000(["N", "B CHG=+-\r\nM  V30 1"], ["9 1 2"]), "BH5N", 1, 29.859],
     ["CHG=-1 continued after the sign", v3000(["N", "B CHG=--\nM  V30 1"], ["9 1 2"]), "BH7N", -1, 31.875]
-  ])("%s", async (_name, value, formula, formalCharge, mass) => {
+  ] as [string, string, string, number, number, (number | null)?][])("%s", async (_name, value, formula, formalCharge, mass, radicals = null) => {
     const run = await analyze(value);
-    expect(composition(run)).toMatchObject({ status: "ok", formula, formalCharge, radicalElectronCount: null });
+    expect(composition(run)).toMatchObject({ status: "ok", formula, formalCharge, radicalElectronCount: radicals });
     expect(number(run, "rdkit.average-mass")).toBeCloseTo(mass, 3);
     expect(number(run, "rdkit.kappa1")).toBeNull();
   });
 
-  it("declines a V2000 atom block's radical code, whatever the property block holds", async () => {
-    // Code 4 on the nitrogen, a stated valence of 4 on the boron. The engine skips the code, so it settles nothing.
-    const marked = (extra: readonly string[]) => v2000("N", "B", "9", extra, 4).replace("N   0  0", "N   0  4");
-    // No property block, a charge, a radical, and an alias text that only looks like a charge line.
-    for (const extra of [[], ["M  CHG  1   2  -1"], ["M  RAD  1   2   0"], ["A    2", "M  CHG  1   2  -1"]]) {
-      await expectDeclined(marked(extra), MISCOUNTED_DATIVE_BOND_MESSAGE);
-    }
+  it("writes a molfile out only to take the count of an acceptor that states none", async () => {
+    const writes = async (value: string) => (await countingHandles(() => analyze(value, { methodIds: ["rdkit.composition"] }))).calls
+      .filter((call) => call === "get_v3Kmolblock");
+    expect(await writes("N->B")).toHaveLength(1);
+    expect(await writes("N->[BH2]")).toEqual([]);
+    expect(await writes(v3000(["N", "B VAL=3"], ["9 1 2"]))).toEqual([]);
+    // One acceptor that states nothing is enough, whatever the other states.
+    expect(await writes("N->[BH2].N->B")).toHaveLength(1);
   });
 
   it("puts the isotope envelope and the ions on the same count", async () => {
@@ -301,24 +372,9 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
   });
 
   it.each([
-    ["CXSMILES", "NB |C:0.0|", "BH6N", 30.867], ["CXSMILES to BF3", "CCO(CC)B(F)(F)F |C:2.4|", "C4H10BF3O", 141.929],
-    ["a zero-padded V2000 type", v2000("N", "B", "09"), "BH6N", 30.867],
-    ["a coordinate bond named in an S-group", v2000("N", "B", "8", ["M  STY  1   1 DAT", "M  SAL   1  2   1   2",
-      "M  SDT   1 MRV_COORDINATE_BOND_TYPE", "M  SDD   1     0.0000    0.0000    DR    ALL  0       0", "M  SED   1 1"]), "BH6N", 30.867]
-  ])("finds the dative bond in %s", async (_name, value, formula, mass) => {
-    const run = await analyze(value);
-    expect(composition(run)).toMatchObject({ status: "ok", formula });
-    expect(number(run, "rdkit.average-mass")).toBeCloseTo(mass, 3);
-    expect(run.warnings.map(({ code }) => code)).toEqual([DATIVE_BOND_LEFT_OUT_CODE]);
-    expect(run.results.find((result) => result.id === "rdkit.canonical-smiles")!.status).toBe("unsupported");
-  });
-
-  it.each([
-    ["a V3000 hydrogen count query", v3000(["N", "B HCOUNT=2"], ["9 1 2"])], ["a V2000 one", v2000("N", "B", "9", [], 0, 3)],
+    ["a V3000 hydrogen count query", v3000(["N", "B HCOUNT=2"], ["9 1 2"])],
     ["an atom list elsewhere", v3000(["N", "B", "[C,N]"], ["9 1 2", "1 2 3"])],
-    ["an unreadable aromatic ring", "c1cccc1.N->B"], ["an unknown bond", "N->B.C~C"],
-    // The atom block's own radical code, which the engine does not read.
-    ["an old V2000 radical", v2000("N", "B", "9").replace("B   0  0", "B   0  4")]
+    ["an unreadable aromatic ring", "c1cccc1.N->B"], ["an unknown bond", "N->B.C~C"]
   ])("declines every method beside %s", async (_name, value) => {
     const run = await analyze(value);
     expect(run.status).toBe("unsupported");
@@ -337,12 +393,12 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
     expect(composition(await analyze(v3000(["N", "C", "C", "C", "Zn", "O", "B"], ["1 1 2", "1 1 3", "1 1 4", "1 1 5", "9 6 7"])))).toMatchObject({ formula: "C3H14BNOZn" });
   });
 
-  it("gives no count of unpaired electrons, and the report prints no line for one", async () => {
+  it("gives no count of unpaired electrons the bond decides, and the report prints no line for one", async () => {
     expect((await analyze(v3000(["D", "B"], ["9 1 2"]))).warnings[0]!.message).toContain("from D1 to B2");
     for (const [value, formula] of [[v3000(["H", "B"], ["9 1 2"]), "BH4"], [v3000(["D", "B"], ["9 1 2"]), "H3DB"], [v3000(["T", "B"], ["9 1 2"]), "H3TB"],
-      [v3000(["N", "O VAL=1"], ["9 1 2"]), "H3NO"], [v3000(["C VAL=-1", "B"], ["9 1 2"]), "CH3B"], [v3000(["N", "B", "Cu"], ["9 1 2"]), "BCuH6N"],
-      // Each has an odd number of electrons, or a carbene whose pair the bond takes: zero and two would both be wrong.
-      ["N->[BH2]", "BH5N"], ["N->[CH3]", "CH6N"], ["CN1C=CN(C)[C]1->B", "C5H11BN2"], ["[CH3].N->B", "CH9BN"]] as const) {
+      [v3000(["N", "O VAL=1"], ["9 1 2"]), "H3NO"],
+      // The acceptor has an odd number of electrons, or a carbene's: zero and two would both be wrong.
+      ["N->[BH2]", "BH5N"], ["N->[CH3]", "CH6N"]] as const) {
       const run = await analyze(value), report = buildAnalysisReport(run);
       expect(composition(run), value).toMatchObject({ status: "ok", formula, radicalElectronCount: null });
       expect(renderReportText(report), value).not.toContain("Radical electrons");
@@ -357,38 +413,26 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
     expect(piece.results.find((result) => result.methodId === "rdkit.composition")).toMatchObject({ formula: "C3H4O2", radicalElectronCount: 1 });
   });
 
-  it.each([
-    ["V3000 RAD on the acceptor", v3000(["N", "B RAD=2"], ["9 1 2"]), "B2"], ["RAD=+2", v3000(["N", "B RAD=+2"], ["9 1 2"]), "B2"],
-    ["RAD on the donor", v3000(["N RAD=2", "B"], ["9 1 2"]), "N1"], ["RAD elsewhere", v3000(["N", "B", "C RAD=2"], ["9 1 2"]), "C3"],
-    // A singlet and a triplet: neither is one unpaired electron.
-    ["RAD=1", v3000(["N", "B", "C RAD=1"], ["9 1 2"]), "C3"], ["RAD=3", v3000(["N", "B", "C RAD=3"], ["9 1 2"]), "C3"],
-    // The ordinary reading fails on it, as boron has no room for the electron.
-    ["RAD with no room for it", v3000(["N", "B RAD=2", "F", "F", "F"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5"]), "B2"],
-    ["M  RAD", v2000("N", "B", "9", ["M  RAD  1   2   2"]), "B2"], ["CXSMILES", "N->B |^1:1|", "B2"], ["CXSMILES elsewhere", "N->B.[CH2] |^1:2|", "C3"]
-  ])("declines a radical the input marks: %s", async (_name, value, atom) => {
-    await expectDeclined(value, `The radical marked on ${atom} cannot be counted beside the dative bond from N1 to B2. No values are given.`);
+  it("gives the unpaired electrons the ordinary reading finds on atoms away from the bond", async () => {
+    for (const [value, formula, radicals] of [
+      ["[CH3].N->B", "CH9BN", 1], ["[CH2]N->B", "CH7BN", 1], ["[CH2]N->B(F)(F)F", "CH4BF3N", 1], [v3000(["N", "B", "Cu"], ["9 1 2"]), "BCuH6N", 1],
+      ["[CH2]N->[BH2]", "CH6BN", 1], ["[H].N->B", "BH7N", 1], ["[CH3].[CH3].N->[BH2]", "C2H11BN", 2],
+      // The carbene's own electrons are the bond's pair; the radical beside it is counted.
+      ["[CH2]CN1C=CN(C)[C]1->B", "C6H12BN2", 1]
+    ] as const) {
+      const run = await analyze(value), report = buildAnalysisReport(run);
+      expect(composition(run), value).toMatchObject({ status: "ok", formula, radicalElectronCount: radicals });
+      expect(renderReportText(report), value).toMatch(new RegExp(`Radical electrons\\W+${radicals}\\b`));
+      AnalysisRunSchema.parse(run);
+    }
+    // The ends of the bond: a carbene's pair, a bare oxygen atom's, an electron the engine finds on the donor.
+    for (const value of ["CN1C=CN(C)[C]1->B", "CS(C)->[O]", "[O]->S(C)C", "[NH2]->B"]) {
+      expect(composition(await analyze(value)), value).toMatchObject({ status: "ok", radicalElectronCount: null });
+    }
   });
 });
 
-describe("a molfile whose hydrogens the engine and the drawing count differently", () => {
-  const counts = (atom: string, partner: string) =>
-    `The engine counts a hydrogen on ${atom} that its dative bond to ${partner} rules out. No values are given.`;
-  const ring = ["1 1 2", "2 2 3", "1 3 4", "2 4 5", "1 5 1"], imide = ["1 1 2", "1 1 3", "2 2 4", "2 3 5"];
-
-  it.each([
-    ["a thiol to gold", v3000(["S", "C", "Au"], ["1 1 2", "9 1 3"]), "S1", "Au3"],
-    ["an arrow from gold to a thiol", v3000(["S", "C", "Au"], ["1 1 2", "9 3 1"]), "S1", "Au3"],
-    ["a thiol to gold in V2000", v2000("S", "Au", "9").replace("  2  1  0", "  3  2  0").replace("  1  2  9  0", "    2.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  9  0\n  1  3  1  0"), "S1", "Au2"],
-    ["a selenol to palladium", v3000(["Se", "C", "Pd"], ["1 1 2", "9 1 3"]), "Se1", "Pd3"],
-    ["a pyrrole nitrogen to zinc", v3000(["N", "C", "C", "C", "C", "Zn"], [...ring, "9 1 6"]), "N1", "Zn6"],
-    ["an arrow from zinc to a pyrrole nitrogen", v3000(["N", "C", "C", "C", "C", "Zn"], [...ring, "9 6 1"]), "N1", "Zn6"],
-    ["an imide nitrogen to palladium", v3000(["N", "C", "C", "O", "O", "Pd"], [...imide, "9 1 6"]), "N1", "Pd6"],
-    ["a thiol to aluminum, whose bond is left out", v3000(["S", "C", "Al", "Cl", "Cl", "Cl"], ["1 1 2", "9 1 3", "1 3 4", "1 3 5", "1 3 6"]), "S1", "Al3"],
-    ["a drawn hydrogen to gold", v3000(["H", "Au"], ["9 1 2"]), "H1", "Au2"], ["a drawn deuterium to zinc", v3000(["Zn", "D"], ["9 2 1"]), "D2", "Zn1"]
-  ])("declines %s", async (_name, value, atom, partner) => {
-    await expectDeclined(value, counts(atom, partner));
-  });
-
+describe("a molfile that holds a donor or an acceptor with hydrogens of its own", () => {
   it.each([
     ["dimethyl sulfide to gold", v3000(["S", "C", "C", "Au"], ["1 1 2", "1 1 3", "9 1 4"]), "C2H6AuS"],
     ["hydrogen sulfide to gold", v3000(["S", "Au"], ["9 1 2"]), "AuH2S"], ["a thiolate anion to gold", v3000(["S CHG=-1", "C", "Au CHG=1"], ["1 1 2", "9 1 3"]), "CH3AuS"],
@@ -409,52 +453,32 @@ describe("a molfile whose hydrogens the engine and the drawing count differently
     expect(run.warnings.map(({ code }) => code)).not.toContain(DATIVE_BOND_UNSUPPORTED_CODE);
   });
 
-  it("gives a metal no hydrogens the input does not state, or declines where its bond is kept", async () => {
+  it("gives a metal no hydrogens the input does not state", async () => {
     for (const [value, formula] of [[v3000(["N", "In", "Cl"], ["9 1 2", "1 2 3"]), "ClH3InN"], [v3000(["N", "Ga", "Cl", "N"], ["9 1 2", "1 2 3", "9 4 2"]), "ClGaH6N2"],
       [v3000(["N", "In VAL=3", "Cl"], ["9 1 2", "1 2 3"]), "ClH4InN"], [v3000(["N", "B", "Mg"], ["9 1 2"]), "BH6MgN"],
-      // Aluminum and tin(IV) have the hydrogens the drawing gives them.
-      [v3000(["N", "Al"], ["9 1 2"]), "AlH6N"], [v3000(["N", "Sn", "C", "C", "C"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5"]), "C3H13NSn"]] as const) {
+      // Aluminum has the hydrogens the drawing gives it.
+      [v3000(["N", "Al"], ["9 1 2"]), "AlH6N"]] as const) {
       expect(composition(await analyze(value)), value).toMatchObject({ status: "ok", formula });
     }
-    await expectDeclined(v3000(["N", "Mg"], ["9 1 2"]), "The engine counts hydrogens on Mg2 that the structure does not state. No values are given.");
-    await expectDeclined(v3000(["N", "Zn", "In", "Cl"], ["9 1 2", "1 3 4"]), "The engine counts hydrogens on In3 that the structure does not state. No values are given.");
   });
 
-  it("gives no values for tin(II) in a structure with a dative bond", async () => {
-    const reason = (atom: string) => `${atom} is tin(II), which cannot be calculated in a structure with a dative bond yet. No values are given.`;
-    await expectDeclined(v3000(["N", "Sn", "Cl", "Cl"], ["9 1 2", "1 2 3", "1 2 4"]), reason("Sn2"));
-    await expectDeclined(v3000(["N", "Sn CHG=2"], ["9 1 2"]), reason("Sn2"));
-    await expectDeclined(v3000(["Sn", "C", "C", "Fe"], ["1 1 2", "1 1 3", "9 1 4"]), reason("Sn1")); // Tin gives the pair; the bond is kept.
-    await expectDeclined(v3000(["N", "B", "Sn", "Cl", "Cl"], ["9 1 2", "1 3 4", "1 3 5"]), reason("Sn3"));
-    // With no dative bond nothing changes, and tin(IV) is right.
+  it("leaves tin as tin(IV) only when its bonds and charge add up to four", async () => {
+    // With no dative bond nothing changes.
     expect(composition(await analyze(v3000(["Sn", "Cl", "Cl"], ["1 1 2", "1 1 3"])))).toMatchObject({ status: "ok", formula: "Cl2Sn" });
-    expect(composition(await analyze(v3000(["N", "Sn", "Cl", "Cl", "Cl", "Cl"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5", "1 2 6"])))).toMatchObject({ formula: "Cl4H3NSn" });
-    expect(composition(await analyze("N->[Sn](Cl)Cl"))).toMatchObject({ status: "ok", formula: "Cl2H3NSn" }); // A SMILES states the count.
-  });
-
-  it("counts tin(II) from the bonds, the charge and the hydrogens the input states, not from those the engine adds", async () => {
-    const declined = "Sn2 is tin(II), which cannot be calculated in a structure with a dative bond yet. No values are given.";
-    for (const value of [v3000(["N", "Sn CHG=1", "Cl"], ["9 1 2", "1 2 3"]), v3000(["N", "Sn CHG=2"], ["9 1 2"]), v3000(["O", "Sn CHG=1", "Cl"], ["9 1 2", "1 2 3"]),
-      // The bond to zinc is kept, and the tin is elsewhere.
-      v3000(["N", "Sn CHG=1", "Cl", "Zn"], ["9 1 4", "1 2 3"])]) await expectDeclined(value, declined);
-    // One bond, or none: the drawing shows SnH3Cl and SnH4, where the engine counts SnHCl and SnH2. Only the engine's
-    // own hydrogens make it two, so the input does not say it is tin(II), and the sentence does not either.
-    const differently = "The engine and the drawing count the hydrogens on Sn2 differently. No values are given.";
-    for (const value of [v3000(["N", "Sn", "Cl"], ["9 1 2", "1 2 3"]), v3000(["N", "Sn"], ["9 1 2"])]) await expectDeclined(value, differently);
     for (const [value, formula, formalCharge, mass] of [
       [v3000(["N", "Sn", "Cl", "Cl", "Cl", "Cl"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5", "1 2 6"]), "Cl4H3NSn", 0, 277.553],
       [v3000(["N", "Sn", "Cl", "Cl", "Cl", "Cl", "N"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5", "1 2 6", "9 7 2"]), "Cl4H6N2Sn", 0, 294.584],
       [v3000(["N", "Sn CHG=1", "Cl", "Cl", "Cl"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5"]), "Cl3H3NSn", 1, 242.1],
-      [v3000(["N", "Sn", "C", "C", "C", "Cl"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5", "1 2 6"]), "C3H12ClNSn", 0, 216.299],
-      // The stated valence, which counts the dative bond too, gives the hydrogens that make it tin(IV).
-      [v3000(["N", "Sn VAL=5", "Cl", "Cl"], ["9 1 2", "1 2 3", "1 2 4"]), "Cl2H5NSn", 0, 208.663],
-      [v3000(["N", "Sn CHG=1 VAL=4", "Cl"], ["9 1 2", "1 2 3"]), "ClH5NSn", 1, 173.211],
-      // Bare Sn+ is drawn as SnH3+, and the engine agrees.
-      [v3000(["N", "Sn CHG=1"], ["9 1 2"]), "H6NSn", 1, 138.766]
+      [v3000(["N", "Sn", "C", "C", "C", "Cl"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5", "1 2 6"]), "C3H12ClNSn", 0, 216.299]
     ] as const) {
       const run = await analyze(value);
       expect(composition(run), value).toMatchObject({ status: "ok", formula, formalCharge });
       expect(number(run, "rdkit.average-mass"), value).toBeCloseTo(mass, 2);
+      expect(run.warnings.map(({ code }) => code), value).toEqual([DATIVE_BOND_LEFT_OUT_CODE]);
+    }
+    // One bond short of that, the bond is kept and the input is read as written (the table above).
+    for (const value of [v3000(["N", "Sn", "C", "C", "C"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5"]), "N->[Sn](Cl)Cl"]) {
+      expect(await settle(value), value).toMatchObject({ value, leftOut: [] });
     }
   });
 
@@ -515,7 +539,8 @@ describe("SMILES", () => {
       for (const [symbol, added] of [["B", 1], ["N", 1], ["H", 6]] as const) expected[symbol] = (expected[symbol] ?? 0) + added;
       expect(count(both), smiles).toEqual(expected);
       expect(composition(both).formalCharge, smiles).toBe(composition(alone).formalCharge);
-      expect(composition(both).radicalElectronCount, smiles).toBeNull();
+      // The unpaired electrons of the structure beside the bond are its own; the bond's are not known.
+      expect(composition(both).radicalElectronCount, smiles).toBe(composition(alone).radicalElectronCount || null);
       expect(number(both, "rdkit.average-mass")! - number(alone, "rdkit.average-mass")!, smiles).toBeCloseTo(30.867, 6);
     }
   });
@@ -559,11 +584,11 @@ describe("what stays as it was", () => {
     for (const [format, value] of inputs) {
       const { result, parses, deletes } = await countingHandles(() => analyzeStructureDetailed({ format: format as AnalyzeStructureRequest["format"], value,
         runId: "same", startedAt: "2026-12-22T12:00:00.000Z", methodIds: ["rdkit.composition"] }));
-      // The very text with no option, once. A closer look only at a SMILES that writes a bond the ordinary reading
-      // may fold away, and at a molfile it cannot read.
+      // The very text with no option, once. A closer look only at a SMILES that writes an arrow, whose bond the ordinary
+      // reading may fold away, and at a V3000 molfile it cannot read.
       const mol = engine.get_mol(value);
       expect(parses[0], value).toEqual([value]);
-      expect(parses.slice(1), value).toEqual((format === "smiles" ? /->|<-|[|]/.test(value) : !mol)
+      expect(parses.slice(1), value).toEqual((format === "smiles" ? /->|<-/.test(value) : format === "molfile-v3000" && !mol)
         ? [[expect.any(String), JSON.stringify({ sanitize: false, removeHs: false, fastFindRings: false })]] : []);
       expect(deletes, value).toEqual(deletes.map(() => 1));
       // And the result is that reading's own.
@@ -646,7 +671,7 @@ describe("what stays as it was", () => {
 
   it("leaves metal acceptors and placeholders alone", async () => {
     for (const value of ["N->[Zn+2]", "N->[Fe]", "Cl[Pt](Cl)(<-N)<-N", "N->[Tl](Cl)Cl", "CCO",
-      v3000(["N", "Zn"], ["9 1 2"]), v3000(["N", "*"], ["9 1 2"])]) {
+      v3000(["N", "Zn"], ["9 1 2"]), v3000(["N", "*"], ["9 1 2"]), v3000(["*", "B"], ["9 1 2"]), "*->B", "N->*"]) {
       expect(await settle(value)).toMatchObject({ value, leftOut: [], bonds: { ends: [] } });
     }
     const zinc = await analyze(v3000(["N", "Zn"], ["9 1 2"]));
@@ -755,5 +780,70 @@ describe("what stays as it was", () => {
     ] as const) {
       expect(await atoms(value, interpretationOverride), value).toEqual(Array.from({ length: count }, (_unused, index) => first + index));
     }
+  });
+});
+
+/** Everything a caller can see of a run: the run itself, what the app reads from it, and what Validate does with it. */
+async function everythingOf(value: string) {
+  const format = formatOf(value);
+  const detailed = await analyzeStructureDetailed({ format, value, runId: "same", startedAt: "2026-12-22T12:00:00.000Z" });
+  const validated = await createRdkitAdapter().analyzeStructure({ format, value })
+    .then((result) => ({ result }), (error: unknown) => ({ refused: error instanceof Error ? `${error.name}: ${error.message}` : String(error) }));
+  return { detailed, validated };
+}
+
+describe("what the module hands back", () => {
+  it("holds the whole table outside the rule: nothing is left out, nothing is declined", async () => {
+    const touched: string[] = [];
+    for (const [name, value] of HANDED_BACK) {
+      const input = await settle(value).catch((error: Error) => error);
+      if (input instanceof Error || input.value !== value || input.leftOut.length > 0 || input.bonds.ends.length > 0) touched.push(name);
+    }
+    expect(touched).toEqual([]);
+  });
+
+  it("reads every one as it does without the module: results, warnings, codes and what Validate says", async () => {
+    const differing: string[] = [];
+    for (const [name, value] of HANDED_BACK) {
+      const on = await everythingOf(value), off = await withModuleOff(() => everythingOf(value));
+      if (JSON.stringify(on) !== JSON.stringify(off)) differing.push(name);
+    }
+    expect(differing).toEqual([]);
+  }, 60_000);
+
+  it("asks the engine for no more than the one reading that decides, and writes nothing out", async () => {
+    const unsanitized = (parses: [string, string?][]) => parses.filter(([, details]) => details?.includes('"sanitize":false'));
+    const ordinary = (parses: [string, string?][]) => parses.filter(([, details]) => !details?.includes('"sanitize":false'));
+    const writes = (calls: string[]) => calls.filter((call) => /block|smiles|inchi/.test(call));
+    for (const [name, value] of HANDED_BACK) {
+      const on = await countingHandles(() => analyze(value)), off = await withModuleOff(() => countingHandles(() => analyze(value)));
+      expect(ordinary(on.parses), name).toEqual(off.parses);
+      expect(unsanitized(on.parses).length, name).toBeLessThanOrEqual(1);
+      expect(writes(on.calls), name).toEqual(writes(off.calls));
+      expect(on.deletes, name).toEqual(on.deletes.map(() => 1));
+      // The text alone says V2000 and CXSMILES are not looked at.
+      if (/^(a )?V2000|^CXSMILES/.test(name)) expect(on.parses, name).toEqual(off.parses);
+    }
+  }, 60_000);
+});
+
+describe("an aromatic bond at an acceptor", () => {
+  it("is declined before anything is written, and the engine goes on as the same instance", async () => {
+    const engine = await ensureRdkit();
+    const pyridineAcceptor = v3000(["N", "N", "C", "C", "C", "C", "C"], ["9 1 2", "4 2 3", "4 3 4", "4 4 5", "4 5 6", "4 6 7", "4 7 2"]);
+    for (const value of ["N->[nH]1cccc1", "N->[nH]1ccc2ccccc12", "N->[nH]1ccnc1", "c1ccccn1<-N", pyridineAcceptor]) {
+      for (let round = 0; round < 6; round += 1) {
+        const { result, calls } = await countingHandles(() => analyze(value));
+        expect(result.warnings, value).toEqual([expect.objectContaining({ code: DATIVE_BOND_UNSUPPORTED_CODE, message: MISCOUNTED_DATIVE_BOND_MESSAGE })]);
+        expect(calls.filter((call) => /block/.test(call)), value).toEqual([]);
+      }
+      expect(composition(await analyze("CCO")).formula, value).toBe("C2H6O");
+      expect(await ensureRdkit(), value).toBe(engine);
+    }
+  });
+
+  it("does not take an aromatic donor for one", async () => {
+    expect(composition(await analyze("O=S(=O)(=O)<-n1ccccc1"))).toMatchObject({ status: "ok", formula: "C5H5NO3S" });
+    expect(composition(await analyze("[nH]1cccc1->B"))).toMatchObject({ status: "ok" });
   });
 });

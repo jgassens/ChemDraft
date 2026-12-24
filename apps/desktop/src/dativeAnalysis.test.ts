@@ -7,7 +7,7 @@ import {
 import {
   analyzeStructure, compositionFromRdkitJson, ensureRdkit, rdkitAnalysisContracts, type AnalyzeStructureRequest, type RdkitJson
 } from "@chemdraft/rdkit-adapter";
-import { RdkitAnalysisIncompleteError, createRdkitAdapter } from "@chemdraft/rdkit-adapter/adapter";
+import { createRdkitAdapter } from "@chemdraft/rdkit-adapter/adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import {
   analysisFacingStructure, applyAnalysisToSelectedMolecule, dativeFormulaDisagreement, getSelectedMolecule,
@@ -94,16 +94,44 @@ async function read(document: ChemDraftDocument) {
   return { molecule, run, validation: await createRdkitAdapter().analyzeStructure(validationFacingStructure(molecule)) };
 }
 
-/** Neither reading gives a value: the run says why, and Validate reports the structure as not checked. */
-async function expectNoValues(document: ChemDraftDocument, reason: string) {
-  const { molecule, run } = await inspect(document);
-  expect(run.warnings).toEqual([expect.objectContaining({ code: "structure.dative_bond_unsupported", message: reason })]);
-  expect(run.results.length).toBeGreaterThan(50);
-  expect(new Set(run.results.map(({ status }) => status)), reason).toEqual(new Set(["unsupported"]));
-  const refusal = await createRdkitAdapter().analyzeStructure(validationFacingStructure(molecule)).then(() => undefined, (error: unknown) => error);
-  expect(refusal, reason).toBeInstanceOf(RdkitAnalysisIncompleteError);
-  expect((refusal as Error).message).toBe(reason);
+/** The same atoms in two formulas: their order, isotope marks and D or T for H do not count. */
+function sameAtoms(one: string, other: string): boolean {
+  const tally = (formula: string) => {
+    const atoms = new Map<string, number>();
+    for (const [, marked, plain, count] of formula.matchAll(/(?:\[\d*([A-Z][a-z]?)\]|([A-Z][a-z]?))(\d*)/g)) {
+      const symbol = marked ?? plain!, key = /^[DT]$/.test(symbol) ? "H" : symbol;
+      atoms.set(key, (atoms.get(key) ?? 0) + Number(count || 1));
+    }
+    return [...atoms].sort().join();
+  };
+  return tally(one) === tally(other);
 }
+
+/**
+ * What each reading of a drawing comes to, and that neither gives a wrong value. The engine's formula is the drawing's,
+ * or the app refuses it with a sentence that names both formulas, or the engine gave none. Validate and the Molecular
+ * Inspector read the same molfile, and each is compared with the drawing the way the app compares it.
+ */
+type Outcome = "drawn" | "refused" | "none";
+async function outcomes(document: ChemDraftDocument): Promise<{ inspector: Outcome; validate: Outcome }> {
+  const { molecule, run } = await inspect(document);
+  const drawnFormula = molecule.chemistry!.formula!;
+  const judge = (engine: string | null | undefined): Outcome => {
+    if (!engine) return "none";
+    const refusal = dativeFormulaDisagreement(molecule, engine);
+    if (refusal) {
+      expect(refusal).toBe(`The drawing is ${drawnFormula}, but the chemistry engine counted ${engine}. No values are given.`);
+      expect(sameAtoms(engine, drawnFormula), `${drawnFormula} refused against ${engine}`).toBe(false);
+      return "refused";
+    }
+    expect(sameAtoms(engine, drawnFormula), `${drawnFormula} shown as ${engine}`).toBe(true);
+    return "drawn";
+  };
+  const composition = run.results.find((result) => result.kind === "composition");
+  const validated = await createRdkitAdapter().analyzeStructure(validationFacingStructure(molecule)).then((result) => result.properties.formula, () => undefined);
+  return { inspector: judge(composition?.kind === "composition" ? composition.formula : undefined), validate: judge(validated) };
+}
+const both = (outcome: Outcome) => ({ inspector: outcome, validate: outcome });
 
 /** The drawing's formula and both readings of it agree with each other and with an independent sum. */
 async function expectDrawnNumbers(document: ChemDraftDocument, formula: string, charge = 0) {
@@ -212,18 +240,46 @@ describe("hydrogens the drawing takes off a donor, and radicals it does not show
     ["n-c1", "c1=c2", "c2-c3", "c3=c4", "c4-n", ...ligands.map((_ligand, index) => `m-x${index}`)], [[arrow, ARROW]]);
   const radicals = (run: AnalysisRun) => run.results.flatMap((result) => result.kind === "composition" ? [result.radicalElectronCount] : []);
 
-  it("a thiol, a selenol and a pyrrole nitrogen lose one to every metal whose bond is left out", async () => {
-    await expectDrawnNumbers(thiolate("S", "Al", ["Cl", "Cl", "Cl"]), "CH3AlCl3S");
-    await expectDrawnNumbers(pyrrole("Al", ["Cl", "Cl", "Cl"]), "C4H4AlCl3N");
-    for (const [metal, [acceptor]] of Object.entries(LEFT_OUT)) {
-      const ligands = /^\d\+$/.test(acceptor!) ? [] : acceptor!.split(" ").map((ligand) => ligand === "Me" ? "C" : ligand);
-      for (const document of [thiolate("S", metal, ligands), thiolate("Se", metal, ligands), pyrrole(metal, ligands)]) {
-        const { molecule, run, validation } = await read(document);
-        expect(validation.properties.formula, metal).toBe(molecule.chemistry!.formula);
-        expect(run.results.find((result) => result.id === "rdkit.composition"), metal).toMatchObject({ formula: molecule.chemistry!.formula });
-        expect(radicals(run), metal).toEqual([null]);
+  const aromatic: Looks = { order: "aromatic" };
+  const aromaticPyrrole = (metal: string, ligands: string[], arrow: string) => drawn(
+    [atom("n", "N"), ...[1, 2, 3, 4].map((index) => atom(`c${index}`, "C")), atom("m", metal), ...ligands.map((ligand, index) => atom(`x${index}`, ligand))],
+    ligands.map((_ligand, index) => `m-x${index}`), [[arrow, ARROW], ...["n-c1", "c1-c2", "c2-c3", "c3-c4", "c4-n"].map((pair): [string, Looks] => [pair, aromatic])]);
+  /** A thiol, a selenol and a pyrrole nitrogen written two ways, each bound to the metal with the arrow either way. */
+  const donors = (metal: string, ligands: string[]): [string, (arrow: string) => ChemDraftDocument, string][] => [
+    ["a thiol", (arrow) => thiolate("S", metal, ligands, arrow), "s"], ["a selenol", (arrow) => thiolate("Se", metal, ligands, arrow), "s"],
+    ["a pyrrole nitrogen", (arrow) => pyrrole(metal, ligands, arrow), "n"], ["an aromatic pyrrole nitrogen", (arrow) => aromaticPyrrole(metal, ligands, arrow), "n"]
+  ];
+
+  // The module hands these back: the engine reads each as it is written. The drawing takes a hydrogen off the donor and
+  // the engine does not, so from the donor the engine's formula has one too many and the app refuses it with both
+  // formulas; to the donor there is nothing to disagree about; and where the engine cannot read the structure at all
+  // (aluminum is given a dative bond beside three chlorides) it gives none.
+  it.each([["Au", [], "refused"], ["Pd", [], "refused"], ["Zn", [], "refused"], ["Al", ["Cl", "Cl", "Cl"], "none"]] as [string, string[], Outcome][])(
+    "a thiol, a selenol and a pyrrole nitrogen with %s are never given a wrong value", async (metal, ligands, fromDonor) => {
+      for (const [name, build, donor] of donors(metal, ligands)) {
+        expect(await outcomes(build(`${donor}-m`)), `${name} to ${metal}`).toEqual(both(fromDonor));
+        expect(await outcomes(build(`m-${donor}`)), `${name} from ${metal}`).toEqual(both("drawn"));
       }
+    });
+
+  it.each(["Ag", "Cu", "Hg", "Mg", "Tl"])("a thiol, a selenol and a pyrrole nitrogen with %s are never given a wrong value either", async (metal) => {
+    for (const ligands of [[], ["Cl", "Cl"]]) for (const [, build, donor] of donors(metal, ligands)) {
+      await outcomes(build(`${donor}-m`));
+      await outcomes(build(`m-${donor}`));
     }
+  });
+
+  it("methyl thiolate from gold chloride gives the drawn formula and mass in both readings", async () => {
+    const methylThiolate = (arrow: string) => drawn([atom("c", "C"), atom("s", "S"), atom("au", "Au"), atom("cl", "Cl")], ["c-s", "au-cl"], [[arrow, ARROW]]);
+    const { molecule, run, validation } = await read(methylThiolate("au-s"));
+    expect(molecule.chemistry?.formula).toBe("CH3AuClS");
+    expect(validation.properties).toMatchObject({ formula: "CH3AuClS", totalCharge: 0 });
+    expect(validation.properties.averageMass).toBeCloseTo(279.52, 2);
+    expect(run.results.find((result) => result.id === "rdkit.composition")).toMatchObject({ status: "ok", formula: "CH3AuClS" });
+    expect(run.results.find((result) => result.id === "rdkit.average-mass")).toMatchObject({ status: "ok", value: expect.closeTo(279.52, 2) as number });
+    expect(await outcomes(methylThiolate("au-s"))).toEqual(both("drawn"));
+    // With the arrow the other way the engine counts a hydrogen the drawing takes off the sulfur.
+    expect(await outcomes(methylThiolate("s-au"))).toEqual(both("refused"));
   });
 
   it("a count the donor states stands, and a donor to a nonmetal keeps its hydrogen", async () => {
@@ -233,29 +289,13 @@ describe("hydrogens the drawing takes off a donor, and radicals it does not show
     await expectDrawnNumbers(thiolate("S", "B", []), "CH7BS");
   });
 
-  // The engine cannot be told the drawing's count there without adding a radical electron the drawing does not
-  // show, so its formula has one hydrogen too many (CH4AuS for CH3AuS) and no value is given.
-  it.each(["Au", "Pd", "Zn", "Ag", "Cu", "Hg", "Mg", "Tl"])("a thiol, a selenol and a pyrrole nitrogen bonded to %s, whose bond is kept, get no values", async (metal) => {
-    const reason = (atomName: string, metalName: string) =>
-      `The engine counts a hydrogen on ${atomName} that its dative bond to ${metalName} rules out. No values are given.`;
-    for (const ligands of [[], ["Cl", "Cl"]]) {
-      // Bare magnesium gets hydrogens of its own from the engine too; which atom is named first does not matter here.
-      if (metal === "Mg" && ligands.length === 0) continue;
-      for (const [document, atomName, metalName] of [
-        [thiolate("S", metal, ligands), "S2", `${metal}3`], [thiolate("S", metal, ligands, "m-s"), "S2", `${metal}3`],
-        [thiolate("Se", metal, ligands), "Se2", `${metal}3`], [thiolate("Se", metal, ligands, "m-s"), "Se2", `${metal}3`],
-        [pyrrole(metal, ligands), "N1", `${metal}6`], [pyrrole(metal, ligands, "m-n"), "N1", `${metal}6`]
-      ] as const) await expectNoValues(document, reason(atomName, metalName));
-    }
-  });
-
   it.each(["Au", "Pd", "Zn"])("a donor that loses no hydrogen to %s in the drawing keeps its values", async (metal) => {
     const bondedTo = (atoms: MoleculeAtom[], bonds: string[], donor: string) =>
       [`${donor}-m`, `m-${donor}`].map((arrow) => drawn([...atoms, atom("m", metal)], bonds, [[arrow, ARROW]]));
     const c = (id: string) => atom(id, "C");
     for (const [toMetal, fromMetal] of [
-      bondedTo([atom("s", "S"), c("a"), c("b")], ["s-a", "s-b"], "s"), bondedTo([atom("s", "S"), c("a")], ["s=a"], "s"), bondedTo([atom("s", "S")], [], "s"),
-      bondedTo([atom("s", "S", { hydrogenCount: 1 }), c("a")], ["s-a"], "s"), bondedTo([atom("s", "S", { formalCharge: -1 }), c("a")], ["s-a"], "s"),
+      bondedTo([atom("s", "S"), c("a"), c("b")], ["s-a", "s-b"], "s"), bondedTo([atom("s", "S")], [], "s"),
+      bondedTo([atom("s", "S", { hydrogenCount: 1 }), c("a")], ["s-a"], "s"),
       bondedTo(pyridine, pyridineBonds, "n"), bondedTo([atom("n", "N"), c("a"), c("b")], ["n-a", "n-b"], "n"),
       bondedTo([atom("n", "N"), c("a"), c("b"), atom("o", "O")], ["n-a", "n-b", "a=o"], "n"), bondedTo([atom("o", "O"), c("a"), c("b")], ["o-a", "o-b"], "o"),
       bondedTo([atom("o", "O"), c("a")], ["o-a"], "o")
@@ -266,12 +306,28 @@ describe("hydrogens the drawing takes off a donor, and radicals it does not show
         expect(run.results.find((result) => result.id === "rdkit.composition")).toMatchObject({ status: "ok", formula: molecule.chemistry!.formula });
       }
       expect((await inspect(toMetal!)).run.warnings).toEqual([]);
+      expect(await outcomes(toMetal!)).toEqual(both("drawn"));
+      expect(await outcomes(fromMetal!)).toEqual(both("drawn"));
     }
   });
 
-  it("a drawn hydrogen bonded to a metal is one atom, or gets no values", async () => {
-    await expectNoValues(drawn([atom("h", "H"), atom("m", "Au")], [], [["h-m", ARROW]]),
-      "The engine counts a hydrogen on H1 that its dative bond to Au2 rules out. No values are given.");
+  // A charged thiolate is handed back as well. Gold given to it the engine reads as written, with a hydrogen the sulfur's
+  // charge makes room for, so the app refuses that one and shows the drawing's formula for the other.
+  it("a thiolate that is charged is never given a wrong value", async () => {
+    const thiolateAnion = (arrow: string) => drawn([atom("s", "S", { formalCharge: -1 }), atom("c", "C"), atom("m", "Au")], ["s-c"], [[arrow, ARROW]]);
+    expect(await outcomes(thiolateAnion("s-m"))).toEqual(both("drawn"));
+    expect(await outcomes(thiolateAnion("m-s"))).toEqual(both("refused"));
+  });
+
+  it("a thione, whose sulfur the drawing keeps a hydrogen off, is read as written from the metal too", async () => {
+    const thione = (arrow: string) => drawn([atom("s", "S"), atom("c", "C"), atom("m", "Au")], ["s=c"], [[arrow, ARROW]]);
+    expect(await outcomes(thione("s-m"))).toEqual(both("drawn"));
+    expect(await outcomes(thione("m-s"))).toEqual(both("refused"));
+  });
+
+  it("a drawn hydrogen bonded to a metal is read as written, and the app refuses what the drawing does not count", async () => {
+    expect(await outcomes(drawn([atom("h", "H"), atom("m", "Au")], [], [["h-m", ARROW]]))).toEqual(both("refused"));
+    expect(await outcomes(drawn([atom("m", "Zn"), atom("h", "D")], [], [["h-m", ARROW]]))).toEqual(both("refused"));
     const beside = drawn([atom("h", "H"), atom("m", "Zn"), atom("n", "N"), atom("c", "C"), atom("p", "N"), atom("b", "B")],
       ["n-c", "c-p"], [["h-m", ARROW], ["n-m", ARROW], ["p-b", ARROW]]);
     await expectDrawnNumbers(beside, "CH10BN2Zn");
@@ -284,9 +340,14 @@ describe("hydrogens the drawing takes off a donor, and radicals it does not show
     expect(validation.properties.formula).toBe(formula);
   });
 
-  it("a radical dot beside a bond that is left out gets no values", async () => {
-    await expectNoValues(drawn([atom("n", "N"), atom("b", "B", { markRadicals: 1 })], [], [["n-b", ARROW]]),
-      "The radical marked on B2 cannot be counted beside the dative bond from N1 to B2. No values are given.");
+  it("a radical dot is read as written, and the app refuses the formula where the engine's hydrogens differ", async () => {
+    for (const document of [drawn([atom("n", "N"), atom("b", "B", { markRadicals: 1 })], [], [["n-b", ARROW]]),
+      drawn([atom("n", "N", { markRadicals: 1 }), atom("b", "B")], [], [["n-b", ARROW]]),
+      drawn([atom("n", "N"), atom("b", "B"), atom("c", "C", { markRadicals: 1 })], [], [["n-b", ARROW]])]) {
+      const { run } = await inspect(document);
+      expect(run.warnings.map(({ code }) => code)).toEqual([]);
+      expect(await outcomes(document)).toEqual(both("refused"));
+    }
   });
 });
 
@@ -326,14 +387,18 @@ describe("where the result goes", () => {
 });
 
 // Which metals lose their dative bond. Each entry is one acceptor: its ligands (Me and Et are drawn as
-// carbons), or its charge for a bare ion. In neither table, because the drawing and the engine disagree on
-// the metal's own hydrogens even with no dative bond: tin(II) (SnCl2, Sn2+), indium(I) and gallium(I)
-// chloride (tested below), and bare neutral Be, Mg, Ca, Sr, Ba, Ga, In, Sn, Pb, Bi, Sb.
+// carbons), or its charge for a bare ion. Tin only as tin(IV): its ordinary bond orders and charge add up to four.
 const LEFT_OUT: Record<string, string[]> = {
   Be: ["Cl Cl", "Me Me", "2+"], Al: ["Cl Cl Cl", "Me Me Me", "3+"], Ga: ["Cl Cl Cl", "Me Me Me", "3+"],
-  In: ["Cl Cl Cl", "Me Me Me", "3+"], Sn: ["Cl Cl Cl Cl", "Me Me Cl Cl"], Pb: ["Cl Cl", "Me Me Me Cl", "2+"],
-  Bi: ["Cl Cl Cl", "Me Me Me", "3+"], Cs: ["Cl", "1+"], Ba: ["Cl Cl", "2+"], Po: ["Cl Cl", "Cl Cl Cl Cl"], Fr: ["Cl", "1+"]
+  In: ["Cl Cl Cl", "Me Me Me", "3+"], Sn: ["Cl Cl Cl Cl", "Me Me Cl Cl"]
 };
+// Metals the module hands back, because the engine's own count of their bonds is as good as the drawing's: the
+// engine reads each dative bond to one of them as written. Tin(II) is the same: tin as an acceptor that is not tin(IV).
+const HANDED_BACK_METALS: Record<string, string[]> = {
+  Pb: ["Cl Cl", "Me Me Me Cl", "2+"], Bi: ["Cl Cl Cl", "Me Me Me", "3+"], Cs: ["Cl", "1+"], Ba: ["Cl Cl", "2+"],
+  Po: ["Cl Cl", "Cl Cl Cl Cl"], Fr: ["Cl", "1+"]
+};
+const TIN_BELOW_FOUR = ["Cl Cl", "Me Me", "2+"];
 const KEPT: [acceptor: string, metals: string][] = [
   ["Cl", "Li Na K Rb Cu Ag Au Rh Ir Tl"], ["Me", "Li Au"], ["1+", "Li Na K Cu Ag Tl"], ["", "Ni Pd Pt"],
   ["Cl Cl", "Mg Ca Sr Ra Cr Mn Fe Co Ni Cu Zn Ru Pd Cd Os Pt Hg"], ["Me Br", "Mg"], ["Br Br", "Mg"], ["Et Et", "Mg Zn"],
@@ -397,8 +462,10 @@ async function sweep(metal: string, acceptors: readonly string[]) {
 describe("which metals lose their dative bond", () => {
   it("measures every metal once, on one side or the other", () => {
     const kept = new Set(KEPT.flatMap(([, metals]) => metals.split(" ")));
-    expect(Object.keys(LEFT_OUT).filter((metal) => kept.has(metal))).toEqual([]);
-    expect([...kept, ...Object.keys(LEFT_OUT)].sort()).toEqual(elementSymbols.filter(isMetalSymbol).sort());
+    const handedBack = Object.keys(HANDED_BACK_METALS);
+    expect(Object.keys(LEFT_OUT).filter((metal) => kept.has(metal) || handedBack.includes(metal))).toEqual([]);
+    expect(handedBack.filter((metal) => kept.has(metal))).toEqual([]);
+    expect([...kept, ...Object.keys(LEFT_OUT), ...handedBack].sort()).toEqual(elementSymbols.filter(isMetalSymbol).sort());
   });
 
   it.each(Object.entries(LEFT_OUT))("%s: the formula is the drawn one, and is not always so with the bond kept", async (metal, acceptors) => {
@@ -420,6 +487,23 @@ describe("which metals lose their dative bond", () => {
     }
   }, 60_000);
 
+  // The engine reads a dative bond to these as written, so what it counts is its own; the app refuses it where it is not
+  // the drawing's, and shows it where it is. Nothing is left out, so no warning says so.
+  const ownReading = async (metal: string, acceptors: readonly string[]) => {
+    for (const entry of await sweep(metal, acceptors)) {
+      expect(entry.analyzed, entry.name).toBe(entry.bondKept === "unreadable" ? undefined : entry.bondKept);
+      expect(entry.leftOut, entry.name).toBe(false);
+      expect(entry.refused === undefined, entry.name).toBe(entry.analyzed === undefined || entry.analyzed === entry.drawn);
+    }
+  };
+  it.each(Object.entries(HANDED_BACK_METALS))("%s: the engine's own reading, refused where it is not the drawing's", async (metal, acceptors) => {
+    await ownReading(metal, acceptors);
+  }, 20_000);
+  it("tin(II) is read the same way, and tin(IV) is not", async () => {
+    await ownReading("Sn", TIN_BELOW_FOUR);
+    for (const entry of await sweep("Sn", LEFT_OUT.Sn!)) expect(entry.leftOut, entry.name).toBe(true);
+  }, 20_000);
+
   // The engine gives a metal(I) hydrogens of its own, which the drawing does not. With the bond kept it was
   // right with two donors by coincidence, and wrong with one.
   it.each(["In", "Ga"])("%s(I) chloride has the drawn formula", async (metal) => {
@@ -430,8 +514,10 @@ describe("which metals lose their dative bond", () => {
     }
   });
 
-  // The adapter keeps its own list of the elements a drawing gives hydrogens. This holds it to the drawing's.
-  it("gives every element beside a left-out bond the hydrogens the drawing gives it", async () => {
+  // The module counts nothing on the atoms beside the bond: the engine gives each its own hydrogens. This lists where that
+  // is not the drawing's (tin, which the engine reads as tin(II) while the drawing gives it four bonds' worth), and the app
+  // refuses each; the noble gases the engine cannot read with a bond to carbon.
+  it("gives every element beside a left-out bond the engine's hydrogens, and the app refuses those the drawing counts otherwise", async () => {
     const differ: string[] = [], without: string[] = [];
     for (const element of elementSymbols) for (const ligands of [0, 1]) {
       const { molecule, run } = await inspect(drawn([atom("n", "N"), atom("b", "B"), atom("e", element), atom("c", "C")],
@@ -439,17 +525,21 @@ describe("which metals lose their dative bond", () => {
       const composition = run.results.find((result) => result.kind === "composition");
       const formula = composition?.kind === "composition" ? composition.formula : null;
       if (!formula) without.push(`${element} ${ligands}`);
-      else if (formula !== molecule.chemistry!.formula) differ.push(`${element} ${ligands}: ${formula}, drawn ${molecule.chemistry!.formula}`);
+      else if (formula !== molecule.chemistry!.formula) {
+        differ.push(`${element} ${ligands}: ${formula}, drawn ${molecule.chemistry!.formula}`);
+        expect(dativeFormulaDisagreement(molecule, formula), element).toBe(
+          `The drawing is ${molecule.chemistry!.formula}, but the chemistry engine counted ${formula}. No values are given.`);
+      }
     }
-    expect(differ).toEqual([]);
-    // Unreadable with a bond, or tin(II).
-    expect(without).toEqual(["He 1", "Ne 1", "Ar 1", "Kr 1", "Sn 0", "Sn 1", "Rn 1"]);
+    expect(differ).toEqual(["Sn 0: CH12BNSn, drawn CH14BNSn", "Sn 1: CH10BNSn, drawn CH12BNSn"]);
+    expect(without).toEqual(["He 1", "Ne 1", "Ar 1", "Kr 1", "Rn 1"]);
   }, 20_000);
 
-  // The drawing counts tin(II) as tin(IV) and gives SnCl2 two hydrogens, so no value would agree with it.
-  it("tin(II) gets no values", async () => {
+  // The drawing counts tin(II) as tin(IV) and gives SnCl2 two hydrogens, which the engine does not, so the app refuses the
+  // engine's formula in both readings.
+  it("tin(II) is read as written, and the app refuses what the drawing counts otherwise", async () => {
     for (const [acceptor, donors] of [["Cl Cl", 1], ["Cl Cl", 2], ["Me Me", 1], ["2+", 1]] as const) {
-      await expectNoValues(complex("Sn", acceptor, "NH3", donors), "Sn1 is tin(II), which cannot be calculated in a structure with a dative bond yet. No values are given.");
+      expect(await outcomes(complex("Sn", acceptor, "NH3", donors)), `${donors} NH3 to Sn (${acceptor})`).toEqual(both("refused"));
     }
   });
 });
@@ -476,99 +566,37 @@ describe("where the engine's formula is not the drawing's", () => {
     expect(dativeFormulaDisagreement(molecule, engineFormula)).toBe(sentence(drawnFormula, engineFormula));
   });
 
-  it("a placeholder on the drawing does not make the comparison, however the counts stand", async () => {
-    const withLabel = (label: string) => {
-      const document = drawn([atom("n", "N"), atom("m", "Ge", { formalCharge: 2 }), atom("r", label, { labelLiteral: true })],
-        ["n-r"], [["n-m", ARROW]]);
-      return getSelectedMolecule(document)!;
-    };
-    for (const label of ["R", "Foo", "*", "Ar"]) {
-      const molecule = withLabel(label);
+  // A placeholder atom (R, a label the engine cannot spell, a star) is left out of the engine's formula and out of the
+  // drawing's, and the known atoms around it are compared: R on a germanium(2+) amine is a real disagreement.
+  it("a placeholder on the drawing is left out of both formulas, and the atoms around it are compared", async () => {
+    const withLabel = (label: string, element = "Ge", charge = 2) => getSelectedMolecule(drawn(
+      [atom("n", "N"), atom("m", element, { formalCharge: charge }), atom("r", label, { labelLiteral: true })], ["n-r"], [["n-m", ARROW]]))!;
+    const engineFormula = async (molecule: MoleculeObject) => {
       const run = await analyzeStructure({ runId: "placeholder", startedAt: "2026-12-24T00:00:00.000Z", format: "molfile-v3000",
         value: analysisFacingStructure(molecule).structure, methodIds: ["rdkit.composition"] });
       const formula = run.results.find((result) => result.kind === "composition");
-      if (formula?.kind !== "composition" || !formula.formula) throw new Error(`${label}: no formula`);
-      expect(formula.formula, label).toContain("*");
-      expect(dativeFormulaDisagreement(molecule, formula.formula), label).toBeUndefined();
-      // Without the placeholder's mark the same counts are a real disagreement, so the mark is what holds the check
-      // back; a bonded "Ar" is a placeholder atom of the drawing too, which holds it back by itself.
-      const unmarked = dativeFormulaDisagreement(molecule, formula.formula.replace("[1*]", ""));
-      if (label === "Ar") expect(unmarked, label).toBeUndefined();
-      else expect(unmarked, label).toEqual(expect.stringContaining("the chemistry engine counted"));
+      if (formula?.kind !== "composition" || !formula.formula) throw new Error("no formula");
+      return formula.formula;
+    };
+    for (const label of ["R", "Foo", "*", "Ar"]) {
+      const molecule = withLabel(label), formula = await engineFormula(molecule);
+      expect(formula, label).toBe("H2GeN[1*]");
+      expect(dativeFormulaDisagreement(molecule, formula), label).toBe(sentence("GeH4N", "H2GeN[1*]"));
     }
-  });
-});
-
-describe("no refusal where the engine's formula is the drawing's", () => {
-  const formulaOf = (run: AnalysisRun) => {
-    const found = run.results.find((result) => result.id === "rdkit.composition");
-    return found?.kind === "composition" ? found.formula : undefined;
-  };
-  /** The drawing's own formula and the engine's, read both ways; neither refuses. */
-  async function expectNoRefusal(document: ChemDraftDocument, formula: string) {
-    const { molecule, run, validation } = await read(document);
-    expect(formulaOf(run)).toBe(formula);
-    expect(validation.properties.formula).toBe(formula);
-    expect(dativeFormulaDisagreement(molecule, formulaOf(run))).toBeUndefined();
-    expect(dativeFormulaDisagreement(molecule, validation.properties.formula)).toBeUndefined();
-  }
-  const adduct = (donor: MoleculeAtom, acceptor: MoleculeAtom, bonds: string[] = [], extra: MoleculeAtom[] = []) =>
-    drawn([donor, acceptor, ...extra], bonds, [[`${donor.id}-${acceptor.id}`, ARROW]]);
-
-  it.each([
-    ["H3N to BH3", ADDUCTS["H3N to BH3"]!, "BH6N"], ["diethyl ether to BF3", ADDUCTS["diethyl ether to BF3"]!, "C4H10BF3O"]
-  ])("%s", async (_name, [atoms, bonds, donor, acceptor], formula) => {
-    await expectNoRefusal(drawn(atoms, bonds, [[`${donor}-${acceptor}`, ARROW]]), formula);
+    // An amine with R on it bonded to BH3, and R on a carbon elsewhere, keep their values.
+    const amine = getSelectedMolecule(drawn([atom("n", "N"), atom("b", "B"), atom("r", "R", { labelLiteral: true })], ["n-r"], [["n-b", ARROW]]))!;
+    expect(dativeFormulaDisagreement(amine, await engineFormula(amine))).toBeUndefined();
+    const elsewhere = getSelectedMolecule(drawn([atom("n", "N"), atom("b", "B"), atom("c", "C"), atom("r", "R", { labelLiteral: true })],
+      ["c-r"], [["n-b", ARROW]]))!;
+    expect(dativeFormulaDisagreement(elsewhere, await engineFormula(elsewhere))).toBeUndefined();
   });
 
-  it.each([["D", "H3DB"], ["T", "H3TB"]])("%s on the donor", async (element, formula) => {
-    await expectNoRefusal(adduct(atom("h", element), atom("b", "B")), formula);
-  });
-
-  it("a charged donor, a charged acceptor, and two bonds", async () => {
-    await expectNoRefusal(adduct(atom("o", "O", { formalCharge: -1 }), atom("b", "B"), ["c-o"], [atom("c", "C")]), "CH6BO");
-    await expectNoRefusal(adduct(atom("n", "N", { formalCharge: 1 }), atom("b", "B")), "BH7N");
-    await expectNoRefusal(adduct(atom("n", "N"), atom("b", "B", { formalCharge: -1 })), "BH7N");
-    await expectNoRefusal(drawn(
-      [atom("n1", "N"), atom("c1", "C"), atom("c2", "C"), atom("n2", "N"), atom("b1", "B"), atom("b2", "B")],
-      ["n1-c1", "c1-c2", "c2-n2"], [["n1-b1", ARROW], ["n2-b2", DASHED]]), "C2H14B2N2");
-  });
-
-  it.each([["OMe", "CH8BNO"], ["Ph", "C6H10BN"]])("a group label (%s) on the acceptor or on the donor", async (label, formula) => {
-    const group = (id: string) => atom(id, label, { labelLiteral: true });
-    await expectNoRefusal(drawn([atom("n", "N"), atom("b", "B"), group("r")], ["b-r"], [["n-b", ARROW]]), formula);
-    await expectNoRefusal(drawn([atom("n", "N"), atom("b", "B"), group("r")], ["n-r"], [["n-b", ARROW]]), formula);
-  });
-
-  it.each(["R", "Foo", "*", "Ar"])("a placeholder label (%s)", async (label) => {
-    const document = drawn([atom("n", "N"), atom("b", "B"), atom("r", label, { labelLiteral: true })], ["b-r"], [["n-b", ARROW]]);
-    const molecule = getSelectedMolecule(document)!;
-    const run = await analyzeStructure({ runId: "placeholder", startedAt: "2026-12-24T00:00:00.000Z", format: "molfile-v3000",
-      value: analysisFacingStructure(molecule).structure, methodIds: ["rdkit.composition"] });
-    expect(formulaOf(run)).toBe("H5BN[1*]");
-    expect(dativeFormulaDisagreement(molecule, formulaOf(run))).toBeUndefined();
-  });
-
-  it("a drawing with no dative bond is never compared", async () => {
-    const plain = getSelectedMolecule(drawn([atom("n", "N"), atom("b", "B")], ["n-b"], []))!;
-    expect(dativeFormulaDisagreement(plain, "C99H99")).toBeUndefined();
-  });
-
-  it("a formula the engine did not give, or wrote another way", async () => {
-    const borane = getSelectedMolecule(drawn([atom("n", "N"), atom("b", "B")], [], [["n-b", ARROW]]))!;
-    expect(borane.chemistry?.formula).toBe("BH6N");
-    for (const missing of [undefined, null, ""]) expect(dativeFormulaDisagreement(borane, missing)).toBeUndefined();
-    // Order, a charge suffix, an isotope mark, and D or T for H are other ways to write the same atoms.
-    for (const written of ["BH6N", "H6BN", "NH6B", "BH6N+", "BH6N2+", "BH6N-", "BH6N(+)", "H6N[11B]", "[11B]H6N", "BH3D3N", "BH3T3N", "BH5DN"]) {
-      expect(dativeFormulaDisagreement(borane, written), written).toBeUndefined();
-    }
-    // Other atoms are a difference: a missing hydrogen, one too many, another element.
-    for (const other of ["BH5N", "BH7N", "BH6N2", "H6N", "CH6N"]) {
-      expect(dativeFormulaDisagreement(borane, other), other).toBe(`The drawing is BH6N, but the chemistry engine counted ${other}. No values are given.`);
-    }
-    // Heavy hydrogen in the drawing is hydrogen too.
-    const deuterated = getSelectedMolecule(drawn([atom("h", "D"), atom("b", "B")], [], [["h-b", ARROW]]))!;
-    for (const written of ["H3DB", "BH4", "BH3T", "DH3B"]) expect(dativeFormulaDisagreement(deuterated, written), written).toBeUndefined();
-    expect(dativeFormulaDisagreement(deuterated, "BH5")).toEqual(expect.stringContaining("The drawing is"));
+  // Where the engine's placeholders are not the drawing's, the atoms cannot be told apart, so nothing is refused.
+  it("is not refused where the engine counted another number of placeholders than the drawing has", async () => {
+    const molecule = getSelectedMolecule(drawn([atom("n", "N"), atom("m", "Ge", { formalCharge: 2 }), atom("r", "R", { labelLiteral: true })],
+      ["n-r"], [["n-m", ARROW]]))!;
+    expect(dativeFormulaDisagreement(molecule, "H2GeN[1*]")).toBe(sentence("GeH4N", "H2GeN[1*]"));
+    expect(dativeFormulaDisagreement(molecule, "H2GeN[1*]2")).toBeUndefined();
+    expect(dativeFormulaDisagreement(molecule, "H2GeN")).toBeUndefined();
   });
 });

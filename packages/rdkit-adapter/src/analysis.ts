@@ -378,7 +378,7 @@ export function detectEngineCapabilities(module: AnalysisModule): RdkitEngineCap
 }
 
 const LEFT_OUT_BOND_CONDITION =
-  `the structure has a dative bond to a nonmetal or to ${[...MISCOUNTED_METALS].join(", ")}, which is left out of what the engine reads`;
+  `the structure has a dative bond to a nonmetal or to ${[...MISCOUNTED_METALS].join(", ")} (tin only as tin(IV)), which is left out of what the engine reads`;
 
 /**
  * Every contract this adapter ships, composed in one place.

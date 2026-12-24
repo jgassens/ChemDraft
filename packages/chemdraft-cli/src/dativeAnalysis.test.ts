@@ -1,9 +1,18 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import type { AnalysisRun } from "@chemdraft/analysis-core";
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 
 import { runAnalyzeCommand } from "./commands/analyze";
+
+// The adapter's dative-bond module, switched off for a run that shows what the engine reads without it.
+const moduleSwitch = vi.hoisted(() => ({ off: false }));
+vi.mock("../../rdkit-adapter/src/dativeBonds", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../rdkit-adapter/src/dativeBonds")>();
+  const engineInput: typeof original.engineInput = (value, ...rest) => moduleSwitch.off
+    ? { value, leftOut: [], bonds: { ends: [] }, agrees: () => true } : original.engineInput(value, ...rest);
+  return { ...original, engineInput };
+});
 
 afterAll(() => resetRdkitForTesting());
 
@@ -15,13 +24,23 @@ interface Line {
   summary: Record<string, { value: unknown; status: string; reason?: string }>;
 }
 
-async function analyze(smiles: string, format = "json"): Promise<Line> {
+/** The command's exit code and the one JSON line it wrote, whether or not the input could be read. */
+async function runAnalyze(smiles: string, format = "json", withoutModule = false): Promise<{ code: number; line: Line }> {
   const out: string[] = [];
-  const code = await runAnalyzeCommand(["--smiles", smiles, "--format", format],
-    { stdout: (line) => { out.push(line); }, stderr: () => {} });
+  moduleSwitch.off = withoutModule;
+  try {
+    const code = await runAnalyzeCommand(["--smiles", smiles, "--format", format],
+      { stdout: (line) => { out.push(line); }, stderr: () => {} });
+    expect(out).toHaveLength(1);
+    return { code, line: JSON.parse(out[0]!) as Line };
+  } finally {
+    moduleSwitch.off = false;
+  }
+}
+async function analyze(smiles: string, format = "json"): Promise<Line> {
+  const { code, line } = await runAnalyze(smiles, format);
   expect(code).toBe(0);
-  expect(out).toHaveLength(1);
-  return JSON.parse(out[0]!) as Line;
+  return line;
 }
 
 const SENTENCE = "The dative bond from N1 to B2 was left out of the calculation, because the engine would count it as an ordinary bond.";
@@ -64,20 +83,26 @@ describe("chemdraft analyze on a dative bond to a nonmetal", () => {
     expect((await analyze("N->B")).warnings.filter((message) => message.includes("dative"))).toHaveLength(1);
   });
 
-  it("reads what a bracket states, and a coordinate bond written after the SMILES", async () => {
+  it("reads what a bracket states", async () => {
     expect((await analyze("N->[BH2]")).summary.formula).toMatchObject({ value: "BH5N", status: "ok" });
     expect((await analyze("N->[B-](F)(F)F")).summary.formula).toMatchObject({ value: "BF3H3N", status: "ok" });
-    expect((await analyze("CCO(CC)B(F)(F)F |C:2.4|")).summary.formula).toMatchObject({ value: "C4H10BF3O", status: "ok" });
   });
 
-  it("gives no count of unpaired electrons, and no values where the input marks one", async () => {
-    const { run } = await analyze("N->[BH2]");
-    expect(run!.results.find((result) => result.kind === "composition")).toMatchObject({ formula: "BH5N", radicalElectronCount: null });
+  // A bond written only in a CXSMILES extension, and an unpaired electron the input marks, are read as written: the
+  // module is not asked, so the exit code and the line are what the engine gives with it switched off.
+  it.each(["CCO(CC)B(F)(F)F |C:2.4|", "N->B |^1:1|", "[CH2]N->B |^1:1|"])("%s is read as written", async (smiles) => {
+    const on = await runAnalyze(smiles), off = await runAnalyze(smiles, "json", true);
+    expect(on.code).toBe(off.code);
+    const { run: _onRun, ...onLine } = on.line, { run: _offRun, ...offLine } = off.line;
+    expect(onLine).toEqual(offLine);
+    expect((on.line.warnings ?? []).filter((message) => message.includes("structure.dative_bond"))).toEqual([]);
+  });
+
+  it("gives no count of unpaired electrons beside the bond, and counts one away from it", async () => {
+    const composition = async (smiles: string) => (await analyze(smiles)).run!.results.find((result) => result.kind === "composition");
+    expect(await composition("N->[BH2]")).toMatchObject({ formula: "BH5N", radicalElectronCount: null });
     expect((await analyze("CN1C=CN(C)[C]1->B", "text")).report).not.toContain("Radical electrons");
-    const reason = "The radical marked on B2 cannot be counted beside the dative bond from N1 to B2. No values are given.";
-    const marked = await analyze("N->B |^1:1|");
-    expect(marked.warnings).toContainEqual(expect.stringContaining(reason));
-    for (const [name, entry] of Object.entries(marked.summary)) expect(entry, name).toMatchObject({ value: null, status: "unsupported", reason });
+    expect(await composition("[CH2]N->B")).toMatchObject({ formula: "CH7BN", radicalElectronCount: 1 });
   });
 
   it("leaves a metal acceptor as it was", async () => {

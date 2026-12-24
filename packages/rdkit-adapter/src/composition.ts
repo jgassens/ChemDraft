@@ -240,7 +240,7 @@ export interface DerivedComposition {
   elements: ElementCount[];
   components: CompositionComponent[];
   hasExplicitIsotopes: boolean;
-  /** Null when a dative bond was left out: the donated pair decides which electrons stay unpaired. */
+  /** Null when a dative bond was left out and no atom away from it has an unpaired electron: the donated pair decides its ends'. */
   radicalElectronCount: number | null;
   /** Distinct element symbols present, for the method-contract element-coverage check. */
   presentElements: string[];
@@ -267,6 +267,9 @@ export function compositionFromRdkitJson(json: RdkitJson, leftOut: LeftOutBonds 
   if (!molecule) throw new Error("RDKit JSON carried no molecule.");
 
   const atoms = rdkitAtoms(json);
+  // The donated pair decides which of a bond's two atoms keep an unpaired electron (a carbene's pair is the bond, not two
+  // electrons), so only the other atoms' are counted, and those are the ordinary reading's.
+  const bondEnds = new Set(leftOut.ends.flat());
 
   const wholeTallies = new Map<string, ElementCount>();
   let formalCharge = 0;
@@ -274,7 +277,7 @@ export function compositionFromRdkitJson(json: RdkitJson, leftOut: LeftOutBonds 
   let hasExplicitIsotopes = false;
   const presentElements = new Set<string>();
 
-  for (const atom of atoms) {
+  for (const [index, atom] of atoms.entries()) {
     const symbol = elementSymbol(atom.z);
     presentElements.add(symbol);
     addTally(wholeTallies, symbol, atom.isotope || undefined, 1);
@@ -284,7 +287,7 @@ export function compositionFromRdkitJson(json: RdkitJson, leftOut: LeftOutBonds 
       presentElements.add("H");
     }
     formalCharge += atom.chg;
-    radicalElectronCount += atom.nRad;
+    if (!bondEnds.has(index)) radicalElectronCount += atom.nRad;
   }
 
   const groups = connectedComponents(atoms.length, [...(molecule.bonds ?? []), ...joinedBy(leftOut)]);
@@ -330,7 +333,7 @@ export function compositionFromRdkitJson(json: RdkitJson, leftOut: LeftOutBonds 
     elements,
     components: [...byIdentity.values()],
     hasExplicitIsotopes,
-    radicalElectronCount: leftOut.ends.length > 0 ? null : radicalElectronCount,
+    radicalElectronCount: leftOut.ends.length > 0 && radicalElectronCount === 0 ? null : radicalElectronCount,
     presentElements: [...presentElements].sort(),
     atomCount: atoms.length,
     bondCount: (molecule.bonds?.length ?? 0) + leftOut.ends.length

@@ -394,8 +394,11 @@ describe("chemdraft reaction", () => {
 
   it("fails invalid and radical agents by naming the agent SMILES", async () => {
     const tempo = "CC1(C)CCCC(C)(C)N1[O]";
-    const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg" };
-    for (const agent of ["not-a-smiles", "[CH3]", tempo]) {
+    // A radical on an atom away from a dative bond is still a radical agent: the bond is left out of what the engine reads,
+    // and the unpaired electron it finds on the other atoms is counted.
+    const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg",
+      "[CH2]N->B": "dative-radical-agent.svg" };
+    for (const agent of ["not-a-smiles", "[CH3]", tempo, "[CH2]N->B"]) {
       const out = join(outputDirectory, outputs[agent]!);
       const stdout: string[] = [];
       const code = await runReactionCommand(
@@ -413,6 +416,15 @@ describe("chemdraft reaction", () => {
       }
       if (agent === tempo) await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
     }
+  });
+
+  it("takes an agent with a dative bond, which is not a radical", async () => {
+    const agents = ["N->B", "CCO(CC)->B(F)(F)F", "N->[Zn]"];
+    const rendered = await renderReactionScheme({ reactants: ["CCO"], products: ["CC=O"], agents });
+    expect(rendered.agentTexts.map((agent) => [agent.smiles, agent.hillFormula])).toEqual([
+      ["N->B", "BH6N"], ["CCO(CC)->B(F)(F)F", "C4H10BF3O"], ["N->[Zn]", "H3NZn"]
+    ]);
+    expect(rendered.agentTexts.every((agent) => agent.source === "formula")).toBe(true);
   });
 
   it("rejects out-of-range reaction widths before rendering batch jobs", async () => {
