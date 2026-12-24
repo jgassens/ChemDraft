@@ -724,10 +724,13 @@ function round(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+const SUPERSCRIPT_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+
+/** Render a '<mass><element>' code with a superscript mass number (31P → ³¹P); anything else as is. */
 export function formatNucleus(nucleus: string): string {
-  if (nucleus === "13C") return "¹³C";
-  if (nucleus === "1H") return "¹H";
-  return nucleus;
+  const match = /^(\d+)([A-Z][a-z]?)$/.exec(nucleus);
+  if (!match) return nucleus;
+  return `${[...match[1]].map((digit) => SUPERSCRIPT_DIGITS[Number(digit)]).join("")}${match[2]}`;
 }
 
 export function formatObserveFrequency(frequencyMHz: number): string {

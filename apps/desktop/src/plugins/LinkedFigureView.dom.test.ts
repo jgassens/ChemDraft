@@ -15,6 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createSpectrumEnvelope, LinkedFigureView, restoreLinkedFigureWindowFrame, sampleStyledEnvelope } from "./LinkedFigureView";
+import { formatNucleus } from "./LinkedFigureSpectrum";
 import { copySpectrumToClipboard, exportSpectrumFigure, saveTextFile } from "./spectrumExport";
 import { installPluginPanelInputFocus, type NativePanelFocusEvent } from "./pluginPanelInputFocus";
 
@@ -712,13 +713,25 @@ describe("LinkedFigureView", () => {
   });
 
   it.each([
-    ["31P", 300, "121.44"], ["31P", 400, "161.92"], ["31P", 600, "242.88"],
-    ["19F", 400, "376.35"], ["2H", 600, "92.10"], ["15N", 600, "60.80"],
-    ["11B", 300, "96.25"], ["29Si", 400, "79.48"], ["13C", 400, "100.58"], ["1H", 600, "600"]
-  ] as const)("shows the %s observe frequency at a %s MHz proton field", (nucleus, field, expected) => {
+    ["31P", 300, "³¹P", "121.44"], ["31P", 400, "³¹P", "161.92"], ["31P", 600, "³¹P", "242.88"],
+    ["19F", 400, "¹⁹F", "376.35"], ["2H", 600, "²H", "92.10"], ["15N", 600, "¹⁵N", "60.80"],
+    ["11B", 300, "¹¹B", "96.25"], ["29Si", 400, "²⁹Si", "79.48"], ["13C", 400, "¹³C", "100.58"], ["1H", 600, "¹H", "600"]
+  ] as const)("shows the %s observe frequency at a %s MHz proton field", (nucleus, field, label, expected) => {
     mount(createElement(LinkedFigureView, { spectrum: { ...spectrum, nucleus }, defaultSpectrometerMHz: field }));
-    expect(container!.querySelector(".lf-observe-frequency")!.textContent).toMatch(new RegExp(`: ${expected} MHz$`));
+    expect(container!.querySelector(".lf-observe-frequency")!.textContent).toBe(`Observe ${label}: ${expected} MHz`);
+    // Every other place the figure names the nucleus raises it too; the data attribute stays a plain number.
+    expect(container!.querySelector(".lf-axis-name")!.textContent).toBe(label);
+    expect(container!.querySelector(".lf-spectrum")!.getAttribute("aria-label")).toBe(
+      `Predicted ${label} spectrum; scroll to zoom, drag to pan`
+    );
     expect(container!.querySelector(".lf-spectrum")!.getAttribute("data-observe-frequency-mhz")).toBe(expected);
+  });
+
+  it.each([
+    ["1H", "¹H"], ["13C", "¹³C"], ["31P", "³¹P"], ["195Pt", "¹⁹⁵Pt"], ["29Si", "²⁹Si"], ["2H", "²H"],
+    ["119Sn", "¹¹⁹Sn"], ["10B", "¹⁰B"], ["H", "H"], ["P31", "P31"], ["31p", "31p"], ["", ""]
+  ])("formats nucleus %j as %j", (nucleus, expected) => {
+    expect(formatNucleus(nucleus)).toBe(expected);
   });
 
   it("shows no observe frequency for a nucleus outside the ratio table, never the 1H value", () => {
