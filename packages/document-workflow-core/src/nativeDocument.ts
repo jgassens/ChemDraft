@@ -1,6 +1,7 @@
 import { atomIgnoresStatedHydrogenCount, chemicalBonds, type ChemDraftDocument } from "@chemdraft/chem-core";
 import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { hydrogenCountNotCountedText, withNativeDocumentLabelBondSides } from "./atoms";
+import { withElectronMarksOffMovedHydrogens } from "./electronMarks";
 
 /** An open warning, shaped like the CDXML importer's (`sourceObjectId` and `atomIds` let Show select it). */
 export interface NativeDocumentOpenWarning {
@@ -122,6 +123,7 @@ export function readNativeDocumentContents<T extends NativeDocumentPayload>(
 ): T {
   const result = readPayload(contents);
   const { conflict } = result;
+  const asRead = (document: ChemDraftDocument) => withElectronMarksOffMovedHydrogens(withNativeDocumentLabelBondSides(document));
   // A molecule the CDXML importer already reported (an unknown atom's count it kept for the file) is
   // not reported twice: the importer's warning names the same atoms by the file's node ids.
   const reported = new Set(result.warnings?.flatMap((warning) =>
@@ -140,11 +142,11 @@ export function readNativeDocumentContents<T extends NativeDocumentPayload>(
   return {
     ...result,
     ...(notCounted.length || typedAc.length ? { warnings: [...result.warnings!, ...notCounted, ...typedAc] } : {}),
-    ...(result.document ? { document: withNativeDocumentLabelBondSides(result.document) } : {}),
+    ...(result.document ? { document: asRead(result.document) } : {}),
     ...(conflict ? { conflict: {
       ...conflict,
-      embeddedDocument: withNativeDocumentLabelBondSides(conflict.embeddedDocument),
-      ...(conflict.visibleDocument ? { visibleDocument: withNativeDocumentLabelBondSides(conflict.visibleDocument) } : {})
+      embeddedDocument: asRead(conflict.embeddedDocument),
+      ...(conflict.visibleDocument ? { visibleDocument: asRead(conflict.visibleDocument) } : {})
     } } : {})
   };
 }

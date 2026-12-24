@@ -21,12 +21,12 @@ desktop importers did not change.
 | `atomProblems.ts` | Read-only explanations and explicit H/charge/Ignore/Restore suggestions, accepted only by the existing atom validator |
 | `drawingDefaults.ts` | Field-by-field document drawing/text defaults for newly inserted objects, falling back to the hand-drawing preset |
 | `nativeStylePresets.ts` | Pure `applyNativeStylePreset(document, presetId, scope, warnings?)` planner for one batched edit of selected molecules/text, or every page plus drawing/text insertion defaults |
-| `electronMarks.ts` | One electron-mark association for presets and desktop commit reconciliation: explicit anchors at any distance, sticky legacy anchors and nearest atoms in radius, floating-drop suppression, no valence gate; shared charge/radical contributions and anchor helpers |
+| `electronMarks.ts` | One electron-mark association for presets and desktop commit reconciliation: explicit anchors at any distance, sticky legacy anchors and nearest atoms in radius, floating-drop suppression, no valence gate; shared charge/radical contributions and anchor helpers. `withElectronMarksOffMovedHydrogens` slides a mark of a drawing that is read off its own atom's label, where the label now writes its H there: to the nearest free spot of its own circle, else of the circles 1 px wider each time out to what a charge may stand, again on its own result until nothing moves |
 | `molecule.ts` | SMILES/molfile depiction → native molecule, target bond length, double-bond sides |
 | `cleanupSelection.ts` | Constrained partial-molecule 2D cleanup using injected layout and identity engines; fixed native atom coordinates are retained exactly |
 | `documentStyle.ts` | Scale first-page layout using layout-engine geometry, including pixel style overrides; keep picture dimensions physical, preserve colours and appearance toggles and apply fixed molecule size keys |
 | `documentInventory.ts` | Native atom/bond ids and page geometry, with rings from layout-engine |
-| `nativeDocument.ts` | Shared app/agent native opening with an injected JSON/envelope decoder; preserves its warnings, version envelope and unknown-content bookkeeping while recording label bond sides |
+| `nativeDocument.ts` | Shared app/agent native opening with an injected JSON/envelope decoder; preserves its warnings, version envelope and unknown-content bookkeeping while recording label bond sides and sliding old marks off a moved H |
 | `textObjects.ts` | Text object sizing, creation, insertion |
 | `reactionArrows.ts` | Reaction arrow creation and insertion |
 | `reactionScheme.ts` | Pure placement of pre-depicted reaction components, plus signs, arrow, and label blocks |
@@ -63,7 +63,16 @@ connected parts. Unselected atoms (including metals and centres with more than f
 their exact coordinates and metadata. Bond lengths, including fixed-to-selected attachments, must
 match the molecule's drawing style within 1%, while selected bond angles stay within five degrees of
 the engine's ideal layout. Affected angles at ordinary fixed centres must match within one degree;
-selected fragments sharing a fixed centre use a common orientation. Incompatible fixed attachments
+selected fragments sharing a fixed centre use a common orientation. The engine may answer with a
+mirror image of the drawing, and two fixed atoms accept both, so the side is chosen by distance: each
+part takes the engine's layout or its mirror image, each ring or group that hangs on one bond (or at a
+spiro atom) may turn over there, and the combination nearest to the drawing that passes every check
+wins, with the engine's own layout kept unless another is clearly nearer. One atom may take the place of
+another only if the two look the same (label, charge, isotope, marks, and bond orders). The search is
+bounded: only the nearest combinations are carried along, equal layouts count once, and at most 16
+are tried before the first refusal is reported, so with many parts a nearer one may be missed. Every
+stereocenter, allene and double bond must keep the hand or the E/Z it had, each on its own, and each
+separate molecule in the object must keep its identity. Incompatible fixed attachments
 are refused. Rotated partial edits retain the stored rotation frame so fixed atoms also retain their
 exact rendered positions. Atom-anchored electron marks move by their atom's offset. Isolated selected atoms are
 deliberately left unchanged. Empty/full selections retain the caller's existing command behaviour.

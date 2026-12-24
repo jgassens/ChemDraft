@@ -9,10 +9,21 @@ export interface AtomLabelPressBox {
   atom: LayoutPoint;
   /** The box of each drawn run, the charge sign's among them, down to the bottom of its capitals. */
   letters: readonly LayoutBounds[];
-  /** From the first run to the last at the height of the letters: what lies between two runs is the label's too. */
-  space?: LayoutBounds;
+  /** Of each line that has one, from its first run to its last at the height of its letters: what lies between two runs is the label's too. */
+  space?: readonly LayoutBounds[];
+  /**
+   * Of a label whose hydrogens stand on a line of their own: the blank between the two lines, as wide as the two letters
+   * that face each other (the element and its H) and no wider.
+   */
+  gap?: LayoutBounds;
   /** The whole box of each run that hangs below its capitals (a bracket, a y): what `letters` leaves out of it is space too. */
   hanging?: readonly LayoutBounds[];
+  /**
+   * Of a charged label whose hydrogens stand where no bond ends at them (layout-engine's `hydrogenSideAnchor`), which puts
+   * its sign right beside a bond: the ink of the sign. Its box, the last of `letters`, is the run's whole layout box, with
+   * blank round the ink. Every other sign has the whole of its box.
+   */
+  signInk?: LayoutBounds;
 }
 
 /** A molecule's labels, with the box around all of them so a point far from every one is settled at once. */
@@ -25,7 +36,7 @@ export interface AtomLabelHit {
   atomId: string;
   /** From the point to the atom's center. */
   distance: number;
-  /** Whether a letter is drawn there, or the point is only in the label's space: between two runs, or under the capitals. */
+  /** Whether a letter is drawn there, or the point is only in the label's space: between two runs, between two lines, or under the capitals. */
   drawn: boolean;
 }
 
@@ -58,14 +69,28 @@ export function atomLabelAtPoint(
 ): AtomLabelHit | undefined {
   if (!bounds || !boxHolds(bounds, point)) return undefined;
   let best: AtomLabelHit | undefined;
-  for (const { atomId, atom, letters, space, hanging } of labels) {
+  for (const { atomId, atom, letters, space, gap, hanging } of labels) {
     const drawn = letters.some((box) => boxHolds(box, point));
-    const held = drawn || space && boxHolds(space, point) || hanging?.some((box) => boxHolds(box, point));
+    const held = drawn || space?.some((box) => boxHolds(box, point)) || gap && boxHolds(gap, point) || hanging?.some((box) => boxHolds(box, point));
     if (!held || takesPart && !takesPart(atom)) continue;
     const hit = { atomId, distance: Math.hypot(point.x - atom.x, point.y - atom.y), drawn };
     if (!best || isBetterAtomLabelHit(hit, best)) best = hit;
   }
   return best;
+}
+
+/**
+ * How far `point` is from the ink of `atomId`'s charge sign, where no more of the label than the blank of the sign's box
+ * holds it: there a bond drawn nearer than the ink has the point (`nativeBondLineDistance`), as a sign that stands beside
+ * a bond has that blank over it. Undefined on the ink, on another letter, off the box, and for a sign without `signInk`.
+ */
+export function chargeSignBlankDistance({ labels }: AtomLabelPressBoxes, atomId: string, point: LayoutPoint): number | undefined {
+  const label = labels.find((candidate) => candidate.atomId === atomId);
+  if (!label?.signInk) return undefined;
+  const { letters, signInk: ink } = label;
+  if (letters.findIndex((box) => boxHolds(box, point)) !== letters.length - 1) return undefined;
+  const distance = Math.hypot(Math.max(ink.x - point.x, 0, point.x - ink.x - ink.width), Math.max(ink.y - point.y, 0, point.y - ink.y - ink.height));
+  return distance > 0 ? distance : undefined;
 }
 
 /** Whether `hit` beats `other`, a label behind it: a drawn letter before a space, then the nearer center, then the one in front. */

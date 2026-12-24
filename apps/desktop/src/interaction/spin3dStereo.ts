@@ -1,6 +1,6 @@
 import {
-  atomicNumberForElementSymbol, atomStatedHydrogenCount, isDativeBond, moleculeToMolfileV2000, moleculeToMolfileV3000,
-  type MoleculeObject, type ViewMatrix
+  atomicNumberForElementSymbol, atomStatedHydrogenCount, dashedSingleWriterWarning, isDashedSingleBond, isDativeBond,
+  moleculeToMolfileV2000, moleculeToMolfileV3000, type MoleculeObject, type ViewMatrix
 } from "@chemdraft/chem-core";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
 import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
@@ -111,13 +111,28 @@ export function serializeSpin3dStoredMolfile(
   }
   const stored = asAtom.size === 0 ? molecule : { ...molecule, atoms: molecule.atoms.map(atom => asAtom.get(atom.id) ?? atom) };
   if (omitted) warnings?.push(omittedDativeContactStorageWarning(molecule, omitted));
-  return write(omitted ? withoutBond(stored, omitted.bondId) : stored, {
+  // The molfile cannot say a dashed single bond, but the drawing keeps its style through Spin 3D, so the
+  // writer's "dashed style not preserved" would be untrue here (Copy as MOL, which keeps nothing, says it).
+  const written: string[] = [];
+  const contents = write(omitted ? withoutBond(stored, omitted.bondId) : stored, {
     fromDocFrame: true,
-    warnings,
+    warnings: warnings ? written : undefined,
     spellLabel: nativeSingleHeavyElementLabelValence,
     placeholderAtoms,
     kekuleBondOrders: nativeBondOrderResolution(stored.atoms, stored.bonds).kekuleOrders
   }).contents;
+  warnings?.push(...(molecule.bonds.some(isDashedSingleBond) ? written.filter(warning => warning !== dashedSingleWriterWarning()) : written));
+  return contents;
+}
+
+/**
+ * Takes the dashed single bond's writer warning off a Spin 3D status line. The molfile cannot say the
+ * style, but the drawing keeps it through Spin 3D, so "dashed style not preserved" would be untrue.
+ */
+export function dropKeptDashedSingleWarning(molecule: MoleculeObject, warnings: string[]): void {
+  if (!molecule.bonds.some(isDashedSingleBond)) return;
+  const kept = warnings.filter(warning => warning !== dashedSingleWriterWarning());
+  warnings.splice(0, warnings.length, ...kept);
 }
 
 export function omittedDativeContactStorageWarning(molecule: MoleculeObject, contact: SupportedDativeContact): string {

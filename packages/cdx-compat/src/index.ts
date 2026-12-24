@@ -88,8 +88,9 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
-import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
+export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
+import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import { BIOSHAPE_POSITION_PAIRS, BIOSHAPE_POSITION_TRIPLES, bioshapeChildrenForExport, bioshapeDrawingBudget, type BioshapeDrawingBudget, bioshapeDrawingFits, bioshapeDrawingLimitWarning, bioshapePaint, type BioshapePaint, bioshapeDrawnWarning, bioshapeFrame, bioshapeImportWarning, bioshapeNodesFollowFrame, bioshapeParameterWarning, bioshapePathNodes, bioshapePlacement, type BioshapePlacement, bioshapeType, bioshapeTypeFitsCdx, normalizeBioshapeColor, normalizeBioshapeRotation, shiftBioshapeAttributes, storedBioshapeFrame, storedBioshapeNodes } from "./bioshapes";
 import {
@@ -1487,7 +1488,8 @@ function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: strin
     if (preserveSourceIds && sourceId) {
       const exportedId = allocator.sourceId(sourceId);
       context.ids.set(object.id, exportedId);
-      context.sourceIds.set(sourceId, exportedId);
+      // A molecule's ids stay its own (exportMoleculeObject): one from another file may use the same numbers.
+      if (object.type !== "molecule") context.sourceIds.set(sourceId, exportedId);
       if (exportedId !== sourceId) warnings.push({ code: "cdxml.source_id_remapped", sourceObjectId: object.id,
         message: `CDXML source id "${sourceId}" is duplicated or invalid; exported as "${exportedId}".` });
     }
@@ -1497,7 +1499,6 @@ function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: strin
         if (sourceBonds[bond.id]) {
           const id = allocator.sourceId(sourceBonds[bond.id]);
           context.bondIdsByRefKey.set(bondRefKey({ objectId: object.id, bondId: bond.id }), id);
-          context.sourceIds.set(sourceBonds[bond.id], id);
           if (id !== sourceBonds[bond.id]) warnings.push({ code: "cdxml.source_id_remapped", sourceObjectId: object.id,
             message: `CDXML source bond id "${sourceBonds[bond.id]}" is duplicated or invalid; exported as "${id}".` });
         }
@@ -2659,10 +2660,11 @@ function exportMoleculeObject(
     : undefined;
   // Read once per molecule: filtering the source id map for every atom made a large fragment quadratic.
   const sourceAtomIds = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlAtomIdsByAtomId);
+  const ownIds = new Map<string, string>();
   const atomLines = molecule.atoms.map((atom) => {
     const nodeId = idFor(atomIds, atom.id, allocator);
     const sourceAtomId = sourceAtomIds[atom.id];
-    if (sourceAtomId) context.sourceIds.set(sourceAtomId, nodeId);
+    if (sourceAtomId) ownIds.set(sourceAtomId, nodeId);
     // An element symbol chemists write on bonds — "Ar" (aryl), "Ac", "Pr", "Ts" — typed as a label is
     // not that element on a bonded atom, nor an unbonded one carrying the stored group marker.
     // Writing its atomic number would hand every CDXML reader argon or tennessine, so it goes out as
@@ -2817,8 +2819,10 @@ function exportMoleculeObject(
     warnMetadata();
     return contents;
   }
+  const sourceBondIds = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlBondIdsByBondId);
+  for (const { id } of molecule.bonds) if (sourceBondIds[id]) ownIds.set(sourceBondIds[id], cdxmlBondIdForRef({ objectId: molecule.id, bondId: id }, context, allocator));
   const root = cdxElementFromOrderedTree(parseCdxml(`<CDXML>${contents}</CDXML>`));
-  const restored = restoreCdxmlAbbreviations(root.kids[0], molecule, atomIds, () => allocator.next(), warnings, positionRetainedAtomLabel);
+  const restored = restoreCdxmlAbbreviations(root.kids[0], molecule, atomIds, () => allocator.next(), warnings, positionRetainedAtomLabel, shiftRetainedPositions, ownIds, context.sourceIds);
   // These diagnostics describe the discarded generated node, not the merged source node.
   for (let index = warnings.length - 1; index >= 0; index--) {
     const warning = warnings[index];
@@ -5126,6 +5130,7 @@ interface ExpandedCdxmlNodes {
     atomNodes: XmlElementView[];
     /** The id its connection point names; resolved, like every id, by `resolveCdxmlFragmentSourceIds`. */
     attachmentCdxmlId?: string;
+    attachmentBondCdxmlId?: string;
     expanded: boolean;
     depth: number;
   }[];
@@ -5273,7 +5278,8 @@ function expandCdxmlAbbreviationNodes(
     if (!label) warnings.push({ code: "cdxml.abbreviation_label_missing",
       message: `Expanded abbreviation node ${nodeId} has no label text; its source node is retained as compatibility data.` });
     abbreviations.push({ source: atomElement, expanded: true, depth,
-      atomNodes: inner.atomElements, attachmentCdxmlId: attachment });
+      atomNodes: inner.atomElements, attachmentCdxmlId: attachment,
+      attachmentBondCdxmlId: nestedBonds.find(touchesConnectionPoint)?.attributes.id });
     abbreviations.push(...inner.abbreviations);
     // Every expanded wrapper carries its own id, attached or not, so a clash with it is always seen.
     // The attachment may name a nested abbreviation; the chain is followed when ids are resolved.
@@ -5819,18 +5825,30 @@ function importFragment(
   // The expanded graph remains authoritative for every chemistry consumer, including those that
   // take only atoms/bonds. Superatoms identify a labelled subset of that graph, never extra atoms.
   let superatomIndex = 0;
+  const hydrogensOf = expansion.abbreviations.length ? cdxmlAtomHydrogens({ atoms, bonds: normalizedBonds }) : () => undefined;
+  const openedState = (atom: MoleculeAtom) => ({ ...cdxmlAtomNativeState(atom, atomStereochemistry), hydrogens: hydrogensOf(atom) });
   const abbreviationRecords = expansion.abbreviations.map(item => ({
     atomIds: item.atomNodes.flatMap(node => atomIdByNode.get(node) ?? []),
     expanded: item.expanded,
     depth: item.depth,
-    ...(!item.expanded ? { nativeState: cdxmlAtomNativeState(
-      atoms.find(atom => atom.id === atomIdByNode.get(item.atomNodes[0]))!, atomStereochemistry) } : {}),
+    ...(!item.expanded ? { nativeState: openedState(
+      atoms.find(atom => atom.id === atomIdByNode.get(item.atomNodes[0]))!) } : {}),
     // Superatom metadata has no ID. Retain its original array index as the source association,
     // independently of membership (nested groups can contain exactly the same live atoms).
     ...(item.expanded && cdxmlAtomLabelText(item.source) ? { superatomIndex: superatomIndex++ } : {}),
     // The codec tree retains character-data segments between children in source order.
     source: cdxElementFromOrderedTree([{ CDXML: [{ n: item.source.children, ":@": item.source.attributes }] }]).kids[0]
   }));
+  // The bond each source id names, for the references of kept nodes. The bond of a connection point stands for the
+  // one bond that leaves its group, and a hydrogen bond is no such bond. An id that names no single bond is kept empty.
+  const cdxmlAbbreviationBonds = new Map<string, string>();
+  if (expansion.abbreviations.some(item => item.source.attributes.BondOrdering !== undefined)) {
+    const leaving = (ids: readonly string[]) => chemicalBonds(normalizedBonds).filter(bond => ids.includes(bond.fromAtomId) !== ids.includes(bond.toAtomId));
+    for (const [id, named] of [...normalizedBonds.map(bond => [cdxmlIdByBondId.get(bond.id), [bond]] as const),
+      ...expansion.abbreviations.map((item, index) => [item.attachmentBondCdxmlId, leaving(abbreviationRecords[index].atomIds)] as const)]) {
+      if (id) cdxmlAbbreviationBonds.set(id, named.length === 1 && !cdxmlAbbreviationBonds.has(id) ? cdxmlBondKey(named[0]) : "");
+    }
+  }
   const cdxmlAbbreviationAttachmentsByBondId = Object.fromEntries(bonds.flatMap((bond, index) => {
     const attrs = bondElements[index].attributes;
     return attrs.BeginAttach !== undefined || attrs.EndAttach !== undefined
@@ -5918,6 +5936,7 @@ function importFragment(
       warnings: [compatibilityWarning],
       unknown: {
         ...(abbreviationRecords.length ? { cdxmlAbbreviations: abbreviationRecords } : {}),
+        ...(cdxmlAbbreviationBonds.size ? { cdxmlAbbreviationBonds: Object.fromEntries(cdxmlAbbreviationBonds) } : {}),
         ...(Object.keys(cdxmlAbbreviationAttachmentsByBondId).length ? { cdxmlAbbreviationAttachmentsByBondId } : {}),
         ...(context.preserveReactionIds ? {
           cdxmlAtomIdsByAtomId: Object.fromEntries(uniqueSourceIds.map(([sourceId, atomId]) => [atomId, sourceId])),
@@ -5947,6 +5966,19 @@ function refreshImportedCyclicDoubleBondSides(
   });
 }
 
+/** Shift every page position in a retained source element and its content, in points. */
+function shiftRetainedPositions(source: CdxElement, by: Point): void {
+  if (Math.abs(by.x) < 0.00005 && Math.abs(by.y) < 0.00005) return;
+  if (source.attrs.p !== undefined) delete source.attrs.xyz; // The depth of an atom ChemDraft never opened.
+  for (const [name, text] of Object.entries(source.attrs)) {
+    const values = text.trim().split(/\s+/).map(Number);
+    const stride = visibleCoordinateStride(name, values.length);
+    if (!stride || values.length % stride || !values.every(Number.isFinite)) continue;
+    source.attrs[name] = values.map((value, index) => formatNumber(value + ([by.x, by.y][index % stride] ?? 0))).join(" ");
+  }
+  source.kids.forEach(child => shiftRetainedPositions(child, by));
+}
+
 function positionRetainedAtomLabel(source: CdxElement, atom: MoleculeAtom): void {
   const text = source.kids.find(child => child.name === "t");
   if (!text) return;
@@ -5954,17 +5986,8 @@ function positionRetainedAtomLabel(source: CdxElement, atom: MoleculeAtom): void
   // Match cdxmlAtomLabelPoint: the text position read through its justification, else the bounds centre,
   // else the text position itself.
   const anchor = cdxmlLabelAnchorPoint(text.attrs, () => cdxLabelRuns(text), source.attrs);
-  if (!anchor) {
-    if (atom.labelOffset) text.attrs.p = formatPoint(target);
-    return;
-  }
-  const dx = cssPxToCdxml(target.x - anchor.x), dy = cssPxToCdxml(target.y - anchor.y);
-  if (Math.abs(dx) < 0.00005 && Math.abs(dy) < 0.00005) return;
-  for (const key of ["p", "BoundingBox"]) {
-    const values = text.attrs[key]?.trim().split(/\s+/).map(Number);
-    if (!values || values.length !== (key === "p" ? 2 : 4) || values.some(value => !Number.isFinite(value))) continue;
-    text.attrs[key] = values.map((value, index) => formatNumber(value + (index % 2 === 0 ? dx : dy))).join(" ");
-  }
+  if (anchor) shiftRetainedPositions(text, { x: cssPxToCdxml(target.x - anchor.x), y: cssPxToCdxml(target.y - anchor.y) });
+  else if (atom.labelOffset) text.attrs.p = formatPoint(target);
 }
 
 function cdxmlAtomLabelPoint(atomElement: XmlElementView): Point | undefined {
@@ -6659,6 +6682,13 @@ function importChargeSigns(signs: readonly PendingChargeSign[], objects: Documen
       sourceObjectId: element.attributes.id,
       message: `${context.sourceFormat} charge sign ${symbolId} (${element.attributes.SymbolType}, ${sign > 0 ? "+" : "-"}) ${reason}; ` +
         "it is kept as a placeholder and no atom's charge was changed." });
+  }
+  // A mark the file itself drew is part of the atom as it was opened, so it is no edit on export.
+  for (const { molecule, atoms } of molecules.values()) {
+    const records = molecule.compatibility?.unknown.cdxmlAbbreviations;
+    for (const { nativeState, atomIds } of Array.isArray(records) ? records : []) {
+      if (nativeState) nativeState.markCharge = atoms.get(atomIds[0])?.markCharge ?? 0;
+    }
   }
 }
 
@@ -7855,16 +7885,6 @@ function cdxmlBondOrder(
     bondIds: [bond.id]
   });
   return value;
-}
-
-/**
- * A hydrogen bond in CDXML: Order="hydrogen" whatever its Display, or a single bond (no Order, or Order="1")
- * whose Display or Display2 is "DottedHydrogen".
- */
-function cdxmlReadsHydrogenBond(attributes: Record<string, string | undefined>): boolean {
-  if (attributes.Order?.trim().toLowerCase() === "hydrogen") return true;
-  return (attributes.Order === undefined || attributes.Order === "1")
-    && (attributes.Display === "DottedHydrogen" || attributes.Display2 === "DottedHydrogen");
 }
 
 function isCdxmlDativeOrder(order: string | undefined): boolean {

@@ -1,7 +1,7 @@
 import { useHotkeyRecorder } from "@tanstack/react-hotkeys";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  actionShortcutKeys, editShortcut, type ShortcutAction, type ShortcutEdit,
+  actingShortcutOverrides, actionShortcutKeys, editShortcut, type ShortcutAction, type ShortcutEdit,
   type ShortcutOverrides, type ShortcutPlatform
 } from "@chemdraft/shortcut-engine";
 import { capturedShortcut, keyboardShortcutActions } from "./customKeyboardShortcuts";
@@ -34,6 +34,8 @@ export function KeyboardPreferences({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const actions = useMemo(() => keyboardShortcutActions(platform), [platform]);
+  // Shown as they act: a default key that has given way to one of the user's own is not the action's key.
+  const acting = useMemo(() => actingShortcutOverrides(actions, overrides, platform), [actions, overrides, platform]);
   const reportError = (error: unknown) => setMessage(error instanceof Error ? error.message : String(error));
   const commit = (next: ShortcutOverrides) => {
     setConflict(undefined);
@@ -132,7 +134,7 @@ export function KeyboardPreferences({
   }
 
   const visible = actions.flatMap(action => {
-    const keys = actionShortcutKeys(action, overrides);
+    const keys = actionShortcutKeys(action, acting);
     const labels = keys.map(key => action.scope === "commands" ? formatShortcutLabel(key, platform) ?? key : key === " " ? "Space" : key);
     const terms = [action.title, scopeLabels[action.scope], ...keys, ...labels].join(" ").toLowerCase();
     return terms.includes(query.trim().toLowerCase()) ? [{ action, labels }] : [];

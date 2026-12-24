@@ -249,6 +249,27 @@ function v3000BondAtomIds(bond: MoleculeBond, metalAtomIds: ReadonlySet<string>)
   return [bond.fromAtomId, bond.toAtomId];
 }
 
+/** The atoms this file writes as a metal; `symbols` is the atom column, in the order of `atoms`. */
+function writtenMetalAtomIds(atoms: readonly MoleculeAtom[], symbols: readonly string[]): ReadonlySet<string> {
+  return new Set(atoms.filter((_, index) => isMetalSymbol(symbols[index]!)).map(atom => atom.id));
+}
+
+/**
+ * The donor and the acceptor the V3000 writer states for `bond`, a dative bond of `mol`: the two ends
+ * of its bond line, in order. For a caller that has to agree with the file about the direction (the
+ * Dative Bond tool); pass the molecule and the options the export passes.
+ */
+export function v3000DativeBondEnds(
+  mol: Pick<MoleculeObject, "atoms" | "bonds">,
+  bond: MoleculeBond,
+  options: MolfileWriteOptions
+): { donorAtomId: string; acceptorAtomId: string } {
+  const { symbols } = molfileAtomSymbols(mol.atoms, molfileWritableBonds(mol, { format: "V3000" }), "V3000",
+    { ...options, warnings: undefined });
+  const [donorAtomId, acceptorAtomId] = v3000BondAtomIds(bond, writtenMetalAtomIds(mol.atoms, symbols));
+  return { donorAtomId, acceptorAtomId };
+}
+
 /**
  * A dashed display on a non-single bond cannot mean coordination without destroying its chemical
  * order. Keep the order and report the lost display style instead of silently changing chemistry.
@@ -670,14 +691,17 @@ export function moleculeToMolfileV2000(mol: MoleculeObject, options: MolfileWrit
   const hasStereo = writableBonds.some((bond) => [1, 6].includes(bondStereoFlag(bond)));
   const chiralFlag = hasStereo ? 1 : 0;
 
-  const dativeBondCount = writableBonds.filter(isDativeBond).length;
+  const dativeBonds = writableBonds.filter(isDativeBond);
+  const dativeBondCount = dativeBonds.length;
+  // An arrow is drawn solid: it is a dative bond, not a dashed one.
+  const dativeName = dativeBonds.every(bond => bond.display?.dativeArrow === true) ? "dative" : "dative (dashed)";
   warnV2000HydrogenBonds(mol, options);
   warnUnsupportedDashedBondStyles(writableBonds, options);
   warnUnresolvedAromaticBonds(atoms, writableBonds, options);
   // moleculeSmiles already reports this loss; retain the export warning only for MOL callers.
   if (dativeBondCount > 0 && options.messageFormat !== "SMILES") {
     options.warnings?.push(
-      `V2000 has no coordination bond type: ${dativeBondCount} dative (dashed) bond${dativeBondCount === 1 ? "" : "s"} written as plain single. Export V3000 to preserve ${dativeBondCount === 1 ? "it" : "them"}.`
+      `V2000 has no coordination bond type: ${dativeBondCount} ${dativeName} bond${dativeBondCount === 1 ? "" : "s"} written as plain single. Export V3000 to preserve ${dativeBondCount === 1 ? "it" : "them"}.`
     );
   }
 
@@ -803,7 +827,7 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
   ];
 
   const { symbols, rgroups, spelledHydrogens } = molfileAtomSymbols(atoms, bonds, "V3000", options);
-  const metalAtomIds = new Set(atoms.filter((_, index) => isMetalSymbol(symbols[index]!)).map(atom => atom.id));
+  const metalAtomIds = writtenMetalAtomIds(atoms, symbols);
   const literalValences = literalAtomValences(
     atoms, bonds, "V3000", options.warnings, options.kekuleBondOrders,
     spelledHydrogens, options.placeholderAtoms, options.messageFormat, metalAtomIds

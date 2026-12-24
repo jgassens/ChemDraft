@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  actionShortcutKeys, createHoverShortcutRegistry, editShortcut, hoverKeyFromEvent, recordedHoverKeyFromEvent, resolveHoverKey,
+  actingShortcutOverrides, actionShortcutKeys, createHoverShortcutRegistry, editShortcut, hoverKeyFromEvent, recordedHoverKeyFromEvent, resolveHoverKey,
   shiftedHoverKeyAlternate, type ShortcutAction
 } from "./index";
 
@@ -171,5 +171,61 @@ describe("shifted +/= on the hover path", () => {
     expect(recordedHoverKeyFromEvent({ key: "+", code: "Equal", shiftKey: true })).toBe("+");
     expect(recordedHoverKeyFromEvent({ key: "=", code: "Equal" })).toBe("=");
     expect(recordedHoverKeyFromEvent({ key: "a", code: "KeyA", shiftKey: true })).toBe("A");
+  });
+});
+
+// An update adds a default key; the user's preferences already give that key to something else.
+describe.each(["macos", "windows", "linux"] as const)("a saved key against a default key on %s", platform => {
+  const dashed: ShortcutAction = { id: "bond.dashed", scope: "bond", title: "Dashed", defaults: ["d"] };
+  const dative: ShortcutAction = { id: "bond.dative", scope: "bond", title: "Dative", defaults: ["D"] };
+  const hashed: ShortcutAction = { id: "bond.hashed", scope: "bond", title: "Hashed", defaults: ["h", "H"] };
+  const all = [save, tool, bromine, boron, dashed, dative, hashed];
+  const defaults = { d: dashed.id, D: dative.id, h: hashed.id, H: hashed.id };
+  const keysOf = (action: ShortcutAction, overrides: Parameters<typeof actionShortcutKeys>[1]) =>
+    actionShortcutKeys(action, actingShortcutOverrides(all, overrides, platform));
+
+  it("over a bond, the user's key acts and the default command has none", () => {
+    const own = { bond: { [hashed.id]: ["D"] } };
+    const table = createHoverShortcutRegistry(defaults, own.bond);
+    expect([table.get("D"), table.get("d"), table.get("h")]).toEqual([hashed.id, dashed.id, undefined]);
+    expect([keysOf(hashed, own), keysOf(dative, own), keysOf(dashed, own)]).toEqual([["D"], [], ["d"]]);
+    // Only the key that is taken goes: the command keeps its other default.
+    expect(keysOf(hashed, { bond: { [dashed.id]: ["H"] } })).toEqual(["h"]);
+    // The same letter over an atom is another press.
+    expect(keysOf(dative, { atom: { [bromine.id]: ["D"] } })).toEqual(["D"]);
+  });
+
+  it("a key the user gave a window command is not taken over by a default hover key", () => {
+    expect(keysOf(dative, { commands: { [save.id]: ["Shift+D"] } })).toEqual([]);
+    expect(keysOf(dashed, { commands: { [save.id]: ["Shift+D"] } })).toEqual(["d"]);
+    // A window command's own default, saved or not, overlaps the hover keys by design.
+    const typed: ShortcutAction = { id: "tool.arrow", scope: "commands", title: "Arrow", defaults: ["Shift+D"] };
+    for (const overrides of [{}, { commands: { [typed.id]: ["Shift+D"] } }]) {
+      expect(actionShortcutKeys(dative, actingShortcutOverrides([...all, typed], overrides, platform))).toEqual(["D"]);
+    }
+  });
+
+  it("the default comes back when the user's key goes, and the user can give the command a key", () => {
+    const own = { bond: { [hashed.id]: ["D"] } };
+    const cleared = editShortcut(all, own, hashed, { kind: "reset" }, platform);
+    if (cleared.kind !== "updated") throw new Error("Expected reset shortcut");
+    expect(keysOf(dative, cleared.overrides)).toEqual(["D"]);
+    const given = editShortcut(all, own, dative, { kind: "assign", key: "k" }, platform);
+    if (given.kind !== "updated") throw new Error("Expected assigned shortcut");
+    expect(given.overrides).toEqual({ bond: { [hashed.id]: ["D"], [dative.id]: ["k"] } });
+    expect([keysOf(hashed, given.overrides), keysOf(dative, given.overrides)]).toEqual([["D"], ["k"]]);
+  });
+
+  it("the user's own key is no conflict; taking it for the default command is one", () => {
+    const own = { bond: { [hashed.id]: ["D"] } };
+    expect(editShortcut(all, own, hashed, { kind: "assign", key: "D" }, platform)).toEqual({ kind: "updated", overrides: own });
+    expect(editShortcut(all, own, dative, { kind: "assign", key: "D" }, platform)).toEqual({ kind: "conflict", actions: [hashed] });
+  });
+
+  it("two of the user's keys, and two defaults, collide as before", () => {
+    const both = createHoverShortcutRegistry(defaults, { [hashed.id]: ["D"], [dashed.id]: ["D"] });
+    expect([both.get("D"), both.get("d"), both.get("h")]).toEqual([undefined, undefined, undefined]);
+    expect(editShortcut(all, {}, hashed, { kind: "assign", key: "D" }, platform)).toEqual({ kind: "conflict", actions: [dative] });
+    expect(actingShortcutOverrides(all, {}, platform)).toEqual({});
   });
 });

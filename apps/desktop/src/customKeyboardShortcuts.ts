@@ -1,12 +1,14 @@
 import { createEmptyDocument } from "@chemdraft/chem-core";
 import {
-  editShortcut, keyFromCode, normalizeShortcut, parseShortcutDisplay, recordedHoverKeyFromEvent, reservedShortcutReason,
+  actingShortcutOverrides, editShortcut, keyFromCode, normalizeShortcut, parseShortcutDisplay, recordedHoverKeyFromEvent, reservedShortcutReason,
   type ShortcutAction, type ShortcutOverrides, type ShortcutPlatform, type ShortcutScope
 } from "@chemdraft/shortcut-engine";
 import { buildAppMenuModel, flattenAppMenuCommands } from "./appMenu";
 import { allShellCommands, createLayerActions, createQuickActions } from "./commands";
 import { withStandaloneDrawingToolCommands } from "./drawingTools";
-import { DEFAULT_COMMAND_SHORTCUT_OVERRIDES, defaultHoverShortcuts } from "./keybindingScheme";
+import {
+  createHoverShortcutTables, DEFAULT_COMMAND_SHORTCUT_OVERRIDES, defaultHoverShortcuts, type HoverShortcutTables
+} from "./keybindingScheme";
 import { commandPlatformAlternates, createMainWindowShortcutCommands, detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import { getToolsetCommandSpecs } from "./toolsets";
 
@@ -68,6 +70,19 @@ export function keyboardShortcutActions(
     }
   }
   return rows.sort((a, b) => a.title.localeCompare(b.title));
+}
+
+/**
+ * The hover keys the canvas reads, after the user's custom keys. A default hover key gives way to a key
+ * the user gave a window command too (`actingShortcutOverrides`), which only the whole list of actions
+ * can tell; the list is built only for a user who has such keys.
+ */
+export function customHoverShortcutTables(
+  overrides?: ShortcutOverrides,
+  platform: ShortcutPlatform = detectDesktopShortcutPlatform()
+): HoverShortcutTables {
+  return createHoverShortcutTables(Object.keys(overrides?.commands ?? {}).length > 0
+    ? actingShortcutOverrides(keyboardShortcutActions(platform), overrides, platform) : overrides);
 }
 
 /**

@@ -111,10 +111,12 @@ describe("CLI bonds to labels at the default style", () => {
     // #655 b r18 every bond at a label keeps a floor (`atomLabelBondMinimumDrawnLength`), its margins giving way
     // first: in r18 to r26 40% of itself (11.2 of 28; 30% in r17), at which the first S=O (11.11) and the S-N (9.28)
     // were drawn. Since r27 it is 3 pt or 20% (5.6 of 28), which neither reaches: all keep both margins whole again.
+    // Of the N's two bonds the one to the ring leaves to the right, where it ended at the H of the centered "NH"; since
+    // the N stands on its atom with the H above it, that bond ends at the N, and the S-N (9.28 before) at 9.72.
     const floor = atomLabelBondMinimumDrawnLength(28);
     expect(floor).toBeCloseTo(5.6, 9);
     expect(doubleLengths.flat().map((length) => Number(length.toFixed(2)))).toEqual([11.11, 11.11, 11.53, 11.53]);
-    expect(Number(snLengths[0]!.toFixed(2))).toBe(9.28);
+    expect(Number(snLengths[0]!.toFixed(2))).toBe(9.72);
     const plans = new Map(planMoleculeAtomLabels(molecule).map((plan) => [plan.atom.id, plan]));
     const margin = atomLabelBondMarginPx(drawingStyle, drawingStyle);
     for (const bond of [...sulfonyl, sn!]) {
@@ -167,16 +169,18 @@ describe("CLI bonds to labels at the default style", () => {
     // way first. In r18 to r26 it was 40% of the bond (7.68 of 19.2; 30% and 5.76 in r17), and the S-N (3.98 with both
     // margins whole) and the S=O lines (5.26) were drawn at it. Since r27 it is 3 pt or 20%, 4 units here: the S-N is
     // lifted just to it, the S=O lines keep both margins whole (5.25). The C-S and N-C, long enough, are unchanged.
+    // Since the N stands on its atom with its H above it (its bond to the ring had ended at the H of the centered "NH"),
+    // the S-N keeps both margins whole at 4.09, just over the floor, and the N-C is 13.27.
     expect(molecule.style.atomLabelBondClearancePx).toBe(Acs1996StylePreset.drawing.bondMarginWidthPx);
     const floor = atomLabelBondMinimumDrawnLength(Acs1996StylePreset.drawing.bondLengthPx);
     expect(floor).toBeCloseTo(4, 9);
     const sulfonyl = shortest["S-O"] ?? shortest["O-S"]!;
     const sulfurNitrogen = shortest["S-N"] ?? shortest["N-S"]!;
     expect(sulfonyl).toBeCloseTo(5.25, 2);
-    expect(sulfurNitrogen).toBeCloseTo(floor, 2);
+    expect(sulfurNitrogen).toBeCloseTo(4.09, 2);
     expect(sulfurNitrogen).toBeGreaterThan(atomLabelBondMinimumVisibleLength(Acs1996StylePreset.drawing.bondLengthPx));
     expect(shortest["C-S"] ?? shortest["S-C"]!).toBeGreaterThanOrEqual(11.83);
-    expect(shortest["N-C"] ?? shortest["C-N"]!).toBeGreaterThanOrEqual(8.45);
+    expect(shortest["N-C"] ?? shortest["C-N"]!).toBeGreaterThanOrEqual(13.26);
 
     // Every line end at a label keeps the margin from each of its clip shapes, sampled along the shape.
     const plans = planMoleculeAtomLabels(molecule);

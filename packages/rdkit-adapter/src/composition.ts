@@ -54,6 +54,12 @@ export interface RdkitJson {
   molecules: RdkitMoleculeJson[];
 }
 
+/** Each atom with the file-level defaults filled in. */
+export function rdkitAtoms(json: RdkitJson): (RdkitAtomJson & Required<Omit<RdkitAtomJson, "stereo">>)[] {
+  return (json.molecules[0]?.atoms ?? []).map((atom) =>
+    ({ z: 6, impHs: 0, chg: 0, nRad: 0, isotope: 0, ...json.defaults?.atom, ...atom }));
+}
+
 /** Read the engine's query/unspecified-order evidence before computing chemical properties. */
 export function rdkitHasIndeterminateBonds(json: RdkitJson): boolean {
   return json.molecules.some(molecule =>
@@ -209,7 +215,24 @@ export function connectedComponents(atomCount: number, bonds: readonly RdkitBond
   return [...groups.values()].sort((a, b) => a[0]! - b[0]!);
 }
 
+/** Left-out bonds as connections, for `connectedComponents`. */
+export function joinedBy(leftOut: LeftOutBonds): RdkitBondJson[] {
+  return leftOut.ends.map((atoms) => ({ atoms }));
+}
+
 // --- the derivation ---------------------------------------------------------------------------
+
+/** Bonds of the drawing that the parsed structure does not hold (see ./dativeBonds). */
+export interface LeftOutBonds {
+  /** Parsed atom indices of each bond, donor first. */
+  ends: readonly [number, number][];
+  /** Each parsed atom's index in the drawing, when the parsed structure is only a part of it. */
+  drawnAtoms?: readonly number[];
+  /** Hydrogen atoms that an ordinary reading of the input folds into their neighbors. */
+  unfoldedHydrogens?: readonly number[];
+}
+
+export const NO_BONDS_LEFT_OUT: LeftOutBonds = { ends: [] };
 
 export interface DerivedComposition {
   formula: string;
@@ -217,7 +240,8 @@ export interface DerivedComposition {
   elements: ElementCount[];
   components: CompositionComponent[];
   hasExplicitIsotopes: boolean;
-  radicalElectronCount: number;
+  /** Null when a dative bond was left out and no atom away from it has an unpaired electron: the donated pair decides its ends'. */
+  radicalElectronCount: number | null;
   /** Distinct element symbols present, for the method-contract element-coverage check. */
   presentElements: string[];
   /** Heavy atoms plus explicit hydrogens — RDKit's atom count, not a recount. */
@@ -235,25 +259,17 @@ export interface DerivedComposition {
  * Implicit hydrogens are always protium — an isotope label requires an explicit atom to hang on — so
  * they never inherit their heavy atom's label. That is why the isotope is read per atom rather than
  * applied to the element's whole tally.
+ *
+ * `leftOut` bonds still join their atoms: components and the bond count describe the drawing.
  */
-export function compositionFromRdkitJson(json: RdkitJson): DerivedComposition {
+export function compositionFromRdkitJson(json: RdkitJson, leftOut: LeftOutBonds = NO_BONDS_LEFT_OUT): DerivedComposition {
   const molecule = json.molecules[0];
   if (!molecule) throw new Error("RDKit JSON carried no molecule.");
 
-  const defaults = json.defaults?.atom ?? {};
-  const defaultZ = defaults.z ?? 6;
-  const defaultImpHs = defaults.impHs ?? 0;
-  const defaultCharge = defaults.chg ?? 0;
-  const defaultRadicals = defaults.nRad ?? 0;
-  const defaultIsotope = defaults.isotope ?? 0;
-
-  const atoms = molecule.atoms.map((atom) => ({
-    z: atom.z ?? defaultZ,
-    impHs: atom.impHs ?? defaultImpHs,
-    chg: atom.chg ?? defaultCharge,
-    nRad: atom.nRad ?? defaultRadicals,
-    isotope: atom.isotope ?? defaultIsotope
-  }));
+  const atoms = rdkitAtoms(json);
+  // The donated pair decides which of a bond's two atoms keep an unpaired electron (a carbene's pair is the bond, not two
+  // electrons), so only the other atoms' are counted, and those are the ordinary reading's.
+  const bondEnds = new Set(leftOut.ends.flat());
 
   const wholeTallies = new Map<string, ElementCount>();
   let formalCharge = 0;
@@ -261,7 +277,7 @@ export function compositionFromRdkitJson(json: RdkitJson): DerivedComposition {
   let hasExplicitIsotopes = false;
   const presentElements = new Set<string>();
 
-  for (const atom of atoms) {
+  for (const [index, atom] of atoms.entries()) {
     const symbol = elementSymbol(atom.z);
     presentElements.add(symbol);
     addTally(wholeTallies, symbol, atom.isotope || undefined, 1);
@@ -271,16 +287,17 @@ export function compositionFromRdkitJson(json: RdkitJson): DerivedComposition {
       presentElements.add("H");
     }
     formalCharge += atom.chg;
-    radicalElectronCount += atom.nRad;
+    if (!bondEnds.has(index)) radicalElectronCount += atom.nRad;
   }
 
-  const groups = connectedComponents(atoms.length, molecule.bonds ?? []);
+  const groups = connectedComponents(atoms.length, [...(molecule.bonds ?? []), ...joinedBy(leftOut)]);
 
   // Identical components collapse into a multiplicity, so `N.N.Cl[Pt]Cl` reads as "2 × H3N" rather
   // than repeating a row. `sourceAtomIndices` then spans every copy — the highlight covers both
   // ammines, which is what a user clicking that row means.
   const byIdentity = new Map<string, CompositionComponent>();
   for (const group of groups) {
+    const sourceAtomIndices = group.map((index) => leftOut.drawnAtoms?.[index] ?? index);
     const tallies = new Map<string, ElementCount>();
     let charge = 0;
     for (const index of group) {
@@ -296,7 +313,7 @@ export function compositionFromRdkitJson(json: RdkitJson): DerivedComposition {
     const existing = byIdentity.get(identity);
     if (existing) {
       existing.multiplicity += 1;
-      existing.sourceAtomIndices = [...existing.sourceAtomIndices, ...group].sort((a, b) => a - b);
+      existing.sourceAtomIndices = [...existing.sourceAtomIndices, ...sourceAtomIndices].sort((a, b) => a - b);
       continue;
     }
     byIdentity.set(identity, {
@@ -304,7 +321,7 @@ export function compositionFromRdkitJson(json: RdkitJson): DerivedComposition {
       charge,
       multiplicity: 1,
       elements,
-      sourceAtomIndices: [...group]
+      sourceAtomIndices
     });
   }
 
@@ -316,9 +333,9 @@ export function compositionFromRdkitJson(json: RdkitJson): DerivedComposition {
     elements,
     components: [...byIdentity.values()],
     hasExplicitIsotopes,
-    radicalElectronCount,
+    radicalElectronCount: leftOut.ends.length > 0 && radicalElectronCount === 0 ? null : radicalElectronCount,
     presentElements: [...presentElements].sort(),
     atomCount: atoms.length,
-    bondCount: molecule.bonds?.length ?? 0
+    bondCount: (molecule.bonds?.length ?? 0) + leftOut.ends.length
   };
 }

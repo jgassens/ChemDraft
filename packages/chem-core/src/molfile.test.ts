@@ -1257,3 +1257,36 @@ describe("a stated hydrogen count rides the literal label's explicit valence", (
     }
   });
 });
+
+describe("the V2000 message about dative bonds names the kind", () => {
+  const donor = (arrow: boolean | undefined) => molecule(
+    [{ id: "n", element: "N", x: 0, y: 0 }, { id: "zn", element: "Zn", x: 1.5, y: 0 }],
+    [{ id: "x", from: "n", to: "zn", style: "dashed" }]
+  );
+  const withArrows = (object: MoleculeObject, arrowIds: string[]): MoleculeObject => ({
+    ...object, bonds: object.bonds.map(bond => arrowIds.includes(bond.id)
+      ? { ...bond, display: { ...bond.display, dativeArrow: true as const } } : bond)
+  });
+  const message = (object: MoleculeObject) => moleculeToMolfileV2000(object, { kekuleBondOrders: new Map() }).warnings;
+
+  it("calls an arrow a dative bond, not a dashed one", () => {
+    expect(message(withArrows(donor(true), ["x"]))).toEqual([
+      "V2000 has no coordination bond type: 1 dative bond written as plain single. Export V3000 to preserve it."
+    ]);
+  });
+
+  it("keeps the old text for a dashed dative bond, and for arrows and dashed bonds together", () => {
+    const old = "V2000 has no coordination bond type: 1 dative (dashed) bond written as plain single. Export V3000 to preserve it.";
+    expect(message(donor(undefined))).toEqual([old]);
+    const two = molecule(
+      [{ id: "n", element: "N", x: 0, y: 0 }, { id: "zn", element: "Zn", x: 1.5, y: 0 }, { id: "o", element: "O", x: 3, y: 0 }],
+      [{ id: "x", from: "n", to: "zn", style: "dashed" }, { id: "y", from: "o", to: "zn", style: "dashed" }]
+    );
+    expect(message(withArrows(two, ["x"]))).toEqual([
+      "V2000 has no coordination bond type: 2 dative (dashed) bonds written as plain single. Export V3000 to preserve them."
+    ]);
+    expect(message(withArrows(two, ["x", "y"]))).toEqual([
+      "V2000 has no coordination bond type: 2 dative bonds written as plain single. Export V3000 to preserve them."
+    ]);
+  });
+});
