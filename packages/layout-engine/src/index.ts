@@ -5411,6 +5411,42 @@ class MoleculeInkObstacles {
       const point = transformPointForObject(object, atom);
       this.atomPoints.set(atom.id, point);
       this.atomById.set(atom.id, atom);
+    }
+    let widestPad = 0;
+    this.bondPads = object.bonds.map(bond => {
+      const a = this.atomPoints.get(bond.fromAtomId), b = this.atomPoints.get(bond.toAtomId);
+      if (!a || !b) return undefined;
+      // The farthest a bond's ink reaches off its path (`nativeBondFootprintPx` is its whole width).
+      const pad = nativeBondFootprintPx(bond, nativeMoleculeBondDrawingStyle(object, bond.id, this.style)) + this.style.bondLengthPx;
+      widestPad = Math.max(widestPad, pad);
+      return pad;
+    });
+    // Labels are read within `labelReach` of their atom, bonds within their pad of their path.
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, finite = Number.isFinite(widestPad);
+    for (const point of this.atomPoints.values()) {
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) finite = false;
+      left = Math.min(left, point.x); right = Math.max(right, point.x);
+      top = Math.min(top, point.y); bottom = Math.max(bottom, point.y);
+    }
+    if (finite && this.atomPoints.size) {
+      const pad = Math.max(widestPad, this.labelReach);
+      this.reachBox = { left: left - pad, top: top - pad, right: right + pad, bottom: bottom + pad };
+    }
+  }
+
+  /** Each bond's pad (`undefined` for a bond with an end missing), read once at construction for the reach box and the grid. */
+  private readonly bondPads: (number | undefined)[];
+  private gridBuilt = false;
+
+  /**
+   * Grids the atoms and bonds by page position, on the first query that reads a cell: a molecule only asked
+   * whether anything of it can reach a place (`mayReach`) never pays for the grid.
+   */
+  private buildGrid(): void {
+    if (this.gridBuilt) return;
+    this.gridBuilt = true;
+    for (const atom of this.object.atoms) {
+      const point = this.atomPoints.get(atom.id)!;
       const key = this.cellKey(point.x, point.y);
       if (key === undefined) {
         this.ungriddedAtoms.push(atom.id);
@@ -5420,13 +5456,10 @@ class MoleculeInkObstacles {
       if (list) list.push(atom.id);
       else this.atomCells.set(key, [atom.id]);
     }
-    let widestPad = 0;
-    object.bonds.forEach((bond, index) => {
-      const a = this.atomPoints.get(bond.fromAtomId), b = this.atomPoints.get(bond.toAtomId);
-      if (!a || !b) return;
-      // The farthest a bond's ink reaches off its path (`nativeBondFootprintPx` is its whole width).
-      const pad = nativeBondFootprintPx(bond, nativeMoleculeBondDrawingStyle(object, bond.id, this.style)) + this.style.bondLengthPx;
-      widestPad = Math.max(widestPad, pad);
+    this.object.bonds.forEach((bond, index) => {
+      const pad = this.bondPads[index];
+      if (pad === undefined) return;
+      const a = this.atomPoints.get(bond.fromAtomId)!, b = this.atomPoints.get(bond.toAtomId)!;
       const cells = electronMarkGridCellRange(
         { left: Math.min(a.x, b.x) - pad, top: Math.min(a.y, b.y) - pad, right: Math.max(a.x, b.x) + pad, bottom: Math.max(a.y, b.y) + pad },
         this.cellSize, 256);
@@ -5442,17 +5475,6 @@ class MoleculeInkObstacles {
         else this.bondCells.set(key, [index]);
       }
     });
-    // Labels are read within `labelReach` of their atom, bonds within their pad of their path.
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, finite = Number.isFinite(widestPad);
-    for (const point of this.atomPoints.values()) {
-      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) finite = false;
-      left = Math.min(left, point.x); right = Math.max(right, point.x);
-      top = Math.min(top, point.y); bottom = Math.max(bottom, point.y);
-    }
-    if (finite && this.atomPoints.size) {
-      const pad = Math.max(widestPad, this.labelReach);
-      this.reachBox = { left: left - pad, top: top - pad, right: right + pad, bottom: bottom + pad };
-    }
   }
 
   /** Whether anything of the molecule (atom, bond ink, label) can lie within `radius` of `center`: false only when provably not. */
@@ -5543,7 +5565,7 @@ class MoleculeInkObstacles {
    */
   labelGlyphsNear(center: LayoutPoint, radius: number): { meets: (at: LayoutPoint, reach: number) => boolean } {
     const shapes = !Number.isFinite(center.x) || !Number.isFinite(center.y) || !this.mayReach(center, radius) ? []
-      : this.atomsNear(center, radius + this.labelReach).flatMap(({ id }) => this.glyphsOf(id));
+      : this.labelAtomIdsNear(center, radius).flatMap(id => this.glyphsOf(id));
     const object = this.object;
     return { meets: (at, reach) => {
       if (!shapes.length || !Number.isFinite(at.x) || !Number.isFinite(at.y)) return false;
@@ -5611,6 +5633,7 @@ class MoleculeInkObstacles {
 
   /** The drawn parts of every bond whose padded path passes near `center`. */
   bondsNear(center: LayoutPoint, radius: number): DrawnBondInk[] {
+    this.buildGrid();
     const keys = this.cellsNear(center, radius);
     if (!keys) return this.object.bonds.flatMap((_, index) => this.partsOf(index));
     const indices = new Set(this.ungriddedBonds);
@@ -5620,6 +5643,7 @@ class MoleculeInkObstacles {
 
   /** The atoms near `center` (within `radius` and a cell, and every atom that cannot be gridded), with their page points. */
   atomsNear(center: LayoutPoint, radius: number): { id: string; point: LayoutPoint }[] {
+    this.buildGrid();
     const keys = this.cellsNear(center, radius);
     const ids = keys ? [...keys.flatMap(key => this.atomCells.get(key) ?? []), ...this.ungriddedAtoms]
       : [...this.atomPoints.keys()];
@@ -5628,7 +5652,20 @@ class MoleculeInkObstacles {
 
   /** The label boxes of atoms near enough `center` for their label to reach it. */
   labelsNear(center: LayoutPoint, radius: number): { atomId: string; box: LayoutBounds }[] {
-    return this.atomsNear(center, radius + this.labelReach).flatMap(({ id }) => this.labelsOf(id).map(box => ({ atomId: id, box })));
+    return this.labelAtomIdsNear(center, radius).flatMap(id => this.labelsOf(id).map(box => ({ atomId: id, box })));
+  }
+
+  /**
+   * The atoms whose labels can lie within `radius` of `center` (`atomsNear` at `radius` and a label's reach), for the
+   * label queries, which test each label's own ink. A molecule with fewer atoms than the cells the search box
+   * covers (a ring, a chain: the label reach is several bond lengths) is read whole, rather than walking its cells.
+   */
+  private labelAtomIdsNear(center: LayoutPoint, radius: number): string[] {
+    const reach = radius + this.labelReach;
+    const cells = electronMarkGridCellRange(
+      { left: center.x - reach, top: center.y - reach, right: center.x + reach, bottom: center.y + reach }, this.cellSize, 4096);
+    if (!cells || (cells.high.x - cells.low.x + 1) * (cells.high.y - cells.low.y + 1) > this.atomPoints.size) return [...this.atomPoints.keys()];
+    return this.atomsNear(center, reach).map(({ id }) => id);
   }
 
   /**
@@ -17107,99 +17144,184 @@ export function electronMarksKeptOffRelabelledAtom(input: {
   pageWidth: number;
   pageHeight: number;
 }): Map<string, ElectronMarkRelabelPlacement> {
-  const { before, after, atomId, pageWidth, pageHeight } = input;
+  const { before, after, atomId, marks, objects, pageWidth, pageHeight } = input;
+  return electronMarksKeptOffLetters({ groups: [{ before, after, atomId, marks }], objects, pageWidth, pageHeight,
+    maxCorrected: ELECTRON_MARK_RELABEL_MAX_CORRECTED });
+}
+
+/**
+ * One atom's marks for `electronMarksKeptOffLetters`: the molecule before and after the edit, the atom
+ * (the same id in both), its marks as they stand after the edit, and, where the edit moved them, as
+ * they stood before it.
+ */
+export interface ElectronMarkLetterGroup {
+  before: MoleculeObject;
+  after: MoleculeObject;
+  atomId: string;
+  /** The atom's marks as stored on the page after the edit. */
+  marks: readonly ElectronMarkObject[];
+  /** Each mark as it stood before the edit; a mark not listed here stood where it stands now (a relabel moves no atom). */
+  marksBefore?: ReadonlyMap<string, ElectronMarkObject>;
+}
+
+/**
+ * `electronMarksKeptOffRelabelledAtom` for any edit, for the marks of several atoms and molecules at
+ * once: `groups` hold each atom's marks where the edit left them and where they stood before it. A mark
+ * moves only when its ink was clear of `before`'s letters (the glyph ink of the atom labels) at its place
+ * before the edit and meets `after`'s at its place now. It then turns about its atom, at the same
+ * distance, to the nearest clear spot (see `electronMarksKeptOffRelabelledAtom` for what clear and
+ * nearest mean). One pass reads the page for all groups; at most `maxCorrected` marks are corrected, and at
+ * most `maxExamined` marks (of at most `maxExaminedMolecules` molecules) read for letters, per call, the first
+ * ones in group order, and the rest stay where they are. Where no spot is clear, a mark stays where it is.
+ * Positions only.
+ */
+export function electronMarksKeptOffLetters(input: {
+  groups: readonly ElectronMarkLetterGroup[];
+  /** The page's objects after the edit: the other molecules and marks. */
+  objects: readonly DocumentObject[];
+  pageWidth: number;
+  pageHeight: number;
+  maxCorrected: number;
+  /** At most this many marks are read for letters at all, the first ones in group order (default: every mark). */
+  maxExamined?: number;
+  /**
+   * At most this many molecules have any mark read (default: every molecule). Reading a molecule's letters plans
+   * its labels, which costs far more than reading one more mark of a molecule already planned.
+   */
+  maxExaminedMolecules?: number;
+}): Map<string, ElectronMarkRelabelPlacement> {
+  const { pageWidth, pageHeight } = input;
   const placements = new Map<string, ElectronMarkRelabelPlacement>();
   const onLabel = (molecule: MoleculeObject, mark: ElectronMarkObject) =>
     moleculeInkObstacles(molecule).labelGlyphInkMeets(electronMarkCenter(mark), electronMarkInkRadius(mark));
-  // At most ELECTRON_MARK_RELABEL_MAX_CORRECTED marks are corrected; any beyond stay exactly where they are.
-  const blocked: ElectronMarkObject[] = [];
-  for (const mark of input.marks) {
-    if (blocked.length >= ELECTRON_MARK_RELABEL_MAX_CORRECTED) break;
-    if (onLabel(after, mark) && !onLabel(before, mark)) blocked.push(mark);
+  // At most `maxCorrected` marks are corrected; any beyond stay exactly where they are.
+  const pending: { group: ElectronMarkLetterGroup; blocked: ElectronMarkObject[]; origin: LayoutPoint; near: number }[] = [];
+  let blockedCount = 0, examined = 0;
+  const maxExamined = input.maxExamined ?? Infinity, maxMolecules = input.maxExaminedMolecules ?? Infinity;
+  const examinedMolecules = new Set<string>();
+  for (const group of input.groups) {
+    const blocked: ElectronMarkObject[] = [];
+    if (!examinedMolecules.has(group.after.id) && examinedMolecules.size >= maxMolecules) continue;
+    for (const mark of group.marks) {
+      if (blockedCount >= input.maxCorrected || examined >= maxExamined) break;
+      examined++;
+      examinedMolecules.add(group.after.id);
+      if (onLabel(group.after, mark) && !onLabel(group.before, group.marksBefore?.get(mark.id) ?? mark)) { blocked.push(mark); blockedCount++; }
+    }
+    if (!blocked.length) continue;
+    const atom = group.after.atoms.find(candidate => candidate.id === group.atomId);
+    if (!atom) continue;
+    const origin = transformPointForObject(group.after, atom);
+    if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) continue;
+    // How far from the atom any candidate's frame or ink can reach: what lies beyond is never read.
+    const reachOf = (mark: ElectronMarkObject) => {
+      const half = electronMarkFrameHalfExtents(mark);
+      return distance(electronMarkCenter(mark), origin) + Math.max(electronMarkInkRadius(mark), Math.hypot(half.halfWidth, half.halfHeight));
+    };
+    pending.push({ group, blocked, origin, near: maxOver(blocked, reachOf) + electronMarkInkClearancePx });
   }
-  if (!blocked.length) return placements;
-  const atom = after.atoms.find(candidate => candidate.id === atomId);
-  if (!atom) return placements;
-  const origin = transformPointForObject(after, atom);
-  if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return placements;
-  const associationRadius = electronMarkAssociationRadiusPx(after), placementReach = electronMarkPlacementReachPx(after);
-  // How far from the atom any candidate's frame or ink can reach: what lies beyond is never read.
-  const reachOf = (mark: ElectronMarkObject) => {
-    const half = electronMarkFrameHalfExtents(mark);
-    return distance(electronMarkCenter(mark), origin) + Math.max(electronMarkInkRadius(mark), Math.hypot(half.halfWidth, half.halfHeight));
-  };
-  const near = maxOver(blocked, reachOf) + electronMarkInkClearancePx;
-  // One pass over the page: the other molecules that can reach a candidate, and every other mark's frame
-  // that can meet one (a frame's half diagonal at most, beyond `near`).
-  const blockedIds = new Set(blocked.map(mark => mark.id));
-  const others: MoleculeInkObstacles[] = [];
+  if (!pending.length) return placements;
+  // One pass over the page: for each group the other molecules that can reach a candidate, and every
+  // other mark's frame that can meet one (a frame's half diagonal at most, beyond `near`).
+  const blockedIds = new Set(pending.flatMap(({ blocked }) => blocked.map(mark => mark.id)));
+  const othersOfGroup: MoleculeInkObstacles[][] = pending.map(() => []);
   const frames = new Map<string, { x: number; y: number; halfWidth: number; halfHeight: number }>();
   for (const object of input.objects) {
     if (object.type === "molecule") {
-      if (object.id === after.id) continue;
-      const obstacles = moleculeInkObstacles(object);
-      if (obstacles.mayReach(origin, near)) others.push(obstacles);
+      let obstacles: MoleculeInkObstacles | undefined;
+      pending.forEach(({ group, origin, near }, index) => {
+        if (object.id === group.after.id) return;
+        obstacles ??= moleculeInkObstacles(object);
+        if (obstacles.mayReach(origin, near)) othersOfGroup[index]!.push(obstacles);
+      });
     } else if (object.type === "electron-mark" && !frames.has(object.id)) {
       const center = electronMarkCenter(object), half = electronMarkFrameHalfExtents(object);
-      if (blockedIds.has(object.id) || distance(center, origin) <= near + Math.hypot(half.halfWidth, half.halfHeight)) {
+      const diagonal = Math.hypot(half.halfWidth, half.halfHeight);
+      if (blockedIds.has(object.id) || pending.some(({ origin, near }) => distance(center, origin) <= near + diagonal)) {
         frames.set(object.id, { ...center, ...half });
       }
     }
   }
-  const own = moleculeInkObstacles(after);
   const step = Math.PI / 72;
-  // Whether a spot's ink meets this molecule or another: fixed for the whole call, so read once per
-  // place and reach (many marks of one shape try the same spots).
-  const moleculeHits = new Map<string, boolean>();
-  const meetsMolecules = (at: LayoutPoint, reach: number) => {
-    const key = `${at.x},${at.y},${reach}`;
-    let hit = moleculeHits.get(key);
-    if (hit === undefined) {
-      hit = electronMarkInkMeetsMolecule(own, at, reach)
-        || others.some(other => other.mayReach(at, reach + electronMarkInkClearancePx) && electronMarkInkMeetsMolecule(other, at, reach));
-      moleculeHits.set(key, hit);
+  pending.forEach(({ group, blocked, origin }, groupIndex) => {
+    const { after } = group;
+    const associationRadius = electronMarkAssociationRadiusPx(after), placementReach = electronMarkPlacementReachPx(after);
+    const others = othersOfGroup[groupIndex]!;
+    const own = moleculeInkObstacles(after);
+    // Whether a spot's ink meets this molecule or another: fixed for the whole call, so read once per
+    // place and reach (many marks of one shape try the same spots).
+    const moleculeHits = new Map<string, boolean>();
+    // Every spot a mark tries lies on one circle about the atom (the marks of one atom share its centre): the
+    // drawing of this molecule and of the others near those circles is gathered once per atom, not once per spot.
+    let nearOwn: MarkInkObstacleSnapshot | undefined;
+    let nearOthers: (MoleculeInkObstacles | MarkInkObstacleSnapshot)[] = others;
+    const around = maxOver(blocked, mark => {
+      const half = electronMarkFrameHalfExtents(mark);
+      return distance(electronMarkCenter(mark), origin) + Math.hypot(half.halfWidth, half.halfHeight) + electronMarkInkRadius(mark) + electronMarkInkClearancePx + 1;
+    });
+    if (Number.isFinite(around)) {
+      nearOwn = own.near(origin, around);
+      nearOthers = others.filter(other => other.mayReach(origin, around)).map(other => other.near(origin, around));
     }
-    return hit;
-  };
-  for (const mark of blocked) {
-    // Per-mark memo: bounded by one mark's candidate spots, never the whole page's marks.
-    moleculeHits.clear();
-    const start = electronMarkCenter(mark), reach = electronMarkInkRadius(mark);
-    const radius = distance(start, origin);
-    if (!(radius > 0)) continue;
-    const startAngle = Math.atan2(start.y - origin.y, start.x - origin.x);
-    // A charge or radical dot stays associated: no farther out than the reach, or than it was, within the radius.
-    const limit = mark.markKind === "lone-pair" ? Infinity
-      : Math.min(associationRadius, Math.max(radius, placementReach)) + electronMarkReachRoundingPx;
-    let found: ElectronMarkRelabelPlacement | undefined;
-    for (let index = 1; index <= 72 && !found; index++) {
-      for (const side of [1, -1]) {
-        const turn = side * index * step;
-        const rotation = mark.markKind === "lone-pair" ? ((mark.rotation + turn * 180 / Math.PI) % 360 + 360) % 360 : mark.rotation;
-        const shape = { ...mark, rotation };
-        const stored = electronMarkFrameOnPage({ x: origin.x + Math.cos(startAngle + turn) * radius, y: origin.y + Math.sin(startAngle + turn) * radius },
-          pageWidth, pageHeight, mark);
-        const at = stored.center;
-        if (!(distance(at, origin) <= limit)) continue;
-        if (meetsMolecules(at, reach)) continue;
-        const half = electronMarkFrameHalfExtents(shape);
-        let covers = false;
-        for (const [id, frame] of frames) {
-          if (id === mark.id) continue;
-          if (Math.abs(at.x - frame.x) < half.halfWidth + frame.halfWidth && Math.abs(at.y - frame.y) < half.halfHeight + frame.halfHeight) {
-            covers = true;
-            break;
-          }
-        }
-        if (covers) continue;
-        found = { x: stored.x, y: stored.y, rotation };
-        frames.set(mark.id, { ...at, ...half });
-        break;
+    const meetsMolecules = (at: LayoutPoint, reach: number) => {
+      const key = `${at.x},${at.y},${reach}`;
+      let hit = moleculeHits.get(key);
+      if (hit === undefined) {
+        hit = electronMarkInkMeetsMolecule(nearOwn ?? own, at, reach)
+          || nearOthers.some(other => (other instanceof MoleculeInkObstacles ? other.mayReach(at, reach + electronMarkInkClearancePx) : true)
+            && electronMarkInkMeetsMolecule(other, at, reach));
+        moleculeHits.set(key, hit);
       }
+      return hit;
+    };
+    for (const mark of blocked) {
+      // Per-mark memo: bounded by one mark's candidate spots, never the whole page's marks.
+      moleculeHits.clear();
+      const start = electronMarkCenter(mark), reach = electronMarkInkRadius(mark);
+      const radius = distance(start, origin);
+      if (!(radius > 0)) continue;
+      const startAngle = Math.atan2(start.y - origin.y, start.x - origin.x);
+      // A charge or radical dot stays associated: no farther out than the reach, or than it was, within the radius.
+      const limit = mark.markKind === "lone-pair" ? Infinity
+        : Math.min(associationRadius, Math.max(radius, placementReach)) + electronMarkReachRoundingPx;
+      let found: ElectronMarkRelabelPlacement | undefined;
+      for (let index = 1; index <= 72 && !found; index++) {
+        for (const side of [1, -1]) {
+          const turn = side * index * step;
+          const rotation = mark.markKind === "lone-pair" ? ((mark.rotation + turn * 180 / Math.PI) % 360 + 360) % 360 : mark.rotation;
+          const shape = { ...mark, rotation };
+          const stored = electronMarkFrameOnPage({ x: origin.x + Math.cos(startAngle + turn) * radius, y: origin.y + Math.sin(startAngle + turn) * radius },
+            pageWidth, pageHeight, mark);
+          const at = stored.center;
+          if (!(distance(at, origin) <= limit)) continue;
+          if (meetsMolecules(at, reach)) continue;
+          const half = electronMarkFrameHalfExtents(shape);
+          let covers = false;
+          for (const [id, frame] of frames) {
+            if (id === mark.id) continue;
+            if (Math.abs(at.x - frame.x) < half.halfWidth + frame.halfWidth && Math.abs(at.y - frame.y) < half.halfHeight + frame.halfHeight) {
+              covers = true;
+              break;
+            }
+          }
+          if (covers) continue;
+          found = { x: stored.x, y: stored.y, rotation };
+          frames.set(mark.id, { ...at, ...half });
+          break;
+        }
+      }
+      if (found) placements.set(mark.id, found);
     }
-    if (found) placements.set(mark.id, found);
-  }
+  });
   return placements;
+}
+
+/**
+ * Whether a mark's drawn ink comes nearer than the clearance to the glyph ink of any of `molecule`'s atom
+ * labels (the letters, digits and signs it writes), as `electronMarksKeptOffLetters` reads it.
+ */
+export function electronMarkMeetsLabelInk(molecule: MoleculeObject, mark: ElectronMarkObject): boolean {
+  return moleculeInkObstacles(molecule).labelGlyphInkMeets(electronMarkCenter(mark), electronMarkInkRadius(mark));
 }
 
 /**

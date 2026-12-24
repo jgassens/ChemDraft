@@ -49,6 +49,7 @@ import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { farFromEveryAtom, nearBenzeneAtom, staleAnchorDrawing } from "./testSupport/staleAnchorDrawing";
 import { PRESERVE_CHEMISTRY, policyChemistryRefusals, preserveChemistry } from "./commitChemistryGuard";
 import { relayoutMolfile2D } from "@chemdraft/ocl-adapter";
+import { expectMarkGaveWayToLetter } from "./testSupport/markGivesWay";
 import {
   electronMarkDrawing, storedMarkView, type ElectronMarkAngle
 } from "../../../packages/document-workflow-core/test/electronMarkContractFixtures";
@@ -200,7 +201,7 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     expect(status()).toBe("Z rotation entry");
   });
 
-  it.each(markCases)("rotates the %s mark rigidly with its atom, keeps the chemistry, and undoes in one step", async (_name, spec) => {
+  it.each(markCases)("rotates the %s mark rigidly with its atom, keeps the chemistry, and undoes in one step", async (name, spec) => {
     const { document, moleculeId, markId } = markedDrawing(spec);
     await mount(document);
     const before = snapshot();
@@ -231,10 +232,18 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     };
     const o0 = offset(moleculeBefore, markBefore), o1 = offset(moleculeAfter, markAfter);
     expect(Math.hypot(o0.x, o0.y)).toBeGreaterThan(1);
-    expect(o1.x).toBeCloseTo(o0.x * Math.cos(turn) - o0.y * Math.sin(turn), 4);
-    expect(o1.y).toBeCloseTo(o0.x * Math.sin(turn) + o0.y * Math.cos(turn), 4);
-    // The mark's own angle (a lone pair's orientation) turns with it; its size is unchanged.
-    expect(((markAfter.rotation - markBefore.rotation - 90) % 360 + 540) % 360 - 180).toBeCloseTo(0, 4);
+    const rigid = { x: o0.x * Math.cos(turn) - o0.y * Math.sin(turn), y: o0.x * Math.sin(turn) + o0.y * Math.cos(turn) };
+    // Owner decision 2026-12-23 (amends 2026-11-21): a mark gives way only where a letter would land on it.
+    // The quarter turn puts the N+ sign's rigid place on the 2 of the NH2 that N now writes east of it, so it
+    // turns off that place at the same distance; the radical dot and the lone pair stay exactly rigid.
+    if (name === "charge") {
+      expectMarkGaveWayToLetter(moleculeAfter, markAfter, atomId, rigid);
+    } else {
+      expect(o1.x).toBeCloseTo(rigid.x, 4);
+      expect(o1.y).toBeCloseTo(rigid.y, 4);
+      // The mark's own angle (a lone pair's orientation) turns with it.
+      expect(((markAfter.rotation - markBefore.rotation - 90) % 360 + 540) % 360 - 180).toBeCloseTo(0, 4);
+    }
     expect([markAfter.width, markAfter.height]).toEqual([markBefore.width, markBefore.height]);
 
     // Chemistry is unchanged: canonical SMILES, total charge, every atom's charge and radicals.

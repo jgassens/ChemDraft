@@ -39,13 +39,23 @@ const spinFrameMolecules = new WeakMap<readonly SpinAtom[], { source: MoleculeOb
 export function spinFrameMolecule(molecule: MoleculeObject, { atoms }: Pick<SpinProjection, "atoms">): MoleculeObject {
   const kept = spinFrameMolecules.get(atoms);
   if (kept?.source === molecule) return kept.frame;
+  const frame = spinFrameMoleculeAt(molecule, atoms.map(atom => ({ x: atom.sx, y: atom.sy })));
+  spinFrameMolecules.set(atoms, { source: molecule, frame });
+  return frame;
+}
+
+/**
+ * `spinFrameMolecule` for atoms given as points (`points[i]` is where atom `i` of `molecule` is drawn in the frame):
+ * the one frame every reader of a Spin 3D frame builds, so the marks that are carried with the atoms
+ * (`spinOverlayCarriedMarkPlacements`) judge the same bonds, and so the same labels, as the overlay draws.
+ */
+export function spinFrameMoleculeAt(molecule: MoleculeObject, points: readonly { x: number; y: number }[]): MoleculeObject {
   const frame: MoleculeObject = {
     ...molecule,
     rotation: 0,
-    atoms: molecule.atoms.map((atom, index) => ({ ...atom, x: atoms[index].sx, y: atoms[index].sy }))
+    atoms: molecule.atoms.map((atom, index) => ({ ...atom, x: points[index].x, y: points[index].y }))
   };
   frame.bonds = projectedDoubleBondSides(frame, molecule);
-  spinFrameMolecules.set(atoms, { source: molecule, frame });
   return frame;
 }
 

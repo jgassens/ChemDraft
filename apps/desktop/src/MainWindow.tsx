@@ -20007,7 +20007,9 @@ export function MainWindow({
     if (drag.spin3dModel) {
       setGesturePagePreview({ pointerId: drag.pointerId, source: drag.startDocument, page: result.document.pages[0] });
     } else {
-      replacePresentDocument(result.document);
+      // The marks as the release commits them (`committedMarksOfEdit`, the funnel's own step), so a sign
+      // follows its atom and gives way to a letter in the frames, and does not jump on release.
+      replacePresentDocument(committedMarksOfEdit(drag.startDocument, result.document, preserveChemistry("tilt")));
     }
     setStatus(`3D rotate: ${projectedPlaneTiltReadoutLabel(result.tiltXRad, result.tiltYRad)}`);
   }, [projectedPlaneTiltFromDrag, replacePresentDocument, showProjectedPlaneTiltReadout]);
@@ -20015,7 +20017,10 @@ export function MainWindow({
   const previewNativeDoubleBondSideDrag = useCallback((drag: NativeBondEditDragState, point: ClientPoint) => {
     const selectedStartDocument = selectDocumentObject(drag.startDocument, drag.target.objectId);
     const nextDocument = applyNativeDoubleBondSideTarget(selectedStartDocument, drag.target, point, hitToleranceForScale(viewportRef.current.scale));
-    replacePresentDocument(nextDocument);
+    // The marks as the release commits them (`committedMarksOfEdit`): the side of a double bond changes where
+    // a label writes its H, and a sign gives way to a letter in the frames, not on release.
+    replacePresentDocument(nextDocument === selectedStartDocument ? nextDocument
+      : committedMarksOfEdit(drag.startDocument, nextDocument, PRESERVE_CHEMISTRY));
   }, [replacePresentDocument]);
 
   const commitNativeDoubleBondSideDrag = useCallback((drag: NativeBondEditDragState, point: ClientPoint): boolean => {
