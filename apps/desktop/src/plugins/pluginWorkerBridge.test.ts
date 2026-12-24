@@ -1717,14 +1717,20 @@ describe("tools survive the worker boundary", () => {
     const status = Object.values(statuses)[0]! as PluginExternalToolStatus;
     const externalTools = {
       status: vi.fn(async () => status), install: vi.fn(async () => status),
-      signIn: vi.fn(async () => ({ launched: true, method: "terminal.command" as const })),
+      signIn: vi.fn(async (_plugin: unknown, _request: unknown, options?: { legacy?: boolean }) => options?.legacy
+        ? { launched: true, method: "terminal.command" as const }
+        : { launched: true, method: "browser" as const, signInId: "s1" }),
+      signInPoll: vi.fn(async () => ({ state: "timedOut" as const, detail: "The sign-in was stopped after 10 minutes." })),
+      signInCancel: vi.fn(async () => undefined),
       run: vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: status.probedAt })),
       poll: vi.fn(async () => ({ lines: [], nextCursor: 0, droppedLines: 0, status: { state: "running" as const } })),
       cancel: vi.fn(async () => undefined), clearConversation: vi.fn(async () => undefined), cancelAllForPlugin: vi.fn()
     };
     const registration: PluginWorkerRegistration = { manifest, commandHandlers: { "plugin.toolsWorker.run": async (context) => {
       await context.tools!.status({ tool: "codex" }); await context.tools!.install({ tool: "codex" });
-      await context.tools!.signIn({ tool: "codex" });
+      expect(await context.tools!.signIn({ tool: "codex" })).toEqual({ launched: true, method: "terminal.command" });
+      expect(await context.tools!.signInPoll({ tool: "codex", signInId: "s1" })).toEqual({ state: "timedOut", detail: "The sign-in was stopped after 10 minutes." });
+      await context.tools!.signInCancel({ tool: "codex", signInId: "s1" });
       await context.tools!.run({ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s", mcpSessionId: "mcp" });
       await context.tools!.poll({ runId: "run", cursor: 0 }); await context.tools!.cancel({ runId: "run" });
       await context.tools!.clearConversation({ tool: "codex", conversationId: "conversation_1" });
@@ -1733,8 +1739,19 @@ describe("tools survive the worker boundary", () => {
     const bridge = startWorkerRoutedPlugin(registration);
     host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
     await host.invokeCommand("plugin.toolsWorker.run");
-    for (const method of [externalTools.status, externalTools.install, externalTools.signIn, externalTools.run, externalTools.poll, externalTools.cancel, externalTools.clearConversation]) expect(method).toHaveBeenCalledOnce();
+    for (const method of [externalTools.status, externalTools.install, externalTools.signIn, externalTools.signInPoll, externalTools.signInCancel,
+      externalTools.run, externalTools.poll, externalTools.cancel, externalTools.clearConversation]) expect(method).toHaveBeenCalledOnce();
+    expect(externalTools.signIn).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { tool: "codex" }, { legacy: true });
     bridge.terminate();
+
+    // A worker declaring API 0.1.32 gets the browser sign-in and its id across the bridge.
+    const current = parsePluginManifest({ ...manifest, id: "org.test.tools-worker-current", apiVersion: `^${PluginApiVersion}`,
+      contributes: { commands: [{ id: "plugin.toolsWorkerCurrent.run", title: "Run" }] } });
+    const currentBridge = startWorkerRoutedPlugin({ manifest: current, commandHandlers: { "plugin.toolsWorkerCurrent.run": (context) => context.tools!.signIn({ tool: "claude", account: "api" }) } });
+    host.registerPlugin(current, delegatingOptions(current, currentBridge));
+    await expect(host.invokeCommand("plugin.toolsWorkerCurrent.run")).resolves.toEqual({ launched: true, method: "browser", signInId: "s1" });
+    expect(externalTools.signIn).toHaveBeenLastCalledWith(expect.objectContaining({ id: current.id }), { tool: "claude", account: "api" });
+    currentBridge.terminate();
 
     const denied = parsePluginManifest({ ...manifest, id: "org.test.no-tools-worker", permissions: [], contributes: { commands: [{ id: "plugin.noToolsWorker.run", title: "Run" }] } });
     const deniedBridge = startWorkerRoutedPlugin({ manifest: denied, commandHandlers: { "plugin.noToolsWorker.run": (context) => typeof context.tools } });

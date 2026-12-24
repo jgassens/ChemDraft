@@ -1,9 +1,12 @@
 import { PluginExternalToolConsentListSchema, PluginExternalToolStatusSchema } from "@chemdraft/plugin-api";
 import type {
-  PluginExternalToolCancelRequest, PluginExternalToolClearConversationRequest, PluginExternalToolInstallRequest,
-  PluginExternalToolPollRequest, PluginExternalToolRunHandle, PluginExternalToolRunPoll, PluginExternalToolRunRequest,
-  PluginExternalToolStatus, PluginExternalToolStatusRequest
+  PluginExternalToolCancelRequest, PluginExternalToolClearConversationRequest, PluginExternalToolId, PluginExternalToolInstallRequest,
+  PluginExternalToolLegacySignInResult, PluginExternalToolPollRequest, PluginExternalToolRunHandle, PluginExternalToolRunPoll,
+  PluginExternalToolRunRequest, PluginExternalToolSignInCancelRequest, PluginExternalToolSignInPollRequest, PluginExternalToolSignInRequest,
+  PluginExternalToolSignInResult, PluginExternalToolSignInState, PluginExternalToolStatus, PluginExternalToolStatusRequest
 } from "@chemdraft/plugin-api";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import { detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import type { PluginHostExternalTools } from "@chemdraft/plugin-host";
 import { INSTALL_CHANGED, type ExternalToolConsent, type ExternalToolsEngine, type ExternalToolStatus } from "./externalToolsEngine";
 import type { ExternalToolPlugin } from "./toolInstallSnapshot";
@@ -14,6 +17,15 @@ export interface ExternalToolsPresenter {
   install(plugin: ExternalToolPlugin, status: ExternalToolStatus, signal: AbortSignal): Promise<ExternalToolStatus>;
 }
 const fail = (message: string): Error => Object.assign(new Error(message), { code: message });
+/** Native sign-in refusals arrive as plain sentences; a plugin receives them as Errors. */
+const signInError = (error: unknown): never => { throw typeof error === "string" ? new Error(error) : error; };
+/** What a plugin declaring an API before 0.1.32 is told about a browser sign-in. */
+export const BROWSER_SIGN_IN_DETAIL = "Continue in your web browser to finish signing in.";
+/** The older result shape for the same sign-in: that plugin knows only the Terminal and console methods. */
+export function legacySignInResult(result: PluginExternalToolSignInResult, platform: ShortcutPlatform): PluginExternalToolLegacySignInResult {
+  if (result.method !== "browser") return { launched: result.launched, method: result.method, ...(result.detail ? { detail: result.detail } : {}) };
+  return { launched: result.launched, method: platform === "macos" ? "terminal.command" : "newConsole", detail: BROWSER_SIGN_IN_DETAIL };
+}
 /** A native status as plugins see it, and apart from it the install it was read for, which stays with the host. */
 interface ReadStatus { status: ExternalToolStatus; installId?: string }
 function readStatus(raw: ExternalToolStatus): ReadStatus {
@@ -28,15 +40,20 @@ export class ExternalToolsController implements PluginHostExternalTools {
   private readonly generations = new Map<string, number>();
   private readonly pending = new Map<string, Set<AbortController>>();
   private readonly consents = new Map<string, Promise<ExternalToolStatus>>();
+  /** Browser sign-ins by id, kept until they end so an unload can stop them and `status` can notice the end. */
+  private readonly signIns = new Map<string, { pluginId: string; tool: PluginExternalToolId }>();
   private presenter: ExternalToolsPresenter | undefined;
   constructor(private readonly engine: ExternalToolsEngine, presenter?: ExternalToolsPresenter,
     /** The files behind ids the plugin's running request was given; throws a refusal for any other. */
-    private readonly readAttachments?: (pluginId: string, ids: readonly string[]) => ExternalToolAttachment[]) { this.presenter = presenter; }
+    private readonly readAttachments?: (pluginId: string, ids: readonly string[]) => ExternalToolAttachment[],
+    /** Picks the older sign-in method name (`legacySignInResult`). */
+    private readonly platform: ShortcutPlatform = detectDesktopShortcutPlatform()) { this.presenter = presenter; }
   attachPresenter(presenter: ExternalToolsPresenter): () => void { this.presenter = presenter; return () => { if (this.presenter === presenter) this.presenter = undefined; }; }
   installNative(tool: "claude" | "codex", onProgress: (progress: import("./externalToolsEngine").ExternalToolInstallProgress) => void): Promise<unknown> { return this.engine.install(tool, onProgress); }
   cancelNativeInstall(tool: "claude" | "codex"): Promise<void> { return this.engine.cancelInstall(tool); }
   statusNative(tool: "claude" | "codex", pluginId: string): Promise<ExternalToolStatus> { return this.engine.status(tool, true, pluginId); }
   async status(plugin: ExternalToolPlugin, request: PluginExternalToolStatusRequest): Promise<PluginExternalToolStatus> {
+    await this.settleSignIns(plugin.id, request.tool);
     const cached = this.statuses.get(this.key(plugin.id, request.tool));
     if (!request.refresh && cached) return cached;
     const { status: value } = readStatus(await this.engine.status(request.tool, request.refresh, plugin.id)); this.statuses.set(this.key(plugin.id, request.tool), value); return value;
@@ -62,12 +79,27 @@ export class ExternalToolsController implements PluginHostExternalTools {
       }
     });
   }
-  signIn(plugin: ExternalToolPlugin, request: PluginExternalToolInstallRequest) {
+  /** With `legacy` the plugin declares an API before 0.1.32: the same browser sign-in, told in the older shape. */
+  signIn(plugin: ExternalToolPlugin, request: PluginExternalToolSignInRequest, { legacy = false }: { legacy?: boolean } = {}): Promise<PluginExternalToolSignInResult> {
     return this.withPlugin(plugin.id, async check => {
-      const result = await this.engine.signIn(request.tool);
-      check();
-      return result;
+      const { tool, terminal, account } = request;
+      const result = await this.engine.signIn(tool, { pluginId: plugin.id, terminal, account }).catch(signInError);
+      const signInId = result.signInId;
+      if (signInId) this.signIns.set(signInId, { pluginId: plugin.id, tool });
+      this.forgetStatuses(tool);
+      try { check(); }
+      catch (error) { if (signInId) this.stopSignIn(signInId); throw error; }
+      return legacy ? legacySignInResult(result, this.platform) : result;
     });
+  }
+  async signInPoll(plugin: ExternalToolPlugin, { tool, signInId }: PluginExternalToolSignInPollRequest): Promise<PluginExternalToolSignInState> {
+    const state = await this.engine.signInPoll(tool, plugin.id, signInId).catch(signInError);
+    if (state.state !== "waiting") this.ended(signInId, tool);
+    return state;
+  }
+  async signInCancel(plugin: ExternalToolPlugin, { tool, signInId }: PluginExternalToolSignInCancelRequest): Promise<void> {
+    const state = await this.engine.signInCancel(tool, plugin.id, signInId).catch(signInError);
+    if (state.state !== "waiting") this.ended(signInId, tool);
   }
   async run(plugin: ExternalToolPlugin, { attachmentIds, ...request }: PluginExternalToolRunRequest): Promise<PluginExternalToolRunHandle> {
     const files = (): { attachments?: ExternalToolAttachment[] } => {
@@ -120,6 +152,29 @@ export class ExternalToolsController implements PluginHostExternalTools {
     for (const [runId, owner] of this.runs) if (owner === pluginId) {
       this.runs.delete(runId); void this.engine.runCancel(runId).catch(() => undefined);
     }
+    for (const [signInId, owner] of this.signIns) if (owner.pluginId === pluginId) this.stopSignIn(signInId);
+  }
+  /**
+   * A plugin that only reads `status` (API before 0.1.32) still sees its sign-in end: once the native sign-in has
+   * ended, every cached status for the program is dropped, and the native status is fresh after a sign-in is done.
+   */
+  private async settleSignIns(pluginId: string, tool: PluginExternalToolId): Promise<void> {
+    for (const [signInId, owner] of [...this.signIns]) {
+      if (owner.pluginId !== pluginId || owner.tool !== tool) continue;
+      const state = await this.engine.signInPoll(tool, pluginId, signInId).catch(() => undefined);
+      if (state?.state !== "waiting") this.ended(signInId, tool);
+    }
+  }
+  private ended(signInId: string, tool: PluginExternalToolId): void { this.signIns.delete(signInId); this.forgetStatuses(tool); }
+  private stopSignIn(signInId: string): void {
+    const owner = this.signIns.get(signInId);
+    if (!owner) return;
+    this.signIns.delete(signInId);
+    this.forgetStatuses(owner.tool);
+    void this.engine.signInCancel(owner.tool, owner.pluginId, signInId).catch(() => undefined);
+  }
+  private forgetStatuses(tool: PluginExternalToolId): void {
+    for (const key of [...this.statuses.keys()]) if (key.endsWith(`\0${tool}`)) this.statuses.delete(key);
   }
   private async withPlugin<T>(pluginId: string, action: (check: () => void, signal: AbortSignal) => Promise<T>): Promise<T> {
     const generation = this.generations.get(pluginId) ?? 0;

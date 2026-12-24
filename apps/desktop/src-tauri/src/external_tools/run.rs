@@ -191,11 +191,19 @@ impl Drop for RunConfigCleanup {
 /// Sees each stdout line, bounded like the buffer, before it is buffered. Returning false stops
 /// the run.
 pub(super) type StdoutObserver = Box<dyn FnMut(&[u8]) -> bool + Send>;
+/// Receives every bounded line of both streams in place of the buffer, which then stays empty.
+pub(super) type OutputSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
 #[derive(Default)]
 pub(super) struct RunExtras {
     /// Host-written inputs, removed when the run ends or fails to start.
     pub(super) files: Vec<PathBuf>,
     pub(super) stdout_observer: Option<StdoutObserver>,
+    /// Output that must never be kept, such as a sign-in's one-time addresses.
+    pub(super) output_sink: Option<OutputSink>,
+    /// Windows: processes the child starts leave its Job Object and survive it, as a browser it
+    /// opens must. The child itself stays contained. Unix process groups already exclude a
+    /// browser, which the system starts.
+    pub(super) release_descendants: bool,
 }
 
 impl ToolRun {
@@ -270,8 +278,14 @@ impl ToolRun {
         codex_auth: Option<CodexAuth>,
         extras: RunExtras,
     ) -> Result<Arc<Self>, String> {
+        let RunExtras {
+            files,
+            stdout_observer,
+            output_sink,
+            release_descendants,
+        } = extras;
         // Armed first: every early return below removes the staged files too.
-        let attachment_cleanup = RunConfigCleanup(extras.files);
+        let attachment_cleanup = RunConfigCleanup(files);
         #[cfg(test)]
         let environment = {
             super::test_support::check_path(&rendered.program)?;
@@ -332,7 +346,7 @@ impl ToolRun {
             .spawn()
             .map_err(|e| format!("Could not start external tool: {e}"))?;
         #[cfg(windows)]
-        let job = match WindowsJob::attach(&child) {
+        let job = match WindowsJob::attach(&child, release_descendants) {
             Ok(job) => job,
             Err(error) => {
                 platform::kill_process_tree(child.id());
@@ -384,13 +398,15 @@ impl ToolRun {
             child.stdout.take().expect("piped stdout"),
             OutputStream::Stdout,
             shared.clone(),
-            extras.stdout_observer,
+            stdout_observer,
+            output_sink.clone(),
         );
         let stderr = reader(
             child.stderr.take().expect("piped stderr"),
             OutputStream::Stderr,
             shared.clone(),
             None,
+            output_sink,
         );
         let stdin = child.stdin.take().expect("piped stdin");
         // A separate writer lets the watchdog stop a child that never consumes stdin.
@@ -431,7 +447,10 @@ impl ToolRun {
                     interrupt_at = Some(Instant::now());
                 }
                 if interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) {
-                    platform::kill_process_tree(pid);
+                    // A Windows tree kill would also end released descendants.
+                    if cfg!(unix) || !release_descendants {
+                        platform::kill_process_tree(pid);
+                    }
                     #[cfg(windows)]
                     job.terminate();
                     let _ = child.kill();
@@ -699,8 +718,13 @@ fn reader(
     stream: OutputStream,
     shared: Arc<Shared>,
     mut observer: Option<StdoutObserver>,
+    sink: Option<OutputSink>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let emit = |line: &[u8], truncated: bool| match &sink {
+            Some(sink) => sink(line),
+            None => shared.push(stream, line, truncated),
+        };
         let mut reader = BufReader::new(input);
         let mut line = Vec::new();
         let mut truncated = false;
@@ -713,7 +737,7 @@ fn reader(
             if available.is_empty() {
                 if !line.is_empty() || truncated {
                     observe(&mut observer, &shared, &line);
-                    shared.push(stream, &line, truncated);
+                    emit(&line, truncated);
                 }
                 break;
             }
@@ -743,7 +767,7 @@ fn reader(
                     line.pop();
                 }
                 observe(&mut observer, &shared, &line);
-                shared.push(stream, &line, truncated);
+                emit(&line, truncated);
                 line.clear();
                 truncated = false;
             }
@@ -804,7 +828,7 @@ fn resume_windows_child(child: &std::process::Child) -> std::io::Result<()> {
 unsafe impl Send for WindowsJob {}
 #[cfg(windows)]
 impl WindowsJob {
-    fn attach(child: &std::process::Child) -> std::io::Result<Self> {
+    fn attach(child: &std::process::Child, release_descendants: bool) -> std::io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::*;
         // SAFETY: null attributes/name request an unnamed, noninheritable job.
@@ -815,7 +839,12 @@ impl WindowsJob {
         let job = Self(handle);
         // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION permits zero initialization.
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | if release_descendants {
+                JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+            } else {
+                0
+            };
         // SAFETY: correct structure size and valid job/process handles, owned for this call.
         if unsafe {
             SetInformationJobObject(

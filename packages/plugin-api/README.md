@@ -48,6 +48,15 @@ prompt's input then carries `attachments: { id, name, kind, byteSize }[]` (at mo
 `tools.run` as `attachmentIds`; `setContent`'s `prompt.attachments.refuse` names kinds the chosen AI cannot
 read; and user transcript entries take `files`, a list of names. A plugin never receives a file's contents or path.
 
+It also signs in through the browser. `tools.signIn({ tool, terminal?, account? })` runs the program's own
+login in the background and returns `method: "browser"` with a `signInId`; `tools.signInPoll({ tool, signInId })`
+answers at once with `state` `waiting`, `done`, `failed`, `cancelled` or `timedOut` and an optional plain
+`detail`; `tools.signInCancel({ tool, signInId })` stops it. `terminal: true` opens the Terminal or a console
+instead (no id); `account: "api"` starts Claude Code's own API key sign-in and is refused for Codex. A plugin
+declaring an older API (`supportsPluginBrowserSignIn` is false) gets the older result
+(`PluginExternalToolLegacySignInResultSchema`) for the same browser sign-in. `tools.status` reports
+`signedIn` only for a login a ChemDraft run can use and names its kind in `authMethod`.
+
 API 0.1.14 adds optional `prompt.restoreDraft` to `overlays.setContent`. The host restores it once
 per call into an empty draft only, never overwrites typed text, and never sends it. The string must
 fit the contributed prompt's `maxLength` (at most 20,000); the prompt object remains strict.

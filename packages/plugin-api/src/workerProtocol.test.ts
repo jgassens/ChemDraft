@@ -258,7 +258,7 @@ describe("chemistry worker capability allowlist", () => {
 describe("tools worker capability allowlist", () => {
   it("includes every external-tools method", () => {
     expect(PLUGIN_WORKER_CAPABILITY_METHODS.tools).toEqual([
-      "status", "install", "signIn", "run", "poll", "cancel", "clearConversation"
+      "status", "install", "signIn", "signInPoll", "signInCancel", "run", "poll", "cancel", "clearConversation"
     ]);
   });
 });

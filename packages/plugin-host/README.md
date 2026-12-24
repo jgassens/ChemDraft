@@ -109,6 +109,16 @@ from the running command that received them, and otherwise throws with `code: "i
 host that offers attachments makes the ids (random, new for each submission), keeps the files, and in
 `externalTools.run` replaces `attachmentIds` with them. It must never return a file's contents to the plugin.
 
+For sign-in, the host validates `tools.signIn`'s `{ tool, terminal?, account? }` and adds `tools.signInPoll`
+and `tools.signInCancel`, each behind the same `assistant.run` and `native.execute` checks, forwarded to the
+embedder's `externalTools.signInPoll` and `signInCancel`. The embedder refuses an id that is unknown or that
+another plugin started. For a plugin whose manifest `apiVersion` starts before 0.1.32
+(`supportsPluginBrowserSignIn`), the host calls `externalTools.signIn(plugin, request, { legacy: true })` and
+accepts only the older result (`PluginExternalToolLegacySignInResultSchema`): the embedder signs in the same
+way, answers with its platform's Terminal or console method and no id, and lets that plugin's later `status`
+calls notice the end of the sign-in. `unregisterPlugin` still calls `cancelAllForPlugin`, which also stops
+the plugin's sign-ins.
+
 API 0.1.14 adds `restoreDraft?: string` to that prompt argument, validates it against the owned
 overlay prompt's `maxLength`, and snapshots it before forwarding. Embedding hosts restore once per
 call into an empty draft only; restoration never submits or overwrites a draft typed meanwhile.

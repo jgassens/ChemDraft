@@ -6,6 +6,8 @@ import type {
   PluginExternalToolRunHandle,
   PluginExternalToolRunPoll,
   PluginExternalToolRunRequest,
+  PluginExternalToolSignInResult,
+  PluginExternalToolSignInState,
   PluginExternalToolStatus
 } from "@chemdraft/plugin-api";
 import type { ExternalToolAttachment } from "../assistantFiles/overlayAttachmentRegistry";
@@ -23,12 +25,18 @@ export const INSTALL_CHANGED = "installChanged";
 /** What Rust starts: the plugin's request with its attachment ids replaced by the files they name. */
 export type ExternalToolRunStart = Omit<PluginExternalToolRunRequest, "attachmentIds"> & { pluginId: string; attachments?: ExternalToolAttachment[] };
 export interface ExternalToolConsent { tool: PluginExternalToolId; pluginId: string; granted: boolean; at: string }
+/** A sign-in for `pluginId`: in the background through the browser, or with `terminal` in a Terminal or console. */
+export interface ExternalToolSignInStart { pluginId: string; terminal?: boolean; account?: "subscription" | "api" }
 export interface ExternalToolsEngine {
   status(tool: PluginExternalToolId, refresh?: boolean, pluginId?: string): Promise<ExternalToolStatus>;
   install(tool: PluginExternalToolId, onProgress: (progress: ExternalToolInstallProgress) => void): Promise<unknown>;
   cancelInstall(tool: PluginExternalToolId): Promise<void>;
   uninstall(tool: PluginExternalToolId): Promise<void>;
-  signIn(tool: PluginExternalToolId): Promise<{ launched: boolean; method: "terminal.command" | "newConsole"; detail?: string }>;
+  signIn(tool: PluginExternalToolId, start: ExternalToolSignInStart): Promise<PluginExternalToolSignInResult>;
+  /** Answers at once; refuses an id that is unknown or that `pluginId` did not start. */
+  signInPoll(tool: PluginExternalToolId, pluginId: string, signInId: string): Promise<PluginExternalToolSignInState>;
+  /** Stops the sign-in and waits briefly for its program to be gone. */
+  signInCancel(tool: PluginExternalToolId, pluginId: string, signInId: string): Promise<PluginExternalToolSignInState>;
   /** Saves a decision for `installId`, the install the status behind the prompt named; rejects with code {@link INSTALL_CHANGED} when that is no longer the plugin's install. */
   consentSet(tool: PluginExternalToolId, pluginId: string, installId: string, granted: boolean): Promise<void>;
   consentRevoke(tool: PluginExternalToolId, pluginId: string): Promise<void>;
@@ -57,7 +65,16 @@ export class TauriExternalToolsEngine implements ExternalToolsEngine {
   }
   async cancelInstall(tool: PluginExternalToolId): Promise<void> { await this.call<void>("external_tool_cancel_install", { tool }); }
   async uninstall(tool: PluginExternalToolId): Promise<void> { await this.call<void>("external_tool_uninstall", { tool }); }
-  signIn(tool: PluginExternalToolId) { return this.call<{ launched: boolean; method: "terminal.command" | "newConsole"; detail?: string }>("external_tool_sign_in", { tool }); }
+  // One native command carries the three sign-in actions.
+  signIn(tool: PluginExternalToolId, { pluginId, terminal = false, account = "subscription" }: ExternalToolSignInStart): Promise<PluginExternalToolSignInResult> {
+    return this.call("external_tool_sign_in", { tool, request: { action: "start", pluginId, terminal, account } });
+  }
+  signInPoll(tool: PluginExternalToolId, pluginId: string, signInId: string): Promise<PluginExternalToolSignInState> {
+    return this.call("external_tool_sign_in", { tool, request: { action: "poll", pluginId, signInId } });
+  }
+  signInCancel(tool: PluginExternalToolId, pluginId: string, signInId: string): Promise<PluginExternalToolSignInState> {
+    return this.call("external_tool_sign_in", { tool, request: { action: "cancel", pluginId, signInId } });
+  }
   async consentSet(tool: PluginExternalToolId, pluginId: string, installId: string, granted: boolean): Promise<void> {
     await this.call<void>("external_tool_consent_set", { tool, pluginId, installId, granted }).catch((error: unknown) => {
       throw error === INSTALL_CHANGED_MESSAGE ? Object.assign(new Error(INSTALL_CHANGED_MESSAGE), { code: INSTALL_CHANGED }) : error;
@@ -79,7 +96,9 @@ export class UnsupportedExternalToolsEngine implements ExternalToolsEngine {
   async install(): Promise<unknown> { throw new Error("unsupported"); }
   async cancelInstall(): Promise<void> { throw new Error("unsupported"); }
   async uninstall(): Promise<void> { throw new Error("unsupported"); }
-  async signIn(): Promise<{ launched: boolean; method: "terminal.command" | "newConsole" }> { throw new Error("unsupported"); }
+  async signIn(): Promise<PluginExternalToolSignInResult> { throw new Error("unsupported"); }
+  async signInPoll(): Promise<PluginExternalToolSignInState> { throw new Error("unsupported"); }
+  async signInCancel(): Promise<PluginExternalToolSignInState> { throw new Error("unsupported"); }
   async consentSet(): Promise<void> { throw new Error("unsupported"); }
   async consentRevoke(): Promise<void> { throw new Error("unsupported"); }
   async consentClearPlugin(): Promise<void> {}

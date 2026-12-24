@@ -568,28 +568,76 @@ fn version_and_auth_parsers_fail_closed() {
     );
 }
 #[test]
-fn claude_auth_method_fixtures_require_subscription_login() {
-    for (method, signed_in, has_detail) in [
-        ("claude.ai", true, false),
-        ("oauth_token", true, false),
-        ("api_key", false, true),
-        ("api_key_helper", false, true),
-        ("third_party", false, true),
-        ("none", false, false),
-        ("unknown", false, false),
+fn claude_auth_accepts_only_logins_a_run_can_use() {
+    // A run gets the cleaned environment and no settings files, as the status probe does: a key
+    // Claude Code stored itself works; one from settings or the environment does not.
+    for (method, source, signed_in, detail) in [
+        ("claude.ai", None, true, None),
+        ("api_key", Some("/login managed key"), true, None),
+        (
+            "api_key",
+            Some("ANTHROPIC_API_KEY"),
+            false,
+            Some("API key sign-in"),
+        ),
+        ("api_key", None, false, Some("API key sign-in")),
+        (
+            "api_key_helper",
+            Some("apiKeyHelper"),
+            false,
+            Some("apiKeyHelper"),
+        ),
+        ("oauth_token", None, false, Some("CLAUDE_CODE_OAUTH_TOKEN")),
+        ("third_party", None, false, Some("cloud provider")),
+        ("none", None, false, None),
+        ("unknown", None, false, None),
     ] {
-        let fixture = serde_json::json!({"loggedIn": true, "authMethod": method});
+        let mut fixture = serde_json::json!({"loggedIn": true, "authMethod": method});
+        if let Some(source) = source {
+            fixture["apiKeySource"] = source.into();
+        }
         let auth = ToolId::Claude
             .spec()
             .parse_auth(Some(0), &fixture.to_string(), "");
-        assert_eq!(auth.signed_in, signed_in, "{method}");
+        assert_eq!(auth.signed_in, signed_in, "{method} {source:?}");
         assert_eq!(auth.auth_method.as_deref(), Some(method));
-        assert_eq!(auth.detail.is_some(), has_detail, "{method}");
-        if let Some(detail) = auth.detail {
-            assert!(detail.contains("claude auth login"));
-            assert!(detail.contains("subscription login"));
+        assert_eq!(auth.detail.is_some(), detail.is_some(), "{method}");
+        if let (Some(text), Some(expected)) = (auth.detail.as_deref(), detail) {
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("Setup"), "{text}");
         }
+        // A logged-out answer never says signed in, whatever it names.
+        fixture["loggedIn"] = false.into();
+        let auth = ToolId::Claude
+            .spec()
+            .parse_auth(Some(0), &fixture.to_string(), "");
+        assert!(!auth.signed_in && auth.detail.is_none());
     }
+}
+
+#[test]
+fn codex_auth_reports_the_kind_of_login_and_never_the_key() {
+    let codex = ToolId::Codex.spec();
+    let chatgpt = codex.parse_auth(Some(0), "", "Logged in using ChatGPT\n");
+    assert!(chatgpt.signed_in);
+    assert_eq!(chatgpt.auth_method.as_deref(), Some("chatgpt"));
+    let key = codex.parse_auth(
+        Some(0),
+        "",
+        "Logged in using an API key - sk-proj-***ABCDE\n",
+    );
+    assert!(key.signed_in);
+    assert_eq!(key.auth_method.as_deref(), Some("api_key"));
+    assert!(!format!("{key:?}").contains("sk-proj"));
+    let other = codex.parse_auth(Some(0), "Logged in\n", "");
+    assert!(other.signed_in);
+    assert_eq!(other.auth_method, None);
+    assert_eq!(
+        codex
+            .parse_auth(Some(1), "", "Logged in using ChatGPT")
+            .auth_method,
+        None
+    );
 }
 
 #[test]
@@ -1977,6 +2025,15 @@ fn main() {
     }
   },
   "flood"=>{for _ in 0..70_000 {print!("x");}println!();},
+  // A sign-in prints a one-time address on both streams, as the real programs do.
+  "signin-url"|"signin-wait"=>{
+    println!("Open https://claude.ai/oauth/authorize?code=one-time-secret-xyz");
+    eprintln!("If the browser did not open, visit https://claude.ai/oauth/authorize?code=one-time-secret-xyz");
+    io::stdout().flush().unwrap();
+    if args[1]=="signin-wait" {thread::sleep(Duration::from_secs(600));}
+    std::process::exit(args.get(2).map(|c|c.parse().unwrap()).unwrap_or(0));
+  },
+  "signin-port"=>{eprintln!("Error: Address already in use (os error 48) on port 1455");std::process::exit(1);},
   _=>{},
  }
 }
@@ -2522,7 +2579,7 @@ fn codex_helper_is_required_beside_resolved_binary_on_both_platforms() {
 }
 
 #[test]
-fn status_preserves_subscription_login_hint_for_api_key_auth() {
+fn status_explains_an_api_key_helper_a_run_would_not_load() {
     if current_platform().is_none() {
         return;
     }
@@ -2554,7 +2611,7 @@ fn status_preserves_subscription_login_hint_for_api_key_auth() {
     .unwrap();
     assert_eq!(status.signed_in, Some(false));
     assert_eq!(status.auth_method.as_deref(), Some("api_key_helper"));
-    assert!(status.detail.unwrap().contains("claude auth login"));
+    assert!(status.detail.unwrap().contains("Sign in from Setup"));
 }
 
 #[test]

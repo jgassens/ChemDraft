@@ -168,36 +168,84 @@ impl ToolSpec {
             _ => false,
         }
     }
+    /// The program's own login command for `account`. Codex reads an API key only from what the
+    /// user types into it, which ChemDraft never collects.
+    pub fn sign_in_args(&self, account: SignInAccount) -> Result<&'static [&'static str], String> {
+        match (self.tool, account) {
+            (_, SignInAccount::Subscription) => Ok(self.login_args),
+            (ToolId::Claude, SignInAccount::Api) => Ok(&["auth", "login", "--console"]),
+            (ToolId::Codex, SignInAccount::Api) => Err(CODEX_API_KEY_REFUSED.into()),
+        }
+    }
+    /// Signed in only with a login a ChemDraft run can use. The status probe already runs with the
+    /// run's cleaned environment, so a key or token it still reports came from the user's settings
+    /// file, which runs never load (`--setting-sources ""`); those stay signed out with a `detail`.
     pub fn parse_auth(&self, code: Option<i32>, stdout: &str, stderr: &str) -> AuthStatus {
         match self.tool {
             ToolId::Claude => {
                 let json: serde_json::Value =
                     serde_json::from_str(stdout).unwrap_or(serde_json::Value::Null);
                 let auth_method = json.get("authMethod").and_then(|v| v.as_str());
+                let key_source = json.get("apiKeySource").and_then(|v| v.as_str());
                 let logged_in =
                     code == Some(0) && json.get("loggedIn").and_then(|v| v.as_bool()) == Some(true);
+                let (signed_in, detail) = match auth_method.filter(|_| logged_in) {
+                    Some("claude.ai") => (true, None),
+                    // A key Claude Code stored itself, from `auth login --console`.
+                    Some("api_key") if key_source == Some("/login managed key") => (true, None),
+                    Some("api_key") => (false, Some(CLAUDE_KEY_UNUSABLE)),
+                    Some("api_key_helper") => (false, Some(CLAUDE_HELPER_UNUSABLE)),
+                    Some("oauth_token") => (false, Some(CLAUDE_TOKEN_UNUSABLE)),
+                    Some("third_party") => (false, Some(CLAUDE_PROVIDER_UNUSABLE)),
+                    _ => (false, None),
+                };
                 AuthStatus {
-                    signed_in: logged_in
-                        && matches!(auth_method, Some("claude.ai" | "oauth_token")),
+                    signed_in,
                     auth_method: auth_method.map(str::to_owned),
-                    detail: (logged_in
-                        && matches!(auth_method, Some("api_key" | "api_key_helper" | "third_party")))
-                    .then(|| "Signed in with an API key; ChemDraft runs use your Claude subscription login — sign in with claude auth login".to_owned()),
+                    detail: detail.map(str::to_owned),
                 }
             }
-            ToolId::Codex => AuthStatus {
-                // Codex login status normally writes its human-readable result to stderr.
-                signed_in: code == Some(0)
-                    && stdout
-                        .lines()
-                        .chain(stderr.lines())
-                        .any(|line| line.starts_with("Logged in")),
-                auth_method: None,
-                detail: None,
-            },
+            ToolId::Codex => {
+                // Codex login status normally writes its human-readable result to stderr. The line
+                // can carry a masked key, so only its kind is kept.
+                let line = stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .find(|line| line.starts_with("Logged in"))
+                    .filter(|_| code == Some(0));
+                AuthStatus {
+                    signed_in: line.is_some(),
+                    auth_method: line.and_then(|line| {
+                        if line.contains("ChatGPT") {
+                            Some("chatgpt".to_owned())
+                        } else if line.contains("API key") {
+                            Some("api_key".to_owned())
+                        } else {
+                            None
+                        }
+                    }),
+                    detail: None,
+                }
+            }
         }
     }
 }
+const CLAUDE_KEY_UNUSABLE: &str = "Claude Code is using an API key from your settings or environment, which ChemDraft does not pass to it. Sign in from Setup; to use an API key, choose the API key sign-in so Claude Code keeps the key itself.";
+const CLAUDE_HELPER_UNUSABLE: &str = "Claude Code gets its API key from an apiKeyHelper in your settings, which ChemDraft does not load. Sign in from Setup; to use an API key, choose the API key sign-in so Claude Code keeps the key itself.";
+const CLAUDE_TOKEN_UNUSABLE: &str = "Claude Code is using a token from CLAUDE_CODE_OAUTH_TOKEN, which ChemDraft does not pass to it. Sign in from Setup so Claude Code keeps the login itself.";
+const CLAUDE_PROVIDER_UNUSABLE: &str = "Claude Code is set up for a cloud provider in your settings or environment, which ChemDraft does not load. Sign in from Setup with a Claude account or an Anthropic Console API key.";
+pub const CODEX_API_KEY_REFUSED: &str = "ChemDraft cannot give Codex an API key. To use one, run \"codex login --with-api-key\" yourself in a terminal; ChemDraft will see the sign-in.";
+
+/// Which login the program's own command starts: its default account sign-in, or an API key the
+/// program creates and keeps itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignInAccount {
+    #[default]
+    Subscription,
+    Api,
+}
+
 fn version_tuple(value: &str) -> Option<(u64, u64, u64)> {
     let mut parts = value.split('.');
     let result = (
