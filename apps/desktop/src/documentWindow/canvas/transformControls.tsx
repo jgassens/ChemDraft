@@ -180,14 +180,16 @@ const NOT_OPENED = Symbol("not opened");
  * The text is selected once per opening. After that the caret is the person's: typing, the linked
  * second value, the Home button, a preview or a scroll never select or move it, and the second run
  * of the effect under React StrictMode does not select again. A reclaim after the text was edited
- * puts focus back without selecting.
+ * puts focus back without selecting. "Edited" is that the first field got an input event since the
+ * opening, not that its value differs: typing the opening value over itself (a 4 over a selected 4)
+ * or pasting it is an edit too, and selecting again would let the next key replace it.
  */
 function useEntryFieldClaim(formRef: RefObject<HTMLFormElement | null>, entryKey: unknown): void {
   const opened = useRef<unknown>(NOT_OPENED);
+  const edited = useRef(false);
   useLayoutEffect(() => {
     const form = formRef.current;
     const firstField = () => form?.querySelector<HTMLInputElement>("input") ?? null;
-    const openingValue = firstField()?.value;
     const claim = (opening: boolean) => {
       const field = firstField();
       if (!form || !field) return;
@@ -198,13 +200,23 @@ function useEntryFieldClaim(formRef: RefObject<HTMLFormElement | null>, entryKey
       }
       if (active && active !== form.ownerDocument.body && isEditableTarget(active)) return;
       field.focus({ preventScroll: true });
-      if (opening || field.value === openingValue) field.select();
+      if (opening || !edited.current) field.select();
+    };
+    const noteInput = (event: Event) => {
+      if (event.target === firstField()) edited.current = true;
     };
     // StrictMode runs this effect twice for one mount; the opening claim belongs to the first run.
-    if (opened.current !== entryKey) claim(true);
+    if (opened.current !== entryKey) {
+      edited.current = false;
+      claim(true);
+    }
     opened.current = entryKey;
+    form?.addEventListener("input", noteInput);
     const timers = [0, 16, 80, 250].map(delay => window.setTimeout(() => claim(false), delay));
-    return () => timers.forEach(timer => window.clearTimeout(timer));
+    return () => {
+      form?.removeEventListener("input", noteInput);
+      timers.forEach(timer => window.clearTimeout(timer));
+    };
   }, [formRef, entryKey]);
 }
 

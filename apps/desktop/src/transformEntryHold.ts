@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { nativeScreenRectToClient, viewportRectsOverlap, type ViewportRect } from "@chemdraft/viewport-engine";
 import { acquireNativeUtilitySuspension } from "./nativeUtilitySuspension";
-import { readFloatingWindowCoverage, type CanvasOcclusion } from "./window-manager/canvasOcclusion";
+import { measurePage, readFloatingWindowCoverage, type CanvasOcclusion } from "./window-manager/canvasOcclusion";
 
 /**
  * The rotate and stretch number boxes are drawn in the page; the floating windows are native
@@ -15,7 +15,9 @@ import { readFloatingWindowCoverage, type CanvasOcclusion } from "./window-manag
  *
  * - A box that opens is checked for a visible floating window over it, and again whenever its place
  *   on the screen changes while it is open and nothing is hidden yet. Not covered: nothing happens.
- *   Covered, unreadable, or positions unknown (native Wayland): one acquisition.
+ *   Covered, unreadable, or positions unknown (native Wayland): one acquisition. A window within
+ *   `COVER_MARGIN_CSS_PX` of the box counts as covering it: hiding once too often costs nothing,
+ *   once too rarely is the bug, so any doubt about where the page is resolves to covered.
  * - Once hidden, the windows stay hidden until the entry ends: no checking, no going back and forth.
  * - Every way an entry ends reaches `end` (the box unmounts) or `endAll` (a window is about to
  *   open). The release waits for the acquisition if that answers late, and is skipped when the
@@ -43,8 +45,16 @@ export interface TransformEntryHoldDeps {
   acquire(): Promise<() => Promise<void>>;
   /** Every visible floating window the suspension would hide, as the native side reads them now. */
   read(): Promise<CanvasOcclusion | undefined>;
+  /** The page's own size in CSS pixels (`innerWidth`, `innerHeight`); undefined when it is not known. */
+  viewport?(): { width: number; height: number } | undefined;
   report(error: unknown): void;
 }
+
+/**
+ * A floating window this close to the box (on any side, in CSS pixels at the page's own scale)
+ * covers it. One menu-bar height. Boxes only; inserts keep the exact overlap.
+ */
+export const COVER_MARGIN_CSS_PX = 32;
 
 export interface TransformEntryHold {
   begin(probe: TransformBoxProbe): TransformEntry;
@@ -62,28 +72,41 @@ async function covered(deps: TransformEntryHoldDeps, probe: TransformBoxProbe): 
   let reading: CanvasOcclusion | undefined;
   try {
     reading = await deps.read();
-    return overlaps(reading, probe);
+    return overlaps(reading, probe, deps.viewport ? deps.viewport() : pageViewport());
   } catch {
     return true; // A reading that failed, or that cannot be understood, counts as covered.
   }
 }
 
-function overlaps(reading: CanvasOcclusion | undefined, probe: TransformBoxProbe): boolean {
+/** The page's size in CSS pixels, as the page itself reports it. */
+function pageViewport(): { width: number; height: number } | undefined {
+  return typeof window === "undefined" ? undefined : { width: window.innerWidth, height: window.innerHeight };
+}
+
+/**
+ * Whether a floating window covers the box, or comes within `COVER_MARGIN_CSS_PX` of it. The window
+ * frames are native desktop units; the page's place and scale among them are measured (`measurePage`),
+ * not assumed, so the same arithmetic holds with the menu bar inside the client area (Linux), with a
+ * window scale that is not the drawn scale (a fractional KDE scale, Windows Text size) and with none of
+ * that (macOS, Windows at 100%). Anything that cannot be read counts as covered.
+ */
+export function overlaps(reading: CanvasOcclusion | undefined, probe: TransformBoxProbe,
+  viewport: { width: number; height: number } | undefined): boolean {
   if (!reading || reading.positionsKnown === false || !Array.isArray(reading.coveringRects)) return true;
   const box = probe.rect();
   if (!box || box.width <= 0 || box.height <= 0) return false; // Nothing is drawn, so nothing is covered.
-  const { documentFrame, webviewOffset, screenUnitsPerCssPixel } = reading;
-  const documentOrigin = { x: documentFrame?.x, y: documentFrame?.y };
-  const offset = { x: webviewOffset?.[0], y: webviewOffset?.[1] };
-  const numbers = [documentOrigin.x, documentOrigin.y, offset.x, offset.y, screenUnitsPerCssPixel];
-  if (!numbers.every((value): value is number => typeof value === "number" && Number.isFinite(value))) return true;
+  const page = measurePage(reading, viewport);
+  if (!page) return true;
+  const near = {
+    x: box.x - COVER_MARGIN_CSS_PX, y: box.y - COVER_MARGIN_CSS_PX,
+    width: box.width + 2 * COVER_MARGIN_CSS_PX, height: box.height + 2 * COVER_MARGIN_CSS_PX
+  };
   for (const native of reading.coveringRects) {
-    if (![native.x, native.y, native.width, native.height].every(Number.isFinite)) return true;
+    if (!native || ![native.x, native.y, native.width, native.height].every(Number.isFinite)) return true;
     const client = nativeScreenRectToClient(native, {
-      documentOrigin: documentOrigin as { x: number; y: number }, webviewOffset: offset as { x: number; y: number },
-      screenUnitsPerCssPixel
+      documentOrigin: { x: 0, y: 0 }, webviewOffset: page.origin, screenUnitsPerCssPixel: page.unitsPerCssPixel
     });
-    if (client && viewportRectsOverlap(client, box)) return true;
+    if (client && viewportRectsOverlap(client, near)) return true;
   }
   return false;
 }
@@ -213,6 +236,7 @@ const shared = createTransformEntryHold({
   desktop: nativeSideExists,
   acquire: () => acquireNativeUtilitySuspension(),
   read: readFloatingWindowCoverage,
+  viewport: pageViewport,
   report: (error) => console.error("Could not hide floating windows for a number box", error)
 });
 

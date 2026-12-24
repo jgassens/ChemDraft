@@ -2635,6 +2635,9 @@ export function MainWindow({
   const [customizeMainToolbarActive, setCustomizeMainToolbarActive] = useState(false);
   const customizeMainToolbarActiveRef = useRef(false);
   customizeMainToolbarActiveRef.current = customizeMainToolbarActive;
+  // Customize mode started from a closed Main toolbar: its window answers late, and until it has, "Main is
+  // not visible yet" must not read as "Main was closed under customize mode" (the effect that leaves it).
+  const customizeOpeningMainRef = useRef(false);
   const [webPaletteFallback, setWebPaletteFallback] = useState(false);
   const effectiveNativePalette = nativePalette && !webPaletteFallback;
   const [nativeToolsetLayoutReady, setNativeToolsetLayoutReady] = useState(false);
@@ -2812,6 +2815,8 @@ export function MainWindow({
   const openWarnings: OpenWarningsReport | undefined = warningReports[0];
   const fileWarningCount = warningReports.reduce((count, report) => count + report.warnings.length, 0);
   const openWarningsListShown = openWarningsListOpen && openWarnings !== undefined;
+  const openWarningsListShownRef = useRef(openWarningsListShown);
+  openWarningsListShownRef.current = openWarningsListShown;
   const tabWarningsRef = useRef(openWarningsReport);
   tabWarningsRef.current = openWarningsReport;
   const tabSaveWarningsRef = useRef<OpenWarningsReport | undefined>(saveWarningsReport);
@@ -5459,11 +5464,21 @@ export function MainWindow({
     if (active && !visibleToolsetIdsRef.current.has(DEFAULT_TOOLSET_ID)) {
       if (effectiveNativePalette) {
         resolvedToolsetIdsRef.current.add(DEFAULT_TOOLSET_ID);
+        // Main is opened first, and customize mode stays on only if it did open.
+        const leave = () => {
+          setCustomizeMainToolbarActive(false);
+          void broadcastToolsetCustomizeMode({ toolsetId: DEFAULT_TOOLSET_ID, active: false }).catch(() => undefined);
+        };
+        customizeOpeningMainRef.current = true;
         // Shown from a menu command: a number box ends first, as for any window the person opens.
         void Promise.resolve(endTransformEntriesBeforeWindowOpens())
           .then(() => openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID)))
-          .then((nextState) => setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open)))
-          .catch(() => undefined);
+          .then((nextState) => {
+            setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open));
+            if (!nextState.open) leave();
+          })
+          .catch(leave)
+          .finally(() => { customizeOpeningMainRef.current = false; });
       } else {
         setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, true));
       }
@@ -14861,7 +14876,8 @@ export function MainWindow({
       openWarnings,
       openWarningsRef,
       setStatus,
-      setOpenWarningsListOpen
+      setOpenWarningsListOpen,
+      opensNativeWarningsList: () => !openWarningsListShownRef.current
     });
 
     // Structure > Clear Isotope: the same registry command the menu and the relabel refusal name.
@@ -16004,11 +16020,17 @@ export function MainWindow({
       }
     }
     if (commandId === "view.customizeToolbars") {
+      // The dialog changes which toolbar windows are shown, and a number box that has them hidden would hand
+      // them back when it closes: it ends first, and the windows are back before the dialog opens.
+      if (effectiveNativePalette) await endTransformEntriesBeforeWindowOpens();
       setCustomizeToolbarsOpen(true);
       return;
     }
 
     if (commandId === "view.customizeMainToolbar") {
+      // Customize mode works on the Main toolbar showing, so turning it on ends the box first and waits for the
+      // windows; turning it off needs nothing.
+      if (effectiveNativePalette && !customizeMainToolbarActiveRef.current) await endTransformEntriesBeforeWindowOpens();
       setCustomizeMode(!customizeMainToolbarActiveRef.current);
       return;
     }
@@ -16247,6 +16269,7 @@ export function MainWindow({
     applyObjectStyleCommand,
     applyTextStyleCommand,
     clearAnalyzerNoticeFor,
+    effectiveNativePalette,
     heldGestureRefusesEdits,
     exportMoleculeInspectorTemplate,
     importMoleculeInspectorTemplate,
@@ -18480,7 +18503,7 @@ export function MainWindow({
     if (!customizeMainToolbarActive) {
       return;
     }
-    if (customizeToolbarsOpen || !visibleToolsetIds.has(DEFAULT_TOOLSET_ID)) {
+    if (customizeToolbarsOpen || (!visibleToolsetIds.has(DEFAULT_TOOLSET_ID) && !customizeOpeningMainRef.current)) {
       setCustomizeMode(false);
     }
   }, [customizeMainToolbarActive, customizeToolbarsOpen, visibleToolsetIds, setCustomizeMode]);

@@ -75,7 +75,7 @@ describe.each(["macos", "windows"] as const)("a canceled quit with the rotate bo
     native.invoke.mockReset().mockImplementation(async (command: string, args?: unknown) => {
       if (command === "document_canvas_occlusion") {
         return { documentFrame: { x: 0, y: 0, width: 1000, height: 700 }, webviewOffset: [0, 0], screenUnitsPerCssPixel: 1,
-          coveringRects: [{ x: 280, y: 190, width: 100, height: 50 }], positionsKnown: true };
+          clientSize: [window.innerWidth, window.innerHeight], coveringRects: [{ x: 280, y: 190, width: 100, height: 50 }], positionsKnown: true };
       }
       if (command === "suspend_toolset_windows") {
         if ((args as { suspended: boolean }).suspended) { if (native.depth++ === 0) native.windows.push("hide"); }

@@ -18,6 +18,12 @@ pub(crate) struct CanvasOcclusion {
     document_frame: Rect,
     webview_offset: (f64, f64),
     screen_units_per_css_pixel: f64,
+    /// The document window's client area (`inner_size`), in the same desktop units as the frame.
+    /// The page is measured against it: a number box compares it with `window.innerWidth` and
+    /// `innerHeight` to find the page's own position and scale, which are not the client origin and
+    /// the window scale where GTK draws the menu bar inside the client area or WebKitGTK and WebView2
+    /// draw more pixels per CSS pixel than the window scale says. Inserts ignore it.
+    client_size: (f64, f64),
     covering_rects: Vec<Rect>,
     /// False when `covering_rects` cannot be trusted for an overlap test (native Wayland gives no
     /// window positions; a running suspension has hidden the windows; a shown window could not be
@@ -102,6 +108,7 @@ pub(crate) fn document_canvas_occlusion(
     let outer = window.outer_position().map_err(read_error)?;
     let inner = window.inner_position().map_err(read_error)?;
     let size = window.outer_size().map_err(read_error)?;
+    let client = window.inner_size().map_err(read_error)?;
     let mut covering_rects = Vec::new();
     let mut unreadable_window = false;
     for candidate in app.webview_windows().into_values() {
@@ -151,6 +158,10 @@ pub(crate) fn document_canvas_occlusion(
             (f64::from(inner.y) - f64::from(outer.y)) / unit,
         ),
         screen_units_per_css_pixel: scale / unit,
+        client_size: (
+            f64::from(client.width) / unit,
+            f64::from(client.height) / unit,
+        ),
         covering_rects,
         positions_known: known,
     })
@@ -252,6 +263,28 @@ mod tests {
             assert_eq!(scale / screen_unit_scale(true, scale), 1.0);
             assert_eq!(scale / screen_unit_scale(false, scale), scale);
         }
+    }
+
+    #[test]
+    fn the_reading_carries_the_clients_size_beside_the_numbers_inserts_use() {
+        let reading = serde_json::to_value(CanvasOcclusion {
+            document_frame: Rect {
+                x: 100.0,
+                y: 50.0,
+                width: 1000.0,
+                height: 800.0,
+            },
+            webview_offset: (1.0, 28.0),
+            screen_units_per_css_pixel: 1.5,
+            client_size: (998.0, 770.0),
+            covering_rects: Vec::new(),
+            positions_known: true,
+        })
+        .unwrap();
+        assert_eq!(reading["clientSize"], serde_json::json!([998.0, 770.0]));
+        assert_eq!(reading["webviewOffset"], serde_json::json!([1.0, 28.0]));
+        assert_eq!(reading["screenUnitsPerCssPixel"], serde_json::json!(1.5));
+        assert_eq!(reading["documentFrame"]["width"], serde_json::json!(1000.0));
     }
 
     #[test]

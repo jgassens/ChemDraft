@@ -23,14 +23,14 @@ const stretchInput = (linkedAxes = false): ObjectResizeInputState => ({
   objectId: "m", targetLabel: "selected molecule", corner: "bottom-right", startDocument: startDocument(),
   draftXPercent: "100", draftYPercent: "100", homeXPercent: "100", homeYPercent: "100", ...(linkedAxes ? { linkedAxes } : {})
 });
-const rotateInput = (): RotationInputState => ({
-  kind: "z", objectId: "m", targetLabel: "selected molecule", startDocument: startDocument(), draftZDegrees: "0", homeZDegrees: "0"
+const rotateInput = (opening = "0"): RotationInputState => ({
+  kind: "z", objectId: "m", targetLabel: "selected molecule", startDocument: startDocument(), draftZDegrees: opening, homeZDegrees: "0"
 });
 
 /** The parent's part: holds the entry and applies each change, the way the app does while it previews. */
-function Entry({ kind, linkedAxes, onKeep }: { kind: Kind; linkedAxes: boolean; onKeep: (input: unknown) => void }) {
+function Entry({ kind, linkedAxes, opening, onKeep }: { kind: Kind; linkedAxes: boolean; opening?: string; onKeep: (input: unknown) => void }) {
   const [stretch, setStretch] = useState(() => stretchInput(linkedAxes));
-  const [rotate, setRotate] = useState(rotateInput);
+  const [rotate, setRotate] = useState(() => rotateInput(opening));
   const noop = () => undefined;
   return kind === "stretch"
     ? createElement(ObjectResizeInputPopover, {
@@ -60,10 +60,10 @@ describe("the number boxes select their first number on opening", () => {
     vi.restoreAllMocks();
   });
 
-  const mount = async (kind: Kind, { strict = false, linkedAxes = false } = {}) => {
+  const mount = async (kind: Kind, { strict = false, linkedAxes = false, opening }: { strict?: boolean; linkedAxes?: boolean; opening?: string } = {}) => {
     root = createRoot(container);
     const onKeep = vi.fn();
-    const element = createElement(Entry, { kind, linkedAxes, onKeep });
+    const element = createElement(Entry, { kind, linkedAxes, opening, onKeep });
     await act(async () => root!.render(strict ? createElement(StrictMode, null, element) : element));
     return onKeep;
   };
@@ -103,16 +103,22 @@ describe("the number boxes select their first number on opening", () => {
     });
 
     it("takes focus back from the handle that was pressed, and selects the text", async () => {
-      const handle = document.createElement("button");
-      container.before(handle);
-      await mount(kind);
-      // Chromium focuses the pressed button, which can happen just after the entry mounts.
-      await act(async () => handle.focus());
-      expect(document.activeElement).toBe(handle);
-      await settle();
-      expect(document.activeElement).toBe(first(kind));
-      expect(selection(first(kind))).toEqual([0, first(kind).value.length]);
-      handle.remove();
+      // Fake timers: the box's own zero-delay reclaim timer must not run before the first assertion.
+      vi.useFakeTimers();
+      try {
+        const handle = document.createElement("button");
+        container.before(handle);
+        await mount(kind);
+        // Chromium focuses the pressed button, which can happen just after the entry mounts.
+        await act(async () => handle.focus());
+        expect(document.activeElement).toBe(handle);
+        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+        expect(document.activeElement).toBe(first(kind));
+        expect(selection(first(kind))).toEqual([0, first(kind).value.length]);
+        handle.remove();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("never takes focus from another text field the person moved to", async () => {
@@ -184,6 +190,74 @@ describe("the number boxes select their first number on opening", () => {
       await settle();
       expect(input.value).toBe("45");
       expect(selection(input)).toEqual([2, 2]);
+      handle.remove();
+    });
+  });
+
+  // "Edited" is an input event, not a different value: a first key that equals the opening value (a 4 over a
+  // selected 4) or a paste of it leaves the value as it was, and a reclaim that then compared values would
+  // select it again, so that the next key replaced it.
+  describe("a first entry that equals the opening value is still an edit", () => {
+    async function paste(input: HTMLInputElement, text: string) {
+      await act(async () => {
+        setValue.call(input, text);
+        input.setSelectionRange(text.length, text.length);
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
+      });
+    }
+
+    it("the rotate box opened at 4: typing 4 then (after the handle took focus) 5 gives 45, not 5", async () => {
+      const select = vi.spyOn(HTMLInputElement.prototype, "select");
+      const handle = document.createElement("button");
+      container.before(handle);
+      await mount("rotate", { opening: "4" });
+      const input = first("rotate");
+      expect(selection(input)).toEqual([0, 1]);
+      await typeKey("4"); // replaces the selected 4 with a 4: the value is the opening value again
+      expect(input.value).toBe("4");
+      await act(async () => handle.focus()); // the pressed handle takes focus after the entry mounted
+      expect(document.activeElement).toBe(handle);
+      select.mockClear();
+      await settle();
+      expect(document.activeElement).toBe(input); // the focus really came back
+      expect(select).not.toHaveBeenCalled();
+      expect(selection(input)).toEqual([1, 1]); // ... with the caret after the 4, nothing selected
+      await typeKey("5");
+      expect(input.value).toBe("45");
+      handle.remove();
+    });
+
+    it("the stretch box opened at 100: pasting 100 then typing 5 gives 1005, not 5", async () => {
+      const select = vi.spyOn(HTMLInputElement.prototype, "select");
+      const handle = document.createElement("button");
+      container.before(handle);
+      await mount("stretch");
+      const input = first("stretch");
+      await paste(input, "100");
+      expect(input.value).toBe("100");
+      await act(async () => handle.focus());
+      expect(document.activeElement).toBe(handle);
+      select.mockClear();
+      await settle();
+      expect(document.activeElement).toBe(input); // the focus really came back
+      expect(select).not.toHaveBeenCalled();
+      expect(selection(input)).toEqual([3, 3]);
+      await typeKey("5");
+      expect(input.value).toBe("1005");
+      handle.remove();
+    });
+
+    it("an input event in the other field does not count for the first one", async () => {
+      const handle = document.createElement("button");
+      container.before(handle);
+      await mount("stretch");
+      await tabTo(field("Y stretch percent"));
+      await typeKeys("150");
+      await act(async () => handle.focus());
+      await settle();
+      // Nothing was typed into X: the reclaim is the opening's, and selects its text again.
+      expect(document.activeElement).toBe(field("X stretch percent"));
+      expect(selection(field("X stretch percent"))).toEqual([0, 3]);
       handle.remove();
     });
   });

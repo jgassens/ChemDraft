@@ -2888,6 +2888,26 @@ closing the window saves the session as before and the relaunch restores it.
 - With a box open and covered, choose Preferences, a dialog (Insert Table), a plugin panel and a
   toolbar from the menu: the typed value is kept as one Undo step, the windows come back, and the new
   window opens visible. Opening Preferences with nothing covered ends the box too.
+- A toolbar close to the box hides too: drag a toolbar to within about a menu-bar height (30 pixels)
+  of the open box, beside it and above or below it, and reopen the box: the windows hide. Linux at
+  100% and at 150% (KDE, fractional scale), Windows at 100%, 150% and with a larger Text size
+  (Settings > Accessibility > Text size), and macOS: a toolbar over only the lowest edge of the box,
+  and one a finger's width beside it, both hide; one clearly farther away does not.
+- With a box open and covered, choose View > Customize Toolbars and View > Customize Main Toolbar
+  (also with the Main toolbar closed): the typed value is kept as one Undo step, the windows come
+  back first, then the dialog opens, or customize mode starts on a Main toolbar you can see and stays
+  on. Uncheck a toolbar in the dialog: it stays closed after you close the dialog. Turning customize
+  mode off leaves an open box alone.
+- With a file that has warnings open, and a box open and covered, click the warnings count: the box
+  ends, the windows come back, then the warnings window opens and stays. Clicking the count to close
+  the list leaves an open box alone. In the browser build the in-page list leaves the box alone.
+- Make the status text long enough to wrap to three lines (a plugin refusal) and open the stretch
+  box under a molecule near the bottom edge: the box never lies over the text, and moves when the
+  text wraps. With only a short status at the left the box does not move for the empty space of the
+  row. Rulers on and off.
+- Open the rotate box (it opens on a 4, say) and type a 4, then 5: 45, not 5, even when a handle
+  press moved the focus away and back. Paste the opening value into the stretch box and type on:
+  the typed digits follow the pasted text.
 - Put the molecule against each edge of the drawing area, with rulers on and off, then scroll and
   zoom: both boxes stay completely inside the visible area, are never under a ruler, and keep the
   caret where it was. Repeat in the browser build: same placement, no window changes.

@@ -14,12 +14,14 @@ function deferred<T>() {
 }
 
 // The document window at desktop (100, 50) with its page 30 units below the frame top; one unit per CSS pixel.
+// The client area is the page here (no menu bar inside it): 900 x 670 CSS pixels, which is what the page reports.
 const FRAME = { x: 100, y: 50, width: 900, height: 700 };
+const VIEWPORT = { width: 900, height: 670 };
 /** A floating window covering the client rectangle (left, top, width, height). */
 const over = (left: number, top: number, width: number, height: number) =>
   ({ x: FRAME.x + left, y: FRAME.y + 30 + top, width, height });
 function reading(rects: CanvasOcclusion["coveringRects"], extra: Partial<CanvasOcclusion> = {}): CanvasOcclusion {
-  return { documentFrame: FRAME, webviewOffset: [0, 30], screenUnitsPerCssPixel: 1, coveringRects: rects, positionsKnown: true, ...extra };
+  return { documentFrame: FRAME, webviewOffset: [0, 30], screenUnitsPerCssPixel: 1, clientSize: [900, 670], coveringRects: rects, positionsKnown: true, ...extra };
 }
 // The box, in client pixels.
 const BOX = { x: 300, y: 200, width: 120, height: 28 };
@@ -44,6 +46,7 @@ function harness(options: { desktop?: boolean; read?: (call: number) => Promise<
       log.push("read");
       return options.read ? options.read(state.reads) : Promise.resolve(reading([]));
     },
+    viewport: () => VIEWPORT,
     report: (error) => errors.push(error)
   };
   /** Answers acquisition `index`; its release is recorded when called. */
@@ -63,11 +66,11 @@ describe("is a floating window over the box?", () => {
     expect(state.releases).toBe(0);
   });
 
-  it("not covered: nothing happens, however many windows are open elsewhere or only touch the box", async () => {
+  it("not covered: nothing happens, however many windows are open elsewhere", async () => {
     const { hold, state } = harness({ read: async () => reading([
       over(0, 0, 100, 100), // far away
-      over(420, 200, 80, 28), // its left edge touches the box's right edge
-      over(300, 228, 120, 40) // its top edge touches the box's bottom edge
+      over(453, 200, 80, 28), // 33 pixels right of the box: just outside the margin
+      over(300, 261, 120, 40) // 33 pixels below the box: just outside the margin
     ]) });
     hold.begin(probe());
     await flush();
@@ -79,14 +82,14 @@ describe("is a floating window over the box?", () => {
     // The document is at 1.5 desktop units per CSS pixel. A 60-unit window at client (280, 190) is 40 CSS
     // pixels wide and reaches into the box at (300, 200).
     const near = harness({ read: async () => reading([{ x: FRAME.x + 1.5 * 280, y: FRAME.y + 30 + 1.5 * 190, width: 60, height: 60 }],
-      { screenUnitsPerCssPixel: 1.5 }) });
+      { screenUnitsPerCssPixel: 1.5, clientSize: [1350, 1005] }) });
     near.hold.begin(probe());
     await flush();
     expect(near.state.acquires).toBe(1);
     // At two units per pixel, a window 340 units across lies at CSS 170: clear of the box. Read with the
     // wrong scale (one), it would land on the box.
     const far = harness({ read: async () => reading([{ x: FRAME.x + 340, y: FRAME.y + 30 + 210, width: 20, height: 20 }],
-      { screenUnitsPerCssPixel: 2 }) });
+      { screenUnitsPerCssPixel: 2, clientSize: [1800, 1340] }) });
     far.hold.begin(probe());
     await flush();
     expect(far.state.acquires).toBe(0);

@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/api/core", async original => ({
   invoke: vi.fn(async (command: string, args?: { suspended?: boolean }) => {
     if (command === "document_canvas_occlusion") {
       return { documentFrame: { x: 0, y: 0, width: 100, height: 100 }, webviewOffset: [0, 0], screenUnitsPerCssPixel: 1,
-        coveringRects: [{ x: 0, y: 0, width: 50, height: 50 }], positionsKnown: true };
+        clientSize: [window.innerWidth, window.innerHeight], coveringRects: [{ x: 0, y: 0, width: 50, height: 50 }], positionsKnown: true };
     }
     if (command === "suspend_toolset_windows") {
       if (args?.suspended) native.order.push("hide");
@@ -133,6 +133,35 @@ describe("the places that open a floating window", () => {
     // which must not end a box: they are not wrapped.
     const manager = sources.find(({ file }) => file === "window-manager/index.ts")!.text;
     expect(manager).not.toContain("endTransformEntriesBeforeWindowOpens");
+  });
+
+  // Customize Toolbars changes which toolbar windows show, and Customize Main Toolbar needs the Main one showing;
+  // a box that has them hidden would hand them back when it closes, or leave customize mode on a toolbar nobody
+  // sees. Each ends the box and waits for the windows before it starts; turning customize mode off needs nothing.
+  it("Customize Toolbars and Customize Main Toolbar end the box first, and are the only ways to start either", () => {
+    const main = readMainWindowSources();
+    const dialog = main.slice(main.indexOf('commandId === "view.customizeToolbars"'));
+    const before = (text: string, marker: string) => text.slice(0, text.indexOf(marker));
+    expect(before(dialog, "setCustomizeToolbarsOpen(true)")).toContain("await endTransformEntriesBeforeWindowOpens()");
+    const mode = main.slice(main.indexOf('commandId === "view.customizeMainToolbar"'));
+    expect(before(mode, "setCustomizeMode(")).toContain("await endTransformEntriesBeforeWindowOpens()");
+    // Only when turning it on (`!customizeMainToolbarActiveRef.current`): off needs nothing.
+    expect(before(mode, "setCustomizeMode(")).toContain("!customizeMainToolbarActiveRef.current");
+    expect(main.match(/setCustomizeToolbarsOpen\(true\)/g)).toHaveLength(1);
+    // No other way turns customize mode on: every other call turns it off.
+    expect(main).not.toMatch(/setCustomizeMode(Ref\.current)?\(true\)/);
+  });
+
+  it("the native warnings list is opened from the toggle command alone, which ends the box first, only to open it", () => {
+    expect(callers("file_warnings_open").map(({ file }) => file)).toEqual(["fileWarningsProtocol.ts"]);
+    const main = readMainWindowSources();
+    // Nothing sets the list open except the toggle (every other call closes it).
+    expect(main.match(/setOpenWarningsListOpen\(true\)/g)).toBeNull();
+    const toggle = main.slice(main.indexOf("export function registerOpenWarningsCommands"));
+    const body = toggle.slice(0, toggle.indexOf("\n}\n"));
+    expect(body).toContain("endTransformEntriesBeforeWindowOpens()");
+    // Closing the list, and the browser build's in-page list, do not end the box.
+    expect(body).toMatch(/isDesktopRuntime\(\) && opensNativeWarningsList\(\)\s*\?\s*endTransformEntriesBeforeWindowOpens\(\)\s*:\s*undefined/);
   });
 
   it("the unused Preferences helper in the window manager stays unused, so nothing can reach Preferences around the guard", () => {

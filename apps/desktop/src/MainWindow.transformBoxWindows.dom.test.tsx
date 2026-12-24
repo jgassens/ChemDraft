@@ -24,7 +24,9 @@ import { PAGE_CUSTOM_SIZE_COMMAND_ID, PREFERENCES_COMMAND_ID } from "./commands"
 import { createPhase4Document } from "./documentWorkflow";
 import { PLUGIN_DIAGNOSTICS_COMMAND_ID } from "./plugins/pluginMenuModel";
 import { MemoryStorage } from "./testSupport/memoryStorage";
-import { DEFAULT_TOOLSET_ID, DOM_COMMAND_EVENT } from "./window-manager";
+import { readFileSync } from "node:fs";
+import { TOGGLE_OPEN_WARNINGS_COMMAND_ID } from "./openWarnings";
+import { DEFAULT_TOOLSET_ID, DOM_COMMAND_EVENT, TOOLSET_CUSTOMIZE_MODE_EVENT } from "./window-manager";
 
 const native = vi.hoisted(() => ({
   tauri: false,
@@ -36,6 +38,8 @@ const native = vi.hoisted(() => ({
   restoreGate: undefined as Promise<void> | undefined,
   /** Lets the held restore answer; undefined when none is held. */
   releaseRestore: undefined as (() => void) | undefined,
+  /** A toolbar window opens or closes (`*_toolset_window`) only once this settles, as a real window answers late. */
+  toolsetGate: undefined as Promise<void> | undefined,
   /** The order things happened in: "hide", "restore started", "restore finished", and each opener's command. */
   log: [] as string[]
 }));
@@ -44,7 +48,8 @@ const native = vi.hoisted(() => ({
  * plugin panel command also publishes a snapshot to a panel that is already open (`publication`); only an
  * opening (`request`) is an opener.
  */
-const OPENER_COMMANDS = ["dialog_open", "toggle_preferences_window", "open_plugin_panel_window", "open_toolset_window", "close_toolset_window"];
+const OPENER_COMMANDS = ["dialog_open", "toggle_preferences_window", "open_plugin_panel_window", "open_toolset_window", "close_toolset_window",
+  "file_warnings_open"];
 const isOpening = (command: string, args?: { request?: unknown }) =>
   OPENER_COMMANDS.includes(command) && (command !== "open_plugin_panel_window" || args?.request !== undefined);
 vi.mock("@tauri-apps/api/core", async original => ({
@@ -83,10 +88,12 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     native.covering = true;
     native.restoreGate = undefined;
     native.releaseRestore = undefined;
+    native.toolsetGate = undefined;
     native.log = [];
     native.invoke.mockReset().mockImplementation(async (command: string, args?: { suspended?: boolean; toolsetId?: string; request?: unknown }) => {
       if (command === "document_canvas_occlusion") {
         return { documentFrame: { x: 0, y: 0, width: 1000, height: 700 }, webviewOffset: [0, 0], screenUnitsPerCssPixel: 1,
+          clientSize: [window.innerWidth, window.innerHeight], // the client area is the page: no menu bar inside it
           // A toolbar over the box, which is drawn at client (300, 200) and 120 x 28.
           coveringRects: native.covering ? [{ x: 280, y: 190, width: 100, height: 50 }] : [], positionsKnown: true };
       }
@@ -101,7 +108,11 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
         native.log.push(command);
       }
       if (command === "dialog_open") return { hostId: "opaque", windowLabel: "fixture-window" };
-      if (command.endsWith("_toolset_window")) return { toolsetId: args?.toolsetId, open: command.startsWith("open"), focused: false };
+      if (command === "window_logical_position") return { x: 10, y: 20 }; // the native warnings list anchors to it
+      if (command.endsWith("_toolset_window")) {
+        await native.toolsetGate;
+        return { toolsetId: args?.toolsetId, open: command.startsWith("open"), focused: false };
+      }
       return null;
     });
     // The box has a place on the screen; everything else keeps jsdom's empty layout.
@@ -264,9 +275,13 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     // after the keyboard left the box keeps the entry and steps back over it.
     await act(async () => { (document.activeElement as HTMLElement | null)?.blur(); });
     await command("edit.undo");
-    await settle(30);
-    expect(container.querySelector(rotationPopover)).toBeNull();
-    expect([count("hide"), count("restore")]).toEqual([1, 1]);
+    // Wait for what is expected rather than for a time: the restore answers when the native mock does.
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(container.querySelector(rotationPopover)).toBeNull();
+        expect([count("hide"), count("restore")]).toEqual([1, 1]);
+      });
+    });
     expect(molecule()).toEqual(beforeEntry);
   });
 
@@ -401,6 +416,166 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       expect(names().filter(name => name !== "document_canvas_occlusion")).toEqual(["hide", "restore", "close_toolset_window"]);
       expect(native.log).toEqual(["hide", "restore started", "restore finished", "close_toolset_window"]);
       expect(container.querySelector(rotationPopover)).toBeNull();
+    });
+
+    // Customize Toolbars and Customize Main Toolbar open nothing native themselves, but they work on the toolbar
+    // windows, which a box over them has hidden: a toolbar unchecked in the dialog would come back when the box
+    // closes, and customize mode would start on a Main toolbar nobody can see.
+    function recordCustomizeMode() {
+      const record = (event: Event) =>
+        native.log.push((event as CustomEvent<{ active: boolean }>).detail.active ? "customize on" : "customize off");
+      window.addEventListener(TOOLSET_CUSTOMIZE_MODE_EVENT, record);
+      return () => window.removeEventListener(TOOLSET_CUSTOMIZE_MODE_EVENT, record);
+    }
+    const customizeDialog = () => container.querySelector('[role="dialog"][aria-label="Customize Toolbars"]');
+
+    it("Customize Toolbars while the windows are hidden: the box ends, the windows are back, then the dialog opens", async () => {
+      await mount(true);
+      await showToolbar();
+      await openHiddenBox();
+      await type("30");
+      const release = holdRestore();
+      await command("view.customizeToolbars");
+      await settle(30);
+      expect(container.querySelector(rotationPopover)).toBeNull();
+      expect(native.log).toContain("restore started");
+      expect(customizeDialog()).toBeNull(); // not before the windows are back
+      release();
+      await settle(30);
+      expect(customizeDialog()).not.toBeNull();
+      expect(native.log).toEqual(["hide", "restore started", "restore finished"]);
+      hideToolbarRuntime();
+    });
+
+    it("Customize Main Toolbar while the windows are hidden: the box ends, the windows are back, then customize mode starts", async () => {
+      await mount(true);
+      await showToolbar();
+      const stop = recordCustomizeMode();
+      await openHiddenBox();
+      await type("30");
+      await openWhileRestoreIsHeld(() => command("view.customizeMainToolbar"), ["customize on"]);
+      await settle(30);
+      stop();
+      hideToolbarRuntime();
+      expect(native.log).toEqual(["hide", "restore started", "restore finished", "customize on"]);
+    });
+
+    it("Customize Main Toolbar with Main closed: it opens after the windows are back, and customize mode stays on", async () => {
+      await mount(true); // no toolbar is showing
+      const stop = recordCustomizeMode();
+      await openHiddenBox();
+      await type("30");
+      native.desktop = true;
+      vi.stubGlobal("__TAURI_INTERNALS__", {});
+      // Main's window answers late, as a real one does: the page renders with customize mode on and Main
+      // not yet shown, and that render must not read "Main is not visible yet" as "Main was closed".
+      let opened!: () => void;
+      native.toolsetGate = new Promise<void>(done => { opened = done; });
+      await openWhileRestoreIsHeld(() => command("view.customizeMainToolbar"), ["open_toolset_window", "customize on"]);
+      await settle(30);
+      expect(native.log.filter(entry => entry.startsWith("customize"))).toEqual(["customize on"]);
+      opened();
+      await settle(30);
+      stop();
+      hideToolbarRuntime();
+      expect(native.log.filter(entry => entry.startsWith("customize"))).toEqual(["customize on"]);
+      expect(native.log).toContain("open_toolset_window");
+    });
+
+    it("turning customize mode off needs nothing: the box stays open", async () => {
+      await mount(true);
+      await showToolbar();
+      native.tauri = true;
+      native.covering = false;
+      await command("view.customizeMainToolbar"); // on, with no box
+      await settle(30);
+      await command("layout.rotateMolecule");
+      await settle();
+      await type("30");
+      native.invoke.mockClear();
+      await command("view.customizeMainToolbar"); // off
+      await settle(30);
+      hideToolbarRuntime();
+      expect(container.querySelector(rotationPopover)).not.toBeNull();
+      expect(field()!.value).toBe("30");
+      expect([count("hide"), count("restore")]).toEqual([0, 0]);
+    });
+
+    it("customizing in-page toolbars (no native windows) leaves the box alone", async () => {
+      await mount(false);
+      await openHiddenBox();
+      await command("view.customizeToolbars");
+      await settle(30);
+      expect(container.querySelector(rotationPopover)).not.toBeNull();
+      expect([count("hide"), count("restore")]).toEqual([1, 0]);
+    });
+
+    // The warnings count opens a native list on the desktop, which Rust dismisses while the floating windows are
+    // hidden for a box. So opening it ends the box first and waits; closing it and the browser build's in-page
+    // list are no window opening.
+    const invalidElement = readFileSync("packages/fixtures/cdxml/invalid-element.cdxml", "utf8");
+    const warningsButton = () => container.querySelector<HTMLElement>("[data-open-warnings-button]");
+    async function openFileWithWarnings() {
+      await act(async () => {
+        window.location.hash = `#${new URLSearchParams({ openDocumentText: invalidElement, displayName: "invalid-element.cdxml" }).toString()}`;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await vi.waitFor(() => expect(warningsButton()).not.toBeNull());
+      await command("edit.selectAll");
+    }
+    const nativeList = () => {
+      native.desktop = true; // the list is a native window on the desktop
+      vi.stubGlobal("__TAURI_INTERNALS__", {}); // the window manager checks the runtime itself for its anchor
+    };
+
+    it("the native warnings list: the box ends, the windows are back, then the list opens", async () => {
+      await mount();
+      await openFileWithWarnings();
+      await openHiddenBox();
+      await type("30");
+      nativeList();
+      await openWhileRestoreIsHeld(() => command(TOGGLE_OPEN_WARNINGS_COMMAND_ID), ["file_warnings_open"]);
+      native.desktop = false;
+      Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+      expect(native.log).toEqual(["hide", "restore started", "restore finished", "file_warnings_open"]);
+    });
+
+    it("clicking the warnings count is the same command", async () => {
+      await mount();
+      await openFileWithWarnings();
+      await openHiddenBox();
+      nativeList();
+      await openWhileRestoreIsHeld(async () => { await act(async () => { warningsButton()!.click(); }); }, ["file_warnings_open"]);
+      native.desktop = false;
+      Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+    });
+
+    it("closing the native list leaves the box and the hidden windows alone", async () => {
+      await mount();
+      await openFileWithWarnings();
+      nativeList();
+      await command(TOGGLE_OPEN_WARNINGS_COMMAND_ID); // open it, with no box
+      await vi.waitFor(() => expect(native.log).toContain("file_warnings_open"));
+      await openHiddenBox();
+      await type("30");
+      await command(TOGGLE_OPEN_WARNINGS_COMMAND_ID); // close it
+      await settle(30);
+      native.desktop = false;
+      Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+      expect(container.querySelector(rotationPopover)).not.toBeNull();
+      expect(field()!.value).toBe("30");
+      expect([count("hide"), count("restore")]).toEqual([1, 0]);
+    });
+
+    it("the in-page list of the browser build leaves the box alone", async () => {
+      await mount();
+      await openFileWithWarnings();
+      await openHiddenBox();
+      await command(TOGGLE_OPEN_WARNINGS_COMMAND_ID); // not the desktop: no native list, no window opening
+      await settle(30);
+      expect(container.querySelector(rotationPopover)).not.toBeNull();
+      expect(container.querySelector("[data-open-warnings-list]")).not.toBeNull();
+      expect([count("hide"), count("restore")]).toEqual([1, 0]);
     });
 
     it("an in-page toolbar (no native windows) leaves the box alone", async () => {

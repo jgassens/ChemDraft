@@ -130,18 +130,30 @@ export interface OpenWarningsCommandContext {
   openWarningsRef: { current: OpenWarningsReport | undefined };
   setStatus: (message: string) => void;
   setOpenWarningsListOpen: (next: boolean | ((current: boolean) => boolean)) => void;
+  /** Whether this toggle would open the list (it is closed now). The list is native on the desktop. */
+  opensNativeWarningsList: () => boolean;
 }
 
 export function registerOpenWarningsCommands(
   register: RegisterCoreCommand,
   context: OpenWarningsCommandContext
 ): void {
-  const { openWarnings, openWarningsRef, setStatus, setOpenWarningsListOpen } = context;
+  const { openWarnings, openWarningsRef, setStatus, setOpenWarningsListOpen, opensNativeWarningsList } = context;
   register(createOpenWarningsAction({ hasOpenWarnings: openWarnings !== undefined }), () => {
     if (!openWarningsRef.current) {
       setStatus(NO_OPEN_WARNINGS_REASON);
       return;
     }
-    setOpenWarningsListOpen((open) => !open);
+    // The desktop's list is a native window, which Rust dismisses while a number box has the floating windows
+    // hidden: opening it ends the box first and waits for the windows. Closing it, and the in-page list of the
+    // browser build, are no window opening and leave the box alone.
+    const waiting = isDesktopRuntime() && opensNativeWarningsList() ? endTransformEntriesBeforeWindowOpens() : undefined;
+    if (!waiting) {
+      setOpenWarningsListOpen((open) => !open);
+      return;
+    }
+    void waiting.then(() => {
+      if (openWarningsRef.current) setOpenWarningsListOpen((open) => !open);
+    });
   });
 }

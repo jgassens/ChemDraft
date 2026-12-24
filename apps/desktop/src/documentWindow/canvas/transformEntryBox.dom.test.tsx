@@ -100,6 +100,8 @@ describe("the rotate and stretch boxes in the page", () => {
   const toolbarOverTheBox = () => ({ x: 380, y: 250, width: 100, height: 60 });
   const reading = (rects: { x: number; y: number; width: number; height: number }[], extra: object = {}) => ({
     documentFrame: { x: 0, y: 0, width: 1000, height: 700 }, webviewOffset: [0, 0], screenUnitsPerCssPixel: 1,
+    // The client area is the page: as many native units as the page has CSS pixels, no menu bar inside it.
+    clientSize: [window.innerWidth, window.innerHeight],
     coveringRects: rects, positionsKnown: true, ...extra
   });
 
@@ -560,6 +562,126 @@ describe("the rotate and stretch boxes in the page", () => {
       expect(endTransformEntriesBeforeWindowOpens()).toBeUndefined();
       stop();
       expect(errors).toHaveBeenCalled();
+    });
+  });
+
+  // The status row (App.css `.status-row`, z-index 1000) is drawn over the bottom of the canvas, up to three
+  // lines tall. The box keeps clear of the parts that hold text, not of the empty space between them.
+  describe("the status text over the canvas", () => {
+    let rows: HTMLElement[] = [];
+    afterEach(() => { rows.forEach((row) => row.remove()); rows = []; });
+
+    type Chip = { kind: "message" | "warnings" | "hint" | "stamp"; text: string; at: [number, number, number, number] };
+    const place = (element: HTMLElement, at: Chip["at"]) => {
+      element.getBoundingClientRect = () => rect(...at) as DOMRect;
+      return element;
+    };
+    /** The row as MainWindow draws it: the status, warnings count and hint in `.status-row-main`, the stamp beside it. */
+    function statusRow(chips: Chip[], whole: Chip["at"] = [108, 560, 784, 82]) {
+      const row = place(document.createElement("div"), whole);
+      row.className = "status-row";
+      row.setAttribute("data-status-row", "");
+      const main = document.createElement("div");
+      main.className = "status-row-main";
+      row.append(main);
+      for (const chip of chips) {
+        const element = document.createElement(chip.kind === "warnings" ? "button" : chip.kind === "stamp" ? "div" : "span");
+        element.className = { message: "status-message", warnings: "open-warnings-button", hint: "status-modifier-hint", stamp: "build-stamp" }[chip.kind];
+        element.textContent = chip.text;
+        place(element, chip.at);
+        (chip.kind === "stamp" ? row : main).append(element);
+      }
+      document.body.append(row);
+      rows.push(row);
+      return row;
+    }
+    // The stretch box opens under its object: object 492..592, box 600..628 at x 390..510.
+    const stretchAt = (top = 492) => { geo.layer = { left: 400, top, width: 100, height: 100 }; };
+    const mountStretch = (rulers = false) => mount(createElement(Box, { kind: "stretch", input: resizeInput(), rulers }));
+    const untouched = () => {
+      expect(form().getAttribute("style") ?? "").not.toContain("--cd-entry-shift");
+      expect(form().hasAttribute("data-entry-placement")).toBe(false);
+    };
+
+    it("with no status row the box is where it always was", async () => {
+      stretchAt();
+      await mountStretch();
+      untouched();
+      expect(boxRect(form()).top).toBe(600);
+    });
+
+    it("text under the normal place: the text's top edge is the bottom of the area, and the box goes to the other side", async () => {
+      stretchAt();
+      statusRow([{ kind: "message", text: "Rotated 30\u00b0", at: [108, 600, 300, 18] }]);
+      await mountStretch();
+      expect(form().dataset.entryPlacement).toBe("flipped");
+      expect(boxRect(form()).bottom).toBeLessThanOrEqual(600);
+      expect(boxRect(form()).top).toBe(456); // the same 8 px from the object, above it
+    });
+
+    it("text elsewhere in the row: the box does not move, though the row's empty space reaches under it", async () => {
+      stretchAt();
+      statusRow([
+        { kind: "message", text: "Ready", at: [108, 600, 200, 18] }, // left of the box (390..510)
+        { kind: "stamp", text: "Build 12.24", at: [700, 604, 190, 12] } // right of it
+      ], [108, 600, 784, 42]);
+      await mountStretch();
+      untouched();
+    });
+
+    it("no text: an empty chip or one of whitespace holds the box back from nothing", async () => {
+      stretchAt();
+      statusRow([
+        { kind: "message", text: "", at: [108, 600, 300, 18] },
+        { kind: "hint", text: "  \n ", at: [320, 600, 100, 18] }
+      ]);
+      await mountStretch();
+      untouched();
+    });
+
+    it("three lines of status: the chip is taller, and its top edge is what counts", async () => {
+      // Box 572..600. One line of text (600..618) only touches it; three lines (588..642) lie under its bottom.
+      stretchAt(464);
+      const row = statusRow([{ kind: "message", text: "A status that wraps", at: [108, 600, 300, 18] }]);
+      await mountStretch();
+      untouched();
+      expect(boxRect(form()).top).toBe(572);
+      // The text wraps to three lines (the chip's top moves up while its bottom stays): the box moves in the
+      // frame loop, without being remounted.
+      const element = form();
+      place(row.querySelector<HTMLElement>(".status-message")!, [108, 564, 300, 54]);
+      await frames();
+      expect(form()).toBe(element);
+      expect(boxRect(element).bottom).toBeLessThanOrEqual(564);
+      expect(element.dataset.entryPlacement).toBeDefined();
+      // And back to one line: the box is where it opened again.
+      place(row.querySelector<HTMLElement>(".status-message")!, [108, 600, 300, 18]);
+      await frames();
+      untouched();
+    });
+
+    it("a wrapped handoff status (separate lines inside the chip) is one part, the chip", async () => {
+      stretchAt();
+      const row = statusRow([{ kind: "message", text: "", at: [108, 580, 300, 40] }]);
+      const message = row.querySelector<HTMLElement>(".status-message")!;
+      for (const line of ["First line", "Second line"]) {
+        const span = document.createElement("span");
+        span.className = "status-message-line";
+        span.textContent = line;
+        message.append(span);
+      }
+      await mountStretch();
+      expect(boxRect(form()).bottom).toBeLessThanOrEqual(580);
+    });
+
+    it("with the rulers on, both limits hold: clear of the rulers and clear of the text", async () => {
+      geo.layer = { left: 100, top: 492, width: 100, height: 100 }; // the box starts at x 90: under the vertical ruler
+      statusRow([{ kind: "warnings", text: "3 warnings", at: [132, 600, 80, 18] }]);
+      await mountStretch(true);
+      const box = boxRect(form());
+      expect(box.left).toBeGreaterThanOrEqual(132);
+      expect(box.top).toBeGreaterThanOrEqual(82);
+      expect(box.bottom).toBeLessThanOrEqual(600);
     });
   });
 });
