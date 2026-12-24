@@ -40,6 +40,8 @@ const native = vi.hoisted(() => ({
   releaseRestore: undefined as (() => void) | undefined,
   /** A toolbar window opens or closes (`*_toolset_window`) only once this settles, as a real window answers late. */
   toolsetGate: undefined as Promise<void> | undefined,
+  /** What `open_toolset_window` answers: the window opens, answers `open: false`, or rejects. */
+  openToolset: "opens" as "opens" | "refuses" | "rejects",
   /** The order things happened in: "hide", "restore started", "restore finished", and each opener's command. */
   log: [] as string[]
 }));
@@ -89,6 +91,7 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     native.restoreGate = undefined;
     native.releaseRestore = undefined;
     native.toolsetGate = undefined;
+    native.openToolset = "opens";
     native.log = [];
     native.invoke.mockReset().mockImplementation(async (command: string, args?: { suspended?: boolean; toolsetId?: string; request?: unknown }) => {
       if (command === "document_canvas_occlusion") {
@@ -111,7 +114,8 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       if (command === "window_logical_position") return { x: 10, y: 20 }; // the native warnings list anchors to it
       if (command.endsWith("_toolset_window")) {
         await native.toolsetGate;
-        return { toolsetId: args?.toolsetId, open: command.startsWith("open"), focused: false };
+        if (command === "open_toolset_window" && native.openToolset === "rejects") throw new Error("The Main toolbar window could not be created");
+        return { toolsetId: args?.toolsetId, open: command.startsWith("open") && native.openToolset !== "refuses", focused: false };
       }
       return null;
     });
@@ -481,6 +485,59 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       expect(native.log.filter(entry => entry.startsWith("customize"))).toEqual(["customize on"]);
       expect(native.log).toContain("open_toolset_window");
     });
+
+    // When Main cannot be opened, customize mode must not stay on for a toolbar nobody can see. Main's window
+    // answers late, as a real one does, so the page renders with customize mode on and Main not yet shown (the
+    // page does not read that as "Main was closed"); only the answer, `open: false` or a rejection, ends it.
+    // The state is read from what the next choice of the command does: from "on" it would turn customize mode off.
+    // Only a rejection depends on `.catch(leave)`. After `open: false` the page's own exit effect (customize mode on,
+    // Main not showing, no opening in flight) ends it the same way, so that case cannot tell `leave()` from the effect.
+    const mainToggle = createToolsetToggleCommandId(DEFAULT_TOOLSET_ID);
+    const customizeBroadcasts = () => native.log.filter(entry => entry.startsWith("customize"));
+    const mainIsChecked = () => native.invoke.mock.calls.some(([name, args]) =>
+      name === "set_menu_checked" && args?.commandId === mainToggle && args?.checked === true);
+    /** Waits for a condition, giving the page a turn (and React its flush) before each look. */
+    const until = (condition: () => void) => vi.waitFor(async () => { await settle(); condition(); }, { timeout: 3000 });
+    /** Chooses Customize Main Toolbar; Main's window answers only once the returned function is called. */
+    async function chooseWithMainAnswerHeld(): Promise<() => void> {
+      let answer!: () => void;
+      native.toolsetGate = new Promise<void>(done => { answer = done; });
+      const asked = count("open_toolset_window");
+      await command("view.customizeMainToolbar");
+      await until(() => expect(count("open_toolset_window")).toBe(asked + 1));
+      await settle(); // the window is asked for and has not answered: the page renders with customize mode on
+      return answer;
+    }
+
+    it.each([
+      ["open_toolset_window answers with open: false", "refuses"],
+      ["open_toolset_window rejects", "rejects"]
+    ] as const)("Customize Main Toolbar with Main closed, and %s: customize mode ends off, and the next try with a window that opens turns it on and keeps it on", async (_how, failure) => {
+      await mount(true); // no toolbar is showing
+      const stop = recordCustomizeMode();
+      native.desktop = true;
+      vi.stubGlobal("__TAURI_INTERNALS__", {});
+      try {
+        native.openToolset = failure;
+        const fail = await chooseWithMainAnswerHeld();
+        expect(customizeBroadcasts()).toEqual(["customize on"]);
+        fail();
+        await until(() => expect(customizeBroadcasts()).toEqual(["customize on", "customize off"]));
+        expect(mainIsChecked()).toBe(false);
+        // Again, with a window that does open: this turns customize mode on (from "on" it would turn it off).
+        native.openToolset = "opens";
+        const open = await chooseWithMainAnswerHeld();
+        expect(customizeBroadcasts()).toEqual(["customize on", "customize off", "customize on"]);
+        open();
+        await until(() => expect(mainIsChecked()).toBe(true));
+        await settle(); // whatever the page still has queued after Main showed
+        expect(count("open_toolset_window")).toBe(2);
+        expect(customizeBroadcasts()).toEqual(["customize on", "customize off", "customize on"]); // on, and still on
+      } finally {
+        stop(); // a failed run must not leave its listener for the next test
+        hideToolbarRuntime();
+      }
+    }, 20_000);
 
     it("turning customize mode off needs nothing: the box stays open", async () => {
       await mount(true);
