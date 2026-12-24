@@ -205,6 +205,9 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     return model;
   }
 
+  /** What a typed number was typed for: the molecule every snapshot here selects. */
+  const moleculeTargets = () => lengthModel(22).targets;
+
   async function snapshot(length: number) {
     await act(async () => broadcastToolsetTextStyle(
       createToolsetTextStylePayload(DefaultNativeTextStyle, "normal", undefined, "fill", lengthModel(length))
@@ -362,7 +365,8 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
       expect(sendPaletteCommandCommit).toHaveBeenCalledTimes(value === "30" ? 1 : 0);
       if (value !== "30") await clickControl(input);
     }
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: moleculeTargets() });
   });
 
   function pointer(target: HTMLElement, type: "pointerdown" | "pointerup" | "click", detail = 1) {
@@ -497,6 +501,22 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     }
   });
 
+  // The route before a forwarded shortcut cannot carry targets, so only a number for the shown selection takes it.
+  it("a forwarded shortcut sends a number typed for another selection with its own targets", async () => {
+    const input = await mountSettings("core.drawnStructureSettings", lengthModel(22));
+    await clickControl(input);
+    await type(input, "31");
+    const nothingSelected = createMoleculeInspectorModel(selectedMolecule(), { selectedObjectIds: [] });
+    // Still enabled, as when a plugin selects something else while the user types.
+    nothingSelected.structure.enabled = true;
+    await act(async () => broadcastToolsetTextStyle(
+      createToolsetTextStylePayload(DefaultNativeTextStyle, "normal", undefined, "fill", nothingSelected)));
+    await press(input, "s", { ctrlKey: platform === "windows", metaKey: platform === "macos" });
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(31), { moleculeTargets: moleculeTargets() });
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("document.save", { preserveInputFocus: true });
+  });
+
   /** The document window's snapshot for one tab: its selected molecule's bond length, and its key. */
   async function tabSnapshot(documentKey: string, length: number) {
     await act(async () => broadcastToolsetTextStyle(createToolsetTextStylePayload(
@@ -558,7 +578,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     await type(input, "33");
     await act(async () => input.blur());
     expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
-      moleculeStructureBondLengthCommandId(33), { documentKey: "tab-b" });
+      moleculeStructureBondLengthCommandId(33), { documentKey: "tab-b", moleculeTargets: moleculeTargets() });
   });
 
   // Refused, or its dialog canceled: the tab stays in front. Close with one tab counts as disabled in the
@@ -583,7 +603,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
       await type(input, "33");
       await act(async () => input.blur());
       expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
-        moleculeStructureBondLengthCommandId(33), { documentKey: "tab-a" });
+        moleculeStructureBondLengthCommandId(33), { documentKey: "tab-a", moleculeTargets: moleculeTargets() });
     }
   );
 
@@ -599,7 +619,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     expect(document.activeElement).toBe(input);
     await act(async () => input.blur()); // A click on the page.
     expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
-      moleculeStructureBondLengthCommandId(31), { documentKey: "tab-a" });
+      moleculeStructureBondLengthCommandId(31), { documentKey: "tab-a", moleculeTargets: moleculeTargets() });
   });
 
   it.each(["slider", "color"].flatMap((kind) => tabChanges.map((change) => [kind, change[0], change] as const)))(
@@ -1514,7 +1534,8 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     await flush();
     expect(document.activeElement).toBe(slider);
     await act(async () => slider.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", bubbles: true })));
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: moleculeTargets() });
     expect(leases().map(([, args]) => args.editing)).toEqual([true]); // Slider retains the control lease.
   });
 

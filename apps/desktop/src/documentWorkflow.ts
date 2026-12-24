@@ -1,6 +1,6 @@
 import { bondDrawingToolCommandId } from "./bondToolCommands";
 import { canvasFontFallback } from "./canvasHandwritingFont";
-import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, isPatrickHandFont } from "@chemdraft/layout-engine";
+import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, isBetterAtomLabelHit, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
   assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile,
@@ -1230,8 +1230,9 @@ export function nativeSingleBondPlacementDrag(
   );
   if (!molecule || molecule.atoms.length !== 2) return { document };
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
+  const endAtom = startDocument && nativeBondEndAtomByLabel(firstPage(startDocument), start, end);
   const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
-    atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end,
+    atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end, endAtom,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
     minimumBondLength: 0, standardLength: true, snapHitRadius: atomHitRadius,
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
@@ -1396,7 +1397,7 @@ export function planNativeFlexibleChainVertices(input: {
   const totalLength = arcLengths[arcLengths.length - 1] ?? 0;
 
   // Degenerate or sub-threshold drags behave exactly like the straight tool: one conventional
-  // segment aimed at the pointer.
+  // segment aimed at the pointer, however far along a label from its atom the drag began.
   if (path.length < 2 || totalLength < reachPerSegment * 0.75) {
     return planNativeChainVertices({
       start: input.start,
@@ -1404,7 +1405,7 @@ export function planNativeFlexibleChainVertices(input: {
       bondLengthPx: input.bondLengthPx,
       chainAngleDegrees: input.chainAngleDegrees,
       pageBounds: input.pageBounds
-    });
+    }).slice(0, 2);
   }
 
   const segmentCount = Math.min(maxNativeChainSegments, Math.max(1, Math.round(totalLength / reachPerSegment)));
@@ -9386,28 +9387,35 @@ export function applySingleBondToolAtPoint(
  * A bond-tool click: grows the selected molecule from the atom under `point`, or inserts a new
  * bond. A click on an atom that only the page edge keeps from growing changes nothing and says
  * so (`sprout-page-edge`), rather than dropping a separate bond on top of it.
+ * With `source`, the atom the click was pressed on, it grows from that atom and no other, whatever is
+ * selected (its molecule may be in a group), and `point` only steers it: it never inserts a separate bond.
  */
 export function nativeSingleBondToolAtPoint(
   document: ChemDraftDocument,
   point: PagePoint,
-  options: NativeBondToolOptions = {}
+  options: NativeBondToolOptions = {},
+  source?: NativeChainAnchor
 ): { document: ChemDraftDocument; refusal?: NativeAtomSproutRefusal } {
   const page = firstPage(document);
-  const selected = getSelectedMolecule(document);
-  const extended = selected ? extendNativeCarbonChain(selected, point, page.width, page.height, options) : undefined;
+  const selected = source
+    ? page.objects.find((object): object is MoleculeObject => object.id === source.objectId && object.type === "molecule")
+    : getSelectedMolecule(document);
+  const extended = selected
+    ? extendNativeCarbonChain(selected, point, page.width, page.height, options, source?.atomId)
+    : undefined;
 
   if (!selected) {
-    return { document: insertNativeSingleBondMolecule(document, point, options) };
+    return { document: source ? document : insertNativeSingleBondMolecule(document, point, options) };
   }
 
   if (!extended) {
-    const atomHit = findNativeMoleculeAtomHit(selected, point);
+    const atomHit = source ?? findNativeMoleculeAtomHit(selected, point);
     if (atomHit && nativeBondGrowthBlockedByPageEdge(selected, atomHit.atomId, point, page.width, page.height)) {
       return { document, refusal: "sprout-page-edge" };
     }
     // A format or geometry failure must not turn a requested multiple bond into a separate object.
-    if (options.bondOrder && options.bondOrder !== "single") {
-      const preview = previewNativeMoleculeBondGrowth(selected, point, page.width, page.height);
+    if (source || (options.bondOrder && options.bondOrder !== "single")) {
+      const preview = previewNativeMoleculeBondGrowth(selected, point, page.width, page.height, source?.atomId);
       if (atomHit || preview) {
         // With a preview, extendNativeCarbonChain already named its reason; without one, say why.
         if (!preview && atomHit) {
@@ -11446,6 +11454,144 @@ function nativeAtomLabelChargeHit(molecule: MoleculeObject, point: PagePoint): N
   return best;
 }
 
+type NativeAtomPressTarget = Extract<NativeMoleculeDeleteTarget, { kind: "atom" }>;
+
+interface NativePageObjects { readonly objects: readonly DocumentObject[] }
+
+/** What the round targets of two atoms leave free of a bond of the default length, to either side of its middle. */
+const bondMiddleRadius = 3;
+
+function nativePageAtom(page: NativePageObjects, { objectId, atomId }: NativeChainAnchor): MoleculeAtom | undefined {
+  const molecule = page.objects.find((object) => object.id === objectId);
+  return molecule?.type === "molecule" ? molecule.atoms.find((atom) => atom.id === atomId) : undefined;
+}
+
+/** The two atoms and the middle of the bond `target` names; undefined where it names none. */
+function nativePageBond(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined) {
+  if (target?.kind !== "bond") return undefined;
+  const { objectId, fromAtomId, toAtomId } = target;
+  const from = nativePageAtom(page, { objectId, atomId: fromAtomId }), to = nativePageAtom(page, { objectId, atomId: toAtomId });
+  return from && to && { from, to, middle: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
+}
+
+/**
+ * Whether `point` is at the middle of the bond `target` names and the bond keeps it even under letters: where both its
+ * atoms have a drawn label, which leave next to nothing of the bond bare.
+ */
+function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+  const bond = nativePageBond(page, target);
+  const molecule = page.objects.find((object) => object.id === target?.objectId);
+  if (!bond || molecule?.type !== "molecule" || distance(point, bond.middle) > bondMiddleRadius) return false;
+  const { labels } = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
+  return [bond.from, bond.to].every(({ id }) => labels.some(({ atomId }) => atomId === id));
+}
+
+/** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */
+function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
+  let nearest: NativeAtomPressTarget | undefined;
+  for (const molecule of page.objects) {
+    if (molecule.type !== "molecule") continue;
+    const hit = findNearestAtomAtPoint({
+      atoms: takesPart ? molecule.atoms.filter(takesPart) : molecule.atoms,
+      point: inverseTransformPointForObject(molecule, point), hitRadius: atomHitRadius
+    });
+    if (!hit || (nearest && hit.distance > nearest.distanceToPointer) || !isEditableNativeMoleculeGraph(molecule)) continue;
+    nearest = { objectId: molecule.id, kind: "atom", atomId: hit.atomId, distanceToPointer: hit.distance };
+  }
+  return nearest;
+}
+
+/**
+ * The drawn label at `point` in any molecule, of two there the better (`isBetterAtomLabelHit`).
+ * (A stored `rotation`, which only very old files have, is left as it was: no label there is a target.)
+ */
+function nativeLabelAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean) {
+  let label: (AtomLabelHit & { objectId: string }) | undefined;
+  for (const molecule of page.objects) {
+    if (molecule.type !== "molecule" || molecule.rotation !== 0) continue;
+    const hit = atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)), point, takesPart);
+    if (!hit || (label && !isBetterAtomLabelHit(hit, label)) || !isEditableNativeMoleculeGraph(molecule)) continue;
+    label = { ...hit, objectId: molecule.id };
+  }
+  return label;
+}
+
+/**
+ * The atom a drawing tool takes at `point` on a drawn label: an atom whose round target holds the point, whichever
+ * molecule it is in, else the label's own (`nativeLabelAt`). Undefined off every label. Atoms that `takesPart`
+ * refuses are left out from the start, their labels too.
+ */
+function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
+  const label = nativeLabelAt(page, point, takesPart);
+  return label && (nativeAtomCircleAt(page, point, takesPart) ??
+    { objectId: label.objectId, kind: "atom", atomId: label.atomId, distanceToPointer: label.distance });
+}
+
+/**
+ * What a press at `point` on a drawn label acts on for a tool that draws from an atom (bonds, chains, rings): the
+ * letters are part of their atom (`nativeAtomAtLabel`). `target` is what the pointer lookup found there. A bond it
+ * found keeps the press where the point is only in a label's space. A drawn letter comes before the bond, except at the
+ * middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
+ * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
+ * Only the drawing tools read this: selection, the eraser, marks, keys and text do not.
+ */
+export function nativeLabelPressTarget(
+  page: NativePageObjects,
+  point: PagePoint,
+  target?: NativeMoleculeDeleteTarget
+): NativeMoleculeDeleteTarget | undefined {
+  // Beyond the circle, `target` can still be an atom by its charge sign, which is part of the label.
+  if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
+  const atom = nativeAtomAtLabel(page, point);
+  // Inside its round target the atom has every point, the middle of a short bond too.
+  if (!atom || atom.distanceToPointer <= atomHitRadius || target?.kind !== "bond") return atom;
+  if (!nativeLabelAt(page, point)?.drawn) return target;
+  const onOwnBond = target.objectId === atom.objectId && (target.fromAtomId === atom.atomId || target.toAtomId === atom.atomId);
+  return onOwnBond && nativeBondKeepsMiddleAt(page, target, point) ? target : atom;
+}
+
+/**
+ * The atom a bond dragged from `source` ends on where it is let go at `point` on a drawn label: the atom a press there
+ * takes (`nativeAtomAtLabel`). Neither the source nor an atom lying on it can be the end, so they are left out first.
+ * Undefined where no other atom's label is: there the planner finds the end. `moleculeId`: the source's own molecule.
+ */
+function nativeBondEndAtomByLabel(page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId?: string) {
+  const target = nativeAtomAtLabel(page, point, (atom) => distance(source, atom) >= freeformMinimumBondLength);
+  const atom = target && nativePageAtom(page, target);
+  return atom && { id: atom.id, x: atom.x, y: atom.y, ...(target.objectId === moleculeId ? {} : { moleculeId: target.objectId }) };
+}
+
+/**
+ * Where a ring tool pressed at `point` aims from. On an atom that is the atom's center, wherever on the atom or its
+ * letters the press is: one atom gets one ring, so the ring shown while the pointer moves over it is the ring placed.
+ */
+export function nativeTemplateAimPoint(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): PagePoint {
+  const atom = target?.kind === "atom" ? nativePageAtom(page, target) : undefined;
+  return atom ? { x: atom.x, y: atom.y } : point;
+}
+
+/**
+ * The side of the bond `target` names that `point` is on; undefined for any other target. A ring fused to a bond with
+ * room on both sides goes to the pointer's side, so the ring shown is another one once the pointer crosses the bond.
+ */
+export function nativeTemplateBondSide(page: DocumentPage, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): 1 | -1 | undefined {
+  const bond = nativePageBond(page, target);
+  if (!bond) return undefined;
+  const { from, to, middle } = bond;
+  return (point.y - middle.y) * (to.x - from.x) - (point.x - middle.x) * (to.y - from.y) >= 0 ? 1 : -1;
+}
+
+/**
+ * Which way a press at `point` on `atom` steers a bond: `point` itself inside the atom's round target, else the point
+ * in it in the same direction. A tool pressed on a label's letters then aims as it does on the atom.
+ */
+function nativeAtomSteeringPoint(atom: PagePoint, point: PagePoint): PagePoint {
+  const away = distance(atom, point);
+  if (away <= atomHitRadius) return point;
+  const scale = atomHitRadius / 2 / away;
+  return { x: atom.x + (point.x - atom.x) * scale, y: atom.y + (point.y - atom.y) * scale };
+}
+
 // The display copy `nativeMoleculeCanvasFontFallback` makes of each molecule (the molecule itself when it has
 // no handwriting label font), kept per immutable molecule object so the sign boxes measured on it stay cached.
 const nativeMoleculeCanvasFontFallbacks = new WeakMap<MoleculeObject, MoleculeObject>();
@@ -13009,23 +13155,29 @@ function substituentLosesTypedReading(
   return undefined;
 }
 
+/**
+ * The bond a click at `point` grows. With `atomId` it grows from that atom, the one the press began on, and `point`
+ * only steers it; otherwise from the atom under `point`.
+ */
 export function previewNativeMoleculeBondGrowth(
   molecule: MoleculeObject,
   point: PagePoint,
   pageWidth: number,
-  pageHeight: number
+  pageHeight: number,
+  atomId?: string
 ): NativeBondGrowthPreview | undefined {
   if (!isEditableNativeMoleculeGraph(molecule)) {
     return undefined;
   }
 
-  const atomHit = findNativeMoleculeAtomHit(molecule, point);
-  if (!atomHit) {
+  const sourceAtomId = atomId ?? findNativeMoleculeAtomHit(molecule, point)?.atomId;
+  const sourceAtom = molecule.atoms.find((atom) => atom.id === sourceAtomId);
+  if (!sourceAtom) {
     return undefined;
   }
 
   const pageBounds = { x: 0, y: 0, width: pageWidth, height: pageHeight };
-  const extension = connectableNativeBondGrowthPlan(molecule, point, atomHit.atomId, pageBounds, {
+  const extension = connectableNativeBondGrowthPlan(molecule, nativeAtomSteeringPoint(sourceAtom, point), sourceAtom.id, pageBounds, {
     x: molecule.x,
     y: molecule.y,
     width: molecule.width,
@@ -13043,7 +13195,7 @@ export function previewNativeMoleculeBondGrowth(
     candidateDirections: nativeBondGrowthPlacedCandidateDirections(molecule, extension.sourceAtomId, direction, pageBounds),
     newAtomPoint: extension.newAtomPoint,
     distanceToPointer: extension.distanceToClick,
-    availableBonds: atomHit.availableBonds
+    availableBonds: Number.POSITIVE_INFINITY
   };
 }
 
@@ -13145,14 +13297,16 @@ function nativeBondGrowthBlockedByPageEdge(
   pageWidth: number,
   pageHeight: number
 ): boolean {
-  if (!isEditableNativeMoleculeGraph(molecule) || !canGrowNativeAtom(molecule, atomId)) {
+  const atom = molecule.atoms.find((candidate) => candidate.id === atomId);
+  if (!atom || !isEditableNativeMoleculeGraph(molecule)) {
     return false;
   }
-  if (connectableNativeBondGrowthPlan(molecule, clickPoint, atomId, { x: 0, y: 0, width: pageWidth, height: pageHeight })) {
+  const steeringPoint = nativeAtomSteeringPoint(atom, clickPoint);
+  if (connectableNativeBondGrowthPlan(molecule, steeringPoint, atomId, { x: 0, y: 0, width: pageWidth, height: pageHeight })) {
     return false;
   }
   const margin = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * 4;
-  return connectableNativeBondGrowthPlan(molecule, clickPoint, atomId, {
+  return connectableNativeBondGrowthPlan(molecule, steeringPoint, atomId, {
     x: -margin, y: -margin, width: pageWidth + margin * 2, height: pageHeight + margin * 2
   }) !== undefined;
 }
@@ -13242,7 +13396,7 @@ function freeformBondGrowthDirectionDegrees(
   return linearBondGrowthAimDegrees(sourceAtom.id, molecule.atoms, chemicalBonds(molecule.bonds)) ?? snapPlacementDegrees(aim);
 }
 
-/** `pageObjects`: the page the molecule is on, for a drag that may end on another molecule's atom. */
+/** `pageObjects`: the page the molecule is on, for a drag that may end on another molecule's atom or its letters. */
 export function previewNativeMoleculeFreeformBondGrowth(
   molecule: MoleculeObject,
   sourceAtomId: string,
@@ -13250,7 +13404,7 @@ export function previewNativeMoleculeFreeformBondGrowth(
   pageWidth: number,
   pageHeight: number,
   options: NativeFreeformBondGrowthOptions = {},
-  pageObjects: readonly DocumentObject[] = []
+  pageObjects: readonly DocumentObject[] = [molecule]
 ): NativeFreeformBondGrowthPreview | undefined {
   return previewNativeMoleculeFreeformBondGrowthInBounds(
     molecule, sourceAtomId, point, { x: 0, y: 0, width: pageWidth, height: pageHeight }, options, pageObjects
@@ -13296,11 +13450,6 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
     return undefined;
   }
 
-  const atomHit = findNativeMoleculeAtomHit(molecule, sourceAtom);
-  if (!atomHit || atomHit.atomId !== sourceAtomId) {
-    return undefined;
-  }
-
   const drawingStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
   const extension = planFreeformBondExtension({
     atoms: molecule.atoms,
@@ -13309,6 +13458,7 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
     otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point),
     sourceAtomId,
     endPoint: point,
+    endAtom: nativeBondEndAtomByLabel({ objects: pageObjects }, sourceAtom, point, molecule.id),
     bondLength: drawingStyle.bondLengthPx,
     pageBounds,
     minimumBondLength: freeformMinimumBondLength,
@@ -13353,7 +13503,7 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
     ),
     newAtomPoint: extension.newAtomPoint,
     distanceToPointer: extension.distanceToClick,
-    availableBonds: atomHit.availableBonds,
+    availableBonds: Number.POSITIVE_INFINITY,
     customLength: extension.lengthMode === "custom",
     length,
     lengthAngstrom: Number((length / drawingStyle.bondLengthPx * nativeCarbonSingleBondLengthAngstrom).toFixed(3))
@@ -25969,9 +26119,10 @@ function extendNativeCarbonChain(
   point: PagePoint,
   pageWidth: number,
   pageHeight: number,
-  options: NativeBondToolOptions = {}
+  options: NativeBondToolOptions = {},
+  sourceAtomId?: string
 ): MoleculeObject | undefined {
-  const preview = previewNativeMoleculeBondGrowth(molecule, point, pageWidth, pageHeight);
+  const preview = previewNativeMoleculeBondGrowth(molecule, point, pageWidth, pageHeight, sourceAtomId);
   if (!preview) {
     return undefined;
   }
