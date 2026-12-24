@@ -49,8 +49,9 @@ export class TextBuilder {
     this.closeRun();
     if (text !== "\n") this.push(text);
     else if (this.newlines < 2) {
+      const before = this.newlines;
       this.push(text);
-      this.newlines += 1;
+      this.newlines = before + 1;
     }
   }
 

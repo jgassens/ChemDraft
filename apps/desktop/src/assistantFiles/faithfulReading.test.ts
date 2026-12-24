@@ -91,6 +91,15 @@ describe("Word styles", () => {
     expect(await textOf(body, { styles })).toBe("H<sub>2</sub>O, D<sub>2</sub>O, Ca<sup>2+</sup>\nα\nξa");
   });
 
+  it("does not restyle a paragraph from a text box's copy that is skipped", async () => {
+    const box = (style: string) => `<w:txbxContent>${p(run("a"), style)}</w:txbxContent>`;
+    const textBox = (style: string) => `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx>${box(style)}</wps:txbx></w:drawing></mc:Choice>` +
+      `<mc:Fallback><w:pict><v:textbox>${box(style)}</v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>`;
+    expect(await textOf(p(textBox("Greek") + run("add 10 mg base")), { styles })).toBe("α\nadd 10 mg base");
+    // And the paragraph's own style is still its own after the box.
+    expect(await textOf(p(textBox("Child") + run("a"), "Greek"), { styles })).toBe("<sub>a</sub>\nα");
+  });
+
   it("applies the default paragraph style, and styles in footnotes", async () => {
     const withDefault = style("paragraph", "Normal", symbol, "", true) + style("character", "Subscript", `<w:vertAlign w:val="subscript"/>`);
     const footnotes = `<w:footnote w:id="1">${p(named("b", "Subscript"))}</w:footnote>`;
@@ -146,28 +155,85 @@ describe("damaged pictures", () => {
 });
 
 describe("thin lines in transparent pictures", () => {
-  /** Black lines one pixel wide every four columns, on nothing. */
-  function transparentLines(width: number, height: number): RgbaPixels {
-    const pixels = solidPixels(width, height, [0, 0, 0, 0]);
-    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 4) pixels.data[(y * width + x) * 4 + 3] = 255;
+  type Rgba = [number, number, number, number];
+  const nothing: Rgba = [0, 0, 0, 0];
+  const black: Rgba = [0, 0, 0, 255];
+  const white: Rgba = [255, 255, 255, 255];
+  const darkPanel: Rgba = [32, 32, 32, 255];
+
+  /** Scaled to a quarter, as the assistant's copy of a drawing is. */
+  async function quartered(pixels: RgbaPixels) {
+    const art = classifyLineArt(pixels);
+    const scaled = await downscalePixels(pixels, pixels.width / 4, pixels.height / 4, { keepThinLines: art });
+    return { art, scaled };
+  }
+
+  /** The greatest difference in grey along row `y` from `from` to `to`, shown on a page of grey `page`. */
+  function contrast(pixels: RgbaPixels, page: number, y: number, from: number, to: number): number {
+    const shown: number[] = [];
+    for (let x = from; x < to; x += 1) {
+      const at = (y * pixels.width + x) * 4;
+      const alpha = pixels.data[at + 3]! / 255;
+      shown.push(pixels.data[at]! * alpha + page * (1 - alpha));
+    }
+    return Math.max(...shown) - Math.min(...shown);
+  }
+
+  /** Lines one pixel wide every sixteen columns, on nothing. */
+  function bareLines(colour: Rgba): RgbaPixels {
+    const pixels = solidPixels(400, 40, nothing);
+    for (let y = 0; y < 40; y += 1) for (let x = 0; x < 400; x += 16) pixels.data.set(colour, (y * 400 + x) * 4);
     return pixels;
   }
 
-  it("stay as dark on the page as they would on white", async () => {
-    const pixels = transparentLines(400, 40);
-    const art = classifyLineArt(pixels);
-    expect(art).toEqual({ lineArt: true, lightBackground: true });
-    const scaled = await downscalePixels(pixels, 100, 10, { keepThinLines: { lightBackground: art.lightBackground } });
-    // Black at this opacity, drawn on white.
-    expect(255 - scaled.data[3]!).toBeLessThan(100);
+  it.each([
+    ["black", black, 255, true],
+    ["white", white, 0, false]
+  ])("keeps %s lines on nothing strong", async (_name, colour, page, lightBackground) => {
+    const { art, scaled } = await quartered(bareLines(colour));
+    expect(art).toEqual({ lineArt: true, lightBackground });
+    // One source column in four: plain averaging gives 64.
+    expect(contrast(scaled, page, 5, 0, 100)).toBeGreaterThan(150);
   });
 
-  it("does not take a white panel inside a transparent margin for a dark background", () => {
-    const pixels = solidPixels(100, 100, [0, 0, 0, 0]);
-    for (let y = 30; y < 70; y += 1) {
-      for (let x = 30; x < 70; x += 1) pixels.data.set(x % 8 === 0 ? [0, 0, 0, 255] : [255, 255, 255, 255], (y * 100 + x) * 4);
+  /**
+   * A 200 px square panel inside a transparent margin, with `lines` lines one pixel wide down it. Small
+   * enough that the classifier looks at every pixel, so the share of ink is the one stated.
+   */
+  function panel(background: Rgba, line: Rgba, lines: number): RgbaPixels {
+    const pixels = solidPixels(500, 500, nothing);
+    for (let y = 148; y < 348; y += 1) {
+      for (let x = 148; x < 348; x += 1) pixels.data.set(background, (y * 500 + x) * 4);
+      for (let index = 0; index < lines; index += 1) pixels.data.set(line, (y * 500 + 148 + Math.floor((index * 200) / lines)) * 4);
     }
-    expect(classifyLineArt(pixels)).toEqual({ lineArt: true, lightBackground: true });
+    return pixels;
+  }
+
+  // 1, 3, 8 and 24 of 200 columns: 0.5%, 1.5%, 4% and 12% ink.
+  it.each([1, 3, 8, 24])("keeps %i sparse dark lines on a white panel dark", async lines => {
+    const { art, scaled } = await quartered(panel(white, black, lines));
+    expect(art).toEqual({ lineArt: true, lightBackground: true });
+    // Inside the panel; plain averaging gives 64, the wrong background 32.
+    expect(contrast(scaled, 255, 60, 37, 87)).toBeGreaterThan(150);
+  });
+
+  it.each([1, 24])("keeps %i white lines on a dark panel light", async lines => {
+    const { art, scaled } = await quartered(panel(darkPanel, white, lines));
+    expect(art).toEqual({ lineArt: true, lightBackground: false });
+    // Plain averaging gives 56.
+    expect(contrast(scaled, 255, 60, 37, 87)).toBeGreaterThan(130);
+  });
+
+  it.each([
+    ["dark lines on white", white, black, true],
+    ["white lines on a dark ground", darkPanel, white, false]
+  ])("keeps %s with a few transparent pixels", async (_name, background, line, lightBackground) => {
+    const pixels = solidPixels(400, 400, background);
+    for (let y = 0; y < 400; y += 1) for (let x = 2; x < 400; x += 100) pixels.data.set(line, (y * 400 + x) * 4);
+    for (let x = 0; x < 8; x += 1) pixels.data.set(nothing, x * 4);
+    const { art, scaled } = await quartered(pixels);
+    expect(art).toEqual({ lineArt: true, lightBackground });
+    expect(contrast(scaled, 255, 50, 0, 100)).toBeGreaterThan(130);
   });
 });
 

@@ -27,8 +27,15 @@ export function symbolFontCharacter(code: number): string | undefined {
   return byte >= 0x20 && byte < 0x7f ? String.fromCharCode(byte) : undefined;
 }
 
+/** A font name (Word's are at most 31 characters); a longer one names no font, and is not looked through. */
+export const MAX_FONT_NAME_CHARS = 100;
+
+function isFont(font: string | undefined, name: "symbol" | "wingdings"): boolean {
+  return font !== undefined && font.length <= MAX_FONT_NAME_CHARS && font.trim().toLowerCase() === name;
+}
+
 export function isSymbolFont(font: string | undefined): boolean {
-  return font !== undefined && font.trim().toLowerCase() === "symbol";
+  return isFont(font, "symbol");
 }
 
 /** Wingdings arrows, among them the ones Word types for "-->", "<--", "==>", "<==" and "<=>". */
@@ -37,6 +44,6 @@ const WINGDINGS_ARROWS: Readonly<Record<number, string>> = {
 };
 
 export function wingdingsArrow(font: string | undefined, code: number): string | undefined {
-  if (font?.trim().toLowerCase() !== "wingdings") return undefined;
+  if (!isFont(font, "wingdings")) return undefined;
   return WINGDINGS_ARROWS[code >= 0xf020 && code <= 0xf0ff ? code - 0xf000 : code];
 }

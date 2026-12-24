@@ -50,6 +50,30 @@ describe("Word files built to stall", () => {
     await expectLinear(size => buildDocx(`<w:p><w:r>${references(size)}</w:r></w:p>`), 10_000);
   });
 
+  const fonts = (name: string) => `<w:rPr><w:rFonts w:ascii="${name}" w:hAnsi="${name}"/></w:rPr>`;
+  const defaultStyle = (id: string, content = "") => `<w:style w:type="paragraph" w:default="1" w:styleId="${id}">${content}</w:style>`;
+
+  it("judges a long default font name once, not at every run", { timeout: 120_000 }, async () => {
+    await expectLinear(size => buildDocx(`<w:p>${"<w:r><w:t>a</w:t></w:r>".repeat(size)}</w:p>`, {
+      styles: defaultStyle("Normal", fonts("y".repeat(20 * size)))
+    }), 10_000);
+  });
+
+  it("judges a long direct font name once, not at every text", { timeout: 120_000 }, async () => {
+    await expectLinear(size => buildDocx(`<w:p><w:r>${fonts("y".repeat(20 * size))}${"<w:t>a</w:t>".repeat(size)}</w:r></w:p>`), 10_000);
+  });
+
+  it("does not compare a long style id at every run", { timeout: 120_000 }, async () => {
+    // Looked up first under the paragraph's copy of the id, then under the default style's.
+    await expectLinear(size => {
+      const id = "y".repeat(100 * size);
+      return buildDocx(
+        `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p><w:p>${"<w:r><w:t>a</w:t></w:r>".repeat(size)}</w:p>`,
+        { styles: defaultStyle(id) }
+      );
+    }, 10_000);
+  });
+
   it("refuses one tag too long to read between two turns", async () => {
     const docx = buildDocx(`<w:p w:rsidR="${"&amp;".repeat(MAX_XML_TAG_CHARS / 4)}"></w:p>${paragraph("b")}`);
     expect(await prepare("tag.docx", docx)).toEqual({
