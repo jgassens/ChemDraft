@@ -273,8 +273,7 @@ export function LinkedFigureView({
   const drawing: SpectrumDrawingProps = {
     nucleus: spectrum.nucleus, peaks: renderPeaks, view, reversed, observeMHz, alternativeSuffix, activePeakIds,
     note: `Height = predicted equivalent nuclei (not experimental integration)${
-      renderPeaks.some((peak) => peak.estimated) ? " · gray dashed = rule-estimated" : ""
-    }${effectiveComparisonMode === "both" && hasAlternative ? ` · dashed orange = ${comparison.alternativeLabel}` : ""}`
+      effectiveComparisonMode === "both" && hasAlternative ? ` · dashed orange = ${comparison.alternativeLabel}` : ""}`
   };
   // The copied or saved figure has its own size, whatever the width of the figure on the screen.
   const exportedSvg = (): string => standaloneSpectrumSvg(

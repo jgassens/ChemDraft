@@ -7194,6 +7194,100 @@ body.file-warnings-window {
   line-height: 1.4;
 }
 
+/* A report with a figure: the figure first, then each other section as a closed block whose
+   heading opens it. Text keeps the report's one size; the window never scrolls sideways. */
+.plugin-report-figure-report {
+  gap: var(--cd-space-3);
+}
+
+.plugin-report-figure-report > .plugin-report-figure {
+  margin-bottom: var(--cd-space-2);
+}
+
+.plugin-report-figure-note {
+  margin-top: var(--cd-space-3);
+}
+
+.plugin-report-collapsible {
+  border-top: 1px solid var(--cd-border-subtle);
+  padding-top: var(--cd-space-2);
+}
+
+.plugin-report-collapsible h4.plugin-report-collapsible-heading {
+  margin: 0;
+}
+
+.plugin-report-collapsible-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cd-space-3);
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: var(--cd-space-2) 0;
+  border: 0;
+  border-radius: var(--cd-radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--plugin-report-text-size);
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.plugin-report-collapsible-toggle:hover {
+  color: var(--cd-text-primary);
+}
+
+.plugin-report-collapsible-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--cd-focus-ring);
+}
+
+.plugin-report-collapsible-chevron {
+  flex: none;
+  width: 0.45em;
+  height: 0.45em;
+  margin: 0.35em 0.2em 0 0.1em;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.plugin-report-collapsible.is-open .plugin-report-collapsible-chevron {
+  margin-top: 0.2em;
+  transform: rotate(45deg);
+}
+
+.plugin-report-collapsible-body {
+  min-width: 0;
+  padding: var(--cd-space-2) 0 var(--cd-space-3);
+}
+
+/* A text of lines (the notices) keeps one line per entry, and a long word never widens the window. */
+.plugin-report-collapsible-body .plugin-report-text p {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.plugin-report-collapsible-body .plugin-report-caption {
+  margin-top: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+@media print {
+  /* Closed sections are still part of the report: print them. */
+  .plugin-report-collapsible-body[hidden] {
+    display: block;
+  }
+}
+
 .plugin-report-composer {
   position: sticky;
   z-index: 1;
@@ -8096,12 +8190,8 @@ body.file-warnings-window {
   stroke: var(--cd-accent-strong);
 }
 
-/* Method provenance applies to the actual trace; confidence deliberately does not (ADR-0025). */
-.lf-curve.is-estimated {
-  stroke: var(--cd-text-muted);
-  opacity: 0.45;
-  stroke-dasharray: 2 2;
-}
+/* A rule-estimated peak is drawn like every other primary peak: same curve, same label color. Its
+   label keeps the "est." text the plugin writes, and the structure's colors show the tier. */
 
 .lf-curve.is-alternative {
   stroke: #b5651d;
@@ -8120,12 +8210,6 @@ body.file-warnings-window {
 
 .lf-peak-label {
   fill: var(--cd-accent-text);
-}
-
-/* Rule-estimated peaks: the number reads muted + italic so a guess never looks measured. */
-.lf-peak-label.is-estimated {
-  fill: var(--cd-text-muted);
-  font-style: italic;
 }
 
 /* Alternative peaks use a distinct color so they read apart from the provider's primary peaks. */

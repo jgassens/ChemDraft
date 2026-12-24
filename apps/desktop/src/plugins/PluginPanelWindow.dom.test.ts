@@ -1212,6 +1212,52 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
     expect(document.querySelector(".lf-modal")).toBeNull();
   });
 
+  describe("a report with a figure", () => {
+    const NMR_ID = "org.chemdraft.nmr.predictor";
+    const NMR_PANEL = "panel.nmr.result";
+    const figureReport = (): PluginPanelReport => ({
+      title: "NMR Prediction",
+      sections: [
+        { kind: "keyValue", title: "Source", rows: [{ label: "Structure", value: "CCO" }] },
+        {
+          kind: "linkedFigure",
+          spectrum: { nucleus: "1H", domain: { min: 0, max: 8 }, peaks: [{ id: "p1", ppm: 7.2, intensity: 1, label: "7.20", atomIndices: [0] }] },
+          caption: "Predicted spectrum. Peak shading follows the GNN tier; more."
+        },
+        { kind: "text", title: "Notices", body: "• One\n• Two" }
+      ]
+    } as PluginPanelReport);
+    const headingButton = (name: string): HTMLButtonElement =>
+      [...container!.querySelectorAll<HTMLButtonElement>(".plugin-report-collapsible-toggle")].find((button) => button.textContent === name)!;
+
+    it("draws the figure first, closed blocks below, and words the NMR plugin's caption as it is now", async () => {
+      await mountWindow(pluginPanelWindowId(NMR_ID, NMR_PANEL));
+      await broadcast(reportPayload({ pluginId: NMR_ID, panelId: NMR_PANEL, report: figureReport() }));
+      const [first] = [...container!.querySelector(".plugin-report")!.children];
+      expect(first.querySelector(".lf-spectrum")).not.toBeNull();
+      expect(headingButton("Notices (2)").getAttribute("aria-expanded")).toBe("false");
+      await act(async () => headingButton("About this spectrum").click());
+      expect(container!.textContent).toContain("Atom colors in the structure follow the GNN tier; more.");
+      expect(container!.textContent).not.toContain("Peak shading");
+    });
+
+    it("leaves another plugin's wording alone", async () => {
+      await mountWindow();
+      await broadcast(reportPayload({ report: figureReport() }));
+      await act(async () => headingButton("About this spectrum").click());
+      expect(container!.textContent).toContain("Peak shading follows the GNN tier; more.");
+    });
+
+    it("opens a block again as closed after the window was closed", async () => {
+      await mountWindow();
+      await broadcast(reportPayload({ report: figureReport() }));
+      await act(async () => headingButton("Source").click());
+      expect(headingButton("Source").getAttribute("aria-expanded")).toBe("true");
+      await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label="Close panel"]')!.click());
+      expect(headingButton("Source").getAttribute("aria-expanded")).toBe("false");
+    });
+  });
+
   it("follows replacement output only at the bottom or after the reader submits", async () => {
     await mountWindow();
     const assistantReport: PluginPanelReport = {

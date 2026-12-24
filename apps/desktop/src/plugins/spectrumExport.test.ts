@@ -284,10 +284,11 @@ describe("observeFrequencyMHz", () => {
 });
 
 describe("standaloneSpectrumSvg", () => {
-  // SHA-256 values captured from the exporter at HEAD before the estimate-disclosure change.
+  // SHA-256 values of the exporter's output. They changed once, only by the two style rules that gave a
+  // rule estimate a gray, dashed, italic look; the rest of the bytes are as first recorded.
   it.each([
-    ["primary", "3da0ac9b75856fd3e82177993ae67758cfd9ab2960c9e6f73a3cec203aee2720"],
-    ["both", "d2091634b9bf7eae5f2f0e93b7a5d4cd28d7ae5ab3b8f8839217b5c25cad4534"]
+    ["primary", "8dc3cc96da5fa67b9f5e3439d9ad3cf126cd7fbea054b209f07a868c2afff2e6"],
+    ["both", "ca6095a088b8c279ac2d642c8fd8f39c01d2b6c1fef2cb62adb513ccf50e9d7b"]
   ])("preserves the original %s SVG bytes without estimates", (mode, expectedHash) => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 680 240");
@@ -333,12 +334,15 @@ describe("standaloneSpectrumSvg", () => {
     expect(out).toContain('width="680"');
     expect(out).toContain('height="240"');
     expect(out).toContain(".lf-curve{fill:none;stroke:#2f7d6f"); // inlined style travels with the copy
-    expect(out).toContain(".lf-curve.is-estimated{stroke:#8a8f98");
+    // A rule estimate is drawn like every other primary peak: no rule of its own, no gray, no dashes.
+    expect(out).not.toContain(".lf-curve.is-estimated{");
+    expect(out).not.toContain(".lf-peak-label.is-estimated{");
     expect(out).toContain(".lf-curve.is-alternative{stroke:#b5651d");
     expect(out).toContain('class="lf-curve is-estimated"'); // original provenance class preserved
     expect(out).toContain('class="lf-curve is-alternative"');
     expect(out).toContain("Height = predicted equivalent nuclei (not experimental integration)");
-    expect(out).toContain("gray dashed = rule-estimated");
+    expect(out).toContain("peaks labeled est. = rule-estimated");
+    expect(out).not.toContain("gray");
     expect(out).toContain("dashed orange = increment");
     expect(out).not.toContain("HOSE"); // all primary peaks are rule estimates
     expect(out).toContain('data-comparison-mode="both"');
@@ -370,7 +374,7 @@ describe("standaloneSpectrumSvg", () => {
     const peaks = spectrum.peaks.map((peak, index) => ({ ...peak, estimated: mode === "all" || index === 0 }));
     const out = standaloneSpectrumSvg(svg, "increment", "HOSE", peaks);
     const exported = new DOMParser().parseFromString(out, "image/svg+xml").documentElement;
-    expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("gray dashed = rule-estimated");
+    expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("peaks labeled est. = rule-estimated");
     expect(out).not.toContain("method = HOSE only");
     if (mode === "all") expect(out).not.toContain("HOSE");
     else expect(out).toContain("HOSE = non-estimated primary peaks only");

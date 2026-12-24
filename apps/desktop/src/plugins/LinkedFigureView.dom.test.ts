@@ -661,16 +661,29 @@ describe("LinkedFigureView", () => {
     expect(Math.min(...ticks)).toBeLessThan(1.5);
   });
 
-  it("marks a rule-estimated peak with a muted italic label (never reads as measured)", () => {
+  it("draws a rule-estimated peak like every other peak and keeps its est. label", () => {
     const estimatedSpectrum: PluginLinkedFigureSpectrum = {
       nucleus: "1H",
       domain: { min: 0, max: 12 },
       reversed: true,
-      peaks: [{ id: "e", ppm: 9.7, intensity: 1, label: "9.70", atomIndices: [0], estimated: true }]
+      peaks: [
+        { id: "e", ppm: 9.7, intensity: 1, label: "9.70 est.", atomIndices: [0], estimated: true },
+        { id: "n", ppm: 3.2, intensity: 1, label: "3.20", atomIndices: [1] }
+      ]
     };
     mount(createElement(LinkedFigureView, { spectrum: estimatedSpectrum }));
-    expect(container!.querySelector('[data-peak-id="e"] .lf-peak-label.is-estimated')).not.toBeNull();
+    const label = container!.querySelector('[data-peak-id="e"] .lf-peak-label')!;
+    // The classes stay, so the exports can tell estimates are present; the page gives them no look of their own.
+    expect(label.getAttribute("class")).toContain("is-estimated");
+    expect(label.textContent).toBe("9.70 est.");
+    expect(label.getAttribute("style") ?? "").not.toMatch(/italic|opacity/);
     expect(container!.querySelector("path.lf-curve.is-estimated")).not.toBeNull();
+    const stylesheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
+    expect(stylesheet).not.toMatch(/\.lf-curve\.is-estimated\s*\{/);
+    expect(stylesheet).not.toMatch(/\.lf-peak-label\.is-estimated\s*\{/);
+    const note = container!.querySelector(".lf-spectrum-note")!.textContent!;
+    expect(note).toBe("Height = predicted equivalent nuclei (not experimental integration)");
+    expect(note).not.toMatch(/gray|rule-estimated/);
   });
 
   it("renders a low-confidence peak exactly like any other in the spectrum (confidence lives in structure labels/table)", () => {

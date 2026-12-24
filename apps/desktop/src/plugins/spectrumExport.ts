@@ -213,7 +213,7 @@ function spectrumNote(
   hasOtherPrimary: boolean
 ): string {
   return `Height = predicted equivalent nuclei (not experimental integration)${
-    hasEstimated ? " · gray dashed = rule-estimated" : ""
+    hasEstimated ? " · peaks labeled est. = rule-estimated" : ""
   }${
     hasVisibleAlternative ? ` · dashed orange = ${alternativeLabel}` : ""
   }${

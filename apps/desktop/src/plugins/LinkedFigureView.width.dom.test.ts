@@ -191,7 +191,7 @@ describe("the figure at its real size", () => {
     mount(figure(both(spectra["1H with couplings"]), "both"), width);
     expectReadable(width);
     expect(one(".lf-spectrum-note").textContent).toBe(
-      "Height = predicted equivalent nuclei (not experimental integration) · gray dashed = rule-estimated · dashed orange = HOSE");
+      "Height = predicted equivalent nuclei (not experimental integration) · dashed orange = HOSE");
     for (const shifts of all('[data-atom-index="0"]')) {
       expect([...shifts.querySelectorAll(".lf-shift-label")].map((line) => line.textContent).join(" / ")).toMatch(/^\S+ \/ \S+ \(HOSE\)$/);
     }

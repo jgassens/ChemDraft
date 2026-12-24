@@ -3,16 +3,16 @@ export const MAX_SPECTRUM_SVG_BYTES = 64 * 1024 * 1024;
 export const MAX_SPECTRUM_SVG_NODES = 500_000;
 export const MAX_SPECTRUM_SVG_DEPTH = 64;
 
-// Fixed colors travel with the standalone figure instead of the app's CSS variables.
+// Fixed colors travel with the standalone figure instead of the app's CSS variables. A rule-estimated
+// peak is drawn like every other primary peak; the `is-estimated` class stays on the elements so the
+// export can still tell that estimates are present.
 export const STANDALONE_SPECTRUM_STYLE = [
   ".lf-axis,.lf-tick{stroke:#8a8f98;stroke-width:1;fill:none}",
   ".lf-tick-label,.lf-axis-caption{fill:#5b6068;font:11px system-ui,sans-serif}",
   ".lf-curve{fill:none;stroke:#2f7d6f;stroke-width:1.25;stroke-linejoin:round}",
   ".lf-curve.is-active{stroke:#1f5a4f}",
-  ".lf-curve.is-estimated{stroke:#8a8f98;opacity:.45;stroke-dasharray:2 2}",
   ".lf-curve.is-alternative{stroke:#b5651d;opacity:.72;stroke-dasharray:5 3}",
   ".lf-peak-label{fill:#2f7d6f;font:12px system-ui,sans-serif;text-anchor:middle}",
-  ".lf-peak-label.is-estimated{fill:#8a8f98;font-style:italic}",
   ".lf-peak-label.is-alternative{fill:#b5651d;font-style:italic}",
   ".lf-spectrum-note{fill:#5b6068;font:9.5px system-ui,sans-serif}",
   ".lf-hit{fill:transparent;stroke:none}"

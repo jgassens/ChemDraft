@@ -61,6 +61,8 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
   const [analysisPayload, setAnalysisPayload] = useState<AnalysisWindowSnapshotPayload | undefined>();
   const [staleness, setStaleness] = useState<{ revision: number; stale: boolean } | undefined>();
   const [closeError, setCloseError] = useState<string | undefined>();
+  // Closing the window ends its reading: the next time it opens, every collapsed section starts closed.
+  const [openGeneration, setOpenGeneration] = useState(0);
   const clearedRevisionRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const scrollAfterReportRef = useRef(false);
@@ -178,6 +180,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
     void restoreLinkedFigureWindowFrame().then(() => {
       if (contentRef.current) contentRef.current.scrollTop = 0;
       setCloseError(undefined);
+      setOpenGeneration((generation) => generation + 1);
       if (identity) {
         if (isCoreAnalysisWindow) {
           void requestAnalysisWindowAction({ kind: "close", windowId: identity.panelId }).catch(() => undefined);
@@ -260,7 +263,8 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
                 refresh.
               </div>
             ) : null}
-            <PluginReportRenderer report={payload.report} copyText={requestCopyAnalysisText} onAction={onAction} />
+            <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
+              copyText={requestCopyAnalysisText} onAction={onAction} />
           </>
         ) : (
           <p className="plugin-panel-waiting">Waiting for plugin content…</p>

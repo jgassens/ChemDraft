@@ -297,7 +297,7 @@ function OpenPanelView({
           This result may be out of date — the structure changed since it was computed. Run again to refresh.
         </div>
       ) : null}
-      <PluginReportRenderer report={panel.report} onAction={onAction} />
+      <PluginReportRenderer report={panel.report} pluginId={panel.pluginId} onAction={onAction} />
     </section>
   );
 }

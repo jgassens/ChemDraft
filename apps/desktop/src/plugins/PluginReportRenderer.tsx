@@ -1,10 +1,12 @@
 import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
 
 import { LinkedFigureView } from "./LinkedFigureView";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { formatNucleus } from "./LinkedFigureSpectrum";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
+import { reviseReportWording } from "./pluginReportWording";
 
 export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelActionResult } from "./pluginPanelActionTypes";
 
@@ -13,12 +15,47 @@ export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelAct
  * they describe results as data, and this is the single renderer for all of them. SVG sections are
  * drawn through an `<img>` data URL so any embedded script is inert (an `<img>` never executes
  * script), matching the security contract documented on the panel-report schema.
+ *
+ * A report with a `linkedFigure` is laid out as a figure report: the figures first, then every other
+ * section below as a collapsed, headed block ({@link FigureReport}). Every other report is drawn
+ * section by section, as it always was.
+ *
+ * `pluginId` names the plugin the report came from. It only decides whether the plugin's outdated
+ * wording is corrected in a figure report (see `pluginReportWording.ts`).
  */
-export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction }: {
+export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey }: {
   report: PluginPanelReport;
   copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
+  pluginId?: string;
+  /** A change of this value closes every opened section, as when a window is closed and opened again. */
+  closeAllKey?: unknown;
 }) {
+  // Which collapsed sections the reader opened, keyed by heading. It lives here, not in a section,
+  // so a "Predicting..." report drawn in between, a rerun, zooming or Full size do not close them.
+  const [openHeadings, setOpenHeadings] = useState<ReadonlySet<string>>(() => new Set());
+  const [closeAllSeen, setCloseAllSeen] = useState(closeAllKey);
+  if (closeAllSeen !== closeAllKey) {
+    setCloseAllSeen(closeAllKey);
+    setOpenHeadings(new Set());
+  }
+  const toggleHeading = useCallback((key: string) => setOpenHeadings((current) => {
+    const next = new Set(current);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  }), []);
+  if (report.sections.some((section) => section.kind === "linkedFigure")) {
+    return (
+      <FigureReport
+        sections={report.sections}
+        pluginId={pluginId}
+        copyText={copyText}
+        onAction={onAction}
+        openHeadings={openHeadings}
+        onToggle={toggleHeading}
+      />
+    );
+  }
   return (
     <div className="plugin-report">
       {report.sections.map((section, index) => (
@@ -33,10 +70,158 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   );
 }
 
-function PluginReportSectionView({ section, copyText, onAction }: {
+type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
+
+/** One row of a figure report, in the order it is drawn. */
+type FigureReportItem =
+  | { kind: "figure"; key: string; section: FigureSection; caption: string | undefined }
+  | { kind: "control"; key: string; section: PluginPanelSection }
+  | { kind: "block"; key: string; heading: string; count?: number; section: PluginPanelSection; caption?: string };
+
+const UNTITLED_HEADING = "More information";
+const OMITTED_STRUCTURE = /Structure drawing omitted:[^]*?\.(?=\s|$)/;
+
+/** The number of bullet lines of a text made of "• " lines (the plugin's notices), else undefined. */
+function bulletCount(body: string): number | undefined {
+  const lines = body.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+  if (lines.length === 0 || !lines[0].startsWith("• ")) return undefined;
+  return lines.filter((line) => line.startsWith("• ")).length;
+}
+
+function headingOf(title: string | undefined): string | undefined {
+  const trimmed = title?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * Orders a figure report: the figures first, in their order, then everything else in the plugin's
+ * order. A figure's caption becomes a block of its own at the figure's place in that order. Prompt and
+ * action sections are never collapsed. Each block gets a heading that is unique in the report (the key
+ * of its open state); an untitled one is named by where it sits.
+ */
+function planFigureReport(sections: readonly PluginPanelSection[], pluginId: string | undefined): FigureReportItem[] {
+  const figureCount = sections.filter((section) => section.kind === "linkedFigure").length;
+  const seen = new Map<string, number>();
+  const uniqueKey = (heading: string): string => {
+    const occurrence = (seen.get(heading) ?? 0) + 1;
+    seen.set(heading, occurrence);
+    return occurrence === 1 ? `sec:${heading}` : `sec:${heading}#${occurrence}`;
+  };
+  const figures: FigureReportItem[] = [];
+  const rest: FigureReportItem[] = [];
+  sections.forEach((section, index) => {
+    if (section.kind === "prompt" || section.kind === "actions") {
+      rest.push({ kind: "control", key: `ctl:${section.id}`, section });
+      return;
+    }
+    if (section.kind === "linkedFigure") {
+      const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
+      figures.push({ kind: "figure", key: `fig:${index}`, section, caption });
+      if (caption) {
+        const about = figureCount > 1 ? `About this spectrum (${formatNucleus(section.spectrum.nucleus)})` : "About this spectrum";
+        rest.push({ kind: "block", key: uniqueKey(about), heading: about, section, caption });
+      }
+      return;
+    }
+    // A section kind this build does not know can still carry a title.
+    const rawTitle: unknown = section.kind === "chemicalName" ? section.label : (section as { title?: unknown }).title;
+    let heading = typeof rawTitle === "string" ? headingOf(rawTitle) : undefined;
+    if (!heading) {
+      const previous = sections[index - 1];
+      if (section.kind === "text" && previous?.kind === "keyValue" && headingOf(previous.title) === "Reference database") {
+        heading = "Data credits";
+      } else if (section.kind === "text" && index === sections.length - 1) {
+        heading = "About these predictions";
+      } else {
+        heading = UNTITLED_HEADING;
+      }
+    }
+    const shown = section.kind === "text" ? { ...section, body: reviseReportWording(pluginId, section.body) } : section;
+    const count = section.kind === "text" ? bulletCount(section.body) : undefined;
+    rest.push({ kind: "block", key: uniqueKey(heading), heading, ...(count !== undefined ? { count } : {}), section: shown });
+  });
+  return [...figures, ...rest];
+}
+
+function FigureReport({ sections, pluginId, copyText, onAction, openHeadings, onToggle }: {
+  sections: readonly PluginPanelSection[];
+  pluginId: string | undefined;
+  copyText: (text: string) => Promise<boolean>;
+  onAction?: PluginPanelActionHandler;
+  openHeadings: ReadonlySet<string>;
+  onToggle: (key: string) => void;
+}) {
+  const items = planFigureReport(sections, pluginId);
+  return (
+    <div className="plugin-report plugin-report-figure-report">
+      {items.map((item) => {
+        switch (item.kind) {
+          case "figure": {
+            const { section } = item;
+            // A figure without a structure says why, and that sentence must not hide in a closed block.
+            const omitted = item.caption?.match(OMITTED_STRUCTURE)?.[0];
+            return (
+              <section key={item.key} className="plugin-report-section plugin-report-figure">
+                {section.title ? <h4>{section.title}</h4> : null}
+                <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
+                {omitted ? <p className="plugin-report-caption plugin-report-figure-note">{omitted}</p> : null}
+              </section>
+            );
+          }
+          case "control":
+            return <PluginReportSectionView key={item.key} section={item.section} copyText={copyText} onAction={onAction} />;
+          case "block":
+            return (
+              <CollapsibleBlock
+                key={item.key}
+                heading={item.heading}
+                count={item.count}
+                open={openHeadings.has(item.key)}
+                onToggle={() => onToggle(item.key)}
+              >
+                {item.caption !== undefined
+                  ? <p className="plugin-report-caption">{item.caption}</p>
+                  : <PluginReportSectionView section={item.section} copyText={copyText} onAction={onAction} hideTitle />}
+              </CollapsibleBlock>
+            );
+        }
+      })}
+    </div>
+  );
+}
+
+/**
+ * A heading that opens and closes its content. The heading stays a heading; the button inside it is
+ * what takes focus, so Enter and Space work as on any button and a screen reader hears open or closed.
+ * Closed content stays in the page, hidden, so it is still there when printed.
+ */
+function CollapsibleBlock({ heading, count, open, onToggle, children }: {
+  heading: string;
+  count?: number;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const bodyId = useId();
+  return (
+    <section className={`plugin-report-section plugin-report-collapsible${open ? " is-open" : ""}`}>
+      <h4 className="plugin-report-collapsible-heading">
+        <button type="button" className="plugin-report-collapsible-toggle" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
+          <span className="plugin-report-collapsible-chevron" aria-hidden="true" />
+          <span>{count !== undefined ? `${heading} (${count})` : heading}</span>
+        </button>
+      </h4>
+      <div id={bodyId} className="plugin-report-collapsible-body" hidden={!open}>{children}</div>
+    </section>
+  );
+}
+
+function PluginReportSectionView({ section, copyText, onAction, hideTitle = false }: {
   section: PluginPanelSection;
   copyText: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
+  /** The heading is drawn by the collapsible block around this section. */
+  hideTitle?: boolean;
 }) {
   switch (section.kind) {
     case "prompt":
@@ -46,7 +231,7 @@ function PluginReportSectionView({ section, copyText, onAction }: {
     case "image":
       return (
         <section className="plugin-report-section plugin-report-image">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <img
             className="plugin-report-image-content"
             src={section.dataUri}
@@ -57,18 +242,18 @@ function PluginReportSectionView({ section, copyText, onAction }: {
         </section>
       );
     case "chemicalName":
-      return <ChemicalNameSection section={section} copyText={copyText} />;
+      return <ChemicalNameSection section={section} copyText={copyText} hideTitle={hideTitle} />;
     case "text":
       return (
         <section className="plugin-report-section plugin-report-text">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <p><PluginInlineMarkdown text={section.body} /></p>
         </section>
       );
     case "keyValue":
       return (
         <section className="plugin-report-section plugin-report-keyvalue">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <dl>
             {section.rows.map((row, index) => (
               <div key={index} className="plugin-report-kv-row">
@@ -82,7 +267,7 @@ function PluginReportSectionView({ section, copyText, onAction }: {
     case "table":
       return (
         <section className="plugin-report-section plugin-report-table">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <div className="plugin-report-table-scroll">
             <table>
               <thead>
@@ -108,7 +293,7 @@ function PluginReportSectionView({ section, copyText, onAction }: {
     case "svg":
       return (
         <section className="plugin-report-section plugin-report-svg">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <img
             className="plugin-report-svg-image"
             alt={section.title ?? section.caption ?? "Plugin visualization"}
@@ -120,7 +305,7 @@ function PluginReportSectionView({ section, copyText, onAction }: {
     case "linkedFigure":
       return (
         <section className="plugin-report-section plugin-report-figure">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
           {section.caption ? <p className="plugin-report-caption">{section.caption}</p> : null}
         </section>
@@ -283,9 +468,10 @@ function ActionsSection({ section, onAction }: {
   </section>;
 }
 
-function ChemicalNameSection({ section, copyText }: {
+function ChemicalNameSection({ section, copyText, hideTitle = false }: {
   section: Extract<PluginPanelSection, { kind: "chemicalName" }>;
   copyText: (text: string) => Promise<boolean>;
+  hideTitle?: boolean;
 }) {
   const [error, setError] = useState<string>();
   const copy = async () => {
@@ -295,7 +481,7 @@ function ChemicalNameSection({ section, copyText }: {
     } catch { setError("The name could not be copied to the clipboard."); }
   };
   return <section className="plugin-report-section plugin-report-chemical-name">
-    <h4>{section.label}</h4>
+    {hideTitle ? null : <h4>{section.label}</h4>}
     <pre style={{ userSelect: "text", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{section.name}</pre>
     <button type="button" onClick={() => void copy()}>Copy</button>
     <p>{section.kindLabel}</p>
