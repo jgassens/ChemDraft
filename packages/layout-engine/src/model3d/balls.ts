@@ -23,13 +23,14 @@ export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contac
   const fill = style === "wireframe" ? hex(wireColor(ball, base))
     : style === "stick" ? paint.gradient(false, { x1: cx, y1: cy - r, x2: cx, y2: cy + r }, base)
     : paint.gradient(true, { cx, cy, r, fx: cx - r * 0.38, fy: cy - r * 0.42 }, base);
+  // Space-filling surfaces stay opaque while their labels fade in.
   if (contact) {
     const path = svg(key, "path", { d: contact.region, fill, "fill-rule": "evenodd",
       stroke: fill, "stroke-width": line * 0.6, "stroke-linejoin": "round" });
-    paint.add(path, contact.depth, 1, ball.opacity);
+    paint.add(path, contact.depth, 1, 1);
     if (contact.outline) paint.add(svg(key + "-rim", "path", { d: contact.outline, fill: "none",
       stroke: paint.rim, "stroke-width": line, "stroke-linecap": "round", "stroke-opacity": alpha }),
-      contact.depth, 1, ball.opacity);
+      contact.depth, 1, 1);
     return;
   }
   const circle = svg(key, "circle", { ...geometry, fill });

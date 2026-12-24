@@ -50,6 +50,35 @@ it.each(["ball-stick", "stick", "wireframe"] as const)("leaves paper between %s 
   }
 });
 
+it("keeps drawn H at full strength and in hit data throughout the morph", () => {
+  for (const style of ["ball-stick", "stick", "wireframe", "space-filling"] as const) {
+    for (const parentAtomId of [undefined, "missing"]) {
+      const atoms = [atom("a", 0, 0, 0, "O"), { ...atom("b", 1, 0, 0, "H"), parentAtomId }];
+      const settings = { style, look: "glossy", atomLabels: "all", hydrogens: "polar" } as const;
+      const frame = (morph: number) => layoutModel3D({ ...input, atoms, morph, settings });
+      const finished = frame(1);
+      expect(finished.atoms.map(a => a.id)).toEqual(["a", "b"]);
+      expect(finished.fragments.some(f => f.key === "atom-1-label")).toBe(true);
+      for (const morph of [0, 0.000001, 0.3, 0.7, 0.99]) expect(frame(morph)).toEqual(finished);
+    }
+  }
+});
+
+it("fades in the space-filling H label as the sphere emerges", () => {
+  const atoms = [atom("a", 0), { ...atom("b", 0, 0, 1.09, "H"), parentAtomId: "a" }];
+  let previous = 0;
+  for (let i = 500; i <= 900; i++) {
+    const { fragments } = layoutModel3D({ ...input, atoms, morph: i / 1000,
+      settings: { style: "space-filling", atomLabels: "all" } });
+    const label = fragments.find(f => f.key === "atom-1-label");
+    const opacity = label ? Number(label.attrs.opacity ?? 1) : 0;
+    expect(opacity).toBeGreaterThanOrEqual(previous);
+    expect(opacity - previous).toBeLessThan(0.02);
+    previous = opacity;
+  }
+  expect(previous).toBe(1);
+});
+
 it("filters polar H by parent metadata or a drawn single bond", () => {
   const atoms = [atom("a", -1, 0, 0, "N"), atom("b", 0, 0, 0, "H"), atom("c", 1),
     { ...atom("d", 2, 0, 0, "H"), parentAtomId: "c" }];

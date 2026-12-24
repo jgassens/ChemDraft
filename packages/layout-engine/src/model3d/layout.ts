@@ -40,23 +40,24 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
   const balls = new Map<string, Ball>();
   for (const atom of atoms.values()) {
     const hydrogen = atom.element === "H";
-    const parent = atom.parentAtomId === undefined ? parents.get(atom.id) : atoms.get(atom.parentAtomId);
+    const parent = hydrogen && atom.parentAtomId !== undefined ? atoms.get(atom.parentAtomId) : undefined;
     if (hydrogen) {
-      if (!grown || settings.hydrogens === "none") continue;
-      if (settings.hydrogens === "polar" && (!parent || !["N", "O", "S"].includes(parent.element))) continue;
+      if (settings.hydrogens === "none" || (parent && !grown)) continue;
+      const bonded = parent ?? parents.get(atom.id);
+      if (settings.hydrogens === "polar" && (!bonded || !["N", "O", "S"].includes(bonded.element))) continue;
       if (parent && !parents.has(atom.id)) bonds.push({ a: parent.id, b: atom.id, order: "single" });
     }
     const { color, radius } = element(atom.element, settings.style, view?.dark);
     let position = atom.position;
-    let opacity = hydrogen && !solid ? grown : 1;
-    if (hydrogen && parent && atom.parentAtomId !== undefined) {
+    let opacity = 1;
+    if (parent) {
       const delta = difference(position, parent.position);
       const parentRadius = element(parent.element, settings.style, view?.dark).radius;
       const distance = length(delta);
       const exposed = distance * grown + radius - parentRadius;
       if (exposed <= 0) continue;
       if (grown < 1) {
-        if (!solid) opacity *= Math.min(1, exposed / Math.min(radius, distance + radius - parentRadius));
+        opacity = grown * Math.min(1, exposed / Math.min(radius, distance + radius - parentRadius));
         position = offset(parent.position, delta, grown);
       }
     }

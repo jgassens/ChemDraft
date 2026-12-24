@@ -15,6 +15,9 @@ function molecule(elements: string[], points: number[][], bonds: Model3DInput["b
 
 const examples = {
   ethanol: fixture("ethanol"), caffeine: fixture("caffeine"), ibuprofen: fixture("ibuprofen"),
+  drawnH: molecule(["O", "H"], [[0], [0.96]], [{ a: "0", b: "1", order: "single" }]),
+  bridgingH: molecule(["B", "H", "B"], [[-0.9], [0, 0.96], [0.9]],
+    [{ a: "0", b: "1", order: "single" }, { a: "1", b: "2", order: "single" }]),
   cyclopropane: molecule(["C", "C", "C"], [[-0.75], [0.75], [0, 0.75 * Math.sqrt(3)]],
     [0, 1, 2].map(i => ({ a: String(i), b: String((i + 1) % 3), order: "single" }))),
   allene: molecule(["C", "C", "C"], [[-1.31], [0], [1.31]],
@@ -48,6 +51,20 @@ function checkHits(input: Model3DInput, layout: Model3DLayout) {
       if (front((p.x + p.radius * x / 9) * scale, (p.y + p.radius * y / 9) * scale) === index) throw missing();
     }
   }
+}
+
+// Compare atoms, or the bonds that carry their opacity in stick models.
+// Ball-and-stick caps crossfade between separate paths.
+function opacityChange(a: Model3DLayout, b: Model3DLayout, stick: boolean) {
+  const prefix = stick ? "bond-" : "atom-";
+  const before = new Map(a.fragments.map(f => [f.key, Number(f.attrs.opacity ?? 1)]));
+  let delta = 0;
+  for (const f of b.fragments) {
+    if (!f.key.startsWith(prefix)) continue;
+    const opacity = before.get(f.key);
+    if (opacity !== undefined) delta = Math.max(delta, Math.abs(opacity - Number(f.attrs.opacity ?? 1)));
+  }
+  return delta;
 }
 
 function motion(a: Model3DLayout, b: Model3DLayout) {
@@ -98,14 +115,15 @@ for (const [name, input] of Object.entries(examples)) {
           function compare(a: ReturnType<typeof frame>, b: ReturnType<typeof frame>, level = 0) {
             const step = b.t - a.t;
             const delta = motion(a.layout, b.layout);
+            const opacity = axis === "morph" ? opacityChange(a.layout, b.layout, style === "stick") : 0;
             let ink = 0;
             for (let i = 0; i < a.pixels.length; i++) ink += Math.abs(a.pixels[i] - b.pixels[i]);
             ink /= 4 * 255;
             // Allow for path rounding and antialiasing at the pixel grid.
             const limit = 1 + (style === "wireframe" ? 400 : 950) * step;
-            if (delta <= 0.005 + 3 * span * step && ink <= limit) return;
+            if (delta <= 0.005 + 3 * span * step && ink <= limit && opacity <= 0.05 + 3.75 * step) return;
             if (level === 16 || step < 1e-7) {
-              errors.push([look, perspective, axis, a.t, b.t, delta, ink].join(" "));
+              errors.push([look, perspective, axis, a.t, b.t, delta, ink, opacity].join(" "));
               return;
             }
             const mid = frame((a.t + b.t) / 2);

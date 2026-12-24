@@ -443,10 +443,12 @@ Use `projection.unproject(pagePoint, atom.depth)` to invert `projection.project(
 
 The caller mixes the drawing atoms' positions during a morph. Supply an added H at its target
 with `parentAtomId` and the layout grows it from the parent's current position, supplying a
-single bond if omitted. A growing H fully enclosed by its parent is absent from the picture
-and hit data. Hydrogens grow with cubic easing through `morph = 0.9`. Space-filling spheres
-stay opaque as they emerge. In the other styles hydrogens also fade in. Flat outlines appear in the last
-quarter of the morph. Without `morph` the model is fully drawn. The polar filter keeps H on
-N, O or S, using the parent ID or a single bond. Labels include supplied formal charges.
-Label ink and halo depend on the unfaded element colour and the backdrop, so they stay
-constant as the model turns.
+single bond if omitted. An H without a parent ID or with a missing parent is a drawn H.
+It stays at full size and strength in the picture and hit data from morph zero, subject to
+the hydrogen filter and occlusion. A growing H fully enclosed by its parent is absent from the picture
+and hit data. Added hydrogens grow with cubic easing through `morph = 0.9`. Space-filling spheres
+stay opaque while their labels fade in. In the other styles added hydrogens also fade in.
+Flat outlines appear in the last quarter of the morph. Without `morph` the model is fully drawn.
+The polar filter keeps H on N, O or S, using the parent ID or a single bond.
+Labels include supplied formal charges. Label ink and halo depend on the unfaded element
+colour and the backdrop, so they stay constant as the model turns.

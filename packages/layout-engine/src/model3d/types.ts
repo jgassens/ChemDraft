@@ -9,6 +9,7 @@ export interface Model3DAtom {
   element: string;
   position: Model3DPoint;
   formalCharge?: number;
+  /** Added H grows from this atom. An absent ID or missing parent means a drawn H at full strength. */
   parentAtomId?: string;
 }
 
