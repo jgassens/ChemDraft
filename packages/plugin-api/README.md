@@ -41,6 +41,12 @@ API 0.1.32 adds, for canvas overlays: up to three host-drawn `headerActions` on 
 removes it); the `card` content section with an optional status, `toggle` checkbox and up to three buttons;
 and `layout: "row" | "list"` on overlay `actions`. All are optional and need no new permission.
 
+It also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add
+button and file drops, and needs the permissions of `tools.run` (`assistant.run`, `native.execute`). The
+prompt's input then carries `attachments: { id, name, kind, byteSize }[]` (at most 10), whose ids go to
+`tools.run` as `attachmentIds`; `setContent`'s `prompt.attachments.refuse` names kinds the chosen AI cannot
+read; and user transcript entries take `files`, a list of names. A plugin never receives a file's contents or path.
+
 API 0.1.14 adds optional `prompt.restoreDraft` to `overlays.setContent`. The host restores it once
 per call into an empty draft only, never overwrites typed text, and never sends it. The string must
 fit the contributed prompt's `maxLength` (at most 20,000); the prompt object remains strict.

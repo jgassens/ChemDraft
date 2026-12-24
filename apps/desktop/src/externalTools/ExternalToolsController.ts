@@ -7,6 +7,7 @@ import type {
 import type { PluginHostExternalTools } from "@chemdraft/plugin-host";
 import { INSTALL_CHANGED, type ExternalToolConsent, type ExternalToolsEngine, type ExternalToolStatus } from "./externalToolsEngine";
 import type { ExternalToolPlugin } from "./toolInstallSnapshot";
+import { attachmentRefusal, type ExternalToolAttachment } from "../assistantFiles/overlayAttachmentRegistry";
 
 export interface ExternalToolsPresenter {
   consent(plugin: ExternalToolPlugin, status: ExternalToolStatus, signal: AbortSignal): Promise<"granted" | "declined">;
@@ -28,7 +29,9 @@ export class ExternalToolsController implements PluginHostExternalTools {
   private readonly pending = new Map<string, Set<AbortController>>();
   private readonly consents = new Map<string, Promise<ExternalToolStatus>>();
   private presenter: ExternalToolsPresenter | undefined;
-  constructor(private readonly engine: ExternalToolsEngine, presenter?: ExternalToolsPresenter) { this.presenter = presenter; }
+  constructor(private readonly engine: ExternalToolsEngine, presenter?: ExternalToolsPresenter,
+    /** The files behind ids the plugin's running request was given; throws a refusal for any other. */
+    private readonly readAttachments?: (pluginId: string, ids: readonly string[]) => ExternalToolAttachment[]) { this.presenter = presenter; }
   attachPresenter(presenter: ExternalToolsPresenter): () => void { this.presenter = presenter; return () => { if (this.presenter === presenter) this.presenter = undefined; }; }
   installNative(tool: "claude" | "codex", onProgress: (progress: import("./externalToolsEngine").ExternalToolInstallProgress) => void): Promise<unknown> { return this.engine.install(tool, onProgress); }
   cancelNativeInstall(tool: "claude" | "codex"): Promise<void> { return this.engine.cancelInstall(tool); }
@@ -66,17 +69,27 @@ export class ExternalToolsController implements PluginHostExternalTools {
       return result;
     });
   }
-  async run(plugin: ExternalToolPlugin, request: PluginExternalToolRunRequest): Promise<PluginExternalToolRunHandle> {
+  async run(plugin: ExternalToolPlugin, { attachmentIds, ...request }: PluginExternalToolRunRequest): Promise<PluginExternalToolRunHandle> {
+    const files = (): { attachments?: ExternalToolAttachment[] } => {
+      if (!attachmentIds?.length) return {};
+      if (!this.readAttachments) throw attachmentRefusal("Files can't be sent from here.");
+      return { attachments: this.readAttachments(plugin.id, attachmentIds) };
+    };
     return this.withPlugin(plugin.id, async (check, signal) => {
+      files();
       const read = await this.current(plugin, request.tool, true, check);
       check();
       await this.ensureConsent(plugin, read, check, signal);
       check();
-      // Rust checks session ownership and reserves it atomically with the run binding.
-      const run = await this.engine.runStart({ ...request, pluginId: plugin.id }).catch((error: unknown) => {
+      // Rust checks session ownership and reserves it atomically with the run binding. The files are
+      // read again: the request may have ended while the user was asked for permission.
+      const run = await this.engine.runStart({ ...request, pluginId: plugin.id, ...files() }).catch((error: unknown) => {
         if (typeof error === "object" && error !== null && "code" in error && error.code === "notOwner") {
           throw fail("notOwner");
         }
+        // Only an Error's message crosses to a plugin, and a refused file's sentence is for the user.
+        if (attachmentIds?.length && !(error instanceof Error) && typeof error === "object" && error !== null
+          && "code" in error && "message" in error) throw Object.assign(new Error(String(error.message)), { code: error.code });
         throw error;
       });
       try { check(); }

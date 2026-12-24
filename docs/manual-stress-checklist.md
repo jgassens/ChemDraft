@@ -994,6 +994,27 @@ on each platform and check the window:
   in a window 320 px high too: Send and the line below it stay visible, and the conversation does not jump.
 - With VoiceOver, Narrator or Orca, a status change, a reply and a problem are each read once.
 
+Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scaling, and Linux on X11 and on Wayland:
+- Press +: the system's file window opens and takes several files. Cancel: nothing changes and the text box
+  has focus. Add a picture (on Linux one named .JPG too), a PDF, a Word file and a .cdxml: each has a chip
+  with a thumbnail or file icon, and a long name keeps its extension.
+- Drag files from the file manager over the window: all of it says "Drop to add to your request" and the page
+  shows nothing. Drag on to the page, back, and out of ChemDraft; press Escape during a drag: the message ends
+  each time. On Windows check that it starts and ends exactly at the window's edges.
+- Drop a .cdxml and a .mol on the window: they become chips, no tab opens and the page does not change. Drop
+  them on the page and on the collapsed icon: they open as before. Put a palette or a panel over the window
+  and drop there: it does not add them.
+- Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
+- With 10 chips, shrink the window to its smallest size: the chips scroll, and the text box and Send stay visible.
+- Add a large TIFF and press Send at once: Send waits and says why. Remove the chip while it is read.
+- In Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says why and
+  Send waits. Remove the PDF or choose Demo AI one: Send works.
+- Send with files: the reply lists their names and kinds, and the names stand under your message. Send "Show a
+  problem" with files: the text and the files come back. Collapse and reopen, and press New chat: chips stay.
+- By keyboard, reach + and each remove button; after removing a chip, focus is on the next one or the text box.
+  With a screen reader, each remove button names its file.
+- In an Assistant built for an earlier plugin API there is no +, and files dropped on its window open as before.
+
 With an API 0.1.11 chat plugin, verify the compact overlay shows the latest reply and distinguishes
 user, assistant, tool, notice, and error entries. Scroll back while replies arrive: the reader stays
 put; returning to the bottom resumes following replies. Drag each edge: the opposite

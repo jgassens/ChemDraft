@@ -125,7 +125,8 @@ shared assistant tools, and the installed plugin setup hook. API 0.1.30 adds the
 bond style `dashed-second-line` (a double bond with one dashed line). API 0.1.31 adds hydrogen bonds
 (order `hydrogen`), the display-only `dashed-single` style, and dative arrows (`display.dativeArrow`).
 API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, overlay
-cards, and list-layout overlay actions.
+cards, list-layout overlay actions, and files in an overlay request (the host keeps them; a plugin sees
+names, kinds and sizes only).
 For a 0.x version the minor is the compatibility boundary, so additive
 methods bump the patch and a plugin declares the caret version it needs. Record each bump in the
 `plugin-api` header comment and `AUTHORING.md`.

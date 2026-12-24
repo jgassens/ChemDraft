@@ -1875,9 +1875,10 @@ describe("MainWindow canvas overlays", () => {
       // The grip intentionally prevents the browser's selection default; verify
       // its own resize handler runs and canvas-targeted captured moves can finish.
       const heightBefore = widget.style.height;
+      // The window fills the drawing area at its default size, so its top edge can only move down.
       await canvasPointer(grip, "pointerdown", { clientY: 300, buttons: 1 });
-      await canvasPointer(container.querySelector(".page")!, "pointermove", { clientY: 250, buttons: 1 });
-      await canvasPointer(container.querySelector(".page")!, "pointerup", { clientY: 250 });
+      await canvasPointer(container.querySelector(".page")!, "pointermove", { clientY: 350, buttons: 1 });
+      await canvasPointer(container.querySelector(".page")!, "pointerup", { clientY: 350 });
       expect(widget.style.height).not.toBe(heightBefore);
       expect(widget.dataset.composing).toBe("true");
       await act(async () => collapse.click());
@@ -2484,9 +2485,13 @@ describe("MainWindow canvas overlays", () => {
       expect(textarea.value).toBe(""); expect(textarea.disabled).toBe(false);
       await act(async () => input("Next request"));
       if (method === "Enter") await send();
-      else await act(async () => container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay .plugin-report-action-primary")!.click());
+      else {
+        // Stop takes the place of Send, so there is nothing to press.
+        expect(container.querySelector(".plugin-canvas-overlay-send")).toBeNull();
+        expect(container.querySelector(".plugin-canvas-overlay-stop")?.textContent).toBe("Stop");
+      }
       expect(submit).toHaveBeenCalledOnce();
-      expect(container.querySelector(".plugin-canvas-overlay [role=alert]")?.textContent)
+      if (method === "Enter") expect(container.querySelector(".plugin-canvas-overlay [role=alert]")?.textContent)
         .toBe("Wait for the current request to finish, or press Stop.");
       expect(textarea.value).toBe("Next request"); expect(textarea.disabled).toBe(false);
       await act(async () => finish());

@@ -1,0 +1,230 @@
+// @vitest-environment jsdom
+import { act, createRef } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PluginCanvasOverlayContributionSchema } from "@chemdraft/plugin-api";
+import type { AssistantFile } from "../assistantFiles";
+import { assistantFileKind } from "../assistantFiles";
+import type { AttachmentSource } from "../assistantFiles/attachmentSources";
+import { OverlayAttachments, type PrepareAttachment } from "../assistantFiles/overlayAttachments";
+import { MemoryStorage } from "../testSupport/memoryStorage";
+import { PluginCanvasOverlay } from "./PluginCanvasOverlay";
+import type { PickAttachments } from "./PluginCanvasOverlayAttachments";
+import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const commandId = "plugin.widget.submit";
+const kinds = ["image", "pdf", "document", "text", "structure"] as const;
+const overlay = PluginCanvasOverlayContributionSchema.parse({ id: "overlay.widget.prompt", title: "Assistant",
+  icon: "data:image/png;base64,AA==", commandId, attachments: { kinds: [...kinds] },
+  prompt: { kind: "prompt", id: "message", commandId, label: "Your request" } });
+const source = (name: string): AttachmentSource => ({ name, size: async () => 1, read: async () => new Uint8Array(1) });
+const file = (name: string): AssistantFile => ({ name, kind: assistantFileKind(name)!, byteSize: 1,
+  ...(name.endsWith(".png") ? { thumbnail: "data:image/png;base64,AA==" } : {}), payload: { kind: "text", text: "x" } });
+const prepareAll: PrepareAttachment = async ({ name }) => assistantFileKind(name)
+  ? { ok: true, file: file(name) } : { ok: false, message: `${name} can't be added.` };
+
+let container: HTMLDivElement;
+let root: Root;
+let store: OverlayAttachments | undefined;
+let pick: PickAttachments | undefined;
+let action: ReturnType<typeof vi.fn<PluginPanelActionHandler>>;
+const viewportRef = createRef<HTMLElement>();
+const query = <T extends Element = HTMLElement>(selector: string) => container.querySelector<T>(selector);
+const textarea = () => query<HTMLTextAreaElement>("textarea")!;
+const addButton = () => query<HTMLButtonElement>('button[aria-label="Add images or documents"]')!;
+const sendButton = () => query<HTMLButtonElement>(".plugin-canvas-overlay-send")!;
+const chips = () => [...container.querySelectorAll(".plugin-canvas-overlay-file")];
+const notes = () => query(".plugin-canvas-overlay-composer-notes")!.textContent;
+const type = (value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), value);
+  textarea().dispatchEvent(new InputEvent("input", { bubbles: true }));
+});
+const add = async (...names: string[]) => {
+  await act(async () => { store!.add(names.map(source)); });
+  await act(async () => vi.waitFor(() => expect(store!.getSnapshot().items.every(item => item.state === "ready")).toBe(true)));
+};
+const render = (extra: Partial<Parameters<typeof PluginCanvasOverlay>[0]> = {}) => act(async () => root.render(
+  <PluginCanvasOverlay overlay={overlay} viewportRef={viewportRef} gestureActive={false} onAction={action}
+    onFocusDrawing={() => undefined} windowId="main" attachments={store} onPickAttachments={pick} {...extra} />));
+
+beforeEach(async () => {
+  vi.stubGlobal("localStorage", new MemoryStorage());
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  store = new OverlayAttachments({ kinds, prepare: prepareAll });
+  pick = vi.fn(async () => []);
+  action = vi.fn<PluginPanelActionHandler>(async () => ({ ok: true }));
+  await render();
+  await act(async () => query<HTMLButtonElement>(".plugin-canvas-overlay-icon")!.click());
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("the + button", () => {
+  it("opens the native file window for the declared kinds and returns focus to the text box", async () => {
+    pick = vi.fn(async () => [source("a.png"), source("b.pdf")]);
+    await render();
+    await act(async () => { addButton().focus(); addButton().click(); });
+    expect(pick).toHaveBeenCalledExactlyOnceWith(kinds);
+    expect(chips()).toHaveLength(2);
+    expect(document.activeElement).toBe(textarea());
+    expect(query("input[type=file]")).toBeNull();
+  });
+
+  it("changes nothing when cancelled, and says so when the window cannot open", async () => {
+    await type("Draw");
+    await act(async () => addButton().click());
+    expect(chips()).toHaveLength(0);
+    expect(textarea().value).toBe("Draw");
+    expect(document.activeElement).toBe(textarea());
+    pick = vi.fn(async () => { throw new Error("no portal"); });
+    await render();
+    await act(async () => addButton().click());
+    expect(notes()).toBe("The file window couldn't be opened. Drag the files onto this window instead.");
+  });
+
+  it("uses a hidden file input in the browser build, and takes the same file twice", async () => {
+    pick = undefined;
+    await render();
+    const input = query<HTMLInputElement>("input[type=file]")!;
+    expect(input.multiple).toBe(true);
+    expect(input.hidden).toBe(true);
+    expect(input.accept.split(",")).toEqual(expect.arrayContaining([".png", ".pdf", ".docx", ".md", ".cdxml", ".mol"]));
+    const click = vi.spyOn(input, "click");
+    await act(async () => addButton().click());
+    expect(click).toHaveBeenCalledOnce();
+    const choose = () => act(async () => {
+      Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], "a.txt")] });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await choose();
+    await choose();
+    expect(chips()).toHaveLength(2);
+    query<HTMLButtonElement>("select, .plugin-canvas-overlay-collapse")!.focus();
+    await act(async () => { input.dispatchEvent(new Event("cancel")); });
+    expect(document.activeElement).toBe(textarea());
+    expect(chips()).toHaveLength(2);
+  });
+});
+
+describe("chips", () => {
+  it("show a picture or a file icon and the whole name with its end kept, drawn as text", async () => {
+    await add("a.png", "Supporting information.pdf", "<img src=x>.txt");
+    const [picture, paper, markup] = chips();
+    expect(picture!.querySelector("img")!.getAttribute("alt")).toBe("");
+    expect(paper!.querySelector("svg.plugin-canvas-overlay-file-icon")).not.toBeNull();
+    expect(paper!.querySelector('[data-part="tail"]')!.textContent).toBe("tion.pdf");
+    expect(paper!.querySelector("bdi")!.title).toBe("Supporting information.pdf");
+    expect(markup!.querySelector("img")).toBeNull();
+    expect(query("ul")!.getAttribute("aria-label")).toBe("Attached files");
+    expect([...container.querySelectorAll(".plugin-canvas-overlay-file > button")].map(button => button.getAttribute("aria-label")))
+      .toEqual(["Remove a.png", "Remove Supporting information.pdf", "Remove <img src=x>.txt"]);
+  });
+
+  it("show progress while a file is read, hold Send with a reason, and can be removed meanwhile", async () => {
+    let signal!: AbortSignal;
+    store = new OverlayAttachments({ kinds, prepare: (_source, stop) => { signal = stop; return new Promise(() => undefined); } });
+    await render();
+    await type("Draw");
+    await act(async () => store!.add([source("big.pdf")]));
+    expect(query('[role="progressbar"]')!.getAttribute("aria-label")).toBe("Reading big.pdf");
+    const reason = "Wait until the file has been read.";
+    expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+    expect(sendButton().title).toBe(reason);
+    expect(document.getElementById(sendButton().getAttribute("aria-describedby")!)!.textContent).toBe(reason);
+    await act(async () => sendButton().click());
+    expect(action).not.toHaveBeenCalled();
+    expect(query('[role="alert"]')!.textContent).toBe(reason);
+    await act(async () => query<HTMLButtonElement>('button[aria-label="Remove big.pdf"]')!.click());
+    expect(signal.aborted).toBe(true);
+    expect(query('[role="alert"]')).toBeNull();
+    expect(document.activeElement).toBe(textarea());
+    expect(sendButton().getAttribute("aria-disabled")).toBeNull();
+    expect(sendButton().hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("pass focus to the next remove button, and to the text box after the last", async () => {
+    await add("a.txt", "b.txt", "c.txt");
+    const remove = (name: string) => act(async () => { const button = query<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!; button.focus(); button.click(); });
+    await remove("b.txt");
+    expect(document.activeElement!.getAttribute("aria-label")).toBe("Remove c.txt");
+    await remove("c.txt");
+    expect(document.activeElement!.getAttribute("aria-label")).toBe("Remove a.txt");
+    await remove("a.txt");
+    expect(document.activeElement).toBe(textarea());
+  });
+
+  it("mark a kind the chosen AI refuses, say why once, and hold Send", async () => {
+    await add("a.pdf", "b.txt");
+    await type("Draw");
+    await act(async () => store!.setRefusals([{ kind: "pdf", message: "This AI can't read PDFs." }]));
+    expect(chips().map(chip => chip.getAttribute("data-refused"))).toEqual(["true", null]);
+    await act(async () => sendButton().click());
+    expect(action).not.toHaveBeenCalled();
+    expect(notes()).toBe("This AI can't read PDFs.");
+    expect(query('[role="alert"]')).toBeNull();
+    await act(async () => store!.setRefusals([]));
+    await act(async () => sendButton().click());
+    expect(action).toHaveBeenCalledOnce();
+  });
+
+  it("say what was refused in one live message until the user types", async () => {
+    await add("a.txt", "x.zip");
+    const status = query('.plugin-canvas-overlay-composer-notes[role="status"]')!;
+    await act(async () => vi.waitFor(() => expect(status.textContent).toBe("x.zip can't be added.")));
+    await type("D");
+    expect(status.textContent).toBe("");
+    expect(status.isConnected).toBe(true);
+  });
+});
+
+it("still needs text, whatever is attached", async () => {
+  await add("a.txt");
+  expect(sendButton().disabled).toBe(true);
+  await type("Draw");
+  expect(sendButton().disabled).toBe(false);
+});
+
+it("keeps files through a collapse", async () => {
+  await add("a.txt");
+  await act(async () => query<HTMLButtonElement>(".plugin-canvas-overlay-collapse")!.click());
+  await act(async () => query<HTMLButtonElement>(".plugin-canvas-overlay-icon")!.click());
+  expect(chips()).toHaveLength(1);
+});
+
+it("covers the open window while files are over it, never the icon", async () => {
+  expect(query(".plugin-canvas-overlay")!.dataset.attachments).toBe(overlay.id);
+  await act(async () => store!.setDropping(true));
+  expect(query(".plugin-canvas-overlay-drop")!.textContent).toBe("Drop to add to your requestImages and documents");
+  await act(async () => query<HTMLButtonElement>(".plugin-canvas-overlay-collapse")!.click());
+  expect(query(".plugin-canvas-overlay-drop")).toBeNull();
+});
+
+it("lists a request's files under its message as text", async () => {
+  const entries = [{ role: "user" as const, text: "Redraw this", files: ["photo.jpg", "in\u202Evoice.pdf"] }, { role: "assistant" as const, text: "Done" }];
+  const map = new Map([[overlay.id, entries]]);
+  await render({ transcriptSource: { getCanvasOverlayTranscripts: () => map, subscribeCanvasOverlayTranscript: () => () => undefined } });
+  const list = query('[role="log"] [data-role="user"] ul')!;
+  expect(list.getAttribute("aria-label")).toBe("Attached files");
+  expect([...list.querySelectorAll("bdi .visually-hidden")].map(name => name.textContent)).toEqual(["photo.jpg", "invoice.pdf"]);
+  expect(query('[role="log"] [data-role="assistant"] ul')).toBeNull();
+});
+
+it("shows none of this for a plugin that declares no attachments", async () => {
+  store = undefined;
+  await render();
+  expect(query(".plugin-canvas-overlay")!.hasAttribute("data-attachments")).toBe(false);
+  for (const selector of [".plugin-canvas-overlay-add-files", ".plugin-canvas-overlay-composer-notes", ".plugin-canvas-overlay-composer-above", "input[type=file]"]) {
+    expect(query(selector)).toBeNull();
+  }
+  expect(query(".plugin-canvas-overlay-composer")!.hasAttribute("data-files")).toBe(false);
+  expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+  await type("Draw");
+  await act(async () => sendButton().click());
+  expect(action).toHaveBeenCalledExactlyOnceWith({ sectionId: "message", control: "prompt", text: "Draw" });
+});
