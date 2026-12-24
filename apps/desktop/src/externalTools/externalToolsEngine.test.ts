@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { INSTALL_CHANGED, INSTALL_CHANGED_MESSAGE, TauriExternalToolsEngine } from "./externalToolsEngine";
+import { INSTALL_CHANGED, INSTALL_CHANGED_MESSAGE, TauriExternalToolsEngine, UNKNOWN_SIGN_IN_MESSAGE } from "./externalToolsEngine";
 
 describe("TauriExternalToolsEngine", () => {
   it("uses Rust command and camelCase argument names, including an install Channel", async () => {
@@ -36,6 +36,8 @@ describe("TauriExternalToolsEngine", () => {
     expect(invoke).toHaveBeenLastCalledWith("external_tool_sign_in", { tool: "claude", request: { action: "poll", pluginId: "plugin", signInId: "s1" } });
     await engine.signInCancel("claude", "plugin", "s1");
     expect(invoke).toHaveBeenLastCalledWith("external_tool_sign_in", { tool: "claude", request: { action: "cancel", pluginId: "plugin", signInId: "s1" } });
+    await engine.signInCancel("claude", "plugin");
+    expect(invoke).toHaveBeenLastCalledWith("external_tool_sign_in", { tool: "claude", request: { action: "cancel", pluginId: "plugin" } });
   });
   it("reports a decision refused for a changed install with its own code, and passes other failures on", async () => {
     const invoke = vi.fn().mockRejectedValueOnce(INSTALL_CHANGED_MESSAGE).mockRejectedValueOnce("Consent file exceeds 1 MiB.");
@@ -43,8 +45,9 @@ describe("TauriExternalToolsEngine", () => {
     await expect(engine.consentSet("claude", "plugin", "installed:a", true)).rejects.toMatchObject({ code: INSTALL_CHANGED, message: INSTALL_CHANGED_MESSAGE });
     await expect(engine.consentSet("claude", "plugin", "installed:a", true)).rejects.toBe("Consent file exceeds 1 MiB.");
   });
-  it("matches the native install-changed message verbatim", () => {
-    const rust = readFileSync(new URL("../../src-tauri/src/external_tools/mod.rs", import.meta.url), "utf8");
-    expect(rust).toContain(`const INSTALL_CHANGED: &str = ${JSON.stringify(INSTALL_CHANGED_MESSAGE)};`);
+  it("matches the native install-changed and unknown sign-in messages verbatim", () => {
+    const rust = (file: string) => readFileSync(new URL(`../../src-tauri/src/external_tools/${file}`, import.meta.url), "utf8");
+    expect(rust("mod.rs")).toContain(`const INSTALL_CHANGED: &str = ${JSON.stringify(INSTALL_CHANGED_MESSAGE)};`);
+    expect(rust("sign_in.rs")).toContain(`const UNKNOWN: &str = ${JSON.stringify(UNKNOWN_SIGN_IN_MESSAGE)};`);
   });
 });

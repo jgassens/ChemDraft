@@ -22,6 +22,8 @@ use std::{
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LINES: usize = 20_000;
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
+/// How long the end of a sign-in waits for output still held open by something it started.
+const SIGN_IN_READER_WAIT: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KillReason {
@@ -96,6 +98,8 @@ struct Buffer {
     dropped: u64,
     status: RunStatus,
     cancel: Option<KillReason>,
+    /// Set by `kill_now`: no polite stop first, and nothing it printed is waited for.
+    kill_now: bool,
     polled_finished_at: Option<Instant>,
     finished_at: Option<Instant>,
     captured_bytes: usize,
@@ -200,10 +204,21 @@ pub(super) struct RunExtras {
     pub(super) stdout_observer: Option<StdoutObserver>,
     /// Output that must never be kept, such as a sign-in's one-time addresses.
     pub(super) output_sink: Option<OutputSink>,
-    /// Windows: processes the child starts leave its Job Object and survive it, as a browser it
-    /// opens must. The child itself stays contained. Unix process groups already exclude a
-    /// browser, which the system starts.
-    pub(super) release_descendants: bool,
+    /// The run is a program's own login, which opens the user's browser. What the program starts
+    /// may outlive it, and must not hold up its end:
+    ///
+    /// - Windows: the program itself stays in the Job Object, but what it starts leaves it, because
+    ///   that is what opens the browser, or the browser itself, and closing the user's browser is
+    ///   not acceptable. ChemDraft only runs native programs, never script shims, so the login
+    ///   itself is never one of the processes that leave.
+    /// - Unix: the process group is ended as for any run. Only a browser survives, which the system
+    ///   starts outside the group, or a process that left the group by itself.
+    ///
+    /// A survivor may have inherited an output pipe, which then stays open as long as it lives. Once
+    /// the program has exited, the readers get `SIGN_IN_READER_WAIT` and are then left behind: such
+    /// a thread holds only its end of the pipe and no lock, keeps draining it so the survivor never
+    /// blocks on it, and ends when the survivor does.
+    pub(super) sign_in: bool,
 }
 
 impl ToolRun {
@@ -282,7 +297,7 @@ impl ToolRun {
             files,
             stdout_observer,
             output_sink,
-            release_descendants,
+            sign_in,
         } = extras;
         // Armed first: every early return below removes the staged files too.
         let attachment_cleanup = RunConfigCleanup(files);
@@ -346,7 +361,7 @@ impl ToolRun {
             .spawn()
             .map_err(|e| format!("Could not start external tool: {e}"))?;
         #[cfg(windows)]
-        let job = match WindowsJob::attach(&child, release_descendants) {
+        let job = match WindowsJob::attach(&child, sign_in) {
             Ok(job) => job,
             Err(error) => {
                 platform::kill_process_tree(child.id());
@@ -372,6 +387,7 @@ impl ToolRun {
                 dropped: 0,
                 status: RunStatus::Running,
                 cancel: None,
+                kill_now: false,
                 polled_finished_at: None,
                 finished_at: None,
                 captured_bytes: 0,
@@ -431,12 +447,12 @@ impl ToolRun {
             let mut interrupt_at = None;
             let status = loop {
                 let armed = timeout_armed();
-                let reason = {
+                let (reason, kill_now) = {
                     let mut b = shared.buffer.lock().unwrap();
                     if b.cancel.is_none() && started.elapsed() >= timeout && armed {
                         b.cancel = Some(KillReason::Timeout);
                     }
-                    b.cancel
+                    (b.cancel, b.kill_now)
                 };
                 if reason.is_some() && interrupt_at.is_none() {
                     #[cfg(unix)]
@@ -446,9 +462,10 @@ impl ToolRun {
                     }
                     interrupt_at = Some(Instant::now());
                 }
-                if interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) {
-                    // A Windows tree kill would also end released descendants.
-                    if cfg!(unix) || !release_descendants {
+                if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
+                {
+                    // A Windows tree kill would also end the browser a sign-in opened.
+                    if cfg!(unix) || !sign_in {
                         platform::kill_process_tree(pid);
                     }
                     #[cfg(windows)]
@@ -516,8 +533,11 @@ impl ToolRun {
             // Bounded: see write_input.
             stop_input.store(true, Ordering::SeqCst);
             let _ = writer.join();
-            let _ = stdout.join();
-            let _ = stderr.join();
+            join_readers(
+                [stdout, stderr],
+                sign_in.then_some(SIGN_IN_READER_WAIT),
+                &shared,
+            );
             // Includes exit, cancellation, timeout and app shutdown, plus every isolated probe.
             // Publish completion only after refreshed credentials have been reconciled.
             if let Some(reason) = auth_cleanup.finish() {
@@ -633,6 +653,15 @@ impl ToolRun {
             self.shared.changed.notify_all();
         }
     }
+    /// Ends a process that has nothing to save at once, also one already being stopped politely.
+    pub(super) fn kill_now(&self, reason: KillReason) {
+        let mut b = self.shared.buffer.lock().unwrap();
+        if b.status.is_running() {
+            b.cancel.get_or_insert(reason);
+            b.kill_now = true;
+            self.shared.changed.notify_all();
+        }
+    }
     pub fn wait_finished(&self, timeout: Duration) -> bool {
         let b = self.shared.buffer.lock().unwrap();
         !self
@@ -693,6 +722,23 @@ fn write_input(mut stdin: ChildStdin, text: &str, stop: &AtomicBool) {
             }
             Err(_) => break,
         }
+    }
+}
+
+/// Waits until both streams have been read to their end. With a `limit`, readers that are not done
+/// by then are left behind (see `RunExtras::sign_in`), and at once when the run is killed outright.
+fn join_readers(readers: [thread::JoinHandle<()>; 2], limit: Option<Duration>, shared: &Shared) {
+    if let Some(limit) = limit {
+        let exited = Instant::now();
+        while !readers.iter().all(|reader| reader.is_finished()) {
+            if exited.elapsed() >= limit || shared.buffer.lock().unwrap().kill_now {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    for reader in readers {
+        let _ = reader.join();
     }
 }
 

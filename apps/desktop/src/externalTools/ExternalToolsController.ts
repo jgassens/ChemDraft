@@ -8,7 +8,7 @@ import type {
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import type { PluginHostExternalTools } from "@chemdraft/plugin-host";
-import { INSTALL_CHANGED, type ExternalToolConsent, type ExternalToolsEngine, type ExternalToolStatus } from "./externalToolsEngine";
+import { INSTALL_CHANGED, UNKNOWN_SIGN_IN_MESSAGE, type ExternalToolConsent, type ExternalToolsEngine, type ExternalToolStatus } from "./externalToolsEngine";
 import type { ExternalToolPlugin } from "./toolInstallSnapshot";
 import { attachmentRefusal, type ExternalToolAttachment } from "../assistantFiles/overlayAttachmentRegistry";
 
@@ -19,6 +19,12 @@ export interface ExternalToolsPresenter {
 const fail = (message: string): Error => Object.assign(new Error(message), { code: message });
 /** Native sign-in refusals arrive as plain sentences; a plugin receives them as Errors. */
 const signInError = (error: unknown): never => { throw typeof error === "string" ? new Error(error) : error; };
+/** The one refusal that means a sign-in is over; any other failure may pass. */
+const isUnknownSignIn = (error: unknown): boolean => (error instanceof Error ? error.message : error) === UNKNOWN_SIGN_IN_MESSAGE;
+/** How long a sign-in in a terminal window, whose end nobody reports, keeps `status` from answering from the cache. */
+export const TERMINAL_SIGN_IN_WAIT_MS = 10 * 60_000;
+/** A status asked again because something made its answer old is asked at most this often. */
+const STATUS_ATTEMPTS = 3;
 /** What a plugin declaring an API before 0.1.32 is told about a browser sign-in. */
 export const BROWSER_SIGN_IN_DETAIL = "Continue in your web browser to finish signing in.";
 /** The older result shape for the same sign-in: that plugin knows only the Terminal and console methods. */
@@ -26,22 +32,32 @@ export function legacySignInResult(result: PluginExternalToolSignInResult, platf
   if (result.method !== "browser") return { launched: result.launched, method: result.method, ...(result.detail ? { detail: result.detail } : {}) };
   return { launched: result.launched, method: platform === "macos" ? "terminal.command" : "newConsole", detail: BROWSER_SIGN_IN_DETAIL };
 }
-/** A native status as plugins see it, and apart from it the install it was read for, which stays with the host. */
-interface ReadStatus { status: ExternalToolStatus; installId?: string }
-function readStatus(raw: ExternalToolStatus): ReadStatus {
-  const { installId, ...status } = raw;
-  return { status: PluginExternalToolStatusSchema.parse(status), installId };
-}
+/**
+ * A native status as plugins see it, and apart from it the install it was read for, which stays with the host.
+ * `began` orders it among the other checks and the events that make them old.
+ */
+interface ReadStatus { status: ExternalToolStatus; installId?: string; began: number }
+
+const TOOLS = ["claude", "codex"] as const;
 
 /** Host-side policy layer: native commands never receive a plugin request without ownership and consent. */
 export class ExternalToolsController implements PluginHostExternalTools {
   private readonly runs = new Map<string, string>();
-  private readonly statuses = new Map<string, ExternalToolStatus>();
+  /** The newest status by plugin and program, with the moment its check began. Written only by `keep`. */
+  private readonly statuses = new Map<string, { status: ExternalToolStatus; began: number }>();
+  /** Counts the starts of checks and the events that make earlier checks old. */
+  private clock = 0;
+  /** By program, and by plugin and program: a check that began before this is old. */
+  private readonly oldBefore = new Map<string, number>();
   private readonly generations = new Map<string, number>();
   private readonly pending = new Map<string, Set<AbortController>>();
   private readonly consents = new Map<string, Promise<ExternalToolStatus>>();
   /** Browser sign-ins by id, kept until they end so an unload can stop them and `status` can notice the end. */
   private readonly signIns = new Map<string, { pluginId: string; tool: PluginExternalToolId }>();
+  /** Sign-ins whose native start has not answered yet; `withdrawn` once the plugin was unloaded or lost its consent. */
+  private readonly startingSignIns = new Set<{ pluginId: string; tool: PluginExternalToolId; withdrawn: boolean }>();
+  /** By program: until when a sign-in in a terminal window may still be under way. */
+  private readonly terminalSignIns = new Map<PluginExternalToolId, number>();
   private presenter: ExternalToolsPresenter | undefined;
   constructor(private readonly engine: ExternalToolsEngine, presenter?: ExternalToolsPresenter,
     /** The files behind ids the plugin's running request was given; throws a refusal for any other. */
@@ -53,10 +69,21 @@ export class ExternalToolsController implements PluginHostExternalTools {
   cancelNativeInstall(tool: "claude" | "codex"): Promise<void> { return this.engine.cancelInstall(tool); }
   statusNative(tool: "claude" | "codex", pluginId: string): Promise<ExternalToolStatus> { return this.engine.status(tool, true, pluginId); }
   async status(plugin: ExternalToolPlugin, request: PluginExternalToolStatusRequest): Promise<PluginExternalToolStatus> {
-    await this.settleSignIns(plugin.id, request.tool);
-    const cached = this.statuses.get(this.key(plugin.id, request.tool));
-    if (!request.refresh && cached) return cached;
-    const { status: value } = readStatus(await this.engine.status(request.tool, request.refresh, plugin.id)); this.statuses.set(this.key(plugin.id, request.tool), value); return value;
+    const { tool } = request;
+    await this.settleSignIns(plugin.id, tool);
+    const key = this.key(plugin.id, tool);
+    // Nobody reports the end of a sign-in in a terminal window: neither this cache nor the native one may answer.
+    const refresh = this.awaitsTerminal(tool) || request.refresh;
+    const cached = this.statuses.get(key);
+    if (!refresh && cached) return cached.status;
+    for (let attempt = 1; ; attempt += 1) {
+      const read = await this.read(plugin.id, tool, refresh);
+      if (this.keep(key, read)) return read.status;
+      // A sign-in started or ended, or a later check answered, while this one ran: never answer with the old one.
+      const newer = this.statuses.get(key);
+      if (newer) return newer.status;
+      if (attempt === STATUS_ATTEMPTS) return read.status;
+    }
   }
   async install(plugin: ExternalToolPlugin, request: PluginExternalToolInstallRequest, signal: AbortSignal): Promise<PluginExternalToolStatus> {
     return this.withPlugin(plugin.id, async (check, lifecycle) => {
@@ -72,7 +99,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
       try {
         const { installId: _, ...installed } = await this.presenter.install(plugin, status, combined.signal);
         check();
-        this.statuses.set(this.key(plugin.id, request.tool), installed);
+        this.keep(this.key(plugin.id, request.tool), { status: installed, began: ++this.clock });
         return installed;
       } finally {
         for (const source of [signal, lifecycle]) source.removeEventListener("abort", abort);
@@ -83,22 +110,36 @@ export class ExternalToolsController implements PluginHostExternalTools {
   signIn(plugin: ExternalToolPlugin, request: PluginExternalToolSignInRequest, { legacy = false }: { legacy?: boolean } = {}): Promise<PluginExternalToolSignInResult> {
     return this.withPlugin(plugin.id, async check => {
       const { tool, terminal, account } = request;
-      const result = await this.engine.signIn(tool, { pluginId: plugin.id, terminal, account }).catch(signInError);
+      const starting = { pluginId: plugin.id, tool, withdrawn: false };
+      this.startingSignIns.add(starting);
+      let result: PluginExternalToolSignInResult;
+      // Taken off this list only as it goes on the other: a withdrawal finds it on one of them at any moment.
+      try { result = await this.engine.signIn(tool, { pluginId: plugin.id, terminal, account }).catch(signInError); }
+      finally { this.startingSignIns.delete(starting); }
       const signInId = result.signInId;
       if (signInId) this.signIns.set(signInId, { pluginId: plugin.id, tool });
+      else this.terminalSignIns.set(tool, Date.now() + TERMINAL_SIGN_IN_WAIT_MS);
       this.forgetStatuses(tool);
-      try { check(); }
-      catch (error) { if (signInId) this.stopSignIn(signInId); throw error; }
+      try {
+        check();
+        if (starting.withdrawn) throw fail("The permission for this sign-in was withdrawn.");
+      } catch (error) { if (signInId) this.stopSignIn(signInId); throw error; }
       return legacy ? legacySignInResult(result, this.platform) : result;
     });
   }
   async signInPoll(plugin: ExternalToolPlugin, { tool, signInId }: PluginExternalToolSignInPollRequest): Promise<PluginExternalToolSignInState> {
-    const state = await this.engine.signInPoll(tool, plugin.id, signInId).catch(signInError);
+    const state = await this.engine.signInPoll(tool, plugin.id, signInId).catch((error: unknown) => {
+      this.dropIfUnknown(error, plugin.id, tool, signInId);
+      return signInError(error);
+    });
     if (state.state !== "waiting") this.ended(signInId, tool);
     return state;
   }
   async signInCancel(plugin: ExternalToolPlugin, { tool, signInId }: PluginExternalToolSignInCancelRequest): Promise<void> {
-    const state = await this.engine.signInCancel(tool, plugin.id, signInId).catch(signInError);
+    const state = await this.engine.signInCancel(tool, plugin.id, signInId).catch((error: unknown) => {
+      this.dropIfUnknown(error, plugin.id, tool, signInId);
+      return signInError(error);
+    });
     if (state.state !== "waiting") this.ended(signInId, tool);
   }
   async run(plugin: ExternalToolPlugin, { attachmentIds, ...request }: PluginExternalToolRunRequest): Promise<PluginExternalToolRunHandle> {
@@ -119,8 +160,8 @@ export class ExternalToolsController implements PluginHostExternalTools {
         if (typeof error === "object" && error !== null && "code" in error && error.code === "notOwner") {
           throw fail("notOwner");
         }
-        // Only an Error's message crosses to a plugin, and a refused file's sentence is for the user.
-        if (attachmentIds?.length && !(error instanceof Error) && typeof error === "object" && error !== null
+        // Rust refuses with a plain object, but only an Error's message and code cross to a plugin.
+        if (!(error instanceof Error) && typeof error === "object" && error !== null
           && "code" in error && "message" in error) throw Object.assign(new Error(String(error.message)), { code: error.code });
         throw error;
       });
@@ -135,24 +176,26 @@ export class ExternalToolsController implements PluginHostExternalTools {
   async clearConversation(plugin: ExternalToolPlugin, request: PluginExternalToolClearConversationRequest): Promise<void> { await this.engine.conversationClear({ ...request, pluginId: plugin.id }); }
   async consentList(): Promise<ExternalToolConsent[]> { return PluginExternalToolConsentListSchema.parse(await this.engine.consentList()); }
   async consentRevoke(tool: "claude" | "codex", pluginId: string): Promise<void> {
+    this.withdrawSignIns(pluginId, tool);
     await this.engine.consentRevoke(tool, pluginId);
-    this.statuses.delete(this.key(pluginId, tool));
+    this.forget(this.key(pluginId, tool));
   }
   async consentClearPlugin(pluginId: string): Promise<void> {
+    for (const tool of TOOLS) this.withdrawSignIns(pluginId, tool);
     await this.engine.consentClearPlugin(pluginId);
-    for (const tool of ["claude", "codex"] as const) this.statuses.delete(this.key(pluginId, tool));
+    for (const tool of TOOLS) this.forget(this.key(pluginId, tool));
   }
   cancelAllForPlugin(pluginId: string): void {
     this.generations.set(pluginId, (this.generations.get(pluginId) ?? 0) + 1);
     for (const pending of this.pending.get(pluginId) ?? []) pending.abort(fail("External-tool plugin was unloaded."));
-    for (const tool of ["claude", "codex"]) {
-      this.statuses.delete(this.key(pluginId, tool));
+    for (const tool of TOOLS) {
+      this.forget(this.key(pluginId, tool));
       this.consents.delete(this.key(pluginId, tool));
     }
     for (const [runId, owner] of this.runs) if (owner === pluginId) {
       this.runs.delete(runId); void this.engine.runCancel(runId).catch(() => undefined);
     }
-    for (const [signInId, owner] of this.signIns) if (owner.pluginId === pluginId) this.stopSignIn(signInId);
+    for (const tool of TOOLS) this.withdrawSignIns(pluginId, tool);
   }
   /**
    * A plugin that only reads `status` (API before 0.1.32) still sees its sign-in end: once the native sign-in has
@@ -161,9 +204,27 @@ export class ExternalToolsController implements PluginHostExternalTools {
   private async settleSignIns(pluginId: string, tool: PluginExternalToolId): Promise<void> {
     for (const [signInId, owner] of [...this.signIns]) {
       if (owner.pluginId !== pluginId || owner.tool !== tool) continue;
-      const state = await this.engine.signInPoll(tool, pluginId, signInId).catch(() => undefined);
-      if (state?.state !== "waiting") this.ended(signInId, tool);
+      try {
+        const state = await this.engine.signInPoll(tool, pluginId, signInId);
+        if (state.state !== "waiting") this.ended(signInId, tool);
+      } catch (error) {
+        // A failure that may pass keeps the id: an unload must still stop the sign-in, and its end still be noticed.
+        this.dropIfUnknown(error, pluginId, tool, signInId);
+      }
     }
+  }
+  private dropIfUnknown(error: unknown, pluginId: string, tool: PluginExternalToolId, signInId: string): void {
+    const owner = this.signIns.get(signInId);
+    // Rust also answers "unknown" for another program's id, which says nothing about the one kept here.
+    if (owner?.pluginId === pluginId && owner.tool === tool && isUnknownSignIn(error)) this.ended(signInId, tool);
+  }
+  /** The plugin was unloaded or lost its consent: ends its sign-ins for `tool`, and one still starting never starts. */
+  private withdrawSignIns(pluginId: string, tool: PluginExternalToolId): void {
+    for (const [signInId, owner] of [...this.signIns]) if (owner.pluginId === pluginId && owner.tool === tool) this.stopSignIn(signInId);
+    const starting = [...this.startingSignIns].filter(start => start.pluginId === pluginId && start.tool === tool);
+    for (const start of starting) start.withdrawn = true;
+    // It has no id yet. What it may still answer with is stopped by `signIn`.
+    if (starting.length) void this.engine.signInCancel(tool, pluginId).catch(() => undefined);
   }
   private ended(signInId: string, tool: PluginExternalToolId): void { this.signIns.delete(signInId); this.forgetStatuses(tool); }
   private stopSignIn(signInId: string): void {
@@ -173,8 +234,32 @@ export class ExternalToolsController implements PluginHostExternalTools {
     this.forgetStatuses(owner.tool);
     void this.engine.signInCancel(owner.tool, owner.pluginId, signInId).catch(() => undefined);
   }
+  /** Makes every status of the program old, for every plugin, including checks still running. */
   private forgetStatuses(tool: PluginExternalToolId): void {
+    this.oldBefore.set(tool, ++this.clock);
     for (const key of [...this.statuses.keys()]) if (key.endsWith(`\0${tool}`)) this.statuses.delete(key);
+  }
+  /** The same for one plugin and program. */
+  private forget(key: string): void { this.oldBefore.set(key, ++this.clock); this.statuses.delete(key); }
+  private async read(pluginId: string, tool: PluginExternalToolId, refresh: boolean | undefined): Promise<ReadStatus> {
+    const began = ++this.clock;
+    const { installId, ...status } = await this.engine.status(tool, refresh, pluginId);
+    return { status: PluginExternalToolStatusSchema.parse(status), installId, began };
+  }
+  /** Caches a status unless a newer one is cached or something made it old since its check began; says whether it did. */
+  private keep(key: string, { status, began }: Pick<ReadStatus, "status" | "began">): boolean {
+    const cached = this.statuses.get(key);
+    if ((cached && cached.began > began) || Math.max(this.oldBefore.get(status.tool) ?? 0, this.oldBefore.get(key) ?? 0) > began) return false;
+    this.statuses.set(key, { status, began });
+    if (status.signedIn) this.terminalSignIns.delete(status.tool);
+    return true;
+  }
+  private awaitsTerminal(tool: PluginExternalToolId): boolean {
+    const until = this.terminalSignIns.get(tool);
+    if (until === undefined) return false;
+    if (Date.now() < until) return true;
+    this.terminalSignIns.delete(tool);
+    return false;
   }
   private async withPlugin<T>(pluginId: string, action: (check: () => void, signal: AbortSignal) => Promise<T>): Promise<T> {
     const generation = this.generations.get(pluginId) ?? 0;
@@ -187,8 +272,8 @@ export class ExternalToolsController implements PluginHostExternalTools {
     finally { pending.delete(abort); if (!pending.size) this.pending.delete(pluginId); }
   }
   private async current(plugin: ExternalToolPlugin, tool: "claude" | "codex", refresh: boolean, check: () => void): Promise<ReadStatus> {
-    const read = readStatus(await this.engine.status(tool, refresh, plugin.id));
-    check(); this.statuses.set(this.key(plugin.id, tool), read.status); return read;
+    const read = await this.read(plugin.id, tool, refresh);
+    check(); this.keep(this.key(plugin.id, tool), read); return read;
   }
   /**
    * Resolves once the plugin holds a grant for its current install, with the status that grant was
@@ -197,7 +282,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
    */
   private async ensureConsent(plugin: ExternalToolPlugin, read: ReadStatus, check: () => void, signal: AbortSignal): Promise<ExternalToolStatus> {
     const key = this.key(plugin.id, read.status.tool);
-    if (read.status.consented || this.statuses.get(key)?.consented) return read.status;
+    if (read.status.consented || this.statuses.get(key)?.status.consented) return read.status;
     if (read.status.state === "unsupported") throw fail("unsupported");
     if (!this.presenter) throw fail("declined");
     const existing = this.consents.get(key);
@@ -221,8 +306,11 @@ export class ExternalToolsController implements PluginHostExternalTools {
           continue;
         }
         check();
-        const granted = { ...status, consented: true };
-        this.statuses.set(key, granted);
+        const newest = this.statuses.get(key)?.status;
+        const granted = { ...(newest ?? status), consented: true };
+        // Every check that began before the grant says "not granted". Without a cached status a sign-in made this one old.
+        this.forget(key);
+        if (newest) this.keep(key, { status: granted, began: ++this.clock });
         return granted;
       }
     })();

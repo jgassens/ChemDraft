@@ -8,10 +8,7 @@ use super::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
-    },
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -199,11 +196,27 @@ pub struct ProbeResult {
 }
 #[derive(Default)]
 pub struct ProbeCache {
-    entries: Mutex<HashMap<ToolId, CachedProbe>>,
-    generation: AtomicU64,
+    entries: Mutex<ProbeEntries>,
     pub login_path: LoginShellPath,
 }
-type CachedProbe = (Instant, Result<ProbeResult, String>);
+/// Probes are numbered as they begin, so one that began earlier never replaces a later one,
+/// whichever finishes last.
+#[derive(Default)]
+struct ProbeEntries {
+    begun: u64,
+    tools: HashMap<ToolId, ToolProbes>,
+}
+#[derive(Default)]
+struct ToolProbes {
+    /// Probes numbered up to this one began before the last invalidation.
+    old: u64,
+    cached: Option<CachedProbe>,
+}
+struct CachedProbe {
+    number: u64,
+    at: Instant,
+    value: Result<ProbeResult, String>,
+}
 impl ProbeCache {
     pub fn get_or_probe(
         &self,
@@ -211,29 +224,42 @@ impl ProbeCache {
         refresh: bool,
         probe: impl FnOnce() -> Result<ProbeResult, String>,
     ) -> Result<ProbeResult, String> {
-        let generation = {
-            let entries = self.entries.lock().unwrap();
+        let number = {
+            let mut entries = self.entries.lock().unwrap();
             if !refresh {
-                if let Some((at, value)) = entries.get(&tool) {
-                    if at.elapsed() < Duration::from_secs(30) {
-                        return value.clone();
+                if let Some(cached) = entries.tools.get(&tool).and_then(|t| t.cached.as_ref()) {
+                    if cached.at.elapsed() < Duration::from_secs(30) {
+                        return cached.value.clone();
                     }
                 }
             }
-            self.generation.load(Ordering::SeqCst)
+            entries.begun += 1;
+            entries.begun
         };
         let value = probe();
         let mut entries = self.entries.lock().unwrap();
-        // An install, uninstall or sign-in during the probe invalidates its result.
-        if self.generation.load(Ordering::SeqCst) == generation {
-            entries.insert(tool, (Instant::now(), value.clone()));
+        let probes = entries.tools.entry(tool).or_default();
+        if let Some(newer) = probes.cached.as_ref().filter(|c| c.number > number) {
+            return newer.value.clone();
+        }
+        // An install, uninstall or sign-in during the probe made its result old.
+        if number > probes.old {
+            probes.cached = Some(CachedProbe {
+                number,
+                at: Instant::now(),
+                value: value.clone(),
+            });
         }
         value
     }
+    /// Drops the cached result and makes every probe that has begun old.
     pub fn invalidate(&self, tool: ToolId) {
         let mut entries = self.entries.lock().unwrap();
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        entries.remove(&tool);
+        let begun = entries.begun;
+        *entries.tools.entry(tool).or_default() = ToolProbes {
+            old: begun,
+            cached: None,
+        };
     }
 }
 pub(super) fn probe_tool(
@@ -281,19 +307,30 @@ pub(super) fn probe_tool(
             spec.display_name, spec.minimum_version
         ));
     }
-    let auth = execute_in_home(
-        path,
-        spec.auth_status_args,
-        (parent, codex_auth),
-        run_dir,
-        managed,
-        super::run::supervision_limit(Duration::from_secs(15)),
-        64 * 1024,
-    )?;
+    let ask = |args: &[&str]| {
+        execute_in_home(
+            path,
+            args,
+            (parent, codex_auth),
+            run_dir,
+            managed,
+            super::run::supervision_limit(Duration::from_secs(15)),
+            64 * 1024,
+        )
+        .map(|auth| spec.parse_auth(auth.code, &auth.stdout, &auth.stderr))
+    };
+    let mut auth = ask(spec.auth_status_args)?;
+    if let Some(args) = spec.run_auth_status_args.filter(|_| !auth.signed_in) {
+        // The user's settings may hide a login a run would use. Any other answer, or none, keeps
+        // the ordinary one, which explains what is in the way.
+        if let Some(seen_by_run) = ask(args).ok().filter(|auth| auth.signed_in) {
+            auth = seen_by_run;
+        }
+    }
     Ok(ProbeResult {
         path: path.to_owned(),
         version,
-        auth: spec.parse_auth(auth.code, &auth.stdout, &auth.stderr),
+        auth,
         probed_at: chrono::Utc::now().to_rfc3339(),
     })
 }

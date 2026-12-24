@@ -578,9 +578,14 @@ fn claude_auth_accepts_only_logins_a_run_can_use() {
             "api_key",
             Some("ANTHROPIC_API_KEY"),
             false,
-            Some("API key sign-in"),
+            Some("\"Use an API account instead\""),
         ),
-        ("api_key", None, false, Some("API key sign-in")),
+        (
+            "api_key",
+            None,
+            false,
+            Some("\"Use an API account instead\""),
+        ),
         (
             "api_key_helper",
             Some("apiKeyHelper"),
@@ -1147,6 +1152,43 @@ fn codex_sign_in_uses_real_home_on_both_platforms() {
             },
         )
         .unwrap();
+    }
+}
+
+#[test]
+fn a_relative_codex_home_is_the_same_directory_for_a_sign_in_as_for_status_and_runs() {
+    let relative = "chemdraft-test-relative/codex-home";
+    let parent = map(&[("CODEX_HOME", relative)]);
+    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+        let temp = TempDir::new();
+        let dir = temp.0.join("signin");
+        // What a status check and a run resolve it to (`CodexAuth::new`).
+        let expected = std::path::absolute(env::real_codex_home(platform, &parent).unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_ne!(expected, relative);
+        terminal::launch_sign_in(
+            platform,
+            &ToolId::Codex.spec(),
+            &dir,
+            &parent,
+            false,
+            |command| {
+                assert_eq!(
+                    env::get(&command.env, "CODEX_HOME"),
+                    Some(expected.as_str())
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+        // The browser sign-in starts with this environment.
+        let environment = env::sign_in_env(platform, &parent, stub(), &dir, false);
+        assert_eq!(
+            env::get(&environment, "CODEX_HOME"),
+            Some(expected.as_str())
+        );
     }
 }
 
@@ -1894,6 +1936,46 @@ fn discovery_both_platforms_and_batch_shims() {
     );
 }
 #[test]
+fn an_older_probe_never_replaces_a_later_one() {
+    fn answer(version: &str) -> Result<probe::ProbeResult, String> {
+        Ok(probe::ProbeResult {
+            path: PathBuf::from("tool"),
+            version: version.into(),
+            auth: catalog::AuthStatus {
+                signed_in: version == "later",
+                auth_method: None,
+                detail: None,
+            },
+            probed_at: "2026-12-24T00:00:00Z".into(),
+        })
+    }
+    let cache = probe::ProbeCache::default();
+    // The later probe begins and ends while the earlier one still runs.
+    let earlier = cache
+        .get_or_probe(ToolId::Claude, true, || {
+            let later = cache.get_or_probe(ToolId::Claude, true, || answer("later"));
+            assert_eq!(later.unwrap().version, "later");
+            answer("earlier")
+        })
+        .unwrap();
+    assert_eq!(earlier.version, "later", "the caller gets the later answer");
+    let cached = cache
+        .get_or_probe(ToolId::Claude, false, || panic!("the later one is cached"))
+        .unwrap();
+    assert!(cached.auth.signed_in);
+    // One program's invalidation leaves the other's probe alone.
+    cache
+        .get_or_probe(ToolId::Codex, true, || {
+            cache.invalidate(ToolId::Claude);
+            answer("codex")
+        })
+        .unwrap();
+    cache
+        .get_or_probe(ToolId::Codex, false, || panic!("still cached"))
+        .unwrap();
+}
+
+#[test]
 fn login_shell_markers_and_probe_cache() {
     assert_eq!(
         probe::parse_login_shell_path(
@@ -2033,6 +2115,28 @@ fn main() {
     if args[1]=="signin-wait" {thread::sleep(Duration::from_secs(600));}
     std::process::exit(args.get(2).map(|c|c.parse().unwrap()).unwrap_or(0));
   },
+  // Ends well, but something it started lives on with both output pipes, as a browser may. That
+  // process leaves the group (Unix) or the job (Windows, where a sign-in lets it).
+  "signin-held"=>{
+    let mut command=Command::new(env::current_exe().unwrap());
+    command.arg("sleep").stdin(Stdio::null());
+    #[cfg(unix)] {
+      use std::os::unix::process::CommandExt;
+      unsafe extern "C" {fn setsid()->i32;}
+      unsafe { command.pre_exec(|| {setsid();Ok(())}); }
+    }
+    #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
+    let child=command.spawn().unwrap();
+    fs::write(&args[2],child.id().to_string()).unwrap();
+  },
+  // The user's settings name a key; a run, which loads no settings, would use the stored login.
+  "auth-settings-key"=>{println!("{{\"loggedIn\":true,\"authMethod\":\"api_key\",\"apiKeySource\":\"ANTHROPIC_API_KEY\"}}");},
+  "--setting-sources="=>{
+    fs::write("asked-as-run",args[2..].join(" ")).unwrap();
+    println!("{{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}}");
+  },
+  "--setting-sources=signed-out"=>{println!("{{\"loggedIn\":false,\"authMethod\":\"none\"}}");std::process::exit(1);},
+  "--setting-sources=refused"=>{eprintln!("error: unknown option '--setting-sources='");std::process::exit(1);},
   "signin-port"=>{eprintln!("Error: Address already in use (os error 48) on port 1455");std::process::exit(1);},
   _=>{},
  }
@@ -3065,6 +3169,43 @@ fn probe_execution_uses_version_and_auth_contracts() {
         result.auth.signed_in,
         "Codex auth must read captured stderr"
     );
+}
+
+#[test]
+fn a_login_hidden_by_the_users_settings_is_found_as_a_run_would_see_it() {
+    let temp = TempDir::new();
+    let mut spec = ToolId::Claude.spec();
+    spec.auth_status_args = &["auth-settings-key"];
+    let probe = |spec: &catalog::ToolSpec| {
+        probe::probe_tool(spec, stub(), &ParentEnv::new(), &temp.0, false, None)
+            .unwrap()
+            .auth
+    };
+    let auth = probe(&spec);
+    assert!(auth.signed_in);
+    assert_eq!(auth.auth_method.as_deref(), Some("claude.ai"));
+    assert_eq!(auth.detail, None);
+    let asked = temp.0.join("asked-as-run");
+    assert_eq!(fs::read_to_string(&asked).unwrap(), "auth status");
+    // No usable login there either, or a version that refuses the flag: the ordinary answer stays,
+    // with its explanation.
+    for args in [
+        &["--setting-sources=signed-out"][..],
+        &["--setting-sources=refused"],
+    ] {
+        spec.run_auth_status_args = Some(args);
+        let auth = probe(&spec);
+        assert!(!auth.signed_in);
+        assert_eq!(auth.auth_method.as_deref(), Some("api_key"));
+        assert!(auth
+            .detail
+            .unwrap()
+            .contains("\"Use an API account instead\""));
+    }
+    // A usable ordinary answer is not asked again.
+    fs::remove_file(&asked).unwrap();
+    assert!(probe(&ToolId::Claude.spec()).signed_in);
+    assert!(!asked.exists());
 }
 
 #[test]

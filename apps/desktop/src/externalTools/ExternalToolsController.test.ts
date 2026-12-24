@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { INSTALL_CHANGED, type ExternalToolsEngine } from "./externalToolsEngine";
-import { BROWSER_SIGN_IN_DETAIL, ExternalToolsController, legacySignInResult, type ExternalToolsPresenter } from "./ExternalToolsController";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { INSTALL_CHANGED, UNKNOWN_SIGN_IN_MESSAGE, type ExternalToolsEngine } from "./externalToolsEngine";
+import { BROWSER_SIGN_IN_DETAIL, ExternalToolsController, legacySignInResult, TERMINAL_SIGN_IN_WAIT_MS, type ExternalToolsPresenter } from "./ExternalToolsController";
 
 const status = (consented = false, installId = "installed:a") => ({ tool: "claude" as const, publisher: "Anthropic", state: "installed" as const, pinnedVersion: "2", pinnedDownloadBytes: 274_675_680, freeDiskBytes: 4_000_000_000, canInstall: true, consented, probedAt: "now", installId });
 function engine(): ExternalToolsEngine {
@@ -29,11 +29,40 @@ describe("ExternalToolsController", () => {
     controller.cancelAllForPlugin(plugin.id);
     expect(e.runCancel).not.toHaveBeenCalled();
   });
-  it("preserves other native run errors", async () => {
+  it("hands on every native run refusal as an Error with its own code and message, and other failures as they are", async () => {
     const e = engine(); vi.mocked(e.status).mockResolvedValue(status(true));
-    const error = { code: "busy", message: "MCP session is already bound to a run." };
-    vi.mocked(e.runStart).mockRejectedValue(error);
-    await expect(new ExternalToolsController(e).run(plugin, request)).rejects.toBe(error);
+    const controller = new ExternalToolsController(e);
+    vi.mocked(e.runStart).mockRejectedValueOnce({ code: "busy", message: "MCP session is already bound to a run." });
+    const refused = await controller.run(plugin, request).catch((reason: unknown) => reason);
+    expect(refused).toBeInstanceOf(Error);
+    expect(refused).toMatchObject({ code: "busy", message: "MCP session is already bound to a run." });
+    expect(String(refused)).not.toContain("[object Object]");
+    const failure = Object.assign(new Error("IPC closed."), { code: "ipc" });
+    vi.mocked(e.runStart).mockRejectedValueOnce(failure);
+    await expect(controller.run(plugin, request)).rejects.toBe(failure);
+  });
+  it("keeps the answer of the later of two status checks, whichever finishes last", async () => {
+    const e = engine(); const older = deferred<ReturnType<typeof status>>();
+    vi.mocked(e.status).mockReturnValueOnce(older.promise).mockResolvedValueOnce({ ...status(true), signedIn: true } as never);
+    const controller = new ExternalToolsController(e);
+    const first = controller.status(plugin, { tool: "claude", refresh: true });
+    await vi.waitFor(() => expect(e.status).toHaveBeenCalledOnce());
+    await expect(controller.status(plugin, { tool: "claude", refresh: true })).resolves.toMatchObject({ signedIn: true });
+    older.resolve({ ...status(true), signedIn: false } as never);
+    await expect(first).resolves.toMatchObject({ signedIn: true });
+    await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ signedIn: true });
+    expect(e.status).toHaveBeenCalledTimes(2);
+  });
+  it("shows a grant in the cached status although a check answered while the user was asked", async () => {
+    const e = engine(); const asked = deferred<"granted">();
+    const consent = vi.fn<ExternalToolsPresenter["consent"]>(() => asked.promise);
+    const controller = new ExternalToolsController(e, { consent, install: vi.fn() });
+    const run = controller.run(plugin, request);
+    await vi.waitFor(() => expect(consent).toHaveBeenCalled());
+    await expect(controller.status(plugin, { tool: "claude", refresh: true })).resolves.toMatchObject({ consented: false });
+    asked.resolve("granted");
+    await run;
+    await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ consented: true });
   });
   it("replaces attachment ids with the prepared files, and sends no such field without them", async () => {
     const native = engine();
@@ -262,5 +291,125 @@ describe("ExternalToolsController sign-in", () => {
     late.resolve({ ...browser, signInId: "s2" });
     await expect(signIn).rejects.toThrow("plugin was unloaded");
     expect(e.signInCancel).toHaveBeenLastCalledWith("codex", plugin.id, "s2");
+  });
+  it("tells Rust at once to stop a sign-in that is still starting when the plugin is unloaded", async () => {
+    const e = engine(); const late = deferred<typeof browser>();
+    vi.mocked(e.signIn).mockReturnValueOnce(late.promise);
+    const controller = new ExternalToolsController(e);
+    const signIn = controller.signIn(plugin, { tool: "codex" });
+    await vi.waitFor(() => expect(e.signIn).toHaveBeenCalled());
+    controller.cancelAllForPlugin(plugin.id);
+    // No id yet, and only for the program that is starting.
+    expect(vi.mocked(e.signInCancel).mock.calls).toEqual([["codex", plugin.id]]);
+    late.resolve(browser);
+    await expect(signIn).rejects.toThrow("plugin was unloaded");
+  });
+  it.each(["revoke", "clear"] as const)("refuses and stops a sign-in that starts while consent is withdrawn (%s)", async how => {
+    const e = engine(); const late = deferred<typeof browser>();
+    vi.mocked(e.signIn).mockReturnValueOnce(late.promise);
+    const controller = new ExternalToolsController(e);
+    const signIn = controller.signIn(plugin, { tool: "claude" });
+    await vi.waitFor(() => expect(e.signIn).toHaveBeenCalled());
+    if (how === "revoke") await controller.consentRevoke("claude", plugin.id);
+    else await controller.consentClearPlugin(plugin.id);
+    late.resolve(browser);
+    await expect(signIn).rejects.toThrow("withdrawn");
+    expect(e.signInCancel).toHaveBeenLastCalledWith("claude", plugin.id, "s1");
+    // Another program's consent, or another plugin's, stops nothing.
+    vi.mocked(e.signInCancel).mockClear();
+    const other = deferred<typeof browser>();
+    vi.mocked(e.signIn).mockReturnValueOnce(other.promise);
+    const allowed = controller.signIn(plugin, { tool: "claude" });
+    await controller.consentRevoke("codex", plugin.id);
+    await controller.consentClearPlugin("other");
+    other.resolve(browser);
+    await expect(allowed).resolves.toEqual(browser);
+    expect(e.signInCancel).not.toHaveBeenCalled();
+    // One that already runs is stopped too.
+    await controller.consentRevoke("claude", plugin.id);
+    expect(vi.mocked(e.signInCancel).mock.calls).toEqual([["claude", plugin.id, "s1"]]);
+  });
+  it.each(["start", "end", "stop"] as const)("never answers with or keeps a status check that began before a sign-in's %s", async event => {
+    const e = engine(); const old = deferred<typeof signedIn>();
+    const controller = new ExternalToolsController(e);
+    vi.mocked(e.signIn).mockResolvedValue(browser);
+    if (event !== "start") await controller.signIn(plugin, { tool: "claude" });
+    vi.mocked(e.status).mockReturnValueOnce(old.promise).mockResolvedValue(signedIn as never);
+    const check = controller.status(plugin, { tool: "claude" });
+    await vi.waitFor(() => expect(e.status).toHaveBeenCalledOnce());
+    if (event === "start") await controller.signIn(plugin, { tool: "claude" });
+    else if (event === "end") {
+      vi.mocked(e.signInPoll).mockResolvedValueOnce({ state: "done" });
+      await controller.signInPoll(plugin, { tool: "claude", signInId: "s1" });
+    } else await controller.signInCancel(plugin, { tool: "claude", signInId: "s1" });
+    old.resolve({ ...signedIn, signedIn: false });
+    await expect(check).resolves.toMatchObject({ signedIn: true });
+    await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ signedIn: true });
+  });
+  it("keeps a sign-in through a poll that fails for a passing reason, and drops it when it is unknown", async () => {
+    const e = engine(); vi.mocked(e.signIn).mockResolvedValue(browser);
+    vi.mocked(e.status).mockResolvedValue(status(true));
+    const controller = new ExternalToolsController(e);
+    await controller.signIn(plugin, { tool: "claude" });
+    vi.mocked(e.signInPoll).mockRejectedValueOnce("IPC failed.").mockRejectedValueOnce(new Error("IPC failed."));
+    await controller.status(plugin, { tool: "claude" });
+    await expect(controller.signInPoll(plugin, { tool: "claude", signInId: "s1" })).rejects.toThrow("IPC failed.");
+    // Its end is still noticed, and until then an unload still stops it.
+    vi.mocked(e.signInPoll).mockResolvedValueOnce({ state: "done" });
+    vi.mocked(e.status).mockResolvedValue(signedIn as never);
+    await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ signedIn: true });
+    await controller.signIn(plugin, { tool: "claude" });
+    vi.mocked(e.signInPoll).mockRejectedValueOnce("IPC failed.");
+    await controller.status(plugin, { tool: "claude" });
+    controller.cancelAllForPlugin(plugin.id);
+    expect(vi.mocked(e.signInCancel).mock.calls).toEqual([["claude", plugin.id, "s1"]]);
+    // Unknown means over, unless it was asked for another program.
+    await controller.signIn(plugin, { tool: "claude" });
+    vi.mocked(e.signInCancel).mockClear();
+    vi.mocked(e.signInPoll).mockRejectedValue(UNKNOWN_SIGN_IN_MESSAGE);
+    await expect(controller.signInPoll(plugin, { tool: "codex", signInId: "s1" })).rejects.toThrow(UNKNOWN_SIGN_IN_MESSAGE);
+    controller.cancelAllForPlugin(plugin.id);
+    expect(e.signInCancel).toHaveBeenCalledOnce();
+    await controller.signIn(plugin, { tool: "claude" });
+    await controller.status(plugin, { tool: "claude" });
+    controller.cancelAllForPlugin(plugin.id);
+    expect(e.signInCancel).toHaveBeenCalledOnce();
+  });
+  describe("in a terminal window", () => {
+    afterEach(() => { vi.useRealTimers(); });
+    const other = { id: "other", name: "Other" };
+    const start = async () => {
+      vi.useFakeTimers();
+      const e = engine(); vi.mocked(e.status).mockResolvedValue({ ...signedIn, signedIn: false } as never);
+      const controller = new ExternalToolsController(e);
+      await controller.signIn(plugin, { tool: "claude", terminal: true });
+      return { e, controller };
+    };
+    it("asks natively at every status, for every plugin, until one shows it signed in", async () => {
+      const { e, controller } = await start();
+      for (const asking of [plugin, other, plugin]) {
+        await expect(controller.status(asking, { tool: "claude" })).resolves.toMatchObject({ signedIn: false });
+        // The native cache is as old: ask past it too.
+        expect(e.status).toHaveBeenLastCalledWith("claude", true, asking.id);
+      }
+      vi.mocked(e.status).mockResolvedValue(signedIn as never);
+      await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ signedIn: true });
+      expect(e.status).toHaveBeenCalledTimes(4);
+      await controller.status(plugin, { tool: "claude" });
+      expect(e.status).toHaveBeenCalledTimes(4);
+    });
+    it("uses the cache again after ten minutes, and for the other program throughout", async () => {
+      const { e, controller } = await start();
+      const codex = { ...signedIn, signedIn: false, tool: "codex" as const };
+      vi.mocked(e.status).mockResolvedValue(codex as never);
+      await controller.status(plugin, { tool: "codex" });
+      await controller.status(plugin, { tool: "codex" });
+      expect(e.status).toHaveBeenCalledOnce();
+      vi.mocked(e.status).mockClear().mockResolvedValue({ ...codex, tool: "claude" } as never);
+      vi.advanceTimersByTime(TERMINAL_SIGN_IN_WAIT_MS);
+      await controller.status(plugin, { tool: "claude" });
+      await controller.status(plugin, { tool: "claude" });
+      expect(e.status).toHaveBeenCalledOnce();
+    });
   });
 });

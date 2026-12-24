@@ -27,14 +27,20 @@ function FileName({ name }: { name: string }) {
   </bdi>;
 }
 
-function AttachmentChip({ item, onRemove }: { item: OverlayAttachmentItem; onRemove: (button: HTMLButtonElement) => void }) {
+function AttachmentChip({ item, typing, onRemove }: {
+  item: OverlayAttachmentItem; typing: () => boolean; onRemove: (button: HTMLButtonElement) => void;
+}) {
   const reading = item.state === "reading";
   return <li className="plugin-canvas-overlay-file" data-key={item.key} data-state={item.state} data-refused={item.refused || undefined}>
     {reading ? <span className="plugin-canvas-overlay-spinner" role="progressbar" aria-label={`Reading ${item.name}`} />
       : item.thumbnail ? <img src={item.thumbnail} alt="" draggable={false} /> : <FileIcon />}
     <FileName name={item.name} />
     {item.refused ? <span className="visually-hidden">, can't be sent to the chosen AI</span> : null}
-    <button type="button" aria-label={`Remove ${item.name}`} title="Remove" onClick={event => onRemove(event.currentTarget)}>
+    <button type="button" aria-label={`Remove ${item.name}`} title="Remove"
+      onMouseDown={event => {
+        // Some web views focus a clicked button, others take focus from the text box and give it to nothing.
+        if (typing()) event.preventDefault();
+      }} onClick={event => onRemove(event.currentTarget)}>
       <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
         <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
     </button>
@@ -44,8 +50,10 @@ function AttachmentChip({ item, onRemove }: { item: OverlayAttachmentItem; onRem
 /** Space below the last chip. A list that only lacks this much still shows every file. */
 const CHIPS_GAP = 10;
 
-function AttachmentChips({ store, items, clipped, onClipped }: {
+function AttachmentChips({ store, items, typing, clipped, onClipped }: {
   store: OverlayAttachments; items: readonly OverlayAttachmentItem[];
+  /** The text box has focus, and keeps it when a file is removed. */
+  typing: () => boolean;
   /** Not every chip is in view. Kept by the caller, because the text box is fitted again when it changes. */
   clipped: boolean; onClipped: (clipped: boolean) => void;
 }) {
@@ -66,9 +74,9 @@ function AttachmentChips({ store, items, clipped, onClipped }: {
     {/* A screen reader already says how many items the list has. */}
     {clipped ? <p className="plugin-canvas-overlay-file-count" aria-hidden="true">
       {items.length === 1 ? "1 file, scroll to see it" : `${items.length} files, scroll to see all`}</p> : null}
-    <ul ref={listRef} role="list" aria-label="Attached files">{items.map(item => <AttachmentChip key={item.key} item={item} onRemove={button => {
+    <ul ref={listRef} role="list" aria-label="Attached files">{items.map(item => <AttachmentChip key={item.key} item={item} typing={typing} onRemove={button => {
       // A click does not focus a button in every web view; focus then follows the chip-removal rule.
-      button.focus({ preventScroll: true });
+      if (!typing()) button.focus({ preventScroll: true });
       store.remove(item.key);
     }} />)}</ul>
   </>;
@@ -196,14 +204,18 @@ export function useOverlayAttachments(store: OverlayAttachments | undefined, onP
     const root = rootRef.current;
     if (root?.dataset.expanded === "true") root.querySelector("textarea")?.focus({ preventScroll: true });
   }, [rootRef]);
+  const typing = useCallback(() => {
+    const text = rootRef.current?.querySelector("textarea");
+    return !!text && text === text.ownerDocument.activeElement;
+  }, [rootRef]);
   useChipFocusRescue(items, rootRef, focusText);
   const slots = useMemo(() => {
     if (!store) return undefined;
     return {
-      ...(items.length ? { above: <AttachmentChips store={store} items={items} clipped={clipped} onClipped={setClipped} /> } : {}),
+      ...(items.length ? { above: <AttachmentChips store={store} items={items} typing={typing} clipped={clipped} onClipped={setClipped} /> } : {}),
       start: <AddFilesButton store={store} focusText={focusText} onPick={native ? kinds => pickRef.current!(kinds) : undefined} />
     };
-  }, [store, items, native, focusText, clipped]);
+  }, [store, items, native, focusText, typing, clipped]);
   return { snapshot, slots };
 }
 
