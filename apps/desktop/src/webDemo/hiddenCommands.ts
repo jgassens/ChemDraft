@@ -3,7 +3,7 @@
  * AGENTS.md section 10: they are removed from every menu, toolbar and shortcut, never shown disabled.
  *
  * The ids are literals on purpose: shared files import this module, and it must import nothing from
- * the app (see `flag.ts`). `hiddenCommands.test.ts` checks each one against the app's own command.
+ * the app (see `flag.ts`). `webDemo.test.ts` checks each one against the app's own command.
  */
 export const WEB_DEMO_HIDDEN_COMMAND_IDS = [
   "table.insertDialog",

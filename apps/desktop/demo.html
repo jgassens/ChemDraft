@@ -15,7 +15,8 @@
   </head>
   <body>
     <noscript>This demo needs JavaScript. Turn it on and reload the page, or <a href="/">get the free ChemDraft app</a>.</noscript>
-    <div id="root"><p class="web-demo-page">Loading ChemDraft…</p></div>
+    <!-- webDemo.css hides the second line for the first 20 seconds. It needs no script, so it works when none arrives. -->
+    <div id="root"><div class="web-demo-page"><p>Loading ChemDraft…</p><p class="web-demo-late">Still loading? Check your connection, then reload this page.</p></div></div>
     <script type="module" src="/src/webDemo/main.tsx"></script>
   </body>
 </html>

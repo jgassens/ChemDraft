@@ -5,9 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageInfo from "../package.json";
 import { MainWindow } from "./MainWindow";
+import { atomProblemCommandId, atomProblemSnapshot } from "./atomProblemCommands";
 import { createPhase4Document, insertNativeSingleBondMolecule, insertTableIntoDocument, selectDocumentObjects } from "./documentWorkflow";
 import { REPORT_BUG_COMMAND_ID } from "./problemReports";
+import { problemDocument } from "./testSupport/atomProblemFixtures";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { commitUserEditForTests } from "./testing/userEditCommit";
 import { defaultVisibleToolsetIds } from "./toolsets";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { writeClipboardItems } from "./clipboard";
@@ -20,6 +23,8 @@ vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@scena/react-ruler", () => ({ default: () => <canvas /> }));
 vi.mock("./clipboard", async original => ({ ...await original<typeof import("./clipboard")>(), writeClipboardItems: vi.fn() }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// jsdom has no pointer capture.
+Object.assign(HTMLElement.prototype, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false });
 
 let container: HTMLDivElement, root: Root;
 const opened = vi.fn<(...args: unknown[]) => null>(() => null);
@@ -71,6 +76,24 @@ async function key(init: KeyboardEventInit) {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
   await act(async () => { window.dispatchEvent(event); });
   return event;
+}
+const pageRect = { x: 0, y: 0, left: 0, top: 0, right: 792, bottom: 612, width: 792, height: 612, toJSON: () => ({}) } as DOMRect;
+/** jsdom has no layout: the page fills the window's top left corner at 100%. */
+function layOutPage() {
+  for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) element.getBoundingClientRect = () => pageRect;
+}
+/** Dispatches only. Wrap it in `act`, so that a test can look before React has drawn. */
+function pointer(target: Element, type: string, x: number, y: number, buttons = 1) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, clientX: x, clientY: y });
+  Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+  target.dispatchEvent(event);
+}
+/** Types into a controlled field, as the browser reports it. */
+async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+    field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+  });
 }
 const closing = () => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; };
 
@@ -192,6 +215,7 @@ describe("reports and copying in the demo", () => {
 
 describe("closing the page with unsaved work", () => {
   const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const mark = () => container.querySelector('[aria-label="Unsaved changes"]');
 
   it("does not ask when nothing has changed", async () => {
     await mount();
@@ -212,6 +236,61 @@ describe("closing the page with unsaved work", () => {
     expect(closing()).toBe(true);
   });
 
+  it("asks right after the first edit of a drawing that was never saved, before React draws it", async () => {
+    await mount(createPhase4Document());
+    expect(closing()).toBe(false);
+    let asked: boolean | undefined, shown: number | undefined;
+    await act(async () => {
+      commitUserEditForTests(molecule(), "Add Bond");
+      // The same task: neither the drawing nor its unsaved flag has been through a render.
+      asked = closing();
+      shown = objectCount();
+    });
+    expect([asked, shown]).toEqual([true, 0]);
+    expect(objectCount()).toBeGreaterThan(0);
+    expect(closing()).toBe(true);
+  });
+
+  it("does not ask right after Undo back to the saved drawing, before React draws it", async () => {
+    await mount();
+    await command("document.save");
+    await command("edit.selectAll");
+    const saved = objectCount();
+    await command("layout.duplicate");
+    expect(closing()).toBe(true);
+    let asked: boolean | undefined, shown: number | undefined;
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } }));
+      asked = closing();
+      shown = objectCount();
+    });
+    expect(shown).toBeGreaterThan(saved);
+    expect(objectCount()).toBe(saved);
+    expect(asked).toBe(false);
+    expect(closing()).toBe(false);
+    await command("edit.redo");
+    expect(closing()).toBe(true);
+  });
+
+  it("leaves a held press alone, and counts it from the moment it is released", async () => {
+    await mount(createPhase4Document());
+    await command("tool.bond");
+    layOutPage();
+    const page = container.querySelector(".page")!;
+    await act(async () => pointer(page, "pointerdown", 300, 300));
+    await act(async () => pointer(page, "pointermove", 340, 320));
+    const held = container.innerHTML;
+    expect(objectCount()).toBeGreaterThan(0);
+    expect(closing()).toBe(false);
+    await act(async () => undefined);
+    expect(container.innerHTML).toBe(held);
+    let asked: boolean | undefined;
+    await act(async () => { pointer(page, "pointerup", 340, 320, 0); asked = closing(); });
+    expect(asked).toBe(true);
+    expect(objectCount()).toBeGreaterThan(0);
+    expect(mark()).not.toBeNull();
+  });
+
   it("asks for a tab in the background", async () => {
     await mount();
     await command("edit.selectAll");
@@ -229,38 +308,113 @@ describe("closing the page with unsaved work", () => {
     const cell = () => container.querySelector<HTMLTextAreaElement>("[data-table-cell-editor] textarea")!;
     expect(cell()).not.toBeNull();
     expect(closing()).toBe(false);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(cell(), "5 mol%");
-      cell().dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "5 mol%" }));
-    });
+    await type(cell(), "5 mol%");
     expect(closing()).toBe(true);
     expect(cell().value).toBe("5 mol%");
   });
 
-  it("asks for text typed in an open atom label, which the app's own unsaved mark does not count yet", async () => {
+  it("does not ask once the old text is back in a table cell that is still open", async () => {
+    await mount(table());
+    await command("document.save");
+    await command("edit.selectAll");
+    await key({ key: "Enter" });
+    const cell = () => container.querySelector<HTMLTextAreaElement>("[data-table-cell-editor] textarea")!;
+    const old = cell().value;
+    await type(cell(), "5 mol%");
+    expect(closing()).toBe(true);
+    await type(cell(), old);
+    // The app's own mark still says unsaved: typing sets it, whatever is typed.
+    expect(mark()).not.toBeNull();
+    expect(closing()).toBe(false);
+    expect(cell().value).toBe(old);
+  });
+
+  it.each([["after a Save", true], ["in a drawing that was never saved", false]])(
+    "asks for text typed in an open atom label, which the app's own unsaved mark does not count yet, %s", async (_name, saved) => {
     const drawing = molecule();
     const object = drawing.pages[0]!.objects.find(candidate => candidate.type === "molecule")!;
     if (object.type !== "molecule") throw new Error("The drawing has no molecule.");
     await mount(selectDocumentObjects(drawing, drawing.pages[0]!.id, []));
-    await command("document.save");
+    if (saved) await command("document.save");
     await command("tool.atom");
-    const rect = { x: 0, y: 0, left: 0, top: 0, right: 792, bottom: 612, width: 792, height: 612, toJSON: () => ({}) } as DOMRect;
-    for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) element.getBoundingClientRect = () => rect;
-    const press = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, buttons: 1,
-      clientX: object.atoms[0]!.x, clientY: object.atoms[0]!.y });
-    Object.defineProperties(press, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
-    await act(async () => { container.querySelector(`[data-object-id="${object.id}"]`)!.dispatchEvent(press); });
+    layOutPage();
+    await act(async () => pointer(container.querySelector(`[data-object-id="${object.id}"]`)!, "pointerdown", object.atoms[0]!.x, object.atoms[0]!.y));
     const editor = () => container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')!;
-    const mark = () => container.querySelector('[aria-label="Unsaved changes"]');
     expect(editor()).not.toBeNull();
     expect(closing()).toBe(false);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(editor(), "OH");
-      editor().dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await type(editor(), "OH");
     expect(mark()).toBeNull();
     expect(closing()).toBe(true);
     expect(editor().value).toBe("OH");
     expect(mark()).toBeNull();
+  });
+});
+
+describe("the red badge on an invalid atom", () => {
+  const target = { objectId: "problem_molecule", atomId: "a0" };
+  const explanation = atomProblemSnapshot(problemDocument(), target, 1).explanation;
+  const badge = () => container.querySelector<SVGGElement>(`[data-invalid-atom-id="${target.atomId}"]`)!;
+
+  it.each(["click", "Enter", "menu"])("puts its explanation in the status line on %s", async how => {
+    await mount(problemDocument());
+    expect(explanation).toMatch(/valence/);
+    if (how === "menu") {
+      layOutPage();
+      const object = container.querySelector(`[data-object-id="${target.objectId}"]`)!;
+      await act(async () => { object.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 160, clientY: 160 })); });
+      await act(async () => container.querySelector<HTMLButtonElement>(`[role="menuitem"][data-command-id="${atomProblemCommandId(target)}"]`)!.click());
+    } else {
+      await act(async () => {
+        badge().dispatchEvent(how === "click" ? new MouseEvent("click", { bubbles: true })
+          : new KeyboardEvent("keydown", { key: how, bubbles: true, cancelable: true }));
+      });
+    }
+    expect(status()).toBe(explanation);
+    expect(badge()).not.toBeNull();
+    expect(closing()).toBe(false);
+  });
+});
+
+describe("the toolbars after the window gets narrower", () => {
+  const toolbar = () => container.querySelector<HTMLElement>("[data-floating-palette]")!;
+  const place = () => ["--palette-x", "--palette-y"].map(name => toolbar().style.getPropertyValue(name));
+  async function drag(fromX: number, toX: number) {
+    const title = toolbar().querySelector(".palette-title")!;
+    await act(async () => pointer(title, "pointerdown", fromX, 110));
+    await act(async () => pointer(title, "pointermove", toX, 110));
+    await act(async () => pointer(title, "pointerup", toX, 110, 0));
+  }
+  async function resizeTo(width: number, height: number) {
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", height);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+  }
+
+  it("are pulled back inside, and the next drag starts where they are shown", async () => {
+    await resizeTo(2400, 1000);
+    await mount(molecule(), "macos", "floating");
+    await drag(20, 1012);
+    expect(place()).toEqual(["1000px", "104px"]);
+    await resizeTo(1600, 1000);
+    expect(place()).toEqual(["1000px", "104px"]);
+    await resizeTo(900, 200);
+    expect(place()).toEqual(["788px", "80px"]);
+    // The same limits as a drag: pushing on moves nothing, and a pull of 100 moves 100.
+    await drag(800, 1500);
+    expect(place()).toEqual(["788px", "80px"]);
+    await drag(800, 700);
+    expect(place()).toEqual(["688px", "80px"]);
+  });
+});
+
+describe("the browser's own reload", () => {
+  it.each(["windows", "linux"] as const)("is left to the browser on %s", async platform => {
+    await mount(molecule(), platform);
+    for (const init of [
+      { key: "F5", code: "F5" }, { key: "F5", code: "F5", ctrlKey: true }, { key: "BrowserRefresh" },
+      { key: "r", code: "KeyR", ctrlKey: true }, { key: "R", code: "KeyR", ctrlKey: true, shiftKey: true }
+    ]) {
+      expect((await key(init)).defaultPrevented, JSON.stringify(init)).toBe(false);
+    }
   });
 });

@@ -19,3 +19,23 @@ export function keepMainToolbarInWindow(target: Window = window): () => void {
   target.addEventListener("resize", apply);
   return () => target.removeEventListener("resize", apply);
 }
+
+export type ToolbarPositions = Record<string, { x: number; y: number }>;
+
+/**
+ * Every floating toolbar's position, pulled back inside a window of this size, with the limits a drag has
+ * (`moveWebPalette` in MainWindow.tsx: change both together). The same object when all are inside already.
+ */
+export function toolbarPositionsInWindow(positions: ToolbarPositions, width: number, height: number): ToolbarPositions {
+  const maxX = Math.max(8, width - 112);
+  const maxY = Math.max(8, height - 120);
+  let moved = false;
+  const inside = Object.entries(positions).map(([toolsetId, position]) => {
+    const x = Math.min(maxX, Math.max(8, position.x));
+    const y = Math.min(maxY, Math.max(44, position.y));
+    if (x === position.x && y === position.y) return [toolsetId, position] as const;
+    moved = true;
+    return [toolsetId, { x, y }] as const;
+  });
+  return moved ? Object.fromEntries(inside) : positions;
+}

@@ -13,8 +13,72 @@
   font: 16px/1.5 system-ui, sans-serif;
 }
 
+.web-demo-page p {
+  margin: 0 0 16px;
+}
+
 .web-demo-page a {
   color: var(--cd-accent-text, #0b5c49);
+}
+
+/* The page for a phone or a narrow window. The app is not loaded, so it follows the system's light or dark
+   appearance itself; the app, and the short messages before it, are always light. The automatic margins center it
+   and still let a low window scroll to its top. */
+.web-demo-small {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: none;
+  margin: 0;
+  overflow: auto;
+  background: #ffffff;
+  color: #20242a;
+  color-scheme: light dark;
+  text-align: center;
+}
+
+.web-demo-small > :first-child { margin-top: auto; }
+.web-demo-small > :last-child { margin-bottom: auto; }
+
+.web-demo-small img {
+  flex: none;
+  width: 80px;
+  height: 80px;
+}
+
+.web-demo-small h1 {
+  margin: 12px 0 16px;
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.web-demo-small p {
+  max-width: 32rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  .web-demo-small {
+    background: #1d2126;
+    color: #e8ecef;
+  }
+
+  .web-demo-small a { color: #7fd6bf; }
+}
+
+/* A download that neither arrives nor fails: after 20 seconds a second line says what to do. The first selector is
+   the line in demo.html, and the other two are the gaps that React leaves: #root is empty until the drawing window
+   arrives, and holds one line until About does. This needs no script, and without this file the line just shows. */
+.web-demo-late,
+#root:empty::after,
+#root > [role="status"]:only-child::after {
+  animation: web-demo-late 1ms 20s both;
+}
+
+@keyframes web-demo-late {
+  from { visibility: hidden; }
+  to { visibility: visible; }
 }
 
 /* Both rows lie over the empty right end of the app's own bars: the menu bar (28px) and the tab row
@@ -130,13 +194,33 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
   zoom: var(--web-demo-toolbar-zoom, 1);
 }
 
-/* While the app's code is still loading, React has emptied #root: keep the message in view. */
-#root:empty::before {
-  content: "Loading ChemDraft…";
+/* While the app's code is still loading, React has emptied #root: keep both lines in view. */
+#root:empty::before,
+#root:empty::after {
   display: block;
-  margin: 18vh auto 0;
+  box-sizing: border-box;
   max-width: 34rem;
-  padding: 24px;
   color: var(--cd-text-primary, #20242a);
   font: 16px/1.5 system-ui, sans-serif;
+}
+
+#root:empty::before {
+  content: "Loading ChemDraft…";
+  margin: 18vh auto 0;
+  padding: 24px 24px 0;
+}
+
+#root:empty::after,
+#root > [role="status"]:only-child::after {
+  content: "Still loading? Check your connection, then reload this page.";
+}
+
+#root:empty::after {
+  margin: 16px auto 0;
+  padding: 0 24px;
+}
+
+#root > [role="status"]:only-child::after {
+  display: block;
+  margin-top: 16px;
 }

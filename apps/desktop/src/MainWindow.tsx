@@ -1178,6 +1178,7 @@ import {
 } from "./documentWindow/atomLabelEditSession";
 import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
 import { WEB_DEMO } from "./webDemo/flag";
+import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { openWebDemoIssuePage, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
 import { useWebDemoHost } from "./webDemo/useWebDemoHost";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
@@ -13432,9 +13433,11 @@ export function MainWindow({
   });
 
   if (WEB_DEMO) useWebDemoHost({
-    document, documentRef, documentTabsRef, activeDocumentTabIdRef, fileStateRef, savedDocumentsRef,
+    activeDocumentTabId, document, fileState, textOpen: Boolean(activeAtomLabelEdit || activeTextEditObjectId),
+    documentTabsRef, activeDocumentTabIdRef, fileStateRef, savedDocumentsRef,
     parkedTabDirty: tabId => documentTabSnapshotsRef.current.get(tabId)?.file.dirty,
-    interactionSessions, documentForFlush, contentUnchanged: assistantDocumentContentUnchanged
+    interactionSessions, documentForFlush, contentUnchanged: assistantDocumentContentUnchanged,
+    setToolbarPositions: setWebPalettePositions
   });
 
   const saveCurrentDocument = useCallback((forceSaveAs: boolean) =>
@@ -14026,7 +14029,7 @@ export function MainWindow({
     registerAtomProblemCommands(register, {
       document,
       activeDocumentTabIdRef,
-      dialogCoordinatorRef,
+      dialogCoordinatorRef: WEB_DEMO ? webDemoAtomProblemHost(setStatus) : dialogCoordinatorRef,
       setStatus,
       atomProblemTargetRef,
       documentHistoryRef,

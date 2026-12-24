@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageInfo from "../../package.json";
 import { BrowserAboutWindow } from "../about/AboutWindow";
 import { agentBridgeRequestedFromLocation, resolveAgentBridgePermission } from "../agentBridge";
+import { installBrowserReloadGuard } from "../browserReloadGuard";
 import { agentBridgeDocumentPayloadFromHash, shouldEnableAgentBridge } from "../documentWindow/agentBridgeHost";
 import { shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "../documentWindow/browserGates";
 import { createDefaultExportDialogState } from "../documentWindow/export/exportDialogResult";
@@ -18,13 +19,17 @@ import { askToSendCrashReport } from "../problemReports";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { useAutomaticTour } from "../tour/tourState";
 import { DemoBar } from "./DemoBar";
-import { keepMainToolbarInWindow, mainToolbarZoom } from "./mainToolbarFit";
+import { keepMainToolbarInWindow, mainToolbarZoom, toolbarPositionsInWindow } from "./mainToolbarFit";
 import { openWebDemoIssuePage, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
 import { useWebDemoHost, WEB_DEMO_FIRST_OBJECT_EVENT, type WebDemoHost } from "./useWebDemoHost";
 
 const demo = vi.hoisted(() => ({ on: true }));
 vi.mock("./flag", () => ({ get WEB_DEMO() { return demo.on; } }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const demoHtml = readFileSync("apps/desktop/demo.html", "utf8");
+const demoCss = readFileSync("apps/desktop/src/webDemo/webDemo.css", "utf8");
+const LATE = "Still loading? Check your connection, then reload this page.";
 
 const mounted: { root: Root; host: HTMLElement }[] = [];
 async function mount(node: ReactNode): Promise<HTMLElement> {
@@ -51,23 +56,27 @@ afterEach(async () => {
 
 describe("the demo entry", () => {
   const loadedApp = vi.fn();
-  let resizeListeners: EventListenerOrEventListenerObject[];
+  /** What the entry leaves on `window`: every test loads the entry anew, and none may hear another's events. */
+  let listeners: [string, EventListenerOrEventListenerObject][];
 
   beforeEach(() => {
     loadedApp.mockReset();
     vi.resetModules();
     vi.doMock("../main", () => { loadedApp(window.location.search + window.location.hash); return {}; });
-    document.body.innerHTML = '<div id="root"><p>Loading ChemDraft…</p></div>';
-    resizeListeners = [];
+    document.body.innerHTML = new DOMParser().parseFromString(demoHtml, "text/html").getElementById("root")!.outerHTML;
+    listeners = [];
     const add = window.addEventListener.bind(window);
     vi.spyOn(window, "addEventListener").mockImplementation((...args: Parameters<typeof add>) => {
-      if (args[0] === "resize") resizeListeners.push(args[1]);
+      if (["resize", "error", "vite:preloadError"].includes(args[0])) listeners.push([args[0], args[1]]);
       add(...args);
     });
   });
   afterEach(() => {
-    for (const listener of resizeListeners) window.removeEventListener("resize", listener);
+    for (const [type, listener] of listeners) window.removeEventListener(type, listener);
     vi.doUnmock("../main");
+    vi.doUnmock("../MainWindow");
+    vi.doUnmock("../about/AboutWindow");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   });
   async function open(address: string, width: number) {
     window.history.replaceState(null, "", address);
@@ -84,6 +93,13 @@ describe("the demo entry", () => {
     await open("/demo/", 899);
     expect(loadedApp).not.toHaveBeenCalled();
     expect(text()).toContain("ChemDraft needs a wider window. Open this page on a computer, or on a tablet held sideways.");
+    // What it is comes first: the icon, the name, and one sentence.
+    const page = document.querySelector("#root > .web-demo-page")!;
+    expect([...page.children].map(child => child.tagName)).toEqual(["IMG", "H1", "P", "P", "P"]);
+    expect(page.querySelector("img")!.getAttribute("src")).toBe(`${import.meta.env.BASE_URL}chemdraft-icon.png`);
+    expect(page.querySelector("h1")!.textContent).toBe("ChemDraft");
+    expect(page.querySelector("p")!.textContent).toBe("ChemDraft is a free app for drawing chemical structures.");
+    expect(text()).not.toContain("Loading ChemDraft…");
     const link = document.querySelector<HTMLAnchorElement>("#root a")!;
     expect(link.getAttribute("href")).toBe("/");
     expect(link.textContent).toBe("Get the free app for Mac, Windows and Linux");
@@ -126,10 +142,85 @@ describe("the demo entry", () => {
     await open("/demo/", 1280);
     await vi.waitFor(() => expect(document.getElementById("root")!.textContent).toContain("ChemDraft could not load."));
   });
+
+  it("keeps both loading lines, the second for a download that hangs", async () => {
+    vi.doMock("../main", () => ({}));
+    await open("/demo/", 700);
+    await resizeTo(1280);
+    const lines = [...document.querySelectorAll("#root > .web-demo-page > p")];
+    expect(lines.map(line => [line.textContent, line.className])).toEqual([["Loading ChemDraft…", ""], [LATE, "web-demo-late"]]);
+  });
+
+  describe("with the app's own start (main.tsx and App.tsx)", () => {
+    const failure = "ChemDraft could not load. Check your connection, then reload this page.";
+    const rootText = () => document.getElementById("root")!.textContent;
+    beforeEach(() => {
+      vi.doUnmock("../main");
+      // A failure to draw reaches `window` only outside React's test mode.
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    });
+    async function start(address = "/demo/", width = 1280) {
+      window.history.replaceState(null, "", address);
+      vi.stubGlobal("innerWidth", width);
+      await import("./main");
+    }
+
+    it.each([["the drawing window", "../MainWindow", "/demo/", 1280], ["About", "../about/AboutWindow", "/demo/?window=about", 660]] as const)(
+      "says so when %s does not arrive", async (_name, module, address, width) => {
+        let failed = false;
+        vi.doMock(module, () => { failed = true; throw new Error("offline"); });
+        await start(address, width);
+        await vi.waitFor(() => { expect(failed).toBe(true); expect(rootText()).toBe(failure); });
+        // It stays, and it is there once.
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(rootText()).toBe(failure);
+      });
+
+    it("shows it from Vite's event alone, and takes it away if the app is drawn after all", async () => {
+      let arrive = (_module: object) => {};
+      vi.doMock("../MainWindow", () => new Promise<object>(resolve => { arrive = resolve; }));
+      await start();
+      // React has emptied #root by now: the two lines come from webDemo.css.
+      await vi.waitFor(() => expect(document.querySelector("#root:empty")).not.toBeNull());
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      expect(rootText()).toBe(failure);
+      arrive({ MainWindow: () => <main className="app-shell">the drawing</main> });
+      await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
+    });
+
+    it("never covers a drawing: a later failure changes nothing, even when the app itself is gone", async () => {
+      vi.doMock("../MainWindow", () => ({ MainWindow: () => <main className="app-shell">the drawing</main> }));
+      await start();
+      await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
+      const fail = () => {
+        window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+        window.dispatchEvent(new ErrorEvent("error", { message: "the chemistry engine", error: undefined }));
+      };
+      fail();
+      expect(rootText()).toBe("the drawing");
+      document.getElementById("root")!.replaceChildren();
+      fail();
+      expect(rootText()).toBe("");
+    });
+  });
+});
+
+describe("a download that hangs", () => {
+  it("ends in a line that only a style reveals, after 20 seconds, in all three gaps", () => {
+    const page = new DOMParser().parseFromString(demoHtml, "text/html");
+    expect([...page.querySelectorAll("#root p")].map(line => line.textContent)).toEqual(["Loading ChemDraft…", LATE]);
+    expect(page.querySelector("#root .web-demo-late")!.textContent).toBe(LATE);
+    expect(demoCss).toMatch(/\.web-demo-late,\n#root:empty::after,\n#root > \[role="status"\]:only-child::after \{\n {2}animation: web-demo-late 1ms 20s both;\n\}/);
+    expect(demoCss).toMatch(/@keyframes web-demo-late \{\n {2}from \{ visibility: hidden; \}\n {2}to \{ visibility: visible; \}\n\}/);
+    expect(demoCss).toContain('content: "Loading ChemDraft…";');
+    expect(demoCss).toContain(`#root:empty::after,\n#root > [role="status"]:only-child::after {\n  content: "${LATE}";`);
+  });
 });
 
 describe("demo.html", () => {
-  const html = readFileSync("apps/desktop/demo.html", "utf8");
+  const html = demoHtml;
   const page = new DOMParser().parseFromString(html, "text/html");
 
   it("holds no inline script and loads only the demo entry", () => {
@@ -149,7 +240,7 @@ describe("demo.html", () => {
     expect(meta("og:url")).toBe("https://chemdraft.ai/demo/");
     expect(meta("og:image")).toBe("https://chemdraft.ai/assets/workspace-reaction-scheme.webp");
     expect(page.querySelector('link[rel="icon"]')?.getAttribute("href")).toBe("/demo/chemdraft-icon.png");
-    expect(page.getElementById("root")?.textContent).toBe("Loading ChemDraft…");
+    expect(page.getElementById("root")?.textContent).toBe(`Loading ChemDraft…${LATE}`);
     expect(page.querySelector("noscript")?.innerHTML).toContain('<a href="/">');
   });
 });
@@ -182,11 +273,34 @@ describe("the demo bar", () => {
     window.dispatchEvent(new Event("resize"));
     expect(zoom()).toBe(1);
     stop();
-    const css = readFileSync("apps/desktop/src/webDemo/webDemo.css", "utf8");
-    const rule = css.slice(css.indexOf('.app-shell .web-floating-palette[data-toolset-id="core.main"]'));
+    const rule = demoCss.slice(demoCss.indexOf('.app-shell .web-floating-palette[data-toolset-id="core.main"]'));
     expect(rule).toContain("zoom: var(--web-demo-toolbar-zoom, 1);");
     expect(rule).toContain("left: calc(var(--palette-x) / var(--web-demo-toolbar-zoom, 1));");
     expect(rule).toContain("top: calc(var(--palette-y) / var(--web-demo-toolbar-zoom, 1));");
+  });
+
+  it("pulls every toolbar back inside, and changes nothing when all are inside", () => {
+    const positions = { "core.main": { x: 1000, y: 104 }, "core.art": { x: 300, y: 900 }, "core.text": { x: 40, y: 200 } };
+    expect(toolbarPositionsInWindow(positions, 2400, 1100)).toBe(positions);
+    const pulled = toolbarPositionsInWindow(positions, 900, 600);
+    expect(pulled).toEqual({ "core.main": { x: 788, y: 104 }, "core.art": { x: 300, y: 480 }, "core.text": { x: 40, y: 200 } });
+    expect(toolbarPositionsInWindow(pulled, 900, 600)).toBe(pulled);
+    expect(positions["core.main"].x).toBe(1000);
+  });
+});
+
+describe("the reload keys", () => {
+  it.each(["windows", "linux"] as const)("belong to the browser in the demo and are guarded in the ordinary build, on %s", platform => {
+    const prevented = () => [{ key: "F5" }, { key: "r", ctrlKey: true }].map(init => {
+      const stop = installBrowserReloadGuard(platform);
+      const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      stop();
+      return event.defaultPrevented;
+    });
+    expect(prevented()).toEqual([false, false]);
+    demo.on = false;
+    expect(prevented()).toEqual([true, true]);
   });
 });
 
@@ -318,17 +432,19 @@ describe("the unsaved-work warning", () => {
   type Doc = { text: string; pages: { objects: unknown[] }[] };
   const doc = (text: string, objects: unknown[] = []): Doc => ({ text, pages: [{ objects }] });
   function host(overrides: Partial<WebDemoHost<Doc>> = {}): WebDemoHost<Doc> {
-    const current = doc("a");
+    const current = overrides.document ?? doc("a");
     return {
-      document: current, documentRef: { current }, documentTabsRef: { current: [{ id: "one" }, { id: "two" }] },
+      activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false,
+      documentTabsRef: { current: [{ id: "one" }, { id: "two" }] },
       activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
       parkedTabDirty: () => false, savedDocumentsRef: { current: new Map() },
       interactionSessions: { quitUnsavedBaselineDocument: () => undefined }, documentForFlush: () => current,
-      contentUnchanged: (before, after) => before.text === after.text, ...overrides
+      contentUnchanged: (before, after) => before.text === after.text, setToolbarPositions: vi.fn(), ...overrides
     };
   }
   const Window = ({ value }: { value: WebDemoHost<Doc> }) => { useWebDemoHost(value); return null; };
   const closing = () => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; };
+  const show = async (value: WebDemoHost<Doc>) => { const { root } = mounted.at(-1)!; await act(async () => root.render(<Window value={value} />)); };
 
   it("asks only when some tab has unsaved work, reading it as the page closes", async () => {
     const parked = new Map([["two", false]]);
@@ -345,13 +461,20 @@ describe("the unsaved-work warning", () => {
     expect(closing()).toBe(true);
   });
 
-  it("counts text that is typed but not committed, and text it cannot read", async () => {
-    const saved = new Map([["one", doc("a")]]);
+  it("compares with the saved drawing, and then does not ask the unsaved flag", async () => {
+    const saved = { current: new Map([["one", doc("a")]]) };
+    const dirty = { fileState: { dirty: true }, fileStateRef: { current: { dirty: true } } };
     for (const [value, expected] of [
-      [host({ savedDocumentsRef: { current: saved }, documentForFlush: () => doc("a") }), false],
-      [host({ savedDocumentsRef: { current: saved }, documentForFlush: () => doc("ab") }), true],
+      [host({ savedDocumentsRef: saved, documentForFlush: () => doc("a") }), false],
+      [host({ savedDocumentsRef: saved, documentForFlush: () => doc("ab") }), true],
+      // Undone back to the saved drawing: the flag still says unsaved until React renders.
+      [host({ savedDocumentsRef: saved, documentForFlush: () => doc("a"), ...dirty }), false],
+      [host({ savedDocumentsRef: saved, documentForFlush: dropped => { dropped(); return doc("a"); } }), true],
       [host({ documentForFlush: dropped => { dropped(); return doc("a"); } }), true],
       [host({ documentForFlush: () => { throw new Error("half a formula"); } }), true],
+      [host({ parkedTabDirty: () => { throw new Error("no such tab"); } }), true],
+      // Never saved: the flag counts, even for a drawing that looks the same.
+      [host(dirty), true],
       // A held preview is not work yet: both sides are the drawing from before it.
       [host({ interactionSessions: { quitUnsavedBaselineDocument: () => doc("before") }, documentForFlush: () => doc("before") }), false]
     ] as const) {
@@ -362,6 +485,69 @@ describe("the unsaved-work warning", () => {
       last.host.remove();
       expect(closing()).toBe(false);
     }
+  });
+
+  it("compares a never-saved drawing with how it was last shown without changes", async () => {
+    let live = doc("a");
+    const documentForFlush = () => live;
+    await mount(<Window value={host({ documentForFlush })} />);
+    expect(closing()).toBe(false);
+    // An edit that React has not rendered, so no flag is set.
+    live = doc("ab");
+    expect(closing()).toBe(true);
+    // Shown with its flag: "a" stays the clean one, whatever the flag says at the moment of closing.
+    await show(host({ document: live, documentForFlush, fileState: { dirty: true } }));
+    expect(closing()).toBe(true);
+    // Shown clean: this is the drawing to compare with from now on.
+    await show(host({ document: live, documentForFlush }));
+    expect(closing()).toBe(false);
+  });
+
+  it("counts a preview from its release, and open text at once", async () => {
+    const before = doc("a"), preview = doc("a+bond", [{}]);
+    let live = before;
+    const documentForFlush = () => live;
+    await mount(<Window value={host({ document: before, documentForFlush })} />);
+    // A held press draws into the document. Only its release makes it work, with the same content.
+    await show(host({ document: preview, documentForFlush, interactionSessions: { quitUnsavedBaselineDocument: () => before } }));
+    expect(closing()).toBe(false);
+    live = preview;
+    expect(closing()).toBe(true);
+    // Letters in an open label are in the document too, and no flag counts them.
+    live = before;
+    await show(host({ document: before, documentForFlush, textOpen: true }));
+    expect(closing()).toBe(false);
+    live = doc("aOH");
+    await show(host({ document: live, documentForFlush, textOpen: true }));
+    expect(closing()).toBe(true);
+  });
+
+  it("forgets a tab that is gone, and asks in a tab it has not seen unless the page is empty", async () => {
+    const drawing = doc("a", [{}]);
+    const tabs = { current: [{ id: "one" }, { id: "two" }] }, active = { current: "one" };
+    let live = drawing;
+    const shared = { documentTabsRef: tabs, activeDocumentTabIdRef: active, documentForFlush: () => live };
+    await mount(<Window value={host({ ...shared, document: drawing })} />);
+    expect(closing()).toBe(false);
+    tabs.current = [{ id: "two" }];
+    active.current = "two";
+    await show(host({ ...shared, activeDocumentTabId: "two", document: drawing }));
+    expect(closing()).toBe(false);
+    active.current = "one";
+    expect(closing()).toBe(true);
+    live = doc("");
+    expect(closing()).toBe(false);
+  });
+
+  it("asks the window to pull its toolbars inside at every resize, and not before", async () => {
+    const setToolbarPositions = vi.fn<WebDemoHost<Doc>["setToolbarPositions"]>();
+    await mount(<Window value={host({ setToolbarPositions })} />);
+    expect(setToolbarPositions).not.toHaveBeenCalled();
+    vi.stubGlobal("innerWidth", 900);
+    vi.stubGlobal("innerHeight", 600);
+    window.dispatchEvent(new Event("resize"));
+    expect(setToolbarPositions).toHaveBeenCalledTimes(1);
+    expect(setToolbarPositions.mock.calls[0]![0]({ "core.main": { x: 1000, y: 104 } })).toEqual({ "core.main": { x: 788, y: 104 } });
   });
 
   it("announces the first object once", async () => {
