@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -134,6 +135,52 @@ describe("the copied and exported spectrum", () => {
       expect(vi.mocked(exportSpectrumFigure).mock.calls).toEqual([["svg", markup, entry.spectrum.nucleus]]);
     }
   );
+
+  /** A tight cluster of ordinary peaks takes every label row, so low estimated peaks in it get no label. */
+  const crowded = (estimatedPpms: number[], filler = 80): PluginLinkedFigureSpectrum => ({
+    nucleus: "1H", domain: { min: 0, max: 10 }, reversed: true,
+    peaks: [
+      ...Array.from({ length: filler }, (_, k) => ({
+        id: `p${k}`, ppm: 1 + k * 0.02, intensity: 3, atomIndices: [k]
+      })),
+      ...estimatedPpms.map((ppm, k) => ({
+        id: `e${k}`, ppm, intensity: 1, atomIndices: [filler + k], estimated: true as const
+      }))
+    ]
+  });
+  const exportNotes = (spectrum: PluginLinkedFigureSpectrum): { notes: Element[]; svg: Document } => {
+    figureBoxesAre(700);
+    show({ name: "crowded", spectrum });
+    const svg = new DOMParser().parseFromString(copied(), "image/svg+xml");
+    return { notes: [...svg.querySelectorAll(".lf-spectrum-note")], svg };
+  };
+
+  it("names the estimated peaks the copied picture leaves without a label", () => {
+    const { notes, svg } = exportNotes(crowded([1.311, 1.512]));
+    const labeled = [...svg.querySelectorAll(".lf-peak-label")].map((label) => label.textContent);
+    expect(labeled).not.toContain("1.31 est.");
+    expect(labeled).not.toContain("1.51 est.");
+    expect(notes).toHaveLength(2);
+    expect(notes[1].textContent).toBe("· estimated, not labeled: 1.31, 1.51 ppm");
+    // The second line sits below the first and above every label.
+    const lineY = Number(notes[1].getAttribute("y"));
+    expect(lineY).toBeGreaterThan(Number(notes[0].getAttribute("y")));
+    for (const box of svg.querySelectorAll(".lf-label-background")) expect(Number(box.getAttribute("y"))).toBeGreaterThan(lineY + 2);
+    // It fits the picture's width.
+    expect(estimateAnnotationTextWidth(notes[1].textContent!, 9.5) + Number(notes[1].getAttribute("x"))).toBeLessThan(680);
+  });
+
+  it("counts the left-out estimated peaks when there are more than six", () => {
+    const { notes, svg } = exportNotes(crowded([1.311, 1.321, 1.331, 1.341, 1.351, 1.361, 1.371, 1.381]));
+    const left = 8 - [...svg.querySelectorAll(".lf-peak-label.is-estimated")].length;
+    expect(left).toBeGreaterThan(6);
+    expect(notes[1].textContent).toBe(`· ${left} estimated peaks not labeled`);
+  });
+
+  it("adds no second line when every estimated peak has its label", () => {
+    const { notes } = exportNotes(crowded([5.5]));
+    expect(notes).toHaveLength(1);
+  });
 
   it("is made inside the click, and leaves nothing behind", () => {
     show(cases[0]);

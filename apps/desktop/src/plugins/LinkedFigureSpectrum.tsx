@@ -35,6 +35,11 @@ export interface SpectrumGeometry {
 const LABEL_ROW_PITCH = 18;
 const LABEL_HEADROOM = 26; // above the tallest peak, for its label
 const EDGE_CLEARANCE = 4;
+/** Size of the note's text and the step to its second line, in units of the export. */
+const NOTE_TEXT_SIZE = 9.5;
+const NOTE_LINE_PITCH = 11;
+/** Most estimated peaks the second line names one by one. */
+const MOST_NAMED_ESTIMATES = 6;
 
 /** The copied and exported figure, whatever the size of the window. */
 export const EXPORT_SPECTRUM_GEOMETRY: SpectrumGeometry = {
@@ -191,12 +196,20 @@ export function SpectrumDrawing({
       return [{
         key: peak.key,
         text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label,
-        x, apex, intensity: peak.intensity, ppm: peak.ppm
+        x, apex, intensity: peak.intensity, ppm: peak.ppm, estimated: peak.estimated === true
       }];
     });
-    return fitPeakLabels(requests, geometry, normalizationMax);
+    const plan = fitPeakLabels(requests, geometry, normalizationMax);
+    if (!geometry.note) return { ...plan, leftOut: [] as number[] };
+    // The note names the estimated peaks that crowding left without a label. Its second line takes
+    // the room of the first label row, so the rows move down below it, and what is left out is
+    // counted again for that placement.
+    if (leftOutEstimates(requests, plan.labels).length === 0) return { ...plan, leftOut: [] as number[] };
+    const lowered = fitPeakLabels(requests, withSecondNoteLine(geometry), normalizationMax);
+    return { ...lowered, leftOut: leftOutEstimates(requests, lowered.labels) };
   }, [renderPeakLayouts, envelope, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
-  const { labels: peakLabels, apexes, geometry: drawn } = labelPlan;
+  const { labels: peakLabels, apexes, geometry: drawn, leftOut } = labelPlan;
+  const leftOutNote = leftOutEstimatesNote(leftOut);
   const plotHeight = drawn.height - margin.top - margin.bottom;
   const baseY = margin.top + plotHeight;
   const heightScale = (plotHeight - LABEL_HEADROOM) / normalizationMax;
@@ -231,6 +244,9 @@ export function SpectrumDrawing({
     >
       <line className="lf-axis" x1={margin.left} y1={baseY} x2={margin.left + plotWidth} y2={baseY} />
       {drawn.note ? <text className="lf-spectrum-note" x={drawn.note.x} y={drawn.note.y}>{note}</text> : null}
+      {drawn.note && leftOutNote ? (
+        <text className="lf-spectrum-note" x={drawn.note.x} y={drawn.note.y + NOTE_LINE_PITCH}>{leftOutNote}</text>
+      ) : null}
       {ticks.map(({ tick, x, labelX }) => (
         <g key={`t${tick}`}>
           <line className="lf-tick" x1={x} y1={baseY} x2={x} y2={baseY + 4} />
@@ -323,8 +339,32 @@ export function drawSpectrumForExport(props: SpectrumDrawingProps): SVGSVGElemen
 
 interface PeakLabelRequest {
   key: string; text: string; x: number; intensity: number; ppm: number;
+  /** The peak is an estimate. */
+  estimated: boolean;
   /** Height of the peak's apex, in the units of the envelope. */
   apex: number;
+}
+
+/** The ppm values, ascending, of the estimated peaks in the plot that have no label. */
+function leftOutEstimates(requests: readonly PeakLabelRequest[], labels: ReadonlyMap<string, AnnotationLabelBox>): number[] {
+  return requests.filter((request) => request.estimated && !labels.has(request.key)).map((request) => request.ppm)
+    .sort((a, b) => a - b);
+}
+
+/** The same geometry with its label rows below a second line of the note. */
+function withSecondNoteLine(geometry: SpectrumGeometry): SpectrumGeometry {
+  return { ...geometry, labelRows: { ...geometry.labelRows, first: geometry.labelRows.first + NOTE_LINE_PITCH } };
+}
+
+/** The second line of the exported note: which estimated peaks have no label, or how many. It names
+ * them while there are few and the line fits the picture, and counts them otherwise. */
+function leftOutEstimatesNote(ppms: readonly number[]): string | undefined {
+  if (ppms.length === 0) return undefined;
+  const values = [...new Set(ppms.map((ppm) => ppm.toFixed(2)))];
+  const named = `· estimated, not labeled: ${values.join(", ")} ppm`;
+  const fits = estimateAnnotationTextWidth(named, NOTE_TEXT_SIZE) <= EXPORT_SPECTRUM_GEOMETRY.width -
+    EXPORT_SPECTRUM_GEOMETRY.margin.left - EXPORT_SPECTRUM_GEOMETRY.margin.right;
+  return ppms.length <= MOST_NAMED_ESTIMATES && fits ? named : `· ${ppms.length} estimated peaks not labeled`;
 }
 
 /** Where the apex of a peak is in a geometry of its own height, when `normalizationMax` fills the plot. */
@@ -611,7 +651,7 @@ interface StyledEnvelopeSample {
 }
 
 /** Sample all provenance styles in one traversal. This avoids repeating the line-profile work once
- * per curve layer while allowing rule-estimated and alternative traces to retain distinct styling. */
+ * per curve layer while allowing estimated and alternative traces to retain distinct styling. */
 export function sampleStyledEnvelope(
   lines: readonly SpectrumLine[],
   view: { min: number; max: number },

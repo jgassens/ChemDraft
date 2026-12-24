@@ -683,7 +683,28 @@ describe("LinkedFigureView", () => {
     expect(stylesheet).not.toMatch(/\.lf-peak-label\.is-estimated\s*\{/);
     const note = container!.querySelector(".lf-spectrum-note")!.textContent!;
     expect(note).toBe("Height = predicted equivalent nuclei (not experimental integration)");
-    expect(note).not.toMatch(/gray|rule-estimated/);
+    expect(note).not.toMatch(/gray|rule-estimated|rule-based/);
+  });
+
+  it.each([["7.18"], [undefined], ["7.18 est."]])("says est. on every label of an estimated peak whose label is %s", (label) => {
+    const spec: PluginLinkedFigureSpectrum = {
+      nucleus: "1H", domain: { min: 0, max: 10 }, reversed: true,
+      peaks: [
+        { id: "e", ppm: 7.18, intensity: 1, label, atomIndices: [0], estimated: true },
+        { id: "n", ppm: 2.4, intensity: 1, label: "2.40", atomIndices: [1] }
+      ]
+    };
+    mount(createElement(LinkedFigureView, { spectrum: spec, structure }));
+    expect(container!.querySelector('[data-peak-id="e"] .lf-peak-label')!.textContent).toBe("7.18 est.");
+    expect(container!.querySelector('[data-peak-id="n"] .lf-peak-label')!.textContent).toBe("2.40");
+    const shifts = [...container!.querySelectorAll(".lf-shift-label")].map((node) => node.textContent);
+    expect(shifts).toContain("7.18 est.");
+    expect(shifts).toContain("2.40");
+    // The copied picture carries the same labels.
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("none");
+    click([...container!.querySelectorAll("button")].find((button) => button.textContent === "Copy")!);
+    const exported = new DOMParser().parseFromString(vi.mocked(copySpectrumToClipboard).mock.calls.at(-1)![0], "image/svg+xml");
+    expect(exported.querySelector('[data-peak-id="e"] .lf-peak-label')!.textContent).toBe("7.18 est.");
   });
 
   it("renders a low-confidence peak exactly like any other in the spectrum (confidence lives in structure labels/table)", () => {
@@ -1217,12 +1238,12 @@ describe("LinkedFigureView", () => {
     await act(async () => items[["jdx", "png", "svg", "pdf"].indexOf(format)].click());
     if (format === "jdx") {
       const jdx = vi.mocked(saveTextFile).mock.calls[0]![1];
-      expect(jdx).toContain("Rule-based shift estimates are present");
-      expect(jdx).toContain("HOSE (non-estimated primary peaks only); rule-based estimates");
+      expect(jdx).toContain("Shift estimates are present");
+      expect(jdx).toContain("HOSE (non-estimated primary peaks only); estimates");
     } else {
       const markup = vi.mocked(exportSpectrumFigure).mock.calls[0]![1];
       const exported = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
-      expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("rule-estimated");
+      expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("peaks labeled est. are estimates");
       expect(markup).toContain("HOSE = non-estimated primary peaks only");
       expect(markup).not.toContain("method = HOSE only");
     }

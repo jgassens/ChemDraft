@@ -193,7 +193,7 @@ describe("the figure at its real size", () => {
     expect(one(".lf-spectrum-note").textContent).toBe(
       "Height = predicted equivalent nuclei (not experimental integration) · dashed orange = HOSE");
     for (const shifts of all('[data-atom-index="0"]')) {
-      expect([...shifts.querySelectorAll(".lf-shift-label")].map((line) => line.textContent).join(" / ")).toMatch(/^\S+ \/ \S+ \(HOSE\)$/);
+      expect([...shifts.querySelectorAll(".lf-shift-label")].map((line) => line.textContent).join(" / ")).toMatch(/^\S+ est\. \/ \S+ est\. \(HOSE\)$/);
     }
   });
 

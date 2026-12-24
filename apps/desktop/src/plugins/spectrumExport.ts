@@ -55,6 +55,12 @@ export interface DisplaySpectrumPeak {
   variant: "primary" | "alternative";
 }
 
+/** The label of a peak, with "est." on it where the peak is an estimate and the label does not say
+ * so. The label text a plugin sends does not decide whether an estimate shows as one. */
+export function estimatedPeakLabel(label: string, estimated: boolean | undefined): string {
+  return estimated && !/(^|[\s(])est\.?(?=$|[\s)])/i.test(label) ? `${label} est.` : label;
+}
+
 /** Resolve alternatives exactly as the linked figure does, so screen and export cannot silently
  * disagree. "primary" keeps the provider's primary value; "both" adds its alternative. */
 export function spectrumPeaksForMode(
@@ -76,7 +82,7 @@ export function spectrumPeaksForMode(
         ...shared,
         key: peak.id,
         ppm: peak.ppm,
-        label: peak.label ?? peak.ppm.toFixed(2),
+        label: estimatedPeakLabel(peak.label ?? peak.ppm.toFixed(2), peak.estimated),
         variant: "primary"
       });
       continue;
@@ -86,7 +92,7 @@ export function spectrumPeaksForMode(
         ...shared,
         key: peak.id,
         ppm: peak.ppm,
-        label: peak.label ?? peak.ppm.toFixed(2),
+        label: estimatedPeakLabel(peak.label ?? peak.ppm.toFixed(2), peak.estimated),
         variant: "primary"
       });
     } else {
@@ -94,14 +100,14 @@ export function spectrumPeaksForMode(
         ...shared,
         key: peak.id,
         ppm: peak.ppm,
-        label: peak.label ?? peak.ppm.toFixed(2),
+        label: estimatedPeakLabel(peak.label ?? peak.ppm.toFixed(2), peak.estimated),
         variant: "primary"
       });
       out.push({
         ...shared,
         key: `${peak.id}~alternative`,
         ppm: peak.alternativePpm,
-        label: peak.alternativePpm.toFixed(2),
+        label: estimatedPeakLabel(peak.alternativePpm.toFixed(2), peak.estimated),
         variant: "alternative"
       });
     }
@@ -168,8 +174,8 @@ export function spectrumToJcampDx(
   const hasOtherPrimary = spectrum.peaks.some((peak) => !peak.estimated);
   const primaryMethod = hasEstimated
     ? hasOtherPrimary && comparison
-      ? `${comparison.primaryLabel} (non-estimated primary peaks only); rule-based estimates`
-      : "Rule-based estimates"
+      ? `${comparison.primaryLabel} (non-estimated primary peaks only); estimates`
+      : "Estimates"
     : comparison?.primaryLabel;
   const lines = [
     `##TITLE=${options.title ?? "Predicted NMR spectrum"}`,
@@ -190,9 +196,9 @@ export function spectrumToJcampDx(
       `##$CHEMDRAFT ALTERNATIVE METHOD=${comparison.alternativeLabel}`
     ] : []),
     ...(hasEstimated ? [
-      "##$CHEMDRAFT RULE ESTIMATES=Rule-based shift estimates are present",
+      "##$CHEMDRAFT RULE ESTIMATES=Shift estimates are present",
       ...estimatedPeaks.map((peak) =>
-        `$$ Rule-estimated peak: ${peak.ppm.toFixed(4)} ppm; atom indices (0-based): ${peak.atomIndices.length ? peak.atomIndices.join(", ") : "not provided"}; variant: ${peak.variant}`)
+        `$$ Estimated peak: ${peak.ppm.toFixed(4)} ppm; atom indices (0-based): ${peak.atomIndices.length ? peak.atomIndices.join(", ") : "not provided"}; variant: ${peak.variant}`)
     ] : []),
     "##$CHEMDRAFT INTENSITY SEMANTICS=Predicted equivalent-nuclei count; not experimental integration",
     "##XUNITS=PPM",
@@ -213,7 +219,7 @@ function spectrumNote(
   hasOtherPrimary: boolean
 ): string {
   return `Height = predicted equivalent nuclei (not experimental integration)${
-    hasEstimated ? " · peaks labeled est. = rule-estimated" : ""
+    hasEstimated ? " · peaks labeled est. are estimates" : ""
   }${
     hasVisibleAlternative ? ` · dashed orange = ${alternativeLabel}` : ""
   }${
@@ -263,7 +269,7 @@ export function standaloneSpectrumSvg(
   if (primaryLabel) {
     clone.setAttribute("data-comparison-mode", hasVisibleAlternative ? "both" : "primary");
     clone.setAttribute("data-primary-method", hasEstimated
-      ? hasOtherPrimary ? `${primaryLabel} (non-estimated primary peaks only); rule-based estimates` : "Rule-based estimates"
+      ? hasOtherPrimary ? `${primaryLabel} (non-estimated primary peaks only); estimates` : "Estimates"
       : primaryLabel);
     clone.setAttribute("data-alternative-method", alternativeLabel);
   }

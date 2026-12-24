@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   copySpectrumToClipboard,
+  estimatedPeakLabel,
   exportSpectrumFigure,
+  spectrumPeaksForMode,
   observeFrequencyMHz,
   saveTextFile,
   saveBinaryFile,
@@ -104,6 +106,27 @@ const spectrum: PluginLinkedFigureSpectrum = {
   ]
 };
 
+describe("estimatedPeakLabel", () => {
+  it.each([
+    ["7.18", true, "7.18 est."],
+    ["7.18 est.", true, "7.18 est."],
+    ["≈ 7.18 est", true, "≈ 7.18 est"],
+    ["7.18", false, "7.18"],
+    ["7.18", undefined, "7.18"],
+    ["7.18 (HOSE)", true, "7.18 (HOSE) est."],
+    ["forest", true, "forest est."]
+  ])("labels %j, estimated %s, as %j", (label, estimated, expected) => {
+    expect(estimatedPeakLabel(label, estimated)).toBe(expected);
+  });
+
+  it("marks the labels of display peaks, a missing label and an alternative included", () => {
+    const peaks = [{ id: "a", ppm: 7.18, alternativePpm: 7.4, intensity: 1, atomIndices: [0], estimated: true },
+      { id: "b", ppm: 2.5, intensity: 1, label: "2.50", atomIndices: [1] }];
+    expect(spectrumPeaksForMode(peaks, "both").map((peak) => peak.label)).toEqual(["7.18 est.", "7.40 est.", "2.50"]);
+    expect(spectrumPeaksForMode(peaks, "primary").map((peak) => peak.label)).toEqual(["7.18 est.", "2.50"]);
+  });
+});
+
 describe("spectrumToJcampDx", () => {
   it.each([undefined, false])("preserves the original JCAMP bytes when estimated is %s", (estimated) => {
     const jdx = spectrumToJcampDx({
@@ -147,10 +170,10 @@ describe("spectrumToJcampDx", () => {
     if (section.kind !== "linkedFigure") throw new Error("Expected linked figure");
     expect(section.spectrum.peaks.every((peak) => peak.estimated)).toBe(true);
     const jdx = spectrumToJcampDx(section.spectrum);
-    expect(jdx).toContain("##$CHEMDRAFT RULE ESTIMATES=Rule-based shift estimates are present\n");
-    expect(jdx).toContain("$$ Rule-estimated peak: 7.2600 ppm; atom indices (0-based): 0; variant: primary\n");
-    expect(jdx).toContain("$$ Rule-estimated peak: 1.2000 ppm; atom indices (0-based): 1; variant: primary\n");
-    expect(jdx).toContain("##$CHEMDRAFT PRIMARY METHOD=Rule-based estimates\n");
+    expect(jdx).toContain("##$CHEMDRAFT RULE ESTIMATES=Shift estimates are present\n");
+    expect(jdx).toContain("$$ Estimated peak: 7.2600 ppm; atom indices (0-based): 0; variant: primary\n");
+    expect(jdx).toContain("$$ Estimated peak: 1.2000 ppm; atom indices (0-based): 1; variant: primary\n");
+    expect(jdx).toContain("##$CHEMDRAFT PRIMARY METHOD=Estimates\n");
     expect(jdx).not.toContain("HOSE");
     expect(jdx.split("##PEAK TABLE=(XY..XY)\n")[1]).toBe("7.2600, 5.000\n1.2000, 3.000\n##END=\n");
   });
@@ -164,18 +187,18 @@ describe("spectrumToJcampDx", () => {
         { ...spectrum.peaks[1]!, estimated: true, alternativePpm: 7.5, atomIndices: [0, 2] }
       ]
     }, { comparisonMode });
-    expect(jdx).toContain("##$CHEMDRAFT RULE ESTIMATES=Rule-based shift estimates are present\n");
-    expect(jdx).toContain("##$CHEMDRAFT PRIMARY METHOD=HOSE (non-estimated primary peaks only); rule-based estimates\n");
+    expect(jdx).toContain("##$CHEMDRAFT RULE ESTIMATES=Shift estimates are present\n");
+    expect(jdx).toContain("##$CHEMDRAFT PRIMARY METHOD=HOSE (non-estimated primary peaks only); estimates\n");
     expect(jdx).not.toContain("##$CHEMDRAFT COMPARISON MODE=HOSE\n");
-    expect(jdx).toContain("$$ Rule-estimated peak: 7.2600 ppm; atom indices (0-based): 0, 2; variant: primary\n");
-    expect(jdx).not.toContain("$$ Rule-estimated peak: 1.2000");
-    expect(jdx.includes("$$ Rule-estimated peak: 7.5000 ppm; atom indices (0-based): 0, 2; variant: alternative\n"))
+    expect(jdx).toContain("$$ Estimated peak: 7.2600 ppm; atom indices (0-based): 0, 2; variant: primary\n");
+    expect(jdx).not.toContain("$$ Estimated peak: 1.2000");
+    expect(jdx.includes("$$ Estimated peak: 7.5000 ppm; atom indices (0-based): 0, 2; variant: alternative\n"))
       .toBe(comparisonMode === "both");
   });
 
   it("discloses estimates without comparison labels or atom assignments", () => {
     const jdx = spectrumToJcampDx({ ...spectrum, peaks: [{ ...spectrum.peaks[0]!, estimated: true, atomIndices: [] }] });
-    expect(jdx).toContain("Rule-based shift estimates are present");
+    expect(jdx).toContain("Shift estimates are present");
     expect(jdx).toContain("1.2000 ppm; atom indices (0-based): not provided");
   });
 
@@ -341,12 +364,12 @@ describe("standaloneSpectrumSvg", () => {
     expect(out).toContain('class="lf-curve is-estimated"'); // original provenance class preserved
     expect(out).toContain('class="lf-curve is-alternative"');
     expect(out).toContain("Height = predicted equivalent nuclei (not experimental integration)");
-    expect(out).toContain("peaks labeled est. = rule-estimated");
+    expect(out).toContain("peaks labeled est. are estimates");
     expect(out).not.toContain("gray");
     expect(out).toContain("dashed orange = increment");
     expect(out).not.toContain("HOSE"); // all primary peaks are rule estimates
     expect(out).toContain('data-comparison-mode="both"');
-    expect(out).toContain('data-primary-method="Rule-based estimates"');
+    expect(out).toContain('data-primary-method="Estimates"');
     expect(out).toContain("stroke-dasharray:5 3");
   });
 
@@ -362,7 +385,7 @@ describe("standaloneSpectrumSvg", () => {
     const out = standaloneSpectrumSvg(svg, "increment", "HOSE");
     // A plain-primary spectrum makes no confidence or provenance claims it cannot show (ADR-0025).
     expect(out).not.toContain("lower confidence");
-    expect(out).not.toContain("rule-estimated");
+    expect(out).not.toContain("peaks labeled est. are estimates");
     expect(out).not.toContain("orange = increment");
     expect(out).toContain("method = HOSE only");
     expect(out).toContain('data-comparison-mode="primary"');
@@ -374,7 +397,7 @@ describe("standaloneSpectrumSvg", () => {
     const peaks = spectrum.peaks.map((peak, index) => ({ ...peak, estimated: mode === "all" || index === 0 }));
     const out = standaloneSpectrumSvg(svg, "increment", "HOSE", peaks);
     const exported = new DOMParser().parseFromString(out, "image/svg+xml").documentElement;
-    expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("peaks labeled est. = rule-estimated");
+    expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("peaks labeled est. are estimates");
     expect(out).not.toContain("method = HOSE only");
     if (mode === "all") expect(out).not.toContain("HOSE");
     else expect(out).toContain("HOSE = non-estimated primary peaks only");
@@ -512,7 +535,7 @@ describe("spectrum picture exports", () => {
     const forwarded = format === "svg" ? dependencies.saveText.mock.calls[0]![1]
       : (format === "png" ? dependencies.rasterize : dependencies.pdf).mock.calls[0]![0];
     const exported = new DOMParser().parseFromString(forwarded, "image/svg+xml").documentElement;
-    expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("rule-estimated");
+    expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("peaks labeled est. are estimates");
     expect(forwarded).not.toContain("HOSE");
   });
   it("loads the export-engine main entry without the PDF pipeline", async () => {

@@ -3,7 +3,7 @@ export const MAX_SPECTRUM_SVG_BYTES = 64 * 1024 * 1024;
 export const MAX_SPECTRUM_SVG_NODES = 500_000;
 export const MAX_SPECTRUM_SVG_DEPTH = 64;
 
-// Fixed colors travel with the standalone figure instead of the app's CSS variables. A rule-estimated
+// Fixed colors travel with the standalone figure instead of the app's CSS variables. An estimated
 // peak is drawn like every other primary peak; the `is-estimated` class stays on the elements so the
 // export can still tell that estimates are present.
 export const STANDALONE_SPECTRUM_STYLE = [
