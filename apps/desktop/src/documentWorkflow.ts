@@ -1,6 +1,6 @@
 import { bondDrawingToolCommandId } from "./bondToolCommands";
 import { canvasFontFallback } from "./canvasHandwritingFont";
-import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, isBetterAtomLabelHit, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
+import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
   assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile,
@@ -11409,16 +11409,16 @@ export function findNativeMoleculeDeleteHit(
   }
 
   const labelChargeHit = nativeAtomLabelChargeHit(molecule, point);
-  if (labelChargeHit) {
-    return labelChargeHit;
-  }
-
   const bondHit = findNearestBondHit({
     atoms: molecule.atoms,
     bonds: molecule.bonds,
     point,
     hitRadius: tolerance?.bondHitRadius ?? bondHitRadius
   });
+  if (labelChargeHit && !(bondHit?.bondId && nativeBondHasSignBlank(molecule, bondHit.bondId, point, molecule, labelChargeHit.atomId, point))) {
+    return labelChargeHit;
+  }
+
   if (!bondHit?.bondId) {
     return undefined;
   }
@@ -11436,14 +11436,15 @@ export function findNativeMoleculeDeleteHit(
 /**
  * The sign of any charged atom label (H3N+, NH3+, O-, a ring N+ and the like), when drawn outside its atom's
  * hit circle, has no atom circle under it. It is still that atom's label, so a point on it picks the atom,
- * before any bond: the same box the canvas draws as the atom's hit target (layout-engine's `nativeAtomLabelChargeHitBoxes`). The distance is
+ * before any bond but one that has the blank of its box (`nativeBondHasSignBlank`): the same box the canvas draws as the
+ * atom's hit target (layout-engine's `nativeAtomLabelChargeHitBoxes`). The distance is
  * the pointer's to the atom itself, so a nearer part of another molecule still wins the cross-molecule sort.
  * The boxes are measured in the label font the canvas paints (`nativeMoleculeAsPainted`).
  */
-function nativeAtomLabelChargeHit(molecule: MoleculeObject, point: PagePoint): NativeMoleculeDeleteHit | undefined {
+function nativeAtomLabelChargeHit(molecule: MoleculeObject, point: PagePoint) {
   // Cached per molecule and empty for nearly every one: a miss costs no walk over the atoms.
   const boxes = nativeAtomLabelChargeHitBoxes(nativeMoleculeAsPainted(molecule));
-  let best: NativeMoleculeDeleteHit | undefined;
+  let best: Extract<NativeMoleculeDeleteHit, { kind: "atom" }> | undefined;
   for (const box of boxes) {
     if (point.x < box.x || point.x > box.x + box.width || point.y < box.y || point.y > box.y + box.height) continue;
     const atom = molecule.atoms.find((candidate) => candidate.id === box.atomId);
@@ -11452,6 +11453,19 @@ function nativeAtomLabelChargeHit(molecule: MoleculeObject, point: PagePoint): N
     if (!best || distanceToPointer < best.distanceToPointer) best = { kind: "atom", atomId: atom.id, distanceToPointer };
   }
   return best;
+}
+
+/**
+ * Whether a bond the pointer is near has the point rather than the charge sign whose box holds it: in the blank of that
+ * box, nearer to a line the bond draws than to the sign's ink. `point` in the frame of the bond's molecule, `signPoint`
+ * the same one in the frame of the sign's. Every tool asks here: the lookup that hover, selection, the eraser and the
+ * bond tools share (`findNativeMoleculeDeleteHit`), and the drawing tools' own, for which the box is a drawn letter
+ * (`nativeLabelPressTarget`).
+ */
+function nativeBondHasSignBlank(molecule: MoleculeObject, bondId: string, point: PagePoint,
+  signMolecule: MoleculeObject, signAtomId: string, signPoint: PagePoint): boolean {
+  const toInk = chargeSignBlankDistance(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(signMolecule)), signAtomId, signPoint);
+  return toInk !== undefined && nativeBondLineDistance(nativeMoleculeAsPainted(molecule), bondId, point) < toInk;
 }
 
 type NativeAtomPressTarget = Extract<NativeMoleculeDeleteTarget, { kind: "atom" }>;
@@ -11530,8 +11544,9 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
 /**
  * What a press at `point` on a drawn label acts on for a tool that draws from an atom (bonds, chains, rings): the
  * letters are part of their atom (`nativeAtomAtLabel`). `target` is what the pointer lookup found there. A bond it
- * found keeps the press where the point is only in a label's space. A drawn letter comes before the bond, except at the
- * middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
+ * found keeps the press where the point is only in a label's space, and where it is only in the blank of a charge sign's
+ * box and nearer to the bond's line than to the sign (`nativeBondHasSignBlank`). A drawn letter comes before the bond,
+ * except at the middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
  * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
  * Only the drawing tools read this: selection, the eraser, marks, keys and text do not.
  */
@@ -11546,6 +11561,9 @@ export function nativeLabelPressTarget(
   // Inside its round target the atom has every point, the middle of a short bond too.
   if (!atom || atom.distanceToPointer <= atomHitRadius || target?.kind !== "bond") return atom;
   if (!nativeLabelAt(page, point)?.drawn) return target;
+  const [bonded, labeled] = [target, atom].map(({ objectId }) => page.objects.find((object) => object.id === objectId));
+  if (bonded?.type === "molecule" && labeled?.type === "molecule" && nativeBondHasSignBlank(
+    bonded, target.bondId, inverseTransformPointForObject(bonded, point), labeled, atom.atomId, point)) return target;
   const onOwnBond = target.objectId === atom.objectId && (target.fromAtomId === atom.atomId || target.toAtomId === atom.atomId);
   return onOwnBond && nativeBondKeepsMiddleAt(page, target, point) ? target : atom;
 }

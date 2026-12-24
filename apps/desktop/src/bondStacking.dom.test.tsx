@@ -1093,8 +1093,12 @@ describe("bond-tool drags match bond clicks", () => {
       const edited = await held(7, 1.6);
       expect(edited.after[0]!.atoms).toEqual(edited.before[0]!.atoms);
       expect(middle(edited.after[0]!).order).toBe("single");
-      // As on a plain bond of this length, a free angle that stops short of the partner is drawn as aimed.
-      for (const [degrees, reach] of [[22, 1.6], [7, 1]] as const) {
+      // The N's H, which stands below it, is the N's: let go on it the drag edits the bond as it does on the N.
+      const onH = await held(22, 1.6);
+      expect(onH.after, "22").toEqual(edited.after);
+      // As on a plain bond of this length, a free angle that stops short of the partner is drawn as aimed: 15 degrees
+      // off the bond to the other side of it, where the N has no letters.
+      for (const [degrees, reach] of [[-8, 1.6], [7, 1]] as const) {
         const { before, after, undoable } = await held(degrees, reach);
         expect(undoable, `${degrees}`).toBe(true);
         expect(after[0]!.atoms, `${degrees}`).toHaveLength(5);
@@ -1226,14 +1230,16 @@ describe("bond-tool drags match bond clicks", () => {
     });
 
     it.each(joins)("%s, atom %i: a bond begun on empty page and let go there adds one carbon and keeps the bond", async (kind, onto, away, _joined, _structure, formula) => {
-      const document = joined(kind), [held] = molecules(document), at = held!.atoms[onto]!, press = polar(at, away, L);
+      const document = joined(kind), [held] = molecules(document), at = held!.atoms[onto]!;
+      // The N's NH2 stands with its H below it and its 2 at 67 degrees, which is no empty page: that press starts at 35.
+      const toward = kind === "hydrogen bond" && onto === 1 ? 35 : away, press = polar(at, toward, L);
       for (const reach of [0.6, 1]) {
         await mount("tool.bond", document, `page-${kind}-${onto}-${reach}`);
         const surface = container.querySelector(".page")!;
         await pointer("pointerdown", press, surface);
-        await pointer("pointermove", polar(press, away + 180, reach * L), surface);
+        await pointer("pointermove", polar(press, toward + 180, reach * L), surface);
         const shown = molecules(current());
-        await pointer("pointerup", polar(press, away + 180, reach * L), surface);
+        await pointer("pointerup", polar(press, toward + 180, reach * L), surface);
         const after = molecules(current());
         expect(after).toHaveLength(1);
         expect(shown).toEqual(after);

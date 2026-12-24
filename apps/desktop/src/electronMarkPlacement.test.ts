@@ -134,15 +134,15 @@ function committedChargeAt(molecule: MoleculeObject, point: LayoutPoint): number
 // ee50d782's, bit for bit. The counts pin how many moved for each reason (of 648 per shape).
 //
 // No spot may leave the association radius (`electronMarkAssociationRadiusPx`, 25.3 px at the 22 px bond),
-// beyond which commit normalization floats the sign and leaves atom_0 neutral. For 165 spots whose old ink
-// met a label (156 ring, 3 saturated, 6 growth-limit, all at page edges and corners) every label-clear spot
+// beyond which commit normalization floats the sign and leaves atom_0 neutral. For 162 spots whose old ink
+// met a label (153 ring, 3 saturated, 6 growth-limit, all at page edges and corners) every label-clear spot
 // the charge tool found lay 28.5-34 px out, so taking it would have floated the charge. There the tool now
 // keeps ee50d782's spot, inside the radius, touching the label (`reach`): touching beats a silent change
 // of chemistry (AGENTS.md section 7). Every label move stays inside the radius too.
 const oracleMoves = {
   isolated: { label: 438, reach: 0, lead: 0 },
   terminal: { label: 246, reach: 0, lead: 0 },
-  ring: { label: 288, reach: 156, lead: 0 },
+  ring: { label: 378, reach: 153, lead: 0 },
   saturated: { label: 99, reach: 3, lead: 54 },
   "growth-limit": { label: 75, reach: 6, lead: 0 }
 } as const;

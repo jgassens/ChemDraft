@@ -12,15 +12,16 @@ import {
 import {
   HYDROGEN_BOND_MINIMUM_DASHES,
   atomIdsOnRingsClosedByNewBonds,
+  atomLabelInkBoxes,
   isDefaultCenteredDoubleBond,
   moleculeInkBounds,
-  moleculeLayoutLabelBoxes,
   nativeBondDashFit,
   nativeDativeArrowHeadSize,
   nativeMoleculeRingAtPoint,
   nativeMoleculeRings,
   planMoleculeAtomLabels,
   planPageSvgRender,
+  type AtomLabelPlan,
   type PageSvgElementFragment
 } from "./index";
 import { elementFragments, hydrogenBondCases, withHydrogenBonds } from "./testing";
@@ -145,13 +146,14 @@ describe("a hydrogen bond", () => {
     for (const testCase of compared) {
       const bonded = withHydrogenBonds(testCase);
       // The side an atom's own hydrogens are written on is layout, and sees a hydrogen bond as any drawn bond
-      // ("H2O" beside a partner on its right): such a label keeps its content, and only it and the bonds it trims
-      // are left out of the exact comparison.
-      const labels = (object: MoleculeObject) => new Map(planMoleculeAtomLabels(object).map(plan => [plan.atom.id, plan.label]));
+      // ("H2O" beside a partner on its right, an "OH" between two bonds with its H on the free side or a line of its
+      // own): such a label keeps its content, and only it and the bonds it trims are left out of the exact comparison.
+      const labels = (object: MoleculeObject) => new Map(planMoleculeAtomLabels(object).map(plan => [plan.atom.id, plan]));
       const plainLabels = labels(testCase.molecule);
-      const sideChanged = new Set([...labels(bonded)].filter(([id, label]) => plainLabels.get(id) !== label).map(([id, label]) => {
+      const side = (plan: AtomLabelPlan | undefined) => JSON.stringify([plan?.label, plan?.labelAnchor]);
+      const sideChanged = new Set([...labels(bonded)].filter(([id, plan]) => side(plainLabels.get(id)) !== side(plan)).map(([id, plan]) => {
         const content = (text: string | undefined) => [...(text ?? "")].sort().join("");
-        expect(content(label), `${testCase.name}: ${id}`).toBe(content(plainLabels.get(id)));
+        expect(content(plan.label), `${testCase.name}: ${id}`).toBe(content(plainLabels.get(id)?.label));
         return id;
       }));
       turned += sideChanged.size;
@@ -228,11 +230,13 @@ describe("a hydrogen bond beside labels", () => {
           if (visibleLength(dativeLines) > 0) expect(visibleLength(lines(fragments, "on")), name).toBeGreaterThan(0);
           // Where the two labels leave the bond room to show at all, no glyph lies on the middle of what is drawn
           // (a glyph box is looser than the outline the line is trimmed to, so its ends are compared above instead).
+          // Each run's own box: hydrogens on their own line leave the corner of the whole label's box empty.
           if (visibleLength(lines(fragments, "on")) < 2) continue;
           checked += 1;
           for (const line of lines(fragments, "on")) {
             const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map(key => Number(line.attrs[key]));
-            for (const box of moleculeLayoutLabelBoxes(withHydrogen)) {
+            for (const box of planMoleculeAtomLabels(withHydrogen).flatMap(plan => atomLabelInkBoxes(plan).map(run =>
+              ({ ...run, atom: plan.label, x: plan.anchor.x + run.x, y: plan.anchor.y + run.y })))) {
               for (let step = 5; step <= 15; step += 1) {
                 const x = x1! + (x2! - x1!) * step / 20, y = y1! + (y2! - y1!) * step / 20;
                 const inside = x > box.x + 0.25 && x < box.x + box.width - 0.25 && y > box.y + 0.25 && y < box.y + box.height - 0.25;

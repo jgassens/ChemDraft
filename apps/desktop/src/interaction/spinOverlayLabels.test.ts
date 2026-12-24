@@ -6,7 +6,10 @@
 // runs only with CHEMDRAFT_SPIN_LABEL_BENCH=1, since its assertion is a timing.
 
 import { describe, expect, it } from "vitest";
-import { createEmptyDocument, type MoleculeObject, type NativeDrawingStyle, nativeDrawingStyleFromObjectStyle } from "@chemdraft/chem-core";
+import {
+  createEmptyDocument, DocumentStylePreset, type MoleculeAtom, type MoleculeObject, type NativeDrawingStyle, nativeDrawingStyleFromObjectStyle,
+  stylePresetToObjectStyle
+} from "@chemdraft/chem-core";
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { createSmilesMolecule, pastedStructureDepictionFromMolfile } from "@chemdraft/document-workflow-core";
 import {
@@ -14,10 +17,12 @@ import {
   nativeElementFromAtomLabel, nonElementAtomLabelPlacement, type PageSvgFragment, planMoleculeAtomLabels,
   planPageSvgRender, recordedLabelBondSide
 } from "@chemdraft/layout-engine";
+import { bondEndsFastPathWorkForTesting } from "@chemdraft/layout-engine/testing";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { flattenNativeMolecule3d } from "../documentWorkflow";
+import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import { type Quaternion, quatFromAxisAngle, quatMultiply, quatNormalize, quatToViewMatrix, type Vec3 } from "./rotation3d";
-import { overlayScale, projectSpin, spinJoinedBondFragments, type SpinProjection } from "./spinOverlay";
+import { bondDepthWeights, overlayScale, projectSpin, spinFrameMolecule, spinJoinedBondFragments, type SpinProjection } from "./spinOverlay";
 import { type SpinOverlayLabel, type SpinOverlayLabelSource, spinOverlayLabelLayouts } from "./spinOverlayLabels";
 
 const triad = "N[C@@H](CO)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H](CC(=O)O)C(=O)";
@@ -167,11 +172,15 @@ const painted = (labels: readonly SpinOverlayLabel[]) => labels.map(({ atom, lab
 const drawn = (molecule: MoleculeObject) => planMoleculeAtomLabels(molecule).map(({ atom, label, labelAnchor, anchor, layout }) =>
   ({ index: molecule.atoms.findIndex(({ id }) => id === atom.id), label, labelAnchor, x: anchor.x, y: anchor.y, layout }));
 
-/** The source molecule with its atoms where a frame projects them: the page's drawing before a depth cue. */
-const projectedMolecule = (state: Session, projection: SpinProjection): MoleculeObject => ({
-  ...state.sourceMolecule,
-  atoms: state.atoms.map((atom, index) => ({ ...atom, x: projection.atoms[index]!.sx, y: projection.atoms[index]!.sy }))
-});
+/** The source molecule with its atoms where a frame projects them, each double bond's second line on the side the
+ * flatten keeps (`projectedDoubleBondSides`): the page's drawing before a depth cue. */
+const projectedMolecule = (state: Session, projection: SpinProjection): MoleculeObject => {
+  const turned = {
+    ...state.sourceMolecule,
+    atoms: state.atoms.map((atom, index) => ({ ...atom, x: projection.atoms[index]!.sx, y: projection.atoms[index]!.sy }))
+  };
+  return { ...turned, bonds: projectedDoubleBondSides(turned, state.sourceMolecule) };
+};
 
 /** A full turn in 7.5 degree steps, begun off the drawing so that no step sets a bond exactly upright. */
 const fullTurn = (axis: Vec3): Quaternion[] => Array.from({ length: 48 }, (_, step) =>
@@ -332,6 +341,155 @@ describe("Spin 3D overlay labels", () => {
       }
     }
     if (smiles !== peptideSmiles) expect(signLabels).toBeGreaterThan(0);
+  });
+
+  it.each([
+    { name: "pyrrole", smiles: "c1cc[nH]c1", label: "NH" }, { name: "piperidinium", smiles: "C1CC[NH2+]CC1", label: "NH2+" }
+  ])("writes a turning $name's hydrogens on the side the page writes them, on a line of their own too", ({ smiles, label }) => {
+    // Turned in the page the ring points each way, so the hydrogens take every place in turn (`hydrogenSideAnchor`);
+    // the ripple's depth turns it about a tilted axis too.
+    for (const axis of [[0, 0, 1], [0.3, 1, 0.2]] as Vec3[]) {
+      const state = session(smiles);
+      const places = new Set<string>();
+      for (const quat of fullTurn(axis)) {
+        const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+        const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+        expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+        expect(labels.map((entry) => entry.label)).toEqual([label]);
+        places.add(labels[0]!.labelAnchor?.hydrogens ?? "right");
+      }
+      if (axis[2] === 1) expect([...places].sort()).toEqual(["above", "below", "left", "right"]);
+    }
+  });
+
+  it.each([
+    { name: "pyridinium", smiles: "c1cc[nH+]cc1" }, { name: "an iminium", smiles: "C[NH+]=CC" }, { name: "a ring N-15", smiles: "[15NH]1CCCC1" }
+  ])("lays out a turning $name's hydrogens as the page lays out the projected drawing, the second line of a double bond too", ({ smiles }) => {
+    // The side a double bond's second line is drawn on (the ring's interior, or centered) is found from the projected
+    // atoms, as the page finds it in the flattened drawing, and the isotope's mass number stays before its element.
+    const state = session(smiles);
+    const places = new Set<string>();
+    for (const quat of frames(48)) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+      expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+      for (const entry of labels) places.add(entry.labelAnchor?.hydrogens ?? (entry.labelAnchor ? "right" : "centered"));
+    }
+    // Turning moves the hydrogens: more than one place is taken.
+    expect(places.size).toBeGreaterThan(1);
+  });
+
+  describe("beside a double bond whose recorded side the turn changes", () => {
+    type Side = "left" | "right" | "center" | undefined;
+    const length = DocumentStylePreset.drawing.bondLengthPx;
+    /** A document-style molecule: its atoms, and each bond by its atoms' places, "=" a double bond recorded on `side`. */
+    function drawnFlat(atoms: Array<Partial<MoleculeAtom> & { element: string; x: number; y: number }>, bonds: Array<[number, number, "="?]>, side: Side): MoleculeObject {
+      return {
+        id: "m", type: "molecule", x: 200, y: 200, width: 200, height: 200, rotation: 0,
+        style: { ...stylePresetToObjectStyle(DocumentStylePreset), source: "chemdraft-native-drawing" },
+        atoms: atoms.map((atom, index) => ({ id: `a${index}`, formalCharge: 0, ...atom })),
+        bonds: bonds.map(([from, to, double], index) => ({ id: `b${index}`, fromAtomId: `a${from}`, toAtomId: `a${to}`,
+          order: double ? "double" : "single", ...(double && side ? { display: { doubleBondSide: side } } : {}) })),
+        structure: "", structureFormat: "smiles", superatoms: [], rGroups: []
+      } as unknown as MoleculeObject;
+    }
+    /** A regular ring of `elements`, the first at the right, the next ones counterclockwise on the page. */
+    const ring = (elements: Array<Partial<MoleculeAtom> & { element: string }>, doubles: number[], side: Side) => {
+      const radius = length / 2 / Math.sin(Math.PI / elements.length);
+      return drawnFlat(elements.map((atom, index) => {
+        const angle = 2 * Math.PI * index / elements.length;
+        return { ...atom, x: 300 + radius * Math.cos(angle), y: 300 - radius * Math.sin(angle) };
+      }), elements.map((_, index): [number, number, "="?] => {
+        const next = (index + 1) % elements.length;
+        return doubles.includes(index) ? [index, next, "="] : [index, next];
+      }), side);
+    };
+    const C = { element: "C" }, NHPlus = { element: "N", formalCharge: 1 };
+    const away = (degrees: number) => ({ x: 300 + length * Math.cos(degrees * Math.PI / 180), y: 300 - length * Math.sin(degrees * Math.PI / 180) });
+    const pyridinium = (side: Side) => ring([NHPlus, C, C, C, C, C], [0, 2, 4], side);
+    const molecules: Array<[string, (side: Side) => MoleculeObject]> = [
+      ["a pyridinium", pyridinium],
+      ["an imidazolium", (side) => ring([NHPlus, C, { element: "N" }, C, C], [0, 3], side)],
+      // Ethene with a shown CH, its double bond at 65 degrees and its single bond at 185.
+      ["an open-chain CH=C", (side) => drawnFlat([{ ...C, x: 300, y: 300, labelVisible: true }, { ...C, ...away(65) }, { ...C, ...away(185) }],
+        [[0, 1, "="], [0, 2]], side)]
+    ];
+    /** Turned `tilt` degrees about the page's horizontal, then `turn` degrees counterclockwise in the page. */
+    const turned = (tilt: number, turn: number) => quatNormalize(quatMultiply(
+      quatFromAxisAngle([0, 0, 1], turn * Math.PI / 180), quatFromAxisAngle([1, 0, 0], tilt * Math.PI / 180)));
+    const placeOf = (anchor: SpinOverlayLabel["labelAnchor"]) => anchor ? anchor.hydrogens ?? "right" : "centered";
+    const lines = (fragment: PageSvgFragment): Record<string, unknown>[] => fragment.kind !== "element" ? []
+      : fragment.tag === "line" && String(fragment.attrs.class).startsWith("native-bond-line") ? [fragment.attrs] : fragment.children.flatMap(lines);
+    const ends = (drawnLines: Record<string, unknown>[]) => drawnLines
+      .map((line) => [line["data-bond-id"], ...["x1", "y1", "x2", "y2"].map((key) => Number(line[key]).toFixed(5))].join(" ")).sort();
+
+    /** One frame of `state`: the live labels, the live bonds as they are cut for them, and the page it flattens to. */
+    function frame(state: Session, quat: Quaternion) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+      const cut = spinJoinedBondFragments(state.sourceMolecule, projection, bondDepthWeights(state.coords3d, state.bondPairs, quatToViewMatrix(quat)));
+      const flattened = flattenNativeMolecule3d(state.sourceMolecule, state.coords3d, quatToViewMatrix(quat), { placement: state.placement });
+      expect(flattened.status, flattened.refusalReasons.join(" ")).toBe("committed");
+      const molecule = flattened.molecule!, page = { ...createEmptyDocument().pages[0]!, objects: [molecule] };
+      // A charge sign keeps clear of its bonds at the width they are drawn, which on a tilted page the depth cue sets and
+      // the overlay does not read: the page's bonds are compared as they are cut for its labels before that cue.
+      const uncued = { ...molecule, bonds: molecule.bonds.map((bond) => ({ ...bond, display: { ...bond.display, depthWeight: undefined } })) };
+      const atomLabelPlans = new Map([[molecule.id, planMoleculeAtomLabels(uncued)]]);
+      return { labels, cut: ends(cut.flatMap(lines)), page: planMoleculeAtomLabels(molecule),
+        pageLines: ends(planPageSvgRender(page, { atomLabelPlans }).fragments.flatMap(lines)),
+        asDrawn: ends(planPageSvgRender(page).fragments.flatMap(lines)) };
+    }
+
+    it.each(molecules)("%s turned right over: the live label, the live bonds' cut and the flattened page agree, whatever side was recorded", (_name, make) => {
+      const places = new Set<string>();
+      for (const side of ["left", "right", "center", undefined] as const) {
+        const state = session(make(side), 0);
+        // The two faces at every 5 degrees in the page, and between them a step of 15 degrees.
+        const views = [0, 180].flatMap((tilt) => Array.from({ length: 72 }, (_, step) => [tilt, step * 5 + 4] as const))
+          .concat(Array.from({ length: 24 }, (_, step) => step * 15 + 2.3).flatMap((tilt) => [4, 29, 94, 151, 209, 276, 334].map((turn) => [tilt, turn] as const)));
+        for (const [tilt, turn] of views) {
+          const { labels, cut, page, pageLines, asDrawn } = frame(state, turned(tilt, turn));
+          const at = `${side} recorded, tilted ${tilt}, turned ${turn}`;
+          expect(labels.map(({ label, labelAnchor }) => `${label} ${placeOf(labelAnchor)}`), at)
+            .toEqual(page.map(({ label, labelAnchor }) => `${label} ${placeOf(labelAnchor)}`));
+          expect(cut, at).toEqual(pageLines);
+          if (tilt % 180 === 0) expect(cut, at).toEqual(asDrawn);
+          for (const { labelAnchor } of labels) places.add(placeOf(labelAnchor));
+        }
+      }
+      expect(places.size).toBeGreaterThan(2);
+    });
+
+    it("the example: a pyridinium's inward double bond, recorded on the right, turned over and 29 degrees on, has its H at the right in both", () => {
+      const { labels, page } = frame(session(pyridinium("right"), 0), turned(180, 29));
+      expect(placeOf(page.find(({ label }) => label === "NH+")!.labelAnchor)).toBe("right");
+      expect(placeOf(labels.find(({ label }) => label === "NH+")!.labelAnchor)).toBe("right");
+    });
+
+    it("the open chain faces the viewer: its live CH is the flattened one from the first frame", () => {
+      for (const side of ["left", "right", undefined] as const) {
+        const { labels, page } = frame(session(molecules[2]![1](side), 0), turned(0, 0));
+        expect(labels.map(({ labelAnchor }) => placeOf(labelAnchor)), `${side}`).toEqual(page.map(({ labelAnchor }) => placeOf(labelAnchor)));
+      }
+    });
+
+    it("a frame's labels and bonds share one set of sides, a side of an earlier frame is not kept, and no frame searches for rings", () => {
+      const state = session(pyridinium("right"), 0);
+      const sideAt = (tilt: number) => {
+        const projection = projectSpin(state.coords3d, state.bondPairs, turned(tilt, 29), state.placement);
+        const { bonds } = spinFrameMolecule(state.sourceMolecule, projection);
+        spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+        spinJoinedBondFragments(state.sourceMolecule, projection, []);
+        expect(spinFrameMolecule(state.sourceMolecule, projection).bonds).toBe(bonds);
+        return bonds[0]!.display?.doubleBondSide;
+      };
+      // Recorded on the right, the inside of the ring as it is drawn; turned over, the inside is on the bond's left.
+      expect(sideAt(180)).toBe("left");
+      const { ringSearches } = bondEndsFastPathWorkForTesting();
+      expect([20, 200, 20, 340, 160].map(sideAt)).toEqual(["right", "left", "right", "right", "left"]);
+      expect(bondEndsFastPathWorkForTesting().ringSearches).toBe(ringSearches);
+      expect(ringSearches).toBeGreaterThan(0);
+    });
   });
 
   it("moves a nitro group's signs off its bonds in some frame, so the equality above compares moved signs", () => {
