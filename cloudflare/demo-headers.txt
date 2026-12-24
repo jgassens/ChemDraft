@@ -12,12 +12,13 @@
 #   - "! Name" removes a header that Cloudflare sets by default or that an earlier-sorting
 #     rule set. The space after the ! is required. Inside a rule, removals run first.
 #   - Cloudflare sends "Cache-Control: public, max-age=0, must-revalidate" when nothing else
-#     is set. The two Cache-Control rules below remove it first, so no value is joined to it.
+#     is set. The page's rule below removes it first, so no value is joined to it. Every other
+#     file keeps it: the browser keeps the file, asks each time whether it changed, and gets a
+#     short "unchanged" (304) when it did not.
 #
 # Which rule answers which address:
 #   /demo/           the page. Rules: "/demo/" and "/demo/*".
-#   /demo/assets/*   files with a content hash in the name. Rules: "/demo/*" and "/demo/assets/*".
-#   anything else    the icon. Rule: "/demo/*".
+#   anything else    the files under /demo/ (hashed files in /demo/assets/, and the icon). Rule: "/demo/*".
 #   the preview host the last rule, X-Robots-Tag, besides the rules above.
 # tests: scripts/build-web-demo.test.ts parses this file and checks all of the above.
 
@@ -79,13 +80,11 @@
   Cross-Origin-Opener-Policy: same-origin
   Permissions-Policy: accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=()
 
-# Files with a content hash in the name (Vite writes assets/name-HASH.js). A changed file has a new
-# name, so these can be kept for a year and never asked about again. "! Cache-Control" removes
-# Cloudflare's default first. This rule sorts after "/demo/*", and only a rule that sorts later
-# can remove what an earlier one set. Nothing here sets a header that "/demo/*" sets.
-/demo/assets/*
-  ! Cache-Control
-  Cache-Control: public, max-age=31536000, immutable
+# There is no rule for files with a content hash in the name (Vite writes assets/name-HASH.js), on purpose:
+# do not add "Cache-Control: public, max-age=31536000, immutable" for them. Cloudflare sends a rule's
+# Cache-Control with the 404 for a missing file too (seen on the preview), and a rule cannot tell a 404 from a
+# 200, so a visitor who asks for a new file a moment too early, while an update spreads, would keep "not found"
+# for a year, and reloading would not help. Cloudflare's default costs one short 304 per file and has no such trap.
 
 # The preview Worker only (cloudflare/demo-preview.wrangler.jsonc): ask search engines to stay away from it.
 # This rule names a whole address, so it applies on that host and on no other. The live page on chemdraft.ai

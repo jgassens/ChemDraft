@@ -202,6 +202,13 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
 .app-shell .web-floating-palette .molecule-inspector-palette, .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-tab-panel { grid-template-rows: minmax(0, 1fr); }
 .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-panel-body { height: 100%; max-height: 100%; }
 
+/* Firefox made every horizontal frame 6px narrower than its content, which cut off the right edge (the Molecular
+   Inspector's two thin lines). The drag strip (.palette-content-drag-grip in App.css) is `flex: 0 0 7px` and has no
+   width. For `width: max-content`, Firefox counted only its 1px border, not the 7px. A smallest width equal to that
+   flex basis fixes it. Every element is border-box, so Chrome, Edge and Safari are unchanged. Keep 7px equal to the
+   strip's flex basis in App.css (a test reads both). Main is included: its frame is `max-content` too. */
+.app-shell .web-floating-palette .tool-palette.horizontal .palette-content-drag-grip { min-width: 7px; }
+
 /* The close button at the right end of a panel's title bar (DemoPaletteTitle.tsx). Main has none. The red is the
    Windows close convention, the same as the app's own close control there. The title leaves room for it. */
 .app-shell .web-floating-palette .palette-title:has(> .web-demo-palette-close) {

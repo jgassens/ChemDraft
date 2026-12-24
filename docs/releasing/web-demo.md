@@ -120,7 +120,8 @@ temporary files; the server lives in the same process and ends with it. Options:
 It checks:
 
 - **Headers:** the `/demo/` policy and no-transform, `/demo` redirecting, a 404 for a missing file, a hashed file
-  cached for a year.
+  with exactly `public, max-age=0, must-revalidate` (kept by the browser, asked about again each time, never a year)
+  and the policy once, and a missing file under `/demo/assets/` answering 404 with no `max-age` above 0.
 - **Search engines:** on a `workers.dev` address, `X-Robots-Tag: noindex` on the page, on a hashed file and on a
   missing file; on any other address (this computer included), that header on none of them.
 - **The whole run:** no request to another site, no console error, nothing blocked by the policy, workers
@@ -215,22 +216,27 @@ reach `chemdraft.ai`, and the live file always does.
 
 ### Go live
 
-Only after the owner's yes to that build, from the same checkout, and **without building again**. These commands are
-for a release build; the browser check refuses a folder built without `--release`.
+Only after the owner's yes to that build, from the same checkout, and **without building again**.
+
+The checks below carry `--release`, which is right for a build with no label. The first go-live may happen while the
+version is not out, with a build labeled `preview`. For such a build, leave `--release` off every
+`smoke-web-demo.mjs` command in this section: the check wants the label the build has, and fails on the other.
 
 1. `node scripts/smoke-web-demo.mjs --release`. It stops, saying why, when `dist/web-demo-site` is not the build that
    `dist/web-demo-site.build.json` describes.
 2. Compare the record's `filesSha256` with the one the owner approved. If it differs, stop: it is a different build.
    (Building the same commit again is meant to give the same files, so the value is what tells.)
-3. Note which version is live now: `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc`, the id
-   of the version that has all the traffic. This is what goes back if the deploy has to be undone. The first time, the
-   command reports that the Worker does not exist: that is expected, there is nothing to note, go on. If the demo was
-   taken off the site after an earlier attempt, the list still shows that failed version: do not note it as the one to
-   go back to; treat the deploy as a first time.
+3. Look at the site as it is now: `curl -s -o /dev/null -w '%{http_code}\n' https://chemdraft.ai/demo/`. Write the
+   answer down, because [Undo it](#undo-it) decides by it.
+   - `404`: the demo was not on the site before this deploy, so there is nothing to go back to. Treat this deploy as
+     a first time, and skip `deployments list`, whatever it would show.
+   - `200`: it was live before this deploy. Run `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc`
+     and write down the id of the version that has all the traffic. That is what goes back if the deploy is undone.
+   - Anything else: stop and find out why.
 4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
 6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`
-7. The first time only, look at what the check cannot:
+7. The first time only (the answer in step 3 was `404`), look at what the check cannot:
    - `curl -sI https://chemdraft.ai/demo/`: one policy, `no-transform`, and the `NEL` and `Report-To` headers if they
      are there;
    - the source of the page: no `cloudflareinsights`;
@@ -252,17 +258,25 @@ for a release build; the browser check refuses a folder built without `--release
 
 ### Undo it
 
-1. **The first time** there is nothing to go back to: remove the two routes of the `chemdraft-demo` Worker in the
-   Cloudflare dashboard (Workers & Pages, `chemdraft-demo`, Settings, Domains & Routes). The website answers those
-   addresses again and is not touched. A later `deploy` of the live file puts the routes back.
-2. **Later:** `npx wrangler@4 rollback <the noted version id> --config cloudflare/demo.wrangler.jsonc`, always with
-   the id. A plain `rollback` goes to the version uploaded before the latest one, which is not necessarily the one that
-   was live. Rollback changes the version, not the routes.
+Decide by the answer written down in step 3 of [Go live](#go-live), not by memory:
+
+1. **The demo was not on the site before this deploy** (`404`), so there is nothing to go back to: remove the two
+   routes of the `chemdraft-demo` Worker in the Cloudflare dashboard (Workers & Pages, `chemdraft-demo`, Settings,
+   Domains & Routes). The website answers those addresses again and is not touched. A later `deploy` of the live file
+   puts the routes back.
+2. **It was live before this deploy** (`200`): `npx wrangler@4 rollback <the noted version id> --config cloudflare/demo.wrangler.jsonc`,
+   always with the id from step 3. A plain `rollback` goes to the version uploaded before the latest one, which is not
+   necessarily the one that was live. Rollback changes the version, not the routes.
 
 (Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
 Workers.)
 
 **Visitors during an update.** The files in `/demo/assets/` have content hashes in their names, and an update
 replaces them. A visitor who has the demo open during an update may need to reload the first time they use a part
-that was not loaded yet (the chemistry engine, Spin 3D, an export), because the old files are gone. The page itself is
-always asked about again, so a reload brings the new version.
+that was not loaded yet (the chemistry engine, Spin 3D, an export), because the old files are gone. A reload always
+helps. The browser keeps each file under `/demo/` but asks about it again every time, and a "not found" answer is
+never kept for a year, so a visitor who asked for a new file a moment too early gets it on the next reload.
+
+That is why hashed files are not marked "keep for a year" (`max-age=31536000, immutable`). A `_headers` rule cannot
+tell a 404 from a 200, and Cloudflare sent that header with a 404 too (seen on the preview). The comments in
+`cloudflare/demo-headers.txt` say the same; read them before adding that rule back.

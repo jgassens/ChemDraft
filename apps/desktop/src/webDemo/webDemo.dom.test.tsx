@@ -511,8 +511,22 @@ describe("the panel title bar and its close button", () => {
       '.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) { width: max-content; max-width: calc(100vw - 16px); grid-template-rows: auto minmax(0, 1fr); }',
       ".app-shell .web-floating-palette .molecular-inspector-pane { max-height: 100%; }",
       ".app-shell .web-floating-palette .molecule-inspector-palette, .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-tab-panel { grid-template-rows: minmax(0, 1fr); }",
-      ".app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-panel-body { height: 100%; max-height: 100%; }"
+      ".app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-panel-body { height: 100%; max-height: 100%; }",
+      ".app-shell .web-floating-palette .tool-palette.horizontal .palette-content-drag-grip { min-width: 7px; }"
     ]) expect(demoCss).toContain(rule);
+  });
+
+  it("gives the drag strip a smallest width equal to its flex basis in App.css, so Firefox counts all of it", () => {
+    // Firefox counted only the strip's 1px border for `width: max-content`, and every horizontal frame was 6px too narrow.
+    // The two numbers must stay equal: this fails when the strip's basis changes and the demo's rule does not.
+    const appCss = readFileSync("apps/desktop/src/App.css", "utf8");
+    const strip = /\n\.palette-content-drag-grip \{([^}]*)\}/.exec(appCss)?.[1];
+    expect(strip, "App.css has no plain .palette-content-drag-grip rule").toBeDefined();
+    expect(strip).toContain("flex: 0 0 7px;");
+    const basis = /flex: 0 0 (\d+)px;/.exec(strip!)![1];
+    const rule = /\.app-shell \.web-floating-palette \.tool-palette\.horizontal \.palette-content-drag-grip \{([^}]*)\}/.exec(demoCss)?.[1];
+    expect(rule, "webDemo.css has no rule for the drag strip").toBeDefined();
+    expect(rule!.trim()).toBe(`min-width: ${basis}px;`);
   });
 });
 

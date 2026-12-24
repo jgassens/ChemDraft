@@ -231,16 +231,26 @@ async function checkWire(origin) {
     const response = await get(`/demo/no-such-file-${Date.now()}.js`);
     return response.status === 404 ? true : `it answered ${response.status}`;
   });
-  await check("a hashed file is cached for a year and carries the policy once", async () => {
+  // A hashed file is asked about every time (a short 304 when it is unchanged), never kept for a year: a rule
+  // cannot tell a 404 from a 200, and a "not found" kept for a year during an update could not be cleared by a reload.
+  await check("a hashed file is revalidated every time (not kept for a year) and carries the policy once", async () => {
     const page = await (await get("/demo/")).text();
     const asset = /\/demo\/assets\/[^"']+\.js/.exec(page)?.[0];
     if (!asset) return "the page names no file under /demo/assets/";
     const response = await get(asset);
     const cache = response.headers.get("cache-control") ?? "";
     if (response.status !== 200) return `${asset} answered ${response.status}`;
-    if (cache !== "public, max-age=31536000, immutable") return `${asset} has Cache-Control "${cache}"`;
+    if (cache !== "public, max-age=0, must-revalidate") return `${asset} has Cache-Control "${cache}", expected "public, max-age=0, must-revalidate"`;
     const policy = response.headers.get("content-security-policy") ?? "";
     return policy.split("default-src").length === 2 ? true : `${asset} has ${policy.split("default-src").length - 1} policies`;
+  });
+  await check("a missing file under /demo/assets/ answers 404 and is not kept (no max-age above 0)", async () => {
+    const missing = `/demo/assets/no-such-file-${Date.now()}.js`;
+    const response = await get(missing);
+    if (response.status !== 404) return `${missing} answered ${response.status}`;
+    const cache = response.headers.get("cache-control") ?? "";
+    const kept = [...cache.matchAll(/(?:^|[\s,])(?:max-age|s-maxage)=(\d+)/gi)].find(match => Number(match[1]) > 0);
+    return kept ? `the 404 for ${missing} has Cache-Control "${cache}", so a browser could keep "not found"` : true;
   });
   await check(onPreview
     ? "the preview says X-Robots-Tag: noindex on the page, a hashed file and a missing file"

@@ -682,13 +682,23 @@ describe("cloudflare/demo-headers.txt", () => {
     for (const feature of ["camera", "microphone", "geolocation", "payment", "usb", "serial", "hid"]) expect(permissions).toContain(`${feature}=()`);
     expect(permissions).not.toMatch(/clipboard/);
   });
-  it("revalidates the page every time (without joining Cloudflare's default), and keeps hashed files for a year", () => {
+  it("revalidates the page every time (without joining Cloudflare's default), and asks about every other file each time too, hashed ones included", () => {
     expect(headersFor(parsed.rules, "/demo/").headers.get("cache-control")!.value).toBe("public, max-age=0, must-revalidate, no-transform");
-    for (const pathname of ["/demo/assets/index-abc123.js", "/demo/assets/engine-abc.wasm"]) {
-      expect(headersFor(parsed.rules, pathname).headers.get("cache-control")!.value).toBe("public, max-age=31536000, immutable");
+    // Hashed files and the icon keep Cloudflare's default: kept by the browser, asked about each time, a short 304 when unchanged.
+    for (const pathname of ["/demo/assets/index-abc123.js", "/demo/assets/engine-abc.wasm", "/demo/chemdraft-icon.png"]) {
+      expect(headersFor(parsed.rules, pathname).headers.get("cache-control")!.value, pathname).toBe("public, max-age=0, must-revalidate");
     }
-    // The icon has no content hash: Cloudflare's default (ask again) stays.
-    expect(headersFor(parsed.rules, "/demo/chemdraft-icon.png").headers.get("cache-control")!.value).toBe("public, max-age=0, must-revalidate");
+  });
+  it("sets no long Cache-Control anywhere, because a rule cannot tell a 404 from a 200 and a kept 'not found' could not be cleared", () => {
+    expect(text).not.toMatch(/^[^#\n]*(?:31536000|immutable)/m);
+    for (const rule of parsed.rules) {
+      for (const entry of rule.entries.filter(candidate => !candidate.detach && /^(?:cdn-cache-control|cloudflare-cdn-cache-control|cache-control|expires)$/i.test(candidate.name))) {
+        expect(entry.value, rule.pattern).not.toMatch(/(?:max-age|s-maxage)=(?!0\b)\d|immutable/i);
+      }
+    }
+    // Only the page's rule says anything about Cache-Control, so a missing file under /demo/assets/ gets no long value from a rule.
+    expect(parsed.rules.filter(rule => rule.entries.some(entry => /^cache-control$/i.test(entry.name))).map(rule => rule.pattern)).toEqual(["/demo/"]);
+    expect(text).toMatch(/#.*do not add "Cache-Control: public, max-age=31536000, immutable"[\s\S]*404/);
   });
   it("keeps no-transform off the files in /demo/assets/, so Cloudflare still compresses them", () => {
     expect(headersFor(parsed.rules, "/demo/assets/index-abc123.js").headers.get("cache-control")!.value).not.toMatch(/no-transform/);
@@ -865,16 +875,19 @@ describe("the local server for the browser check", () => {
     expect(page.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate, no-transform");
 
     const asset = await fetch(`${server.origin}/demo/assets/app-abc.js`);
-    expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(asset.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
     expect(asset.headers.get("content-type")).toMatch(/javascript/);
 
     const bare = await fetch(`${server.origin}/demo`, { redirect: "manual" });
     expect(bare.status).toBe(307);
     expect(bare.headers.get("location")).toBe("/demo/");
 
-    for (const missing of ["/demo/nope.js", "/_headers", "/", "/demo/assets"]) {
+    for (const missing of ["/demo/nope.js", "/_headers", "/", "/demo/assets", "/demo/assets/not-yet-abc123.js"]) {
       expect((await fetch(`${server.origin}${missing}`, { redirect: "manual" })).status, missing).toBe(404);
     }
+    // A missing hashed file is never kept by a browser: no max-age above 0 (what smoke-web-demo.mjs checks on a real address).
+    const gone = await fetch(`${server.origin}/demo/assets/not-yet-abc123.js`);
+    expect(gone.headers.get("cache-control") ?? "").not.toMatch(/max-age=[1-9]/);
   });
 
   it("applies the preview's address rule (X-Robots-Tag: noindex) only to a request for that host", async () => {
@@ -950,5 +963,13 @@ describe("the scripts' own wiring", () => {
     expect(smoke).toContain("!onPreview && tag !== null");
     // Nothing compares the address it was given with the canonical one, so https://www.chemdraft.ai/demo/ is checked as it is.
     expect(smoke).not.toContain("CANONICAL_URL");
+  });
+  it("makes the browser check require revalidation for a hashed file, never a year, and no max-age above 0 on a missing one", () => {
+    const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
+    expect(smoke).toContain('if (cache !== "public, max-age=0, must-revalidate") return');
+    expect(smoke).not.toMatch(/31536000|immutable/);
+    expect(smoke).toContain("a missing file under /demo/assets/ answers 404");
+    expect(smoke).toContain("`/demo/assets/no-such-file-${Date.now()}.js`");
+    expect(smoke).toContain("(?:max-age|s-maxage)=(\\d+)");
   });
 });
