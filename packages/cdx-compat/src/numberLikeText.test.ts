@@ -40,6 +40,33 @@ function visibleTextValues(xml: string): string[] {
   return elements(rawTree(xml), "t").map(element => textContent(element.children));
 }
 
+// Every visible caption, kept apart by where it sits, as its own list of [bold, text] runs.
+function visibleCaptions(xml: string) {
+  const children = (nodes: OrderedXmlTree, name: string) => nodes.flatMap(node => {
+    const element = elementView(node);
+    return element?.name === name ? [element] : [];
+  });
+  const runs = (caption: { children: OrderedXmlTree }) => caption.children.map(node => {
+    const run = elementView(node);
+    return run ? [(Number(run.attributes.face ?? 0) & 1) === 1, textContent(run.children)] : [false, textContent([node])];
+  });
+  const page = elements(rawTree(xml), "page")[0]!.children;
+  return {
+    page: children(page, "t").map(runs),
+    cells: children(page, "group").flatMap(group => children(group.children, "t")).map(runs),
+    labels: children(page, "fragment").flatMap(fragment => children(fragment.children, "n"))
+      .flatMap(atom => children(atom.children, "t")).map(runs)
+  };
+}
+
+function expectedCaptions(value: string, cells: number) {
+  return {
+    page: [[[false, value]], [[false, "yield "], [true, value], [false, " g"]]],
+    cells: Array.from({ length: cells }, () => [[false, value]]),
+    labels: [[[false, value]]]
+  };
+}
+
 function externalSource(value: string, offPage: boolean): string {
   const p = offPage ? -100 : 40;
   const text = escapeXml(value);
@@ -65,11 +92,14 @@ function expectExternalDocument(document: ChemDraftDocument, value: string): voi
   const objects = document.pages[0]!.objects;
   const texts = objects.filter((object): object is TextObject => object.type === "text");
   expect(texts.map(text => text.text)).toEqual([value, `yield ${value} g`]);
-  expect(texts[1]!.spans.find(span => span.style.fontWeight === 700)?.text).toBe(value);
+  expect(texts[1]!.spans.map(span => [span.text, span.style.fontWeight])).toEqual(
+    [["yield ", undefined], [value, 700], [" g", undefined]]);
   const molecules = objects.filter((object): object is MoleculeObject => object.type === "molecule");
   expect(molecules).toHaveLength(1);
   expect(molecules[0]!.atoms.map(atom => atom.element)).toEqual([value.trim()]);
-  for (const format of formats) expect(visibleTextValues(exportVisible(document, format).xml)).toContain(value);
+  for (const format of formats) {
+    expect(visibleCaptions(exportVisible(document, format).xml), `${format} visible captions`).toEqual(expectedCaptions(value, 0));
+  }
 }
 
 function nativeDocument(value: string, offPage: boolean): ChemDraftDocument {
@@ -116,19 +146,21 @@ describe.each(placements)("number-like text $name", ({ offPage }) => {
     const document = nativeDocument(value, offPage);
     for (const format of formats) {
       const { result, xml } = exportVisible(document, format);
-      const tree = rawTree(xml);
-      const texts = visibleTextValues(xml);
-      expect(texts.filter(text => text === value), `${format} visible text`).toHaveLength(3);
-      expect(texts).toContain(`yield ${value} g`);
-      expect(elements(tree, "s").some(run => Number(run.attributes.face) & 1 && textContent(run.children) === value)).toBe(true);
+      expect(visibleCaptions(xml), `${format} visible captions`).toEqual(expectedCaptions(value, 1));
       const reopened = "bytes" in result ? importCdx(result.bytes) : openChemDraftPayload(result.contents);
       const objects = requireDocument(reopened).pages[0]!.objects;
-      const reopenedTexts = objects.filter((object): object is TextObject => object.type === "text").map(text => text.text);
-      expect(reopenedTexts.filter(text => text === value), `${format} reopened text`).toHaveLength(2);
-      expect(reopenedTexts).toContain(`yield ${value} g`);
-      const molecule = objects.find((object): object is MoleculeObject => object.type === "molecule");
-      expect(molecule?.atoms.map(atom => atom.element)).toEqual([value.trim()]);
-      expect(visibleTextValues(exportVisible(requireDocument(reopened), format).xml)).toContain(value);
+      const reopenedTexts = objects.filter((object): object is TextObject => object.type === "text");
+      // In order: the plain caption, the styled caption, the table cell.
+      expect(reopenedTexts.map(text => text.text), `${format} reopened text`).toEqual([value, `yield ${value} g`, value]);
+      expect(reopenedTexts.map(text => text.spans.map(span => [span.text, span.style.fontWeight]))).toEqual([
+        format === "CDXML" ? [] : [[value, undefined]],
+        [["yield ", undefined], [value, 700], [" g", undefined]],
+        [[value, undefined]]
+      ]);
+      const molecules = objects.filter((object): object is MoleculeObject => object.type === "molecule");
+      expect(molecules.map(molecule => molecule.atoms.map(atom => atom.element))).toEqual([[value.trim()]]);
+      expect(visibleCaptions(exportVisible(requireDocument(reopened), format).xml), `${format} re-export captions`)
+        .toEqual(expectedCaptions(value, 1));
     }
   });
 });
@@ -176,7 +208,7 @@ const releasedFixtures = {
   </colortable>
   <page id="page_001" BoundingBox="0 0 612 792">
     <t id="2" p="30 40">3.00</t>
-  
+${"  "}
     <objecttag Name="org.chemdraft/codec-version" Persistent="yes" TagType="String" Value="chemdraft.cdxml.v2"/>
     <objecttag Name="org.chemdraft/schema-version" Persistent="yes" TagType="String" Value="chemdraft.document.v1"/>
     <objecttag Name="org.chemdraft/native-payload-hash" Persistent="yes" TagType="String" Value="6f277bf748149a18ee393d31594d9c8076a8f5c0298923f7a016a2c74c9eb23f"/>
@@ -212,12 +244,12 @@ describe("visible-hash compatibility", () => {
       const saved = exportDocumentToCdxml(document, { embedNativePayload: true });
       expect(saved.contents).toContain(`Value="${releasedFixtures.cdxmlHash}"`);
       expect(openChemDraftPayload(saved.contents).conflict).toBeUndefined();
-      expect(visibleTextValues(saved.contents)).toContain("3.00");
+      expect(visibleTextValues(saved.contents)).toEqual(["3.00"]);
     } else {
       const saved = exportDocumentToCdx(document, { embedNativePayload: true });
       expect(cdxEnvelopeHash(saved.bytes)).toBe(releasedFixtures.cdxHash);
       expect(importCdx(saved.bytes).conflict).toBeUndefined();
-      expect(visibleTextValues(cdxElementToCdxml(readCdx(saved.bytes)))).toContain("3.00");
+      expect(visibleTextValues(cdxElementToCdxml(readCdx(saved.bytes)))).toEqual(["3.00"]);
     }
   });
 });
