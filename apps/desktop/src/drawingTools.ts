@@ -1,4 +1,4 @@
-import { bondDrawingToolCommandId } from "./bondToolCommands";
+import { bondDrawingToolCommandId, dativeBondSearchTerms, hydrogenBondSearchTerms } from "./bondToolCommands";
 import type { CommandSpec } from "./commands";
 import { canonicalCommandId } from "./renamedCommands";
 import { detectShortcutPlatform, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
@@ -16,6 +16,8 @@ export interface DrawingToolDefinition {
   defaultShortcut?: string;
   usageHint?: DrawingToolUsageHint;
   disabledReason?: string;
+  /** Words besides the title that find the tool in a search of the commands. */
+  searchTerms?: readonly string[];
 }
 
 export interface DrawingToolUsageHint {
@@ -150,6 +152,24 @@ export const coreDrawingToolDefinitions = [
     category: "structure",
     icon: "bond",
     usageHint: usageHint("click canvas or atom", "click atom to extend", "Esc exits")
+  },
+  {
+    commandId: "tool.dativeBond",
+    title: "Dative Bond",
+    kind: "bond",
+    category: "structure",
+    icon: "dativeBond",
+    searchTerms: dativeBondSearchTerms,
+    usageHint: usageHint("click canvas or atom", "click bond to point it from donor to acceptor, again to reverse", "Esc exits")
+  },
+  {
+    commandId: "tool.hydrogenBond",
+    title: "Hydrogen Bond",
+    kind: "bond",
+    category: "structure",
+    icon: "hydrogenBond",
+    searchTerms: hydrogenBondSearchTerms,
+    usageHint: usageHint("drag from one atom to another", "click bond to convert it", "Esc exits")
   },
   {
     commandId: "tool.boldBond",
@@ -530,7 +550,12 @@ export function withStandaloneDrawingToolCommands(commands: readonly CommandSpec
     .filter((definition) => !knownCommandIds.has(definition.commandId))
     .map(drawingToolDefinitionToCommandSpec);
 
-  return dedupeCommandSpecs([...commands, ...standaloneCommands]);
+  // A tool listed by a toolbar has the search words its definition names, as one the toolbar does not list.
+  const withSearchTerms = commands.map((command) => {
+    const searchTerms = getDrawingToolDefinition(command.id)?.searchTerms;
+    return searchTerms && !command.searchTerms ? { ...command, searchTerms } : command;
+  });
+  return dedupeCommandSpecs([...withSearchTerms, ...standaloneCommands]);
 }
 
 /** The declared set of tool ids that ship visibly in toolsets but still await their wiring slice
@@ -643,7 +668,8 @@ function drawingToolDefinitionToCommandSpec(definition: DrawingToolDefinition): 
     shortcut: definition.defaultShortcut,
     defaultShortcut: definition.defaultShortcut,
     enabled: definition.disabledReason ? false : true,
-    disabledReason: definition.disabledReason
+    disabledReason: definition.disabledReason,
+    ...(definition.searchTerms ? { searchTerms: definition.searchTerms } : {})
   };
 }
 
@@ -667,7 +693,8 @@ function mergeDrawingToolCommandSpec(command: CommandSpec): CommandSpec {
     defaultShortcut: command.defaultShortcut ?? definition.defaultShortcut,
     shortcut: command.shortcut ?? definition.defaultShortcut,
     enabled: command.enabled ?? (disabledReason ? false : true),
-    disabledReason
+    disabledReason,
+    ...(command.searchTerms ?? definition.searchTerms ? { searchTerms: command.searchTerms ?? definition.searchTerms } : {})
   };
 }
 

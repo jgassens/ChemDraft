@@ -218,3 +218,18 @@ dd { margin: 0; color: var(--muted); }
 .app-hero .hero-support { margin: 0; }
 .coffee-button:hover { background: #ffe94d; }
 .coffee-button:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+
+.guide { gap: clamp(1.75rem, 4vw, 2.5rem); }
+.guide h2 { font-size: clamp(1.5rem, 2.6vw, 2rem); line-height: 1.15; }
+.guide > :first-child { padding-top: 0; border-top: 0; }
+.guide h3 { margin: 0.6rem 0 0; font-size: 1.05rem; }
+.guide h3 + p { margin-top: -0.55rem; }
+.guide .feature-shot { margin-top: 0.75rem; }
+.guide strong { color: var(--ink); font-weight: 650; }
+.guide sup, .guide sub { font-size: 0.72em; line-height: 0; }
+.guide .ion { white-space: nowrap; }
+.guide .copy-stack > * { min-width: 0; }
+.guide-steps { display: grid; gap: 0.6rem; max-width: 620px; margin: 0; padding-left: 1.4rem; color: var(--muted); }
+.guide-example { display: flex; flex-wrap: wrap; gap: 1.25rem 2.5rem; align-items: center; margin-bottom: 0.75rem; }
+.structure-shot { max-width: 320px; }
+.structure-shot-small { max-width: 240px; }

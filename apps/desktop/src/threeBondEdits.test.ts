@@ -174,13 +174,12 @@ describe("finding 3: benzene fusion reads a dashed single bond as an ordinary si
       .every(candidate => candidate.display?.bondStyle === "dashed-single")).toBe(true);
   });
 
-  it("the order cycle takes a dashed single bond to double, as a plain one; key 1 makes it plain without a chemistry edit", () => {
+  it("the order cycle (the Bond tool) and key 1 make a dashed single bond plain, without a chemistry edit", () => {
     const drawn = molecule(atoms.slice(0, 2), [bond("q", "a", "b", "single", "dashed-single")]);
     const document = place(drawn);
     const target = bondTarget(drawn.bonds[0]!);
-    expect(nativeBondCycleMakesPlain(drawn.bonds[0])).toBe(false);
-    expect(moleculeIn(applyNativeMoleculeBondOrderTarget(document, target)).bonds[0]).toEqual(expect.objectContaining({ order: "double" }));
-    expect(moleculeIn(applyNativeMoleculeBondOrderTarget(document, target)).bonds[0]!.display?.bondStyle).toBeUndefined();
+    expect(nativeBondCycleMakesPlain(drawn.bonds[0])).toBe(true);
+    expect(moleculeIn(applyNativeMoleculeBondOrderTarget(document, target)).bonds[0]).toEqual(bond("q", "a", "b"));
     expect(nativeBondOrderEditIsDisplayOnly(document, target, "single")).toBe(true);
     expect(moleculeIn(applyNativeMoleculeBondOrderValueTarget(document, target, "single")).bonds[0]).toEqual(bond("q", "a", "b"));
   });

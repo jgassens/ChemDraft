@@ -315,7 +315,7 @@ export {
   elementSymbols,
   isMetalSymbol
 } from "./elements";
-export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
+export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, v3000DativeBondEnds, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
 
 export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
 export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";

@@ -78,6 +78,16 @@ export function cdxmlNodeTypeIsLabel(attributes: Record<string, string>): boolea
     CdxmlNodeType.GenericNickname, CdxmlNodeType.Monomer);
 }
 
+/**
+ * A hydrogen bond in CDXML: Order="hydrogen" whatever its Display, or a single bond (no Order, or Order="1")
+ * whose Display or Display2 is "DottedHydrogen".
+ */
+export function cdxmlReadsHydrogenBond(attributes: Record<string, string | undefined>): boolean {
+  if (attributes.Order?.trim().toLowerCase() === "hydrogen") return true;
+  return (attributes.Order === undefined || attributes.Order === "1")
+    && (attributes.Display === "DottedHydrogen" || attributes.Display2 === "DottedHydrogen");
+}
+
 /** Missing Element defaults to carbon; numeric-looking invalid values never do. */
 export function elementFromCdxmlAtom(element: string | undefined): string | undefined {
   if (element === undefined) return "C";
