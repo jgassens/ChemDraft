@@ -85,7 +85,7 @@ it("centres contrasting labels on light and dark balls", () => {
   const { fragments, atoms } = layoutModel3D({ ...input, settings: { atomLabels: "all", depthFade: 0 },
     atoms: [atom("a", -1, 0, 0, "H"), atom("b", 1, 0, 0, "N")] });
   const labels = fragments.filter(f => f.tag === "text");
-  expect(labels.map(f => f.attrs.fill)).toEqual(["#101418", "#ffffff"]);
+  expect(labels.map(f => f.attrs.fill)).toEqual(["#000000", "#ffffff"]);
   labels.forEach(({ attrs }, i) => {
     expect(attrs["text-anchor"]).toBe("middle");
     expect(attrs.x).toBe(atoms[i].x);
@@ -98,7 +98,11 @@ it("grows added hydrogens out of their parent before bringing in the outlines", 
   const frame = (morph: number) => layoutModel3D({ ...input, atoms, morph, bonds: [] });
   expect(frame(0).atoms).toHaveLength(1);
   expect(frame(0.5).atoms[1].x).toBeCloseTo(0);
-  expect(frame(0.5).fragments.find(f => f.key === "atom-1")?.attrs.opacity).toBe(0.5);
+  for (const style of ["ball-stick", "stick", "wireframe"] as const) {
+    const { fragments } = layoutModel3D({ ...input, atoms, morph: 0.5, settings: { style } });
+    const key = style === "stick" ? "bond-0-0-b" : "atom-1";
+    expect(fragments.find(f => f.key === key)?.attrs.opacity).toBe(0.5);
+  }
   expect(frame(0.5).fragments.find(f => f.key === "atom-0")?.attrs.stroke).toBeUndefined();
   expect(frame(1).fragments.find(f => f.key === "atom-0")?.attrs.stroke).toBeDefined();
 });
@@ -311,5 +315,23 @@ it("clips a wire dash at the drawn radius of an isolated atom", () => {
   const gap = Math.sqrt(0.04 ** 2 - 0.03 ** 2) * c.scale;
   for (const { attrs } of fragments.filter(f => f.key.includes("-dash"))) {
     expect(Number(attrs.x1) >= c.x + gap - 1e-6 || Number(attrs.x2) <= c.x - gap + 1e-6).toBe(true);
+  }
+});
+
+it("counts hydrogen bond dashes at the full O-H length in a water dimer", () => {
+  const atoms = [atom("a", 0, 0, 0, "O"), atom("b", 2.8, 0, 0, "O"),
+    { ...atom("h", 0.96, 0, 0, "H"), parentAtomId: "a" },
+    { ...atom("h2", -0.24, 0.93, 0, "H"), parentAtomId: "a" },
+    { ...atom("h3", 3.39, 0.76, 0, "H"), parentAtomId: "b" },
+    { ...atom("h4", 3.39, -0.76, 0, "H"), parentAtomId: "b" }];
+  const bonds = [{ a: "h", b: "b", order: "hydrogen" }] as const;
+  for (const style of ["ball-stick", "stick", "wireframe"] as const) {
+    function count(morph: number) {
+      const { fragments } = layoutModel3D({ ...input, atoms, bonds, morph, settings: { style } });
+      return fragments.filter(f => f.key.startsWith("bond-0-0-dash")).length;
+    }
+    const full = count(1);
+    expect(full).toBe(style === "ball-stick" ? 6 : style === "stick" ? 7 : 19);
+    for (let i = 30; i <= 90; i++) expect(count(i / 100)).toBe(full);
   }
 });

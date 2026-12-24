@@ -15,7 +15,7 @@ export function wireColor(ball: Ball, base: number) {
   return mix(base, 0, ball.atom.element === "C" ? 0.35 : 0.1);
 }
 
-export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contact, underlay = 0) {
+export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contact) {
   const { x: cx, y: cy, radius: r, depth } = ball.page;
   const { line, alpha, settings: { style } } = paint;
   const base = paint.base(ball.color, depth);
@@ -24,16 +24,6 @@ export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contac
     : style === "stick" ? paint.gradient(false, { x1: cx, y1: cy - r, x2: cx, y2: cy + r }, base)
     : paint.gradient(true, { cx, cy, r, fx: cx - r * 0.38, fy: cy - r * 0.42 }, base);
   if (contact) {
-    // Back translucent caps with the solid atoms' projected silhouettes.
-    if (underlay && ball.opacity === 1) {
-      const angle = ball.page.angle ?? 0;
-      const dx = r * Math.cos(angle), dy = r * Math.sin(angle);
-      const arc = "A" + r + " " + ball.page.minorRadius + " " + angle * 180 / Math.PI + " 0 1 ";
-      const start = (cx + dx) + " " + (cy + dy);
-      const d = "M" + start + arc + (cx - dx) + " " + (cy - dy) + arc + start;
-      const shape = svg(key + "-base", "path", { d, fill, opacity: underlay });
-      paint.underlay.push({ depth: contact.depth, shape });
-    }
     const path = svg(key, "path", { d: contact.region, fill, "fill-rule": "evenodd",
       stroke: fill, "stroke-width": line * 0.6, "stroke-linejoin": "round" });
     paint.add(path, contact.depth, 1, ball.opacity);

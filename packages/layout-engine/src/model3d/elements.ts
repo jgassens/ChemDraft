@@ -2,7 +2,7 @@
 import type { Model3DSettings } from "./types";
 
 // RGB, ball radius and van der Waals radius in angstroms.
-const elements: Record<string, [number, number, number]> = {
+export const elements: Record<string, [number, number, number]> = {
   H: [0xeef0f2, 0.23, 1.10],
   C: [0x8d949b, 0.33, 1.70],
   N: [0x3f6fd6, 0.32, 1.55],

@@ -1,7 +1,7 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { formatNumber as fmt } from "../formatNumber";
 import { drawBall, wireColor, type Ball } from "./balls";
-import { stickRadius } from "./elements";
+import { element, stickRadius } from "./elements";
 import type { Occluders } from "./occlusion";
 import type { Neighbors } from "./rails";
 import { hex, svg, type Paint } from "./paint";
@@ -234,9 +234,10 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
   }
   const span = to - from;
   if (span <= 0) return;
-  // Count in model space so foreshortening cannot rephase the pattern.
-  const v = difference(b.point, a.point);
-  const extent = Math.hypot(v.x, v.y, v.z) - a.page.radius / a.page.scale - b.page.radius / b.page.scale;
+  // Count at full growth, before projection and wire endpoint scaling.
+  const v = difference(b.atom.position, a.atom.position);
+  const radiusAtRest = (ball: Ball) => element(ball.atom.element, paint.settings.style, false).radius;
+  const extent = Math.hypot(v.x, v.y, v.z) - radiusAtRest(a) - radiusAtRest(b);
   const count = Math.max(1, Math.min(512, Math.round(extent / (4.8 * rail.radius) + 1e-9)));
   const pitch = span / count;
   blocked.sort((x, y) => x[0] - y[0]);

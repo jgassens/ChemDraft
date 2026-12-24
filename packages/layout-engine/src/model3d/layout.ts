@@ -31,6 +31,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
   const bonds: Model3DBond[] = Array.isArray(input.bonds) ? input.bonds.filter(b => b && b.a !== b.b
     && ["single", "double", "triple", "aromatic", "hydrogen", "ionic", "dative"].includes(b.order)) : [];
   const settings = cleanModel3DSettings(input.settings);
+  const solid = settings.style === "space-filling";
   const camera = projection(input, [...atoms.values()]);
   const m = fraction(input.morph, 1);
   const grown = m < 0.5 ? 4 * m ** 3 : 1 - 0.5 * Math.max(0, (0.9 - m) / 0.4) ** 3;
@@ -47,7 +48,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
     }
     const { color, radius } = element(atom.element, settings.style, view?.dark);
     let position = atom.position;
-    let opacity = hydrogen ? grown : 1;
+    let opacity = hydrogen && !solid ? grown : 1;
     if (hydrogen && parent && atom.parentAtomId !== undefined) {
       const delta = difference(position, parent.position);
       const parentRadius = element(parent.element, settings.style, view?.dark).radius;
@@ -55,7 +56,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
       const exposed = distance * grown + radius - parentRadius;
       if (exposed <= 0) continue;
       if (grown < 1) {
-        opacity *= Math.min(1, exposed / Math.min(radius, distance + radius - parentRadius));
+        if (!solid) opacity *= Math.min(1, exposed / Math.min(radius, distance + radius - parentRadius));
         position = offset(parent.position, delta, grown);
       }
     }
@@ -68,7 +69,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
   const neighbors: Neighbors = new Map();
   const visible = [...balls.values()];
   const sorted = visible.slice().sort((a, b) => a.page.depth - b.page.depth);
-  if (settings.style !== "space-filling") {
+  if (!solid) {
     for (const ball of balls.values()) neighbors.set(ball, []);
     for (const { a, b, order } of bonds) {
       const start = balls.get(a), end = balls.get(b);
@@ -92,14 +93,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
     });
   }
 
-  let capOpacity = 0;
-  if (settings.style === "space-filling" && grown < 1) {
-    for (const ball of visible) {
-      if (ball.opacity < 1) capOpacity = Math.max(capOpacity, ball.opacity);
-    }
-  }
-  const underlay = Math.min(1, 20 * capOpacity, 20 * (1 - grown));
-  const surfaces = settings.style === "space-filling" ? contacts(paint, visible) : undefined;
+  const surfaces = solid ? contacts(paint, visible) : undefined;
   const hidden = new Set<Ball>();
   for (let index = 0; index < visible.length; index++) {
     const ball = visible[index];
@@ -110,7 +104,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
       continue;
     }
     if (settings.style === "stick") drawJoint(paint, key, ball, neighbors);
-    else drawBall(paint, ball, key, contact, underlay);
+    else drawBall(paint, ball, key, contact);
     drawLabel(paint, ball, key + "-label", contact?.depth);
   }
   const projected = (hidden.size ? sorted.filter(ball => !hidden.has(ball)) : sorted).map(ball => ball.page);

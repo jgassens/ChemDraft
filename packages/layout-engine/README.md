@@ -417,7 +417,7 @@ page bounds including strokes and labels, and projected atoms from far to near. 
 The first valid position per ID determines the frame and drawing. Bonds to skipped IDs are
 ignored. Implausible symbols draw as unlabelled unknown atoms. Bonds refer to IDs `a` and `b`.
 Double and triple rails follow the local plane. Their gap closes smoothly at edge-on.
-Aromatic bonds have a dashed inner rail. Dash count follows the 3D length. Hydrogen, dative
+Aromatic bonds have a dashed inner rail. Dash count follows the 3D length at full growth. Hydrogen, dative
 and ionic connections use one dashed line each, without implying a covalent order or direction.
 Space-filling draws the exposed surfaces of van der Waals spheres. Flat outlines trace their
 visible rims and intersection seams. Enclosed spheres and empty surface patches have no hit.
@@ -444,7 +444,9 @@ Use `projection.unproject(pagePoint, atom.depth)` to invert `projection.project(
 The caller mixes the drawing atoms' positions during a morph. Supply an added H at its target
 with `parentAtomId` and the layout grows it from the parent's current position, supplying a
 single bond if omitted. A growing H fully enclosed by its parent is absent from the picture
-and hit data. Hydrogens grow and fade in with cubic easing through `morph = 0.9`.
-Space-filling caps share their seams throughout the fade. Flat outlines appear in the last
+and hit data. Hydrogens grow with cubic easing through `morph = 0.9`. Space-filling spheres
+stay opaque as they emerge. In the other styles hydrogens also fade in. Flat outlines appear in the last
 quarter of the morph. Without `morph` the model is fully drawn. The polar filter keeps H on
 N, O or S, using the parent ID or a single bond. Labels include supplied formal charges.
+Label ink and halo depend on the unfaded element colour and the backdrop, so they stay
+constant as the model turns.

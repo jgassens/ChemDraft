@@ -47,7 +47,6 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
   const definitions: Shape[] = [];
   const contour: Shape[] = [];
   const layers: { depth: number; priority: number; shape: Shape }[] = [];
-  const underlay: { depth: number; shape: Shape }[] = [];
   const prefix = gradientPrefix(idPrefix);
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
 
@@ -105,16 +104,12 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     if (definitions.length) fragments.push(svg("defs", "defs", {}, definitions));
     if (contour.length) fragments.push(svg("rim", "g", { stroke: hex(rim), "stroke-width": line * 2,
       "stroke-linejoin": "round", fill: "none", opacity: alpha }, contour));
-    if (underlay.length) {
-      underlay.sort((a, b) => a.depth - b.depth);
-      for (const layer of underlay) fragments.push(layer.shape);
-    }
     layers.sort((a, b) => a.depth - b.depth || a.priority - b.priority);
     for (const layer of layers) fragments.push(layer.shape);
     return { fragments, bounds };
   }
 
-  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, underlay, finish };
+  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, finish };
 }
 
 export type Paint = ReturnType<typeof createPaint>;

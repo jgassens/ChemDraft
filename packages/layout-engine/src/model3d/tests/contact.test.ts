@@ -109,3 +109,27 @@ it("keeps the parent rim steady as its hydrogen first emerges", () => {
   const a = frame(emergence - 1e-7), b = frame(emergence + 1e-7);
   expect(a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0)).toBeLessThan(1020);
 });
+
+it("keeps methane opaque as the front hydrogen emerges", () => {
+  const atoms = [atom("c", "C", 0, 0, 0), { ...atom("h", "H", 0, 0, 1.09), parentAtomId: "c" }];
+  for (let i = 0; i < 3; i++) {
+    const a = i * 2 * Math.PI / 3, r = 1.09 * Math.sqrt(8) / 3;
+    atoms.push({ ...atom("h" + i, "H", r * Math.cos(a), r * Math.sin(a), -1.09 / 3), parentAtomId: "c" });
+  }
+  for (const look of ["flat", "glossy"] as const) {
+    for (const morph of [0.512, 0.514, 0.516, 0.518, 0.52, 0.522, 0.524, 0.6, 0.75, 0.8, 0.9]) {
+      const layout = layoutModel3D({ ...input, atoms, morph, settings: { style: "space-filling", look } });
+      expect(layout.fragments.every(f => f.attrs.opacity === undefined)).toBe(true);
+      layout.bounds = { x: 64, y: 64, width: 192, height: 192 };
+      // Resolve the overlapping strokes at shared edges before checking every interior pixel.
+      const { pixels } = new Resvg(modelSvg(layout), {
+        font: { loadSystemFonts: false }, fitTo: { mode: "zoom", value: 3 }
+      }).render();
+      let alpha = 255;
+      for (let y = 0; y < 600; y++) for (let x = 0; x < 600; x++) {
+        if ((x - 300) ** 2 + (y - 300) ** 2 < 240 ** 2) alpha = Math.min(alpha, pixels[(600 * y + x) * 4 + 3]);
+      }
+      expect(alpha, look + " at " + morph).toBe(255);
+    }
+  }
+});
