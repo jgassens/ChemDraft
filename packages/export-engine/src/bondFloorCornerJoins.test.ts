@@ -36,9 +36,12 @@ import {
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { DASHED_BOND_MINIMUM_DASHES, atomLabelBondMinimumDrawnLength } from "@chemdraft/layout-engine";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { exportedLabels, exportedLines, lineInkGap, pt, type ExportedLabel, type ExportedLine, type PageGlyphInk } from "./exportedLabelInk.testUtils";
 import { exportDocumentToSvg } from "./svg";
+
+// A file that never pauses for 60 seconds can fail reporting on slow machines.
+afterEach(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
 
 type Point = { x: number; y: number };
 const presets: [string, ChemDraftStylePreset][] = [["default", ChemDraftSyntheticStylePreset], ["acs1996", Acs1996StylePreset]];

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   MAX_JPEG_SEGMENTS, jpegPictureSvg, readKeepableJpeg, serializeDocument, type ChemDraftDocument, type DocumentObject, type GraphicObject,
   type UnknownCompatibilityObject
@@ -15,6 +15,9 @@ import {
   DHT, DQT, EOI, JFIF, SCAN, SOF0, SOS, cdxml, embedded, exif, hexLower, hexUpper, jpeg, jpegOf, png, resultOf, saveOf, segment,
   type FixtureCase, type ReleaseFixture, type ReleaseSaves
 } from "./testSupport/embeddedPictureCases";
+
+// A file that never pauses for 60 seconds can fail reporting on slow machines.
+afterEach(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
 
 // "Release" below is release/1.2.5 before embedded pictures were shown (a64e7dbb): what it made of each
 // case was captured from that build and is checked in (testSupport/embeddedPictureRelease.json).

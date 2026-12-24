@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createEmptyDocument, deserializeDocument, serializeDocument, moleculeToMolfileV3000, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
@@ -14,6 +14,9 @@ import { nativeMoleculeFragmentSelections } from "./documentWindow/selection/nat
 import { selectionInSelectionRect } from "./documentWindow/selection/regionSelection";
 import { applyChargeToolAtNativeAtom, cleanUpNativeMolecules2d, normalizeCommittedDocument } from "./documentWorkflow";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
+
+// A file that never pauses for 60 seconds can fail reporting on slow machines.
+afterEach(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
 
 const engines = { relayout: relayoutMolfile2D, assertIdentity: assertConstrainedLayoutIdentity };
 const ANGLES_REFUSED = "Clean Up Selection refused: standard bond angles cannot be reached while keeping the unselected " +

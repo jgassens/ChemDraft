@@ -54,6 +54,9 @@ import { nativeMoleculeFragmentSelections } from "./documentWindow/selection/nat
 import { selectionInSelectionRect } from "./documentWindow/selection/regionSelection";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
+// Let Vitest process task updates during the long sample and judgment.
+const yieldToEventLoop = () => new Promise<void>(resolve => setImmediate(resolve));
+
 const SEED = 4242;
 const SLOTS_PER_GROUP = 80;
 const BOND = 22;
@@ -232,6 +235,7 @@ async function reversedMesoPair(): Promise<Slot> {
 async function makeSample(): Promise<(Slot | undefined)[]> {
   const random = seeded(SEED), slots: (Slot | undefined)[] = [];
   for (const smiles of MOLECULES) for (const source of SOURCES) {
+    await yieldToEventLoop();
     const pasted = await laidOut(smiles, source), pairs = bondPairs(pasted), rings = smallestRings(pairs, pasted.atoms.length);
     const ringBonds = pairs.map(([a, b]) => rings.some(ring => ring.includes(a) && ring.includes(b)));
     for (let n = 0; n < SLOTS_PER_GROUP; n++) {
@@ -332,16 +336,18 @@ interface Baseline { madeWith: string; seed: number; slotsPerGroup: number; mole
 const verdictOf = (outcome: Outcome): Verdict => outcome.refused ? "x" : outcome.skeleton >= RIGHT_PX ? "m" : outcome.strokes < RIGHT_PX ? "r" : "s";
 
 /** The record of the code in place. A slot is undecided where the nudge changes the selection or the verdict. */
-function record(sample: readonly (Slot | undefined)[]): Baseline {
+async function record(sample: readonly (Slot | undefined)[]): Promise<Baseline> {
   const strayed: number[] = [];
-  const verdicts = sample.map(slot => {
-    if (!slot) return "-";
+  const verdicts: Verdict[] = [];
+  for (const [k, slot] of sample.entries()) {
+    if (k % 50 === 0) await yieldToEventLoop();
+    if (!slot) { verdicts.push("-"); continue; }
     const outcome = outcomeOf(slot), nudgedOne = nudgedSlot(slot);
-    if (!nudgedOne || verdictOf(outcomeOf(nudgedOne)) !== verdictOf(outcome)) return "?";
+    if (!nudgedOne || verdictOf(outcomeOf(nudgedOne)) !== verdictOf(outcome)) { verdicts.push("?"); continue; }
     if (!outcome.refused) strayed.push(Math.round(outcome.strayed * 100));
-    return verdictOf(outcome);
-  }).join("");
-  return { madeWith: RECORD_COMMIT!, seed: SEED, slotsPerGroup: SLOTS_PER_GROUP, molecules: MOLECULES.length, verdicts, strayed };
+    verdicts.push(verdictOf(outcome));
+  }
+  return { madeWith: RECORD_COMMIT!, seed: SEED, slotsPerGroup: SLOTS_PER_GROUP, molecules: MOLECULES.length, verdicts: verdicts.join(""), strayed };
 }
 
 // ---- the rules ---------------------------------------------------------------------------------------------
@@ -367,15 +373,16 @@ interface Finding { slot: Slot; outcome: Outcome; before: number | undefined }
 
 /** Compare the code in place with the record. A rule counts a selection only if it is still broken after the nudge,
  * so that a close call never depends on the last digits of sin and cos. */
-function judge(sample: readonly (Slot | undefined)[], baseline: Baseline) {
+async function judge(sample: readonly (Slot | undefined)[], baseline: Baseline) {
   expect(baseline.verdicts.length, "The sample changed: record the baseline again (see the top of this file).").toBe(sample.length);
   const findings: Record<Rule, Finding[]> = { lost: [], refused: [], farther: [], damaged: [], wrong: [], strokes: [] };
   const counts = { decided: 0, rightBefore: 0, acceptedBefore: 0 };
   let nextDistance = 0;
-  sample.forEach((slot, k) => {
+  for (const [k, slot] of sample.entries()) {
+    if (k % 50 === 0) await yieldToEventLoop();
     const verdict = baseline.verdicts[k] as Verdict;
     expect(slot === undefined, `Slot ${k} changed: record the baseline again.`).toBe(verdict === "-");
-    if (!slot || verdict === "?") return;
+    if (!slot || verdict === "?") continue;
     const before = verdict === "x" ? undefined : baseline.strayed[nextDistance++]! / 100, outcome = outcomeOf(slot);
     counts.decided++;
     if (verdict === "r" || verdict === "s") counts.rightBefore++;
@@ -387,7 +394,7 @@ function judge(sample: readonly (Slot | undefined)[], baseline: Baseline) {
       again ??= nudgedOne && outcomeOf(nudgedOne);
       if (again && RULES[rule](verdict, before, again)) findings[rule].push({ slot, outcome, before });
     }
-  });
+  }
   return { findings, counts };
 }
 
@@ -404,10 +411,10 @@ describe("Clean Up Selection is never worse than before in ordinary use", () => 
   beforeAll(async () => {
     const sample = await makeSample();
     if (RECORD_COMMIT) {
-      writeFileSync(BASELINE_FILE, JSON.stringify(record(sample)) + "\n");
+      writeFileSync(BASELINE_FILE, JSON.stringify(await record(sample)) + "\n");
       return;
     }
-    const judged = judge(sample, JSON.parse(readFileSync(BASELINE_FILE, "utf8")) as Baseline);
+    const judged = await judge(sample, JSON.parse(readFileSync(BASELINE_FILE, "utf8")) as Baseline);
     findings = judged.findings;
     if (process.env.CLEANUP_NEVER_WORSE_REPORT) {
       const { counts } = judged, found = (rule: Rule) => findings[rule].length;
