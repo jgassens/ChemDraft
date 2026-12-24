@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -24,7 +25,7 @@
 
 namespace {
 
-constexpr int kProtocolVersion = 2;
+constexpr int kProtocolVersion = 3;
 
 // The engine identity emitCommit and buildInfo report.
 constexpr const char kEngineName[] = "avogadro3d-wasm";
@@ -47,6 +48,9 @@ struct MolfileGeometry {
   std::vector<Coordinate> coordinates;
   std::vector<Bond> bonds;
   std::vector<int> formalCharges;
+  // Mass numbers from "M  ISO", 0 where none is given. The force field does not read them; they tell
+  // ligands apart (HeldShape).
+  std::vector<int> isotopes;
 };
 
 struct ForceFieldReport {
@@ -253,6 +257,23 @@ double jsonDoubleValue(const std::string& json, const std::string& key, double f
   return parsedEnd == raw.c_str() ? fallback : value;
 }
 
+// True when `key` is given the literal value true. A string or an object key of the same text (an atom
+// id) is passed over: no `true` follows it.
+bool jsonTrueValue(const std::string& json, const std::string& key) {
+  const std::string needle = "\"" + key + "\"";
+  for (std::size_t at = json.find(needle); at != std::string::npos; at = json.find(needle, at + 1)) {
+    std::size_t next = json.find_first_not_of(" \t", at + needle.size());
+    if (next == std::string::npos || json[next] != ':') {
+      continue;
+    }
+    next = json.find_first_not_of(" \t", next + 1);
+    if (next != std::string::npos && json.compare(next, 4, "true") == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string jsonObjectValue(const std::string& json, const std::string& key) {
   const std::string needle = "\"" + key + "\"";
   const std::size_t keyPos = json.find(needle);
@@ -339,10 +360,15 @@ std::string responsePrefix(const std::string& id, const std::string& session) {
   return prefix;
 }
 
-std::string coordinateJson(const Coordinate& coordinate) {
+// Four decimals, or with `exact` enough digits that parsing gives back the same doubles.
+std::string coordinateJson(const Coordinate& coordinate, bool exact) {
   std::ostringstream out;
-  out << std::fixed << std::setprecision(4)
-      << "{\"x\":" << coordinate.x
+  if (exact) {
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+  } else {
+    out << std::fixed << std::setprecision(4);
+  }
+  out << "{\"x\":" << coordinate.x
       << ",\"y\":" << coordinate.y
       << ",\"z\":" << coordinate.z << "}";
   return out.str();
@@ -350,14 +376,15 @@ std::string coordinateJson(const Coordinate& coordinate) {
 
 std::string coordinatesByAtomJson(
     const std::vector<std::string>& atomIds,
-    const std::vector<Coordinate>& coordinates) {
+    const std::vector<Coordinate>& coordinates,
+    bool exact) {
   std::ostringstream out;
   out << "{";
   for (std::size_t index = 0; index < atomIds.size() && index < coordinates.size(); ++index) {
     if (index > 0) {
       out << ",";
     }
-    out << "\"" << jsonEscape(atomIds[index]) << "\":" << coordinateJson(coordinates[index]);
+    out << "\"" << jsonEscape(atomIds[index]) << "\":" << coordinateJson(coordinates[index], exact);
   }
   out << "}";
   return out.str();
@@ -472,6 +499,7 @@ MolfileGeometry parseMolfileGeometry(
     return geometry;
   }
   geometry.formalCharges.resize(static_cast<std::size_t>(atomCount), 0);
+  geometry.isotopes.resize(static_cast<std::size_t>(atomCount), 0);
 
   const std::size_t atomLineStart = countsIndex + 1;
   for (int atomIndex = 0; atomIndex < atomCount && atomLineStart + atomIndex < lines.size(); ++atomIndex) {
@@ -505,10 +533,11 @@ MolfileGeometry parseMolfileGeometry(
     if (line.rfind("M  END", 0) == 0) {
       break;
     }
-    if (line.rfind("M  CHG", 0) != 0) {
+    const bool isotopeLine = line.rfind("M  ISO", 0) == 0;
+    if (line.rfind("M  CHG", 0) != 0 && !isotopeLine) {
       continue;
     }
-    if (!chgLineSeen) {
+    if (!isotopeLine && !chgLineSeen) {
       std::fill(geometry.formalCharges.begin(), geometry.formalCharges.end(), 0);
       chgLineSeen = true;
     }
@@ -517,11 +546,11 @@ MolfileGeometry parseMolfileGeometry(
     fields >> pairCount;
     for (int pairIndex = 0; pairIndex < pairCount; ++pairIndex) {
       int atomNumber = 0;
-      int charge = 0;
-      fields >> atomNumber >> charge;
+      int value = 0;
+      fields >> atomNumber >> value;
       const int atomIndex = atomNumber - 1;
       if (atomIndex >= 0 && atomIndex < atomCount) {
-        geometry.formalCharges[static_cast<std::size_t>(atomIndex)] = charge;
+        (isotopeLine ? geometry.isotopes : geometry.formalCharges)[static_cast<std::size_t>(atomIndex)] = value;
       }
     }
   }
@@ -530,6 +559,7 @@ MolfileGeometry parseMolfileGeometry(
     geometry.coordinates.resize(atomIds.size());
     geometry.elements.resize(atomIds.size());
     geometry.formalCharges.resize(atomIds.size());
+    geometry.isotopes.resize(atomIds.size());
   }
   return geometry;
 }
@@ -552,7 +582,8 @@ void emitReadyEvent(
     const std::string& id,
     const std::string& session,
     const std::vector<std::string>& atomIds,
-    const std::vector<Coordinate>& coordinates) {
+    const std::vector<Coordinate>& coordinates,
+    bool exact) {
   out << "{\"protocolVersion\":" << kProtocolVersion
             << ",\"requestId\":\"" << id << ".event\",\"sessionId\":\"" << session
             << "\",\"type\":\"event\",\"eventType\":\"ready\","
@@ -560,7 +591,7 @@ void emitReadyEvent(
             << "\"worldSpaceDrag\":true,\"frontendRendering\":true,"
             << "\"autoOptimize\":true,\"forceField\":\"UFF\"},"
             << "\"coordinateRevision\":0,"
-            << "\"coords3dByAtomId\":" << coordinatesByAtomJson(atomIds, coordinates) << "}"
+            << "\"coords3dByAtomId\":" << coordinatesByAtomJson(atomIds, coordinates, exact) << "}"
             << std::endl;
 }
 
@@ -589,13 +620,14 @@ void emitCoordinatesChanged(
     unsigned int coordinateRevision,
     const std::vector<std::string>& atomIds,
     const std::vector<Coordinate>& coordinates,
-    const std::string& reason) {
+    const std::string& reason,
+    bool exact = false) {
   out << "{\"protocolVersion\":" << kProtocolVersion << ",\"requestId\":\"" << id
             << ".event\",\"sessionId\":\"" << session
             << "\",\"type\":\"event\",\"eventType\":\"coordinatesChanged\","
             << "\"coordinateRevision\":" << coordinateRevision
             << ",\"reason\":\"" << jsonEscape(reason) << "\""
-            << ",\"coords3dByAtomId\":" << coordinatesByAtomJson(atomIds, coordinates) << "}" << std::endl;
+            << ",\"coords3dByAtomId\":" << coordinatesByAtomJson(atomIds, coordinates, exact) << "}" << std::endl;
 }
 
 void emitCommit(
@@ -607,10 +639,11 @@ void emitCommit(
     const std::string& bondSignature,
     const std::vector<std::string>& atomIds,
     const std::vector<Coordinate>& coordinates,
-    const ForceFieldReport& report) {
+    const ForceFieldReport& report,
+    bool exact) {
   out << responsePrefix(id, session)
             << ",\"ok\":true,\"result\":{\"sessionId\":\"" << session
-            << "\",\"coords3dByAtomId\":" << coordinatesByAtomJson(atomIds, coordinates) << ","
+            << "\",\"coords3dByAtomId\":" << coordinatesByAtomJson(atomIds, coordinates, exact) << ","
             << "\"coordinateRevision\":" << coordinateRevision
             << ",\"graphSignature\":\"" << jsonEscape(graphSignature)
             << "\",\"bondSignature\":\"" << jsonEscape(bondSignature)
@@ -685,6 +718,69 @@ void addDeterministicDepthJitter(std::vector<Coordinate>& coordinates) {
   }
 }
 
+// How far from one plane every atom may lie for a shape to count as flat, and how far leavePlane moves
+// an atom out of it at most.
+constexpr double kFlatToleranceAngstroms = 0.01;
+constexpr double kLeavePlaneAngstroms = 0.03;
+
+// The normal of the plane every atom lies in, or zero when the shape is not flat (or has under three
+// atoms, whose forces lie along their bond in any case).
+Eigen::Vector3d flatShapeNormal(const std::vector<Coordinate>& coordinates) {
+  const auto at = [&](std::size_t index) {
+    return Eigen::Vector3d(coordinates[index].x, coordinates[index].y, coordinates[index].z);
+  };
+  if (coordinates.size() < 3) {
+    return Eigen::Vector3d::Zero();
+  }
+  // The plane: the first atom, the one furthest from it, and the one furthest from the line through both.
+  const Eigen::Vector3d origin = at(0);
+  Eigen::Vector3d along = Eigen::Vector3d::Zero();
+  for (std::size_t index = 1; index < coordinates.size(); ++index) {
+    if ((at(index) - origin).norm() > along.norm()) {
+      along = at(index) - origin;
+    }
+  }
+  if (!(along.norm() > kFlatToleranceAngstroms)) {
+    return Eigen::Vector3d::Zero();
+  }
+  along.normalize();
+  Eigen::Vector3d normal = Eigen::Vector3d::Zero();
+  for (std::size_t index = 1; index < coordinates.size(); ++index) {
+    const Eigen::Vector3d candidate = along.cross(at(index) - origin);
+    if (candidate.norm() > normal.norm()) {
+      normal = candidate;
+    }
+  }
+  if (!(normal.norm() > kFlatToleranceAngstroms)) {
+    // Every atom on one line: any direction across it leaves it.
+    normal = along.cross(std::fabs(along.x()) < 0.9 ? Eigen::Vector3d::UnitX() : Eigen::Vector3d::UnitY());
+  }
+  normal.normalize();
+  for (std::size_t index = 0; index < coordinates.size(); ++index) {
+    if (!(std::fabs((at(index) - origin).dot(normal)) <= kFlatToleranceAngstroms)) {
+      return Eigen::Vector3d::Zero();
+    }
+  }
+  return normal;
+}
+
+// Moves each free atom of a flat shape a little along `normal`, by a fixed pattern over the atom order.
+// In a flat shape every force lies in the plane, so without this no optimization can leave it.
+void leavePlane(
+    std::vector<Coordinate>& coordinates,
+    const std::vector<bool>& mobileAtoms,
+    const Eigen::Vector3d& normal) {
+  for (std::size_t index = 0; index < coordinates.size(); ++index) {
+    if (index < mobileAtoms.size() && !mobileAtoms[index]) {
+      continue;
+    }
+    const double offset = (static_cast<int>(index % 7) - 3) * (kLeavePlaneAngstroms / 3.0);
+    coordinates[index].x += normal.x() * offset;
+    coordinates[index].y += normal.y() * offset;
+    coordinates[index].z += normal.z() * offset;
+  }
+}
+
 Coordinate centroidForIndices(
     const std::vector<Coordinate>& coordinates,
     const std::vector<int>& indices) {
@@ -705,11 +801,17 @@ Coordinate centroidForIndices(
   return centroid;
 }
 
+// riders (null, the default, for none) are atoms that go with the dragged one: like it, they are left
+// out of the fit and stay where they are.
 void removeOptimizerRigidBodyDrift(
     const std::vector<Coordinate>& reference,
     std::vector<Coordinate>& coordinates,
     int draggedIndex,
-    const Coordinate* draggedTarget) {
+    const Coordinate* draggedTarget,
+    const std::vector<int>* riders = nullptr) {
+  const auto rides = [&](int index) {
+    return riders != nullptr && std::find(riders->begin(), riders->end(), index) != riders->end();
+  };
   if (reference.size() != coordinates.size() || coordinates.size() < 2) {
     if (draggedTarget != nullptr && draggedIndex >= 0 && static_cast<std::size_t>(draggedIndex) < coordinates.size()) {
       coordinates[static_cast<std::size_t>(draggedIndex)] = *draggedTarget;
@@ -720,7 +822,7 @@ void removeOptimizerRigidBodyDrift(
   std::vector<int> fitIndices;
   fitIndices.reserve(coordinates.size());
   for (std::size_t index = 0; index < coordinates.size(); ++index) {
-    if (static_cast<int>(index) != draggedIndex) {
+    if (static_cast<int>(index) != draggedIndex && !rides(static_cast<int>(index))) {
       fitIndices.push_back(static_cast<int>(index));
     }
   }
@@ -733,6 +835,12 @@ void removeOptimizerRigidBodyDrift(
 
   const Coordinate currCentroid = centroidForIndices(coordinates, fitIndices);
   const Coordinate refCentroid = centroidForIndices(reference, fitIndices);
+  std::vector<Coordinate> riderPlaces;
+  if (riders != nullptr) {
+    for (const int rider : *riders) {
+      riderPlaces.push_back(coordinates[static_cast<std::size_t>(rider)]);
+    }
+  }
 
   if (fitIndices.size() >= 3) {
     Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
@@ -782,6 +890,9 @@ void removeOptimizerRigidBodyDrift(
     }
   }
 
+  for (std::size_t index = 0; index < riderPlaces.size(); ++index) {
+    coordinates[static_cast<std::size_t>((*riders)[index])] = riderPlaces[index];
+  }
   if (draggedTarget != nullptr && draggedIndex >= 0 && static_cast<std::size_t>(draggedIndex) < coordinates.size()) {
     coordinates[static_cast<std::size_t>(draggedIndex)] = *draggedTarget;
   }
@@ -820,6 +931,73 @@ std::vector<int> graphDistances(
     }
   }
   return distances;
+}
+
+// Atoms reachable from `start` over `bonds` without ever traversing the (bondA,bondB) edge.
+// Used for ring detection (does the far axis atom come back?), for side selection, and for a ligand's
+// branch (HeldShape).
+std::vector<int> reachableExcludingBond(
+    std::size_t atomCount,
+    const std::vector<Bond>& bonds,
+    int start,
+    int bondA,
+    int bondB) {
+  std::vector<int> result;
+  if (start < 0 || static_cast<std::size_t>(start) >= atomCount) {
+    return result;
+  }
+  std::vector<char> seen(atomCount, 0);
+  std::vector<int> stack;
+  seen[static_cast<std::size_t>(start)] = 1;
+  stack.push_back(start);
+  while (!stack.empty()) {
+    const int current = stack.back();
+    stack.pop_back();
+    result.push_back(current);
+    for (const Bond& bond : bonds) {
+      if ((bond.from == bondA && bond.to == bondB) || (bond.from == bondB && bond.to == bondA)) {
+        continue; // never cross the bond being cut
+      }
+      int next = -1;
+      if (bond.from == current) {
+        next = bond.to;
+      } else if (bond.to == current) {
+        next = bond.from;
+      } else {
+        continue;
+      }
+      if (next < 0 || static_cast<std::size_t>(next) >= atomCount || seen[static_cast<std::size_t>(next)]) {
+        continue;
+      }
+      seen[static_cast<std::size_t>(next)] = 1;
+      stack.push_back(next);
+    }
+  }
+  return result;
+}
+
+// The atoms bonded to `atom` and to nothing else.
+std::vector<int> terminalLigands(std::size_t atomCount, const std::vector<Bond>& bonds, int atom) {
+  std::vector<int> degree(atomCount, 0);
+  std::vector<int> ligands;
+  for (const Bond& bond : bonds) {
+    if (bond.from < 0 || bond.to < 0 ||
+        static_cast<std::size_t>(bond.from) >= atomCount || static_cast<std::size_t>(bond.to) >= atomCount) {
+      continue;
+    }
+    ++degree[static_cast<std::size_t>(bond.from)];
+    ++degree[static_cast<std::size_t>(bond.to)];
+    if (bond.from == atom || bond.to == atom) {
+      ligands.push_back(bond.from == atom ? bond.to : bond.from);
+    }
+  }
+  ligands.erase(
+      std::remove_if(
+          ligands.begin(),
+          ligands.end(),
+          [&](int ligand) { return degree[static_cast<std::size_t>(ligand)] != 1; }),
+      ligands.end());
+  return ligands;
 }
 
 double graphInfluence(int graphDistance, std::size_t index, int draggedIndex) {
@@ -1134,7 +1312,8 @@ constexpr double kRecoveryContactFloorAngstroms = 2.3;
 //    the step starts, 0.41-1.49 A after it; the original guard accepts such frames).
 // The cost: a step let through by a recovery chance is not checked for a hydrogen coming down onto an
 // atom it is not bonded to; only the hydrogen's own bond is checked, by the recovery's bond floor and
-// by the guard's bond checks.
+// by the guard's bond checks. A session that keeps its seed checks the settled shape for it
+// (HeldShape::contactBreak).
 // It fails closed: shapes of different sizes, or a shape before the pull that cannot be measured
 // (PrePullShape::usable), count as a fold, and so does a distance that is not a number, so a step is
 // never let through on data that cannot be measured. One pass over the pairs, O(n^2), reading each
@@ -1396,6 +1575,351 @@ bool geometryChangeIsUnsafe(
   return false;
 }
 
+// The handedness of an atom in a shape: whether each three of its ligands, seen from the atom, turn the
+// same way as in the shape it is held to. The four faces of an ordinary tetrahedral atom, signed as
+// below, have one sign; an inverted one has the other; an atom outside the tetrahedron of its ligands
+// has both.
+struct HeldCenter {
+  std::size_t atom;
+  std::vector<std::size_t> ligands;  // four, or three (the fourth a lone pair or an undrawn hydrogen)
+  double sign;
+};
+
+// A double bond, one ligand of each end, and the sign of the cosine of the dihedral between them:
+// positive when the two are on the same side. A bond is held by one of these for each such pair, so no
+// ligand can cross over while another stays.
+struct HeldDoubleBond {
+  std::size_t from;
+  std::size_t to;
+  std::size_t fromLigand;
+  std::size_t toLigand;
+  double sign;
+};
+
+// Two atoms that share no bond, at least one a hydrogen, and the closest they may end.
+struct HeldContact {
+  std::size_t first;
+  std::size_t second;
+  double floor;
+};
+
+// The least volume the unit vectors to three ligands must span to count as handed: the threshold of the
+// app's own stereo check (minSignedVolume in apps/desktop/src/interaction/spin3dStereo.ts).
+constexpr double kHeldMinFaceVolume = 0.06;
+// The least a double bond's dihedral cosine and its ligands' sines may be before the side is unclear.
+constexpr double kHeldMinDihedralCosine = 0.2;
+constexpr double kHeldMinLigandSine = 0.1;
+// Two atoms that share no bond, one a hydrogen, may end no closer than this, or than 0.9 of their
+// distance in the held shape when that is less. Two hydrogens on one carbon are about 1.8 A apart. A pair
+// the held shape has closer than kHeldContactLeastAngstroms is not held: about one raw RDKit embedding in
+// a thousand puts two hydrogens on each other, and the optimizer has to be let part them.
+constexpr double kHeldContactFloorAngstroms = 1.5;
+constexpr double kHeldContactFloorOfSeed = 0.9;
+constexpr double kHeldContactLeastAngstroms = 1.0;
+
+// What no step may change about a shape: its stereocenters' handedness and the side each double bond
+// holds its ligands on, both read from the shape's own coordinates, and hydrogens kept off the atoms
+// they are not bonded to. A center or double bond the shape does not show clearly is not held, and
+// neither is a center whose inversion changes nothing: one with two alike ligands that carry no stereo of
+// their own. Of a flat shape only the double bonds are held: its centers have no handedness, and its
+// hydrogens lie where a drawing had room for them.
+class HeldShape {
+public:
+  HeldShape() = default;
+
+  HeldShape(
+      const std::vector<std::string>& elements,
+      const std::vector<int>& formalCharges,
+      const std::vector<int>& isotopes,
+      const std::vector<Bond>& bonds,
+      const std::vector<Coordinate>& shape) {
+    const bool flat = !flatShapeNormal(shape).isZero();
+    const std::size_t atomCount = shape.size();
+    if (elements.size() < atomCount || !allCoordinatesFinite(shape)) {
+      return;
+    }
+    std::vector<std::vector<Ligand>> ligands(atomCount);
+    for (const Bond& bond : bonds) {
+      if (bond.from < 0 || bond.to < 0 || bond.from == bond.to ||
+          static_cast<std::size_t>(bond.from) >= atomCount ||
+          static_cast<std::size_t>(bond.to) >= atomCount) {
+        continue;
+      }
+      ligands[static_cast<std::size_t>(bond.from)].push_back({static_cast<std::size_t>(bond.to), bond.order});
+      ligands[static_cast<std::size_t>(bond.to)].push_back({static_cast<std::size_t>(bond.from), bond.order});
+    }
+    const std::vector<int> classes = atomClasses(elements, formalCharges, isotopes, ligands);
+    std::vector<bool> canBeCenter(atomCount, false);
+    for (std::size_t atom = 0; atom < atomCount; ++atom) {
+      canBeCenter[atom] = hasCenterLigands(elements[atom], ligands[atom]) &&
+          !hasAlikeTerminalLigands(ligands[atom], ligands, classes);
+    }
+
+    for (std::size_t atom = 0; atom < atomCount; ++atom) {
+      if (!canBeCenter[atom] || inversionChangesNothing(atom, bonds, ligands, classes, canBeCenter)) {
+        continue;
+      }
+      HeldCenter center{atom, {}, 1.0};
+      for (const Ligand& ligand : ligands[atom]) {
+        center.ligands.push_back(ligand.atom);
+      }
+      const Faces faces = facesOf(center, shape);
+      if (faces.least > kHeldMinFaceVolume) {
+        centers_.push_back(center);
+      } else if (faces.most < -kHeldMinFaceVolume) {
+        center.sign = -1.0;
+        centers_.push_back(center);
+      }
+    }
+
+    for (const Bond& bond : bonds) {
+      if (bond.order != 2 || bond.from < 0 || bond.to < 0 ||
+          static_cast<std::size_t>(bond.from) >= atomCount ||
+          static_cast<std::size_t>(bond.to) >= atomCount) {
+        continue;
+      }
+      const std::size_t from = static_cast<std::size_t>(bond.from);
+      const std::size_t to = static_cast<std::size_t>(bond.to);
+      if (ligands[from].size() < 2 || ligands[to].size() < 2 ||
+          hasAlikeTerminalLigands(ligands[from], ligands, classes) ||
+          hasAlikeTerminalLigands(ligands[to], ligands, classes)) {
+        continue;
+      }
+      for (const Ligand& fromLigand : ligands[from]) {
+        for (const Ligand& toLigand : ligands[to]) {
+          if (fromLigand.atom == to || toLigand.atom == from) {
+            continue;
+          }
+          HeldDoubleBond held{from, to, fromLigand.atom, toLigand.atom, 1.0};
+          const double cosine = dihedralCosine(held, shape);
+          if (std::fabs(cosine) >= kHeldMinDihedralCosine) {
+            held.sign = cosine > 0.0 ? 1.0 : -1.0;
+            doubleBonds_.push_back(held);
+          }
+        }
+      }
+    }
+
+    if (flat) {
+      return;
+    }
+    std::vector<bool> bonded(atomCount, false);
+    for (std::size_t first = 0; first < atomCount; ++first) {
+      for (const Ligand& ligand : ligands[first]) {
+        bonded[ligand.atom] = true;
+      }
+      for (std::size_t second = first + 1; second < atomCount; ++second) {
+        if (bonded[second] || (!isHydrogenElement(elements[first]) && !isHydrogenElement(elements[second]))) {
+          continue;
+        }
+        const double distance = coordinateDistance(shape[first], shape[second]);
+        if (distance >= kHeldContactLeastAngstroms) {
+          contacts_.push_back(
+              {first, second, std::min(kHeldContactFloorAngstroms, kHeldContactFloorOfSeed * distance)});
+        }
+      }
+      for (const Ligand& ligand : ligands[first]) {
+        bonded[ligand.atom] = false;
+      }
+    }
+  }
+
+  // Why `after` breaks the held stereo, or an empty string when it keeps it.
+  std::string stereoBreak(const std::vector<Coordinate>& after) const {
+    for (const HeldCenter& center : centers_) {
+      const Faces faces = facesOf(center, after);
+      if (!((center.sign > 0.0 ? faces.least : -faces.most) > kHeldMinFaceVolume)) {
+        return "Rejected UFF step because it would invert or flatten a stereocenter.";
+      }
+    }
+    for (const HeldDoubleBond& bond : doubleBonds_) {
+      if (!(dihedralCosine(bond, after) * bond.sign > kHeldMinDihedralCosine)) {
+        return "Rejected UFF step because it would twist a double bond toward its other side.";
+      }
+    }
+    return "";
+  }
+
+  // Why `after` leaves a hydrogen on an atom it is not bonded to, or an empty string. A pair that
+  // `before` already had under its floor may stay there while the step moves it apart.
+  std::string contactBreak(const std::vector<Coordinate>& before, const std::vector<Coordinate>& after) const {
+    for (const HeldContact& contact : contacts_) {
+      const double distance = coordinateDistance(after[contact.first], after[contact.second]);
+      if (!(distance >= contact.floor) &&
+          !(distance >= coordinateDistance(before[contact.first], before[contact.second]))) {
+        return "Rejected UFF step because it left a hydrogen on another atom.";
+      }
+    }
+    return "";
+  }
+
+private:
+  struct Ligand {
+    std::size_t atom;
+    int order;
+  };
+  struct Faces {
+    double least;
+    double most;
+  };
+
+  // A number per atom, equal for two atoms whose surroundings are alike as drawn (elements, charges,
+  // isotopes and bond orders outward), found by refining each atom's class by its ligands' classes.
+  static std::vector<int> atomClasses(
+      const std::vector<std::string>& elements,
+      const std::vector<int>& formalCharges,
+      const std::vector<int>& isotopes,
+      const std::vector<std::vector<Ligand>>& ligands) {
+    const std::size_t atomCount = ligands.size();
+    std::map<std::string, int> firstClasses;
+    std::vector<int> classes(atomCount, 0);
+    for (std::size_t atom = 0; atom < atomCount; ++atom) {
+      const int charge = atom < formalCharges.size() ? formalCharges[atom] : 0;
+      const int isotope = atom < isotopes.size() ? isotopes[atom] : 0;
+      const std::string key = elements[atom] + "|" + std::to_string(charge) + "|" + std::to_string(isotope);
+      classes[atom] = firstClasses.emplace(key, static_cast<int>(firstClasses.size())).first->second;
+    }
+    std::size_t classCount = firstClasses.size();
+    for (std::size_t round = 0; round < atomCount; ++round) {
+      std::map<std::vector<int>, int> refined;
+      std::vector<int> next(atomCount, 0);
+      for (std::size_t atom = 0; atom < atomCount; ++atom) {
+        std::vector<int> key;
+        for (const Ligand& ligand : ligands[atom]) {
+          key.push_back(classes[ligand.atom] * 4 + ligand.order);
+        }
+        std::sort(key.begin(), key.end());
+        key.push_back(classes[atom]);
+        next[atom] = refined.emplace(key, static_cast<int>(refined.size())).first->second;
+      }
+      classes = next;
+      if (refined.size() == classCount) {
+        break;
+      }
+      classCount = refined.size();
+    }
+    return classes;
+  }
+
+  // Four ligands, or three on an atom that keeps its pyramid: a carbon, silicon or germanium with one
+  // hydrogen undrawn, or a sulfur, selenium, tellurium, phosphorus, arsenic or antimony. A
+  // three-coordinate nitrogen or oxygen turns itself inside out, so it is not held.
+  static bool hasCenterLigands(const std::string& element, const std::vector<Ligand>& ligands) {
+    if (ligands.size() == 4) {
+      return true;
+    }
+    if (ligands.size() != 3) {
+      return false;
+    }
+    if (element == "C" || element == "Si" || element == "Ge") {
+      return std::all_of(ligands.begin(), ligands.end(), [](const Ligand& ligand) { return ligand.order == 1; });
+    }
+    return element == "S" || element == "Se" || element == "Te" || element == "P" || element == "As" ||
+        element == "Sb";
+  }
+
+  static bool hasAlikeTerminalLigands(
+      const std::vector<Ligand>& own,
+      const std::vector<std::vector<Ligand>>& ligands,
+      const std::vector<int>& classes) {
+    for (std::size_t i = 0; i < own.size(); ++i) {
+      for (std::size_t j = i + 1; j < own.size(); ++j) {
+        if (ligands[own[i].atom].size() == 1 && ligands[own[j].atom].size() == 1 &&
+            own[i].order == own[j].order && classes[own[i].atom] == classes[own[j].atom]) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // True when two of the atom's ligands are alike, neither leads back to the atom through a ring, and
+  // their branches hold no center or acyclic double bond of their own: exchanging them gives the same
+  // molecule.
+  static bool inversionChangesNothing(
+      std::size_t atom,
+      const std::vector<Bond>& bonds,
+      const std::vector<std::vector<Ligand>>& ligands,
+      const std::vector<int>& classes,
+      const std::vector<bool>& canBeCenter) {
+    const std::vector<Ligand>& own = ligands[atom];
+    for (std::size_t i = 0; i < own.size(); ++i) {
+      for (std::size_t j = i + 1; j < own.size(); ++j) {
+        if (own[i].order == own[j].order && classes[own[i].atom] == classes[own[j].atom] &&
+            isPlainBranch(atom, own[i].atom, bonds, ligands, canBeCenter)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool isPlainBranch(
+      std::size_t atom,
+      std::size_t ligand,
+      const std::vector<Bond>& bonds,
+      const std::vector<std::vector<Ligand>>& ligands,
+      const std::vector<bool>& canBeCenter) {
+    const std::vector<int> branch = reachableExcludingBond(
+        ligands.size(), bonds, static_cast<int>(ligand), static_cast<int>(atom), static_cast<int>(ligand));
+    for (const int index : branch) {
+      const std::size_t member = static_cast<std::size_t>(index);
+      if (member == atom || canBeCenter[member]) {
+        return false;
+      }
+      for (const Ligand& next : ligands[member]) {
+        if (next.order != 2 || ligands[member].size() < 2 || ligands[next.atom].size() < 2) {
+          continue;
+        }
+        const std::vector<int> across = reachableExcludingBond(
+            ligands.size(), bonds, static_cast<int>(next.atom), index, static_cast<int>(next.atom));
+        if (std::find(across.begin(), across.end(), index) == across.end()) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  static Eigen::Vector3d between(const Coordinate& from, const Coordinate& to) {
+    return {to.x - from.x, to.y - from.y, to.z - from.z};
+  }
+
+  static Faces facesOf(const HeldCenter& center, const std::vector<Coordinate>& shape) {
+    Eigen::Vector3d rays[4];
+    for (std::size_t index = 0; index < center.ligands.size(); ++index) {
+      rays[index] = between(shape[center.atom], shape[center.ligands[index]]).normalized();
+    }
+    const double first = rays[0].cross(rays[1]).dot(rays[2]);
+    if (center.ligands.size() < 4) {
+      return {first, first};
+    }
+    const double faces[] = {
+        first,
+        -rays[0].cross(rays[1]).dot(rays[3]),
+        rays[0].cross(rays[2]).dot(rays[3]),
+        -rays[1].cross(rays[2]).dot(rays[3])};
+    return {*std::min_element(faces, faces + 4), *std::max_element(faces, faces + 4)};
+  }
+
+  // 0 when a ligand lies along the bond, where the dihedral says nothing.
+  static double dihedralCosine(const HeldDoubleBond& bond, const std::vector<Coordinate>& shape) {
+    const Eigen::Vector3d axis = between(shape[bond.from], shape[bond.to]).normalized();
+    const Eigen::Vector3d first = between(shape[bond.from], shape[bond.fromLigand]).normalized();
+    const Eigen::Vector3d second = between(shape[bond.to], shape[bond.toLigand]).normalized();
+    const Eigen::Vector3d firstOff = first - axis * first.dot(axis);
+    const Eigen::Vector3d secondOff = second - axis * second.dot(axis);
+    if (!(firstOff.norm() > kHeldMinLigandSine) || !(secondOff.norm() > kHeldMinLigandSine)) {
+      return 0.0;
+    }
+    return firstOff.normalized().dot(secondOff.normalized());
+  }
+
+  std::vector<HeldCenter> centers_;
+  std::vector<HeldDoubleBond> doubleBonds_;
+  std::vector<HeldContact> contacts_;
+};
+
 bool hasMobileAtoms(const std::vector<bool>& mobileAtoms) {
   for (const bool mobile : mobileAtoms) {
     if (mobile) {
@@ -1457,6 +1981,7 @@ std::vector<bool> localDragMobileAtoms(
   return mobileAtoms;
 }
 
+// riders (null, the default, for none) are atoms that go with the dragged one, so they do not hold it back.
 void clampDraggedAtomToBondReach(
     std::vector<Coordinate>& coordinates,
     const std::vector<Bond>& bonds,
@@ -1464,7 +1989,8 @@ void clampDraggedAtomToBondReach(
     int draggedIndex,
     std::size_t passes,
     double stretchMultiplier,
-    double minimumMaxLength) {
+    double minimumMaxLength,
+    const std::vector<int>* riders = nullptr) {
   if (draggedIndex < 0 || static_cast<std::size_t>(draggedIndex) >= coordinates.size()) {
     return;
   }
@@ -1479,6 +2005,9 @@ void clampDraggedAtomToBondReach(
 
       const int neighborIndex = bond.from == draggedIndex ? bond.to : bond.from;
       if (neighborIndex < 0 || static_cast<std::size_t>(neighborIndex) >= coordinates.size()) {
+        continue;
+      }
+      if (riders != nullptr && std::find(riders->begin(), riders->end(), neighborIndex) != riders->end()) {
         continue;
       }
 
@@ -1592,6 +2121,42 @@ public:
     return m_lastReport;
   }
 
+  // What the last optimize's optimizer reports: the iterations it ran, whether it can lower the energy
+  // no further, the energy, and the largest force on an atom, where it stopped.
+  std::size_t iterationsRun() const {
+    return m_state.iterationsRun;
+  }
+  bool stalled() const {
+    return m_state.stopReason == Avogadro::Calc::OptimizerStopReason::Stalled;
+  }
+  double energy() const {
+    return m_state.energy;
+  }
+  double largestForce() const {
+    return largestAtomForce(m_state.gradient);
+  }
+
+  // The energy of a shape, moving nothing, and the largest force on an atom (kJ/(mol*Angstrom)) in
+  // `force`. The report's status is "not-run"; one that is not ok says why there is no energy.
+  ForceFieldReport evaluate(
+      const std::vector<std::string>& elements,
+      const std::vector<Bond>& bonds,
+      const std::vector<int>& formalCharges,
+      const std::vector<Coordinate>& coordinates,
+      double& force) {
+    force = std::numeric_limits<double>::quiet_NaN();
+    if (!readyForceField(elements, bonds, formalCharges, coordinates)) {
+      return m_lastReport;
+    }
+    const Eigen::VectorXd positions = positionsOf(coordinates);
+    m_uff->setMask(Eigen::VectorXd::Ones(positions.size()));
+    Eigen::VectorXd gradient(positions.size());
+    const double energy = m_uff->evaluate(positions, &gradient);
+    force = largestAtomForce(gradient);
+    m_lastReport = energyReport("not-run", energy);
+    return m_lastReport;
+  }
+
   ForceFieldReport optimize(
       const std::vector<std::string>& elements,
       const std::vector<Bond>& bonds,
@@ -1600,35 +2165,10 @@ public:
       int frozenAtomIndex,
       std::size_t chunkIterations,
       const std::vector<bool>* mobileAtoms = nullptr) {
-    if (coordinates.size() < 2) {
-      m_lastReport = {
-          true,
-          false,
-          "UFF",
-          "skipped",
-          std::numeric_limits<double>::quiet_NaN(),
-          "UFF requires at least two atoms."};
+    if (!readyForceField(elements, bonds, formalCharges, coordinates)) {
       return m_lastReport;
     }
-
-    // Build the molecule + UFF force field once per session and reuse it. Parameter derivation
-    // (atom types, bonds/angles/torsions) depends only on topology, not geometry, so rebuilding
-    // it on every drag/settle step was pure waste. Reuse the cached field and only refresh the
-    // molecule coordinates, the position vector, and the mobile-atom mask each call.
-    if (!m_forceFieldReady || !m_reuseForceField || m_forceFieldAtomCount != coordinates.size()) {
-      if (!prepareForceField(elements, bonds, formalCharges, coordinates)) {
-        return m_lastReport;
-      }
-    } else {
-      refreshMoleculeCoordinates(coordinates);
-    }
-
-    Eigen::VectorXd positions(static_cast<Eigen::Index>(coordinates.size() * 3));
-    for (std::size_t index = 0; index < coordinates.size(); ++index) {
-      positions[static_cast<Eigen::Index>(index * 3)] = coordinates[index].x;
-      positions[static_cast<Eigen::Index>(index * 3 + 1)] = coordinates[index].y;
-      positions[static_cast<Eigen::Index>(index * 3 + 2)] = coordinates[index].z;
-    }
+    Eigen::VectorXd positions = positionsOf(coordinates);
 
     Eigen::VectorXd mask = Eigen::VectorXd::Ones(positions.size());
     if (mobileAtoms != nullptr && mobileAtoms->size() == coordinates.size()) {
@@ -1678,27 +2218,68 @@ public:
     if (!std::isfinite(energy)) {
       energy = m_uff->evaluate(positions, nullptr);
     }
-    if (std::isfinite(energy) && std::fabs(energy) > 1.0e6) {
-      m_lastReport = {
-          true,
-          true,
-          "UFF",
-          "running",
-          std::numeric_limits<double>::quiet_NaN(),
-          "UFF energy exceeded the display range during constrained local relaxation."};
-      return m_lastReport;
-    }
-    m_lastReport = {
-        true,
-        true,
-        "UFF",
-        std::isfinite(energy) ? "running" : "optimized",
-        energy,
-        ""};
+    m_lastReport = energyReport(std::isfinite(energy) ? "running" : "optimized", energy);
     return m_lastReport;
   }
 
 private:
+  static ForceFieldReport energyReport(const std::string& status, double energy) {
+    if (std::isfinite(energy) && std::fabs(energy) > 1.0e6) {
+      return {
+          true,
+          true,
+          "UFF",
+          status,
+          std::numeric_limits<double>::quiet_NaN(),
+          "UFF energy exceeded the display range during constrained local relaxation."};
+    }
+    return {true, true, "UFF", status, energy, ""};
+  }
+
+  static Eigen::VectorXd positionsOf(const std::vector<Coordinate>& coordinates) {
+    Eigen::VectorXd positions(static_cast<Eigen::Index>(coordinates.size() * 3));
+    for (std::size_t index = 0; index < coordinates.size(); ++index) {
+      positions[static_cast<Eigen::Index>(index * 3)] = coordinates[index].x;
+      positions[static_cast<Eigen::Index>(index * 3 + 1)] = coordinates[index].y;
+      positions[static_cast<Eigen::Index>(index * 3 + 2)] = coordinates[index].z;
+    }
+    return positions;
+  }
+
+  static double largestAtomForce(const Eigen::VectorXd& gradient) {
+    double largest = gradient.size() == 0 ? std::numeric_limits<double>::quiet_NaN() : 0.0;
+    for (Eigen::Index index = 0; index + 3 <= gradient.size(); index += 3) {
+      largest = std::max(largest, gradient.segment<3>(index).norm());
+    }
+    return gradient.allFinite() ? largest : std::numeric_limits<double>::quiet_NaN();
+  }
+
+  // Builds the molecule + UFF force field once per session and reuses it. Parameter derivation
+  // (atom types, bonds/angles/torsions) depends only on topology, not geometry, so a later call only
+  // refreshes the molecule's coordinates. Returns false, with m_lastReport saying why, when there is
+  // no force field for the molecule.
+  bool readyForceField(
+      const std::vector<std::string>& elements,
+      const std::vector<Bond>& bonds,
+      const std::vector<int>& formalCharges,
+      const std::vector<Coordinate>& coordinates) {
+    if (coordinates.size() < 2) {
+      m_lastReport = {
+          true,
+          false,
+          "UFF",
+          "skipped",
+          std::numeric_limits<double>::quiet_NaN(),
+          "UFF requires at least two atoms."};
+      return false;
+    }
+    if (!m_forceFieldReady || !m_reuseForceField || m_forceFieldAtomCount != coordinates.size()) {
+      return prepareForceField(elements, bonds, formalCharges, coordinates);
+    }
+    refreshMoleculeCoordinates(coordinates);
+    return true;
+  }
+
   // Build the reusable molecule + UFF force field for the current topology. Returns false and
   // sets m_lastReport (leaving the cache empty) when an element is unsupported.
   bool prepareForceField(
@@ -1936,48 +2517,6 @@ struct Rotor {
   std::vector<int> movers;
 };
 
-// Atoms reachable from `start` over `bonds` without ever traversing the (bondA,bondB) edge.
-// Used for ring detection (does the far axis atom come back?) and for side selection.
-std::vector<int> reachableExcludingBond(
-    std::size_t atomCount,
-    const std::vector<Bond>& bonds,
-    int start,
-    int bondA,
-    int bondB) {
-  std::vector<int> result;
-  if (start < 0 || static_cast<std::size_t>(start) >= atomCount) {
-    return result;
-  }
-  std::vector<char> seen(atomCount, 0);
-  std::vector<int> stack;
-  seen[static_cast<std::size_t>(start)] = 1;
-  stack.push_back(start);
-  while (!stack.empty()) {
-    const int current = stack.back();
-    stack.pop_back();
-    result.push_back(current);
-    for (const Bond& bond : bonds) {
-      if ((bond.from == bondA && bond.to == bondB) || (bond.from == bondB && bond.to == bondA)) {
-        continue; // never cross the bond being cut
-      }
-      int next = -1;
-      if (bond.from == current) {
-        next = bond.to;
-      } else if (bond.to == current) {
-        next = bond.from;
-      } else {
-        continue;
-      }
-      if (next < 0 || static_cast<std::size_t>(next) >= atomCount || seen[static_cast<std::size_t>(next)]) {
-        continue;
-      }
-      seen[static_cast<std::size_t>(next)] = 1;
-      stack.push_back(next);
-    }
-  }
-  return result;
-}
-
 // Enumerate local rotatable bonds: single, acyclic, non-terminal, whose smaller side is fully
 // inside the mobile shell and no larger than `maxSideAtoms`.
 std::vector<Rotor> rotatableBondsForMobileShell(
@@ -2173,6 +2712,65 @@ ForceFieldReport annealedSettle(
   return bestReport;
 }
 
+// optimizeStep's limits. One request runs at most kOptimizeStepMaxIterations, so it always returns
+// promptly; a run of them ends when the largest force on an atom is under kOptimizeSettledForce
+// (kJ/(mol*Angstrom)), when kOptimizeIdleIterations pass without the energy falling by
+// kOptimizeProgressEnergy (kJ/mol), or after kOptimizeRunMaxIterations.
+constexpr std::size_t kOptimizeStepDefaultIterations = 10;
+constexpr std::size_t kOptimizeStepMaxIterations = 50;
+constexpr std::size_t kOptimizeRunMaxIterations = 10000;
+constexpr std::size_t kOptimizeIdleIterations = 200;
+constexpr double kOptimizeProgressEnergy = 0.001;
+constexpr double kOptimizeSettledForce = 0.1;
+
+// The optimizeStep requests answered since the last run ended. While it is active the optimizer's state
+// belongs to the current coordinates, so nothing else may move an atom without ending it.
+struct OptimizeRun {
+  bool active = false;
+  std::size_t iterations = 0;
+  std::size_t idleIterations = 0;
+  double bestEnergy = std::numeric_limits<double>::infinity();
+};
+
+// What an optimizeStep request answers. stopReason is empty while the run goes on.
+struct OptimizeStepResult {
+  std::size_t iterationsRun = 0;
+  double energy = std::numeric_limits<double>::quiet_NaN();
+  double maxForce = std::numeric_limits<double>::quiet_NaN();
+  double maxAtomMove = 0.0;
+  std::string stopReason;
+  std::string warning;
+};
+
+std::string optimizeStepResultJson(const OptimizeStepResult& result) {
+  std::ostringstream out;
+  out << "{\"iterationsRun\":" << result.iterationsRun;
+  if (std::isfinite(result.energy)) {
+    out << ",\"energy\":" << jsonNumber(result.energy);
+  }
+  if (std::isfinite(result.maxForce)) {
+    out << ",\"maxForce\":" << jsonNumber(result.maxForce);
+  }
+  out << ",\"maxAtomMove\":" << jsonNumber(result.maxAtomMove)
+      << ",\"settled\":" << (result.stopReason.empty() ? "false" : "true");
+  if (!result.stopReason.empty()) {
+    out << ",\"stopReason\":\"" << result.stopReason << "\"";
+  }
+  if (!result.warning.empty()) {
+    out << ",\"warning\":\"" << jsonEscape(result.warning) << "\"";
+  }
+  out << "}";
+  return out.str();
+}
+
+double largestAtomMove(const std::vector<Coordinate>& before, const std::vector<Coordinate>& after) {
+  double largest = 0.0;
+  for (std::size_t index = 0; index < before.size() && index < after.size(); ++index) {
+    largest = std::max(largest, coordinateDistance(before[index], after[index]));
+  }
+  return largest;
+}
+
 // One Interactive 3D session. The stream handle() writes every line the moment it is emitted; the
 // string handle() the module exports returns one request's whole output, and takeDiagnostics()
 // hands over the timing text.
@@ -2215,17 +2813,28 @@ public:
         emitError(out, id, session, "Interactive 3D sidecar supports molfile-v2000 only; molfile-v3000 is not parsed.");
         return;
       }
+      const std::vector<std::string> requestedAtomIds = jsonStringArrayValue(line, "atomIdByMolfileIndex");
+      const MolfileGeometry geometry = parseMolfileGeometry(molfile, requestedAtomIds);
+      const std::vector<Coordinate> initialCoordinates = coords3dByAtomIdValue(line, requestedAtomIds);
+      const bool keepSeedRequested = jsonTrueValue(line, "keepSeed");
+      if (keepSeedRequested && initialCoordinates.empty() &&
+          (!jsonObjectValue(line, "coords3dByAtomId").empty() || requestedAtomIds.empty() ||
+           geometry.coordinates.size() != requestedAtomIds.size() || !allCoordinatesFinite(geometry.coordinates))) {
+        // Any other session makes up the coordinates a seed lacks; this one promises to keep the seed's.
+        emitError(out, id, session, "Interactive 3D cannot keep the seed shape: it lacks finite coordinates for every atom.");
+        return;
+      }
+      keepsSeed = keepSeedRequested;
+      atomIds = requestedAtomIds;
       graphSignature = jsonStringValue(line, "graphSignature");
       bondSignature = jsonStringValue(line, "bondSignature");
-      atomIds = jsonStringArrayValue(line, "atomIdByMolfileIndex");
-      const MolfileGeometry geometry = parseMolfileGeometry(molfile, atomIds);
-      const std::vector<Coordinate> initialCoordinates = coords3dByAtomIdValue(line, atomIds);
       coordinates = initialCoordinates.empty()
           ? (geometry.coordinates.empty() ? defaultCoordinatesForAtoms(atomIds) : geometry.coordinates)
           : initialCoordinates;
       elements = geometry.elements.empty() ? defaultElementsForAtoms(atomIds) : geometry.elements;
       bonds = geometry.bonds;
       formalCharges = geometry.formalCharges;
+      isotopes = geometry.isotopes;
       if (coordinates.size() < atomIds.size()) {
         const std::vector<Coordinate> fallback = defaultCoordinatesForAtoms(atomIds);
         coordinates.insert(coordinates.end(), fallback.begin() + static_cast<long>(coordinates.size()), fallback.end());
@@ -2236,16 +2845,26 @@ public:
       if (formalCharges.size() < atomIds.size()) {
         formalCharges.resize(atomIds.size(), 0);
       }
-      addDeterministicDepthJitter(coordinates);
+      if (!keepsSeed) {
+        addDeterministicDepthJitter(coordinates);
+      }
       restBondLengths = bondLengths(coordinates, bonds);
       dragReferenceCoordinates.clear();
       mechanics.reset();
+      optimizeRun = OptimizeRun{};
+      seedUntouched = keepsSeed;
+      flatSeedNormal = keepsSeed ? flatShapeNormal(coordinates) : Eigen::Vector3d::Zero();
+      seedWasFlat = !flatSeedNormal.isZero();
+      heldShape = keepsSeed ? HeldShape(elements, formalCharges, isotopes, bonds, coordinates) : HeldShape();
       forceField = mechanics.lastReport();
       activeSession = session;
       emitOk(out, id, activeSession, "{\"sessionId\":\"" + activeSession + "\"}");
-      emitReadyEvent(out, id, activeSession, atomIds, coordinates);
-      emitCoordinatesChanged(out, id, activeSession, coordinateRevision, atomIds, coordinates, "embed");
-      if (mechanics.usesAvogadro()) {
+      emitReadyEvent(out, id, activeSession, atomIds, coordinates, seedUntouched);
+      emitCoordinatesChanged(out, id, activeSession, coordinateRevision, atomIds, coordinates, "embed", seedUntouched);
+      if (keepsSeed) {
+        double force = 0.0;
+        forceField = mechanics.evaluate(elements, bonds, formalCharges, coordinates, force);
+      } else if (mechanics.usesAvogadro()) {
         const auto relaxStart = std::chrono::steady_clock::now();
         forceField = mechanics.optimize(elements, bonds, formalCharges, coordinates, -1, 18);
         emitEngine3dTiming(
@@ -2276,6 +2895,7 @@ public:
         emitError(out, id, session, "Unknown dragged atom id.");
         return;
       }
+      endOptimizeRun();
       mechanics.resetOptimizer();
       dragReferenceCoordinates = coordinates;
       emitOk(out, id, session, "{\"draggedAtomId\":\"" + jsonEscape(atomId) + "\"}");
@@ -2297,64 +2917,16 @@ public:
       const std::vector<Coordinate> reference = dragReferenceCoordinates.size() == coordinates.size()
           ? dragReferenceCoordinates
           : coordinates;
-      coordinates[static_cast<std::size_t>(draggedAtomIndex)] = target;
-      clampDraggedAtomToBondReach(
-          coordinates,
-          bonds,
-          restBondLengths,
-          draggedAtomIndex,
-          4,
-          2.05,
-          2.55);
-      const Coordinate constrainedTarget = coordinates[static_cast<std::size_t>(draggedAtomIndex)];
+      const std::vector<Coordinate> lastShape = coordinates;
+      endOptimizeRun();
       ++coordinateRevision;
-      if (mechanics.usesAvogadro()) {
-        // Continuous mode: preserve optimizer state (FIRE momentum) across updates so the
-        // molecule flows viscously around the moving constraint instead of cold-restarting
-        // each frame. Legacy mode cold-resets per update. Either way the geometry guard still
-        // resets the optimizer when it reverts an unsafe step. The shape before the drag is the
-        // pre-pull shape a recovery from the pull is measured against (optimizeWithGeometryGuard).
-        if (!continuousDragEnabled) {
-          mechanics.resetOptimizer();
-        }
-        const PrePullShape prePull(reference, elements, bonds);
-        const std::vector<bool> mobileAtoms = localDragMobileAtoms(
-            coordinates.size(),
-            bonds,
-            draggedAtomIndex,
-            4,
-            false);
-        const auto dragStart = std::chrono::steady_clock::now();
-        forceField = optimizeWithGeometryGuard(
-            mechanics,
-            elements,
-            bonds,
-            formalCharges,
-            coordinates,
-            restBondLengths,
-            draggedAtomIndex,
-            3,
-            mobileAtoms,
-            &prePull);
-        emitEngine3dTiming(
-            diagnostics,
-            timingEnabled,
-            "updateDrag",
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dragStart).count(),
-            coordinates.size());
-        if (!forceField.ok || !allCoordinatesFinite(coordinates)) {
-          coordinates = reference;
-          coordinates[static_cast<std::size_t>(draggedAtomIndex)] = constrainedTarget;
-        } else {
-          removeOptimizerRigidBodyDrift(reference, coordinates, draggedAtomIndex, &constrainedTarget);
-        }
+      if (keepsSeed) {
+        dragWithinHeldStereo(draggedAtomIndex, target, reference, lastShape, diagnostics);
       } else {
-        applyProtocolScoutDrag(coordinates, bonds, draggedAtomIndex, constrainedTarget.x - reference[static_cast<std::size_t>(draggedAtomIndex)].x, constrainedTarget.y - reference[static_cast<std::size_t>(draggedAtomIndex)].y);
-        coordinates[static_cast<std::size_t>(draggedAtomIndex)] = constrainedTarget;
-        forceField = mechanics.lastReport();
+        dragFrame(draggedAtomIndex, target, reference, {}, diagnostics);
       }
       emitOk(out, id, session);
-      emitCoordinatesChanged(out, id, session, coordinateRevision, atomIds, coordinates, "drag");
+      emitCoordinatesChanged(out, id, session, coordinateRevision, atomIds, coordinates, "drag", seedUntouched);
       emitEnergyChanged(out, id, session, forceField);
     } else if (type == "endDrag") {
       const std::string atomId = jsonStringValue(line, "atomId");
@@ -2364,6 +2936,18 @@ public:
         return;
       }
       const int draggedAtomIndex = requestedDragIndex;
+      endOptimizeRun();
+      if (keepsSeed &&
+          (dragReferenceCoordinates.empty() || largestAtomMove(dragReferenceCoordinates, coordinates) == 0.0)) {
+        // Let go where it was taken: nothing was pulled, so nothing moves.
+        ++coordinateRevision;
+        emitOk(out, id, session);
+        emitCoordinatesChanged(
+            out, id, session, coordinateRevision, atomIds, coordinates, "settle", seedUntouched);
+        emitEnergyChanged(out, id, session, forceField);
+        dragReferenceCoordinates.clear();
+        return;
+      }
       clampDraggedAtomToBondReach(
           coordinates,
           bonds,
@@ -2460,13 +3044,39 @@ public:
           }
         }
       }
+      if (keepsSeed) {
+        // Only the settled shape is held to the seed: in the middle of a settle a center can flatten, and
+        // a hydrogen pass close to another atom, and recover. A refused settle left the shape as pulled,
+        // bonds stretched, so it goes back too.
+        std::string broken = forceField.status == "guarded" ? forceField.warning : heldShape.stereoBreak(coordinates);
+        if (broken.empty()) {
+          broken = heldShape.contactBreak(reference, coordinates);
+        }
+        if (broken.empty()) {
+          holdSettledShape();
+        } else {
+          refuseShape(reference, broken);
+        }
+      }
       ++coordinateRevision;
       emitOk(out, id, session);
       emitCoordinatesChanged(out, id, session, coordinateRevision, atomIds, coordinates, "settle");
       emitEnergyChanged(out, id, session, forceField);
       dragReferenceCoordinates.clear();
+    } else if (type == "optimizeStep") {
+      handleOptimizeStep(line, id, session, out, diagnostics);
     } else if (type == "commit") {
-      emitCommit(out, id, session, coordinateRevision, graphSignature, bondSignature, atomIds, coordinates, forceField);
+      emitCommit(
+          out,
+          id,
+          session,
+          coordinateRevision,
+          graphSignature,
+          bondSignature,
+          atomIds,
+          coordinates,
+          forceField,
+          seedUntouched);
     } else if (type == "dispose") {
       emitOk(out, id, session);
       emitEvent(out, id, session, "closed");
@@ -2493,6 +3103,282 @@ public:
   }
 
 private:
+  // One drag frame: puts the pulled atom at `target`, or as near it as its bonds reach, moves `riders` by
+  // as much, relaxes the atoms around it a little, and keeps the rest of the molecule where `reference`
+  // (the shape before the drag) had it.
+  void dragFrame(
+      int draggedAtomIndex,
+      const Coordinate& target,
+      const std::vector<Coordinate>& reference,
+      const std::vector<int>& riders,
+      std::ostream& diagnostics) {
+    const Coordinate draggedFrom = coordinates[static_cast<std::size_t>(draggedAtomIndex)];
+    coordinates[static_cast<std::size_t>(draggedAtomIndex)] = target;
+    clampDraggedAtomToBondReach(
+        coordinates,
+        bonds,
+        restBondLengths,
+        draggedAtomIndex,
+        4,
+        2.05,
+        2.55,
+        &riders);
+    const Coordinate constrainedTarget = coordinates[static_cast<std::size_t>(draggedAtomIndex)];
+    for (const int rider : riders) {
+      Coordinate& ridden = coordinates[static_cast<std::size_t>(rider)];
+      ridden.x += constrainedTarget.x - draggedFrom.x;
+      ridden.y += constrainedTarget.y - draggedFrom.y;
+      ridden.z += constrainedTarget.z - draggedFrom.z;
+    }
+    if (mechanics.usesAvogadro()) {
+      // Continuous mode: preserve optimizer state (FIRE momentum) across updates so the
+      // molecule flows viscously around the moving constraint instead of cold-restarting
+      // each frame. Legacy mode cold-resets per update. Either way the geometry guard still
+      // resets the optimizer when it reverts an unsafe step. The shape before the drag is the
+      // pre-pull shape a recovery from the pull is measured against (optimizeWithGeometryGuard).
+      if (!continuousDragEnabled) {
+        mechanics.resetOptimizer();
+      }
+      const PrePullShape prePull(reference, elements, bonds);
+      const std::vector<bool> mobileAtoms = localDragMobileAtoms(
+          coordinates.size(),
+          bonds,
+          draggedAtomIndex,
+          4,
+          false);
+      const auto dragStart = std::chrono::steady_clock::now();
+      forceField = optimizeWithGeometryGuard(
+          mechanics,
+          elements,
+          bonds,
+          formalCharges,
+          coordinates,
+          restBondLengths,
+          draggedAtomIndex,
+          3,
+          mobileAtoms,
+          &prePull);
+      emitEngine3dTiming(
+          diagnostics,
+          timingEnabled,
+          "updateDrag",
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dragStart).count(),
+          coordinates.size());
+      if (!forceField.ok || !allCoordinatesFinite(coordinates)) {
+        coordinates = reference;
+        coordinates[static_cast<std::size_t>(draggedAtomIndex)] = constrainedTarget;
+      } else {
+        removeOptimizerRigidBodyDrift(reference, coordinates, draggedAtomIndex, &constrainedTarget, &riders);
+      }
+    } else {
+      applyProtocolScoutDrag(coordinates, bonds, draggedAtomIndex, constrainedTarget.x - reference[static_cast<std::size_t>(draggedAtomIndex)].x, constrainedTarget.y - reference[static_cast<std::size_t>(draggedAtomIndex)].y);
+      coordinates[static_cast<std::size_t>(draggedAtomIndex)] = constrainedTarget;
+      forceField = mechanics.lastReport();
+    }
+  }
+
+  // A drag frame of a session that keeps its seed. The hydrogens (and any other atom bonded only to the
+  // pulled one) ride along with it: left behind, they are squeezed together as it passes between them,
+  // and UFF, whose angle term has no slope at 0 degrees, does not part them again. A frame that would
+  // break the seed's stereo is tried again half and a quarter of the way there, so the atom follows the
+  // pointer as far as the stereo lets it, and refused when even that breaks it.
+  void dragWithinHeldStereo(
+      int draggedAtomIndex,
+      const Coordinate& target,
+      const std::vector<Coordinate>& reference,
+      const std::vector<Coordinate>& lastShape,
+      std::ostream& diagnostics) {
+    const std::vector<int> riders = terminalLigands(coordinates.size(), bonds, draggedAtomIndex);
+    const Coordinate from = lastShape[static_cast<std::size_t>(draggedAtomIndex)];
+    Coordinate goal = target;
+    std::string broken;
+    for (const double share : {1.0, 0.5, 0.25}) {
+      if (share < 1.0) {
+        coordinates = lastShape;
+        mechanics.resetOptimizer();
+      }
+      if (!flatSeedNormal.isZero()) {
+        leavePlane(
+            coordinates,
+            localDragMobileAtoms(coordinates.size(), bonds, draggedAtomIndex, 4, false),
+            flatSeedNormal);
+      }
+      dragFrame(
+          draggedAtomIndex,
+          {from.x + (goal.x - from.x) * share, from.y + (goal.y - from.y) * share, from.z + (goal.z - from.z) * share},
+          reference,
+          riders,
+          diagnostics);
+      if (share == 1.0) {
+        goal = coordinates[static_cast<std::size_t>(draggedAtomIndex)];
+      }
+      broken = heldShape.stereoBreak(coordinates);
+      if (broken.empty()) {
+        leftSeed();
+        return;
+      }
+    }
+    refuseShape(lastShape, broken);
+  }
+
+  // Runs one chunk of an optimization of the whole molecule: up to `iterations` more of the run in
+  // progress, or the first of a new one. A step the guard refuses is undone and ends the run.
+  void handleOptimizeStep(
+      const std::string& line,
+      const std::string& id,
+      const std::string& session,
+      std::ostream& out,
+      std::ostream& diagnostics) {
+    OptimizeStepResult result;
+    if (!dragReferenceCoordinates.empty()) {
+      // Between beginDrag and endDrag the shape follows the pull; a step here would take the atom back.
+      result.stopReason = "atom-held";
+      emitOk(out, id, session, optimizeStepResultJson(result));
+      return;
+    }
+    const double requested =
+        jsonDoubleValue(line, "iterations", static_cast<double>(kOptimizeStepDefaultIterations));
+    const std::size_t iterations = static_cast<std::size_t>(
+        std::max(1.0, std::min(static_cast<double>(kOptimizeStepMaxIterations), std::floor(requested))));
+
+    const std::vector<Coordinate> before = coordinates;
+    const auto stepStart = std::chrono::steady_clock::now();
+    bool converged = false;
+    if (!optimizeRun.active) {
+      mechanics.resetOptimizer();
+      if (!keepsSeed) {
+        heldShape = HeldShape(elements, formalCharges, isotopes, bonds, coordinates);
+      }
+      forceField = mechanics.evaluate(elements, bonds, formalCharges, coordinates, result.maxForce);
+      if (!forceField.ok) {
+        result.stopReason = "unavailable";
+        result.warning = forceField.warning;
+        emitOk(out, id, session, optimizeStepResultJson(result));
+        emitEnergyChanged(out, id, session, forceField);
+        return;
+      }
+      optimizeRun.active = true;
+      converged = flatSeedNormal.isZero() && result.maxForce <= kOptimizeSettledForce;
+    }
+
+    if (!converged) {
+      std::string refused = tryOptimizeStep(before, iterations);
+      if (!refused.empty() && iterations > 1) {
+        // Once more, cold, with fewer iterations, which move each atom less.
+        coordinates = before;
+        mechanics.resetOptimizer();
+        refused = tryOptimizeStep(before, std::max<std::size_t>(1, iterations / 4));
+      }
+      if (!refused.empty()) {
+        const bool failed = !forceField.ok;
+        endOptimizeRun();
+        refuseShape(before, refused);
+        result.energy = forceField.energy;
+        result.maxForce = std::numeric_limits<double>::quiet_NaN();
+        result.stopReason = failed ? "failed" : "refused";
+        result.warning = refused;
+        emitOk(out, id, session, optimizeStepResultJson(result));
+        emitEnergyChanged(out, id, session, forceField);
+        return;
+      }
+      result.iterationsRun = mechanics.iterationsRun();
+      result.maxForce = mechanics.largestForce();
+      result.maxAtomMove = largestAtomMove(before, coordinates);
+      optimizeRun.iterations += result.iterationsRun;
+      if (mechanics.energy() < optimizeRun.bestEnergy - kOptimizeProgressEnergy) {
+        optimizeRun.bestEnergy = mechanics.energy();
+        optimizeRun.idleIterations = 0;
+      } else {
+        optimizeRun.idleIterations += std::max<std::size_t>(1, result.iterationsRun);
+      }
+      converged = result.maxForce <= kOptimizeSettledForce;
+      ++coordinateRevision;
+      leftSeed();
+    }
+
+    result.energy = forceField.energy;
+    result.warning = forceField.warning;
+    if (converged) {
+      result.stopReason = "converged";
+    } else if (mechanics.stalled() || optimizeRun.idleIterations >= kOptimizeIdleIterations) {
+      result.stopReason = "no-progress";
+    } else if (optimizeRun.iterations >= kOptimizeRunMaxIterations) {
+      result.stopReason = "iteration-limit";
+    }
+    forceField.status = result.stopReason.empty() ? "running" : converged ? "converged" : "not-converged";
+    if (!result.stopReason.empty()) {
+      endOptimizeRun();
+      holdSettledShape();
+    }
+    emitEngine3dTiming(
+        diagnostics,
+        timingEnabled,
+        "optimizeStep",
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stepStart).count(),
+        coordinates.size());
+    emitOk(out, id, session, optimizeStepResultJson(result));
+    emitCoordinatesChanged(
+        out, id, session, coordinateRevision, atomIds, coordinates, "optimize", seedUntouched);
+    emitEnergyChanged(out, id, session, forceField);
+  }
+
+  // Moves the whole molecule by up to `iterations`, out of its plane first when it is a flat seed. Returns
+  // why the result can't be kept, or an empty string; `before` is the shape the request started from.
+  std::string tryOptimizeStep(const std::vector<Coordinate>& before, std::size_t iterations) {
+    const std::vector<bool> mobileAtoms = allAtomsMobile(coordinates.size());
+    if (!flatSeedNormal.isZero()) {
+      leavePlane(coordinates, mobileAtoms, flatSeedNormal);
+    }
+    forceField = optimizeWithGeometryGuard(
+        mechanics,
+        elements,
+        bonds,
+        formalCharges,
+        coordinates,
+        restBondLengths,
+        -1,
+        iterations,
+        mobileAtoms);
+    if (!forceField.ok || forceField.status == "guarded") {
+      return forceField.warning;
+    }
+    const std::string broken = heldShape.stereoBreak(coordinates);
+    return broken.empty() ? heldShape.contactBreak(before, coordinates) : broken;
+  }
+
+  // A kept seed has moved: it is printed rounded from now on, and is out of its plane if it had one.
+  void leftSeed() {
+    seedUntouched = false;
+    flatSeedNormal.setZero();
+  }
+
+  // A flat seed shows no handedness to hold, so each shape that settles from it is held instead, with
+  // whatever centers it has gained.
+  void holdSettledShape() {
+    if (seedWasFlat && flatSeedNormal.isZero()) {
+      heldShape = HeldShape(elements, formalCharges, isotopes, bonds, coordinates);
+    }
+  }
+
+  // The optimizer's state is good only for the coordinates an optimizeStep left, so whatever else is about
+  // to move an atom ends the run first. Without a run there is nothing to drop.
+  void endOptimizeRun() {
+    if (optimizeRun.active) {
+      optimizeRun = OptimizeRun{};
+      mechanics.resetOptimizer();
+    }
+  }
+
+  // Goes back to `kept` and reports, with its energy, why the shape after it was refused.
+  void refuseShape(const std::vector<Coordinate>& kept, const std::string& reason) {
+    coordinates = kept;
+    mechanics.resetOptimizer();
+    double force = 0.0;
+    forceField = mechanics.evaluate(elements, bonds, formalCharges, coordinates, force);
+    forceField.status = "guarded";
+    forceField.warning = reason;
+  }
+
   std::string activeSession;
   std::string graphSignature;
   std::string bondSignature;
@@ -2502,7 +3388,20 @@ private:
   std::vector<Coordinate> coordinates;
   std::vector<Bond> bonds;
   std::vector<int> formalCharges;
+  std::vector<int> isotopes;
   std::vector<double> restBondLengths;
+  // createSession's keepSeed: open on the seed as given, and hold every later shape to its stereo.
+  bool keepsSeed = false;
+  // True until the first atom of a kept seed moves; its coordinates are printed exactly until then.
+  bool seedUntouched = false;
+  // The normal of a kept seed that is flat, until its first accepted step takes it out of its plane;
+  // otherwise zero.
+  Eigen::Vector3d flatSeedNormal = Eigen::Vector3d::Zero();
+  bool seedWasFlat = false;
+  // The seed's shape when it is kept (the last settled shape, when the seed was flat), otherwise the one
+  // the current optimizeStep run started from.
+  HeldShape heldShape;
+  OptimizeRun optimizeRun;
   AvogadroMechanics mechanics;
   const bool timingEnabled;
   const bool annealSettleEnabled;
