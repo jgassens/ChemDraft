@@ -1,4 +1,4 @@
-import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { XMLParser, XMLValidator, type X2jOptions } from "fast-xml-parser";
 
 export type OrderedXmlNode = Record<string, unknown>;
 export type OrderedXmlTree = OrderedXmlNode[];
@@ -9,7 +9,7 @@ export interface XmlElementView {
   attributes: Record<string, string>;
 }
 
-const xmlParser = new XMLParser({
+const xmlParserOptions: X2jOptions = {
   preserveOrder: true,
   ignoreAttributes: false,
   attributeNamePrefix: "",
@@ -26,7 +26,12 @@ const xmlParser = new XMLParser({
   },
   commentPropName: "#comment",
   cdataPropName: "#cdata"
-});
+};
+const xmlParser = new XMLParser(xmlParserOptions);
+
+/** Keeps text exactly; the default parser turns "3.00" into 3. Only for a page that is written again: file opening
+ * and the visible-layer hash depend on the default parser, whose number conversion is a separate matter. */
+export const exactTextXmlParser = new XMLParser({ ...xmlParserOptions, parseTagValue: false });
 
 export function parseCdxml(contents: string, parser = xmlParser, sourceFormat: "CDXML" | "CDX" = "CDXML"): OrderedXmlTree {
   const xml = stripByteOrderMark(contents);
