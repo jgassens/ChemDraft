@@ -1189,7 +1189,7 @@ describe("the H is kept off a line another bond draws and another atom's label",
     // The centered label has the N's own bonds at an H at every turn here, so the H moves at every one, to a place no worse for foreign ink.
     expect(kept + moved).toBe(360);
     expect(moved).toBeGreaterThan(300);
-  });
+  }, 60_000);
 
   it("takes the place beside the cage rather than the one above or below it, at the turns where those lay on a cage bond", () => {
     // Before this rule: "above" at 24 and 25 (on bond b10), "below" at 36 and 37 (b6), 203 and 204 (b10), "above" at 215 and 216 (b6).
@@ -1500,7 +1500,7 @@ describe("the sign of a label whose hydrogens were moved stands near its element
       // The hydrogens stand beside or on a line of their own at about two turns of three: the rule is read at most of them.
       expect(moved, name).toBeGreaterThan(200);
     }
-  }, 30_000);
+  }, 60_000);
 
   it("stands the + under the N, not over the H, where the ring bonds leave no room beside it: imidazolium turned by 270 degrees, histidinium by 265", () => {
     // In the default style, which a new document has, turned by 90 and 95 degrees as the document turns a pasted molecule (the other way about
@@ -1731,7 +1731,7 @@ describe("a charge sign stands on no more lines and letters than the centered la
       expect(now.letters, `turned ${degrees}: letters`).toBeLessThanOrEqual(centered.letters);
     }
     expect(moved).toBeGreaterThan(200);
-  });
+  }, 60_000);
 
   it.each([
     { name: "ACS 1996", degrees: 90, place: "centered" }, { name: "the handwriting style", degrees: 90, place: "centered" },

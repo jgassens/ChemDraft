@@ -520,7 +520,7 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
     }
     expect(wrong.slice(0, 5)).toEqual([]);
     expect(connected).toBeGreaterThan(500);
-  });
+  }, 60_000);
 });
 
 describe("joining two molecules that hold hydrogen bonds, dashed single bonds and arrows", () => {

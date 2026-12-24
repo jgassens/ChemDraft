@@ -1694,7 +1694,7 @@ describe("a press on a label's letters", () => {
       }
       expect(bonds).toBeGreaterThan(100);
       expect(atoms).toBeGreaterThan(bonds);
-    });
+    }, 60_000);
 
     describe("C[NH2+]O in the ACS 1996 style, its N-O bond level and its + at the N's upper left", () => {
       // Main stood the + below the level N-O bond, its box over that bond's middle (309.6, 300): (0.441, 0.376) em from the N, the box

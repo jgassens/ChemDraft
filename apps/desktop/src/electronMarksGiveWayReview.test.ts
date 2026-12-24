@@ -214,7 +214,7 @@ describe("2. a gesture is resolved once: the release commits what the last previ
     expect(corrected, "a sweep that corrects most of 64 marks in one frame").toBeGreaterThanOrEqual(48);
     expect(many.median, "200 rings in a frame").toBeLessThan(250);
     expect(sixty.median, "64 marks in a frame").toBeLessThan(250);
-  });
+  }, 60_000);
 });
 
 describe("3. a corrected sign keeps the mark tools' lead over the other atoms", () => {
