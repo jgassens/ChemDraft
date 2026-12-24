@@ -9,7 +9,7 @@ import type { OverlayAttachmentItem, OverlayAttachments, OverlayAttachmentsSnaps
 
 export type PickAttachments = (kinds: readonly PluginOverlayAttachmentKind[]) => Promise<readonly AttachmentSource[]>;
 
-const NONE: OverlayAttachmentsSnapshot = Object.freeze({ items: [], refusals: [], dropping: false });
+const NONE: OverlayAttachmentsSnapshot = Object.freeze({ items: [], notAdded: [], notAddedCount: 0, refusals: [], dropping: false });
 const subscribeNever = () => () => undefined;
 
 function FileIcon() {
@@ -82,32 +82,40 @@ function AttachmentChips({ store, items, focusText, clipped, onClipped }: {
   </>;
 }
 
-/** Every refusal but the last kind ends with advice, which starts with one of these words. */
-const REFUSAL = /.+?(?:aren't accepted here\.|\. (?:Add|Check|Choose|One request can|Open|Remove|Rename|Save|Unzip|Use) .*?\.)(?=\s|$)|.+$/gsu;
-const FOLDED = /^(\d+) more files? (?:was|were) not added\.$/u;
+/** The tooltip of the count gives the notices up to this one in full, then counts the rest. */
+const TOOLTIP_NOTICES = 3;
+const moreFiles = (count: number) => `${count} more ${count === 1 ? "file was" : "files were"} not added.`;
 
 export interface AttachmentNotes {
   /** Every message in full: the first is shown, the others are there for a screen reader. */
   readonly messages: readonly string[];
   /** What the window says in place of the others. */
   readonly more?: string;
+  /** The tooltip of `more`. */
+  readonly tooltip?: string;
 }
 
-/** What the composer says about the draft's files. The store joins its refusals into one text; one it words in a way
- *  not known here stays joined to the next, so nothing is lost. */
-export function attachmentNotes({ refusals, notice }: Pick<OverlayAttachmentsSnapshot, "refusals" | "notice">): AttachmentNotes {
-  const messages = [...refusals, ...(notice?.match(REFUSAL) ?? []).map(message => message.trim())];
-  const folded = Number(FOLDED.exec(messages.at(-1) ?? "")?.[1] ?? 0);
-  const more = messages.length - 1 - (folded ? 1 : 0) + folded;
+/** What the composer says about the draft's files. */
+export function attachmentNotes({ refusals, notice, notAdded, notAddedCount }:
+  Pick<OverlayAttachmentsSnapshot, "refusals" | "notice" | "notAdded" | "notAddedCount">): AttachmentNotes {
+  const notices = [...(notice ? [notice] : []), ...notAdded];
+  const noticeCount = notices.length - notAdded.length + notAddedCount;
+  const upTo = (limit: number) => {
+    const listed = notices.slice(0, limit);
+    const rest = noticeCount - listed.length;
+    return [...refusals, ...listed, ...(rest > 0 ? [moreFiles(rest)] : [])];
+  };
+  const messages = upTo(notices.length);
+  const more = refusals.length + noticeCount - 1;
   if (more <= 0) return { messages };
-  return { messages, more: refusals.length ? `${more} more ${more === 1 ? "problem" : "problems"}.`
-    : `${more} more ${more === 1 ? "file was" : "files were"} not added.` };
+  return { messages, more: refusals.length ? `${more} more ${more === 1 ? "problem" : "problems"}.` : moreFiles(more),
+    tooltip: upTo(TOOLTIP_NOTICES).slice(1).join("\n") };
 }
 
-export function AttachmentNotesView({ notes: { messages: [first, ...others], more } }: { notes: AttachmentNotes }) {
+export function AttachmentNotesView({ notes: { messages: [first, ...others], more, tooltip } }: { notes: AttachmentNotes }) {
   return <div className="plugin-canvas-overlay-composer-notes" role="status">
     {first === undefined ? null : <p>{first}{more ? <>{" "}
-      <span className="plugin-canvas-overlay-notes-more" aria-hidden="true" title={others.join("\n")}>{more}</span></> : null}</p>}
+      <span className="plugin-canvas-overlay-notes-more" aria-hidden="true" title={tooltip}>{more}</span></> : null}</p>}
     {others.map((message, index) => <p key={index} className="visually-hidden">{message}</p>)}
   </div>;
 }

@@ -241,31 +241,48 @@ describe("refusals", () => {
     const more = first!.querySelector('[aria-hidden="true"]')!;
     expect(first!.textContent).toBe(`${tooMany("f10.txt")} 4 more files were not added.`);
     expect(more.textContent).toBe("4 more files were not added.");
-    expect(others.map(item => item.textContent)).toEqual([tooMany("f11.txt"), tooMany("f12.txt"), "2 more files were not added."]);
+    expect(others.map(item => item.textContent)).toEqual(["f11.txt", "f12.txt", "f13.txt", "f14.txt"].map(tooMany));
+    expect(more.getAttribute("title")).toBe([tooMany("f11.txt"), tooMany("f12.txt"), "2 more files were not added."].join("\n"));
     expect(others.every(item => item.className === "visually-hidden")).toBe(true);
     expect(query(".plugin-canvas-overlay")!.hasAttribute("data-file-notes")).toBe(true);
     await type("D");
     expect(query(".plugin-canvas-overlay")!.hasAttribute("data-file-notes")).toBe(false);
   });
 
-  it("are told apart in the store's one text, whatever the names hold", () => {
+  it("are counted by file, whatever the messages say", () => {
     const messages = [
       "Dr. Smith 1.5.zip can't be added. Use an image, PDF, Word, text or structure file.",
       "Spectra is a folder. Add the files inside it instead.",
       "b.pdf can't be added: PDFs aren't accepted here.",
       "c.docx isn't a Word document; it may be damaged. Open it in Word and save it again as .docx.",
       "d.txt can't be added: the text in this request would be 1.5 MB, and one request can include at most 1 MB. Remove a file or use a shorter one.",
-      "e.png is a JPEG picture, not a picture. Rename it to end in .jpg and add it again."
+      "e.png is a JPEG picture, not a picture. Rename it to end in .jpg and add it again.",
+      "Worded in a new way. With three sentences! And no advice",
+      "7 more files were not added."
     ];
-    expect(attachmentNotes({ refusals: [], notice: messages.join(" ") }))
-      .toEqual({ messages, more: "5 more files were not added." });
-    expect(attachmentNotes({ refusals: [], notice: messages[0] })).toEqual({ messages: [messages[0]] });
-    expect(attachmentNotes({ refusals: ["This AI can't read PDFs."], notice: messages[1] }))
-      .toEqual({ messages: ["This AI can't read PDFs.", messages[1]], more: "1 more problem." });
-    // A sentence worded in a new way is never lost.
-    expect(attachmentNotes({ refusals: [], notice: "The file window couldn't be opened. Drag the files onto this window instead." }).messages)
-      .toEqual(["The file window couldn't be opened. Drag the files onto this window instead."]);
-    expect(attachmentNotes({ refusals: [] })).toEqual({ messages: [] });
+    const none = { refusals: [], notAdded: [], notAddedCount: 0 };
+    const unreadable = "This AI can't read PDFs.";
+    const failed = "The file window couldn't be opened. Drag the files onto this window instead.";
+    expect(attachmentNotes({ ...none, notAdded: messages, notAddedCount: 8 })).toEqual({ messages,
+      more: "7 more files were not added.", tooltip: [messages[1], messages[2], "5 more files were not added."].join("\n") });
+    expect(attachmentNotes({ ...none, notAdded: [messages[0]!], notAddedCount: 1 })).toEqual({ messages: [messages[0]] });
+    expect(attachmentNotes({ ...none, notAdded: messages.slice(0, 2), notAddedCount: 2 }))
+      .toEqual({ messages: messages.slice(0, 2), more: "1 more file was not added.", tooltip: messages[1] });
+    expect(attachmentNotes({ refusals: [unreadable], notAdded: [messages[1]!], notAddedCount: 1 }))
+      .toEqual({ messages: [unreadable, messages[1]], more: "1 more problem.", tooltip: messages[1] });
+    expect(attachmentNotes({ refusals: [unreadable], notAdded: messages, notAddedCount: 8 }).more).toBe("8 more problems.");
+    expect(attachmentNotes({ ...none, notice: failed })).toEqual({ messages: [failed] });
+    expect(attachmentNotes({ ...none, notice: failed, notAdded: [messages[0]!], notAddedCount: 1 }))
+      .toEqual({ messages: [failed, messages[0]], more: "1 more file was not added.", tooltip: messages[0] });
+    expect(attachmentNotes(none)).toEqual({ messages: [] });
+  });
+
+  it("past the end of the list are still counted, for a screen reader too", () => {
+    const notAdded = Array.from({ length: 100 }, (_, index) => tooMany(`${index}.txt`));
+    const { messages, more, tooltip } = attachmentNotes({ refusals: [], notAdded, notAddedCount: 3000 });
+    expect(more).toBe("2999 more files were not added.");
+    expect(messages).toEqual([...notAdded, "2900 more files were not added."]);
+    expect(tooltip).toBe([notAdded[1], notAdded[2], "2997 more files were not added."].join("\n"));
   });
 });
 

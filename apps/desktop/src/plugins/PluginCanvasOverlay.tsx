@@ -400,8 +400,9 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const elementRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
   const { snapshot: files, slots: fileSlots } = useOverlayAttachments(attachments, onPickAttachments, elementRef);
-  const fileNotes = useMemo(() => attachments && attachmentNotes({ refusals: files.refusals, notice: files.notice }),
-    [attachments, files.refusals, files.notice]);
+  const { refusals, notice, notAdded, notAddedCount } = files;
+  const fileNotes = useMemo(() => attachments && attachmentNotes({ refusals, notice, notAdded, notAddedCount }),
+    [attachments, refusals, notice, notAdded, notAddedCount]);
   useEffect(() => {
     const element = elementRef.current;
     // A cancelled pointerdown suppresses compatibility mousedown in Chromium/WebKit.
