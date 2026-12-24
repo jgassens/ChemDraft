@@ -257,58 +257,23 @@ describe("a kept label after its atom's isotope is edited", () => {
   });
   const methylLabel = (root: CdxElement) => labels(root).filter((text) => text !== "O13CH3");
 
+  // No text is ever written anew: without it a reader draws the atom, its isotope included, from the attributes.
   it.each([
-    [14, ["14CH3"], ["C[14]", "Cl", "O"]],
-    [undefined, ["CH3"], ["C", "Cl", "O"]]
-  ] as const)("writes the label for isotope %s in CDXML and CDX", (isotope, label, reopened) => {
-    const document = methyl("<s>13CH3</s>", isotope);
+    ["<s>13CH3</s>", 14, ["C[14]", "Cl", "O"]],
+    ["<s>13CH3</s>", undefined, ["C", "Cl", "O"]],
+    ['<s face="64">13</s><s>CH3</s>', 14, ["C[14]", "Cl", "O"]],
+    ["<s>¹³CH3</s>", 14, ["C[14]", "Cl", "O"]],
+    ["<s>CH3</s>", 14, ["C[14]", "Cl", "O"]],
+    ["<s>13Me</s>", 14, ["C[14]", "Cl", "O"]],
+    ["<s>13Me</s>", undefined, ["C", "Cl", "O"]]
+  ] as const)("leaves %s out for isotope %s in CDXML and CDX", (label, isotope, reopened) => {
+    const document = methyl(label, isotope);
     const cdxml = exportDocumentToCdxml(document, { embedNativePayload: false });
-    expect(methylLabel(tree(cdxml.contents))).toEqual(label);
+    expect(methylLabel(tree(cdxml.contents))).toEqual([]);
     expect(atoms(openChemDraftPayload(cdxml.contents))).toEqual(reopened);
     expect(codes(cdxml)).not.toContain("cdxml.atom_snapshot_attribute_not_written");
     const cdx = exportDocumentToCdx(document, { embedNativePayload: false });
-    expect(methylLabel(readCdx(cdx.bytes))).toEqual(label);
+    expect(methylLabel(readCdx(cdx.bytes))).toEqual([]);
     expect(atoms(importCdx(cdx.bytes))).toEqual(reopened);
-  });
-
-  it("rewrites a superscript mass run in place and keeps its formatting", () => {
-    const changed = exportDocumentToCdxml(methyl('<s face="64">13</s><s>CH3</s>', 14), { embedNativePayload: false });
-    const node = nodes(tree(changed.contents)).find((candidate) => candidate.attrs.Isotope === "14")!;
-    const runs = node.kids.find((kid) => kid.name === "t")!.kids.filter((kid) => kid.name === "s");
-    expect(runs.map((run) => [run.attrs.face, textOf(run)])).toEqual([["64", "14"], [undefined, "CH3"]]);
-
-    const cleared = exportDocumentToCdxml(methyl('<s face="64">13</s><s>CH3</s>', undefined), { embedNativePayload: false });
-    expect(methylLabel(tree(cleared.contents))).toEqual(["CH3"]);
-  });
-
-  it("rewrites Unicode superscript digits as superscript digits", () => {
-    const saved = exportDocumentToCdxml(methyl("<s>¹³CH3</s>", 14), { embedNativePayload: false });
-    expect(methylLabel(tree(saved.contents))).toEqual(["¹⁴CH3"]);
-  });
-
-  it("leaves text that draws no mass number as written", () => {
-    const saved = exportDocumentToCdxml(methyl("<s>CH3</s>", 14), { embedNativePayload: false });
-    expect(methylLabel(tree(saved.contents))).toEqual(["CH3"]);
-    expect(codes(saved)).not.toContain("cdxml.atom_snapshot_attribute_not_written");
-  });
-
-  it("warns when the label cannot be read as the element's label, and writes it unchanged", () => {
-    const saved = exportDocumentToCdxml(methyl("<s>13Me</s>", 14), { embedNativePayload: false });
-    expect(methylLabel(tree(saved.contents))).toEqual(["13Me"]);
-    expect(saved.warnings).toContainEqual(expect.objectContaining({
-      code: "cdxml.atom_snapshot_attribute_not_written",
-      message: expect.stringContaining('the isotope was changed to 14, but its label text "13Me" cannot be read as a label of C, ' +
-        "so ChemDraft could not check or rewrite any mass number in it; it was written unchanged and may not show the atom's mass number 14.")
-    }));
-  });
-
-  it("says unreadable text may still show the old mass number once the isotope is cleared", () => {
-    const saved = exportDocumentToCdxml(methyl("<s>13Me</s>", undefined), { embedNativePayload: false });
-    expect(methylLabel(tree(saved.contents))).toEqual(["13Me"]);
-    expect(saved.warnings).toContainEqual(expect.objectContaining({
-      code: "cdxml.atom_snapshot_attribute_not_written",
-      message: expect.stringContaining('the isotope was cleared, but its label text "13Me" cannot be read as a label of C, ' +
-        "so ChemDraft could not check or rewrite any mass number in it; it was written unchanged and may still show a mass number the atom no longer has.")
-    }));
   });
 });

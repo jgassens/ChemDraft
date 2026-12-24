@@ -53,6 +53,7 @@ describe("bond-tool drags match bond clicks", () => {
 
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => window.setTimeout(() => callback(performance.now()), 0));
     vi.stubGlobal("cancelAnimationFrame", (handle: number) => window.clearTimeout(handle));
     descriptors = captureMethods.map(name => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
@@ -791,8 +792,10 @@ describe("bond-tool drags match bond clicks", () => {
         changes: { style: { ...molecule!.style, atomLabelFontSizes: { [molecule!.atoms[2]!.id]: 17 } } } });
       // The sign stands to the left of the oxygen, where the new bond goes, so it moves clear of it.
       const charged = normalizeCommittedDocument(workflow.applyChargeToolAtPoint(styled, { kind: "charge", charge: 1 }, { x: 310, y: 300 }));
-      const result = await drag("tool.bond", charged, polar(press, 0, 0.6 * L), "page-kept");
-      expectJoined(result, "kept", 3);
+      // Its letters reach x = 299.3 (H2O+), and a press on them is one on the oxygen: this one is clear of them.
+      const clear = { x: 290, y: 300 };
+      const result = await drag("tool.bond", charged, carbon, "page-kept", false, clear);
+      expectJoined(result, "kept", 3, clear);
       const mark = (at: Result["start"]) => at.objects.find((object): object is ElectronMarkObject => object.type === "electron-mark")!;
       expect(mark(result.start).anchor).toMatchObject({ objectId: molecule!.id, atomId: molecule!.atoms[3]!.id });
       expect(mark(result.released).anchor).toEqual(mark(result.start).anchor);
@@ -1002,12 +1005,14 @@ describe("bond-tool drags match bond clicks", () => {
     // A hydrogen bond joins C2H9NO as separate molecules; a dative arrow and an old dashed one answer alike.
     type Outcome = [bond: string, status: string, undo: string, formula: string];
     const last = "last document change";
+    const dashedSingleStatus = "Dashed single bond: counts as a real bond. For a metal use Dative Bond.";
     const refused = (noun: string): Outcome =>
       ["unchanged", `A hydrogen bond cannot be drawn as a ${noun}; make it a real bond first (key 1, 2 or 3)`, "", "C2H9NO"];
     const table: Record<string, { hydrogen: Outcome; dashedSingle: Outcome; dative: Outcome }> = {
       "tool.bond": {
         hydrogen: ["single", "Changed bond order", last, "C2H7NO"],
-        dashedSingle: ["double", "Changed bond order", last, "C2H6NO"],
+        // The Bond tool makes a dashed single bond plain, as it does an arrow or an old dashed dative bond.
+        dashedSingle: ["single", "Made bond plain", "Made bond plain", "C2H7NO"],
         dative: ["single", "Made bond plain", "Made bond plain", "C2H7NZn"]
       },
       "tool.doubleBond": {
@@ -1040,10 +1045,11 @@ describe("bond-tool drags match bond clicks", () => {
         dashedSingle: ["single bold", "Applied bold bond style", last, "C2H7NO"],
         dative: ["single bold", "Applied bold bond style", last, "C2H7NZn"]
       },
+      // The Dashed tool draws the dashed single bond: a real single bond, on a hydrogen bond, an arrow and an old dative bond too.
       "tool.dashedBond": {
-        hydrogen: refused("dashed bond"),
-        dashedSingle: ["single dashed", "Set bond to dashed (dative): no covalent valence on either atom", last, "C2H9NO"],
-        dative: ["unchanged", "dashed bond already applied", "", "C2H8NZn"]
+        hydrogen: ["single dashed-single", dashedSingleStatus, last, "C2H7NO"],
+        dashedSingle: ["unchanged", "dashed single bond already applied", "", "C2H7NO"],
+        dative: ["single dashed-single", dashedSingleStatus, last, "C2H7NZn"]
       },
       "tool.doubleBond:dashed": {
         hydrogen: ["double dashed-second-line", "Set bond to a double bond with one line dashed", last, "C2H6NO"],
@@ -1062,8 +1068,13 @@ describe("bond-tool drags match bond clicks", () => {
       const after = middle(clicked.after[0]!);
       if (bond === "unchanged") expect(clicked.after).toEqual(clicked.before);
       else expect([after.order, after.display?.bondStyle].filter(Boolean).join(" ")).toBe(bond);
+      // A status that already ends in a period (the Dashed tool's) takes the note after a space alone.
+      const joiner = statusText.endsWith(".") ? " " : ". ";
       const formulaNote = start!.chemistry!.formula === "C2H8NZn" && formula !== "C2H8NZn"
-        ? `. The formula changed from C2H8NZn to ${formula} because a dashed bond doesn't count toward valence.` : "";
+        ? `${joiner}The formula changed from C2H8NZn to ${formula} because a dative bond doesn't count toward valence.`
+        // A hydrogen bond made real: only the three kind tools say so.
+        : kind === "hydrogen bond" && tool === "tool.dashedBond"
+          ? `${joiner}The formula changed from C2H9NO to ${formula} because a hydrogen bond is not a chemical bond.` : "";
       expect([clicked.statusText, clicked.undoable, clicked.after[0]!.chemistry?.formula]).toEqual([statusText + formulaNote, undo !== "", formula]);
       if (undo) expect(clicked.undoStatus).toBe(`Undid ${undo}`);
 
@@ -1303,10 +1314,15 @@ describe("bond-tool drags match bond clicks", () => {
     });
     /**
      * What a click on the bond `id` gives. Both bonds lie under a click on the N-H, so there the O is turned out
-     * of the way. The N-H is so short that only a click beside its middle misses both atoms.
+     * of the way. The N-H is so short that only a click beside its middle misses both atoms, and it must miss the
+     * letters of the "NH" label too: a drawn letter outside the 3 px round a bond's middle is its atom's, so a
+     * click 3.6 px beside the middle is on the H. The click is 6.5 px beside it, clear of the letters. In the chain
+     * case the hydrogen bond from the H to the O runs out to that side when the O is turned there, so the O is
+     * turned the other way, and only there: turning it that way in the other cases would change which side the
+     * second line of a double bond is on.
      */
     const clickOn = (tool: string, bonds: Bond[], tilt: number, id: string, key: string) => id === "nh"
-      ? run(tool, drawn(bonds, tilt, 90), { click: polar(along(tilt, 1 / 6), tilt - 90, 3.6) }, `${key}-click-nh`)
+      ? run(tool, drawn(bonds, tilt, bonds.some(([id]) => id === "ho") ? -90 : 90), { click: polar(along(tilt, 1 / 6), tilt + 90, 6.5) }, `${key}-click-nh`)
       : run(tool, drawn(bonds, tilt), { click: along(tilt, 0.65) }, `${key}-click-${id}`);
     const expectClick = (dragged: Result, clicked: Result, id: string, source: string, name: string) => {
       const want = outcome(clicked);

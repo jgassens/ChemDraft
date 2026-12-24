@@ -106,6 +106,7 @@ import {
   tiltNativeMoleculeProjectedPlane,
   updateNativeGraphicPathHandle
 } from "./documentWorkflow";
+import { selectionClipboardPasteSpots } from "./documentWindow/clipboard/selectionClipboardPlacement";
 import {
   MainWindow,
   ObjectLayerContextMenu,
@@ -2239,8 +2240,10 @@ describe("ChemDraft desktop shell", () => {
     }
 
     const cutState = initialSelectionClipboardPasteState(payload, "cut");
-    const firstPaste = nextSelectionClipboardPastePlacement(payload, cutState, document.pages[0]);
-    const secondPaste = nextSelectionClipboardPastePlacement(payload, firstPaste.state, document.pages[0]);
+    // The cut took the original off the page.
+    const page = { ...document.pages[0], objects: [] };
+    const firstPaste = nextSelectionClipboardPastePlacement(payload, cutState, page);
+    const secondPaste = nextSelectionClipboardPastePlacement(payload, firstPaste.state, page);
 
     expect(firstPaste.point).toMatchObject({
       x: payload.bounds.centerX,
@@ -2280,6 +2283,108 @@ describe("ChemDraft desktop shell", () => {
 
     expect(paste.point.x).toBeLessThan(edgePayload.bounds.centerX);
     expect(paste.point.y).toBeLessThan(edgePayload.bounds.centerY);
+  });
+
+  it("tries a fixed number of spots for a paste nobody aimed, and always pastes on a crowded page", () => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Crowded Paste"), { x: 400, y: 500 });
+    const payload = createSelectionClipboardPayload(document);
+    const source = document.pages[0].objects[0];
+    if (!payload || source?.type !== "molecule") {
+      throw new Error("Expected a selected molecule.");
+    }
+    const page = { ...document.pages[0], objects: [] as DocumentObject[] };
+    const centre = { x: payload.bounds.centerX, y: payload.bounds.centerY };
+    const place = (objects: DocumentObject[], view?: { x: number; y: number; width: number; height: number }) =>
+      nextSelectionClipboardPastePlacement(payload, undefined, { ...page, objects }, undefined, 0, { view }).point;
+    const copyAt = (point: { x: number; y: number }, index: number): DocumentObject => {
+      const dx = point.x - centre.x;
+      const dy = point.y - centre.y;
+      return { ...source, id: `taken-${index}`, x: source.x + dx, y: source.y + dy,
+        atoms: source.atoms.map((atom) => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) };
+    };
+
+    expect(place([])).toEqual(centre);
+    const spots = selectionClipboardPasteSpots(payload.bounds, page, centre);
+    expect(spots).toHaveLength(29);
+
+    // Each spot is taken in turn; the paste goes to the next one beside the middle, then to a step, never farther.
+    const tried = [centre, ...spots.slice(13), ...spots.slice(1, 13)];
+    for (let taken = 1; taken < tried.length; taken += 1) {
+      const point = place(tried.slice(0, taken).map(copyAt));
+      if (taken <= 16) expect(point).toEqual(tried[taken]);
+      else expect(tried.slice(taken)).toContainEqual(point);
+    }
+    const right = centre.x + payload.bounds.width + 24;
+    expect(tried[1]).toEqual({ x: right, y: centre.y });
+    // Every spot crowded, none exactly covered: the first one tried, the usual spot.
+    const beside = spots.map((spot, index) => copyAt({ x: spot.x + 8, y: spot.y }, index));
+    expect(place(beside)).toEqual(centre);
+    // The usual spot is exactly on a molecule: the next one tried.
+    expect(place([...beside, copyAt(centre, 99)])).toEqual(spots[1]);
+    // Exactly covered everywhere: the paste still lands, where it does today.
+    expect(place(spots.map(copyAt))).toEqual(centre);
+
+    // A view that shows only the first spots. A clear spot in it comes before an earlier clear one out of it.
+    const around = (point: { x: number; y: number }, reach: number) =>
+      ({ x: point.x - reach, y: point.y - reach, width: 2 * reach, height: 2 * reach });
+    expect(place([copyAt(centre, 0)], around(spots.at(-1)!, 20))).toEqual(spots.at(-1));
+    // A crowded spot in view comes before a clear one out of it, and a clear one out of it before a crowded one there.
+    const crowdedStep = [copyAt(centre, 0), copyAt({ x: spots[1]!.x + 8, y: spots[1]!.y }, 1)];
+    expect(place(crowdedStep, around(spots[1]!, 20))).toEqual(spots[1]);
+    expect(crowdedStep.map((_, index) => spots[index])).not.toContainEqual(place(crowdedStep, around({ x: 20, y: 20 }, 10)));
+    // The usual spot is taken when it is clear, also out of view.
+    expect(place([copyAt(spots[5]!, 0)], around({ x: 20, y: 20 }, 10))).toEqual(centre);
+  });
+
+  it("leaves a small molecule inside a large frame and a copied step where they are", () => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Framed Paste"), { x: 400, y: 500 });
+    const payload = createSelectionClipboardPayload(document);
+    const framed = insertNativeArtGraphicObject(createPhase4Document("Frame"), { x: 400, y: 500 }, "tool.art.rect");
+    const rect = framed.pages[0].objects[0];
+    if (!payload || !rect) {
+      throw new Error("Expected a molecule and a frame.");
+    }
+    const { centerX, centerY } = payload.bounds;
+    const frame = { ...rect, x: centerX - 150, y: centerY - 150, width: 300, height: 300 } as DocumentObject;
+    const page = { ...framed.pages[0], objects: [frame] };
+    expect(nextSelectionClipboardPastePlacement(payload, undefined, page, undefined, 0).point).toEqual({ x: centerX, y: centerY });
+
+    // A copy of the frame itself covers most of it one step on, and still takes that step.
+    const bounds = { ...payload.bounds, x: frame.x, y: frame.y, width: 300, height: 300, centerX, centerY };
+    const copy = { ...payload, objects: [frame], bounds };
+    expect(nextSelectionClipboardPastePlacement(copy, initialSelectionClipboardPasteState(copy, "copy"), page).point)
+      .toEqual({ x: centerX + 24, y: centerY + 24 });
+  });
+
+  it("leaves a small dot pasted 5 px beside another at the pointer, and moves a larger one aside", () => {
+    const document = insertNativeArtGraphicObject(createPhase4Document("Dots"), { x: 300, y: 300 }, "tool.art.circle");
+    const circle = document.pages[0].objects[0]!;
+    const place = (size: number) => {
+      const page = { ...document.pages[0], objects: [{ ...circle, x: 300, y: 300, width: size, height: size } as DocumentObject] };
+      const payload = createSelectionClipboardPayload({ ...document, pages: [page] })!;
+      const pointer = { x: payload.bounds.centerX + 5, y: payload.bounds.centerY };
+      const { point } = nextSelectionClipboardPastePlacement(payload, initialSelectionClipboardPasteState(payload, "copy"), page, pointer);
+      return { x: point.x - pointer.x, y: point.y - pointer.y };
+    };
+    expect(place(8)).toEqual({ x: 0, y: 0 });
+    // More than half covered, but moved by more than a quarter of its width.
+    expect(place(12)).toEqual({ x: 0, y: 0 });
+    expect(place(80)).toEqual({ x: 24, y: 24 });
+  });
+
+  it("puts a cut selection back in its place even when something lies there now", () => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Cut Back"), { x: 400, y: 500 });
+    const payload = createSelectionClipboardPayload(document);
+    if (!payload) {
+      throw new Error("Expected a selected molecule.");
+    }
+    const place = (page: ChemDraftDocument["pages"][number]) => nextSelectionClipboardPastePlacement(
+      payload, initialSelectionClipboardPasteState(payload, "cut"), page).point;
+    const { centerX, centerY } = payload.bounds;
+    const beside = insertNativeSingleBondMolecule(createPhase4Document("Beside"), { x: 408, y: 500 });
+    expect(place(beside.pages[0])).toEqual({ x: centerX, y: centerY });
+    // With the original still there (Undo after the cut) the paste would hide on it, so it steps aside.
+    expect(place(document.pages[0])).toEqual({ x: centerX + 24, y: centerY + 24 });
   });
 
   it("only exposes undo and redo shortcuts when document history can move", () => {
@@ -2492,11 +2597,17 @@ describe("ChemDraft desktop shell", () => {
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "H")).toBe("bond.setHoveredBondDisplay.hashed");
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "b")).toBe("bond.setHoveredBondDisplay.bold");
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "d")).toBe("bond.setHoveredBondDisplay.dashed");
+    // D (Shift+D) over a bond is the dative arrow; over an atom it is no key of the set.
+    expect(hoveredNativeTargetShortcutCommand(bondTarget, "D")).toBe("bond.setHoveredBondDisplay.dative");
+    expect(hoveredNativeTargetShortcutCommand(atomTarget, "D")).toBeUndefined();
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "c")).toBeUndefined();
-    // MainWindow's canvas hover path has no jsdom layout harness, so pin both user-facing outcomes
-    // through the same source-wiring assertions used by the other hover-hotkey status tests.
-    expect(mainWindowSource).toContain('setStatus("Dashed (dative) display needs a single bond")');
-    expect(mainWindowSource).toContain('"Set hovered bond to dashed (dative): no covalent valence on either atom"');
+    // MainWindow's canvas hover path has no jsdom layout harness, so pin where both user-facing outcomes
+    // (the refusal on a double or triple bond, the status after the style) come from, through the same
+    // source-wiring assertions used by the other hover-hotkey status tests. The `d` key draws the dashed
+    // single bond; the sentences themselves are tested in threeBondTools.test.ts.
+    expect(mainWindowSource).toContain("nativeBondToolStyleRefusal(currentDocument, target, bondStyle)");
+    expect(mainWindowSource).toContain("nativeBondToolStyleOutcome(selectedDocument, nextDocument, target, bondStyle");
+    expect(mainWindowSource).toContain('setHoveredNativeBondDisplayStyle("dashed-single")');
 
     // Nickname labels: verbatim text labels on the hovered atom, case-sensitive like the
     // element keys. `e` over an atom is Et — the arrow tool only gets `e` with nothing hovered.

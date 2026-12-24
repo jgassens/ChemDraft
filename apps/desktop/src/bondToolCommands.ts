@@ -6,3 +6,8 @@ export function bondDrawingToolCommandId(order: "single" | "double" | "triple", 
   }
   return order === "single" ? "tool.bond" : `tool.${order}Bond`;
 }
+
+/** Words besides the title that find the Dative Bond tool and its hover key. */
+export const dativeBondSearchTerms = ["coordinate", "coordination", "donor", "acceptor"] as const;
+/** Words besides the title that find the Hydrogen Bond tool and its hover key. */
+export const hydrogenBondSearchTerms = ["H-bond", "hbond"] as const;

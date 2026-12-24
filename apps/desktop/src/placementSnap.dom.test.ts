@@ -138,7 +138,7 @@ describe.each(["macos", "windows"] as const)("placement pointer handlers on %s",
     expect(molecules(current())[0].bonds[0]).toMatchObject({ order: "double" });
     expect(molecules(current())[0].bonds[0].display?.bondStyle).toBeUndefined();
     expect(molecules(current())[0].atoms).toEqual(molecule.atoms);
-    expect(status()).toContain("The formula changed from C2H8 to C2H4 because a dashed bond doesn't count toward valence.");
+    expect(status()).toContain("The formula changed from C2H8 to C2H4 because a dative bond doesn't count toward valence.");
     expect(container.querySelector('[data-can-undo="true"]')).not.toBeNull();
     await undoOnce(before);
   });

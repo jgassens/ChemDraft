@@ -1,4 +1,7 @@
 import { isDrawingToolCommand } from "./drawingTools";
+import type { MoleculeInspectorTargets } from "./moleculeInspectorModel";
+import { samePaletteTargets } from "./paletteCommitHold";
+import { paletteOrderDiagnostic } from "./paletteFocusDiagnostic";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { watchOpenToolbarFlyouts, type OpenToolbarFlyouts } from "./window-manager/openToolbarFlyouts";
 import { matchesToolsetPopoverOpening } from "./window-manager/flyoutOpeningRule";
@@ -1111,6 +1114,9 @@ export function PaletteWindow({
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void listenForToolsetTextStyle((payload) => {
+      paletteOrderDiagnostic(() => shellRef.current?.querySelector('[data-palette-number-draft="true"]')
+        ? `palette text-style during typed draft molecules=${JSON.stringify(payload.currentMoleculeInspector?.targets.moleculeObjectIds ?? [])}`
+        : undefined);
       setCurrentTextStyle(payload.currentTextStyle);
       setCurrentTextScript(payload.currentTextScript);
       setCurrentArtStyle(payload.currentArtStyle);
@@ -1432,9 +1438,15 @@ export function PaletteWindow({
     void (forDocument ? sendPaletteCommandPreview(commandId, forDocument) : sendPaletteCommandPreview(commandId))
       .catch(() => undefined);
   };
-  const commitPreviewCommand = (commandId: string) => {
-    void (settlingBeforeForwardRef.current
+  // A typed number also names what it was typed for. The route before a forwarded shortcut carries no targets, so it
+  // serves only a number typed for the selection this palette still shows; any other goes with its targets.
+  const commitPreviewCommand = (commandId: string, moleculeTargets?: MoleculeInspectorTargets) => {
+    paletteOrderDiagnostic(() => `palette commit sent command=${commandId} document=${documentKey ?? "none"} typedFor=${JSON.stringify(moleculeTargets?.moleculeObjectIds ?? "selection")}`);
+    const settling = settlingBeforeForwardRef.current &&
+      (!moleculeTargets || samePaletteTargets(moleculeTargets, currentMoleculeInspector?.targets));
+    void (settling
       ? sendPaletteCommandCommit(commandId, { settleBeforeForward: true, ...forDocument })
+      : moleculeTargets ? sendPaletteCommandCommit(commandId, { ...forDocument, moleculeTargets })
       : forDocument ? sendPaletteCommandCommit(commandId, forDocument) : sendPaletteCommandCommit(commandId)
     ).catch(() => undefined);
   };

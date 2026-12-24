@@ -303,9 +303,10 @@ describe("CDXML import reads a node stating an Element and an Isotope as that el
     expect(atom.labelAsGroup).toBeUndefined();
   });
 
-  it("keeps a plain element node's kind, label text and label position when its isotope is cleared", () => {
+  it("keeps a plain element node's kind, but not its label text, when its isotope is cleared", () => {
     // A plain numeric-element node reads as the same element with or without its isotope, so
-    // nothing about its kept source node needs rewriting beyond the Isotope attribute itself.
+    // nothing about its kept source node needs rewriting beyond the Isotope attribute itself. Its text
+    // described the isotopic atom, so it is left out and a reader draws the atom from its attributes.
     const label = `<t p="-3.5 3.9" LabelJustification="Left" LabelAlignment="Left"><s font="3" size="10" face="96">Pr</s></t>`;
     const first = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
       <n id="g" p="0 0" NodeType="Nickname"><t><s>G</s></t>
@@ -323,16 +324,11 @@ describe("CDXML import reads a node stating an Element and an Isotope as that el
     delete atomOf(edited).isotope;
     const exported = exportDocumentToCdxml(edited);
     const plain = exported.contents.replace(/<objecttag\b[^>]*\/>/g, "");
-    const node = plain.match(/<n\b[^>]*Element="59"[^>]*>[\s\S]*?<\/n>/)?.[0];
+    const node = plain.match(/<n\b[^>]*Element="59"[^>]*>/)?.[0];
     expect(node, plain).toBeDefined();
     expect(node).toContain(`NodeType="Element"`);
     expect(node).not.toContain("Isotope=");
-    // Export moves the whole drawing; the label keeps its place relative to its atom, and its format.
-    const [atomX, atomY] = node!.match(/^<n\b[^>]*\bp="([^"]*)"/)![1]!.split(" ").map(Number);
-    const [labelX, labelY] = node!.match(/<t\b[^>]*\bp="([^"]*)"/)![1]!.split(" ").map(Number);
-    expect(labelX! - atomX!).toBeCloseTo(-3.5, 6);
-    expect(labelY! - atomY!).toBeCloseTo(3.9, 6);
-    expect(node).toContain(`LabelJustification="Left" LabelAlignment="Left"><s font="3" size="10" face="96">Pr</s></t>`);
+    expect(node).toMatch(/\/>$/);
     expect(exported.warnings.map((warning) => warning.code)).not.toContain("cdxml.abbreviation_expansion_not_written");
 
     const atom = atomOf(openChemDraftPayload(plain).document!);

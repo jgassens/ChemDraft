@@ -277,7 +277,9 @@ Export, Preferences and zoom/view shortcuts. Ctrl+A/C/V/X and draft Undo/Redo st
 clean-number history keeps its existing document route. On macOS Cmd+S uses the native menu
 exactly once with a clean field; a dirty typed draft commits first and the page saves exactly once.
 With a dirty draft, Save As/Export include the value; Ctrl+Tab, Close, New and Open throw it away at
-once, even if their dialog is canceled (Ctrl+Tab with one tab open keeps it). From a held checkbox/slider on macOS, Cmd+= zooms, Ctrl+Tab switches tabs,
+once, even if their dialog is canceled (Ctrl+Tab with one tab open keeps it).
+With a dirty draft, click another molecule or the empty page, fast and with the button held: the number goes to the molecule it was typed for, one Undo takes it back, and the click's selection stays. Click another tab, +, or the close button of this tab while it has unsaved changes (then Cancel), fast and held: the number is applied in no tab. Click the tab already in front, or press another tab and release elsewhere: the number is applied. Repeat in the web build.
+From a held checkbox/slider on macOS, Cmd+= zooms, Ctrl+Tab switches tabs,
 and Cmd+W closes the document tab. Hover the disabled number box itself:
 its real wrapper shows not-allowed, even before the palette becomes key; no title means no tooltip.
 Foreground after editing: type ahead in the Text size select, dismiss its popup, then press
@@ -1598,6 +1600,7 @@ with a preview/flyout open: it closes, controls disappear and direct commands re
 - Transition metals use a coordination ceiling (Pt: 6 in `packages/document-workflow-core/src/atoms.ts`); check (!) only above it, such as Pt with 7 attached atoms. The Ru example's (!) belongs on N.
 - Repeat in native Windows/WebView2 and macOS, including customized Main layouts, reset, and narrow palettes; verify browser fallback.
 - Double Bond, One Line Dashed (Double Bond flyout, after E/Z-unspecified; on macOS, Windows and Linux): draw one on the page and from an atom, with Default double bond set to Offset and to Centered. Only the second line is dashed (the inner line in a ring); the first line joins its neighbors as a plain double bond's does, at carbons and beside labels such as C=O. Click a single, triple, bold, crossed and plain double bond with it: each becomes this bond in one Undo step; clicking it again moves the second line left, center, right. Hover it and press 2: it becomes a plain double bond; press 1 or 3: the style goes. Check the formula is unchanged, Clean Up, copy/paste, Spin 3D release, save and reopen, CDXML and CDX export and reopen, and SVG, PDF and PNG export (one dashed line). Search Customize for "fishhook" and "half-headed": both find Half-Headed Arrow (Radical, One Electron).
+- Dashed, Dative and Hydrogen Bond (Bond flyout; on macOS, Windows and Linux): Dashed draws a dashed single bond that counts as a real bond (key d over a bond); Dative draws a solid arrow from the first atom to the second, or to the one metal (key Shift+D over a bond), and a click on it turns it round; Hydrogen draws dots between two atoms already drawn, and a click or a drag into empty space draws nothing and says why. Draw N to Pt in both directions, then click and drag each tool along each kind of bond, from both ends, with Undo and Redo after each. Box one of two hydrogen-bonded molecules: only that one is selected, copied and moved. Delete a hydrogen bond: both atoms stay. Search Customize for "coordination" and "H-bond". Before each release the band shows what will be drawn: the arrowhead at the metal, over Pt also in the suggested bond before a click, and the plain band along a double bond the tool refuses.
 
 ## Isotope insertion (macOS and Windows)
 

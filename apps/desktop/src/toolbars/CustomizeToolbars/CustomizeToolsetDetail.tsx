@@ -33,7 +33,7 @@ export interface CustomizeGroupModel {
   items: CustomizeItemModel[];
 }
 
-export type CommandOption = Pick<CommandSpec, "id" | "title"> & Partial<Pick<CommandSpec, "icon" | "assetName">>;
+export type CommandOption = Pick<CommandSpec, "id" | "title"> & Partial<Pick<CommandSpec, "icon" | "assetName" | "searchTerms">>;
 
 export interface CustomizeToolsetDetailProps {
   toolsetTitle: string;
@@ -110,7 +110,8 @@ export function CustomizeToolsetDetail({
     const matches = query.length === 0
       ? availableCommands
       : availableCommands.filter(
-          (command) => command.title.toLowerCase().includes(query) || command.id.toLowerCase().includes(query)
+          (command) => command.title.toLowerCase().includes(query) || command.id.toLowerCase().includes(query) ||
+            (command.searchTerms ?? []).some((term) => term.toLowerCase().includes(query))
         );
     return matches.slice(0, 40);
   }, [availableCommands, search]);

@@ -79,6 +79,29 @@ describe("a palette value names the document it was set for", () => {
     expect(received).toEqual([[bondLength, "doc-A"], [bondLength, "doc-A"], [bondLength], [bondLength]]);
   });
 
+  // A typed number also names the molecules it was typed for. Rust's route before a forwarded shortcut carries none.
+  it("passes what a number was typed for on the event-bus commit only, and drops a commit whose targets cannot be read", async () => {
+    (globalThis as typeof globalThis & { __TAURI__?: unknown }).__TAURI__ = {};
+    const moleculeTargets = { moleculeObjectIds: ["mol_a"], ringTargets: [], atomTargets: [], atomLabelTargets: [],
+      bondTargets: [{ objectId: "mol_a", bondId: "b1" }], context: "bond" as const };
+    const received: unknown[][] = [];
+    const unlisten = await listenForPaletteCommandCommits((...args) => { received.push(args); });
+    await sendPaletteCommandCommit(bondLength, { documentKey: "doc-A", moleculeTargets });
+    await sendPaletteCommandCommit(bondLength, { settleBeforeForward: true, documentKey: "doc-A", moleculeTargets });
+    expect(tauriEventBus.emit.mock.calls).toEqual([
+      [PALETTE_COMMAND_COMMIT_EVENT, { commandId: bondLength, documentKey: "doc-A", moleculeTargets }]
+    ]);
+    expect(native.invoke.mock.calls).toEqual([
+      ["route_toolset_command", { commandId: bondLength, commit: true, documentKey: "doc-A" }]
+    ]);
+    expect(received).toEqual([[bondLength, "doc-A", moleculeTargets], [bondLength, "doc-A", moleculeTargets]]);
+    for (const unreadable of [null, "mol_a", { moleculeObjectIds: ["mol_a"] }, { ...moleculeTargets, bondTargets: [{ objectId: "mol_a" }] }]) {
+      window.dispatchEvent(new CustomEvent(PALETTE_COMMAND_COMMIT_EVENT, { detail: { commandId: bondLength, moleculeTargets: unreadable } }));
+    }
+    unlisten();
+    expect(received, "never applied to whatever is selected").toHaveLength(2);
+  });
+
   // A preview and a cancel name their document as a commit does, so a late one is dropped by the main window too.
   it.each([
     ["preview", PALETTE_COMMAND_PREVIEW_EVENT, sendPaletteCommandPreview, listenForPaletteCommandPreviews, bondLength],

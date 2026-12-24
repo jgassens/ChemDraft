@@ -2,7 +2,7 @@ import type { createRotationSweep } from "../../interaction/rotationSweep";
 import type { ArrowObject, BracketObject, ChemDraftDocument, DocumentObject, GraphicFreehandPoint, TextObject } from "@chemdraft/chem-core";
 import type { PageSvgElementFragment } from "@chemdraft/layout-engine";
 import type {
-  GraphicStylePaintTarget, NativeBondDisplayStyle, NativeBondOrderTarget, NativeBondOrderValue, NativeChainAnchor, NativeDoubleBondSide,
+  GraphicStylePaintTarget, NativeBondOrderTarget, NativeBondOrderValue, NativeBondToolDisplayStyle, NativeChainAnchor, NativeDoubleBondSide,
   NativeGraphicGradientHandleId, NativeGraphicMarkerHandleId, NativeGraphicPathEditHandle, NativeMoleculeDeleteTarget,
   NativeMoleculeTemplateId, NativeSingleBondPlacement, Spin3dEngineProvenance, documentObjectInteractionBounds
 } from "../../documentWorkflow";
@@ -20,6 +20,8 @@ export type HoveredNativeAtom = {
   newAtomPoint: ClientPoint;
   /** Existing atom the previewed growth would connect to instead of adding a new one. */
   targetAtomId?: string;
+  /** The Dative tool's click draws an arrow that points at this atom, not away from it. */
+  arrowAtAtom?: boolean;
 };
 export type FreeformNativeBondPreview = {
   objectId: string;
@@ -30,12 +32,16 @@ export type FreeformNativeBondPreview = {
   newAtomPoint: ClientPoint;
   customLength: boolean;
   lengthAngstrom: number;
+  /** The tool's bond when it is drawn in a style of its own, so the band shows what the release draws. */
+  bondStyle?: NativeBondToolDisplayStyle;
+  /** A dative arrow's head is at the atom the drag left. */
+  arrowAtStart?: boolean;
 };
 export type NativeBondDragState = {
   pointerId: number;
   objectId: string;
   atomId: string;
-  bondStyle?: NativeBondDisplayStyle;
+  bondStyle?: NativeBondToolDisplayStyle;
   bondOrder?: NativeBondOrderValue;
   bondStereo?: "either";
   startPoint: ClientPoint;
@@ -46,6 +52,8 @@ export type NativeBondDragState = {
   existingBond?: NativeBondOrderTarget;
   /** The document the latest preview was planned from: the release trusts that plan only while it is current. */
   plannedDocument?: ChemDraftDocument;
+  /** The bond the latest preview showed, from `plannedDocument`. */
+  plannedBond?: FreeformNativeBondPreview;
   altKey: boolean;
 };
 export type NativePlacementDragState = {
@@ -58,7 +66,7 @@ export type NativePlacementDragState = {
   objectId: string;
   startPoint: ClientPoint;
   latestPoint: ClientPoint;
-  bondStyle?: NativeBondDisplayStyle;
+  bondStyle?: NativeBondToolDisplayStyle;
   bondOrder?: NativeBondOrderValue;
   bondStereo?: "either";
   /** What the latest frame of a bond drag drew, joined or refused. */

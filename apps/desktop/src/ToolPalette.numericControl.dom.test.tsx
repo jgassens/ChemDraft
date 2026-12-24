@@ -46,13 +46,15 @@ describe("palette numeric controls", () => {
   const onCancel = vi.fn();
   const onInvoke = vi.fn();
 
+  let documentKey: string | undefined;
+
   async function render() {
     await act(async () => root.render(createElement(ToolPalette, {
       itemGroups: [getToolsetItemGroups("core.drawnStructureSettings").flat().filter((item) => item.primary.type === "control")],
       activeTool: "tool.select",
       onInvoke,
       widgetState: {
-        currentMoleculeInspector: model, onInvoke,
+        currentMoleculeInspector: model, documentKey, onInvoke,
         onMoleculeInspectorCommit: onCommit,
         onMoleculeInspectorPreview: onPreview,
         onMoleculeInspectorCancel: onCancel
@@ -71,6 +73,9 @@ describe("palette numeric controls", () => {
     });
   }
 
+  /** What the commit of a typed number sends: the command, and what was selected when the typing began. */
+  const typedCommit = (value: number, targets = model.targets) => [moleculeStructureBondLengthCommandId(value), targets];
+
   async function key(key: string, element = field()) {
     await act(async () => element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
   }
@@ -80,6 +85,7 @@ describe("palette numeric controls", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
+    documentKey = undefined;
     model = inspectorModel(22);
     await render();
     await act(async () => field().focus());
@@ -100,7 +106,7 @@ describe("palette numeric controls", () => {
     expect(onCommit).not.toHaveBeenCalled();
     expect(onInvoke).not.toHaveBeenCalled();
     await key("Enter");
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(...typedCommit(30));
     expect(field().value).toBe("30");
     model = inspectorModel(30);
     await render();
@@ -115,7 +121,7 @@ describe("palette numeric controls", () => {
     expect(onPreview).not.toHaveBeenCalled();
     expect(onCommit).not.toHaveBeenCalled();
     await act(async () => field().blur());
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(clamped));
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(...typedCommit(clamped));
     expect(field().value).toBe("22");
   });
 
@@ -175,7 +181,7 @@ describe("palette numeric controls", () => {
     expect(document.activeElement).toBe(field());
     expect(field().value).toBe("43");
     await key("Enter");
-    expect(onCommit.mock.calls).toEqual([42.5, 43].map((value) => [moleculeStructureBondLengthCommandId(value)]));
+    expect(onCommit.mock.calls).toEqual([42.5, 43].map((value) => typedCommit(value)));
   });
 
   it.each([false, true])("commits an earlier step after an outside change during typing (echo acknowledged: %s)", async (acknowledged) => {
@@ -190,7 +196,8 @@ describe("palette numeric controls", () => {
     expect(field().value).toBe("22.5");
     await key("Enter");
     await act(async () => field().blur());
-    expect(onCommit.mock.calls).toEqual([22.5, 22.5].map((value) => [moleculeStructureBondLengthCommandId(value)]));
+    // The step names no targets, the typed number does.
+    expect(onCommit.mock.calls).toEqual([[moleculeStructureBondLengthCommandId(22.5)], typedCommit(22.5)]);
   });
 
   it("does not repeat a typed commit equal to an outstanding own step", async () => {
@@ -208,7 +215,7 @@ describe("palette numeric controls", () => {
     model.structure.values.bondLengthPx = { value: 22.5001, mixed: false };
     await render();
     await key("Enter");
-    expect(onCommit.mock.calls).toEqual([22.5, 22.5].map((value) => [moleculeStructureBondLengthCommandId(value)]));
+    expect(onCommit.mock.calls).toEqual([[moleculeStructureBondLengthCommandId(22.5)], typedCommit(22.5)]);
   });
 
   it("normalizes a uniform selection's non-exact numeric value when its shown value is typed", async () => {
@@ -240,7 +247,7 @@ describe("palette numeric controls", () => {
     expect(field().value).toBe("30");
     expect(onPreview).not.toHaveBeenCalled();
     await key("Enter");
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(...typedCommit(30));
   });
 
   it.each([["ArrowUp", 22.5], ["ArrowDown", 21.5]] as const)("commits a keyboard step immediately with %s", async (arrow, value) => {
@@ -353,7 +360,7 @@ describe("palette numeric controls", () => {
     await act(async () => slider.focus());
     await act(async () => slider.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", bubbles: true })));
     await act(async () => slider.blur());
-    expect(onCommit.mock.calls).toEqual(mixed ? [] : [[moleculeStructureBondLengthCommandId(30)]]);
+    expect(onCommit.mock.calls).toEqual(mixed ? [] : [typedCommit(30)]);
     expect(onPreview).not.toHaveBeenCalled();
   });
 
@@ -530,7 +537,7 @@ describe("palette numeric controls", () => {
     await key("Enter");
     await key("ArrowUp");
     await act(async () => field().blur());
-    expect(onCommit.mock.calls.at(-1)).toEqual([moleculeStructureBondLengthCommandId(120)]);
+    expect(onCommit.mock.calls.at(-1)).toEqual(typedCommit(120));
     expect(onCommit).toHaveBeenCalledTimes(5);
   });
 
@@ -567,5 +574,84 @@ describe("palette numeric controls", () => {
     await act(async () => field().blur());
     expect(onCommit).not.toHaveBeenCalled();
     expect(field().value).toBe("");
+  });
+
+  // A typed number belongs to what was selected when the typing began (molecule A here), whatever the box shows by the
+  // time it is sent.
+  describe("a number typed for one selection", () => {
+    /** Molecule B, or nothing, is selected now; the box follows. */
+    const otherSelection = (length: number | "nothing") => {
+      const next = inspectorModel(length === "nothing" ? 22 : length);
+      const targets = { ...next.targets, moleculeObjectIds: length === "nothing" ? [] : ["mol_other"] };
+      return { ...next, targets, structure: { ...next.structure, enabled: length !== "nothing" } };
+    };
+    let targetsA: typeof model.targets;
+    beforeEach(() => { targetsA = structuredClone(model.targets); });
+
+    it.each(["Enter", "blur"])("goes to that selection on %s, also when it equals the value shown for the new one", async (finish) => {
+      await input("30");
+      model = otherSelection(30);
+      await render();
+      expect(field().value).toBe("30");
+      if (finish === "Enter") await key("Enter");
+      await act(async () => field().blur());
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(...typedCommit(30, targetsA));
+    });
+
+    it("is not sent when it is the value its own selection has", async () => {
+      await input("22");
+      model = otherSelection(30);
+      await render();
+      await act(async () => field().blur());
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(field().value).toBe("30");
+    });
+
+    it("keeps the targets of the first typed character, and the box then shows the new selection's value", async () => {
+      await input("3");
+      model = otherSelection(45);
+      await render();
+      await input("33");
+      await key("Enter");
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(...typedCommit(33, targetsA));
+      expect(field().value).toBe("45");
+      expect(field().dataset.paletteNumberDraft).toBe("false");
+      await input("34");
+      await key("Enter");
+      expect(onCommit).toHaveBeenLastCalledWith(...typedCommit(34));
+      expect(model.targets.moleculeObjectIds).toEqual(["mol_other"]);
+    });
+
+    it.each(["disabled", "removed"])("is sent once when the box is %s without a blur, and a late blur sends nothing more", async (how) => {
+      const box = field();
+      await input("30");
+      if (how === "disabled") {
+        model = otherSelection("nothing");
+        await render();
+        expect(box.disabled).toBe(true);
+      } else {
+        await act(async () => root.render(null));
+        expect(box.isConnected).toBe(false);
+      }
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(...typedCommit(30, targetsA));
+      await act(async () => {
+        box.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        box.blur();
+      });
+      if (how === "disabled") await act(async () => root.render(null));
+      expect(onCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["with a selection", "with nothing selected"])("is thrown away when another document comes to the front %s", async (kind) => {
+      documentKey = "tab-a";
+      await render();
+      await input("30");
+      documentKey = "tab-b";
+      model = otherSelection(kind === "with a selection" ? 40 : "nothing");
+      await render();
+      await act(async () => field().blur());
+      await act(async () => root.render(null));
+      expect(onCommit).not.toHaveBeenCalled();
+    });
   });
 });
