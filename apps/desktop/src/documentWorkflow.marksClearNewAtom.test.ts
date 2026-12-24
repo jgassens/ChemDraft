@@ -282,7 +282,14 @@ describe("new-neighbor mark and chemistry contract", () => {
     const charge = markOf(applyChargeToolAtNativeAtom(document, 1, target));
     let marked = applyChargeToolAtNativeAtom(document, kind === "charge" ? 1 : { kind }, target);
     const originalMark = markOf(marked);
-    marked = applyPatch(marked, { op: "updateObject", objectId: originalMark.id, changes: { x: charge.x, y: charge.y } });
+    // The sign stands where the charge tool put it, beside the H its charged ring carbon draws straight out of the ring. A
+    // lone pair or a dot, which draws no H, is put where the new group lands, straight out of the ring on the bond to come.
+    const atom = molecule.atoms[0]!, middle = { x: molecule.atoms.reduce((sum, a) => sum + a.x, 0) / molecule.atoms.length,
+      y: molecule.atoms.reduce((sum, a) => sum + a.y, 0) / molecule.atoms.length };
+    const out = Math.hypot(atom.x - middle.x, atom.y - middle.y);
+    const slot = { x: atom.x + (atom.x - middle.x) / out * 13.5, y: atom.y + (atom.y - middle.y) / out * 13.5 };
+    const spot = kind === "charge" ? charge : { x: slot.x - originalMark.width / 2, y: slot.y - originalMark.height / 2 };
+    marked = applyPatch(marked, { op: "updateObject", objectId: originalMark.id, changes: { x: spot.x, y: spot.y } });
     const before = moleculeOf(normalizeCommittedDocument(marked));
     const result = edit(marked, target, route);
     const moved = markOf(result);

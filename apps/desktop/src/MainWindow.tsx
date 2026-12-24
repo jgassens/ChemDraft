@@ -20,7 +20,7 @@ import { createBracketCommands, setBracketRepeatLabel, prepareCleanupRepeatUnits
 import { bracketLabelPlan, bracketLabelContainsPoint, carriedElectronMarkSvgTransform, inverseTransformPointForObject, lonePairDragDirection, nativeElementWithChargeLabel, nativeRelabelElementAndCharge, transformPointForObject } from "@chemdraft/layout-engine";
 import { useCanvasHandwritingFont } from "./canvasHandwritingFont";
 import { nativeTemplateForToolCommand } from "./ringTemplates";
-import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps } from "@chemdraft/document-workflow-core";
+import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
 import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
@@ -664,7 +664,6 @@ import {
   cleanUpStructureStatus,
   type NativeMoleculeRelayoutEngine,
   carryElectronMarksWithMovedAtoms,
-  clearElectronMarksOfNewBonds,
   clearElectronMarksOfNewBondsForCommit,
   type AtomMotion,
   cleanUpNativeMolecules2dGuarded,
@@ -1655,14 +1654,25 @@ function commitChemistryRefusal(
   return messages.length > 0 ? chemistryRefusalStatus(messages) : undefined;
 }
 /**
+ * The commit policy of a placement drag by its kind (`commitNativePlacementDrag` records with it, and the frames shown
+ * before the release are judged by it): bonds, chains and templates are scoped chemistry edits, a lone pair is a mark tool.
+ */
+function nativePlacementChemistry(kind: string): CommitChemistryPolicy {
+  return kind === "single-bond" ? structureEditChemistry("draw this bond")
+    : kind === "chain" ? structureEditChemistry("draw this chain")
+    : kind === "template" ? structureEditChemistry("place this template")
+    : kind === "lone-pair" ? CHEMISTRY_EDIT : PRESERVE_CHEMISTRY;
+}
+/**
  * A bond, chain or template placement frame (the press and every drag move) as its commit will
- * record it: compared with the document at the start of the drag, the marks of every atom that
- * gained a bond already stand clear (`clearElectronMarksOfNewBonds`, as `prepareDocumentCommit`
- * applies it), so a sign is shown where it lands and does not jump on release. Every other
- * placement frame is shown as it is.
+ * record it: the marks go through the commit's own step (`committedMarksOfEdit`, as `prepareDocumentCommit`
+ * applies it) from the document at the start of the drag, so the marks of every atom that gained a bond stand
+ * clear, and a sign that the atom's new letters would cover has turned off them, where the release puts them: it
+ * does not jump on release. Every other placement frame is shown as it is.
  */
 function nativePlacementPreviewDocument(kind: string, startDocument: ChemDraftDocument, frame: ChemDraftDocument): ChemDraftDocument {
-  return kind === "single-bond" || kind === "chain" || kind === "template" ? clearElectronMarksOfNewBonds(startDocument, frame) : frame;
+  return kind === "single-bond" || kind === "chain" || kind === "template"
+    ? committedMarksOfEdit(startDocument, frame, nativePlacementChemistry(kind)) : frame;
 }
 /**
  * The marks of a commit as `prepareDocumentCommit` records them, before normalizing: carried with
@@ -1872,6 +1882,12 @@ function textEditTimelineWithCurrentFrame(
     ...timeline,
     states: timeline.states.map((state, index) => index === timeline.index ? current : { ...state, frame: undefined })
   };
+}
+
+/** What was lit at the pointer when a key was pressed: what the pointer hit, and the atom a drawing tool lit by its letters. */
+interface LitNativeHover {
+  target?: NativeMoleculeDeleteTarget;
+  press?: NativeMoleculeDeleteTarget;
 }
 
 export function MainWindow({
@@ -2695,8 +2711,11 @@ export function MainWindow({
   const hoveredNativeAtomStateRef = useRef<HoveredNativeAtom | undefined>(undefined);
   const [hoveredNativeDeleteTarget, setHoveredNativeDeleteTarget] = useState<NativeMoleculeDeleteTarget | undefined>();
   // What a press of the drawing tool in hand would act on where a label's letters change that. It is what the
-  // canvas highlights then; the hover keys go on acting on `hoveredNativeDeleteTarget`, which knows no letters.
+  // canvas highlights then, and what the element, Backspace and other atom keys act on (`hoveredNativeKeyTarget`),
+  // before `hoveredNativeDeleteTarget`, which is what the pointer hit and knows no letters of a drawn label.
   const [hoveredLabelPress, setHoveredLabelPress] = useState<NativeMoleculeDeleteTarget | undefined>();
+  // The same, for the keys, which read it without waiting for a render (`assignHoveredNativeDeleteTarget` sets both).
+  const hoveredLabelPressRef = useRef<NativeMoleculeDeleteTarget | undefined>(undefined);
   useEffect(() => {
     hoveredNativeAtomStateRef.current = hoveredLabelPress ? undefined : hoveredNativeAtom;
   }, [hoveredLabelPress, hoveredNativeAtom]);
@@ -3185,7 +3204,7 @@ export function MainWindow({
   // commit. The hotkeys are declared far above `updateNativeCanvasHover`, so a direct reference
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
   // exists); the render-body assignment keeps the binding current without a stale closure.
-  const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument) => void>(() => undefined);
+  const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => void>(() => undefined);
   const selectedNativeMoleculePartRef = useRef<NativeMoleculeSelectionPart | undefined>(undefined);
   const displayedGroupSelectionBoundsRef = useRef<SelectionBounds | undefined>(undefined);
   const selectedNativeMoleculePartsRef = useRef<NativeMoleculeSelectionPart[]>([]);
@@ -3839,9 +3858,16 @@ export function MainWindow({
     labelPress?: NativeMoleculeDeleteTarget
   ) => {
     hoveredNativeDeleteTargetRef.current = target;
+    hoveredLabelPressRef.current = labelPress;
     setHoveredNativeDeleteTarget(target);
     setHoveredLabelPress(labelPress);
   }, []);
+  /**
+   * What a hover key acts on: the atom the drawing tool in hand lights up by its letters (`hoveredLabelPress`, also where
+   * they lie beyond the atom's round target), else what the pointer hit. A bond's keys read the latter alone.
+   */
+  const hoveredNativeKeyTarget = useCallback((kind: "atom" | "bond" = "atom") =>
+    (kind === "atom" ? hoveredLabelPressRef.current : undefined) ?? hoveredNativeDeleteTargetRef.current, []);
   const flashArtPaintTargetControls = useCallback(() => {
     if (artPaintTargetCueTimerRef.current !== undefined) {
       window.clearTimeout(artPaintTargetCueTimerRef.current);
@@ -5130,7 +5156,9 @@ export function MainWindow({
   ]);
 
   useEffect(() => {
-    if (!drawsFromAtomToolActive) setHoveredLabelPress(undefined);
+    if (drawsFromAtomToolActive) return;
+    hoveredLabelPressRef.current = undefined;
+    setHoveredLabelPress(undefined);
   }, [drawsFromAtomToolActive]);
 
   useEffect(() => {
@@ -5577,7 +5605,7 @@ export function MainWindow({
       .filter((part): part is NativeMoleculeTransformableSelectionPart => part !== undefined);
     const selectionTakesPrecedence = selectedDeleteTargets.length > 1
       || selectedDeleteTargets.some((part) => part.kind === "parts");
-    const target = selectionTakesPrecedence ? undefined : hoveredNativeDeleteTargetRef.current;
+    const target = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget();
 
     // Deleting a LABELED atom strips the label first (O, N, CH3, an explicit C…) and reverts it
     // to a plain skeleton carbon — the atom itself only goes on the next Delete. Hover and
@@ -5687,7 +5715,7 @@ export function MainWindow({
     setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, target.kind === "atom"
       ? `Deleted ${deletedAtomName} atom`
       : nativeDeletedBondStatus(currentDocument, target.objectId, target.bondId, target.terminalAtomId)));
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, reportChemistryRefusal, scopedCommitRefusal, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, reportChemistryRefusal, scopedCommitRefusal, selectedNativeMoleculePart]);
 
   const eraseDocumentObjectTarget = useCallback((
     object: DocumentObject | undefined,
@@ -5840,7 +5868,7 @@ export function MainWindow({
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
 
   const setHoveredNativeAtomElement = useCallback((element: NativeHotkeyElement) => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus(`No hovered atom for ${element}`);
@@ -5862,10 +5890,10 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
     setStatus(result.message ?? `Set hovered atom to ${element}`);
-  }, [commitDocumentChange, selectedNativeMoleculePart]);
+  }, [commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const setHoveredNativeAtomLabel = useCallback((label: string) => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus(`No hovered atom for ${label}`);
@@ -5890,7 +5918,7 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
     setStatus(result.message ?? `Labeled hovered atom ${label}`);
-  }, [commitDocumentChange, selectedNativeMoleculePart]);
+  }, [commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const hoveredGrowthArrowPlan = useCallback((target: NativeMoleculeDeleteTarget): NativeBondGrowthPlan | undefined => {
     const arrow = hoveredNativeAtomStateRef.current;
@@ -5905,7 +5933,7 @@ export function MainWindow({
     edit: (document: ChemDraftDocument, target: NativeMoleculeDeleteTarget) => ChemDraftDocument | NativeAtomSproutHotkeyResult,
     undoLabel?: string
   ) => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget(expectedKind)
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== expectedKind) {
       setStatus(`No hovered ${expectedKind} for ${statusNoun}`);
@@ -5933,7 +5961,7 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     // A benzene fusion whose ring is not a benzene says so once, instead of "Added …" (job pk-b-02).
     setStatus(fusionWarning ?? `Added ${statusNoun}`);
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const sproutAtHoveredNativeAtom = useCallback((kind: NativeAtomSproutKind, statusNoun: string) => {
     applyHoveredNativeTargetEdit("atom", statusNoun, (document, target) =>
@@ -5972,7 +6000,7 @@ export function MainWindow({
   }, [applyHoveredNativeTargetEdit]);
 
   const addCarbonylToHoveredNativeAtom = useCallback(() => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus("No hovered atom for carbonyl or oxo");
@@ -5999,10 +6027,10 @@ export function MainWindow({
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
     setStatus("Added carbonyl or oxo to hovered atom");
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const addSingleBondToHoveredNativeAtom = useCallback(() => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus("No hovered atom for single bond");
@@ -6029,7 +6057,7 @@ export function MainWindow({
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
     setStatus("Added single bond to hovered atom");
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const addChargeToHoveredNativeAtom = useCallback((
     spec: NativeElectronMarkSpec | NativeChargeValue,
@@ -6041,7 +6069,7 @@ export function MainWindow({
     const markSpec: NativeElectronMarkSpec = typeof spec === "number" ? { kind: "charge", charge: spec } : spec;
     const noun = electronMarkSpecStatusNoun(markSpec);
     const target = explicitTarget
-      ?? hoveredNativeDeleteTargetRef.current
+      ?? hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus(`No hovered atom for ${noun}`);
@@ -6139,7 +6167,7 @@ export function MainWindow({
     setStatus(atom && molecule?.type === "molecule" && !atomHasImplicitHydrogen(molecule, atom)
       ? `Warning — ${atom.element} has no implicit hydrogen to replace. ${placementStatus}`
       : placementStatus);
-  }, [commitDocumentChange, selectedNativeMoleculePart]);
+  }, [commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   // The newest Clean Up per document tab: a run a newer Clean Up superseded stops without a status.
   const cleanUpRunsRef = useRef(new Map<string, number>());
@@ -8881,8 +8909,10 @@ export function MainWindow({
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
     const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
-    const placed = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
+    const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
       placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
+    // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
+    const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
@@ -17682,8 +17712,11 @@ export function MainWindow({
   }, [shortcutRegistry, shortcutPlatform]);
 
   useEffect(() => {
-    const invokeCanvasKeyCommand = (commandId: string, rehitAfterEdit: boolean) => {
+    // `keepsAim`: the key acts on the atom lit, which stays the target and stays lit after it, whatever the pointer
+    // hits then (`rederiveNativeCanvasHoverFromLastPointer`). A key that acted on a bond passes false.
+    const invokeCanvasKeyCommand = (commandId: string, rehitAfterEdit: boolean, keepsAim = false) => {
       const before = documentRef.current;
+      const aimed = keepsAim ? { press: hoveredLabelPressRef.current, target: hoveredNativeDeleteTargetRef.current } : undefined;
       // Check before dispatch too: a command may itself end an editor or cancel a gesture.
       const canRehit = () => !activeAtomLabelEditRef.current && !activeTextEditObjectIdRef.current &&
         !isSnapshotSessionActive() && disarmedGesturePointerIdsRef.current.size === 0 &&
@@ -17693,7 +17726,7 @@ export function MainWindow({
       // Native hover edits and document undo/redo commit synchronously. Re-hit after their
       // cleanup has cleared hover, using the updated document and pointermove's derivation.
       if (rehit && documentRef.current !== before && canRehit() && pointerInsideCanvasRef.current) {
-        rederiveNativeCanvasHoverRef.current(documentRef.current);
+        rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -17883,20 +17916,23 @@ export function MainWindow({
         // the hover route, and the first that does something wins, before the global registry
         // (which folds +/=) can claim it.
         const pointerTarget = hoveredNativeDeleteTargetRef.current;
+        // An atom lit by its letters is the target; a bond the pointer also hit keeps the keys only it has.
+        const litTarget = hoveredNativeKeyTarget();
         const routeFor = (candidate: string) => activeNativeTargetShortcutCommand(
           documentRef.current,
           selectedNativeMoleculePart,
-          pointerTarget,
+          pointerTarget ?? litTarget,
           candidate,
           tables
-        );
+        ) ?? hoveredNativeTargetShortcutCommand(litTarget, candidate, tables);
         const resolved = resolveHoverKey(event, routeFor);
         const key = resolved.key;
         const hoveredTargetCommandId = resolved.match ?? routeFor(key);
         if (hoveredTargetCommandId) {
           event.preventDefault();
-          // Hover edits re-hit the pointer as soon as their command returns.
-          invokeCanvasKeyCommand(hoveredTargetCommandId, true);
+          // Hover edits re-hit the pointer as soon as their command returns. A bond's key acted on a bond, which
+          // the pointer is looked up for again; every other hover key acted on an atom, which stays the target.
+          invokeCanvasKeyCommand(hoveredTargetCommandId, true, !hoveredTargetCommandId.startsWith("bond."));
           return;
         }
       }
@@ -17948,7 +17984,8 @@ export function MainWindow({
       const historyDirection = editHistoryDirection(commandId);
       invokeCanvasKeyCommand(
         historyDirection ? forceDocumentHistoryCommandId(commandId) : commandId,
-        Boolean(historyDirection) || hoveredNativeDeleteTargetRef.current !== undefined
+        Boolean(historyDirection) || hoveredNativeKeyTarget() !== undefined,
+        commandId === "edit.deleteHoveredNativeTarget" || commandId === "edit.forwardDeleteHoveredNativeTarget"
       );
     };
 
@@ -17976,6 +18013,7 @@ export function MainWindow({
     restoreToolAfterEyedropper,
     selectedNativeMoleculePart,
     assignHoveredNativeDeleteTarget,
+    hoveredNativeKeyTarget,
     shortcutRegistry,
     shortcutOverrides,
     shortcutPlatform,
@@ -19098,7 +19136,8 @@ export function MainWindow({
   const updateNativeCanvasHover = useCallback((
     sourceDocument: ChemDraftDocument,
     point: ClientPoint | undefined,
-    eventTarget?: EventTarget | null
+    eventTarget?: EventTarget | null,
+    aimed?: LitNativeHover
   ) => {
     hoverPagePointRef.current = point;
     if (!point) {
@@ -19140,12 +19179,26 @@ export function MainWindow({
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
       : undefined;
+    // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
+    // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
+    // pointer. Whatever the pointer hits now, a bond or another atom, does not take its place; gone, nothing is the target.
+    // Where the pointer hits the same atom, its own result stands (the growth arrow, the distance).
+    const aimedHit = aimed?.press ?? aimed?.target;
+    const aimedAtom = aimedHit?.kind === "atom" ? aimedHit : undefined;
     // What the tool acts on here, highlighted and used by a click alike.
     const pressTarget = labelPress ?? target;
-    assignHoveredNativeDeleteTarget(target, labelPress === target ? undefined : labelPress);
+    const holdsAim = aimedAtom !== undefined &&
+      !(pressTarget?.kind === "atom" && pressTarget.objectId === aimedAtom.objectId && pressTarget.atomId === aimedAtom.atomId);
+    if (aimedAtom && holdsAim) {
+      const stays = nativeDeleteTargetFromSelectionPart(sourceDocument, aimedAtom) !== undefined;
+      assignHoveredNativeDeleteTarget(stays && !aimed?.press ? aimedAtom : undefined, stays ? aimed?.press : undefined);
+    } else {
+      assignHoveredNativeDeleteTarget(target, labelPress === target ? undefined : labelPress);
+    }
     // Capture the hover for a template click to reuse verbatim, so the committed placement
     // matches the painted highlight (no per-object recompute that can flip bond->atom).
-    templateHoverTargetRef.current = activeNativeTemplateId && pressTarget
+    // The previews below are drawn for what the pointer hits, so none of them is drawn for an aimed atom.
+    templateHoverTargetRef.current = activeNativeTemplateId && pressTarget && !holdsAim
       ? {
           pagePoint: point,
           toolCommandId: activeToolState.activeCommandId,
@@ -19157,7 +19210,7 @@ export function MainWindow({
     // Ghost preview: the exact ring a click would place. A fuse/spiro plan is determined by its
     // target (the shared edge/atom); standalone and rejected-target fallback rings follow the
     // pointer because their clear placement starts there.
-    if (activeNativeTemplateId) {
+    if (activeNativeTemplateId && !holdsAim) {
       const placement = { point: nativeTemplateAimPoint(sourceDocument.pages[0], pressTarget, point), target: pressTarget };
       const side = nativeTemplateBondSide(sourceDocument.pages[0], pressTarget, point);
       const targetKey = `${nativeTemplatePreviewTargetKey(activeNativeTemplateId, pressTarget, point)}|${side}`;
@@ -19178,7 +19231,7 @@ export function MainWindow({
       setTemplatePreview(undefined);
     }
 
-    if (activeToolState.activeCommandId === "tool.bond" && target) {
+    if (activeToolState.activeCommandId === "tool.bond" && target && !holdsAim) {
       const object = findDocumentObject(sourceDocument, target.objectId);
       const preview = object?.type === "molecule"
         ? nativeDoubleBondSidePreviewFromHit(target.objectId, object, target, point, hitToleranceForScale(viewportRef.current.scale))
@@ -19196,7 +19249,7 @@ export function MainWindow({
       setNativeDoubleBondSidePreview(undefined);
     }
 
-    updateBondGrowthPreview(sourceDocument, pressTarget?.kind === "atom" ? pressTarget : undefined, point);
+    updateBondGrowthPreview(sourceDocument, !holdsAim && pressTarget?.kind === "atom" ? pressTarget : undefined, point);
   }, [
     activeNativeTemplateId,
     activeToolState.activeCommandId,
@@ -19207,7 +19260,7 @@ export function MainWindow({
 
   // Hover-key edits, keyboard history navigation and label continuation all reuse pointermove's
   // hover derivation at the last canvas pointer position, against the updated document.
-  const rederiveNativeCanvasHoverFromLastPointer = useCallback((sourceDocument: ChemDraftDocument) => {
+  const rederiveNativeCanvasHoverFromLastPointer = useCallback((sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => {
     // Menu history navigation shares the keyboard path's editor and gesture guards.
     if (activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current ||
         isSnapshotSessionActive() || disarmedGesturePointerIdsRef.current.size > 0 ||
@@ -19226,7 +19279,11 @@ export function MainWindow({
     const eventTarget = clientPoint && typeof window.document.elementFromPoint === "function"
       ? window.document.elementFromPoint(clientPoint.x, clientPoint.y)
       : undefined;
-    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget);
+    // A key that acted on the atom `aimed` may have taken away the letters the pointer stands on (a bare S, a bare corner),
+    // or put a bond under it, and the pointer has not moved: that atom stays the target of the next key, and stays lit,
+    // until the pointer moves, the tool changes or the atom is gone, whatever the pointer hits now (`updateNativeCanvasHover`
+    // decides). If the atom is gone, nothing is the target and nothing is lit.
+    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
 
@@ -19487,10 +19544,7 @@ export function MainWindow({
     // draw onto (fuse, extend, join), never another molecule (a standalone one placed beside B must
     // not take B's loose charge mark). A lone pair is a mark tool: a document-wide chemistry edit.
     // Arrows, art lines, orbitals and brackets must leave every molecule as it was.
-    const chemistry = drag.kind === "single-bond" ? structureEditChemistry("draw this bond")
-      : drag.kind === "chain" ? structureEditChemistry("draw this chain")
-      : drag.kind === "template" ? structureEditChemistry("place this template")
-      : drag.kind === "lone-pair" ? CHEMISTRY_EDIT : PRESERVE_CHEMISTRY;
+    const chemistry = nativePlacementChemistry(drag.kind);
     if (drag.kind === "template" || drag.kind === "orbital" || drag.kind === "bracket" ||
       (!drag.dragging && (drag.kind === "arrow" || drag.kind === "art-line"))) {
       commitInsertionHistoryWithPageFit(drag.startDocument, placed, drag.kind === "bracket" ? `Draw ${drag.bracketKind} bracket pair`
@@ -20047,7 +20101,9 @@ export function MainWindow({
     if (drag.spin3dModel) {
       setGesturePagePreview({ pointerId: drag.pointerId, source: drag.startDocument, page: result.document.pages[0] });
     } else {
-      replacePresentDocument(result.document);
+      // The marks as the release commits them (`committedMarksOfEdit`, the funnel's own step), so a sign
+      // follows its atom and gives way to a letter in the frames, and does not jump on release.
+      replacePresentDocument(committedMarksOfEdit(drag.startDocument, result.document, preserveChemistry("tilt")));
     }
     setStatus(`3D rotate: ${projectedPlaneTiltReadoutLabel(result.tiltXRad, result.tiltYRad)}`);
   }, [projectedPlaneTiltFromDrag, replacePresentDocument, showProjectedPlaneTiltReadout]);
@@ -20055,7 +20111,10 @@ export function MainWindow({
   const previewNativeDoubleBondSideDrag = useCallback((drag: NativeBondEditDragState, point: ClientPoint) => {
     const selectedStartDocument = selectDocumentObject(drag.startDocument, drag.target.objectId);
     const nextDocument = applyNativeDoubleBondSideTarget(selectedStartDocument, drag.target, point, hitToleranceForScale(viewportRef.current.scale));
-    replacePresentDocument(nextDocument);
+    // The marks as the release commits them (`committedMarksOfEdit`): the side of a double bond changes where
+    // a label writes its H, and a sign gives way to a letter in the frames, not on release.
+    replacePresentDocument(nextDocument === selectedStartDocument ? nextDocument
+      : committedMarksOfEdit(drag.startDocument, nextDocument, PRESERVE_CHEMISTRY));
   }, [replacePresentDocument]);
 
   const commitNativeDoubleBondSideDrag = useCallback((drag: NativeBondEditDragState, point: ClientPoint): boolean => {

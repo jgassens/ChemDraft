@@ -257,12 +257,16 @@ describe("exportDocumentToPdf", () => {
         expect(source).toBe(svg);
         const parsed = domParser.parseFromString(source, mime);
         const runs = [...parsed.querySelectorAll('[data-atom-label="13CH"] [data-atom-label-run]')];
-        expect(runs.map((run) => run.textContent)).toEqual(["13", "CH"]);
-        expect(Number(runs[0]!.getAttribute("y"))).toBeLessThan(Number(runs[1]!.getAttribute("y")));
+        // With bonds to its left, right and below, the C draws its H on a line of its own above it: on one line
+        // ("13", "CH") the bond to the right ended at the H.
+        expect(runs.map((run) => run.textContent)).toEqual(["13", "C", "H"]);
+        const [mass, carbon, hydrogen] = runs.map((run) => Number(run.getAttribute("y")));
+        expect(mass).toBeLessThan(carbon!);
+        expect(hydrogen).toBeLessThan(mass!);
         return parsed;
       } } as DOMParser, compress: false
     }));
-    expect(extractPdfTextRuns(result.bytes)).toEqual(expect.arrayContaining(["13", "CH", "D", "T"]));
+    expect(extractPdfTextRuns(result.bytes)).toEqual(expect.arrayContaining(["13", "C", "H", "D", "T"]));
   });
 
   it("sets the leading HO as tightly as the trailing OH in PDF (ethylene glycol)", async () => {

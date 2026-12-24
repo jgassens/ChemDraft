@@ -3,6 +3,7 @@ import {
   ChemDraftSyntheticStylePreset,
   createEmptyDocument,
   createPageLayout,
+  DocumentStylePreset,
   inchesToCssPx,
   mmToCssPx,
   stylePresetToObjectStyle,
@@ -19,6 +20,7 @@ import { planPageSvgRender } from "@chemdraft/layout-engine";
 import { elementFragments } from "@chemdraft/layout-engine/testing";
 import { presetRenderingCases, presetRenderingMolecule } from "../../layout-engine/src/presetRendering.fixture";
 import { patrickHandInkBounds } from "../../layout-engine/src/patrickHandMetrics.generated";
+import { exportedLabels, exportedLines, type PageGlyphInk } from "./exportedLabelInk.testUtils";
 import { sfntTable, unicodeCmap } from "./pdf.testUtils";
 import { ensureSvgFontsLoaded } from "./svg";
 import { exportDocumentToPdf } from "./pdf";
@@ -509,6 +511,37 @@ describe("exportDocumentToSvg", () => {
     expect(result.contents).toContain('font-size="10.8"');
     expect(result.contents).toContain(">3</text>");
     expect(result.contents).not.toContain(">CH3</text>");
+  });
+
+  it("ends both ring bonds of a pasted pyrrole at its N, never at the H, however the ring is turned", () => {
+    // The atoms `c1cc[nH]c1` gets when it is pasted, its N first, turned about it in the document style. Everything is
+    // read from the SVG text. Not turned, the bond to the right ended beside the H of an "NH" centered on the N.
+    const ring = [[391.0725, 539], [391.0725, 517], [411.9959, 510.202], [424.9275, 528], [411.9959, 545.798]] as const;
+    for (let degrees = 0; degrees < 360; degrees += 15) {
+      const [cos, sin] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
+      const molecule: MoleculeObject = {
+        id: "pyrrole", type: "molecule", x: 340, y: 480, width: 100, height: 100, rotation: 0, structureFormat: "smiles",
+        structure: "c1cc[nH]c1", superatoms: [], rGroups: [], style: stylePresetToObjectStyle(DocumentStylePreset),
+        atoms: ring.map(([x, y], index) => ({ id: `a${index}`, element: index ? "C" : "N", formalCharge: 0,
+          x: ring[0][0] + (x - ring[0][0]) * cos + (y - ring[0][1]) * sin, y: ring[0][1] - (x - ring[0][0]) * sin + (y - ring[0][1]) * cos })),
+        bonds: ring.map((_, index) => ({ id: `b${index}`, fromAtomId: `a${index}`, toAtomId: `a${(index + 1) % 5}`,
+          order: index === 1 || index === 3 ? "double" : "single" }))
+      };
+      const svg = exportDocumentToSvg(applyPatch(createEmptyDocument({ now: timestamp }), { op: "addObject", pageId: "page_001", object: molecule })).contents;
+      const labels = exportedLabels(svg);
+      expect(labels.map(({ label }) => label)).toEqual(["NH"]);
+      const glyphs = labels[0]!.runs.flatMap(({ clip }) => clip);
+      expect(glyphs.map(({ character }) => character).sort()).toEqual(["H", "N"]);
+      const gap = (x: number, y: number, ink: PageGlyphInk) =>
+        Math.hypot(Math.max(ink.left - x, 0, x - ink.right), Math.max(ink.top - y, 0, y - ink.bottom));
+      const ends = exportedLines(svg).flatMap((line) =>
+        line.bondId === "b0" ? [[line.x1, line.y1] as const] : line.bondId === "b4" ? [[line.x2, line.y2] as const] : []);
+      expect(ends).toHaveLength(2);
+      for (const [x, y] of ends) {
+        const [toN, toH] = ["N", "H"].map((letter) => gap(x, y, glyphs.find(({ character }) => character === letter)!));
+        expect(toH! - toN!, `turned by ${degrees}`).toBeGreaterThan(0.08 * DocumentStylePreset.drawing.atomLabelFontSizePx);
+      }
+    }
   });
 
   it("exports explicit quaternary ammonium as a compact charge affix", () => {

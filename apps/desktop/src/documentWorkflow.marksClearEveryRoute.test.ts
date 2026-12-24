@@ -34,12 +34,18 @@ const markById = (document: ChemDraftDocument, id: string) => marksOf(document).
 const center = (mark: ElectronMarkObject) => ({ x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 });
 const key = (point: Point) => `${Math.round(point.x * 1000)},${Math.round(point.y * 1000)}`;
 
-/** A cyclohexane at `point`, its first atom (the top one) as the target; with `kind`, that atom carries the mark. */
+/** A cyclohexane at `point`, its first atom (the top one) as the target; with `kind`, that atom carries the mark. A
+ * charge sits straight out of the ring, a bond length up, where the next bond goes: the charge tool puts it beside the H
+ * of the "CH" the sign makes the atom draw there. */
 function ring(point: Point = { x: 300, y: 300 }, kind?: Kind, document = createPhase4Document()) {
   let next = insertNativeTemplateMolecule(document, point, "cyclohexane");
   const molecule = moleculesOf(next).at(-1)!;
   const target = { objectId: molecule.id, kind: "atom" as const, atomId: molecule.atoms[0].id, distanceToPointer: 0 };
   if (kind) next = applyChargeToolAtNativeAtom(next, kind === "charge" ? 1 : { kind }, target);
+  if (kind === "charge") {
+    const atom = atomPoint(molecule, target.atomId);
+    next = moveMark(next, marksOf(next).at(-1)!.id, { x: atom.x, y: atom.y - 22 });
+  }
   return { document: selectDocumentObjects(next, next.pages[0].id, [molecule.id]), molecule, target };
 }
 function atomPoint(molecule: MoleculeObject, atomId: string): Point {
