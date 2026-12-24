@@ -8,8 +8,8 @@
  *
  *   1. Hash the source exactly as it arrived, format included.
  *   2. Parse and sanitise **once** through RDKit.
- *   3. Emit the `source` interpretation — no transformations, so derived atom indices *are* the atoms
- *      the user drew. Every other interpretation is Phase 3's business.
+ *   3. Emit the `source` interpretation — no transformations (or one that keeps every atom in place, see
+ *      ./dativeBonds), so derived atom indices *are* the atoms the user drew. Every other interpretation is Phase 3's business.
  *   4. Derive composition from `get_json()`, masses and descriptors from `get_descriptors()`,
  *      identifiers from the InChI library and the canonical SMILES writer.
  *   5. Decline, per method, for elements the method has no parameters for.
@@ -30,6 +30,7 @@ import {
   methodKey,
   runFingerprint,
   SOURCE_INTERPRETATION_ID,
+  statusHasValue,
   stereochemistryLabels,
   type AnalysisResult,
   type AnalysisRun,
@@ -39,8 +40,18 @@ import {
   type MolecularInterpretation
 } from "@chemdraft/analysis-core";
 
-import { compositionFromRdkitJson, elementSymbol, rdkitHasIndeterminateBonds, type DerivedComposition, type RdkitJson } from "./composition";
+import { NO_BONDS_LEFT_OUT, compositionFromRdkitJson, elementSymbol, rdkitHasIndeterminateBonds, type DerivedComposition, type LeftOutBonds, type RdkitJson } from "./composition";
 import { ensureRdkit, type RdkitJsMol, type RdkitMinimalModule } from "./conformer";
+import {
+  DATIVE_BOND_LEFT_OUT_CODE,
+  DATIVE_BOND_UNSUPPORTED_CODE,
+  MISCOUNTED_DATIVE_BOND_MESSAGE,
+  MISCOUNTED_METALS,
+  engineInput,
+  leftOutBondConvention,
+  leftOutBondDecline,
+  leftOutBondWarning
+} from "./dativeBonds";
 import {
   RdkitCallStackExceededError,
   RdkitEngineRestartingError,
@@ -67,6 +78,7 @@ import {
   deriveInterpretation,
   describeInterpretation,
   fragmentTransformation,
+  interpretationLeavingOut,
   largestOrganicFragmentPlan,
   neutralizeTransformation,
   referenceProtomerMolblock,
@@ -74,6 +86,7 @@ import {
   REFERENCE_PROTOMER_POLICY,
   stripMolblockCharges,
   subsetRdkitJson,
+  withoutLeftOutStep,
   type DerivedInterpretationId,
   referenceTautomerTransformation,
   REFERENCE_TAUTOMER_POLICY
@@ -364,6 +377,9 @@ export function detectEngineCapabilities(module: AnalysisModule): RdkitEngineCap
   return capabilities;
 }
 
+const LEFT_OUT_BOND_CONDITION =
+  `the structure has a dative bond to a nonmetal or to ${[...MISCOUNTED_METALS].join(", ")}, which is left out of what the engine reads`;
+
 /**
  * Every contract this adapter ships, composed in one place.
  *
@@ -388,7 +404,8 @@ export function rdkitAnalysisContracts(
     isotopeEnvelopeContract(isospecVersion),
     ...jobackContracts(),
     ionizationContract()
-  ];
+  ].map((contract) => contract.dependsOnConnections === false
+    ? contract : { ...contract, declinesWhen: [...contract.declinesWhen, LEFT_OUT_BOND_CONDITION] });
 }
 
 /**
@@ -489,17 +506,28 @@ function resultBase(context: Omit<ResultContext, "composition"> & { composition?
   };
 }
 
-function declineIndeterminateBonds(contract: MethodContract, interpretation: MolecularInterpretation, message: string): AnalysisResult {
+const DATIVE_BOND_FEATURE = "dative bond";
+
+/** A decline over a bond of the structure, in the shape of the contract's own result kind. */
+function declineForBond(
+  contract: MethodContract,
+  interpretation: MolecularInterpretation,
+  message: string,
+  code: string,
+  feature: string,
+  /** What the warning says when the run already warns once for every method. */
+  warningText = message
+): AnalysisResult {
   const base = resultBase({ contract, interpretation });
   const shared = {
     ...base, status: "unsupported" as const,
-    applicability: { status: "out-of-domain" as const, reasons: [message], unsupportedFeatures: ["unknown bond order"] },
-    warnings: [warning("structure.unknown_bond_order", message, "warning", [base.id])]
+    applicability: { status: "out-of-domain" as const, reasons: [message], unsupportedFeatures: [feature] },
+    warnings: [warning(code, warningText, "warning", [base.id])]
   };
   switch (contract.resultKind) {
     case "composition":
       return { ...shared, kind: "composition", formula: null, formalCharge: null, elements: [], components: [],
-        hasExplicitIsotopes: false, radicalElectronCount: 0 };
+        hasExplicitIsotopes: false, radicalElectronCount: feature === DATIVE_BOND_FEATURE ? null : 0 };
     case "identifier":
       return { ...shared, kind: "identifier", value: null,
         identifierType: contract.id === "rdkit.inchi" ? "inchi" : contract.id === "rdkit.inchikey" ? "inchikey" : "canonical-smiles" };
@@ -810,7 +838,7 @@ async function analyzeRecoveringFromStackOverflow(request: AnalyzeStructureReque
 }
 
 async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: StackOverflowSkipPlan): Promise<DetailedAnalysis> {
-  const interpretation = sourceInterpretation(request.format, request.value);
+  let interpretation = sourceInterpretation(request.format, request.value);
   const module = (await ensureRdkit()) as AnalysisModule;
   const engineVersion = typeof module.version === "function" ? module.version() : PINNED_RDKIT_VERSION;
   // Probes and ion masses (small fixed molecules, cached per instance) read the engine directly; in a
@@ -935,24 +963,56 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
     return finish("failed", [], [warning("structure.empty", "The structure input is empty.", "error")]);
   }
 
-  const mol = engine.get_mol(request.value);
-  if (!mol) {
-    return finish(
-      "failed",
-      [],
-      [
-        warning(
-          "structure.parse_failed",
-          `RDKit could not parse the ${request.format} input.`,
-          "error"
-        )
-      ]
-    );
-  }
+  const declineEveryMethod = (message: string, code: string, feature: string): DetailedAnalysis => {
+    const selected = contracts.filter(contract => !request.methodIds || request.methodIds.includes(contract.id));
+    return finish("unsupported",
+      selected.map(contract => declineForBond(contract, interpretation, message, code, feature)),
+      [warning(code, message, "warning")]);
+  };
+  const declineOverDativeBond = (message: string) => declineEveryMethod(message, DATIVE_BOND_UNSUPPORTED_CODE, DATIVE_BOND_FEATURE);
 
+  // The one live handle on the source: the ordinary reading, or the reading without a dative bond.
+  let handle = engine.get_mol(request.value) as AnalysisMol | null;
   try {
-    assertAnalysisSurface(module, mol);
-    if (mol.get_num_atoms() === 0) {
+    const readJson = (): RdkitJson | undefined => {
+      if (!handle) return undefined;
+      assertAnalysisSurface(module, handle);
+      return handle.get_num_atoms() === 0 ? undefined : JSON.parse(handle.get_json()) as RdkitJson;
+    };
+    const ordinaryJson = readJson();
+    const settled = engineInput(request.value, engine, ordinaryJson, request.maxHeavyAtoms);
+    if (typeof settled === "string") return declineOverDativeBond(settled);
+    const input = settled;
+    if (input.leftOut.length > 0) {
+      // Cleared first: if this delete throws, the `finally` below must not delete it again.
+      const ordinary = handle;
+      handle = null;
+      ordinary?.delete();
+      handle = engine.get_mol(input.value) as AnalysisMol | null;
+    }
+    const mol = handle, sourceJson = input.leftOut.length > 0 ? readJson() : ordinaryJson;
+    if (sourceJson && !input.agrees(sourceJson)) return declineOverDativeBond(MISCOUNTED_DATIVE_BOND_MESSAGE);
+    const leftOutWarnings: AnalysisWarning[] = [];
+    if (input.leftOut.length > 0) {
+      interpretation = interpretationLeavingOut(interpretation, input.leftOut, mol?.get_num_atoms() ?? 0);
+      leftOutWarnings.push(warning(DATIVE_BOND_LEFT_OUT_CODE, leftOutBondWarning(input.leftOut), "warning"));
+    }
+    if (!mol) {
+      return finish(
+        "failed",
+        [],
+        [
+          warning(
+            "structure.parse_failed",
+            `RDKit could not parse the ${request.format} input.`,
+            "error"
+          ),
+          ...leftOutWarnings
+        ]
+      );
+    }
+    runWarnings.push(...leftOutWarnings);
+    if (!sourceJson) {
       return finish(
         "failed",
         [],
@@ -960,14 +1020,12 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
       );
     }
 
-    const sourceJson = JSON.parse(mol.get_json()) as RdkitJson;
     if (rdkitHasIndeterminateBonds(sourceJson)) {
-      const message = "The structure has an unknown or query bond order; formula, masses, identifiers and predictions are unsupported until its order is resolved.";
-      const selected = contracts.filter(contract => !request.methodIds || request.methodIds.includes(contract.id));
-      return finish("unsupported", selected.map(contract => declineIndeterminateBonds(contract, interpretation, message)),
-        [warning("structure.unknown_bond_order", message, "warning")]);
+      return declineEveryMethod(
+        "The structure has an unknown or query bond order; formula, masses, identifiers and predictions are unsupported until its order is resolved.",
+        "structure.unknown_bond_order", "unknown bond order");
     }
-    const composition = compositionFromRdkitJson(sourceJson);
+    const composition = compositionFromRdkitJson(sourceJson, input.bonds);
     const heavyAtoms = composition.elements.reduce((count, element) =>
       count + (element.symbol === "H" ? 0 : element.count), 0);
     // The size the recovery's learned ceilings compare against, measured before any call that has been
@@ -990,7 +1048,7 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
     }
 
     const descriptors = readDescriptors(mol, descriptorDetails);
-    const sourceContext: DerivedContext = { interpretation, mol, composition, descriptors };
+    const sourceContext: DerivedContext = { interpretation, mol, composition, descriptors, leftOut: input.bonds };
     const ionMasses = resolveIonComponentMasses(module);
 
     // Derivations that were needed and could not be built (as opposed to ones with nothing to change).
@@ -1081,16 +1139,29 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
       // Runs the §1 tautomer-policy check before anything touches the engine.
       registry.assertRunnable(contract.id, primary.interpretation);
 
+      // Without a bond of the drawing the engine sees separate molecules, so only a method that has
+      // declared it does not read connections may answer.
+      const needsLeftOutBond = (context: DerivedContext): boolean =>
+        context.leftOut.ends.length > 0 && contract.dependsOnConnections !== false;
+      const bondDecline = needsLeftOutBond(primary)
+        ? declineForBond(contract, primary.interpretation, leftOutBondDecline(input.leftOut),
+            DATIVE_BOND_LEFT_OUT_CODE, DATIVE_BOND_FEATURE, leftOutBondWarning(input.leftOut))
+        : undefined;
+
       // The envelope is the one method a second engine computes, and it is driven by the composition
       // rather than by the molecule handle — so it does not go through the RDKit dispatch, and the
       // element-parameterisation check below does not apply to it (IsoSpec's own tables decide, and
       // it says so itself when an element is missing).
       if (contract.id === ISOTOPE_ENVELOPE_METHOD_ID) {
-        results.push(envelopeResultFor(contract, primary, isospec));
+        results.push(bondDecline ?? envelopeResultFor(contract, primary, isospec));
         return;
       }
 
       if (JOBACK_METHOD_IDS.has(contract.id)) {
+        if (bondDecline) {
+          results.push(bondDecline);
+          return;
+        }
         jobackFragmentation ??= fragmentationFor(primary, engine);
         results.push(jobackResultFor(contract, primary, jobackFragmentation));
         return;
@@ -1158,7 +1229,7 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
         contract.id === IONIZATION_SITES_METHOD_ID && componentCount > 1 ? componentCount : 0;
 
       if (outside.length === 0 && multiComponent === 0) {
-        results.push(computeFor(primary));
+        results.push(bondDecline ?? computeFor(primary));
         return;
       }
 
@@ -1166,13 +1237,14 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
       // interpretation that brings the method into its domain, so the run can carry both.
       const context = { contract, interpretation: primary.interpretation, composition: primary.composition };
       results.push(
-        outside.length > 0 ? declineForElements(context, outside) : declineForComponents(context, multiComponent)
+        bondDecline ??
+          (outside.length > 0 ? declineForElements(context, outside) : declineForComponents(context, multiComponent))
       );
       if (primary !== sourceContext) return;
 
       for (const fallbackId of fallbacks) {
         const candidate = derive(fallbackId);
-        if (!candidate) continue;
+        if (!candidate || needsLeftOutBond(candidate)) continue;
         if (elementsOutsideParameterization(contract, candidate.composition.presentElements).length > 0) continue;
         if (
           contract.id === IONIZATION_SITES_METHOD_ID &&
@@ -1192,15 +1264,22 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
       }
     }
 
-    return finish(aggregateStatus(results.map((result) => result.status)), results, extraWarnings, {
+    // The convention travels on each value, so a caller that reads only results still sees it.
+    const disclosed = input.leftOut.length === 0 ? results : results.map((result) => {
+      const context = result.interpretationId === SOURCE_INTERPRETATION_ID
+        ? sourceContext : derivedInterpretations.get(result.interpretationId as DerivedInterpretationId);
+      return context && context.leftOut.ends.length > 0 && statusHasValue(result.status)
+        ? { ...result, conventions: [...result.conventions, leftOutBondConvention(input.leftOut)] }
+        : result;
+    });
+    return finish(aggregateStatus(disclosed.map((result) => result.status)), disclosed, extraWarnings, {
       composition: primary.composition,
-      stereochemistry: stereochemistryLabels(
-        primary.mol.get_stereo_tags(),
-        primary.descriptors.NumUnspecifiedAtomStereoCenters ?? 0
-      )
+      stereochemistry: primary.leftOut.ends.length === 0
+        ? stereochemistryOf(primary.mol, primary.descriptors)
+        : primary === sourceContext ? stereochemistryAsWritten(engine, request.value, descriptorDetails) : []
     });
   } finally {
-    mol.delete();
+    handle?.delete();
     for (const derived of derivedInterpretations.values()) derived.mol.delete();
   }
 }
@@ -1211,22 +1290,45 @@ interface DerivedContext {
   mol: AnalysisMol;
   composition: DerivedComposition;
   descriptors: Record<string, number>;
+  /** Bonds of the drawing among these atoms that `mol` does not hold (./dativeBonds). */
+  leftOut: LeftOutBonds;
 }
 
 function readDescriptors(mol: AnalysisMol, details: string | undefined): Record<string, number> {
   return JSON.parse(details ? mol.get_descriptors(details) : mol.get_descriptors()) as Record<string, number>;
 }
 
+function stereochemistryOf(mol: AnalysisMol, descriptors: Record<string, number>): string[] {
+  return stereochemistryLabels(mol.get_stereo_tags(), descriptors.NumUnspecifiedAtomStereoCenters ?? 0);
+}
+
+/**
+ * Stereo labels depend on connections, so with a bond left out they are read from the input as
+ * written, where the engine still holds every bond, with the drawn hydrogens kept so that the atoms
+ * are numbered as in the ledger. None when it cannot read that input.
+ */
+function stereochemistryAsWritten(engine: AnalysisModule, value: string, details: string | undefined): string[] {
+  const mol = engine.get_mol(value, JSON.stringify({ removeHs: false })) as AnalysisMol | null;
+  if (!mol) return [];
+  try {
+    return stereochemistryOf(mol, readDescriptors(mol, details));
+  } finally {
+    mol.delete();
+  }
+}
+
 function contextFor(
   interpretation: MolecularInterpretation,
   mol: AnalysisMol,
-  descriptorDetails: string | undefined
+  descriptorDetails: string | undefined,
+  leftOut: LeftOutBonds = NO_BONDS_LEFT_OUT
 ): DerivedContext {
   return {
     interpretation,
     mol,
-    composition: compositionFromRdkitJson(JSON.parse(mol.get_json()) as RdkitJson),
-    descriptors: readDescriptors(mol, descriptorDetails)
+    composition: compositionFromRdkitJson(JSON.parse(mol.get_json()) as RdkitJson, leftOut),
+    descriptors: readDescriptors(mol, descriptorDetails),
+    leftOut
   };
 }
 
@@ -1793,20 +1895,29 @@ function resolveDerivedContext(
   if (cached) return cached;
 
   if (id === "largest-organic-fragment") {
-    const plan = largestOrganicFragmentPlan(sourceJson);
+    const plan = largestOrganicFragmentPlan(sourceJson, source.leftOut);
     if (!plan) return undefined;
+    const kept = new Map(plan.keptAtoms.map((atom, index) => [atom, index]));
+    const leftOut: LeftOutBonds = source.leftOut.ends.length === 0 ? source.leftOut : {
+      ends: source.leftOut.ends.flatMap(([donor, acceptor]) =>
+        kept.has(donor) ? [[kept.get(donor)!, kept.get(acceptor)!] as [number, number]] : []),
+      drawnAtoms: plan.keptAtoms
+    };
+    // Descriptors count a hydrogen atom, so a piece that holds none of the bonds would not read as it does alone.
+    if (leftOut.ends.length === 0 && source.leftOut.unfoldedHydrogens?.some((atom) => kept.has(atom))) return undefined;
     const fragmentMol = module.get_mol(subsetRdkitJson(sourceJson, plan.keptAtoms)) as AnalysisMol | null;
     if (!fragmentMol) return undefined;
 
     const context = contextFor(
       deriveInterpretation({
         id,
-        base: source.interpretation,
+        base: leftOut.ends.length > 0 ? source.interpretation : withoutLeftOutStep(source.interpretation),
         step: fragmentTransformation(plan),
         componentPolicy: "largest-organic-fragment"
       }),
       fragmentMol,
-      descriptorDetails
+      descriptorDetails,
+      leftOut
     );
     cache.set(id, context);
     return context;
@@ -1818,6 +1929,9 @@ function resolveDerivedContext(
     const start =
       resolveDerivedContext("largest-organic-fragment", module, source, sourceJson, cache, descriptorDetails, unavailable) ??
       source;
+    // Which charge or tautomer is standard depends on the connections, so a structure read without
+    // one of its bonds has no reference form.
+    if (start.leftOut.ends.length > 0) return undefined;
     const startMolblock = v2000Molblock(start.mol);
     if (startMolblock === undefined) {
       unavailable.add(id);
@@ -1833,7 +1947,7 @@ function resolveDerivedContext(
     const protomerMol = module.get_mol(built.molblock) as AnalysisMol | null;
     if (!protomerMol) return undefined;
 
-    const canonical = contextFor(start.interpretation, protomerMol, descriptorDetails);
+    const canonical = contextFor(start.interpretation, protomerMol, descriptorDetails, start.leftOut);
     const step = referenceProtomerTransformation({
       atomCount: start.composition.atomCount,
       formula: canonical.composition.formula,
@@ -1873,6 +1987,7 @@ function resolveDerivedContext(
     const start =
       resolveDerivedContext("reference-protomer", module, source, sourceJson, cache, descriptorDetails, unavailable) ??
       source;
+    if (start.leftOut.ends.length > 0) return undefined;
     if (typeof start.mol.get_canonical_tautomer_molblock !== "function") return undefined;
     // Every way this step can fail to produce a form is recorded as UNAVAILABLE, never as "nothing
     // moved": the writer refusing (a size limit, the V2000 writer past 999 atoms returns ""), a molblock
@@ -1916,7 +2031,7 @@ function resolveDerivedContext(
       return undefined;
     }
 
-    const canonical = contextFor(start.interpretation, tautomerMol, descriptorDetails);
+    const canonical = contextFor(start.interpretation, tautomerMol, descriptorDetails, start.leftOut);
     const step = referenceTautomerTransformation({
       atomCount: start.composition.atomCount,
       formula: canonical.composition.formula,
@@ -1955,7 +2070,7 @@ function resolveDerivedContext(
   const neutralMol = module.get_mol(stripped.molblock) as AnalysisMol | null;
   if (!neutralMol) return undefined;
 
-  const neutralised = contextFor(base.interpretation, neutralMol, descriptorDetails);
+  const neutralised = contextFor(base.interpretation, neutralMol, descriptorDetails, base.leftOut);
   const step = neutralizeTransformation({
     atomCount: base.composition.atomCount,
     neutralizedFormula: neutralised.composition.formula,

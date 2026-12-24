@@ -19,6 +19,7 @@ import { readGraph as readRdkitGraph } from "./chemistry3d/model";
 import { parity, stereoGraph, stereoNeighbors } from "./chemistry3d/stereo";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import { MISCOUNTED_METALS } from "@chemdraft/rdkit-adapter/constants";
 import { benzeneFusionConditions, benzeneFusionIsBenzene, benzeneFusionStatusText } from "@chemdraft/document-workflow-core";
 import {
   IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, moleculeWithIsotopesCleared, refreshNativeSingleBondGraph,
@@ -277,6 +278,7 @@ import {
   smallestRingAtomIdsByBondId,
   defaultMechanismArrowControls,
   atomDerivedHydrogenCount,
+  dativeDeprotonationCount,
   ElectronMarkPlacementIndex,
   mechanismArrowGeometry,
   nativeAtomValenceForCharge,
@@ -25413,13 +25415,21 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
   // A valid group label ("OMe", "Ph") is analysed as the atoms it stands for, appended after the
   // drawn atoms so every drawn atom keeps its index in the engine's input.
   const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  const resolution = nativeBondOrderResolution(expanded.atoms, expanded.bonds);
+  // The hydrogen a thiol, selenol or pyrrole nitrogen loses to a metal is stated, since no reader can
+  // infer it. Only for a metal whose dative bond the analysis leaves out: with the bond kept, the engine
+  // would read the stated count as a radical.
+  const losesHydrogen = (atom: MoleculeAtom) => dativeDeprotonationCount(atom, expanded.bonds, expanded.atoms, resolution) > 0 &&
+    (resolution.bondsByAtom.get(atom.id) ?? []).some((bond) => isDativeBond(bond) && [bond.fromAtomId, bond.toAtomId]
+      .some((id) => MISCOUNTED_METALS.has(resolution.atomById.get(id)?.element ?? "")));
+  const atoms = expanded.atoms.map((atom) => losesHydrogen(atom) ? { ...atom, hydrogenCount: atom.hydrogenCount ?? 0 } : atom);
   return {
     structureFormat: "molfile-v3000",
-    structure: moleculeToMolfileV3000(expanded, {
+    structure: moleculeToMolfileV3000({ ...expanded, atoms }, {
       unknownBondOrders: "refuse",
       fromDocFrame: true,
       abbreviations: "rgroup",
-      kekuleBondOrders: nativeBondOrderResolution(expanded.atoms, expanded.bonds).kekuleOrders,
+      kekuleBondOrders: resolution.kekuleOrders,
       spellLabel: nativeSingleHeavyElementLabelValence,
       placeholderAtoms
     }).contents

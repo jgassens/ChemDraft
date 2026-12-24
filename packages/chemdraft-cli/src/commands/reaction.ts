@@ -638,7 +638,7 @@ async function agentText(smiles: string, index: number): Promise<ReactionAgentTe
     if (composition?.kind !== "composition") {
       throw new Error("RDKit composition did not return a source result.");
     }
-    if (composition.radicalElectronCount > 0) {
+    if (composition.radicalElectronCount) {
       throw new RadicalAgentRefusal(
         `Reaction agent "${smiles}" is a radical. ChemDraft cannot yet show a radical above the reaction arrow; ` +
         "give it as a reactant or product, or name it in the conditions text."

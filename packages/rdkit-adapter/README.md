@@ -10,8 +10,38 @@ package, as required by AGENTS.md §6 Package boundaries.
 Unknown/query bond orders are outside the analysis contract: the engine's JSON evidence is checked
 before composition or descriptor calculation. Every requested method returns `unsupported` with
 `structure.unknown_bond_order` and no result payload, including formula, average/exact mass and
-identifiers. The legacy adapter and CLI/MCP analysis share this behavior; identifier export also
-declines. Known bonds, including aromatic and coordination bonds, keep their existing behavior.
+identifiers. CLI/MCP analysis shares this behavior, `createRdkitAdapter().analyzeStructure` rejects such a run
+as not checked (below), and identifier export also declines. Known bonds, including aromatic bonds and dative
+bonds to a transition metal, keep their existing behavior.
+
+RDKit counts a dative bond in its acceptor's valence, which costs some acceptors a hydrogen (H3N to BH3
+reads BH5N) or makes the structure unreadable (ether to BF3). Analysis therefore leaves a dative bond to a
+nonmetal, or to one of the metals Be, Al, Ga, In, Sn, Cs, Ba, Pb, Bi, Po and Fr, out of what the engine
+reads ([`src/dativeBonds.ts`](src/dativeBonds.ts)). The metal list was measured over every metal; all others
+are right with the bond kept and keep it.
+Every input is read the ordinary way first, and an ordinary structure costs that one read. Only when it shows
+such a bond or fails (for a SMILES: when the text has an arrow or a CXSMILES extension), a reading with no valence
+check says which dative bonds the input holds (`->`, a CXSMILES `C:` list, molfile type 9) and what each atom has.
+The engine is then given that structure as its own JSON without the bond, every atom's hydrogens stated: the count
+of a SMILES bracket or a molfile valence stands, any other follows from the atom's other bonds.
+
+Every method declines with `structure.dative_bond_unsupported` and one sentence of reason when the engine's reading
+of it has other atoms, when the structure holds an atom query or a marked radical, and, in a molfile, when the
+engine and the drawing count its hydrogens differently:
+- a thiol, a selenol or a pyrrole-type nitrogen with a dative bond to a metal, in either direction, that states no
+  count. The drawing takes one hydrogen off it (`dativeDeprotonationCount` in `layout-engine`);
+- a drawn hydrogen atom, or a metal such as Mg, to which the engine gives hydrogens while the bond is kept;
+- tin(II) anywhere in a structure with a dative bond, because the drawing counts it as tin(IV). Tin is tin(II) when
+  its ordinary bonds, its charge and the hydrogens the input states add up to two, or when the engine's own
+  hydrogens bring them to two (bare Sn, SnCl), where the drawing shows SnH4 or SnH3Cl.
+
+`createRdkitAdapter().analyzeStructure` rejects such a run, or one declined for an unknown bond order, with
+`RdkitAnalysisIncompleteError`, as it does a size refusal: the structure was not checked, so it is neither valid nor invalid.
+The source interpretation carries a `dative-bonds-left-out` step naming each bond, the run carries one
+`structure.dative_bond_left_out` warning, and only methods whose contract declares
+`dependsOnConnections: false` (formula, masses, isotope envelope, plain ion m/z, atom counts) give a value.
+Every other method, including any added later without the flag, returns `unsupported`. The number of unpaired
+electrons is `null`, not zero, because the donated pair decides it.
 
 ## Entry points
 
@@ -21,7 +51,7 @@ declines. Known bonds, including aromatic and coordination bonds, keep their exi
 | `@chemdraft/rdkit-adapter/adapter` | `createRdkitAdapter`, `rdkitAdapterCapabilities`, and `rdkitAdapterStatus`. Use this narrower compatibility shim for the `ChemistryAdapter` contract; its methods load analysis on demand. |
 | `@chemdraft/rdkit-adapter/depiction` | Bounded depiction worker transport, request/reply types, budget constants, and engine-readiness helper. UI callers use this entry to avoid the analysis barrel and pKa model data. No engine is initialized by importing it. |
 | `@chemdraft/rdkit-adapter/identifiers` | `computeStructureIdentifiers` and `StructureIdentifiers`. Use for engine-provided canonical SMILES, InChI, and InChI Key from a molblock. |
-| `@chemdraft/rdkit-adapter/constants` | `ISOTOPE_ENVELOPE_METHOD_ID`, `PINNED_PKA_MODEL_SHA256`, `PINNED_RDKIT_VERSION`, `PINNED_RDKIT_WASM_SHA256`, `SOURCE_INTERPRETATION_ID`, and `sourceInterpretation`. Use when constants or the source interpretation are needed without importing the analysis barrel. |
+| `@chemdraft/rdkit-adapter/constants` | `MISCOUNTED_METALS`, `ISOTOPE_ENVELOPE_METHOD_ID`, `PINNED_PKA_MODEL_SHA256`, `PINNED_RDKIT_VERSION`, `PINNED_RDKIT_WASM_SHA256`, `SOURCE_INTERPRETATION_ID`, and `sourceInterpretation`. Use when constants or the source interpretation are needed without importing the analysis barrel. |
 | `@chemdraft/rdkit-adapter/node` | `installNodeRdkitModuleLoader`. Node callers use it to install the RDKit and IsoSpec loader setup. |
 | `@chemdraft/rdkit-adapter/testing` | `installRealRdkitModuleLoader`. Tests use it to install the vendored Node loaders before exercising the real engine. |
 

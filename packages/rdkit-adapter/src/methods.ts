@@ -190,6 +190,7 @@ interface DescriptorSpec {
   declinesWhen?: string[];
   knownUnsupportedChemistry?: string[];
   versionIncrementTriggers?: string[];
+  dependsOnConnections?: false;
 }
 
 const COUNT_CONVENTION_TOPOLOGICAL =
@@ -317,7 +318,8 @@ const DESCRIPTORS: DescriptorSpec[] = [
     unit: "count",
     conventions: ["all non-hydrogen atoms, counted across every component of the interpretation"],
     citations: [CITATIONS.rdkit],
-    declinesWhen: [COUNT_CONVENTION_TOPOLOGICAL]
+    declinesWhen: [COUNT_CONVENTION_TOPOLOGICAL],
+    dependsOnConnections: false
   },
   {
     id: "rdkit.heteroatom-count",
@@ -326,7 +328,8 @@ const DESCRIPTORS: DescriptorSpec[] = [
     unit: "count",
     conventions: ["every atom that is neither carbon nor hydrogen — metals and metalloids included"],
     citations: [CITATIONS.rdkit],
-    declinesWhen: [COUNT_CONVENTION_TOPOLOGICAL]
+    declinesWhen: [COUNT_CONVENTION_TOPOLOGICAL],
+    dependsOnConnections: false
   },
   {
     id: "rdkit.amide-bond-count",
@@ -591,7 +594,8 @@ function descriptorContract(spec: DescriptorSpec, engineVersion: string): Method
     citations: [...(spec.citations ?? [CITATIONS.rdkit])],
     datasets: [],
     versionIncrementTriggers: spec.versionIncrementTriggers ?? DEFAULT_VERSION_TRIGGERS,
-    tautomerSensitive: false
+    tautomerSensitive: false,
+    ...(spec.dependsOnConnections === false ? { dependsOnConnections: false as const } : {})
   };
 }
 
@@ -666,7 +670,8 @@ export function rdkitMethodContracts(
         "any change to the Hill or isotope-rendering convention above",
         "an RDKit release that changes implicit-hydrogen perception"
       ],
-      tautomerSensitive: false
+      tautomerSensitive: false,
+      dependsOnConnections: false
     },
     {
       id: "rdkit.average-mass",
@@ -699,7 +704,8 @@ export function rdkitMethodContracts(
       citations: [CITATIONS.rdkit],
       datasets: [],
       versionIncrementTriggers: ["an RDKit release that adopts revised standard atomic weights"],
-      tautomerSensitive: false
+      tautomerSensitive: false,
+      dependsOnConnections: false
     },
     {
       id: "rdkit.monoisotopic-mass",
@@ -731,7 +737,8 @@ export function rdkitMethodContracts(
       citations: [CITATIONS.rdkit],
       datasets: [],
       versionIncrementTriggers: ["an RDKit release that adopts revised isotope masses"],
-      tautomerSensitive: false
+      tautomerSensitive: false,
+      dependsOnConnections: false
     },
     {
       id: "rdkit.inchi",
