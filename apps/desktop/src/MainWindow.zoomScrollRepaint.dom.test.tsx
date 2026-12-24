@@ -375,19 +375,93 @@ describe.each(["macos", "windows"] as const)("zoom scroll repaint (%s)", platfor
     expect(await run(2)).toEqual(finished);
   }, 60_000);
 
-  it("a user scroll between the frames wins", async () => {
+  /** A scroll that is not the pass's own, as a wheel turn makes it; returns where the canvas is then. */
+  async function userScroll(canvas: HTMLElement, position: Position) {
+    await act(async () => { canvas.scrollLeft = position.left; canvas.scrollTop = position.top; });
+    const scrolled = scrollOf(canvas);
+    await settle();
+    writes = [];
+    return scrolled;
+  }
+  /** Right after a user scroll with frames held: the wait, then one repaint pass at the user's position and no more. */
+  async function expectRepaintAtUserScroll(geometry: ReturnType<typeof installGeometry>, scrolled: Position) {
+    // The frame that sees the scroll and nine of the ten quiet ones.
+    await frames(10);
+    expect(written(), "nothing while the scroll has not stood still for 10 frames").toEqual([]);
+    await frame();
+    expect(written()).toHaveLength(1);
+    expectNudge(written()[0]!, scrolled);
+    await frame();
+    expect(written()).toHaveLength(2);
+    expect(written()[1]!.result, "written back").toEqual(scrolled);
+    await frames(12);
+    expect(written(), "nothing more is written").toHaveLength(2);
+    expect(scrollOf(geometry.canvas)).toEqual(scrolled);
+    expectRulersAgreeWithCanvas(geometry);
+  }
+
+  it.each([
+    ["before the first frame", 0],
+    ["before the one-pixel move", 1],
+    ["between the move and the write back", 2]
+  ])("a user scroll after a menu zoom, %s, wins and is repainted where it is", async (_when, framesBefore) => {
     const geometry = await mount();
     holdFrames();
     await command("view.zoomPercent.200");
     const zoomed = scrollOf(geometry.canvas);
-    await frames(2);
-    await act(async () => { geometry.canvas.scrollTop = zoomed.top + 120; });
-    const scrolled = scrollOf(geometry.canvas);
-    await settle();
+    await frames(framesBefore);
+    const scrolled = await userScroll(geometry.canvas, { left: zoomed.left, top: zoomed.top + 120 });
+    await expectRepaintAtUserScroll(geometry, scrolled);
+  }, 30_000);
+
+  it("a user scroll back to 0,0 after a menu zoom is repainted at 0,0", async () => {
+    const geometry = await mount();
+    holdFrames();
+    await command("view.zoomPercent.200");
+    expect(scrollOf(geometry.canvas)).not.toEqual({ left: 0, top: 0 });
+    const scrolled = await userScroll(geometry.canvas, { left: 0, top: 0 });
+    expect(scrolled).toEqual({ left: 0, top: 0 });
+    await expectRepaintAtUserScroll(geometry, scrolled);
+  }, 30_000);
+
+  /** After several frames the ruler updates have run, so a frame still queued is the pass's. */
+  const expectPassRunning = () => expect(frameQueue.size, "the pass is still running").toBeGreaterThan(0);
+
+  /** 200% from the menu, then a user scroll, with `framesAfter` frames of the pass behind it. */
+  async function zoomThenScroll(framesAfter: number) {
+    const geometry = await mount();
+    await bridgeCommand("view.zoomIn");
+    holdFrames();
+    await command("view.zoomPercent.200");
+    const zoomed = scrollOf(geometry.canvas);
+    const scrolled = await userScroll(geometry.canvas, { left: zoomed.left - 40, top: zoomed.top + 120 });
+    await frames(framesAfter);
+    expectPassRunning();
+    return { geometry, scrolled };
+  }
+
+  it.each([
+    ["during the wait", 5],
+    ["on the second run's one-pixel neighbor", 11]
+  ])("a center zoom %s ends the pass and runs its own", async (_when, framesAfter) => {
+    const { geometry, scrolled } = await zoomThenScroll(framesAfter);
     writes = [];
-    await frames(3);
-    expect(writes).toEqual([]);
-    expect(scrollOf(geometry.canvas)).toEqual(scrolled);
+    await command("view.zoomPercent.400");
+    expect(viewport().scale).toBe(4);
+    if (framesAfter === 11) takeWriteBack(scrolled);
+    await expectRepaintPass(geometry);
+    await frames(12);
+    expect(written(), "the ended pass writes nothing more").toHaveLength(3);
+  }, 30_000);
+
+  it("a wheel zoom during the wait ends the pass and starts none", async () => {
+    const { geometry } = await zoomThenScroll(5);
+    writes = [];
+    await wheelZoom(geometry, -100);
+    const wheel = written()[0]!;
+    await frames(15);
+    expect(written()).toHaveLength(1);
+    expect(scrollOf(geometry.canvas)).toEqual(wheel.result);
     expectRulersAgreeWithCanvas(geometry);
   }, 30_000);
 
@@ -450,6 +524,33 @@ describe.each(["macos", "windows"] as const)("zoom scroll repaint (%s)", platfor
     await frames(4);
     expect(written().map(write => write.requested), "only tab A's restore").toEqual([{ left: 0, top: 0 }]);
     expectRulersAgreeWithCanvas(geometry);
+  }, 30_000);
+
+  it("a tab switch during the wait ends the pass", async () => {
+    const { geometry, clickTab } = await mountTwoTabs();
+    holdFrames();
+    await command("view.zoomPercent.400");
+    const zoomed = scrollOf(geometry.canvas);
+    await userScroll(geometry.canvas, { left: zoomed.left, top: zoomed.top + 120 });
+    await frames(5);
+    expectPassRunning();
+    writes = [];
+    await clickTab(0);
+    expect(viewport().scale).toBe(1);
+    await frames(15);
+    expect(written().map(write => write.requested), "only tab A's restore").toEqual([{ left: 0, top: 0 }]);
+    expectRulersAgreeWithCanvas(geometry);
+  }, 30_000);
+
+  it("a user scroll after a tab switch wins and is repainted where it is", async () => {
+    const { geometry, clickTab } = await mountTwoTabs();
+    await clickTab(0);
+    holdFrames();
+    await clickTab(1);
+    const tabScroll = scrollOf(geometry.canvas);
+    await frames(1);
+    const scrolled = await userScroll(geometry.canvas, { left: tabScroll.left, top: tabScroll.top - 120 });
+    await expectRepaintAtUserScroll(geometry, scrolled);
   }, 30_000);
 
   it("a center zoom ends a pending tab pass and runs its own", async () => {

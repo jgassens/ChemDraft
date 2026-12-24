@@ -133,25 +133,6 @@ describe("scheduleTabScrollRepaint", () => {
     expect(writes).toEqual([]);
   });
 
-  it.each([
-    ["before the nudge", 1],
-    ["between the nudge and the restore", 2]
-  ])("a user scroll %s wins", (_when, framesBefore) => {
-    const { target, writes } = canvas(stageAt(3));
-    const frames = manualFrames();
-    const onRestored = vi.fn();
-    start(target, { left: 900, top: 1200 }, frames.scheduler, { onRestored });
-    for (let index = 0; index < framesBefore; index += 1) frames.frame();
-    target.scrollBy(0, 40);
-    const scrolled = { left: target.scrollLeft, top: target.scrollTop };
-    writes.length = 0;
-    frames.frame(); frames.frame(); frames.frame();
-    expect(writes).toEqual([]);
-    expect({ left: target.scrollLeft, top: target.scrollTop }).toEqual(scrolled);
-    expect(onRestored).not.toHaveBeenCalled();
-    expect(frames.pending()).toBe(0);
-  });
-
   it("stops when the view changed, even with the same scroll values", () => {
     const { target, writes } = canvas(stageAt(3));
     const frames = manualFrames();
@@ -258,5 +239,171 @@ describe("scheduleTabScrollRepaint", () => {
     writes.length = 0;
     frames.frame(); frames.frame();
     expect(writes).toEqual([]);
+  });
+});
+
+describe("scheduleTabScrollRepaint after something else moved the scroll", () => {
+  const scrollOf = (target: TabScrollTarget): ScrollPosition => ({ left: target.scrollLeft, top: target.scrollTop });
+  /** A pass `framesBefore` frames in, with its writes and `onRestored` calls still to be watched. */
+  function running(framesBefore: number, options: Parameters<typeof scheduleTabScrollRepaint>[3] = {}) {
+    const { target, writes } = canvas(stageAt(3));
+    const frames = manualFrames();
+    const onRestored = vi.fn();
+    const end = start(target, { left: 900, top: 1200 }, frames.scheduler, { onRestored, ...options });
+    const run = (count: number) => { for (let index = 0; index < count; index += 1) frames.frame(); };
+    run(framesBefore);
+    writes.length = 0;
+    return { target, writes, frames, onRestored, end, run };
+  }
+  /** From the frame before the one that first sees a move: 10 quiet frames, then the second run at `user` and no more. */
+  function expectSecondRun(pass: ReturnType<typeof running>, user: ScrollPosition) {
+    const { target, writes, frames, onRestored, run } = pass;
+    writes.length = 0;
+    run(1); // sees the move
+    run(9);
+    expect(writes, "nothing while the scroll has not stood still for 10 frames").toEqual([]);
+    expect(onRestored).not.toHaveBeenCalled();
+    run(1); // the tenth quiet frame
+    expect(writes).toEqual([["left", user.left + 1], ["top", user.top + 1]]);
+    run(1);
+    expect(writes).toEqual([["left", user.left + 1], ["top", user.top + 1], ["left", user.left], ["top", user.top]]);
+    expect(scrollOf(target)).toEqual(user);
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(frames.pending(), "the pass is over").toBe(0);
+    run(15);
+    expect(writes).toHaveLength(4);
+  }
+
+  it.each([
+    ["before the first frame", 0],
+    ["before the one-pixel move", 1],
+    ["between the move and the write back", 2]
+  ])("a user scroll %s wins: the move and write-back run at the user's position, never at the saved one", (_when, framesBefore) => {
+    const pass = running(framesBefore);
+    pass.target.scrollBy(-200, 40);
+    expectSecondRun(pass, scrollOf(pass.target));
+  });
+
+  it("every further move restarts the count, on either axis", () => {
+    const pass = running(1);
+    const { target, writes, onRestored, run } = pass;
+    target.scrollBy(0, 40);
+    run(1);
+    for (const [dx, dy, quiet] of [[0, 40, 9], [-30, 0, 9], [0, -1, 5], [1, 0, 0], [0, 7, 9]] as const) {
+      run(quiet);
+      target.scrollBy(dx, dy);
+      // The next frame sees it, except for the last change, which expectSecondRun watches.
+      if (dy !== 7) run(1);
+      expect(writes, `after a move by ${dx},${dy}`).toEqual([]);
+    }
+    expect(onRestored).not.toHaveBeenCalled();
+    expectSecondRun(pass, scrollOf(target));
+  });
+
+  it("a user scroll to 0,0 is repainted there, one pixel out and back", () => {
+    const pass = running(1);
+    pass.target.scrollBy(-900, -1200);
+    expectSecondRun(pass, { left: 0, top: 0 });
+  });
+
+  it("a user scroll during the second run starts the wait again", () => {
+    const pass = running(1);
+    const { target, writes, run } = pass;
+    target.scrollBy(0, 40);
+    run(11);
+    expect(writes, "on the second run's neighbor").toHaveLength(2);
+    target.scrollBy(-50, 60);
+    expectSecondRun(pass, scrollOf(target));
+  });
+
+  it.each([0, 1, 5, 9, 10])("ending the pass %s frames into the wait writes nothing", quiet => {
+    const { target, writes, frames, onRestored, end, run } = running(1);
+    target.scrollBy(0, 40);
+    const user = scrollOf(target);
+    run(1 + quiet);
+    expect(frames.pending(), "the pass is still running, except after its second run's move").toBe(1);
+    end(); end();
+    run(15);
+    expect(writes).toEqual(quiet === 10 ? [["left", user.left + 1], ["top", user.top + 1], ["left", user.left], ["top", user.top]] : []);
+    expect(scrollOf(target)).toEqual(user);
+    expect(frames.pending()).toBe(0);
+    expect(onRestored).not.toHaveBeenCalled();
+  });
+
+  it("ending the pass on the second run's neighbor writes back that run's position", () => {
+    const { target, writes, frames, onRestored, end, run } = running(2);
+    target.scrollBy(-200, 40);
+    const user = scrollOf(target);
+    run(11);
+    expect(scrollOf(target), "the one-pixel move").toEqual({ left: user.left + 1, top: user.top + 1 });
+    writes.length = 0;
+    end(); end();
+    run(15);
+    expect(writes).toEqual([["left", user.left], ["top", user.top]]);
+    expect(scrollOf(target)).toEqual(user);
+    expect(frames.pending()).toBe(0);
+    expect(onRestored).not.toHaveBeenCalled();
+  });
+
+  it("ending the pass after a user scroll off the second run's neighbor writes nothing", () => {
+    const { target, writes, end, run } = running(1);
+    target.scrollBy(0, 40);
+    run(11);
+    expect(writes, "on the second run's neighbor").toHaveLength(2);
+    target.scrollBy(0, 40);
+    const user = scrollOf(target);
+    writes.length = 0;
+    end();
+    run(15);
+    expect(writes).toEqual([]);
+    expect(scrollOf(target)).toEqual(user);
+  });
+
+  it.each(["the view changed", "the canvas is gone"])("the wait ends for good when %s, at any of its frames", why => {
+    for (let quiet = 0; quiet <= 9; quiet += 1) {
+      let current = true;
+      const { target, writes, frames, onRestored, end, run } = running(1, { isCurrent: () => current });
+      target.scrollBy(0, 40);
+      run(1 + quiet);
+      expect(frames.pending(), `waiting after ${quiet} quiet frames`).toBe(1);
+      if (why === "the view changed") current = false; else target.isConnected = false;
+      run(1);
+      expect(frames.pending(), `after ${quiet} quiet frames`).toBe(0);
+      current = true; target.isConnected = true;
+      run(15);
+      end();
+      expect(writes).toEqual([]);
+      expect(onRestored).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["the view changed", "the canvas is gone"])("on the second run's neighbor nothing is written when %s", why => {
+    for (const ends of [false, true]) {
+      let current = true;
+      const { target, writes, frames, onRestored, end, run } = running(1, { isCurrent: () => current });
+      target.scrollBy(0, 40);
+      run(11);
+      expect(writes, "on the second run's neighbor").toHaveLength(2);
+      if (why === "the view changed") current = false; else target.isConnected = false;
+      writes.length = 0;
+      if (ends) end();
+      run(15);
+      expect(writes).toEqual([]);
+      expect(frames.pending()).toBe(0);
+      expect(onRestored).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the pass ends without writing when the canvas can no longer scroll", () => {
+    const { target, writes, frames, onRestored, run } = running(1);
+    target.scrollBy(0, 40);
+    run(1);
+    expect(frames.pending(), "waiting").toBe(1);
+    target.scrollWidth = target.clientWidth;
+    target.scrollHeight = target.clientHeight;
+    run(10);
+    expect(writes).toEqual([]);
+    expect(frames.pending()).toBe(0);
+    expect(onRestored).not.toHaveBeenCalled();
   });
 });

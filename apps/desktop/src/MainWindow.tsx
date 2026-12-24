@@ -5302,7 +5302,7 @@ export function MainWindow({
   const lastPointerZoomAnchorRef = useRef<DocumentZoomPointerAnchor | undefined>(undefined);
 
   // Ends a pending repaint pass (tabScrollRestore.ts), which puts a canvas caught on its one-pixel neighbor
-  // back on the saved position. A zoom calls this before it measures, or the pixel adds up over repeats.
+  // back where the pass moved it from. A zoom calls this before it measures, or the pixel adds up over repeats.
   const endTabScrollRepaint = useCallback(() => {
     cancelTabScrollRepaintRef.current();
     cancelTabScrollRepaintRef.current = () => {};
