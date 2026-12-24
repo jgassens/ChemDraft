@@ -1,7 +1,7 @@
 /** The attachment controls of an overlay whose plugin declares `attachments`: chips, the + button,
  * refusals and the drop layer. File names are untrusted and drawn as text only. */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import type { PluginOverlayAttachmentKind } from "@chemdraft/plugin-api";
 import { attachmentName, splitAttachmentName } from "../assistantFiles/attachmentNames";
 import { attachmentExtensions, browserAttachmentSource, type AttachmentSource } from "../assistantFiles/attachmentSources";
@@ -29,7 +29,7 @@ function FileName({ name }: { name: string }) {
 
 function AttachmentChip({ item, onRemove }: { item: OverlayAttachmentItem; onRemove: (button: HTMLButtonElement) => void }) {
   const reading = item.state === "reading";
-  return <li className="plugin-canvas-overlay-file" data-state={item.state} data-refused={item.refused || undefined}>
+  return <li className="plugin-canvas-overlay-file" data-key={item.key} data-state={item.state} data-refused={item.refused || undefined}>
     {reading ? <span className="plugin-canvas-overlay-spinner" role="progressbar" aria-label={`Reading ${item.name}`} />
       : item.thumbnail ? <img src={item.thumbnail} alt="" draggable={false} /> : <FileIcon />}
     <FileName name={item.name} />
@@ -44,8 +44,8 @@ function AttachmentChip({ item, onRemove }: { item: OverlayAttachmentItem; onRem
 /** Space below the last chip. A list that only lacks this much still shows every file. */
 const CHIPS_GAP = 10;
 
-function AttachmentChips({ store, items, focusText, clipped, onClipped }: {
-  store: OverlayAttachments; items: readonly OverlayAttachmentItem[]; focusText: () => void;
+function AttachmentChips({ store, items, clipped, onClipped }: {
+  store: OverlayAttachments; items: readonly OverlayAttachmentItem[];
   /** Not every chip is in view. Kept by the caller, because the text box is fitted again when it changes. */
   clipped: boolean; onClipped: (clipped: boolean) => void;
 }) {
@@ -62,24 +62,47 @@ function AttachmentChips({ store, items, focusText, clipped, onClipped }: {
     observer.observe(listRef.current!);
     return () => observer.disconnect();
   }, [items, clipped, onClipped]);
-  const focusIndex = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    if (focusIndex.current === undefined) return;
-    const buttons = listRef.current?.querySelectorAll("button") ?? [];
-    buttons[Math.min(focusIndex.current, buttons.length - 1)]?.focus({ preventScroll: false });
-    focusIndex.current = undefined;
-  }, [items]);
   return <>
     {/* A screen reader already says how many items the list has. */}
     {clipped ? <p className="plugin-canvas-overlay-file-count" aria-hidden="true">
       {items.length === 1 ? "1 file, scroll to see it" : `${items.length} files, scroll to see all`}</p> : null}
-    <ul ref={listRef} role="list" aria-label="Attached files">{items.map((item, index) => <AttachmentChip key={item.key} item={item} onRemove={() => {
-      // Focus moves to the next file's button, or to the text box after the last one.
-      if (items.length > 1) focusIndex.current = index;
-      else focusText();
+    <ul ref={listRef} role="list" aria-label="Attached files">{items.map(item => <AttachmentChip key={item.key} item={item} onRemove={button => {
+      // A click does not focus a button in every web view; focus then follows the chip-removal rule.
+      button.focus({ preventScroll: true });
       store.remove(item.key);
     }} />)}</ul>
   </>;
+}
+
+/** The key of the chip whose Remove button has focus. */
+function focusedChipKey(root: HTMLElement | null): string | undefined {
+  const active = root?.ownerDocument.activeElement;
+  if (!root || !active || !root.contains(active)) return undefined;
+  return active.closest<HTMLElement>(".plugin-canvas-overlay-file[data-key]")?.dataset.key;
+}
+
+/** When the chip holding focus goes away, however it was removed, focus moves to the next chip's Remove button,
+ * else the previous one's, else the text box. Focus anywhere else stays. */
+function useChipFocusRescue(items: readonly OverlayAttachmentItem[], rootRef: RefObject<HTMLElement | null>, focusText: () => void) {
+  // Read while rendering, before the removed chip leaves the page and takes focus with it.
+  const focused = focusedChipKey(rootRef.current);
+  const shown = useRef(items);
+  useLayoutEffect(() => {
+    const before = shown.current;
+    shown.current = items;
+    if (focused === undefined || items.some(item => item.key === focused)) return;
+    const active = rootRef.current?.ownerDocument.activeElement;
+    // Focus that went somewhere else meanwhile stays there.
+    if (active && active.isConnected && active !== active.ownerDocument.body) return;
+    const at = before.findIndex(item => item.key === focused);
+    const kept = (item: OverlayAttachmentItem) => items.some(other => other.key === item.key);
+    const target = before.slice(at + 1).find(kept) ?? before.slice(0, Math.max(at, 0)).reverse().find(kept);
+    const button = target && [...rootRef.current?.querySelectorAll<HTMLElement>(".plugin-canvas-overlay-file[data-key]") ?? []]
+      .find(chip => chip.dataset.key === target.key)?.querySelector("button");
+    if (button) button.focus({ preventScroll: false });
+    else focusText();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per change of the chips.
+  }, [items]);
 }
 
 /** The tooltip of the count gives the notices up to this one in full, then counts the rest. */
@@ -128,7 +151,7 @@ function AddFilesButton({ store, onPick, focusText }: { store: OverlayAttachment
     const input = inputRef.current;
     input?.addEventListener("cancel", focusText);
     return () => input?.removeEventListener("cancel", focusText);
-  }, [focusText]);
+  }, [focusText, onPick === undefined]);
   const pick = async () => {
     // Before the file window opens: the system gives focus back to what had it.
     focusText();
@@ -169,17 +192,18 @@ export function useOverlayAttachments(store: OverlayAttachments | undefined, onP
   pickRef.current = onPick;
   const native = onPick !== undefined;
   const [clipped, setClipped] = useState(false);
+  const focusText = useCallback(() => {
+    const root = rootRef.current;
+    if (root?.dataset.expanded === "true") root.querySelector("textarea")?.focus({ preventScroll: true });
+  }, [rootRef]);
+  useChipFocusRescue(items, rootRef, focusText);
   const slots = useMemo(() => {
     if (!store) return undefined;
-    const focusText = () => {
-      const root = rootRef.current;
-      if (root?.dataset.expanded === "true") root.querySelector("textarea")?.focus({ preventScroll: true });
-    };
     return {
-      ...(items.length ? { above: <AttachmentChips store={store} items={items} focusText={focusText} clipped={clipped} onClipped={setClipped} /> } : {}),
+      ...(items.length ? { above: <AttachmentChips store={store} items={items} clipped={clipped} onClipped={setClipped} /> } : {}),
       start: <AddFilesButton store={store} focusText={focusText} onPick={native ? kinds => pickRef.current!(kinds) : undefined} />
     };
-  }, [store, items, native, rootRef, clipped]);
+  }, [store, items, native, focusText, clipped]);
   return { snapshot, slots };
 }
 

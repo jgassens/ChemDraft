@@ -159,6 +159,60 @@ describe("chips", () => {
     expect(document.activeElement).toBe(textarea());
   });
 
+  describe("when a file being read is refused", () => {
+    // Each file is read when the test says, and refused or accepted then.
+    let settle: Map<string, (ok: boolean) => void>;
+    const finish = (name: string, ok: boolean) => act(async () => {
+      await vi.waitFor(() => expect(settle.has(name)).toBe(true));
+      settle.get(name)!(ok);
+      await vi.waitFor(() => expect(store!.getSnapshot().items.some(item => item.name === name && item.state === "reading")).toBe(false));
+    });
+    const removeButton = (name: string) => query<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!;
+    beforeEach(async () => {
+      settle = new Map();
+      store = new OverlayAttachments({ kinds, prepare: ({ name }) => new Promise(resolve => settle.set(name,
+        ok => resolve(ok ? { ok: true, file: file(name) } : { ok: false, message: `${name} can't be added.` }))) });
+      await render();
+    });
+
+    it("moves focus from its button to the text box when it was the only file", async () => {
+      await act(async () => store!.add([source("a.txt")]));
+      await act(async () => removeButton("a.txt").focus());
+      await finish("a.txt", false);
+      expect(chips()).toHaveLength(0);
+      expect(document.activeElement).toBe(textarea());
+    });
+
+    it("moves focus from its button to the next file's, else the previous one's", async () => {
+      await act(async () => store!.add([source("a.txt"), source("b.txt"), source("c.txt")]));
+      await act(async () => removeButton("a.txt").focus());
+      await finish("a.txt", false);
+      expect(document.activeElement).toBe(removeButton("b.txt"));
+      await finish("b.txt", true);
+      await act(async () => removeButton("c.txt").focus());
+      await finish("c.txt", false);
+      expect(document.activeElement).toBe(removeButton("b.txt"));
+    });
+
+    it("leaves focus in the text box while the user types", async () => {
+      await act(async () => store!.add([source("a.txt"), source("b.txt")]));
+      await act(async () => textarea().focus());
+      await type("Draw");
+      await finish("a.txt", false);
+      expect(document.activeElement).toBe(textarea());
+      await finish("b.txt", false);
+      expect(chips()).toHaveLength(0);
+      expect(document.activeElement).toBe(textarea());
+    });
+
+    it("leaves focus on another file's button", async () => {
+      await act(async () => store!.add([source("a.txt"), source("b.txt")]));
+      await act(async () => removeButton("b.txt").focus());
+      await finish("a.txt", false);
+      expect(document.activeElement).toBe(removeButton("b.txt"));
+    });
+  });
+
   it("mark a kind the chosen AI refuses, say why once, and hold Send", async () => {
     await add("a.pdf", "b.txt");
     await type("Draw");
