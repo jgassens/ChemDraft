@@ -158,6 +158,32 @@ describe("the boxes are measured as the canvas paints, and follow the molecule",
     expect(nativeMoleculeCanvasHoverTarget(rotated, local)).not.toMatchObject({ kind: "atom", atomId: plan.atom.id });
   });
 
+  it("leaves a bond to the bond when the N's label stands away from it: the eraser's lookup at the middle of the C-C bond gives the bond", () => {
+    // A 22 px regular piperidinium hexagon turned 30 degrees about its N, the N's label put 8 px right and 38 px down (`labelOffset`).
+    const side = 22;
+    const radius = side / 2 / Math.sin(Math.PI / 6);
+    const turn = 30 * Math.PI / 180;
+    const atoms = Array.from({ length: 6 }, (_, index) => {
+      const angle = 2 * Math.PI * index / 6;
+      const [x, y] = [radius * Math.sin(angle), radius - radius * Math.cos(angle)];
+      return { id: index === 0 ? "n" : `c${index}`, element: index === 0 ? "N" : "C", formalCharge: index === 0 ? 1 : 0,
+        x: 300 + x * Math.cos(turn) - y * Math.sin(turn), y: 300 + x * Math.sin(turn) + y * Math.cos(turn),
+        ...(index === 0 ? { labelOffset: { x: 8, y: 38 } } : {}) };
+    });
+    const object: MoleculeObject = { id: "m", type: "molecule", x: 0, y: 0, width: 600, height: 600, rotation: 0, structureFormat: "smiles",
+      structure: "", superatoms: [], rGroups: [], style: {}, atoms,
+      bonds: atoms.map((atom, index) => ({ id: `b${index}`, fromAtomId: atom.id, toAtomId: atoms[(index + 1) % 6]!.id, order: "single" as const })) };
+    const plan = nitrogenPlan(object);
+    // The H is still placed below the element; only the label's stand off its atom keeps it from a box.
+    expect(plan.labelAnchor?.hydrogens).toBe("below");
+    expect(gap(plan.anchor, plan.atom)).toBeGreaterThan(nativeAtomHitRadiusPx);
+    for (const bond of object.bonds) {
+      const [from, to] = [bond.fromAtomId, bond.toAtomId].map((id) => object.atoms.find((atom) => atom.id === id)!);
+      const middle = { x: (from!.x + to!.x) / 2, y: (from!.y + to!.y) / 2 };
+      expect(findNativeMoleculeDeleteHit(object, middle), bond.id).toMatchObject({ kind: "bond", bondId: bond.id });
+    }
+  });
+
   it("leaves OH and NH2 as they were: no atom beyond the circle at their H", () => {
     for (const smilesOf of ["Oc1ccccc1", "Nc1ccccc1"]) {
       let document = normalizeCommittedDocument(insertSmilesMolecule(createPhase4Document("Terminal"), { x: 300, y: 300 }, depictSmiles2D(smilesOf), smilesOf));

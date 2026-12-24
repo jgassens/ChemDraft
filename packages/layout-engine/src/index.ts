@@ -10853,7 +10853,9 @@ function atomLabelChargeHitBox(plan: AtomLabelPlan, depthWeight: number | undefi
  * reads it). The box nearest the atom, where it lies clear of the atom's hit circle, is joined to it, reaching the circle's
  * edge on the side that faces it, so that no dead strip lies between the circle and the hydrogens. A box wholly inside the
  * circle is left out, as the circle already picks it; so no box at all for a label whose hydrogens stand as they were, or
- * lie wholly inside the circle.
+ * lie wholly inside the circle. A label that does not stand on its atom (`labelOffset` put it away from it) gets no box at all,
+ * as it had none before: the boxes are given only where the atom's own point lies in the ink box of the element's own letter, as
+ * drawn (not merely within the circle's radius of it), since the box that joins the H to the circle would otherwise run across the drawing.
  */
 function atomLabelHydrogensHitBoxes(plan: AtomLabelPlan, depthWeight: number | undefined): NativeAtomLabelHitBox[] {
   if (!atomLabelHydrogensClearOfBonds(plan)) return [];
@@ -10877,8 +10879,11 @@ function atomLabelHydrogensHitBoxes(plan: AtomLabelPlan, depthWeight: number | u
     ?? counts.find(after);
   const space: LayoutBounds[] = next && next.x > h.x + h.width ? [{ x: h.x + h.width, y: h.y, width: next.x - h.x - h.width, height: h.height }] : [];
   const scale = depthCuedLabelScale(depthWeight);
-  const pieces = [enclosingBounds([h, ...(gap ? [gap] : []), ...space]), ...counts].map((box): LayoutBounds =>
-    ({ x: plan.anchor.x + box.x * scale, y: plan.anchor.y + box.y * scale, width: box.width * scale, height: box.height * scale }));
+  const onPage = (box: LayoutBounds): LayoutBounds =>
+    ({ x: plan.anchor.x + box.x * scale, y: plan.anchor.y + box.y * scale, width: box.width * scale, height: box.height * scale });
+  // The atom's own point must lie in the ink box of the element's letter, as drawn: else the label stands away from its atom and has no box.
+  if (element < 0 || layoutBoundsDistance(onPage(ink[element]!), { x: plan.atom.x, y: plan.atom.y, width: 0, height: 0 }) > 0) return [];
+  const pieces = [enclosingBounds([h, ...(gap ? [gap] : []), ...space]), ...counts].map(onPage);
   // The piece nearest the atom, and the point of it nearest the atom; where that lies beyond the circle, the circle's edge toward it joins the two.
   const nearest = pieces.map((box) => {
     const x = Math.min(Math.max(plan.atom.x, box.x), box.x + box.width), y = Math.min(Math.max(plan.atom.y, box.y), box.y + box.height);

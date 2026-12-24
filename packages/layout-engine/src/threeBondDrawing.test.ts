@@ -160,7 +160,7 @@ describe("a hydrogen bond", () => {
       const trimmed = new Set(bonded.bonds.filter(bond => bond.order === "hydrogen" || sideChanged.has(bond.fromAtomId)
         || sideChanged.has(bond.toAtomId)).map(bond => bond.id));
       const kept = (fragment: PageSvgElementFragment) => !trimmed.has(String(fragment.attrs["data-bond-id"] ?? ""))
-        && ![...sideChanged].some(id => /^(label-|atom-charge)/.test(fragment.key)
+        && ![...sideChanged].some(id => /^(label-|atom-charge|atom-hydrogens-hit-)/.test(fragment.key)
           && (fragment.key.endsWith(`-${bonded.id}-${id}`) || fragment.key.includes(`-${bonded.id}-${id}-`)));
       const drawn = (fragments: PageSvgElementFragment[]) => fragments
         .filter(fragment => fragment.tag !== "g" && kept(fragment))

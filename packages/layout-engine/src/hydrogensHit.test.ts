@@ -66,9 +66,13 @@ function diethylamine(degrees: number, style: Style = documentStyle): MoleculeOb
   [["b1", "n", "c1"], ["b2", "c1", "c2"], ["b3", "n", "c3"], ["b4", "c3", "c4"]], style);
 }
 
-const pyrrole = (degrees: number, style?: Style) => ring(["single", "double", "single", "double", "single"], degrees, {}, style);
-const piperidine = (degrees: number, style?: Style) => ring(Array(6).fill("single"), degrees, {}, style);
-const piperidinium = (degrees: number, style?: Style) => ring(Array(6).fill("single"), degrees, { formalCharge: 1 }, style);
+const pyrrole = (degrees: number, style?: Style, labelOffset?: { x: number; y: number }) =>
+  ring(["single", "double", "single", "double", "single"], degrees, labelOffset ? { labelOffset } : {}, style);
+// The N's label may stand off its atom by `labelOffset`, as a file's text position puts it.
+const piperidine = (degrees: number, style?: Style, labelOffset?: { x: number; y: number }) =>
+  ring(Array(6).fill("single"), degrees, labelOffset ? { labelOffset } : {}, style);
+const piperidinium = (degrees: number, style?: Style, labelOffset?: { x: number; y: number }) =>
+  ring(Array(6).fill("single"), degrees, { formalCharge: 1, ...(labelOffset ? { labelOffset } : {}) }, style);
 
 const nitrogenPlan = (molecule: MoleculeObject): AtomLabelPlan => planMoleculeAtomLabels(molecule).find((plan) => plan.atom.id === "n")!;
 
@@ -272,6 +276,96 @@ describe("the moved hydrogens of a ring or chain NH are hit boxes of their atom"
       if (nitrogenPlan(molecule).labelAnchor?.hydrogens === undefined) expect(nativeAtomLabelHydrogensHitBoxes(molecule), `turned ${degrees}`).toEqual([]);
     }
   });
+
+  it("gives a label that stands away from its atom no box, so that no box runs across the drawing to a bond", () => {
+    // A 22 px piperidinium turned 30 degrees, its N label put 8 px right and 38 px down (`labelOffset`, as an imported drawing has it):
+    // the H is still placed below the element, but the label stands well off the N.
+    const molecule = piperidinium(30, undefined, { x: 8, y: 38 });
+    const plan = nitrogenPlan(molecule);
+    expect(placeOf(plan)).toBe("below");
+    expect(away(plan, plan.anchor)).toBeGreaterThan(nativeAtomHitRadiusPx);
+    expect(nativeAtomLabelHydrogensHitBoxes(molecule)).toEqual([]);
+    // The middle of every bond, the C-C bond after the N's own included, lies in no hydrogens box: it is the bond's.
+    const boxes = nativeAtomLabelHydrogensHitBoxes(molecule);
+    for (const bond of molecule.bonds) {
+      const [from, to] = [bond.fromAtomId, bond.toAtomId].map((id) => molecule.atoms.find((atom) => atom.id === id)!);
+      expect(heldBy(boxes, { x: (from!.x + to!.x) / 2, y: (from!.y + to!.y) / 2 }), bond.id).toBe(false);
+    }
+    // Nor does the canvas draw a hydrogens rect for it.
+    const keys = planPageSvgRender({ ...emptyPage, objects: [molecule] }).fragments.flatMap(elementFragments).map((fragment) => String(fragment.key));
+    expect(keys.filter((key) => key.startsWith("atom-hydrogens-hit-"))).toEqual([]);
+  });
+
+  it("gives a label standing 11 px off its atom no box, so that the eraser at the middle of a C-C bond takes the bond, not the N", () => {
+    // A regular 22 px piperidine turned 14 degrees about its N at (300, 300), the label put (+7.778, +7.778) off the N: the element's
+    // letter still met the 8 px circle, so the box that joins the H to the circle ran across the middle of the bond after the N's own.
+    const molecule = piperidine(14, undefined, { x: 7.778, y: 7.778 });
+    const plan = nitrogenPlan(molecule);
+    expect(placeOf(plan)).toBeDefined();
+    expect(away(plan, plan.anchor)).toBeGreaterThan(8);
+    const bond = { x: 313.164, y: 325.956 };
+    const [c1, c2] = [molecule.atoms.find((atom) => atom.id === "c1")!, molecule.atoms.find((atom) => atom.id === "c2")!];
+    expect(Math.hypot(bond.x - (c1.x + c2.x) / 2, bond.y - (c1.y + c2.y) / 2)).toBeLessThan(0.01);
+    expect(nativeAtomLabelHydrogensHitBoxes(molecule)).toEqual([]);
+    expect(heldBy(nativeAtomLabelHydrogensHitBoxes(molecule), bond)).toBe(false);
+  });
+
+  it("keeps the box of a label moved by 0 to 3 px in any of eight directions, with the middle of the H in it", () => {
+    let checked = 0;
+    for (const build of [piperidine, piperidinium]) for (const degrees of turns) for (const px of [0, 1, 2, 3]) for (let direction = 0; direction < 8; direction++) {
+      const angle = direction * Math.PI / 4;
+      const offset = { x: px * Math.cos(angle), y: px * Math.sin(angle) };
+      const molecule = build(degrees, undefined, offset);
+      const plan = nitrogenPlan(molecule);
+      // Moved off its place, the label may have its hydrogens after the element, where a file's text position never moved them.
+      if (plan.labelAnchor?.hydrogens === undefined) continue;
+      const boxes = nativeAtomLabelHydrogensHitBoxes(molecule);
+      const middle = middleOfH(plan);
+      const where = `${build.name} turned ${degrees}, ${px} px at ${direction * 45}, ${placeOf(plan)}`;
+      expect(away(plan, middle) > nativeAtomHitRadiusPx, where).toBe(true);
+      expect(boxes.length, where).toBeGreaterThan(0);
+      expect(heldBy(boxes, middle), where).toBe(true);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(400);
+  });
+
+  it("holds the middle of no ring bond that does not end at the N, at any turn or offset, unless the H's own ink does", () => {
+    // Default style; piperidine, piperidinium and pyrrole turned in steps of 10 degrees, the N's label put 0 to 20 px off it in eight directions.
+    const inkOfH = (plan: AtomLabelPlan): Box[] => plan.layout.runs.flatMap((run) => {
+      if (run.script !== "normal") return [];
+      const advance = atomLabelRunAdvance(run, plan.drawingStyle);
+      let x = run.textAnchor === "middle" ? run.x - advance / 2 : run.textAnchor === "end" ? run.x - advance : run.x;
+      return [...run.text].flatMap((text) => {
+        const glyph: AtomLabelLayoutRun = { ...run, text, x, textAnchor: "start" };
+        x += atomLabelRunAdvance(glyph, plan.drawingStyle);
+        if (text !== "H") return [];
+        const [{ box }] = atomLabelRunClipShapes([glyph], plan.drawingStyle)!;
+        return [{ x: plan.anchor.x + box.x, y: plan.anchor.y + box.y, width: box.width, height: box.height }];
+      });
+    });
+    let swept = 0, kept = 0;
+    const taken: string[] = [];
+    for (const build of [piperidine, piperidinium, pyrrole]) for (let degrees = 0; degrees < 360; degrees += 10) for (let px = 0; px <= 20; px += 2) for (let direction = 0; direction < 8; direction++) {
+      const angle = direction * Math.PI / 4;
+      const molecule = build(degrees, undefined, { x: px * Math.cos(angle), y: px * Math.sin(angle) });
+      const plan = nitrogenPlan(molecule);
+      const boxes = nativeAtomLabelHydrogensHitBoxes(molecule);
+      swept++;
+      if (boxes.length > 0) kept++;
+      const hydrogen = inkOfH(plan);
+      for (const bond of molecule.bonds) {
+        if (bond.fromAtomId === "n" || bond.toAtomId === "n") continue;
+        const [from, to] = [bond.fromAtomId, bond.toAtomId].map((id) => molecule.atoms.find((atom) => atom.id === id)!);
+        const middle = { x: (from!.x + to!.x) / 2, y: (from!.y + to!.y) / 2 };
+        if (heldBy(boxes, middle) && !heldBy(hydrogen, middle)) taken.push(`${build.name} turned ${degrees}, ${px} px at ${direction * 45}, ${bond.id}`);
+      }
+    }
+    expect(taken).toEqual([]);
+    expect(swept).toBe(3 * 36 * 11 * 8);
+    // The sweep reaches labels that keep their box (those at the atom), so a passing sweep is not an empty one.
+    expect(kept).toBeGreaterThan(100);
+  }, 120_000);
 
   it("gives the H of a hydrogen bond the box too, where the bond turns it to the acceptor", () => {
     // An amide N-H...O=C: the N has one ordinary bond and a hydrogen bond to the O of a carbonyl, so its H is drawn on the dashed line.
