@@ -1160,9 +1160,12 @@ textarea:focus-visible,
 .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above { flex-shrink: 1; min-height: 44px; box-sizing: border-box; scroll-padding: 24px 0 10px; }
 .plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above { min-height: 24px; }
 .plugin-canvas-overlay-composer-above ul { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; margin: 0; padding: 0 0 10px; }
-/* Stays at the top of the chips while they scroll below it. The margins take up the padding above and half the gap below. */
+/* Stays at the top of the chips while they scroll below it. Engines differ on whether a sticky line keeps clear of its
+   scroller's padding, so there is none above while the line is shown: its own padding gives the space, and hides the
+   chips behind it. The bottom margin takes up half the gap below. */
+.plugin-canvas-overlay-composer-above:has(> .plugin-canvas-overlay-file-count) { padding-top: 0; }
 .plugin-canvas-overlay-file-count {
-  position: sticky; top: 0; z-index: 1; flex: 0 0 100%; box-sizing: border-box; margin: -10px 0 -4px; padding: 4px 2px 0;
+  position: sticky; top: 0; z-index: 1; flex: 0 0 100%; box-sizing: border-box; margin: 0 0 -4px; padding: 4px 2px 0;
   color: var(--cd-text-secondary); background: var(--cd-bg-control); font-size: 12px; line-height: 16px;
 }
 .plugin-canvas-overlay-file {
