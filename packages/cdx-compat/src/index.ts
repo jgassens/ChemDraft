@@ -92,6 +92,7 @@ import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdx
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
 import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
+import { drawingOf, neighborsAtEnds, openedDepth, outsideAtoms, placesFrom } from "./hiddenGroupBody";
 import { BIOSHAPE_POSITION_PAIRS, BIOSHAPE_POSITION_TRIPLES, bioshapeChildrenForExport, bioshapeDrawingBudget, type BioshapeDrawingBudget, bioshapeDrawingFits, bioshapeDrawingLimitWarning, bioshapePaint, type BioshapePaint, bioshapeDrawnWarning, bioshapeFrame, bioshapeImportWarning, bioshapeNodesFollowFrame, bioshapeParameterWarning, bioshapePathNodes, bioshapePlacement, type BioshapePlacement, bioshapeType, bioshapeTypeFitsCdx, normalizeBioshapeColor, normalizeBioshapeRotation, shiftBioshapeAttributes, storedBioshapeFrame, storedBioshapeNodes } from "./bioshapes";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -394,6 +395,8 @@ interface VisibleExportContext {
   rootMarginWidth?: string;
   /** The `LineWidth` and `BoldWidth` the root element states, which a reader gives a curve stating none. */
   rootCurveLineDefaults?: Record<string, string>;
+  /** The `BondLength` the root element states. */
+  rootBondLength?: string;
 }
 
 interface UnknownObjectExportDiagnostics {
@@ -1481,6 +1484,7 @@ function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: strin
   const context = createVisibleExportContext(page, pageBackgroundColor, colors, unknownObjects.format === "cdx" ? "CDX" : "CDXML", unknownObjects.embedNativePayload, electronMarkOwners);
   context.rootMarginWidth = rootStyleNumbers.MarginWidth;
   context.rootCurveLineDefaults = cdxmlCurveLineDefaults(rootStyleNumbers);
+  context.rootBondLength = rootStyleNumbers.BondLength;
   const objectsById = new Map(page.objects.map((object) => [object.id, object]));
   const preserveSourceIds = page.objects.some(needsSourceGraphicIds);
   for (const object of page.objects) {
@@ -2822,7 +2826,7 @@ function exportMoleculeObject(
   const sourceBondIds = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlBondIdsByBondId);
   for (const { id } of molecule.bonds) if (sourceBondIds[id]) ownIds.set(sourceBondIds[id], cdxmlBondIdForRef({ objectId: molecule.id, bondId: id }, context, allocator));
   const root = cdxElementFromOrderedTree(parseCdxml(`<CDXML>${contents}</CDXML>`));
-  const restored = restoreCdxmlAbbreviations(root.kids[0], molecule, atomIds, () => allocator.next(), warnings, positionRetainedAtomLabel, shiftRetainedPositions, ownIds, context.sourceIds);
+  const restored = restoreCdxmlAbbreviations(root.kids[0], molecule, atomIds, () => allocator.next(), warnings, positionRetainedAtomLabel, shiftRetainedPositions, ownIds, context.sourceIds, Number(context.rootBondLength ?? 30));
   // These diagnostics describe the discarded generated node, not the merged source node.
   for (let index = warnings.length - 1; index >= 0; index--) {
     const warning = warnings[index];
@@ -5848,6 +5852,18 @@ function importFragment(
       ...expansion.abbreviations.map((item, index) => [item.attachmentBondCdxmlId, leaving(abbreviationRecords[index].atomIds)] as const)]) {
       if (id) cdxmlAbbreviationBonds.set(id, named.length === 1 && !cdxmlAbbreviationBonds.has(id) ? cdxmlBondKey(named[0]) : "");
     }
+  }
+  // Export places what a closed group hides by how the drawing around it changed since (hiddenGroupBody.ts).
+  const closedGroups = abbreviationRecords.filter(({ expanded, source }) => !expanded && source.kids.some(kid => kid.name === "fragment"));
+  const closedAtomIds = new Set(closedGroups.map(({ atomIds: [id] }) => id));
+  const drawing = drawingOf(atoms, closedGroups.length ? chemicalBonds(normalizedBonds) : [], closedAtomIds);
+  const drawn = atomElements.filter(node => !closedAtomIds.has(atomIdByNode.get(node)!)).map(node => node.attributes);
+  const depth = closedGroups.length ? openedDepth(drawn, closedGroups.map(({ source }) => source)) : undefined;
+  for (const record of closedGroups) {
+    const atom = atomById.get(record.atomIds[0])!;
+    const order = record.source.attrs.BondOrdering?.trim().split(/\s+/).map(id => id === "0" ? id : cdxmlAbbreviationBonds.get(id) || undefined);
+    const ends = neighborsAtEnds(record.source, drawing.neighbors(atom), order, cdxmlBondKey);
+    Object.assign(record, { outside: { atoms: outsideAtoms(atom, drawing, ends), places: placesFrom(atom, atoms), ...drawing.summary(), ...(depth ? { depth } : {}) } });
   }
   const cdxmlAbbreviationAttachmentsByBondId = Object.fromEntries(bonds.flatMap((bond, index) => {
     const attrs = bondElements[index].attributes;
