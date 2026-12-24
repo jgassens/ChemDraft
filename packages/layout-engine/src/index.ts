@@ -1,10 +1,12 @@
 export * from "./layoutQuality";
 export * from "./electronMarkPlacement";
 export * from "./electronMarkCarry";
+export * from "./labelPressTarget";
 export { BoldBondStyle } from "./boldBonds";
 import { boldBondWidth, boldBondPolygonPoints, boldBondEdgeOffsets,
   type BoldBondNeighbor, type BoldBondJoin, type BoldBondJointCache } from "./boldBonds";
 import { nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "./electronMarkPlacement";
+import { atomLabelPressBoxes, type AtomLabelPressBoxes } from "./labelPressTarget";
 import { carriedElectronMarkInkRadius, carriedMarkLabelDepth, carryElectronMarksWithAtoms, type CarriedMarkLabelBox } from "./electronMarkCarry";
 export { graphicObjectVisualBounds, rotatedGraphicLocalBounds } from "./graphicBounds";
 import type { LayoutLabelBox } from "./layoutQuality";
@@ -272,6 +274,8 @@ export interface FreeformBondExtensionPlanningInput {
   otherMoleculeAtoms?: readonly OtherMoleculeLayoutAtom[];
   sourceAtomId: string;
   endPoint: LayoutPoint;
+  /** The atom `endPoint` is on by the letters of a label, where the caller found one: the bond ends on this very atom. */
+  endAtom?: FreeformTargetAtom;
   bondLength: number;
   pageBounds: LayoutBounds;
   /** @deprecated Drawing accepts any degree; retained for source compatibility and ignored. */
@@ -428,7 +432,6 @@ export function planBondExtension(input: BondExtensionPlanningInput): BondExtens
     neighbors,
     clickPoint: input.clickPoint,
     atoms: input.atoms,
-    bonds: input.bonds,
     bondLength: input.bondLength,
     pageBounds: input.pageBounds,
     targetBondAngleDegrees,
@@ -452,7 +455,6 @@ export function planBondExtension(input: BondExtensionPlanningInput): BondExtens
     }, input.pageBounds);
     const targetAtom = input.allowExistingTarget === false ? undefined : guidedBondTargetAtom({
       atoms: input.atoms,
-      bonds: input.bonds,
       sourceAtom: source.atom,
       neighbors,
       plannedPoint: plannedNewAtomPoint,
@@ -828,7 +830,7 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   }
 
   const pointerDistance = distance(source, input.endPoint);
-  if (pointerDistance < minimumBondLength) {
+  if (!input.endAtom && pointerDistance < minimumBondLength) {
     return undefined;
   }
 
@@ -871,21 +873,23 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
     distanceToClick: pointerDistance,
     lengthMode
   });
-  const snapTarget = nearestFreeformSnapTarget({
+  const snapHitRadius = input.snapHitRadius ?? 18;
+  const snapTarget = input.endAtom ?? nearestFreeformSnapTarget({
     // An unaimed drag at the standard length passes over the atoms of its own molecule.
     atoms: lengthMode === "custom" || input.standardLength || input.directionDegrees !== undefined ? input.atoms : [],
     bonds: input.bonds,
     otherMoleculeAtoms,
     sourceAtom: source,
     endPoint: input.endPoint,
-    snapHitRadius: input.snapHitRadius ?? 18
+    snapHitRadius
   });
-  // The pointer is on an atom the source is not bonded to, and on no bonded one that is as near: that atom.
-  if (snapTarget && neighbors.every((neighbor) => distance(neighbor, input.endPoint) > distance(snapTarget, input.endPoint))) {
+  // The pointer is on the atom the caller names, or on one the source is not bonded to and no bonded one is as near: that atom.
+  if (snapTarget && (input.endAtom || neighbors.every((neighbor) => distance(neighbor, input.endPoint) > distance(snapTarget, input.endPoint)))) {
+    const bonded = snapTarget.moleculeId === undefined && neighbors.some((neighbor) => neighbor.id === snapTarget.id);
     return {
-      ...planTo(snapTarget, clampPointToBounds(snapTarget, input.pageBounds)),
-      // Reaching another molecule's atom is a length the user chose.
-      ...(snapTarget.moleculeId === undefined ? {} : { lengthMode: "custom" })
+      ...planTo(snapTarget, clampPointToBounds(snapTarget, input.pageBounds), bonded),
+      // Reaching another molecule's atom is a length the user chose. Passing over its letters is not.
+      ...(snapTarget.moleculeId === undefined || distance(snapTarget, input.endPoint) > snapHitRadius ? {} : { lengthMode: "custom" })
     };
   }
   const dropped = bondedLanding(input.endPoint);
@@ -1007,7 +1011,6 @@ function angledFreeformFallbackPoint(
     neighbors: bondedNeighbors(input.atoms, input.bonds, source.id),
     clickPoint: input.endPoint,
     atoms: input.atoms,
-    bonds: input.bonds,
     bondLength: input.bondLength,
     pageBounds: input.pageBounds,
     targetBondAngleDegrees: input.targetBondAngleDegrees ?? defaultTargetBondAngleDegrees,
@@ -1065,8 +1068,8 @@ function nearestFreeformSnapTarget(input: {
 
 function guidedBondTargetAtom(input: {
   atoms: readonly MoleculeLayoutAtom[];
-  bonds: readonly MoleculeLayoutBond[];
   sourceAtom: MoleculeLayoutAtom;
+  /** Every atom bonded to the source (`bondedNeighbors`): none of them is a target. */
   neighbors: readonly MoleculeLayoutAtom[];
   plannedPoint: LayoutPoint;
   bondLength: number;
@@ -1083,12 +1086,9 @@ function guidedBondTargetAtom(input: {
   const lengthTolerance = Math.max(input.hitRadius, input.bondLength * 0.12);
 
   return input.atoms
-    .filter((atom) => atom.id !== input.sourceAtom.id)
-    .filter((atom) => !sourceNeighborIds.has(atom.id))
-    .filter((atom) => !input.bonds.some((bond) =>
-      (bond.fromAtomId === input.sourceAtom.id && bond.toAtomId === atom.id) ||
-      (bond.fromAtomId === atom.id && bond.toAtomId === input.sourceAtom.id)
-    ))
+    // Nearly every atom is far from the planned point: only the ones near it are looked at any closer.
+    .filter((atom) => distance(atom, input.plannedPoint) <= lengthTolerance &&
+      atom.id !== input.sourceAtom.id && !sourceNeighborIds.has(atom.id))
     .map((atom) => ({
       atom,
       plannedDistance: distance(atom, input.plannedPoint),
@@ -1096,7 +1096,6 @@ function guidedBondTargetAtom(input: {
       angleError: nearestTargetAngleError(input.sourceAtom, input.neighbors, atom, targetAngle)
     }))
     .filter((candidate) =>
-      candidate.plannedDistance <= lengthTolerance &&
       candidate.bondLengthError <= lengthTolerance &&
       candidate.angleError <= angleTolerance
     )
@@ -1258,7 +1257,6 @@ interface ExtensionDirectionInput {
   neighbors: readonly MoleculeLayoutAtom[];
   clickPoint: LayoutPoint;
   atoms: readonly MoleculeLayoutAtom[];
-  bonds: readonly MoleculeLayoutBond[];
   bondLength: number;
   pageBounds: LayoutBounds;
   targetBondAngleDegrees: number;
@@ -1339,7 +1337,6 @@ function scoreDirectionCandidate(
   const nearestCollisionDistance = nearestOtherAtomDistance(input.atoms, input.sourceAtom.id, plannedPoint);
   const guidedTargetAtPlannedPoint = guidedBondTargetAtom({
     atoms: input.atoms,
-    bonds: input.bonds,
     sourceAtom: input.sourceAtom,
     neighbors: input.neighbors,
     plannedPoint,
@@ -1365,11 +1362,11 @@ function nearestOtherAtomDistance(
   sourceAtomId: string,
   point: LayoutPoint
 ): number {
-  const distances = atoms
-    .filter((atom) => atom.id !== sourceAtomId)
-    .map((atom) => distance(atom, point));
-
-  return distances.length > 0 ? Math.min(...distances) : Number.POSITIVE_INFINITY;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const atom of atoms) {
+    if (atom.id !== sourceAtomId) nearest = Math.min(nearest, distance(atom, point));
+  }
+  return nearest;
 }
 
 function largestGapBisectors(angles: readonly number[]): number[] {
@@ -2431,6 +2428,9 @@ function planNativeMoleculeGraphSvg(
   // (`nativeAtomLabelChargeHitBoxes`). Under the atom circles, so a circle keeps any point both cover.
   const chargeHitBoxes = atomLabelChargeHitBoxes(object, atomLabels, labelDepthWeightByAtomId);
   if (!atomLabelChargeHitBoxCache.has(object)) atomLabelChargeHitBoxCache.set(object, chargeHitBoxes);
+  if (!atomLabelPressBoxCache.has(object)) {
+    atomLabelPressBoxCache.set(object, planAtomLabelPressBoxes(object, atomLabels, labelDepthWeightByAtomId));
+  }
   const atomHitFragments = [
     ...chargeHitBoxes.map((box) =>
       elementFragment("rect", `atom-charge-hit-${object.id}-${box.atomId}`, {
@@ -10632,6 +10632,65 @@ export function nativeAtomLabelChargeHitBoxes(object: MoleculeObject): readonly 
   return boxes;
 }
 
+/**
+ * Each label as a press reads it, from the plans that draw it: the ink of each run, its charge sign as the box the
+ * sign is hit by, and the space between the runs. The ink box of a full-size run with a bracket or a hanging y is as
+ * deep as that under every letter: below the capitals it is space. A run whose ink is unknown is its layout box; a
+ * label's padding is never part of it. All are scaled about the label anchor by the depth cue, as the fill is drawn.
+ */
+function planAtomLabelPressBoxes(
+  object: MoleculeObject,
+  plans: readonly AtomLabelPlan[],
+  depthWeights: ReadonlyMap<string, number | undefined> = moleculeLabelDepthWeights(object, plans.map((plan) => plan.atom.id))
+): AtomLabelPressBoxes {
+  return atomLabelPressBoxes(plans.map((plan) => {
+    const scale = depthCuedLabelScale(depthWeights.get(plan.atom.id));
+    const onPage = (box: LayoutBounds): LayoutBounds => ({
+      x: plan.anchor.x + box.x * scale, y: plan.anchor.y + box.y * scale, width: box.width * scale, height: box.height * scale
+    });
+    const { runs, chargeHitBounds: sign } = plan.layout;
+    const ink = atomLabelRunInkBoxes(runs, plan.drawingStyle, plan.fontFamily)
+      ?? runs.map((run) => atomLabelRunLayoutBox(run, plan.drawingStyle));
+    // The same runs with a capital for each character that hangs below one.
+    const capitals = atomLabelRunInkBoxes(runs.map((run) => ({ ...run, text: run.text.replace(/[()[\]{},;_/|Qgjpqy]/g, "H") })),
+      plan.drawingStyle, plan.fontFamily);
+    // The sign is the last run (`withChargeHitBounds`). Set a hair after the letters it ends their line; one moved
+    // clear of a bond stands alone.
+    const letters = sign ? ink.slice(0, -1) : ink;
+    const first = letters[0]!, last = letters[letters.length - 1]!;
+    const x = first.x + first.width;
+    const end = sign && sign.x - (last.x + last.width) < plan.fontSizePx * 0.1 ? Math.max(last.x, sign.x) : last.x;
+    const line = enclosingBounds(letters.filter((_, index) => runs[index]!.script === "normal"));
+    const drawn = letters.map((box, index) => {
+      const capital = runs[index]!.script === "normal" ? capitals?.[index] : undefined;
+      return capital && capital.y + capital.height < box.y + box.height ? { ...box, height: capital.y + capital.height - box.y } : box;
+    });
+    return {
+      atomId: plan.atom.id,
+      atom: { x: plan.atom.x, y: plan.atom.y },
+      letters: (sign ? [...drawn, sign] : drawn).map(onPage),
+      hanging: letters.filter((box, index) => drawn[index] !== box).map(onPage),
+      ...(end > x ? { space: onPage({ ...line, x, width: end - x }) } : {})
+    };
+  }));
+}
+
+const atomLabelPressBoxCache = new WeakMap<MoleculeObject, AtomLabelPressBoxes>();
+
+/**
+ * The boxes of every label drawn in the molecule, for `atomLabelAtPoint`: what a press by a tool that draws from
+ * an atom reads. Cached per molecule object and seeded by the canvas render, so a pointer move lays out no label.
+ * As for `nativeAtomLabelChargeHitBoxes`, pass the molecule as it is painted.
+ */
+export function nativeAtomLabelPressBoxes(object: MoleculeObject): AtomLabelPressBoxes {
+  let boxes = atomLabelPressBoxCache.get(object);
+  if (!boxes) {
+    boxes = planAtomLabelPressBoxes(object, planMoleculeAtomLabels(object));
+    atomLabelPressBoxCache.set(object, boxes);
+  }
+  return boxes;
+}
+
 interface TerminalAmmoniumGraph {
   readonly atomById: ReadonlyMap<string, MoleculeAtom>;
   readonly bondsByAtom: ReadonlyMap<string, readonly CoreMoleculeBond[]>;
@@ -11784,10 +11843,15 @@ function withChargeHitBounds(layout: AtomLabelLayout, label: string, drawingStyl
   const chargeRun = atomLabelParts(label).chargeRun;
   const run = layout.runs[layout.runs.length - 1];
   if (!chargeRun || !run || run.text !== chargeRun.text || run.script !== chargeRun.script) return layout;
+  return { ...layout, chargeHitBounds: atomLabelRunLayoutBox(run, drawingStyle) };
+}
+
+/** A run's box as it is laid out: its advance from the x origin its text anchor gives it, at the 1.04 em line height. */
+function atomLabelRunLayoutBox(run: AtomLabelLayoutRun, drawingStyle: NativeDrawingStyle): LayoutBounds {
   const size = atomLabelRunFontSize(run, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
   const advance = atomLabelRunAdvance(run, drawingStyle);
   const x = run.textAnchor === "middle" ? run.x - advance / 2 : run.textAnchor === "end" ? run.x - advance : run.x;
-  return { ...layout, chargeHitBounds: { x, y: run.y - size * 0.52, width: advance, height: size * 1.04 } };
+  return { x, y: run.y - size * 0.52, width: advance, height: size * 1.04 };
 }
 
 function handwritingLabelGlyphBounds(runs: readonly AtomLabelLayoutRun[], drawingStyle: NativeDrawingStyle): LayoutBounds {

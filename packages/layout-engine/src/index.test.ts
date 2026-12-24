@@ -969,6 +969,24 @@ describe("layout-engine molecule growth planning", () => {
     });
     const held = (degrees: number): Extra => ({ directionDegrees: degrees, freeAngle: true });
 
+    it("ends on the atom the caller names, whatever else is at that place and wherever the pointer is", () => {
+      const named = { moleculeId: "b", id: "atom", x: 330, y: 300 };
+      const twins = { otherMoleculeAtoms: [{ ...named, moleculeId: "a" }, named, { ...named, id: "another" }] };
+      const end = { otherMoleculeTarget: { moleculeId: "b", atomId: "atom" }, newAtomPoint: { x: 330, y: 300 } };
+      // 13 px short of it, on its letters: no length the user chose. On the atom itself it is one, as without the name.
+      expect(drag([], 0, 17 / L, { ...twins, endAtom: named })).toMatchObject({ ...end, lengthMode: "default" });
+      expect(drag([], 0, 25 / L, { ...twins, endAtom: named })).toMatchObject({ ...end, lengthMode: "custom" });
+      expect(drag([], 0, 25 / L, twins)).toMatchObject({ otherMoleculeTarget: { moleculeId: "a" }, lengthMode: "custom" });
+      // Letters over the source itself, nearer to it than any bond is long.
+      expect(drag([], 0, 3 / L, { endAtom: named })).toMatchObject(end);
+      expect(drag([], 0, 3 / L)).toBeUndefined();
+      // In the source's own molecule: a new bond, or the one it has.
+      const own = { id: "own", x: 330, y: 300 };
+      expect(drag([own], 0, 17 / L, { endAtom: own })).toMatchObject({ targetAtomId: "own", newAtomPoint: { x: 330, y: 300 } });
+      expect(drag([own], 0, 17 / L, { endAtom: own })?.existingBondAtomId).toBeUndefined();
+      expect(drag([], 60, 1, { endAtom: neighbor })).toMatchObject({ targetAtomId: "neighbor", existingBondAtomId: "neighbor" });
+    });
+
     it("closes a six-membered ring let go 40, 60 or 80% of the way, up to 5 degrees off", () => {
       for (const turn of [0, 7, -7, 4]) {
         const ring = Array.from({ length: 6 }, (_, index) => ({ id: `r${index}`, ...polar({ x: 400, y: 400 }, turn + index * 60, L) }));

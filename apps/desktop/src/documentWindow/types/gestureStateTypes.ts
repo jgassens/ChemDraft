@@ -52,6 +52,8 @@ export type NativeBondDragState = {
   existingBond?: NativeBondOrderTarget;
   /** The document the latest preview was planned from: the release trusts that plan only while it is current. */
   plannedDocument?: ChemDraftDocument;
+  /** The bond the latest preview showed, from `plannedDocument`. */
+  plannedBond?: FreeformNativeBondPreview;
   altKey: boolean;
 };
 export type NativePlacementDragState = {
