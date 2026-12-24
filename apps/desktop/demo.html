@@ -12,11 +12,34 @@
     <meta property="og:description" content="Draw chemical structures and reaction schemes in your browser with ChemDraft, a free and open-source drawing app." />
     <meta property="og:url" content="https://chemdraft.ai/demo/" />
     <meta property="og:image" content="https://chemdraft.ai/assets/workspace-reaction-scheme.webp" />
+    <style>
+      .demo-loading { position: fixed; inset: 0; z-index: 99999; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: #fff; color: #20242a; font: 16px/1.5 system-ui, sans-serif; text-align: center; }
+      .demo-loading[hidden] { display: none; }
+      .demo-loading img { width: 80px; height: 80px; }
+      .demo-loading h1 { margin: 12px 0; font-size: 28px; }
+      .demo-loading p { margin: 8px 0; }
+      .demo-loading-bar { width: 220px; height: 6px; overflow: hidden; border-radius: 6px; background: #dce8e4; margin: 16px 0; }
+      .demo-loading-bar::after { content: ""; display: block; width: 40%; height: 100%; background: #0f6e5a; border-radius: inherit; animation: demo-loading-move 1.4s ease-in-out infinite alternate; }
+      @keyframes demo-loading-move { to { transform: translateX(150%); } }
+      .demo-loading .web-demo-late { animation: demo-late 1ms 20s both; }
+      @keyframes demo-late { from { visibility: hidden; } to { visibility: visible; } }
+      @media (prefers-color-scheme: dark) { .demo-loading { background: #1d2126; color: #e8ecef; } .demo-loading-bar { background: #42534e; } .demo-loading-bar::after { background: #7fd6bf; } }
+      @media (prefers-reduced-motion: reduce) { .demo-loading-bar::after { animation: none; } }
+    </style>
   </head>
   <body>
-    <noscript>This demo needs JavaScript. Turn it on and reload the page, or <a href="/">get the free ChemDraft app</a>.</noscript>
-    <!-- webDemo.css hides the second line for the first 20 seconds. It needs no script, so it works when none arrives. -->
-    <div id="root"><div class="web-demo-page"><p>Loading ChemDraft…</p><p class="web-demo-late">Still loading? Check your connection, then reload this page.</p></div></div>
+    <noscript><style>.demo-loading { display: none; }</style>This demo needs JavaScript. Turn it on and reload the page, or <a href="/">get the free ChemDraft app</a>.</noscript>
+    <!-- The loading screen, outside #root so that React never clears it. webDemo/main.tsx removes it once the app is
+         drawn or has failed, and hides it under the small-window page. Its last line shows after 20 seconds, by style
+         alone, so it works when no script arrives; the count starts over each time the screen is shown again. -->
+    <div id="demo-loading" class="demo-loading">
+      <img src="/demo/chemdraft-icon.png" alt="" />
+      <h1>ChemDraft</h1>
+      <p role="status">Loading ChemDraft…</p>
+      <div class="demo-loading-bar" aria-hidden="true"></div>
+      <p class="web-demo-late">Still loading? Check your connection, then reload this page.</p>
+    </div>
+    <div id="root"></div>
     <script type="module" src="/src/webDemo/main.tsx"></script>
   </body>
 </html>

@@ -67,20 +67,6 @@
   .web-demo-small a { color: #7fd6bf; }
 }
 
-/* A download that neither arrives nor fails: after 20 seconds a second line says what to do. The first selector is
-   the line in demo.html, and the other two are the gaps that React leaves: #root is empty until the drawing window
-   arrives, and holds one line until About does. This needs no script, and without this file the line just shows. */
-.web-demo-late,
-#root:empty::after,
-#root > [role="status"]:only-child::after {
-  animation: web-demo-late 1ms 20s both;
-}
-
-@keyframes web-demo-late {
-  from { visibility: hidden; }
-  to { visibility: visible; }
-}
-
 /* Both rows lie over the empty right end of the app's own bars: the menu bar (28px) and the tab row
    under it. They take no space, so the page and every pointer position stay where they are. */
 .web-demo-menu-row,
@@ -248,42 +234,15 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
   box-shadow: none;
 }
 
-/* While the app's code is still loading, React has emptied #root: keep both lines in view. */
-#root:empty::before,
-#root:empty::after {
+/* An empty #root after the app was drawn (main.tsx sets the attribute): React gave up on the drawing. Before that,
+   demo.html's loading screen covers the window. */
+html[data-web-demo-drawn] #root:empty::before {
+  content: "ChemDraft stopped working. Reload this page.";
   display: block;
   box-sizing: border-box;
   max-width: 34rem;
+  margin: 18vh auto 0;
+  padding: 24px;
   color: var(--cd-text-primary, #20242a);
   font: 16px/1.5 system-ui, sans-serif;
-}
-
-#root:empty::before {
-  content: "Loading ChemDraft…";
-  margin: 18vh auto 0;
-  padding: 24px 24px 0;
-}
-
-#root:empty::after,
-#root > [role="status"]:only-child::after {
-  content: "Still loading? Check your connection, then reload this page.";
-}
-
-#root:empty::after {
-  margin: 16px auto 0;
-  padding: 0 24px;
-}
-
-#root > [role="status"]:only-child::after {
-  display: block;
-  margin-top: 16px;
-}
-
-/* An empty #root after the app was drawn (main.tsx sets the attribute) is not loading: React gave up on the drawing. */
-html[data-web-demo-drawn] #root:empty::before {
-  content: "ChemDraft stopped working. Reload this page.";
-}
-
-html[data-web-demo-drawn] #root:empty::after {
-  content: none;
 }

@@ -7779,7 +7779,8 @@ export function MainWindow({
     }
 
     const status = await readEngine3dSidecarStatus();
-    if (!status?.available) {
+    // The browser demo has no desktop shell to ask and runs the module built into the page.
+    if (WEB_DEMO ? status?.available === false : !status?.available) {
       // Unreachable from toolbars and menus once the status is known (they omit the command), but a
       // click made before it arrived still lands here.
       setStatus(engine3dSidecarDisabledReason(status) ?? "Interactive 3D unavailable; Tauri bridge not present");

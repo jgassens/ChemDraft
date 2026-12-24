@@ -37,7 +37,12 @@ function showPage(className: string, ...content: Node[]) {
   root?.append(element("div", `web-demo-page ${className}`.trim(), ...content));
 }
 
+/** demo.html's loading screen. It covers the whole window, so every way the loading ends hides or removes it. */
+const loadingScreen = () => document.getElementById("demo-loading");
+
 function showSmallWindowPage() {
+  // Hidden, not removed: a widened window shows it again.
+  loadingScreen()?.toggleAttribute("hidden", true);
   const icon = document.createElement("img");
   icon.src = `${import.meta.env.BASE_URL}chemdraft-icon.png`;
   // The heading beside it says the name.
@@ -69,6 +74,7 @@ function watchTheStart(): (error: unknown) => void {
   let drawn = false;
   const showFailure = () => {
     if (drawn || appIsDrawn()) return;
+    loadingScreen()?.remove();
     showPage("", paragraph("ChemDraft could not load. Check your connection, then reload this page."));
   };
   // Vite sends the first when a lazily loaded file does not arrive. React sends the second when it gives up
@@ -78,8 +84,9 @@ function watchTheStart(): (error: unknown) => void {
   if (root) new MutationObserver((_changes, observer) => {
     if (!appIsDrawn()) return;
     drawn = true;
+    loadingScreen()?.remove();
     observer.disconnect();
-    // If React later gives up on the drawing it empties #root, and webDemo.css then says so instead of "Loading".
+    // If React later gives up on the drawing it empties #root, and webDemo.css then says that the app stopped.
     document.documentElement.setAttribute("data-web-demo-drawn", "");
     for (const type of failures) window.removeEventListener(type, showFailure);
     // An error that did not stop the app: its page goes.
@@ -93,9 +100,9 @@ function watchTheStart(): (error: unknown) => void {
 
 function startApp() {
   if (!about) {
-    // The same two lines as in demo.html, for a window that was too narrow at first.
-    const late = element("p", "web-demo-late", "Still loading? Check your connection, then reload this page.");
-    showPage("", paragraph("Loading ChemDraft…"), late);
+    // A window that was too narrow at first: its page goes, and the loading screen comes back.
+    document.getElementById("root")?.querySelector(".web-demo-page")?.remove();
+    loadingScreen()?.toggleAttribute("hidden", false);
     keepMainToolbarInWindow();
     const bar = document.createElement("div");
     document.body.append(bar);

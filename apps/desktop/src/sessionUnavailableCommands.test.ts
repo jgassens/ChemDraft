@@ -16,9 +16,10 @@ describe("commands a build cannot provide for the whole session", () => {
     expect(sessionUnavailableCommandIds(undefined, true).size).toBe(0);
   });
 
-  it("also hold the demo's list in the browser demo, whatever the runtime looks like", () => {
+  it("are the demo's own list in the browser demo, which keeps Interactive 3D, whatever the runtime looks like", () => {
     demo.on = true;
-    const expected = new Set([structureInteractive3dCommandId, ...WEB_DEMO_HIDDEN_COMMAND_IDS]);
+    const expected = new Set<string>(WEB_DEMO_HIDDEN_COMMAND_IDS);
+    expect(expected).not.toContain(structureInteractive3dCommandId);
     for (const desktop of [false, true]) expect(sessionUnavailableCommandIds(undefined, desktop)).toEqual(expected);
   });
 

@@ -31,7 +31,12 @@ vi.mock("./flag", () => ({ get WEB_DEMO() { return demo.on; } }));
 
 const demoHtml = readFileSync("apps/desktop/demo.html", "utf8");
 const demoCss = readFileSync("apps/desktop/src/webDemo/webDemo.css", "utf8");
+const LOADING = "Loading ChemDraft…";
 const LATE = "Still loading? Check your connection, then reload this page.";
+/** demo.html as it is parsed with scripting off: nothing runs, and the noscript content is elements. */
+const demoPage = new DOMParser().parseFromString(demoHtml, "text/html");
+/** demo.html's loading screen, on the test's page. */
+const loadingScreen = () => document.getElementById("demo-loading");
 
 const mounted: { root: Root; host: HTMLElement }[] = [];
 async function mount(node: ReactNode): Promise<HTMLElement> {
@@ -65,7 +70,7 @@ describe("the demo entry", () => {
     loadedApp.mockReset();
     vi.resetModules();
     vi.doMock("../main", () => { loadedApp(window.location.search + window.location.hash); return {}; });
-    document.body.innerHTML = new DOMParser().parseFromString(demoHtml, "text/html").getElementById("root")!.outerHTML;
+    document.body.innerHTML = ["demo-loading", "root"].map(id => demoPage.getElementById(id)!.outerHTML).join("");
     listeners = [];
     const add = window.addEventListener.bind(window);
     vi.spyOn(window, "addEventListener").mockImplementation((...args: Parameters<typeof add>) => {
@@ -90,7 +95,12 @@ describe("the demo entry", () => {
     vi.stubGlobal("innerWidth", width);
     await act(async () => { window.dispatchEvent(new Event("resize")); await vi.dynamicImportSettled(); });
   }
-  const text = () => document.body.textContent ?? "";
+  /** The page's text without what is hidden, which is the loading screen under the small-window page. */
+  const text = () => {
+    const shown = document.body.cloneNode(true) as HTMLElement;
+    for (const hidden of shown.querySelectorAll("[hidden]")) hidden.remove();
+    return shown.textContent ?? "";
+  };
 
   it("shows the small-window page in a narrow window and does not load the app", async () => {
     await open("/demo/", 899);
@@ -102,7 +112,9 @@ describe("the demo entry", () => {
     expect(page.querySelector("img")!.getAttribute("src")).toBe(`${import.meta.env.BASE_URL}chemdraft-icon.png`);
     expect(page.querySelector("h1")!.textContent).toBe("ChemDraft");
     expect(page.querySelector("p")!.textContent).toBe("ChemDraft is a free app for drawing chemical structures.");
-    expect(text()).not.toContain("Loading ChemDraft…");
+    expect(text()).not.toContain(LOADING);
+    // The loading screen would cover the page: it is hidden, and kept for a window that is widened.
+    expect(loadingScreen()!.hidden).toBe(true);
     const link = document.querySelector<HTMLAnchorElement>("#root a")!;
     expect(link.getAttribute("href")).toBe("/");
     expect(link.textContent).toBe("Get the free app for Mac, Windows and Linux");
@@ -144,14 +156,39 @@ describe("the demo entry", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     await open("/demo/", 1280);
     await vi.waitFor(() => expect(document.getElementById("root")!.textContent).toContain("ChemDraft could not load."));
+    expect(loadingScreen()).toBeNull();
   });
 
-  it("keeps both loading lines, the second for a download that hangs", async () => {
+  it("shows the same loading screen when a narrow window is widened, in place of the small-window page", async () => {
     vi.doMock("../main", () => ({}));
+    const screen = loadingScreen()!;
+    const markup = screen.outerHTML;
+    await open("/demo/", 700);
+    expect(screen.hidden).toBe(true);
+    await resizeTo(1280);
+    // The very element, as demo.html has it. It was not displayed, so its style counts the 20 seconds from now.
+    expect(loadingScreen()).toBe(screen);
+    expect(screen.outerHTML).toBe(markup);
+    expect(document.getElementById("root")!.childNodes).toHaveLength(0);
+    expect(text().split(LOADING)).toHaveLength(2);
+    expect(text().split(LATE)).toHaveLength(2);
+  });
+
+  it("leaves the loading screen up in a wide window while the app's code is on its way", async () => {
+    vi.doMock("../main", () => ({}));
+    await open("/demo/", 1280);
+    expect(loadingScreen()!.hidden).toBe(false);
+    expect(text()).toContain(LOADING);
+  });
+
+  it("says so in place of the loading screen when the app's code does not arrive after widening", async () => {
+    vi.doMock("../main", () => { throw new Error("offline"); });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     await open("/demo/", 700);
     await resizeTo(1280);
-    const lines = [...document.querySelectorAll("#root > .web-demo-page > p")];
-    expect(lines.map(line => [line.textContent, line.className])).toEqual([["Loading ChemDraft…", ""], [LATE, "web-demo-late"]]);
+    await vi.waitFor(() => expect(text()).toContain("ChemDraft could not load."));
+    expect(loadingScreen()).toBeNull();
+    expect(text()).not.toContain("needs a wider window");
   });
 
   describe("with the app's own start (main.tsx and App.tsx)", () => {
@@ -176,31 +213,102 @@ describe("the demo entry", () => {
         vi.doMock(module, () => { failed = true; throw new Error("offline"); });
         await start(address, width);
         await vi.waitFor(() => { expect(failed).toBe(true); expect(rootText()).toBe(failure); });
+        expect(loadingScreen()).toBeNull();
         // It stays, and it is there once.
         await new Promise(resolve => setTimeout(resolve, 50));
         expect(rootText()).toBe(failure);
       });
 
-    it("shows it from Vite's event alone, and takes it away if the app is drawn after all", async () => {
+    /** A module of the app that arrives when the test says so. */
+    function held(module: string) {
+      let asked = false;
       let arrive = (_module: object) => {};
-      vi.doMock("../MainWindow", () => new Promise<object>(resolve => { arrive = resolve; }));
+      vi.doMock(module, () => { asked = true; return new Promise<object>(resolve => { arrive = resolve; }); });
+      return {
+        /** Until React has asked for it and drawn what it draws meanwhile. */
+        wanted: async () => {
+          await vi.waitFor(() => expect(asked).toBe(true));
+          await new Promise(resolve => setTimeout(resolve, 50));
+        },
+        arrive: (exports: object) => arrive(exports)
+      };
+    }
+    const drawing = { MainWindow: () => <main className="app-shell">the drawing</main> };
+
+    it("keeps the loading screen until the drawing window is drawn", async () => {
+      const app = held("../MainWindow");
       await start();
-      // React has emptied #root by now: the two lines come from webDemo.css.
-      await vi.waitFor(() => expect(document.querySelector("#root:empty")).not.toBeNull());
+      await app.wanted();
+      expect(rootText()).toBe("");
+      expect(loadingScreen()!.hidden).toBe(false);
+      app.arrive(drawing);
+      await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
+      expect(loadingScreen()).toBeNull();
+    });
+
+    it("does not take About's line while it downloads for About itself", async () => {
+      const about = held("../about/AboutWindow");
+      await start("/demo/?window=about", 660);
+      await about.wanted();
+      expect(document.querySelector('#root > [role="status"]')).not.toBeNull();
+      expect(loadingScreen()!.hidden).toBe(false);
+      about.arrive({ BrowserAboutWindow: () => <main>about</main> });
+      await vi.waitFor(() => expect(rootText()).toBe("about"));
+      expect(loadingScreen()).toBeNull();
+    });
+
+    it("takes the loading screen away from an error screen that the app draws", async () => {
+      vi.doMock("../MainWindow", () => ({ MainWindow: () => <div role="alert">Something went wrong.</div> }));
+      await start();
+      await vi.waitFor(() => expect(rootText()).toBe("Something went wrong."));
+      expect(loadingScreen()).toBeNull();
+    });
+
+    it("says so when the app throws while it draws", async () => {
+      vi.doMock("../MainWindow", () => ({ MainWindow: () => { throw new Error("broken"); } }));
+      // React reports it to `window`, as a browser would; the test runner must not count it as its own.
+      const handled = (event: ErrorEvent) => event.preventDefault();
+      window.addEventListener("error", handled);
+      try {
+        await start();
+        await vi.waitFor(() => expect(rootText()).toBe(failure));
+        expect(loadingScreen()).toBeNull();
+      } finally { window.removeEventListener("error", handled); }
+    });
+
+    it("starts the app behind the same loading screen after widening, then takes it away", async () => {
+      const app = held("../MainWindow");
+      await start("/demo/", 700);
+      const screen = loadingScreen()!;
+      expect(screen.hidden).toBe(true);
+      vi.stubGlobal("innerWidth", 1280);
+      window.dispatchEvent(new Event("resize"));
+      await app.wanted();
+      expect(loadingScreen()).toBe(screen);
+      expect(screen.hidden).toBe(false);
+      app.arrive(drawing);
+      await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
+      expect(loadingScreen()).toBeNull();
+    });
+
+    it("shows it from Vite's event alone, and takes it away if the app is drawn after all", async () => {
+      const app = held("../MainWindow");
+      await start();
+      await app.wanted();
       window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
       expect(rootText()).toBe(failure);
-      arrive({ MainWindow: () => <main className="app-shell">the drawing</main> });
+      expect(loadingScreen()).toBeNull();
+      app.arrive(drawing);
       await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
     });
 
     it("marks the page once the app is drawn, and not before, so that an emptied #root can say it stopped", async () => {
       const marked = () => document.documentElement.hasAttribute("data-web-demo-drawn");
-      let arrive = (_module: object) => {};
-      vi.doMock("../MainWindow", () => new Promise<object>(resolve => { arrive = resolve; }));
+      const app = held("../MainWindow");
       await start();
-      await vi.waitFor(() => expect(document.querySelector("#root:empty")).not.toBeNull());
+      await app.wanted();
       expect(marked()).toBe(false);
-      arrive({ MainWindow: () => <main className="app-shell">the drawing</main> });
+      app.arrive(drawing);
       await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
       expect(marked()).toBe(true);
       // React gives up and empties #root: the style that says "stopped" is the one that now matches.
@@ -232,37 +340,86 @@ describe("the demo entry", () => {
   });
 });
 
-describe("a download that hangs", () => {
-  it("ends in a line that only a style reveals, after 20 seconds, in all three gaps", () => {
-    const page = new DOMParser().parseFromString(demoHtml, "text/html");
-    expect([...page.querySelectorAll("#root p")].map(line => line.textContent)).toEqual(["Loading ChemDraft…", LATE]);
-    expect(page.querySelector("#root .web-demo-late")!.textContent).toBe(LATE);
-    expect(demoCss).toMatch(/\.web-demo-late,\n#root:empty::after,\n#root > \[role="status"\]:only-child::after \{\n {2}animation: web-demo-late 1ms 20s both;\n\}/);
-    expect(demoCss).toMatch(/@keyframes web-demo-late \{\n {2}from \{ visibility: hidden; \}\n {2}to \{ visibility: visible; \}\n\}/);
-    expect(demoCss).toContain('content: "Loading ChemDraft…";');
-    expect(demoCss).toContain(`#root:empty::after,\n#root > [role="status"]:only-child::after {\n  content: "${LATE}";`);
+describe("the loading screen", () => {
+  const style = demoPage.querySelector("head > style")!.textContent!;
+  const screen = demoPage.getElementById("demo-loading")!;
+
+  it("is beside #root, not in it, with the name, the loading words and the late line", () => {
+    expect([...demoPage.body.children].map(child => child.id || child.tagName)).toEqual(["NOSCRIPT", "demo-loading", "root", "SCRIPT"]);
+    expect(demoPage.getElementById("root")!.childNodes).toHaveLength(0);
+    expect(screen.className).toBe("demo-loading");
+    expect(screen.querySelector("h1")!.textContent).toBe("ChemDraft");
+    expect([...screen.querySelectorAll("p")].map(line => [line.textContent, line.className])).toEqual([[LOADING, ""], [LATE, "web-demo-late"]]);
+    expect(screen.querySelector('[role="status"]')!.textContent).toBe(LOADING);
+    expect(style).toMatch(/\.demo-loading \{[^}]*position: fixed; inset: 0;/);
+    // `display: flex` would otherwise beat the `hidden` attribute, which main.tsx sets under the small-window page.
+    expect(style).toContain(".demo-loading[hidden] { display: none; }");
+  });
+
+  it("shows the late line after 20 seconds by style alone, so it works when no script arrives", () => {
+    expect(style).toContain(".demo-loading .web-demo-late { animation: demo-late 1ms 20s both; }");
+    expect(style).toContain("@keyframes demo-late { from { visibility: hidden; } to { visibility: visible; } }");
+  });
+
+  it("follows the system's dark appearance", () => {
+    const dark = /@media \(prefers-color-scheme: dark\) \{(.*)\}$/m.exec(style)?.[1];
+    for (const selector of [".demo-loading ", ".demo-loading-bar ", ".demo-loading-bar::after "]) {
+      expect(dark, selector).toContain(`${selector}{ background: #`);
+    }
+    expect(dark).toMatch(/\.demo-loading \{ background: #[0-9a-f]{6}; color: #[0-9a-f]{6}; \}/);
+  });
+
+  it("holds the bar still for a visitor who asks for less motion, and moves nothing else", () => {
+    expect(style).toContain("@media (prefers-reduced-motion: reduce) { .demo-loading-bar::after { animation: none; } }");
+    // After the rule that moves it, which has the same specificity.
+    expect(style.indexOf("prefers-reduced-motion")).toBeGreaterThan(style.indexOf("animation: demo-loading-move"));
+    expect(style.match(/animation: (?!none)[a-z-]+/g)).toEqual(["animation: demo-loading-move", "animation: demo-late"]);
+  });
+
+  it("claims no percentage", () => {
+    expect(screen.textContent).not.toMatch(/%|percent/i);
+    expect(screen.querySelector('progress, meter, [role="progressbar"], [role="meter"], [aria-valuenow]')).toBeNull();
+    // The bar goes back and forth for as long as it is there: it never fills.
+    expect(style).toContain("animation: demo-loading-move 1.4s ease-in-out infinite alternate;");
+  });
+
+  it("hides the bar and the icon from screen readers", () => {
+    expect(screen.querySelector(".demo-loading-bar")!.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.querySelector(".demo-loading-bar")!.textContent).toBe("");
+    // An image with an empty alternative text is decoration.
+    expect(screen.querySelector("img")!.getAttribute("alt")).toBe("");
+  });
+
+  it("has one copy of its words, in demo.html", () => {
+    const entry = readFileSync("apps/desktop/src/webDemo/main.tsx", "utf8");
+    for (const words of [LOADING, LATE]) {
+      expect(demoHtml.split(words)).toHaveLength(2);
+      expect(entry).not.toContain(words);
+      expect(demoCss).not.toContain(words);
+    }
   });
 });
 
 describe("an emptied #root", () => {
-  it("says the app stopped once it was drawn, in place of both loading lines, and still loads before that", () => {
-    const stopped = demoCss.slice(demoCss.indexOf("html[data-web-demo-drawn]"));
-    expect(stopped).toContain('html[data-web-demo-drawn] #root:empty::before {\n  content: "ChemDraft stopped working. Reload this page.";\n}');
-    expect(stopped).toContain("html[data-web-demo-drawn] #root:empty::after {\n  content: none;\n}");
-    // After the loading rules: the same cascade, and a more specific selector.
-    expect(demoCss.indexOf("html[data-web-demo-drawn]")).toBeGreaterThan(demoCss.indexOf('content: "Loading ChemDraft…";'));
-    expect(demoCss).toContain('content: "Loading ChemDraft…";');
+  it("says the app stopped once it was drawn, and nothing before that, when the loading screen covers it", () => {
+    expect(demoCss).toMatch(/\nhtml\[data-web-demo-drawn\] #root:empty::before \{\n {2}content: "ChemDraft stopped working\. Reload this page\.";\n/);
+    const rules = demoCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(rules.split("\n").filter(line => line.includes("#root"))).toEqual(["html[data-web-demo-drawn] #root:empty::before {"]);
   });
 });
 
 describe("demo.html", () => {
   const html = demoHtml;
-  const page = new DOMParser().parseFromString(html, "text/html");
+  const page = demoPage;
 
   it("holds no inline script and loads only the demo entry", () => {
     const scripts = [...page.querySelectorAll("script")];
     expect(scripts.map(script => [script.getAttribute("src"), script.textContent])).toEqual([["/src/webDemo/main.tsx", ""]]);
-    expect(html).not.toMatch(/\son[a-z]+=|javascript:|<style/i);
+    expect(html).not.toMatch(/\son[a-z]+=|javascript:/i);
+    // The loading screen's style, which must not wait for a file, and the one that takes the screen away without script.
+    expect([...page.querySelectorAll("style")].map(style => style.parentElement!.tagName)).toEqual(["HEAD", "NOSCRIPT"]);
+    expect(html.match(/<style/gi)).toHaveLength(2);
+    expect(page.querySelector("noscript > style")!.textContent).toBe(".demo-loading { display: none; }");
   });
 
   it("tells visitors and search engines what it is", () => {
@@ -276,7 +433,6 @@ describe("demo.html", () => {
     expect(meta("og:url")).toBe("https://chemdraft.ai/demo/");
     expect(meta("og:image")).toBe("https://chemdraft.ai/assets/workspace-reaction-scheme.webp");
     expect(page.querySelector('link[rel="icon"]')?.getAttribute("href")).toBe("/demo/chemdraft-icon.png");
-    expect(page.getElementById("root")?.textContent).toBe(`Loading ChemDraft…${LATE}`);
     expect(page.querySelector("noscript")?.innerHTML).toContain('<a href="/">');
   });
 });

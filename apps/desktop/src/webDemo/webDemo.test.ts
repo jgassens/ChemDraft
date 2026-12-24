@@ -127,9 +127,9 @@ describe("the hidden command list", () => {
     ]));
   });
 
-  it("is added to what the browser build already leaves out, and stays the same set", () => {
+  it("is all the demo leaves out, without the browser build's Interactive 3D, and stays the same set", () => {
     const ids = sessionUnavailableCommandIds(undefined, false);
-    expect(ids).toEqual(new Set([structureInteractive3dCommandId, ...hiddenIds]));
+    expect(ids).toEqual(new Set(hiddenIds));
     expect(sessionUnavailableCommandIds(undefined, false)).toBe(ids);
     expect(withWebDemoHiddenCommandIds(ids)).toBe(ids);
   });
@@ -144,7 +144,7 @@ describe("each surface without the hidden commands", () => {
       expect(shown).not.toContain(id);
       expect(alone).not.toContain(id);
     }
-    expect(shown).not.toContain(structureInteractive3dCommandId);
+    expect(shown).toContain(structureInteractive3dCommandId);
     expect(shown).toEqual(expect.arrayContaining([
       "document.new", "document.save", "export.open", "clipboard.copyAs.png", "template.insertDialog",
       "analyze.molecularProperties", "plugin.massFragment.analyzeSelectedStructure", "help.reportBug", "help.about"
@@ -167,6 +167,17 @@ describe("each surface without the hidden commands", () => {
     const shown = toolbarIds(sessionAvailableRegistry(registry, sessionUnavailableCommandIds(undefined, false)));
     for (const id of hiddenIds) expect(shown).not.toContain(id);
     expect(shown).toEqual(expect.arrayContaining(["tool.select", "tool.bond"]));
+  });
+
+  it("offers Interactive 3D on the Main toolbar and in the Structure menu, with no desktop shell", () => {
+    const unavailable = sessionUnavailableCommandIds(undefined, false);
+    const registry = sessionAvailableRegistry(desktopToolsetRegistry, unavailable);
+    const main = new ToolsetRegistry(registry.listToolsets().filter(toolset => toolset.id === "core.main")) as DesktopToolsetRegistry;
+    expect(toolbarIds(main)).toContain(structureInteractive3dCommandId);
+    for (const platform of platforms) {
+      const structure = buildAppMenuModel(fullContext(platform)).filter(section => section.id === "structure");
+      expect(menuIds(structure), platform).toContain(structureInteractive3dCommandId);
+    }
   });
 
   it("canvas right-click menus", () => {
@@ -241,6 +252,14 @@ describe("the ordinary build", () => {
   it("leaves out only Interactive 3D in a browser, and nothing on the desktop", () => {
     expect(sessionUnavailableCommandIds(undefined, false)).toEqual(new Set([structureInteractive3dCommandId]));
     expect(sessionUnavailableCommandIds(undefined, true).size).toBe(0);
+  });
+
+  it("hides Interactive 3D from the toolbar and the menu in a browser", () => {
+    const unavailable = sessionUnavailableCommandIds(undefined, false);
+    expect(toolbarIds(sessionAvailableRegistry(desktopToolsetRegistry, unavailable))).not.toContain(structureInteractive3dCommandId);
+    for (const platform of platforms) {
+      expect(menuIds(buildAppMenuModel(fullContext(platform))), platform).not.toContain(structureInteractive3dCommandId);
+    }
   });
 
   it.each(platforms)("keeps every menu item, menu and shortcut hint on %s", platform => {

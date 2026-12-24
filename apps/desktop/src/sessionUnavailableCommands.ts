@@ -16,18 +16,19 @@ const INTERACTIVE_3D_UNAVAILABLE: ReadonlySet<string> = new Set([structureIntera
  *
  * Interactive 3D runs on the WebAssembly module built into the app. The shell's `engine3d_status`
  * reports `available: false` only for a build target that leaves it out (aarch64 Linux), which never
- * changes while the app runs. The browser build has no desktop shell to ask, so it leaves Interactive
- * 3D out from the start. In the desktop build, before the status is known (`undefined`), nothing is
- * removed. Spin 3D does not use the 3D engine, so it always stays. The native menu reads the same
- * Rust rule (`interactive3d_menu_item_shown` in lib.rs, `engine3d_rules.rs`).
+ * changes while the app runs. The normal browser build has no desktop shell to ask, so it leaves
+ * Interactive 3D out from the start. In the desktop build, before the status is known (`undefined`),
+ * nothing is removed. Spin 3D does not use the 3D engine, so it always stays. The native menu reads
+ * the same Rust rule (`interactive3d_menu_item_shown` in lib.rs, `engine3d_rules.rs`).
  *
- * The public browser demo also leaves out its own list (`webDemo/hiddenCommands.ts`).
+ * The public browser demo (`WEB_DEMO`) has no shell either, but offers Interactive 3D on that module.
+ * It leaves out only its own list (`webDemo/hiddenCommands.ts`).
  */
 export function sessionUnavailableCommandIds(
   sidecar: Engine3dSidecarStatus | undefined,
   desktop: boolean = isDesktopRuntime()
 ): ReadonlySet<string> {
-  if (WEB_DEMO) return withWebDemoHiddenCommandIds(INTERACTIVE_3D_UNAVAILABLE);
+  if (WEB_DEMO) return withWebDemoHiddenCommandIds();
   if (!desktop) return INTERACTIVE_3D_UNAVAILABLE;
   return sidecar?.available === false ? INTERACTIVE_3D_UNAVAILABLE : NONE;
 }
