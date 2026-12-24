@@ -1841,6 +1841,9 @@ public:
   // Holds what an accepted shape is the first to show clearly. An element without a sign gets one only from a
   // shape that is `settled`: on the way out of a flat drawing the signs still come and go.
   void adopt(const std::vector<Coordinate>& shape, bool settled, Holds& holds) const {
+    if (holds.elements.size() != table_.size()) {
+      return;  // Holds made by another table; never index past them.
+    }
     for (std::size_t index = 0; index < table_.size(); ++index) {
       Holds::State& state = holds.elements[index];
       if (state.signs.empty()) {
@@ -4432,7 +4435,7 @@ private:
         : static_cast<std::size_t>(std::min(static_cast<double>(kOptimizeStepMaxIterations), requested.number));
 
     const auto stepStart = std::chrono::steady_clock::now();
-    const KeptShape before = currentShape();
+    KeptShape before = currentShape();
     const std::vector<bool> allMobile = allAtomsMobile(coordinates.size());
     bool converged = false;
     if (!optimizeRun.active) {
@@ -4442,6 +4445,9 @@ private:
         stereo = HeldStereo(elements, formalCharges, isotopes, bonds);
         holds = stereo.open(coordinates);
         seedCoordinates = coordinates;
+        // A refused step puts `before` back, and the run's last fit is `before`: both must hold what the run
+        // holds, one state per element of the new table.
+        before.holds = holds;
       }
       mechanics.setRestraints(stereo.cumuleneRestraints(holds, coordinates));
       forceField = mechanics.evaluate(elements, bonds, formalCharges, coordinates, result.maxForce);

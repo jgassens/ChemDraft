@@ -2,7 +2,7 @@
 import { Engine3DOptimizeStepMaxIterations } from "@chemdraft/engine3d-api";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  disposeSessions, distance, frameOf, kinds, largestMove, moleculeInput, start, thickness, type Coords, type Input
+  dihedral, disposeSessions, distance, frameOf, kinds, largestMove, moleculeInput, start, thickness, type Coords, type Input
 } from "./keepSeedTesting";
 
 const { hydrogenSeedFixture } = await import(new URL("../../../scripts/engine3d-smoke-lib.mjs", import.meta.url).href);
@@ -160,6 +160,46 @@ describe("optimizeStep", () => {
     const { messages, result } = s.optimize();
     expect(kinds(messages)).toEqual(["response", "energyChanged"]);
     expect(result).toMatchObject({ settled: true, stopReason: "unavailable", warning: expect.stringContaining("Xx") });
+  });
+
+  // Penta-2,3-diene with every atom moved off its place; the first single iteration is refused. The engine
+  // used to put back the shape from before the run's holds were made, with no hold at all, and then wrote
+  // past their end (a crash under guard malloc, silent corruption elsewhere).
+  it("keeps what a run holds when its first step is refused in a session that relaxed its seed", { timeout }, async () => {
+    const allene: Input = {
+      ...moleculeInput(
+        [
+          ["C", -1.8, -0.17, -0.13], ["C", -1.66, -0.55, 0.08], ["C", 0.04, -0.69, -0.55], ["C", 1.23, -0.02, -0.73],
+          ["C", 2.16, -0.16, 0.05], ["H", -2.97, 0, 0.7], ["H", -2.72, 0.79, -0.99], ["H", -1.92, 0.97, 1.27],
+          ["H", -1.45, -2.25, -0.71], ["H", 1.89, 1.14, -1.25], ["H", 2.66, 0.16, 0.07], ["H", 1.61, -0.83, 0.73],
+          ["H", 2.36, 0.7, 1.08]
+        ],
+        [[1, 2, 1], [2, 3, 2], [3, 4, 2], [4, 5, 1], [1, 6, 1], [1, 7, 1], [1, 8, 1], [2, 9, 1], [4, 10, 1], [5, 11, 1],
+          [5, 12, 1], [5, 13, 1]]
+      ),
+      keepSeed: false
+    };
+    const axis = ["a9", "a2", "a4", "a10"];
+    for (let repeat = 0; repeat < 2; repeat += 1) {
+      const s = await start();
+      expect(kinds(s.send("createSession", { input: allene }))).toEqual(["response", "ready", "embed", "initial-relax", "energyChanged"]);
+      const opened = s.committed();
+      const refused = s.optimize(1);
+      expect(kinds(refused.messages)).toEqual(["response", "energyChanged"]);
+      expect(refused.result).toMatchObject({ iterationsRun: 1, maxAtomMove: 0, settled: true, stopReason: "refused" });
+      expect(s.committed()).toEqual(opened);
+      // The next runs start from that shape, move it, and keep the axis's turn.
+      for (let step = 0; step < 4; step += 1) {
+        const { result, coords } = s.optimize(10);
+        expect(result.iterationsRun).toBeGreaterThan(0);
+        expect(Number.isFinite(result.energy)).toBe(true);
+        expect(Object.values(coords ?? opened).every(p => [p.x, p.y, p.z].every(Number.isFinite))).toBe(true);
+      }
+      const committed = s.committed();
+      expect(largestMove(opened, committed)).toBeGreaterThan(0);
+      expect(Math.sign(dihedral(committed, axis))).toBe(Math.sign(dihedral(opened, axis)));
+      expect(kinds(s.send("dispose"))).toEqual(["response", "closed"]);
+    }
   });
 
   it("works in a session that relaxed its seed as it opened", { timeout }, async () => {
