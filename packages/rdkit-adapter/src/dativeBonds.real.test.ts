@@ -24,6 +24,7 @@ import { analyzeStructureDetailed, rdkitAnalysisContracts, type AnalyzeStructure
 import { compositionFromRdkitJson, type RdkitJson } from "./composition";
 import { ensureRdkit, resetRdkitForTesting, type RdkitJsMol } from "./conformer";
 import { DATIVE_BOND_LEFT_OUT_CODE, DATIVE_BOND_UNSUPPORTED_CODE, MISCOUNTED_DATIVE_BOND_MESSAGE, engineInput } from "./dativeBonds";
+import { rdkitEngineInstanceKey } from "./engineGuard";
 import { installRealRdkitModuleLoader } from "./testing";
 
 /** While `off` is set, the module hands every input back as it came in: the run as if the module did not exist. */
@@ -172,6 +173,12 @@ const HANDED_BACK: [name: string, value: string][] = (() => {
       "M  SDT   1 MRV_COORDINATE_BOND_TYPE", "M  SDD   1     0.0000    0.0000    DR    ALL  0       0", "M  SED   1 1"])],
     ["a V2000 radical code", v2000("N", "B", "9", [], 4).replace("N   0  0", "N   0  4")], ["a V2000 M  RAD", v2000("N", "B", "9", ["M  RAD  1   2   2"])],
     ["CXSMILES coordinate bond", "NB |C:0.0|"], ["CXSMILES coordinate bond to BF3", "CCO(CC)B(F)(F)F |C:2.4|"], ["CXSMILES, bond to zinc", "N[Zn+2] |C:0.0|"],
+    // Only the structure is looked at: an arrow in the text after it does not switch the rule on.
+    ["CXSMILES coordinate bond with an arrow in the name", "NB |C:0.0| N->B"], ["CXSMILES label with an arrow", "NB |$a->b;$|"], ["CXSMILES, none, with an arrow in the name", "NB a->b"],
+    ["a CXSMILES radical and an arrow in the name", "N->B |^1:1| a->b"],
+    // An aromatic atom outside an aromatic ring, at the bond, elsewhere, between two rings, beside one, and in a ring that is not aromatic.
+    ...["n->B", "N->B.c", "n->[BH3]", "N->b", "[nH3]->B", "N->B.cc", "N->Bc", "N->B.c1ccccc1cc1ccccc1", "c1ccccc1c.N->B", "C1CCcC1.N->B"]
+      .map((smiles): [string, string] => [`an aromatic atom outside a ring, ${smiles}`, smiles]),
     ["a radical on the acceptor", v3000(["N", "B RAD=2"], ["9 1 2"])], ["RAD=+2", v3000(["N", "B RAD=+2"], ["9 1 2"])],
     ["a radical on the donor", v3000(["N RAD=2", "B"], ["9 1 2"])], ["a radical elsewhere", v3000(["N", "B", "C RAD=2"], ["9 1 2"])],
     ["RAD=1", v3000(["N", "B", "C RAD=1"], ["9 1 2"])], ["RAD=3", v3000(["N", "B", "C RAD=3"], ["9 1 2"])],
@@ -185,8 +192,8 @@ const HANDED_BACK: [name: string, value: string][] = (() => {
     ["tin(II) with an arrow written in SMILES", "N->[Sn](Cl)Cl"], ["bare tin in SMILES", "N->[Sn]"], ["tin(2+) in SMILES", "N->[Sn+2]"],
     ["tin(II) beside a dative bond to boron", v3000(["N", "B", "Sn", "Cl", "Cl", "N"], ["9 1 2", "1 3 4", "1 3 5", "9 6 3"])],
     ["lead(II) chloride", ammonia("Pb", ["Cl", "Cl"])], ["PbCl2 in SMILES", "N->[Pb](Cl)Cl"], ["bismuth(III) chloride", ammonia("Bi", ["Cl", "Cl", "Cl"])],
-    ["BiCl3 in SMILES", "N->[Bi](Cl)(Cl)Cl"], ["bare lead", ammonia("Pb", [])], ["caesium chloride", ammonia("Cs", ["Cl"])], ["barium chloride", ammonia("Ba", ["Cl", "Cl"])],
-    ["polonium chloride", ammonia("Po", ["Cl", "Cl"])], ["francium chloride", ammonia("Fr", ["Cl"])], ["bare caesium in SMILES", "N->[Cs]"],
+    ["BiCl3 in SMILES", "N->[Bi](Cl)(Cl)Cl"], ["bare lead", ammonia("Pb", [])], ["cesium chloride", ammonia("Cs", ["Cl"])], ["barium chloride", ammonia("Ba", ["Cl", "Cl"])],
+    ["polonium chloride", ammonia("Po", ["Cl", "Cl"])], ["francium chloride", ammonia("Fr", ["Cl"])], ["bare cesium in SMILES", "N->[Cs]"],
     ["an imide nitrogen to palladium", v3000(["N", "C", "C", "O", "O", "Pd"], ["1 1 2", "1 1 3", "2 2 4", "2 3 5", "9 1 6"])],
     ["a thiol to gold with three atoms in V2000", v2000("S", "Au", "9").replace("  2  1  0", "  3  2  0").replace("  1  2  9  0",
       "    2.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  9  0\n  1  3  1  0")],
@@ -363,12 +370,13 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
   });
 
   it("puts the isotope envelope and the ions on the same count", async () => {
-    const run = await analyze("N->[BH2]");
-    expect(number(run, "rdkit.monoisotopic-mass")).toBeCloseTo(30.051505, 6);
-    expect(number(run, "rdkit.mz.M+H")).toBeCloseTo(31.058781, 5);
+    // Read as written it is BH5N, 30.051505.
+    const run = await analyze("N->B");
+    expect(number(run, "rdkit.monoisotopic-mass")).toBeCloseTo(31.059330, 5);
+    expect(number(run, "rdkit.mz.M+H")).toBeCloseTo(32.066606, 5);
     const envelope = run.results.find((result) => result.id === "isospec.isotope-envelope");
     if (envelope?.kind !== "distribution") throw new Error("no envelope");
-    expect(envelope.positions[envelope.intensities.indexOf(Math.max(...envelope.intensities))]).toBeCloseTo(30.0515, 3);
+    expect(envelope.positions[envelope.intensities.indexOf(Math.max(...envelope.intensities))]).toBeCloseTo(31.0593, 3);
   });
 
   it.each([
@@ -402,7 +410,7 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
       const run = await analyze(value), report = buildAnalysisReport(run);
       expect(composition(run), value).toMatchObject({ status: "ok", formula, radicalElectronCount: null });
       expect(renderReportText(report), value).not.toContain("Radical electrons");
-      expect(run.warnings[0]!.message, value).toContain("the number of unpaired electrons, are not given");
+      expect(run.warnings[0]!.message, value).toContain("the number of unpaired electrons on the atoms of the bond, are not given");
       AnalysisRunSchema.parse(run);
     }
     // A structure whose bonds are all read keeps its count, and so does a separate piece beside such a bond.
@@ -708,6 +716,19 @@ describe("what stays as it was", () => {
     }
   });
 
+  it("leaves out only the bond to boron beside one to a metal the engine counts correctly, donor and all", async () => {
+    // The thiol that gives its pair to gold is one the rule would hand back if gold were an acceptor the engine miscounts.
+    for (const [value, formula, mass, leftOut] of [
+      ["N->B.N->[Pt](Cl)Cl", "BCl2H9N2Pt", 313.88, "N1 to B2"],
+      [v3000(["N", "B", "C", "S", "Au", "Cl"], ["9 1 2", "1 3 4", "9 4 5", "1 5 6"]), "CH10AuBClNS", 311.39, "N1 to B2"]
+    ] as const) {
+      const run = await analyze(value);
+      expect(composition(run), value).toMatchObject({ status: "ok", formula });
+      expect(number(run, "rdkit.average-mass"), value).toBeCloseTo(mass, 1);
+      expect(run.interpretations[0]!.transformations[0]!.unrepresentableFeatures, value).toEqual([`dative bond from ${leftOut} left out of the calculation`]);
+    }
+  });
+
   it("offers no organic fragment for a drawing the left-out bond split", async () => {
     const run = await analyze("CCO(CC)->B(F)(F)F");
     expect(run.interpretations.map(({ id }) => id)).toEqual(["source"]);
@@ -827,9 +848,42 @@ describe("what the module hands back", () => {
   }, 60_000);
 });
 
+describe("an arrow in the text after a SMILES", () => {
+  it("changes nothing, and that text still counts for a structure that has an arrow of its own", async () => {
+    const formula = async (value: string) => composition(await analyze(value)).formula;
+    expect(await formula("NB a->b")).toBe("BH4N");
+    expect(await formula("NB |C:0.0| N->B")).toBe(await formula("NB |C:0.0|"));
+    for (const value of ["N->B a->b", "N->B name", " N->B"]) expect(await formula(value), value).toBe("BH6N");
+    // The mark after the structure hands the input back, as it does without the name.
+    expect(composition(await analyze("N->B |^1:1| a->b"))).toMatchObject({ formula: "BH4N", radicalElectronCount: 1 });
+  });
+});
+
+describe("an aromatic atom outside a ring", () => {
+  it("fails to parse, as without the module, and the engine goes on as the same instance", async () => {
+    const instance = rdkitEngineInstanceKey(await ensureRdkit());
+    for (const value of ["n->B", "N->B.c", "n->[BH3]", "[nH3]->B", "N->Bc", "N->B.c1ccccc1cc1ccccc1"]) {
+      const { result, calls } = await countingHandles(() => analyze(value));
+      expect(result.warnings.map(({ code }) => code), value).toEqual(["structure.parse_failed"]);
+      expect(calls.filter((call) => /block/.test(call)), value).toEqual([]);
+      expect(rdkitEngineInstanceKey(await ensureRdkit()), value).toBe(instance);
+    }
+  });
+
+  it("does not take an atom of an aromatic ring for one", async () => {
+    for (const [value, formula] of [["n1ccccc1->B", "C5H8BN"], ["c1ccccn1->B", "C5H8BN"], ["c1ccc2[nH]ccc2c1.N->B", "C8H13BN2"], ["c1ccccc1c1ccccc1.N->B", "C12H16BN"],
+      ["c1ccccc1-c1ccccn1->B", "C11H12BN"], ["O=c1cccccc1.N->B", "C7H12BNO"], ["[cH-]1cccc1.N->B", "C5H11BN"], ["c1ccc2cccc2cc1.N->B", "C10H14BN"]] as const) {
+      const run = await analyze(value);
+      expect(composition(run), value).toMatchObject({ status: "ok", formula });
+      expect(run.warnings.map(({ code }) => code), value).toEqual([DATIVE_BOND_LEFT_OUT_CODE]);
+    }
+  });
+});
+
 describe("an aromatic bond at an acceptor", () => {
   it("is declined before anything is written, and the engine goes on as the same instance", async () => {
-    const engine = await ensureRdkit();
+    // The key, not the module: the front object is the same after a replacement.
+    const instance = rdkitEngineInstanceKey(await ensureRdkit());
     const pyridineAcceptor = v3000(["N", "N", "C", "C", "C", "C", "C"], ["9 1 2", "4 2 3", "4 3 4", "4 4 5", "4 5 6", "4 6 7", "4 7 2"]);
     for (const value of ["N->[nH]1cccc1", "N->[nH]1ccc2ccccc12", "N->[nH]1ccnc1", "c1ccccn1<-N", pyridineAcceptor]) {
       for (let round = 0; round < 6; round += 1) {
@@ -838,12 +892,12 @@ describe("an aromatic bond at an acceptor", () => {
         expect(calls.filter((call) => /block/.test(call)), value).toEqual([]);
       }
       expect(composition(await analyze("CCO")).formula, value).toBe("C2H6O");
-      expect(await ensureRdkit(), value).toBe(engine);
+      expect(rdkitEngineInstanceKey(await ensureRdkit()), value).toBe(instance);
     }
   });
 
   it("does not take an aromatic donor for one", async () => {
     expect(composition(await analyze("O=S(=O)(=O)<-n1ccccc1"))).toMatchObject({ status: "ok", formula: "C5H5NO3S" });
-    expect(composition(await analyze("[nH]1cccc1->B"))).toMatchObject({ status: "ok" });
+    expect(composition(await analyze("[nH]1(->B)cccc1"))).toMatchObject({ status: "ok", formula: "C4H8BN" });
   });
 });

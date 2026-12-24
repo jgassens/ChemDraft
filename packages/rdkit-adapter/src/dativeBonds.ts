@@ -9,14 +9,18 @@
  *
  * This is the narrow case, and everything else is read exactly as written, as if this module did not
  * exist (`engineInput` returns the input itself, with nothing left out and no decline). The rule:
- *   1. Format: a SMILES that has an arrow (`->` or `<-`), or a V3000 molfile whose ordinary reading shows
- *      such a bond or fails. V2000 text, and a bond written only in a CXSMILES extension, are read as written.
+ *   1. Format: a SMILES whose structure, the text before the first space, has an arrow (`->` or `<-`), or a V3000
+ *      molfile whose ordinary reading shows such a bond or fails. V2000 text, and a bond written only in a CXSMILES
+ *      extension, are read as written. An arrow in a name or a label counts for nothing.
  *   2. Acceptor: a nonmetal, or Be, Al, Ga, In, or Sn when its ordinary bond orders and charge add up to
  *      four (tin(IV)). Every other metal keeps its bond.
  *   3. Donor: any real atom, a metal too, but not a placeholder. In a molfile also not a thiol, a selenol or a
  *      pyrrole-type nitrogen that a dative bond joins to a metal, whichever way the arrow points.
  *   4. No unpaired-electron mark anywhere in the input.
- * One dative bond that fails 2 or 3 puts the whole input outside the rule.
+ *   5. No atom of a SMILES written aromatic (in lower case) outside an aromatic ring, anywhere in the input.
+ * A dative bond to a metal that 2 does not name stays in what the engine reads, and a miscounted one beside it is
+ * still left out. A miscounted bond that fails 3, tin that is not tin(IV), and anything that fails 4 or 5 hand the
+ * whole input back.
  *
  * What the input holds is not guessed from its text. When the rule may apply, the engine reads the input again
  * with no valence check, and that reading says which dative bonds there are, whatever the syntax, and what
@@ -24,7 +28,7 @@
  * JSON, where every atom states its hydrogens, so nothing is left for it to infer. Inside the rule, what
  * cannot be settled is declined with a reason.
  */
-import { isMetalSymbol, molfileWithoutHydrogenBonds } from "@chemdraft/chem-core";
+import { bridgeBondIndices, isMetalSymbol, molfileWithoutHydrogenBonds, type MoleculeBond } from "@chemdraft/chem-core";
 
 import {
   NO_BONDS_LEFT_OUT, elementSymbol, rdkitAtoms, rdkitHasIndeterminateBonds, type LeftOutBonds, type RdkitBondJson, type RdkitJson
@@ -126,9 +130,9 @@ function losesHydrogenToMetal(atoms: readonly Atom[], bonds: readonly Bond[], st
 export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJson | undefined, maxHeavyAtoms = Infinity): EngineInput | string {
   const asWritten: EngineInput = { value, leftOut: [], bonds: NO_BONDS_LEFT_OUT, agrees: () => true };
   const molfile = isMolfile(value);
-  // Only a V3000 molfile and a SMILES with an arrow are looked at. Of a molfile the ordinary reading says whether it
-  // holds such a bond. Of a SMILES it does not, because it folds away an [H] at the bond's end.
-  if (molfile ? !isV3000(value) || (asRead && !needsCloserLook(asRead)) : !/->|<-/.test(value)) return asWritten;
+  // Only a V3000 molfile and a SMILES with an arrow in its structure are looked at. Of a molfile the ordinary reading says
+  // whether it holds such a bond. Of a SMILES it does not, because it folds away an [H] at the bond's end.
+  if (molfile ? !isV3000(value) || (asRead && !needsCloserLook(asRead)) : !/->|<-/.test(smilesStructure(value))) return asWritten;
   // Over the limit nothing more is read: the run refuses the structure for its size.
   if (asRead && rdkitAtoms(asRead).filter(({ z }) => z !== 1).length > maxHeavyAtoms) return asWritten;
   // The engine reads a signed molfile number ("CHG=+1") as 0, also when the line is continued at its sign.
@@ -143,8 +147,10 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
     (molfile && ((isMetalAt(acceptor) && losesHydrogenToMetal(atoms, allBonds, stated, donor)) ||
       (isMetalAt(donor) && losesHydrogenToMetal(atoms, allBonds, stated, acceptor))));
   // Where the rule does not apply the engine read the input as written, so it still does. A marked electron is
-  // outside it because the donated pair decides whether that electron stays unpaired.
-  if (dative.length === 0 || dative.some(outside) || atoms.some(({ nRad }) => nRad > 0)) return asWritten;
+  // outside it because the donated pair decides whether that electron stays unpaired. Writing an aromatic atom
+  // outside a ring out is fatal to the engine.
+  if (dative.length === 0 || dative.some(outside) || atoms.some(({ nRad }) => nRad > 0) ||
+    hasAromaticAtomOutsideRing(json, allBonds)) return asWritten;
 
   const leftOut = dative.map(({ atoms: [donor, acceptor] }) => `${atomName(atoms, donor)} to ${atomName(atoms, acceptor)}`);
   const acceptors = new Set(dative.map((bond) => bond.atoms[1])), ends = new Set(dative.flatMap((bond) => bond.atoms));
@@ -207,6 +213,8 @@ function unsanitized<T>(text: string, engine: ParsingEngine, read: (mol: Unsanit
   }
 }
 
+/** The structure of a SMILES, without the name or the CXSMILES extension after its first space. */
+const smilesStructure = (text: string): string => text.trim().split(/\s/)[0]!;
 const isMolfile = (text: string): boolean => text.includes("M  END");
 /** A molfile's counts line, its fourth, ends in the version. */
 const isV3000 = (molfile: string): boolean => /V3000\s*$/.test(molfile.split(/\r?\n/)[3] ?? "");
@@ -218,7 +226,7 @@ const withoutContinuations = (molfile: string): string => molfile.replace(/-\r?\
  */
 function statesHydrogens(text: string): boolean[] {
   if (!isMolfile(text)) {
-    return [...text.trim().split(/\s/)[0]!.matchAll(/\[[^\]]*\]|Br|Cl|[A-Za-z*]/g)].map(([atom]) => atom.startsWith("["));
+    return [...smilesStructure(text).matchAll(/\[[^\]]*\]|Br|Cl|[A-Za-z*]/g)].map(([atom]) => atom.startsWith("["));
   }
   const lines = withoutContinuations(text).split(/\r?\n/);
   const block = (keyword: string) => lines.findIndex((line) => new RegExp(`^M {2}V30 +${keyword} +ATOM\\b`, "i").test(line));
@@ -244,6 +252,15 @@ function aromaticAtoms(json: RdkitJson): number[] {
   return extensions.flatMap((extension) => extension.name === "rdkitRepresentation" ? extension.aromaticAtoms ?? [] : []);
 }
 
+/** Whether an atom is drawn aromatic and lies in no ring made of such atoms alone. */
+function hasAromaticAtomOutsideRing(json: RdkitJson, bonds: readonly Bond[]): boolean {
+  const aromatic = new Set(aromaticAtoms(json));
+  const links = bonds.filter((bond) => !isDative(bond) && bond.atoms.every((atom) => aromatic.has(atom)))
+    .map(({ atoms: [from, to] }, index): MoleculeBond => ({ id: `${index}`, fromAtomId: `${from}`, toAtomId: `${to}`, order: "aromatic" }));
+  const bridges = bridgeBondIndices(links, (index, atom) => links[index]!.fromAtomId === atom ? links[index]!.toAtomId : links[index]!.fromAtomId, () => true);
+  return new Set(links.flatMap(({ fromAtomId, toAtomId }, index) => bridges.has(index) ? [] : [fromAtomId, toAtomId])).size < aromatic.size;
+}
+
 /** A placeholder ("*", "R#") matches any atom and states nothing; every other query may state a count. */
 function hasAtomQuery(json: RdkitJson): boolean {
   const extensions = (json.molecules[0]!.extensions ?? []) as { atomQueries?: ({ descr?: string } | null)[] }[];
@@ -260,7 +277,8 @@ const were = (bonds: readonly string[]): string => bonds.length === 1 ? "was" : 
 export function leftOutBondWarning(bonds: readonly string[]): string {
   const text = `${subject(bonds)} ${were(bonds)} left out of the calculation, because the engine would count ` +
     `${bonds.length === 1 ? "it as an ordinary bond" : "them as ordinary bonds"}. ` +
-    "Values that depend on how the atoms are connected, and the number of unpaired electrons, are not given.";
+    "Values that depend on how the atoms are connected, and the number of unpaired electrons on the atoms " +
+    `of ${bonds.length === 1 ? "the bond" : "the bonds"}, are not given.`;
   return text[0]!.toUpperCase() + text.slice(1);
 }
 

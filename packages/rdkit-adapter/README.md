@@ -23,20 +23,26 @@ other input is read exactly as written, as if the module did not exist: the same
 is left out, and no extra decline is added. The results, warnings and codes equal those of a run with the module
 switched off, and the module asks the engine for nothing beyond what deciding this takes.
 
-**The rule.** A dative bond is left out only when all four hold.
-1. *Format.* The input is a SMILES with an arrow (`->` or `<-`), or a V3000 molfile whose ordinary reading shows a
-   miscounted dative bond or fails. A V2000 molfile, and a bond written only in a CXSMILES extension (`|C:...|`),
-   are read as written.
+**The rule.** A dative bond is left out only when all five hold.
+1. *Format.* The input is a SMILES whose structure, the text before the first space, has an arrow (`->` or `<-`), or
+   a V3000 molfile whose ordinary reading shows a miscounted dative bond or fails. A V2000 molfile, and a bond
+   written only in a CXSMILES extension (`|C:...|`), are read as written. An arrow in a name or a label counts for
+   nothing.
 2. *Acceptor.* The acceptor is a nonmetal, or Be, Al, Ga, In or Sn, tin only when its ordinary bond orders and
    charge add up to four (tin(IV)). Every other metal keeps its bond, and so does tin that is not tin(IV).
-   Pb, Bi, Po, Cs, Ba and Fr are no longer on the list.
 3. *Donor.* The donor is any real atom, a metal too, but not a placeholder. In a molfile it is also not a bond that
    joins a metal to a thiol or a selenol (a sulfur or selenium with one ordinary bond and no stated hydrogen) or to
    a pyrrole-type nitrogen, whichever way the arrow points. The drawing takes a hydrogen off such an atom, which the
-   engine does not.
+   engine does not. The condition is wider than the drawing's own rule: a charged atom counts here too, although the
+   drawing takes no hydrogen off it.
 4. *No unpaired electron is marked anywhere in the input* (a radical in a molfile, or in a CXSMILES extension).
+5. *No atom of a SMILES is written aromatic (in lower case) outside an aromatic ring*, anywhere in the input (`n->B`,
+   `N->B.c`). Writing such a structure out is fatal to the engine.
 
-One dative bond that fails the second or third condition puts the whole input outside the rule.
+A dative bond to a metal that the second condition does not name stays in what the engine reads, and a miscounted one
+beside it is still left out: `N->B.N->[Pt](Cl)Cl` is BCl2H9N2Pt, 313.88. What hands the whole input back is a
+miscounted bond that fails the third condition, a bond to tin that is not tin(IV), a marked unpaired electron, or an
+aromatic atom outside a ring.
 
 **What is handed back.** Inputs outside the rule are read as written, so what the engine counts is the engine's own
 number, right or wrong: a thiol, a selenol or a pyrrole nitrogen to a metal, a molfile in V2000, a coordinate bond

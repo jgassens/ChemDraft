@@ -25560,11 +25560,16 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
     const stored = storedSourceWithoutHydrogenBonds(molecule);
     return { structureFormat: stored.structureFormat, structure: stored.structure };
   }
+  return { structureFormat: "molfile-v3000", structure: analysisMolfile(molecule).structure };
+}
+
+/** The molfile of a drawn graph for the engine, and the atoms it holds, in its order. */
+function analysisMolfile(molecule: MoleculeObject): { structure: string; expanded: MoleculeObject } {
   // A valid group label ("OMe", "Ph") is analysed as the atoms it stands for, appended after the
   // drawn atoms so every drawn atom keeps its index in the engine's input.
   const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
   return {
-    structureFormat: "molfile-v3000",
+    expanded,
     structure: moleculeToMolfileV3000(expanded, {
       unknownBondOrders: "refuse",
       fromDocFrame: true,
@@ -25601,24 +25606,26 @@ function formulaElements(formula: string): { elements: string; placeholders: num
 /**
  * Why the engine's formula cannot stand for the drawing, compared only for a drawing that holds a dative bond: it is not
  * the drawing's own, counted on the atoms `analysisFacingStructure` sends. The sentence names both formulas and claims no
- * cause. Undefined when they agree, with no dative bond, or when either formula is missing: a doubtful comparison never
- * refuses.
+ * cause. Undefined when they agree, with no dative bond, or when either formula is missing.
  *
- * The atoms the engine is sent as placeholders (R, a bonded "Ar", an unrecognized label) are left out of both formulas, so
- * what is compared is the known atoms and the hydrogens they hold. If the engine counted other placeholders than those
- * (a spelled label such as "NH2" on an aromatic ring with no Kekulé form is sent as one, though the drawing counts it),
- * the known atoms are not the same on both sides and nothing is refused.
+ * A placeholder (R, a bonded "Ar", an unrecognized label) counts nothing in either formula. Which atoms the engine is sent
+ * as placeholders is read, atom by atom, from the molfile written for it. If the drawing counts one of them (a spelled
+ * label such as "NH2" on an aromatic ring with no Kekulé form), or the engine counted another number of them, the two
+ * formulas do not stand for the same atoms, and the engine's is refused even where the elements happen to agree. The
+ * reverse, a label the drawing does not count and the engine reads as an atom, shows in the elements.
  */
 export function dativeFormulaDisagreement(molecule: MoleculeObject, engineFormula: string | null | undefined): string | undefined {
   if (!engineFormula || !molecule.bonds.some(isDativeBond)) return undefined;
-  const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
-  const placeholderLabels = new Set(nativeMoleculeUnspellableLabels(expanded));
-  const hidden = expanded.atoms.filter((atom) => placeholderLabels.has(atom.element));
-  const known = hidden.length === 0 ? expanded.atoms
-    : expanded.atoms.map((atom) => placeholderLabels.has(atom.element) ? { ...atom, element: "R", labelLiteral: true } : atom);
-  const drawn = nativeSingleBondGraphMetadata(known, expanded.bonds).formula;
+  const drawn = nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds).formula;
   const drawnCount = drawn && formulaElements(drawn), engineCount = formulaElements(engineFormula);
-  if (!drawnCount || !engineCount || drawnCount.elements === engineCount.elements || engineCount.placeholders !== hidden.length) return undefined;
+  if (!drawnCount || !engineCount) return undefined;
+  const { structure, expanded } = analysisMolfile(molecule);
+  const placeholders = new Set([...structure.matchAll(/^M {2}V30 (\d+) R# /gm)].map(([, number]) => expanded.atoms[Number(number) - 1]!.id));
+  // The drawing's formula without those atoms, which is its own formula unless it counts one of them.
+  const known = nativeSingleBondGraphMetadata(
+    expanded.atoms.map((atom) => placeholders.has(atom.id) ? { ...atom, element: "R", labelLiteral: true } : atom), expanded.bonds).formula;
+  if (drawnCount.elements === engineCount.elements && placeholders.size === engineCount.placeholders &&
+    known !== undefined && formulaElements(known)?.elements === drawnCount.elements) return undefined;
   return `The drawing is ${drawn}, but the chemistry engine counted ${engineFormula}. No values are given.`;
 }
 

@@ -84,13 +84,16 @@ describe("chemdraft analyze on a dative bond to a nonmetal", () => {
   });
 
   it("reads what a bracket states", async () => {
+    // Read as written, the first two are BH5N and unreadable.
+    expect((await analyze("[NH3]->B")).summary.formula).toMatchObject({ value: "BH6N", status: "ok" });
+    expect((await analyze("N->[BH3]")).summary.formula).toMatchObject({ value: "BH6N", status: "ok" });
     expect((await analyze("N->[BH2]")).summary.formula).toMatchObject({ value: "BH5N", status: "ok" });
     expect((await analyze("N->[B-](F)(F)F")).summary.formula).toMatchObject({ value: "BF3H3N", status: "ok" });
   });
 
   // A bond written only in a CXSMILES extension, and an unpaired electron the input marks, are read as written: the
   // module is not asked, so the exit code and the line are what the engine gives with it switched off.
-  it.each(["CCO(CC)B(F)(F)F |C:2.4|", "N->B |^1:1|", "[CH2]N->B |^1:1|"])("%s is read as written", async (smiles) => {
+  it.each(["CCO(CC)B(F)(F)F |C:2.4|", "NB |C:0.0| N->B", "n->B", "N->B |^1:1|", "[CH2]N->B |^1:1|"])("%s is read as written", async (smiles) => {
     const on = await runAnalyze(smiles), off = await runAnalyze(smiles, "json", true);
     expect(on.code).toBe(off.code);
     const { run: _onRun, ...onLine } = on.line, { run: _offRun, ...offLine } = off.line;

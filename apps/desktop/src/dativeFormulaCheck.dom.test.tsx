@@ -41,7 +41,7 @@ const ARROW: Looks = { order: "single", display: { bondStyle: "dashed", dativeAr
 const atom = (id: string, element: string, extra: Partial<MoleculeAtom> = {}): MoleculeAtom => ({ id, element, x: 0, y: 0, formalCharge: 0, ...extra });
 
 /** Atoms spread on a zigzag, bonds as "from-to", dative arrows as "donor-acceptor"; the molecule is selected. */
-function drawn(atoms: MoleculeAtom[], bonds: string[], arrows: string[], storedFormula?: string): ChemDraftDocument {
+function drawn(atoms: MoleculeAtom[], bonds: string[], arrows: string[], storedFormula?: string, aromatic: string[] = []): ChemDraftDocument {
   const joined = (pair: string, index: number, looks: Looks): MoleculeBond => {
     const [fromAtomId, toAtomId] = pair.split(/[-=]/) as [string, string];
     return { id: `b${index}`, fromAtomId, toAtomId, ...looks };
@@ -52,7 +52,8 @@ function drawn(atoms: MoleculeAtom[], bonds: string[], arrows: string[], storedF
   };
   const molecule = refreshNativeSingleBondGraph(base, atoms.map((entry, index) => ({ ...entry, x: index * 26, y: index % 2 * 15 })), [
     ...bonds.map((pair, index) => joined(pair, index, { order: pair.includes("=") ? "double" : "single" })),
-    ...arrows.map((pair, index) => joined(pair, bonds.length + index, ARROW))
+    ...arrows.map((pair, index) => joined(pair, bonds.length + index, ARROW)),
+    ...aromatic.map((pair, index) => joined(pair, bonds.length + arrows.length + index, { order: "aromatic" }))
   ]);
   const empty = createEmptyDocument(), pageId = empty.pages[0]!.id;
   // A stored record that is not the engine's, so a Validate that writes shows in the document and the history.
@@ -79,7 +80,12 @@ const handedBack = (): [name: string, document: ChemDraftDocument, drawnFormula:
   ["a thiol to gold", drawn([atom("c", "C"), atom("s", "S"), atom("au", "Au")], ["c-s"], ["s-au"], "stored"), "CH3AuS", "CH4AuS"],
   ["a selenol to zinc", drawn([atom("c", "C"), atom("s", "Se"), atom("zn", "Zn")], ["c-s"], ["s-zn"], "stored"), "CH3SeZn", "CH4SeZn"],
   ["a pyrrole nitrogen to palladium", drawn([atom("n", "N"), atom("c1", "C"), atom("c2", "C"), atom("c3", "C"), atom("c4", "C"), atom("pd", "Pd")],
-    ["n-c1", "c1=c2", "c2-c3", "c3=c4", "c4-n"], ["n-pd"], "stored"), "C4H4NPd", "C4H5NPd"]
+    ["n-c1", "c1=c2", "c2-c3", "c3=c4", "c4-n"], ["n-pd"], "stored"), "C4H4NPd", "C4H5NPd"],
+  // Placeholders of the engine that are not the drawing's: CH2 typed on a ring of type-4 bonds, and aryl beside argon.
+  ["a typed CH2 on an aromatic ring", drawn([atom("c0", "CH2", { labelLiteral: true }), ...[1, 2, 3, 4, 5].map(index => atom(`c${index}`, "C")), atom("n", "N"), atom("b", "B")],
+    ["c1-n"], ["n-b"], "stored", [0, 1, 2, 3, 4, 5].map(index => `c${index}-c${(index + 1) % 6}`)), "C6H16BN", "C5H9BN[1*]"],
+  ["aryl beside argon", drawn([atom("n", "N"), atom("m", "Ge", { formalCharge: 2 }), atom("r", "Ar", { labelLiteral: true }), atom("x", "Ar")],
+    ["n-r"], ["n-m"], "stored"), "ArGeH4N", "H2ArGeN[1*]"]
 ];
 
 const molecules = (document: ChemDraftDocument) =>
@@ -266,7 +272,8 @@ describe.each(["macos", "windows"] as const)("the Molecular Inspector beside a d
       expect(run.status).toBe("unsupported");
       expect(run.results).toEqual([]);
       expect(run.warnings).toEqual([expect.objectContaining({ code: "structure.dative_bond_unsupported", message: sentence })]);
-      expect(host.status()).toBe(sentence);
+      // The status line goes on to name the placeholder where the drawing has one.
+      expect(host.status().split("; 1 placeholder atom")[0]).toBe(sentence);
       expect(shownReport()).toContain(sentence);
     });
   }, 60_000);

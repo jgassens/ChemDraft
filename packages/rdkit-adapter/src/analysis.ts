@@ -7,7 +7,8 @@
  * The shape of a run, in order:
  *
  *   1. Hash the source exactly as it arrived, format included.
- *   2. Parse and sanitise **once** through RDKit.
+ *   2. Parse and sanitize through RDKit, once for an ordinary structure. A dative bond the engine cannot count takes
+ *      further readings, the last of them without that bond (./dativeBonds).
  *   3. Emit the `source` interpretation — no transformations (or one that keeps every atom in place, see
  *      ./dativeBonds), so derived atom indices *are* the atoms the user drew. Every other interpretation is Phase 3's business.
  *   4. Derive composition from `get_json()`, masses and descriptors from `get_descriptors()`,

@@ -591,12 +591,48 @@ describe("where the engine's formula is not the drawing's", () => {
     expect(dativeFormulaDisagreement(elsewhere, await engineFormula(elsewhere))).toBeUndefined();
   });
 
-  // Where the engine's placeholders are not the drawing's, the atoms cannot be told apart, so nothing is refused.
-  it("is not refused where the engine counted another number of placeholders than the drawing has", async () => {
+  // Where the engine's placeholders are not the drawing's, the two formulas are not of the same atoms, so nothing is shown.
+  it("is refused where the engine counted another number of placeholders than the drawing has", async () => {
     const molecule = getSelectedMolecule(drawn([atom("n", "N"), atom("m", "Ge", { formalCharge: 2 }), atom("r", "R", { labelLiteral: true })],
       ["n-r"], [["n-m", ARROW]]))!;
     expect(dativeFormulaDisagreement(molecule, "H2GeN[1*]")).toBe(sentence("GeH4N", "H2GeN[1*]"));
-    expect(dativeFormulaDisagreement(molecule, "H2GeN[1*]2")).toBeUndefined();
-    expect(dativeFormulaDisagreement(molecule, "H2GeN")).toBeUndefined();
+    for (const other of ["H2GeN[1*]2", "H2GeN", "GeH4N"]) expect(dativeFormulaDisagreement(molecule, other), other).toBe(sentence("GeH4N", other));
+  });
+
+  const R = (id: string, label = "R") => atom(id, label, { labelLiteral: true });
+  const AROMATIC: Looks = { order: "aromatic" };
+  it("a placeholder the drawing counts, or one label that is a placeholder here and an element there, is refused in both readings", async () => {
+    // CH2 typed on a ring of type-4 bonds, which leaves the ring no Kekulé form: the engine is sent a placeholder for it.
+    const ring = drawn([R("c0", "CH2"), ...[1, 2, 3, 4, 5].map((index) => atom(`c${index}`, "C")), atom("n", "N"), atom("b", "B")], ["c1-n"],
+      [["n-b", ARROW], ...[0, 1, 2, 3, 4, 5].map((index): [string, Looks] => [`c${index}-c${(index + 1) % 6}`, AROMATIC])]);
+    // Aryl on the nitrogen and an argon atom beside it, both labeled "Ar".
+    const argon = drawn([atom("n", "N"), atom("m", "Ge", { formalCharge: 2 }), R("r", "Ar"), atom("x", "Ar")], ["n-r"], [["n-m", ARROW]]);
+    for (const [document, drawnFormula, engineFormula] of [[ring, "C6H16BN", "C5H9BN[1*]"], [argon, "ArGeH4N", "H2ArGeN[1*]"]] as const) {
+      const { molecule, run, validation } = await read(document);
+      expect(molecule.chemistry?.formula).toBe(drawnFormula);
+      expect(run.results.find((result) => result.id === "rdkit.composition")).toMatchObject({ status: "ok", formula: engineFormula });
+      expect(validation.properties.formula).toBe(engineFormula);
+      expect(dativeFormulaDisagreement(molecule, engineFormula)).toBe(sentence(drawnFormula, engineFormula));
+      expect(await outcomes(document)).toEqual(both("refused"));
+    }
+    // The elements agree by accident, but the engine's are not those of the atoms the drawing counts.
+    expect(dativeFormulaDisagreement(getSelectedMolecule(ring)!, "C6H16BN[1*]")).toBe(sentence("C6H16BN", "C6H16BN[1*]"));
+  });
+
+  it("placeholders both sides hold, expanded groups, D and T keep their values, and R-NH to germanium(2+) does not", async () => {
+    const onNitrogen = (label: string, metal = atom("b", "B")) => drawn([atom("n", "N"), metal, R("r", label)], ["n-r"], [["n-b", ARROW]]);
+    for (const label of ["R", "R1", "R2", "Ar", "*", "Foo", "Ph", "OMe", "CH3", "D", "T"]) expect(await outcomes(onNitrogen(label)), label).toEqual(both("drawn"));
+    // Aryl on the nitrogen beside argon, with a bond the two count alike.
+    expect(await outcomes(drawn([atom("n", "N"), atom("b", "B"), R("r", "Ar"), atom("x", "Ar")], ["n-r"], [["n-b", ARROW]]))).toEqual(both("drawn"));
+    expect(await outcomes(onNitrogen("R", atom("b", "Ge", { formalCharge: 2 })))).toEqual(both("refused"));
+  });
+
+  it("a thiol to gold beside ammonia borane: only the bond to boron is left out, and the app refuses the thiol's hydrogen", async () => {
+    const document = drawn([atom("n", "N"), atom("b", "B"), atom("c", "C"), atom("s", "S"), atom("au", "Au"), atom("cl", "Cl")], ["c-s", "au-cl"],
+      [["n-b", ARROW], ["s-au", ARROW]]);
+    const { molecule, run } = await inspect(document);
+    expect(run.results.find((result) => result.id === "rdkit.composition")).toMatchObject({ status: "ok", formula: "CH10AuBClNS" });
+    expect(dativeFormulaDisagreement(molecule, "CH10AuBClNS")).toBe(sentence("CH9AuBClNS", "CH10AuBClNS"));
+    expect(await outcomes(document)).toEqual(both("refused"));
   });
 });
