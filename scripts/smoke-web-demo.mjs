@@ -1,0 +1,641 @@
+#!/usr/bin/env node
+/**
+ * Drives the browser demo in a real Chrome or Edge and prints one line per check.
+ *
+ *   node scripts/smoke-web-demo.mjs [--url <address>] [--browser <path>] [--release] [--screenshots <folder>]
+ *
+ * Without --url it serves dist/web-demo-site on 127.0.0.1 itself (the same `_headers` rules Cloudflare
+ * applies). With --url it checks a running copy, such as a preview address; the address may be the site's
+ * or the page's (https://host/ or https://host/demo/).
+ *
+ * It uses a throwaway browser profile, starts the browser headless, and speaks the browser's debugging
+ * protocol over Node's own WebSocket: no package. The demo has no automation bridge, so everything is read
+ * from the page itself (text, elements, the clipboard, downloads) and driven by real mouse and key events.
+ *
+ * Exit 0 when every check passed, 1 when any failed or the check could not run. The browser, the server
+ * and the profile are removed in every case. Only the process this script started is ever stopped.
+ */
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { findBrowser, launchBrowser, openPage } from "./web-demo/cdp.mjs";
+import { forbiddenMenuWord } from "./web-demo/menuWords.mjs";
+import { headersFor, parseHeadersFile, serveSite } from "./web-demo/serve.mjs";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const siteFolder = path.join(repoRoot, "dist", "web-demo-site");
+const USAGE = "usage: node scripts/smoke-web-demo.mjs [--url <address>] [--browser <path>] [--release] [--screenshots <folder>]";
+
+const ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O";
+const INSPECTOR = "core.molecularInspector";
+const SIZES = [[1440, 780], [1280, 640], [1024, 700]];
+
+function parseArguments(argv) {
+  const options = { release: false };
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    const value = () => {
+      const next = argv[++index];
+      if (!next) throw new Error(`${argument} needs a value`);
+      return next;
+    };
+    if (argument === "--url") options.url = value();
+    else if (argument === "--browser") options.browser = value();
+    else if (argument === "--screenshots") options.screenshots = path.resolve(value());
+    else if (argument === "--release") options.release = true;
+    else if (argument === "--help" || argument === "-h") options.help = true;
+    else throw new Error(`unknown argument "${argument}"`);
+  }
+  return options;
+}
+
+// ---------------------------------------------------------------- reporting
+
+const results = [];
+let helpShown = false;
+function pass(name) {
+  results.push({ name, ok: true });
+  process.stdout.write(`ok    ${name}\n`);
+}
+function fail(name, reason) {
+  results.push({ name, ok: false });
+  process.stdout.write(`FAIL  ${name}: ${reason}\n`);
+}
+const info = text => process.stdout.write(`info  ${text}\n`);
+
+/** Runs one check. A thrown error is a failure with its message, and the next check still runs. */
+async function check(name, run) {
+  try {
+    const outcome = await run();
+    if (outcome === false) fail(name, "it did not hold");
+    else if (typeof outcome === "string") fail(name, outcome);
+    else pass(name);
+  } catch (error) {
+    fail(name, error instanceof Error ? error.message : String(error));
+  }
+}
+
+// ---------------------------------------------------------------- the page, by what a visitor sees
+
+const objectCount = page => page.evaluate("new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size");
+const bodyText = page => page.evaluate("document.body.innerText");
+const statusText = page => page.evaluate("document.querySelector('[data-status-message]')?.textContent ?? ''");
+const appDrawn = "!!document.querySelector('[role=menubar]') && !!document.querySelector('[data-toolset-id=\"core.main\"]')";
+
+async function modifier(page) {
+  // CmdOrCtrl: Command on a Mac, Control elsewhere. Meta is 4, Control 2.
+  return (await page.evaluate("/Mac/i.test(navigator.platform)")) ? 4 : 2;
+}
+
+/** Clicks a toolbar or tab button by the start of its label, with a real mouse click. */
+async function clickControl(page, label) {
+  const point = await page.centerOf(
+    "button, [role=button], [role=menuitem], [role=tab]",
+    `element => ((element.getAttribute('aria-label') || element.title || element.textContent || '').trim()).startsWith(${JSON.stringify(label)})`
+  );
+  if (!point) throw new Error(`no visible control "${label}"`);
+  await page.click(...point);
+  await page.sleep(250);
+}
+
+/** Opens a menu path, such as ["Edit", "Copy As", "SMILES"]: a click on the bar, then a hover for each step and a click on the last. */
+async function chooseMenu(page, ...names) {
+  const top = await page.centerOf("[role=menubar] button", `element => element.textContent === ${JSON.stringify(names[0])} && !element.closest('[role=menu]')`);
+  if (!top) throw new Error(`no menu "${names[0]}"`);
+  await page.click(...top);
+  await page.sleep(200);
+  for (const name of names.slice(1)) {
+    const item = await page.centerOf(
+      "[role=menubar] [role=menu] [role^=menuitem]",
+      `element => element.textContent.replace(/^✓/, '').trim().startsWith(${JSON.stringify(name)})`
+    );
+    if (!item) throw new Error(`no menu item "${name}" under ${names.join(" > ")}`);
+    await page.mouse("mouseMoved", ...item);
+    await page.sleep(200);
+    if (name === names[names.length - 1]) await page.click(...item);
+    await page.sleep(300);
+  }
+}
+
+async function closeMenus(page) {
+  await page.key("Escape", "Escape", 27);
+  await page.sleep(150);
+}
+
+const inspectorOpen = `!!document.querySelector('[data-toolset-id="${INSPECTOR}"]')`;
+
+/** Clicks the Inspector's close button (a real click) and waits until it is gone. Throws if there is no such button. */
+async function clickInspectorClose(page) {
+  await clickControl(page, "Close Molecular Inspector");
+  await page.waitFor(`!(${inspectorOpen})`, { timeout: 10_000, what: "the Inspector to close" });
+}
+
+/** Closes the Inspector with its button, or does nothing when it is already closed. */
+async function closeInspector(page) {
+  if (await page.evaluate(inspectorOpen)) await clickInspectorClose(page);
+}
+
+/** Where a floating panel is, and how far its content runs past its frame (what an inner scroller clips does not count). */
+const measurePanel = id => `(() => {
+  const frame = document.querySelector('[data-toolset-id="${id}"]');
+  if (!frame) return { error: 'no panel "${id}" on the page' };
+  const box = frame.getBoundingClientRect();
+  return {
+    box: [box.left, box.top, box.right, box.bottom].map(Math.round),
+    window: [innerWidth, innerHeight],
+    inWindow: box.left >= -0.5 && box.top >= -0.5 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5,
+    spillX: Math.max(0, frame.scrollWidth - frame.clientWidth),
+    spillY: Math.max(0, frame.scrollHeight - frame.clientHeight)
+  };
+})()`;
+
+async function loadFresh(page, url, { width, height } = {}) {
+  if (width) await page.setViewport(width, height);
+  await page.navigate(url);
+  await page.waitFor(appDrawn, { timeout: 90_000, what: "the drawing window to appear" });
+  // The hidden second line and late work (the automation bridge, if it were there) need a moment.
+  await page.sleep(1000);
+}
+
+async function readClipboardText(page) {
+  return page.evaluate("navigator.clipboard.readText()");
+}
+
+async function waitForFile(directory, extension, since, timeout = 20_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const found = readdirSync(directory).filter(name => name.endsWith(extension) && !name.endsWith(".crdownload") && !since.has(name));
+    for (const name of found) {
+      const size = statSync(path.join(directory, name)).size;
+      if (size > 0) return { name, size, text: readFileSync(path.join(directory, name), "utf8") };
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error(`no ${extension} file arrived in ${timeout / 1000} s`);
+}
+
+// ---------------------------------------------------------------- checks that read the wire
+
+/** The headers a request gets, from outside the browser. */
+async function checkWire(origin) {
+  const rules = parseHeadersFile(readFileSync(path.join(repoRoot, "cloudflare", "demo-headers.txt"), "utf8")).rules;
+  const get = (pathname, init = {}) => fetch(origin + pathname, { redirect: "manual", ...init });
+
+  await check("the page is served with the policy and revalidation (and no-transform)", async () => {
+    const response = await get("/demo/");
+    if (response.status !== 200) return `/demo/ answered ${response.status}`;
+    const want = headersFor(rules, "/demo/").headers;
+    for (const [key, { name, value }] of want) {
+      if (key === "cache-control" && !/no-transform/.test(value)) return "demo-headers.txt has no no-transform for the page";
+      const got = response.headers.get(name);
+      if (got !== value) return `${name} is "${got}", expected "${value}"`;
+    }
+    const csp = response.headers.get("content-security-policy") ?? "";
+    const scriptSrc = csp.split(";").find(part => part.trim().startsWith("script-src")) ?? "";
+    return scriptSrc.includes("'unsafe-inline'") ? "script-src allows 'unsafe-inline'" : true;
+  });
+  await check("/demo goes to /demo/", async () => {
+    const response = await get("/demo");
+    const location = response.headers.get("location") ?? "";
+    if (![301, 302, 307, 308].includes(response.status)) return `/demo answered ${response.status}`;
+    return new URL(location, origin).pathname === "/demo/" ? true : `it goes to ${location}`;
+  });
+  await check("a missing file under /demo/ answers 404", async () => {
+    const response = await get(`/demo/no-such-file-${Date.now()}.js`);
+    return response.status === 404 ? true : `it answered ${response.status}`;
+  });
+  await check("a hashed file is cached for a year and carries the policy once", async () => {
+    const page = await (await get("/demo/")).text();
+    const asset = /\/demo\/assets\/[^"']+\.js/.exec(page)?.[0];
+    if (!asset) return "the page names no file under /demo/assets/";
+    const response = await get(asset);
+    const cache = response.headers.get("cache-control") ?? "";
+    if (response.status !== 200) return `${asset} answered ${response.status}`;
+    if (cache !== "public, max-age=31536000, immutable") return `${asset} has Cache-Control "${cache}"`;
+    const policy = response.headers.get("content-security-policy") ?? "";
+    return policy.split("default-src").length === 2 ? true : `${asset} has ${policy.split("default-src").length - 1} policies`;
+  });
+  const response = await get("/demo/");
+  const ours = new Set([...headersFor(rules, "/demo/").headers.keys()]);
+  const extra = [...response.headers.keys()].filter(key => !ours.has(key) && !["content-type", "content-length", "date", "connection", "keep-alive", "transfer-encoding"].includes(key));
+  info(`headers on /demo/ that demo-headers.txt does not set: ${extra.length ? extra.join(", ") : "(none)"}`);
+}
+
+// ---------------------------------------------------------------- the checks that drive the page
+
+async function menuWords(page) {
+  const found = [];
+  const visibleItems = () => page.evaluate(`(() => [...document.querySelectorAll('[role=menu] [role^=menuitem]')]
+    .filter(item => { const box = item.getBoundingClientRect(); return box.width > 0 && box.height > 0; })
+    .map(item => ({ text: item.textContent.replace(/^✓/, '').trim(), submenu: item.hasAttribute('aria-haspopup') || item.hasAttribute('aria-expanded') }))
+  )()`);
+  const tops = await page.evaluate("[...document.querySelectorAll('[role=menubar] button')].filter(b => !b.closest('[role=menu]')).map(b => b.textContent.trim())");
+  if (tops.length < 3) throw new Error(`the menu bar has ${tops.length} menus`);
+  const scan = (where, text) => {
+    const word = forbiddenMenuWord(text);
+    if (word) found.push(`${where}: "${text}" has "${word}"`);
+  };
+  for (const top of tops) {
+    scan("menu bar", top);
+    const point = await page.centerOf("[role=menubar] button", `element => element.textContent.trim() === ${JSON.stringify(top)} && !element.closest('[role=menu]')`);
+    await page.click(...point);
+    await page.sleep(250);
+    const hovered = new Set();
+    for (let pass = 0; pass < 12; pass++) {
+      const items = await visibleItems();
+      for (const item of items) scan(top, item.text);
+      const next = items.find(item => item.submenu && !hovered.has(item.text));
+      if (!next) break;
+      hovered.add(next.text);
+      const target = await page.centerOf("[role=menu] [role^=menuitem]", `element => element.textContent.replace(/^✓/, '').trim() === ${JSON.stringify(next.text)}`);
+      if (target) {
+        await page.mouse("mouseMoved", ...target);
+        await page.sleep(250);
+      }
+    }
+    await closeMenus(page);
+  }
+  return { found, tops };
+}
+
+async function contextMenuWords(page, points) {
+  const found = [];
+  for (const [x, y] of points) {
+    await page.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "right", buttons: 2, clickCount: 1 });
+    await page.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "right", buttons: 0, clickCount: 1 });
+    await page.sleep(400);
+    const texts = await page.evaluate(`[...document.querySelectorAll('[role=menu]')]
+      .filter(menu => !menu.closest('[role=menubar]') && menu.getBoundingClientRect().height > 0 && getComputedStyle(menu).visibility !== 'hidden')
+      .flatMap(menu => [...menu.querySelectorAll('[role^=menuitem]')].map(item => item.textContent.replace(/^✓/, '').trim()))`);
+    for (const text of texts) {
+      const word = forbiddenMenuWord(text);
+      if (word) found.push(`right-click menu: "${text}" has "${word}"`);
+    }
+    await closeMenus(page);
+  }
+  return found;
+}
+
+const MEASURE = `(() => {
+  const width = innerWidth, height = innerHeight;
+  const main = document.querySelector('[data-toolset-id="core.main"]');
+  if (!main) return { error: 'no Main toolbar on the page' };
+  const label = element => (element.getAttribute('aria-label') || element.title || element.textContent || '?').trim().slice(0, 32);
+  const rect = element => element.getBoundingClientRect();
+  const buttons = [...main.querySelectorAll('button')].filter(button => !button.closest('[role=menu]') && rect(button).width > 0 && rect(button).height > 0);
+  const outside = buttons.filter(button => { const r = rect(button); return r.left < -0.5 || r.top < -0.5 || r.right > width + 0.5 || r.bottom > height + 0.5; })
+    .map(button => { const r = rect(button); return label(button) + ' [' + [r.left, r.top, r.right, r.bottom].map(Math.round).join(',') + ']'; });
+  const bar = [...document.querySelectorAll('aside[aria-label="Browser demo"] :is(span, a)')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const under = [...document.querySelectorAll('[role=menubar] button, [role=tab], [role=tablist] button')].filter(e => !e.closest('[role=menu]') && rect(e).width > 0 && rect(e).height > 0);
+  const covered = [];
+  for (const item of bar) for (const other of under) {
+    const a = rect(item), b = rect(other);
+    if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) covered.push(label(item) + ' covers ' + label(other));
+  }
+  return { width, height, buttons: buttons.length, outside, covered, barItems: bar.length };
+})()`;
+
+async function main() {
+  let options;
+  try {
+    options = parseArguments(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`${error.message}\n${USAGE}\n`);
+    return 2;
+  }
+  if (options.help) {
+    process.stdout.write(`${USAGE}\n`);
+    helpShown = true;
+    return 0;
+  }
+
+  // Fail before anything starts if there is no browser to drive.
+  const browserPath = findBrowser(options.browser);
+
+  let server;
+  let browser;
+  let downloads;
+  const watchdog = setTimeout(() => {
+    process.stdout.write("FAIL  the whole check took more than 15 minutes; stopping\n");
+    process.exit(1); // the exit handler in cdp.mjs stops the browser and removes the profile
+  }, 15 * 60_000);
+  watchdog.unref();
+
+  try {
+    let demoUrl;
+    if (options.url) {
+      demoUrl = new URL(options.url);
+      if (demoUrl.pathname === "/" || demoUrl.pathname === "/demo") demoUrl.pathname = "/demo/";
+      demoUrl.search = "";
+      demoUrl.hash = "";
+    } else {
+      server = await serveSite(siteFolder);
+      demoUrl = new URL("/demo/", server.origin);
+      info(`serving ${path.relative(repoRoot, siteFolder)} at ${server.origin}`);
+    }
+    const origin = demoUrl.origin;
+    const url = demoUrl.href;
+
+    const version = JSON.parse(readFileSync(path.join(repoRoot, "apps", "desktop", "package.json"), "utf8")).version;
+    let expectedLabel;
+    if (options.release) expectedLabel = "";
+    else {
+      try { expectedLabel = JSON.parse(readFileSync(path.join(repoRoot, "dist", "web-demo-site.build.json"), "utf8")).label; } catch { expectedLabel = undefined; }
+    }
+
+    await checkWire(origin);
+
+    downloads = mkdtempSync(path.join(os.tmpdir(), "chemdraft-smoke-downloads-"));
+    browser = await launchBrowser({ browserPath, width: 1440, height: 900 });
+    info(`browser: ${browser.executable}`);
+    await browser.send("Browser.grantPermissions", { origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+    const page = await openPage(browser, { width: 1440, height: 900, downloadDirectory: downloads });
+    const shot = async name => {
+      if (!options.screenshots) return;
+      mkdirSync(options.screenshots, { recursive: true });
+      await page.screenshot(path.join(options.screenshots, `${name}.png`), writeFileSync);
+    };
+
+    // ---- start
+    await check("the page loads and the drawing window appears", async () => {
+      await page.navigate(url);
+      await page.waitFor(appDrawn, { timeout: 90_000, what: "the drawing window to appear" });
+      await page.sleep(1500);
+      await page.waitFor("/ChemDraft browser demo/.test(document.title)", { timeout: 20_000, what: 'the window title to say "ChemDraft browser demo"' });
+      return true;
+    });
+    await shot("start");
+    const mod = await modifier(page);
+
+    await check("the demo bar says Browser demo, the version, and that drawings stay on this computer", async () => {
+      const text = await bodyText(page);
+      for (const wanted of ["Browser demo", `ChemDraft ${version}`, "Your drawings stay on your computer."]) {
+        if (!text.includes(wanted)) return `"${wanted}" is not on the page`;
+      }
+      const bar = await page.evaluate("document.querySelector('.web-demo-version')?.textContent ?? ''");
+      if (expectedLabel === "" && /preview/i.test(bar)) return `the release build still says "${bar}"`;
+      if (expectedLabel && !bar.includes(expectedLabel)) return `the version line is "${bar}", expected the label "${expectedLabel}"`;
+      if (expectedLabel === undefined) info("no build record and no --release: the label after the version was not compared");
+      return true;
+    });
+    await check("the hint shows before the first object", async () => (await bodyText(page)).includes("Paste a SMILES such as") ? true : "the hint is not there at the start");
+
+    // ---- drawing
+    await check("drawing a ring with a real mouse click", async () => {
+      await clickControl(page, "Benzene Template");
+      const [width, height] = await page.evaluate("[innerWidth, innerHeight]");
+      await page.click(Math.round(width / 2), Math.round(height * 0.62));
+      await page.waitFor("new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size === 1", { timeout: 20_000, what: "one object on the page" });
+      return true;
+    });
+    await shot("ring");
+    await check("the hint is gone after the first object", async () => (await bodyText(page)).includes("Paste a SMILES such as") ? "the hint is still there" : true);
+    await check("undo takes the ring away", async () => {
+      await page.key("z", "KeyZ", 90, mod);
+      await page.waitFor("new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size === 0", { timeout: 10_000, what: "the page to be empty again" });
+      return true;
+    });
+    await check("the hint stays gone after undo", async () => (await bodyText(page)).includes("Paste a SMILES such as") ? "the hint came back" : true);
+
+    await check(`pasting ${ASPIRIN} by a real paste`, async () => {
+      await page.evaluate(`navigator.clipboard.writeText(${JSON.stringify(ASPIRIN)})`);
+      await page.key("v", "KeyV", 86, mod, ["paste"]);
+      await page.waitFor("new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size === 1", { timeout: 60_000, what: "the pasted structure on the page" });
+      return true;
+    });
+    await shot("pasted");
+
+    await check("the Inspector shows C9H8O4", async () => {
+      await chooseMenu(page, "Analyze", "Molecular");
+      await page.waitFor("document.body.innerText.includes('C9H8O4')", { timeout: 60_000, what: "C9H8O4 in the Inspector" });
+      return true;
+    });
+    await shot("inspector");
+
+    // ---- the panels' frames and their close buttons (the Inspector is open, with aspirin in it)
+    await check("at 1440x780 the open Inspector's content ends inside its frame, and the frame inside the window", async () => {
+      await page.setViewport(1440, 780);
+      try {
+        await page.sleep(600);
+        const measured = await page.evaluate(measurePanel(INSPECTOR));
+        await shot("inspector-1440x780");
+        if (measured.error) return measured.error;
+        if (!measured.inWindow) return `the frame [left, top, right, bottom] ${measured.box.join(",")} is not inside the ${measured.window.join("x")} window`;
+        if (measured.spillX > 2 || measured.spillY > 2) return `the content runs ${measured.spillX}px past the frame's right edge and ${measured.spillY}px past its bottom`;
+        return true;
+      } finally {
+        await page.setViewport(1440, 900);
+        await page.sleep(400);
+      }
+    });
+    await check("the Inspector has a close button that closes it, and Main has none", async () => {
+      const main = await page.evaluate("document.querySelectorAll('[data-toolset-id=\"core.main\"] .palette-title button').length");
+      if (main) return `the Main toolbar's title bar has ${main} button${main === 1 ? "" : "s"}`;
+      await clickInspectorClose(page);
+      return true;
+    });
+
+    await check("Spin 3D starts", async () => {
+      await clickControl(page, "Spin 3D");
+      const started = await page.waitFor(`(() => {
+        const button = [...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.title || '').startsWith('Spin 3D'));
+        const on = button && (button.getAttribute('aria-pressed') === 'true' || button.getAttribute('aria-checked') === 'true' || /\\b(active|selected|pressed)\\b/.test(button.className));
+        return on ? 'the Spin 3D control is on' : false;
+      })()`, { timeout: 45_000, what: "Spin 3D to switch on" }).catch(async () => {
+        // The control may show no state: a worker for the 3D engine or the conformers is also proof it started.
+        const worker = page.seen.workers.find(source => /engine3d|conformer/i.test(source));
+        if (worker) return `a 3D worker started: ${worker.replace(/^.*\//, "")}`;
+        throw new Error("the Spin 3D control never switched on and no 3D worker started");
+      });
+      info(`Spin 3D: ${started}`);
+      await page.sleep(1500);
+      const status = await statusText(page);
+      await shot("spin");
+      await page.key("Escape", "Escape", 27);
+      await page.sleep(500);
+      return /could not|failed|unavailable|error/i.test(status) ? `the status line says "${status.slice(0, 120)}"` : true;
+    });
+
+    await check("Copy As SMILES puts the structure's SMILES on the clipboard", async () => {
+      await page.evaluate("navigator.clipboard.writeText('x')");
+      await chooseMenu(page, "Edit", "Copy As", "SMILES");
+      await page.waitFor("navigator.clipboard.readText().then(text => text !== 'x')", { timeout: 20_000, what: "the clipboard to change" });
+      const text = (await readClipboardText(page)).trim();
+      const letters = text.replace(/[^A-Za-z]/g, "").toUpperCase();
+      const counts = { C: (letters.match(/C/g) ?? []).length, O: (letters.match(/O/g) ?? []).length };
+      return letters.length === 13 && counts.C === 9 && counts.O === 4 ? true : `the clipboard holds "${text.slice(0, 80)}", not aspirin (9 C, 4 O)`;
+    });
+    await check("Copy As PNG puts a PNG on the clipboard", async () => {
+      await page.evaluate("navigator.clipboard.writeText('x')");
+      await chooseMenu(page, "Edit", "Copy As", "PNG");
+      const size = await page.waitFor(`navigator.clipboard.read().then(async items => {
+        for (const item of items) if (item.types.includes('image/png')) {
+          const bytes = new Uint8Array(await (await item.getType('image/png')).arrayBuffer());
+          const signature = [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value);
+          return signature ? bytes.length : 0;
+        }
+        return 0;
+      })`, { timeout: 30_000, what: "a PNG on the clipboard" });
+      return size > 200 ? true : `the PNG has ${size} bytes`;
+    });
+
+    const before = () => new Set(readdirSync(downloads));
+    await check("Save downloads a .chemdraft file with the molecule in it", async () => {
+      const since = before();
+      await chooseMenu(page, "File", "Save");
+      const file = await waitForFile(downloads, ".chemdraft", since);
+      // The file is XML (a CDXML envelope), not JSON. Aspirin is 13 atoms, four of them oxygen (Element="8"; carbon has none).
+      if (!file.text.startsWith('<?xml version="1')) return `${file.name} starts with "${file.text.slice(0, 30)}", not an XML declaration`;
+      const atoms = (file.text.match(/<n /g) ?? []).length;
+      const oxygens = (file.text.match(/Element="8"/g) ?? []).length;
+      return file.text.includes("<fragment") && atoms >= 13 && oxygens >= 4 ? true : `${file.name} (${file.size} bytes) holds ${atoms} atoms and ${oxygens} oxygens, not aspirin (13 and 4)`;
+    });
+    await check("SVG export downloads an SVG file", async () => {
+      const since = before();
+      await chooseMenu(page, "File", "Export");
+      await page.waitFor("!!document.querySelector('[role=dialog]')", { timeout: 15_000, what: "the Export dialog" });
+      await page.evaluate(`(() => {
+        const select = [...document.querySelectorAll('[role=dialog] select')].find(s => [...s.options].some(o => o.value === 'svg'));
+        if (!select) throw new Error('the Export dialog has no SVG choice');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'svg');
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await page.sleep(300);
+      const button = await page.centerOf("[role=dialog] button", "element => element.textContent.trim() === 'Export'");
+      if (!button) throw new Error("the Export dialog has no Export button");
+      await page.click(...button);
+      const file = await waitForFile(downloads, ".svg", since);
+      await page.evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b => /^(close|done|cancel)$/i.test((b.getAttribute('aria-label') || b.textContent).trim()))?.click()");
+      return /<svg[\s>]/.test(file.text) ? true : `${file.name} has no <svg> in it`;
+    });
+
+    // ---- menus
+    await check("no open menu holds Preferences, Plugins, Insert Table, Customize, 3D Debugger or Tour, or an item named Settings", async () => {
+      const { found, tops } = await menuWords(page);
+      info(`menus: ${tops.join(", ")}`);
+      const [width, height] = await page.evaluate("[innerWidth, innerHeight]");
+      const onMolecule = await page.centerOf(".page-stage [data-object-id]");
+      found.push(...await contextMenuWords(page, [[Math.round(width * 0.3), Math.round(height * 0.75)], ...(onMolecule ? [onMolecule] : [])]));
+      return found.length ? found.slice(0, 6).join("; ") : true;
+    });
+
+    // ---- leaving the page
+    await check("reloading with unsaved work brings up the browser's warning", async () => {
+      // The Inspector covers the place where the second ring goes.
+      await closeInspector(page);
+      await clickControl(page, "Benzene Template");
+      const [width, height] = await page.evaluate("[innerWidth, innerHeight]");
+      await page.click(Math.round(width * 0.7), Math.round(height * 0.55));
+      await page.waitFor("new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size >= 2", { timeout: 20_000, what: "a second object" });
+      const asked = await page.reloadAndSeeDialog();
+      await page.waitFor(appDrawn, { timeout: 90_000, what: "the page after the reload" });
+      return asked ? true : "the browser showed no warning";
+    });
+    await check("reloading a page with no work does not", async () => {
+      await page.sleep(800);
+      await clickControl(page, "Selection Tool");
+      const [width, height] = await page.evaluate("[innerWidth, innerHeight]");
+      await page.click(Math.round(width / 2), Math.round(height * 0.7));
+      const asked = await page.reloadAndSeeDialog();
+      await page.waitFor(appDrawn, { timeout: 90_000, what: "the page after the reload" });
+      return asked ? "the browser warned about a page with nothing to lose" : true;
+    });
+
+    // ---- the automation bridge
+    await check("the automation bridge stays off with ?agentBridge=1", async () => {
+      await loadFresh(page, `${url}?agentBridge=1`);
+      const present = await page.evaluate("typeof window.__CHEMDRAFT_AGENT__");
+      return present === "undefined" ? true : `window.__CHEMDRAFT_AGENT__ is a ${present}`;
+    });
+    await check('the automation bridge stays off with localStorage["chemdraft.agentBridge"]="enabled"', async () => {
+      await page.evaluate("localStorage.setItem('chemdraft.agentBridge', 'enabled')");
+      try {
+        await loadFresh(page, url);
+        const present = await page.evaluate("typeof window.__CHEMDRAFT_AGENT__");
+        return present === "undefined" ? true : `window.__CHEMDRAFT_AGENT__ is a ${present}`;
+      } finally {
+        await page.evaluate("localStorage.removeItem('chemdraft.agentBridge')");
+      }
+    });
+
+    // ---- window sizes
+    for (const [width, height] of SIZES) {
+      await check(`at ${width}x${height} every Main toolbar button is inside the window and the demo bar covers no menu or tab`, async () => {
+        await loadFresh(page, url, { width, height });
+        const measured = await page.evaluate(MEASURE);
+        await shot(`size-${width}x${height}`);
+        if (measured.error) return measured.error;
+        if (measured.buttons < 10) return `only ${measured.buttons} Main toolbar buttons were found`;
+        if (measured.barItems < 2) return `only ${measured.barItems} items of the demo bar were found`;
+        if (measured.outside.length) return `${measured.outside.length} outside the ${measured.width}x${measured.height} window: ${measured.outside.slice(0, 4).join("; ")}`;
+        if (measured.covered.length) return measured.covered.slice(0, 4).join("; ");
+        return true;
+      });
+    }
+    await check("at 390x844 the small-window page shows and the app's code is not requested", async () => {
+      const mark = page.seen.requests.length;
+      await page.setViewport(390, 844);
+      await page.navigate(url);
+      await page.waitFor("!!document.querySelector('.web-demo-small')", { timeout: 30_000, what: "the small-window page" });
+      await page.sleep(2500);
+      await shot("size-390x844");
+      const text = await bodyText(page);
+      if (!text.includes("ChemDraft needs a wider window")) return `the page says "${text.slice(0, 100).replace(/\n+/g, " / ")}"`;
+      if (await page.evaluate("!!document.querySelector('[role=menubar]')")) return "the menu bar is on the small-window page";
+      // The page lists the files it loads itself. Any other script or engine file is the app's code.
+      const listed = new Set(await page.evaluate("[...document.querySelectorAll('script[src], link[rel=modulepreload]')].map(e => new URL(e.src || e.href).pathname)"));
+      const loaded = page.seen.requests.slice(mark)
+        .map(request => { try { return new URL(request.url); } catch { return undefined; } })
+        .filter(address => address && address.origin === origin && /\.(?:m?js|wasm)$/.test(address.pathname));
+      const extra = loaded.filter(address => !listed.has(address.pathname)).map(address => address.pathname);
+      return extra.length ? `${extra.length} app files were requested: ${extra.slice(0, 3).join(", ")}` : true;
+    });
+
+    // ---- what the whole run saw (the lists in page.seen are never emptied, so every phase is in them)
+    await check("no request went to any other site (workers included)", async () => {
+      const elsewhere = page.seen.requests.filter(request => {
+        try {
+          const address = new URL(request.url);
+          return /^(?:https?|wss?):$/.test(address.protocol) && address.origin !== origin;
+        } catch {
+          return false;
+        }
+      });
+      return elsewhere.length ? `${elsewhere.length} requests, such as ${[...new Set(elsewhere.map(request => `${request.url} (${request.source})`))].slice(0, 3).join("; ")}` : true;
+    });
+    await check("no error in the console, and no uncaught exception (workers included)", async () => {
+      const unique = [...new Set(page.seen.problems)];
+      return unique.length ? `${unique.length}: ${unique.slice(0, 3).join(" | ")}` : true;
+    });
+    await check("nothing was blocked by the page's policy (workers included)", async () => {
+      const unique = [...new Set(page.seen.blocked)];
+      return unique.length ? `${unique.length}: ${unique.slice(0, 3).join(" | ")}` : true;
+    });
+    const workers = [...new Set(page.seen.workers.map(source => source.startsWith("blob:") ? "blob:(in memory)" : source.replace(origin, "")))];
+    // worker-src is 'self': a worker from a blob would be blocked, and the check above would already have failed.
+    info(`worker scripts started: ${workers.length ? workers.join(", ") : "(none)"}`);
+    if (page.seen.dialogs.length) info(`dialogs the browser showed: ${page.seen.dialogs.map(dialog => dialog.type).join(", ")}`);
+  } finally {
+    clearTimeout(watchdog);
+    if (browser) await browser.close();
+    if (server) await server.close();
+    if (downloads) rmSync(downloads, { recursive: true, force: true });
+  }
+  return 0;
+}
+
+let crashed = false;
+let exitCode = 0;
+try {
+  exitCode = await main();
+} catch (error) {
+  crashed = true;
+  process.stdout.write(`FAIL  the check could not run: ${error instanceof Error ? error.message : String(error)}\n`);
+}
+const failed = results.filter(result => !result.ok).length;
+// Help and a bad argument run no check, and say no more than their own line.
+if (exitCode !== 2 && (results.length > 0 || crashed)) {
+  process.stdout.write(`${results.length} checks, ${failed} failed${crashed ? ", and the run stopped early" : ""}\n`);
+}
+process.exitCode = exitCode === 2 ? 2 : crashed || failed > 0 || (results.length === 0 && !helpShown) ? 1 : 0;

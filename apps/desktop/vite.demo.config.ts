@@ -46,13 +46,39 @@ function demoBuildStamp(): string {
   }
 }
 
+const DEMO_STAMP = demoBuildStamp();
+const NORMAL_STAMP_FILE = normalizePath(fromHere("./src/buildStamp.ts"));
+const DEMO_STAMP_MODULE = "\0chemdraft-web-demo-build-stamp";
+
+/**
+ * Puts a module with the demo's own stamp in place of `src/buildStamp.ts`, which exports the same name. The real
+ * one holds the name of the session that wrote it, and that must not be in the public files. Stops the build if
+ * the real file loads anyway.
+ */
+function webDemoBuildStamp(): Plugin {
+  return {
+    name: "chemdraft-web-demo-build-stamp",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (!importer || !/(?:^|\/)buildStamp(?:\.ts)?$/.test(source)) return null;
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      return resolved && normalizePath(resolved.id) === NORMAL_STAMP_FILE ? DEMO_STAMP_MODULE : null;
+    },
+    load(id) {
+      if (id === DEMO_STAMP_MODULE) return `export const CURRENT_BUILD_STAMP = ${JSON.stringify(DEMO_STAMP)};\n`;
+      if (normalizePath(id.split("?")[0]!) === NORMAL_STAMP_FILE) this.error("The demo build loaded the normal buildStamp.ts.");
+      return null;
+    }
+  };
+}
+
 const config = mergeConfig(normalConfig as UserConfig, {
   base: "/demo/",
-  plugins: [webDemoFlag()],
-  worker: { plugins: () => [webDemoFlag()] },
+  plugins: [webDemoFlag(), webDemoBuildStamp()],
+  worker: { plugins: () => [webDemoFlag(), webDemoBuildStamp()] },
   build: { outDir: "dist/web-demo" },
   define: {
-    __BUILD_STAMP__: JSON.stringify(demoBuildStamp()),
+    __BUILD_STAMP__: JSON.stringify(DEMO_STAMP),
     __WORKTREE_LABEL__: JSON.stringify(""),
     // Shown after the version. Pass an empty CHEMDRAFT_WEB_DEMO_LABEL once that version is released.
     __WEB_DEMO_LABEL__: JSON.stringify(process.env.CHEMDRAFT_WEB_DEMO_LABEL ?? "preview")

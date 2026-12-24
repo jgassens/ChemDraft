@@ -1,0 +1,86 @@
+# Security headers for the browser demo at https://chemdraft.ai/demo/
+#
+# scripts/build-web-demo.mjs copies this file to dist/web-demo-site/_headers.
+# It is for the demo Worker (cloudflare/demo.wrangler.jsonc) only. It never applies to the website.
+#
+# Cloudflare's rules for this file (developers.cloudflare.com/workers/static-assets/headers/):
+#   - At most 100 rules, and a line of at most 2,000 characters.
+#   - Rules run in alphabetical order of their pattern, not in file order.
+#   - When two matching rules set the same header, the values are joined with a comma.
+#     That is wrong for every header below, so each header is set in ONE rule only.
+#   - "! Name" removes a header that Cloudflare sets by default or that an earlier-sorting
+#     rule set. The space after the ! is required. Inside a rule, removals run first.
+#   - Cloudflare sends "Cache-Control: public, max-age=0, must-revalidate" when nothing else
+#     is set. The two Cache-Control rules below remove it first, so no value is joined to it.
+#
+# Which rule answers which address:
+#   /demo/           the page. Rules: "/demo/" and "/demo/*".
+#   /demo/assets/*   files with a content hash in the name. Rules: "/demo/*" and "/demo/assets/*".
+#   anything else    the icon. Rule: "/demo/*".
+# tests: scripts/build-web-demo.test.ts parses this file and checks all of the above.
+
+# The page. It must always be asked about again, so a new release shows up at once.
+# no-transform asks Cloudflare not to change the page on its way out. Cloudflare says that with
+# "Cache-Control: public, no-transform" its proxy cannot change the payload, and that it then does
+# not add the Web Analytics script (Web Analytics FAQ). The demo does not want that script (the
+# policy below would block it, and a blocked script is an error in every visitor's console).
+# It is on the page only: no-transform also turns off Cloudflare's compression for a response that
+# is not already compressed, and the files in /demo/assets/ are several megabytes.
+/demo/
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+# Everything under /demo/: the page, the scripts, the engine files and the icon.
+# The same policy has to reach the scripts too: a worker takes its rules from its own script.
+#
+# Content-Security-Policy, directive by directive:
+#   default-src 'none'    anything not named below is refused. That covers frames, objects,
+#                         media and manifests.
+#   script-src            only this site's own files, plus the two engine permissions below.
+#                         No inline script, and no script from any other site.
+#   'wasm-unsafe-eval'    lets the browser compile WebAssembly (the chemistry and 3D engines).
+#   'unsafe-eval'         WHY IT IS HERE: the pinned RDKit and IsoSpec engine files build small
+#                         functions from text while they run (apps/desktop/src/rdkitWasmLoader.ts
+#                         and isospecWasmLoader.ts call new Function). Without it, analysis
+#                         (the Inspector, formula and mass) fails. Removing it means rebuilding
+#                         those two engines, which are pinned and not ours to patch. Nothing a
+#                         visitor types reaches those functions: the text is the engine's own
+#                         file, served from this site.
+#   style-src             this site's own style files, plus 'unsafe-inline' (style attributes and
+#                         inline <style>). Not tried without it: the app's drawings and controls
+#                         may use both, and the smoke check would show a blocked style. A style
+#                         cannot run code, and img-src, font-src and connect-src stop one from
+#                         loading anything off this site.
+#   img-src               this site, data: (small images inside the style files and drawings) and
+#                         blob: (the page draws pictures from in-memory data).
+#   font-src              this site, and data: (the handwriting font inside exported drawings).
+#   connect-src 'self'    the page may fetch only from this site (the engine files). This blocks a
+#                         fetch of a data: or blob: address. The app's own code has none (searched
+#                         apps/desktop/src), and scripts/smoke-web-demo.mjs would show one.
+#   worker-src 'self'     this site's own script files. A real run (Chrome 159, macOS) started four
+#                         workers, all from files and none from a blob. The only blob worker in the
+#                         app's source is a Windows desktop shim (it returns at once anywhere but
+#                         tauri.localhost). A blocked worker fails scripts/smoke-web-demo.mjs.
+#   base-uri 'none'       no <base> tag can redirect the page's relative addresses.
+#   form-action 'none'    the page submits no form.
+#   frame-ancestors       no other site may frame the demo (clickjacking). X-Frame-Options says the
+#                         same for older browsers.
+#
+# Permissions-Policy turns off what a drawing page never uses. The clipboard is NOT turned off:
+# Copy and Paste need it. Every name below is one Chrome and Edge know (there an unknown name is a
+# console warning). Firefox and Safari ignore the names they do not know, and may say so in their console.
+/demo/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Cross-Origin-Opener-Policy: same-origin
+  Permissions-Policy: accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=()
+
+# Files with a content hash in the name (Vite writes assets/name-HASH.js). A changed file has a new
+# name, so these can be kept for a year and never asked about again. "! Cache-Control" removes
+# Cloudflare's default first. This rule sorts after "/demo/*", and only a rule that sorts later
+# can remove what an earlier one set. Nothing here sets a header that "/demo/*" sets.
+/demo/assets/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable

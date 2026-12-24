@@ -1,0 +1,49 @@
+// The browser demo at https://chemdraft.ai/demo/: an assets-only Worker with no code of its own.
+//
+// NOBODY DEPLOYS THIS WITHOUT THE OWNER'S OK. See docs/releasing/web-demo.md for the steps.
+//
+// Why a second Worker: the website's Worker ("chemdraft-website", cloudflare/wrangler.jsonc) serves the
+// whole of ../site, and a site deploy replaces that folder. A demo inside it would be deleted by the
+// next site deploy. This Worker has its own folder and its own deploys, and a site deploy cannot touch it.
+//
+// Build the folder first (it is not in Git): node scripts/build-web-demo.mjs
+// Deploy (only after the owner has said yes):
+//   npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc
+{
+  "name": "chemdraft-demo",
+  // The same date as the website's Worker, so the two behave alike.
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    // Relative to this file. scripts/build-web-demo.mjs writes the folder: demo/ (the page and its
+    // files) and _headers (cloudflare/demo-headers.txt) at the top.
+    "directory": "../dist/web-demo-site",
+    // The default, written out because the demo depends on it: /demo/ is served from demo/index.html,
+    // and /demo goes to /demo/ with a 307 (Cloudflare's table for a folder with an index.html).
+    // So no _redirects file is needed.
+    "html_handling": "auto-trailing-slash",
+    // The default, written out: a file that is not in the folder answers 404. Nothing falls back to the
+    // page, so a wrong address under /demo/ is an honest 404.
+    "not_found_handling": "none"
+  },
+  // The preview addresses. With no route below, the demo is reachable ONLY at
+  // chemdraft-demo.<account>.workers.dev (and the version addresses), and not at chemdraft.ai.
+  // The two are written out because Wrangler turns workers.dev off when a route exists.
+  "workers_dev": true,
+  "preview_urls": true
+  // NO ACTIVE ROUTE. The routes below go in ONLY after the owner has seen the preview address and said
+  // yes. Add them in the same change that goes live, never before:
+  //
+  //   "routes": [
+  //     { "pattern": "chemdraft.ai/demo", "zone_name": "chemdraft.ai" },
+  //     { "pattern": "chemdraft.ai/demo/*", "zone_name": "chemdraft.ai" },
+  //     { "pattern": "www.chemdraft.ai/demo", "zone_name": "chemdraft.ai" },
+  //     { "pattern": "www.chemdraft.ai/demo/*", "zone_name": "chemdraft.ai" }
+  //   ]
+  //
+  // Both patterns per host are needed: "chemdraft.ai/demo/*" does not match "/demo" without the slash.
+  // The website's Worker owns chemdraft.ai and www.chemdraft.ai as custom domains. Cloudflare says a
+  // route takes precedence over a custom domain on the same host, and that the most specific
+  // route pattern wins, so these four send only /demo and /demo/... to this Worker and leave the
+  // rest of the site where it is. (That is from Cloudflare's documentation; no one has run it yet.
+  // It is the first thing to check once the routes are live.)
+}

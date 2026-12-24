@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageInfo from "../package.json";
 import { MainWindow } from "./MainWindow";
 import { atomProblemCommandId, atomProblemSnapshot } from "./atomProblemCommands";
+import { createToolsetToggleCommandId } from "@chemdraft/toolset-registry";
+import { molecularInspectorToolsetId } from "./commands";
 import { createPhase4Document, insertNativeSingleBondMolecule, insertTableIntoDocument, selectDocumentObjects } from "./documentWorkflow";
 import { REPORT_BUG_COMMAND_ID } from "./problemReports";
 import { problemDocument } from "./testSupport/atomProblemFixtures";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { commitUserEditForTests } from "./testing/userEditCommit";
-import { defaultVisibleToolsetIds } from "./toolsets";
+import { defaultVisibleToolsetIds, getToolbarsMenuModel } from "./toolsets";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { writeClipboardItems } from "./clipboard";
 import { WEB_DEMO_HIDDEN_COMMAND_IDS } from "./webDemo/hiddenCommands";
@@ -480,6 +482,109 @@ describe("the toolbars after the window gets narrower", () => {
     expect(place()).toEqual(["688px", "80px"]);
     await resizeTo(900, 200);
     expect(place()).toEqual(["24px", "80px"]);
+  });
+});
+
+describe("the floating panels in the demo window", () => {
+  const panels = () => [...container.querySelectorAll<HTMLElement>("[data-floating-palette]")];
+  const panel = (id: string) => container.querySelector<HTMLElement>(`[data-floating-palette][data-toolset-id="${id}"]`);
+  const titleBar = (id: string) => panel(id)!.querySelector<HTMLElement>(".palette-title")!;
+  const closeButton = (id: string) => titleBar(id).querySelector<HTMLButtonElement>("button");
+  const place = (id: string) => ["--palette-x", "--palette-y"].map(name => panel(id)!.style.getPropertyValue(name));
+  const toggle = (id: string) => command(createToolsetToggleCommandId(id));
+  // View > Toolbars lists these. An empty page keeps the Inspector from analyzing anything.
+  const others = getToolbarsMenuModel().map(item => item.toolsetId).filter(id => id !== "core.main");
+  async function mountWithAllPanels() {
+    await mount(createPhase4Document(), "macos", "floating");
+    for (const id of others) await toggle(id);
+  }
+
+  it("shows every toolbar and panel of View > Toolbars, so the test below covers them all", async () => {
+    await mountWithAllPanels();
+    expect(others).toEqual(expect.arrayContaining([molecularInspectorToolsetId, "core.drawnStructureSettings", "core.structure"]));
+    expect(panels().map(shown => shown.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
+  });
+
+  it("puts a close button at the right end of every title bar but Main's", async () => {
+    await mountWithAllPanels();
+    expect(titleBar("core.main").querySelector("button")).toBeNull();
+    for (const id of others) {
+      const bar = titleBar(id);
+      const label = bar.querySelector(".palette-title-label")!.textContent!;
+      expect(label, id).not.toBe("");
+      const buttons = bar.querySelectorAll("button");
+      expect(buttons, id).toHaveLength(1);
+      expect([buttons[0]!.type, buttons[0]!.getAttribute("aria-label")], id).toEqual(["button", `Close ${label}`]);
+      expect(bar.lastElementChild, id).toBe(buttons[0]);
+    }
+    expect(closeButton(molecularInspectorToolsetId)!.getAttribute("aria-label")).toBe("Close Molecular Inspector");
+    expect(closeButton("core.structure")!.getAttribute("aria-label")).toBe("Close Structure");
+  });
+
+  it("closes the panel it is on, like the menu, and leaves the others", async () => {
+    await mountWithAllPanels();
+    const shown = panels().map(item => item.dataset.toolsetId);
+    await toggle(molecularInspectorToolsetId);
+    const byMenu = status();
+    expect(panel(molecularInspectorToolsetId)).toBeNull();
+    await toggle(molecularInspectorToolsetId);
+    expect(panel(molecularInspectorToolsetId)).not.toBeNull();
+    await act(async () => closeButton(molecularInspectorToolsetId)!.click());
+    expect(panel(molecularInspectorToolsetId)).toBeNull();
+    expect(status()).toBe(byMenu);
+    expect(panels().map(item => item.dataset.toolsetId)).toEqual(shown.filter(id => id !== molecularInspectorToolsetId));
+    // Any other panel closes the same way, Main stays.
+    await act(async () => closeButton("core.drawnStructureSettings")!.click());
+    expect(panel("core.drawnStructureSettings")).toBeNull();
+    expect(panel("core.main")).not.toBeNull();
+  });
+
+  it("does not start a drag of the panel, which the rest of the title bar still does", async () => {
+    await mount(createPhase4Document(), "macos", "floating");
+    await toggle(molecularInspectorToolsetId);
+    const start = place(molecularInspectorToolsetId);
+    const button = closeButton(molecularInspectorToolsetId)!;
+    await act(async () => pointer(button, "pointerdown", 300, 120));
+    await act(async () => pointer(button, "pointermove", 400, 220));
+    await act(async () => pointer(button, "pointerup", 400, 220, 0));
+    expect(place(molecularInspectorToolsetId)).toEqual(start);
+    expect(panel(molecularInspectorToolsetId)).not.toBeNull();
+    const label = titleBar(molecularInspectorToolsetId).querySelector(".palette-title-label")!;
+    await act(async () => pointer(label, "pointerdown", 300, 120));
+    await act(async () => pointer(label, "pointermove", 400, 220));
+    await act(async () => pointer(label, "pointerup", 400, 220, 0));
+    expect(place(molecularInspectorToolsetId)).not.toEqual(start);
+  });
+
+  it("can be reached and pressed from the keyboard: it takes focus, and no key handler keeps Enter or Space from it", async () => {
+    await mount(createPhase4Document(), "macos", "floating");
+    await toggle(molecularInspectorToolsetId);
+    const button = closeButton(molecularInspectorToolsetId)!;
+    button.focus();
+    expect([document.activeElement, button.tabIndex, button.disabled]).toEqual([button, 0, false]);
+    // The browser turns an Enter or Space that nobody prevented into a click on the button.
+    for (const keyName of ["Enter", " "]) {
+      const event = new KeyboardEvent("keydown", { key: keyName, bubbles: true, cancelable: true });
+      await act(async () => { button.dispatchEvent(event); });
+      expect(event.defaultPrevented, JSON.stringify(keyName)).toBe(false);
+    }
+    expect(panel(molecularInspectorToolsetId)).not.toBeNull();
+  });
+
+  it("is not there in the ordinary build, whose title bar holds only the name", async () => {
+    demo.on = false;
+    // Without the demo nothing closes the automation bridge, so the address and the stored flag must not open it.
+    window.history.replaceState(null, "", "/");
+    localStorage.removeItem("chemdraft.agentBridge");
+    await mount(createPhase4Document(), "macos", "floating");
+    await toggle(molecularInspectorToolsetId);
+    await toggle("core.structure");
+    expect(panels().map(shown => shown.dataset.toolsetId)).toEqual(expect.arrayContaining(["core.main", molecularInspectorToolsetId, "core.structure"]));
+    expect(container.querySelector(".web-demo-palette-close")).toBeNull();
+    for (const shown of panels()) {
+      const bar = shown.querySelector(".palette-title")!;
+      expect([...bar.children].map(child => child.className), shown.dataset.toolsetId).toEqual(["palette-title-label"]);
+    }
   });
 });
 

@@ -194,6 +194,51 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
   zoom: var(--web-demo-toolbar-zoom, 1);
 }
 
+/* The other floating toolbars and panels spilled out of their frames in a browser: at 1440x780 the Inspector and
+   Drawn Structure Settings ran 125px past the bottom of the window, and most small toolbars were 2 to 29px wider than
+   their frame. These keep each frame as wide as its content and inside the window. Main is scaled above instead. */
+.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) { width: max-content; max-width: calc(100vw - 16px); grid-template-rows: auto minmax(0, 1fr); }
+.app-shell .web-floating-palette .molecular-inspector-pane { max-height: 100%; }
+.app-shell .web-floating-palette .molecule-inspector-palette, .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-tab-panel { grid-template-rows: minmax(0, 1fr); }
+.app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-panel-body { height: 100%; max-height: 100%; }
+
+/* The close button at the right end of a panel's title bar (DemoPaletteTitle.tsx). Main has none. The red is the
+   Windows close convention, the same as the app's own close control there. The title leaves room for it. */
+.app-shell .web-floating-palette .palette-title:has(> .web-demo-palette-close) {
+  padding-right: 22px;
+}
+
+.app-shell .web-floating-palette .web-demo-palette-close {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--cd-text-primary, #20242a);
+  cursor: default;
+}
+
+.app-shell .web-floating-palette .web-demo-palette-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.app-shell .web-floating-palette .web-demo-palette-close:active {
+  background: rgb(196 43 28 / 85%);
+  color: rgb(255 255 255 / 85%);
+}
+
+.app-shell .web-floating-palette .web-demo-palette-close:focus-visible {
+  outline: 2px solid var(--cd-text-primary, #20242a);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
 /* While the app's code is still loading, React has emptied #root: keep both lines in view. */
 #root:empty::before,
 #root:empty::after {

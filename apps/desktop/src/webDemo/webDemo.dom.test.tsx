@@ -20,6 +20,7 @@ import { askToSendCrashReport } from "../problemReports";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { useAutomaticTour } from "../tour/tourState";
 import { DemoBar } from "./DemoBar";
+import { DemoPaletteTitle } from "./DemoPaletteTitle";
 import { keepMainToolbarInWindow, mainToolbarZoom, toolbarPositionsInWindow } from "./mainToolbarFit";
 import { openWebDemoIssuePage, webDemoSaveStatus, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
 import { useWebDemoHost, WEB_DEMO_FIRST_OBJECT_EVENT, type WebDemoHost } from "./useWebDemoHost";
@@ -335,6 +336,49 @@ describe("the demo bar", () => {
     const inside = { "core.main": { x: 100, y: 104 } };
     expect(toolbarPositionsInWindow(inside, 1500, 900)).toBe(inside);
     expect(toolbarPositionsInWindow({ "core.main": { x: 400, y: 104 } }, 100, 900)["core.main"]!.x).toBe(8);
+  });
+});
+
+describe("the panel title bar and its close button", () => {
+  it("is only the name without a way to close, and a real button with one", async () => {
+    const alone = await mount(<DemoPaletteTitle label="Main" />);
+    expect([...alone.children].map(child => child.className)).toEqual(["palette-title-label"]);
+    expect(alone.textContent).toBe("Main");
+
+    const onClose = vi.fn();
+    const host = await mount(<DemoPaletteTitle label="Molecular Inspector" onClose={onClose} />);
+    const button = host.querySelector("button")!;
+    expect(host.querySelectorAll("button")).toHaveLength(1);
+    expect([button.type, button.getAttribute("aria-label"), button.textContent, button.tabIndex]).toEqual(["button", "Close Molecular Inspector", "", 0]);
+    expect(host.lastElementChild).toBe(button);
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    await act(async () => button.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a press on the button from reaching the title bar, which starts the drag", async () => {
+    const dragStarted = vi.fn();
+    const host = await mount(<div onPointerDown={dragStarted}><DemoPaletteTitle label="Style" onClose={() => undefined} /></div>);
+    await act(async () => { host.querySelector("button")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true })); });
+    expect(dragStarted).not.toHaveBeenCalled();
+    await act(async () => { host.querySelector(".palette-title-label")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true })); });
+    expect(dragStarted).toHaveBeenCalledTimes(1);
+  });
+
+  it("has a hover style and a keyboard focus style", () => {
+    for (const state of ["hover", "focus-visible"]) {
+      expect(demoCss, state).toMatch(new RegExp(`\\.web-demo-palette-close:${state} \\{[^}]*(?:background|outline): `));
+    }
+  });
+
+  it("keeps each frame, but Main's, as wide as its content and inside the window", () => {
+    for (const rule of [
+      '.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) { width: max-content; max-width: calc(100vw - 16px); grid-template-rows: auto minmax(0, 1fr); }',
+      ".app-shell .web-floating-palette .molecular-inspector-pane { max-height: 100%; }",
+      ".app-shell .web-floating-palette .molecule-inspector-palette, .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-tab-panel { grid-template-rows: minmax(0, 1fr); }",
+      ".app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-panel-body { height: 100%; max-height: 100%; }"
+    ]) expect(demoCss).toContain(rule);
   });
 });
 

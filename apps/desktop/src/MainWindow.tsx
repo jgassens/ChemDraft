@@ -1179,6 +1179,7 @@ import {
 import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
+import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
 import { openWebDemoIssuePage, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
 import { useWebDemoHost } from "./webDemo/useWebDemoHost";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
@@ -26149,7 +26150,12 @@ export function MainWindow({
                   onPointerUp={stopWebPaletteDrag}
                   onPointerCancel={stopWebPaletteDrag}
                 >
-                  <span className="palette-title-label">{toolset.title.replace(/ Toolbar$/, "")}</span>
+                  {WEB_DEMO
+                    ? <DemoPaletteTitle
+                        label={toolset.title.replace(/ Toolbar$/, "")}
+                        onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => void toggleToolset(toolset.id)}
+                      />
+                    : <span className="palette-title-label">{toolset.title.replace(/ Toolbar$/, "")}</span>}
                 </div>
                 {customizingThis ? (
                   <ToolbarCustomizeController
