@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { interactive3dEnergyLabel } from "../apps/desktop/src/documentWindow/interactive3dWorkspaceModel";
 import type { Engine3dWorkspaceSessionState } from "../apps/desktop/src/engine3dSidecar";
+import { Engine3DProtocolVersion } from "../packages/engine3d-api/src/index";
 import {
   BOUNDS_PATH,
   RELEASE_NATIVES,
@@ -45,10 +46,12 @@ function goldenMessages(triple: string, name: string): Message[] {
   return stdoutLines(golden.stdout).map((line: string) => JSON.parse(line));
 }
 
-/** Each transcript's Apple-silicon golden as the module would print it: its commit engine the module's. */
+/** Each transcript's Apple-silicon golden as the module would print it: its protocol version and commit engine the module's. */
 function candidate(): Record<string, Message[]> {
-  return Object.fromEntries(TRANSCRIPTS.map(({ name }: { name: string }) => [name, goldenMessages(APPLE, name).map(message =>
-    message.type === "response" && message.result?.engine ? { ...message, result: { ...message.result, engine: moduleEngine } } : message)]));
+  return Object.fromEntries(TRANSCRIPTS.map(({ name }: { name: string }) => [name, goldenMessages(APPLE, name).map(golden => {
+    const message = { ...golden, protocolVersion: Engine3DProtocolVersion };
+    return golden.type === "response" && golden.result?.engine ? { ...message, result: { ...golden.result, engine: moduleEngine } } : message;
+  })]));
 }
 
 /** A golden's recorded diagnostics (stderr); every transcript has them, empty or not. */
@@ -110,6 +113,15 @@ describe("the module parity gate CLI on a recorded candidate", () => {
     expect(output).toContain(`structure43 line ${index + 1} coords3dByAtomId.${atomId}`);
     expect(output).toContain(`atom ${atomId} moved`);
     expect(output).toContain(`(vs ${APPLE})`);
+    expect(output).toContain(`1 of ${TRANSCRIPTS.length} module transcripts fail the parity gate`);
+  });
+
+  it("fails a module that still answers with the recorded protocol version", { timeout: 120_000 }, () => {
+    const transcripts = candidate();
+    transcripts.handshake = transcripts.handshake.map(message => ({ ...message, protocolVersion: 2 }));
+    const { status, output } = gate(writeCandidate(transcripts));
+    expect(status, output).toBe(1);
+    expect(output).toContain(`handshake line 1 protocolVersion: candidate protocolVersion 2 is not ${Engine3DProtocolVersion}`);
     expect(output).toContain(`1 of ${TRANSCRIPTS.length} module transcripts fail the parity gate`);
   });
 

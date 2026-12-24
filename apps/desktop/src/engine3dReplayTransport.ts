@@ -1,11 +1,17 @@
 // An Interactive 3D transport that answers the app's requests with a native helper's committed
 // golden output (scripts/fixtures/engine3d-conformance/<platform>/<transcript>.jsonl), for tests
 // only. It never invents a frame: every line it answers with is a golden line, with only the atom
-// ids rewritten from the golden's to the app's (matched by molfile index).
+// ids rewritten from the golden's to the app's (matched by molfile index) and the protocol version it
+// was recorded with to the app's. No golden holds an optimizeStep, so that request is refused as unanswered.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Engine3DCoordinate, Engine3DCreateSessionRequest, Engine3DRequest } from "@chemdraft/engine3d-api";
+import {
+  Engine3DProtocolVersion,
+  type Engine3DCoordinate,
+  type Engine3DCreateSessionRequest,
+  type Engine3DRequest
+} from "@chemdraft/engine3d-api";
 import type { Engine3dSessionHandle, Engine3dSidecarSessionOutput, Engine3dTransport } from "./engine3dSidecar";
 
 const ConformanceDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "fixtures", "engine3d-conformance");
@@ -167,6 +173,7 @@ export function createEngine3dReplayTransport(golden: Engine3dGolden): Engine3dR
       const message = JSON.parse(line) as Record<string, unknown> & {
         coords3dByAtomId?: Coordinates; selectedAtomIds?: string[]; result?: Record<string, unknown>;
       };
+      message.protocolVersion = Engine3DProtocolVersion;
       if (message.coords3dByAtomId) message.coords3dByAtomId = mapCoords(message.coords3dByAtomId);
       if (Array.isArray(message.selectedAtomIds)) message.selectedAtomIds = message.selectedAtomIds.map(mapId);
       if (message.result && typeof message.result === "object") {

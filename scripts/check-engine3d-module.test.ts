@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { PINNED_AVOGADROLIBS_COMMIT } from "../packages/avogadro3d-adapter/src/pins";
+import { Engine3DProtocolVersion } from "../packages/engine3d-api/src/index";
 import {
   checkEngine3dModule,
   MODULE_HANDSHAKE_SESSION,
+  MODULE_PROTOCOL_VERSION,
   moduleHandshakeProblem,
   moduleHandshakeRequests
 } from "./check-engine3d-module.mjs";
@@ -16,8 +18,8 @@ const engine = { name: "avogadro3d-wasm", version: "engine3d-module-1", sourceCo
 
 type Message = Record<string, unknown>;
 
-function transcript({ engineValues = engine, ready = true } = {}): string {
-  const envelope = { protocolVersion: 2, sessionId: MODULE_HANDSHAKE_SESSION };
+function transcript({ engineValues = engine, ready = true, protocolVersion = Engine3DProtocolVersion as number } = {}): string {
+  const envelope = { protocolVersion, sessionId: MODULE_HANDSHAKE_SESSION };
   const response = (requestId: string, result?: Message): Message =>
     ({ ...envelope, requestId, type: "response", ok: true, ...(result ? { result } : {}) });
   const messages: Message[] = [
@@ -39,6 +41,12 @@ function transcript({ engineValues = engine, ready = true } = {}): string {
 describe("moduleHandshakeProblem", () => {
   it("accepts a correct transcript", () => {
     expect(moduleHandshakeProblem(transcript(), commit)).toBeUndefined();
+  });
+
+  it("speaks the app's protocol version, and refuses a module that speaks another", () => {
+    expect(MODULE_PROTOCOL_VERSION).toBe(Engine3DProtocolVersion);
+    expect(moduleHandshakeProblem(transcript({ protocolVersion: 2 }), commit))
+      .toBe("wrote a non-protocol line to stdout (line 1 has protocolVersion 2, not 3)");
   });
 
   it("names a wrong engine name, version or commit exactly", () => {
