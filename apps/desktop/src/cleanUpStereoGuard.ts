@@ -1,16 +1,17 @@
-import { chemicalBonds, molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, isDativeBond, molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  expandNativeMoleculeLabelGroups, moleculeSmiles, nativeMoleculeUnspellableLabels, nativeSingleBondGraphMetadata,
-  type ComputeStructureIdentifiers
+  expandNativeMoleculeLabelGroups, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
+  nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, type ComputeStructureIdentifiers
 } from "@chemdraft/document-workflow-core";
 import { errorStatusText, isTransientEngineFailure, withoutRawEngineWording } from "./engineFailureStatus";
 
 /**
  * Clean Up's stereo guard (AGENTS.md section 7: Clean Up moves coordinates only).
  *
- * Every structure Clean Up would change is read twice, as drawn and as laid out, with the reading
- * the user gets from Copy As SMILES: RDKit's isomeric SMILES of the molfile the SMILES export
- * writes (`moleculeSmiles`, the export itself, run through a recorder). The RDKit graph behind
+ * Every structure Clean Up would change is read twice, as drawn and as laid out, through the molfile
+ * route of Copy As SMILES (`moleculeSmiles`, the export itself, run through a recorder). A dative bond
+ * V2000 cannot represent is checked in a charge-separated form, with narrowly guarded fallbacks; the
+ * export itself and the drawing stay unchanged. The RDKit graph behind
  * those SMILES is read too, atom by atom and bond by bond in the export's own atom order (the drawn
  * atoms first, in document order, then the atoms of any abbreviation): each atom's chiral tag and
  * each double bond's cis/trans. If the SMILES, any atom's tag or any bond's cis/trans differ, the
@@ -35,9 +36,13 @@ export interface CleanUpSkip {
   detail: string;
 }
 
-/** A structure's stereo as Copy As SMILES exports it. */
+/** A structure's stereo as the checker reads it. */
+export type CleanUpStereoReadForm = "as-written" | "charge-separated" | "bond-omitted";
+
 export interface CleanUpStereoReading {
-  /** The isomeric SMILES Copy As SMILES writes. */
+  /** Which representation of a miscounted dative bond RDKit read. */
+  readForm: CleanUpStereoReadForm;
+  /** The isomeric SMILES of the form the checker read. */
   smiles: string;
   /** Tetrahedral centers RDKit reads, by export atom index: RDKit's chiral tag, relative to the
    *  order of the atom's bonds in the export molfile (the same before and after a layout). */
@@ -49,7 +54,7 @@ export interface CleanUpStereoReading {
   /** Export atom index to the drawn atom's name ("C2"); an abbreviation's atoms are named by the
    *  drawn atom that carries the label. */
   atomNames: readonly string[];
-  /** The molblock the export handed RDKit for this reading. */
+  /** The molblock RDKit read for this reading. */
   molblock: string;
 }
 
@@ -99,13 +104,14 @@ interface RdkitStereoJson {
  * engine failed: the engine replaces itself, so the next Clean Up reads the molecule again.
  */
 export function createCleanUpStereoReader(
-  compute: ComputeStructureIdentifiers, parse: (molblock: string) => string | undefined
+  compute: ComputeStructureIdentifiers, parse: (molblock: string) => string | undefined,
+  acceptorElementIsMiscounted: (element: string) => boolean
 ): CleanUpStereoReader {
   const cache = new WeakMap<MoleculeObject, Promise<CleanUpStereoReadResult>>();
   return molecule => {
     let result = cache.get(molecule);
     if (!result) {
-      const reading = readCleanUpStereo(molecule, compute, parse);
+      const reading = readCleanUpStereo(molecule, compute, parse, acceptorElementIsMiscounted);
       result = reading;
       cache.set(molecule, reading);
       void reading.then(read => {
@@ -117,7 +123,33 @@ export function createCleanUpStereoReader(
 }
 
 async function readCleanUpStereo(
-  molecule: MoleculeObject, compute: ComputeStructureIdentifiers, parse: (molblock: string) => string | undefined
+  molecule: MoleculeObject, compute: ComputeStructureIdentifiers, parse: (molblock: string) => string | undefined,
+  acceptorElementIsMiscounted: (element: string) => boolean
+): Promise<CleanUpStereoReadResult> {
+  let dative: ReturnType<typeof cleanUpDativeReadForms>;
+  try {
+    dative = cleanUpDativeReadForms(molecule, acceptorElementIsMiscounted);
+  } catch {
+    dative = undefined;
+  }
+  if (!dative) return readCleanUpStereoForm(molecule, molecule, "as-written", compute, parse);
+  const attempts: { input: MoleculeObject; readForm: CleanUpStereoReadForm }[] = [
+    { input: dative.chargeSeparated, readForm: "charge-separated" },
+    { input: molecule, readForm: "as-written" }
+  ];
+  if (dative.bondOmitted) attempts.push({ input: dative.bondOmitted, readForm: "bond-omitted" });
+  let ordinary: CleanUpStereoReadResult | undefined;
+  for (const attempt of attempts) {
+    const result = await readCleanUpStereoForm(molecule, attempt.input, attempt.readForm, compute, parse);
+    if (result.ok || result.engineFailure) return result;
+    if (attempt.readForm === "as-written") ordinary = result;
+  }
+  return ordinary!;
+}
+
+async function readCleanUpStereoForm(
+  drawn: MoleculeObject, input: MoleculeObject, readForm: CleanUpStereoReadForm,
+  compute: ComputeStructureIdentifiers, parse: (molblock: string) => string | undefined
 ): Promise<CleanUpStereoReadResult> {
   const warnings: Parameters<typeof moleculeSmiles>[2] = [];
   let readError: string | undefined;
@@ -127,11 +159,11 @@ async function readCleanUpStereo(
   const engineFailure: CleanUpStereoReadResult = { ok: false, detail: CLEAN_UP_STEREO_ENGINE_FAILED, engineFailure: true };
   const unreadable = (reason = readError ?? warnings.find(warning => warning.code === "export.invalid_structure")?.message
     ?? "RDKit returned no usable structure", overflow?: string): CleanUpStereoReadResult => {
-    const bond = molecule.bonds.find(bond => bond.order === "unknown");
+    const bond = drawn.bonds.find(bond => bond.order === "unknown");
     if (bond) {
       const name = (id: string) => {
-        const index = molecule.atoms.findIndex(atom => atom.id === id);
-        return index < 0 ? id : `${molecule.atoms[index]!.element}${index + 1}`;
+        const index = drawn.atoms.findIndex(atom => atom.id === id);
+        return index < 0 ? id : `${drawn.atoms[index]!.element}${index + 1}`;
       };
       reason = `unknown-order bond ${name(bond.fromAtomId)}-${name(bond.toAtomId)}`;
     }
@@ -153,19 +185,19 @@ async function readCleanUpStereo(
       engineSmiles = identifiers?.smiles;
       return identifiers;
     };
-    const smiles = await moleculeSmiles(molecule, 0, warnings, recorded);
+    const smiles = await moleculeSmiles(input, 0, warnings, recorded);
     if (!molblock?.includes("M  END") || !engineSmiles || smiles !== engineSmiles) {
       // The SMILES fallback may hide a V2000 writer failure before RDKit receives a molblock.
       if (!molblock && !readError) {
-        const expanded = expandNativeMoleculeLabelGroups(molecule).molecule;
+        const expanded = expandNativeMoleculeLabelGroups(input).molecule;
         // The bonds the V2000 writer counts: the writer's own rule, shared through chem-core.
         const writableBonds = (m: MoleculeObject) => molfileWritableBonds(m).length;
         const over = (what: "atoms" | "bonds", count: number, drawnCount: number) =>
           `the structure checker reads at most 999 ${what}, and this molecule has ${count.toLocaleString("en-US")}` +
           (count !== drawnCount ? " with its abbreviations expanded" : "");
         const bondCount = writableBonds(expanded);
-        if (expanded.atoms.length > 999) return unreadable(undefined, over("atoms", expanded.atoms.length, molecule.atoms.length));
-        if (bondCount > 999) return unreadable(undefined, over("bonds", bondCount, writableBonds(molecule)));
+        if (expanded.atoms.length > 999) return unreadable(undefined, over("atoms", expanded.atoms.length, drawn.atoms.length));
+        if (bondCount > 999) return unreadable(undefined, over("bonds", bondCount, writableBonds(drawn)));
       }
       return unreadable();
     }
@@ -187,11 +219,58 @@ async function readCleanUpStereo(
       if (a === undefined || b === undefined || !bond.stereo) continue;
       doubleBonds.set(`${Math.min(a, b)}-${Math.max(a, b)}`, normalizedBondStereo(a, b, bond.stereo, bond.stereoAtoms, neighbors));
     }
-    return { ok: true, reading: { smiles, centers, doubleBonds, atomNames: exportAtomNames(molecule, graph.atoms.length), molblock } };
+    return { ok: true, reading: { readForm, smiles, centers, doubleBonds, atomNames: exportAtomNames(drawn, graph.atoms.length), molblock } };
   } catch (error) {
     noteEngineFailure(error);
     return unreadable(errorStatusText(error));
   }
+}
+
+function cleanUpDativeReadForms(
+  molecule: MoleculeObject, acceptorElementIsMiscounted: (element: string) => boolean
+): { chargeSeparated: MoleculeObject; bondOmitted?: MoleculeObject } | undefined {
+  if (!molecule.bonds.some(isDativeBond)) return undefined;
+  const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
+  const atoms = new Map(expanded.atoms.map(atom => [atom.id, atom]));
+  const element = (id: string) => {
+    const label = atoms.get(id)?.element ?? "";
+    return nativeElementFromAtomLabel(label) ?? nativeSingleHeavyElementLabelValence(label)?.element;
+  };
+  const miscounted = expanded.bonds.filter(bond => isDativeBond(bond) &&
+    element(bond.fromAtomId) !== undefined && acceptorElementIsMiscounted(element(bond.toAtomId) ?? ""));
+  if (miscounted.length === 0) return undefined;
+  const ids = new Set(miscounted.map(bond => bond.id));
+  const dative = molecule.bonds.filter(bond => ids.has(bond.id));
+  if (dative.length === 0) return undefined;
+
+  const deltas = new Map<string, number>();
+  const addCharge = (id: string, delta: number) => deltas.set(id, (deltas.get(id) ?? 0) + delta);
+  for (const bond of dative) {
+    addCharge(bond.fromAtomId, 1);
+    addCharge(bond.toAtomId, -1);
+  }
+  const chargeSeparated: MoleculeObject = {
+    ...molecule,
+    structure: "",
+    atoms: molecule.atoms.map(atom => ({ ...atom, formalCharge: atom.formalCharge + (deltas.get(atom.id) ?? 0) })),
+    bonds: molecule.bonds.map(bond => ids.has(bond.id) ? { ...bond, display: undefined } : bond)
+  };
+
+  const ends = new Set(dative.flatMap(bond => [bond.fromAtomId, bond.toAtomId]));
+  const touchesEnd = (bond: MoleculeObject["bonds"][number]) => ends.has(bond.fromAtomId) || ends.has(bond.toAtomId);
+  const marked = molecule.bonds.some(bond => touchesEnd(bond) &&
+    ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""));
+  const neighbors = new Map(molecule.atoms.map(atom => [atom.id, new Set<string>()]));
+  for (const { fromAtomId, toAtomId } of chemicalBonds(molecule.bonds)) {
+    neighbors.get(fromAtomId)?.add(toAtomId);
+    neighbors.get(toAtomId)?.add(fromAtomId);
+  }
+  const doubleDependsOnDative = molecule.bonds.some(bond => bond.order === "double" && bond.stereo !== "either" && touchesEnd(bond) &&
+    (neighbors.get(bond.fromAtomId)?.size ?? 0) > 1 && (neighbors.get(bond.toAtomId)?.size ?? 0) > 1);
+  const bondOmitted = marked || doubleDependsOnDative ? undefined : {
+    ...molecule, structure: "", bonds: molecule.bonds.filter(bond => !ids.has(bond.id))
+  };
+  return { chargeSeparated, bondOmitted };
 }
 
 /** "cis" or "trans" between the lowest-indexed other neighbor at each end of the bond a=b, so two
@@ -294,8 +373,8 @@ export function cleanUpNativeIdentityRefusal(before: MoleculeObject, after: Mole
 }
 
 /**
- * Whether `after` (Clean Up's layout) may replace `before` (the drawing). Undefined when Copy As
- * SMILES writes the same isomeric SMILES for both and RDKit reads the same chiral tag at every atom
+ * Whether `after` (Clean Up's layout) may replace `before` (the drawing). Undefined when both read
+ * in the same form with the same isomeric SMILES, RDKit reads the same chiral tag at every atom
  * and the same cis/trans at every double bond. Otherwise "changed" with a detail naming each stereo
  * element that would change. An unreadable layout needs identical native chemistry and no drawn
  * stereo. With no reader the caller keeps the drawing.
@@ -316,6 +395,9 @@ export async function cleanUpStereoVerdict(
   const laidOut = await reader(after);
   if (!laidOut.ok) return { reason: "unchecked", detail: laidOut.detail };
   const was = drawn.reading, now = laidOut.reading;
+  if (was.readForm !== now.readForm) {
+    return { reason: "unchecked", detail: "the structure checker couldn't read this molecule (RDKit returned no usable structure)" };
+  }
   if (was.smiles === now.smiles && sameEntries(was.centers, now.centers) && sameEntries(was.doubleBonds, now.doubleBonds)) return undefined;
   return { reason: "changed", detail: stereoChangeDetail(was, now) };
 }
@@ -448,7 +530,7 @@ export async function loadCleanUpStereoReader(onLoadError?: (message: string) =>
   try {
     const { registerRdkitWasmLoader } = await import("./rdkitWasmLoader");
     registerRdkitWasmLoader();
-    const [{ computeStructureIdentifiers }, { ensureRdkit }] = await Promise.all([
+    const [{ computeStructureIdentifiers }, { acceptorElementIsMiscounted, ensureRdkit }] = await Promise.all([
       import("@chemdraft/rdkit-adapter/identifiers"), import("@chemdraft/rdkit-adapter")
     ]);
     const rdkit = await ensureRdkit();
@@ -460,7 +542,7 @@ export async function loadCleanUpStereoReader(onLoadError?: (message: string) =>
       } finally {
         mol.delete();
       }
-    });
+    }, acceptorElementIsMiscounted);
   } catch (error) {
     onLoadError?.(errorStatusText(error));
     return undefined;

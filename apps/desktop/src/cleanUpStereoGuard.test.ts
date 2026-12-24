@@ -7,18 +7,19 @@
 // MainWindow's commit funnel; what the app writes for it (the exported SMILES and the formula) is
 // compared before and after. Harness adapted from the 2026-11-25 silent-chemistry sweep.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { molfileWritableBonds, moleculeToMolfileV2000, nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { isMetalSymbol, molfileWritableBonds, moleculeToMolfileV2000, nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { cleanUpMoleculeSelection2d, insertSmilesMolecule, moleculeSmiles, nativeSingleBondGraphMetadata, pastedStructureDepictionFromMolfile, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import * as ocl from "@chemdraft/ocl-adapter";
 import { reflectPointAcrossLine } from "@chemdraft/layout-engine";
-import { generateSmiles2DMolfile, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
+import { ensureRdkit, generateSmiles2DMolfile, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
 import * as w from "./documentWorkflow";
 import { PRESERVE_CHEMISTRY, loadCommitStereoEngine, policyChemistryRefusals } from "./commitChemistryGuard";
 import {
-  CLEAN_UP_STEREO_READER_UNAVAILABLE, cleanUpSkipStatus, cleanUpStereoVerdict,
-  cleanUpStructureNames, loadCleanUpStereoReader, type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoReading
+  CLEAN_UP_STEREO_ENGINE_FAILED, CLEAN_UP_STEREO_READER_UNAVAILABLE, cleanUpSkipStatus, cleanUpStereoVerdict,
+  cleanUpStructureNames, createCleanUpStereoReader, loadCleanUpStereoReader,
+  type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoReading
 } from "./cleanUpStereoGuard";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -1045,4 +1046,192 @@ describe("Clean Up Selection keeps the stereo of the recorded flips", () => {
       }
     }
   }, 120000);
+});
+
+describe("Clean Up stereo guard with a miscounted dative bond", () => {
+  const miscounted = (element: string) => !isMetalSymbol(element) || new Set(["Be", "Al", "Ga", "In", "Sn"]).has(element);
+  const arrow = (fromAtomId: string, toAtomId: string): MoleculeBond =>
+    ({ id: `dative-${fromAtomId}-${toAtomId}`, fromAtomId, toAtomId, order: "single", display: { bondStyle: "dashed", dativeArrow: true } });
+
+  async function adduct(smiles: string, donor: string, acceptor: string) {
+    const pasted = await drawn(smiles);
+    const from = pasted.m.atoms.find(atom => atom.element === donor)!;
+    const to = pasted.m.atoms.find(atom => atom.element === acceptor)!;
+    expect(from, `${donor} in ${smiles}`).toBeDefined();
+    expect(to, `${acceptor} in ${smiles}`).toBeDefined();
+    const bond = arrow(from.id, to.id);
+    const m = { ...pasted.m, structure: "", bonds: [...pasted.m.bonds, bond] };
+    return { d: withMolecule(pasted.d, m.id, () => m), m, bond };
+  }
+
+  async function readerWith(compute: typeof computeStructureIdentifiers) {
+    const rdkit = await ensureRdkit();
+    return createCleanUpStereoReader(compute, molblock => {
+      const mol = rdkit.get_mol(molblock, JSON.stringify({ removeHs: false }));
+      if (!mol) return undefined;
+      try { return mol.get_json?.(); } finally { mol.delete(); }
+    }, miscounted);
+  }
+
+  it.each([
+    ["pyridine to BH3", "c1ccncc1.B", "N", "B"],
+    ["pyridine to BF3", "c1ccncc1.B(F)(F)F", "N", "B"],
+    ["pyridine to AlCl3", "c1ccncc1.[Al](Cl)(Cl)Cl", "N", "Al"],
+    ["acetaldehyde to BF3", "CC=O.B(F)(F)F", "O", "B"]
+  ])("cleans %s and keeps its arrow", async (_name, smiles, donor, acceptor) => {
+    const pasted = await adduct(smiles, donor, acceptor);
+    const d = scuffed(pasted.d, pasted.m.id), m = byId(d, pasted.m.id);
+    expect(await reader(m), smiles).toMatchObject({ ok: true });
+    const { document, skipped } = await guardedCleanUp(d, [m.id]);
+    expect(skipped, smiles).toEqual([]);
+    expect(document, smiles).not.toBe(d);
+    expect(byId(document, m.id).bonds.find(bond => bond.id === pasted.bond.id)).toEqual(pasted.bond);
+    expect(byId(committed(d, document), m.id).bonds.find(bond => bond.id === pasted.bond.id)).toEqual(pasted.bond);
+  }, 60_000);
+
+  it("cleans quinoline to BH3 on the fused-ring route and keeps its arrow", async () => {
+    const pasted = await adduct("c1ccc2ncccc2c1.B", "N", "B");
+    const d = scuffed(pasted.d, pasted.m.id), m = byId(d, pasted.m.id);
+    expect(w.moleculeHasFusedRingSystem(m)).toBe(true);
+    expect(await reader(m)).toMatchObject({ ok: true });
+    const { document, skipped } = await guardedEngineCleanUp(d, m.id);
+    expect(skipped).toEqual([]);
+    expect(document).not.toBe(d);
+    expect(byId(document, m.id).bonds.find(bond => bond.id === pasted.bond.id)).toEqual(pasted.bond);
+    expect(byId(committed(d, document), m.id).bonds.find(bond => bond.id === pasted.bond.id)).toEqual(pasted.bond);
+  }, 60_000);
+
+  it.each([
+    ["N", "CCN(C)O.B", "N", "B"],
+    ["P", "CCP(C)S.B", "P", "B"],
+    ["B", "N.B(F)(Cl)Br", "N", "B"],
+    ["the carbon beside N", "C[C@H](F)c1ccncc1.B", "N", "B"]
+  ])("refuses a swapped wedge at %s", async (_name, smiles, donor, acceptor) => {
+    const pasted = await adduct(smiles, donor, acceptor);
+    const existing = pasted.m.bonds.find(bond => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed");
+    const center = pasted.m.atoms.find(atom => atom.element === (_name === "B" ? acceptor : donor))!;
+    const ordinary = pasted.m.bonds.find(bond => !bond.display?.dativeArrow && [bond.fromAtomId, bond.toAtomId].includes(center.id))!;
+    const stereoBond = existing ?? { ...ordinary, fromAtomId: center.id,
+      toAtomId: ordinary.fromAtomId === center.id ? ordinary.toAtomId : ordinary.fromAtomId, display: { bondStyle: "wedge" as const } };
+    const m = { ...pasted.m, bonds: pasted.m.bonds.map(bond => bond.id === stereoBond.id ? stereoBond : bond) };
+    const swapped = { ...m, bonds: m.bonds.map(bond => bond.id === stereoBond.id
+      ? { ...bond, display: { ...bond.display, bondStyle: stereoBond.display?.bondStyle === "wedge" ? "hashed" as const : "wedge" as const } }
+      : bond) };
+    expect(await cleanUpStereoVerdict(m, swapped, reader), smiles)
+      .toEqual({ reason: "changed", detail: expect.stringMatching(/^it would invert the stereocenter at /) });
+  }, 60_000);
+
+  it("refuses a flipped C=N beside a dative arrow", async () => {
+    const { m } = await adduct("C/C=N/C.B(F)(F)F", "N", "B");
+    const bond = m.bonds.find(candidate => candidate.order === "double" &&
+      [candidate.fromAtomId, candidate.toAtomId].some(id => m.atoms.find(atom => atom.id === id)?.element === "N"))!;
+    const nitrogenId = [bond.fromAtomId, bond.toAtomId].find(id => m.atoms.find(atom => atom.id === id)?.element === "N")!;
+    const carbonId = bond.fromAtomId === nitrogenId ? bond.toAtomId : bond.fromAtomId;
+    const carbon = m.atoms.find(atom => atom.id === carbonId)!, nitrogen = m.atoms.find(atom => atom.id === nitrogenId)!;
+    const substituent = m.bonds.find(candidate => candidate.id !== bond.id && !candidate.display?.dativeArrow &&
+      (candidate.fromAtomId === carbonId || candidate.toAtomId === carbonId))!;
+    const movedId = substituent.fromAtomId === carbonId ? substituent.toAtomId : substituent.fromAtomId;
+    const flipped = { ...m, atoms: m.atoms.map(atom => atom.id === movedId
+      ? { ...atom, ...reflectPointAcrossLine(atom, carbon, nitrogen) } : atom) };
+    expect(await cleanUpStereoVerdict(m, flipped, reader))
+      .toEqual({ reason: "changed", detail: expect.stringMatching(/^it would reverse the E\/Z geometry of its /) });
+  }, 60_000);
+
+  it.each([
+    ["Me3N to BH3", "CN(C)C.B", "N", "B"],
+    ["THF to BH3", "C1CCOC1.B", "O", "B"],
+    ["MeCN to BH3", "CC#N.B", "N", "B"],
+    ["pyridine to Pt", "c1ccncc1.[Pt](Cl)(Cl)Cl", "N", "Pt"]
+  ])("keeps the existing Clean Up behavior for %s", async (_name, smiles, donor, acceptor) => {
+    const pasted = await adduct(smiles, donor, acceptor);
+    const d = scuffed(pasted.d, pasted.m.id), m = byId(d, pasted.m.id);
+    const { document, skipped } = await guardedCleanUp(d, [m.id]);
+    expect(skipped, smiles).toEqual([]);
+    expect(document, smiles).not.toBe(d);
+    expect(byId(document, m.id).bonds.find(bond => bond.id === pasted.bond.id)).toEqual(pasted.bond);
+  }, 60_000);
+
+  it("reads condensed donor and acceptor labels with their charges changed", async () => {
+    const pasted = await adduct("N.B", "N", "B");
+    const m = { ...pasted.m, atoms: pasted.m.atoms.map(atom => atom.element === "N"
+      ? { ...atom, element: "NMe3", labelLiteral: true }
+      : { ...atom, element: "BH3", labelLiteral: true }) };
+    expect(await reader(m)).toMatchObject({ ok: true, reading: { readForm: "charge-separated" } });
+  }, 60_000);
+
+  it("adds the dative charges to charges already drawn", async () => {
+    const { m } = await adduct("CC(=O)[O-].B(F)(F)F", "O", "B");
+    expect(await reader(m)).toMatchObject({ ok: true, reading: { readForm: "charge-separated" } });
+  }, 60_000);
+
+  it("adds the dative charges when charge separation is already drawn", async () => {
+    const pasted = await adduct("N.B", "N", "B");
+    const m = { ...pasted.m, atoms: pasted.m.atoms.map(atom => ({ ...atom, formalCharge: atom.element === "N" ? 1 : -1 })) };
+    expect(await reader(m)).toMatchObject({ ok: true, reading: { readForm: "charge-separated" } });
+  }, 60_000);
+
+  it("falls back to leaving out the dative bond for amine to SO3", async () => {
+    const { m } = await adduct("N.O=S(=O)=O", "N", "S");
+    expect(await reader(m)).toMatchObject({ ok: true, reading: { readForm: "bond-omitted" } });
+  }, 60_000);
+
+  it("adds up two dative arrows on pyrazine", async () => {
+    const pasted = await drawn("c1cnccn1.B.B");
+    const nitrogens = pasted.m.atoms.filter(atom => atom.element === "N");
+    const borons = pasted.m.atoms.filter(atom => atom.element === "B");
+    expect(nitrogens).toHaveLength(2);
+    expect(borons).toHaveLength(2);
+    const bonds = [...pasted.m.bonds, ...nitrogens.map((atom, index) => arrow(atom.id, borons[index]!.id))];
+    const m = { ...pasted.m, structure: "", bonds };
+    expect(await reader(m)).toMatchObject({ ok: true, reading: { readForm: "charge-separated" } });
+  }, 60_000);
+
+  it("does not use the bond-omitted fallback where stereo touches an end", async () => {
+    const wedged = await adduct("CN.O=S(=O)=O", "N", "S");
+    const m = { ...wedged.m, bonds: wedged.m.bonds.map(bond => bond.order === "single" && !bond.display?.dativeArrow
+      ? { ...bond, display: { bondStyle: "wedge" as const } } : bond) };
+    expect(await reader(m)).toMatchObject({ ok: false });
+
+    const imine = await adduct("C/C=N/C.B(F)(F)F", "N", "B");
+    let calls = 0;
+    const restricted = await readerWith(async (input, options) => {
+      calls++;
+      return calls <= 2 ? undefined : computeStructureIdentifiers(input, options);
+    });
+    expect(await restricted(imine.m)).toMatchObject({ ok: false });
+    expect(calls).toBe(2);
+  }, 60_000);
+
+  it("uses exactly one engine read for an ordinary molecule and a correctly counted metal", async () => {
+    for (const molecule of [(await drawn("CCO")).m, (await adduct("c1ccncc1.[Pt](Cl)(Cl)Cl", "N", "Pt")).m]) {
+      let calls = 0;
+      const counted = await readerWith((input, options) => {
+        calls++;
+        return computeStructureIdentifiers(input, options);
+      });
+      expect(await counted(molecule)).toMatchObject({ ok: true, reading: { readForm: "as-written" } });
+      expect(calls).toBe(1);
+    }
+  }, 60_000);
+
+  it("refuses to compare readings made in different forms", async () => {
+    const before = (await drawn("CCO")).m;
+    const after = { ...before, atoms: before.atoms.map(atom => ({ ...atom, x: atom.x + 1 })) };
+    const base = await reading(before);
+    const mixed: CleanUpStereoReader = async molecule => ({ ok: true, reading: {
+      ...base, readForm: molecule === before ? "charge-separated" : "as-written"
+    } as CleanUpStereoReading });
+    expect(await cleanUpStereoVerdict(before, after, mixed)).toMatchObject({ reason: "unchecked" });
+  });
+
+  it("stops at an engine failure instead of trying another form", async () => {
+    const { m } = await adduct("N.B", "N", "B");
+    let calls = 0;
+    const failing = await readerWith(async () => {
+      calls++;
+      throw Object.assign(new Error("engine stopped"), { [Symbol.for("chemdraft.rdkit-engine-error")]: true });
+    });
+    expect(await failing(m)).toEqual({ ok: false, detail: CLEAN_UP_STEREO_ENGINE_FAILED, engineFailure: true });
+    expect(calls).toBe(1);
+  });
 });
