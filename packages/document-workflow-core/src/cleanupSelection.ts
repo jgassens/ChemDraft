@@ -10,7 +10,8 @@ export interface CleanupMoleculeSelection {
 
 export interface ConstrainedCleanupEngines {
   relayout(molfile: string, options: { fixedAtomIndices: readonly number[] }): PastedStructureDepiction;
-  assertIdentity(before: string, after: string): void;
+  /** `everyCenter`: both molfiles hold the same atoms in the same order, so compare the stereo of each one too. */
+  assertIdentity(before: string, after: string, options?: { everyCenter?: boolean }): void;
 }
 
 /** A selected bond includes both endpoints; unrelated metals/high-degree atoms are never added. */
@@ -73,27 +74,27 @@ export function cleanUpMoleculeSelection2d(
     molecules.filter(atoms => atoms.some(i => movable.has(i))).map(atoms => {
       const members = new Set(atoms);
       return stereoPerceptionMolfile({ ...object, atoms: atoms.map(i => object.atoms[i]!),
-        bonds: object.bonds.filter((_, k) => members.has(edges[k]![0])) });
+        bonds: chemicalBonds(object.bonds).filter((_, k) => members.has(edges[k]![0])) });
     });
   const drawnMolfiles = moleculeMolfiles(molecule);
   const assertIdentity = (result: MoleculeObject) => {
     // The native records, not the engine's rebuilt graph, are the chemistry source of truth.
-    engines.assertIdentity(source, stereoPerceptionMolfile(result));
+    engines.assertIdentity(source, stereoPerceptionMolfile(result), { everyCenter: true });
     moleculeMolfiles(result).forEach((after, k) => engines.assertIdentity(drawnMolfiles[k]!, after));
   };
 
   // The engine cannot tell a layout from its mirror image, nor a ring from the same ring turned over on the bond
   // that holds it, but the user sees the picture jump to the other side. So each part may take either image, each
-  // group may turn over where it hangs, and the combination that moves the atoms least wins. Every check still runs.
+  // group may turn over where it hangs, and the nearest combination found that passes every check wins.
   const place = (generated: readonly Point[]): Layout =>
     ({ generated, points: placeSelectedFragments(molecule, movable, adjacency, edges, generated) });
   const own = place(returned), mirror = place(returned.map(({ x, y }) => ({ x: -x, y })));
   // Parts that share a fixed atom were fitted to each other there, so they take their image together.
   const parts = connectedSets(adjacency, (a, b) => movable.has(a) || movable.has(b)).filter(part => part.some(i => movable.has(i)));
   // How far a re-laid atom lands from its drawn place. A benzene ring turned over in place is the same
-  // picture, so the drawn place of another re-laid atom of the same element counts too, for half a bond.
-  const halfBond = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx / 2;
-  const strayed = (i: number, point: Point) => Math.min(...[...movable].filter(j => molecule.atoms[j]!.element === molecule.atoms[i]!.element)
+  // picture, so the drawn place of another re-laid atom that looks the same counts too, for half a bond.
+  const halfBond = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx / 2, looks = atomLooks(molecule);
+  const strayed = (i: number, point: Point) => Math.min(...[...movable].filter(j => looks[j] === looks[i])
     .map(j => distance(point, molecule.atoms[j]!) ** 2 + (i === j ? 0 : halfBond ** 2)));
   // A part left exactly as the engine laid it counts half, so the engine's layout stays unless another is clearly nearer.
   const movement = ({ points }: Layout) => parts.reduce((sum, part) => sum + (part.every(i => points[i] === own.points[i]) ? 0.5 : 1) *
@@ -101,17 +102,19 @@ export function cleanUpMoleculeSelection2d(
   const ranked = (layout: Layout) => ({ ...layout, moves: movement(layout) });
   const changes = [...parts.map(part => (layout: Layout): Layout => ({ generated: replaced(layout.generated, part, i => mirror.generated[i]!),
     points: replaced(layout.points, part, i => mirror.points[i]!) })), ...turnableGroups(adjacency, movable).map(turnOver)];
+  // Changes can lead to the same coordinates (a straight group turned over): copies must not use up the tries.
+  const distinct = <T extends Layout>(all: readonly T[]) => all.filter((layout, k) => all.findIndex(other =>
+    [...movable].every(i => distance(other.points[i]!, layout.points[i]!) < 0.01)) === k);
   // Every change is tried on top of the nearest combinations so far. Keeping 14 leaves room for the two below.
+  // With many parts and groups the search is not complete: a nearer combination may be missed.
   let layouts = [ranked(own)];
   for (const change of changes) {
-    layouts = layouts.flatMap(layout => [layout, ranked(change(layout))]).sort((a, b) => a.moves - b.moves).slice(0, 14);
+    layouts = distinct(layouts.flatMap(layout => [layout, ranked(change(layout))]).sort((a, b) => a.moves - b.moves)).slice(0, 14);
   }
   // At most 16 tries. The engine's own layout and its plain mirror image are always among them, last if not earlier,
   // so nothing is refused that the engine's plain answer could have solved.
-  const sameAtoms = (a: Layout, b: Layout) => [...movable].every(i => a.points[i] === b.points[i]);
-  const tries = [...layouts, own, mirror].filter((layout, k, all) => all.findIndex(other => sameAtoms(other, layout)) === k);
   let firstRefusal: unknown;
-  for (const { generated, points } of tries) {
+  for (const { generated, points } of distinct([...layouts, own, mirror])) {
     try {
       return finishSelectionCleanup(molecule, movable, adjacency, edges, generated, [...points], assertIdentity, ideal);
     } catch (error) {
@@ -129,6 +132,14 @@ type Point = { x: number; y: number };
 type Layout = { generated: readonly Point[]; points: readonly Point[] };
 /** Re-laid atoms that hang on the rest of the molecule at one joint, by the bonds from it to `roots`. */
 type Group = { joint: number; roots: readonly number[]; atoms: readonly number[] };
+
+/** What each atom looks like on the page: its label, charge, isotope and marks, and the orders of its bonds. */
+function atomLooks({ atoms, bonds }: MoleculeObject): string[] {
+  const orders = new Map(atoms.map(atom => [atom.id, [] as string[]]));
+  for (const { fromAtomId, toAtomId, order } of bonds) for (const id of [fromAtomId, toAtomId]) orders.get(id)!.push(order);
+  return atoms.map(atom => JSON.stringify([atom.element, atom.formalCharge, atom.isotope, atom.markCharge, atom.markRadicals, atom.labelVisible,
+    atom.labelLiteral, atom.labelAsGroup, atom.schemeAbbreviation, atom.hydrogenCount, orders.get(atom.id)!.sort()]));
+}
 
 /** The atoms reachable from each other through the bonds that `joins` accepts. */
 function connectedSets(adjacency: readonly (readonly number[])[], joins: (a: number, b: number) => boolean): number[][] {

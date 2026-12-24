@@ -66,10 +66,13 @@ the engine's ideal layout. Affected angles at ordinary fixed centres must match 
 selected fragments sharing a fixed centre use a common orientation. The engine may answer with a
 mirror image of the drawing, and two fixed atoms accept both, so the side is chosen by distance: each
 part takes the engine's layout or its mirror image, each ring or group that hangs on one bond (or at a
-spiro atom) may turn over there, and the combination that moves the re-laid atoms least from their
-drawn places wins, with the engine's own layout kept unless another is clearly nearer. Every check runs
-on the chosen layout, and at most 16 layouts are tried before the first refusal is reported. Each
-separate molecule in the object must also keep its own identity. Incompatible fixed attachments
+spiro atom) may turn over there, and the combination nearest to the drawing that passes every check
+wins, with the engine's own layout kept unless another is clearly nearer. One atom may take the place of
+another only if the two look the same (label, charge, isotope, marks, and bond orders). The search is
+bounded: only the nearest combinations are carried along, equal layouts count once, and at most 16
+are tried before the first refusal is reported, so with many parts a nearer one may be missed. Every
+stereocenter, allene and double bond must keep the hand or the E/Z it had, each on its own, and each
+separate molecule in the object must keep its identity. Incompatible fixed attachments
 are refused. Rotated partial edits retain the stored rotation frame so fixed atoms also retain their
 exact rendered positions. Atom-anchored electron marks move by their atom's offset. Isolated selected atoms are
 deliberately left unchanged. Empty/full selections retain the caller's existing command behaviour.

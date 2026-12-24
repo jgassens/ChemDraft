@@ -1189,9 +1189,171 @@ describe("constrained 2D cleanup chooses the layout's handedness", () => {
       }
     });
   });
+
+  describe("tells atoms apart that only look alike by element", () => {
+    const inBox = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const pasted = async (smiles: string, degrees = 0, flip = false) => drawn(smiles, degrees, flip, undefined,
+      pastedStructureDepictionFromMolfile(await generateSmiles2DMolfile(smiles))).molecule;
+    /** The same picture within 1 px. The plain ring turned over in place is the same picture, so atoms are matched by
+     * look (label, charge, isotope, marks, bond orders) and place, never by number. */
+    function expectSamePicture(after: MoleculeObject, straight: MoleculeObject) {
+      const looks = (molecule: MoleculeObject) => molecule.atoms.map(({ id, x, y, ...atom }) => ({ x, y, look: JSON.stringify([atom,
+        molecule.bonds.filter(bond => [bond.fromAtomId, bond.toAtomId].includes(id)).map(bond => bond.order).sort()]) }));
+      const [now, before] = [looks(after), looks(straight)];
+      for (const [some, others] of [[now, before], [before, now]] as const) for (const { x, y, look } of some) {
+        expect(Math.min(...others.filter(other => other.look === look).map(other => Math.hypot(other.x - x, other.y - y))), look).toBeLessThan(1);
+      }
+    }
+
+    describe.each([
+      { label: "the C=O and the OH of an acid", smiles: "CCC1CCCC(C(=O)O)CCC1" },
+      { label: "the two oxygens of a carboxylate", smiles: "CCC1CCCC(C(=O)[O-])CCC1" },
+      { label: "a labeled methyl group and a plain one", smiles: "CCC1CCCC(C([13CH3])C)CCC1" },
+      { label: "the CH2 and the CH3 of an isopropenyl group", smiles: "CCC1CCCC(C(=C)C)CCC1" }
+    ])("$label", ({ smiles }) => {
+      it("as pasted, picked with the selection box", async () => {
+        const molecule = await pasted(smiles), selection = boxSelection(molecule, { x: 297, y: 210 }, { x: 375, y: 290 });
+        expect(unselected(molecule, selection)).toEqual([0, 1, 2]);
+        for (const relayoutEngines of [engines, mirroredEngines]) {
+          const after = cleanUpMoleculeSelection2d(molecule, selection, relayoutEngines);
+          expectSamePicture(after, molecule);
+          expect(identity(after)).toEqual(identity(molecule));
+        }
+      });
+      it.each(orientations)("at $degrees degrees (flipped: $flip)", async ({ degrees, flip }) => {
+        const molecule = await pasted(smiles, degrees, flip);
+        for (const relayoutEngines of [engines, mirroredEngines]) {
+          expectSamePicture(cleanUpMoleculeSelection2d(molecule, selected(molecule, inBox), relayoutEngines), molecule);
+        }
+      });
+    });
+
+    it.each<{ label: string; change: Partial<MoleculeObject["atoms"][number]> }>([
+      { label: "a charge", change: { formalCharge: -1 } },
+      { label: "a radical mark", change: { markRadicals: 1 } },
+      { label: "a shown label", change: { labelVisible: true } },
+      { label: "a typed label", change: { labelLiteral: true } }
+    ])("two methyl groups, one of them with $label", async ({ change }) => {
+      // Drawn as the molecule with the labeled methyl group above, whose two methyl groups the engine lays out the other way around.
+      const molecule = await pasted("CCC1CCCC(C([13CH3])C)CCC1"), { isotope: _isotope, ...plain } = molecule.atoms[8]!;
+      molecule.atoms[8] = { ...plain, ...change };
+      for (const relayoutEngines of [engines, mirroredEngines]) {
+        expectSamePicture(cleanUpMoleculeSelection2d(molecule, selected(molecule, inBox), relayoutEngines), molecule);
+      }
+    });
+  });
+
+  describe("keeps each center of a symmetric molecule, not only the molecule as a whole", () => {
+    /** The hand of each allene, read from its half of the molecule alone. */
+    const alleneHands = (molecule: MoleculeObject) => [0, 4].map(from => {
+      const atoms = molecule.atoms.slice(from, from + 5), ids = new Set(atoms.map(atom => atom.id));
+      return stereoPerceptionMolfile({ ...molecule, atoms, bonds: molecule.bonds.filter(bond => ids.has(bond.fromAtomId) && ids.has(bond.toAtomId)) });
+    });
+    /** Two allenes of opposite hand on one carbon, bent the wrong way for the engine: bonds of 22 px at the given screen angles. */
+    function bentAllenes(degrees = 0, flip = false) {
+      const { molecule } = fixture("CC=C=CCC=C=CC"), side = flip ? -1 : 1;
+      const places = [{ x: 230, y: 250 }];
+      for (const angle of [0, 60, 60, 120, 180, 120, 120, 60]) {
+        const { x, y } = places[places.length - 1]!, t = (side * angle + degrees) * Math.PI / 180;
+        places.push({ x: x + 22 * Math.cos(t), y: y + 22 * Math.sin(t) });
+      }
+      molecule.atoms = molecule.atoms.map((atom, i) => ({ ...atom, ...places[i]! }));
+      const wedged = (from: number, to: number, bondStyle: "wedge" | "hashed") => {
+        const ends = [molecule.atoms[from]!.id, molecule.atoms[to]!.id];
+        molecule.bonds = molecule.bonds.map(bond => ends.includes(bond.fromAtomId) && ends.includes(bond.toAtomId)
+          ? { ...bond, fromAtomId: ends[0]!, toAtomId: ends[1]!, display: { ...bond.display, bondStyle } } : bond);
+      };
+      wedged(1, 0, "wedge");
+      wedged(7, 8, "hashed");
+      return molecule;
+    }
+    function expectHandsKept(molecule: MoleculeObject, selection: CleanupMoleculeSelection) {
+      const drawnHands = alleneHands(molecule);
+      for (const relayoutEngines of [engines, mirroredEngines]) {
+        const after = cleanUpMoleculeSelection2d(molecule, selection, relayoutEngines);
+        expect(after).not.toBe(molecule);
+        alleneHands(after).forEach((hand, k) => assertConstrainedLayoutIdentity(drawnHands[k]!, hand));
+        expect(identity(after)).toEqual(identity(molecule));
+      }
+    }
+
+    it("with two allenes of opposite hand, picked with the selection box", () => {
+      const molecule = bentAllenes(), selection = boxSelection(molecule, { x: 210, y: 264 }, { x: 284, y: 372 });
+      expect(unselected(molecule, selection)).toEqual([0]);
+      expectHandsKept(molecule, selection);
+    });
+    it.each(orientations)("with two allenes of opposite hand, at $degrees degrees (flipped: $flip)", ({ degrees, flip }) => {
+      const molecule = bentAllenes(degrees, flip);
+      expectHandsKept(molecule, selected(molecule, [1, 2, 3, 4, 5, 6, 7, 8]));
+    });
+
+    it.each(orientations)("with a meso acid whose second center was pulled by a whole bond, at $degrees degrees (flipped: $flip)", ({ degrees, flip }) => {
+      // After the pull the screen shows both centers reversed, and the molecule as a whole reads the same.
+      const smiles = "OC(=O)[C@H](O)[C@H](O)C(=O)O", straight = drawn(smiles, degrees, flip).molecule, molecule = structuredClone(straight);
+      const [center, before] = [straight.atoms[5]!, straight.atoms[3]!], along = { x: center.x - before.x, y: center.y - before.y };
+      const across = flip ? -0.56 : 0.56;
+      molecule.atoms[5] = { ...center, x: center.x - 0.83 * along.x - across * along.y, y: center.y - 0.83 * along.y + across * along.x };
+      expect(identity(molecule).smiles).toBe(identity(straight).smiles);
+      expect(identity(molecule).stereo).not.toEqual(identity(straight).stereo);
+      for (const relayoutEngines of [engines, mirroredEngines]) {
+        const after = cleanUpMoleculeSelection2d(molecule, selected(molecule, [3, 4, 5, 6, 7, 8, 9]), relayoutEngines);
+        expect(identity(after)).toEqual(identity(molecule));
+      }
+    });
+  });
+
+  // A straight molecule (a nitrile) turned over is the same layout again.
+  describe.each([
+    { smiles: "C[C@H](F)Cl.C[C@H](O)C(=O)O.CC#N.CC#N", from: { x: 180, y: 150 }, to: { x: 376, y: 350 } },
+    { smiles: "C[C@H](F)Cl.C[C@H](O)C(=O)O.CC#N.CC#N.CC#N", from: { x: 180, y: 150 }, to: { x: 386, y: 350 } }
+  ])("does not use up its tries on copies of one layout of $smiles", ({ smiles, from, to }) => {
+    const pasted = async (degrees = 0, flip = false) => drawn(smiles, degrees, flip, undefined,
+      pastedStructureDepictionFromMolfile(await generateSmiles2DMolfile(smiles))).molecule;
+
+    it("as pasted, picked with the selection box", async () => {
+      const molecule = await pasted();
+      molecule.atoms[1] = { ...molecule.atoms[1]!, x: molecule.atoms[1]!.x + 20, y: molecule.atoms[1]!.y - 3 };
+      const selection = boxSelection(molecule, from, to);
+      expect(unselected(molecule, selection)).toEqual([15]);
+      const after = cleanUpMoleculeSelection2d(molecule, selection, engines);
+      expectContract(molecule, after, selection);
+    });
+    it.each(orientations)("at $degrees degrees (flipped: $flip)", async ({ degrees, flip }) => {
+      const molecule = await pasted(degrees, flip), t = degrees * Math.PI / 180, dy = flip ? 3 : -3;
+      molecule.atoms[1] = { ...molecule.atoms[1]!, x: molecule.atoms[1]!.x + 20 * Math.cos(t) - dy * Math.sin(t),
+        y: molecule.atoms[1]!.y + 20 * Math.sin(t) + dy * Math.cos(t) };
+      const selection = selected(molecule, molecule.atoms.flatMap((_, i) => i === 15 ? [] : [i]));
+      expectContract(molecule, cleanUpMoleculeSelection2d(molecule, selection, engines), selection);
+    });
+  });
+
+  describe.each([
+    { label: "inside one of two molecules", ends: [[0, 7]] },
+    { label: "between two molecules", ends: [[7, 9]] },
+    { label: "inside one and to the other", ends: [[0, 7], [7, 9]] }
+  ])("keeps the boxed ring on its side with a hydrogen bond $label", ({ ends }) => {
+    it.each(["first", "in the middle", "last"].flatMap(place => orientations.map(orientation => ({ ...orientation, place }))))(
+      "listed $place, at $degrees degrees (flipped: $flip)", ({ degrees, flip, place }) => {
+        // A pyridine with a hydroxyethyl chain (atoms 0 to 8), and a water molecule (atom 9).
+        const draw = (pushed?: number) => {
+          const { molecule } = drawn("OCCc1cccnc1.O", degrees, flip, pushed), at = { first: 0, "in the middle": 4, last: molecule.bonds.length }[place]!;
+          expect(molecule.atoms[7]!.element).toBe("N");
+          return { ...molecule, bonds: [...molecule.bonds.slice(0, at), ...ends.map(([from, to], k) => ({ id: `hydrogen-${k}`,
+            fromAtomId: molecule.atoms[from!]!.id, toAtomId: molecule.atoms[to!]!.id, order: "hydrogen" as const })), ...molecule.bonds.slice(at)] };
+        };
+        const molecule = draw(5), straight = draw(), selection = boxAround(molecule, [3, 4, 5, 6, 7, 8]);
+        expect(unselected(molecule, selection)).toContain(1);
+        for (const relayoutEngines of [engines, mirroredEngines]) {
+          const after = cleanUpMoleculeSelection2d(molecule, selection, relayoutEngines);
+          expectBackInPlace(after, straight);
+          expect(after.bonds).toEqual(molecule.bonds);
+          expect(identity(after)).toEqual(identity(molecule));
+        }
+      });
+  });
 });
 
-describe("constrained 2D cleanup tries the engine's own image first", () => {
+describe("constrained 2D cleanup tries several layouts of the engine's answer", () => {
   /** Turn the drawing about its centre, then drag one atom by (dx, dy). */
   function dragged(smiles: string, degrees: number, atom: number, dx: number, dy: number) {
     const { document, molecule } = fixture(smiles);
@@ -1238,8 +1400,8 @@ describe("constrained 2D cleanup tries the engine's own image first", () => {
     const assertIdentity = vi.fn(() => { throw new Error(`Clean Up Selection refused: check ${++calls}.`); });
     expect(() => cleanUpMoleculeSelections2d(document, [{ objectId: molecule.id, ...selected(molecule, [0, 1, 2, 3, 4, 5, 6, 7]) }],
       { ...engines, assertIdentity })).toThrow("Clean Up Selection refused: check 1.");
-    // The engine's image was refused first; reflections were tried after it (some of the
-    // three other combinations of the two components' images stop at a geometry check).
+    // The layout nearest the drawing was refused first; others were tried after it (some of the
+    // combinations of the two components' images stop at a geometry check).
     expect(assertIdentity.mock.calls.length).toBeGreaterThan(1);
     expect(document).toEqual(before);
   });

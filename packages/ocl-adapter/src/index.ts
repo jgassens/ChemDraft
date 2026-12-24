@@ -764,10 +764,36 @@ export function relayoutMolfile2D(molfile: string, options: { fixedAtomIndices?:
   return depiction;
 }
 
+/** The handedness at every atom (centers and allene middles) and every bond (E/Z and axes), by place in the
+ * molfile. The parities count neighbors by atom number, so only drawings of the same atoms in the same order can
+ * be compared. A relative parity (cis or trans across a ring) says nothing on its own: the ring turned over is the
+ * same compound with every such parity reversed. So only its presence is listed; the canonical code covers the rest.
+ * A double bond in a ring of up to seven atoms has no E/Z, but the engine may report a parity for a distorted one. */
+function stereoByPosition({ molecule, originalToEngineAtom, engineToOriginalAtom }: InputOrderedOclMolecule): string {
+  molecule.ensureHelperArrays(OCL.Molecule.cHelperParities);
+  const atoms = originalToEngineAtom.map((atom) => {
+    const parity = molecule.getAtomParity(atom);
+    return parity !== OCL.Molecule.cAtomParityUnknown && molecule.isAtomParityPseudo(atom) ? "relative" : parity;
+  });
+  const bonds: string[] = [];
+  for (let bond = 0; bond < molecule.getAllBonds(); bond++) {
+    const parity = molecule.getBondParity(bond);
+    if (parity === OCL.Molecule.cBondParityNone || molecule.isSmallRingBond(bond)) continue;
+    const ends = numericAtomPairKey(engineToOriginalAtom[molecule.getBondAtom(0, bond)]!, engineToOriginalAtom[molecule.getBondAtom(1, bond)]!);
+    bonds.push(`${ends} ${parity !== OCL.Molecule.cBondParityUnknown && molecule.isBondParityPseudo(bond) ? "relative" : parity}`);
+  }
+  return JSON.stringify([atoms, bonds.sort()]);
+}
+
 /** Read the actual final coordinates/wedges, including E/Z, isotopes, charges and radicals.
- * Used after fitting a constrained layout back onto fixed native atoms. */
-export function assertConstrainedLayoutIdentity(before: string, after: string): void {
-  if (parseMolfileWithInputOrder(before).molecule.getIDCode() !== parseMolfileWithInputOrder(after).molecule.getIDCode()) {
+ * Used after fitting a constrained layout back onto fixed native atoms.
+ * The canonical code speaks for the molecule as a whole: in a symmetric one, two reversed centers cancel out (R,S
+ * reads the same as S,R). A caller whose two molfiles hold the same atoms in the same order asks for `everyCenter`
+ * to compare each of them too. Others (the commit check, which pairs atoms by id and spells out labels) do not. */
+export function assertConstrainedLayoutIdentity(before: string, after: string, options: { everyCenter?: boolean } = {}): void {
+  const [drawn, laidOut] = [before, after].map(parseMolfileWithInputOrder) as [InputOrderedOclMolecule, InputOrderedOclMolecule];
+  if (drawn.molecule.getIDCode() !== laidOut.molecule.getIDCode() ||
+      (options.everyCenter && stereoByPosition(drawn) !== stereoByPosition(laidOut))) {
     throw new Error("Clean Up Selection refused: the constrained layout would change stereochemistry. The drawing was kept unchanged.");
   }
 }
