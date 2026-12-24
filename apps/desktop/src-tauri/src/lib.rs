@@ -3530,14 +3530,14 @@ fn restore_utility_labels<R: Runtime>(
     result
 }
 
-/// Linux, main thread, once a restore pass has shown its windows (bottom to top): raise them one
-/// after another in that order, so the stack ends as UtilitySuspension recorded it. Where a window
-/// manager puts a window it maps again is its own choice (KWin puts one it did not activate under
-/// all the windows of the active application), and Tao maps asynchronously, so the order of the
-/// shows alone cannot be relied on. `raise_after_queued_show` runs after the maps, in the order
-/// queued, and skips a window hidden meanwhile. A restack request only: no window is activated or
-/// focused, none moves, and native Wayland, which has no restack, ignores it (the order of the
-/// shows is all it has).
+/// Linux, main thread, once a restore pass has shown its windows (bottom to top), or a plugin panel
+/// asked for during the prompt has been built: raise them one after another in that order, so the
+/// stack ends as UtilitySuspension recorded it. Where a window manager puts a window it maps again
+/// is its own choice (KWin puts one it did not activate under all the windows of the active
+/// application), and Tao maps asynchronously, so the order of the shows alone cannot be relied on.
+/// `raise_after_queued_show` runs after the maps, in the order queued, and skips a window hidden
+/// meanwhile. A restack request only: no window is activated or focused, none moves, and native
+/// Wayland, which has no restack, ignores it (the order of the shows is all it has).
 #[cfg(target_os = "linux")]
 fn restack_restored_utilities<R: Runtime>(app: &tauri::AppHandle<R>, bottom_to_top: Vec<String>) {
     for label in bottom_to_top {
@@ -6559,7 +6559,27 @@ fn build_or_show_plugin_panel<R: Runtime>(
     let target = window.clone();
     run_on_main_thread_blocking(&window, move || {
         if restoring {
-            restore_utility_in_document_group(&target)
+            // Linux: a panel asked for during a native prompt is built only after the restore pass
+            // has restacked the windows it showed, and a reveal asked for during a prompt joins at
+            // the top of the stack. Raise it as the pass raised them (queued later, so it ends
+            // above them). The suspension stays active until the last such panel is built, so the
+            // raise checks for a quit only; a prompt begun meanwhile hides the window, and the
+            // raise skips a window that is not shown.
+            #[cfg(target_os = "linux")]
+            {
+                let restored = restore_utility_in_document_group(&target);
+                if restored.is_ok() {
+                    restack_restored_utilities(
+                        target.app_handle(),
+                        vec![target.label().to_string()],
+                    );
+                }
+                restored
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                restore_utility_in_document_group(&target)
+            }
         } else {
             reveal_plugin_panel(&target)
         }
@@ -12877,6 +12897,14 @@ fn ensure_toolset_window<R: Runtime>(
         utility_window::set_visible(&window, true)?;
         // X11: the first map is judged like a re-show, and starts the creation pin's clock.
         correct_pinned_palette_after_map(&window, "creation");
+        // Where a window manager puts a window it maps is its own choice: KWin puts one it did not
+        // activate under all the windows of the active application. A toolbar opened for the first
+        // time therefore landed behind one raised since (the restack after a native prompt,
+        // restack_restored_utilities). Raise it as a reopened one is above: once mapped, with no
+        // activation, no focus and no move, and not while the floating windows are suspended or
+        // the app quits (raise_shown_window checks both when the raise runs). Several toolbars
+        // opened one after another stack in the order opened.
+        raise_shown_window(&window, RaiseMode::AboveSiblings);
         if palette_frame_log_enabled() {
             let webview: &tauri::Webview<R> = window.as_ref();
             palette_scale_log(

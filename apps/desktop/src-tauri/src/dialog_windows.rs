@@ -3012,7 +3012,16 @@ fn bring_to_front_on_main<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     explicit: bool,
 ) -> Result<(), String> {
-    if dialog_reveal_suspended(explicit) || !window.is_visible().unwrap_or(false) {
+    if dialog_reveal_suspended(explicit) {
+        return Ok(());
+    }
+    // Linux: Tao queues a show, so a dialog shown a moment ago still reads as hidden here, and its
+    // first reveal never reached the raise below. That left a dialog the window manager did not
+    // activate (the automatic tour opens with no user action to carry) under any toolbar raised
+    // since. The queued raise checks that the window is shown once Tao has mapped it, and skips
+    // one that is not. macOS and Windows show at once and keep this check.
+    #[cfg(not(target_os = "linux"))]
+    if !window.is_visible().unwrap_or(false) {
         return Ok(());
     }
     #[cfg(target_os = "macos")]
@@ -3046,12 +3055,14 @@ pub(crate) enum RaiseMode {
     /// Windows: HWND_TOP, the top of the non-topmost band. For windows that appear in direct
     /// response to the pointer on a ChemDraft palette (popovers, the tooltip, the file warnings
     /// window), which must not stay clipped behind another application's window that sits above
-    /// the no-activate palettes. Linux keeps those windows' own raises: nothing here.
+    /// the no-activate palettes. Linux keeps those windows' own raises: nothing here (the file
+    /// warnings window has none there, so it also asks for `AboveSiblings`).
     Top,
     /// Directly above the highest visible sibling (Windows), or a restack once mapped (Linux).
-    /// For reshown panels and dialogs (Validate, Molecular Inspector, plugin panels, dialogs) and
-    /// palettes reopened from View > Toolbars, so the document group keeps its place among other
-    /// applications' windows.
+    /// For panels and dialogs (Validate, Molecular Inspector, plugin panels, dialogs) when they are
+    /// shown, and palettes when they are built or reopened from View > Toolbars, so the document
+    /// group keeps its place among other applications' windows (and, on Linux, a window shown for
+    /// the first time is not left under a toolbar raised since).
     AboveSiblings,
 }
 
@@ -3082,7 +3093,8 @@ pub(crate) fn raise_shown_window<R: Runtime>(window: &tauri::WebviewWindow<R>, m
 ///   window itself does not move.
 /// - Linux, [`RaiseMode::AboveSiblings`] only: a restack request (gdk_window_raise) once Tao has
 ///   mapped the window, never gtk_window_present, so the document keeps focus; nothing on native
-///   Wayland. [`RaiseMode::Top`] windows keep their own X11 raises.
+///   Wayland, and nothing while the floating windows are suspended or the app quits.
+///   [`RaiseMode::Top`] windows keep their own X11 raises.
 /// - macOS: not compiled. Every reveal orders its window front itself, with orderFront (never
 ///   makeKey or app activation) within the window's level.
 ///
@@ -11529,8 +11541,9 @@ mod owned_raise_tests {
         ));
         assert!(!dialog.contains("SetWindowPos"));
         assert_eq!(source.matches("SetWindowPos(\n").count(), 1);
-        // Linux restacks only reshown panels, dialogs and reopened palettes, once Tao has mapped
-        // the window, and never while a native prompt holds the floating windows.
+        // Linux restacks the windows it shows again and the ones it shows for the first time
+        // (panels, dialogs, palettes, the file warnings window), once Tao has mapped the window,
+        // and never while a native prompt holds the floating windows or the app quits.
         let linux = raise
             .find("#[cfg(target_os = \"linux\")]\n    if mode == RaiseMode::AboveSiblings {")
             .unwrap();
@@ -11670,15 +11683,192 @@ mod owned_raise_tests {
                 < show.find("bring_to_front_on_main(window, true)").unwrap()
         );
 
-        // The file warnings window: HWND_TOP, like the popovers it is opened beside.
+        // The file warnings window: HWND_TOP, like the popovers it is opened beside. Top does
+        // nothing on Linux, so Linux alone also gets the sibling raise (see
+        // every_window_shown_for_the_first_time_on_linux_ends_above_a_raised_toolbar).
         let warnings = include_str!("file_warnings_window.rs");
         assert!(warnings.contains("super::raise_shown_window(window, super::RaiseMode::Top);"));
-        assert!(!warnings.contains("RaiseMode::AboveSiblings"));
+        assert!(warnings.contains(
+            "#[cfg(target_os = \"linux\")]\n        super::raise_shown_window(window, super::RaiseMode::AboveSiblings);"
+        ));
+        assert_eq!(
+            code_only(warnings)
+                .matches("RaiseMode::AboveSiblings")
+                .count(),
+            1
+        );
 
         // Restoring after a native prompt keeps the recorded sibling order: no raise there.
         let restore = body(lib, "fn restore_utility_window<R: Runtime>(");
         assert!(!restore.contains("raise_among_owned_windows"));
         assert!(!restore.contains("raise_shown_window"));
+    }
+
+    /// Linux: where a window manager puts a window it maps is its own choice, and KWin puts one it
+    /// did not activate under all the windows of the active application. The restack after a native
+    /// prompt raises the windows it shows again, so every window shown for the first time has to
+    /// raise itself above them too, or it lands under a raised toolbar (the Linux package check:
+    /// Drawn Structure Settings opened for the first time behind the Art toolbar). The Linux code is
+    /// not compiled on other hosts, so the wiring is checked as text.
+    ///
+    /// Each kind of window shown for the first time on Linux, and how it gets on top:
+    ///
+    /// - Toolbar, built by `ensure_toolset_window`: `raise_shown_window(AboveSiblings)` after its
+    ///   show and map correction, resizable inspectors included (this change).
+    /// - Plugin panel, built by `build_or_show_plugin_panel` and revealed by `reveal_plugin_panel`:
+    ///   the same sibling raise after its show.
+    /// - Plugin panel asked for during a native prompt, built after it: queued after the restore
+    ///   pass's own raises, so it ends above them (this change).
+    /// - Hosted dialog and Preferences, `show_on_main`: the sibling raise in
+    ///   `bring_to_front_on_main`, which no longer stops at Tao's still-queued show (this change),
+    ///   and the keyboard request when the window manager activates the dialog.
+    /// - Flyout, `show_toolset_popover_window`: transient for its palette, raised right after its
+    ///   synchronous show (`utility_window::raise`).
+    /// - Tooltip, `show_toolset_tooltip_window`: transient for its palette, raised once mapped
+    ///   (`raise_after_queued_show`).
+    /// - File warnings window, `configure`: the sibling raise on Linux, where `RaiseMode::Top` does
+    ///   nothing (this change).
+    /// - The "ChemDraft on Linux" notice is a native message box, not one of these windows: the
+    ///   floating windows are hidden while it is up (`nativeMessageBox` suspends them), so none can
+    ///   cover it, and the restack puts them back after it.
+    #[test]
+    fn every_window_shown_for_the_first_time_on_linux_ends_above_a_raised_toolbar() {
+        let lib = include_str!("lib.rs");
+        let dialogs = include_str!("dialog_windows.rs");
+        let warnings = include_str!("file_warnings_window.rs");
+
+        // Toolbar. After the build, in the Linux block that shows it: the raise follows the show and
+        // the map correction, is not conditional (a resizable inspector is raised too), and never
+        // activates, focuses or moves the window.
+        let ensure = body(lib, "fn ensure_toolset_window<");
+        let created = &ensure[ensure.find("builder.build()").unwrap()..];
+        let linux = created
+            .find("#[cfg(target_os = \"linux\")]\n    {\n        utility_window::set_visible(&window, true)?;")
+            .unwrap();
+        let block = &created[linux..];
+        let block = &block[..block.find("#[cfg(windows)]").unwrap()];
+        let shown = block
+            .find("utility_window::set_visible(&window, true)?;")
+            .unwrap();
+        let corrected = block
+            .find("correct_pinned_palette_after_map(&window, \"creation\");")
+            .unwrap();
+        let raise = "raise_shown_window(&window, RaiseMode::AboveSiblings);";
+        let raised = block.find(raise).unwrap();
+        assert!(shown < corrected && corrected < raised);
+        assert!(!code_only(&block[corrected..raised]).contains('{'));
+        assert!(!code_only(&block[corrected..raised]).contains("if "));
+        for forbidden in [
+            "present",
+            "set_focus",
+            "request_user_attention",
+            "set_position",
+            "set_size",
+        ] {
+            assert!(
+                !calls(&code_only(&block[shown..raised + raise.len()]), forbidden),
+                "{forbidden}"
+            );
+        }
+        // The one raise after the build, in the Linux block only: macOS and Windows build their
+        // palettes as before.
+        assert_eq!(created.matches("raise_shown_window(").count(), 1);
+        assert!(!created[..linux].contains("raise_shown_window("));
+        assert!(!created[linux + block.len()..].contains("raise_shown_window("));
+        // Nothing happens while the floating windows are suspended or the app quits: the raise is
+        // the shared one (see the first test), whose condition covers both.
+        assert!(lib.contains(
+            "fn utility_windows_suspended() -> bool {\n    quit_in_progress()\n        || UTILITY_SUSPENSION"
+        ));
+        // Opens are serialized by the creation lock, so toolbars opened one after another queue
+        // their raises in the order opened.
+        let open = body(lib, "async fn open_toolset_window(");
+        assert!(
+            open.find("let _creation = lock_window_creation()?;")
+                .unwrap()
+                < open.find("if utility_windows_suspended() {").unwrap()
+        );
+        assert!(
+            open.find("if utility_windows_suspended() {").unwrap()
+                < open
+                    .find("ensure_toolset_window(&app, &toolset_id, window.as_ref())?;")
+                    .unwrap()
+        );
+
+        // Plugin panel: built then revealed with the sibling raise after the show. A panel asked
+        // for during a native prompt is restacked after the restore pass's own raises.
+        let build = body(lib, "fn build_or_show_plugin_panel<R: Runtime>(");
+        let first = &build[build.find("let window = builder.build()").unwrap()..];
+        assert!(first.contains("} else {\n            reveal_plugin_panel(&target)\n        }"));
+        let restored = first
+            .find("let restored = restore_utility_in_document_group(&target);")
+            .unwrap();
+        let restacked = first.find("restack_restored_utilities(").unwrap();
+        let other_side = first.find("#[cfg(not(target_os = \"linux\"))]\n            {\n                restore_utility_in_document_group(&target)\n            }").unwrap();
+        assert!(restored < restacked && restacked < other_side);
+        assert!(first[..restored]
+            .trim_end()
+            .ends_with("#[cfg(target_os = \"linux\")]\n            {"));
+        assert!(first[restored..restacked].contains("if restored.is_ok() {"));
+        let restack = body(lib, "fn restack_restored_utilities<R: Runtime>(");
+        assert!(restack
+            .contains("utility_window::raise_after_queued_show(&window, || !quit_in_progress())"));
+
+        // Hosted dialog and Preferences: the sibling raise does not stop at a show Tao has not yet
+        // carried out. Only the suspension and quit gate precedes it on Linux; macOS and Windows
+        // keep the visibility gate.
+        let show = body(dialogs, "fn show_on_main<R: Runtime>(");
+        assert!(
+            show.find("window.show()").unwrap()
+                < show.find("bring_to_front_on_main(window, true)").unwrap()
+        );
+        let front = body(dialogs, "fn bring_to_front_on_main<R: Runtime>(");
+        assert!(front.contains(
+            "    if dialog_reveal_suspended(explicit) {\n        return Ok(());\n    }\n"
+        ));
+        assert!(front.contains(
+            "    #[cfg(not(target_os = \"linux\"))]\n    if !window.is_visible().unwrap_or(false) {\n        return Ok(());\n    }\n"
+        ));
+        assert_eq!(code_only(front).matches("is_visible()").count(), 1);
+        assert!(
+            front.find("if !window.is_visible()").unwrap()
+                < front
+                    .find("raise_shown_window(window, RaiseMode::AboveSiblings);")
+                    .unwrap()
+        );
+        let reveal = body(
+            dialogs,
+            "fn dialog_reveal_suspended(explicit: bool) -> bool {",
+        );
+        assert!(reveal.contains("super::quit_in_progress()"));
+
+        // Flyout and tooltip keep their own raises: transient for the palette, raised after the
+        // show.
+        let popover = body(lib, "fn show_toolset_popover_window(");
+        assert!(
+            popover.contains("#[cfg(target_os = \"linux\")]\n    utility_window::raise(&window)?;")
+        );
+        let tooltip = body(lib, "fn show_toolset_tooltip_window(");
+        assert!(tooltip.contains("utility_window::raise_after_queued_show(&window, current)"));
+
+        // File warnings window: after its show, the sibling raise on Linux alone, with no focus.
+        let from = warnings
+            .find("#[cfg(not(target_os = \"macos\"))]\nfn configure<R: Runtime>(")
+            .unwrap();
+        let configure = body(&warnings[from..], "fn configure<R: Runtime>(");
+        let shown = configure
+            .find("super::utility_window::set_visible(window, true)?;")
+            .unwrap();
+        let top = configure
+            .find("super::raise_shown_window(window, super::RaiseMode::Top);")
+            .unwrap();
+        let sibling = configure
+            .find("#[cfg(target_os = \"linux\")]\n        super::raise_shown_window(window, super::RaiseMode::AboveSiblings);")
+            .unwrap();
+        assert!(shown < top && top < sibling);
+        for forbidden in ["present", "set_focus", "request_user_attention"] {
+            assert!(!calls(&code_only(configure), forbidden), "{forbidden}");
+        }
     }
 }
 

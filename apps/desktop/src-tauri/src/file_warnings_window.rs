@@ -267,6 +267,14 @@ fn configure<R: Runtime>(window: &tauri::WebviewWindow<R>, reveal: bool) -> Resu
         // raise is logged, never a failed open.
         super::utility_window::set_visible(window, true)?;
         super::raise_shown_window(window, super::RaiseMode::Top);
+        // Linux: Top does nothing there. The window is a transient of the document only, and KWin
+        // maps one it did not activate under all the windows of the active application, which
+        // here are the palettes it is meant to lie above (and a toolbar raised since). Raise it
+        // once mapped, as a reshown panel is: no activation, no focus (a focus request, when asked
+        // for, follows in file_warnings_ready), no move, and not while the floating windows are
+        // suspended or the app quits.
+        #[cfg(target_os = "linux")]
+        super::raise_shown_window(window, super::RaiseMode::AboveSiblings);
     }
     Ok(())
 }

@@ -15,6 +15,15 @@
 //!
 //! The parts that decide are plain functions, tested on every host. Only the X11 calls are
 //! Linux-only.
+//!
+//! Which windows Linux raises, all by one restack request after the window is mapped (never an
+//! activation, a focus request or a move): the windows a restore pass shows again, in the recorded
+//! order (`restack_restored_utilities`); a plugin panel asked for during the prompt, once it is
+//! built after the pass; and the windows shown for the first time or reopened: toolbars
+//! (`ensure_toolset_window`), plugin panels, hosted dialogs, Preferences and the file warnings
+//! window (`raise_shown_window`), and flyouts and the tooltip (their own raises). A window the
+//! window manager maps without activating is put under the windows of the active application, so
+//! without these a window shown for the first time would land under a toolbar raised by the pass.
 
 use std::collections::HashSet;
 
@@ -574,5 +583,119 @@ mod tests {
         ] {
             assert!(!restack.contains(forbidden), "{forbidden}");
         }
+        // It checks for a quit only: the suspension is still active while a panel asked for during
+        // the prompt is built and restacked, so a check for it would skip that panel.
+        assert!(restack.contains("raise_after_queued_show(&window, || !quit_in_progress())"));
+    }
+
+    /// The text of the function in `source` whose signature starts with `signature`, up to its
+    /// closing brace.
+    fn function<'a>(source: &'a str, signature: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing {signature}"));
+        &source[start..start + source[start..].find("\n}\n").unwrap()]
+    }
+
+    #[test]
+    fn a_toolbar_opened_for_the_first_time_is_raised_like_a_reopened_one() {
+        // The Linux code is not compiled on other hosts, so its wiring is checked as text.
+        let lib = include_str!("lib.rs");
+        let ensure = function(lib, "fn ensure_toolset_window<");
+        let (reopen, built) = ensure.split_at(ensure.find("builder.build()").unwrap());
+
+        // A reopened palette is raised through the shared sibling raise, after its show.
+        assert!(reopen.contains("raise_shown_window(&target, RaiseMode::AboveSiblings)"));
+
+        // A new one goes through the same call, in the Linux block that shows it, after the show
+        // and the map correction. It is the only raise in the creation, so macOS and Windows build
+        // their palettes as before.
+        let shown = built
+            .find("utility_window::set_visible(&window, true)?;")
+            .unwrap();
+        let corrected = built
+            .find("correct_pinned_palette_after_map(&window, \"creation\");")
+            .unwrap();
+        let raised = built
+            .find("raise_shown_window(&window, RaiseMode::AboveSiblings);")
+            .unwrap();
+        assert!(shown < corrected && corrected < raised);
+        assert_eq!(built.matches("raise_shown_window(").count(), 1);
+        let gate = built[..raised].rfind("#[cfg(").unwrap();
+        assert!(built[gate..].starts_with("#[cfg(target_os = \"linux\")]\n    {\n"));
+
+        // What the shared raise does: a restack request queued after Tao's show, skipped while the
+        // floating windows are suspended or the app quits, and only a restack request.
+        let dialogs = include_str!("dialog_windows.rs");
+        let raise = function(
+            dialogs,
+            "pub(crate) fn raise_among_owned_windows<R: Runtime>(",
+        );
+        assert!(raise.contains(
+            "#[cfg(target_os = \"linux\")]\n    if mode == RaiseMode::AboveSiblings {\n        super::utility_window::raise_after_queued_show(window, || {\n            !super::utility_windows_suspended()\n        })?;\n    }"
+        ));
+        assert!(lib.contains(
+            "fn utility_windows_suspended() -> bool {\n    quit_in_progress()\n        || UTILITY_SUSPENSION"
+        ));
+        let utility = include_str!("utility_window.rs");
+        let restack = function(utility, "pub(super) fn raise<R: Runtime>(");
+        assert!(restack.contains("surface.raise();"));
+        for forbidden in [
+            "present",
+            "set_focus",
+            "set_accept_focus",
+            "set_position",
+            "move_",
+            "activate",
+        ] {
+            assert!(!restack.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_panel_asked_for_during_a_prompt_is_raised_after_the_pass_that_raised_the_others() {
+        // The model. A panel asked for during the prompt joins the recorded order at the top, but it
+        // has no window until the worker builds it after the pass, so the pass cannot raise it.
+        let mut state = UtilitySuspension::default();
+        state.begin(
+            [(MAIN.to_string(), true, false, false)],
+            Some(labels(&[MAIN])),
+        );
+        state.defer_show(PANEL.to_string());
+        let pass = state.release(false).unwrap();
+        assert_eq!(pass, labels(&[MAIN, PANEL]));
+        state.start_restore();
+        state.restored(MAIN);
+        assert_eq!(state.restack_after(&pass), labels(&[MAIN]));
+        // Once built it is restored, and the order has it above Main: it is raised after the pass.
+        state.restored(PANEL);
+        assert_eq!(state.restack_after(&pass), labels(&[MAIN, PANEL]));
+
+        // The wiring: the pass restores the existing windows first, then the panels are built, and
+        // each is raised right after its build, Linux only.
+        let lib = include_str!("lib.rs");
+        let suspend = function(lib, "async fn suspend_toolset_windows(");
+        assert!(
+            suspend
+                .find("let restored = restore_suspended_utility_windows(&app);")
+                .unwrap()
+                < suspend
+                    .find("restore_deferred_plugin_panels(&restore_app)")
+                    .unwrap()
+        );
+        let build = function(lib, "fn build_or_show_plugin_panel<R: Runtime>(");
+        let restored = build
+            .find("let restored = restore_utility_in_document_group(&target);")
+            .unwrap();
+        let queued = build.find("restack_restored_utilities(").unwrap();
+        assert!(restored < queued);
+        assert!(build[restored..queued].contains("if restored.is_ok() {"));
+        assert!(build[..restored]
+            .trim_end()
+            .ends_with("#[cfg(target_os = \"linux\")]\n            {"));
+        // The other systems restore it as before.
+        assert!(build.contains(
+            "#[cfg(not(target_os = \"linux\"))]\n            {\n                restore_utility_in_document_group(&target)\n            }"
+        ));
     }
 }

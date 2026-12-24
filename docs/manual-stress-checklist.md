@@ -2891,7 +2891,16 @@ closing the window saves the session as before and the relaunch restores it.
 - Put the molecule against each edge of the drawing area, with rulers on and off, then scroll and
   zoom: both boxes stay completely inside the visible area, are never under a ruler, and keep the
   caret where it was. Repeat in the browser build: same placement, no window changes.
-- Windows: no taskbar entry appears or flickers when the windows hide and return. Linux: on X11 the
-  windows return in the same places (the stacking order may differ, a separate known issue); on
-  Wayland the windows always hide while a box is open, because their places cannot be read.
-  macOS: the windows return in front of the document and the box keeps the keyboard throughout.
+- Windows: no taskbar entry appears or flickers when the windows hide and return. Linux: on X11
+  (XWayland included) the windows return in the same places and in the same stacking order they had,
+  so a toolbar that lay on another one is still on it; on Wayland the windows always hide while a box
+  is open, because their places cannot be read. macOS: the windows return in front of the document
+  and the box keeps the keyboard throughout.
+- Linux, X11 (XWayland included; check KDE Plasma in particular): a toolbar opened for the first time
+  appears in front of the others, even right after a native prompt (the first-launch notice, a file
+  chooser) has brought the other toolbars back. Open one you have never opened (View > Toolbars >
+  Drawn Structure Settings) with the Art toolbar over the place it opens: it is the one on top, the
+  keyboard stays where it was, and nothing moves. A Preferences, a dialog, a plugin panel or the
+  file warnings window opened for the first time is in front of the toolbars too. With several
+  toolbars saved as open, start the app twice: they stack the same way both times, the one opened
+  last in front.
