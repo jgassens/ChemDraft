@@ -23,6 +23,8 @@ export interface PaletteCommitHoldOptions {
 }
 
 export interface PaletteCommitHold {
+  /** A primary press or a value still waiting for its release. */
+  isHolding: () => boolean;
   /** A palette value arrived: it is applied now, waits for the press to end, or is dropped. */
   commit: (commit: PaletteCommit) => void;
   /** A click in the tab strip leaves the document in front: its unconfirmed values are thrown away. */
@@ -99,6 +101,7 @@ export function createPaletteCommitHold(options: PaletteCommitHoldOptions): Pale
   };
 
   return {
+    isHolding: () => !!press || waiting.length > 0,
     commit: (received) => {
       const commit = { ...received, documentKey: received.documentKey ?? options.activeDocumentKey() };
       const reason = dropReason(commit.documentKey);

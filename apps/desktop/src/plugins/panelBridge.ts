@@ -1,5 +1,6 @@
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { PluginManifest, PluginPanelReport, RecognitionProposalReview } from "@chemdraft/plugin-api";
+import { endTransformEntriesBeforeWindowOpens } from "../transformEntryHold";
 import { isDesktopRuntime } from "../window-manager";
 import { listenTauriEvent } from "../window-manager/tauriEvents";
 import type { PluginPanelActionRequest } from "./pluginPanelActionTypes";
@@ -286,6 +287,9 @@ export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Pr
     return;
   }
 
+  // A number box open in the page ends first, and the floating windows it hid are back: a panel
+  // opened under that suspension would be held back with them and stay invisible.
+  await endTransformEntriesBeforeWindowOpens();
   const { invoke } = await import("@tauri-apps/api/core");
   // Rust uses `request.panelId` in both the native window label and its query string. Pass a
   // reversible, label-safe composite id so two plugins may legally contribute the same panel id

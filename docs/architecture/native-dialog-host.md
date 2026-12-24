@@ -721,3 +721,87 @@ Plugin Manager displays app locations and a separate consent row for file handof
 approved pipeline. Each operation can be revoked independently. A conflicting app group has one
 entry covering all its operations. Revoking that entry removes the whole group. Worker replies carry
 path-free results.
+
+## Number boxes stay in the page (rotate and stretch)
+
+Owner rule, 2026-12-23: the typed-angle box (`RotationInputPopover`: Rotate molecule, the rotate
+handle, the X/Y tilt handle) and the stretch box (`ObjectResizeInputPopover`: a double-click on a
+resize handle) are drawn in the page, not in a native window of their own. An earlier design with a
+native window for the box was dropped: moving the typing into a second window lost keys and pastes.
+This is a deliberate exception to "dialogs float" (AGENTS.md section 12). The typing, paste, Enter,
+Escape and Undo are unchanged. When the document lacks focus and native toolbars are in use, Rotate
+molecule gives the focused toolbar up to 250 ms to commit its number before opening the box and
+requesting the keyboard if the app is active.
+
+The floating windows are native windows above the document window, so one can lie over a box. While
+a box is open and a floating window covers it, the floating windows hide (the utility suspension in
+`utility_suspension.rs`, the same counter file panels, message boxes and in-page modal dialogs use)
+and come back when the box closes:
+
+- **Covered?** `transformEntryHold.ts` asks `document_canvas_occlusion` with `includeToolbars: true`
+  when a box opens, and again when its place on the screen changes while nothing is hidden yet
+  (a scroll, a zoom, the document window moved or resized, a preview moving the object). The reading
+  lists every visible window the suspension would hide, in the same desktop units as insert
+  placement, and also the document's client size (`clientSize`, from `inner_size`). Where the page
+  is in the client area, and how many native units a CSS pixel takes there, are not read from the
+  window: `measurePage` in `window-manager/canvasOcclusion.ts` measures them, one pure function for
+  every system. The scale is the client width over `window.innerWidth`; the page's top is the client
+  origin plus the client height minus `innerHeight` of CSS pixels (the page is attached to the bottom
+  and spans the full width), which is the menu bar's height on Linux, where GTK draws the menu bar
+  inside the client area, and 0 elsewhere. The window scale is not trusted either: GTK says 1 at
+  KDE's 150% while WebKitGTK draws 1.5 pixels per CSS pixel, and Windows Text size does the same to
+  WebView2. A client size or viewport that is missing, a ratio outside 0.5 to 8, or a menu height
+  below 0 (by more than one CSS pixel) or above a quarter of the client counts as covered.
+  `viewport-engine` then turns each window into the box's client space. Insert placement does not
+  pass the flag, does not use `clientSize` and keeps its numbers exactly, and keeps ignoring
+  toolbars, because an insert may go under one.
+  Native Wayland gives no window positions, so `positionsKnown` is false there (also while a
+  suspension is running, or when a shown window could not be read): covered. A failed reading is
+  covered too, as is any position that cannot be read. A window **close to the box hides too**: one
+  that comes within `COVER_MARGIN_CSS_PX` (32 CSS pixels, one menu-bar height, at the page's own
+  scale; boxes only, never inserts) of the box on any side counts as covering it. Hiding once too
+  often costs nothing; hiding once too rarely leaves the owner's bug. A toolbar the person drags
+  over an open box is left alone.
+- **One hold.** One acquisition per entry (an entry is the box's start document, so typed text is
+  not a new entry), never one per keystroke or per React StrictMode effect run. Once hidden, the
+  windows stay hidden until the entry ends. A box that opens in the same commit as another ends
+  (a replaced entry, StrictMode's second mount) rides along with the hold already there, so the
+  windows never flash. A reading waits for a release that is in flight.
+- **Every way out.** The hold is released when the box unmounts, which is every way an entry ends
+  (Enter, Escape, a click on the page, another command, Undo, a new selection, a tool change, a tab
+  switch, closing or replacing the document), and on `pagehide`. A release waits for an acquisition
+  that answers late and is skipped for one that was refused. A toolbar closed before stays closed.
+- **Opening a window ends the box first.** A window opened while the hold is active would be held
+  back with the others and stay invisible, so everything that opens one calls
+  `endTransformEntriesBeforeWindowOpens()` first: it runs the ender the document window registered
+  (the typed value kept as one Undo step, as a click on the page keeps it), whether or not anything
+  is hidden, and waits for the windows to be back. The places: `nativeDialogTransport.open`
+  (every hosted dialog), `openPluginPanelWindow` (every plugin panel), the Preferences commands
+  (`commands/bindings/view.ts`), `toggleToolset` in `MainWindow.tsx` (a toolbar shown from the
+  menu, or closed while the windows are hidden: Rust ignores a toolbar close while a suspension
+  runs), Customize Toolbars and turning on Customize Main Toolbar (`view.customizeToolbars`,
+  `view.customizeMainToolbar` in `MainWindow.tsx`: the dialog changes which toolbar windows show,
+  and customize mode needs the Main toolbar showing, which a hidden one is not; turning customize
+  mode off needs nothing; when Main has to be opened first, the effect that leaves customize mode
+  while Main is not visible waits for that open), and the native warnings list (the
+  `view.toggleOpenWarnings` command in `view.ts`: Rust dismisses a window that opens during the
+  hiding; only the toggle that opens the native list ends the box, not the one that closes it and
+  not the in-page list of the browser build). A toolbar closed with nothing hidden, an in-page
+  palette, and every other menu command that opens no window and does not end the entry itself leave
+  the box alone.
+  `transformEntryWindowOpeners.test.ts` guards the list.
+- **Placement.** `placeEntryBox` keeps the box completely inside the visible drawing area (the canvas
+  without its scrollbars and rulers): its normal place first, then the other side of the object, then
+  moved in as far as needed (`placeBoxAgainstObject` in `popoverPlacement.ts`). It follows scrolling
+  and zooming from a frame loop that only changes two style variables: the box is never remounted and
+  neither focus nor the caret moves. The browser build places the same way and makes no native call.
+  The status row (`.status-row`, drawn over the bottom of the canvas, up to three lines) is kept
+  clear too: if the place the box would take lies over a part of the row that holds text (not the
+  empty space between the parts), that part's top edge is the bottom of the area and the box goes to
+  the other side of the object or moves up; otherwise nothing changes. The text's places are part of
+  the box's signature, so the box moves when the status wraps or changes.
+- **Selecting the first number.** After placement, `useEntryFieldClaim` focuses the first field
+  with `preventScroll`, selects its text once per opening, and reclaims focus without selecting
+  after the person edited it. An input event counts as an edit even if the value stays the same.
+  If the person types or pastes a 4 over a selected 4, selecting again would let the next key
+  replace it.

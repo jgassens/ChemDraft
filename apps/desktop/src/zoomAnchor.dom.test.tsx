@@ -153,8 +153,14 @@ describe("page translate after zooms, resizes and session restore", () => {
       canvas.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
     });
   }
-  const command = (commandId: string) =>
-    act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })); });
+  /** Four chained frames: the repaint pass after a center zoom (tabScrollRestore.ts) has then written the scroll back. */
+  const zoomRepaintDone = () => act(async () => {
+    for (let frame = 0; frame < 4; frame += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  });
+  const command = async (commandId: string) => {
+    await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })); });
+    await zoomRepaintDone();
+  };
 
   function sessionWith(view: object) {
     const document = createPhase4Document("Zoomed");
