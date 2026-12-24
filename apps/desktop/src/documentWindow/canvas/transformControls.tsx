@@ -2,7 +2,7 @@ import { isEditableTarget } from "../../editableTarget";
 import { useTransformEntryBox } from "./transformEntryBox";
 import {
   type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent,
-  useLayoutEffect, useRef
+  type RefObject, useLayoutEffect, useRef
 } from "react";
 import type {
   ObjectResizeCorner, ObjectResizeInputState, ObjectResizeReadoutState, ObjectRotateReadoutState, ProjectedPlaneTiltReadoutState,
@@ -166,6 +166,48 @@ export function ObjectResizeHandles({
   );
 }
 
+/** No opening has claimed its first field yet. */
+const NOT_OPENED = Symbol("not opened");
+
+/**
+ * Each opening of a number box (a new `entryKey`, the entry's start document) takes focus into its
+ * first field with the text selected, so typing replaces it. Both boxes use this; without it a
+ * field that only has autoFocus puts the caret behind the old value (typing 150 into "100" gives
+ * 100150). A native context menu closing, or the handle's own press, can move focus back to the
+ * canvas or the handle just after the entry mounts; reclaim it then, but never from the box's other
+ * field or from another text field the user moved to.
+ *
+ * The text is selected once per opening. After that the caret is the person's: typing, the linked
+ * second value, the Home button, a preview or a scroll never select or move it, and the second run
+ * of the effect under React StrictMode does not select again. A reclaim after the text was edited
+ * puts focus back without selecting.
+ */
+function useEntryFieldClaim(formRef: RefObject<HTMLFormElement | null>, entryKey: unknown): void {
+  const opened = useRef<unknown>(NOT_OPENED);
+  useLayoutEffect(() => {
+    const form = formRef.current;
+    const firstField = () => form?.querySelector<HTMLInputElement>("input") ?? null;
+    const openingValue = firstField()?.value;
+    const claim = (opening: boolean) => {
+      const field = firstField();
+      if (!form || !field) return;
+      const active = form.ownerDocument.activeElement;
+      if (active && form.contains(active)) {
+        if (opening && active === field) field.select();
+        return;
+      }
+      if (active && active !== form.ownerDocument.body && isEditableTarget(active)) return;
+      field.focus({ preventScroll: true });
+      if (opening || field.value === openingValue) field.select();
+    };
+    // StrictMode runs this effect twice for one mount; the opening claim belongs to the first run.
+    if (opened.current !== entryKey) claim(true);
+    opened.current = entryKey;
+    const timers = [0, 16, 80, 250].map(delay => window.setTimeout(() => claim(false), delay));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [formRef, entryKey]);
+}
+
 export function RotationInputPopover({
   input,
   onKeep,
@@ -183,28 +225,7 @@ export function RotationInputPopover({
   // The box is drawn in the page: kept inside the visible drawing area, and a floating window over
   // it hides until the entry ends. Neither touches the typing below.
   useTransformEntryBox(formRef, input.startDocument, "above");
-  // Each opening (a new start document) takes focus into its first field with the angle selected,
-  // so typing replaces it. A native context menu closing, or the rotate handle's own press, can
-  // move focus back to the canvas or the handle just after the entry mounts; reclaim it then, but
-  // never from another text field the user moved to.
-  useLayoutEffect(() => {
-    const claim = (opening: boolean) => {
-      const form = formRef.current;
-      const field = form?.querySelector<HTMLInputElement>("input");
-      if (!form || !field) return;
-      const active = form.ownerDocument.activeElement;
-      if (active && form.contains(active)) {
-        if (opening && active === field) field.select();
-        return;
-      }
-      if (active && active !== form.ownerDocument.body && isEditableTarget(active)) return;
-      field.focus({ preventScroll: true });
-      field.select();
-    };
-    claim(true);
-    const timers = [0, 16, 80, 250].map(delay => window.setTimeout(() => claim(false), delay));
-    return () => timers.forEach(timer => window.clearTimeout(timer));
-  }, [input.startDocument]);
+  useEntryFieldClaim(formRef, input.startDocument);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -325,6 +346,7 @@ export function ObjectResizeInputPopover({
   const formRef = useRef<HTMLFormElement>(null);
   // As for the rotation box: placed inside the visible drawing area, and floating windows over it hide.
   useTransformEntryBox(formRef, input.startDocument, "below");
+  useEntryFieldClaim(formRef, input.startDocument);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     event.stopPropagation();
