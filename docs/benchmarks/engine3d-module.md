@@ -122,32 +122,71 @@ transport: open, pull, release, flatten).
 
 Protocol 3 opens a session on a 3D seed without moving it (`keepSeed`) and optimizes it one chunk at a
 time (`optimizeStep`). `packages/engine3d-api/README.md` gives the contract. No golden covers either;
-the tests are `packages/avogadro3d-adapter/src/avogadro3d.keepSeed.real.test.ts` and the smoke above.
+the tests are `avogadro3d.keepSeed.real.test.ts` and `avogadro3d.pull.real.test.ts` in
+`packages/avogadro3d-adapter/src`, and the smoke above.
 
 ### Hard pulls with every hydrogen
 
 Every atom pulled 4 Å over 6 frames and released, from RDKit seeds, in both drag modes: outward, and
-along the 26 directions of a cube (every 2nd pull for ibuprofen, every 8th for testosterone). "Before" is
-an ordinary session, "after" one that keeps its seed. Native build of the session source, Intel Mac.
-The 412 outward pulls had no refused settle and no fault either way. The sweep:
+along the 26 directions of a cube (every 2nd pull for ibuprofen, every 8th for testosterone, every 24th
+for the sterol and the peptide, every 400th for cyclosporin). "Before" is an ordinary session, "after" one
+that keeps its seed. Native build of the session source, Intel Mac. The sweep:
 
-| Molecule | Pulls | Settles refused | Stereocenter inverted | Double bond flipped | Bond off > 10% | Hydrogen within 1.5 Å |
+| Molecule (atoms) | Pulls | Settles refused | Stereocenter inverted | Double bond flipped | Bond off > 10% | Hydrogen within 1.5 Å |
 | --- | --- | --- | --- | --- | --- | --- |
-| ethanol | 468 | 0 → 0 | – | – | 0 → 0 | 3 → 0 |
-| ethylamine | 520 | 0 → 0 | – | – | 0 → 0 | 8 → 0 |
-| isopropanol | 624 | 0 → 2 | – | – | 0 → 0 | 12 → 0 |
-| butane | 728 | 0 → 1 | – | – | 0 → 0 | 7 → 0 |
-| cyclohexane | 936 | 0 → 1 | – | – | 0 → 0 | 10 → 0 |
-| L-alanine | 676 | 0 → 0 | 24 → 0 | – | 2 → 0 | 7 → 0 |
-| (E)-2-butene | 624 | 0 → 0 | – | 8 → 0 | 0 → 0 | 0 → 0 |
-| (Z)-2-butene | 624 | 0 → 2 | – | 16 → 0 | 1 → 0 | 1 → 0 |
-| glucose | 1248 | 0 → 6 | 128 → 0 | – | 0 → 0 | 0 → 0 |
-| ibuprofen | 858 | 0 → 2 | 6 → 0 | – | 0 → 0 | 5 → 0 |
-| testosterone | 320 | 0 → 3 | 17 → 0 | – | 0 → 0 | 0 → 0 |
+| ethanol (9) | 468 | 0 → 0 | – | – | 0 → 0 | 3 → 0 |
+| ethylamine (10) | 520 | 0 → 0 | – | – | 0 → 0 | 8 → 0 |
+| isopropanol (12) | 624 | 0 → 2 | – | – | 0 → 0 | 12 → 0 |
+| butane (14) | 728 | 0 → 0 | – | – | 0 → 0 | 7 → 0 |
+| cyclohexane (18) | 936 | 0 → 0 | – | – | 0 → 0 | 10 → 0 |
+| L-alanine (13) | 676 | 0 → 0 | 24 → 0 | – | 2 → 0 | 7 → 0 |
+| (E)-2-butene (12) | 624 | 0 → 0 | – | 8 → 0 | 0 → 0 | 0 → 0 |
+| (Z)-2-butene (12) | 624 | 0 → 2 | – | 16 → 0 | 1 → 0 | 1 → 0 |
+| glucose (24) | 1248 | 0 → 4 | 128 → 0 | – | 0 → 0 | 0 → 0 |
+| ibuprofen (33) | 858 | 0 → 6 | 6 → 0 | – | 0 → 0 | 5 → 0 |
+| testosterone (49) | 320 | 0 → 3 | 17 → 0 | – | 0 → 0 | 0 → 0 |
+| peptide (72) | 156 | 0 → 0 | 8 → 0 | – | 0 → 0 | 0 → 0 |
+| sterol (74) | 162 | 0 → 3 | 6 → 0 | – | 0 → 0 | 4 → 0 |
+| cyclosporin (196) | 26 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
 
-A refused settle goes back to the shape before the pull. The price of the held stereo is in the drag:
-where a pull would break it, the atom stops following the pointer. That held back 5288 of the 45756
-sweep frames (glucose 2461 of 7488), against 295 refused before, and 126 of the 2472 outward frames.
+Outward, the 412 pulls of the first eleven molecules had no refused settle and no fault either way. The
+684 of the last three had no refused settle; they inverted a stereocenter in 8 → 0 pulls and left a
+hydrogen within 1.5 Å in 1 → 0, but a bond off by more than 10% in 0 → 5 (peptide 1, cyclosporin 4).
+
+A refused settle goes back to the shape before the pull. The price of the held stereo is in the drag: where
+following the pointer would break it, the atom stays behind. Frames that ended behind the pointer for any
+reason but the length of the pull (`heldBy` other than `reach`), and those of them in which nothing moved
+(`guarded`):
+
+| Pulls | Frames | Behind the pointer | Nothing moved |
+| --- | --- | --- | --- |
+| Sweep, first eleven molecules | 45756 | 6753 | 1936 |
+| of these glucose | 7488 | 3308 | 785 |
+| Sweep, last three | 2064 | 451 | 100 |
+| Outward, first eleven | 2472 | 154 | 23 |
+| Outward, last three | 4104 | 603 | 143 |
+
+An ordinary session refused 295 of the 45756 frames.
+
+### Time per drag frame
+
+Milliseconds per `updateDrag` of a kept seed: 12 atoms (every atom of ethanol), 4 directions, both drag
+modes, 4 Å in 6 frames and 6 more with the pointer at rest, each frame's best of 3 runs (2 for
+cyclosporin). Native build, Intel Mac, on a busy machine:
+
+| Molecule (atoms) | Mean | Median | 95th percentile | Longest |
+| --- | --- | --- | --- | --- |
+| ethanol (9) | 0.07 | 0.07 | 0.08 | 0.14 |
+| L-alanine (13) | 0.18 | 0.12 | 0.30 | 0.42 |
+| glucose (24) | 0.43 | 0.54 | 0.63 | 0.90 |
+| ibuprofen (33) | 0.29 | 0.27 | 0.32 | 1.39 |
+| testosterone (49) | 0.90 | 0.51 | 1.75 | 3.28 |
+| peptide (72) | 1.04 | 0.66 | 2.32 | 7.78 |
+| sterol (74) | 1.33 | 0.76 | 2.76 | 7.03 |
+| cyclosporin (196) | 4.43 | 2.49 | 12.35 | 30.68 |
+
+The slow frames are those held back for stereo: in one run of the same pulls they took 2.8 ms on average
+for the sterol, against 0.9 ms with the atom at the pointer, and 9.0 against 2.6 ms for cyclosporin.
 
 ### Chunk size
 
@@ -156,15 +195,25 @@ request's best of 3 runs, native build, Intel Mac, on a busy machine:
 
 | Iterations per request | Requests | Median (ms) | 95th percentile (ms) | Longest (ms) |
 | --- | --- | --- | --- | --- |
-| 5 | 1464 | 2.96 | 4.11 | 11.20 |
-| 10 | 355 | 5.66 | 8.38 | 12.26 |
-| 15 | 406 | 7.75 | 8.55 | 10.21 |
-| 20 | 312 | 8.54 | 10.07 | 11.32 |
-| 30 | 203 | 11.66 | 13.89 | 15.08 |
+| 5 | 1464 | 3.14 | 3.94 | 7.64 |
+| 10 | 355 | 5.74 | 8.32 | 12.37 |
+| 15 | 406 | 8.84 | 12.12 | 20.13 |
+| 20 | 312 | 10.94 | 13.69 | 17.79 |
+| 30 | 203 | 15.76 | 17.76 | 21.12 |
 
 **10 is the recommended size, and the default.** The module takes about 1.2 to 1.5 times as long as the
 native build for the same settle, so 10 iterations of a 196-atom molecule should take 7 to 9 ms there; the
-module's own times are not measured yet. Molecules of up to 49 atoms take about 1 ms natively.
+module's own times are not measured yet. Smaller molecules, 10 iterations per request, best of 5 runs (3 for
+the peptide and the sterol):
+
+| Molecule (atoms) | Requests | Median (ms) | 95th percentile (ms) | Longest (ms) |
+| --- | --- | --- | --- | --- |
+| ethanol (9) | 19 | 0.10 | 0.15 | 0.15 |
+| glucose (24) | 34 | 0.34 | 0.41 | 0.42 |
+| ibuprofen (33) | 37 | 0.58 | 0.65 | 0.75 |
+| testosterone (49) | 38 | 1.00 | 1.11 | 1.12 |
+| peptide (72) | 150 | 1.34 | 1.52 | 2.00 |
+| sterol (74) | 83 | 1.59 | 1.89 | 2.87 |
 
 ## The bench
 
