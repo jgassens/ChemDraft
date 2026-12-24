@@ -1737,12 +1737,16 @@ struct HeldElement {
   // The element that says the same about a planar metal's ligands, held instead of this one; -1 for none.
   int instead;
   const char* refusal;
+  // A double bond of a ring too small for it to be trans. A pull may carry a ligand of it through the wrong
+  // side, so only the shape it ends on is judged.
+  bool inSmallRing = false;
 };
 
 // The signs read from a reference shape. It goes with a shape: a shape that is put back brings its own.
 struct Holds {
   struct State {
     std::vector<signed char> signs;  // a row's sign, 0 when it is not held; empty when the element is not
+    std::vector<double> values;      // an arrangement's rows as the reference shape has them
     bool clear = false;              // every row has been past its limit
   };
   std::vector<State> elements;
@@ -1759,6 +1763,13 @@ constexpr double kHeldOppositeLimit = 0.2;
 constexpr double kHeldLeastEvidence = 0.02;
 // The least an arrangement's row must measure in the reference shape for its sign to mean something.
 constexpr double kHeldArrangementEvidence = 0.5;
+// A row of two opposite pairs measures at least kHeldSquareEvidence, and must have kHeldSquareShare of that
+// in a shape that is to be kept. A ligand that has swung from 180 to 90 degrees off its opposite, where UFF is
+// as content, leaves half.
+constexpr double kHeldSquareEvidence = 1.7;
+constexpr double kHeldSquareShare = 0.65;
+// The largest ring in which a double bond can't be trans.
+constexpr std::size_t kSmallRingAtoms = 7;
 // A ligand whose direction is closer than this sine to the axis has no side.
 constexpr double kHeldMinLigandSine = 0.1;
 
@@ -1843,14 +1854,35 @@ public:
     for (std::size_t index = 0; index < table_.size() && index < holds.elements.size(); ++index) {
       const HeldElement& element = table_[index];
       const Holds::State& state = holds.elements[index];
-      if (state.signs.empty()) {
-        continue;
-      }
-      if (!(state.clear ? keepsRows(element, state, shape) : heldMean(element, state, shape) > 0.0)) {
+      if (!state.signs.empty() && !element.inSmallRing && !keepsElement(element, state, shape)) {
         return element.refusal;
       }
     }
     return "";
+  }
+
+  // Why the shape a pull or an optimization ends on can't be kept, though each step to it could: it leaves a
+  // double bond of a small ring twisted, a ligand no longer opposite the one it was, or a hydrogen on another
+  // atom.
+  std::string unfit(
+      const Holds& holds,
+      const std::vector<Coordinate>& seed,
+      const std::vector<Coordinate>& before,
+      const std::vector<Coordinate>& after) const {
+    for (std::size_t index = 0; index < table_.size() && index < holds.elements.size(); ++index) {
+      const HeldElement& element = table_[index];
+      const Holds::State& state = holds.elements[index];
+      if (!state.signs.empty() && element.inSmallRing && !keepsElement(element, state, after)) {
+        return element.refusal;
+      }
+      for (std::size_t row = 0; row < state.values.size(); ++row) {
+        if (element.rows[row].measure == Measure::Opposite && std::fabs(state.values[row]) >= kHeldSquareEvidence &&
+            !(measure(element.rows[row], after) / state.values[row] >= kHeldSquareShare)) {
+          return element.refusal;
+        }
+      }
+    }
+    return contactBreak(seed, before, after);
   }
 
   // The elements that are not held, as JSON.
@@ -1889,6 +1921,30 @@ public:
     return restraints;
   }
 
+  // True when some hydrogen lies on an atom it is not bonded to, wherever the seed had it.
+  bool hasHydrogenOnAtom(const std::vector<Coordinate>& shape) const {
+    bool found = false;
+    forEachHydrogenPair([&](std::size_t first, std::size_t second) {
+      found = !(coordinateDistance(shape[first], shape[second]) >= kOverlapAngstroms);
+      return !found;
+    });
+    return found;
+  }
+
+private:
+  struct Ligand {
+    std::size_t atom;
+    int order;
+    bool aromatic;
+  };
+
+  // kJ/(mol*rad^2), from the 1/2 V (1 - cos 2x) of a double bond in UFF, V = 163 kJ/mol.
+  static constexpr double kCumuleneStiffness = 163.0;
+  // Two hydrogens on one carbon are about 1.8 A apart, and those of water 1.5 A.
+  static constexpr double kContactFloorAngstroms = 1.5;
+  static constexpr double kContactShare = 0.9;
+  static constexpr double kOverlapAngstroms = 1.0;
+
   // Why the settled shape leaves a hydrogen on an atom it is not bonded to, or an empty string. A pair must
   // stay kContactFloorAngstroms apart, or kContactShare of the larger distance it had in the seed and
   // before the pull or optimization when that is less; no pair is refused for moving apart.
@@ -1913,30 +1969,6 @@ public:
     });
     return found;
   }
-
-  // True when some hydrogen lies on an atom it is not bonded to, wherever the seed had it.
-  bool hasHydrogenOnAtom(const std::vector<Coordinate>& shape) const {
-    bool found = false;
-    forEachHydrogenPair([&](std::size_t first, std::size_t second) {
-      found = !(coordinateDistance(shape[first], shape[second]) >= kOverlapAngstroms);
-      return !found;
-    });
-    return found;
-  }
-
-private:
-  struct Ligand {
-    std::size_t atom;
-    int order;
-    bool aromatic;
-  };
-
-  // kJ/(mol*rad^2), from the 1/2 V (1 - cos 2x) of a double bond in UFF, V = 163 kJ/mol.
-  static constexpr double kCumuleneStiffness = 163.0;
-  // Two hydrogens on one carbon are about 1.8 A apart, and those of water 1.5 A.
-  static constexpr double kContactFloorAngstroms = 1.5;
-  static constexpr double kContactShare = 0.9;
-  static constexpr double kOverlapAngstroms = 1.0;
 
   // Calls visit(first, second) for each two atoms that share no bond, one a hydrogen, until it returns false.
   template <class Visit>
@@ -1966,7 +1998,7 @@ private:
       const std::vector<HeldRow>& rows,
       bool sharesSign,
       const char* refusal) {
-    table_.push_back({kind, atoms, rows, sharesSign, -1, refusal});
+    table_.push_back({kind, atoms, rows, sharesSign, -1, refusal, false});
     return table_.size() - 1;
   }
 
@@ -2060,6 +2092,7 @@ private:
           true,
           even ? "Rejected UFF step because it would turn an axis toward its other hand."
                : "Rejected UFF step because it would twist a double bond toward its other side.");
+      table_[index].inSmallRing = count == 1 && isInSmallRing(atom, end);
       if (count > 1) {
         cumulenes_.push_back(index);
       }
@@ -2147,6 +2180,29 @@ private:
     const std::vector<int> reached = reachableExcludingBond(
         symbols_.size(), bonds_, static_cast<int>(to), static_cast<int>(from), static_cast<int>(to));
     return std::find(reached.begin(), reached.end(), static_cast<int>(from)) != reached.end();
+  }
+
+  bool isInSmallRing(std::size_t from, std::size_t to) const {
+    std::vector<std::size_t> shell = {from};
+    std::vector<bool> seen(symbols_.size(), false);
+    seen[from] = true;
+    for (std::size_t atoms = 2; atoms <= kSmallRingAtoms; ++atoms) {
+      std::vector<std::size_t> next;
+      for (const std::size_t atom : shell) {
+        for (const Ligand& ligand : ligands_[atom]) {
+          if (seen[ligand.atom] || (atom == from && ligand.atom == to)) {
+            continue;
+          }
+          if (ligand.atom == to) {
+            return true;
+          }
+          seen[ligand.atom] = true;
+          next.push_back(ligand.atom);
+        }
+      }
+      shell = next;
+    }
+    return false;
   }
 
   static bool isMetal(const std::string& symbol) {
@@ -2317,6 +2373,11 @@ private:
     return true;
   }
 
+  static bool keepsElement(
+      const HeldElement& element, const Holds::State& state, const std::vector<Coordinate>& shape) {
+    return state.clear ? keepsRows(element, state, shape) : heldMean(element, state, shape) > 0.0;
+  }
+
   static double heldMean(const HeldElement& element, const Holds::State& state, const std::vector<Coordinate>& shape) {
     double sum = 0.0;
     for (std::size_t row = 0; row < element.rows.size(); ++row) {
@@ -2372,6 +2433,7 @@ private:
       const bool held = std::fabs(value) >= kHeldArrangementEvidence && (row.measure == Measure::Opposite || handed);
       shown = shown || (held && row.measure == Measure::Opposite);
       read.signs.push_back(!held ? 0 : value > 0.0 ? 1 : -1);
+      read.values.push_back(value);
     }
     if (shown) {
       read.clear = true;
@@ -3273,10 +3335,10 @@ struct OptimizeRun {
   // The most the next step may run: a quarter of a step that was refused, and twice one that was kept.
   std::size_t stepLimit = kOptimizeStepMaxIterations;
   std::vector<Coordinate> start;
-  // On the way out of a flat or crowded shape a hydrogen may pass close to another atom. While it does, this
-  // is the last shape before it, which the run leaves if it ends there.
-  bool inContact = false;
-  KeptShape clear;
+  // On the way out of a flat or crowded shape a hydrogen may pass close to another atom. While `unfit` says
+  // so (HeldStereo::unfit), this is the last shape before it, which the run leaves if it ends there.
+  std::string unfit;
+  KeptShape lastFit;
 };
 
 // What an optimizeStep request answers. stopReason is empty while the run goes on.
@@ -3747,12 +3809,12 @@ private:
       emitCommit(
           out, id, session, coordinateRevision, graphSignature, bondSignature, atomIds, coordinates, forceField, seedUntouched);
     };
-    if (!pull.started && !optimizeRun.inContact) {
+    if (!pull.started && optimizeRun.unfit.empty()) {
       emit();
       return;
     }
-    // In the middle of a pull: what letting go here would leave. In a run with a hydrogen too close to
-    // another atom: what the run would leave. It is worked out on a force field of its own, and the pull or
+    // In the middle of a pull: what letting go here would leave. In an optimization at a shape it could not
+    // end on: the last one it could. It is worked out on a force field of its own, and the pull or
     // the run goes on from where it was.
     const KeptShape current = currentShape();
     const ForceFieldReport currentReport = forceField;
@@ -3762,7 +3824,7 @@ private:
     if (pull.started) {
       settleKeptPull(diagnostics);
     } else {
-      refuseShape(optimizeRun.clear, kHydrogenContactRefusal);
+      refuseShape(optimizeRun.lastFit, optimizeRun.unfit);
     }
     emit();
     std::swap(mechanics, ownMechanics);
@@ -4262,8 +4324,8 @@ private:
     settlePull(pull.atom, before.coordinates, diagnostics);
     std::string refused = stepRefusal();
     if (refused.empty()) {
-      refused = stereo.contactBreak(seedCoordinates, before.coordinates, coordinates);
-      // Two hydrogens the pull pressed together may part when every atom gives way.
+      refused = stereo.unfit(holds, seedCoordinates, before.coordinates, coordinates);
+      // Two hydrogens the pull pressed together may part, and a ligand swing back, when every atom gives way.
       if (!refused.empty() && mechanics.usesAvogadro()) {
         const PrePullShape prePull(before.coordinates, elements, bonds);
         forceField = optimizeMobileAtoms(
@@ -4271,7 +4333,7 @@ private:
             allAtomsMobile(coordinates.size()), 8, 12, &prePull);
         refused = stepRefusal();
         if (refused.empty()) {
-          refused = stereo.contactBreak(seedCoordinates, before.coordinates, coordinates);
+          refused = stereo.unfit(holds, seedCoordinates, before.coordinates, coordinates);
         }
       }
     }
@@ -4335,7 +4397,7 @@ private:
       optimizeRun = OptimizeRun{};
       optimizeRun.active = true;
       optimizeRun.start = coordinates;
-      optimizeRun.clear = before;
+      optimizeRun.lastFit = before;
       converged = !seedIsFlat && !hasAtomsInOnePlace(coordinates) && isAtRest(result.maxForce);
     }
 
@@ -4362,11 +4424,11 @@ private:
         }
         ++coordinateRevision;
         acceptShape(false);
-        optimizeRun.inContact = !stereo.contactBreak(seedCoordinates, optimizeRun.start, coordinates).empty();
-        if (!optimizeRun.inContact) {
-          optimizeRun.clear = currentShape();
+        optimizeRun.unfit = stereo.unfit(holds, seedCoordinates, optimizeRun.start, coordinates);
+        if (optimizeRun.unfit.empty()) {
+          optimizeRun.lastFit = currentShape();
         }
-        converged = !optimizeRun.inContact && isAtRest(result.maxForce);
+        converged = optimizeRun.unfit.empty() && isAtRest(result.maxForce);
       } else {
         const bool failed = forceField.status == "failed";
         refuseShape(before, refused);
@@ -4394,17 +4456,17 @@ private:
     if (refused.empty()) {
       forceField.status = result.stopReason.empty() ? "running" : converged ? "converged" : "not-converged";
     }
-    const bool inContact = optimizeRun.inContact;
-    const bool nothingMoved = !inContact && (result.stopReason == "refused" || result.stopReason == "failed");
+    const std::string unfit = optimizeRun.unfit;
+    const bool nothingMoved = unfit.empty() && (result.stopReason == "refused" || result.stopReason == "failed");
     if (!result.stopReason.empty()) {
       endOptimizeRun();
-      if (inContact) {
+      if (!unfit.empty()) {
         ++coordinateRevision;
-        reportCurrentShape("guarded", kHydrogenContactRefusal);
+        reportCurrentShape("guarded", unfit);
         result.stopReason = "refused";
         result.energy = forceField.energy;
         result.maxForce = std::numeric_limits<double>::quiet_NaN();
-        result.warning = kHydrogenContactRefusal;
+        result.warning = unfit;
         result.maxAtomMove = largestAtomMove(before.coordinates, coordinates);
       }
     }
@@ -4433,8 +4495,8 @@ private:
   // to move an atom ends the run first. Without a run there is nothing to drop.
   void endOptimizeRun() {
     if (optimizeRun.active) {
-      if (optimizeRun.inContact) {
-        putBack(optimizeRun.clear);
+      if (!optimizeRun.unfit.empty()) {
+        putBack(optimizeRun.lastFit);
       }
       if (!seedUntouched) {
         acceptShape(true);
