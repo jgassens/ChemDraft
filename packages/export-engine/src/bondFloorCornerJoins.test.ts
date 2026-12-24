@@ -471,11 +471,11 @@ function methylDiazonium(preset: ChemDraftStylePreset, degrees: number, share = 
 
 /** A six-membered aromatic ring, Kekulé, with nitrogen at each of `nitrogens` (`charged`: those carrying +1) and the
  * first at `degrees` round the ring: its doubles `rb1`, `rb3` and `rb5` (`rb5` from `r5` to `r0`). */
-function azine(preset: ChemDraftStylePreset, degrees: number, nitrogens: number[], charged: number[] = []): MoleculeObject {
+function azine(preset: ChemDraftStylePreset, degrees: number, nitrogens: number[], charged: number[] = [], style: Record<string, unknown> = {}): MoleculeObject {
   const elements = Array.from({ length: 6 }, (_, index) => nitrogens.includes(index) ? "N" : "C");
   const shape = ring("r", { x: 200, y: 200 }, degrees, preset.drawing.bondLengthPx, elements);
   return moleculeOf(preset, shape.atoms.map((entry, index) => charged.includes(index) ? { ...entry, formalCharge: 1 } : entry),
-    shape.bonds);
+    shape.bonds, style);
 }
 
 /** Methyl azide (`azide`) with its N=N bonds drawn crossed (stereo "either"). */
@@ -602,11 +602,20 @@ describe("(1b) the lines of one bond stay a pair, and a ring's inner line within
     // (r28). Ink holds an inner line inside its usual place only where a ring double's margins gave way to its floor
     // all the way to the least gap from the ink (`atFloor` below); at r27's lower floor (3 pt or 20%) pyridazine's may
     // never do so, so its held-by-ink check applies only where the sweep reaches that; the floor, gap, inset and pairing
-    // checks run at every turn regardless. The charged rows must still reach it, so their check never turns itself off.
+    // checks run at every turn regardless. The charged rows must still reach it, so their check never turns itself off:
+    // they reach it where the double ends at the H of a centered "NH+", which the automatic alignment no longer draws
+    // there (`hydrogenSideAnchor`), so each is swept both ways, and the one centered by its style must reach it.
+    const centered = { atomLabelAlignment: "center" };
+    const charged: [string, (degrees: number, style?: Record<string, unknown>) => MoleculeObject][] = [
+      ["pyridazinium (N=N+)", (degrees, style) => azine(preset, degrees, [0, 5], [0], style)],
+      ["pyridazinium, the charge on the other nitrogen (N+=N)", (degrees, style) => azine(preset, degrees, [0, 5], [5], style)],
+      ["1,2,3-triazinium (N=N+, and C=N)", (degrees, style) => azine(preset, degrees, [5, 0, 1], [0], style)]
+    ];
     const rings: [string, (degrees: number) => MoleculeObject, boolean][] = [
-      ["pyridazinium (N=N+)", (degrees) => azine(preset, degrees, [0, 5], [0]), true],
-      ["pyridazinium, the charge on the other nitrogen (N+=N)", (degrees) => azine(preset, degrees, [0, 5], [5]), true],
-      ["1,2,3-triazinium (N=N+, and C=N)", (degrees) => azine(preset, degrees, [5, 0, 1], [0]), true],
+      ...charged.flatMap(([name, build]): [string, (degrees: number) => MoleculeObject, boolean][] => [
+        [name, (degrees) => build(degrees), false],
+        [`${name}, its labels centered`, (degrees) => build(degrees, centered), true]
+      ]),
       ...(preset.id === Acs1996StylePreset.id ? []
         : [["pyridazine (N=N)", (degrees: number) => azine(preset, degrees, [0, 5]), false] as [string, (degrees: number) => MoleculeObject, boolean]])
     ];

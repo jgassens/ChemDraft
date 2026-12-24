@@ -4,7 +4,7 @@ import {
   atomDisplayLabelPlacement, atomLabelAnchorOffset, atomLabelBondDirections, atomLabelBondIndex, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels,
   atomLabelReadsBondDirections, nativeBondOrderResolution
 } from "@chemdraft/layout-engine";
-import type { SpinAtom, SpinProjection } from "./spinOverlay";
+import { spinFrameMolecule, type SpinAtom, type SpinProjection } from "./spinOverlay";
 
 /** What the Spin 3D overlay's labels read of its session (`Spin3dState`). */
 export interface SpinOverlayLabelSource {
@@ -49,13 +49,12 @@ export function spinOverlayLabelLayouts(
   projection: Pick<SpinProjection, "atoms">,
   drawingStyle: NativeDrawingStyle
 ): SpinOverlayLabel[] {
-  const { bonds } = state.sourceMolecule;
-  // Where each atom is drawn, by id, and each atom's own bonds: built once for the frame, read by every label.
-  const projectedAtomById = new Map<string, MoleculeAtom>();
-  for (const { index, sx, sy } of projection.atoms) {
-    const source = state.atoms[index];
-    if (source) projectedAtomById.set(source.id, { ...source, x: sx, y: sy });
-  }
+  // The frame's atoms and bonds, a double bond's second line on the side it is drawn on: what the overlay's bonds are
+  // drawn from and cut for. Bond orders and the lookups are resolved once for the frame.
+  const { atoms, bonds } = spinFrameMolecule(state.sourceMolecule, projection);
+  const resolution = nativeBondOrderResolution(atoms, bonds);
+  const projectedAtomById = resolution.atomById;
+  // Each atom's own bonds.
   const bondsByAtom = new Map<string, MoleculeBond[]>();
   for (const bond of bonds) {
     for (const id of [bond.fromAtomId, bond.toAtomId]) {
@@ -64,8 +63,6 @@ export function spinOverlayLabelLayouts(
       else bondsByAtom.set(id, [bond]);
     }
   }
-  // Bond orders are the source drawing's, resolved once and cached there; only the positions are the frame's.
-  const resolution = { ...nativeBondOrderResolution(state.atoms, bonds), atomById: projectedAtomById };
   // Where the bonds lie: built on the first charged label.
   let bondIndex: AtomLabelBondIndex | undefined;
   let signs = false;
@@ -76,7 +73,7 @@ export function spinOverlayLabelLayouts(
     const source = state.atoms[atom.index];
     const drawnAtom = source && projectedAtomById.get(source.id);
     const placement = drawnAtom
-      ? atomDisplayLabelPlacement(drawnAtom, bondsByAtom.get(drawnAtom.id) ?? [], labelStyle, state.atoms, resolution)
+      ? atomDisplayLabelPlacement(drawnAtom, bondsByAtom.get(drawnAtom.id) ?? [], labelStyle, atoms, resolution)
       : undefined;
     const label = placement?.label ?? drawnLabel;
     // Read as the page reads them: from the atom, which a label drawn off it (`labelOffset`) is not on, each

@@ -17,6 +17,7 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
 import { ammoniumElectronMarkDropFixture, dropMark, dropMolecule, electronMarkDropFixture,
   fourBondNitrogenElectronMarkDropFixture, threeAtomChainElectronMarkFixture } from "./testSupport/electronMarkDropFixture";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { expectMarkGaveWayToLetter } from "./testSupport/markGivesWay";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -134,10 +135,16 @@ function expectChargedFixture(charged: Charged, document = charged.document) {
 
 /**
  * The rule: chemistry identical on every atom, the mark still associated with the same atom, and
- * the mark's offset from the atom kept (mapped through `map` for rotations and flips).
+ * the mark's offset from the atom kept (mapped through `map` for rotations and flips), exactly.
+ *
+ * Owner decision 2026-12-23 (amends the ruling of 2026-11-21): a mark may slide around its atom to a
+ * free spot when a letter would land on it, at the same distance, and moves only then. `givesWay`
+ * names the cases where the rigid place lands on a letter of the molecule (the H2 N now writes there):
+ * the check then is that the rigid place does meet a letter, and that the mark moved off it to a spot
+ * at the same distance with its ink clear of every letter. Everywhere else the offset stays exactly rigid.
  */
 function expectChargeFollowed(before: ChemDraftDocument, after: ChemDraftDocument, charged: Charged,
-  map: (offset: Point) => Point = offset => offset) {
+  map: (offset: Point) => Point = offset => offset, givesWay = false) {
   const { moleculeId, atomId, markId } = charged;
   expect(chemistryOf(atomOf(after, moleculeId, atomId)), "a move never changes the atom's chemistry")
     .toEqual(chemistryOf(atomOf(before, moleculeId, atomId)));
@@ -147,9 +154,12 @@ function expectChargeFollowed(before: ChemDraftDocument, after: ChemDraftDocumen
   expect(molecule(after, moleculeId).chemistry?.totalCharge).toBe(molecule(before, moleculeId).chemistry?.totalCharge);
   expect(association(after, markId), "the mark stays associated with its atom").toEqual({ objectId: moleculeId, atomId });
   const expected = map(markOffset(before, charged));
-  const actual = markOffset(after, charged);
-  expect(actual.x, "the mark moves with its atom (x)").toBeCloseTo(expected.x, 3);
-  expect(actual.y, "the mark moves with its atom (y)").toBeCloseTo(expected.y, 3);
+  if (givesWay) expectMarkGaveWayToLetter(molecule(after, moleculeId), markOf(after, markId), atomId, expected);
+  else {
+    const actual = markOffset(after, charged);
+    expect(actual.x, "the mark moves with its atom (x)").toBeCloseTo(expected.x, 3);
+    expect(actual.y, "the mark moves with its atom (y)").toBeCloseTo(expected.y, 3);
+  }
   const mark = markOf(after, markId), original = markOf(before, markId);
   expect({ markKind: mark.markKind, charge: mark.charge, radical: mark.radical })
     .toEqual({ markKind: original.markKind, charge: original.charge, radical: original.radical });
@@ -342,7 +352,7 @@ describe.each(["macos", "windows"] as const)("charge always follows its atom (%s
   });
 
   describe("arrow-key nudge", () => {
-    it.each(variants)("nudges the $name in one burst: the charge is kept and Undo says Move", async ({ build }) => {
+    it.each(variants)("nudges the $name in one burst: the charge is kept and Undo says Move", async ({ name, build }) => {
       const charged = build();
       expectChargedFixture(charged);
       await mount(workflow.selectDocumentObjects(charged.document, charged.document.pages[0].id, []));
@@ -357,7 +367,10 @@ describe.each(["macos", "windows"] as const)("charge always follows its atom (%s
       }
       const after = snapshot();
       expectAtomMoved(before, after, charged, 40);
-      expectChargeFollowed(before, after, charged);
+      // Shift+Right carries N past its east neighbor, so both its bonds now run west and N writes its H2 on
+      // another side: the rigid place of an atom-anchored N+ or radical dot lands on a letter there, and
+      // the mark gives way (owner decision 2026-12-23). `expectChargeFollowed` checks that it does.
+      expectChargeFollowed(before, after, charged, undefined, name === "N+ with an atom-anchored ⊕" || name === "N with an atom-anchored radical");
       expectNoChargeReport();
       await expectSingleUndo(before, after, "Move");
     });
@@ -494,7 +507,7 @@ describe.each(["macos", "windows"] as const)("charge always follows its atom (%s
     };
 
     it.each(variants.flatMap(variant => (["layout.rotate90", "layout.flipHorizontal"] as const).map(commandId => ({ ...variant, commandId }))))(
-      "$commandId of the $name with a caption turns the mark's offset with its atom", async ({ build, commandId }) => {
+      "$commandId of the $name with a caption turns the mark's offset with its atom", async ({ name, build, commandId }) => {
         const charged = build();
         expectChargedFixture(charged);
         const { document, captionIds } = withCaptions(charged.document, [{ x: 420, y: 160 }]);
@@ -504,7 +517,9 @@ describe.each(["macos", "windows"] as const)("charge always follows its atom (%s
         const after = snapshot();
         expectAtomMoved(before, after, charged, 1);
         const map = commandId === "layout.rotate90" ? rotation(before, after, charged) : ({ x, y }: Point) => ({ x: -x, y });
-        expectChargeFollowed(before, after, charged, map);
+        // A quarter turn puts the N+ mark's rigid place on the 2 of NH2, which N now writes east of it
+        // (owner decision 2026-12-23); every other variant and flip stays exactly rigid.
+        expectChargeFollowed(before, after, charged, map, commandId === "layout.rotate90" && name === "N+ with an atom-anchored ⊕");
         expectNoChargeReport();
         await expectSingleUndo(before, after, /^Undid /);
       });
