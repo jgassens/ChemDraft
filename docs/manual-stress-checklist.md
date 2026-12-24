@@ -2886,9 +2886,10 @@ closing the window saves the session as before and the relaunch restores it.
   paste 30): the field takes every key. Press Enter: the windows come back in the same places, and
   one Undo restores the molecule. Repeat with Escape, a click on the page, and a tool change: the
   windows come back each time. Double-click a corner resize handle for the stretch box and repeat.
-- With nothing over the box, nothing hides. With the box open, drag a toolbar over it: the toolbar
-  stays. Scroll or zoom the box under a toolbar: the windows hide then. A toolbar you closed before
-  stays closed after the windows come back.
+- On macOS, Windows and Linux X11 (XWayland included): with nothing over the box, nothing hides. With
+  the box open, drag a toolbar over it: the toolbar stays. Scroll or zoom the box under a toolbar:
+  the windows hide then. On every system, a toolbar you closed before stays closed after the windows
+  come back.
 - With a box open and covered, choose Preferences, a dialog (Insert Table), a plugin panel and a
   toolbar from the menu: the typed value is kept as one Undo step, the windows come back, and the new
   window opens visible. Opening Preferences with nothing covered ends the box too.
@@ -2896,7 +2897,8 @@ closing the window saves the session as before and the relaunch restores it.
   of the open box, beside it and above or below it, and reopen the box: the windows hide. Linux at
   100% and at 150% (KDE, fractional scale), Windows at 100%, 150% and with a larger Text size
   (Settings > Accessibility > Text size), and macOS: a toolbar over only the lowest edge of the box,
-  and one a finger's width beside it, both hide; one clearly farther away does not.
+  and one a finger's width beside it, both hide; one clearly farther away does not. On native Wayland,
+  windows always hide while a box is open.
 - With a box open and covered, choose View > Customize Toolbars and View > Customize Main Toolbar
   (also with the Main toolbar closed): the typed value is kept as one Undo step, the windows come
   back first, then the dialog opens, or customize mode starts on a Main toolbar you can see and stays
@@ -2917,8 +2919,9 @@ closing the window saves the session as before and the relaunch restores it.
   caret where it was. Repeat in the browser build: same placement, no window changes.
 - Windows: no taskbar entry appears or flickers when the windows hide and return. Linux: on X11
   (XWayland included) the windows return in the same places and in the same stacking order they had,
-  so a toolbar that lay on another one is still on it; on Wayland the windows always hide while a box
-  is open, because their places cannot be read. macOS: the windows return in front of the document
+  so a toolbar that lay on another one is still on it (windows missing from the window manager's list
+  return in a fixed order instead); on Wayland the windows always hide while a box is open, because
+  their places cannot be read. macOS: the windows return in front of the document
   and the box keeps the keyboard throughout.
 - Linux, X11 (XWayland included; check KDE Plasma in particular): a toolbar opened for the first time
   appears in front of the others, even right after a native prompt (the first-launch notice, a file

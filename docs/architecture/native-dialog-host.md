@@ -787,7 +787,8 @@ and come back when the box closes:
   `view.toggleOpenWarnings` command in `view.ts`: Rust dismisses a window that opens during the
   hiding; only the toggle that opens the native list ends the box, not the one that closes it and
   not the in-page list of the browser build). A toolbar closed with nothing hidden, an in-page
-  palette, and every other menu command that opens no window leave the box alone.
+  palette, and every other menu command that opens no window and does not end the entry itself leave
+  the box alone.
   `transformEntryWindowOpeners.test.ts` guards the list.
 - **Placement.** `placeEntryBox` keeps the box completely inside the visible drawing area (the canvas
   without its scrollbars and rulers): its normal place first, then the other side of the object, then
