@@ -19,8 +19,8 @@ export interface WebDemoHost<D extends Drawing> {
   readonly activeDocumentTabIdRef: Ref<string>;
   readonly fileStateRef: Ref<FileState>;
   readonly savedDocumentsRef: Ref<ReadonlyMap<string, D>>;
-  /** A reader, not the snapshot map itself: only the document window may hold that map. */
-  parkedTabDirty(tabId: string): boolean | undefined;
+  /** A reader of one parked tab's stored drawing and flag, not the snapshot map itself: only the document window may hold that map. */
+  parkedTab(tabId: string): { readonly document: D; readonly dirty: boolean } | undefined;
   readonly interactionSessions: { quitUnsavedBaselineDocument(): D | undefined };
   /** What Save would write now, open text included. Reads only; reports a draft it had to leave out. */
   documentForFlush(onDroppedDraft: () => void): D;
@@ -31,30 +31,33 @@ export interface WebDemoHost<D extends Drawing> {
 const hasObjects = (drawing: Drawing) => drawing.pages.some(page => page.objects.length > 0);
 
 /**
- * The open tab, by the rule of the app's own quit check (`lockCommittedQuit` in MainWindow.tsx): what Save would
- * write now is compared with what was saved. The unsaved flag is asked only in a tab that was never saved, because
- * it can lag: a commit or an Undo changes the drawing at once, but sets the flag when React next renders.
+ * One rule for every tab, the rule of the app's own quit check (`lockCommittedQuit` in MainWindow.tsx): the tab's
+ * drawing is compared with its saved drawing, else with the drawing it had when last shown without unsaved changes.
+ * The unsaved flag is asked only when there is nothing to compare with, because it can lag (a commit or an Undo
+ * changes the drawing at once, but sets the flag when React next renders) and it can stay set with nothing to lose.
  */
-function openTabHasUnsavedWork<D extends Drawing>(host: WebDemoHost<D>, cleanDocuments: ReadonlyMap<string, D>): boolean {
-  let dropped = false;
-  const flushed = host.documentForFlush(() => { dropped = true; });
-  if (dropped) return true;
-  const differsFrom = (baseline: D) => baseline !== flushed && !host.contentUnchanged(baseline, flushed);
-  const tabId = host.activeDocumentTabIdRef.current;
-  const saved = host.savedDocumentsRef.current.get(tabId);
-  if (saved) return differsFrom(saved);
-  if (host.fileStateRef.current.dirty) return true;
-  const clean = cleanDocuments.get(tabId);
-  // A tab that has not been on the screen yet: only an empty page is surely no work.
-  return clean ? differsFrom(clean) : hasObjects(flushed);
+function tabHasUnsavedWork<D extends Drawing>(
+  host: WebDemoHost<D>, cleanDocuments: ReadonlyMap<string, D>, tabId: string, drawing: D, flagSaysUnsaved: () => boolean
+): boolean {
+  const baseline = host.savedDocumentsRef.current.get(tabId) ?? cleanDocuments.get(tabId);
+  if (baseline) return baseline !== drawing && !host.contentUnchanged(baseline, drawing);
+  // Nothing to compare with, as in a tab that was never shown without unsaved changes: its flag, or any object on its page.
+  return flagSaysUnsaved() || hasObjects(drawing);
 }
 
 /** Whether closing the page now would lose work, in any tab. Reads the refs as they are at the call, and only reads. */
 function hasUnsavedWork<D extends Drawing>(host: WebDemoHost<D>, cleanDocuments: ReadonlyMap<string, D>): boolean {
   try {
     const activeId = host.activeDocumentTabIdRef.current;
-    return host.documentTabsRef.current.some(tab => tab.id !== activeId && host.parkedTabDirty(tab.id))
-      || openTabHasUnsavedWork(host, cleanDocuments);
+    let dropped = false;
+    const flushed = host.documentForFlush(() => { dropped = true; });
+    // A draft that had to be left out is not in the drawing, so it is work that nothing else shows.
+    if (dropped || tabHasUnsavedWork(host, cleanDocuments, activeId, flushed, () => host.fileStateRef.current.dirty)) return true;
+    return host.documentTabsRef.current.some(tab => {
+      if (tab.id === activeId) return false;
+      const parked = host.parkedTab(tab.id);
+      return parked !== undefined && tabHasUnsavedWork(host, cleanDocuments, tab.id, parked.document, () => parked.dirty);
+    });
   } catch {
     // Something could not be read. Asking once too often is better than losing it.
     return true;

@@ -1,6 +1,7 @@
 /** Width of the Main toolbar at full size, a little rounded up, and the space kept free beside it. */
 const MAIN_TOOLBAR_WIDTH_PX = 1320;
 const SIDE_SPACE_PX = 24;
+const MAIN_TOOLSET_ID = "core.main";
 
 /** How far the Main toolbar is scaled down so that all of it fits in a window this wide. */
 export function mainToolbarZoom(windowWidth: number): number {
@@ -23,15 +24,19 @@ export function keepMainToolbarInWindow(target: Window = window): () => void {
 export type ToolbarPositions = Record<string, { x: number; y: number }>;
 
 /**
- * Every floating toolbar's position, pulled back inside a window of this size, with the limits a drag has
- * (`moveWebPalette` in MainWindow.tsx: change both together). The same object when all are inside already.
+ * Every floating toolbar's position, pulled back inside a window of this size. Every toolbar but Main has the limits
+ * a drag has (`moveWebPalette` in MainWindow.tsx: change both together). Main is scaled to the window, so on a
+ * resize it comes back until all of it is inside, but no further left than 8. A drag of it keeps the drag's limits.
+ * The same object when all are inside already.
  */
 export function toolbarPositionsInWindow(positions: ToolbarPositions, width: number, height: number): ToolbarPositions {
-  const maxX = Math.max(8, width - 112);
   const maxY = Math.max(8, height - 120);
+  // Whole pixels; the 0.001 absorbs the division's rounding error (23.999999999999886 would give 23).
+  const maxXOf = (toolsetId: string) => Math.max(8, toolsetId === MAIN_TOOLSET_ID
+    ? Math.floor(width - mainToolbarZoom(width) * MAIN_TOOLBAR_WIDTH_PX + 0.001) : width - 112);
   let moved = false;
   const inside = Object.entries(positions).map(([toolsetId, position]) => {
-    const x = Math.min(maxX, Math.max(8, position.x));
+    const x = Math.min(maxXOf(toolsetId), Math.max(8, position.x));
     const y = Math.min(maxY, Math.max(44, position.y));
     if (x === position.x && y === position.y) return [toolsetId, position] as const;
     moved = true;

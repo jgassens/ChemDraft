@@ -1179,7 +1179,7 @@ import {
 import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
-import { openWebDemoIssuePage, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
+import { openWebDemoIssuePage, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
 import { useWebDemoHost } from "./webDemo/useWebDemoHost";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
 import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
@@ -13351,7 +13351,7 @@ export function MainWindow({
         openWarningsRef.current = activeOpenWarnings(tabWarningsRef.current) ?? warningsReport;
         setSaveWarningsReport(warningsReport);
         setOpenWarningsListOpen(false);
-        const saveStatus = formatSaveStatus(displayName, payload.warnings);
+        const saveStatus = WEB_DEMO ? webDemoSaveStatus(displayName, formatSaveStatus(displayName, payload.warnings)) : formatSaveStatus(displayName, payload.warnings);
         if (objectDragRef.current) objectDragSaveStatusRef.current = { drag: objectDragRef.current, status: saveStatus };
         setStatus(saveStatus);
         showSaveStatusOverWorkspace();
@@ -13360,7 +13360,7 @@ export function MainWindow({
         if (snapshot) documentTabSnapshotsRef.current.set(savingTabId, {
           ...snapshot, file: nextFileState, warnings: clearTableDraftRecoveryWarnings(snapshot.warnings),
           saveWarnings: warningsReport,
-          status: formatSaveStatus(displayName, payload.warnings)
+          status: WEB_DEMO ? webDemoSaveStatus(displayName, formatSaveStatus(displayName, payload.warnings)) : formatSaveStatus(displayName, payload.warnings)
         });
       }
       const tabs = documentTabsRef.current.map((tab) => tab.id === savingTabId
@@ -13435,7 +13435,10 @@ export function MainWindow({
   if (WEB_DEMO) useWebDemoHost({
     activeDocumentTabId, document, fileState, textOpen: Boolean(activeAtomLabelEdit || activeTextEditObjectId),
     documentTabsRef, activeDocumentTabIdRef, fileStateRef, savedDocumentsRef,
-    parkedTabDirty: tabId => documentTabSnapshotsRef.current.get(tabId)?.file.dirty,
+    parkedTab: tabId => {
+      const snapshot = documentTabSnapshotsRef.current.get(tabId);
+      return snapshot && { document: snapshot.history.present, dirty: snapshot.file.dirty };
+    },
     interactionSessions, documentForFlush, contentUnchanged: assistantDocumentContentUnchanged,
     setToolbarPositions: setWebPalettePositions
   });

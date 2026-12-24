@@ -224,3 +224,12 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
   display: block;
   margin-top: 16px;
 }
+
+/* An empty #root after the app was drawn (main.tsx sets the attribute) is not loading: React gave up on the drawing. */
+html[data-web-demo-drawn] #root:empty::before {
+  content: "ChemDraft stopped working. Reload this page.";
+}
+
+html[data-web-demo-drawn] #root:empty::after {
+  content: none;
+}

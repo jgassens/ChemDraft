@@ -14,6 +14,18 @@ export function webDemoStamp(version: string): string {
 /** Plain Copy in a browser holds ChemDraft's own data only, so say how to get a picture out. */
 export const WEB_DEMO_COPY_STATUS = "Copied for ChemDraft. For other programs, use Edit > Copy As > PNG";
 
+/**
+ * In a browser Save starts a download, and the page is never told whether the visitor kept the file or where it
+ * went. `ordinary` is the app's own message (`formatSaveStatus`): "Saved X", with " with N compatibility warning(s)"
+ * after it when there are any. The warnings stay, in the first sentence, and the second one says where to look.
+ */
+export function webDemoSaveStatus(filename: string, ordinary: string): string {
+  const saved = `Saved ${filename}`;
+  const downloads = "Look in your browser's downloads.";
+  // A message in another form is kept whole, never dropped.
+  return `${ordinary.startsWith(saved) ? `Downloading ${filename}${ordinary.slice(saved.length)}` : ordinary}. ${downloads}`;
+}
+
 export const WEB_DEMO_EXPORT_PNG_HINT = "For a PNG, use Edit > Copy As > PNG.";
 
 export const WEB_DEMO_ISSUE_URL = "https://github.com/jgassens/ChemDraft/issues/new";

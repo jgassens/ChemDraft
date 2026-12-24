@@ -18,7 +18,8 @@ import { WEB_DEMO_HIDDEN_COMMAND_IDS } from "./webDemo/hiddenCommands";
 import { WEB_DEMO_COPY_STATUS, WEB_DEMO_ISSUE_URL } from "./webDemo/text";
 import { WEB_DEMO_FIRST_OBJECT_EVENT } from "./webDemo/useWebDemoHost";
 
-vi.mock("./webDemo/flag", () => ({ WEB_DEMO: true }));
+const demo = vi.hoisted(() => ({ on: true }));
+vi.mock("./webDemo/flag", () => ({ get WEB_DEMO() { return demo.on; } }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@scena/react-ruler", () => ({ default: () => <canvas /> }));
 vi.mock("./clipboard", async original => ({ ...await original<typeof import("./clipboard")>(), writeClipboardItems: vi.fn() }));
@@ -32,6 +33,7 @@ const status = () => container.querySelector("[data-status-message]")?.textConte
 const objectCount = () => container.querySelectorAll("[data-object-id]").length;
 
 beforeEach(() => {
+  demo.on = true;
   opened.mockClear();
   vi.mocked(writeClipboardItems).mockReset().mockResolvedValue({ ok: true, written: ["text/plain"], failed: [], warnings: [] });
   // Everything that would open the automation bridge in the ordinary web build.
@@ -205,6 +207,23 @@ describe("reports and copying in the demo", () => {
     expect(status()).toBe(WEB_DEMO_COPY_STATUS);
   });
 
+  it("says after Save that the browser is downloading the file, not that it was saved", async () => {
+    await mount();
+    await command("document.save");
+    expect(status()).toBe("Downloading Untitled.chemdraft. Look in your browser's downloads.");
+    expect(status()).not.toContain("Saved");
+  });
+
+  it("keeps the ordinary words for Save in the ordinary build", async () => {
+    demo.on = false;
+    // Without the demo nothing closes the automation bridge, so the address and the stored flag must not open it.
+    window.history.replaceState(null, "", "/");
+    localStorage.removeItem("chemdraft.agentBridge");
+    await mount();
+    await command("document.save");
+    expect(status()).toBe("Saved Untitled.chemdraft");
+  });
+
   it("keeps the ordinary words for a table, whose cells other programs can paste", async () => {
     await mount(table());
     await command("edit.selectAll");
@@ -248,6 +267,57 @@ describe("closing the page with unsaved work", () => {
     });
     expect([asked, shown]).toEqual([true, 0]);
     expect(objectCount()).toBeGreaterThan(0);
+    expect(closing()).toBe(true);
+  });
+
+  it("asks for a tab that was left in the same task as its edit, before React has drawn the edit", async () => {
+    await mount(createPhase4Document());
+    let asked: boolean | undefined;
+    await act(async () => {
+      commitUserEditForTests(molecule(), "Add Bond");
+      // The switch stores the tab with the unsaved flag as it was before any render set it. Its drawing is the edit.
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "document.new" } }));
+      asked = closing();
+    });
+    expect(tabs()).toHaveLength(2);
+    expect(asked).toBe(true);
+    expect(closing()).toBe(true);
+  });
+
+  it("does not ask for a bond drawn on a blank page and then undone", async () => {
+    await mount(createPhase4Document());
+    await act(async () => { commitUserEditForTests(molecule(), "Add Bond"); });
+    expect(objectCount()).toBeGreaterThan(0);
+    expect(closing()).toBe(true);
+    await command("edit.undo");
+    expect(objectCount()).toBe(0);
+    // The app's own mark still says unsaved: Undo in a tab that was never saved keeps it. The page is blank again.
+    expect(mark()).not.toBeNull();
+    expect(closing()).toBe(false);
+    await command("document.new");
+    expect(tabs()).toHaveLength(2);
+    expect(closing()).toBe(false);
+  });
+
+  it("does not ask for a tab in the background whose saved drawing is back, and asks for one that really changed", async () => {
+    await mount();
+    await command("document.save");
+    await command("edit.selectAll");
+    await command("layout.duplicate");
+    expect(closing()).toBe(true);
+    let asked: boolean | undefined;
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } }));
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "document.new" } }));
+      asked = closing();
+    });
+    expect(tabs()).toHaveLength(2);
+    expect(asked).toBe(false);
+    expect(closing()).toBe(false);
+    // Back in the first tab, Redo makes the same change again, and then that tab is the one in the background.
+    await act(async () => tabs()[0]!.click());
+    await command("edit.redo");
+    await act(async () => tabs()[1]!.click());
     expect(closing()).toBe(true);
   });
 
@@ -395,15 +465,21 @@ describe("the toolbars after the window gets narrower", () => {
     await mount(molecule(), "macos", "floating");
     await drag(20, 1012);
     expect(place()).toEqual(["1000px", "104px"]);
-    await resizeTo(1600, 1000);
+    // All of Main fits at 1000 in a window this wide (it is 1320 wide at full size), so it stays.
+    await resizeTo(2320, 1000);
     expect(place()).toEqual(["1000px", "104px"]);
+    // Not in 1600: it comes back until all of it is inside, not only until 112 px of it are.
+    await resizeTo(1600, 1000);
+    expect(place()).toEqual(["280px", "104px"]);
     await resizeTo(900, 200);
-    expect(place()).toEqual(["788px", "80px"]);
-    // The same limits as a drag: pushing on moves nothing, and a pull of 100 moves 100.
-    await drag(800, 1500);
+    expect(place()).toEqual(["24px", "80px"]);
+    // A drag keeps its own limits: it may still go to 112 px from the edge, and a pull of 100 moves 100.
+    await drag(800, 1600);
     expect(place()).toEqual(["788px", "80px"]);
     await drag(800, 700);
     expect(place()).toEqual(["688px", "80px"]);
+    await resizeTo(900, 200);
+    expect(place()).toEqual(["24px", "80px"]);
   });
 });
 

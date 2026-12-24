@@ -79,6 +79,8 @@ function watchTheStart(): (error: unknown) => void {
     if (!appIsDrawn()) return;
     drawn = true;
     observer.disconnect();
+    // If React later gives up on the drawing it empties #root, and webDemo.css then says so instead of "Loading".
+    document.documentElement.setAttribute("data-web-demo-drawn", "");
     for (const type of failures) window.removeEventListener(type, showFailure);
     // An error that did not stop the app: its page goes.
     root.querySelector(".web-demo-page")?.remove();

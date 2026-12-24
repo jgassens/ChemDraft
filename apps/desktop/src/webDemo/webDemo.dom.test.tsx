@@ -12,6 +12,7 @@ import { installBrowserReloadGuard } from "../browserReloadGuard";
 import { agentBridgeDocumentPayloadFromHash, shouldEnableAgentBridge } from "../documentWindow/agentBridgeHost";
 import { shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "../documentWindow/browserGates";
 import { createDefaultExportDialogState } from "../documentWindow/export/exportDialogResult";
+import { formatSaveStatus } from "../documentWindow/files/documentOpenStatus";
 import { createPhase4Document } from "../documentWorkflow";
 import { setNativePromptProvider, type NativePromptOptions } from "../nativePrompt";
 import { perfProbeRequestedFromWindow, probeRequested } from "../perf/gate";
@@ -20,7 +21,7 @@ import { MemoryStorage } from "../testSupport/memoryStorage";
 import { useAutomaticTour } from "../tour/tourState";
 import { DemoBar } from "./DemoBar";
 import { keepMainToolbarInWindow, mainToolbarZoom, toolbarPositionsInWindow } from "./mainToolbarFit";
-import { openWebDemoIssuePage, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
+import { openWebDemoIssuePage, webDemoSaveStatus, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
 import { useWebDemoHost, WEB_DEMO_FIRST_OBJECT_EVENT, type WebDemoHost } from "./useWebDemoHost";
 
 const demo = vi.hoisted(() => ({ on: true }));
@@ -77,6 +78,7 @@ describe("the demo entry", () => {
     vi.doUnmock("../MainWindow");
     vi.doUnmock("../about/AboutWindow");
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.documentElement.removeAttribute("data-web-demo-drawn");
   });
   async function open(address: string, width: number) {
     window.history.replaceState(null, "", address);
@@ -190,6 +192,28 @@ describe("the demo entry", () => {
       await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
     });
 
+    it("marks the page once the app is drawn, and not before, so that an emptied #root can say it stopped", async () => {
+      const marked = () => document.documentElement.hasAttribute("data-web-demo-drawn");
+      let arrive = (_module: object) => {};
+      vi.doMock("../MainWindow", () => new Promise<object>(resolve => { arrive = resolve; }));
+      await start();
+      await vi.waitFor(() => expect(document.querySelector("#root:empty")).not.toBeNull());
+      expect(marked()).toBe(false);
+      arrive({ MainWindow: () => <main className="app-shell">the drawing</main> });
+      await vi.waitFor(() => expect(rootText()).toBe("the drawing"));
+      expect(marked()).toBe(true);
+      // React gives up and empties #root: the style that says "stopped" is the one that now matches.
+      document.getElementById("root")!.replaceChildren();
+      expect(document.querySelector("html[data-web-demo-drawn] #root:empty")).not.toBeNull();
+    });
+
+    it("does not mark the page when the app never arrived", async () => {
+      vi.doMock("../MainWindow", () => { throw new Error("offline"); });
+      await start();
+      await vi.waitFor(() => expect(rootText()).toBe(failure));
+      expect(document.documentElement.hasAttribute("data-web-demo-drawn")).toBe(false);
+    });
+
     it("never covers a drawing: a later failure changes nothing, even when the app itself is gone", async () => {
       vi.doMock("../MainWindow", () => ({ MainWindow: () => <main className="app-shell">the drawing</main> }));
       await start();
@@ -216,6 +240,17 @@ describe("a download that hangs", () => {
     expect(demoCss).toMatch(/@keyframes web-demo-late \{\n {2}from \{ visibility: hidden; \}\n {2}to \{ visibility: visible; \}\n\}/);
     expect(demoCss).toContain('content: "Loading ChemDraft…";');
     expect(demoCss).toContain(`#root:empty::after,\n#root > [role="status"]:only-child::after {\n  content: "${LATE}";`);
+  });
+});
+
+describe("an emptied #root", () => {
+  it("says the app stopped once it was drawn, in place of both loading lines, and still loads before that", () => {
+    const stopped = demoCss.slice(demoCss.indexOf("html[data-web-demo-drawn]"));
+    expect(stopped).toContain('html[data-web-demo-drawn] #root:empty::before {\n  content: "ChemDraft stopped working. Reload this page.";\n}');
+    expect(stopped).toContain("html[data-web-demo-drawn] #root:empty::after {\n  content: none;\n}");
+    // After the loading rules: the same cascade, and a more specific selector.
+    expect(demoCss.indexOf("html[data-web-demo-drawn]")).toBeGreaterThan(demoCss.indexOf('content: "Loading ChemDraft…";'));
+    expect(demoCss).toContain('content: "Loading ChemDraft…";');
   });
 });
 
@@ -283,9 +318,23 @@ describe("the demo bar", () => {
     const positions = { "core.main": { x: 1000, y: 104 }, "core.art": { x: 300, y: 900 }, "core.text": { x: 40, y: 200 } };
     expect(toolbarPositionsInWindow(positions, 2400, 1100)).toBe(positions);
     const pulled = toolbarPositionsInWindow(positions, 900, 600);
-    expect(pulled).toEqual({ "core.main": { x: 788, y: 104 }, "core.art": { x: 300, y: 480 }, "core.text": { x: 40, y: 200 } });
+    expect(pulled).toEqual({ "core.main": { x: 24, y: 104 }, "core.art": { x: 300, y: 480 }, "core.text": { x: 40, y: 200 } });
     expect(toolbarPositionsInWindow(pulled, 900, 600)).toBe(pulled);
     expect(positions["core.main"].x).toBe(1000);
+  });
+
+  it("pulls the Main toolbar back until all of it is inside, but no further left than 8, and leaves the others their limit", () => {
+    // Its scaled width is the zoom times 1320: the window less 24 below 1344 pixels, and 1320 above.
+    for (const [width, mostLeft] of [[900, 24], [1280, 24], [1343, 24], [1344, 24], [1500, 180], [2400, 1080]] as const) {
+      const { "core.main": main, "core.art": art } = toolbarPositionsInWindow({ "core.main": { x: 5000, y: 104 }, "core.art": { x: 5000, y: 104 } }, width, 900);
+      expect(main!.x, `Main in ${width}`).toBe(mostLeft);
+      expect(main!.x + mainToolbarZoom(width) * 1320, `right edge in ${width}`).toBeLessThanOrEqual(width + 1e-6);
+      expect(art!.x, `Art in ${width}`).toBe(width - 112);
+    }
+    // One that is inside stays where it is, and one that is out of the window goes no further left than 8.
+    const inside = { "core.main": { x: 100, y: 104 } };
+    expect(toolbarPositionsInWindow(inside, 1500, 900)).toBe(inside);
+    expect(toolbarPositionsInWindow({ "core.main": { x: 400, y: 104 } }, 100, 900)["core.main"]!.x).toBe(8);
   });
 });
 
@@ -392,6 +441,17 @@ describe("About, reports and the tour", () => {
     delete (navigator as { clipboard?: unknown }).clipboard;
   });
 
+  it("says after Save that a download started, keeps the compatibility warnings, and says where to look", () => {
+    const where = "Look in your browser's downloads.";
+    expect(webDemoSaveStatus("Untitled.chemdraft", formatSaveStatus("Untitled.chemdraft", []))).toBe(`Downloading Untitled.chemdraft. ${where}`);
+    const warnings = [{ code: "a", message: "A" }, { code: "b", message: "B" }];
+    expect(formatSaveStatus("Untitled.chemdraft", warnings)).toBe("Saved Untitled.chemdraft with 2 compatibility warning(s)");
+    expect(webDemoSaveStatus("Untitled.chemdraft", formatSaveStatus("Untitled.chemdraft", warnings)))
+      .toBe(`Downloading Untitled.chemdraft with 2 compatibility warning(s). ${where}`);
+    // A message that is not in that form is kept whole.
+    expect(webDemoSaveStatus("Untitled.chemdraft", "Something else")).toBe(`Something else. ${where}`);
+  });
+
   it("opens the blank issue page in a new tab, with nothing added to its address", () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     expect(openWebDemoIssuePage()).toContain(WEB_DEMO_ISSUE_URL);
@@ -437,7 +497,7 @@ describe("the unsaved-work warning", () => {
       activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false,
       documentTabsRef: { current: [{ id: "one" }, { id: "two" }] },
       activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
-      parkedTabDirty: () => false, savedDocumentsRef: { current: new Map() },
+      parkedTab: () => ({ document: doc(""), dirty: false }), savedDocumentsRef: { current: new Map() },
       interactionSessions: { quitUnsavedBaselineDocument: () => undefined }, documentForFlush: () => current,
       contentUnchanged: (before, after) => before.text === after.text, setToolbarPositions: vi.fn(), ...overrides
     };
@@ -448,14 +508,14 @@ describe("the unsaved-work warning", () => {
 
   it("asks only when some tab has unsaved work, reading it as the page closes", async () => {
     const parked = new Map([["two", false]]);
-    const value = host({ parkedTabDirty: tabId => parked.get(tabId) });
-    const state = value.fileStateRef as { current: { dirty: boolean } };
+    let live = doc("a");
+    const value = host({ documentForFlush: () => live, parkedTab: tabId => ({ document: doc(""), dirty: parked.get(tabId)! }) });
     await mount(<Window value={value} />);
     expect(closing()).toBe(false);
     // No render happens in between: the listener reads the refs, not what it saw when it was added.
-    state.current = { dirty: true };
+    live = doc("ab");
     expect(closing()).toBe(true);
-    state.current = { dirty: false };
+    live = doc("a");
     expect(closing()).toBe(false);
     parked.set("two", true);
     expect(closing()).toBe(true);
@@ -472,7 +532,7 @@ describe("the unsaved-work warning", () => {
       [host({ savedDocumentsRef: saved, documentForFlush: dropped => { dropped(); return doc("a"); } }), true],
       [host({ documentForFlush: dropped => { dropped(); return doc("a"); } }), true],
       [host({ documentForFlush: () => { throw new Error("half a formula"); } }), true],
-      [host({ parkedTabDirty: () => { throw new Error("no such tab"); } }), true],
+      [host({ parkedTab: () => { throw new Error("no such tab"); } }), true],
       // Never saved: the flag counts, even for a drawing that looks the same.
       [host(dirty), true],
       // A held preview is not work yet: both sides are the drawing from before it.
@@ -485,6 +545,56 @@ describe("the unsaved-work warning", () => {
       last.host.remove();
       expect(closing()).toBe(false);
     }
+  });
+
+  it("judges a tab in the background as it judges the open one: by its drawing, and its flag only with nothing to compare with", async () => {
+    const saved = { current: new Map([["two", doc("a")]]) };
+    const closed = [
+      // Saved drawing back, flag still set: nothing to lose. A flag clean in a copy that a render has not caught up with, over a changed drawing: lost.
+      [host({ savedDocumentsRef: saved, parkedTab: () => ({ document: doc("a"), dirty: true }) }), false],
+      [host({ savedDocumentsRef: saved, parkedTab: () => ({ document: doc("ab"), dirty: false }) }), true],
+      // Never saved and never shown clean: the flag, or any object on its page.
+      [host({ parkedTab: () => ({ document: doc(""), dirty: true }) }), true],
+      [host({ parkedTab: () => ({ document: doc("", [{}]), dirty: false }) }), true],
+      [host({ parkedTab: () => ({ document: doc(""), dirty: false }) }), false],
+      // No such tab stored: nothing to lose, as in the app's own quit check.
+      [host({ parkedTab: () => undefined }), false]
+    ] as const;
+    for (const [value, expected] of closed) {
+      await mount(<Window value={value} />);
+      expect(closing()).toBe(expected);
+      const last = mounted.pop()!;
+      await act(async () => last.root.unmount());
+      last.host.remove();
+    }
+  });
+
+  it("compares a tab in the background with how it was last shown without changes", async () => {
+    const tabs = { current: [{ id: "one" }, { id: "two" }] }, active = { current: "two" };
+    let stored = doc("b");
+    const shared = {
+      documentTabsRef: tabs, activeDocumentTabIdRef: active, documentForFlush: () => doc("b"),
+      parkedTab: () => ({ document: stored, dirty: true })
+    };
+    await mount(<Window value={host({ ...shared, activeDocumentTabId: "two", document: doc("b") })} />);
+    // Left for the other tab, with its flag set and its drawing as it was shown clean: nothing to lose.
+    active.current = "one";
+    await show(host({ ...shared, activeDocumentTabId: "one", document: doc("a"), documentForFlush: () => doc("a") }));
+    expect(closing()).toBe(false);
+    stored = doc("bc");
+    expect(closing()).toBe(true);
+  });
+
+  it("does not ask for a drawing that is back to its blank or saved state, whatever the flag says", async () => {
+    const live = doc("a");
+    const state = { fileState: { dirty: true }, fileStateRef: { current: { dirty: true } } };
+    await mount(<Window value={host({ document: live, documentForFlush: () => live })} />);
+    expect(closing()).toBe(false);
+    // Drawn, and drawn away again: the flag stays set, the page is as it was shown clean.
+    await show(host({ document: live, documentForFlush: () => doc("a"), ...state }));
+    expect(closing()).toBe(false);
+    await show(host({ document: live, documentForFlush: () => doc("ab"), ...state }));
+    expect(closing()).toBe(true);
   });
 
   it("compares a never-saved drawing with how it was last shown without changes", async () => {
@@ -525,14 +635,18 @@ describe("the unsaved-work warning", () => {
   it("forgets a tab that is gone, and asks in a tab it has not seen unless the page is empty", async () => {
     const drawing = doc("a", [{}]);
     const tabs = { current: [{ id: "one" }, { id: "two" }] }, active = { current: "one" };
-    let live = drawing;
-    const shared = { documentTabsRef: tabs, activeDocumentTabIdRef: active, documentForFlush: () => live };
+    let live = drawing, stored = doc("");
+    const shared = {
+      documentTabsRef: tabs, activeDocumentTabIdRef: active, documentForFlush: () => live,
+      parkedTab: () => ({ document: stored, dirty: false })
+    };
     await mount(<Window value={host({ ...shared, document: drawing })} />);
     expect(closing()).toBe(false);
     tabs.current = [{ id: "two" }];
     active.current = "two";
     await show(host({ ...shared, activeDocumentTabId: "two", document: drawing }));
     expect(closing()).toBe(false);
+    stored = drawing;
     active.current = "one";
     expect(closing()).toBe(true);
     live = doc("");
@@ -547,7 +661,7 @@ describe("the unsaved-work warning", () => {
     vi.stubGlobal("innerHeight", 600);
     window.dispatchEvent(new Event("resize"));
     expect(setToolbarPositions).toHaveBeenCalledTimes(1);
-    expect(setToolbarPositions.mock.calls[0]![0]({ "core.main": { x: 1000, y: 104 } })).toEqual({ "core.main": { x: 788, y: 104 } });
+    expect(setToolbarPositions.mock.calls[0]![0]({ "core.main": { x: 1000, y: 104 } })).toEqual({ "core.main": { x: 24, y: 104 } });
   });
 
   it("announces the first object once", async () => {
