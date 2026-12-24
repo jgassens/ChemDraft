@@ -60,8 +60,7 @@ code:
 - **The `module` entry** (`b` 0.01 Å, `be` 0.005 kJ/mol) is the gate's bound. The gate reads it
   through `readModuleBounds()` in `scripts/engine3d-smoke-lib.mjs`.
 
-The module bound is **2× the natives' spread, rounded**. Why: the module and the natives are
-separate compilers of the same code. The module's measured drift (0.0036 Å, 0.00221 kJ/mol) sits
+The module bound is **2× the natives' spread, rounded**. Why: when the bound was set, the module and the natives were separate compilers' builds of the same code. (The recorded natives speak protocol 2; the module now speaks protocol 3, and on these transcripts it must still answer as they did.) The module's measured drift (0.0036 Å, 0.00221 kJ/mol) sits
 close to the natives' own energy spread, so a 1× bound would fail on compiler noise. 2× still
 catches a real change in geometry or energy. The entry's `source` and `rationale` record this.
 
@@ -208,10 +207,10 @@ request's best of 3 runs, native build, Intel Mac, on a busy machine:
 | 20 | 312 | 10.94 | 13.69 | 17.79 |
 | 30 | 203 | 15.76 | 17.76 | 21.12 |
 
-**10 is the recommended size, and the default.** The module takes about 1.2 to 1.5 times as long as the
-native build for the same settle, so 10 iterations of a 196-atom molecule should take 7 to 9 ms there; the
-module's own times are not measured yet. Smaller molecules, 10 iterations per request, best of 5 runs (3 for
-the peptide and the sterol):
+**10 is the recommended size, and the default.** On the module, 10 iterations of the 196-atom molecule took
+4.6 ms at the median and 5.0 ms at the 95th percentile, and 7.7 ms at the 95th percentile on a second,
+busier run, within 16 ms (see [The module's times](#the-modules-times)). Smaller molecules, native build,
+10 iterations per request, best of 5 runs (3 for the peptide and the sterol):
 
 | Molecule (atoms) | Requests | Median (ms) | 95th percentile (ms) | Longest (ms) |
 | --- | --- | --- | --- | --- |
@@ -221,6 +220,63 @@ the peptide and the sterol):
 | testosterone (49) | 38 | 1.00 | 1.11 | 1.12 |
 | peptide (72) | 150 | 1.34 | 1.52 | 2.00 |
 | sterol (74) | 83 | 1.59 | 1.89 | 2.87 |
+
+### The module's times
+
+The vendored module under Node 24 (`createNodeAvogadro3dSession`), and a native build (clang `-O3`) of the
+same session source, run one right after the other on an Intel i7-10700K Mac. The molecules, RDKit seeds,
+pulls and best-of counts are those of the tables above; cholesteryl octanoate is added for a size near 100
+atoms (best of 3). The load average was 7 to 17 during the run shown, lower than when the native tables above
+were taken, so compare the module with the "native" numbers here, not with those. The app runs the module in
+its webview, which was not measured.
+
+`optimizeStep` on cyclosporin (196 atoms), from the seed to convergence, in ms:
+
+| Iterations per request | Requests, native / module | Median, native / module | 95th percentile, native / module | Longest, native / module |
+| --- | --- | --- | --- | --- |
+| 5 | 1464 / 872 | 1.97 / 2.54 | 2.66 / 3.11 | 3.40 / 4.22 |
+| 10 | 355 / 721 | 3.45 / 4.57 | 4.12 / 5.03 | 4.78 / 5.84 |
+| 15 | 406 / 343 | 5.01 / 6.53 | 5.49 / 6.99 | 6.74 / 7.33 |
+| 20 | 312 / 318 | 6.85 / 9.06 | 7.54 / 10.38 | 8.27 / 11.14 |
+| 30 | 203 / 174 | 10.20 / 13.13 | 11.70 / 14.90 | 13.33 / 16.63 |
+
+A module request took about 1.3 times as long as a native one. A whole settle can differ by more, because the
+two builds' arithmetic differs in the last digits and cyclosporin then settles into one of two shapes (about
+816 or 840 kJ/mol). At 10 iterations the module needed 721 requests, about 3.3 s of engine time, against the
+native build's 355 and 1.2 s. At 5 iterations it was the module that needed fewer (872 against 1464).
+
+A second run, at load 15 to 37, had module 95th percentiles of 4.36, 7.71, 10.47, 13.43 and 16.99 ms for the
+five sizes. Counting every run instead of each request's best of 3, the module's 95th percentile at 10
+iterations was 6.8 ms in the first run and 11.9 ms in the second, and its longest request 16.5 and 71 ms.
+
+Smaller molecules, 10 iterations per request, in ms:
+
+| Molecule (atoms) | Requests, native / module | Median, native / module | 95th percentile, native / module | Longest, native / module |
+| --- | --- | --- | --- | --- |
+| ethanol (9) | 19 / 19 | 0.06 / 0.11 | 0.11 / 0.15 | 0.11 / 0.15 |
+| L-alanine (13) | 32 / 32 | 0.10 / 0.16 | 0.14 / 0.22 | 0.16 / 0.22 |
+| glucose (24) | 34 / 34 | 0.25 / 0.31 | 0.31 / 0.51 | 0.32 / 0.56 |
+| ibuprofen (33) | 37 / 36 | 0.38 / 0.56 | 0.44 / 0.80 | 0.48 / 0.82 |
+| testosterone (49) | 38 / 41 | 0.67 / 1.03 | 0.85 / 1.32 | 0.94 / 1.47 |
+| peptide (72) | 150 / 139 | 0.99 / 1.48 | 1.30 / 1.87 | 1.45 / 2.06 |
+| sterol (74) | 83 / 81 | 1.22 / 1.58 | 1.47 / 1.90 | 1.66 / 2.06 |
+| cholesteryl octanoate (97) | 127 / 134 | 1.49 / 2.22 | 1.91 / 2.82 | 2.15 / 3.12 |
+
+`updateDrag` of a kept seed, as in [Time per drag frame](#time-per-drag-frame), in ms:
+
+| Molecule (atoms) | Mean, native / module | Median, native / module | 95th percentile, native / module | Longest, native / module |
+| --- | --- | --- | --- | --- |
+| ethanol (9) | 0.06 / 0.09 | 0.05 / 0.09 | 0.07 / 0.14 | 0.09 / 0.26 |
+| L-alanine (13) | 0.12 / 0.16 | 0.08 / 0.12 | 0.20 / 0.29 | 0.27 / 0.39 |
+| glucose (24) | 0.31 / 0.40 | 0.38 / 0.47 | 0.52 / 0.69 | 0.66 / 0.94 |
+| ibuprofen (33) | 0.20 / 0.28 | 0.18 / 0.24 | 0.26 / 0.39 | 0.92 / 1.34 |
+| testosterone (49) | 0.65 / 0.83 | 0.36 / 0.48 | 1.41 / 1.83 | 1.85 / 2.35 |
+| peptide (72) | 0.79 / 1.02 | 0.61 / 0.79 | 1.90 / 2.41 | 2.43 / 3.27 |
+| sterol (74) | 1.21 / 1.60 | 0.74 / 1.00 | 2.66 / 3.41 | 4.56 / 6.24 |
+| cholesteryl octanoate (97) | 1.16 / 1.47 | 0.77 / 1.01 | 3.04 / 3.69 | 3.80 / 4.95 |
+| cyclosporin (196) | 3.33 / 4.25 | 2.26 / 2.92 | 8.62 / 10.77 | 11.23 / 21.57 |
+
+The module's longest cyclosporin frame was 12.75 ms in the second run.
 
 ## The bench
 
