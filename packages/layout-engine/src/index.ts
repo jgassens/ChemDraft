@@ -10328,7 +10328,9 @@ export interface AtomLabelLayout {
    * drawn (a typed right-end "NH3+", an imported or pasted ammonium) without moving anything.
    */
   chargeHitBounds?: { x: number; y: number; width: number; height: number };
-  /** Set for an in-chain group drawn turned or on two lines (`AtomLabelAnchor.inChain`): it stands on its atom, whatever `labelOffset` that has. */
+  /** Set for an in-chain group drawn turned or on two lines (`AtomLabelAnchor.inChain`): its runs are relative to its atom and
+   * `labelOffset` is not read again (a turned label on one line has read it into its room, `AtomLabelAnchor.inChain.room`; a
+   * stacked one ignores it). */
   onAtom?: true;
 }
 
@@ -10417,7 +10419,7 @@ export function planMoleculeAtomLabels(
   const queue = [...signs];
   while (queue.length) {
     const index = queue.pop()!;
-    const { anchor, drawingStyle: signStyle } = planned[index]!;
+    const { drawingStyle: signStyle } = planned[index]!, anchor = signLabelPlace(planned[index]!);
     const radius = neighbourLabelReadRadius(signStyle);
     for (let other = 0; other < atoms.length; other++) {
       const atom = atoms[other]!;
@@ -10633,6 +10635,12 @@ function neighbourLabelReadRadius(drawingStyle: NativeDrawingStyle): number {
   return drawingStyle.atomLabelFontSizePx * 3;
 }
 
+/** Where a label's letters stand, around which its sign reads other labels: its anchor, or the room of a turned in-chain label. */
+function signLabelPlace({ anchor, labelAnchor }: Pick<AtomLabelNeighbourEntry, "anchor" | "labelAnchor">): LayoutPoint {
+  const room = labelAnchor?.inChain?.room;
+  return room ? { x: anchor.x + room.x, y: anchor.y + room.y } : anchor;
+}
+
 /** A label as `atomLabelLayoutsClearOfNeighbourLabels` reads it. */
 export interface AtomLabelNeighbourEntry {
   /** Where the layout's origin is drawn. */
@@ -10674,7 +10682,7 @@ export function atomLabelLayoutsClearOfNeighbourLabels(labels: readonly AtomLabe
     .sort((a, b) => labels[a]!.anchor.x - labels[b]!.anchor.x);
   const nearby = (index: number, radius: number): number[] => {
     if (everyLabel) return everyLabel;
-    const { x } = labels[index]!.anchor;
+    const { x } = signLabelPlace(labels[index]!);
     let low = 0;
     let high = byX.length;
     while (low < high) {
@@ -10696,11 +10704,12 @@ export function atomLabelLayoutsClearOfNeighbourLabels(labels: readonly AtomLabe
     const entry = labels[index]!;
     const reach = neighbourLabelReach(entry.drawingStyle);
     const readRadius = neighbourLabelReadRadius(entry.drawingStyle);
+    const place = signLabelPlace(entry);
     const read: number[] = [];
     for (const otherIndex of nearby(index, readRadius)) {
       const other = labels[otherIndex]!.anchor;
-      const dx = other.x - entry.anchor.x;
-      const dy = other.y - entry.anchor.y;
+      const dx = other.x - place.x;
+      const dy = other.y - place.y;
       if (otherIndex !== index && dx * dx + dy * dy < readRadius * readRadius) read.push(otherIndex);
     }
     if (!read.length) continue;
@@ -10726,8 +10735,9 @@ export function atomLabelLayoutsClearOfNeighbourLabels(labels: readonly AtomLabe
       const within: LayoutBounds[] = [];
       for (const box of inkOf(otherIndex)) {
         const moved = { x: box.x + dx, y: box.y + dy, width: box.width, height: box.height };
-        const across = Math.max(0, moved.x, -(moved.x + moved.width));
-        const down = Math.max(0, moved.y, -(moved.y + moved.height));
+        const fromPlace = { x: moved.x + entry.anchor.x - place.x, y: moved.y + entry.anchor.y - place.y };
+        const across = Math.max(0, fromPlace.x, -(fromPlace.x + moved.width));
+        const down = Math.max(0, fromPlace.y, -(fromPlace.y + moved.height));
         if (across * across + down * down < reach * reach) within.push(moved);
       }
       return within;
@@ -12218,16 +12228,16 @@ function planAtomLabelWithSignBonds(
   let bondDirections: AtomLabelBondDirection[] | undefined;
   if (atomLabelSignRelocationEnabled() && splitAtomLabelCharge(label).charge) {
     const atomById = resolution?.atomById ?? new Map(atoms.map((candidate) => [candidate.id, candidate]));
-    const labeled = atomOfDrawnLabel(atom, labelAnchor);
+    const labeled = atomOfDrawnLabel(atom, labelAnchor), room = labelAnchor?.inChain?.room;
     if (molecule) {
       // In a molecule's plan, read once per atom while the molecule's atoms, bonds and style stay the same: its
       // own bonds and the other bonds whose path can pass within reach of the label, found through the
       // molecule's bond index as the Spin 3D overlay finds them through its frame's (`atomLabelBondDirections`).
       const index = signBondIndex(molecule);
-      bondDirections = moleculeSignBondDirections(index, molecule, labeled, atomById, drawingStyle);
+      bondDirections = moleculeSignBondDirections(index, molecule, labeled, atomById, drawingStyle, room);
     } else {
       const own = resolution?.bondsByAtom.get(atom.id) ?? (resolution ? [] : bonds);
-      bondDirections = atomLabelBondDirections(labeled, own, atomById, drawingStyle);
+      bondDirections = atomLabelBondDirections(labeled, own, atomById, drawingStyle, { room });
     }
   }
   const layout = atomLabelLayout(label, drawingStyle, labelAnchor, bondDirections);
@@ -12433,9 +12443,19 @@ function atomLabelLayoutForRuns(
     bottom = Math.max(bottom, run.y + fontSize * 0.54);
   }
 
+  // A turned label on one line stands in the mirror image of the room the stored label takes (`AtomLabelAnchor.inChain.room`),
+  // centered there, at the height the stored label stands at. Every reader of the layout (bond ends, hit boxes, selection,
+  // the Spin 3D overlay, the exports) takes the place from here.
+  const room = anchor?.inChain?.redrawn ? anchor.inChain.room : undefined;
+  const roomShift = room ? { x: room.x - atomLabelRunsMiddle(runs, drawingStyle), y: room.y } : { x: 0, y: 0 };
+
   if (chargeRun) {
     const fontSize = atomLabelRunFontSize(chargeRun, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
     const width = widthOf(chargeRun, drawingStyle);
+    // The letters are still where they are before `roomShift`, so what the sign keeps clear of is read from there too.
+    const signBonds = !room ? bonds : bonds?.map((bond) =>
+      ({ ...bond, from: { x: (bond.from?.x ?? 0) - roomShift.x, y: (bond.from?.y ?? 0) - roomShift.y } }));
+    const signNeighbourInk = !room ? neighbourInk : neighbourInk?.map((box) => ({ ...box, x: box.x - roomShift.x, y: box.y - roomShift.y }));
     // A bare element's sign ("N+", "O-") is set its own gap from the element's ink where both inks are known.
     const bare = leadingRuns.length === 0 && followingRuns.length === 0;
     const inkX = bare ? atomLabelChargeSignInkX(baseRun, chargeRun, drawingStyle) : undefined;
@@ -12451,8 +12471,8 @@ function atomLabelLayoutForRuns(
       && drawingStyle.atomLabelAlignment !== "left" && drawingStyle.atomLabelAlignment !== "right"
       && drawingStyle.atomLabelPlacement !== "above" && drawingStyle.atomLabelPlacement !== "below";
     const run = !movable ? ordinary : stackedRuns.length > 0
-      ? hydrogenSideChargeRun(ordinary, baseRun.text, runs, drawingStyle, bonds, neighbourInk)
-      : elementChargeRunClearOfBonds(ordinary, drawingStyle, bonds, neighbourInk, runs);
+      ? hydrogenSideChargeRun(ordinary, baseRun.text, runs, drawingStyle, signBonds, signNeighbourInk)
+      : elementChargeRunClearOfBonds(ordinary, drawingStyle, signBonds, signNeighbourInk, runs);
     runs.push(run);
     const runLeft = run.textAnchor === "end" ? run.x - width : run.x;
     left = Math.min(left, runLeft);
@@ -12467,18 +12487,44 @@ function atomLabelLayoutForRuns(
     : drawingStyle.atomLabelAlignment === "right"
       ? -right
       : 0;
+  const shift = { x: horizontalShift + roomShift.x, y: roomShift.y };
   return {
     bounds: {
-      x: left + horizontalShift - padding,
-      y: top - padding,
+      x: left + shift.x - padding,
+      y: top + shift.y - padding,
       width: right - left + padding * 2,
       height: bottom - top + padding * 2
     },
-    runs: horizontalShift === 0
+    runs: shift.x === 0 && shift.y === 0
       ? runs
-      : runs.map((run) => ({ ...run, x: run.x + horizontalShift })),
+      : runs.map((run) => ({ ...run, x: run.x + shift.x, y: run.y + shift.y })),
     ...(anchor?.inChain?.redrawn ? { onAtom: true as const } : {})
   };
+}
+
+/**
+ * The x halfway between the left end of the leftmost letter's ink and the right end of the rightmost, the room a label's
+ * letters take (its charge sign left out, which stands at the end of the text). By the ink the bonds are clipped at
+ * (`atomLabelRunClipShapes`), so that the room of a turned label and of the stored one are the same room to the bond ends; by
+ * the advances of the runs where the ink is unknown.
+ */
+function atomLabelRunsMiddle(runs: readonly AtomLabelLayoutRun[], drawingStyle: NativeDrawingStyle): number {
+  let left = Infinity, right = -Infinity;
+  const ink = atomLabelRunClipShapes(runs, drawingStyle);
+  if (ink) {
+    for (const { box } of ink) {
+      left = Math.min(left, box.x);
+      right = Math.max(right, box.x + box.width);
+    }
+    return (left + right) / 2;
+  }
+  for (const run of runs) {
+    const advance = atomLabelRunAdvance(run, drawingStyle);
+    const start = run.textAnchor === "middle" ? run.x - advance / 2 : run.textAnchor === "end" ? run.x - advance : run.x;
+    left = Math.min(left, start);
+    right = Math.max(right, start + advance);
+  }
+  return (left + right) / 2;
 }
 
 /**
@@ -12528,6 +12574,12 @@ export interface AtomLabelBondDirectionOptions {
    * than with the molecule. An index built from another bonds array is not read.
    */
   bondIndex?: AtomLabelBondIndex;
+  /**
+   * Where the label's letters stand from its origin, where that is not on it: the room of a turned in-chain label
+   * (`AtomLabelAnchor.inChain.room`). The bonds passing near the label are looked for around it; the directions stay
+   * relative to the origin.
+   */
+  room?: LayoutPoint;
 }
 
 /**
@@ -12720,13 +12772,14 @@ export function atomLabelBondDirections(
 ): AtomLabelBondDirection[] {
   const { molecule } = options;
   const origin = { x: atom.x + (atom.labelOffset?.x ?? 0), y: atom.y + (atom.labelOffset?.y ?? 0) };
+  const room = options.room ?? { x: 0, y: 0 };
   const reach = atomLabelSignBondReach(drawingStyle);
   const index = molecule ? signBondIndex(molecule) : undefined;
   let clearance: number | undefined;
   let clearanceRead = false;
   const directions: AtomLabelBondDirection[] = [];
   const lookups = options.bondIndex?.bonds === bonds ? atomLabelBondIndexLookups.get(options.bondIndex) : undefined;
-  for (const bond of lookups ? atomLabelBondsNear(lookups, bonds, atom.id, origin, reach) : bonds) {
+  for (const bond of lookups ? atomLabelBondsNear(lookups, bonds, atom.id, { x: origin.x + room.x, y: origin.y + room.y }, reach) : bonds) {
     atomLabelPlanningWork.signBondsExamined++;
     const atFrom = bond.fromAtomId === atom.id;
     const own = atFrom || bond.toAtomId === atom.id;
@@ -12744,10 +12797,10 @@ export function atomLabelBondDirections(
     const unitX = dx / length;
     const unitY = dy / length;
     if (!own) {
-      // Another bond counts only where its path passes within reach of the label's origin.
-      const along = Math.max(0, Math.min(length, -(fromX * unitX + fromY * unitY)));
-      const nearX = fromX + unitX * along;
-      const nearY = fromY + unitY * along;
+      // Another bond counts only where its path passes within reach of the label's origin (of its letters' `room`).
+      const along = Math.max(0, Math.min(length, -((fromX - room.x) * unitX + (fromY - room.y) * unitY)));
+      const nearX = fromX - room.x + unitX * along;
+      const nearY = fromY - room.y + unitY * along;
       if (!(nearX * nearX + nearY * nearY <= reach * reach)) continue;
     }
     let bondStyle = drawingStyle;
@@ -12781,14 +12834,15 @@ function moleculeSignBondDirections(
   molecule: MoleculeObject,
   atom: MoleculeAtom,
   atomById: ReadonlyMap<string, Pick<MoleculeAtom, "x" | "y">>,
-  drawingStyle: NativeDrawingStyle
+  drawingStyle: NativeDrawingStyle,
+  room?: LayoutPoint
 ): AtomLabelBondDirection[] {
   const fontSizePx = drawingStyle.atomLabelFontSizePx;
   let read = index.directions.get(atom.id);
   if (read?.fontSizePx !== fontSizePx) {
     read = {
       fontSizePx,
-      directions: atomLabelBondDirections(atom, molecule.bonds, atomById, drawingStyle, { molecule, bondIndex: index.bondIndex() })
+      directions: atomLabelBondDirections(atom, molecule.bonds, atomById, drawingStyle, { molecule, bondIndex: index.bondIndex(), room })
     };
     index.directions.set(atom.id, read);
   }
@@ -14134,8 +14188,9 @@ export function atomDisplayLabelPlacement(
   const symbol = element ?? heavyHydrogenSymbol(atom.element);
   if (!symbol) {
     const neighbors = heavyAtomNeighbors(atom.id, resolution);
-    const placement = nonElementAtomLabelPlacement(atom, neighbors, drawingStyle, recordedLabelBondSide(atom, neighbors.map((neighbor) => neighbor.id)))!;
-    return atom.labelEnds ? inChainAtomLabelPlacement(atom, placement, drawingStyle, resolution) : placement;
+    const readingSide = recordedLabelBondSide(atom, neighbors.map((neighbor) => neighbor.id));
+    const placementAmong = (around: readonly { x: number; y: number }[]) => nonElementAtomLabelPlacement(atom, around, drawingStyle, readingSide)!;
+    return atom.labelEnds ? inChainAtomLabelPlacement(atom, neighbors, placementAmong, drawingStyle, resolution) : placementAmong(neighbors);
   }
   const formalCharge = atom.formalCharge;
   // A literal label (typed with the text tool) means exactly what it says — no auto-drawn
@@ -14457,27 +14512,43 @@ export function nonElementAtomLabelPlacement(
 }
 
 /**
- * `placement`, or how the atom's label is drawn where its file said which end of it meets which bond
- * (`MoleculeAtom.labelEnds`, `inChainLabelDisplay`), under automatic alignment and placement. A label whose stored text
- * already fits its bonds on one line stays exactly as `placement` has it, unless its count would be read into its charge.
+ * The placement the atom's label has among its bonded heavy atoms `neighbors` (`placementAmong`), or how it is drawn where
+ * its file said which end of it meets which bond (`MoleculeAtom.labelEnds`, `inChainLabelDisplay`), under automatic alignment
+ * and placement. A label whose stored text already fits its bonds on one line stays exactly as that placement has it, unless
+ * its count would be read into its charge.
  */
 function inChainAtomLabelPlacement(
   atom: MoleculeAtom,
-  placement: AtomDisplayLabelPlacement,
+  neighbors: readonly { x: number; y: number }[],
+  placementAmong: (neighbors: readonly { x: number; y: number }[]) => AtomDisplayLabelPlacement,
   drawingStyle: NativeDrawingStyle,
   resolution: NativeBondOrderResolution
 ): AtomDisplayLabelPlacement {
-  if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic") return placement;
+  if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic") return placementAmong(neighbors);
   // The letters and the charge, each from its own field: joined, "CO2" and "+" would read as "CO" and "2+". A charge the
   // label's own text ends with stays before the atom's.
   const { body, charge: written = "" } = splitAtomLabelCharge(atom.element.trim());
   // Every bonded atom, a drawn H too, as a save counts the group's bonds.
   const bondedIds = new Set((resolution.bondsByAtom.get(atom.id) ?? []).map((bond) => bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId));
   const display = inChainLabelDisplay(atom, body, [...bondedIds].flatMap((id) => resolution.atomById.get(id) ?? []));
-  if (!display) return placement;
-  const label = `${display.text}${written}${chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0))}`;
-  const asPlaced = !display.anchor.inChain!.redrawn && label === placement.label && (written !== "" || splitAtomLabelCharge(label).body === body);
-  return asPlaced ? placement : { label, anchor: display.anchor };
+  if (!display) return placementAmong(neighbors);
+  const suffix = `${written}${chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0))}`;
+  // The label in its stored order, on one line, among bonded atoms at `around`.
+  const storedAmong = (around: readonly { x: number; y: number }[]): AtomDisplayLabelPlacement => {
+    const label = `${body}${suffix}`, placement = placementAmong(around);
+    return label === placement.label && (written !== "" || splitAtomLabelCharge(label).body === body) ? placement
+      : { label, anchor: { side: "start", length: body.length, inChain: { body: body.length, redrawn: false } } };
+  };
+  if (!display.anchor.inChain!.redrawn) return storedAmong(neighbors);
+  const label = `${display.text}${suffix}`;
+  if (display.anchor.stacked) return { label, anchor: display.anchor };
+  // Turned on one line: the mirror image of the room the stored text takes in the mirror image of this drawing, laid out as it
+  // is drawn there, its own anchor included, and moved by the file's text position (`MoleculeAtom.labelOffset`).
+  const stored = storedAmong(neighbors.map(({ x, y }) => ({ x: 2 * atom.x - x, y })));
+  const { runs } = atomLabelLayoutForRuns(stored.label, drawingStyle, stored.anchor);
+  const offset = atom.labelOffset ?? { x: 0, y: 0 };
+  const room = { x: -(atomLabelRunsMiddle(suffix ? runs.slice(0, -1) : runs, drawingStyle) + offset.x), y: offset.y };
+  return { label, anchor: { ...display.anchor, inChain: { ...display.anchor.inChain!, room } } };
 }
 
 /**

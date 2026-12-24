@@ -82,7 +82,7 @@ export function spinOverlayLabelLayouts(
     if (drawnAtom && atomLabelReadsBondDirections(label)) {
       bondIndex ??= atomLabelBondIndex(bonds, projectedAtomById, drawingStyle);
       bondDirections = atomLabelBondDirections(atomOfDrawnLabel(drawnAtom, placement?.anchor), bonds, projectedAtomById, labelStyle,
-        { molecule: state.sourceMolecule, bondIndex });
+        { molecule: state.sourceMolecule, bondIndex, room: placement?.anchor?.inChain?.room });
       signs = true;
     }
     const layout = atomLabelLayout(label, labelStyle, placement?.anchor, bondDirections);

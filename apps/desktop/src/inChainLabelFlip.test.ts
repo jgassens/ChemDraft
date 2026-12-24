@@ -6,16 +6,17 @@ import { exportDocumentToCdx, exportDocumentToCdxml, openChemDraftPayload } from
 import { deserializeDocument, serializeDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "@chemdraft/export-engine";
 import { withNativeLabelBondSides } from "@chemdraft/document-workflow-core";
-import { atomLabelAtPoint, nativeAtomLabelPressBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
-import { inChainGroupFiles } from "../../../packages/cdx-compat/src/labelEnds.testkit";
+import { atomLabelAtPoint, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomLabelPressBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { inChainGroupFile, inChainGroupFiles } from "../../../packages/cdx-compat/src/labelEnds.testkit";
 import {
   applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget, applyNativeAtomLabelDraft, applyNativeMoleculeDeleteTarget, applySingleBondToolAtNativeAtom,
   copyAsMergedMolecule, copyAsSmiles, createSelectionClipboardPayload, duplicateSelectedDocumentObjects, finishNativeAtomLabelEdit, flipSelectedDocumentObjects,
-  insertNativeSingleBondMolecule, normalizeCommittedDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload, rotateSelectedDocumentObjects90,
+  insertNativeSingleBondMolecule, nativeLabelPressTarget, normalizeCommittedDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload, rotateSelectedDocumentObjects90,
   selectDocumentObjects, serializeSelectionClipboardPayload
 } from "./documentWorkflow";
 import { createAtomLabelDraftRollback, recordAtomLabelDraftRollback, restoreAtomLabelDraft, type AtomLabelDraftState } from "./atomLabelDraft";
 
+type Point = { x: number; y: number };
 const moleculesOf = (document: ChemDraftDocument) =>
   document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
 const moleculeOf = (document: ChemDraftDocument, index = 0) => moleculesOf(document)[index]!;
@@ -94,7 +95,7 @@ describe("an opened in-chain group", () => {
     }
   });
 
-  it("stands on its atom when turned or stacked, wherever the file drew its text, and there again when it is back as opened", () => {
+  it("stands on its atom when stacked, wherever the file drew its text; turned on one line it stands in the mirror of its stored room; as opened again it is as before", () => {
     const document = normalizeCommittedDocument(openChemDraftPayload(inChainGroupFiles.CONH!.replace('p="172.1 203.6"', 'p="162 203.6"')).document!, { preserveElectronMarks: true });
     const planOf = (current: ChemDraftDocument) => planMoleculeAtomLabels(moleculeOf(current)).find(({ atom }) => atom.labelLiteral)!;
     const { labelOffset } = groupOf(moleculeOf(document));
@@ -102,14 +103,92 @@ describe("an opened in-chain group", () => {
     for (const [name, pose] of poses) {
       const current = pose(document), group = groupOf(moleculeOf(current)), plan = planOf(current), asStored = name === "as opened" || name === "flipped top to bottom";
       expect(group.labelOffset, name).toEqual(labelOffset);
+      // Changed with the mirror rule: a turned label on one line reads the file's text position into its layout (its room is the
+      // mirror of the stored one), so its layout is laid out from the atom and its press box moves with it; only a label on two
+      // lines ignores the position. The anchor is the atom's own in both.
       expect(plan.anchorOffset, name).toEqual(asStored ? labelOffset : { x: 0, y: 0 });
-      // A press on the label as drawn, and one where only the file's place, 14 px to the left, would have it.
+      // A press on the label as drawn, and none beside it.
       const boxes = nativeAtomLabelPressBoxes(moleculeOf(current));
       const box = plan.layout.bounds, middle = { x: plan.anchor.x + box.x + box.width / 2, y: plan.anchor.y + box.y + box.height * 0.3 };
       expect(atomLabelAtPoint(boxes, middle), name).toMatchObject({ atomId: group.id });
       if (!asStored) expect(atomLabelAtPoint(boxes, { x: plan.anchor.x + box.x - 8, y: middle.y }), name).toBeUndefined();
     }
     expect(svg(flip(flip(document)))).toBe(svg(document));
+  });
+
+  // The third molecule of a hand-made file: a CHMeCH2 between an F and a Cl, its text drawn 21 to the left of its atom. The first
+  // run of its turned text used to stand on the atom, so the last C's bond ended at the first letter.
+  const chmeCh2 = `<?xml version="1.0"?><CDXML BondLength="30" LabelFont="3" LabelSize="10"><fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable><page id="1" BoundingBox="0 0 540 720"><fragment id="144"><n id="146" p="174.00 315.00" Element="9"/><n id="147" p="252.00 300.00" Element="17"/><n id="145" p="200.00 300.00" NodeType="Fragment" BondOrdering="148 149"><t p="179.00 303.60"><s font="3" size="10" face="96">CHMeCH2</s></t><fragment id="159"><n id="150" p="200.00 300.00"/><n id="151" p="200.00 270.00"/><n id="152" p="226.00 315.00"/><b id="153" B="150" E="151" Display="WedgeBegin"/><b id="154" B="150" E="152"/><n id="155" p="174.00 315.00" NodeType="ExternalConnectionPoint"/><b id="156" B="150" E="155"/><n id="157" p="252.00 300.00" NodeType="ExternalConnectionPoint"/><b id="158" B="152" E="157"/></fragment></n><b id="148" B="146" E="145"/><b id="149" B="145" E="147"/></fragment></page></CDXML>`;
+  const openChmeCh2 = () => normalizeCommittedDocument(openChemDraftPayload(chmeCh2).document!, { preserveElectronMarks: true });
+
+  it("a CHMeCH2 with its text off its atom is turned by a flip, and flipped twice is the first picture byte for byte", () => {
+    const document = openChmeCh2();
+    expect(groupOf(moleculeOf(document)).labelEnds).toBeDefined();
+    expect(groupOf(moleculeOf(document)).labelOffset).toBeDefined();
+    expect(drawn(moleculeOf(document))).toEqual(["CHMeCH2"]);
+    const once = flip(document);
+    expect(drawn(moleculeOf(once))).toEqual(["H2CMeHC"]);
+    expect(svg(once)).not.toBe(svg(document));
+    expect(svg(flip(once))).toBe(svg(document));
+    expect(drawn(moleculeOf(flip(once)))).toEqual(["CHMeCH2"]);
+  });
+
+  // A CN with both ends in the chain and its triple bond inside: its stored label stands with the C on the atom.
+  const cn = inChainGroupFile("CN", '<n id="20" p="176 200"/><n id="24" p="190 200" Element="7"/><b id="25" B="20" E="24" Order="3"/>', "20", "24");
+  const openCn = () => normalizeCommittedDocument(openChemDraftPayload(cn).document!, { preserveElectronMarks: true });
+
+  /** The ink of each letter of the group as drawn, its charge left out, measured from the group's atom. */
+  function letters(document: ChemDraftDocument): { x: number; y: number; width: number; height: number }[] {
+    const molecule = moleculeOf(document), group = groupOf(molecule);
+    const plan = planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === group.id)!;
+    return atomLabelRunClipShapes(plan.layout.runs, plan.drawingStyle)!
+      .map(({ box }) => ({ ...box, x: box.x + plan.anchor.x - group.x, y: box.y + plan.anchor.y - group.y }));
+  }
+  const opened: readonly [string, () => ChemDraftDocument][] = [
+    ...Object.keys(turned).map((label) => [label, () => open(label)] as [string, () => ChemDraftDocument]), ["CHMeCH2", openChmeCh2], ["CN", openCn]
+  ];
+  it.each(opened)("the letters of %s, flipped left to right or turned 180, take the mirror image of their room at the same height", (_label, openIt) => {
+    const room = (document: ChemDraftDocument) => {
+      const boxes = letters(document);
+      return { middle: (Math.min(...boxes.map((box) => box.x)) + Math.max(...boxes.map((box) => box.x + box.width))) / 2,
+        // The height a label stands at is read from its capitals: every group here has a C or an O, whose ink is the tallest.
+        top: Math.min(...boxes.map((box) => box.y)) };
+    };
+    const document = openIt(), before = room(document);
+    expect(groupOf(moleculeOf(document)).labelEnds).toBeDefined();
+    for (const current of [flip(document), turn(document, 2)]) {
+      const after = room(current);
+      expect(Math.abs(after.middle + before.middle)).toBeLessThan(0.05);
+      expect(Math.abs(after.top - before.top)).toBeLessThan(0.05);
+    }
+  });
+
+  it.each([{ x: -14, y: 0 }, { x: -14, y: 12 }, { x: 10, y: -6 }])("a press on every letter of a turned label whose text is off its atom, by %o, reaches the atom", (labelOffset) => {
+    const opened = openChemDraftPayload(inChainGroupFiles.CONH!).document!;
+    const withOffset: ChemDraftDocument = { ...opened, pages: opened.pages.map((page) => ({ ...page, objects: page.objects.map((object) =>
+      object.type !== "molecule" ? object : { ...object, atoms: object.atoms.map((atom) => atom.labelLiteral ? { ...atom, labelOffset } : atom) }) })) };
+    const document = flip(normalizeCommittedDocument(withOffset, { preserveElectronMarks: true }));
+    const molecule = moleculeOf(document), group = groupOf(molecule);
+    const plan = planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === group.id)!;
+    expect(plan.label).toBe("HNOC");
+    // The middle of the ink of each letter of the label as drawn, the first and the last among them.
+    const ink = plan.layout.runs.flatMap((run) => {
+      const advance = atomLabelRunAdvance(run, plan.drawingStyle);
+      let x = run.textAnchor === "middle" ? run.x - advance / 2 : run.textAnchor === "end" ? run.x - advance : run.x;
+      return [...run.text].map((text) => {
+        const letter = { ...run, text, x, textAnchor: "start" as const };
+        x += atomLabelRunAdvance(letter, plan.drawingStyle);
+        const { box } = atomLabelRunClipShapes([letter], plan.drawingStyle)![0]!;
+        return { x: plan.anchor.x + box.x + box.width / 2, y: plan.anchor.y + box.y + box.height / 2 };
+      });
+    });
+    expect(ink).toHaveLength(4);
+    // Mirrored about the atom from where the stored text's letters stand: C was at 29 px to the left of H, which was on the atom.
+    expect(ink[3]!.x - ink[0]!.x).toBeGreaterThan(25);
+    for (const [index, middle] of ink.entries()) {
+      expect(nativeLabelPressTarget(document.pages[0]!, middle), `letter ${index}`).toMatchObject({ kind: "atom", atomId: group.id });
+      expect(atomLabelAtPoint(nativeAtomLabelPressBoxes(molecule), middle), `letter ${index}`).toMatchObject({ atomId: group.id });
+    }
   });
 
   it("shows its own charge and count in every pose, and saves them as before", () => {

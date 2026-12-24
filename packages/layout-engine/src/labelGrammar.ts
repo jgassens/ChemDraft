@@ -796,11 +796,17 @@ export interface AtomLabelAnchor {
   /**
    * Set only on a group inside a chain drawn by the record of its ends (`inChainLabel.ts`). The label's first `body`
    * characters are its letters and counts and the rest its charge, which the text alone does not tell ("O2S" and "+" is not
-   * "OS" and "2+"). `redrawn` where the label is turned or on two lines: it then stands on its atom, not where the file wrote
-   * the text (`MoleculeAtom.labelOffset`), and its runs are placed by the widths of their glyphs. Without `stacked` it is
-   * laid out as a label without an anchor. Display only.
+   * "OS" and "2+"). `redrawn` where the label is turned or on two lines: its runs are placed by the widths of their glyphs,
+   * and it is laid out relative to its atom, not to where the file wrote the text (`MoleculeAtom.labelOffset`). Without
+   * `stacked` and `redrawn` it is laid out as a label without an anchor.
+   *
+   * `room` is set only on a turned label on one line. Where the stored label's letters take their room, the turned one's take
+   * the mirror image of it (a charge sign stands at the end of the text and is left out of both). `x` is the middle of that
+   * room from the atom (the middle of the stored letters, offset included, with its sign reversed) and `y` the height the
+   * stored label stands at (its offset's `y`). The layout centers the turned runs in it, so a text a little wider or
+   * narrower than the stored one keeps both ends clear of the room's. Display only.
    */
-  inChain?: { body: number; redrawn: boolean };
+  inChain?: { body: number; redrawn: boolean; room?: { x: number; y: number } };
   /**
    * Set only with `inChain`, in a chain that runs up and down: the label is drawn on two lines, one for each end, its first
    * `upper` characters above the atom and the rest below it. The anchor's own `side` and `length` say which symbol of the

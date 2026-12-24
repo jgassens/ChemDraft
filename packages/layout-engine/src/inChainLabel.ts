@@ -58,6 +58,9 @@ function neighborsAtEnds(
  *   bonded letter last, when it goes to the right, forward when it goes to the left. A line whose bond is nearer to
  *   upright is turned only where the two bonds together pull to the right.
  * - One neighbor: one line, its end toward its bond by the side test of a group with one bond (`drawnLabelBondSide`).
+ *
+ * This decides the text and which way round; where a turned label on one line stands is `atomDisplayLabelPlacement`'s
+ * (`AtomLabelAnchor.inChain.room`): the mirror image of the room the stored text takes.
  */
 export function inChainLabelDisplay(
   atom: MoleculeAtom,
@@ -107,7 +110,9 @@ export function inChainLabelDisplay(
 
 /**
  * The atom as its label is read from it: without the place the file wrote its text at (`labelOffset`) where the label is
- * drawn turned or on two lines (`AtomLabelAnchor.inChain`), since that place belongs to the text as the file wrote it.
+ * drawn turned or on two lines (`AtomLabelAnchor.inChain`). That place belongs to the text as the file wrote it: a turned label
+ * on one line has already read it into its layout (`AtomLabelAnchor.inChain.room`), which is laid out from the atom, and a
+ * label on two lines stands on its atom.
  */
 export function atomOfDrawnLabel<T extends { labelOffset?: { x: number; y: number } }>(atom: T, anchor: AtomLabelAnchor | undefined): T {
   return atom.labelOffset && anchor?.inChain?.redrawn ? { ...atom, labelOffset: undefined } : atom;

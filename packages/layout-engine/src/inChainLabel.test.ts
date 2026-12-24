@@ -161,7 +161,9 @@ describe("an in-chain group with a record of its ends", () => {
     }
   });
 
-  it("stands on its atom where it is turned or on two lines, and where the file wrote its text in its stored order", () => {
+  // Changed with the mirror rule (a turned label on one line stands as the mirror image of the stored one, so it now reads the
+  // file's text position instead of ignoring it): only the stacked label still ignores `labelOffset` and stands on its atom.
+  it("stands on its atom where it is on two lines, and where the file wrote its text in its stored order", () => {
     const labelOffset = { x: -13.9, y: 5 };
     for (const [name, pose] of poses) for (const formalCharge of [0, 1]) {
       const offsets = [pose(left), pose(right)];
@@ -170,11 +172,28 @@ describe("an in-chain group with a record of its ends", () => {
         expect(plan.anchor, name).toEqual({ x: center.x + labelOffset.x, y: center.y + labelOffset.y });
         continue;
       }
+      if (!plan.labelAnchor?.stacked) continue;
       expect(plan.anchor, name).toEqual(center);
       expect(plan.layout, name).toEqual(planOf(plain).layout);
       expect(bondLines(moved), name).toEqual(bondLines(plain));
       expect(nativeAtomLabelPressBoxes(moved), name).toEqual(nativeAtomLabelPressBoxes(plain));
       expect(nativeAtomLabelHydrogensHitBoxes(moved), name).toEqual(nativeAtomLabelHydrogensHitBoxes(plain));
+    }
+  });
+
+  it("stands where the stored label's text position puts it, mirrored, where it is turned on one line", () => {
+    const labelOffset = { x: -13.9, y: 5 };
+    for (const formalCharge of [0, 1]) {
+      const stored = planOf(chain("CONH", [left, right], { labelOffset, formalCharge }));
+      const turnedPlan = planOf(chain("CONH", [right, left], { labelOffset, formalCharge }));
+      expect(turnedPlan.label.startsWith("HNOC")).toBe(true);
+      expect(turnedPlan.anchor).toEqual(center);
+      const inkMiddle = (plan: AtomLabelPlan, shift: Point) => {
+        const letters = lettersOf(plan).filter(({ text }) => text !== "+");
+        return (Math.min(...letters.map(({ box }) => box.x)) + Math.max(...letters.map(({ box }) => box.x + box.width))) / 2 - shift.x;
+      };
+      expect(Math.abs(inkMiddle(turnedPlan, center) + inkMiddle(stored, center))).toBeLessThan(0.05);
+      expect(turnedPlan.layout.runs[0]!.y).toBeCloseTo(labelOffset.y, 6);
     }
   });
 
