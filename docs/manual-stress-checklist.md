@@ -639,6 +639,12 @@ and Windows x64 (WebView2). Record the build, platform, probe results and any er
   that **Probe: Print active-document events** shows a fresh worker log. With a host-authorized
   client, verify separately that subsequent calls to the original session fail.
 
+Plugin panel shape: on macOS, confirm rounded corners with one thin border and no light or dark
+slivers. After resizing from every edge and corner, using Full size and back, closing and reopening,
+moving to a second screen with another scale, and waking from sleep, confirm the shadow follows the
+arc. The close dot, title-strip dragging and resizing still work, and opening shows no black or white
+flash. Windows 11 uses the system's rounded corners; Windows 10 and Linux stay square.
+
 Plugin panel focus (both macOS and Windows): open/re-show a panel from Analyze or a plugin command;
 click a panel button, heading, chart, empty area and title/drag area, hover its controls and scroll.
 Buttons must run exactly once and hover feedback must work; after each ordinary click the drawing

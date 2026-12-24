@@ -53,6 +53,7 @@ mod panel_full_size;
 mod panel_window;
 mod panel_window_controls;
 mod panel_window_frame;
+mod panel_window_shape;
 mod perf_log;
 mod plugin_package;
 #[cfg(test)]
@@ -6495,6 +6496,9 @@ fn build_or_show_plugin_panel<R: Runtime>(
             let native = unsafe { &*(pointer as *const NSWindow) };
             configure_analysis_window_traits(&target, native)?;
         }
+        // Rounded corners and a thin border, after the style is final and before the first reveal.
+        // A failure is logged inside and never keeps the panel from opening.
+        panel_window_shape::apply(&target);
         if let Some(placement) = placement.filter(|_| !target.is_visible().unwrap_or(true)) {
             let webview: &tauri::Webview<R> = target.as_ref();
             panel_full_size::apply(&webview.window(), placement, "initial panel placement")?;
