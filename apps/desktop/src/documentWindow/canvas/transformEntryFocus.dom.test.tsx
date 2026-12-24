@@ -8,6 +8,11 @@
 //
 // Typing here is what a person does: each key replaces the field's current selection (from
 // selectionStart to selectionEnd). Setting the whole value at once would hide the bug.
+//
+// The clock is fake in every test. The box takes focus back with timers at 0, 16, 80 and 250 ms, and
+// on a slow machine (a GitHub Windows runner) real timers can all run before a test's next line, so a
+// test that pressed a button and then asserted that the button has focus saw the box's focus instead.
+// With a fake clock a reclaim runs only when the test advances time (`settle`), on any machine.
 import { act, createElement, StrictMode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,15 +54,21 @@ describe("the number boxes select their first number on opening", () => {
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
 
   beforeEach(() => {
+    // Before anything mounts, so the timers the box sets when it opens are the fake ones.
+    vi.useFakeTimers();
     container = document.createElement("div");
     document.body.append(container);
   });
   afterEach(async () => {
-    const current = root;
-    root = undefined;
-    if (current) await act(async () => current.unmount());
-    container.remove();
-    vi.restoreAllMocks();
+    try {
+      const current = root;
+      root = undefined;
+      if (current) await act(async () => current.unmount());
+      container.remove();
+      vi.restoreAllMocks();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   const mount = async (kind: Kind, { strict = false, linkedAxes = false, opening }: { strict?: boolean; linkedAxes?: boolean; opening?: string } = {}) => {
@@ -70,8 +81,8 @@ describe("the number boxes select their first number on opening", () => {
   const field = (label: string) => container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
   const first = (kind: Kind) => field(kind === "stretch" ? "X stretch percent" : "Z rotation degrees");
   const selection = (input: HTMLInputElement) => [input.selectionStart, input.selectionEnd];
-  /** Lets the box's reclaim timers (the last at 250 ms) all run. */
-  const settle = () => act(async () => { await new Promise<void>((done) => setTimeout(done, 300)); });
+  /** Advances the fake clock so the box's reclaim timers (the last at 250 ms) all run, and no earlier than the test says. */
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
 
   /** One key into whatever has focus: replaces its current selection, then the caret sits after it. */
   async function typeKey(character: string) {
@@ -103,22 +114,17 @@ describe("the number boxes select their first number on opening", () => {
     });
 
     it("takes focus back from the handle that was pressed, and selects the text", async () => {
-      // Fake timers: the box's own zero-delay reclaim timer must not run before the first assertion.
-      vi.useFakeTimers();
-      try {
-        const handle = document.createElement("button");
-        container.before(handle);
-        await mount(kind);
-        // Chromium focuses the pressed button, which can happen just after the entry mounts.
-        await act(async () => handle.focus());
-        expect(document.activeElement).toBe(handle);
-        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-        expect(document.activeElement).toBe(first(kind));
-        expect(selection(first(kind))).toEqual([0, first(kind).value.length]);
-        handle.remove();
-      } finally {
-        vi.useRealTimers();
-      }
+      const handle = document.createElement("button");
+      container.before(handle);
+      await mount(kind);
+      // Chromium focuses the pressed button, which can happen just after the entry mounts.
+      await act(async () => handle.focus());
+      // The clock is fake: none of the box's reclaim timers has run, so the button still has focus.
+      expect(document.activeElement).toBe(handle);
+      await settle();
+      expect(document.activeElement).toBe(first(kind));
+      expect(selection(first(kind))).toEqual([0, first(kind).value.length]);
+      handle.remove();
     });
 
     it("never takes focus from another text field the person moved to", async () => {
@@ -128,6 +134,7 @@ describe("the number boxes select their first number on opening", () => {
       container.before(other);
       await mount(kind);
       await act(async () => { other.focus(); other.setSelectionRange(3, 3); });
+      expect(document.activeElement).toBe(other); // no reclaim timer has run yet, so this is the person's move
       await settle();
       expect(document.activeElement).toBe(other);
       expect(selection(other)).toEqual([3, 3]);
@@ -186,8 +193,10 @@ describe("the number boxes select their first number on opening", () => {
       await typeKeys("45");
       const input = first(kind);
       await act(async () => handle.focus());
+      expect(document.activeElement).toBe(handle); // no reclaim timer has run yet
       // The edited value is the person's: whatever the reclaim does, it must not select it.
       await settle();
+      expect(document.activeElement).toBe(input); // the focus really came back
       expect(input.value).toBe("45");
       expect(selection(input)).toEqual([2, 2]);
       handle.remove();
@@ -254,6 +263,7 @@ describe("the number boxes select their first number on opening", () => {
       await tabTo(field("Y stretch percent"));
       await typeKeys("150");
       await act(async () => handle.focus());
+      expect(document.activeElement).toBe(handle); // no reclaim timer has run yet
       await settle();
       // Nothing was typed into X: the reclaim is the opening's, and selects its text again.
       expect(document.activeElement).toBe(field("X stretch percent"));
