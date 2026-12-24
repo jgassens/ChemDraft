@@ -2083,6 +2083,7 @@ pub fn run() {
             sync_plugin_menu_items,
             read_clipboard_payload,
             write_clipboard_items,
+            replace_clipboard_copy,
             write_clipboard_text_items,
             write_clipboard_image,
             toggle_spin3d_debugger_window,
@@ -9091,62 +9092,56 @@ fn read_clipboard_payload() -> Result<ClipboardReadPayload, String> {
     read_clipboard_payload_impl()
 }
 
-// `only_if_still_this_copy`: replace the clipboard only while it still holds the private selection
-// item of `items` (a picture copy's late full write, after its quick one). Otherwise it is left
-// untouched and the result says `skipped`. Absent is false, so every other caller is unchanged.
-// Linux is `async` too: the conditional write must not wait for another program on the main thread.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(windows)]
 #[tauri::command]
 async fn write_clipboard_items(
     app: tauri::AppHandle,
     items: Vec<ClipboardWriteItem>,
-    only_if_still_this_copy: Option<bool>,
 ) -> Result<ClipboardWriteResult, String> {
-    write_clipboard_items_async(&app, items, only_if_still_this_copy.unwrap_or(false)).await
+    write_clipboard_items_checked(&app, items)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 #[tauri::command]
 fn write_clipboard_items(
     app: tauri::AppHandle,
     items: Vec<ClipboardWriteItem>,
-    only_if_still_this_copy: Option<bool>,
 ) -> Result<ClipboardWriteResult, String> {
-    if only_if_still_this_copy.unwrap_or(false) {
-        write_clipboard_items_if_same_copy(&app, items)
-    } else {
-        write_clipboard_items_checked(&app, items)
-    }
+    write_clipboard_items_checked(&app, items)
+}
+
+// A picture copy's late full write, after its quick one: it writes only while the clipboard still
+// holds the private selection item of `items`. Otherwise the clipboard is left untouched and the
+// result says `skipped`. On Linux another program may hold the copy; asking it takes a moment, and
+// the main thread must not wait for the answer.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn replace_clipboard_copy(
+    app: tauri::AppHandle,
+    items: Vec<ClipboardWriteItem>,
+) -> Result<ClipboardWriteResult, String> {
+    let (items, warnings) = clipboard_formats::validate_clipboard_items_with_warnings(items)?;
+    let mut result = linux_clipboard::replace_same_copy(&app, items).await?;
+    result.warnings.extend(warnings);
+    Ok(result)
 }
 
 #[cfg(windows)]
-async fn write_clipboard_items_async(
-    app: &tauri::AppHandle,
+#[tauri::command]
+async fn replace_clipboard_copy(
+    app: tauri::AppHandle,
     items: Vec<ClipboardWriteItem>,
-    only_if_still_this_copy: bool,
 ) -> Result<ClipboardWriteResult, String> {
-    if only_if_still_this_copy {
-        write_clipboard_items_if_same_copy(app, items)
-    } else {
-        write_clipboard_items_checked(app, items)
-    }
+    replace_clipboard_copy_checked(&app, items)
 }
 
-/// GTK belongs to the main thread, so each of its steps is a main-thread task and this future only
-/// waits for their answers (see `linux_clipboard::write_items_async`).
-#[cfg(target_os = "linux")]
-async fn write_clipboard_items_async(
-    app: &tauri::AppHandle,
+#[cfg(not(any(windows, target_os = "linux")))]
+#[tauri::command]
+fn replace_clipboard_copy(
+    app: tauri::AppHandle,
     items: Vec<ClipboardWriteItem>,
-    only_if_still_this_copy: bool,
 ) -> Result<ClipboardWriteResult, String> {
-    let (items, warnings) = clipboard_formats::validate_clipboard_items_with_warnings(items)?;
-    let mut result =
-        linux_clipboard::write_items_async(app, items, only_if_still_this_copy).await?;
-    if !result.skipped {
-        result.warnings.extend(warnings);
-    }
-    Ok(result)
+    replace_clipboard_copy_checked(&app, items)
 }
 
 fn write_clipboard_items_checked(
@@ -9159,19 +9154,15 @@ fn write_clipboard_items_checked(
     Ok(result)
 }
 
-/// As `write_clipboard_items_checked`, but nothing is written unless the clipboard still holds the
-/// private selection item of `items`. All validation and encoding happen before the clipboard is
-/// looked at. Linux does this asynchronously in `write_clipboard_items_async`.
+/// All validation and encoding happen before the clipboard is looked at.
 #[cfg(not(target_os = "linux"))]
-fn write_clipboard_items_if_same_copy(
+fn replace_clipboard_copy_checked(
     app: &tauri::AppHandle,
     items: Vec<ClipboardWriteItem>,
 ) -> Result<ClipboardWriteResult, String> {
     let (items, warnings) = clipboard_formats::validate_clipboard_items_with_warnings(items)?;
     let mut result = write_clipboard_items_if_same_copy_impl(app, &items)?;
-    if !result.skipped {
-        result.warnings.extend(warnings);
-    }
+    result.warnings.extend(warnings);
     Ok(result)
 }
 

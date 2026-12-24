@@ -453,6 +453,10 @@ pub(crate) mod native {
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
 
+    /// Why a write or read did nothing at all: another program held the clipboard. The page knows this
+    /// refusal by this exact text and tries the write again (`CLIPBOARD_IN_USE_REASON` in clipboard.ts).
+    const CLIPBOARD_IN_USE: &str = "The clipboard is in use by another application.";
+
     /// An open clipboard, closed on drop. Another process can hold the clipboard for a moment
     /// (clipboard managers, RDP), so opening retries briefly before giving up.
     struct OpenedClipboard;
@@ -466,7 +470,7 @@ pub(crate) mod native {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err("The clipboard is in use by another application.".to_string())
+            Err(CLIPBOARD_IN_USE.to_string())
         }
     }
 

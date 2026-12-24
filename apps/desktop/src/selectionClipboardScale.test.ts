@@ -3,6 +3,7 @@ import {
   applyPatches, createEmptyDocument, createImageGraphicObject, jpegPictureSvg, type ChemDraftDocument, type DocumentObject, type JpegOrientation
 } from "@chemdraft/chem-core";
 import { copyAsScopedDocument, insertNativeSingleBondMolecule } from "./documentWorkflow";
+import { syntheticJpeg } from "./imageDrop/jpegTestImages";
 import { testPng } from "./imageDrop/pngTestImages";
 import {
   SELECTION_CLIPBOARD_MAX_SCALE, SELECTION_CLIPBOARD_MIN_SCALE, selectionClipboardRasterScale
@@ -18,9 +19,9 @@ function pngPicture(id: string, pixels: { width: number; height: number }, frame
   return { ...picture, x: frame.x ?? 50, y: frame.y ?? 60, width: frame.width, height: frame.height, rotation: frame.rotation ?? 0 };
 }
 
-/** A kept JPEG (the SVG form `readJpegPicture` reads) of stored size `pixels`, drawn in `frame`. */
-function jpegPicture(id: string, pixels: { width: number; height: number }, orientation: JpegOrientation, frame: Frame): DocumentObject {
-  const svg = jpegPictureSvg("/9j/4AAQSkZJRgABAQ", pixels.width, pixels.height, orientation);
+/** A kept JPEG (the SVG form `readJpegPicture` reads) of stored size `pixels`, drawn in `frame`; `real` is what the JPEG itself says. */
+function jpegPicture(id: string, pixels: { width: number; height: number }, orientation: JpegOrientation, frame: Frame, real = pixels): DocumentObject {
+  const svg = jpegPictureSvg(Buffer.from(syntheticJpeg(real)).toString("base64"), pixels.width, pixels.height, orientation);
   const picture = createImageGraphicObject({ id, mimeType: "image/svg+xml", dataBase64: Buffer.from(svg).toString("base64"), center: { x: 0, y: 0 } });
   return { ...picture, x: frame.x ?? 50, y: frame.y ?? 60, width: frame.width, height: frame.height, rotation: frame.rotation ?? 0 };
 }
@@ -64,6 +65,35 @@ describe("selection copy raster scale", () => {
     expect(scaleOf(pngPicture("p", { width: 1080, height: 1920 }, { width: 345.6, height: 614.4 }))).toBe(4);
     // 100 × 50 pixels drawn 100.5 units wide: the right edge is half a pixel off at scale 1.
     expect(scaleOf(pngPicture("p", { width: 100, height: 50 }, { width: 100.5, height: 50.25 }))).toBe(2);
+  });
+
+  it("rounds the page to whole units as the renderer does, up or down", () => {
+    // 181 × 181 pixels at 1.75 per unit: the page is 135.428571 units, which the renderer makes 135, not 136. At 1.75
+    // that is 236 pixels, 1.748 per unit, and the picture would not come out pixel for pixel.
+    expect(scaleOf(pngPicture("p", { width: 181, height: 181 }, { width: 103.428571, height: 103.428571 }))).toBeCloseTo(3.5, 6);
+  });
+
+  it("keeps 4 when the output would be longer than the renderer returns", () => {
+    // At 1 a side of 5032 pixels; half a unit off the grid, so twice that: 10066.
+    expect(scaleOf(pngPicture("p", { width: 5000, height: 2 }, { width: 5000, height: 2 }))).toBe(1);
+    expect(scaleOf(pngPicture("p", { width: 5000, height: 2 }, { width: 5000.5, height: 2 }))).toBe(4);
+    // Too long at its own scale already.
+    expect(scaleOf(pngPicture("p", { width: 9000, height: 2 }, { width: 9000, height: 2 }))).toBe(4);
+  });
+
+  it("keeps 4 when the picture's own header does not say the stored size", () => {
+    const frame = { width: 200, height: 100 };
+    const png = pngPicture("p", { width: 200, height: 100 }, frame);
+    if (png.type !== "graphic" || !png.data.image) throw new Error("not a picture");
+    const { image } = png.data;
+    const stored = (change: Partial<typeof image>): DocumentObject => ({ ...png, data: { ...png.data, image: { ...image, ...change } } });
+    expect(selectionClipboardRasterScale({ width: 232, height: 132, objects: [stored({})] })).not.toBe(4);
+    for (const change of [{ pixelWidth: 400 }, { pixelHeight: 50 }, { dataBase64: pngBase64(400, 200) },
+      { dataBase64: "AAAA" }, { dataBase64: "not base64" }, { dataBase64: "" }]) {
+      expect(selectionClipboardRasterScale({ width: 232, height: 132, objects: [stored(change)] })).toBe(4);
+    }
+    expect(scaleOf(jpegPicture("j", { width: 200, height: 100 }, 1, frame))).toBe(1);
+    expect(scaleOf(jpegPicture("j", { width: 200, height: 100 }, 1, frame, { width: 400, height: 200 }))).toBe(4);
   });
 
   it("copies an enlarged picture at the floor of 1", () => {

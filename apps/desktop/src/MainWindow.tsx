@@ -543,8 +543,8 @@ import {
   writeClipboardTextItems,
   writeClipboardImage,
   writeClipboardItems,
+  writeWhileClipboardInUse,
   rasterizeSvgInBrowser,
-  type ClipboardWriteResult,
   type ClipboardWriteTextItem
 } from "./clipboard";
 import {
@@ -1435,15 +1435,19 @@ const CUT_OBJECTS_CHANGED_STATUS = "Cut copied the selection but deleted nothing
 // A Cut whose delete commit was refused or changed nothing: the clipboard holds the copy, and nothing is deleted.
 const CUT_DELETED_NOTHING_STATUS = "Cut copied the selection but deleted nothing";
 const PASTE_TAB_CHANGED_STATUS = "Paste canceled: you changed tabs. Paste again.";
-// A copy or cut that holds a picture takes a while to render. The status line says so meanwhile, and a copy has
-// already put its selection on the clipboard by then, so a paste in between pastes this copy.
+// Something copied or cut later was on the clipboard first, so this cut never took its place and deletes nothing.
+const CUT_SUPERSEDED_STATUS = "Cut canceled: something newer was copied";
+// A copy or cut that holds a picture takes a while to render. The status line of its tab says so meanwhile, and
+// every way it can end puts something else there.
 const COPYING_PICTURE_STATUS = "Copying picture…";
 const CUTTING_PICTURE_STATUS = "Cutting picture…";
+const PICTURE_COPY_SUPERSEDED_STATUS = "Something newer was copied";
+const PICTURE_COPY_IN_USE_STATUS = "Copy failed: another program is using the clipboard. Try again.";
 // The late full write found something other than this copy on the clipboard (or no answer) and left it alone.
 const PICTURE_COPY_SKIPPED_STATUS =
   "The picture could not be copied for other programs, because the clipboard changed or did not answer.";
 const pictureCopyFailedStatus = (reason: string) =>
-  `The picture could not be copied for other programs: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Pasting it in ChemDraft still works.`;
+  `The picture could not be copied for other programs: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}`;
 /** Whether copied objects hold a picture, in a group too (a group lists its members by id). */
 function copyHoldsPicture(objects: readonly DocumentObject[], pageObjects: readonly DocumentObject[]): boolean {
   const byId = new Map([...pageObjects, ...objects].map(object => [object.id, object] as const));
@@ -2271,10 +2275,12 @@ export function MainWindow({
   }>({ changeInterpretation: () => undefined });
   const selectionClipboardPayloadRef = useRef<ReturnType<typeof createSelectionClipboardPayload>>(undefined);
   const selectionClipboardPasteStateRef = useRef<SelectionClipboardPasteState | undefined>(undefined);
-  // Each copy or cut takes the next number. A picture copy's later steps ask whether theirs is still the newest,
-  // and which one put the progress status on the line.
+  // Each copy or cut takes the next number. The newest one whose write succeeded has the clipboard: an older one
+  // that comes to its write later (it took longer to render) must not write. One that failed stops nobody.
   const clipboardCopyCountRef = useRef(0);
-  const pictureStatusOwnerRef = useRef(0);
+  const newestWrittenCopyRef = useRef(0);
+  // By tab, the picture copy whose progress status that tab shows.
+  const pictureProgressRef = useRef(new Map<string, number>());
   const lastNativeOpenPayloadKeyRef = useRef<{ key: string; at: number } | undefined>(undefined);
   const textEditorFocusTimeoutsRef = useRef<number[]>([]);
   const selectionMarqueeRef = useRef<SelectionMarqueeState | null>(null);
@@ -8885,6 +8891,17 @@ export function MainWindow({
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot, status: message });
     return true;
   }, []);
+  /** As `setTabStatus`, for a status made of the tab's present one. `next` must be pure. */
+  const updateTabStatus = useCallback((tabId: string, next: (present: string) => string) => {
+    if (tabId === activeDocumentTabIdRef.current) {
+      statusRef.current = next(statusRef.current);
+      // From React's own present status: something may have set one that has not rendered yet.
+      setStatus(next);
+      return;
+    }
+    const snapshot = documentTabSnapshotsRef.current.get(tabId);
+    if (snapshot) setTabStatus(tabId, next(snapshot.status));
+  }, [setTabStatus]);
 
   const pasteTabIsCurrent = useCallback((anchor: ReturnType<typeof captureClipboardPasteAnchor>) =>
     activeDocumentTabIdRef.current === anchor.tabId &&
@@ -9409,15 +9426,73 @@ export function MainWindow({
     payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>,
     wholeObjectIds: readonly string[],
     origin: ClipboardCutOrigin,
-    notices: readonly string[]
+    notices: readonly string[],
+    report: (status: string) => void = setStatus
   ) => {
     const outcome = deleteSelectionAfterClipboardCut(payload, wholeObjectIds, origin);
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, outcome.deleted ? "cut" : "copy");
     const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status, ...notices].join("; ");
-    setStatus(status);
+    report(status);
     // After the refusal's own microtask, which would otherwise put back the refusal alone.
-    if (!outcome.deleted && outcome.reported) queueMicrotask(() => setStatus(status));
+    if (!outcome.deleted && outcome.reported) queueMicrotask(() => report(status));
   }, [deleteSelectionAfterClipboardCut]);
+
+  // A copy that holds a picture, in the desktop app. Its selection goes on the clipboard at once, so that a paste
+  // meanwhile pastes this copy and not the one before. The full set, for other programs, follows when the picture is
+  // rendered, and only while the clipboard still holds this very copy. It ends in the tab it began in, `tabId`.
+  const copyPictureSelection = useCallback(async (
+    source: ChemDraftDocument, payload: ChemDraftSelectionClipboardPayload, copyNumber: number, tabId: string
+  ) => {
+    pictureProgressRef.current.set(tabId, copyNumber);
+    setTabStatus(tabId, COPYING_PICTURE_STATUS);
+    const superseded = () => newestWrittenCopyRef.current > copyNumber;
+    // A committed quit, or a closed window, never waits for the picture; the selection stays on the clipboard.
+    // An open quit question is neither: the user may cancel it.
+    const closing = () => quitCommittedRef.current || !mountedRef.current;
+    const stillWanted = () => !superseded() && !closing();
+    // `status` takes the place of this copy's own progress. When something else has been said since, that stays
+    // and `notice` joins it; once something newer is on the clipboard there is nothing left to say.
+    const end = (status: string, notice = status) => {
+      const newer = superseded();
+      const owned = pictureProgressRef.current.get(tabId) === copyNumber;
+      if (owned) pictureProgressRef.current.delete(tabId);
+      updateTabStatus(tabId, present => owned && present.startsWith(COPYING_PICTURE_STATUS)
+        ? newer ? PICTURE_COPY_SUPERSEDED_STATUS : status
+        : newer || !notice ? present : `${present}; ${notice}`);
+    };
+
+    const quick = await writeWhileClipboardInUse(() => writeClipboardItems(selectionClipboardTextItems(payload)), stillWanted);
+    if (closing()) return;
+    if (!quick || superseded()) { end(PICTURE_COPY_SUPERSEDED_STATUS); return; }
+    if (!quick.ok) {
+      end(quick.inUse ? PICTURE_COPY_IN_USE_STATUS
+        : ["Copy failed: clipboard unavailable", ...clipboardWriteNotices(quick)].join("; "));
+      return;
+    }
+    newestWrittenCopyRef.current = copyNumber;
+    selectionClipboardPayloadRef.current = payload;
+    selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, "copy");
+
+    let copy: Awaited<ReturnType<typeof selectionClipboardImageItems>>;
+    try {
+      copy = await selectionClipboardImageItems(source, payload, shortcutPlatform);
+    } catch (error) {
+      if (!closing()) end(pictureCopyFailedStatus(error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    const full = await writeWhileClipboardInUse(() => writeClipboardItems(copy.items, { onlyIfStillThisCopy: true }), stillWanted);
+    if (closing()) return;
+    if (!full) end(PICTURE_COPY_SUPERSEDED_STATUS);
+    else if (full.skipped) end(PICTURE_COPY_SKIPPED_STATUS);
+    else if (full.inUse) end(pictureCopyFailedStatus("another program is using the clipboard"));
+    else if (!full.ok) {
+      end(pictureCopyFailedStatus(full.failed.map(failure => `${failure.type}: ${failure.reason}`).join("; ")
+        || "the clipboard is unavailable"));
+    } else {
+      const notices = [...(payload.warnings ?? []), ...copy.warnings, ...clipboardWriteNotices(full)];
+      end(["Copied ChemDraft selection", ...notices].join("; "), notices.join("; "));
+    }
+  }, [setTabStatus, shortcutPlatform, updateTabStatus]);
 
   const copySelectionToClipboard = useCallback(async (mode: "copy" | "cut") => {
     // The flush base, as Copy As and Save read it: a typed or hover preview is never copied (a held
@@ -9439,106 +9514,49 @@ export function MainWindow({
       = tableSelectionClipboardItems(payload);
     const hasDrawing = payload.objects.some(object => !["text", "annotation", "group"].includes(object.type));
     const rendersImage = !copy && hasDrawing && isDesktopRuntime();
-    // A picture renders at its own resolution, which takes a while. Say so; a copy also puts the selection
-    // on the clipboard now, so that a paste meanwhile pastes this copy and not the one before. The full set
-    // follows when it is rendered (below). A failed quick write leaves everything as it was: one full write.
-    const progressStatus = mode === "copy" ? COPYING_PICTURE_STATUS : CUTTING_PICTURE_STATUS;
     const holdsPicture = rendersImage && copyHoldsPicture(payload.objects, source.pages[0]?.objects ?? []);
-    let quickWritten = false;
-    if (holdsPicture) {
-      pictureStatusOwnerRef.current = copyNumber;
-      setStatus(progressStatus);
-      if (mode === "copy") {
-        quickWritten = (await writeClipboardItems(selectionClipboardTextItems(payload))).ok;
-        if (quickWritten) {
-          selectionClipboardPayloadRef.current = payload;
-          selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, "copy");
-        }
-      }
-    }
-    // Quitting or closing never waits for the picture, and the quick write stays on the clipboard.
-    const abandoned = () => quitInteractionRef.current || !mountedRef.current;
-    // What became of this copy's picture, on the status line: `own` replaces this copy's progress status; when
-    // something else has been said since, it stays, and `alongside` (a notice of this copy's own) joins it.
-    const tabId = activeDocumentTabIdRef.current;
-    const settleStatus = (own: string, alongside?: string) => {
-      const showsOwn = pictureStatusOwnerRef.current === copyNumber;
-      if (tabId !== activeDocumentTabIdRef.current) {
-        // The tab it began in is not showing: it keeps the outcome for when it is shown again.
-        if (showsOwn && documentTabSnapshotsRef.current.get(tabId)?.status === progressStatus) setTabStatus(tabId, own);
-        return;
-      }
-      const newest = clipboardCopyCountRef.current === copyNumber;
-      setStatus(current => showsOwn && current === progressStatus ? own
-        : newest && alongside ? `${current}; ${alongside}` : current);
-    };
-    if (quickWritten && abandoned()) return;
+    if (holdsPicture && mode === "copy") return copyPictureSelection(source, payload, copyNumber, cutOrigin.tabId);
+    // A picture cut says how it goes in the tab it began in. It is one write, and nothing is deleted before it.
+    const report = holdsPicture ? (status: string) => { setTabStatus(cutOrigin.tabId, status); } : setStatus;
+    if (holdsPicture) report(CUTTING_PICTURE_STATUS);
     if (rendersImage) {
       try {
         copy = await selectionClipboardImageItems(source, payload, shortcutPlatform);
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        if (quickWritten) {
-          // Never a second write: the quick one stays, and pasting here works.
-          if (!abandoned()) settleStatus(pictureCopyFailedStatus(reason), pictureCopyFailedStatus(reason));
-          return;
-        }
-        setStatus(`${mode === "copy" ? "Copy failed" : "Cut canceled"}: ${reason}`);
+        report(`${mode === "copy" ? "Copy failed" : "Cut canceled"}: ${error instanceof Error ? error.message : String(error)}`);
         return;
       }
     }
-    if (quickWritten && copy) {
-      if (abandoned()) return;
-      // Replaces the clipboard only while it still holds this very copy: nothing copied since is lost.
-      let fullWrite: ClipboardWriteResult;
-      try {
-        fullWrite = await writeClipboardItems(copy.items, { onlyIfStillThisCopy: true });
-      } catch (error) {
-        fullWrite = { ok: false, written: [], warnings: [],
-          failed: [{ type: "clipboard", reason: error instanceof Error ? error.message : String(error) }] };
-      }
-      if (abandoned()) return;
-      if (fullWrite.skipped) {
-        settleStatus(PICTURE_COPY_SKIPPED_STATUS);
-        return;
-      }
-      if (!fullWrite.ok) {
-        const reason = fullWrite.failed.map(failure => `${failure.type}: ${failure.reason}`).join("; ") || "the clipboard is unavailable";
-        settleStatus(pictureCopyFailedStatus(reason), pictureCopyFailedStatus(reason));
-        return;
-      }
-      // The user may have pasted since the quick write, so a paste state that is still this copy's stays. A different
-      // copy or cut that replaced it, while this write found the clipboard still holding this copy, does not stand.
-      const kept = selectionClipboardPayloadRef.current;
-      if (kept !== payload && (!kept || selectionClipboardPayloadKey(kept) !== selectionClipboardPayloadKey(payload))) {
-        selectionClipboardPayloadRef.current = payload;
-        selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, "copy");
-      }
-      const notices = [...(payload.warnings ?? []), ...copy.warnings, ...clipboardWriteNotices(fullWrite)];
-      settleStatus(["Copied ChemDraft selection", ...notices].join("; "), notices.length ? notices.join("; ") : undefined);
-      return;
-    }
+    // Something copied or cut later has the clipboard already: this one does not replace it, and deletes nothing.
+    const givesWay = () => {
+      const superseded = newestWrittenCopyRef.current > copyNumber;
+      if (superseded && mode === "cut") setTabStatus(cutOrigin.tabId, CUT_SUPERSEDED_STATUS);
+      return superseded;
+    };
+    if (givesWay()) return;
     // Required PNG prevents an ordinary drawing copy from silently succeeding with only JSON.
     const result = await writeClipboardItems(copy?.items ?? selectionClipboardTextItems(payload));
     // As writeClipboardTextItems: a browser accepts a plain-text fallback when richer formats fail.
     const didWrite = result.ok || (!isDesktopRuntime() && result.written.includes("text/plain"));
     if (!didWrite) {
-      setStatus([mode === "copy" ? "Copy failed: clipboard unavailable" : "Cut canceled: clipboard unavailable",
+      report([mode === "copy" ? "Copy failed: clipboard unavailable" : "Cut canceled: clipboard unavailable",
         ...clipboardWriteNotices(result)].join("; "));
       return;
     }
+    if (givesWay()) return;
 
+    newestWrittenCopyRef.current = copyNumber;
     selectionClipboardPayloadRef.current = payload;
     const notices = [...(payload.warnings ?? []), ...(copy?.warnings ?? []), ...clipboardWriteNotices(result)];
 
     if (mode === "cut") {
-      finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices);
+      finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices, report);
       return;
     }
 
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
     setStatus(["Copied ChemDraft selection", ...notices].join("; "));
-  }, [captureClipboardCutOrigin, finishClipboardCut, interactionSessions, setTabStatus, shortcutPlatform]);
+  }, [captureClipboardCutOrigin, copyPictureSelection, finishClipboardCut, interactionSessions, setTabStatus, shortcutPlatform]);
 
   // The working document as it would be if an open label edit closed now, ignoring any held gesture's
   // preview substitution: what the tab shows, which Save compares against to set the unsaved flag.
@@ -16981,6 +16999,7 @@ export function MainWindow({
       }
 
       event.preventDefault();
+      newestWrittenCopyRef.current = ++clipboardCopyCountRef.current;
       selectionClipboardPayloadRef.current = payload;
       if (mode === "cut") {
         finishClipboardCut(payload, wholeObjectIds, cutOrigin, tableCopy?.warnings ?? []);

@@ -22,7 +22,17 @@ export interface ClipboardWriteResult {
    * clipboard (or could not tell): nothing was written, nothing failed, and `ok` is false.
    */
   skipped?: boolean;
+  /** The one failure worth another try: another program held the clipboard, and nothing was cleared or written. */
+  inUse?: boolean;
 }
+
+/**
+ * How the Windows side refuses when another program holds the clipboard and it could not even be opened
+ * (`CLIPBOARD_IN_USE` in windows_clipboard.rs, which has tried for about 100 ms by then).
+ */
+export const CLIPBOARD_IN_USE_REASON = "The clipboard is in use by another application.";
+const CLIPBOARD_IN_USE_RETRY_MS = 100;
+const CLIPBOARD_IN_USE_LIMIT_MS = 800;
 
 export interface ClipboardWriteOptions {
   /**
@@ -98,12 +108,10 @@ export async function writeClipboardItems(
   if (isDesktopRuntime()) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      return await invoke<ClipboardWriteResult>("write_clipboard_items", {
+      return await invoke<ClipboardWriteResult>(options.onlyIfStillThisCopy ? "replace_clipboard_copy" : "write_clipboard_items", {
         items: normalizedItems.map((item) => "text" in item
           ? item
-          : { type: item.type, bytesBase64: clipboardBytesBase64(item.bytes), required: item.required }),
-        // Sent only when asked for, so every other write is exactly what it always was.
-        ...(options.onlyIfStillThisCopy === true ? { onlyIfStillThisCopy: true } : {})
+          : { type: item.type, bytesBase64: clipboardBytesBase64(item.bytes), required: item.required })
       });
     } catch (error) {
       // A refused native request must not clear the clipboard through a browser retry.
@@ -112,12 +120,33 @@ export async function writeClipboardItems(
         ok: normalizedItems.every((item) => item.required === false),
         written: [],
         failed: normalizedItems.map((item) => ({ type: item.type, reason })),
-        warnings: []
+        warnings: [],
+        ...(reason === CLIPBOARD_IN_USE_REASON ? { inUse: true } : {})
       };
     }
   }
 
   return writeBrowserClipboardItems(normalizedItems);
+}
+
+/**
+ * Makes a clipboard write, and makes it again after a short wait while another program holds the
+ * clipboard, for about 0.8 s. `stillWanted` is asked before each try; undefined when it says no.
+ * A write that throws is a failed one.
+ */
+export async function writeWhileClipboardInUse(
+  write: () => Promise<ClipboardWriteResult>, stillWanted: () => boolean
+): Promise<ClipboardWriteResult | undefined> {
+  const giveUpAt = performance.now() + CLIPBOARD_IN_USE_LIMIT_MS;
+  while (stillWanted()) {
+    const result = await write().catch((error: unknown): ClipboardWriteResult => ({
+      ok: false, written: [], warnings: [],
+      failed: [{ type: "clipboard", reason: error instanceof Error ? error.message : String(error) }]
+    }));
+    if (!result.inUse || performance.now() + CLIPBOARD_IN_USE_RETRY_MS >= giveUpAt) return result;
+    await new Promise(resolve => setTimeout(resolve, CLIPBOARD_IN_USE_RETRY_MS));
+  }
+  return undefined;
 }
 
 function clipboardBytesBase64(bytes: Uint8Array): string {

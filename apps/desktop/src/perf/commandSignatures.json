@@ -772,7 +772,7 @@
     "name": "write_clipboard_items",
     "async": true,
     "generics": "",
-    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>, only_if_still_this_copy: Option<bool>,",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
     "returnType": "Result<ClipboardWriteResult, String>"
   },
   {
@@ -780,7 +780,31 @@
     "name": "write_clipboard_items",
     "async": false,
     "generics": "",
-    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>, only_if_still_this_copy: Option<bool>,",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": false,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
     "returnType": "Result<ClipboardWriteResult, String>"
   },
   {

@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CLIPBOARD_IN_USE_REASON,
   clipboardPayloadFromDataTransfer,
   readClipboardPayload,
   normalizeClipboardWriteTextItems,
@@ -8,7 +10,9 @@ import {
   writeClipboardImage,
   writeClipboardItems,
   writeClipboardText,
-  writeClipboardTextItems
+  writeClipboardTextItems,
+  writeWhileClipboardInUse,
+  type ClipboardWriteResult
 } from "./clipboard";
 import { bytesToBase64 } from "./imageDrop/prepareDroppedImage";
 import { damagedDropFixture, testPng } from "./imageDrop/pngTestImages";
@@ -145,7 +149,7 @@ describe("writeClipboardItems native transaction", () => {
     });
   });
 
-  it("sends the flag of a write that may only replace the same copy, and returns what the native side marked skipped", async () => {
+  it("sends a write that may only replace the same copy to its own command, and returns what was marked skipped", async () => {
     const skipped = { ok: false, written: [], failed: [], warnings: [], skipped: true };
     native.invoke.mockResolvedValue(skipped);
     const items = [
@@ -153,21 +157,15 @@ describe("writeClipboardItems native transaction", () => {
       { type: "image/png", bytes: Uint8Array.from([0, 1, 255]) }
     ];
     expect(await writeClipboardItems(items, { onlyIfStillThisCopy: true })).toEqual(skipped);
-    expect(native.invoke).toHaveBeenCalledExactlyOnceWith("write_clipboard_items", {
+    expect(native.invoke).toHaveBeenCalledExactlyOnceWith("replace_clipboard_copy", {
       items: [
         { type: "application/x-chemdraft-selection+json", text: "{}", required: true },
         { type: "image/png", bytesBase64: "AAH/", required: true }
-      ],
-      onlyIfStillThisCopy: true
+      ]
     });
-    // A write that went ahead says nothing of `skipped`.
-    native.invoke.mockResolvedValue({ ok: true, written: ["image/png"], failed: [], warnings: [] });
-    const written = await writeClipboardItems(items, { onlyIfStillThisCopy: true });
-    expect(written.ok).toBe(true);
-    expect(written.skipped).toBeUndefined();
   });
 
-  it.each([undefined, {}, { onlyIfStillThisCopy: false }])("sends exactly what it always sent when the flag is %j", async options => {
+  it.each([undefined, {}, { onlyIfStillThisCopy: false }])("sends exactly what it always sent when the options are %j", async options => {
     native.invoke.mockResolvedValue({ ok: true, written: ["text/plain"], failed: [], warnings: [] });
     await writeClipboardItems([{ type: "text/plain", text: "SMILES" }], options);
     expect(native.invoke).toHaveBeenCalledExactlyOnceWith("write_clipboard_items", {
@@ -176,11 +174,21 @@ describe("writeClipboardItems native transaction", () => {
     expect(Object.keys(native.invoke.mock.calls[0][1])).toEqual(["items"]);
   });
 
-  it("never sends the flag from the helpers that are plain writes", async () => {
-    native.invoke.mockResolvedValue({ ok: true, written: ["text/plain"], failed: [], warnings: [] });
-    await writeClipboardText("SMILES");
-    await writeClipboardImage(Uint8Array.from([137, 80]));
-    for (const [, request] of native.invoke.mock.calls) expect(request).not.toHaveProperty("onlyIfStillThisCopy");
+  it("marks only the refusal of a clipboard that another program holds as in use", async () => {
+    // Windows answers with this very text, and only when it could not even open the clipboard.
+    expect(readFileSync("apps/desktop/src-tauri/src/windows_clipboard.rs", "utf8"))
+      .toContain(`const CLIPBOARD_IN_USE: &str = ${JSON.stringify(CLIPBOARD_IN_USE_REASON)};`);
+    const items = [{ type: "text/plain", text: "x" }];
+    for (const onlyIfStillThisCopy of [false, true]) {
+      native.invoke.mockRejectedValue(CLIPBOARD_IN_USE_REASON);
+      expect(await writeClipboardItems(items, { onlyIfStillThisCopy })).toEqual({
+        ok: false, written: [], failed: [{ type: "text/plain", reason: CLIPBOARD_IN_USE_REASON }], warnings: [], inUse: true
+      });
+      for (const other of ["Could not clear the clipboard.", `text/plain: ${CLIPBOARD_IN_USE_REASON}`]) {
+        native.invoke.mockRejectedValue(other);
+        expect(await writeClipboardItems(items, { onlyIfStillThisCopy })).not.toHaveProperty("inUse");
+      }
+    }
   });
 
   it("returns a refused conditional write as a failure, never as skipped, and does not retry in the browser", async () => {
@@ -540,5 +548,57 @@ describe("pngWithPhysicalDensity", () => {
     const png = minimalPng();
     expect(pngWithPhysicalDensity(png, Number.NaN)).toBe(png);
     expect(pngWithPhysicalDensity(png, -72)).toBe(png);
+  });
+});
+
+describe("writeWhileClipboardInUse", () => {
+  const inUse: ClipboardWriteResult = { ok: false, written: [], failed: [], warnings: [], inUse: true };
+  const written: ClipboardWriteResult = { ok: true, written: ["text/plain"], failed: [], warnings: [] };
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("tries again after a short wait, only while the clipboard is in use", async () => {
+    const write = vi.fn(async () => written).mockResolvedValueOnce(inUse).mockResolvedValueOnce(inUse);
+    const result = writeWhileClipboardInUse(write, () => true);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(write).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(101);
+    expect(await result).toBe(written);
+    expect(write).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns any other failure at once, one that throws too", async () => {
+    const refused: ClipboardWriteResult = { ok: false, written: [], failed: [{ type: "text/plain", reason: "no" }], warnings: [] };
+    const write = vi.fn(async () => refused);
+    expect(await writeWhileClipboardInUse(write, () => true)).toBe(refused);
+    expect(write).toHaveBeenCalledOnce();
+    expect(await writeWhileClipboardInUse(async () => { throw new Error("bridge closed"); }, () => true)).toEqual({
+      ok: false, written: [], failed: [{ type: "clipboard", reason: "bridge closed" }], warnings: []
+    });
+  });
+
+  it("gives up after about 0.8 s, the time each try takes included", async () => {
+    const write = vi.fn(async () => { await new Promise(resolve => setTimeout(resolve, 100)); return inUse; });
+    const started = performance.now();
+    let ended = 0;
+    const result = writeWhileClipboardInUse(write, () => true).then(value => { ended = performance.now() - started; return value; });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await result).toBe(inUse);
+    expect(ended).toBeGreaterThanOrEqual(700);
+    expect(ended).toBeLessThanOrEqual(900);
+    expect(write).toHaveBeenCalledTimes(4);
+  });
+
+  it("asks before each try whether the write is still wanted", async () => {
+    let wanted = true;
+    const write = vi.fn(async () => inUse);
+    const result = writeWhileClipboardInUse(write, () => wanted);
+    await vi.advanceTimersByTimeAsync(50);
+    wanted = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await result).toBeUndefined();
+    expect(write).toHaveBeenCalledOnce();
+    expect(await writeWhileClipboardInUse(write, () => false)).toBeUndefined();
+    expect(write).toHaveBeenCalledOnce();
   });
 });

@@ -1750,12 +1750,11 @@ mod tests {
                 );
             }
         }
-        // Nothing of the picture reaches past its frame.
-        assert_eq!(pixels.get_pixel(15, 20).0[3], 0);
-        assert_eq!(pixels.get_pixel(24, 20).0[3], 0);
-        assert_eq!(pixels.get_pixel(20, 15).0[3], 0);
-        assert_eq!(pixels.get_pixel(20, 24).0[3], 0);
-        // 96 pixels per inch, as pHYs writes it: 96 / 0.0254 = 3780 pixels per metre, both axes.
+        // Nothing of the picture reaches past its frame: no background asked for means white.
+        for (x, y) in [(15, 20), (24, 20), (20, 15), (20, 24)] {
+            assert_eq!(pixels.get_pixel(x, y).0, [255, 255, 255, 255], "({x}, {y})");
+        }
+        // 96 pixels per inch, as pHYs writes it: 96 / 0.0254 = 3780 pixels per meter, both axes.
         let phys_offset = response
             .bytes
             .windows(4)
