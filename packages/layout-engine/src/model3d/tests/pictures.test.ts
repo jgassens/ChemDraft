@@ -1,0 +1,95 @@
+import { expect, it } from "vitest";
+import { createModel3DProjection, layoutModel3D, type Model3DSettings } from "@chemdraft/layout-engine/model3d";
+import type { PageSvgElementFragment as Shape, PageSvgFragment } from "../../index";
+import { measureTextRun } from "../../textMetrics";
+import { fixture } from "./fixtures";
+import { modelSvg } from "./svg";
+
+const pictures = {
+  ethanol: { atomLabels: "heteroatoms", background: "card" },
+  caffeine: {},
+  ibuprofen: { style: "stick", look: "glossy" },
+  large: { style: "wireframe" }
+} satisfies Record<string, Partial<Model3DSettings>>;
+
+for (const name of Object.keys(pictures) as (keyof typeof pictures)[]) {
+  it("draws " + name, async () => {
+    const input = fixture(name, pictures[name]);
+    const layout = layoutModel3D(input);
+    expect(layout.atoms).toHaveLength(name === "large" ? 196 : input.atoms.length);
+    await expect(modelSvg(layout)).toMatchFileSnapshot("./pictures/" + name + ".svg");
+  });
+}
+
+function elements(fragments: PageSvgFragment[]): Shape[] {
+  return fragments.flatMap(f => f.kind === "element" ? [f, ...elements(f.children)] : []);
+}
+
+it("emits stable data and resolves all gradient references locally", () => {
+  const ids = new Set<string>();
+  for (const idPrefix of ["mol_1", "mol_2"]) {
+    const input = { ...fixture("ibuprofen"), idPrefix };
+    const layout = layoutModel3D(input);
+    expect(layoutModel3D(input)).toEqual(layout);
+    const shapes = elements(layout.fragments);
+    for (const { attrs, tag } of shapes) {
+      if (!tag.endsWith("Gradient")) continue;
+      expect(attrs.gradientUnits).toBe("userSpaceOnUse");
+      const id = String(attrs.id);
+      expect(id.startsWith(idPrefix)).toBe(true);
+      expect(ids.has(id)).toBe(false);
+      ids.add(id);
+    }
+    for (const { attrs } of shapes) {
+      if (String(attrs.fill).startsWith("url(")) expect(ids.has(String(attrs.fill).slice(5, -1))).toBe(true);
+    }
+  }
+  expect(ids.size).toBeGreaterThan(66);
+});
+
+it("uses the drag projection for the centres and depths of the drawn atoms", () => {
+  const input = fixture("caffeine", { perspective: 1 });
+  const camera = createModel3DProjection(input);
+  const layout = layoutModel3D(input);
+  for (const atom of input.atoms) {
+    const p = layout.atoms.find(a => a.id === atom.id)!;
+    expect(p).toMatchObject(camera.project(atom.position));
+    expect(layout.fragments.find(f => f.key === "atom-" + input.atoms.indexOf(atom))?.attrs)
+      .toMatchObject({ cx: p.x, cy: p.y, r: p.radius });
+  }
+});
+
+it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("contains every %s shape", style => {
+  for (const background of ["none", "card"] as const) {
+    const input = fixture("ibuprofen", { style, perspective: 1, atomLabels: "all", background });
+    const { fragments, bounds } = layoutModel3D(input);
+    function inside(x: number, y: number, rx: number, ry = rx) {
+      const margin = Math.min(x - rx - bounds.x, y - ry - bounds.y,
+        bounds.x + bounds.width - x - rx, bounds.y + bounds.height - y - ry);
+      expect(margin).toBeGreaterThanOrEqual(-1e-8);
+    }
+    function visit({ attrs, tag, children }: Shape, inherited = 0) {
+      const stroke = attrs.stroke === "none" ? 0 : Number(attrs["stroke-width"] ?? inherited) / 2;
+      if (tag === "circle") inside(Number(attrs.cx), Number(attrs.cy), Number(attrs.r) + stroke);
+      if (tag === "rect") {
+        inside(Number(attrs.x), Number(attrs.y), stroke);
+        inside(Number(attrs.x) + Number(attrs.width), Number(attrs.y) + Number(attrs.height), stroke);
+      }
+      if (tag === "line") {
+        inside(Number(attrs.x1), Number(attrs.y1), stroke);
+        inside(Number(attrs.x2), Number(attrs.y2), stroke);
+      }
+      if (tag === "path") {
+        const xy = String(attrs.d).split(/[MLC ]/).filter(Boolean).map(Number);
+        for (let i = 0; i < xy.length; i += 2) inside(xy[i], xy[i + 1], stroke);
+      }
+      if (tag === "text" && children[0].kind === "text") {
+        const size = Number(attrs["font-size"]);
+        const width = measureTextRun(children[0].text, { fontSizePx: size, fontWeight: 700 });
+        inside(Number(attrs.x), Number(attrs.y) - 0.35 * size, width / 2 + stroke, size / 2 + stroke);
+      }
+      for (const child of children) if (child.kind === "element") visit(child, stroke * 2);
+    }
+    for (const fragment of fragments) visit(fragment);
+  }
+});

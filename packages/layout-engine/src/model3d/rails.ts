@@ -1,0 +1,55 @@
+// Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
+import type { Ball } from "./balls";
+import type { Paint } from "./paint";
+import { difference, length, offset } from "./projection";
+import type { Rail } from "./sticks";
+import type { Model3DBond, Model3DPoint as Point } from "./types";
+
+const zero = { x: 0, y: 0, z: 0 };
+const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y + a.z * b.z;
+const unit = (a: Point) => offset(zero, a, 1 / length(a));
+
+export type Neighbors = Map<Ball, { other: Ball; order: Model3DBond["order"] }[]>;
+
+function localPlane(a: Ball, b: Ball, axis: Point, neighbors: Neighbors, aromatic: boolean) {
+  let best = zero, sum = zero;
+  for (const anchor of [a, b]) {
+    for (const { other, order } of neighbors.get(anchor) ?? []) {
+      if (other === a || other === b || other.atom.element === "H") continue;
+      const v = difference(other.point, anchor.point);
+      const across = offset(v, axis, -dot(v, axis));
+      if (length(across) < 0.15) continue;
+      if (length(across) > length(best)) best = across;
+      if (aromatic && order === "aromatic") sum = offset(sum, unit(across), 1);
+    }
+  }
+  return length(sum) > 0.15 ? unit(sum) : length(best) ? unit(best) : undefined;
+}
+
+export function bondRails(paint: Paint, a: Ball, b: Ball, order: Model3DBond["order"], neighbors: Neighbors): Rail[] {
+  const wire = paint.settings.style === "wireframe", stick = paint.settings.style === "stick";
+  if (order === "single") return [{ shift: zero, radius: wire ? 0.024 : stick ? 0.16 : 0.085, dashed: false }];
+  if (order === "hydrogen" || order === "ionic" || order === "dative") {
+    return [{ shift: zero, radius: wire ? 0.02 : 0.045, dashed: true }];
+  }
+  const axis = difference(b.point, a.point);
+  const dx = b.page.x - a.page.x, dy = b.page.y - a.page.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance < 1e-6 || length(axis) < 1e-6) return [];
+  const normal = { x: -dy / distance, y: -dx / distance, z: 0 };
+  const aromatic = order === "aromatic";
+  let across = localPlane(a, b, unit(axis), neighbors, aromatic) ?? normal;
+  // Keep the plane's depth component. Open the gap only as the rails turn edge-on.
+  const mid = offset(a.point, axis, 0.5);
+  const q = paint.camera.projectView(mid), p = paint.camera.projectView(offset(mid, across, 0.1));
+  const separation = ((p.x - q.x) * normal.x - (p.y - q.y) * normal.y) / (0.1 * p.scale);
+  const triple = order === "triple";
+  const gap = wire ? 0.075 : triple ? 0.125 : stick ? 0.1 : 0.095;
+  const radius = wire ? 0.019 : triple ? 0.039 : stick ? 0.061 : 0.051;
+  const minimum = (radius + (triple ? 0.018 : 0.015)) * (triple ? 2 : 1) / gap;
+  if (Math.abs(separation) < minimum) {
+    across = offset(across, normal, Math.sign(separation || 1) * minimum - separation);
+  }
+  const side = (sign: number): Rail => ({ shift: offset(zero, across, sign * gap), radius, dashed: aromatic && sign > 0 });
+  return triple ? [side(-1), side(0), side(1)] : [side(-1), side(1)];
+}

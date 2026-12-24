@@ -405,3 +405,32 @@ arrow ink and molecule outlines. resolveArrowAttachments keeps labels attached a
 offsets after drags. withArrowAttachmentIds includes a parent arrow's conditions in lifecycle
 operations. Canvas and exports share the resolved render plan; measured script baselines apply
 only to attached conditions text, preserving the ordinary-text and table rendering path.
+
+## Vector molecule models
+
+`@chemdraft/layout-engine/model3d` exposes `layoutModel3D(input)`, `createModel3DProjection(input)`
+and `cleanModel3DSettings(unknown)`. The layout returns plain SVG fragments in paint order,
+page bounds including strokes and labels, and projected atoms from far to near. Use a distinct
+`idPrefix` per model on a page, using letters, digits, underscores, dots and hyphens.
+
+`Model3DInput` takes atoms with string IDs, element symbols and `{ x, y, z }` positions in Å.
+Bonds refer to atom IDs `a` and `b`. Double and triple rails follow the local plane, with a
+minimum visible gap near edge-on. Aromatic bonds have a dashed inner rail. Hydrogen, dative
+and ionic connections use one dashed line each, without implying a covalent order or direction.
+Space-filling draws depth-sorted van der Waals balls without intersection seams.
+
+The view rotates around the centroid of all valid input positions, including hidden hydrogens.
+The quaternion is `{ w, x, y, z }`, with identity `{ w: 1, x: 0, y: 0, z: 0 }`. The centroid stays
+at `view.center` and the scale there stays at `view.unitsPerAngstrom`. Positive depth points
+toward the viewer. Model y points up and page y points down. Perspective scales lengths by
+`1 / (1 - 0.45 × perspective × depth / reach)`, where reach is the maximum distance from the
+centroid plus 0.65 Å, at least 1 Å. This keeps atom magnification below 1.82 even at maximum
+perspective. The bounds follow the ink as the model turns. For dragging, retain the projection
+from the start of the gesture and use `projection.unproject(pagePoint, atom.depth)` to invert
+`projection.project(position)` at the same depth.
+
+The caller mixes the drawing atoms' positions during a morph. Supply an added H at its target
+with `parentAtomId` and the layout grows it from the parent's current position, supplying a
+single bond if omitted. Hydrogens fade in with cubic easing. Flat outlines appear in the last
+quarter of the morph. Without `morph` the model is fully drawn. The polar filter keeps H on
+N, O or S, using the parent ID or a single bond. Labels include supplied formal charges.
