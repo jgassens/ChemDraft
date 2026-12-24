@@ -13,6 +13,7 @@ import { commitChemistryRefusals, marksFollowAtoms, selectionTransformChemistry,
 import { resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { arrowNudgeOffset } from "./keyboardShortcuts";
 import { dropMark, dropMolecule, electronMarkDropFixture, threeAtomChainElectronMarkFixture } from "./testSupport/electronMarkDropFixture";
+import { drawnAtomPoint, expectMarkGaveWayToLetter, meetsLetter } from "./testSupport/markGivesWay";
 
 type Point = { x: number; y: number };
 
@@ -39,6 +40,26 @@ function offset(document: ChemDraftDocument, atomId: string): Point {
   const atom = transformPointForObject(molecule, molecule.atoms.find(candidate => candidate.id === atomId)!);
   const center = workflow.nativeChargeMarkCenter(dropMark(document));
   return { x: center.x - atom.x, y: center.y - atom.y };
+}
+
+/**
+ * The mark's offset from its atom is the RIGID one (`rigid`: the old offset turned or mirrored as the atoms
+ * were), unless a letter lands there. Owner decision 2026-12-23 (amends the ruling of 2026-11-21): a mark
+ * may slide around its atom to a free spot when a letter would land on it, at the same distance, and moves
+ * only then. `givesWay` says which this fixture is, and the test checks it: where it is false, no letter is
+ * met and the offset is exactly rigid; where it is true, the rigid place meets a letter and the mark gave way.
+ */
+function expectRigidUnlessALetterIsMet(committed: ChemDraftDocument, atomId: string, rigid: Point, givesWay: boolean) {
+  const molecule = dropMolecule(committed), mark = dropMark(committed);
+  if (givesWay) {
+    expectMarkGaveWayToLetter(molecule, mark, atomId, rigid);
+    return;
+  }
+  const atom = drawnAtomPoint(molecule, atomId);
+  expect(meetsLetter(molecule, mark, { x: atom.x + rigid.x, y: atom.y + rigid.y }), "no letter lands on the rigid place").toBe(false);
+  const kept = offset(committed, atomId);
+  expect(kept.x).toBeCloseTo(rigid.x, 3);
+  expect(kept.y).toBeCloseTo(rigid.y, 3);
 }
 
 function owner(document: ChemDraftDocument, markId: string) {
@@ -109,18 +130,17 @@ describe.each(["atom", "bond"] as const)("charge always follows: the shared rule
     const { document, nitrogenId } = chargedNitrogen(kind);
     const turned = mapAtomsAboutNitrogen(document, nitrogenId, ({ x, y }) => ({ x: -y, y: x }));
     const committed = expectCommittedWithMarkKept(document, turned, nitrogenId);
-    const original = offset(document, nitrogenId), kept = offset(committed, nitrogenId);
-    expect(kept.x).toBeCloseTo(-original.y, 3);
-    expect(kept.y).toBeCloseTo(original.x, 3);
+    const original = offset(document, nitrogenId);
+    // The atom-anchored mark's turned place lands on a letter N now writes there; the legacy one's does not.
+    expectRigidUnlessALetterIsMet(committed, nitrogenId, { x: -original.y, y: original.x }, kind === "atom");
   });
 
   it("a mirror of all the atoms mirrors the mark's offset", () => {
     const { document, nitrogenId } = chargedNitrogen(kind);
     const mirrored = mapAtomsAboutNitrogen(document, nitrogenId, ({ x, y }) => ({ x, y: -y }));
     const committed = expectCommittedWithMarkKept(document, mirrored, nitrogenId);
-    const original = offset(document, nitrogenId), kept = offset(committed, nitrogenId);
-    expect(kept.x).toBeCloseTo(original.x, 3);
-    expect(kept.y).toBeCloseTo(-original.y, 3);
+    const original = offset(document, nitrogenId);
+    expectRigidUnlessALetterIsMet(committed, nitrogenId, { x: original.x, y: -original.y }, kind === "atom");
   });
 
   it("turning a part of the molecule that holds N turns the mark's offset with that part", () => {
@@ -131,9 +151,8 @@ describe.each(["atom", "bond"] as const)("charge always follows: the shared rule
     // Turned about a point off N, so N itself moves with the part.
     const turned = mapAtoms(document, partIds, turnAbout({ x: 261, y: 245 }, Math.PI / 2));
     const committed = expectCommittedWithMarkKept(document, turned, nitrogenId);
-    const original = offset(document, nitrogenId), kept = offset(committed, nitrogenId);
-    expect(kept.x).toBeCloseTo(-original.y, 3);
-    expect(kept.y).toBeCloseTo(original.x, 3);
+    const original = offset(document, nitrogenId);
+    expectRigidUnlessALetterIsMet(committed, nitrogenId, { x: -original.y, y: original.x }, kind === "atom");
   });
 
   it("a part turned about N leaves N, and so its mark, where they were", () => {
@@ -219,9 +238,8 @@ describe.each(["atom", "bond"] as const)("charge always follows: review fixes (%
     const turned = mapAtoms(document, partIds, turnAbout({ x: 239, y: 280 }, Math.PI / 2));
     const followed = workflow.followElectronMarksWithMovedAtoms(document, turned, { motion: "turn" });
     expect(followed.followedMarkIds.has(dropMark(document).id)).toBe(true);
-    const original = offset(document, nitrogenId), kept = offset(followed.document, nitrogenId);
-    expect(kept.x).toBeCloseTo(-original.y, 3);
-    expect(kept.y).toBeCloseTo(original.x, 3);
+    const original = offset(document, nitrogenId);
+    expectRigidUnlessALetterIsMet(followed.document, nitrogenId, { x: -original.y, y: original.x }, kind === "atom");
     // Not known: two atoms cannot tell a turn from a mirror, so the offset is only translated.
     const unknown = workflow.followElectronMarksWithMovedAtoms(document, turned);
     const translated = offset(unknown.document, nitrogenId);
