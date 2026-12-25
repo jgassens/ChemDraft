@@ -3679,10 +3679,16 @@ function turnedGraphicOnPage(graphic: GraphicObject, type: ReturnType<typeof cdx
     if (reason === "not_finite") {
       if (turnDegrees(graphic) !== 0) warnings.push(transformNotFiniteWarning(graphic));
     }
-    else if (turnDegrees(graphic) !== 0) warnings.push({ code: `cdxml.${what === "oval" ? "oval" : "rect"}_rotation_payload_only`, sourceObjectId: graphic.id,
-      message: reason === "shadow"
-        ? `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees and has a shadow, which a ${format} ${what} would draw on the wrong side; it is written unturned.`
-        : `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees and cannot be written as drawn; it is written unturned.` });
+    else if (turnDegrees(graphic) !== 0) {
+      // The one warning for this object covers its tilt too: an object written unturned is written untilted.
+      const tilted = Math.abs(Number(graphic.style.tiltXDegrees ?? 0)) >= 0.001 || Math.abs(Number(graphic.style.tiltYDegrees ?? 0)) >= 0.001;
+      const turned = `turned ${formatNumber(graphic.rotation)} degrees${tilted ? " and tilted" : ""}`;
+      const written = tilted ? "written unturned and untilted" : "written unturned";
+      warnings.push({ code: `cdxml.${what === "oval" ? "oval" : "rect"}_rotation_payload_only`, sourceObjectId: graphic.id,
+        message: reason === "shadow"
+          ? `${format} export: ${what} ${graphic.id} is ${turned} and has a shadow, which a ${format} ${what} would draw on the wrong side; it is ${written}.`
+          : `${format} export: ${what} ${graphic.id} is ${turned} and cannot be written as drawn; it is ${written}.` });
+    }
   };
   if (type === "Line") {
     const line = straightGraphicAsDrawn(graphic, warnings);

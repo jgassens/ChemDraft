@@ -7827,11 +7827,14 @@ describe("Phase 4 document workflow", () => {
     const colorIndex = colors.indexOf("#1d7f68");
     expect(colorIndex).toBeGreaterThanOrEqual(0);
     expect(cdxml.contents).toMatch(new RegExp(`<graphic\\b[^>]*color="${colorIndex + 2}"`));
-    expect(graphicCdxmlWarnings.map((warning) => warning.code)).toEqual([
-      "cdxml.graphic_gloss_payload_only",
-      "cdxml.graphic_tilt_payload_only"
-    ]);
-    expect(graphicCdxmlWarnings.every((warning) => warning.objectId === objectId)).toBe(true);
+    // A turned rectangle gets one warning for its turn and tilt together (not a separate graphic_tilt one),
+    // because the writer cannot draw it as shown and writes it unturned and untilted.
+    expect(graphicCdxmlWarnings.map((warning) => warning.code)).toEqual(["cdxml.graphic_gloss_payload_only"]);
+    const turnWarnings = cdxml.warnings.filter((warning) => warning.code === "cdxml.rect_rotation_payload_only");
+    expect(turnWarnings).toHaveLength(1);
+    expect(turnWarnings[0].message).toContain("and tilted");
+    expect(turnWarnings[0].message).toContain("written unturned and untilted");
+    expect(cdxml.warnings.every((warning) => warning.objectId === objectId)).toBe(true);
   });
 
   it("inserts native art arrows as path graphics with an end marker", () => {
