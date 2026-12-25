@@ -6442,8 +6442,8 @@ function keepPastedStatedHydrogens(atoms: MoleculeAtom[], bonds: readonly Molecu
     const hydrogenAtom = atom.element === "H" || atom.element === "D" || atom.element === "T";
     const element = nativeElementFromAtomLabel(atom.element);
     const valenceUsed = (resolution.bondOrderUsage.get(atom.id) ?? 0) + (atom.markRadicals ?? 0);
-    // The derived count floors at zero even for unsupported valences (e.g. neutral S with three
-    // single bonds). Keep the stated zero so a MOL reader never has to infer its own count.
+    // The derived count floors at zero even for unsupported valences (e.g. neutral Se with
+    // three single bonds). Keep the stated zero so a MOL reader never has to infer its own count.
     const keepZero = stated === 0 && (hydrogenAtom ||
       (element !== undefined && !nativeAtomChargeSupportsValence(element, valenceUsed, atom.formalCharge)));
     if (derived === stated && !keepZero) {

@@ -113,10 +113,17 @@ where such ink is near, from the resolution alone (`hydrogenSideSignInk`), and a
 sign's glyph shapes, not the box around them.
 
 `src/valence.ts` is the one implementation of how many bonds an atom uses: the element table,
-`nativeAtomValenceForCharge`, and `nativeBondOrderResolution`, which replaces each aromatic bond
-(MOL type 4, CDXML Order=1.5) with its Kekulé order once per molecule. The drawn atom label, the
-stored formula, the valence badge, the growth hotkeys and the native SMILES writer all count through
-it, so a label and the formula beside it cannot disagree. `@chemdraft/document-workflow-core`
+`nativeAtomValenceForCharge`, `nativeOpenValenceCount` (that valence less the bonds and radicals an atom
+has: the one place the subtraction is written; P and S fill to the smallest of RDKit's allowed valences
+they have not passed, 3 or 5 for neutral P and 2, 4 or 6 for neutral S, so (EtO)2P=O draws and counts a
+P–H). `src/atomOpenValence.ts` holds `nativeAtomOpenValenceCount`, the same count for an atom of a
+molecule, which `atomDerivedHydrogenCount` and every other caller with an atom call: a P or S is filled
+past the octet only when every atom bonded to it is known to be no metal and it gives no dative bond
+(Ph3P–Pd is P, not PH, and so is a P on a label the app cannot read, or on a condensed formula with a metal in
+it). `valence.ts` also
+has `nativeBondOrderResolution`, which replaces each aromatic bond (MOL type 4, CDXML Order=1.5) with its
+Kekulé order once per molecule. The drawn atom label, the stored formula, the valence badge, the growth
+hotkeys and the native SMILES writer all count through it, so a label and the formula beside it cannot disagree. `@chemdraft/document-workflow-core`
 re-exports these functions; it must not carry a copy (AGENTS.md §5.26). An aromatic ring with no
 Kekulé pattern is counted as single bonds — what the SMILES writer writes — and its atoms are
 reported in `unresolvedAtomIds`, which the valence check turns into a badge. So is an aromatic bond

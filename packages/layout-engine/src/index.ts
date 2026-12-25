@@ -110,12 +110,13 @@ export type {
 } from "@chemdraft/art-engine";
 
 import {
-  nativeAtomValenceForCharge,
   nativeBondOrderResolution,
   nativeElementFromAtomLabel,
   type NativeBondOrderResolution,
   type NativeElementSymbol
 } from "./valence";
+import { nativeAtomOpenValenceCount } from "./atomOpenValence";
+export { nativeAtomOpenValenceCount, withOctetFillingOnly } from "./atomOpenValence";
 import { planTableObjectSvg, tableVisualBoundsForArrangement } from "./table";
 import { textAdvanceEm, measureTextRun, measureNativeTextSpanLineWidth, nativeTextMetrics, isPatrickHandFont, patrickHandTextAdvanceEm, patrickHandTextInkBoundsEm } from "./textMetrics";
 import { planTextObjectPlacement } from "./textPlacement";
@@ -163,6 +164,7 @@ export {
   nativeElementFromAtomLabel,
   type NativeElementSymbol,
   nativeElementSymbols,
+  nativeOpenValenceCount,
   normalizeNativeAtomElementLabel
 } from "./valence";
 
@@ -14518,11 +14520,9 @@ export function atomDerivedHydrogenCount(
   const element = hydrogenCountElement(atom);
   if (!element) return undefined;
   if (element === "H") return 0;
-  return Math.max(
-    0,
-    nativeAtomValenceForCharge(element, atom.formalCharge) - (resolution.bondOrderUsage.get(atom.id) ?? 0)
-      - (atom.markRadicals ?? 0) - dativeDeprotonationCount(atom, bonds, atoms, resolution)
-  );
+  return Math.max(0, nativeAtomOpenValenceCount(
+    atom, resolution, element, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge, atom.markRadicals ?? 0
+  ) - dativeDeprotonationCount(atom, bonds, atoms, resolution));
 }
 
 /** "D" or "T": the CTfile symbol a deuterium or tritium atom is stored and drawn with. */

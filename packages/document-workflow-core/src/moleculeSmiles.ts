@@ -9,12 +9,12 @@ import {
   atomDrawnHydrogenCount,
   nativeAtomChargeIsExpressible,
   nativeAtomValence,
-  nativeAtomValenceForCharge,
   nativeBondOrderResolution,
-  nativeElementFromAtomLabel
+  nativeElementFromAtomLabel,
+  nativeAtomOpenValenceCount
 } from "@chemdraft/layout-engine";
 
-import { expandNativeMoleculeLabelGroups, nativeImplicitHydrogenCount, nativeSingleHeavyElementLabelValence } from "./atoms";
+import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "./atoms";
 import { nativeMoleculeExportWarnings, type ExportProblemEvidence } from "./exportWarnings";
 import { nativeMoleculeUnspellableLabels, nativeSingleBondGraphSmiles, nativeSmilesBondOrderResolution } from "./smiles";
 import { smilesStereoElementCounts } from "./atomMaps";
@@ -64,14 +64,14 @@ export function nativeSmilesRadicalWarnings(drawn: MoleculeObject, evidence?: Ex
     let implied: number | undefined;
     if (element && nativeAtomValence[element] !== undefined &&
         nativeAtomChargeIsExpressible(element, atom.formalCharge)) {
-      const valence = nativeAtomValenceForCharge(element, atom.formalCharge);
       const stated = aromaticAtomIds.has(atom.id) ? atom.hydrogenCount : atomStatedHydrogenCount(atom, expanded.bonds);
       // An H, D or T atom has the hydrogens its label draws (`atomDrawnHydrogenCount`): none, as the
       // writer spells it ([H], [2H]); a lone one is a radical, a bonded one (dative included) spent.
       const hydrogens = atom.labelLiteral ? (spelled?.hydrogens ?? 0) :
         element === "H" ? atomDrawnHydrogenCount(atom, expanded.bonds, expanded.atoms, resolution) ?? 0 :
-        stated ?? spelled?.hydrogens ?? Math.max(0, valence - used - radicals);
-      implied = Math.max(0, valence - used - hydrogens);
+        stated ?? spelled?.hydrogens ??
+          nativeAtomOpenValenceCount(atom, resolution, element, used, atom.formalCharge, radicals);
+      implied = nativeAtomOpenValenceCount(atom, resolution, element, used + hydrogens, atom.formalCharge);
     } else if (element && nativeAtomValence[element] === undefined) {
       // The drawing's covalent valence table says nothing about the parser's metal valence.
       if (radicals === 0 && atom.formalCharge !== 0) return [];
@@ -371,7 +371,7 @@ export function engineSmilesAtomWarnings(
       atomDrawnHydrogenCount(atom, expanded.bonds, expanded.atoms, resolution) ?? 0) :
       atom.labelLiteral ? spelled?.hydrogens ?? 0 :
       atom.hydrogenCount ?? spelled?.hydrogens ?? (direct
-        ? nativeImplicitHydrogenCount(direct, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge, radicals)
+        ? nativeAtomOpenValenceCount(atom, resolution, direct, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge, radicals)
         : 0);
     const prefix = `Atom ${atom.id} (${atom.element})`;
     const losses: ExportWarning[] = [];

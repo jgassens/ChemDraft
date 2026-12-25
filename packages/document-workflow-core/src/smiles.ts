@@ -3,14 +3,12 @@
 
 import type { MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { atomStatedHydrogenCount, chemicalBonds, rGroupNumberFromLabel } from "@chemdraft/chem-core";
-import { atomImplicitHydrogenCount, hydrogenCountElement, nativeBondOrderResolution } from "@chemdraft/layout-engine";
+import { atomImplicitHydrogenCount, hydrogenCountElement, nativeAtomOpenValenceCount, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import {
-  atomBondOrderUsageMap,
   expandNativeLabelGroups,
   nativeElementFromAtomLabel,
   nativeElementLabelPlaceholders,
   nativeExpandableLabelGroups,
-  nativeImplicitHydrogenCount,
   nativeSingleHeavyElementLabelValence
 } from "./atoms";
 import {
@@ -540,7 +538,7 @@ function nativeAtomSmiles(atom: MoleculeAtom | undefined, implicitHydrogens = 0,
 /**
  * Per-atom SMILES tokens for the graph writers above, precomputed in one pass: the bracketed
  * charged/non-subset form must spell the atom's implicit hydrogens, and that count depends on the
- * whole bond set (`atomBondOrderUsageMap`), not on the atom alone. `sourceBonds` are the bonds as
+ * whole bond set (`nativeBondOrderResolution`), not on the atom alone. `sourceBonds` are the bonds as
  * drawn, before aromatic bonds were kekulized: whether an atom states its own hydrogen count
  * (`atomStatedHydrogenCount`) depends on whether it has an aromatic bond.
  */
@@ -549,7 +547,7 @@ function nativeAtomSmilesById(
   bonds: readonly MoleculeBond[],
   sourceBonds: readonly MoleculeBond[] = bonds
 ): Map<string, string> {
-  const valenceUsage = atomBondOrderUsageMap(atoms, bonds);
+  const resolution = nativeBondOrderResolution(atoms, bonds);
   const placeholders = nativeElementLabelPlaceholders(atoms, bonds);
   // A stated count is written only where it says something the bare atom does not: one that agrees
   // with the derived count writes exactly as the same atom without it.
@@ -573,19 +571,22 @@ function nativeAtomSmilesById(
       atom.labelLiteral !== true &&
       (element === "H" || atom.isotope !== undefined || atom.formalCharge !== 0 ||
         (atom.markRadicals ?? 0) > 0 || !smilesOrganicSubset.has(element));
-    // The dative-deprotonation rule (a pyrrole-type N–H donating to a metal) never reaches
-    // this spelling: it applies only to a neutral nitrogen, which is organic-subset and written
-    // bare, and the dative bond itself is written as a single bond, so a parser already gives
-    // that nitrogen no hydrogen.
+    // This count is the valence arithmetic alone, without the hydrogen a dative bond to a metal takes
+    // (`dativeDeprotonationCount`). A plain N or S there is organic-subset and written bare, and the
+    // dative bond is written as a single bond, so a parser gives it no hydrogen. A donor that needs
+    // brackets (Se, or an isotope-labelled N or S) keeps the hydrogen here that the label and the
+    // formula leave out: known, and not decided here.
     // A hydrogen atom spells the hydrogens its label draws (layout-engine's `atomImplicitHydrogenCount`),
     // which is none: its valence is not left for hydrogens, a lone one being a radical.
     const implicitHydrogens = !needsSpelledHydrogens
       ? 0
       : element === "H"
         ? atomImplicitHydrogenCount(atom, sourceBonds, atoms, sourceResolution ??= nativeBondOrderResolution(atoms, sourceBonds)) ?? 0
-        : nativeImplicitHydrogenCount(
+        : nativeAtomOpenValenceCount(
+          atom,
+          resolution,
           element,
-          valenceUsage.get(atom.id) ?? 0,
+          resolution.bondOrderUsage.get(atom.id) ?? 0,
           atom.formalCharge,
           atom.markRadicals ?? 0
         );
