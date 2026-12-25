@@ -14575,14 +14575,26 @@ export function nonElementAtomLabelPlacement(
   if (nativeElementFromAtomLabel(atom.element)) {
     return undefined;
   }
-  const charge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
-  const symbol = atom.element.trim() || "C";
-  const ammonium = terminalAmmoniumLabelPlacement(atom, symbol, charge, neighbors, drawingStyle);
+  const parts = nonElementAtomLabelText(atom);
+  const symbol = `${parts.letters}${parts.written}`;
+  const ammonium = terminalAmmoniumLabelPlacement(atom, parts, neighbors, drawingStyle);
   if (ammonium) return ammonium;
   const side = drawingStyle.atomLabelAlignment === "automatic" ? groupLabelDisplaySide(atom, symbol, neighbors) : undefined;
   const group = side ? nativeGroupLabelDisplay(symbol, side, readingSide ?? side) : undefined;
-  return group ? { label: `${group.text}${charge}`, anchor: group.anchor, ...(charge ? { charge } : {}) }
-    : { label: `${symbol}${charge}`, ...(charge ? { charge } : {}) };
+  return group ? { label: `${group.text}${parts.charge}`, anchor: group.anchor, ...(parts.charge ? { charge: parts.charge } : {}) }
+    : { label: `${symbol}${parts.charge}`, ...(parts.charge ? { charge: parts.charge } : {}) };
+}
+
+/** The letters, any text charge still to write, and the atom's own charge. Exact agreement draws the charge once. */
+function nonElementAtomLabelText(atom: MoleculeAtom): { letters: string; written: string; charge: string } {
+  const text = atom.element.trim() || "C";
+  const written = splitAtomLabelCharge(text);
+  const charge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
+  return {
+    letters: written.body,
+    written: charge && written.charge === charge ? "" : written.charge ?? "",
+    charge
+  };
 }
 
 /**
@@ -14599,9 +14611,8 @@ function inChainAtomLabelPlacement(
 ): AtomDisplayLabelPlacement {
   if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic") return placementAmong(neighbors);
   // The letters and the charge, each from its own field: joined, "CO2" and "+" would read as "CO" and "2+". A charge the
-  // label's own text ends with stays before the atom's.
-  const { body, charge: written = "" } = splitAtomLabelCharge(atom.element.trim());
-  const charge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
+  // label's own text ends with stays before the atom's unless both state the same charge.
+  const { letters: body, written, charge } = nonElementAtomLabelText(atom);
   // Every bonded atom, a drawn H too, as a save counts the group's bonds.
   const bondedIds = new Set((resolution.bondsByAtom.get(atom.id) ?? []).map((bond) => bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId));
   const display = inChainLabelDisplay(atom, body, [...bondedIds].flatMap((id) => resolution.atomById.get(id) ?? []));
@@ -14632,11 +14643,9 @@ function inChainAtomLabelPlacement(
  * the typed ones or would read otherwise ("NH1", "HNH"). Display only.
  */
 function typedHydrideLabel(atom: MoleculeAtom): TypedHydrideLabel | undefined {
-  const text = atom.element.trim();
-  const ownCharge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
-  const written = splitAtomLabelCharge(text);
-  const body = ownCharge ? text : written.body;
-  const charge = ownCharge || written.charge || "";
+  const parts = nonElementAtomLabelText(atom);
+  const body = parts.charge ? `${parts.letters}${parts.written}` : parts.letters;
+  const charge = parts.charge || parts.written;
   const spelled = singleHeavyElementLabelValence(body);
   const hydrogens = implicitHydrogenLabel(spelled?.hydrogens ?? 0);
   if (!spelled || hydrogens === "") return undefined;
@@ -15485,7 +15494,7 @@ function hydrogenSideInk(
 
 /**
  * A terminal ammonium, drawn with N on its atom (owner decision 2026-11-30, Q:nh3plus-left-end-overlaps-
- * bond): `text` is the stored label and `ownCharge` the atom's own drawn charge. Together they
+ * bond): the stored label's letters and text charge, with the atom's own drawn charge, together
  * must read exactly "NH3" or "H3N" with one "+" after it, whether the stored text carries the "+"
  * (a literal "NH3+" with no charge) or the charge field does ("NH3" with +1). One bonded heavy atom,
  * automatic alignment and placement, and no hand-placed offset. With the bond on its right (chem-core's
@@ -15496,8 +15505,7 @@ function hydrogenSideInk(
  */
 function terminalAmmoniumLabelPlacement(
   atom: MoleculeAtom,
-  text: string,
-  ownCharge: string,
+  parts: ReturnType<typeof nonElementAtomLabelText>,
   neighbors: readonly { x: number; y: number }[],
   drawingStyle: NativeDrawingStyle
 ): AtomDisplayLabelPlacement | undefined {
@@ -15505,19 +15513,18 @@ function terminalAmmoniumLabelPlacement(
     drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic") {
     return undefined;
   }
-  const written = splitAtomLabelCharge(text);
-  const body = ownCharge ? text : written.body;
-  const charge = ownCharge || written.charge;
+  const body = parts.charge ? `${parts.letters}${parts.written}` : parts.letters;
+  const charge = parts.charge || parts.written;
   if (charge !== "+" || (body !== "NH3" && body !== "H3N")) return undefined;
   const neighbor = neighbors[0]!;
   if (drawnLabelBondSide(atom, neighbors) !== "right") {
-    return { label: "NH3+", anchor: { side: "start", length: 1 }, ...(ownCharge ? { charge: ownCharge } : {}) };
+    return { label: "NH3+", anchor: { side: "start", length: 1 }, ...(parts.charge ? { charge: parts.charge } : {}) };
   }
   const length = Math.hypot(neighbor.x - atom.x, neighbor.y - atom.y);
   return {
     label: "H3N+",
     anchor: { side: "end", length: 1, chargeClearOfBond: { x: (neighbor.x - atom.x) / length, y: (neighbor.y - atom.y) / length } },
-    ...(ownCharge ? { charge: ownCharge } : {})
+    ...(parts.charge ? { charge: parts.charge } : {})
   };
 }
 

@@ -6,7 +6,13 @@ import {
   type MoleculeAtom,
   type MoleculeObject
 } from "@chemdraft/chem-core";
-import { nativeStatedLabelCharge, planMoleculeAtomLabels, type AtomLabelPlan } from "./index";
+import {
+  atomLabelRunIsChargeSign,
+  nativeRelabelElementAndCharge,
+  nativeStatedLabelCharge,
+  planMoleculeAtomLabels,
+  type AtomLabelPlan
+} from "./index";
 
 const style = stylePresetToObjectStyle(ChemDraftSyntheticStylePreset);
 const center = { x: 300, y: 300 };
@@ -50,6 +56,13 @@ function expectCountAndSign(plan: AtomLabelPlan, count: string, sign: string) {
   const counts = plan.layout.runs.filter((run) => run.text === count);
   expect(counts.length).toBeGreaterThan(0);
   expect(counts.every((run) => run.script === "subscript")).toBe(true);
+}
+
+function expectOneSign(plan: AtomLabelPlan, sign: string) {
+  expect(plan.charge).toBe(sign);
+  expect(plan.layout.runs.filter(atomLabelRunIsChargeSign).map(({ text, script }) => ({ text, script })))
+    .toEqual([{ text: sign, script: "superscript" }]);
+  expect(plan.layout.chargeHitBounds).toBeDefined();
 }
 
 describe("1. a group count is not drawn into its atom's charge", () => {
@@ -109,6 +122,62 @@ describe("3. a sign in stored label text uses the label grammar's count rule", (
   });
 });
 
+describe("3a. text and atom charges that agree draw one sign", () => {
+  it.each([
+    ["NMe3+", 1, "+", "3"], ["CO2-", -1, "-", "2"],
+    ["SO42-", -2, "2-", "4"], ["NH3+", 1, "+", "3"]
+  ] as const)("%s with charge %d, with either bond side", (label, formalCharge, sign, count) => {
+    for (const bond of ["left", "right"] as const) {
+      const plan = planOf(oneBond(label, formalCharge, bond));
+      expectOneSign(plan, sign);
+      expect(plan.layout.runs.filter((run) => run.text === count).every((run) => run.script === "subscript")).toBe(true);
+      if (label === "NMe3+" && bond === "right") expect(plan.label).toBe("Me3N+");
+    }
+  });
+
+  it("draws one sign after typed relabeling keeps NMe3+ and its charge", () => {
+    const relabeled = nativeRelabelElementAndCharge("NMe3+", 1);
+    expectOneSign(planOf(oneBond(relabeled.element, relabeled.formalCharge, "left")), "+");
+  });
+
+  it("keeps a charge mark's NMe3+ exactly as it was", () => {
+    const plan = planOf(oneBond("NMe3+", 1, "left", { markCharge: 1 }));
+    expect(plan.label).toBe("NMe3+");
+    expect(plan.charge).toBeUndefined();
+    expect(scriptsOf(plan)).toEqual([
+      { text: "NMe", script: "normal" },
+      { text: "3", script: "subscript" },
+      { text: "+", script: "superscript" }
+    ]);
+    expect(plan.layout.chargeHitBounds).toBeDefined();
+  });
+});
+
+describe("3b. text and atom charges that disagree both stay visible", () => {
+  it.each([
+    ["NMe3+", 2, [
+      { text: "NMe", script: "normal" },
+      { text: "3", script: "subscript" },
+      { text: "+", script: "superscript" },
+      { text: "2+", script: "superscript" }
+    ]],
+    ["NMe3+", -1, [
+      { text: "NMe", script: "normal" },
+      { text: "3", script: "subscript" },
+      { text: "+", script: "superscript" },
+      { text: "-", script: "superscript" }
+    ]],
+    ["SO42-", -1, [
+      { text: "SO", script: "normal" },
+      { text: "42", script: "subscript" },
+      { text: "-", script: "superscript" },
+      { text: "-", script: "superscript" }
+    ]]
+  ] as const)("%s with charge %d keeps its literal runs", (label, formalCharge, runs) => {
+    for (const bond of ["left", "right"] as const) expect(scriptsOf(planOf(oneBond(label, formalCharge, bond)))).toEqual(runs);
+  });
+});
+
 describe("4. charge hit bounds cover only the drawn sign", () => {
   it("is as wide for NMe3 +1 as for NH3 +1", () => {
     const group = planOf(oneBond("NMe3", 1, "left"));
@@ -159,6 +228,19 @@ describe("8. an in-chain count and charge share the same split", () => {
     expect(plan.layout.runs.filter((run) => run.text === "2").every((run) => run.script === "subscript")).toBe(true);
     expect(plan.layout.runs.at(-1)).toMatchObject({ text: "-", script: "superscript" });
     expect(plan.layout.chargeHitBounds).toBeDefined();
+  });
+
+  it.each([
+    ["one line", [{ x: -26, y: 15 }, { x: 26, y: 15 }], false],
+    ["turned", [{ x: 26, y: 15 }, { x: -26, y: 15 }], false],
+    ["stacked", [at(120), at(-120)], true]
+  ] as const)("CO2- with labelEnds and the same charge draws one sign, %s", (_name, offsets, stacked) => {
+    const plan = planOf(molecule("CO2-", -1, offsets, {
+      labelEnds: [{ text: "CO", atomId: "c0" }, { text: "O", atomId: "c1" }]
+    }));
+    expect(Boolean(plan.labelAnchor?.stacked)).toBe(stacked);
+    expectOneSign(plan, "-");
+    expect(plan.layout.runs.filter((run) => run.text === "2").every((run) => run.script === "subscript")).toBe(true);
   });
 });
 

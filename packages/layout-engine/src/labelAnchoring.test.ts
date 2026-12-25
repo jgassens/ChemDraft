@@ -628,17 +628,19 @@ describe("a terminal NH3+ draws N on its atom with its plus clear of the bond", 
   });
 
   it.each([
-    // [stored text, formal charge, mark charge, neighbours, displayed as today, its own drawn charge]
-    ["NH3+", 1, 0, [{ x: 322, y: 300 }], "NH3++", "+"],
+    // [stored text, formal charge, mark charge, neighbours, expected display, its own drawn charge, terminal anchor]
+    ["NH3+", 1, 0, [{ x: 322, y: 300 }], "H3N+", "+", "end"],
     ["NH3+", -1, 0, [{ x: 322, y: 300 }], "NH3+-", "-"],
     ["NH3", 2, 0, [{ x: 322, y: 300 }], "NH32+", "2+"],
     ["NH3", 1, 1, [{ x: 322, y: 300 }], "NH3", undefined],
     ["NH2", 1, 0, [{ x: 322, y: 300 }], "NH2+", "+"],
     ["NH3+", 0, 0, [{ x: 322, y: 300 }, { x: 311, y: 281 }], "NH3+", undefined],
     ["NH3+", 0, 0, [], "NH3+", undefined]
-  ] as const)("%s (charge %d, mark %d) with %j keeps its display %s", (element, formalCharge, markCharge, neighbours, label, charge) => {
+  ] as const)("%s (charge %d, mark %d) with %j keeps its display %s", (element, formalCharge, markCharge, neighbours, label, charge, side) => {
     const atom: MoleculeAtom = { id: "L", element, x: 300, y: 300, formalCharge, labelLiteral: true, ...(markCharge ? { markCharge } : {}) };
-    expect(nonElementAtomLabelPlacement(atom, neighbours, drawingStyle)).toEqual({ label, ...(charge ? { charge } : {}) });
+    const placement = nonElementAtomLabelPlacement(atom, neighbours, drawingStyle);
+    if (side) expect(placement).toMatchObject({ label, charge, anchor: { side, length: 1 } });
+    else expect(placement).toEqual({ label, ...(charge ? { charge } : {}) });
   });
 
   it.each([
