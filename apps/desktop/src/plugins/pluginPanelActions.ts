@@ -73,6 +73,9 @@ export function resolvePluginPanelAction(
   let commandId: string;
   let rawInput: unknown;
   if (section.kind === "prompt") {
+    // An overlay prompt can carry a second list; a request names it by id and never gets it by default.
+    const second = (section as CanvasOverlayPrompt).secondSelect;
+    const namesSecond = second !== undefined && request.controlId === second.id;
     if (request.control === "prompt") {
       if (section.disabled) return refused("This prompt is disabled.");
       if (typeof request.text !== "string") return refused("A prompt submission requires text.");
@@ -90,10 +93,9 @@ export function resolvePluginPanelAction(
         text: request.text,
         ...(request.selected === undefined ? {} : { selected: request.selected })
       };
-    } else if (request.control === "select") {
-      // An overlay prompt can carry a second list; a request names it by id and never gets it by default.
-      const second = (section as CanvasOverlayPrompt).secondSelect;
-      const select = second && request.controlId === second.id ? second : section.select;
+    } else if (request.control === "select" || namesSecond) {
+      // The second list's pick may arrive as "button" (see PluginPanelActionRequest); it is a select all the same.
+      const select = namesSecond ? second : section.select;
       if (!select) return refused("This section has no select control.");
       if (section.disabled) return refused("This prompt is disabled.");
       if (request.controlId !== undefined && request.controlId !== select.id) return refused("Unknown select control.");

@@ -913,7 +913,8 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const runAction: PluginPanelActionHandler = async request => {
     // Click capture identifies the activated control even on macOS, where pointer activation
     // need not focus a button. Each invocation owns its token, so older completions cannot steal it.
-    const action = request.control === "button" || request.control === "prompt"
+    // A "button" request with a `selected` is a list pick: no control was pressed, so no focus moves after it.
+    const action = (request.control === "button" && request.selected === undefined) || request.control === "prompt"
       ? { button: clickedActionRef.current } : null;
     const toggled = action?.button instanceof HTMLInputElement;
     clickedActionRef.current = null;

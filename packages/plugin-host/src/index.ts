@@ -2522,6 +2522,9 @@ export class PluginHost {
                   ...(section.buttons ?? [])] }]
                 : [section])] });
             if (secondSelect) requireOwnCommand(secondSelect.commandId);
+            if (secondSelect?.commandId === overlay.commandId) {
+              throw new PluginHostError(`The second select "${secondSelect.id}" needs a command of its own: "${overlay.commandId}" is the command Send runs, so the list could not work while a request runs.`);
+            }
             for (const action of overlay.headerActions ?? []) requireOwnCommand(action.commandId);
             if (!this.overlays?.setContent) throw new PluginHostError("This host provides no canvas content.");
             await this.overlays.setContent(pluginId, parsed.overlayId, parsed.sections, parsed.prompt);

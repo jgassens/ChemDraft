@@ -341,7 +341,9 @@ describe("PluginHost canvas overlays (API 0.1.32)", () => {
       ["the declared select id", { id: "ai" }, /Duplicate overlay control id "ai"/],
       ["the prompt id", { id: "composer" }, /Duplicate overlay control id "composer"/],
       ["a header action id", { id: "setup" }, /Duplicate overlay control id "setup"/],
-      ["the header id", { id: "header" }, /cannot use the id/]
+      ["the header id", { id: "header" }, /cannot use the id/],
+      ["the command Send runs", { commandId },
+        `The second select "effort" needs a command of its own: "${commandId}" is the command Send runs`]
     ])("refuses one with %s", async (_name, change, message) => {
       const { api, setContent } = setUp();
       await expect(api.setContent({ overlayId, sections: [], prompt: { secondSelect: { ...secondSelect, ...change } } } as never))
@@ -351,13 +353,16 @@ describe("PluginHost canvas overlays (API 0.1.32)", () => {
 
     it("refuses the prompt id and the header id without header actions, and content reusing its id", async () => {
       const { api, setContent } = setUp([]);
-      for (const id of ["composer", "header"]) {
+      for (const [id, message] of [["composer", /Duplicate overlay control id "composer"/], ["header", /cannot use the id \\?"header/]] as const) {
         await expect(api.setContent({ overlayId, sections: [], prompt: { secondSelect: { ...secondSelect, id } } }))
-          .rejects.toThrow();
+          .rejects.toThrow(message);
       }
       await expect(api.setContent({ overlayId, sections: [{ kind: "card", id: "effort", title: "Card" }],
-        prompt: { secondSelect } } as never)).rejects.toThrow(/Duplicate/);
+        prompt: { secondSelect } } as never)).rejects.toThrow(/Duplicate [a-z ]*control id \\?"effort/);
       expect(setContent).not.toHaveBeenCalled();
+      // The same update is accepted once nothing else claims the id.
+      await api.setContent({ overlayId, sections: [], prompt: { secondSelect } });
+      expect(setContent).toHaveBeenCalledOnce();
     });
   });
 

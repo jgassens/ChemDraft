@@ -209,27 +209,43 @@ describe("canvas overlay schemas (API 0.1.32)", () => {
     });
 
     it("checks its options as for the first list", () => {
+      const full = Array.from({ length: 20 }, (_, index) => ({ value: `${index}`.padEnd(100, "x"), label: "A" }));
+      expect(parse({ secondSelect: { ...secondSelect, options: full, value: full[0]!.value } }).success).toBe(true);
       for (const change of [{ options: [] }, { options: Array(21).fill(options[0]) }, { options: [{ value: "a", label: "" }] },
         { options: [{ value: "x".repeat(101), label: "A" }] }, { value: "x".repeat(101) }, { label: "" }, { id: "-bad" },
         { commandId: "not a command" }, { extra: 1 }]) {
-        expect(parse({ secondSelect: { ...secondSelect, ...change } }).success, JSON.stringify(change).slice(0, 80)).toBe(false);
+        const refused = parse({ secondSelect: { ...secondSelect, ...change } });
+        const name = JSON.stringify(change).slice(0, 80);
+        expect(refused.success, name).toBe(false);
+        // Refused for what is wrong inside the list, not for the list being there.
+        expect(refused.error!.issues.map(issue => issue.path.slice(0, 2)), name)
+          .toEqual(refused.error!.issues.map(() => ["prompt", "secondSelect"]));
+        expect(parse({ select: { ...secondSelect, ...change } }).success, name).toBe(false);
       }
     });
 
     it("shares the one namespace of control ids and never takes the header id", () => {
-      expect(parse({ select: first, secondSelect: { ...secondSelect, id: "ai" } }).success).toBe(false);
-      expect(parse({ secondSelect }, [{ kind: "card", id: "effort", title: "T" }]).success).toBe(false);
-      expect(parse({ secondSelect }, [{ kind: "actions", id: "a", buttons: [{ id: "effort", label: "x", commandId }] }]).success)
-        .toBe(false);
+      expect(parse({ select: first, secondSelect }).success).toBe(true);
+      const messages = (prompt: object, sections: unknown[] = []) =>
+        parse(prompt, sections).error?.issues.map(issue => issue.message);
+      expect(messages({ select: first, secondSelect: { ...secondSelect, id: "ai" } }))
+        .toEqual(['Duplicate panel control id "ai".']);
+      expect(messages({ secondSelect }, [{ kind: "card", id: "effort", title: "T" }]))
+        .toEqual(['Duplicate panel control id "effort".']);
+      expect(messages({ secondSelect }, [{ kind: "actions", id: "a", buttons: [{ id: "effort", label: "x", commandId }] }]))
+        .toEqual(['Duplicate panel control id "effort".']);
       expect(parse({ secondSelect: { ...secondSelect, id: "header" } }).error?.issues).toEqual([expect.objectContaining({
         path: ["prompt", "secondSelect", "id"], message: 'The second select cannot use the id "header".' })]);
     });
 
     it("cannot be declared by a manifest or a panel", () => {
-      expect(PluginManifestSchema.safeParse({ ...withCommands, contributes: { ...withCommands.contributes,
-        canvasOverlays: [{ ...overlay, prompt: { ...prompt, secondSelect } }] } }).success).toBe(false);
-      expect(PluginPanelSectionSchema.safeParse({ ...prompt, secondSelect }).success).toBe(false);
+      const declare = (extra: object) => PluginManifestSchema.safeParse({ ...withCommands, contributes: {
+        ...withCommands.contributes, canvasOverlays: [{ ...overlay, prompt: { ...prompt, ...extra } }] } });
+      const unknownKey = expect.objectContaining({ code: "unrecognized_keys", keys: ["secondSelect"] });
+      expect(declare({}).success).toBe(true);
+      expect(declare({ secondSelect }).error?.issues).toEqual([unknownKey]);
       expect(PluginPanelSectionSchema.safeParse(prompt).success).toBe(true);
+      expect(PluginPanelSectionSchema.safeParse({ ...prompt, secondSelect }).error?.issues).toEqual([unknownKey]);
     });
   });
 

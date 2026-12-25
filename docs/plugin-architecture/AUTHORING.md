@@ -1472,13 +1472,23 @@ omitted field uses the declaration. The host accepts only values the live `selec
 
 **Second list.** `prompt.secondSelect` draws a second list right after the first, in the same text box row, for a
 choice that goes with it, such as how hard the chosen AI thinks. It has the shape of `select`, but its `commandId`
-is required and must be your plugin's own. Its `label` is its accessible name. Only `setContent` has it (not the
-manifest, not panels), and every call decides it anew: omitted or `null` means no second list, so send it with each
-update that should keep it. It is drawn with or without a first list. Choosing an option runs its command at once
-with `{ source: "overlay", overlayId, sectionId, control: "select", controlId, selected }`, where `sectionId` is the
-prompt's id and `controlId` the list's, and the list shows the choice until your content's `value` says otherwise,
-so answer with the new `value`. Send's input does not carry it: keep the choice yourself. Its `id` shares the
-namespace below and may never be `header`.
+is required, must be your plugin's own, and may not be the overlay's own `commandId`: Send runs that command, so
+the list could not work while a request runs. Its `label` is its accessible name. Only `setContent` has it (not
+the manifest, not panels), and every call decides it anew: omitted or `null` means no second list, so send it with
+each update that should keep it. It is drawn with or without a first list. Its `id` shares the namespace below and
+may never be `header`.
+
+Choosing an option runs its command at once with
+`{ source: "overlay", overlayId, sectionId, control: "select", controlId, selected }`, where `sectionId` is the
+prompt's id and `controlId` the list's. **The list shows the pick only while that command runs.** When the command
+has ended, in whatever way (it returned, failed or was refused), the list shows the `value` of your latest content,
+so before the command ends publish content with the new `value` if you kept the choice, and do nothing if you did
+not. A later pick counts over an earlier one that is still running, and a list with another `id`, or without the
+picked option, never shows the pick.
+
+Send does not carry the second list's value, and Send can be pressed right after a pick: **record the pick before
+your command awaits anything** (a variable your Send command reads), and only then save it or publish content.
+A second pick waits for the earlier run of the same command to end, so keep that command short.
 
 ```ts
 await context.overlays?.setContent({
@@ -1488,6 +1498,15 @@ await context.overlays?.setContent({
     options: [{ value: "medium", label: "Medium effort" }, { value: "high", label: "High effort" },
       { value: "max", label: "Max effort" }] } }
 });
+
+// The list's command: record first, then await. `publish` stands for your own setContent call.
+let chosenEffort = "high"; // Your Send command reads this, not the list.
+async function chooseEffort(context: PluginCommandContext) {
+  if (context.input?.control !== "select") return;
+  chosenEffort = context.input.selected ?? chosenEffort;
+  await context.storage?.set("effort", chosenEffort);
+  await publish(context, chosenEffort); // With the new `value`, before this command ends.
+}
 ```
 
 **Cards.** `{ kind: "card", id, title, body?, tone?, status?, toggle?, buttons? }` draws a bordered card.

@@ -605,8 +605,9 @@ export interface PluginOverlaysAPI {
   /** Replace the overlay's content; [] clears it. Requires ui.canvas and owned commands.
    * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends.
    * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration.
-   * prompt.secondSelect (0.1.32) draws a second list after it, whose commandId is required; it is never
-   * declared, so omitted or null means none.
+   * prompt.secondSelect (0.1.32) draws a second list after it, whose commandId is required and may not be the
+   * overlay's own; it is never declared, so omitted or null means none. A pick shows while its command runs,
+   * then the list shows the latest content's value. Send does not carry that value.
    * prompt.attachments.refuse (0.1.32) names kinds that cannot be sent now; omitted means none. */
   setContent(request: z.input<typeof PluginOverlayContentRequestSchema>): Promise<void>;
   /** Expand during an owned command. Only focus:true may move keyboard focus to the prompt. */
@@ -1178,7 +1179,8 @@ export const PluginOverlayContentRequestSchema = z.object({
     restoreDraft: z.string().max(20000).optional(),
     /** 0.1.32: replaces the declared select for this content; null removes it. */
     select: PromptSelectSchema.nullable().optional(),
-    /** 0.1.32: a second list after `select`, with its own command; null or omitted means none. */
+    /** 0.1.32: a second list after `select`, with its own command (never the overlay's `commandId`, which the
+     * host refuses); null or omitted means none. */
     secondSelect: PromptSelectSchema.extend({ commandId: PluginCommandIdSchema }).nullable().optional(),
     hint: PluginPanelPromptSectionSchema.shape.hint,
     placeholder: PluginPanelPromptSectionSchema.shape.placeholder,

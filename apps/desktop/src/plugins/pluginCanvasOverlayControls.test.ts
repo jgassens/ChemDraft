@@ -76,10 +76,25 @@ describe("the overlay prompt's two lists", () => {
     expect(choose(only, undefined, "high")).toEqual({ ok: false, reason: "This section has no select control." });
   });
 
+  it("resolves a second-list pick sent as \"button\" to the same select input, and no other such request", () => {
+    const press = (sections: CanvasOverlayContentSection[], controlId: string | undefined, selected: string) =>
+      resolvePluginPanelAction(canvasOverlayActionReport(overlay, sections),
+        { sectionId: "message", control: "button", controlId, selected, panelId: "panel.overlay.input" }, owned);
+    expect(press(both, "effort", "high-2"))
+      .toEqual({ ok: true, commandId: "plugin.assist.signIn", input: input("effort", "high-2") });
+    expect(press(both, "effort", "a")).toEqual({ ok: false, reason: "The selected value is not an available option." });
+    const none = { ok: false, reason: "This section does not contain an action button." };
+    expect(press(both, "ai", "a-2")).toEqual(none);
+    expect(press(both, undefined, "a-2")).toEqual(none);
+    expect(press(live({ select: list("ai", "plugin.assist.choose", "a") }), "effort", "high")).toEqual(none);
+  });
+
   it("refuses values, lists and commands the live content does not offer", () => {
-    expect(choose(both, "effort", "a")).toMatchObject({ ok: false });
-    expect(choose(both, "ai", "high")).toMatchObject({ ok: false });
-    expect(choose(live({}), "effort", "high")).toMatchObject({ ok: false });
+    const notOffered = { ok: false, reason: "The selected value is not an available option." };
+    expect(choose(both, "effort", "a")).toEqual(notOffered);
+    expect(choose(both, "ai", "high")).toEqual(notOffered);
+    expect(choose(live({}), "effort", "high")).toEqual({ ok: false, reason: "This section has no select control." });
+    expect(choose(both, "other", "high")).toEqual({ ok: false, reason: "Unknown select control." });
     expect(choose(live({ disabled: true, secondSelect: list("effort", "plugin.assist.signIn", "high") }), "effort", "high"))
       .toEqual({ ok: false, reason: "This prompt is disabled." });
     expect(choose(live({ secondSelect: list("effort", "plugin.other.run", "high") }), "effort", "high"))
