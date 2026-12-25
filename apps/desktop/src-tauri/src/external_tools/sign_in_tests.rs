@@ -10,6 +10,12 @@ use terminal::SignInMethod;
 const PLUGIN: &str = "org.chemdraft.test";
 const SECRET: &str = "one-time-secret";
 
+/// Where no process can be started here (Linux has no external tools yet), a test that starts
+/// one returns early.
+fn cannot_start_processes() -> bool {
+    current_platform().is_none()
+}
+
 fn signin_dir(temp: &TempDir) -> PathBuf {
     let dir = temp.0.join("signin");
     private_dir(&dir).unwrap();
@@ -25,7 +31,7 @@ fn start(
     timeout: Duration,
     verify: sign_in::Verify,
 ) -> Result<terminal::SignInLaunch, String> {
-    let ticket = state.sign_ins.ticket(tool, plugin);
+    let ticket = state.sign_ins.ticket(tool, plugin, None);
     let _starting = state.sign_ins.begin(&ticket)?;
     let environment = env::child_env(
         ProbePlatform::current(),
@@ -106,7 +112,7 @@ fn signed_out_probe(state: &ExternalToolsState, tool: ToolId) {
 
 #[test]
 fn browser_sign_in_is_done_after_a_fresh_status_check_that_also_refreshes_the_cache() {
-    if current_platform().is_none() {
+    if cannot_start_processes() {
         return;
     }
     let temp = TempDir::new();
@@ -128,7 +134,7 @@ fn browser_sign_in_is_done_after_a_fresh_status_check_that_also_refreshes_the_ca
         &state,
         ToolId::Claude,
         PLUGIN,
-        (false, SignInAccount::Subscription),
+        (false, SignInAccount::Subscription, None),
         &parent,
         verify,
         |_| panic!("a browser sign-in never opens a terminal"),
@@ -149,6 +155,9 @@ fn browser_sign_in_is_done_after_a_fresh_status_check_that_also_refreshes_the_ca
 
 #[test]
 fn cancel_ends_the_sign_in_and_its_process() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -177,6 +186,9 @@ fn cancel_ends_the_sign_in_and_its_process() {
 
 #[test]
 fn timeout_stops_the_program_with_our_own_sentence() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -198,6 +210,9 @@ fn timeout_stops_the_program_with_our_own_sentence() {
 
 #[test]
 fn a_second_sign_in_replaces_the_first_after_it_is_gone() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -244,6 +259,9 @@ fn a_second_sign_in_replaces_the_first_after_it_is_gone() {
 
 #[test]
 fn unloading_or_clearing_a_plugin_ends_only_its_sign_ins() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -279,6 +297,9 @@ fn unloading_or_clearing_a_plugin_ends_only_its_sign_ins() {
 
 #[test]
 fn quitting_ends_every_sign_in_and_refuses_new_ones() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -310,6 +331,9 @@ fn quitting_ends_every_sign_in_and_refuses_new_ones() {
 
 #[test]
 fn a_program_that_ends_at_once_fails_with_a_plain_reason() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -350,7 +374,7 @@ fn a_program_that_ends_at_once_fails_with_a_plain_reason() {
     assert_eq!(poll.state, SignInState::Failed);
     assert_eq!(poll.detail.as_deref(), Some(sign_in::NOT_CONFIRMED));
     // A program that cannot be started names nothing of the system's error.
-    let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN);
+    let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN, None);
     let _starting = state.sign_ins.begin(&ticket).unwrap();
     let error = state
         .sign_ins
@@ -370,6 +394,9 @@ fn id_of(launch: Result<terminal::SignInLaunch, String>) -> String {
 
 #[test]
 fn a_program_that_floods_its_output_is_drained_and_nothing_is_kept() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -392,6 +419,9 @@ fn a_program_that_floods_its_output_is_drained_and_nothing_is_kept() {
 
 #[test]
 fn a_sign_in_address_printed_by_the_program_appears_in_no_result_error_or_log() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -446,6 +476,9 @@ fn a_sign_in_address_printed_by_the_program_appears_in_no_result_error_or_log() 
 
 #[test]
 fn a_sign_in_id_belongs_to_its_plugin_and_tool() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -487,7 +520,7 @@ fn codex_api_key_sign_in_is_refused_and_claude_uses_its_console_login() {
         &state,
         ToolId::Codex,
         PLUGIN,
-        (false, SignInAccount::Api),
+        (false, SignInAccount::Api, None),
         &ParentEnv::new(),
         never_verified(),
         |_| panic!("refused before anything starts"),
@@ -520,7 +553,7 @@ fn codex_api_key_sign_in_is_refused_and_claude_uses_its_console_login() {
         &state,
         ToolId::Claude,
         "../escape",
-        (false, SignInAccount::Subscription),
+        (false, SignInAccount::Subscription, None),
         &ParentEnv::new(),
         never_verified(),
         |_| panic!("refused before anything starts"),
@@ -530,7 +563,7 @@ fn codex_api_key_sign_in_is_refused_and_claude_uses_its_console_login() {
 
 #[test]
 fn the_terminal_fallback_replaces_a_browser_sign_in_and_has_no_id() {
-    if current_platform().is_none() {
+    if cannot_start_processes() {
         return;
     }
     let temp = TempDir::new();
@@ -553,7 +586,7 @@ fn the_terminal_fallback_replaces_a_browser_sign_in_and_has_no_id() {
         &state,
         ToolId::Claude,
         PLUGIN,
-        (true, SignInAccount::Api),
+        (true, SignInAccount::Api, None),
         &parent,
         never_verified(),
         |command| {
@@ -611,13 +644,35 @@ fn sign_in_requests_and_replies_keep_their_wire_shape() {
             ..
         }
     ));
-    // A plugin that is going away cancels without an id, whatever it has running or starting.
-    let withdraw: sign_in::SignInRequest =
-        serde_json::from_value(serde_json::json!({"action":"cancel","pluginId":PLUGIN})).unwrap();
+    // A plugin that is going away cancels without an id, naming the start it asked for.
+    let withdraw: sign_in::SignInRequest = serde_json::from_value(
+        serde_json::json!({"action":"cancel","pluginId":PLUGIN,"requestToken":"t"}),
+    )
+    .unwrap();
     assert!(matches!(
         withdraw,
         sign_in::SignInRequest::Cancel {
             sign_in_id: None,
+            request_token: Some(token),
+            ..
+        } if token == "t"
+    ));
+    let tokened: sign_in::SignInRequest = serde_json::from_value(
+        serde_json::json!({"action":"start","pluginId":PLUGIN,"requestToken":"t"}),
+    )
+    .unwrap();
+    assert!(matches!(
+        tokened,
+        sign_in::SignInRequest::Start { request_token: Some(token), .. } if token == "t"
+    ));
+    // The token is optional.
+    let bare_cancel: sign_in::SignInRequest =
+        serde_json::from_value(serde_json::json!({"action":"cancel","pluginId":PLUGIN})).unwrap();
+    assert!(matches!(
+        bare_cancel,
+        sign_in::SignInRequest::Cancel {
+            sign_in_id: None,
+            request_token: None,
             ..
         }
     ));
@@ -674,6 +729,9 @@ fn start_stubborn(state: &ExternalToolsState, dir: &Path, tool: ToolId) -> Strin
 
 #[test]
 fn a_process_that_keeps_the_output_open_does_not_hold_up_the_end_of_a_sign_in() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -720,6 +778,9 @@ fn a_process_that_keeps_the_output_open_does_not_hold_up_the_end_of_a_sign_in() 
 
 #[test]
 fn quitting_kills_every_sign_in_at_once_and_waits_about_a_second_at_most() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -742,6 +803,9 @@ fn quitting_kills_every_sign_in_at_once_and_waits_about_a_second_at_most() {
 
 #[test]
 fn quitting_does_not_wait_for_a_program_the_system_is_slow_to_start_and_it_is_ended() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
@@ -757,7 +821,7 @@ fn quitting_does_not_wait_for_a_program_the_system_is_slow_to_start_and_it_is_en
     thread::scope(|scope| {
         let (state, dir, environment) = (&state, &dir, &environment);
         let launch = scope.spawn(move || {
-            let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN);
+            let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN, None);
             state
                 .sign_ins
                 .launch(
@@ -805,7 +869,7 @@ enum Meanwhile {
 
 #[test]
 fn a_sign_in_never_starts_once_consent_is_withdrawn_the_plugin_is_gone_or_quitting_has_begun() {
-    if current_platform().is_none() {
+    if cannot_start_processes() {
         return;
     }
     use Meanwhile::*;
@@ -824,7 +888,7 @@ fn a_sign_in_never_starts_once_consent_is_withdrawn_the_plugin_is_gone_or_quitti
                         &state,
                         ToolId::Claude,
                         PLUGIN,
-                        (in_terminal, SignInAccount::Subscription),
+                        (in_terminal, SignInAccount::Subscription, Some("token")),
                         &parent,
                         never_verified(),
                         |_| panic!("a terminal opened"),
@@ -847,7 +911,9 @@ fn a_sign_in_never_starts_once_consent_is_withdrawn_the_plugin_is_gone_or_quitti
                             .cancel_plugin(PLUGIN, None, KillReason::PluginUnregistered)
                     }
                     PluginUnloaded => {
-                        let reply = state.sign_ins.withdraw(ToolId::Claude, PLUGIN);
+                        let reply = state
+                            .sign_ins
+                            .withdraw(ToolId::Claude, PLUGIN, Some("token"));
                         assert_eq!(reply.state, SignInState::Cancelled);
                     }
                     Quit => state.shutdown(),
@@ -867,16 +933,27 @@ fn a_sign_in_never_starts_once_consent_is_withdrawn_the_plugin_is_gone_or_quitti
 
 #[test]
 fn a_withdrawal_stops_only_what_it_names_and_the_plugin_may_sign_in_again_later() {
+    if cannot_start_processes() {
+        return;
+    }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let dir = signin_dir(&temp);
-    let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN);
+    let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN, Some("mine"));
     state
         .sign_ins
         .cancel_plugin(PLUGIN, Some(ToolId::Codex), KillReason::Cancelled);
     state
         .sign_ins
         .cancel_plugin("org.other", None, KillReason::Cancelled);
+    // Other tokens, and this one for another program or plugin, name nothing here.
+    state
+        .sign_ins
+        .withdraw(ToolId::Claude, PLUGIN, Some("theirs"));
+    state.sign_ins.withdraw(ToolId::Codex, PLUGIN, Some("mine"));
+    state
+        .sign_ins
+        .withdraw(ToolId::Claude, "org.other", Some("mine"));
     drop(state.sign_ins.begin(&ticket).unwrap());
     let running = id_of(start(
         &state,
@@ -886,8 +963,10 @@ fn a_withdrawal_stops_only_what_it_names_and_the_plugin_may_sign_in_again_later(
         HANG_GUARD * 10,
         never_verified(),
     ));
-    state.sign_ins.withdraw(ToolId::Claude, PLUGIN);
-    // The one asked for before the withdrawal may not start; one asked for afterwards may.
+    state
+        .sign_ins
+        .withdraw(ToolId::Claude, PLUGIN, Some("mine"));
+    // The start it names may not start; one asked for afterwards may.
     assert_eq!(
         state.sign_ins.begin(&ticket).unwrap_err(),
         sign_in::WITHDRAWN
@@ -907,6 +986,9 @@ fn a_withdrawal_stops_only_what_it_names_and_the_plugin_may_sign_in_again_later(
 
 #[test]
 fn a_status_check_that_began_before_a_sign_in_ended_never_hides_its_result() {
+    if cannot_start_processes() {
+        return;
+    }
     let signed = |signed_in: bool| {
         Ok(probe::ProbeResult {
             path: stub().to_owned(),
@@ -994,4 +1076,89 @@ fn a_status_check_that_began_before_a_sign_in_ended_never_hides_its_result() {
         })
         .unwrap();
     assert!(asked, "a check from before the end was cached");
+}
+
+#[test]
+fn a_withdrawal_that_arrives_before_its_start_still_stops_it_in_the_browser_and_the_terminal() {
+    if cannot_start_processes() {
+        return;
+    }
+    for in_terminal in [false, true] {
+        let temp = TempDir::new();
+        let state = ExternalToolsState::for_tests();
+        super::tests::cached_stub(&state, ToolId::Claude);
+        let parent = test_support::fake_parent(&temp.0);
+        // The cancel ran first; the start it names arrives afterwards.
+        let reply = state
+            .sign_ins
+            .withdraw(ToolId::Claude, PLUGIN, Some("late"));
+        assert_eq!(reply.state, SignInState::Cancelled);
+        let start = |opened: &mut bool| {
+            sign_in_start_impl(
+                &temp.0,
+                &state,
+                ToolId::Claude,
+                PLUGIN,
+                (in_terminal, SignInAccount::Subscription, Some("late")),
+                &parent,
+                never_verified(),
+                |_| {
+                    *opened = true;
+                    Ok(())
+                },
+            )
+        };
+        let mut opened = false;
+        let refused = start(&mut opened).map(|launch| launch.sign_in_id);
+        assert_eq!(refused, Err(sign_in::WITHDRAWN.into()), "{in_terminal}");
+        assert!(!opened, "a terminal opened after its withdrawal");
+        // Refused once, the token is forgotten.
+        if in_terminal {
+            start(&mut opened).unwrap();
+            assert!(opened);
+        }
+    }
+}
+
+#[test]
+fn codex_sign_in_is_refused_when_codex_home_is_chemdrafts_own_folder_by_any_name() {
+    // Refused before the status check, so no process is started.
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let own = temp.0.join("codex-home");
+    private_dir(&own).unwrap();
+    let link = temp.0.join("linked-home");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    // A directory junction needs no privilege on Windows.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&own)
+        .status()
+        .unwrap()
+        .success());
+    for home in [&own, &link] {
+        for in_terminal in [false, true] {
+            let mut parent = test_support::fake_parent(&temp.0);
+            parent.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+            let error = sign_in_start_impl(
+                &temp.0,
+                &state,
+                ToolId::Codex,
+                PLUGIN,
+                (in_terminal, SignInAccount::Subscription, None),
+                &parent,
+                never_verified(),
+                |_| panic!("a terminal opened"),
+            )
+            .unwrap_err();
+            assert_eq!(error, codex_auth::OWN_CODEX_HOME, "{}", home.display());
+        }
+    }
+    // The user's own folder is no such alias.
+    let parent = test_support::fake_parent(&temp.0);
+    let home = env::real_codex_home(ProbePlatform::current(), &parent).unwrap();
+    assert!(!codex_auth::is_own_codex_home(&temp.0, &home));
 }

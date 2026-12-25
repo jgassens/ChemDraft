@@ -910,6 +910,12 @@ Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting si
   `ANTHROPIC_API_KEY` in the environment, which ChemDraft does not pass on, Setup simply shows "not signed
   in". Codex's API key option says to run `codex login --with-api-key` in a terminal; after doing so,
   "Check again" reports signed in.
+- Codex with `CODEX_HOME` set to ChemDraft's own Codex folder (`codex-home` in ChemDraft's tool folder),
+  directly or through a link: Sign in, in the browser and with the Terminal fallback, opens nothing and says
+  "CODEX_HOME points at ChemDraft's own Codex folder. Point it at yours, or remove it, then try again."
+- Withdraw during a start: press Sign in with the Terminal fallback and at once close the plugin, or revoke
+  its permission in Setup. No Terminal or console window opens, or the one that opened before the
+  withdrawal is the only one.
 - A crash of ChemDraft during a sign-in, on macOS: start a Codex sign-in, end ChemDraft with
   `kill -9`, and note that its `codex login` is left behind. Start ChemDraft and a new Codex sign-in: it
   either finishes, or says that its local port is in use and never waits without a word. End the process

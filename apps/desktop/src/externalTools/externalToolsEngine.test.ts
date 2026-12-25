@@ -38,6 +38,10 @@ describe("TauriExternalToolsEngine", () => {
     expect(invoke).toHaveBeenLastCalledWith("external_tool_sign_in", { tool: "claude", request: { action: "cancel", pluginId: "plugin", signInId: "s1" } });
     await engine.signInCancel("claude", "plugin");
     expect(invoke).toHaveBeenLastCalledWith("external_tool_sign_in", { tool: "claude", request: { action: "cancel", pluginId: "plugin" } });
+    await engine.signIn("claude", { pluginId: "plugin", requestToken: "t1" });
+    expect(invoke).toHaveBeenLastCalledWith("external_tool_sign_in", { tool: "claude", request: { action: "start", pluginId: "plugin", terminal: false, account: "subscription", requestToken: "t1" } });
+    await engine.signInCancel("claude", "plugin", undefined, "t1");
+    expect(invoke).toHaveBeenLastCalledWith("external_tool_sign_in", { tool: "claude", request: { action: "cancel", pluginId: "plugin", requestToken: "t1" } });
   });
   it("reports a decision refused for a changed install with its own code, and passes other failures on", async () => {
     const invoke = vi.fn().mockRejectedValueOnce(INSTALL_CHANGED_MESSAGE).mockRejectedValueOnce("Consent file exceeds 1 MiB.");

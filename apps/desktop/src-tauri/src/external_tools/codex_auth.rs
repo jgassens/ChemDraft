@@ -14,6 +14,17 @@ use std::{
 static AUTH_LOCK: Mutex<()> = Mutex::new(());
 const BLOCKED: &str = "auth-reconcile-blocked";
 const CONFLICT_PREFIX: &str = "auth.json.chemdraft-conflict-";
+pub(super) const OWN_CODEX_HOME: &str =
+    "CODEX_HOME points at ChemDraft's own Codex folder. Point it at yours, or remove it, then try again.";
+
+/// Whether `home` is ChemDraft's own Codex home under `base`, by any name: as given, made absolute
+/// against ChemDraft's working directory, or resolved through links.
+pub(super) fn is_own_codex_home(base: &Path, home: &Path) -> bool {
+    let own = base.join("codex-home");
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    absolute(home) == absolute(&own)
+        || matches!((fs::canonicalize(home), fs::canonicalize(&own)), (Ok(a), Ok(b)) if a == b)
+}
 
 /// Only host-owned paths, captured BEFORE CODEX_HOME is changed for the child.
 #[derive(Clone)]
@@ -110,7 +121,7 @@ pub(super) fn prepare_codex_home_with_link(
         let isolated =
             fs::canonicalize(&isolated).map_err(|e| io_reason("resolve Codex home", e))?;
         let target = isolated.join("auth.json");
-        if fs::canonicalize(real_home).ok().as_ref() == Some(&isolated) {
+        if is_own_codex_home(base, real_home) {
             return Err("User's CODEX_HOME is already ChemDraft's isolated home.".into());
         }
         // The persistent conflict marker contains no credentials. Within this home, quarantine

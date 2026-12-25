@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { INSTALL_CHANGED, UNKNOWN_SIGN_IN_MESSAGE, type ExternalToolsEngine } from "./externalToolsEngine";
-import { BROWSER_SIGN_IN_DETAIL, ExternalToolsController, legacySignInResult, TERMINAL_SIGN_IN_WAIT_MS, type ExternalToolsPresenter } from "./ExternalToolsController";
+import { BROWSER_SIGN_IN_DETAIL, ExternalToolsController, legacySignInResult, STATUS_CHANGED, TERMINAL_SIGN_IN_WAIT_MS, type ExternalToolsPresenter } from "./ExternalToolsController";
 
 const status = (consented = false, installId = "installed:a") => ({ tool: "claude" as const, publisher: "Anthropic", state: "installed" as const, pinnedVersion: "2", pinnedDownloadBytes: 274_675_680, freeDiskBytes: 4_000_000_000, canInstall: true, consented, probedAt: "now", installId });
 function engine(): ExternalToolsEngine {
@@ -40,6 +40,33 @@ describe("ExternalToolsController", () => {
     const failure = Object.assign(new Error("IPC closed."), { code: "ipc" });
     vi.mocked(e.runStart).mockRejectedValueOnce(failure);
     await expect(controller.run(plugin, request)).rejects.toBe(failure);
+  });
+  it("hands on refusals from polling, cancelling and clearing as Errors too", async () => {
+    const e = engine(); vi.mocked(e.status).mockResolvedValue(status(true));
+    const controller = new ExternalToolsController(e);
+    await controller.run(plugin, request);
+    vi.mocked(e.runPoll).mockRejectedValueOnce({ code: "unknownRun", message: "Unknown external tool run." });
+    vi.mocked(e.runCancel).mockRejectedValueOnce({ code: "unknownRun", message: "Unknown external tool run." });
+    vi.mocked(e.conversationClear).mockRejectedValueOnce("A run is using this conversation.");
+    const refusals = await Promise.all([
+      controller.poll(plugin, { runId: "run", cursor: 0 }),
+      controller.cancel(plugin, { runId: "run" }),
+      controller.clearConversation(plugin, { tool: "claude", conversationId: "conversation" })
+    ].map(call => call.then(() => undefined, (reason: unknown) => reason)));
+    for (const refused of refusals) expect(refused).toBeInstanceOf(Error);
+    expect(refusals[0]).toMatchObject({ code: "unknownRun", message: "Unknown external tool run." });
+    expect(refusals[1]).toMatchObject({ code: "unknownRun", message: "Unknown external tool run." });
+    expect(refusals[2]).toMatchObject({ message: "A run is using this conversation." });
+  });
+  it("refuses, to be asked again, when every attempt at a status is made old while it runs", async () => {
+    const e = engine(); vi.mocked(e.signIn).mockResolvedValue({ launched: true, method: "browser", signInId: "s1" });
+    const controller = new ExternalToolsController(e);
+    // Each check is overtaken by a sign-in starting before it answers, and nothing newer is cached.
+    vi.mocked(e.status).mockImplementation(async () => { await controller.signIn(plugin, { tool: "claude" }); return status(true); });
+    const refused = await controller.status(plugin, { tool: "claude", refresh: true }).catch((reason: unknown) => reason);
+    expect(e.status).toHaveBeenCalledTimes(3);
+    expect(refused).toBeInstanceOf(Error);
+    expect(refused).toMatchObject({ code: "busy", message: STATUS_CHANGED });
   });
   it("keeps the answer of the later of two status checks, whichever finishes last", async () => {
     const e = engine(); const older = deferred<ReturnType<typeof status>>();
@@ -236,7 +263,7 @@ describe("ExternalToolsController sign-in", () => {
     const e = engine(); vi.mocked(e.signIn).mockResolvedValue(browser);
     const controller = new ExternalToolsController(e, undefined, undefined, "windows");
     await expect(controller.signIn(plugin, { tool: "claude", account: "api" })).resolves.toEqual(browser);
-    expect(e.signIn).toHaveBeenCalledWith("claude", { pluginId: plugin.id, terminal: undefined, account: "api" });
+    expect(e.signIn).toHaveBeenCalledWith("claude", { pluginId: plugin.id, terminal: undefined, account: "api", requestToken: expect.any(String) });
     await expect(controller.signInPoll(plugin, { tool: "claude", signInId: "s1" })).resolves.toEqual({ state: "waiting" });
     expect(e.signInPoll).toHaveBeenCalledWith("claude", plugin.id, "s1");
     await controller.signInCancel(plugin, { tool: "claude", signInId: "s1" });
@@ -290,7 +317,11 @@ describe("ExternalToolsController sign-in", () => {
     controller.cancelAllForPlugin(plugin.id);
     late.resolve({ ...browser, signInId: "s2" });
     await expect(signIn).rejects.toThrow("plugin was unloaded");
-    expect(e.signInCancel).toHaveBeenLastCalledWith("codex", plugin.id, "s2");
+    // Rust ends it on the cancel that names its start; its id is never kept.
+    expect(e.signInCancel).toHaveBeenLastCalledWith("codex", plugin.id, undefined, expect.any(String));
+    vi.mocked(e.signInCancel).mockClear();
+    controller.cancelAllForPlugin(plugin.id);
+    expect(e.signInCancel).not.toHaveBeenCalled();
   });
   it("tells Rust at once to stop a sign-in that is still starting when the plugin is unloaded", async () => {
     const e = engine(); const late = deferred<typeof browser>();
@@ -299,10 +330,17 @@ describe("ExternalToolsController sign-in", () => {
     const signIn = controller.signIn(plugin, { tool: "codex" });
     await vi.waitFor(() => expect(e.signIn).toHaveBeenCalled());
     controller.cancelAllForPlugin(plugin.id);
-    // No id yet, and only for the program that is starting.
-    expect(vi.mocked(e.signInCancel).mock.calls).toEqual([["codex", plugin.id]]);
+    // No id yet, and only for the program that is starting: the token the start was sent with, so Rust stops the start
+    // even when this cancel reaches it first.
+    const token = vi.mocked(e.signIn).mock.calls[0][1].requestToken;
+    expect(token).toEqual(expect.any(String));
+    expect(vi.mocked(e.signInCancel).mock.calls).toEqual([["codex", plugin.id, undefined, token]]);
     late.resolve(browser);
     await expect(signIn).rejects.toThrow("plugin was unloaded");
+    // Every start has a token of its own.
+    vi.mocked(e.signIn).mockResolvedValueOnce(browser);
+    await controller.signIn(plugin, { tool: "codex" });
+    expect(vi.mocked(e.signIn).mock.calls[1][1].requestToken).not.toBe(token);
   });
   it.each(["revoke", "clear"] as const)("refuses and stops a sign-in that starts while consent is withdrawn (%s)", async how => {
     const e = engine(); const late = deferred<typeof browser>();
@@ -314,7 +352,7 @@ describe("ExternalToolsController sign-in", () => {
     else await controller.consentClearPlugin(plugin.id);
     late.resolve(browser);
     await expect(signIn).rejects.toThrow("withdrawn");
-    expect(e.signInCancel).toHaveBeenLastCalledWith("claude", plugin.id, "s1");
+    expect(e.signInCancel).toHaveBeenLastCalledWith("claude", plugin.id, undefined, vi.mocked(e.signIn).mock.calls[0][1].requestToken);
     // Another program's consent, or another plugin's, stops nothing.
     vi.mocked(e.signInCancel).mockClear();
     const other = deferred<typeof browser>();

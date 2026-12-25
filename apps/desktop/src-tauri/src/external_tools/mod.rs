@@ -829,6 +829,7 @@ pub async fn external_tool_sign_in<R: Runtime>(
                 plugin_id,
                 terminal,
                 account,
+                request_token,
             } => {
                 let base = base_dir(&app)?;
                 let parent: env::ParentEnv = std::env::vars().collect();
@@ -845,7 +846,7 @@ pub async fn external_tool_sign_in<R: Runtime>(
                     &state,
                     tool,
                     &plugin_id,
-                    (terminal, account),
+                    (terminal, account, request_token.as_deref()),
                     &parent,
                     verify,
                     terminal::spawn_terminal,
@@ -862,9 +863,12 @@ pub async fn external_tool_sign_in<R: Runtime>(
             SignInRequest::Cancel {
                 plugin_id,
                 sign_in_id,
+                request_token,
             } => match sign_in_id {
                 Some(id) => state.sign_ins.cancel(tool, &plugin_id, &id),
-                None => Ok(state.sign_ins.withdraw(tool, &plugin_id)),
+                None => Ok(state
+                    .sign_ins
+                    .withdraw(tool, &plugin_id, request_token.as_deref())),
             }
             .map(SignInReply::State),
         }
@@ -873,15 +877,16 @@ pub async fn external_tool_sign_in<R: Runtime>(
     .map_err(|e| e.to_string())?
 }
 
-/// Starts the program's own login, `(terminal, account)` as asked. At most one sign-in per program
-/// runs: a browser sign-in already running is ended first, and is gone before the next starts.
+/// Starts the program's own login, `(terminal, account, request token)` as asked. At most one
+/// sign-in per program runs: a browser sign-in already running is ended first, and is gone before
+/// the next starts.
 #[allow(clippy::too_many_arguments)]
 fn sign_in_start_impl(
     base: &Path,
     state: &ExternalToolsState,
     tool: ToolId,
     plugin_id: &str,
-    (terminal, account): (bool, SignInAccount),
+    (terminal, account, token): (bool, SignInAccount, Option<&str>),
     parent: &env::ParentEnv,
     verify: sign_in::Verify,
     open_terminal: impl FnOnce(&terminal::TerminalCommand) -> std::io::Result<()>,
@@ -890,9 +895,17 @@ fn sign_in_start_impl(
         return Err("Invalid plugin id.".into());
     }
     // Before anything slow: a withdrawal from here on stops this start.
-    let ticket = state.sign_ins.ticket(tool, plugin_id);
+    let ticket = state.sign_ins.ticket(tool, plugin_id, token);
     let mut spec = tool.spec();
     spec.login_args = spec.sign_in_args(account)?;
+    let platform = probe::ProbePlatform::current();
+    // The run's own Codex home: a login there would never reach the user's.
+    if tool == ToolId::Codex
+        && env::real_codex_home(platform, parent)
+            .is_some_and(|home| codex_auth::is_own_codex_home(base, &home))
+    {
+        return Err(codex_auth::OWN_CODEX_HOME.into());
+    }
     let status = status_impl(base, state, tool, false, None, parent)?;
     // An install holds the mutation lock for its whole download; refuse rather than wait behind it.
     if state.installing.load(Ordering::SeqCst) {
@@ -909,7 +922,6 @@ fn sign_in_start_impl(
     spec.program = status.path.ok_or("External tool executable is missing.")?;
     let managed = matches!(status.source, Some(ToolSource::Managed));
     let dir = base.join("signin");
-    let platform = probe::ProbePlatform::current();
     if terminal {
         state.sign_ins.launch_terminal(&ticket, &state.probes, || {
             terminal::launch_sign_in(platform, &spec, &dir, parent, managed, open_terminal)
