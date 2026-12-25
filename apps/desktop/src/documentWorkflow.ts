@@ -4,7 +4,7 @@ import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
-  assertMolfileExportIdentity, assertSameMolfileGraph, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput, nativeAnalysisMolfile,
+  assertMolfileExportIdentity, assertTiltedMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput, nativeAnalysisMolfile,
   atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
@@ -61,7 +61,7 @@ import { projectPoint } from "./interaction/rotation3d";
 import { pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadDrawingSettings } from "./drawingSettings";
 import { tiltedPictureWarnings } from "./tiltedPictureReaders";
-import { marksClearNewBonds, marksFollowAtoms, moleculeAtomChemistryChanges, type CommitChemistryPolicy } from "./commitChemistryGuard";
+import { marksClearNewBonds, marksFollowAtoms, moleculeAtomChemistryChanges, pictureReadsAsMeant, type CommitChemistryPolicy } from "./commitChemistryGuard";
 import type { storedCoordinatesMatchStereo } from "@chemdraft/ocl-adapter";
 import type { DoubleBondStereoReader } from "./interaction/doubleBondStereo";
 import { CLEAN_UP_STEREO_READER_UNAVAILABLE, CleanUpStereoEngineTimeoutError, cleanUpDrawingMayCarryStereo, cleanUpStereoVerdict, type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoVerdict } from "./cleanUpStereoGuard";
@@ -17324,9 +17324,27 @@ export function tiltNativeMoleculeProjectedPlane(
 
   return params.result(
     applyPatch(document, { op: "updateObject", objectId,
-      changes: withFlatDrawingOfTilt(molecule, markDrawnDepth(molecule, tilted), params.turnDegrees) }, { now: phase4Timestamp }),
+      changes: withoutSpentFlatDrawing(tiltedWithFlatDrawing(molecule, tilted, params.turnDegrees)) }, { now: phase4Timestamp }),
     true
   );
+}
+
+/** `withFlatDrawingOfTilt` of a whole molecule, which knows whether the depth it has came from a file. */
+function tiltedWithFlatDrawing(molecule: MoleculeObject, tilted: MoleculeObject, turnDegrees: number): MoleculeObject {
+  const marked = markDrawnDepth(molecule, tilted);
+  return withFlatDrawingOfTilt(molecule, marked, turnDegrees, withoutDrawnDepth(marked) === marked);
+}
+
+/**
+ * Back at tilt 0/0 with no depth from the tilt, after a part was moved or the molecule was tilted by another route, the
+ * stored drawing has done its work once the picture reads as meant: the molecule is what is drawn.
+ */
+function withoutSpentFlatDrawing(molecule: MoleculeObject): MoleculeObject {
+  const { tiltXDegrees, tiltYDegrees } = nativeMoleculeTransformState(molecule);
+  if (!isTilted(molecule) || tiltXDegrees !== undefined || tiltYDegrees !== undefined) return molecule;
+  const depths = molecule.atoms.map((atom) => atom.z ?? 0);
+  if (Math.max(...depths) - Math.min(...depths) >= 0.005) return molecule;
+  return pictureReadsAsMeant(molecule) ? withoutFlatDrawing(molecule) : molecule;
 }
 
 export function tiltNativeMoleculePartsProjectedPlane(
@@ -20582,8 +20600,19 @@ function flipNativeMoleculeObjectAroundPointPatches(
   );
 
   // The flat drawing is mirrored too, or a tilted molecule would still mean the hand from before the flip.
-  const mirrored = withFlatDrawingMoved(molecule, withFlippedHiddenGroups(withoutReversedStereoRecords(flipped)), { mirror: axis });
+  const mirrored = withMirroredTilt(withFlatDrawingMoved(molecule, withFlippedHiddenGroups(withoutReversedStereoRecords(flipped)),
+    { mirror: axis }), axis);
   return [{ op: "updateObject", objectId, changes: mirrored }, ...markPatches];
+}
+
+/**
+ * The stored tilt of a mirrored molecule: a mirror left to right reverses the tilt about Y, one top to bottom that about X,
+ * so that typing 0 and 0 still undoes the tilt. Depth is not changed by a mirror in the page.
+ */
+function withMirroredTilt(molecule: MoleculeObject, axis: DocumentFlipAxis): MoleculeObject {
+  const key = axis === "horizontal" ? "tiltYDegrees" : "tiltXDegrees";
+  const angle = molecule.transform?.[key];
+  return angle ? { ...molecule, transform: { ...molecule.transform!, [key]: -angle } } : molecule;
 }
 
 /** One atom on the page can't show that a closed group was flipped, so its import record says so for CDXML export (hiddenGroupBody.ts). */
@@ -26798,6 +26827,7 @@ export function copyAsMolfile(
   warningsOut?: string[],
   // Raw coordinates are for engines, so they leave hydrogen bonds out unless asked to keep them.
   options: { coordinateUnits?: "angstrom" | "raw"; hydrogenBonds?: "omit" | "export"; flatDrawings?: boolean } = {}
+  // Of `flatDrawings`: the check of a copy that also holds molecules that are not tilted reads them at the size written.
 ): string | undefined {
   if (refusePreservedChemistryCopy(document, "MOL", warningsOut)) return undefined;
   const molecules = copyAsScopeMolecules(document);
@@ -26843,7 +26873,9 @@ export function copyAsMolfile(
     if (options.coordinateUnits === "raw") {
       return (flavor === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000)(merged, writerOptions).contents;
     }
-    return moleculeToInteropMolfile(merged, flavor, documentDrawingDefaults(document).bondLengthPx, writerOptions).contents;
+    const scaleFrom = options.flatDrawings && !molecules.every(isTilted)
+      ? molfileWriterInput(copyAsMergedMolecule(molecules)!).molecule : merged;
+    return moleculeToInteropMolfile(merged, flavor, documentDrawingDefaults(document).bondLengthPx, writerOptions, scaleFrom).contents;
   } finally {
     warningsOut?.push(...molecules.flatMap(molecule => {
       // Account only for labels the writer actually diagnosed, retaining drawn atom indices.
@@ -26872,8 +26904,8 @@ export async function copyAsMolfileForExport(
   const checked = covalent === document ? contents : copyAsMolfile(covalent, flavor)!;
   const identifiers = computeStructureIdentifiers ?? await (await import("./moleculeSmiles")).loadStructureIdentifiers();
   let verifiedContents = contents;
-  const engine = identifiersWithMolfileStereo(identifiers, (sourceMolfile, reason) => {
-    verifiedContents = covalent === document ? sourceMolfile
+  const engine = identifiersWithMolfileStereo(identifiers, (_checkedSource, reason) => {
+    verifiedContents = covalent === document ? source
       : copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw", hydrogenBonds: "export" })!;
     warningsOut?.push(sourceCoordinateWarnings[reason].message);
   });
@@ -26883,12 +26915,14 @@ export async function copyAsMolfileForExport(
     await assertMolfileExportIdentity(source, checked, engine, label);
     return verifiedContents;
   }
-  // The picture of a tilted molecule can read differently at each size, so the stereochemistry is checked on what it means.
-  assertSameMolfileGraph(source, checked, label);
-  await assertMolfileExportIdentity(copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw", flatDrawings: true })!,
-    copyAsMolfile(covalent, flavor, undefined, { flatDrawings: true })!, identifiersWithMolfileStereo(identifiers, () => {}), label);
+  // The picture of a tilted molecule can read differently at each size, so the stereochemistry is checked on what it
+  // means. A molecule that is not tilted keeps the fallback to drawing coordinates.
+  await assertTiltedMolfileExportIdentity({ source, exported: checked }, {
+    source: copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw", flatDrawings: true })!,
+    exported: copyAsMolfile(covalent, flavor, undefined, { flatDrawings: true })!
+  }, molecules.every(isTilted) ? identifiersWithMolfileStereo(identifiers, () => {}) : engine, label);
   warningsOut?.push(...(await tiltedPictureWarnings(molecules)).map(warning => warning.message));
-  return contents;
+  return verifiedContents;
 }
 
 /** The document with every molecule's hydrogen bonds left out; the same document when there are none. */

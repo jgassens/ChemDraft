@@ -1,7 +1,8 @@
 import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { chemicalMolecule, isDativeBond } from "@chemdraft/chem-core";
-import { committedElectronMarkAssignments, electronMarkAtomContribution, isTilted, liveStereoPerceptionMolfile, moleculeBeforeTilt, nativeElementFromAtomLabel,
-  nativeLabelBondSide, nativeLabelReadingDependsOnBondSide, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { committedElectronMarkAssignments, electronMarkAtomContribution, isTilted, keepsStereoSides, liveStereoPerceptionMolfile, moleculeBeforeTilt,
+  nativeElementFromAtomLabel, nativeLabelBondSide, nativeLabelReadingDependsOnBondSide, stereoPerceptionMolfile, withoutFlatDrawing,
+  type TiltedPictureMark } from "@chemdraft/document-workflow-core";
 import { moleculeGroupChanges } from "./commitChemistryGroups";
 import { loadStereoEngine, type StereoEngine } from "./stereoReadout";
 
@@ -102,6 +103,8 @@ export type CommitChemistryPolicy =
     readonly independentlyMovedMarkIds?: ReadonlySet<string>;
     /** Flip Horizontal / Vertical only (`flipChemistry`): see `CommitChemistryCheck.mirrorIsTheOperation`. */
     readonly mirrorIsTheOperation?: boolean;
+    /** A tilt out of the page only (`tiltChemistry`): see `CommitChemistryCheck.tilt`. */
+    readonly tilt?: boolean;
   }
   | {
     readonly kind: "exempt";
@@ -205,6 +208,11 @@ export function flipChemistry(operation?: string, independentlyMovedMarkIds?: In
   return withIndependentlyMovedMarks({ kind: "preserve", operation, mirrorIsTheOperation: true }, independentlyMovedMarkIds);
 }
 
+/** A tilt out of the page under `policy`: the picture it makes is never a reason to refuse it. */
+export function tiltChemistry(policy: CommitChemistryPolicy = PRESERVE_CHEMISTRY): CommitChemistryPolicy {
+  return policy.kind === "preserve" ? { ...policy, tilt: true } : policy;
+}
+
 /** `policy` with the marks the operation moved by itself (`IndependentMarkMoves`); unchanged for none. */
 export function withIndependentlyMovedMarks(policy: CommitChemistryPolicy, markIds?: IndependentMarkMoves): CommitChemistryPolicy {
   return markIds === undefined ? policy : { ...policy, independentlyMovedMarkIds: markIds };
@@ -255,6 +263,10 @@ export interface PreexistingChemistryOptions {
   stereoEngine?: CommitStereoEngineOption;
   /** See `CommitChemistryCheck.mirrorIsTheOperation`. */
   mirrorIsTheOperation?: boolean;
+  /** See `CommitChemistryCheck.tilt`. */
+  tilt?: boolean;
+  /** See `CommitChemistryCheck.marksShown`. */
+  marksShown?: CommitChemistryCheck["marksShown"];
 }
 
 const moleculesById = (page: DocumentPage | undefined) => new Map((page?.objects ?? [])
@@ -374,7 +386,8 @@ export function preexistingMoleculeChemistryChanges(
         if (options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
         changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
       }
-      for (const change of moleculeInvariantChanges(molecule, found, options.stereoEngine, options.mirrorIsTheOperation)) {
+      for (const change of moleculeInvariantChanges(molecule, found, options.stereoEngine, options.mirrorIsTheOperation,
+        { tilt: options.tilt, marked: options.marksShown?.(molecule) })) {
         if (change.atomId !== undefined && options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
         changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
       }
@@ -461,6 +474,13 @@ export interface CommitChemistryCheck {
    * Otherwise only an orientation-preserving one (move, align, rotate, scale) skips the read-back.
    */
   mirrorIsTheOperation?: boolean;
+  /**
+   * The operation is a tilt out of the page (`tiltChemistry`): a tilted molecule's picture is not checked then. Any
+   * other operation on one is checked on its flat drawing and on its picture (`tiltedPictureChanges`).
+   */
+  tilt?: boolean;
+  /** The (!) marks the canvas shows on a molecule, where known: its picture may already be misread there. */
+  marksShown?: (molecule: MoleculeObject) => readonly TiltedPictureMark[] | undefined;
 }
 
 /**
@@ -486,7 +506,7 @@ export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   const baseline = check.normalize(check.before);
   let changes = [
     ...preexistingMoleculeChemistryChanges(baseline, check.after,
-      { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation }),
+      { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation, tilt: check.tilt, marksShown: check.marksShown }),
     ...lonePairCountChanges(baseline, check.after,
       operationAccountedLonePairKeys(check.before, check.next, check.independentlyMovedMarkIds))
   ];
@@ -725,13 +745,14 @@ export function structurallyEditedMoleculeKeys(before: ChemDraftDocument, next: 
  */
 export function policyChemistryRefusals(
   policy: CommitChemistryPolicy,
-  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds" | "mirrorIsTheOperation">,
+  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds" | "mirrorIsTheOperation" | "tilt">,
   operation?: string
 ): string[] {
   if (policy.kind !== "preserve") return [];
   return commitChemistryRefusals({ ...check, operation: policy.operation ?? operation,
     structureEdit: policy.structureEdit, editedMoleculeIds: policy.editedMoleculeIds,
-    independentlyMovedMarkIds: policy.independentlyMovedMarkIds, mirrorIsTheOperation: policy.mirrorIsTheOperation });
+    independentlyMovedMarkIds: policy.independentlyMovedMarkIds, mirrorIsTheOperation: policy.mirrorIsTheOperation,
+    tilt: policy.tilt });
 }
 
 /**
@@ -983,11 +1004,73 @@ const withoutDepth = (molecule: MoleculeObject): MoleculeObject => molecule.atom
  * a dative bond's direction (donor and acceptor), E/Z "either", the superatom and R-group records
  * (`moleculeGroupChanges`: expansion, atoms, attachment points and query meaning, never positions or
  * warnings), and the stereochemistry the result reads back as (`stereoReadBackChanges`): what the
- * wedges mean, not which bonds carry them. A tilted molecule's stereochemistry is read from its flat drawing. Atoms and
- * bonds are paired by id. Empty when nothing changed.
- * `mirrorIsTheOperation`: see `CommitChemistryCheck.mirrorIsTheOperation`.
+ * wedges mean, not which bonds carry them. A tilted molecule's stereochemistry is read from its flat drawing, and, after
+ * anything but a tilt, from its picture too (`tiltedPictureChanges`). Atoms and bonds are paired by id. Empty when
+ * nothing changed. `mirrorIsTheOperation`: see `CommitChemistryCheck.mirrorIsTheOperation`.
  */
 export function moleculeInvariantChanges(
+  before: MoleculeObject,
+  after: MoleculeObject,
+  stereoEngine?: CommitStereoEngineOption,
+  mirrorIsTheOperation = false,
+  options: { tilt?: boolean; marked?: readonly TiltedPictureMark[] } = {}
+): MoleculeInvariantChange[] {
+  const changes = drawingInvariantChanges(before, after, stereoEngine, mirrorIsTheOperation);
+  if (changes.length > 0 || options.tilt || !isTilted(before) || !isTilted(after) || changesDepth(before, after)) return changes;
+  return tiltedPictureChanges(before, after, stereoEngine, mirrorIsTheOperation, options.marked);
+}
+
+/** Only a tilt changes an atom's depth or the molecule's tilt angles, however it was asked for. */
+function changesDepth(before: MoleculeObject, after: MoleculeObject): boolean {
+  const depth = new Map(before.atoms.map((atom) => [atom.id, atom.z]));
+  return before.transform?.tiltXDegrees !== after.transform?.tiltXDegrees ||
+    before.transform?.tiltYDegrees !== after.transform?.tiltYDegrees || after.atoms.some((atom) => atom.z !== depth.get(atom.id));
+}
+
+/** The picture of a tilted molecule as a flat molecule of its own. */
+const pictureOf = (molecule: MoleculeObject): MoleculeObject => withoutDepth(withoutFlatDrawing(molecule));
+
+/**
+ * What moving the atoms of a tilted molecule, other than by a tilt, does to the way its picture reads: the check of a
+ * flat molecule, picture before against picture after. A place that did not read as meant before (or carries a mark in
+ * `marked`) has its (!) already, and may change.
+ */
+export function tiltedPictureChanges(
+  before: MoleculeObject,
+  after: MoleculeObject,
+  stereoEngine?: CommitStereoEngineOption,
+  mirrorIsTheOperation = false,
+  marked: readonly TiltedPictureMark[] = []
+): MoleculeInvariantChange[] {
+  const moved = drawingInvariantChanges(pictureOf(before), pictureOf(after), stereoEngine, mirrorIsTheOperation);
+  if (moved.length === 0) return moved;
+  const misread = new Set(drawingInvariantChanges(withoutDepth(moleculeBeforeTilt(before)), pictureOf(before), stereoEngine)
+    .flatMap(({ place }) => place ?? []));
+  for (const mark of marked) {
+    const bond = "bondId" in mark ? before.bonds.find(({ id }) => id === mark.bondId) : undefined;
+    if ("atomId" in mark) misread.add(mark.atomId);
+    else if (bond) misread.add(JSON.stringify([bond.fromAtomId, bond.toAtomId].sort()));
+  }
+  return moved.filter(({ place }) => place === undefined || !misread.has(place));
+}
+
+/** The refusal of a plugin's or an assistant's write that moves a tilted molecule's atoms into another reading. */
+export function tiltedPictureRefusal(before: MoleculeObject, after: MoleculeObject, stereoEngine?: CommitStereoEngineOption): string | undefined {
+  const [change] = tiltedPictureChanges(before, after, stereoEngine);
+  return change && describeMoleculeChemistryChange({ pageId: "", moleculeId: after.id, ...change }, "apply this write");
+}
+
+/**
+ * Whether a tilted molecule's picture reads as what it means: the read-back finds no change from the flat drawing, and
+ * every stereo side of that drawing is kept. False while the engine is not loaded for a molecule that needs it.
+ */
+export function pictureReadsAsMeant(molecule: MoleculeObject): boolean {
+  const flat = withoutDepth(moleculeBeforeTilt(molecule));
+  return keepsStereoSides(flat, pictureOf(molecule)) && drawingInvariantChanges(flat, pictureOf(molecule)).length === 0;
+}
+
+/** `moleculeInvariantChanges` without the check of a tilted picture. */
+function drawingInvariantChanges(
   before: MoleculeObject,
   after: MoleculeObject,
   stereoEngine?: CommitStereoEngineOption,
@@ -1129,6 +1212,8 @@ function labelBondSideChanges(before: MoleculeObject, after: MoleculeObject,
 export interface MoleculeInvariantChange {
   atomId?: string;
   detail: string;
+  /** Of a change of stereochemistry: the atom, the sorted ids of the double bond's ends, or the axes. */
+  place?: string;
   /** See `MoleculeChemistryChange.stereoUnchecked`. */
   stereoUnchecked?: StereoEngineUnavailable;
   /** See `MoleculeChemistryChange.stereoUnreadable`. */
@@ -1622,14 +1707,14 @@ function stereoReadBackChanges(scanBefore: StereoScan, scanAfter: StereoScan, en
   for (const atom of before.atoms) {
     const was = readBefore.centres.get(atom.id);
     const now = readAfter.centres.get(atom.id);
-    if (was !== now) changes.push({ atomId: atom.id, detail: `its atom "${atom.id}" would read as ${centreReading(now)} instead of ${centreReading(was)}` });
+    if (was !== now) changes.push({ atomId: atom.id, place: atom.id, detail: `its atom "${atom.id}" would read as ${centreReading(now)} instead of ${centreReading(was)}` });
   }
   for (const key of new Set([...readBefore.doubleBonds.keys(), ...readAfter.doubleBonds.keys()])) {
     const was = readBefore.doubleBonds.get(key);
     const now = readAfter.doubleBonds.get(key);
     if (was === now) continue;
     const [from, to] = JSON.parse(key) as [string, string];
-    changes.push({ detail: `its double bond between atoms "${from}" and "${to}" would read ${doubleBondReading(now)} instead of ${doubleBondReading(was)}` });
+    changes.push({ place: key, detail: `its double bond between atoms "${from}" and "${to}" would read ${doubleBondReading(now)} instead of ${doubleBondReading(was)}` });
   }
   const axisIds = new Set([...readBefore.axes, ...readAfter.axes].map((bond) => bond.id));
   const axes = before.bonds.filter((bond) => axisIds.has(bond.id));
@@ -1666,7 +1751,7 @@ function stereoReadBackChanges(scanBefore: StereoScan, scanAfter: StereoScan, en
       named.push(`the axial stereo inside the group ${groupLabels.length === 1 ? "label of atom" : "labels of atoms"} ` +
         groupLabels.map((atomId) => `"${atomId}"`).join(", "));
     }
-    changes.push({ detail: `its axial stereochemistry would read differently (${named.join("; ")})` });
+    changes.push({ place: "axes", detail: `its axial stereochemistry would read differently (${named.join("; ")})` });
   }
   return changes;
 }

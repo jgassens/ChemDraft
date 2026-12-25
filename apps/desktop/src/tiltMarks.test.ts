@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { OpenChemLibStereoReader, TiltedPictureMark } from "@chemdraft/document-workflow-core";
 import * as openChemLib from "@chemdraft/ocl-adapter";
-import { atomProblemBadgeKeepOutPx, moleculeLayoutLabelBoxes } from "@chemdraft/layout-engine";
+import { atomProblemBadgeKeepOutPx, moleculeLayoutLabelBoxes, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import { normalizeCommittedDocument, showFlatDrawing } from "./documentWorkflow";
 import { tiltBadgeCentres } from "./problemBadgePlacement";
 import { drawing, moleculeOf, tiltedTo, wedgeOnChain, type DrawingName } from "./testSupport/tiltDrawings";
@@ -87,7 +87,7 @@ describe("TiltMarks", () => {
 
 describe("the status line", () => {
   const molecule = {} as MoleculeObject;
-  const known = (count: number, starting = false) => ({ marksOf: () => Array.from({ length: count }, () => ({}) as TiltedPictureMark), startingRdkit: () => starting });
+  const known = (count: number, starting = false) => ({ marksOf: () => Array.from({ length: count }, () => ({}) as TiltedPictureMark), startingRdkit: () => starting, reading: () => undefined });
   it("counts the places, with a singular", () => {
     const said = { base: "3D rotate applied", kind: "tilted" as const, molecules: [molecule] };
     expect(tiltStatusText(said, known(0))).toBe("3D rotate applied");
@@ -95,6 +95,13 @@ describe("the status line", () => {
     expect(tiltStatusText(said, known(1, true))).toBe("3D rotate applied. The picture now reads differently at 1 place; click a (!).");
     expect(tiltStatusText(said, known(2))).toBe("3D rotate applied. The picture now reads differently at 2 places; click a (!).");
     expect(tiltStatusText({ ...said, base: "Saved a.chemdraft", kind: "saved" }, known(0, true))).toBe("Saved a.chemdraft");
+  });
+
+  it("says nothing on Save of a molecule whose depth came from a file: the file holds it, and other programs read it", () => {
+    const flat = moleculeOf(drawing("wedge")), deep = { ...flat, atoms: flat.atoms.map((atom, index) => ({ ...atom, z: index })) };
+    const said = { base: "Saved a.chemdraft", kind: "saved" as const };
+    expect(tiltStatusText({ ...said, molecules: [deep] }, known(1))).toBe("Saved a.chemdraft");
+    expect(tiltStatusText({ ...said, molecules: [flat] }, known(1))).toContain("Other programs may read R/S or E/Z differently at 1 place");
   });
 
   it("tells an edit of the molecule from the flat drawing shown again", () => {
@@ -111,6 +118,17 @@ describe("the status line", () => {
 
 describe("the badges", () => {
   afterEach(() => vi.restoreAllMocks());
+  it.each(["E-but-2-ene", "Z-but-2-ene"] as const)("%s seen end-on: the badge of its double bond is on no atom", (name) => {
+    for (const [x, y] of [[0, 90], [90, 0]] as const) {
+      const molecule = tilted(name, x, y), bond = molecule.bonds.find(({ order }) => order === "double")!;
+      for (const zoom of [0.25, 1, 4]) {
+        const [centre] = tiltBadgeCentres(molecule, [{ bondId: bond.id, now: "", message: "" }], { zoom }).values();
+        for (const atom of molecule.atoms) {
+          expect(Math.hypot(centre!.x - atom.x, centre!.y - atom.y)).toBeGreaterThanOrEqual(atomProblemBadgeKeepOutPx(zoom) + nativeAtomHitRadiusPx - 1e-6);
+        }
+      }
+    }
+  });
   it.each<[DrawingName, number, number]>([["wedge", 90, 0], ["wedge", 0, 90], ["four bonds", 90, 0], ["four bonds", 0, 90], ["T-shape", 0, 90],
     ["four-substituent alkene", 90, 0], ["four-substituent alkene", 0, 90], ["E-but-2-ene", 0, 90], ["cis-1,4-dimethylcyclohexane", 90, 0]
   ])("%s at X %s Y %s: on no letter, on no sign and on no other badge, at every zoom", (name, x, y) => {

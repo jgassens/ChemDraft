@@ -6,7 +6,7 @@ import {
   drawsStereo, endedFlatDrawings, isTilted, readTiltedPicture, type OpenChemLibStereoReader, type TiltedPictureMark, type TiltedPictureReaders
 } from "@chemdraft/document-workflow-core";
 import { loadStereoEngine } from "./stereoReadout";
-import { documentMolecules, readDrawnStereoOffThread } from "./tiltedPictureReaders";
+import { documentMolecules, readDrawnStereoOffThread, writtenWithDepth } from "./tiltedPictureReaders";
 
 export interface TiltMarksReading {
   readonly marks: readonly TiltedPictureMark[];
@@ -19,6 +19,9 @@ export interface TiltMarksReading {
 export const TILT_MARKS_DELAY_MS = 200;
 
 const NO_MARKS: readonly TiltedPictureMark[] = [];
+const lastMarks = new WeakMap<MoleculeObject, readonly TiltedPictureMark[]>();
+/** The marks a molecule has been shown with, if it was read: for the commit guard. */
+export const knownTiltMarks = (molecule: MoleculeObject): readonly TiltedPictureMark[] | undefined => lastMarks.get(molecule);
 const NOTHING_TO_READ: TiltMarksReading = { marks: NO_MARKS, settled: true, readers: 2 };
 
 /** A drawing no molfile can be written for. */
@@ -107,6 +110,7 @@ export class TiltMarks {
 
   private keep(molecule: MoleculeObject, reading: TiltMarksReading): void {
     this.readings.set(molecule, reading);
+    lastMarks.set(molecule, reading.marks);
     if (reading.settled) this.engines.delete(molecule);
     this.revision += 1;
     for (const listener of [...this.listeners]) listener();
@@ -148,14 +152,16 @@ export class TiltMarks {
         const molecule = [...this.wanted].find((candidate) => this.readings.get(candidate)?.settled === false);
         if (!molecule) return;
         const first = this.readings.get(molecule)!, openChemLib = await this.openChemLibFor(molecule);
+        let cancelled = false;
         const { marks, readers } = await readTiltedPicture(molecule, { ...(openChemLib ? { openChemLib } : {}),
           rdkit: async (molfile, options) => {
-            if (!this.wanted.has(molecule)) throw new Error("The drawing changed.");
+            if (!this.wanted.has(molecule)) { cancelled = true; throw new Error("The drawing changed."); }
             return (this.options.readRdkit ?? readDrawnStereoOffThread)(molfile, options);
           } }).catch(() => UNREADABLE);
         await this.idle();
-        // An answer for a drawing that is no longer on the page is thrown away.
-        if (!this.wanted.has(molecule)) continue;
+        // An answer for a drawing that is no longer on the page is thrown away, and so is a reading that was cut short
+        // because the drawing left it for a moment: a cancelled preview is no failed reader, and it is read again.
+        if (cancelled || !this.wanted.has(molecule)) continue;
         if (readers.rdkit) this.rdkitAnswered = true;
         this.keep(molecule, { marks: readers.rdkit ? marks : first.marks, settled: true, readers: Number(readers.rdkit) + Number(readers.openChemLib) });
       }
@@ -200,13 +206,19 @@ export interface TiltStatus {
   readonly molecules: readonly MoleculeObject[];
 }
 
-export function tiltStatusText({ base, kind, molecules }: TiltStatus, marks: Pick<TiltMarks, "marksOf" | "startingRdkit">): string {
-  const places = molecules.reduce((sum, molecule) => sum + marks.marksOf(molecule).length, 0);
+export function tiltStatusText({ base, kind, molecules }: TiltStatus, marks: Pick<TiltMarks, "marksOf" | "reading" | "startingRdkit">): string {
+  // A saved file holds the depth of a molecule that came with depth, and other programs read that, not its picture.
+  const places = molecules.reduce((sum, molecule) => {
+    const marked = marks.marksOf(molecule).length;
+    return marked === 0 || kind === "saved" && writtenWithDepth(molecule) ? sum : sum + marked;
+  }, 0);
+  // Said at every tilt of a molecule that not both readers can read, not once: no mark then means less.
+  const note = kind === "tilted" ? molecules.map((molecule) => missingReaderNote(marks.reading(molecule))).find(Boolean) : undefined;
   if (places === 0) {
-    return kind === "tilted" && molecules.some(marks.startingRdkit) ? sentences(base, "Checking how the picture reads…") : base;
+    return sentences(base, kind === "tilted" && molecules.some(marks.startingRdkit) ? "Checking how the picture reads…" : undefined, note);
   }
   return sentences(base, kind === "tilted" ? `The picture now reads differently at ${count(places, "place", "places")}; click a (!).`
-    : `Other programs may read R/S or E/Z differently at ${count(places, "place", "places")}; click a (!).`);
+    : `Other programs may read R/S or E/Z differently at ${count(places, "place", "places")}; click a (!).`, note);
 }
 
 /**

@@ -2995,6 +2995,12 @@ too: a tilt never waits for the chemistry check.
 Draw E-but-2-ene, tilt it by Y 60 and by Y 88, and choose Use the other geometry on its double bond:
 Copy As SMILES changes from E to Z each time, and back when it is chosen again.
 
+Move a tilted picture (macOS, Windows, Linux): tilt E-but-2-ene by X 20 and drag a CH3 across the double bond:
+refused with "Cannot ... would read Z instead of E", as on the flat drawing. Tilt the F, Cl, wedged CH3 carbon to
+Y 120 (it gets a (!)) and drag one of its atoms: accepted. Tilt by X 20, drag an atom sideways, type 0 and 0: the
+"is tilted" line is gone. Flip a tilted molecule and type 0 and 0: flat. Open the X/Y box over a (!) and press
+in a field: no window opens.
+
 The (!) of a tilted molecule (macOS, Windows, Linux): tilt the F, Cl, wedged CH3 carbon to Y 120. A
 moment later a (!) stands by the center and the status says that the picture reads differently at 1
 place; tilt E-but-2-ene to X 90 and it stands beside the double bond. While the tilt handle is dragged,

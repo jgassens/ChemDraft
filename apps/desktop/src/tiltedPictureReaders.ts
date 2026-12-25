@@ -1,3 +1,4 @@
+import { withoutDrawnDepth } from "@chemdraft/cdx-compat";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { tiltedPictureExportWarnings, type TiltedPictureReaders } from "@chemdraft/document-workflow-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
@@ -23,6 +24,14 @@ export async function loadTiltedPictureReaders(): Promise<TiltedPictureReaders> 
 /** The warnings of a copy or export that holds `molecules` as pictures. No engine is loaded when none of them is tilted. */
 export const tiltedPictureWarnings = (molecules: readonly MoleculeObject[]): Promise<ExportWarning[]> =>
   tiltedPictureExportWarnings(molecules, loadTiltedPictureReaders);
+
+/** Depth that no tilt drew is written to CDXML and CDX as xyz, which other programs read instead of the picture. */
+export const writtenWithDepth = (molecule: MoleculeObject): boolean =>
+  withoutDrawnDepth(molecule) === molecule && molecule.atoms.some((atom) => atom.z !== undefined);
+
+/** The warnings of a CDXML or CDX copy or export. */
+export const tiltedCdxmlWarnings = (molecules: readonly MoleculeObject[]): Promise<ExportWarning[]> =>
+  tiltedPictureExportWarnings(molecules, loadTiltedPictureReaders, writtenWithDepth);
 
 export const documentMolecules = (document: ChemDraftDocument): MoleculeObject[] => document.pages.flatMap((page) =>
   page.objects.filter((object): object is MoleculeObject => object.type === "molecule"));

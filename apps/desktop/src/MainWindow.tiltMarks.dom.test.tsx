@@ -91,7 +91,7 @@ function pointer(target: Element, type: string, x: number, y: number) {
   return act(async () => { target.dispatchEvent(event); });
 }
 /** Open the X/Y box of the selection and type Y (and X). */
-async function type(y: string, x?: string) {
+async function type(y?: string, x?: string) {
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", shiftKey: true, bubbles: true })); });
   await act(async () => { container.querySelector("[data-selection-tilt3d-handle]")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })); });
   for (const [axis, value] of [["X", x], ["Y", y]] as const) if (value !== undefined) {
@@ -247,6 +247,21 @@ describe("the badge", () => {
   }, 40_000);
 });
 
+describe("the badge under other controls", () => {
+  it("does not take a press on the open X/Y box above it", async () => {
+    await mount(selected(wedgeTilted()));
+    await marked(1);
+    await type();
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="Y rotation degrees"]')!;
+    // jsdom has no layout: the badge is where the field is.
+    vi.spyOn(badges()[0]!, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200 } as DOMRect);
+    await pointer(field, "pointerdown", 100, 100);
+    await pointer(field, "pointerup", 100, 100);
+    await act(async () => { field.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 100 })); });
+    expect(native.open).not.toHaveBeenCalled();
+  }, 40_000);
+});
+
 describe("the open window", () => {
   const openAt = async () => {
     await act(async () => { badges()[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
@@ -256,6 +271,24 @@ describe("the open window", () => {
     if (snapshot.dialogKind !== "atomProblem") throw new Error("Expected the atom problem window");
     return snapshot.data;
   };
+
+  it("closes after Ignore at an atom that has a valence problem and a tilt mark", async () => {
+    // Three stated hydrogens at the wedged center: one bond too many, beside what the tilt does there.
+    const start = drawing("wedge"), { id, atoms } = moleculeOf(start);
+    const crowded = normalizeCommittedDocument({ ...start, pages: start.pages.map((page) => ({ ...page, objects: page.objects.map((object) =>
+      object.id === id ? { ...object, atoms: atoms.map((atom, index) => index === 0 ? { ...atom, hydrogenCount: 3 } : atom) } as MoleculeObject : object) })) });
+    await mount(selected(normalizeCommittedDocument(tiltedTo(crowded, 0, 120))));
+    const center = molecule().atoms[0]!.id;
+    await eventually(() => expect(badges().some((badge) => badge.dataset.invalidAtomId === center)).toBe(true));
+    await sleep(500);
+    await command(atomProblemCommandId({ objectId: id, atomId: center }));
+    await deliver("ready", {});
+    expect(shown().fixes.map(({ action }) => action)).toEqual(expect.arrayContaining(["restore", "ignore"]));
+    await deliver("action", { action: "ignore", targetVersion: shown().targetVersion });
+    await eventually(() => expect(native.close).toHaveBeenCalledOnce());
+    await sleep(500);
+    expect(native.close).toHaveBeenCalledOnce();
+  }, 40_000);
 
   it("follows a further tilt, and closes when the picture reads right again", async () => {
     await mount(selected(wedgeTilted()));
@@ -339,17 +372,50 @@ describe("the readers", () => {
     await marked(1);
   }, 40_000);
 
-  it("RDKit fails: the first reader's marks stay, and the status line says once that one reader was used", async () => {
+  it("RDKit fails: the first reader's marks stay, and the status line says at every tilt that one reader was used", async () => {
     inspect.mockRejectedValue(new Error("no worker"));
     await mount(selected(drawing("wedge")));
+    const said = "Rotation applied. The picture now reads differently at 1 place; click a (!). Only one of two readers checked how the picture reads.";
     await type("120");
     await keep();
-    await eventually(() => expect(status()).toBe("Rotation applied. The picture now reads differently at 1 place; click a (!). Only one of two readers checked how the picture reads."));
+    await eventually(() => expect(status()).toBe(said));
     expect(badges()).toHaveLength(1);
     await type("130");
     await keep();
-    await eventually(() => expect(status()).toBe("Rotation applied. The picture now reads differently at 1 place; click a (!)."));
+    await eventually(() => expect(status()).toBe(said));
     await sleep(500);
+    expect(status()).toBe(said);
+  }, 40_000);
+
+  // RDKit answers for no molecule with a valence problem anywhere, so this one has one reader at each of its tilts.
+  it("a molecule RDKit cannot read says so at every tilt of it", async () => {
+    const start = drawing("wedge"), { id, atoms } = moleculeOf(start);
+    await mount(selected(normalizeCommittedDocument({ ...start, pages: start.pages.map((page) => ({ ...page, objects: page.objects.map((object) =>
+      object.id === id ? { ...object, atoms: atoms.map((atom, index) => index === 1 ? { ...atom, formalCharge: -1 } : atom) } as MoleculeObject : object) })) })));
+    for (const angle of ["89.6", "89.8"]) {
+      await type(angle, "0");
+      await keep();
+      await eventually(() => expect(status()).toMatch(/Only one of two readers checked how the picture reads\.$/));
+      await command("edit.deselectAll");
+      await command("edit.selectAll");
+    }
+  }, 40_000);
+
+  it("a preview cancelled while RDKit is reading is no failed reading: the molecule is read again", async () => {
+    const answer = deferred<void>();
+    inspect.mockImplementation(async (...args) => { await answer.promise; return realInspect(...args); });
+    await mount(selected(drawing("wedge")));
+    await type("89.6", "0");
+    await keep();
+    await eventually(() => expect(inspect).toHaveBeenCalled());
+    // Type again while the worker is still answering, let it answer into the preview, then Escape.
+    await type("60");
+    answer.resolve();
+    await sleep(500);
+    await act(async () => { container.querySelector('input[aria-label="Y rotation degrees"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true })); });
+    await marked(1);
     expect(status()).not.toContain("one of two");
   }, 40_000);
 });

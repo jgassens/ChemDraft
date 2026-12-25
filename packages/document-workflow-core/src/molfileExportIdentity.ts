@@ -34,6 +34,20 @@ export function assertSameMolfileGraph(sourceMolfile: string, exportedMolfile: s
   return source.graph;
 }
 
+/**
+ * The check of an export that holds a tilted molecule. Its picture can read differently at each size, so of what is written
+ * only the atoms and bonds are compared; the stereochemistry is checked on what it means, the flat drawings.
+ */
+export async function assertTiltedMolfileExportIdentity(
+  written: { source: string; exported: string },
+  flat: { source: string; exported: string },
+  computeStructureIdentifiers: MolfileExportIdentifiers | undefined,
+  label: string
+): Promise<void> {
+  assertSameMolfileGraph(written.source, written.exported, label);
+  await assertMolfileExportIdentity(flat.source, flat.exported, computeStructureIdentifiers, label);
+}
+
 /** Compare the raw source with the exact final CTAB, using the caller's identifier engine.
  * When canonical identities are unavailable, compare the CTAB graph and the reader's
  * assignments on the original and rounded coordinates.

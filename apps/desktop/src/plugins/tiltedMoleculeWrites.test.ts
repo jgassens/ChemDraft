@@ -45,6 +45,25 @@ describe.each([["a request", request], ["a command", command]] as const)("%s", (
   }, 30_000);
 });
 
+// At X 20 the picture still reads as meant, so a write that moves atoms is checked as one on a flat molecule is.
+describe.each([["a request", /would change the chemistry/], ["a command", /how the tilted molecule reads|would read/]] as const)("%s", (name, message) => {
+  const near = normalizeCommittedDocument(tiltedTo(drawing("wedge"), 20, 0));
+  const molecule = moleculeOf(near);
+  const mirrored: Partial<MoleculeObject> = { atoms: molecule.atoms.map((atom) => ({ ...atom, x: 200 - atom.x })) };
+  const write = async () => {
+    if (name === "a request") {
+      const next = applyPatch(near, { op: "updateObject", objectId: molecule.id, changes: mirrored });
+      return verifyNormalizedWrite(desktopWriteInspectionContext(), near, next, new Set([molecule.id]));
+    }
+    const patch = ProposedDocumentPatchSchema.parse({ reason: "Edit", patch: { op: "updateObject", objectId: molecule.id, changes: mirrored } }) as NormalizedProposedDocumentPatch;
+    return refreshPluginPatchChemistry(near, applyPatch(near, patch.patch), patch, [molecule.id]);
+  };
+
+  it("cannot mirror the picture of a molecule that reads as meant", async () => {
+    await expect(write()).rejects.toThrow(message);
+  }, 30_000);
+});
+
 it("a new mark on another bond is a chemistry edit, and the molecule is what is drawn then", async () => {
   const flat = normalizeCommittedDocument(written({ bonds: bonds.map((bond) => bond.display ? { ...bond, display: { bondStyle: "hashed" } } : bond) }));
   expect(isTilted(moleculeOf(flat))).toBe(false);

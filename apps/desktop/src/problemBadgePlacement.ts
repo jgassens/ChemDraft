@@ -2,7 +2,7 @@ import type { MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import type { TiltedPictureMark } from "@chemdraft/document-workflow-core";
 import {
   atomProblemBadgeCentre, atomProblemBadgeKeepOutPx, atomProblemBadgeRadiusPx, electronMarkInkRadius, inverseTransformPointForObject, moleculeLayoutLabelBoxes,
-  nativeMoleculeBondDrawingStyle, nativeMultipleBondGapPx, type AtomProblemBadgeMark
+  nativeAtomHitRadiusPx, nativeMoleculeBondDrawingStyle, nativeMultipleBondGapPx, type AtomProblemBadgeMark
 } from "@chemdraft/layout-engine";
 
 type Point = { x: number; y: number };
@@ -43,7 +43,8 @@ function clearSpot(spots: readonly Point[], obstacles: readonly Obstacle[], keep
 /**
  * Where the (!) of each tilt mark is centred, in the molecule's unrotated frame: on its atom as the atom-problem badge is,
  * or beside its double bond. A tilt can put atoms, labels and signs on top of each other, so unlike in a flat drawing the
- * badges keep clear of every label of the molecule, of the signs, of the other badges (`taken`), and of each other.
+ * badges keep clear of every label of the molecule, of the signs, of the other badges (`taken`), and of each other. That
+ * of a double bond also keeps clear of the atoms at and beside its ends.
  */
 export function tiltBadgeCentres(molecule: MoleculeObject, marks: readonly TiltedPictureMark[], options: {
   electronMarks?: readonly AtomProblemBadgeMark[]; zoom?: number; taken?: readonly Point[];
@@ -65,7 +66,14 @@ export function tiltBadgeCentres(molecule: MoleculeObject, marks: readonly Tilte
     const atomSpot = "atomId" in mark ? atomProblemBadgeCentre(molecule, mark.atomId, { marks: options.electronMarks, labelBoxes, zoom: options.zoom }) : undefined;
     const spots = bond && from && to ? doubleBondBadgeSpots(molecule, bond, from, to) : atomSpot ? [atomSpot] : [];
     if (spots.length === 0) continue;
-    const centre = clearSpot(spots, obstacles, keepOut);
+    // Seen end-on a double bond is a point, and the badge beside it would take the presses of the atoms around it: its
+    // own two ends and what is bonded to them, which the same tilt brought there.
+    const ends = bond ? [bond.fromAtomId, bond.toAtomId] : [];
+    const near = molecule.bonds.flatMap(({ fromAtomId, toAtomId }) => ends.includes(fromAtomId) || ends.includes(toAtomId) ? [fromAtomId, toAtomId] : []);
+    const centre = clearSpot(spots, [...obstacles, ...[...new Set(near)].flatMap((id): Obstacle[] => {
+      const atom = atoms.get(id);
+      return atom ? [{ cx: atom.x, cy: atom.y, r: nativeAtomHitRadiusPx }] : [];
+    })], keepOut);
     centres.set(mark, centre);
     obstacles.push(badge(centre));
   }

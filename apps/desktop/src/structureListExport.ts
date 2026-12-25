@@ -5,7 +5,7 @@ import {
   type MolfileWriteOptions
 } from "@chemdraft/chem-core";
 import {
-  assertMolfileExportIdentity, assertSameMolfileGraph, documentDrawingDefaults, isTilted, moleculeBeforeTilt, moleculeToInteropMolfile, expandNativeMoleculeLabelGroups,
+  assertMolfileExportIdentity, assertTiltedMolfileExportIdentity, documentDrawingDefaults, isTilted, moleculeBeforeTilt, moleculeToInteropMolfile, expandNativeMoleculeLabelGroups,
   nativeSingleHeavyElementLabelValence, pushAtomMapsDroppedWarning
 } from "@chemdraft/document-workflow-core";
 import { getExportFormatDescriptor, repeatUnitExportWarnings, repeatUnitMolfileGroups, type ExportWarning, type TextExportResult } from "@chemdraft/export-engine";
@@ -120,9 +120,9 @@ export async function exportStructureListSdf(
     const label = `SDF record ${index + 1} (${title})`;
     if (isTilted(molecule)) {
       // The picture of a tilted molecule can read differently at each size, so the stereochemistry is checked on what it means.
-      assertSameMolfileGraph(source, withTitle(scaled), label);
       const { molecule: flat } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
-      await assertMolfileExportIdentity(inPixels(flat), moleculeToInteropMolfile(flat, "v2000", nominalBondLength, quiet).contents,
+      await assertTiltedMolfileExportIdentity({ source, exported: withTitle(scaled) },
+        { source: inPixels(flat), exported: moleculeToInteropMolfile(flat, "v2000", nominalBondLength, quiet).contents },
         identifiersWithMolfileStereo(computeStructureIdentifiers, () => {}), label);
     } else await assertMolfileExportIdentity(source, withTitle(scaled), identifiers, label);
     warnings.push(...writerWarnings.filter(message => !warnings.some(warning => warning.message.includes(message))).map((message): ExportWarning => ({

@@ -22,8 +22,10 @@ import { impliedRadicalCacheDeclinedLine, rederiveImpliedRadicalChemistryOf, sel
 import { choosePlacement, objectRect, overlaps as boundsOverlap, pageContentRect, RELATIVE_GAP, unionRects } from "../assistant/placement";
 import type { ViewportRect } from "@chemdraft/viewport-engine";
 import {
-  ATOM_MAPS_NOT_KEPT_NOTICE, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata, tryNativeSingleBondGraphSmiles
+  ATOM_MAPS_NOT_KEPT_NOTICE, isTilted, keepsStereoSides, moleculeGraphText, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata, statesStereo,
+  tryNativeSingleBondGraphSmiles
 } from "@chemdraft/document-workflow-core";
+import { loadCommitStereoEngine, tiltedPictureRefusal } from "../commitChemistryGuard";
 import { nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import {
   assertChemistryClaims, assertRetainedAnnotationsKept, refreshVerifiedMoleculeChemistry, stableRecord, verifiedChemicalRecord,
@@ -105,7 +107,7 @@ export function refreshPluginPatchChemistry(before: ChemDraftDocument, draft: Ch
       // opposite neighbours of a wedged centre, which the side check cannot read as kept.
       const graphChanged = object !== previous && (graphSignature(previous) !== graphSignature(object) ||
         atomUpdates.has(object.id) && hasGeometryStereo(object) && !translatedExactly(previous, object) &&
-        !(movedAsUnit(previous, object) && keptStereoSides(previous, object)));
+        !(movedAsUnit(previous, object) && keepsStereoSides(previous, object)));
       // A write to the stored records must agree with the graph the canvas draws, changed or not.
       const storedChanged = object !== previous && storedUpdates.has(object.id) && storedRecord(previous) !== storedRecord(object);
       if (!verifyInsertion && !graphChanged && !storedChanged) {
@@ -129,6 +131,11 @@ export function refreshPluginPatchChemistry(before: ChemDraftDocument, draft: Ch
       edits.push((async () => {
         try {
           if (!object.atoms.length) throw new ChemistryRefusal("the molecule has no drawn atoms to check against", "The molecule has no editable atoms to verify.");
+          // A tilted molecule means its flat drawing, which moving its atoms leaves alone: the picture is checked too.
+          if (!verifyInsertion && atomUpdates.has(object.id) && isTilted(previous) && isTilted(object)) {
+            const changed = tiltedPictureRefusal(previous, object, await loadCommitStereoEngine());
+            if (changed) throw new ChemistryRefusal("it would change how the tilted molecule reads", changed);
+          }
           if (verifyInsertion && !graphChanged && !storedChanged) {
             // Verification only: an insertion that matches its graph keeps its records as authored.
             // A lone-H cache the insert's refresh kept as stored (`rederiveImpliedRadicalChemistryOf`
@@ -178,34 +185,15 @@ function storedRecord(molecule: MoleculeObject): string {
     compatibility, superatoms, rGroups]);
 }
 
-function graphSignature(molecule: MoleculeObject): string {
-  return JSON.stringify([
-    molecule.atoms.map(atom => JSON.stringify([atom.id, atom.element, atom.formalCharge, atom.isotope,
-      atom.markRadicals, atom.schemeAbbreviation, atom.labelLiteral, atom.labelAsGroup, atom.hydrogenCount,
-      atom.labelBondSide?.side, atom.labelBondSide?.atomId])).sort(),
-    // A hydrogen bond is no chemical bond (RULE H), and a dashed single bond's style is display only.
-    chemicalBonds(molecule.bonds).map(bond => {
-      const style = bond.display?.bondStyle;
-      const stereo = bond.order === "single" && (style === "wedge" || style === "hashed" || style === "wavy") ? style : undefined;
-      const dative = isDativeBond(bond);
-      const endpoints = [bond.fromAtomId, bond.toAtomId];
-      if (!stereo && !dative) endpoints.sort();
-      return JSON.stringify([endpoints, bond.order, bond.stereo, stereo, dative]);
-    }).sort()
-  ]);
-}
+const graphSignature = (molecule: MoleculeObject): string => moleculeGraphText(molecule,
+  atom => [atom.id, atom.element, atom.formalCharge, atom.isotope, atom.markRadicals, atom.schemeAbbreviation,
+    atom.labelLiteral, atom.labelAsGroup, atom.hydrogenCount, atom.labelBondSide?.side, atom.labelBondSide?.atomId],
+  // Here a mark states stereochemistry only on a single bond.
+  bond => bond.order === "single");
 
 /** 2D coordinates define stereo only through wedges and hashes, or across a double bond whose
  * ends both carry another substituent. Elsewhere a coordinate change cannot change chemistry. */
-function hasGeometryStereo(molecule: MoleculeObject): boolean {
-  const bonds = chemicalBonds(molecule.bonds);
-  const degree = new Map<string, number>();
-  for (const bond of bonds) {
-    for (const id of [bond.fromAtomId, bond.toAtomId]) degree.set(id, (degree.get(id) ?? 0) + 1);
-  }
-  return bonds.some(bond => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ||
-    bond.order === "double" && degree.get(bond.fromAtomId)! > 1 && degree.get(bond.toAtomId)! > 1);
-}
+const hasGeometryStereo = (molecule: MoleculeObject): boolean => statesStereo(chemicalBonds(molecule.bonds));
 
 /** True when the same atoms moved by one translation, rotation and uniform scale. Such a move
  * keeps every wedge's handedness and every double bond's sides; a reflection or a reshaped
@@ -269,58 +257,6 @@ function translatedExactly(before: MoleculeObject, after: MoleculeObject): boole
   if (!Number.isFinite(shortestBond) || !(tolerance <= TRANSLATION_ROUNDING_PER_BOND_LENGTH * shortestBond)) return false;
   return pairs.every(([from, to]) => Number.isFinite(to.x) && Number.isFinite(to.y) &&
     Math.abs(to.x - from!.x - dx) <= tolerance && Math.abs(to.y - from!.y - dy) <= tolerance);
-}
-
-/** Smallest |sin| of the angle between a stereo bond and its reference that still reads as a side.
- * Fixed rather than scaled by the molecule's size, so a near-collinear substituent never counts as
- * kept, however large the drawing. */
-const STEREO_SIDE_EPSILON = 1e-3;
-
-/** True when every orientation that 2D geometry gives stereo is clearly the same before and after:
- * each substituent's side of a stereo double bond, and the turn between each pair of neighbours of
- * a wedged or hashed bond's atoms. `movedAsUnit` alone allows a residual that grows with the
- * molecule's extent, which can hide a substituent crossing an axis; this check cannot. */
-function keptStereoSides(before: MoleculeObject, after: MoleculeObject): boolean {
-  const start = new Map(before.atoms.map(atom => [atom.id, atom]));
-  const end = new Map(after.atoms.map(atom => [atom.id, atom]));
-  const neighbours = new Map<string, string[]>();
-  // A hydrogen-bonded partner is no substituent: stereo sides are read over chemical bonds only.
-  const bonds = chemicalBonds(after.bonds);
-  for (const bond of bonds) {
-    neighbours.set(bond.fromAtomId, [...neighbours.get(bond.fromAtomId) ?? [], bond.toAtomId]);
-    neighbours.set(bond.toAtomId, [...neighbours.get(bond.toAtomId) ?? [], bond.fromAtomId]);
-  }
-  // +1 or -1 for the side of `other` relative to the ray from `centre` to `reference`, 0 if degenerate.
-  const side = (atoms: typeof start, centre: string, reference: string, other: string) => {
-    const c = atoms.get(centre), r = atoms.get(reference), o = atoms.get(other);
-    if (!c || !r || !o) return 0;
-    const rx = r.x - c.x, ry = r.y - c.y, ox = o.x - c.x, oy = o.y - c.y;
-    const lengths = Math.hypot(rx, ry) * Math.hypot(ox, oy);
-    if (!(lengths > 0) || !Number.isFinite(lengths)) return 0;
-    const sine = (rx * oy - ry * ox) / lengths;
-    return Math.abs(sine) >= STEREO_SIDE_EPSILON ? Math.sign(sine) : 0;
-  };
-  const kept = (centre: string, reference: string, other: string) => {
-    const was = side(start, centre, reference, other);
-    return was !== 0 && was === side(end, centre, reference, other);
-  };
-  for (const bond of bonds) {
-    const ends = [bond.fromAtomId, bond.toAtomId] as const;
-    if (bond.order === "double") {
-      const substituents = ends.map((centre, index) => (neighbours.get(centre) ?? []).filter(id => id !== ends[1 - index]));
-      if (substituents.every(list => list.length) && ends.some((centre, index) =>
-        substituents[index]!.some(other => !kept(centre, ends[1 - index]!, other)))) return false;
-    }
-    if (bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed") {
-      for (const centre of ends) {
-        const around = neighbours.get(centre) ?? [];
-        for (let i = 0; i < around.length; i++) {
-          for (let j = i + 1; j < around.length; j++) if (!kept(centre, around[i]!, around[j]!)) return false;
-        }
-      }
-    }
-  }
-  return true;
 }
 
 /** chem-core regenerates this page-context note on every commit. It does not describe the graph:

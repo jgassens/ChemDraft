@@ -1,5 +1,6 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { isEditableTarget } from "./editableTarget";
 import { doubleBondBadgeSpots } from "./problemBadgePlacement";
 import type { BondStereoBadgeRequest } from "./useBondStereoPopover";
 
@@ -14,6 +15,8 @@ const STATUS_BADGES = "[data-unspecified-bond-id], [data-tilt-mark]";
 export function statusBadgeAtPointer(canvas: Element, event: { target: EventTarget | null; clientX: number; clientY: number }): SVGGElement | undefined {
   const direct = event.target instanceof Element ? event.target.closest<SVGGElement>(STATUS_BADGES) : null;
   if (direct && canvas.contains(direct)) return direct;
+  // The number boxes and the editors lie above the badges: a press there is theirs, wherever a badge is under it.
+  if (event.target instanceof Element && (event.target.closest(".object-transform-input-layer") || isEditableTarget(event.target))) return undefined;
   return [...canvas.querySelectorAll<SVGGElement>(STATUS_BADGES)].reverse().find(badge => {
     const rect = badge.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && event.clientX >= rect.left && event.clientX <= rect.right

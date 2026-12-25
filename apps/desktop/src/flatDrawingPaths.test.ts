@@ -12,7 +12,9 @@ import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
 import { loadCleanUpStereoReader, type CleanUpSkip, type CleanUpStereoReader } from "./cleanUpStereoGuard";
-import { PRESERVE_CHEMISTRY, loadCommitStereoEngine, policyChemistryRefusals, type CommitStereoEngine } from "./commitChemistryGuard";
+import {
+  PRESERVE_CHEMISTRY, flipChemistry, loadCommitStereoEngine, policyChemistryRefusals, tiltChemistry, type CommitChemistryPolicy, type CommitStereoEngine
+} from "./commitChemistryGuard";
 import { createDocumentFileSave } from "./documentFileFormats";
 import * as w from "./documentWorkflow";
 import { DOUBLE, DRAWINGS, HASH, WEDGE, cdxmlPage, drawing, line, moleculeOf, moleculesOf, node, opened, pictureSmiles, tiltedPart, tiltedTo } from "./testSupport/tiltDrawings";
@@ -41,6 +43,10 @@ const parts = (document: ChemDraftDocument, ...atomIndices: number[]) => {
   return { objectId: id, kind: "parts" as const, atomIds, bondIds: bonds.filter((bond) => atomIds.includes(bond.fromAtomId) && atomIds.includes(bond.toAtomId)).map((bond) => bond.id) };
 };
 const centerOf = (document: ChemDraftDocument) => w.nativeMoleculeCenter(moleculeOf(document));
+/** What the commit funnel would say of the step from `before` to `next` under `policy`. */
+const refusals = (before: ChemDraftDocument, next: ChemDraftDocument, policy: CommitChemistryPolicy = PRESERVE_CHEMISTRY) =>
+  policyChemistryRefusals(policy, { before, next, after: commit(before, next), normalize: w.committedNormalForm,
+    markAtoms: w.committedElectronMarkAtoms, stereoEngine: engine });
 
 const FLAT = "C[C@H](F)Cl", MIRROR = "C[C@@H](F)Cl";
 /** Drawn FLAT (a wedge), tilted by Y 120: the picture reads MIRROR. */
@@ -76,10 +82,12 @@ describe("an operation that keeps the chemistry", () => {
     ["a turned page", (d) => w.setDocumentPageOrientation(d, "landscape"), "same"],
     ["everything on the page moved", (d) => w.translateDocumentPage(d, d.pages[0]!.id, 30, 20), "same"]
   ];
-  it.each(rows)("%s: the drawing stays the molecule's", async (_name, change, means) => {
+  // The picture of this start is misread at its one center, which carries the (!): nothing done there is refused.
+  it.each(rows)("%s: the drawing stays the molecule's, and nothing is refused", async (name, change, means) => {
     const start = overturned(), flat = await pictureSmiles(drawing("wedge"));
-    const after = commit(start, await change(start)), molecule = moleculeOf(after);
+    const next = await change(start), after = commit(start, next), molecule = moleculeOf(after);
     expect(after).not.toBe(start);
+    expect(refusals(start, next, name.startsWith("Flip") ? flipChemistry() : PRESERVE_CHEMISTRY)).toEqual([]);
     expect(isTilted(molecule)).toBe(true);
     expect(await meaning(molecule)).toBe(means === "same" ? flat : flat === FLAT ? MIRROR : FLAT);
     // Also after it was saved and opened, which asks whether the picture is the one last seen.
@@ -126,6 +134,90 @@ describe("an operation that keeps the chemistry", () => {
     const back = moleculeOf(norm(tiltedTo(norm(tiltedTo(flat, 0, 120)), 0, 0)));
     expect(isTilted(back)).toBe(false);
     expect(back.atoms.map(({ x, y }) => [x, y])).toEqual(moleculeOf(flat).atoms.map(({ x, y }) => [x, y]));
+  });
+});
+
+// ---- the picture of a tilted molecule, moved other than by a tilt ----------------------------------------------
+
+describe("a picture that reads as meant may not be moved into another reading", () => {
+  /** The methyl of E-but-2-ene dragged across the line of its double bond. */
+  const across = (document: ChemDraftDocument) => w.moveNativeMoleculeParts(document, parts(document, 0), { x: 14, y: -22 });
+  const mirroredAtoms = (document: ChemDraftDocument) => applyPatch(document, { op: "updateObject", objectId: moleculeOf(document).id,
+    changes: { atoms: moleculeOf(document).atoms.map((atom) => ({ ...atom, x: 200 - atom.x })) } });
+
+  it("is checked as a flat molecule is: a part drag across a double bond is refused with the same message", () => {
+    const flat = drawing("E-but-2-ene"), tilted = norm(tiltedTo(flat, 20, 0));
+    const [onFlat, onTilted] = [refusals(flat, across(flat)), refusals(tilted, across(tilted))];
+    expect(onFlat).toEqual([expect.stringMatching(/^Cannot complete this edit without changing the chemistry of molecule .* would read Z instead of E\./)]);
+    expect(onTilted).toEqual(onFlat);
+  });
+
+  it("is checked too when the atoms are mirrored", () => {
+    const tilted = norm(tiltedTo(drawing("wedge"), 20, 0));
+    expect(refusals(tilted, mirroredAtoms(tilted))).toEqual([expect.stringContaining("would read as stereocentre")]);
+  });
+
+  it("is checked against the marks the canvas shows: a marked place may change", () => {
+    const tilted = norm(tiltedTo(drawing("wedge"), 20, 0)), [center] = moleculeOf(tilted).atoms;
+    const next = mirroredAtoms(tilted);
+    expect(policyChemistryRefusals(PRESERVE_CHEMISTRY, { before: tilted, next, after: commit(tilted, next), normalize: w.committedNormalForm,
+      markAtoms: w.committedElectronMarkAtoms, stereoEngine: engine,
+      marksShown: () => [{ atomId: center!.id, now: "readers differ", message: "" }] })).toEqual([]);
+  });
+
+  it("a tilt is never refused, also one that only the caller knows to be a tilt: a half turn of atoms that have been tilted", () => {
+    const flat = drawing("E-but-2-ene");
+    const once = norm(tiltedPart(flat, [0, 1, 2, 3], 180, 0)), twice = tiltedPart(once, [0, 1], 180, 0);
+    // No depth and no angle tells this tilt from a mirror of a part.
+    const depths = (document: ChemDraftDocument) => moleculeOf(document).atoms.map(({ z }) => z! + 0);
+    expect(depths(twice)).toEqual(depths(once));
+    expect(refusals(once, twice)).not.toEqual([]);
+    expect(refusals(once, twice, tiltChemistry())).toEqual([]);
+  });
+});
+
+describe("back at tilt 0 and 0 the drawing has done its work", () => {
+  const xy = (molecule: MoleculeObject) => molecule.atoms.map(({ x, y }) => [x, y]);
+  const expectEnded = async (document: ChemDraftDocument, meant: string) => {
+    const molecule = moleculeOf(document);
+    expect(isTilted(molecule)).toBe(false);
+    expect(molecule.compatibility?.unknown).not.toHaveProperty(flatDrawingKey);
+    expect(await pictureSmiles(document)).toBe(meant);
+  };
+
+  it("after a part was moved, when the picture reads as meant", async () => {
+    const tilted = norm(tiltedTo(drawing("wedge"), 20, 0));
+    const moved = commit(tilted, w.moveNativeMoleculeParts(tilted, parts(tilted, 3), { x: -5, y: 0 }));
+    expect(isTilted(moleculeOf(moved))).toBe(true);
+    const back = norm(tiltedTo(moved, 0, 0));
+    await expectEnded(back, await pictureSmiles(drawing("wedge")));
+    expect(xy(moleculeOf(back))[3]).not.toEqual(xy(moleculeOf(drawing("wedge")))[3]);
+  });
+
+  it("but not while the picture reads as something else", () => {
+    const tilted = norm(tiltedTo(drawing("E-but-2-ene"), 0, 20));
+    const moved = commit(tilted, w.moveNativeMoleculeParts(tilted, parts(tilted, 0), { x: 0, y: -22 }));
+    expect(isTilted(moleculeOf(norm(tiltedTo(moved, 0, 0))))).toBe(true);
+  });
+
+  it.each([["horizontal", 0, 60], ["vertical", 60, 0], ["horizontal", 30, 50], ["vertical", 30, 50]] as const)(
+    "after Flip %s from X %s Y %s, which turns the stored tilt with the picture", async (axis, x, y) => {
+      const flat = drawing("wedge"), tilted = norm(tiltedTo(flat, x, y));
+      const flipped = commit(tilted, w.flipSelectedDocumentObjects(selected(tilted), axis));
+      const back = norm(tiltedTo(flipped, 0, 0));
+      expect(moleculeOf(back).atoms.every(({ z }) => Math.abs(z ?? 0) < 0.01)).toBe(true);
+      await expectEnded(back, await pictureSmiles(commit(flat, w.flipSelectedDocumentObjects(selected(flat), axis))));
+    });
+
+  it("for a molecule whose depth came from a file, which keeps that depth", async () => {
+    const flat = drawing("wedge");
+    const deep = norm(applyPatch(flat, { op: "updateObject", objectId: moleculeOf(flat).id,
+      changes: { atoms: moleculeOf(flat).atoms.map((atom, index) => ({ ...atom, z: index })) } }));
+    const tilted = norm(tiltedTo(deep, 30, 0));
+    expect(isTilted(moleculeOf(tilted))).toBe(true);
+    const back = moleculeOf(norm(tiltedTo(tilted, 0, 0)));
+    expect(isTilted(back)).toBe(false);
+    back.atoms.forEach(({ z }, index) => expect(z).toBeCloseTo(index, 1));
   });
 });
 

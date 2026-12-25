@@ -15,9 +15,11 @@ import {
   insertNativeMolfileMolecule,
   copyAsSmiles,
   insertSmilesMoleculeGrid,
+  normalizeCommittedDocument,
   openNativeDocument,
   type PastedStructureDepiction
 } from "./documentWorkflow";
+import { drawing, moleculeOf, tiltedTo } from "./testSupport/tiltDrawings";
 import { copyAsMolfileForExport, exportStructureListSdf, exportStructureListSmi, readingOrderMolecules } from "./structureListExport";
 import { preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../../packages/document-workflow-core/test/radicalExportFixtures";
 import { chargeSeparationCases } from "../../../packages/document-workflow-core/test/chargeSeparationFixtures";
@@ -381,6 +383,22 @@ it("preserves the source CTAB coordinates with a warning when the stereo reader 
         .toBe(copyAsMolfile(document, flavor, [], { coordinateUnits: "raw" }));
       expect(warnings).toContainEqual(expect.stringContaining("kept the drawing coordinates"));
     }
+  } finally {
+    installNodeRdkitModuleLoader();
+  }
+});
+
+it.each(["v2000", "v3000"] as const)("a tilted molecule in the %s copy leaves the drawing-coordinate fallback of the others on", async flavor => {
+  await useRealIdentifiers();
+  const { resetRdkitForTesting } = await import("@chemdraft/rdkit-adapter");
+  const { installNodeRdkitModuleLoader } = await import("@chemdraft/rdkit-adapter/node");
+  const tilted = moleculeOf(normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120)));
+  const document = documentWith([withQueryChain(difluoroethene(0.32, "E")), tilted]);
+  resetRdkitForTesting();
+  try {
+    const warnings: string[] = [];
+    expect(await copyAsMolfileForExport(document, flavor, warnings)).toBe(copyAsMolfile(document, flavor, [], { coordinateUnits: "raw" }));
+    expect(warnings).toContainEqual(expect.stringContaining("kept the drawing coordinates"));
   } finally {
     installNodeRdkitModuleLoader();
   }

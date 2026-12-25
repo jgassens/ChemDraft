@@ -253,17 +253,19 @@ export const TILTED_PICTURE_CODE = "export.tilted_picture";
 
 /**
  * What to say of `molecules` (in the order of the export, numbered from 1) in a file that holds only their picture: CDXML,
- * CDX, MOL or SDF without the ChemDraft document in it. One warning for each molecule whose picture another program can
+ * CDX, MOL or SDF without the ChemDraft document in it. A molecule for which `keepsDepth` answers true is left out: the
+ * file holds its xyz, which other programs read instead of the picture. One warning for each molecule whose picture another program can
  * read differently, and one for each whose picture RDKit could not check. The readers are loaded only for a tilted
  * molecule that states stereochemistry.
  */
 export async function tiltedPictureExportWarnings(
-  molecules: readonly MoleculeObject[], loadReaders: () => Promise<TiltedPictureReaders>
+  molecules: readonly MoleculeObject[], loadReaders: () => Promise<TiltedPictureReaders>,
+  keepsDepth: (molecule: MoleculeObject) => boolean = () => false
 ): Promise<ExportWarning[]> {
   const warnings: ExportWarning[] = [];
   let readers: TiltedPictureReaders | undefined;
   for (const [index, molecule] of molecules.entries()) {
-    if (!isTilted(molecule) || !drawsStereo(molecule)) continue;
+    if (!isTilted(molecule) || keepsDepth(molecule) || !drawsStereo(molecule)) continue;
     readers ??= await loadReaders().catch(() => ({}));
     const { marks, readers: answered } = await readTiltedPicture(molecule, readers);
     const tilted = `Molecule ${index + 1} is tilted, and this format keeps only the picture.`;

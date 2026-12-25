@@ -113,6 +113,18 @@ describe("files that keep only the picture", () => {
       objectId: moleculesOf(tiltedPair())[1]!.id, message: PICTURE(2) }]);
   });
 
+  // Depth a file brought is written as xyz, which other programs read instead of the picture. A MOL file has no depth.
+  it("a molecule with depth from a file is warned about in MOL and SDF, not in CDXML or CDX", async () => {
+    const flat = alone(flatPair()), { id, atoms } = moleculeOf(flat);
+    const deep = norm({ ...flat, pages: flat.pages.map((page) => ({ ...page, objects: page.objects.map((object) => object.id === id
+      ? { ...object, atoms: atoms.map((atom, index) => ({ ...atom, z: index })) } as MoleculeObject : object) })) });
+    const document = select(norm(tiltedTo(deep, 0, 120)));
+    for (const format of ["cdxml", "cdx"] as const) {
+      expect((await exported(document, format)).warnings.map(({ code }) => code), format).not.toContain(TILTED_PICTURE_CODE);
+    }
+    expect((await exported(document, "sdf")).warnings.map(({ code }) => code)).toContain(TILTED_PICTURE_CODE);
+  });
+
   it("SVG says nothing: it is a picture", async () => {
     const { warnings } = await createDialogExportResult(tiltedPair(), { ...createDefaultExportDialogState(tiltedPair()), format: "svg" });
     expect(warnings.map(({ code }) => code)).not.toContain(TILTED_PICTURE_CODE);

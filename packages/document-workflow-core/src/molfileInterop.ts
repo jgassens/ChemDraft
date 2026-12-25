@@ -33,9 +33,11 @@ export function moleculeToInteropMolfile(
   molecule: MoleculeObject,
   flavor: "v2000" | "v3000",
   nominalBondLength: number,
-  options: Omit<MolfileWriteOptions, "coordinateScale">
+  options: Omit<MolfileWriteOptions, "coordinateScale">,
+  /** Whose bond lengths set the scale: for a check that must write other positions of these atoms at the same size. */
+  scaleFrom: MoleculeObject = molecule
 ): MolfileWriteResult {
-  const { scale } = molfileCoordinateScale(molecule.atoms, molecule.bonds, 1.5, nominalBondLength);
+  const { scale } = molfileCoordinateScale(scaleFrom.atoms, scaleFrom.bonds, 1.5, nominalBondLength);
   const write = flavor === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000;
   return write(molecule, { ...options, coordinateScale: scale, hydrogenBonds: "export" });
 }

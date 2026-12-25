@@ -52,19 +52,26 @@ function shortKey(text: string): string {
 const isStereoMark = (style: string | undefined): style is "wedge" | "hashed" | "wavy" =>
   style === "wedge" || style === "hashed" || style === "wavy";
 
-function bondKey(bond: MoleculeBond): string {
-  const style = bond.display?.bondStyle;
-  const directed = isStereoMark(style) || isDativeBond(bond);
-  const ends = [bond.fromAtomId, bond.toAtomId];
-  return JSON.stringify([directed ? ends : ends.sort(byText), bond.order, isStereoMark(style) ? style : isDativeBond(bond) ? "dative" : "",
-    bond.stereo ?? ""]);
+/**
+ * The one spelling of a molecule's graph: each atom by the fields the caller compares, each bond by its ends, order, mark
+ * and E/Z. Positions and looks are left out, and so is a hydrogen bond: it is no chemical bond, so it may come and go.
+ * `marked` says on which bonds a wedge, hash or wavy mark states something.
+ */
+export function moleculeGraphText(molecule: MoleculeObject, atomFields: (atom: MoleculeAtom) => readonly unknown[],
+  marked: (bond: MoleculeBond) => boolean = () => true): string {
+  const bondKey = (bond: MoleculeBond): string => {
+    const style = bond.display?.bondStyle;
+    const mark = isStereoMark(style) && marked(bond) ? style : isDativeBond(bond) ? "dative" : "";
+    const ends = [bond.fromAtomId, bond.toAtomId];
+    return JSON.stringify([mark ? ends : ends.sort(byText), bond.order, mark, bond.stereo ?? ""]);
+  };
+  const atoms = molecule.atoms.map((atom) => JSON.stringify(atomFields(atom)));
+  return JSON.stringify([atoms.sort(byText), chemicalBonds(molecule.bonds).map(bondKey).sort(byText)]);
 }
 
-/** Atoms and bonds without positions or looks. A hydrogen bond is no chemical bond, so it may come and go. */
-function graphKey(molecule: MoleculeObject): string {
-  const atoms = molecule.atoms.map((atom) => JSON.stringify([atom.id, atom.element, atom.formalCharge, atom.isotope ?? 0, atom.hydrogenCount ?? -1]));
-  return shortKey(JSON.stringify([atoms.sort(byText), chemicalBonds(molecule.bonds).map(bondKey).sort(byText)]));
-}
+/** Atoms and bonds without positions or looks. */
+const graphKey = (molecule: MoleculeObject): string => shortKey(moleculeGraphText(molecule,
+  (atom) => [atom.id, atom.element, atom.formalCharge, atom.isotope ?? 0, atom.hydrogenCount ?? -1]));
 
 function pictureKey(molecule: MoleculeObject): string {
   return shortKey(JSON.stringify(molecule.atoms.map(({ id, x, y }) => [id, x, y]).sort((a, b) => byText(String(a[0]), String(b[0])))));
@@ -163,17 +170,20 @@ export function moleculeBeforeTilt(molecule: MoleculeObject): MoleculeObject {
 /**
  * `tilted`, a tilt of `before`, with the drawing from before the first tilt. A later tilt keeps the first record. A tilt
  * that ends on that drawing again needs none: later edits then read what is drawn, as in any flat molecule. It gets the
- * exact positions, so that rounding is no change to anybody. While there is depth the record stays, however small the tilt.
+ * exact positions, so that rounding is no change to anybody. While there is depth from the tilt the record stays, however
+ * small the tilt. Depth a file brought (`fileDepth`) is not from the tilt once the angles are back at 0.
  */
-export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeObject, turnDegrees = 0): MoleculeObject {
+export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeObject, turnDegrees = 0, fileDepth = false): MoleculeObject {
   const earlier = flatPositions(before);
   let positions = earlier ?? positionsOf(before.atoms);
   if (turnDegrees !== 0) positions = mapped(positions, turnBy(turnDegrees));
   const [dx, dy] = offsetToPicture(tilted.atoms, positions);
   const depth = tilted.atoms.reduce((sum, { z }) => sum + (z ?? 0), 0) / tilted.atoms.length;
+  const { tiltXDegrees = 0, tiltYDegrees = 0 } = tilted.transform ?? {};
+  const depthIsTheFiles = fileDepth && tiltXDegrees === 0 && tiltYDegrees === 0 && before.transform !== tilted.transform;
   const flatAgain = tilted.atoms.every(({ id, x, y, z }) => {
     const [flatX, flatY] = positions.get(id)!;
-    return [flatX + dx - x, flatY + dy - y, (z ?? 0) - depth].every((distance) => Math.abs(distance) < SAME_PLACE_PX);
+    return [flatX + dx - x, flatY + dy - y, depthIsTheFiles ? 0 : (z ?? 0) - depth].every((distance) => Math.abs(distance) < SAME_PLACE_PX);
   });
   if (!flatAgain) return withRecord(tilted, positions);
   const untouched = new Map(before.atoms.map((atom) => [atom.id, atom.z]));

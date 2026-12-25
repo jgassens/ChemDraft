@@ -62,13 +62,21 @@ of the graph, and a key of the picture as last committed). Every caller follows 
   from `moleculeBeforeTilt(molecule)`. A text that states stereochemistry carries the line of
   `writtenBeforeTiltWarnings`.
 - **What the page shows** (canvas, SVG, PDF, CDXML, CDX, MOL, SDF) is the molecule itself. A file without
-  the ChemDraft document in it carries the warnings of `tiltedPictureExportWarnings`.
+  the ChemDraft document in it carries the warnings of `tiltedPictureExportWarnings`; CDXML and CDX of a
+  molecule whose depth no tilt drew hold that depth as xyz, and carry none.
+- **What may change the picture.** A tilt may, always. Anything else that moves atoms (a part drag, turn or
+  resize, a stretch, a plugin's or an assistant's write) is also checked on the picture, as on a molecule that
+  is not tilted, and refused when the picture read as meant before and does not after. A place that already
+  has a (!) may change.
 - A record that is broken, that misses an atom, or whose graph key does not fit counts as none, and the
   next commit drops it. `openedFlatDrawings` also drops one whose picture was changed by a release
   that does not know the record.
 
 An operation on a whole molecule that turns, mirrors or resizes it calls `withFlatDrawingMoved`; one that
-leaves some of its atoms calls `withFlatDrawingOfPart`. One that only moves atoms needs neither.
+leaves some of its atoms calls `withFlatDrawingOfPart`. One that only moves atoms needs neither: the record
+stays as it is, and what the move may do to the picture is the check above. A Flip also reverses the stored
+tilt angle, so that typing 0 and 0 still undoes the tilt; the record then ends once no atom keeps depth from
+the tilt and the picture reads as meant.
 An edit that changes stereochemistry by moving atoms alone (the other geometry of a double bond) leaves the
 graph key as it was, so it must do the same to the flat drawing, or drop it with `withoutFlatDrawing`.
 
@@ -266,7 +274,9 @@ formatted lines using layout-engine metrics; no chemistry is changed.
   bond length of the molecule's style at 1.5 (a CDXML file). RDKit's limits are absolute lengths, so another program,
   or a CDXML file whose document style states another bond length than the molecule's, can read a picture close to
   edge-on differently without a mark. In 17,941 tilts of 4,000 random drawings RDKit misread 4,371 of the exported
-  pictures; every one had a mark, and one mark was on a picture whose file read the same.
+  pictures; every one had a mark, and one mark was on a picture whose file read the same. A molecule with a dative
+  bond is read by OpenChemLib only (RDKit cannot parse its molfile), and a mark can be worded more strongly than
+  RDKit's reading of the CDXML bears out (one in 13,126 tilts).
 
 Desktop single SMILES paste (depicted with `radicals: "verified"`) is the only place a pasted radical is drawn: a verified radical on H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br, Te, I or a noble gas becomes an editable dot. A metal is never drawn with a dot there, and is never refused for a radical. The metal rule is opt-in (`closedShellMetals`, `radicalAtomCountsFromEngineGraph`, `besideLabels`); every other caller (the CLI, MCP, list and grid paste, plugins, render-document, MOL, SDF and SMILES export) keeps release 1.2.5's behaviour.
 

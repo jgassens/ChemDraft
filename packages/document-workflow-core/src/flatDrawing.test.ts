@@ -3,8 +3,9 @@ import { createEmptyDocument, type ChemDraftDocument, type MoleculeAtom, type Mo
 import {
   FLAT_DRAWING_DROPPED_CODE, WRITTEN_BEFORE_TILT_CODE, endedFlatDrawings, flatDrawingKey, isTilted, moleculeBeforeTilt, openedFlatDrawings,
   withCommittedFlatDrawings, withFlatDrawingMoved, withFlatDrawingOfPart, withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing,
-  writtenBeforeTiltWarnings
+  moleculeGraphText, writtenBeforeTiltWarnings
 } from "./flatDrawing";
+import { statesStereo } from "./drawnStereo";
 
 const atom = (id: string, element: string, x: number, y: number): MoleculeAtom => ({ id, element, x, y, formalCharge: 0 });
 const bond = (id: string, fromAtomId: string, toAtomId: string, bondStyle?: "wedge" | "hashed" | "wavy", order: MoleculeBond["order"] = "single"): MoleculeBond =>
@@ -192,4 +193,26 @@ it("the line for a text written from the flat drawing names a tilted molecule wi
   expect(writtenBeforeTiltWarnings(chiral(), 1)).toEqual([]);
   const plain = moleculeOf(chiral().atoms, chiral().bonds.map(({ display: _display, ...rest }) => rest));
   expect(writtenBeforeTiltWarnings(withFlatDrawingOfTilt(plain, squeezed(plain)), 1)).toEqual([]);
+});
+
+describe("one owner for the graph key and for what a drawing can state", () => {
+  // The key is in files: sharing its spelling with the plugin writes must not change it.
+  it("keeps the key that saved files hold", () => {
+    expect(recordOf(tilted()).graph).toBe("3xek6m3x9d");
+  });
+
+  it("spells a graph without positions; a mark that states nothing for the caller is not told apart", () => {
+    const fields = (entry: MoleculeAtom) => [entry.id, entry.element];
+    const marked = chiral(), plain = { ...marked, bonds: marked.bonds.map(({ display: _display, ...entry }) => entry) };
+    expect(moleculeGraphText(squeezed(marked), fields)).toBe(moleculeGraphText(marked, fields));
+    expect(moleculeGraphText(plain, fields)).not.toBe(moleculeGraphText(marked, fields));
+    expect(moleculeGraphText(plain, fields, () => false)).toBe(moleculeGraphText(marked, fields, () => false));
+  });
+
+  it("says that a wedge or a double bond with neighbors at both ends can state stereochemistry", () => {
+    expect(statesStereo(chiral().bonds)).toBe(true);
+    const chain = [bond("b1", "a", "b"), bond("b2", "b", "c", undefined, "double"), bond("b3", "c", "d")];
+    expect(statesStereo(chain)).toBe(true);
+    expect(statesStereo(chain.slice(0, 2))).toBe(false);
+  });
 });

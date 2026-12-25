@@ -26,14 +26,14 @@ import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, tiltMarkAt, type ProblemTarget } from "./atomProblemCommands";
 import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
-import { missingReaderNote, pictureIsMoleculeStatus, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
+import { knownTiltMarks, missingReaderNote, pictureIsMoleculeStatus, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
 import { chemistryEditRefusalText, deleteCommitChemistry, keptReusedIdMarkRefusal, reusedTargetIdRefusal } from "./electronMarkDeleteScope";
 import {
   CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals,
-  flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
+  flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, tiltChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
   type CommitChemistryPolicy, type IndependentMarkMoves
 } from "./commitChemistryGuard";
 import { nativeBenzeneHotkeyAtAtomTarget, nativeFragmentSproutTarget, nativeDieneFuseTarget, nativeOxoHotkeyTarget, nativeBranchedHotkeyTarget, type FragmentSproutKind } from "./sproutHotkeys";
@@ -1031,7 +1031,7 @@ import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserR
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
 import { useFileDrops } from "./imageDrop/useFileDrops";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
-import { documentMolecules, tiltedPictureWarnings } from "./tiltedPictureReaders";
+import { documentMolecules, tiltedCdxmlWarnings } from "./tiltedPictureReaders";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { recordHistoryEntry } from "./documentHistoryBudget";
@@ -1714,7 +1714,7 @@ function commitChemistryRefusal(
 ): string | undefined {
   if (policy.kind !== "preserve" || before === after) return undefined;
   const messages = policyChemistryRefusals(policy, {
-    before, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms
+    before, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, marksShown: knownTiltMarks
   }, typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined);
   return messages.length > 0 ? chemistryRefusalStatus(messages) : undefined;
 }
@@ -5089,13 +5089,14 @@ export function MainWindow({
   }, [interactionSessions]);
   // Typed rotation and stretch entries record their live preview. A transform must not change
   // chemistry, so a refused preview is withdrawn (the start document comes back) and not recorded.
-  const commitLiveInputPreview = useCallback((startDocument: ChemDraftDocument, undoLabel?: string): boolean => {
+  const commitLiveInputPreview = useCallback((startDocument: ChemDraftDocument, undoLabel?: string, tilt = false): boolean => {
     const previewDocument = documentRef.current;
     // The marks the last preview moved by itself (`IndependentMarkMoves`), when it is this preview.
     const independent = liveInputMarkMovesRef.current?.startDocument === startDocument ? liveInputMarkMovesRef.current.markIds : undefined;
     liveInputMarkMovesRef.current = undefined;
+    const chemistry = selectionTransformChemistry(undefined, independent);
     const refusal = commitChemistryRefusal(startDocument, previewDocument, previewDocument,
-      selectionTransformChemistry(undefined, independent), undoLabel);
+      tilt ? tiltChemistry(chemistry) : chemistry, undoLabel);
     if (refusal) {
       withNumericInputWrite(() => installDocumentHistory((history) => history.present === startDocument ? history : { ...history, present: startDocument }));
       // A Save at the refused preview recorded the preview, not the start document restored here.
@@ -9784,7 +9785,7 @@ export function MainWindow({
       case "clipboard.copyAs.cdxml": {
         const scoped = copyAsScopedDocument(current);
         const result = exportPhase4Cdxml(scoped);
-        const warnings = [...result.warnings, ...await tiltedPictureWarnings(documentMolecules(scoped))];
+        const warnings = [...result.warnings, ...await tiltedCdxmlWarnings(documentMolecules(scoped))];
         await writeText(result.contents, "CDXML text", warnings.map(warning => warning.message));
         return;
       }
@@ -12691,6 +12692,18 @@ export function MainWindow({
       : documentTabSnapshotsRef.current.get(target.tabId)?.history.present;
     if (!source) return;
     const molecule = findDocumentObject(source, target.target.objectId);
+    // Suppressed warnings can still offer chemical fixes alongside Restore. After Ignore,
+    // none is outstanding; reopening the warning still exposes all of its actions. Asked of the atom's own fixes:
+    // the window's flat-drawing button goes by the same action name, and marks are read only a moment later.
+    if (afterIgnore && molecule?.type === "molecule" && "atomId" in target.target &&
+        atomProblem(molecule, target.target.atomId)?.fixes.some(fix => fix.action === "restore")) {
+      target.source = source;
+      target.version = ++atomProblemVersionRef.current;
+      void dialogCoordinatorRef.current?.updateAtomProblem(target.tabId,
+        { ...atomProblemSnapshot(source, target.target, target.version, tiltMarksOf), fixes: [] })
+        .catch(error => setStatus(`Atom problem could not update: ${String(error)}`));
+      return;
+    }
     // A tilted molecule is read a moment after each edit. Until then the window keeps what it shows; its actions are refused.
     if (target.tabId === activeDocumentTabIdRef.current && molecule?.type === "molecule" && target.mark !== undefined && !tiltMarks.reading(molecule)) return;
     const mark = molecule?.type === "molecule" ? tiltMarkAt(molecule, target.target, tiltMarksOf)?.message : undefined;
@@ -12699,10 +12712,7 @@ export function MainWindow({
     target.mark = mark;
     target.version = ++atomProblemVersionRef.current;
     const data = atomProblemSnapshot(source, target.target, target.version, tiltMarksOf);
-    // Suppressed warnings can still offer chemical fixes alongside Restore. After Ignore,
-    // none is outstanding; reopening the warning still exposes all of its actions.
-    const refreshed = afterIgnore && data.fixes.some(fix => fix.action === "restore") ? { ...data, fixes: [] } : data;
-    void dialogCoordinatorRef.current?.updateAtomProblem(target.tabId, refreshed)
+    void dialogCoordinatorRef.current?.updateAtomProblem(target.tabId, data)
       .catch(error => setStatus(`Atom problem could not update: ${String(error)}`));
   };
   fixAtomProblemRef.current = (tabId, action, version) => {
@@ -13608,11 +13618,13 @@ export function MainWindow({
     setStatus(shown);
   }, [tiltMarks]);
   useEffect(() => {
-    const note = missingReaderToldRef.current ? undefined
-      : documentMolecules(documentRef.current).map(molecule => missingReaderNote(tiltMarks.reading(molecule))).find(Boolean);
     const said = tiltStatusRef.current;
     const live = said !== undefined && statusRef.current === said.shown;
-    if (note) missingReaderToldRef.current = true;
+    // A tilt's own message says it each time (`tiltStatusText`); otherwise the window says it once.
+    const saidByTilt = live && said.kind === "tilted" && said.molecules.some(molecule => missingReaderNote(tiltMarks.reading(molecule)));
+    const note = missingReaderToldRef.current || saidByTilt ? undefined
+      : documentMolecules(documentRef.current).map(molecule => missingReaderNote(tiltMarks.reading(molecule))).find(Boolean);
+    if (note || saidByTilt) missingReaderToldRef.current = true;
     if (!live) tiltStatusRef.current = undefined;
     const text = live ? tiltStatusText(said, tiltMarks) : statusRef.current;
     const shown = sentences(text, note);
@@ -20750,7 +20762,7 @@ export function MainWindow({
       return false;
     }
 
-    return commitDocumentHistoryFrom(drag.startDocument, result.document, undefined, undefined, preserveChemistry("tilt"));
+    return commitDocumentHistoryFrom(drag.startDocument, result.document, undefined, undefined, tiltChemistry(preserveChemistry("tilt")));
   }, [commitDocumentHistoryFrom, projectedPlaneTiltFromDrag, replacePresentDocument, showProjectedPlaneTiltReadout, spin3dFlattenStereoOptions]);
 
   const rotationInputDocumentFromDraft = useCallback((input: RotationInputState, warnings: string[]): RotationInputDraftDocumentResult | undefined => {
@@ -20978,7 +20990,8 @@ export function MainWindow({
     const rotatedType = findDocumentObject(session.startDocument, session.objectId)?.type;
     const rotateLabel = rotatedType === "electron-mark" ? "Rotate electron mark" : rotatedType === "molecule" ? "Rotate molecule" : "Rotate art object";
     const changed = !session.rotationRefusal &&
-      commitLiveInputPreview(session.startDocument, rotatedType === "electron-mark" ? "Rotate electron mark" : undefined);
+      commitLiveInputPreview(session.startDocument, rotatedType === "electron-mark" ? "Rotate electron mark" : undefined,
+        session.kind === "xy");
     if (changed) {
       claimDocumentUndoLabel(documentHistoryRef.current.present, rotateLabel);
     }
@@ -22544,8 +22557,9 @@ export function MainWindow({
         if (edit.document !== before) {
           const label = groupTransform.mode === "rotate" ? "Rotate selection"
             : groupTransform.mode === "resize" ? "Resize selection" : "3D rotate";
+          const chemistry = selectionTransformChemistry(undefined, edit.independentlyMovedMarkIds);
           commitDocumentHistoryFrom(before, edit.document, chargeAssociationUndoLabel(before, edit.document, label), undefined,
-            selectionTransformChemistry(undefined, edit.independentlyMovedMarkIds));
+            groupTransform.mode === "projected-plane-tilt" ? tiltChemistry(chemistry) : chemistry);
         } else {
           replacePresentDocument(before);
         }
