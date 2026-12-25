@@ -303,7 +303,7 @@ describe("one switch", () => {
 
   it("reads the molecule as it was when the choice was made, whatever is changed before the plugin reads", () => {
     const h = harness([labelled("m1", "CF3")]);
-    const drawn = computeObjectFingerprint(h.state.document, "m1");
+    const drawn = computeObjectFingerprint(h.state.document!, "m1");
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
     // Edited again, and then deleted, before the plugin reads: the run keeps what was chosen.
     h.state.document = documentOf(labelled("m1", "OTf"));

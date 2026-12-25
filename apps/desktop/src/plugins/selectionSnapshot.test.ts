@@ -993,15 +993,9 @@ describe("sameChemistry", () => {
     // The command draws the mirror image: the other enantiomer.
     expect(smiles(after)).not.toBe(smiles(before));
     expect(compare(before, after)).toBe(false);
-    // With every wedge and hash swapped as well, it is the molecule it was.
-    expect(smiles(swapped(after))).toBe(smiles(before));
-    expect(compare(before, swapped(after))).toBe(true);
-    // Swapping at one centre only leaves the other one inverted.
-    expect(compare(before, swapped(after, ["w1"]))).toBe(false);
-    expect(compare(before, swapped(after, ["w2"]))).toBe(false);
   });
 
-  it("refuses one wedge turned into a hash without mirroring", () => {
+  it("refuses one wedge turned into a hash", () => {
     for (const bondIds of [["w1"], ["w2"], ["w1", "w2"]]) {
       const before = twoCentres();
       expect(smiles(swapped(before, bondIds))).not.toBe(smiles(before));
@@ -1044,12 +1038,11 @@ describe("sameChemistry", () => {
     expect(compare(before, edit(before) as MoleculeObject)).toBe(false);
   });
 
-  it("compares the stored record only where a flip or restyle leaves it alone", () => {
+  it("does not compare the stored record, which describes the graph", () => {
     const chemistry = { formula: "C5H10", atomCount: 5, bondCount: 4, totalCharge: 0, isotopeLabels: [], stereochemistry: ["a2:R"], warnings: [] };
     const before = { ...alkene(), chemistry };
     expect(compare(before, { ...before, chemistry: { ...chemistry, stereochemistry: [], averageMass: 70.135,
       warnings: [{ code: "note", message: "A note." }] } })).toBe(true);
-    expect(compare(before, { ...before, chemistry: { ...chemistry, formula: "C5H12" } })).toBe(false);
   });
 
   it("reads a typed label by its recorded side, and without a record by the drawn one", () => {
@@ -1065,37 +1058,17 @@ describe("sameChemistry", () => {
     expect(compare(only(engineDocumentWith(thiocyanate(false))), flipped(thiocyanate(false), "horizontal"))).toBe(false);
   });
 
-  it("does not take a mirror image where the local signs cannot prove the stereo", () => {
-    const allene = drawn(
-      [["a1", "C", 100, 130], ["a2", "C", 130, 100], ["a3", "C", 170, 100], ["a4", "C", 210, 100], ["a5", "C", 240, 70]],
-      [["a1", "a2", "b1"], ["a2", "a3", "b2", double], ["a3", "a4", "b3", double], ["a4", "a5", "b4", wedge]]
-    );
-    // A wedge at an atom with two neighbors has no local signs at all.
-    const bare = drawn([["a1", "C", 100, 100], ["a2", "C", 130, 80], ["a3", "C", 160, 100]],
+  it("refuses a changed molecule with a wedge that no stereo entry covers", () => {
+    // Wedges at an atom with two neighbors, and at one with five.
+    const two = drawn([["a1", "C", 100, 100], ["a2", "C", 130, 80], ["a3", "C", 160, 100]],
       [["a1", "a2", "b1", wedge], ["a2", "a3", "b2"]]);
-    for (const molecule of [allene, bare]) {
-      const document = engineDocumentWith(molecule);
-      const turned = only(rotateDocumentObjectsAroundPoint(document, ["m1"], centre, 53));
-      expect(compare(only(document), turned)).toBe(true);
-      expect(compare(only(document), flipped(molecule, "horizontal"))).toBe(false);
-      expect(compare(only(document), swapped(flipped(molecule, "horizontal")))).toBe(false);
-    }
-  });
-
-  it("swaps wedges under a mirror only at a tetrahedral atom", () => {
-    const around = (element: string, order: "double" | "single") => drawn(
-      [["a1", element, 100, 100], ["a2", "O", 100, 60], ["a3", "C", 70, 120], ["a4", "N", 135, 120]],
-      [["a1", "a2", "b1", { order }], ["a1", "a3", "b2", wedge], ["a1", "a4", "b3"]]
+    const five = drawn(
+      [["a1", "P", 100, 100], ["a2", "F", 100, 60], ["a3", "F", 140, 90], ["a4", "F", 125, 135], ["a5", "F", 75, 135], ["a6", "F", 60, 90]],
+      [["a1", "a2", "b1", wedge], ["a1", "a3", "b2"], ["a1", "a4", "b3"], ["a1", "a5", "b4"], ["a1", "a6", "b5"]]
     );
-    const mirrored = (molecule: MoleculeObject) => swapped({ ...molecule, atoms: molecule.atoms.map(a => ({ ...a, x: 300 - a.x })) });
-    expect(compare(around("S", "double"), mirrored(around("S", "double")))).toBe(true);
-    expect(compare(around("C", "single"), mirrored(around("C", "single")))).toBe(true);
-    expect(compare(around("C", "double"), mirrored(around("C", "double")))).toBe(false);
-  });
-
-  it("does not swap wedges at an atom whose neighbors are all on one line", () => {
-    const flat = drawn([["a1", "C", 100, 100], ["a2", "F", 60, 100], ["a3", "Cl", 140, 100], ["a4", "Br", 180, 100]],
-      [["a1", "a2", "b1", wedge], ["a1", "a3", "b2"], ["a1", "a4", "b3"]]);
-    expect(compare(flat, swapped(flat))).toBe(false);
+    for (const molecule of [two, five]) {
+      const document = engineDocumentWith(molecule);
+      expect(compare(only(document), only(rotateDocumentObjectsAroundPoint(document, ["m1"], centre, 53)))).toBe(false);
+    }
   });
 });

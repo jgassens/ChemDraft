@@ -205,17 +205,6 @@ function orientation(a: MoleculeAtom, b: MoleculeAtom, c: MoleculeAtom): number 
  * avoids loading a chemistry engine during render. Work runs only on cache misses for owned graphs.
  */
 function moleculeStereoGeometry(molecule: MoleculeObject): Array<[string, number[]]> {
-  return moleculeStereoEntries(molecule).map(({ id, signs }) => [id, signs]);
-}
-
-/** One entry of {@link moleculeStereoGeometry}: a double bond's sides, or the handedness around a wedge's atom. */
-interface StereoEntry {
-  readonly kind: "bond" | "center";
-  readonly id: string;
-  readonly signs: number[];
-}
-
-function moleculeStereoEntries(molecule: MoleculeObject): StereoEntry[] {
   const stereoBonds = molecule.bonds.filter(bond =>
     (bond.order === "double" && bond.stereo !== "either") ||
     bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed"
@@ -233,7 +222,7 @@ function moleculeStereoEntries(molecule: MoleculeObject): StereoEntry[] {
     }
   }
 
-  const signature: StereoEntry[] = [];
+  const signature: Array<[string, number[]]> = [];
   const centers = new Set<string>();
   for (const bond of stereoBonds) {
     const from = atoms.get(bond.fromAtomId);
@@ -247,7 +236,7 @@ function moleculeStereoEntries(molecule: MoleculeObject): StereoEntry[] {
         const sides = [...left, ...right].map(atom => orientation(from, to, atom));
         // Relative sides encode E/Z; reversing every side together preserves the signature.
         const reference = sides.find(side => side !== 0) ?? 1;
-        signature.push({ kind: "bond", id: bond.id, signs: sides.map(side => side * reference) });
+        signature.push([bond.id, sides.map(side => side * reference)]);
       }
     }
 
@@ -268,7 +257,7 @@ function moleculeStereoEntries(molecule: MoleculeObject): StereoEntry[] {
           }
         }
       }
-      signature.push({ kind: "center", id: from.id, signs });
+      signature.push([from.id, signs]);
     }
   }
   return signature;
@@ -292,31 +281,17 @@ function moleculeGraphKey(molecule: MoleculeObject): string {
 
 /**
  * Whether two molecule objects draw the same chemistry, so that a spectrum predicted from one is the
- * other's too. Moving, turning and restyling keep it; so does mirroring a drawing that has no stereo
- * of its own, or that is mirrored with every wedge and hash swapped. It reads what the fingerprint's
- * graph key reads, less what only changes the picture, and says "not the same" when in doubt: a
- * refusal costs a click, a wrong acceptance costs a wrong spectrum. The fingerprint is unaffected.
+ * other's too. Moving, turning and restyling keep it; so does mirroring a drawing without wedges or
+ * hashes. It reads the graph the fingerprint's key reads, less what only changes the picture, and not
+ * the stored record, which describes that graph. It says "not the same" when in doubt: a refusal
+ * costs a click, a wrong acceptance costs a wrong spectrum. The fingerprint is unaffected.
  */
 export function sameChemistry(a: MoleculeObject, b: MoleculeObject): boolean {
   if (a === b) return true;
   // Without a drawn graph there is only the stored text, which the fingerprint compares already.
   if (!a.atoms?.length || !b.atoms?.length) return false;
-  return chemistryKey(a) === chemistryKey(b) && sameStoredChemistry(a, b) && sameStereo(a, b);
+  return chemistryKey(a) === chemistryKey(b) && sameStereo(a, b);
 }
-
-/**
- * The stored record also holds what no plugin is handed and a flip or restyle rewrites: the R and S
- * labels and warnings (judged here from the drawing) and masses (which follow from the formula). A
- * molecule without a record states nothing to differ from; a restyle gives it one.
- */
-function sameStoredChemistry(a: MoleculeObject, b: MoleculeObject): boolean {
-  if (!a.chemistry || !b.chemistry) return true;
-  const stated = ({ formula, atomCount, bondCount, totalCharge, radicalCount, isotopeLabels }: NonNullable<MoleculeObject["chemistry"]>) =>
-    JSON.stringify([formula, atomCount, bondCount, totalCharge, radicalCount, isotopeLabels]);
-  return stated(a.chemistry) === stated(b.chemistry);
-}
-
-const isWedgeOrHash = (bond: MoleculeBond) => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed";
 
 /** JSON with every object's keys sorted, so an edit that only rebuilds a record compares equal. */
 function sortedJson(value: unknown): string {
@@ -325,7 +300,7 @@ function sortedJson(value: unknown): string {
     : entry);
 }
 
-/** The graph and its records without positions and looks. Which of wedge or hash is left to {@link sameStereo}. */
+/** The graph and its records without positions and looks. */
 function chemistryKey(molecule: MoleculeObject): string {
   const bondsByAtom = new Map(molecule.atoms.map(atom => [atom.id, [] as MoleculeBond[]]));
   for (const bond of molecule.bonds) {
@@ -347,8 +322,7 @@ function chemistryKey(molecule: MoleculeObject): string {
       const {
         doubleBondSide: _side, doubleBondSideSource: _sideSource, depthWeight: _depth, dativeArrow: _arrow, bondStyle, ...rest
       } = display ?? {};
-      const style = bondStyle === "bold" || bondStyle === "dashed-second-line" || bondStyle === "dashed-single" ? undefined
-        : bondStyle === "wedge" || bondStyle === "hashed" ? "wedge or hash" : bondStyle;
+      const style = bondStyle === "bold" || bondStyle === "dashed-second-line" || bondStyle === "dashed-single" ? undefined : bondStyle;
       return { ...bond, display: { ...rest, bondStyle: style } };
     }),
     superatoms: molecule.superatoms,
@@ -356,100 +330,20 @@ function chemistryKey(molecule: MoleculeObject): string {
   });
 }
 
-/** Both molecules have the same {@link chemistryKey}: the same atoms and bonds in the same order. */
+/**
+ * Both molecules have the same {@link chemistryKey}, wedges and hashes included. Their stereo entries
+ * must be equal too: a mirror image keeps a double bond's and changes a wedged atom's. A wedge or
+ * hash at an atom with fewer than three or more than four neighbors has no entry to compare, so a
+ * changed object with one is never taken.
+ */
 function sameStereo(a: MoleculeObject, b: MoleculeObject): boolean {
-  const before = moleculeStereoEntries(a);
-  const after = moleculeStereoEntries(b);
-  if (before.length !== after.length) return false;
-  const judged = new Set<string>();
-  // Set where the local signs cannot prove the stereo, so that only a drawing that was not mirrored is taken.
-  let needsSameHand = hasStereogenicCumulene(a);
-  for (const [index, entry] of before.entries()) {
-    const other = after[index]!;
-    if (entry.kind !== other.kind || entry.id !== other.id || entry.signs.length !== other.signs.length) return false;
-    const signsEqual = entry.signs.every((sign, i) => sign === other.signs[i]);
-    if (entry.kind === "bond") {
-      // E and Z are relative sides, which a mirror image keeps.
-      if (!signsEqual) return false;
-      continue;
-    }
-    const wedges = a.bonds.flatMap((bond, i) => (bond.fromAtomId === entry.id && isWedgeOrHash(bond) ? [i] : []));
-    for (const i of wedges) judged.add(a.bonds[i]!.id);
-    const sameStyle = (i: number) => a.bonds[i]!.display!.bondStyle === b.bonds[i]!.display!.bondStyle;
-    if (signsEqual && wedges.every(sameStyle)) continue;
-    // A mirror image with every wedge and hash at this atom swapped is the same arrangement in space.
-    const mirrored = isTetrahedral(a, entry.id) && entry.signs.some(sign => sign !== 0) &&
-      entry.signs.every((sign, i) => sign === -other.signs[i]!) && !wedges.some(sameStyle);
-    if (!mirrored) return false;
-  }
-  // A wedge that no entry covers (its atom has fewer than three neighbors, or more than four).
-  for (const [i, bond] of a.bonds.entries()) {
-    if (!isWedgeOrHash(bond) || judged.has(bond.id)) continue;
-    if (bond.display!.bondStyle !== b.bonds[i]!.display?.bondStyle) return false;
-    needsSameHand = true;
-  }
-  return !needsSameHand || isUnmirrored(a.atoms, b.atoms);
-}
-
-/**
- * Whether swapping wedges under a mirror describes the same atom: not for a flat (aromatic or double
- * bonded) one, where a wedge can describe the twist of a larger system. S, P, Se and As stay
- * tetrahedral with double bonds.
- */
-function isTetrahedral(molecule: MoleculeObject, atomId: string): boolean {
-  const element = molecule.atoms.find(atom => atom.id === atomId)?.element;
-  const doubleAllowed = element === "S" || element === "P" || element === "Se" || element === "As";
-  return chemicalBonds(molecule.bonds).every(bond => (bond.fromAtomId !== atomId && bond.toAtomId !== atomId) ||
-    (bond.order !== "aromatic" && bond.order !== "unknown" && (bond.order !== "double" || doubleAllowed)));
-}
-
-/**
- * Cumulated double bonds with something on both ends (an allene, a butatriene). Their stereo lies
- * between the two ends, which the per-bond and per-atom signs do not compare.
- */
-function hasStereogenicCumulene(molecule: MoleculeObject): boolean {
-  const bonds = chemicalBonds(molecule.bonds);
-  const doubles = new Map<string, string[]>();
-  for (const { order, fromAtomId, toAtomId } of bonds) {
-    if (order !== "double") continue;
-    doubles.set(fromAtomId, [...doubles.get(fromAtomId) ?? [], toAtomId]);
-    doubles.set(toAtomId, [...doubles.get(toAtomId) ?? [], fromAtomId]);
-  }
-  const substituted = new Set(bonds.filter(bond => bond.order !== "double").flatMap(bond => [bond.fromAtomId, bond.toAtomId]));
-  const seen = new Set<string>();
-  for (const start of doubles.keys()) {
-    if (seen.has(start)) continue;
-    const chain = [start];
-    seen.add(start);
-    for (let i = 0; i < chain.length; i++) {
-      for (const next of doubles.get(chain[i]!)!) {
-        if (!seen.has(next)) { seen.add(next); chain.push(next); }
-      }
-    }
-    if (chain.length > 2 && chain.filter(id => doubles.get(id)!.length === 1 && substituted.has(id)).length > 1) return true;
-  }
-  return false;
-}
-
-/** Whether `after` is `before` moved, turned or evenly scaled, never mirrored or reshaped. Same atoms, same order. */
-function isUnmirrored(before: readonly MoleculeAtom[], after: readonly MoleculeAtom[]): boolean {
-  const centroid = (atoms: readonly MoleculeAtom[]) => ({
-    x: atoms.reduce((sum, atom) => sum + atom.x, 0) / atoms.length,
-    y: atoms.reduce((sum, atom) => sum + atom.y, 0) / atoms.length
+  const bonds = chemicalBonds(a.bonds);
+  const uncovered = a.bonds.some(({ display, fromAtomId }) => {
+    if (display?.bondStyle !== "wedge" && display?.bondStyle !== "hashed") return false;
+    const neighbors = bonds.filter(bond => bond.fromAtomId === fromAtomId || bond.toAtomId === fromAtomId).length;
+    return neighbors < 3 || neighbors > 4;
   });
-  const from = centroid(before);
-  const to = centroid(after);
-  const pairs = before.map((atom, i) => ({
-    ax: atom.x - from.x, ay: atom.y - from.y, bx: after[i]!.x - to.x, by: after[i]!.y - to.y
-  }));
-  const size = pairs.reduce((sum, p) => sum + p.ax * p.ax + p.ay * p.ay, 0);
-  if (size === 0) return false;
-  // The best turn and scale (cos, sin) taking one drawing onto the other.
-  const cos = pairs.reduce((sum, p) => sum + p.ax * p.bx + p.ay * p.by, 0) / size;
-  const sin = pairs.reduce((sum, p) => sum + p.ax * p.by - p.ay * p.bx, 0) / size;
-  const tolerance = 1e-6 * Math.sqrt(size / pairs.length);
-  return (cos !== 0 || sin !== 0) && pairs.every(p =>
-    Math.hypot(p.bx - (cos * p.ax - sin * p.ay), p.by - (sin * p.ax + cos * p.ay)) <= tolerance);
+  return !uncovered && JSON.stringify(moleculeStereoGeometry(a)) === JSON.stringify(moleculeStereoGeometry(b));
 }
 
 // Engine documents own immutable objects: applyPatches shares untouched molecules and replaces
