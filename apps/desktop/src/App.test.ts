@@ -2803,10 +2803,11 @@ describe("ChemDraft desktop shell", () => {
 
   it("perceives stereo through the perception spelling, so an abbreviation never reads as a carbon", () => {
     // Both MainWindow perception sites (the flatten reference and the pre-spin center scan) must
-    // use the same molfile flatten's read-back uses; the plain export writer turns "Ph" into "*",
-    // which OpenChemLib reads as carbon. Covered functionally in ocl-adapter; this guards the wiring.
-    // Both sites also collect the spelling's warnings (a guessed tautomer, say) instead of dropping them.
-    expect(mainWindowSource).toContain("stereoPerceptionMolfile(flattenTarget, warnings)");
+    // use the same molfile spelling as flatten's read-back; the pre-spin scan reads the drawing
+    // from before the tilt. The plain export writer turns "Ph" into "*", which OpenChemLib reads
+    // as carbon. Covered functionally in ocl-adapter; this guards the wiring. Both sites also collect
+    // the spelling's warnings (a guessed tautomer, say) instead of dropping them.
+    expect(mainWindowSource).toContain("stereoPerceptionMolfile(meant, warnings)");
     expect(mainWindowSource).toContain("stereoPerceptionMolfile(molecule, warnings)");
   });
 

@@ -138,10 +138,9 @@ describe("the (!) after a tilt", () => {
     expect(badges()).toHaveLength(1);
     await type("30");
     await keep();
-    await sleep(800);
+    await eventually(() => expect(status()).toBe("Rotation applied"));
     expect(isTilted(molecule())).toBe(true);
     expect(badges()).toHaveLength(0);
-    expect(status()).toBe("Rotation applied");
   }, 40_000);
 
   it("a drag of the tilt handle shows nothing until the release", async () => {
@@ -332,10 +331,9 @@ describe("the readers", () => {
     await mount(selected(drawing("no stereo")));
     await type("90");
     await keep();
-    await sleep(700);
+    await eventually(() => expect(status()).toBe("Rotation applied"));
     expect(isTilted(molecule())).toBe(true);
     expect(badges()).toHaveLength(0);
-    expect(status()).toBe("Rotation applied");
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount(drawing("wedge"));
@@ -353,8 +351,7 @@ describe("the readers", () => {
     expect(status()).toBe("Rotation applied. The picture now reads differently at 1 place; click a (!).");
     await type("20");
     await keep();
-    await sleep(400);
-    expect(status()).toBe("Rotation applied. Checking how the picture reads…");
+    await eventually(() => expect(status()).toBe("Rotation applied. Checking how the picture reads…"));
     expect(badges()).toHaveLength(0);
     answer.resolve();
     await eventually(() => expect(status()).toBe("Rotation applied"));
@@ -362,15 +359,20 @@ describe("the readers", () => {
   }, 40_000);
 
   it("500 atoms: the tilt is committed and its first marks shown while RDKit never answers", async () => {
-    inspect.mockImplementation(() => new Promise(() => {}));
+    let everyInspectSawCommittedTilt = true;
+    inspect.mockImplementation(() => {
+      everyInspectSawCommittedTilt &&= isTilted(molecule()) && container.querySelector("main")!.dataset.canUndo === "true";
+      return new Promise(() => {});
+    });
     await mount(selected(wedgeOnChain()));
     await type("120");
     await keep();
     expect(isTilted(molecule())).toBe(true);
-    expect(status()).toBe("Rotation applied");
+    expect(status()).toMatch(/^Rotation applied(?:\. The picture now reads differently at 1 place; click a \(!\)\.)?$/);
     expect(container.querySelector("main")!.dataset.canUndo).toBe("true");
-    expect(inspect).not.toHaveBeenCalled();
     await marked(1);
+    // RDKit may start before this await on a slow host; whenever it starts, the commit and Undo are already visible.
+    expect(everyInspectSawCommittedTilt).toBe(true);
   }, 40_000);
 
   it("RDKit fails: the first reader's marks stay, and the status line says at every tilt that one reader was used", async () => {
