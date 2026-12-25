@@ -15,7 +15,8 @@ import {
   type ReactionObject,
   type TextObject,
   textStyleToObjectStyle,
-  warningsBesideDisplayOnlyBondStyles
+  warningsBesideDisplayOnlyBondStyles,
+  withoutDeletedPartRecords
 } from "@chemdraft/chem-core";
 import { electronMarkInkBounds, moleculeInkBounds, nativeBondOrderResolution, reactionArrowInkBounds, reactionSchemeDrawingMetrics, representativeMoleculeBondLength,
   type FigureStyle } from "@chemdraft/layout-engine";
@@ -141,15 +142,15 @@ export async function layoutReactionSchemeAsync(options: ReactionSchemeLayoutOpt
  * selectable behind them. Chemistry consumers expand these through the shared label grammar. */
 function condenseSchemeLabels(molecule: MoleculeObject): MoleculeObject {
   const rebuild = (atoms: MoleculeObject["atoms"], bonds: MoleculeObject["bonds"]): MoleculeObject => {
-    const condensed = { ...molecule, atoms, bonds };
+    const condensed = withoutDeletedPartRecords({ ...molecule, atoms, bonds });
     const written = moleculeToMolfileV2000(condensed, {
       fromDocFrame: true, kekuleBondOrders: nativeBondOrderResolution(atoms, bonds).kekuleOrders
     });
     const contents = written.contents, warnings = warningsBesideDisplayOnlyBondStyles(written.warnings, bonds);
     return { ...condensed, structureFormat: "molfile-v2000", structure: contents,
       chemistry: nativeSingleBondGraphMetadata(atoms, bonds),
-      ...(warnings.length ? { compatibility: { ...molecule.compatibility,
-        unknown: molecule.compatibility?.unknown ?? {},
+      ...(warnings.length ? { compatibility: { ...condensed.compatibility,
+        unknown: condensed.compatibility?.unknown ?? {},
         warnings: [...(molecule.compatibility?.warnings ?? []),
           ...warnings.map(message => ({ code: "molfile.stored_structure_lossy", message }))] } } : {}) };
   };

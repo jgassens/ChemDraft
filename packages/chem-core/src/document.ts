@@ -8,6 +8,7 @@ import {
   type DocumentObject
 } from "./schemas";
 import { documentToFileForm } from "./bondFileForm";
+import { withoutDeletedPartRecords } from "./deletedPartRecords";
 import { engineDocuments } from "./engineDocuments";
 import { normalizeBracketPairs, retainBracketIdentity } from "./brackets";
 import { parseWithoutIdentityTransfers, retainObjectIdentity } from "./objectIdentity";
@@ -159,7 +160,12 @@ export function readSerializedDocument(serialized: string): NativeDocumentReadRe
 
 /** Read an already-decoded native file. parseDocument remains the strict in-memory validator. */
 export function readDocument(candidate: unknown): NativeDocumentReadResult {
-  return readNativeDocument(candidate, migrateDocument);
+  const read = readNativeDocument(candidate, migrateDocument);
+  // An older version left file records of deleted atoms in its documents: they go before the first edit.
+  for (const page of read.document.pages) {
+    page.objects = page.objects.map(object => object.type === "molecule" ? withoutDeletedPartRecords(object) : object);
+  }
+  return read;
 }
 
 export function migrateDocument(candidate: unknown): ChemDraftDocument {
