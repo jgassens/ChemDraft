@@ -929,7 +929,8 @@ textarea:focus-visible,
   top: var(--palette-y);
   left: var(--palette-x);
   display: grid;
-  width: var(--palette-width, 96px);
+  width: max-content;
+  max-width: calc(100vw - var(--palette-x) - 8px);
   max-height: calc(100vh - var(--palette-y) - 8px);
   border: 1px solid var(--cd-border);
   background: var(--cd-bg-panel);
@@ -944,17 +945,12 @@ textarea:focus-visible,
   cursor: grabbing;
 }
 
+.web-floating-palette > .tool-palette {
+  min-width: 0;
+}
+
 .web-floating-palette .tool-palette.floating {
   max-height: calc(100vh - var(--palette-y) - 38px);
-}
-
-.web-floating-palette[data-toolset-id="core.main"] {
-  max-width: calc(100vw - var(--palette-x) - 8px);
-}
-
-.web-floating-palette:has(> .ring-inspector-palette) {
-  /* Rings hides the command grid, so the widget determines the browser frame width. */
-  width: max-content;
 }
 
 .document-viewport {
