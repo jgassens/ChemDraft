@@ -7820,6 +7820,10 @@ export function applyMoleculeBaseStylePatch(
 ): ChemDraftDocument {
   const targetIds = new Set(moleculeObjectIds);
   const patchEntries = Object.entries(patch).filter(([, value]) => value !== undefined);
+  // Distinguish an explicitly selected white background from the legacy white default.
+  if (patch.atomLabelBackgroundColor !== undefined) {
+    patchEntries.push(["atomLabelBackgroundExplicit", true]);
+  }
   if (targetIds.size === 0 || patchEntries.length === 0) {
     return document;
   }

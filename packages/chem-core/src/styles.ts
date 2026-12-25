@@ -37,6 +37,7 @@ export interface NativeDrawingStyle {
   atomLabelFontStyle: NativeTextFontStyle;
   atomLabelColor: string;
   atomLabelBackgroundColor: string;
+  atomLabelBackgroundExplicit?: boolean;
   atomLabelPaddingPx: number;
   atomLabelBondClearancePx: number;
   atomLabelAlignment: NativeAtomLabelAlignment;
@@ -349,6 +350,7 @@ export function nativeDrawingStyleFromObjectStyle(style: Record<string, unknown>
     atomLabelFontStyle: fontStyleValue(style.atomLabelFontStyle, fallback.atomLabelFontStyle),
     atomLabelColor: stringValue(style.atomLabelColor, fallback.atomLabelColor),
     atomLabelBackgroundColor: stringValue(style.atomLabelBackgroundColor, fallback.atomLabelBackgroundColor),
+    ...(typeof style.atomLabelBackgroundExplicit === "boolean" ? { atomLabelBackgroundExplicit: style.atomLabelBackgroundExplicit } : {}),
     atomLabelPaddingPx: nonnegativeNumber(style.atomLabelPaddingPx, fallback.atomLabelPaddingPx),
     atomLabelBondClearancePx: nonnegativeNumber(
       style.atomLabelBondClearancePx,
