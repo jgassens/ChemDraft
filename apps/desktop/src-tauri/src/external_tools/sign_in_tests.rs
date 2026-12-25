@@ -1198,5 +1198,9 @@ fn codex_sign_in_is_refused_through_a_link_to_the_parent_before_that_folder_exis
         )
         .unwrap_err();
         assert_eq!(error, codex_auth::OWN_CODEX_HOME, "{in_terminal}");
+        assert_eq!(
+            error,
+            "Codex's folder (CODEX_HOME, or .codex in your home folder) is ChemDraft's own copy. Point it at yours, then try again."
+        );
     }
 }
