@@ -168,6 +168,122 @@ describe("ExternalToolsController", () => {
     expect(e.runCancel).toHaveBeenCalledWith("late");
     await expect(controller.poll(plugin, { runId: "late", cursor: 0 })).rejects.toThrow("notOwner");
   });
+  /** Two commands, each with its own signal, waiting on one question. */
+  function twoWaiting() {
+    const e = engine(); const answer = deferred<"granted">();
+    const consent = vi.fn<ExternalToolsPresenter["consent"]>(() => answer.promise);
+    const controller = new ExternalToolsController(e, { consent, install: vi.fn() });
+    const commands = [new AbortController(), new AbortController()] as const;
+    const runs = commands.map(command => controller.run(plugin, request, command.signal));
+    const asked = () => vi.waitFor(() => { expect(consent).toHaveBeenCalledOnce(); expect(e.status).toHaveBeenCalledTimes(2); });
+    return { e, answer, consent, controller, commands, runs, asked, dialog: () => consent.mock.calls[0]![2] };
+  }
+  it("withdraws the question of a stopped command, saving and starting nothing even if Allow still arrives", async () => {
+    const e = engine(); const answer = deferred<"granted">();
+    const consent = vi.fn<ExternalToolsPresenter["consent"]>(() => answer.promise);
+    const controller = new ExternalToolsController(e, { consent, install: vi.fn() });
+    const command = new AbortController();
+    const refused = expect(controller.run(plugin, request, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(consent).toHaveBeenCalled());
+    command.abort();
+    expect(consent.mock.calls[0]![2].aborted).toBe(true);
+    await refused;
+    answer.resolve("granted");
+    await new Promise(resolve => setTimeout(resolve));
+    expect(e.consentSet).not.toHaveBeenCalled();
+    expect(e.runStart).not.toHaveBeenCalled();
+    // The next request asks again.
+    await expect(controller.run(plugin, request)).resolves.toMatchObject({ runId: "run" });
+    expect(consent).toHaveBeenCalledTimes(2);
+  });
+  it("asks nothing for a command that stopped before the question", async () => {
+    const e = engine(); const consent = vi.fn(async () => "granted" as const);
+    const controller = new ExternalToolsController(e, { consent, install: vi.fn() });
+    const command = new AbortController(); command.abort();
+    await expect(controller.run(plugin, request, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    expect(consent).not.toHaveBeenCalled();
+    expect(e.runStart).not.toHaveBeenCalled();
+  });
+  it.each([0, 1])("keeps a shared question open when only command %i of two stops", async stopped => {
+    const h = twoWaiting(); const other = 1 - stopped;
+    const refused = expect(h.runs[stopped]).rejects.toMatchObject({ code: "cancelled" });
+    await h.asked();
+    h.commands[stopped]!.abort();
+    await refused;
+    expect(h.dialog().aborted).toBe(false);
+    h.answer.resolve("granted");
+    await expect(h.runs[other]).resolves.toMatchObject({ runId: "run" });
+    expect(h.consent).toHaveBeenCalledOnce();
+    expect(h.e.consentSet).toHaveBeenCalledOnce();
+    expect(h.e.runStart).toHaveBeenCalledOnce();
+  });
+  it.each([[0, 1], [1, 0]])("withdraws a shared question once command %i and then %i have stopped", async (first, last) => {
+    const h = twoWaiting();
+    const refused = h.runs.map(run => expect(run).rejects.toMatchObject({ code: "cancelled" }));
+    await h.asked();
+    h.commands[first]!.abort();
+    expect(h.dialog().aborted).toBe(false);
+    h.commands[last]!.abort();
+    await Promise.all(refused);
+    expect(h.dialog().aborted).toBe(true);
+    expect(h.e.consentSet).not.toHaveBeenCalled();
+    expect(h.e.runStart).not.toHaveBeenCalled();
+  });
+  it("closes a shared question on unload after the command that opened it has stopped", async () => {
+    const h = twoWaiting();
+    const refused = [expect(h.runs[0]).rejects.toMatchObject({ code: "cancelled" }), expect(h.runs[1]).rejects.toThrow("plugin was unloaded")];
+    await h.asked();
+    h.commands[0].abort();
+    await refused[0];
+    h.controller.cancelAllForPlugin(plugin.id);
+    expect(h.dialog().aborted).toBe(true);
+    h.answer.resolve("granted");
+    await refused[1];
+    expect(h.e.consentSet).not.toHaveBeenCalled();
+  });
+  it("keeps an answer already given when the command stops before the start, and starts nothing", async () => {
+    const e = engine(); const saving = deferred<void>();
+    vi.mocked(e.consentSet).mockReturnValue(saving.promise);
+    const consent = vi.fn(async () => "granted" as const);
+    const controller = new ExternalToolsController(e, { consent, install: vi.fn() });
+    const command = new AbortController();
+    const refused = expect(controller.run(plugin, request, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(e.consentSet).toHaveBeenCalled());
+    command.abort();
+    await refused;
+    saving.resolve();
+    await new Promise(resolve => setTimeout(resolve));
+    await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ consented: true });
+    expect(e.runStart).not.toHaveBeenCalled();
+  });
+  it("cancels a process whose command stopped while it was starting", async () => {
+    const e = engine(); vi.mocked(e.status).mockResolvedValue(status(true));
+    const starting = deferred<Awaited<ReturnType<ExternalToolsEngine["runStart"]>>>();
+    vi.mocked(e.runStart).mockReturnValue(starting.promise);
+    const controller = new ExternalToolsController(e);
+    const command = new AbortController();
+    const refused = expect(controller.run(plugin, request, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(e.runStart).toHaveBeenCalled());
+    command.abort();
+    starting.resolve({ runId: "late", pid: 1, cwd: "/tmp", startedAt: "now" });
+    await refused;
+    expect(e.runCancel).toHaveBeenCalledWith("late");
+    await expect(controller.poll(plugin, { runId: "late", cursor: 0 })).rejects.toThrow("notOwner");
+  });
+  it("withdraws the question an install asks when its command ends", async () => {
+    const e = engine(); const answer = deferred<"granted">();
+    const consent = vi.fn<ExternalToolsPresenter["consent"]>(() => answer.promise);
+    const install = vi.fn();
+    const controller = new ExternalToolsController(e, { consent, install });
+    const command = new AbortController();
+    const refused = expect(controller.install(plugin, { tool: "claude" }, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(consent).toHaveBeenCalled());
+    command.abort();
+    expect(consent.mock.calls[0]![2].aborted).toBe(true);
+    await refused;
+    expect(e.consentSet).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  });
   it("does not continue after unloading during consent persistence", async () => {
     const e = engine(); const pending = deferred<void>();
     vi.mocked(e.consentSet).mockReturnValue(pending.promise);

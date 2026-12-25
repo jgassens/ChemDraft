@@ -15,7 +15,7 @@ static AUTH_LOCK: Mutex<()> = Mutex::new(());
 const BLOCKED: &str = "auth-reconcile-blocked";
 const CONFLICT_PREFIX: &str = "auth.json.chemdraft-conflict-";
 pub(super) const OWN_CODEX_HOME: &str =
-    "CODEX_HOME points at ChemDraft's own Codex folder. Point it at yours, or remove it, then try again.";
+    "Codex's folder (CODEX_HOME, or .codex in your home folder) is ChemDraft's own copy. Point it at yours, then try again.";
 
 /// Whether `home` is ChemDraft's own Codex home under `base`, by any name: as given, made absolute
 /// against ChemDraft's working directory, or resolved through links.

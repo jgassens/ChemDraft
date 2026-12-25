@@ -45,6 +45,18 @@ describe("toolInstallSnapshot", () => {
     expect(snapshot.disclosure).toContain(`Your prompt and the open page, including any unpublished structures, leave this computer and go to ${publisher}`);
     expect(snapshot.disclosure).toContain("The vendor program uses your own account; Clear conversation removes ChemDraft's local conversation files.");
   });
+  it("parts the disclosure into paragraphs along its sentences, within the dialog's limit", () => {
+    for (const [tool, publisher] of [["claude", "Anthropic"], ["codex", "OpenAI"]] as const) {
+      const plain = toolInstallSnapshot({ ...base, tool, publisher }, { id: "plugin", name: "Plugin" }, { status: "consent" });
+      const update = toolInstallSnapshot({ ...base, tool, publisher, state: "broken", source: "managed" }, { id: "plugin", name: "Plugin" }, { status: "consent" });
+      for (const [snapshot, count] of [[plain, 2], [update, 3]] as const) {
+        const paragraphs = snapshot.disclosure.split("\n\n");
+        expect(paragraphs).toHaveLength(count);
+        for (const paragraph of paragraphs) expect(paragraph).toMatch(/^[A-Z].*\.$/);
+        expect(validToolInstallSnapshot(snapshot)).toBe(true);
+      }
+    }
+  });
   it("says that added images and documents are sent too", () => {
     const status = { ...base, tool: "claude" as const, publisher: "Anthropic", state: "installed" as const };
     expect(toolInstallSnapshot(status, { id: "plugin", name: "Plugin" }, { status: "consent" }).disclosure).toContain("Images and documents you add to a request are sent with it.");

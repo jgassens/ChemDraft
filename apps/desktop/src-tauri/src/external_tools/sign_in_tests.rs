@@ -1122,7 +1122,7 @@ fn a_withdrawal_that_arrives_before_its_start_still_stops_it_in_the_browser_and_
 
 #[test]
 fn codex_sign_in_is_refused_when_codex_home_is_chemdrafts_own_folder_by_any_name() {
-    // Refused before the status check, so no process is started.
+    // No program is installed, so no process is started.
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
     let own = temp.0.join("codex-home");
@@ -1161,4 +1161,42 @@ fn codex_sign_in_is_refused_when_codex_home_is_chemdrafts_own_folder_by_any_name
     let parent = test_support::fake_parent(&temp.0);
     let home = env::real_codex_home(ProbePlatform::current(), &parent).unwrap();
     assert!(!codex_auth::is_own_codex_home(&temp.0, &home));
+}
+
+#[test]
+fn codex_sign_in_is_refused_through_a_link_to_the_parent_before_that_folder_exists() {
+    for in_terminal in [false, true] {
+        let temp = TempDir::new();
+        let state = ExternalToolsState::for_tests();
+        let base = temp.0.join("tools");
+        private_dir(&base).unwrap();
+        let link = temp.0.join("linked-tools");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&base, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&base)
+            .status()
+            .unwrap()
+            .success());
+        let mut parent = test_support::fake_parent(&temp.0);
+        let home = link.join("codex-home");
+        parent.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+        // First use: only the status check inside the sign-in creates the folder.
+        assert!(!base.join("codex-home").exists());
+        let error = sign_in_start_impl(
+            &base,
+            &state,
+            ToolId::Codex,
+            PLUGIN,
+            (in_terminal, SignInAccount::Subscription, None),
+            &parent,
+            never_verified(),
+            |_| panic!("a terminal opened"),
+        )
+        .unwrap_err();
+        assert_eq!(error, codex_auth::OWN_CODEX_HOME, "{in_terminal}");
+    }
 }

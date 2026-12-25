@@ -1170,8 +1170,10 @@ export interface PluginHostExternalTools {
   signInPoll(plugin: { id: string; name: string }, request: PluginExternalToolSignInPollRequest): PluginExternalToolSignInState | Promise<PluginExternalToolSignInState>;
   signInCancel(plugin: { id: string; name: string }, request: PluginExternalToolSignInCancelRequest): void | Promise<void>;
   /** `attachmentIds`, when present, were given to this plugin in the command now running. The embedder
-   * replaces them with the files it holds, and never hands the plugin a file's contents. */
-  run(plugin: { id: string; name: string }, request: PluginExternalToolRunRequest): PluginExternalToolRunHandle | Promise<PluginExternalToolRunHandle>;
+   * replaces them with the files it holds, and never hands the plugin a file's contents.
+   * `signal` aborts when the calling command ends or is stopped, and applies until the program has started:
+   * the embedder closes what it is asking the user, saves no answer not yet given, and starts nothing. */
+  run(plugin: { id: string; name: string }, request: PluginExternalToolRunRequest, signal?: AbortSignal): PluginExternalToolRunHandle | Promise<PluginExternalToolRunHandle>;
   poll(plugin: { id: string; name: string }, request: PluginExternalToolPollRequest): PluginExternalToolRunPoll | Promise<PluginExternalToolRunPoll>;
   cancel(plugin: { id: string; name: string }, request: PluginExternalToolCancelRequest): void | Promise<void>;
   clearConversation(plugin: { id: string; name: string }, request: PluginExternalToolClearConversationRequest): void | Promise<void>;
@@ -1517,7 +1519,7 @@ export class PluginHost {
   private readonly openImageRequests = new Map<symbol, Set<AbortController>>();
   private readonly providedImagesByInvocation = new Map<symbol, PluginProvidedImage[]>();
   private readonly openRecognitionRequests = new Map<symbol, Set<AbortController>>();
-  private readonly openExternalToolInstalls = new Map<symbol, Set<AbortController>>();
+  private readonly openExternalToolRequests = new Map<symbol, Set<AbortController>>();
   /** Real recognition insertions withheld from plugins without `document.read`, per invocation, keyed
    *  by the opaque `ref` the plugin was handed instead (see `HostHeldRecognitionPatchOp`). */
   private readonly heldRecognitionPatches = new Map<symbol, Map<string, NormalizedProposedDocumentPatch>>();
@@ -3748,15 +3750,22 @@ export class PluginHost {
         `Plugin "${pluginId}" may call tools.install only while one of its own commands is executing.`
       );
     }
+    return PluginExternalToolStatusSchema.parse(await this.whileCommandRuns(invocationToken,
+      signal => this.externalTools!.install(plugin, parsed, signal)));
+  }
+
+  /** Calls `call` with a signal that aborts when the command ends or is stopped, or at once if it already has. */
+  private async whileCommandRuns<T>(invocationToken: symbol, call: (signal: AbortSignal) => T | Promise<T>): Promise<T> {
     const abortController = new AbortController();
-    const requests = this.openExternalToolInstalls.get(invocationToken) ?? new Set<AbortController>();
+    if (!this.#activeCommandInvocations.has(invocationToken)) abortController.abort();
+    const requests = this.openExternalToolRequests.get(invocationToken) ?? new Set<AbortController>();
     requests.add(abortController);
-    this.openExternalToolInstalls.set(invocationToken, requests);
+    this.openExternalToolRequests.set(invocationToken, requests);
     try {
-      return PluginExternalToolStatusSchema.parse(await this.externalTools!.install(plugin, parsed, abortController.signal));
+      return await call(abortController.signal);
     } finally {
       requests.delete(abortController);
-      if (requests.size === 0) this.openExternalToolInstalls.delete(invocationToken);
+      if (requests.size === 0) this.openExternalToolRequests.delete(invocationToken);
     }
   }
 
@@ -3799,7 +3808,10 @@ export class PluginHost {
       }
     }
     const tools = this.externalTools!;
-    const run = PluginExternalToolRunHandleSchema.parse(await tools.run(plugin, parsed));
+    // The command's end matters only until the program has started: it closes a permission dialog still open.
+    const run = PluginExternalToolRunHandleSchema.parse(await (invocationToken
+      ? this.whileCommandRuns(invocationToken, abort => tools.run(plugin, parsed, abort))
+      : tools.run(plugin, parsed)));
     if (signal) {
       const cancel = async () => {
         try { await tools.cancel(plugin, { runId: run.runId }); } catch { /* The run may already have ended. */ }
@@ -4224,10 +4236,10 @@ export class PluginHost {
       controller.abort();
     }
     this.openRecognitionRequests.delete(invocationToken);
-    for (const controller of this.openExternalToolInstalls.get(invocationToken) ?? []) {
+    for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) {
       controller.abort();
     }
-    this.openExternalToolInstalls.delete(invocationToken);
+    this.openExternalToolRequests.delete(invocationToken);
     if (pluginId && this.openTextPrompts.get(pluginId)?.invocationToken === invocationToken) {
       this.cancelOpenTextPrompt(pluginId);
     }
@@ -4254,10 +4266,10 @@ export class PluginHost {
         controller.abort();
       }
       this.openRecognitionRequests.delete(invocationToken);
-      for (const controller of this.openExternalToolInstalls.get(invocationToken) ?? []) {
+      for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) {
         controller.abort();
       }
-      this.openExternalToolInstalls.delete(invocationToken);
+      this.openExternalToolRequests.delete(invocationToken);
     }
   }
 
