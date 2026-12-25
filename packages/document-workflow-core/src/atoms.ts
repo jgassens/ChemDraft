@@ -31,9 +31,11 @@ import {
   nativeAtomValenceForCharge,
   nativeBondOrderResolution,
   nativeElementFromAtomLabel,
+  nativeLabelEndsReading,
   nativeLabelReadingDependsOnBondSide,
   nativeSingleHeavyElementLabelValence,
   parseCondensedLabelFormula,
+  splitAtomLabelCharge,
   type NativeAtomLabelContext,
   type NativeBondOrderResolution,
   type NativeElementSymbol
@@ -718,12 +720,30 @@ export function nativeAtomLabelContextInMolecule(
 }
 
 /**
+ * The atom with its record of which end of its label meets which bond (`labelEnds`) kept true: without an `atomId` that
+ * is no longer bonded to it, which is given out again to other atoms, and without the record once the label is no longer
+ * the group the two parts spell. Returns the same atom when nothing changed.
+ */
+function withHeldLabelEnds(atom: MoleculeAtom, atomBonds: readonly MoleculeBond[]): MoleculeAtom {
+  const { labelEnds } = atom;
+  if (labelEnds === undefined) return atom;
+  if (atom.labelLiteral !== true || !nativeLabelEndsReading(splitAtomLabelCharge(atom.element.trim()).body, labelEnds)) {
+    const { labelEnds: _dropped, ...rest } = atom;
+    return rest;
+  }
+  const bonded = (id: string) => atomBonds.some((bond) => (bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId) === id);
+  if (labelEnds.every((end) => end.atomId === undefined || bonded(end.atomId))) return atom;
+  return { ...atom, labelEnds: labelEnds.map((end) => end.atomId === undefined || bonded(end.atomId) ? end : { text: end.text }) };
+}
+
+/**
  * The molecule with every label's bond side recorded as written (`labelBondSide`). A label whose
  * reading depends on its side, with one bond, keeps its record while that bond's atom is unchanged
  * and otherwise records the side the drawing shows now; every other atom carries none. Called where
  * a label or its bonds are committed — after each label and bond edit, and on opening or importing
  * a document — and never by a layout change, so moving, rotating or flipping a drawing cannot change
- * what its labels mean (AGENTS.md §7). Returns the same molecule when nothing changed.
+ * what its labels mean (AGENTS.md §7). An in-chain group's record of its ends is kept true with it
+ * (`withHeldLabelEnds`). Returns the same molecule when nothing changed.
  */
 export function withNativeLabelBondSides<T extends { atoms: MoleculeAtom[]; bonds: MoleculeBond[] }>(molecule: T): T {
   const bondsByAtom = new Map<string, MoleculeBond[]>();
@@ -733,8 +753,10 @@ export function withNativeLabelBondSides<T extends { atoms: MoleculeAtom[]; bond
     }
   }
   let changed = false;
-  const atoms = molecule.atoms.map((atom) => {
-    const atomBonds = bondsByAtom.get(atom.id) ?? [];
+  const atoms = molecule.atoms.map((stored) => {
+    const atomBonds = bondsByAtom.get(stored.id) ?? [];
+    const atom = withHeldLabelEnds(stored, atomBonds);
+    if (atom !== stored) changed = true;
     const neighbourId = nativeLabelSingleNeighbourId(atom, atomBonds);
     const recordable = neighbourId !== undefined &&
       !nativeElementFromAtomLabel(atom.element) &&

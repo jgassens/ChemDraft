@@ -80,6 +80,18 @@ describe("reading an old drawing slides a sign off the H of its own atom", () =>
     expect(read(after)).toBe(after);
   });
 
+  it("a + on the H of a typed NH2+ slides off the letters too, and reading the result again moves nothing", () => {
+    const [keyed, sign] = oldPyrrole();
+    // The label typed with the text tool: "NH2" as stored text, its charge the sign's.
+    const molecule = { ...keyed, atoms: keyed.atoms.map(atom => atom.id === "a3" ? { ...atom, element: "NH2", labelLiteral: true } : atom) };
+    const plan = planMoleculeAtomLabels(molecule).find(candidate => candidate.atom.id === "a3")!;
+    expect([plan.label, plan.labelAnchor?.hydrogens]).toEqual(["NH2", "below"]);
+    expect(onLabel(molecule, "a3", sign)).toBe(true);
+    const after = readMovingOnly(documentOf(molecule, sign), sign);
+    expect(onLabel(molecule, "a3", objectOf(after, sign))).toBe(false);
+    expect(read(after)).toBe(after);
+  });
+
   it("a lone pair on the H slides too, and turns with its place; a + on the same N keeps clear of it", () => {
     const [molecule, sign] = oldPyrrole();
     const pair: ElectronMarkObject = { ...sign, id: "pair", markKind: "lone-pair", charge: undefined, rotation: 0 };

@@ -14,6 +14,7 @@ const xmlParserOptions: X2jOptions = {
   ignoreAttributes: false,
   attributeNamePrefix: "",
   parseAttributeValue: false,
+  parseTagValue: false,
   trimValues: false,
   // Decode references once in text and attributes, without enabling named HTML entities.
   // The custom decoder also leaves document-defined entities unexpanded.
@@ -29,9 +30,9 @@ const xmlParserOptions: X2jOptions = {
 };
 const xmlParser = new XMLParser(xmlParserOptions);
 
-/** Keeps text exactly; the default parser turns "3.00" into 3. Only for a page that is written again: file opening
- * and the visible-layer hash depend on the default parser, whose number conversion is a separate matter. */
-export const exactTextXmlParser = new XMLParser({ ...xmlParserOptions, parseTagValue: false });
+/** Frozen released behavior for visible-layer hashes only. Existing envelopes hashed number-like
+ * text after coercion, so raw-text parsing everywhere else must not make unchanged files conflict. */
+export const visibleHashXmlParser = new XMLParser({ ...xmlParserOptions, parseTagValue: true });
 
 export function parseCdxml(contents: string, parser = xmlParser, sourceFormat: "CDXML" | "CDX" = "CDXML"): OrderedXmlTree {
   const xml = stripByteOrderMark(contents);

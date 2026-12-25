@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ChemDraftDocument, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
-import { exportDocumentToCdx, exportDocumentToCdxml, openChemDraftPayload } from "./index";
+import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload } from "./index";
 import {
-  acrylamide, adjacent, alkene, amide, beyond, charged, enamide, font, hub, inside, labelFirst, lone, longAcrylamide, page, pair, phenylene, point, ringThroughLabel, withDepth, withNodeDepth, withPhenyl
+  acrylamide, adjacent, alkene, amide, beyond, charged, doubleAtEnd, doubleDeeper, doubleToGroup, enamide, font, hub, inside, labelFirst, lone, longAcrylamide, page, pair, phenylene, point, ringThroughLabel, rotatedEnds, toSulfur, withDepth, withNodeDepth, withPhenyl
 } from "./testSupport/hiddenGroupDrawings";
-import { all, fitted, hiddenText, minus, offItsBond, placeOf, rootOf, size, statedAt, treeOf, writtenGroups, type WrittenGroup } from "./testSupport/hiddenGroupPlaces";
+import { all, fitted, hiddenText, isPoint, minus, offItsBond, placeOf, rootOf, size, statedAt, treeOf, writtenGroups, type Vec, type WrittenGroup } from "./testSupport/hiddenGroupPlaces";
 import { written } from "./testSupport/hiddenGroupWritten";
 
 type Edit = (molecule: MoleculeObject) => void;
@@ -701,6 +701,242 @@ describe.each(formats)("a document of an older version, %s", format => {
       const { warnings, groups: [group] } = saveOf(withDepth(amide), older(edit), format);
       expect(group!.places).toEqual(writtenGroups(treeOf(amide))[0]!.places);
       expect(warnings).toEqual(["CONH"]);
+    }
+  });
+});
+
+/** The same drawing with its connection point 28 written before 26, the bond of each going with it or not. */
+const swapPoints = (source: string, withBonds: boolean) => source.replace(/(<n id="26"[^>]*>)(<b id="27"[^>]*>)(<n id="28"[^>]*>)(<b id="29"[^>]*>)/,
+  (_whole, first, bond, second, other) => withBonds ? second + other + first + bond : second + bond + first + other);
+const swapLists = (source: string) => source.replace('ConnectionOrder="26 28"', 'ConnectionOrder="28 26"').replace('BondOrdering="60 61"', 'BondOrdering="61 60"');
+
+describe.each(formats)("ConnectionOrder says which connection point each bond meets, %s", format => {
+  const edits: [string, Edit, boolean][] = [["nothing", () => {}, false], ["a move", move, false], ["a turn", turn(40), false], ["a flip", flip, true]];
+  it.each([["an amide", amide], ["hidden centers", inside(false)]])("in any order of the elements or of both lists: %s", (_name, source) => {
+    for (const other of [swapPoints(source, true), swapPoints(source, false), swapLists(source)]) {
+      expect(other).not.toBe(source);
+      const dragged: [string, Edit, boolean] = ["a drag", drag(source === amide ? 33 : 36, 5, 25), false];
+      for (const [name, edit, isMirrored] of [...edits, dragged]) {
+        const normal = saveOf(source, edit, format), { warnings, groups: [group] } = saveOf(other, edit, format);
+        const [usual] = normal.groups, endsByAtom = ({ ends }: WrittenGroup) => ends.map(({ atom, outside }) => [atom.attrs.Isotope, outside]).sort();
+        expect(warnings, name).toEqual(normal.warnings);
+        expect(endsByAtom(group!), name).toEqual(endsByAtom(usual!));
+        // With both lists swapped, the other connecting atom may go to the label when they are placed anew.
+        const isChanged = name !== "nothing" && name !== "a move";
+        if (other !== swapLists(source) || !isChanged) expect(group!.places, name).toEqual(usual!.places);
+        if (!isChanged) continue;
+        const opened = writtenGroups(treeOf(other))[0]!;
+        expect(fitted(opened.places, group!.places, isMirrored).off, name).toBeLessThan(0.001);
+        expect(fitted(opened.places, group!.places, !isMirrored).off, name).toBeGreaterThan(0.05);
+        group!.ends.forEach(({ outside }, index) => expect(size(minus(minus(placeOf(group!.points[index]!), placeOf(group!.node)), outside)), name).toBeLessThan(0.0002));
+        // Placed anew; a hand at a connecting atom of the hidden centers carries them through a turn and a flip instead.
+        if (name === "a drag" || source === amide) expectOnDrawnBonds(group!);
+      }
+    }
+  });
+
+  it("also where it is a rotation of the element order", () => {
+    for (const [edit, mirrored] of [[turn(25), false], [flip, true], [drag(36, 9, 9), false]] as const) {
+      const { warnings, groups: [group] } = saveOf(rotatedEnds, edit, format);
+      expectAnew(group!, writtenGroups(treeOf(rotatedEnds))[0]!, mirrored);
+      expectQuarter(group!);
+      expect(group!.ends.map(({ atom }) => atom.attrs.Isotope)).toEqual(["31", "33", "31"]);
+      // Written in list order, the points are those of the first, the second and the third drawn bond.
+      const points = all(group!.node, "n").filter(isPoint);
+      group!.ends.forEach(({ outside }, index) => expect(size(minus(minus(placeOf(points[index]!), placeOf(group!.node)), outside))).toBeLessThan(0.0002));
+      const listed = all(group!.node, "fragment")[0]!.attrs.ConnectionOrder!.trim().split(/\s+/);
+      expect(points.map(point => point.attrs.id)).toEqual(listed);
+      expect(warnings).toEqual([]);
+    }
+  });
+
+  const wrong = [["an id missing", "28"], ["an unknown id", "26 99"], ["an id twice", "26 26"], ["an id too many", "26 28 26"]];
+  it.each(wrong)("and no ends are told with %s", (_name, list) => {
+    for (const [source, label, far] of [[amide, "CONH", 33], [inside(false), "GRP", 36]] as const) {
+      const invalid = source.replace('ConnectionOrder="26 28"', `ConnectionOrder="${list}"`), untold = source.replace(/ BondOrdering="[^"]*"/, "");
+      for (const edit of [() => {}, move]) {
+        const { warnings, groups: [group] } = saveOf(invalid, edit, format);
+        expect(group!.places).toEqual(writtenGroups(treeOf(source))[0]!.places);
+        expect(warnings).toEqual([]);
+      }
+      for (const edit of [turn(25), drag(far, 5, 25)]) {
+        const { warnings, groups: [group] } = saveOf(invalid, edit, format);
+        expect(group!.places).toEqual(saveOf(untold, edit, format).groups[0]!.places);
+        writtenGroups(treeOf(source))[0]!.places.forEach((place, index) => expect(size(minus(group!.places[index]!, place))).toBeLessThan(0.001));
+        expect(warnings).toEqual([label]);
+      }
+    }
+  });
+
+  it("but one connection point is told whatever the list says", () => {
+    const invalid = charged.replace('<fragment id="12">', '<fragment id="12" ConnectionOrder="99">');
+    expect(invalid).not.toBe(charged);
+    for (const edit of [() => {}, move, turn(25), drag(31, 5, 25)]) {
+      const { warnings, groups: [group] } = saveOf(invalid, edit, format);
+      expect(group!.places).toEqual(saveOf(charged, edit, format).groups[0]!.places);
+      expect(warnings).toEqual([]);
+    }
+  });
+});
+
+/** Which side of the line from `from` to `to` a place is on. */
+const sideOf = (from: Vec, to: Vec, at: Vec) => Math.sign((to[0] - from[0]) * (at[1] - from[1]) - (to[1] - from[1]) * (at[0] - from[0]));
+const atomAt = ({ atoms, places }: WrittenGroup, isotope: string) => places[atoms.findIndex(atom => atom.attrs.Isotope === isotope)]!;
+/** 1 where the two neighbors are on one side of the double bond of the written places, -1 where they are not. */
+const ezAtEnd = (group: WrittenGroup) => {
+  const [a, q] = [atomAt(group, "31"), atomAt(group, "33")];
+  return sideOf(a, q, group.ends[0]!.outside) * sideOf(a, q, atomAt(group, "34"));
+};
+const ezDeeper = (group: WrittenGroup) => {
+  const [b, q] = [atomAt(group, "32"), atomAt(group, "33")];
+  return sideOf(b, q, atomAt(group, "31")) * sideOf(b, q, atomAt(group, "34"));
+};
+const mirrorImage = (source: string) => source.replace(/\bp="([\d.]+) /g, (_whole, x) => `p="${300 - Number(x)} `);
+const doubles = [["C=Si", 6, 14], ["C=Ge", 6, 32], ["C=P", 6, 15], ["N=S", 7, 16]] as const;
+
+describe.each(formats)("a hidden double bond of any elements, %s", format => {
+  const stereoOf = (source: string, edit: Edit) => {
+    const { warnings, groups: [group] } = saveOf(source, edit, format);
+    return { warnings, group: group!, display: group!.bonds.find(bond => bond.attrs.Order === "2")!.attrs.Display };
+  };
+  const kept: Edit[] = [() => {}, move, turn(40), turn(160), flip, together(turn(40), flip)];
+
+  it.each(doubles)("keeps its E/Z at a connecting atom, or is left out with the warning: %s", (_name, a, q) => {
+    expect(mirrorImage(doubleAtEnd(a, q))).not.toBe(doubleAtEnd(a, q));
+    for (const source of [doubleAtEnd(a, q), mirrorImage(doubleAtEnd(a, q))]) {
+      const opened = ezAtEnd(writtenGroups(treeOf(source))[0]!);
+      expect(Math.abs(opened)).toBe(1);
+      for (const edit of kept) {
+        const { warnings, group, display } = stereoOf(source, edit);
+        expect([ezAtEnd(group), display, warnings]).toEqual([opened, undefined, []]);
+      }
+      const dragged = stereoOf(source, drag(36, 5, 25));
+      expect([dragged.display, dragged.warnings]).toEqual(["Wavy", ["GRP"]]);
+      // Only shifted where the file doesn't tell which bond meets which end.
+      expect(stereoOf(source.replace(/ BondOrdering="[^"]*"/, ""), turn(40)).warnings).toEqual(["GRP"]);
+    }
+  });
+
+  it.each(doubles)("keeps its E/Z deeper inside: %s", (_name, b, q) => {
+    expect(mirrorImage(doubleDeeper(b, q))).not.toBe(doubleDeeper(b, q));
+    for (const source of [doubleDeeper(b, q), mirrorImage(doubleDeeper(b, q))]) {
+      const opened = ezDeeper(writtenGroups(treeOf(source))[0]!);
+      expect(Math.abs(opened)).toBe(1);
+      for (const edit of [...kept, drag(36, 5, 25)]) {
+        const { warnings, group, display } = stereoOf(source, edit);
+        expect([ezDeeper(group), display, warnings]).toEqual([opened, undefined, []]);
+      }
+    }
+    // With depth it can only be shifted.
+    expect(saveOf(withDepth(doubleDeeper(b, q)), drag(36, 5, 25), format).warnings).toEqual(["GRP"]);
+  });
+
+  // Each with the Isotope of a drawn atom to drag.
+  const silent: [string, string, number][] = [
+    ["three other bonds on P", doubleAtEnd(6, 15, '<n id="22" p="160 150" Element="9" Isotope="32"/><b id="33" B="23" E="22"/>'), 36],
+    ["three other bonds on S", doubleAtEnd(7, 16, '<n id="22" p="160 150" Element="8" Isotope="32"/><b id="33" B="23" E="22" Order="2"/>'), 36],
+    ["a ring with Si at an end", phenylene.replace('<n id="21"', '<n id="21" Element="14"'), 41],
+    ["a ring with P at an end", phenylene.replace('<n id="21"', '<n id="21" Element="15"'), 41],
+    ["a ring with Si deeper", phenylene.replace('<n id="22"', '<n id="22" Element="14"'), 41]
+  ];
+  it.each(silent)("has none with %s", (_name, source, far) => {
+    const opened = writtenGroups(treeOf(source))[0]!;
+    for (const edit of [turn(33), flip, drag(far, 5, 25)]) {
+      const { warnings, groups: [group] } = saveOf(source, edit, format);
+      expect(displays(group!)).toEqual(displays(opened));
+      expect(warnings).toEqual([]);
+    }
+    expect(saveOf(source.replace(/ BondOrdering="[^"]*"/, ""), turn(33), format).warnings).toEqual([]);
+  });
+});
+
+describe.each(formats)("a hidden double bond to a group inside, %s", format => {
+  it.each([["three more bonds", 3], ["no other bond", 0]] as const)("may have E/Z, with %s", (_name, others) => {
+    const turned = saveOf(doubleToGroup(others), turn(40), format), dragged = saveOf(doubleToGroup(others), drag(36, 5, 25), format);
+    expect([displays(turned.groups[0]!), turned.warnings]).toEqual([[], []]);
+    expect([displays(dragged.groups[0]!), dragged.warnings]).toEqual([["Wavy"], ["GRP"]]);
+  });
+});
+
+describe.each(formats)("a double bond at an atom that is no C or N, %s", format => {
+  const outcomes = (source: string) => [turn(40), flip, drag(36, 5, 25)].map(edit => {
+    const { warnings, groups: [group] } = saveOf(source, edit, format);
+    return [displays(group!), warnings];
+  });
+  const none = [[], []];
+
+  it.each([["N=S=O", toSulfur(7, [8, 2])], ["N=S(=O)=O", toSulfur(7, [8, 2], [8, 2])], ["C=S=O", toSulfur(6, [8, 2])]])("has no E/Z beside double bonds alone: %s", (_name, source) => {
+    expect(outcomes(source)).toEqual([none, none, none]);
+  });
+
+  it("has E/Z beside one single bond: C=S(=O)C", () => {
+    expect(outcomes(toSulfur(6, [8, 2], [6, 1]))).toEqual([none, none, [["Wavy"], ["GRP"]]]);
+  });
+});
+
+describe.each(formats)("a hidden C=S whose S is a connecting atom, %s", format => {
+  const doublePoint = (id: number, at: string) => point(id, at, "21").replace('E="21"/>', 'E="21" Order="2"/>');
+  /** X=[S(=CH-F)]=Y */
+  const source = page(`<n id="3" p="100 160" Element="9" Isotope="30"/><n id="4" p="100 100" Element="17" Isotope="36"/>
+    <n id="10" p="140 130" NodeType="Fragment" BondOrdering="60 61"><t p="136 133.6"><s ${font}>GRP</s></t><fragment id="12" ConnectionOrder="26 28">
+     <n id="21" p="140 130" Element="16" Isotope="33"/><n id="23" p="165 130" Isotope="31"/><n id="24" p="180 150" Element="9" Isotope="34"/>
+     <b id="30" B="23" E="21" Order="2"/><b id="31" B="23" E="24"/>${doublePoint(26, "100 160")}${doublePoint(28, "100 100")}</fragment></n>
+    <b id="60" B="10" E="3" Order="2"/><b id="61" B="10" E="4" Order="2"/>`);
+  const single: Edit = molecule => { for (const atom of [30, 36]) bondBetween(molecule, labels(molecule)[0]!, atomOf(molecule, atom)).order = "single"; };
+
+  const saveAndOpen = (document: ChemDraftDocument, edit: Edit) => {
+    const saved = write(document, format);
+    const opened = structuredClone(("bytes" in saved ? importCdx(saved.bytes) : openChemDraftPayload(saved.contents)).document!);
+    edit(moleculeOf(opened));
+    return opened;
+  };
+  const outcome = (document: ChemDraftDocument) => {
+    const saved = write(document, format);
+    return [displays(writtenGroups(rootOf(saved))[0]!), warned(saved)];
+  };
+  const dragged = drag(36, 5, 25), lost = [["Wavy"], ["GRP"]];
+
+  it("has E/Z once the page bonds are single", () => {
+    expect(outcome(open(source, together(single, dragged)))).toEqual(lost);
+    expect(outcome(saveAndOpen(open(source), together(single, dragged)))).toEqual(lost);
+    // Saved between the two edits: that save writes the wavy line and warns, so the next one has nothing left to lose.
+    expect(outcome(open(source, single))).toEqual(lost);
+    expect(outcome(saveAndOpen(open(source, single), dragged))).toEqual([["Wavy"], []]);
+  });
+});
+
+describe.each(formats)("connection points are written in the order of ConnectionOrder, %s", format => {
+  const rotatedInOrder = rotatedEnds.replace(/(<n id="26"[^>]*><b id="27"[^>]*>)(.*?)(?=<\/fragment>)/, "$2$1");
+  // Each with the same drawing whose elements are in order already, and a drawn atom to drag.
+  const cases: [string, string, string, number][] = [
+    ...([[amide, 33], [inside(false), 36]] as const).flatMap(([source, far]): [string, string, string, number][] => [
+      ["points swapped with their bonds", swapPoints(source, true), source, far], ["points swapped alone", swapPoints(source, false), source, far],
+      ["lists swapped", swapLists(source), swapPoints(swapLists(source), false), far]
+    ]),
+    ["a rotated list", rotatedEnds, rotatedInOrder, 36]
+  ];
+  const depthsOf = (root: ReturnType<typeof rootOf>) => all(root, "n").map(node => node.attrs.xyz ?? "").sort();
+  const endsIn = (root: ReturnType<typeof rootOf>) => writtenGroups(root)[0]!.ends.map(({ atom, outside }) => [atom.attrs.Isotope, outside]);
+
+  it.each(cases)("with %s", (_name, source, ordered, far) => {
+    expect(source).not.toBe(ordered);
+    for (const version of [(text: string) => text, withDepth]) for (const edit of [() => {}, move, turn(40), flip, drag(far, 5, 25)]) {
+      const saved = write(open(version(source), edit), format), root = rootOf(saved), fragment = all(writtenGroups(root)[0]!.node, "fragment")[0]!;
+      expect(fragment.kids.filter(isPoint).map(point => point.attrs.id)).toEqual(fragment.attrs.ConnectionOrder!.trim().split(/\s+/));
+      const byElements = rootOf(saved);
+      all(byElements, "fragment").forEach(other => delete other.attrs.ConnectionOrder);
+      expect(endsIn(byElements)).toEqual(endsIn(root));
+      const ids = ["n", "b"].flatMap(kind => all(root, kind)).map(element => element.attrs.id);
+      expect(new Set(ids).size, "every id once").toBe(ids.length);
+      expect(depthsOf(root), "each node keeps its own depth").toEqual(depthsOf(rootOf(write(open(version(ordered), edit), format))));
+    }
+  });
+
+  it("also in a group inside", () => {
+    const source = doubleToGroup(1).replace('<fragment id="70">', '<fragment id="70" ConnectionOrder="76 74">');
+    for (const edit of [() => {}, drag(36, 5, 25)]) {
+      const nested = all(rootOf(write(open(source, edit), format)), "fragment").find(fragment => fragment.kids.some(kid => kid.attrs.Isotope === "33"))!;
+      expect(nested.kids.filter(isPoint).map(point => point.attrs.id)).toEqual(nested.attrs.ConnectionOrder!.trim().split(/\s+/));
     }
   });
 });

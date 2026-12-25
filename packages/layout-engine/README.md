@@ -52,7 +52,14 @@ and only where such a label stands on such a bond. A mass number stops a bond, b
 is near the element's own letters (`AtomLabelAnchor.massNumber`, set on the element's own label only: a group label that begins
 with a mass number keeps its centered layout). The label's text stays "NH"; only the label's `AtomLabelAnchor` changes
 (`hydrogens` too, where the H goes to its left or on a line of its own), which the page, the exports and Spin 3D share. A label
-typed with the text tool keeps its centered layout.
+typed with the text tool as one element with its own hydrogens and nothing else ("NH", "HN", "NH2+") is drawn the same way,
+as the element label with the same letters (the three rules below too), so a typed "HN" may read "NH"; the stored label stays as
+typed. On one bond or none without a hydrogen bond, and for every other typed label, the layout is as it was.
+At a file's text position (`labelOffset`), zero included, an element label's H moves only where it also gets a click area
+(`nativeAtomLabelHydrogensHitBoxes`): the label has no mass number, its atom has at least one ordinary bond, and its letter's ink
+holds the atom (read without the depth cue, by the layout and the click area alike). Any other keeps the file's text, order and
+place, a water with only a hydrogen bond too. A typed label with such an offset keeps its old layout and click behavior instead
+of taking the typed-element path.
 
 Three more rules sit on top of that one, each display only. (1) The H points to the acceptor of a hydrogen bond
 (`hydrogenBondSideAnchor`, owner decision 2026-12-23, replacing "a hydrogen bond counts as a bond"): where an end of a bond of
