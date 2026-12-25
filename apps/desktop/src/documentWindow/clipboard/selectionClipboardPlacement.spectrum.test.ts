@@ -221,7 +221,7 @@ describe("freeSpectrumPastePoint", () => {
         rect(`s${index}`, { x: next() * 1380, y: next() * 2380, width: 20, height: 20 }));
     };
 
-    it("lands on a free spot within 2 seconds on a page of 2000 scattered objects", () => {
+    it("returns the fallback point within 2 seconds when 2000 scattered objects leave no free spot", () => {
       const crowded = withObjects(big, scattered(2000));
       const start = performance.now();
       const point = freeSpectrumPastePoint(spectrum.paste, crowded, usual);

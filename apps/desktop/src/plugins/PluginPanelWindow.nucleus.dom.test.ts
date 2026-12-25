@@ -135,7 +135,17 @@ describe("PluginPanelWindow nucleus menu", () => {
       await act(async () => fromNucleus[index - 1]!.focus());
     }
     expect(send(fromNucleus[0]!, true).defaultPrevented).toBe(false);
-    expect(send(fromNucleus[fromNucleus.length - 1]!).defaultPrevented).toBe(false);
+    // At the two ends the panel takes Tab itself and goes to the other end.
+    const first = stops[0]!;
+    const last = stops[stops.length - 1]!;
+    await act(async () => last.focus());
+    let wrapped!: KeyboardEvent;
+    await act(async () => { wrapped = send(last); });
+    expect(wrapped.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+    await act(async () => { wrapped = send(first, true); });
+    expect(wrapped.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
   });
 
   it("keeps Full size traversal on visible controls and makes the covered report inert", async () => {
@@ -165,11 +175,27 @@ describe("PluginPanelWindow nucleus menu", () => {
       target.dispatchEvent(event);
       return event;
     };
-    // jsdom does not move focus on Tab; uncanceled events at every end are left to the browser.
+    // jsdom does not move focus on Tab; uncanceled events are left to the browser.
     expect(send(nucleus, true).defaultPrevented).toBe(false);
-    for (const target of [stops[0]!, stops[stops.length - 1]!]) {
-      expect(send(target).defaultPrevented).toBe(false);
-      expect(send(target, true).defaultPrevented).toBe(false);
+    const first = stops[0]!;
+    const last = stops[stops.length - 1]!;
+    expect(send(first).defaultPrevented).toBe(false);
+    expect(send(last, true).defaultPrevented).toBe(false);
+    // At the two ends the panel takes Tab itself and goes to the other end, never to a covered control.
+    for (const [from, shiftKey, to] of [[last, false, first], [first, true, last]] as const) {
+      await act(async () => from.focus());
+      expect(document.activeElement).toBe(from);
+      let wrapped!: KeyboardEvent;
+      await act(async () => { wrapped = send(from, shiftKey); });
+      expect(wrapped.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(to);
+      expect(document.activeElement!.closest("[hidden], [inert]")).toBeNull();
+    }
+    for (const end of [first, last]) {
+      expect(end.matches('select, button, .lf-peak[tabindex="0"]')).toBe(true);
+      expect(titleBar.contains(end) || region.contains(end)).toBe(true);
+      expect(getComputedStyle(end).display).not.toBe("none");
+      expect(getComputedStyle(end).visibility).not.toBe("hidden");
     }
 
     await act(async () => region.querySelector<HTMLButtonElement>(".lf-modal-close")!.click());
