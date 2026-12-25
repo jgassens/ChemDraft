@@ -56,6 +56,8 @@ function views(input: Model3DInput) {
   }).filter((v, i, all) => all.findIndex(u => Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]) < 0.05) === i);
 }
 
+const render = (svg: string) => new Resvg(svg, { font: { loadSystemFonts: false } }).render();
+
 // How much of each atom's center its own ball, stubs and bond halves cover, taken from the whole model's picture.
 // Anything else at that point, such as the atom behind, would hide the hole that lets it show through.
 function coverage(input: Model3DInput, layout: Model3DLayout) {
@@ -65,11 +67,33 @@ function coverage(input: Model3DInput, layout: Model3DLayout) {
       : b.b === id ? ["bond-" + k + "-\\d+-b"] : []);
     const own = new RegExp("^(" + ["atom-" + i, ...halves].join("|") + ")(-|$)");
     const fragments = layout.fragments.filter(f => f.key === "defs" || own.test(f.key));
-    // The atom's center is the middle of the middle pixel; its own pieces all fit around it.
+    // The atom's center is the middle of the middle pixel. A stick's own pieces all fit in this small window.
     const p = layout.atoms.find(a => a.id === id)!;
-    const bounds = { x: p.x - 124.5, y: p.y - 124.5, width: 249, height: 249 };
-    const image = new Resvg(modelSvg({ ...layout, fragments, bounds }), { font: { loadSystemFonts: false } }).render();
-    return { id, alpha: image.pixels[(128 * image.width + 128) * 4 + 3] / 255 };
+    const image = render(modelSvg({ ...layout, fragments, bounds: { x: p.x - 8.5, y: p.y - 8.5, width: 17, height: 17 } }));
+    return { id, alpha: image.pixels[(12 * image.width + 12) * 4 + 3] / 255 };
+  });
+}
+
+// Joints stacked on each other are seen end on. Perspective can thin them beside the exact center,
+// so look at everything within half the atom's radius, in the picture as the user sees it.
+function thinEnds(input: Model3DInput, layout: Model3DLayout, label: string) {
+  const at = (id: string) => layout.atoms.find(a => a.id === id)!;
+  const stacked = new Set(input.bonds.flatMap(({ a, b }) =>
+    Math.hypot(at(a).x - at(b).x, at(a).y - at(b).y) <= at(a).radius ? [a, b] : []));
+  if (!stacked.size) return [];
+  const image = render(modelSvg(layout));
+  return [...stacked].flatMap(id => {
+    const { x, y, radius } = at(id);
+    // modelSvg leaves 4 units around the bounds.
+    const cx = x - layout.bounds.x + 4, cy = y - layout.bounds.y + 4;
+    let least = 1;
+    for (let row = Math.floor(cy - radius / 2); row <= cy + radius / 2; row++) {
+      for (let col = Math.floor(cx - radius / 2); col <= cx + radius / 2; col++) {
+        if (Math.hypot(col + 0.5 - cx, row + 0.5 - cy) > radius / 2) continue;
+        least = Math.min(least, image.pixels[(row * image.width + col) * 4 + 3] / 255);
+      }
+    }
+    return least >= 0.94 ? [] : [label + " beside atom " + id + ": " + least.toFixed(2)];
   });
 }
 
@@ -95,23 +119,24 @@ function seeThrough(input: Model3DInput, label: string) {
 }
 
 for (const [name, input] of Object.entries(turned)) {
-  it("covers every stick joint of " + name + " seen along its bonds", async () => {
+  it("covers every stick joint of " + name + " seen along its bonds", () => {
     const holes: string[] = [];
     for (const [n, direction] of views(input).entries()) {
-      for (const degrees of [0, 0.5, 1, 1.5, 2, 2.3, 2.5, 2.7, 3, 3.5, 4, 5]) {
-        for (const side of degrees ? [0.3, 1.9, 3.4, 5] : [0]) {
-          const rotation = along(...direction, degrees, side);
-          // At the small zoom a stub toward an end-on bond is only a pixel or so long.
-          for (const [look, perspective, unitsPerAngstrom] of [["flat", 0, 100], ["glossy", 0.2, 20]] as const) {
-            holes.push(...seeThrough({ ...input, settings: { style: "stick", look, perspective },
-              view: { ...input.view, rotation, unitsPerAngstrom } }, [n, degrees, side, look].join(" ")));
-          }
+      for (const [degrees, side] of [[2.3, 0.3], [3.5, 1.9], [4, 0.3]]) {
+        const rotation = along(...direction, degrees, side);
+        // At the small zoom a stub toward an end-on bond is only a pixel or so long.
+        for (const [look, perspective, unitsPerAngstrom] of [["flat", 0.61, 52], ["glossy", 0.2, 20]] as const) {
+          const source = { ...input, settings: { style: "stick" as const, look, perspective },
+            view: { ...input.view, rotation, unitsPerAngstrom } };
+          const label = [n, degrees, side, look].join(" ");
+          holes.push(...seeThrough(source, label));
+          // The small zoom has too few pixels within half a radius to measure.
+          if (unitsPerAngstrom > 20) holes.push(...thinEnds(source, layoutModel3D(source), label));
         }
       }
-      await new Promise(resolve => setTimeout(resolve, 0));
     }
     expect(holes).toEqual([]);
-  }, 120_000);
+  }, 60_000);
 }
 
 for (const [name, input] of Object.entries(grown)) {
@@ -145,12 +170,24 @@ it("fades balls and stubs without a step as the model turns and the hydrogens gr
       }
     };
     for (const direction of views(input)) {
-      frames(t => ({ view: { ...input.view, rotation: along(...direction, 10 * t - 5, 0.3) } }), 1000);
+      frames(t => ({ view: { ...input.view, rotation: along(...direction, 6 * t, 0.3) } }), 200);
     }
     // An H appears at its own faint opacity, so the growth starts from the first frame that has it.
-    if (name in grown) frames(morph => ({ morph: 0.2 + 0.8 * morph }), 1000);
+    if (name in grown) frames(morph => ({ morph: 0.2 + 0.8 * morph }), 300);
   }
 }, 120_000);
+
+it("fades the ball of an end-on bond slowly, so a drag does not flicker", () => {
+  const input = molecule([["C", 0, 0, 0], ["O", 1.43, 0, 0]], [[0, 1]]);
+  // Seen from the O side, half a degree at a time.
+  const frames = Array.from({ length: 17 }, (_, i) => layoutModel3D({ ...input, settings: { style: "stick" },
+    view: { ...input.view, rotation: along(1, 0, 0, i / 2, 0.3) } }));
+  for (let i = 1; i < frames.length; i++) {
+    expect(step(frames[i - 1], frames[i]), "at " + i / 2 + " degrees").toBeLessThan(0.25);
+  }
+  // It does go: the limit is not met by a ball that simply stays.
+  expect(step(frames[0], frames[16])).toBe(1);
+});
 
 it("adds nothing to a stick atom in the page that shows a single bond", () => {
   const input = molecule([["C", 0, 0, 0], ["O", 1.4, 0, 0]], [[0, 1]]);

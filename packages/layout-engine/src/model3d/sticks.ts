@@ -277,10 +277,11 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
 
 // Blend the cylinder into its end disc as its projected length vanishes.
 // Bonds and their joints share this one fade, so a joint knows what a bond still covers.
-function stickFade(p: Point, q: Point) {
-  const t = Math.hypot(q.x - p.x, q.y - p.y) / (0.8 * stickRadius * Math.max(p.scale, q.scale));
-  return Math.min(1, 2 * t);
+function stickTilt(p: Point, q: Point) {
+  return Math.hypot(q.x - p.x, q.y - p.y) / (0.8 * stickRadius * Math.max(p.scale, q.scale));
 }
+
+const stickFade = (p: Point, q: Point) => Math.min(1, 2 * stickTilt(p, q));
 
 // The share of a ball or stub still needed over what already covers a joint. Two partial
 // pieces do not add up to one, so it holds on late: together they stay above 1 - 1/24.
@@ -293,7 +294,10 @@ export function drawJoint(paint: Paint, key: string, ball: Ball, neighbors: Neig
     .map(({ other, order }) => ({ q: other.page, single: order === "single",
       shows: Math.min(1, other.opacity / ball.opacity) * stickFade(p, other.page) }));
   const strongest = (list: typeof bonds) => Math.max(0, ...list.map(b => b.shows));
-  const opacity = ball.opacity * needed(strongest(bonds));
+  // The ball also leaves slowly as the longest bond tips out, or it flickers in a drag. That fade by tilt
+  // ignores how faint a growing H's bond is, so the cover it still needs stays the lower bound.
+  const tilt = Math.max(0, ...bonds.map(b => stickTilt(p, b.q)));
+  const opacity = ball.opacity * Math.max(needed(strongest(bonds)), Math.min(1, 2 * (1 - tilt)));
   if (opacity > 0) drawBall(paint, { ...ball, opacity }, key);
   // A single bond runs through the center and is its own stub. Double and triple rails pass beside it.
   const open = needed(strongest(bonds.filter(b => b.single)));
