@@ -287,6 +287,38 @@ CDX export, with or without the embedded native document, so a reopened atom kee
 lasts until a chemical edit of that atom (element, charge, a bond added or removed at it, a bond
 order or dative change at it); moves, rotations, alignment and edits of other atoms keep it.
 
+### A stated R or S that nothing draws
+
+A node may state `AS="R"` or `AS="S"` and have no wedge or hash on any bond that touches it. `AS` is a label
+the writing program calculated, and a file can carry a stale one; `Geometry` only names the shape and
+`BondOrdering` only lists the bonds, so no attribute of the node fixes a hand without the CIP priorities of
+its neighbors, which this package has no engine to rank. Opening therefore draws nothing from it and keeps
+the letter as stated. It gives **one** warning for the whole file, `cdxml.atom_stated_stereo_not_drawn`,
+after every page and fragment is read, with the total number of such centers: "2 centers are labeled R or S
+in this file but have no wedge or hash. The labels may be out of date. ChemDraft did not add a wedge, and a
+saved CDXML or CDX file may lose the labels."
+
+A center counts only when the file's own data show no mark of a hand: no `Display` of a wedge, hash, bold or
+hollow kind (`WedgeBegin`, `WedgeEnd`, `WedgedHashBegin`, `WedgedHashEnd`, `Hash`, `Bold`,
+`HollowWedgeBegin`, `HollowWedgeEnd`) on any bond that touches it, at either end: a wedge whose wide end is
+at the center marks it too. The bonds are read from the file, not from the normalized molecule, so a bond to
+a closed group label's connection point, which reading drops, is seen. A center counts only with at least
+three different neighbors, and only for the capital letters; `r`, `s`, `U`, `u`, `N` and the others state no
+hand. A wavy bond is no mark of a hand. Symmetric atoms are not set aside: there is no stereo engine here.
+CDX opens the same way.
+
+The warning is in the report of that opening only. It is not stored in `document.compatibility.warnings`, so
+a saved file does not carry it. When ChemDraft's own embedded drawing is restored from the file, no warning
+about the discarded visible part is given. When the visible layer was edited outside ChemDraft and the
+choice is offered, this warning does not ride on it.
+
+On export without the embedded native document, ChemDraft does not write an `AS` on a center whose wedge it
+does not write: a kept source node that stood beside a mark when the file was opened, and has none now (an edit
+removed the wedge), loses the letter, with its `Geometry`, `BondOrdering` and stereo tags, by the same rule as
+on opening; the usual "stereochemistry assignment is not written" warning names it. A letter beside a wedge it
+writes is kept, and a letter that stood alone when the file was opened stays as it was (reopening that file
+gives the warning above).
+
 ### Merging source atom snapshots
 
 Visible CDXML and CDX export starts from the imported atom node. An unchanged snapshot keeps its
