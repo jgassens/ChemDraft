@@ -224,8 +224,11 @@ describe("never current on a molecule it was not made for", () => {
     ["both have", true, true]
   ])("joining keeps a model that %s, outdated, and undo brings both molecules' back", (_name, hostHas, absorbedHas) => {
     const { document, joined, model, second } = join(hostHas, absorbedHas);
+    // The absorbed molecule's atoms follow the host's, on new ids.
+    const newIds = new Map(atoms.map((atom, index) => [atom.id, moleculeOf(joined).atoms[atoms.length + index]!.id]));
+    const carried = { ...second, atoms: second.atoms.map(atom => atom.id === undefined ? atom : { ...atom, id: newIds.get(atom.id)! }) };
     // The host's own wins when both have one.
-    expect(recordOf(moleculeOf(joined))).toEqual(hostHas ? model : second);
+    expect(recordOf(moleculeOf(joined))).toEqual(hostHas ? model : carried);
     expect(statusOf(moleculeOf(joined))).toBe("outdated");
     let history = undo({ past: [document], present: joined, future: [] });
     for (const [id, has, stored] of [["mol", hostHas, model], ["other", absorbedHas, second]] as const) {
@@ -233,7 +236,63 @@ describe("never current on a molecule it was not made for", () => {
       expect(statusOf(moleculeOf(history.present, id))).toBe(has ? "current" : "none");
     }
     history = redo(history);
-    expect(recordOf(moleculeOf(history.present))).toEqual(hostHas ? model : second);
+    expect(recordOf(moleculeOf(history.present))).toEqual(hostHas ? model : carried);
+  });
+
+  // Both molecules start with the same atom ids, so ids left as they were would name the host's atoms.
+  const joinToTurnedHost = (hostId: "mol" | "other", change: (document: ChemDraftDocument, absorbedId: string) => ChemDraftDocument) => {
+    const absorbedId = hostId === "mol" ? "other" : "mol";
+    const { plain } = documentWithModel([plainMolecule("other", 300)]);
+    const [from, to] = [hostId, absorbedId].map(id => moleculeOf(plain, id).atoms[0]!);
+    // Turned about the atom the bond is drawn from, so the two ends of the bond stay put.
+    const document = change(rotateDocumentObjectsAroundPoint(plain, [hostId], from!, 180 / Math.PI), absorbedId);
+    const joined = applyFreeformSingleBondToolAtPoint(document, hostId, from!.id, to!);
+    expect(molecules(joined)).toHaveLength(1);
+    return { absorbedId, document, joined };
+  };
+  const unturned = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
+  const drawnIds = (model: Model3dRecordV1) => model.atoms.flatMap(atom => atom.id === undefined ? [] : [atom.id]);
+
+  it.each(["mol", "other"] as const)("a model kept in a join follows its own atoms, into host %s drawn turned", hostId => {
+    const { absorbedId, document, joined } = joinToTurnedHost(hostId, (turned, id) =>
+      attachModel3d(turned, id, modelFor(moleculeOf(turned, id))));
+    const before = moleculeOf(document, absorbedId), stored = recordOf(before) as Model3dRecordV1;
+    const molecule = moleculeOf(joined, hostId), kept = recordOf(molecule) as Model3dRecordV1;
+    const places = (from: MoleculeObject, model: Model3dRecordV1) => drawnIds(model).map(id => {
+      const atom = from.atoms.find(candidate => candidate.id === id)!;
+      return [atom.element, atom.x, atom.y];
+    });
+    expect(places(molecule, kept)).toEqual(places(before, stored));
+    expect(kept.graphSignature).toBe(stored.graphSignature);
+    expect(statusOf(molecule)).toBe("outdated");
+    expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
+
+    let history = undo({ past: [document], present: joined, future: [] });
+    expect(readModel3d(moleculeOf(history.present, absorbedId))).toEqual({ status: "current", model: stored });
+    history = redo(history);
+    expect(recordOf(moleculeOf(history.present, hostId))).toEqual(kept);
+  });
+
+  it("a record atom the absorbed molecule no longer has does not name a host atom", () => {
+    const { joined } = joinToTurnedHost("mol", (turned, id) => applyNativeMoleculePartDeleteTarget(
+      attachModel3d(turned, id, modelFor(moleculeOf(turned, id))), { objectId: id, kind: "atom", atomId: "o" }));
+    const molecule = moleculeOf(joined), kept = recordOf(molecule) as Model3dRecordV1;
+    const present = new Set(molecule.atoms.map(atom => atom.id));
+    expect(drawnIds(kept).filter(id => !present.has(id))).toEqual(["other:o"]);
+    expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
+  });
+
+  it.each([
+    ["text", "not a record"],
+    ["null", null],
+    ["atoms that are not objects", { kind: MODEL3D_KEY, atoms: [null], bonds: "none" }],
+    ["a later setting", { ...storedModelFor(), settings: { style: "ribbon" } }]
+  ])("a damaged record (%s) is carried over untouched and does not stop a join", (_name, damaged) => {
+    const { document, joined } = joinToTurnedHost("mol", (turned, id) => applyPatches(turned,
+      [{ op: "updateObject", objectId: id, changes: { compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: damaged } } } }]));
+    expect(recordOf(moleculeOf(joined))).toEqual(damaged);
+    expect(statusOf(moleculeOf(joined))).toBe("unreadable");
+    expect(recordOf(moleculeOf(undo({ past: [document], present: joined, future: [] }).present, "other"))).toEqual(damaged);
   });
 
   it("deleting atoms so that the molecule splits leaves no current model on any piece", () => {

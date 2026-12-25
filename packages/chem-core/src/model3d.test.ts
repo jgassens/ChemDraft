@@ -7,7 +7,7 @@ import { applyPatch } from "./patches";
 import { conformerGraphSignature, doubleBondStereoState, legacyConformerGraphSignature } from "./conformerSignature";
 import {
   MODEL3D_KEY, MODEL3D_MAX_ATOMS, attachModel3d, buildModel3dRecord, model3dDrawingCenter, model3dDrawingTurn, model3dGraphSignature,
-  parseModel3dRecord, readModel3d, removeModel3d, withModel3d, withoutModel3d,
+  parseModel3dRecord, readModel3d, removeModel3d, renameModel3dAtoms, withModel3d, withoutModel3d,
   type Model3dAtom, type Model3dBond, type Model3dRecordV1
 } from "./model3d";
 import type { ChemDraftDocument, MoleculeObject } from "./schemas";
@@ -120,6 +120,38 @@ describe("3D model record", () => {
     expect(build({ view: { ...view, unitsPerAngstrom: 0 } })).toThrow(/unitsPerAngstrom/);
     expect(build({ atoms: [{ element: "C", id: "nope" }, ...methanolAtoms.slice(1)] })).toThrow(/does not have/);
     expect(build({ molecule: { ...methanol, bonds: [{ ...methanol.bonds[0]!, order: "unknown" }] } })).toThrow(/unknown order/);
+  });
+
+  // Never run: tsc fails here if a read record can be changed.
+  it("is read-only by type, all the way down", () => {
+    const change = (read: ReturnType<typeof readModel3d>) => {
+      if (read.status !== "current") return;
+      // @ts-expect-error the record
+      read.model.show = "2d";
+      // @ts-expect-error a number in a list
+      read.model.coords3d[0] = 1;
+      // @ts-expect-error a list
+      read.model.atoms.push({ element: "H", parent: 0 });
+      // @ts-expect-error an atom
+      read.model.atoms[0]!.element = "N";
+      // @ts-expect-error a bond
+      read.model.bonds[0]![2] = "double";
+      // @ts-expect-error deep in the view
+      read.model.view.offset.x = 1;
+      // What is read can still be stored again.
+      return withModel3d(methanol, { ...read.model, show: "3d" });
+    };
+    expect(change).toBeTypeOf("function");
+  });
+
+  it("renames the drawn atoms of a record and leaves a damaged one as it is", () => {
+    const model = methanolModel();
+    const renamed = renameModel3dAtoms(model, id => `new_${id}`) as Model3dRecordV1;
+    expect(renamed).toEqual({ ...model, atoms: [{ element: "C", id: "new_c" }, { element: "O", id: "new_o" }, ...model.atoms.slice(2)] });
+    expect(model).toEqual(methanolModel());
+    for (const damaged of [undefined, null, "text", { ...model, atoms: [null] }, { ...model, show: "4d" }]) {
+      expect(renameModel3dAtoms(damaged, id => `new_${id}`)).toBe(damaged);
+    }
   });
 
   it("gives the middle of the drawing from atom positions only", () => {
@@ -292,6 +324,13 @@ describe("outdated after a change of the molecule, current again after undoing i
     expect(status(change(base))).toBe("current");
   });
 
+  it("is outdated for a drawing with a bond of unknown order, even under a matching signature", () => {
+    const unknown = bond(base, "b6", { order: "unknown" });
+    const read = readModel3d(withModel3d(unknown, { ...model, graphSignature: model3dGraphSignature(unknown) }));
+    expect(read.status).toBe("outdated");
+    expect(read.status === "outdated" && read.reason).toMatch(/unknown order/);
+  });
+
   it("never current on a different molecule with the same record", () => {
     expect(status(withModel3d(methanol, model))).toBe("outdated");
     expect(status(withModel3d(drawn, methanolModel()))).toBe("outdated");
@@ -454,6 +493,12 @@ describe("the model's own part of the signature", () => {
     expect(own(withPoint({ kind: "atom", objectId: "copy", atomId: "o", point: { x: 9, y: 9 } }))).toBe(own(grouped));
   });
 
+  it("holds the bond an attachment point is on", () => {
+    const onBond = (bondId?: string) => own(withPoint({ kind: "bond", objectId: "mol", bondId }));
+    expect(onBond("b")).not.toBe(onBond("other"));
+    expect(onBond("b")).not.toBe(onBond());
+  });
+
   it("holds whether a closed CDXML group is mirrored, and which", () => {
     const closed = (change: object) => ({ ...methanol, compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [
       { atomIds: ["o"], expanded: false, source: { name: "n", attrs: {}, kids: [{ name: "fragment" }] }, ...change }] } } });
@@ -509,6 +554,52 @@ describe("how the drawing has turned since the model was stored", () => {
     expect(turn.rotation.w).toBeGreaterThan(0.95);
   });
 
+  it("fits each remaining atom to its own stored place after a drawn atom was deleted", () => {
+    const rest = mapped((x, y) => [-y, x]);
+    expectTurn({ ...rest, atoms: rest.atoms.slice(1) }, [half, 0, 0, -half], 1);
+  });
+
+  it("notices a turn that moves atoms by less than a page unit", () => {
+    const angle = 2 * Math.PI / 180;
+    const now = mapped((x, y) => [x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle)]);
+    expectTurn(now, [Math.cos(angle / 2), 0, 0, -Math.sin(angle / 2)], 1);
+  });
+
+  const drawing = (points: [number, number][]) => signatureMolecule(
+    points.map(([x, y], i) => ({ id: `p${i}`, element: "C", x, y })), []);
+
+  // Turned, a line fits a flip as well as a turn but for rounding noise, which differs with the angle.
+  it.each([
+    ["two atoms", [[100, 100], [130, 117]]],
+    ["collinear atoms", [[100, 100], [120, 110], [150, 125]]]
+  ] as [string, [number, number][]][])("turns, never flips, %s", (_name, points) => {
+    const line = drawing(points);
+    const stored = buildModel3dRecord(recordOfDrawing(line));
+    for (let degrees = 7; degrees < 180; degrees += 7) {
+      const angle = degrees * Math.PI / 180;
+      const turn = model3dDrawingTurn(stored, withAtoms(line, atom => ({
+        x: atom.x * Math.cos(angle) - atom.y * Math.sin(angle), y: atom.x * Math.sin(angle) + atom.y * Math.cos(angle) })));
+      expect([turn.rotation.x, turn.rotation.y], `${degrees} degrees`).toEqual([0, 0]);
+      expect(turn.rotation.w, `${degrees} degrees`).toBeCloseTo(Math.cos(angle / 2), 3);
+    }
+  });
+
+  it("flips for an atom dragged across the line of the other two, not for one nudged across a near line", () => {
+    const bent = (height: number) => drawing([[70, 100], [100, 100 - height], [130, 100]]);
+    const turn = (height: number) => model3dDrawingTurn(buildModel3dRecord(recordOfDrawing(bent(height))), bent(-height)).rotation;
+    expect(turn(0.2)).toEqual({ w: 1, x: 0, y: 0, z: 0 });
+    expect(turn(20).w).toBeCloseTo(0, 3);
+    expect(turn(20).x).toBeCloseTo(1, 3);
+  });
+
+  it("gives nothing for a fit without meaning", () => {
+    // Four corners of a square, then opposite corners together: no turn and no flip matches at all.
+    const square = drawing([[120, 100], [100, 80], [80, 100], [100, 120]]);
+    const folded = drawing([[110, 100], [90, 100], [110, 100], [90, 100]]);
+    expect(model3dDrawingTurn(buildModel3dRecord(recordOfDrawing(square)), folded))
+      .toEqual({ rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 });
+  });
+
   it("gives nothing when there is nothing to fit", () => {
     const none = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
     expect(model3dDrawingTurn(model, { atoms: [] })).toEqual(none);
@@ -538,9 +629,17 @@ describe("what is stored is the record's own", () => {
     ["a cycle", { extra: { cycle } }],
     ["a BigInt coordinate", { coords3d: [1n, 0, 0, 0, 0, 0] as unknown as number[] }],
     ["a BigInt setting", { settings: { style: 1n } as never }],
-    ["a function in the engine", { engine: { name: "x", run: () => 1 } as never }]
+    ["a function in the engine", { engine: { name: "x", run: () => 1 } as never }],
+    ["a Map", { extra: { map: new Map([["a", 1]]) } }],
+    ["a Set", { extra: { list: [new Set([1])] } }],
+    ["an undefined array entry", { extra: { list: [1, undefined] } }],
+    ["a hole in an array", { extra: { list: new Array(2) } }]
   ])("the builder refuses %s with a RangeError", (_name, change) => {
     expect(() => buildModel3dRecord({ ...recordOfDrawing(methanol), ...change })).toThrow(RangeError);
+  });
+
+  it("stores a key left undefined, which JSON loses nothing by dropping", () => {
+    expect(buildModel3dRecord({ ...recordOfDrawing(methanol), extra: { later: undefined } })).not.toHaveProperty("later");
   });
 
   it("quotes at most 80 characters of a stored value", () => {

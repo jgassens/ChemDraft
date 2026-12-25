@@ -32,8 +32,9 @@ record order, in page units (y down) from the middle of the drawing, rounded to 
 
 Functions: `buildModel3dRecord` signs the record against the drawing and returns a copy that shares
 nothing with its input. It throws a `RangeError` rather than store a record it could not read back,
-one that does not describe the drawing, one holding what JSON cannot (a BigInt, a function, a
-cycle), or one for a drawing with a bond of unknown order. `withModel3d` and `withoutModel3d` work
+one that does not describe the drawing, one holding what JSON cannot or would silently lose (a
+BigInt, a function, a cycle, a Map, a Set, an empty array entry), or one for a drawing with a bond of
+unknown order. `withModel3d` and `withoutModel3d` work
 on a molecule. `attachModel3d` and `removeModel3d` work on a document, with one patch each. They
 change nothing but the record. They leave the document as it is when the first object with the id
 is not a molecule, because that is the object a patch would write. `parseModel3dRecord` checks a
@@ -43,6 +44,8 @@ record without a drawing. `readModel3d` returns one of these:
 - `unreadable`, with a reason;
 - `outdated`, with the model and a plain reason;
 - `current`, with the model.
+
+That model is the document's own record, not a copy, so its type is read-only all the way down.
 
 Reading never throws and trusts nothing. It checks every field and enum, finite numbers, a nonzero
 rotation, a nonempty signature, index ranges, duplicate and self bonds, a drawn atom named twice,
@@ -66,6 +69,9 @@ drawing calls it unreadable (damaged), unless:
   single;
 - no record bond other than a hydrogen bond joins two drawn atoms that the drawing does not join.
 
+Whoever makes a record writes the drawn bond orders, not an engine's aromatic ones. A ring drawn
+with single and double bonds and stored as aromatic does not describe its drawing.
+
 ## Turning with the drawing
 
 No command rewrites the record when the drawing is turned, flipped or scaled, and the molecule's
@@ -80,7 +86,8 @@ where the same atoms are now (least squares over the shared ids) and returns `{ 
 A turned drawing gives that turn about the viewing axis. A drawing flipped as a whole gives a half
 turn about an axis in the page (the drawing seen from behind), taken only when the mirrored fit is
 clearly better. An unequal stretch gives the best single factor. An unmoved or only moved drawing,
-fewer than two distinct positions, or a fit without meaning gives no turn and factor 1.
+fewer than two distinct positions, or a fit without meaning gives no turn and factor 1. Dragging an
+atom of a three-atom drawing across the line of the other two rightly reads as a flip.
 
 Code that stores a record again (to change a setting, say) must first apply this turn to the view it
 read, since the builder takes `drawnAt` from the drawing as it is then.
@@ -112,6 +119,9 @@ A model is **outdated** after a change to any of these:
 It is also outdated after a flip of a drawing with wedges or a closed CDXML group (the mirror
 image), and on any molecule it was not made for: joined, split or partly copied. A join keeps the
 host's model, or the absorbed molecule's when the host has none, so that an update can be offered.
+The join gives the absorbed atoms new ids, and `renameModel3dAtoms` passes the record's atom ids
+through the same map, so that the model still turns with its own atoms. The signature stays as it
+was. A damaged record is carried over untouched.
 
 A model stays **current** after these:
 

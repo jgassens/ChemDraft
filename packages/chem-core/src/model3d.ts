@@ -99,11 +99,14 @@ export const defaultModel3dSettings: Readonly<Model3dSettings> = Object.freeze({
   depthFade: 0.3, perspective: 0.2, background: "none"
 });
 
+/** `T` read-only all the way down. */
+export type Model3dReadonly<T> = T extends object ? { readonly [K in keyof T]: Model3dReadonly<T[K]> } : T;
+
 export type Model3dReadResult =
   | { status: "none" }
   | { status: "unreadable"; reason: string }
-  | { status: "outdated"; model: Model3dRecordV1; reason: string }
-  | { status: "current"; model: Model3dRecordV1 };
+  | { status: "outdated"; model: Model3dReadonly<Model3dRecordV1>; reason: string }
+  | { status: "current"; model: Model3dReadonly<Model3dRecordV1> };
 
 // ── Signature ───────────────────────────────────────────────────────────────
 
@@ -172,7 +175,7 @@ export interface Model3dDrawingTurn {
  * flip, taken only when it clearly fits better, is a half turn about an axis in the page (the
  * drawing seen from behind). No turn and factor 1 when nothing moved or there is nothing to fit.
  */
-export function model3dDrawingTurn(model: Pick<Model3dRecordV1, "atoms" | "view">,
+export function model3dDrawingTurn(model: Model3dReadonly<Pick<Model3dRecordV1, "atoms" | "view">>,
   molecule: Pick<MoleculeObject, "atoms">): Model3dDrawingTurn {
   const none = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
   const drawn = new Map(molecule.atoms.map(atom => [atom.id, atom]));
@@ -383,7 +386,8 @@ export function parseModel3dRecord(raw: unknown): Check<Model3dRecordV1> {
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
-/** The stored model of `molecule` and whether it still belongs to the drawing. Never throws. */
+/** The stored model of `molecule` and whether it still belongs to the drawing. Never throws.
+ *  `model` is the document's own record, not a copy, hence read-only: changing it would change undo steps. */
 export function readModel3d(molecule: MoleculeObject): Model3dReadResult {
   let model: Model3dRecordV1 | undefined;
   try {
@@ -479,14 +483,17 @@ const roundTo = (value: number, scale: number) => {
 /** A copy sharing no memory with `value`; a RangeError for what JSON would refuse or silently lose. */
 function jsonCopy<T>(value: T): T {
   try {
-    return JSON.parse(JSON.stringify(value, (_key, item: unknown) => {
-      if (typeof item === "function" || typeof item === "symbol" || (typeof item === "number" && !Number.isFinite(item))) {
+    // A function, not an arrow: `this` is what holds `item`, and JSON writes a missing array entry as null.
+    return JSON.parse(JSON.stringify(value, function (this: unknown, _key, item: unknown) {
+      if (typeof item === "function" || typeof item === "symbol" || (typeof item === "number" && !Number.isFinite(item)) ||
+        item instanceof Map || item instanceof Set || (item === undefined && Array.isArray(this))) {
         throw new RangeError();
       }
       return item;
     })) as T;
   } catch {
-    throw new RangeError("The 3D model cannot be stored: it holds what JSON cannot (a BigInt, function, cycle or endless number).");
+    throw new RangeError("The 3D model cannot be stored: it holds what JSON cannot " +
+      "(a BigInt, function, cycle, endless number, Map, Set or empty array entry).");
   }
 }
 
@@ -555,12 +562,23 @@ export function buildModel3dRecord(input: BuildModel3dInput): Model3dRecordV1 {
 }
 
 /** `molecule` holding a copy of `model`, every other compatibility entry kept. */
-export function withModel3d<T extends MoleculeObject>(molecule: T, model: Model3dRecordV1): T {
+export function withModel3d<T extends MoleculeObject>(molecule: T, model: Model3dReadonly<Model3dRecordV1>): T {
   const existing = molecule.compatibility;
   return {
     ...molecule,
     compatibility: { ...(existing ?? {}), warnings: existing?.warnings ?? [], unknown: { ...(existing?.unknown ?? {}), [MODEL3D_KEY]: jsonCopy(model) } }
   };
+}
+
+/**
+ * A stored record with the drawn atoms it names renamed, for a join that gives atoms new ids (its
+ * bonds name atoms by index). The signature stays, so it still reads outdated. A damaged record is
+ * returned as it is.
+ */
+export function renameModel3dAtoms(raw: unknown, newId: (atomId: string) => string): unknown {
+  const parsed = parseModel3dRecord(raw);
+  if (!parsed.ok) return raw;
+  return { ...parsed.value, atoms: parsed.value.atoms.map(atom => atom.id === undefined ? atom : { ...atom, id: newId(atom.id) }) };
 }
 
 /** `molecule` without a stored model; the same object when it has none. */
@@ -581,7 +599,7 @@ function patchedMolecule(document: ChemDraftDocument, objectId: string): Molecul
 }
 
 /** Stores a copy of `model` on molecule `objectId` through one patch; the document unchanged when it is missing. */
-export function attachModel3d(document: ChemDraftDocument, objectId: string, model: Model3dRecordV1,
+export function attachModel3d(document: ChemDraftDocument, objectId: string, model: Model3dReadonly<Model3dRecordV1>,
   options?: ApplyPatchOptions): ChemDraftDocument {
   const molecule = patchedMolecule(document, objectId);
   if (!molecule) return document;
