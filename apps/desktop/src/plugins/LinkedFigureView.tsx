@@ -6,6 +6,7 @@ import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 import type { HostLinkedFigureStructure } from "./types";
 import {
   clamp,
+  drawNmrSpectrumAtExportSize,
   drawSpectrumForExport,
   formatNucleus,
   formatObserveFrequency,
@@ -390,13 +391,17 @@ export function LinkedFigureView({
     note: `Height = predicted equivalent nuclei (not experimental integration)${
       effectiveComparisonMode === "both" && hasAlternative ? ` · dashed orange = ${comparison.alternativeLabel}` : ""}`
   };
-  // The copied or saved figure has its own size, whatever the width of the figure on the screen.
+  // The copied or saved figure has its own size, whatever the width of the figure on the screen. A figure in the NMR
+  // look is drawn in that look; every other figure keeps its usual picture.
   const exportedSvg = (): string => standaloneSpectrumSvg(
-    drawSpectrumForExport(drawing), comparison.alternativeLabel,
+    nmr ? drawNmrSpectrumAtExportSize(drawing) : drawSpectrumForExport(drawing), comparison.alternativeLabel,
     supportsComparison ? comparison.primaryLabel : undefined, spectrum.peaks, !oneLineNote
   );
 
-  const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
+  // The status and the number of the attempt that produced it travel together, so the live region's key changes with
+  // every result even when two failures land in one render.
+  const [copyResult, setCopyResult] = useState<{ status: "copied" | "failed"; attempt: number } | null>(null);
+  const copyStatus = copyResult?.status ?? null;
   const [exportStatus, setExportStatus] = useState<SaveTextFileResult | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -430,13 +435,13 @@ export function LinkedFigureView({
   const onCopy = (): void => {
     const revision = ++copyRevisionRef.current;
     if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
-    setCopyStatus(null);
+    setCopyResult(null);
     const finish = (result: string): void => {
       if (!mountedRef.current || revision !== copyRevisionRef.current) return;
-      setCopyStatus(result === "none" ? "failed" : "copied");
+      setCopyResult({ status: result === "none" ? "failed" : "copied", attempt: revision });
       copiedTimerRef.current = window.setTimeout(() => {
         copiedTimerRef.current = null;
-        setCopyStatus(null);
+        setCopyResult(null);
       }, 1400);
     };
     try {
@@ -639,7 +644,7 @@ export function LinkedFigureView({
     >
       {copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy failed" : "Copy"}
     </button>
-    <span className="visually-hidden" aria-live="polite">{copyStatus && <span key={copyRevisionRef.current}>{copyStatus === "copied" ? "Copied" : "Copy failed"}</span>}</span>
+    <span className="visually-hidden" aria-live="polite">{copyResult && <span key={copyResult.attempt}>{copyStatus === "copied" ? "Copied" : "Copy failed"}</span>}</span>
     </>
   );
   const exportButton = (className: string) => (

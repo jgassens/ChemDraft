@@ -87,7 +87,6 @@ const cases: { name: string; spectrum: PluginLinkedFigureSpectrum; both?: boolea
 const expected = JSON.parse(readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "LinkedFigureView.export.expected.json"), "utf8"
 )) as Record<string, string>;
-
 /** The whole markup, with each long trace replaced by its length and SHA-256. */
 function condensed(markup: string): string {
   return markup.replace(/ d="([^"]*)"/g, (_, path: string) =>
@@ -189,7 +188,7 @@ describe("the copied and exported spectrum", () => {
     };
     const { notes, svg } = exportNotes(butanol);
     expect(notes.map((note) => note.textContent)).toEqual([
-      "Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", "· GNN = non-estimated primary peaks only"
+      "Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", "GNN = non-estimated primary peaks only"
     ]);
     for (const note of notes) expect(Number(note.getAttribute("x")) + estimateAnnotationTextWidth(note.textContent!, 9.5)).toBeLessThanOrEqual(680 - 18);
     const root = svg.documentElement;
@@ -207,7 +206,7 @@ describe("the copied and exported spectrum", () => {
     const { notes } = exportNotes({ ...crowded([1.311, 1.512]), comparison: { primaryLabel: "GNN", alternativeLabel: "HOSE lookup" } });
     expect(notes.map((note) => [note.textContent, Number(note.getAttribute("y"))])).toEqual([
       ["Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", 0],
-      ["· GNN = non-estimated primary peaks only", 11], ["· estimated, not labeled: 1.31, 1.51 ppm", 22]
+      ["GNN = non-estimated primary peaks only", 11], ["· estimated, not labeled: 1.31, 1.51 ppm", 22]
     ]);
   });
 
@@ -263,6 +262,32 @@ describe("the copied and exported spectrum", () => {
     await act(async () => button.click());
     expect(live.textContent).toBe("Copy failed");
     expect(live.firstChild).not.toBe(firstAnnouncement);
+  });
+
+  it("announces two failures that land in one render as two announcements", () => {
+    show(cases[0]);
+    // The drawing fails before it renders anything, so a click's reset and its failure land in one render.
+    const createElement = vi.spyOn(document, "createElement");
+    const failDrawing = (): void => { createElement.mockImplementationOnce(() => { throw new Error("drawing error"); }); };
+    const button = [...container!.querySelectorAll("button")].find((item) => item.textContent === "Copy")!;
+    const live = container!.querySelector('[aria-live="polite"]')!;
+    failDrawing();
+    act(() => button.click());
+    expect(button.textContent).toBe("Copy failed");
+    const first = live.firstChild;
+    expect(live.textContent).toBe("Copy failed");
+    failDrawing();
+    act(() => button.click());
+    expect(live.textContent).toBe("Copy failed");
+    const second = live.firstChild;
+    expect(second).not.toBe(first);
+    failDrawing();
+    failDrawing();
+    act(() => { button.click(); button.click(); });
+    expect(live.textContent).toBe("Copy failed");
+    expect(live.firstChild).not.toBe(second);
+    expect(button.textContent).toBe("Copy failed");
+    expect(copySpectrumToClipboard).not.toHaveBeenCalled();
   });
 
   it("is made inside the click, and leaves nothing behind", () => {

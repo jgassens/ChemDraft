@@ -19,14 +19,15 @@ import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
 import { stripProblems } from "./nmrStripChecks";
 import { STRIP_LANE_GAP, type PlacedStripLabel } from "./nmrShiftStrip";
 import { butanolFigure, butanolReport, carbonFigure, SHIFT_ROWS, structureOf, wordsOfReport } from "./nmrLookFixtures";
-import { copySpectrumToClipboard } from "./spectrumExport";
+import { copySpectrumToClipboard, exportSpectrumFigure } from "./spectrumExport";
+import { sanitizeSpectrumSvg, STANDALONE_NMR_SPECTRUM_STYLE, STANDALONE_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../window-manager/tauriEvents", () => ({ listenCurrentWindowEvent: vi.fn(async () => () => undefined) }));
 vi.mock("../clipboard", () => ({ writeClipboardText: vi.fn(async () => true) }));
 vi.mock("./spectrumExport", async (importOriginal) => ({
   ...await importOriginal<typeof import("./spectrumExport")>(),
-  copySpectrumToClipboard: vi.fn(async () => "image"), exportSpectrumFigure: vi.fn(), saveTextFile: vi.fn()
+  copySpectrumToClipboard: vi.fn(async () => "image"), exportSpectrumFigure: vi.fn(async () => "saved"), saveTextFile: vi.fn()
 }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -666,33 +667,85 @@ describe("the sections", () => {
 });
 
 describe("Copy and Export", () => {
-  it("give the same drawing in the NMR look as anywhere else, with the note wrapped for the NMR predictor only", () => {
+  const OLD_LOOK_CLASSES = [".lf-label-background", ".lf-label-leader", ".lf-tick", ".lf-spectrum:not(.nmr-spectrum)"];
+  const parse = (markup: string) => new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
+  const exportedAs = async (format: "svg" | "png" | "pdf"): Promise<string> => {
+    const before = vi.mocked(exportSpectrumFigure).mock.calls.length;
+    click(one<HTMLButtonElement>('.nmr-actions [aria-haspopup="menu"]'));
+    const item = all<HTMLButtonElement>('[role="menuitem"]').find((button) => button.textContent === format.toUpperCase())!;
+    await act(async () => { item.click(); });
+    const calls = vi.mocked(exportSpectrumFigure).mock.calls;
+    expect(calls).toHaveLength(before + 1);
+    expect(calls.at(-1)![0]).toBe(format);
+    return calls.at(-1)![1];
+  };
+
+  it("draw a figure in the NMR look as the window draws it: Copy, SVG, PNG and PDF", async () => {
     mount(butanolReport(), 380);
     click(one<HTMLButtonElement>(".nmr-actions button"));
-    const inLook = vi.mocked(copySpectrumToClipboard).mock.calls[0]![0];
-    act(() => root!.unmount());
-    container.remove();
-    mount(butanolReport(), 380, { pluginId: "org.example.other" });
-    click(all<HTMLButtonElement>(".lf-btn").find((button) => button.textContent === "Copy")!);
-    const elsewhere = vi.mocked(copySpectrumToClipboard).mock.calls[1]![0];
-    const read = (markup: string) => {
-      const svg = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
-      const notes = [...svg.querySelectorAll(".lf-spectrum-note")];
-      const drawing = [...svg.children].filter((child) => !notes.includes(child) && child.tagName !== "rect").map((child) => child.outerHTML);
-      return { viewBox: svg.getAttribute("viewBox"), notes: notes.map((note) => note.textContent), at: notes.map((note) => [note.getAttribute("x"), note.getAttribute("y")]), drawing };
-    };
-    const ours = read(inLook), theirs = read(elsewhere);
-    expect(ours.drawing).toEqual(theirs.drawing);
-    expect(ours.notes).toHaveLength(2);
-    expect(ours.viewBox).toBe("0 -11 680 251");
-    // Another plugin's note is one line in its place, however long, in a picture of the usual size.
-    expect(theirs.notes).toEqual([ours.notes.join(" ")]);
-    expect(theirs.at).toEqual([["18", "11"]]);
-    expect(theirs.viewBox).toBe("0 0 680 240");
-    expect(ours.notes[0]).toContain("Height = predicted equivalent nuclei");
+    const copied = vi.mocked(copySpectrumToClipboard).mock.calls[0]![0];
+    const files = { svg: await exportedAs("svg"), png: await exportedAs("png"), pdf: await exportedAs("pdf") };
+    for (const [what, markup] of Object.entries({ copy: copied, ...files })) {
+      const svg = parse(markup);
+      expect(svg.classList.contains("nmr-spectrum"), what).toBe(true);
+      expect(markup, what).toBe(copied);
+      // The window's picture: upright labels in a strip, est. after an estimate, a fill under the curve.
+      expect([...svg.querySelectorAll(".nmr-strip-label")].map((label) => label.textContent)).toContain("4.2 est.");
+      expect(svg.querySelector(".nmr-curve-fill"), what).not.toBeNull();
+      for (const selector of OLD_LOOK_CLASSES) expect(svg.querySelector(selector), `${what} ${selector}`).toBeNull();
+      expect(svg.querySelector("style")!.textContent).toBe(STANDALONE_NMR_SPECTRUM_STYLE);
+      expect(markup).not.toContain(STANDALONE_SPECTRUM_STYLE);
+      // The size of the export, not that of the window, with the note above the labels.
+      const [left, top, width, height] = svg.getAttribute("viewBox")!.split(" ").map(Number) as [number, number, number, number];
+      expect([left, width], what).toEqual([0, 680]);
+      expect(top).toBeLessThan(0);
+      expect(svg.getAttribute("width")).toBe("680");
+      expect(Number(svg.getAttribute("height"))).toBe(height);
+      const notes = [...svg.querySelectorAll(".lf-spectrum-note")].map((note) => note.textContent);
+      expect(notes[0]).toContain("Height = predicted equivalent nuclei");
+      expect(notes.join(" ")).toContain("peaks labeled est. are estimates");
+      expect(sanitizeSpectrumSvg(markup)).toBe(markup);
+    }
   });
 
-  it("can draw the new style at the export's size, from the same drawing component, wired to no button", () => {
+  it("show the curve of a hovered peak as highlighted in the picture, and nothing highlighted otherwise", () => {
+    mount(butanolReport(), 380);
+    click(one<HTMLButtonElement>(".nmr-actions button"));
+    const plain = parse(vi.mocked(copySpectrumToClipboard).mock.calls[0]![0]);
+    expect(plain.querySelectorAll(".lf-curve.is-active")).toHaveLength(0);
+    expect(plain.querySelectorAll(".lf-peak.is-active")).toHaveLength(0);
+    act(() => { one('[data-peak-id="p4"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    click(one<HTMLButtonElement>(".nmr-actions button"));
+    const hovered = parse(vi.mocked(copySpectrumToClipboard).mock.calls[1]![0]);
+    expect(hovered.querySelectorAll(".lf-curve.is-active")).toHaveLength(1);
+    expect([...hovered.querySelectorAll(".lf-peak.is-active")].map((group) => group.getAttribute("data-peak-id"))).toEqual(["p4"]);
+    // Everything else is the picture without a hover.
+    hovered.querySelector(".lf-curve.is-active")!.remove();
+    hovered.querySelector(".lf-peak.is-active")!.classList.remove("is-active");
+    expect(hovered.outerHTML).toBe(plain.outerHTML);
+  });
+
+  it("draw another plugin's figure as they always did, in the usual picture and note", async () => {
+    mount(butanolReport(), 380, { pluginId: "org.example.other" });
+    click(all<HTMLButtonElement>(".lf-btn").find((button) => button.textContent === "Copy")!);
+    const copied = vi.mocked(copySpectrumToClipboard).mock.calls[0]![0];
+    const svg = parse(copied);
+    expect(svg.classList.contains("nmr-spectrum")).toBe(false);
+    expect(svg.querySelector("style")!.textContent).toBe(STANDALONE_SPECTRUM_STYLE);
+    expect(svg.getAttribute("viewBox")).toBe("0 0 680 240");
+    expect(copied).not.toContain("nmr-");
+    expect(svg.querySelector(".lf-label-background")).not.toBeNull();
+    // One line in its place, however long.
+    const notes = [...svg.querySelectorAll(".lf-spectrum-note")];
+    expect(notes).toHaveLength(1);
+    expect([notes[0]!.getAttribute("x"), notes[0]!.getAttribute("y")]).toEqual(["18", "11"]);
+    // Export takes the same picture.
+    click(all<HTMLButtonElement>(".lf-btn").find((button) => button.textContent === "Export")!);
+    await act(async () => { all<HTMLButtonElement>('[role="menuitem"]').find((button) => button.textContent === "SVG")!.click(); });
+    expect(vi.mocked(exportSpectrumFigure).mock.calls.at(-1)![1]).toBe(copied);
+  });
+
+  it("draws the new style at the export's size, from the same drawing component as the window", () => {
     const section = butanolFigure() as { spectrum: { peaks: { id: string; ppm: number; intensity: number; label: string; atomIndices: number[]; estimated?: boolean }[] } };
     const peaks = section.spectrum.peaks.map((peak) => ({
       key: peak.id, sourceId: peak.id, ppm: peak.ppm, intensity: peak.intensity, label: peak.label, atomIndices: peak.atomIndices, estimated: peak.estimated, variant: "primary" as const

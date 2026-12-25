@@ -5,10 +5,15 @@ import { crc32, deflateSync } from "node:zlib";
 import { Resvg } from "@resvg/resvg-js";
 import { pngWithPhysicalDensity } from "../clipboard";
 
+import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
+
+import { drawNmrSpectrumAtExportSize } from "./LinkedFigureSpectrum";
+import { butanolFigure } from "./nmrLookFixtures";
 import { ANALYSIS_WINDOW_ACTION_EVENT, listenForAnalysisWindowActions } from "./panelBridge";
 import {
   handleSpectrumWindowAction,
   MAX_SPECTRUM_TRANSFER_BYTES,
+  spectrumPeaksForMode,
   standaloneSpectrumSvg,
   type SpectrumWindowActionDependencies
 } from "./spectrumExport";
@@ -375,6 +380,30 @@ describe("document-window spectrum actions", () => {
     expect(dependencies.respondCopy).toHaveBeenCalledWith("copy-1", true);
     expect(dependencies.respondSave).toHaveBeenCalledWith("save-1", "saved");
   }, 30_000); // Real rasterization and PNG validation can be slow on loaded CI.
+
+  it("takes the picture of the NMR look through copy and every save of the document window: a negative viewBox, turned labels, its own size", async () => {
+    const { spectrum } = butanolFigure() as unknown as { spectrum: PluginLinkedFigureSpectrum };
+    const svg = standaloneSpectrumSvg(drawNmrSpectrumAtExportSize({
+      nucleus: "1H", peaks: spectrumPeaksForMode(spectrum.peaks, "primary"), view: { min: 0, max: 5 }, reversed: true, observeMHz: 300,
+      alternativeSuffix: "", note: "", activePeakIds: new Set()
+    }), "HOSE lookup", "GNN", spectrum.peaks);
+    const [, top, width, height] = /viewBox="(\S+) (\S+) (\S+) (\S+)"/.exec(svg)!.slice(1).map(Number) as [number, number, number, number];
+    expect(top).toBeLessThan(0);
+    expect(svg).toContain("rotate(-90)");
+    const rendered = new Resvg(svg, { fitTo: { mode: "zoom", value: 3 }, background: "#ffffff" }).render();
+    // A real renderer takes the picture at its own size, from the top of its negative start.
+    expect([rendered.width, rendered.height]).toEqual([width * 3, height * 3]);
+    const bytes = pngWithPhysicalDensity(rendered.asPng(), 288);
+    const dependencies = fakes();
+    await handleSpectrumWindowAction({ ...copy, pngBase64: base64(bytes), svg }, dependencies);
+    await handleSpectrumWindowAction({ ...save, kind: "saveTextFile", filename: "spectrum.svg", format: "svg", text: svg }, dependencies);
+    await handleSpectrumWindowAction({ ...save, requestId: "save-2", kind: "saveTextFile", filename: "spectrum.pdf", format: "pdf", text: svg }, dependencies);
+    expect(dependencies.respondCopy).toHaveBeenCalledWith("copy-1", true);
+    expect(dependencies.saveText).toHaveBeenCalledWith("spectrum.svg", svg, expect.any(Object));
+    expect(dependencies.pdf).toHaveBeenCalledWith(svg);
+    expect(dependencies.respondSave).toHaveBeenCalledWith("save-1", "saved");
+    expect(dependencies.respondSave).toHaveBeenCalledWith("save-2", "saved");
+  }, 30_000);
 
   it.each([
     '<script>alert(1)</script><foreignObject/><image href="https://attacker.invalid/x"/>',

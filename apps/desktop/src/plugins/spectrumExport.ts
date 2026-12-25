@@ -216,26 +216,24 @@ export function spectrumToJcampDx(
   return `${lines.map(jcampAscii).join("\n")}\n`;
 }
 
-function spectrumNote(
+/** The parts of the note, in order; the note is these joined by " · ". */
+function spectrumNoteParts(
   alternativeLabel: string,
   hasVisibleAlternative: boolean,
   primaryLabel: string | undefined,
   hasEstimated: boolean,
   hasOtherPrimary: boolean
-): string {
-  return `Height = predicted equivalent nuclei (not experimental integration)${
-    hasEstimated ? " · peaks labeled est. are estimates" : ""
-  }${
-    hasVisibleAlternative ? ` · dashed orange = ${alternativeLabel}` : ""
-  }${
-    primaryLabel
-      ? hasEstimated
-        ? hasOtherPrimary ? ` · ${primaryLabel} = non-estimated primary peaks only` : ""
-        : hasVisibleAlternative
-        ? ` · methods = ${primaryLabel} + ${alternativeLabel}`
-        : ` · method = ${primaryLabel} only`
-      : ""
-  }`;
+): string[] {
+  const parts = ["Height = predicted equivalent nuclei (not experimental integration)"];
+  if (hasEstimated) parts.push("peaks labeled est. are estimates");
+  if (hasVisibleAlternative) parts.push(`dashed orange = ${alternativeLabel}`);
+  if (primaryLabel) {
+    if (hasEstimated) {
+      if (hasOtherPrimary) parts.push(`${primaryLabel} = non-estimated primary peaks only`);
+    } else if (hasVisibleAlternative) parts.push(`methods = ${primaryLabel} + ${alternativeLabel}`);
+    else parts.push(`method = ${primaryLabel} only`);
+  }
+  return parts;
 }
 
 /** The note of the exported picture: its text size, the step between its lines, and the room kept at both sides. */
@@ -246,28 +244,33 @@ const NOTE_SIDE = 18;
 const NOTE_GAP = 6;
 
 /** The note in lines that fit `width`: broken before a "·" where one fits, else between words. Every word stays, in its
- * order. The measure is that of a bold face, so the lines also fit in a system font that runs a little wide. */
-function noteLines(text: string, width: number): string[] {
+ * order. A "·" stays between two parts on one line and is dropped where a line breaks, so no line starts or ends with
+ * one. The measure is that of a bold face, so the lines also fit in a system font that runs a little wide. */
+export function noteLines(note: string | readonly string[], width: number): string[] {
   const fits = (line: string): boolean => estimateAnnotationTextWidth(line, NOTE_TEXT_SIZE) <= width;
   const lines: string[] = [];
-  for (const part of text.split(/ (?=· )/)) {
-    const joined = lines.length > 0 ? `${lines.at(-1)!} ${part}` : part;
-    if (fits(joined)) {
-      lines.splice(-1, 1, joined);
+  for (const part of (typeof note === "string" ? note.split(" · ") : note).filter((piece) => piece.length > 0)) {
+    const last = lines.at(-1);
+    if (last !== undefined && fits(`${last} · ${part}`)) {
+      lines[lines.length - 1] = `${last} · ${part}`;
       continue;
     }
     if (fits(part)) {
       lines.push(part);
       continue;
     }
-    let line = lines.pop();
+    // A part wider than a line goes word by word; its first words stay on the line before it where they fit, after a "·".
+    let line = last;
+    let joiner = " · ";
+    if (line !== undefined) lines.pop();
     for (const word of part.split(" ")) {
-      const longer = line === undefined ? word : `${line} ${word}`;
+      const longer = line === undefined ? word : `${line}${joiner}${word}`;
       if (line === undefined || fits(longer)) line = longer;
       else {
         lines.push(line);
         line = word;
       }
+      joiner = " ";
     }
     if (line !== undefined) lines.push(line);
   }
@@ -331,8 +334,9 @@ export function standaloneSpectrumSvg(
     note.setAttribute("y", String(top + NOTE_LINE_PITCH));
     clone.appendChild(note);
   }
-  const text = spectrumNote(alternativeLabel, hasVisibleAlternative, primaryLabel, hasEstimated, hasOtherPrimary);
-  const lines = wrapNote ? noteLines(text, width - NOTE_SIDE - (Number(note.getAttribute("x")) - left)) : [text];
+  const parts = spectrumNoteParts(alternativeLabel, hasVisibleAlternative, primaryLabel, hasEstimated, hasOtherPrimary);
+  const text = parts.join(" · ");
+  const lines = wrapNote ? noteLines(parts, width - NOTE_SIDE - (Number(note.getAttribute("x")) - left)) : [text];
   // The picture gets taller at its top by what the note needs beyond the place the drawing keeps for it, which is one
   // line, or none in the NMR look. Everything drawn stays where it is.
   const added = (lines.length - 1) * NOTE_LINE_PITCH + (inNmrLook ? NOTE_LINE_PITCH + NOTE_GAP : 0);
