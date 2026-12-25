@@ -96,7 +96,7 @@ export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
 import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import { curvePointCount, formatCurvePoints3D, leaveOutRawProperties, parseCurvePoints3D, rawPropertiesLeftOutMessage, settleVisibleAttributes, type RawPropertiesLeftOut } from "./curvePoints3D";
-import { drawingOf, neighborsAtEnds, openedDepth, outsideAtoms, placesFrom } from "./hiddenGroupBody";
+import { drawingOf, neighborsAtEnds, openedDepth, outsideAtoms, placesFrom, removeHand } from "./hiddenGroupBody";
 import { BIOSHAPE_POSITION_PAIRS, BIOSHAPE_POSITION_TRIPLES, bioshapeChildrenForExport, bioshapeDrawingBudget, type BioshapeDrawingBudget, bioshapeDrawingFits, bioshapeDrawingLimitWarning, bioshapePaint, type BioshapePaint, bioshapeDrawnWarning, bioshapeFrame, bioshapeImportWarning, bioshapeNodesFollowFrame, bioshapeParameterWarning, bioshapePathNodes, bioshapePlacement, type BioshapePlacement, bioshapeType, bioshapeTypeFitsCdx, normalizeBioshapeColor, normalizeBioshapeRotation, shiftBioshapeAttributes, storedBioshapeFrame, storedBioshapeNodes } from "./bioshapes";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -624,6 +624,8 @@ interface ImportPageContext {
   nodeCountBySourceId: Map<string, number>;
   /** The outline nodes this whole import has drawn for bioshapes, on every page (`BIOSHAPE_OUTLINE_NODE_BUDGET`). */
   bioshapeBudget: BioshapeDrawingBudget;
+  /** The centers of the whole import that state R or S and carry no stereo mark (`statedHandCenters`), on every page. */
+  statedHandCenters: { count: number };
 }
 
 type DoubleBondSide = NonNullable<MoleculeBond["display"]>["doubleBondSide"];
@@ -1062,7 +1064,8 @@ export function openChemDraftPayload(contents: string, sourceFormat: "CDXML" | "
           "cdxml.visible_layer_modified",
           `The visible ${sourceFormat} layer was modified outside ChemDraft; choose whether to trust the embedded native payload or import the edited visible subset.`
         ),
-        ...visibleImport.warnings,
+        // The stated-label warning describes the visible part, which the embedded drawing replaces.
+        ...visibleImport.warnings.filter(item => item.code !== STATED_HAND_NOT_DRAWN_CODE),
         ...nativeRead.warnings,
         ...storedFontWarnings
       ],
@@ -2851,8 +2854,35 @@ function exportMoleculeObject(
     if (warning.sourceObjectId === molecule.id && warning.atomIds?.some(id => restored.has(id)) &&
         ["cdxml.atom_element_symbol_exported", "cdxml.bonded_element_label_exported"].includes(warning.code)) warnings.splice(index, 1);
   }
+  // Without embedded data the visible layer is all there is: no center may state R or S there where no wedge is written.
+  if (!context.embedNativePayload) {
+    const kept = molecule.compatibility?.unknown.cdxmlStatedHandMarkedAtomIds;
+    dropStatedHandsWithoutMark(root.kids[0], new Set(Array.isArray(kept) ? kept.flatMap(id => typeof id === "string" ? atomIds.get(id) ?? [] : []) : []));
+  }
   warnMetadata(root.kids);
   return cdxElementToCdxml(root.kids[0]);
+}
+
+/**
+ * Takes the stated R or S (with its Geometry, BondOrdering and tags) off a center of the written fragment that
+ * stood beside a mark of a hand when the file was opened (`cdxmlStatedHandMarkedAtomIds`) and has none now, by
+ * the same rule as on opening (`statedHandCenters`). A kept source node keeps its AS through an edit that
+ * removed the wedge it stood beside, and a visible layer that states a hand nothing draws is read by another
+ * program as a stale label. A letter that was alone when the file was opened is kept, as it was. The native
+ * document keeps the assignment.
+ */
+function dropStatedHandsWithoutMark(fragment: CdxElement, outputIds: ReadonlySet<string>): void {
+  const nodes: CdxElement[] = [];
+  const bonds: CdxElement[] = [];
+  const visit = (element: CdxElement) => {
+    if (element.name === "n") nodes.push(element);
+    else if (element.name === "b") bonds.push(element);
+    element.kids.forEach(visit);
+  };
+  visit(fragment);
+  const { unmarked } = statedHandCenters(nodes.map(node => ({ id: node.attrs.id, state: node.attrs.AS })),
+    bonds.map(bond => ({ from: bond.attrs.B, to: bond.attrs.E, display: bond.attrs.Display })));
+  for (const node of nodes) if (unmarked.includes(node.attrs.id) && outputIds.has(node.attrs.id)) removeHand(node);
 }
 
 function exportBond(
@@ -4750,12 +4780,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   const pictureBudget = embeddedPictureCheckBudget();
   // One drawing limit for the outlines of every bioshape of this import, on every page.
   const bioshapeBudget = bioshapeDrawingBudget();
+  // One count of the stated R or S with no stereo mark, for the whole file.
+  const statedHandCenters = { count: 0 };
   try {
     importedPages = pageElements.map((pageElement, pageIndex) => {
       const pageTemplate = importPageSetup(base.pages[0], pageElement.attributes, root?.attributes ?? {}, rootPageBudget);
       restorePageOffset(pageElement, warnings, sourceFormat);
       const importedPage = applyImportTransformToPageObjects(
-        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, rootMarginWidthPt, sourceFormat, isChemDraftSource, pictureBudget, bioshapeBudget, documentStyle),
+        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, rootMarginWidthPt, sourceFormat, isChemDraftSource, pictureBudget, bioshapeBudget, statedHandCenters, documentStyle),
         importTransform
       );
       // Preserve page-local tags on their owning page; document-level tags use the first page.
@@ -4790,6 +4822,8 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   if (bioshapeBudget.placeholders) {
     warnings.push({ code: "cdxml.bioshape_drawing_limit", message: bioshapeDrawingLimitWarning(sourceFormat, bioshapeBudget.placeholders) });
   }
+  const statedHandWarning = statedHandNotDrawnWarning(statedHandCenters.count);
+  if (statedHandWarning) warnings.push(statedHandWarning);
   attachDocumentColorTable(importedPages, colorTable);
   const objectCount = importedPages.reduce((count, page) => count + page.objects.length, 0);
   if (objectCount === 0) {
@@ -4809,7 +4843,7 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
     compatibility: {
       // What this import says about embedded pictures it did not show goes to the user, but not into the
       // document: a placeholder box saves exactly as release saves it.
-      warnings: warnings.filter((item) => !EMBEDDED_PICTURE_DIAGNOSTIC_CODES.has(item.code)).map((item) => ({
+      warnings: warnings.filter((item) => !EMBEDDED_PICTURE_DIAGNOSTIC_CODES.has(item.code) && item.code !== STATED_HAND_NOT_DRAWN_CODE).map((item) => ({
         code: item.code,
         message: item.message,
         objectId: item.sourceObjectId
@@ -4837,6 +4871,12 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
  * warnings, which the user sees, and not stored in the document's compatibility warnings, so the
  * document a placeholder is saved in is byte for byte the one release saves.
  */
+/**
+ * The warning for centers that state R or S and carry no stereo mark. It is in the report of the opening and not
+ * stored in the document, so a saved file does not carry it.
+ */
+const STATED_HAND_NOT_DRAWN_CODE = "cdxml.atom_stated_stereo_not_drawn";
+
 const EMBEDDED_PICTURE_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["cdxml.embedded_picture_not_shown", "cdxml.embedded_pictures_over_check_budget"]);
 
 // Symbol endpoints are directional, unlike the normalized corners used for ordinary graphics.
@@ -4875,6 +4915,7 @@ function importPageObjects(
   isChemDraftSource: boolean,
   pictureBudget: EmbeddedPictureCheckBudget,
   bioshapeBudget: BioshapeDrawingBudget,
+  statedHandCenters: { count: number },
   documentStyle?: CdxmlOpenedDocumentStyle
 ): { objects: DocumentObject[]; crossings: CrossingOverride[] } {
   const objects: DocumentObject[] = [];
@@ -4897,7 +4938,8 @@ function importPageObjects(
     preserveReactionIds: findElements(pageElement.children, "scheme").length > 0 || findElements(pageElement.children, "step").length > 0,
     atomAnchorsBySourceId: new Map(),
     nodeCountBySourceId: new Map(),
-    bioshapeBudget
+    bioshapeBudget,
+    statedHandCenters
   };
   const schemes: XmlElementView[] = [];
   // A step need not have a scheme wrapper. Collect these even inside containers whose
@@ -6089,6 +6131,17 @@ function importFragment(
       if (unread) warnings.push(unread);
     }
   }
+  // Counted from the file's own nodes and bonds (every bond below this fragment, the ones a closed group's
+  // reading drops included), and reported once for the whole file by `importVisibleCdxmlFromTree`.
+  const statedHands = statedHandCenters(
+    atomElements.map(node => ({ id: node.attributes.id, state: node.attributes.AS })),
+    findElements(fragment.children, "b").map(bond => ({ from: bond.attributes.B, to: bond.attributes.E, display: bond.attributes.Display })));
+  context.statedHandCenters.count += statedHands.unmarked.length;
+  // A kept source node writes its AS back. Which of those stood beside a mark when the file was opened is kept,
+  // so an export that no longer writes the mark does not write the letter either (`dropStatedHandsWithoutMark`).
+  const sourceNodes = new Set(expansion.abbreviations.flatMap(item => item.atomNodes));
+  const markedHandAtomIds = atomElements.flatMap(node => sourceNodes.has(node) && node.attributes.id !== undefined &&
+    statedHands.marked.includes(node.attributes.id) ? [atomIdByNode.get(node)!] : []);
   const atomStereochemistry = Object.entries(cdxmlAtomStereochemistryByAtomId).map(
     ([atomId, stereo]) => `${atomId}:${stereo.assignment}`
   );
@@ -6248,6 +6301,7 @@ function importFragment(
           cdxmlBondIdsByBondId: Object.fromEntries(cdxmlIdByBondId)
         } : {}),
         ...(Object.keys(cdxmlAtomStereochemistryByAtomId).length > 0 ? { cdxmlAtomStereochemistryByAtomId } : {}),
+        ...(markedHandAtomIds.length > 0 ? { cdxmlStatedHandMarkedAtomIds: markedHandAtomIds } : {}),
         ...(Object.keys(cdxmlUnknownBondOrdersByBondId).length > 0 ? { cdxmlUnknownBondOrdersByBondId } : {})
       }
     }
@@ -8412,6 +8466,44 @@ function notCountedStatedHydrogens(
     sourceObjectId: objectId,
     atomIds: notCounted.map((atom) => atom.id)
   }];
+}
+
+/**
+ * The ids of the nodes that state a hand (AS, only the capitals R and S: a lowercase r or s, U and the others
+ * state none), split by the file's own values: `marked` have a stereo mark on a bond that touches them (a Display
+ * of a wedge, hash, bold or hollow kind at either end), `unmarked` have none and at least three different
+ * neighbors. Never read from a normalized bond. A symmetric atom is not ruled out: this package has no engine
+ * to rank the neighbors.
+ */
+function statedHandCenters(
+  nodes: readonly { id: string | undefined; state: string | undefined }[],
+  bonds: readonly { from: string | undefined; to: string | undefined; display: string | undefined }[]
+): { marked: string[]; unmarked: string[] } {
+  const statedIds = nodes.flatMap(({ id, state }) => id !== undefined && (state?.trim() === "R" || state?.trim() === "S") ? [id] : []);
+  if (statedIds.length === 0) return { marked: [], unmarked: [] };
+  const neighbors = new Map<string, Set<string>>();
+  const markedEnds = new Set<string>();
+  for (const { from, to, display } of bonds) {
+    if (from === undefined || to === undefined) continue;
+    for (const [end, other] of [[from, to], [to, from]] as const) {
+      if (!neighbors.has(end)) neighbors.set(end, new Set());
+      neighbors.get(end)!.add(other);
+      if (display !== undefined && /wedge|hash|bold|hollow/i.test(display)) markedEnds.add(end);
+    }
+  }
+  return {
+    marked: statedIds.filter(id => markedEnds.has(id)),
+    unmarked: statedIds.filter(id => !markedEnds.has(id) && (neighbors.get(id)?.size ?? 0) >= 3)
+  };
+}
+
+/** The one warning of a file for the `unmarked` centers `statedHandCenters` finds: undefined when there are none. */
+function statedHandNotDrawnWarning(count: number): CompatibilityConversionWarning | undefined {
+  if (count === 0) return undefined;
+  const one = count === 1;
+  return { code: STATED_HAND_NOT_DRAWN_CODE,
+    message: `${count} center${one ? " is" : "s are"} labeled R or S in this file but ${one ? "has" : "have"} no wedge or hash. ` +
+      `The label${one ? "" : "s"} may be out of date. ChemDraft did not add a wedge, and a saved CDXML or CDX file may lose the label${one ? "" : "s"}.` };
 }
 
 function cdxmlAtomStereoAssignment(value: string | undefined): "R" | "S" | undefined {
