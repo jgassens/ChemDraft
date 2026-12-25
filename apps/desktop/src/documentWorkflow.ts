@@ -214,8 +214,11 @@ import {
   exportDocumentToCdxml as exportDocumentToCdxmlEnvelope,
   openChemDraftPayload,
   importCdx,
+  joinedDrawnDepth,
+  markDrawnDepth,
   reactionStepAtomMapAttributes,
   resolveReactionStepAtomMaps,
+  withoutDrawnDepth,
   type ChemDraftOpenResult,
   type DroppedReactionStepAtomMapEdge,
   type CompatibilityConversionWarning
@@ -16997,7 +17000,7 @@ export function tiltNativeMoleculeProjectedPlane(
   }
 
   return params.result(
-    applyPatch(document, { op: "updateObject", objectId, changes: tilted }, { now: phase4Timestamp }),
+    applyPatch(document, { op: "updateObject", objectId, changes: markDrawnDepth(molecule, tilted) }, { now: phase4Timestamp }),
     true
   );
 }
@@ -17047,7 +17050,7 @@ export function tiltNativeMoleculePartsProjectedPlane(
   }
 
   return params.result(
-    applyPatch(document, { op: "updateObject", objectId: molecule.id, changes: tilted }, { now: phase4Timestamp }),
+    applyPatch(document, { op: "updateObject", objectId: molecule.id, changes: markDrawnDepth(molecule, tilted) }, { now: phase4Timestamp }),
     true
   );
 }
@@ -17097,7 +17100,7 @@ export function tiltNativeMoleculeObjectsProjectedPlane(
         })
       }));
       if (nativeMoleculeGeometryOrTransformChanged(object, tilted)) {
-        patches.push({ op: "updateObject", objectId: object.id, changes: tilted });
+        patches.push({ op: "updateObject", objectId: object.id, changes: markDrawnDepth(object, tilted) });
       }
     }
   }
@@ -24443,7 +24446,8 @@ export function flattenNativeMolecule3d(
     ? { x: placement.centerX, y: placement.centerY }
     : atomsCentroid(molecule.atoms);
 
-  let nextAtoms: MoleculeAtom[] = molecule.atoms.map((atom) => {
+  // Depth that a tilt made belongs to the old positions.
+  let nextAtoms: MoleculeAtom[] = withoutDrawnDepth(molecule).atoms.map((atom) => {
     const p = projectedById.get(atom.id) ?? atom;
     return {
       ...atom,
@@ -27261,7 +27265,7 @@ function mergeMoleculeSourceIds(host: MoleculeObject, absorbed: MoleculeObject,
       ...Object.fromEntries(mapped) };
     changed = true;
   }
-  return changed ? { warnings: [], ...host.compatibility, unknown } : host.compatibility;
+  return joinedDrawnDepth(host, absorbed, changed ? { warnings: [], ...host.compatibility, unknown } : host.compatibility);
 }
 
 /**
