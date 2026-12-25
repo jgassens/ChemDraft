@@ -2,7 +2,7 @@
 import { drawBall, type Ball } from "./balls";
 import { contacts } from "./contact";
 import { drawLabel } from "./labels";
-import { element } from "./elements";
+import { element, isHydrogen } from "./elements";
 import { occluders } from "./occlusion";
 import { createPaint } from "./paint";
 import { difference, length, offset, projection, validAtoms } from "./projection";
@@ -24,8 +24,8 @@ function hydrogenParents(atoms: Map<string, Model3DAtom>, bonds: readonly Model3
     if (bond.order !== "single") continue;
     const a = atoms.get(bond.a), b = atoms.get(bond.b);
     if (a && b) {
-      if (a.element === "H") choose(a, b);
-      if (b.element === "H") choose(b, a);
+      if (isHydrogen(a.element)) choose(a, b);
+      if (isHydrogen(b.element)) choose(b, a);
     }
   }
   return parents;
@@ -44,15 +44,21 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
   const grown = m < 0.5 ? 4 * m ** 3 : 1 - 0.5 * Math.max(0, (0.9 - m) / 0.4) ** 3;
   const paint = createPaint(camera, settings, view, idPrefix, Math.max(0, 4 * m - 3));
   const parents = hydrogenParents(atoms, bonds);
+  // Atoms the input already joins to their parent, by any order of bond.
+  const joined = new Set<string>();
+  for (const { a, b } of bonds) {
+    if (atoms.get(a)?.parentAtomId === b) joined.add(a);
+    if (atoms.get(b)?.parentAtomId === a) joined.add(b);
+  }
   const balls = new Map<string, Ball>();
   for (const atom of atoms.values()) {
-    const hydrogen = atom.element === "H";
+    const hydrogen = isHydrogen(atom.element);
     const parent = hydrogen && atom.parentAtomId !== undefined ? atoms.get(atom.parentAtomId) : undefined;
     if (hydrogen) {
       if (settings.hydrogens === "none" || (parent && !grown)) continue;
       const bonded = parent ?? parents.get(atom.id);
       if (settings.hydrogens === "polar" && (!bonded || !["N", "O", "S"].includes(bonded.element))) continue;
-      if (parent && !parents.has(atom.id)) bonds.push({ a: parent.id, b: atom.id, order: "single" });
+      if (parent && !joined.has(atom.id)) bonds.push({ a: parent.id, b: atom.id, order: "single" });
     }
     const { color, radius } = element(atom.element, settings.style, view?.dark);
     let position = atom.position;

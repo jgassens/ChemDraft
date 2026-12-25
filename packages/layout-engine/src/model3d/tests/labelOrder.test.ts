@@ -210,6 +210,7 @@ it("adds labels without changing any other shape or its order", () => {
     const plain = layoutModel3D({ ...input, settings: { ...input.settings, atomLabels: "none" } });
     const labelled = layoutModel3D(input);
     const rest = labelled.fragments.filter(f => f.tag !== "text");
-    expect(rest.map(f => f.key)).toEqual(plain.fragments.map(f => f.key));
+    // Tags, keys and attributes: a label must not restyle what is under it.
+    expect(rest).toEqual(plain.fragments);
   }
 });

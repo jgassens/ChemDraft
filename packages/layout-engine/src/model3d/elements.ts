@@ -47,8 +47,15 @@ export const elements: Record<string, [number, number, number]> = {
 
 export const stickRadius = 0.16;
 
+// D and T are isotopes of hydrogen: they look and behave like H, and only their labels differ.
+export function isHydrogen(symbol: string): boolean {
+  return symbol === "H" || symbol === "D" || symbol === "T";
+}
+
 export function element(symbol: string, style: Model3DSettings["style"], dark: boolean) {
-  const [color, ball, vdw] = Object.hasOwn(elements, symbol) ? elements[symbol] : [0x999999, 0.45, 1.95];
+  const hydrogen = isHydrogen(symbol);
+  const [color, ball, vdw] = hydrogen ? elements.H
+    : Object.hasOwn(elements, symbol) ? elements[symbol] : [0x999999, 0.45, 1.95];
   const radius = style === "stick" ? stickRadius : style === "wireframe" ? 0.02 : style === "space-filling" ? vdw : ball;
-  return { color: dark && symbol === "H" ? 0xd9dee3 : color, radius };
+  return { color: dark && hydrogen ? 0xd9dee3 : color, radius };
 }

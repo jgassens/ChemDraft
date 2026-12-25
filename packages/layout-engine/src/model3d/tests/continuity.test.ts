@@ -13,6 +13,20 @@ function molecule(elements: string[], points: number[][], bonds: Model3DInput["b
   return { ...fixture("ethanol"), atoms, bonds };
 }
 
+const around = <T,>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i));
+
+// Atoms whose joint no single bond provides.
+const joints = {
+  benzene: molecule(Array<string>(6).fill("C"),
+    around(6, i => [1.39 * Math.cos(i * Math.PI / 3), 1.39 * Math.sin(i * Math.PI / 3)]),
+    around(6, i => i).map(i => ({ a: String(i), b: String((i + 1) % 6), order: "aromatic" }))),
+  allene: molecule(["C", "C", "C"], [[-1.31], [0], [1.31]],
+    [{ a: "0", b: "1", order: "double" }, { a: "1", b: "2", order: "double" }]),
+  crowded: molecule(["Cr", "O", "O", "O", "O"],
+    [[0], [0.93, 0.93, 0.93], [0.93, -0.93, -0.93], [-0.93, 0.93, -0.93], [-0.93, -0.93, 0.93]],
+    [1, 2, 3, 4].map(i => ({ a: "0", b: String(i), order: "double" })))
+};
+
 const examples = {
   ethanol: fixture("ethanol"), caffeine: fixture("caffeine"), ibuprofen: fixture("ibuprofen"),
   drawnH: molecule(["O", "H"], [[0], [0.96]], [{ a: "0", b: "1", order: "single" }]),
@@ -20,8 +34,7 @@ const examples = {
     [{ a: "0", b: "1", order: "single" }, { a: "1", b: "2", order: "single" }]),
   cyclopropane: molecule(["C", "C", "C"], [[-0.75], [0.75], [0, 0.75 * Math.sqrt(3)]],
     [0, 1, 2].map(i => ({ a: String(i), b: String((i + 1) % 3), order: "single" }))),
-  allene: molecule(["C", "C", "C"], [[-1.31], [0], [1.31]],
-    [{ a: "0", b: "1", order: "double" }, { a: "1", b: "2", order: "double" }]),
+  ...joints,
   acetonitrile: molecule(["C", "C", "N"], [[-1.46], [0], [1.16]],
     [{ a: "0", b: "1", order: "single" }, { a: "1", b: "2", order: "triple" }]),
   atom: molecule(["C"], [[0]], []),
@@ -92,6 +105,49 @@ it("keeps both halves of a tilted single bond opaque away from the end caps", ()
     }
   }
 });
+
+// The raster above is too coarse to show a joint, so look closely as two bonds trade places as the longest.
+// Only the joint is drawn: at these symmetric views, separate pieces also trade places in depth.
+for (const [name, center, first, second] of [["benzene", "0", "1", "5"], ["allene", "1", "0", "2"],
+  ["crowded", "0", "1", "2"]] as const) {
+  it("keeps the " + name + " joint still when two bonds look equally long", () => {
+    const input = joints[name];
+    let moments = 0;
+    for (const look of ["flat", "glossy"] as const) for (const perspective of [0, 1]) {
+      function frame(t: number) {
+        const s = Math.sin(t / 2) / Math.hypot(0.3, 1, 0.5);
+        const rotation = { w: Math.cos(t / 2), x: 0.3 * s, y: s, z: 0.5 * s };
+        const layout = layoutModel3D({ ...input, settings: { style: "stick", look, perspective },
+          view: { ...input.view, rotation, unitsPerAngstrom: 400 } });
+        const at = (id: string) => layout.atoms.find(a => a.id === id)!;
+        const p = at(center), length = (id: string) => Math.hypot(at(id).x - p.x, at(id).y - p.y);
+        const own = (key: string) => new RegExp("^atom-" + center + "(-|$)").test(key);
+        const fragments = layout.fragments.flatMap(f => f.key === "defs" || own(f.key) ? [f]
+          : f.key === "rim" ? [{ ...f, children: f.children.filter(c => c.kind === "element" && own(c.key)) }] : []);
+        const bounds = { x: p.x - 96, y: p.y - 96, width: 192, height: 192 };
+        return { difference: length(first) - length(second), pixels: () =>
+          new Resvg(modelSvg({ ...layout, fragments, bounds }), { font: { loadSystemFonts: false } }).render().pixels };
+      }
+      for (let i = 0; i < 48; i++) {
+        let low = 0.01 + i * Math.PI / 24, high = low + Math.PI / 24;
+        const sign = Math.sign(frame(low).difference);
+        if (sign === Math.sign(frame(high).difference)) continue;
+        while (high - low > 1e-9) {
+          const mid = (low + high) / 2;
+          if (Math.sign(frame(mid).difference) === sign) low = mid;
+          else high = mid;
+        }
+        const a = frame(low).pixels(), b = frame(high).pixels();
+        // A color may round one step either way; a moved edge changes by far more.
+        let changed = 0;
+        for (let j = 0; j < a.length; j++) if (Math.abs(a[j] - b[j]) > 8) changed++;
+        expect(changed, [look, perspective, low].join(" ")).toBeLessThan(8);
+        moments++;
+      }
+    }
+    expect(moments).toBeGreaterThanOrEqual(4);
+  });
+}
 
 const dense = Number(process.env.MODEL_STEPS ?? 0);
 const samples = dense || 24;

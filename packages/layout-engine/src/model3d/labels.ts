@@ -1,6 +1,7 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { measureTextRun } from "../textMetrics";
 import type { Ball } from "./balls";
+import { isHydrogen } from "./elements";
 import { hex, svg, type Paint } from "./paint";
 
 function chargeText(charge = 0): string {
@@ -22,7 +23,7 @@ function prefersBlack(rgb: number) {
 export function drawLabel(paint: Paint, ball: Ball, key: string, depth = ball.page.depth) {
   const { atomLabels, style } = paint.settings;
   const { atom, page, color, opacity } = ball;
-  if (!atom.element || atomLabels === "none" || (atomLabels === "heteroatoms" && (atom.element === "C" || atom.element === "H"))) return;
+  if (!atom.element || atomLabels === "none" || (atomLabels === "heteroatoms" && (atom.element === "C" || isHydrogen(atom.element)))) return;
   const text = atom.element + chargeText(atom.formalCharge);
   const small = style === "stick" || style === "wireframe";
   const em = measureTextRun(text, { fontSizePx: 1, fontWeight: 700 });

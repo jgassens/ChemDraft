@@ -1,3 +1,4 @@
+import { isHydrogen } from "../elements";
 import type { Model3DInput, Model3DBond, Model3DSettings } from "../types";
 import ethanol from "./ethanol.json";
 import caffeine from "./caffeine.json";
@@ -18,7 +19,7 @@ export function fixture(name: keyof typeof fixtures, settings: Partial<Model3DSe
   }));
   const atoms = data.atoms.map(([element, x, y, z], i) => {
     const id = String(i + 1);
-    const parentAtomId = element === "H" ? bonds.find(b => b.b === id)?.a : undefined;
+    const parentAtomId = isHydrogen(String(element)) ? bonds.find(b => b.b === id)?.a : undefined;
     return { id, element: String(element), position: { x: +x, y: +y, z: +z }, parentAtomId };
   });
   const rotation = { w: 1, x: name === "ibuprofen" ? 0.45 : -0.2, y: name === "ibuprofen" ? 0.3 : 0.05, z: 0.05 };

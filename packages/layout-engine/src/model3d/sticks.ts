@@ -279,24 +279,26 @@ function stickTilt(p: Point, q: Point) {
 export function drawJoint(paint: Paint, key: string, ball: Ball, neighbors: Neighbors) {
   const covalent = (neighbors.get(ball) ?? []).filter(({ order }) =>
     ["single", "double", "triple", "aromatic"].includes(order));
-  if (!covalent.length) return drawBall(paint, ball, key);
-  const bonds = covalent.filter(({ other }) =>
-    Math.hypot(other.page.x - ball.page.x, other.page.y - ball.page.y) >= 1e-6);
-  if (!bonds.length) return drawBall(paint, ball, key);
-  const multi = bonds[0];
-  const p = ball.page, q = multi.other.page;
-  const dx = q.x - p.x, dy = q.y - p.y, distance = Math.hypot(dx, dy);
-  const tilt = stickTilt(p, q);
-  if (bonds.length === 1 && tilt < 1) {
-    const opacity = ball.opacity * Math.min(1, 2 * (1 - tilt));
-    drawBall(paint, { ...ball, opacity }, key + "-end");
-  }
-  if (bonds.some(b => b.order === "single")) return;
-  const d = Math.min(p.radius * 0.75, distance / 4) / distance;
-  const end = { ...p, x: p.x + d * dx, y: p.y + d * dy };
-  const start = bonds.length === 1 ? p : { ...p, x: p.x - d * dx, y: p.y - d * dy };
-  cylinder(paint, key, start, end, stickRadius, paint.base(ball.color, p.depth), p.depth,
-    ball.opacity * Math.min(1, 2 * tilt), { cap: bonds.length === 1 ? 1 : 0, closed: true });
+  const p = ball.page;
+  const distance = (q: Point) => Math.hypot(q.x - p.x, q.y - p.y);
+  if (!covalent.some(({ other }) => distance(other.page) >= 1e-6)) return drawBall(paint, ball, key);
+  // A growing H brings its bond in gradually, so count bonds by how strongly their far atom shows.
+  const single = Math.max(0, ...covalent.filter(b => b.order === "single").map(b => b.other.opacity));
+  const second = covalent.map(b => b.other.opacity).sort((a, b) => b - a)[1] ?? 0;
+  // A ball stands in when even the bond that looks longest is short.
+  const longest = Math.max(...covalent.map(({ other }) => stickTilt(p, other.page)));
+  const opacity = ball.opacity * Math.min(1, 2 * (1 - longest)) * (1 - Math.min(single, second));
+  if (opacity > 0) drawBall(paint, { ...ball, opacity }, key + "-end");
+  if (single >= 1) return;
+  // One stub toward each bond. Following only the longest would jump when two look equally long.
+  covalent.forEach(({ other, order }, i) => {
+    const q = other.page, length = distance(q);
+    if (order === "single" || length < 1e-6) return;
+    const d = Math.min(p.radius * 0.75, length / 4) / length;
+    const end = { ...p, x: p.x + d * (q.x - p.x), y: p.y + d * (q.y - p.y) };
+    cylinder(paint, i ? key + "-" + i : key, p, end, stickRadius, paint.base(ball.color, p.depth), p.depth,
+      ball.opacity * (1 - single) * Math.min(1, 2 * stickTilt(p, q)), { cap: 1, closed: true });
+  });
 }
 
 export function drawRail(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candidates: Occluders, neighbors: Neighbors) {

@@ -1,6 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import type { Ball } from "./balls";
-import { stickRadius } from "./elements";
+import { isHydrogen, stickRadius } from "./elements";
 import type { Paint } from "./paint";
 import { difference, length, offset } from "./projection";
 import type { Rail } from "./sticks";
@@ -16,7 +16,7 @@ function localPlane(a: Ball, b: Ball, axis: Point, neighbors: Neighbors, aromati
   let best = zero, sum = zero;
   for (const anchor of [a, b]) {
     for (const { other, order } of neighbors.get(anchor) ?? []) {
-      if (other === a || other === b || other.atom.element === "H") continue;
+      if (other === a || other === b || isHydrogen(other.atom.element)) continue;
       const v = difference(other.point, anchor.point);
       const across = offset(v, axis, -dot(v, axis));
       if (length(across) < 0.15) continue;

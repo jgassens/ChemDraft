@@ -1,4 +1,4 @@
-import { element } from "../elements";
+import { element, isHydrogen } from "../elements";
 import { createModel3DProjection, type Model3DInput } from "../index";
 
 // Reconstruct the growing spheres from the input, independent of the layout and hit list.
@@ -11,7 +11,7 @@ export function scene(input: Model3DInput) {
   for (const atom of input.atoms) {
     const radius = element(atom.element, style, false).radius;
     const p = camera.toView(atom.position);
-    if (atom.element === "H" && atom.parentAtomId) {
+    if (isHydrogen(atom.element) && atom.parentAtomId) {
       const parent = input.atoms.find(a => a.id === atom.parentAtomId)!;
       const q = camera.toView(parent.position);
       const distance = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);

@@ -381,3 +381,91 @@ it("counts hydrogen bond dashes at the full O-H length in a water dimer", () => 
     for (let i = 30; i <= 90; i++) expect(count(i / 100)).toBe(full);
   }
 });
+
+it("draws an added H's parent bond exactly once, whatever else the H is bonded to", () => {
+  const atoms = [atom("c", 0), { ...atom("h", 1, 0, 0, "H"), parentAtomId: "c" }, atom("o", 2, 0, 0, "O")];
+  const other: Model3DBond = { a: "h", b: "o", order: "single" };
+  // Each half is keyed by its bond's index, so this lists the bonds that are drawn.
+  const drawn = (bonds: Model3DBond[]) => new Set(layoutModel3D({ ...input, atoms, bonds })
+    .fragments.flatMap(f => f.key.match(/^bond-(\d+)/)?.[1] ?? []));
+  expect([...drawn([other])].sort()).toEqual(["0", "1"]);
+  for (const order of ["single", "double", "hydrogen"] as const) {
+    for (const [a, b] of [["c", "h"], ["h", "c"]]) {
+      expect([...drawn([{ a, b, order }])], order + " " + a + b).toEqual(["0"]);
+      expect([...drawn([other, { a, b, order }])].sort(), order + " " + a + b).toEqual(["0", "1"]);
+    }
+  }
+});
+
+it.each(["D", "T"])("treats %s as hydrogen in everything but its label", symbol => {
+  // A drawn H on O and an added H on an sp2 carbon, where it must not set the double bond's plane.
+  const scene = (h: string, settings: Model3DInput["settings"], morph: number, dark: boolean) => layoutModel3D({
+    ...input, morph, settings, view: { ...input.view, dark, paper: dark ? "#000" : "#fff" },
+    atoms: [atom("a", 0), atom("b", 1.3, 0, 0, "O"), { ...atom("h", -0.5, 0.8, 0.6, h), parentAtomId: "a" },
+      atom("h2", 1.8, 0.8, 0, h)],
+    bonds: [bond("double"), { a: "b", b: "h2", order: "single" }]
+  });
+  for (const style of ["ball-stick", "stick", "wireframe", "space-filling"] as const) {
+    for (const hydrogens of ["all", "polar", "none"] as const) {
+      for (const atomLabels of ["none", "heteroatoms"] as const) {
+        for (const morph of [0, 0.6, 1]) for (const dark of [false, true]) {
+          const settings = { style, hydrogens, atomLabels };
+          expect(scene(symbol, settings, morph, dark), [style, hydrogens, atomLabels, morph, dark].join(" "))
+            .toEqual(scene("H", settings, morph, dark));
+        }
+      }
+    }
+  }
+  const labels = scene(symbol, { atomLabels: "all" }, 1, false).fragments.filter(f => f.tag === "text")
+    .flatMap(f => f.children.map(child => child.kind === "text" ? child.text : ""));
+  expect(labels.filter(text => text === symbol)).toHaveLength(2);
+});
+
+// A stick atom without a single bond: its joint fragments and the strongest of their opacities.
+function joint(atoms: Model3DAtom[], bonds: Model3DBond[], center: number, perspective: number) {
+  const { fragments } = layoutModel3D({ ...input, atoms, bonds, settings: { style: "stick", perspective } });
+  const parts = fragments.filter(f => new RegExp("^atom-" + center + "(-|$)").test(f.key));
+  return Math.max(0, ...parts.map(f => Number(f.attrs.opacity ?? 1)));
+}
+
+it("keeps an aromatic carbon's stick joint solid when its first bond points at the viewer", () => {
+  // Benzene turned until the bond from the first carbon to the second is nearly end-on.
+  const turn = Math.PI / 2 - 0.02, axis = Math.PI / 6;
+  const atoms = Array.from({ length: 6 }, (_, i) => {
+    const angle = i * Math.PI / 3 - axis;
+    const along = 1.39 * Math.cos(angle), across = 1.39 * Math.sin(angle);
+    const y = across * Math.cos(turn);
+    return atom(String(i), along * Math.cos(axis) - y * Math.sin(axis),
+      along * Math.sin(axis) + y * Math.cos(axis), across * Math.sin(turn));
+  });
+  const bonds = atoms.map((a, i): Model3DBond => ({ a: a.id, b: String((i + 1) % 6), order: "aromatic" }));
+  for (const perspective of [0, 0.2]) expect(joint(atoms, bonds, 0, perspective)).toBe(1);
+});
+
+it("puts a ball at the middle of an allene seen end-on", () => {
+  const atoms = [atom("a", 0, 0, -1.31), atom("b", 0.001, 0, 0), atom("c", 0.002, 0, 1.31)];
+  const bonds: Model3DBond[] = [{ a: "a", b: "b", order: "double" }, { a: "b", b: "c", order: "double" }];
+  for (const perspective of [0, 0.2]) expect(joint(atoms, bonds, 1, perspective)).toBeGreaterThan(0.9);
+});
+
+it("fades a stick joint out as added H grow, without a step", () => {
+  const h = (id: string, x: number, y: number) => ({ ...atom(id, x, y, 0, "H"), parentAtomId: "c" });
+  const scenes = {
+    // A double bond's stub, and the ball of an atom that has nothing but added H.
+    formaldehyde: { atoms: [atom("c", 0), atom("o", 0, 0, 1.2, "O"), h("h", -0.94, 0.54), h("i", 0.94, -0.54)],
+      bonds: [{ a: "c", b: "o", order: "double" }] as Model3DBond[] },
+    methane: { atoms: [atom("c", 0), h("h", 0.63, 0.63), h("i", -0.63, -0.63), h("j", 0.9, -0.6), h("k", -0.9, 0.6)],
+      bonds: [] as Model3DBond[] }
+  };
+  for (const [name, { atoms, bonds }] of Object.entries(scenes)) {
+    let previous = 1;
+    for (let i = 0; i <= 1000; i++) {
+      const { fragments } = layoutModel3D({ ...input, atoms, bonds, morph: i / 1000, settings: { style: "stick" } });
+      const opacity = Math.max(0, ...fragments.filter(f => /^atom-0(-|$)/.test(f.key))
+        .map(f => Number(f.attrs.opacity ?? 1)));
+      expect(Math.abs(opacity - previous), name + " at " + i).toBeLessThan(0.05);
+      previous = opacity;
+    }
+    expect(previous, name).toBe(0);
+  }
+});
