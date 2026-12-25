@@ -314,12 +314,14 @@ def check_copy_survives_quit(pid, window):
     print(f"Copied a molecule: {len(copy[SELECTION])} bytes of ChemDraft selection and "
           f"{len(copy[PNG])} bytes of PNG", flush=True)
 
-    keys("ctrl+q")
+    # Linux has no Ctrl+Q: ask the window to close, as the title bar's close button does.
+    linux_notice.request_close(window, "document")
+
     def quit_done():
         if not is_gone(pid):
             raise SmokeFailure("still running")
 
-    wait_for(quit_done, f"ChemDraft (pid {pid}) did not quit after Ctrl+Q", seconds=30)
+    wait_for(quit_done, f"ChemDraft (pid {pid}) did not quit after its close request", seconds=30)
     print("ChemDraft quit.", flush=True)
 
     def kept():
@@ -328,8 +330,8 @@ def check_copy_survives_quit(pid, window):
 
     wait_for(kept, "The copy did not survive quitting ChemDraft", seconds=3)
     keepers = keeper_pids()
-    if not keepers:
-        raise SmokeFailure("the copy is there, but no clipboard keeper process holds it")
+    if len(keepers) != 1:
+        raise SmokeFailure(f"the copy is there, but expected one clipboard keeper, found {keepers}")
     print(f"The copy survived the quit, held by keeper process {keepers}.", flush=True)
 
     # Another program's copy must take the clipboard, and the keeper must leave.

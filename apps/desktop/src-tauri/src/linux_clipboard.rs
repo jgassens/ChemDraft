@@ -23,7 +23,8 @@
 //! A copy is gone when ChemDraft quits, because the clipboard holds no data, only its owner. GTK's
 //! own store at exit cannot help: it needs a clipboard manager that most desktops lack, and Tao
 //! leaves through `process::exit`. So the last step of quitting hands the copy to a small helper
-//! process (`linux_clipboard_keeper`), which owns it until something else is copied.
+//! process (`linux_clipboard_keeper`), which owns it until something else is copied. That file says
+//! when there is no hand-over.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr};

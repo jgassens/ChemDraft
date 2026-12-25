@@ -4,8 +4,14 @@
 //!
 //! Steps, ChemDraft on the left, the keeper on the right, one byte each over its pipes:
 //! offer ->, start GTK, `LOADED` <-, check it still owns the copy, `GO` ->, publish, `OWNED` <-.
-//! The keeper publishes only after `GO`; end of input before it means exit. The whole hand-over in
+//! The keeper publishes only after `GO`; end of input before it means exit. ChemDraft kills it only
+//! before `GO`, because after it the keeper may already own the copy. The whole hand-over in
 //! ChemDraft takes 2 seconds at most, and a failure leaves the quit as it was.
+//!
+//! In a Wayland session ChemDraft hands over only while one of its windows is active. KWin tells an
+//! X11 program of a copy made in a native Wayland program only when an X11 window is next active, so
+//! a ChemDraft in the background may not know it lost the clipboard. The keeper learns of such a
+//! copy the same way, so it can stay in memory until an X11 program is next used.
 //!
 //! The keeper shows no window, opens no app data, writes no file, takes no lock and claims no
 //! D-Bus name. GDK ends it when the X11 connection closes. Native Wayland is not handled: the
@@ -22,8 +28,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gtk::gdk;
-use gtk::glib::prelude::ObjectExt;
-use gtk::prelude::WidgetExt;
+use gtk::glib::prelude::{Cast, ObjectExt};
+use gtk::prelude::{GtkWindowExt, WidgetExt};
 
 use super::{publish, PreparedOffer, OWNING_OFFER, OWNING_PUBLISH};
 use crate::clipboard_formats::linux_keeper as wire;
@@ -104,8 +110,18 @@ pub(crate) fn keep_copy_after_exit() {
         let Some(display) = x11_display() else {
             return;
         };
+        let windows = gtk::Window::list_toplevels();
+        // Looked at before the windows are hidden.
+        let active = windows.iter().any(|widget| {
+            widget
+                .downcast_ref::<gtk::Window>()
+                .is_some_and(|window| window.is_active())
+        });
+        if !wire::may_hand_over(std::env::var_os("WAYLAND_DISPLAY").as_deref(), active) {
+            return;
+        }
         // The window goes first, so the quit never looks frozen while the keeper starts.
-        for window in gtk::Window::list_toplevels() {
+        for window in windows {
             window.hide();
         }
         display.flush();
@@ -117,9 +133,13 @@ pub(crate) fn keep_copy_after_exit() {
 
 fn hand_over(offer: &PreparedOffer, number: u64, started: Instant) -> Result<(), String> {
     let frame = wire::encode(&offer.targets, &offer.payloads).map_err(|why| why.to_string())?;
-    let mut command = crate::child_command(std::env::current_exe().map_err(|e| e.to_string())?);
+    // `/proc/self/exe` still runs this build after a package update replaced the file.
+    let mut command = crate::child_command("/proc/self/exe");
     command
+        .arg0("chemdraft")
         .arg(FLAG)
+        // Not the launch folder, which may be on a drive the user wants to remove.
+        .current_dir("/")
         .env("GDK_BACKEND", "x11")
         .env("NO_AT_BRIDGE", "1")
         .stdin(Stdio::piped())
@@ -184,10 +204,17 @@ fn talk(child: &mut Child, frame: Vec<u8>, number: u64, started: Instant) -> Res
         }
         gtk::main_iteration_do(false);
     }
+    if gtk::events_pending() {
+        return Err("events were still waiting, maybe with a newer copy".into());
+    }
     let owning_now = OWNING_PUBLISH.with(Cell::get);
     if !wire::may_say_go(number, owning_now, started.elapsed()) {
         return Err("another program copied meanwhile, or time was up".into());
     }
     go_tx.send(()).map_err(|_| "the keeper stopped")?;
-    wait_for(wire::OWNED)
+    // From here the keeper may own the copy, so it is not killed: no error goes back.
+    if let Err(why) = wait_for(wire::OWNED) {
+        eprintln!("ChemDraft: the clipboard keeper did not confirm the copy: {why}");
+    }
+    Ok(())
 }

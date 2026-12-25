@@ -2297,14 +2297,17 @@ Run under KDE Plasma (Wayland session) with GPaste 51 installed and its picture 
 Run the .deb and the AppImage on an X11 session and on KDE Plasma in a Wayland session (the app uses
 XWayland). Start from a terminal so stderr is visible.
 
-- Copy a molecule, quit with Ctrl+Q, then paste it into ChemDraft started again (editable) and into
-  LibreOffice Draw (picture). A molecule copy offers no plain text, so for a text editor copy a
-  ChemDraft text box instead. The quit looks as quick as before, and the
-  window disappears at once. `pgrep -af chemdraft-keep-clipboard` shows one process.
+- Copy a molecule, quit with File > Exit (and once more with the window's close button), then paste
+  it into ChemDraft started again (editable) and into LibreOffice Draw (picture). A molecule copy
+  offers no plain text, so for a text editor copy a ChemDraft text box instead. The quit looks as
+  quick as before, and the window disappears at once. `pgrep -af chemdraft-keep-clipboard` shows
+  one process.
 - Copy something else in any app: within about three seconds the process is gone, and your newer
   copy pastes, never the molecule.
 - Copy a molecule in ChemDraft, copy text in another app, then quit ChemDraft: no keeper starts,
   and the text still pastes.
+- In KDE's Wayland session copy a molecule, copy text in a native program, close ChemDraft from the
+  taskbar: the text still pastes.
 - Quit twice in a row with a different molecule each time: at most one keeper remains, and it holds
   the newest copy.
 - Copy a large picture (a page of structures), quit, and paste it: it pastes whole. While a paste

@@ -461,7 +461,10 @@ them, as the Windows job does after Authenticode: `node apps/desktop/node_module
   ChemDraft quits. As the last step of quitting, ChemDraft starts itself again with the hidden flag
   `--chemdraft-keep-clipboard` (the clipboard keeper) and hands it the copy with all its formats.
   The keeper has no window and opens no app data; it owns the clipboard until another program
-  copies, then leaves after two seconds, or when the X11 connection closes. The hand-over takes two
+  copies, then leaves after two seconds, or when the X11 connection closes. In a Wayland session the
+  copy is kept only when ChemDraft is the active program as it quits. On KDE the helper notices a
+  copy made in a native Wayland program only when an X11 program (through XWayland) is next used, so
+  it can stay in memory until then. The hand-over takes two
   seconds at most and, if it fails, the quit goes on as before and the copy is gone. It never
   replaces a newer copy. It needs an X11 display, which ChemDraft asks for by default, also in a
   Wayland session (through XWayland). **Native Wayland (`GDK_BACKEND=wayland`) is not supported:**

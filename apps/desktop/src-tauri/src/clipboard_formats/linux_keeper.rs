@@ -1,12 +1,13 @@
-//! The wire form of a clipboard offer on its way to the Linux clipboard keeper, and the one rule for
-//! when ChemDraft may tell the keeper to take the clipboard. Std only, no GTK, so the tests run on
-//! every host; `linux_clipboard_keeper.rs` runs the processes.
+//! The wire form of a clipboard offer on its way to the Linux clipboard keeper, and the rules for
+//! when ChemDraft may hand it over and tell the keeper to take the clipboard. Std only, no GTK, so
+//! the tests run on every host; `linux_clipboard_keeper.rs` runs the processes.
 //!
 //! Frame: 8 magic bytes, a `u32` body length, then the body. Body: a `u32` target count, a `u32`
 //! payload count, each target (`u32` name length, name, `u32` payload index), then each payload
 //! (one byte, 1 for plain text, `u32` length, bytes). All numbers are little endian. The reader
 //! stops at the end of the frame, so the byte that follows ("go") stays in the pipe.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Read;
 use std::time::Duration;
@@ -202,6 +203,12 @@ fn decode_body(body: &[u8]) -> Result<WireOffer, Refusal> {
     Ok(WireOffer { targets, payloads })
 }
 
+/// Whether the quit may hand the copy over at all. In a Wayland session (`WAYLAND_DISPLAY` set and
+/// not empty) only an active ChemDraft surely knows of a newer copy.
+pub(crate) fn may_hand_over(wayland_display: Option<&OsStr>, own_window_active: bool) -> bool {
+    own_window_active || wayland_display.is_none_or(OsStr::is_empty)
+}
+
 /// Whether ChemDraft may tell the keeper "go": it still owns the clipboard with the same publish
 /// (`started_with`, never 0 for an owner) as when the hand-over began, and time is not up.
 pub(crate) fn may_say_go(started_with: u64, owning_now: u64, elapsed: Duration) -> bool {
@@ -212,7 +219,7 @@ pub(crate) fn may_say_go(started_with: u64, owning_now: u64, elapsed: Duration) 
 mod tests {
     use super::*;
 
-    fn sample() -> (Vec<(String, u32)>, Vec<(bool, Vec<u8>)>) {
+    fn sample() -> WireOffer {
         let names = ["application/x-chemdraft-selection", "image/png"];
         let mut targets: Vec<(String, u32)> = names
             .iter()
@@ -228,7 +235,7 @@ mod tests {
             (false, Vec::new()),
             (true, "H₂O".as_bytes().to_vec()),
         ];
-        (targets, payloads)
+        WireOffer { targets, payloads }
     }
 
     fn body_of(frame: &[u8]) -> Vec<u8> {
@@ -248,7 +255,7 @@ mod tests {
 
     #[test]
     fn linux_keeper_an_offer_comes_back_as_it_went() {
-        let (targets, payloads) = sample();
+        let WireOffer { targets, payloads } = sample();
         let frame = encode(&targets, &payloads).unwrap();
         let offer = read(&frame).unwrap();
         assert_eq!(offer.targets, targets);
@@ -259,7 +266,7 @@ mod tests {
 
     #[test]
     fn linux_keeper_the_reader_leaves_the_byte_after_the_frame() {
-        let (targets, payloads) = sample();
+        let WireOffer { targets, payloads } = sample();
         let mut stream = encode(&targets, &payloads).unwrap();
         stream.push(GO);
         let mut reader = &stream[..];
@@ -276,7 +283,7 @@ mod tests {
 
     #[test]
     fn linux_keeper_cut_off_input_is_refused_at_every_length() {
-        let (targets, payloads) = sample();
+        let WireOffer { targets, payloads } = sample();
         let frame = encode(&targets, &payloads).unwrap();
         for length in 0..frame.len() {
             assert_eq!(read(&frame[..length]), Err(Refusal::Truncated), "{length}");
@@ -285,7 +292,7 @@ mod tests {
 
     #[test]
     fn linux_keeper_a_wrong_magic_is_refused() {
-        let (targets, payloads) = sample();
+        let WireOffer { targets, payloads } = sample();
         let mut frame = encode(&targets, &payloads).unwrap();
         frame[0] ^= 1;
         assert_eq!(read(&frame), Err(Refusal::BadMagic));
@@ -302,7 +309,7 @@ mod tests {
         assert_eq!(read(&frame), Err(Refusal::TooLarge));
 
         // A payload that claims more bytes than the body holds.
-        let (targets, payloads) = sample();
+        let WireOffer { targets, payloads } = sample();
         let mut body = body_of(&encode(&targets, &payloads).unwrap());
         let at = body.len() - "H₂O".len() - 4;
         body[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -311,7 +318,10 @@ mod tests {
 
     #[test]
     fn linux_keeper_a_target_must_point_at_a_payload_that_is_there() {
-        let (mut targets, payloads) = sample();
+        let WireOffer {
+            mut targets,
+            payloads,
+        } = sample();
         targets[0].1 = payloads.len() as u32;
         assert_eq!(encode(&targets, &payloads), Err(Refusal::BadIndex));
         targets[0].1 = 0;
@@ -324,7 +334,7 @@ mod tests {
 
     #[test]
     fn linux_keeper_bytes_after_the_end_of_the_body_are_refused() {
-        let (targets, payloads) = sample();
+        let WireOffer { targets, payloads } = sample();
         let mut body = body_of(&encode(&targets, &payloads).unwrap());
         body.push(0);
         assert_eq!(read(&with_body(&body)), Err(Refusal::Trailing));
@@ -353,7 +363,7 @@ mod tests {
 
     #[test]
     fn linux_keeper_a_bad_name_or_flag_is_refused() {
-        let (targets, payloads) = sample();
+        let WireOffer { targets, payloads } = sample();
         let frame = encode(&targets, &payloads).unwrap();
 
         let mut body = body_of(&frame);
@@ -374,6 +384,17 @@ mod tests {
             Err(Refusal::BadName)
         );
         assert_eq!(encode(&[], &payloads), Err(Refusal::Empty));
+    }
+
+    #[test]
+    fn linux_keeper_a_wayland_session_hands_over_only_from_an_active_window() {
+        let wayland = Some(OsStr::new("wayland-0"));
+        assert!(may_hand_over(wayland, true));
+        assert!(!may_hand_over(wayland, false));
+        for x11 in [None, Some(OsStr::new(""))] {
+            assert!(may_hand_over(x11, true));
+            assert!(may_hand_over(x11, false));
+        }
     }
 
     #[test]
