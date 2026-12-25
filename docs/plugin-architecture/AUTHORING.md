@@ -33,8 +33,11 @@ deadlines, and unregistering the plugin prevent late writes.
 
 Always call `endRequest({ requestId })` in a `finally` block before the submit command returns.
 This closes its sessions and finishes one undo entry, leaving the changed objects selected. It
-returns `{ touchedIds, summary, split }`; `split` reports that a user edit interrupted the run's
-history entry. Undo and redo restore the recorded states exactly and never call the plugin or
+returns `{ touchedIds, summary, split, changed }`; `split` reports that a user edit interrupted the run's
+history entry. `changed` (0.1.32) is true when this request wrote anything to the document, including when
+all it did was delete objects. `touchedIds` leaves deleted objects out, so an empty list does not mean that
+nothing changed. A refused write does not count; a split request's earlier writes still do. Older hosts omit
+`changed`, so treat `undefined` as unknown, not as false. Undo and redo restore the recorded states exactly and never call the plugin or
 the AI again. Session ids belong to the plugin and request that created them.
 
 ```ts
@@ -184,7 +187,9 @@ Plugins that read or write these should declare `^0.1.31`.
 API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, cards, and
 list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132)),
 files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132)),
-and browser sign-in (see [Signing in](#signing-in-0132)); plugins using any of them should declare `^0.1.32`.
+and browser sign-in (see [Signing in](#signing-in-0132)). It also adds `changed` to `assistant.endRequest`'s answer
+(see the assistant request lifecycle above) and `storage.loadState()` (see [Plugin storage](#plugin-storage)).
+Plugins using any of them should declare `^0.1.32`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -214,6 +219,7 @@ it declares.
 | 0.1.32 | Canvas overlay `headerActions`; `select`, `hint` and `placeholder` in `overlays.setContent`'s `prompt`; the overlay `card` section; `layout` on overlay `actions` | `ui.canvas`, as before |
 | 0.1.32 | Files in an overlay request: `attachments` on the overlay contribution, on prompt input and in `setContent`'s `prompt`; `attachmentIds` in `tools.run`; `files` on user transcript entries | `assistant.run` and `native.execute`, which `tools.run` needs already |
 | 0.1.32 | Browser sign-in: `tools.signIn` takes `terminal` and `account` and returns `method: "browser"` with a `signInId`; `tools.signInPoll` and `tools.signInCancel` (see [Signing in](#signing-in-0132)). A plugin declaring an older API gets the older result for the same sign-in | `assistant.run` and `native.execute`, as `tools.signIn` |
+| 0.1.32 | `changed` in `assistant.endRequest`'s answer; `storage.loadState()` | As `assistant` and `storage` need already |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -858,6 +864,15 @@ or detached before schema parsing.
 
 Declare `plugin.storage` to use `context.storage`, a per-plugin key/value store. Desktop builds
 persist it in `app_data_dir/plugins/<pluginId>/storage.json`; the web build keeps it in memory.
+
+`storage.loadState?.()` (0.1.32) answers `"ok"` or `"failed"`. `"failed"` means the saved file exists but
+could not be read or parsed, so `get` answers `undefined` for keys that may have been saved: do not treat
+that as a first run. After a corrupt file it lasts until something you save has reached disk (saves are
+written shortly after `set` or `delete`, and replace the old file). After an unreadable file it lasts for
+the session, because nothing is saved then. No file yet is `"ok"`, as is the web build. The method is
+offered to commands and tool calls of plugins declaring `^0.1.32`, not to the setup hook, and is absent on
+older hosts, so call it optionally and treat `undefined` as unknown.
+
 Explicit **Uninstall clears the plugin's stored settings**, including cached values in the current
 session. **Updates keep storage**, as does handing an installed plugin's id back to its bundled copy.
 Uninstall stops the plugin and removes its catalog entry before clearing storage, so pending saves
@@ -959,8 +974,8 @@ if (started.method === "browser") {
 - A `signInId` belongs to the plugin that started it; another plugin's id, or an unknown one, is refused.
 - `terminal: true` opens the Terminal (macOS) or a console window (Windows) instead (`method:
   "terminal.command"` or `"newConsole"`, no `signInId`). Offer it for a user whose browser cannot return
-  to the program and is asked to paste a code; the code goes into the program, never to ChemDraft. Poll
-  `tools.status` until `signedIn` changes.
+  to the program and is asked to paste a code; the code goes into the program, never to ChemDraft. After
+  `terminal: true`, poll `tools.status` with `refresh: true` until `signedIn` changes.
 - `account: "api"` starts Claude Code's own API key sign-in (`claude auth login --console`), which creates
   the key and keeps it itself. Codex refuses it with a plain message: Codex takes a key only from the user
   typing it into Codex (`codex login --with-api-key`), which ChemDraft never collects.

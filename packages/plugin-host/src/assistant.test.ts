@@ -46,6 +46,14 @@ describe("assistant host gate", () => {
     expect(assistant.closeAllForPlugin).toHaveBeenCalledWith(manifest.id);
     await expect(api.listTools()).rejects.toThrow();
   });
+  it("passes endRequest's changed fact through, and its absence", async () => {
+    const assistant = capability();
+    const host = new PluginHost({ assistant }); host.registerPlugin(manifest);
+    const api = host.createCommandContext(manifest.id).assistant!;
+    expect((await api.endRequest({ requestId: "request" })).changed).toBeUndefined();
+    assistant.endRequest = vi.fn(async () => ({ touchedIds: [], summary: "done", split: false, changed: true }));
+    await expect(api.endRequest({ requestId: "request" })).resolves.toMatchObject({ changed: true });
+  });
   it("reports unavailable implementation despite permission-based presence", async () => {
     const host = new PluginHost(); host.registerPlugin(manifest);
     await expect(host.createCommandContext(manifest.id).assistant!.listTools()).rejects.toThrow("no assistant tools");
