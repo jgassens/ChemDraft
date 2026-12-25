@@ -109,7 +109,7 @@ import {
 } from "./documentStyle";
 import { cdxmlNodeLabelAnchorOffsetPt, cdxmlNodeLabelIsBareElement, type CdxmlNodeLabelRun } from "./cdxmlNodeLabelAnchor";
 import {
-  childElements, elementView, exactTextXmlParser, parseCdxml, stripByteOrderMark, xmlRootElement,
+  childElements, elementView, parseCdxml, stripByteOrderMark, visibleHashXmlParser, xmlRootElement,
   type OrderedXmlNode, type OrderedXmlTree, type XmlElementView
 } from "./cdxmlXml";
 
@@ -1045,7 +1045,7 @@ export function openChemDraftPayload(contents: string, sourceFormat: "CDXML" | "
         // upgrades the file to v2, whose current canonicalization distinguishes these forms.
         visibleHashMatches = expectedVisibleHash === legacyVisibleCdxmlHash(contents);
       } else if (visibleHashVersion === EncodedVisibleHashVersion) {
-        visibleHashMatches = expectedVisibleHash === visibleHashForParsedTree(tree);
+        visibleHashMatches = expectedVisibleHash === visibleHashForCdxml(contents);
       }
       // An unknown version always requires conflict review, even if a hash would match.
     } catch {
@@ -1089,7 +1089,7 @@ export function canonicalVisibleCdxml(contents: string): string {
 }
 
 export function visibleHashForCdxml(contents: string): string {
-  return sha256Utf8Hex(canonicalVisibleCdxml(contents));
+  return sha256Utf8Hex(canonicalizeXmlTree(stripChemDraftObjectTags(parseCdxml(contents, visibleHashXmlParser))));
 }
 
 /** Read-only compatibility with hashes written by the released app. Keep this canonicalizer,
@@ -1419,7 +1419,7 @@ function serializeVisibleTree(tree: OrderedXmlTree): string {
 
 function fitVisiblePage(page: DocumentPage, source: string, warnings: CompatibilityConversionWarning[], allowPlain: boolean, printMargins: string,
   format: "cdxml" | "cdx", rawLeftOut: RawPropertiesLeftOut): { page: DocumentPage; children: string; setup: VisiblePageSetup } {
-  const tree = parseCdxml(`<CDXML><page>${source}</page></CDXML>`, exactTextXmlParser);
+  const tree = parseCdxml(`<CDXML><page>${source}</page></CDXML>`);
   const content = findElements(tree, "page")[0].children;
   const settled = settleVisibleAttributes(content, format, rawLeftOut, (element, id, reason) => warnings.push({
     code: "cdxml.curve_points_3d_not_written", ...(id === undefined ? {} : { sourceObjectId: id }),
@@ -7667,10 +7667,6 @@ function importUnknownCompatibilityObject(
       unknown: coordinateSpace ? { cdxmlCoordinateSpace: coordinateSpace } : {}
     }
   };
-}
-
-function visibleHashForParsedTree(tree: OrderedXmlTree): string {
-  return sha256Utf8Hex(canonicalizeXmlTree(stripChemDraftObjectTags(tree)));
 }
 
 function stripChemDraftObjectTags(tree: OrderedXmlTree): OrderedXmlTree {
