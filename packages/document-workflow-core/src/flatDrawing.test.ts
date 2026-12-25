@@ -138,6 +138,59 @@ describe("what an operation does to the flat drawing", () => {
     expect(Math.hypot(x - 100, y - 100)).toBeCloseTo(16, 6);
   });
 
+  const at = (molecule: MoleculeObject, id: string) => (recorded(molecule) as Record<string, [number, number]>)[id]!.map((value) => Number(value.toFixed(3)));
+  // Turned over about X, the picture has f on (108, 107); turned over about X and Y, on (92, 107).
+  it.each([["mirrored in a picture that is a mirror image", 1, -0.5, [118, 76]], ["turned back in a picture that is upside down", -1, -0.5, [98, 76]]])(
+    "the offset of a new atom is %s", (_name, byX, byY, place) => {
+      const start = chiral(), over = withFlatDrawingOfTilt(start, { ...squeezed(start, byY), atoms: squeezed(start, byY).atoms.map((entry) => ({ ...entry, x: 100 + (entry.x - 100) * byX })) });
+      const f = over.atoms[1]!;
+      expect(at(extended(over, [atom("n", "C", f.x + 10, f.y + 10)], [bond("r", "f", "n")]), "n")).toEqual(place);
+    });
+
+  it("a new piece is mirrored with its offset, unless a mark in it states a hand: that one is only turned", () => {
+    const over = withFlatDrawingOfTilt(chiral(), squeezed(chiral(), -0.5));
+    const piece = (mark?: "wedge") => extended(over, [atom("n1", "C", 118, 117), atom("n2", "C", 118, 127)], [bond("r1", "f", "n1"), bond("r2", "n1", "n2", mark)]);
+    expect([at(piece(), "n1"), at(piece(), "n2")]).toEqual([[118, 76], [118, 66]]);
+    expect([at(piece("wedge"), "n1"), at(piece("wedge"), "n2")]).toEqual([[118, 76], [128, 76]]);
+  });
+
+  it("a joined drawing is turned, not mirrored, when the picture it is joined to is turned over", () => {
+    const host = withFlatDrawingOfTilt(chiral(), squeezed(chiral(), -0.5)), absorbed = chiral("n");
+    const atomIds = new Map(absorbed.atoms.map(({ id }) => [id, `${id}2`])), newId = (id: string) => atomIds.get(id)!;
+    const joined = { ...host, atoms: [...host.atoms, ...absorbed.atoms.map((entry) => ({ ...entry, id: newId(entry.id), x: entry.x + 60, y: entry.y + 40 }))],
+      bonds: [...host.bonds, ...absorbed.bonds.map((entry) => ({ ...entry, id: `${entry.id}2`, fromAtomId: newId(entry.fromAtomId), toAtomId: newId(entry.toAtomId) }))] };
+    const both = withJoinedFlatDrawings(host, absorbed, atomIds, joined), bonded = { ...both, bonds: [...both.bonds, bond("x", "f", "me2")] };
+    const [f, me, c, f2] = ["f", "me2", "c2", "f2"].map((id) => at(bonded, id)) as [number[], number[], number[], number[]];
+    // The bond has the mirrored offset of the picture, and the joined drawing keeps its shape and its hand.
+    expect([me[0]! - f[0]!, me[1]! - f[1]!].map(Math.round)).toEqual([36, -33]);
+    const side = (one: number[], other: number[]) => (one[0]! - c[0]!) * (other[1]! - c[1]!) - (one[1]! - c[1]!) * (other[0]! - c[0]!);
+    expect(Math.hypot(me[0]! - c[0]!, me[1]! - c[1]!)).toBeCloseTo(16, 2);
+    expect(side(me, f2)).toBeCloseTo((84 - 100) * (86 - 100) - 0 * (108 - 100), 0);
+  });
+
+  it("an edge-on picture shows no side, so a new atom takes the widest gap of its neighbor", () => {
+    const edgeOn = withFlatDrawingOfTilt(chiral(), squeezed(chiral(), 0));
+    // me is bonded to c alone, on its right, so the gap is to its left, at the length the new bond has in the picture.
+    expect(at(extended(edgeOn, [atom("n", "C", 84, 80)], [bond("r", "me", "n")]), "n")).toEqual([64, 100]);
+  });
+
+  it("no added atom shares a place with another, bonded to it or not", () => {
+    const distances = (molecule: MoleculeObject) => {
+      const points = Object.values(recorded(molecule) as Record<string, [number, number]>);
+      return points.flatMap(([x, y], index) => points.slice(index + 1).map(([u, v]) => Math.hypot(u - x, v - y)));
+    };
+    // In the flat drawing the offset from me to (108, 93) ends on f, and the two new atoms of the second drawing on each other.
+    const onFlatF = extended(tilted(), [atom("n", "C", 108, 86)], [bond("r", "me", "n")]);
+    const twins = extended(tilted(), [atom("n1", "C", 84, 80), atom("n2", "C", 84, 80)], [bond("r1", "me", "n1"), bond("r2", "me", "n2")]);
+    for (const molecule of [onFlatF, twins]) expect(Math.min(...distances(molecule))).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a bond to a missing atom moves nothing and throws nothing: the commit refuses it", () => {
+    const dangling = extended(tilted(), [], [bond("r", "me", "gone")]);
+    expect(recorded(dangling)).toEqual(recordOf(tilted()).atoms);
+    expect(recorded(extended(dangling, [atom("n", "C", 84, 80)], [bond("r2", "gone", "n")]))).toHaveProperty("n");
+  });
+
   it("two bonded atoms never stand on one spot", () => {
     // The ring closes on cl, where the piece placed from f happens to end; and in the picture n2 lies on cl too.
     const closed = recorded(extended(tilted(), [atom("n1", "C", 112, 110), atom("n2", "C", 108, 121)], [bond("r1", "f", "n1"), bond("r2", "n1", "n2"), bond("r3", "n2", "cl")])) as Record<string, [number, number]>;

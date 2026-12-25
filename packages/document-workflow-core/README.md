@@ -67,12 +67,17 @@ of the graph, and a key of the picture as last committed). Every caller follows 
 - **What may change the picture.** A tilt may, always. Anything else that moves atoms (a part drag, turn or
   resize, a stretch, a plugin's or an assistant's write) is also checked on the picture, as on a molecule that
   is not tilted, and refused when the picture read as meant before and does not after. A place that already
-  has a (!) may change.
+  has a (!) may change. A turn, uniform resize or Flip of the whole molecule is never refused for this.
 - **An edit of the chemistry edits the drawing too**, and needs no call: element, charge, order and wedge are
   the molecule's own, and `moleculeBeforeTilt` gives every atom the record does not know a place. A new atom
   gets the offset from its bonded neighbor that it has in the picture, atoms bonded to each other move as one
-  rigid piece, and a joined molecule brings its own flat drawing as that piece. What the drawing then says is
-  the molecule; where the picture says something else, the (!) shows it. The next commit writes the record anew.
+  rigid piece, and a joined molecule brings its own flat drawing as that piece. Where the picture is turned over
+  about the neighbor (a mirror image of the flat drawing there, or upside down), the offset is mirrored or turned
+  back first, and so is a new piece; a piece that states a hand of its own, or has its own flat drawing, is only
+  turned. Within about 7 degrees of edge-on the picture shows no side, and the new bond takes the widest free gap.
+  No added atom lands within 2 px of another. What the drawing then says is the molecule; where the picture says
+  something else, the (!) shows it: at most centers of a turned-over picture it does. The next commit writes the
+  record anew.
 - The record ends only where a new drawing replaces the old one: a save from the structure editor, Clean Up,
   3D Cleanup, a Spin 3D release, "Show the flat drawing again", a tilt back to flat, and in `openedFlatDrawings`,
   a file whose picture or atoms were changed by a release that does not know the record. A broken record counts

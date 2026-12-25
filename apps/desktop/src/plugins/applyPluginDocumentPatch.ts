@@ -22,10 +22,10 @@ import { impliedRadicalCacheDeclinedLine, rederiveImpliedRadicalChemistryOf, sel
 import { choosePlacement, objectRect, overlaps as boundsOverlap, pageContentRect, RELATIVE_GAP, unionRects } from "../assistant/placement";
 import type { ViewportRect } from "@chemdraft/viewport-engine";
 import {
-  ATOM_MAPS_NOT_KEPT_NOTICE, isTilted, keepsStereoSides, moleculeGraphText, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata, statesStereo,
+  ATOM_MAPS_NOT_KEPT_NOTICE, isTilted, keepsFlatDrawing, keepsStereoSides, moleculeGraphText, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata, statesStereo,
   tryNativeSingleBondGraphSmiles
 } from "@chemdraft/document-workflow-core";
-import { loadCommitStereoEngine, tiltedPictureRefusal } from "../commitChemistryGuard";
+import { loadCommitStereoEngine, movedAsUnit, tiltedPictureRefusal } from "../commitChemistryGuard";
 import { nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import {
   assertChemistryClaims, assertRetainedAnnotationsKept, refreshVerifiedMoleculeChemistry, stableRecord, verifiedChemicalRecord,
@@ -154,7 +154,8 @@ export function refreshPluginPatchChemistry(before: ChemDraftDocument, draft: Ch
             await verifyStoredSources(context, previous, { graph, reference: storedCtabReference(previous) });
           }
           const graph = await inspectMolecule(context, withoutBracketContext(object));
-          if (storedChanged) assertRetainedAnnotationsKept(previous, object);
+          // Atoms written back on new ids leave no atom of the flat drawing to keep: refused like a change of the record.
+          if (storedChanged || !keepsFlatDrawing(previous, object)) assertRetainedAnnotationsKept(previous, object);
           await verifyStoredSources(context, object, { graph, alreadyVerified: previous });
           const refreshed = refreshVerifiedMoleculeChemistry(object, graph, previous.structureFormat);
           // A supplied record is checked against the graph's, then replaced by it like every other field.
@@ -195,35 +196,6 @@ const graphSignature = (molecule: MoleculeObject): string => moleculeGraphText(m
 /** 2D coordinates define stereo only through wedges and hashes, or across a double bond whose
  * ends both carry another substituent. Elsewhere a coordinate change cannot change chemistry. */
 const hasGeometryStereo = (molecule: MoleculeObject): boolean => statesStereo(chemicalBonds(molecule.bonds));
-
-/** True when the same atoms moved by one translation, rotation and uniform scale. Such a move
- * keeps every wedge's handedness and every double bond's sides; a reflection or a reshaped
- * molecule does not count. */
-function movedAsUnit(before: MoleculeObject, after: MoleculeObject): boolean {
-  const start = new Map(before.atoms.map(atom => [atom.id, atom]));
-  const pairs = after.atoms.map(atom => [start.get(atom.id), atom] as const);
-  if (pairs.length !== start.size || pairs.some(([from]) => !from)) return false;
-  if (!pairs.length) return true;
-  const centre = (points: readonly { x: number; y: number }[]) => ({
-    x: points.reduce((sum, point) => sum + point.x, 0) / points.length,
-    y: points.reduce((sum, point) => sum + point.y, 0) / points.length
-  });
-  const a = centre(pairs.map(([from]) => from!)), b = centre(pairs.map(([, to]) => to));
-  const offsets = pairs.map(([from, to]) => ({ ux: from!.x - a.x, uy: from!.y - a.y, vx: to.x - b.x, vy: to.y - b.y }));
-  // The least-squares similarity maps u to z·u, with z = Σ v·conj(u) / Σ |u|² as a complex number.
-  let spread = 0, real = 0, imaginary = 0, extent = 0;
-  for (const { ux, uy, vx, vy } of offsets) {
-    spread += ux * ux + uy * uy;
-    real += vx * ux + vy * uy;
-    imaginary += vy * ux - vx * uy;
-    extent = Math.max(extent, Math.hypot(ux, uy), Math.hypot(vx, vy));
-  }
-  const tolerance = 1e-6 * Math.max(1, extent);
-  if (!(spread > 0)) return offsets.every(({ vx, vy }) => Math.hypot(vx, vy) <= tolerance);
-  const zx = real / spread, zy = imaginary / spread;
-  if (!(Math.hypot(zx, zy) > 1e-9)) return false;
-  return offsets.every(({ ux, uy, vx, vy }) => Math.hypot(vx - (zx * ux - zy * uy), vy - (zx * uy + zy * ux)) <= tolerance);
-}
 
 /** The largest rounding allowance `translatedExactly` accepts, as a fraction of the molecule's
  * shortest bond. Far below anything that can move a substituent to another side of a bond. */

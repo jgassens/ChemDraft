@@ -41,7 +41,7 @@ vi.mock("./depiction2d/identityClient", async (original) => {
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 
-const SHOWS_R = "Tilted: the picture now shows R here. The molecule is S, as drawn before the tilt.";
+const SHOWS_R = "Tilted: the picture now shows R here. The molecule is S.";
 const TILTED = "3D rotate applied";
 let container: HTMLDivElement, root: Root, snapshot: DialogSnapshot;
 const inspect = vi.mocked(inspectStructureOffThread);

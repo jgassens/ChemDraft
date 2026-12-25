@@ -4,7 +4,7 @@ import {
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { reflectPointAcrossLine } from "@chemdraft/layout-engine";
 import { drawsStereo } from "./drawnStereo";
-import { normalizeNativeMoleculeGeometry } from "./molecule";
+import { nativeBondLengthPx, normalizeNativeMoleculeGeometry } from "./molecule";
 
 /**
  * The flat drawing: where the atoms of a tilted molecule stood before its first tilt.
@@ -35,8 +35,10 @@ export interface FlatDrawing {
 const COORDINATE_LIMIT = 100_000;
 /** Closer than this, two drawings differ only by how a tilt rounds coordinates (to 0.001). */
 const SAME_PLACE_PX = 0.005;
-/** Closer than this, two atoms stand on one spot. */
-const SAME_SPOT_PX = 0.5;
+/** Closer than this, two atoms share a place in the flat drawing: no atom that an edit added may land so. */
+const SHARED_PLACE_PX = 2;
+/** A picture squeezed thinner than this is edge-on there (within about 7 degrees of it): it shows no side to carry over. */
+const EDGE_ON = 0.24;
 
 const byText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 
@@ -110,26 +112,116 @@ type Point = readonly [number, number];
 const plus = (a: Point, b: Point): Point => [a[0] + b[0], a[1] + b[1]];
 const minus = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1]];
 
+/** A direction of the picture as it lies in the flat drawing. */
+type Turn = (offset: Point) => Point;
+const asDrawn: Turn = (offset) => offset;
+const lengthOf = ([x, y]: Point): number => Math.hypot(x, y);
+const angleOf = ([x, y]: Point): number => Math.atan2(y, x);
+const towards = (angle: number, length: number): Point => [length * Math.cos(angle), length * Math.sin(angle)];
+const rotationBy = (angle: number): Turn => ([x, y]) => [x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle)];
+
+/**
+ * How the picture lies to the flat drawing about atom `from`, or over the whole of `ids` without one: the one place that
+ * says whether the picture is turned over. It is read from the nearest atoms that bonds lead to among `ids` and that do
+ * not lie on one line, so a tilt of a part counts where it is. The answer takes a direction of the picture into the flat
+ * drawing: mirrored where the picture is a mirror image, turned back where it is upside down, else as it stands. None
+ * where the picture is edge-on there and shows no side.
+ */
+function pictureToFlat(flat: Positions, shown: Positions, ids: ReadonlySet<string>, bonds: readonly MoleculeBond[], from?: string): Turn | undefined {
+  const near = new Set(from === undefined ? ids : [from]);
+  for (;;) {
+    let n = 0, fx = 0, fy = 0, sx = 0, sy = 0;
+    for (const id of near) {
+      const f = flat.get(id)!, s = shown.get(id)!;
+      n++; fx += f[0]; fy += f[1]; sx += s[0]; sy += s[1];
+    }
+    let xx = 0, xy = 0, yy = 0, ux = 0, uy = 0, vx = 0, vy = 0;
+    for (const id of near) {
+      const [x, y] = minus(flat.get(id)!, [fx / n, fy / n]), [u, v] = minus(shown.get(id)!, [sx / n, sy / n]);
+      xx += x * x; xy += x * y; yy += y * y; ux += u * x; uy += u * y; vx += v * x; vy += v * y;
+    }
+    const det = xx * yy - xy * xy;
+    if (det > 1e-3 * (xx + yy) * (xx + yy)) {
+      // The linear map that brings the flat drawing closest to the picture.
+      const a = (ux * yy - uy * xy) / det, b = (uy * xx - ux * xy) / det, c = (vx * yy - vy * xy) / det, d = (vy * xx - vx * xy) / det;
+      const side = a * d - b * c;
+      if (!(Math.abs(2 * side) > EDGE_ON * (a * a + b * b + c * c + d * d))) return undefined;
+      if (side < 0) {
+        const mirror = Math.atan2(c + b, a - d), cos = Math.cos(mirror), sin = Math.sin(mirror);
+        return ([x, y]) => [cos * x + sin * y, sin * x - cos * y];
+      }
+      const turn = Math.atan2(c - b, a + d);
+      return Math.cos(turn) < 0 ? rotationBy(-turn) : asDrawn;
+    }
+    const size = near.size;
+    for (const { fromAtomId, toAtomId } of bonds) {
+      if (near.has(fromAtomId) && ids.has(toAtomId)) near.add(toAtomId);
+      else if (near.has(toAtomId) && ids.has(fromAtomId)) near.add(fromAtomId);
+    }
+    if (near.size === size) return asDrawn;
+  }
+}
+
+/** The directions from atom `near` between its bonds, the middle of the widest gap first. */
+function freeDirections(placed: Positions, bonds: readonly MoleculeBond[], near: string): number[] {
+  const angles = bonds.flatMap(({ fromAtomId, toAtomId }) => {
+    const end = fromAtomId === near ? toAtomId : toAtomId === near ? fromAtomId : undefined;
+    return end !== undefined && placed.has(end) ? [angleOf(minus(placed.get(end)!, placed.get(near)!))] : [];
+  }).sort((a, b) => a - b);
+  return angles.map((angle, index) => {
+    const width = (angles[index + 1] ?? angles[0]! + 2 * Math.PI) - angle;
+    return { width, middle: angle + width / 2 };
+  }).sort((a, b) => b.width - a.width).map(({ middle }) => middle);
+}
+
+const sharesPlace = (point: Point, others: Iterable<Point>): boolean => {
+  for (const other of others) if (lengthOf(minus(point, other)) < SHARED_PLACE_PX) return true;
+  return false;
+};
+/** Whether an atom of `spots` would stand on one of `placed` or on another of `spots`. */
+const crowded = (spots: Positions, placed: Positions): boolean => {
+  const taken = [...placed.values()];
+  for (const spot of spots.values()) {
+    if (sharesPlace(spot, taken)) return true;
+    taken.push(spot);
+  }
+  return false;
+};
+/** The nearest point to `spot` where no atom of `placed` stands. */
+function freePlace(spot: Point, placed: Positions): Point {
+  for (let ring = 0; ; ring++) {
+    for (let step = 0; step < (ring === 0 ? 1 : 12); step++) {
+      const point = plus(spot, towards(step * Math.PI / 6, ring * 2 * SHARED_PLACE_PX));
+      if (!sharesPlace(point, placed.values())) return point;
+    }
+  }
+}
+
 /**
  * Where the atoms of `molecule` stand in the flat drawing of `record`, which may have been written before an edit. An atom
  * it knows stays where it is. What an edit added is placed from its bonded neighbor with the offset it has in the picture,
  * new atoms that are bonded together as one rigid piece, and so is a molecule that was joined, with its own flat drawing.
- * A part with no bond to the rest keeps its offset to the middle of the picture. None when no atom is known.
+ * Where the picture is turned over (`pictureToFlat`), the offset is mirrored, and so is a new piece, unless it states a
+ * hand of its own: that one is only turned, as a joined drawing is. A part with no bond to the rest keeps its offset to
+ * the middle of the picture. No added atom lands on the place of another. None when no atom is known.
  */
 function carriedPositions({ positions, joined }: StoredRecord, molecule: MoleculeObject): Positions | undefined {
   const known = molecule.atoms.map(({ id }) => id).filter((id) => positions.has(id));
   if (known.length === 0) return undefined;
   const shown = positionsOf(molecule.atoms), placed = new Map(known.map((id) => [id, positions.get(id)!]));
-  const chemical = chemicalBonds(molecule.bonds), bonds = [...chemical, ...molecule.bonds.filter(isHydrogenBond)];
+  // A bond to a missing atom leads nowhere; the commit refuses it, as on any molecule.
+  const whole = ({ fromAtomId, toAtomId }: MoleculeBond): boolean => shown.has(fromAtomId) && shown.has(toAtomId);
+  const chemical = chemicalBonds(molecule.bonds).filter(whole), bonds = [...chemical, ...molecule.bonds.filter(isHydrogenBond).filter(whole)];
   const added = new Set(molecule.atoms.map(({ id }) => id).filter((id) => !placed.has(id)));
   const middleOf = (points: Positions, ids: readonly string[]) => middle(ids.map((id) => points.get(id)!));
 
   /**
-   * The offset of the picture. Of two ligands at one end of a double bond, a tilt can bring the new one to the side of the
-   * other, where the drawing says no E or Z. It is mirrored to the free side then, unless the picture has both on one side.
+   * `spot` for new atom `id` beside `near`. Of two ligands at one end of a double bond, a tilt can bring the new one to
+   * the side of the other, where the drawing says no E or Z. It is mirrored to the free side then, unless the picture has
+   * both on one side.
    */
-  const besideNeighbor = (id: string, near: string): Point => {
-    const at = placed.get(near)!, spot = plus(at, minus(shown.get(id)!, shown.get(near)!));
+  const besideNeighbor = (id: string, near: string, spot: Point): Point => {
+    const at = placed.get(near)!;
     const ends = chemical.flatMap(({ fromAtomId, toAtomId, order }) => {
       const end = fromAtomId === near ? toAtomId : toAtomId === near ? fromAtomId : undefined;
       return end !== undefined && placed.has(end) ? [{ end, order }] : [];
@@ -154,10 +246,37 @@ function carriedPositions({ positions, joined }: StoredRecord, molecule: Molecul
       const next = fromAtomId === id ? toAtomId : toAtomId === id ? fromAtomId : id;
       if (added.has(next) && !ids.includes(next) && !joined.some((atoms) => atoms.has(next))) ids.push(next);
     }
-    const move = near !== undefined ? minus(besideNeighbor(first, near), shape.get(first)!)
-      : minus(plus(middleOf(positions, known), minus(middleOf(shown, ids), middleOf(shown, known))), middleOf(shape, ids));
-    for (const id of ids) {
-      placed.set(id, plus(shape.get(id)!, move));
+    const around = (spot: Point, anchor: Point, turn: Turn): Map<string, Point> =>
+      new Map(ids.map((id) => [id, plus(spot, turn(minus(shape.get(id)!, anchor)))]));
+    let spots: Map<string, Point>;
+    if (near === undefined) {
+      const turn = pictureToFlat(placed, shown, new Set(known), bonds) ?? asDrawn;
+      spots = around(plus(middleOf(positions, known), turn(minus(middleOf(shown, ids), middleOf(shown, known)))), middleOf(shape, ids), asDrawn);
+    } else {
+      const at = placed.get(near)!, offset = minus(shown.get(first)!, shown.get(near)!);
+      const host = pictureToFlat(placed, shown, new Set(placed.keys()), bonds, near);
+      // Edge-on, the picture shows no side, so the new bond takes the widest gap.
+      const toward = host ? host(offset) : towards(freeDirections(placed, bonds, near)[0] ?? angleOf(offset),
+        lengthOf(offset) > SHARED_PLACE_PX ? lengthOf(offset) : nativeBondLengthPx);
+      const statesHand = () => molecule.bonds.some(({ fromAtomId, display }) => isStereoMark(display?.bondStyle) && ids.includes(fromAtomId));
+      const mirrors = host !== undefined && !piece && !statesHand();
+      // A drawing with a hand of its own is turned, never mirrored: the new bond leaves it the way its own picture has it.
+      const own = !mirrors && piece ? (pictureToFlat(piece, shown, new Set(ids), bonds, first) ?? asDrawn)(offset) : offset;
+      spots = around(besideNeighbor(first, near, plus(at, toward)), shape.get(first)!, mirrors ? host : rotationBy(angleOf(toward) - angleOf(own)));
+      if (crowded(spots, placed)) {
+        // The whole piece swings about its neighbor into a free gap.
+        const free = [...freeDirections(placed, bonds, near), ...Array.from({ length: 23 }, (_, step) => angleOf(toward) + (step + 1) * Math.PI / 12)];
+        for (const angle of free) {
+          const turn = rotationBy(angle - angleOf(minus(spots.get(first)!, at)));
+          const swung = new Map([...spots].map(([id, spot]) => [id, plus(at, turn(minus(spot, at)))]));
+          if (crowded(swung, placed)) continue;
+          spots = swung;
+          break;
+        }
+      }
+    }
+    for (const [id, spot] of spots) {
+      placed.set(id, freePlace(spot, placed));
       added.delete(id);
     }
   };
@@ -166,14 +285,6 @@ function carriedPositions({ positions, joined }: StoredRecord, molecule: Molecul
     if (!bond) place([...added][0]!);
     else if (added.has(bond.fromAtomId)) place(bond.fromAtomId, bond.toAtomId);
     else place(bond.toAtomId, bond.fromAtomId);
-  }
-
-  // Two bonded atoms on one spot would leave the bond without a direction, so one of them takes the picture's offset.
-  for (const { fromAtomId, toAtomId } of chemical) {
-    if (Math.hypot(...minus(placed.get(toAtomId)!, placed.get(fromAtomId)!)) >= SAME_SPOT_PX) continue;
-    const [moved, fixed] = positions.has(toAtomId) ? [fromAtomId, toAtomId] : [toAtomId, fromAtomId];
-    const offset = minus(shown.get(moved)!, shown.get(fixed)!);
-    placed.set(moved, plus(placed.get(fixed)!, Math.hypot(...offset) < SAME_SPOT_PX ? [0, 10 * SAME_SPOT_PX] : offset));
   }
   return placed;
 }

@@ -3023,5 +3023,10 @@ Edit a tilted molecule (macOS, Windows, Linux): tilt a wedged center with a shor
 E-pent-2-ene, each by Y 120. On the first retype an atom, add a bond, a chain and a ring to the chain end, and
 delete an atom; then draw a bond from it to the second, once from each side. After each step Copy As SMILES:
 R/S and E/Z are those the same edit gives on the untilted drawing (Undo, press "Show the flat drawing again",
-repeat to compare). Undo, redo, save and reopen keep them. Then start Spin 3D on a tilted molecule with a (!):
-it opens with the hand that was drawn, and after a release Copy As SMILES is unchanged.
+repeat to compare). A bond drawn from a center itself takes its side from the picture, so there compare what is
+drawn. Undo, redo, save and reopen keep them. Then start Spin 3D on a tilted molecule with a (!), also one with
+a charge and a lone pair: it opens with the hand that was drawn, and after a release Copy As SMILES is unchanged
+and each mark is beside its atom.
+A turned-over picture (macOS, Windows, Linux): tilt a wedged center by Y 100, 120 and 180 and bond-tool each
+carbon; press "Show the flat drawing again": no atom lies on another. At Y 90 use Rotate 90°, Flip Vertical and
+a resize at once, before the (!) appears: none is refused.

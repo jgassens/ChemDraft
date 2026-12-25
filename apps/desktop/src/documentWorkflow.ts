@@ -24680,6 +24680,10 @@ export function assertSpin3dDocumentIdentity(
   const targetIndex = sourceIndex >= 0 ? sourceIndex : sourcePage?.objects.findIndex(object =>
     object.type === "molecule" && object.id === stereo.source.id);
   const nextPages = new Map(after.pages.map(page => [page.id, page]));
+  // The reference holds what the molecule means; its marks sit beside the atoms of the molecule on the page, which for a
+  // tilted molecule stand elsewhere.
+  const drawn = sourcePage?.objects[targetIndex ?? -1];
+  const source = drawn?.type === "molecule" ? drawn : stereo.source;
   let target: MoleculeObject | undefined;
   for (const page of before.pages) {
     const nextPage = nextPages.get(page.id);
@@ -24716,7 +24720,7 @@ export function assertSpin3dDocumentIdentity(
       // Only a mark the operation carries is committed with an atom anchor naming its owner; an
       // older bond- or object-anchored mark the operation does not touch keeps its stored anchor.
       if (owner && page === sourcePage) {
-        carried ??= target ? carriedElectronMarkPlacements(page, stereo.source, target) : new Map();
+        carried ??= target ? carriedElectronMarkPlacements(page, source, target) : new Map();
         if (carried.has(mark.id) &&
             (next.anchor.kind !== "atom" || next.anchor.objectId !== owner.objectId || next.anchor.atomId !== owner.atomId)) {
           throw new Error(`the atom association of the ${mark.markKind} mark ${mark.id} would change`);
@@ -24725,7 +24729,7 @@ export function assertSpin3dDocumentIdentity(
       if (page !== sourcePage || owner?.objectId !== stereo.source.id) continue;
       // The mark must sit where the shared carry rule puts it for the committed atoms: its offset
       // kept, or turned to a free side (the same placement the live overlay painted).
-      carried ??= target ? carriedElectronMarkPlacements(page, stereo.source, target) : new Map();
+      carried ??= target ? carriedElectronMarkPlacements(page, source, target) : new Map();
       const expected = carried.get(mark.id);
       if (!expected || Math.hypot(next.x - expected.x, next.y - expected.y) > 1e-6 ||
           Math.abs(next.width - mark.width) > 1e-9 || Math.abs(next.height - mark.height) > 1e-9 ||

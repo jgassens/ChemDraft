@@ -5,7 +5,9 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
-import { isTilted, moleculeBeforeTilt, moleculeSmiles } from "@chemdraft/document-workflow-core";
+import { isTilted, moleculeBeforeTilt, moleculeSmiles, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
+import { setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { MainWindow } from "./MainWindow";
 import { getAssistantHistoryPort } from "./assistant/historyPort";
@@ -18,6 +20,10 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
 
 vi.mock("@scena/react-ruler", () => ({ default: () => createElement("canvas") }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+vi.mock("@chemdraft/ocl-adapter", async (original) => {
+  const actual = await original<typeof import("@chemdraft/ocl-adapter")>();
+  return { ...actual, perceiveStereoCentersFromMolfile: vi.fn(actual.perceiveStereoCentersFromMolfile) };
+});
 vi.mock("./clipboard", async (original) => ({ ...await original<typeof import("./clipboard")>(), writeClipboardText: vi.fn() }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -26,6 +32,7 @@ describe("a molecule tilted past the edge", () => {
   let container: HTMLDivElement, root: Root;
   beforeAll(async () => {
     installDomRdkitLoader();
+    installDomRdkitLoader(setRdkitModuleLoader);
     expect(await loadCommitStereoEngine()).toBeDefined();
   });
   beforeEach(() => {
@@ -65,6 +72,24 @@ describe("a molecule tilted past the edge", () => {
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true })); });
     return start;
   }
+
+  it("Spin 3D looks for its stereocentres in the drawing from before the tilt", async () => {
+    await tilted("120");
+    const meant = stereoPerceptionMolfile(moleculeBeforeTilt(molecule()));
+    await command("structure.spin3d");
+    await vi.waitFor(() => expect(container.querySelector("[data-spin3d-overlay]")).toBeTruthy(), { timeout: 10_000 });
+    const overlay = container.querySelector<SVGSVGElement>("[data-spin3d-overlay]")!, { width, height } = current().pages[0]!;
+    overlay.getBoundingClientRect = container.querySelector<HTMLElement>(".page")!.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) });
+    vi.mocked(perceiveStereoCentersFromMolfile).mockClear();
+    // A press outside the rotate area releases the view.
+    await act(async () => {
+      overlay.dispatchEvent(Object.defineProperties(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 20, clientY: 20 }),
+        { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: "mouse" } }));
+    });
+    await vi.waitFor(() => expect(status()).toContain("Flattened"), { timeout: 10_000 });
+    expect(vi.mocked(perceiveStereoCentersFromMolfile).mock.calls[0]![0]).toBe(meant);
+  }, 30_000);
 
   it("is committed; undo and redo restore the picture and the drawing it came from", async () => {
     const start = await tilted("120"), means = await pictureSmiles(start), after = molecule();

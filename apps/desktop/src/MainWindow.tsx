@@ -6649,9 +6649,11 @@ export function MainWindow({
       try {
         // The same spelling flatten uses for its read-back, so the centers found here are the
         // centers the guard can hold to (abbreviated labels as R-groups, not dummy carbons).
+        // From what the molecule means: the drawing from before a tilt, not the tilted picture.
+        const meant = moleculeBeforeTilt(flattenTarget);
         const warnings: string[] = [];
-        const molfile = stereoPerceptionMolfile(flattenTarget, warnings);
-        dropKeptDashedSingleWarning(flattenTarget, warnings);
+        const molfile = stereoPerceptionMolfile(meant, warnings);
+        dropKeptDashedSingleWarning(meant, warnings);
         if (warnings.length) setStatus(warnings.join(" "));
         const { perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo } = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
         perceiveStereo = perceiveStereoCentersFromMolfile;

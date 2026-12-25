@@ -40,13 +40,13 @@ const R_E: Places = { center: "R", doubleBond: "E" };
 describe("what a tilted picture reads as", () => {
   it.each([
     ["the other hand", { ...R_E, center: "S" } as Places, [{ atomId: "c", meant: "R", now: "S",
-      message: "Tilted: the picture now shows S here. The molecule is R, as drawn before the tilt." }]],
+      message: "Tilted: the picture now shows S here. The molecule is R." }]],
     ["no hand", { doubleBond: "E" } as Places, [{ atomId: "c", meant: "R", now: "unreadable",
-      message: "Tilted: the picture no longer shows R or S here. The molecule is R, as drawn before the tilt." }]],
+      message: "Tilted: the picture no longer shows R or S here. The molecule is R." }]],
     ["the other side", { ...R_E, doubleBond: "Z" } as Places, [{ bondId: "b5", meant: "E", now: "Z",
-      message: "Tilted: the picture now shows this double bond as Z. The molecule is E, as drawn before the tilt." }]],
+      message: "Tilted: the picture now shows this double bond as Z. The molecule is E." }]],
     ["no side", { center: "R" } as Places, [{ bondId: "b5", meant: "E", now: "unreadable",
-      message: "Tilted: the picture no longer shows this double bond as E or Z. The molecule is E, as drawn before the tilt." }]],
+      message: "Tilted: the picture no longer shows this double bond as E or Z. The molecule is E." }]],
     ["the same", R_E, []]
   ])("%s", async (_name, picture, marks) => {
     expect(await readTiltedPicture(tilted, both(R_E, picture))).toEqual({ marks, readers: { rdkit: true, openChemLib: true } });

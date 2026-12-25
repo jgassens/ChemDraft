@@ -5,18 +5,22 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyPatch, serializeDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  FLAT_DRAWING_DROPPED_CODE, applyDocumentStyle, applyMoleculeTargetBondLength, flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeSmiles
+  FLAT_DRAWING_DROPPED_CODE, applyDocumentStyle, applyMoleculeTargetBondLength, flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeSmiles,
+  readTiltedPicture
 } from "@chemdraft/document-workflow-core";
+import * as oclReaders from "@chemdraft/ocl-adapter";
 import { assertConstrainedLayoutIdentity, perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
-import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
-import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
+import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
+import { computeDrawnStereoReading, computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
 import { loadCleanUpStereoReader, type CleanUpSkip, type CleanUpStereoReader } from "./cleanUpStereoGuard";
 import {
-  PRESERVE_CHEMISTRY, flipChemistry, loadCommitStereoEngine, policyChemistryRefusals, tiltChemistry, type CommitChemistryPolicy, type CommitStereoEngine
+  PRESERVE_CHEMISTRY, flipChemistry, loadCommitStereoEngine, policyChemistryRefusals, tiltChemistry, tiltedPictureChanges, type CommitChemistryPolicy,
+  type CommitStereoEngine
 } from "./commitChemistryGuard";
 import { createDocumentFileSave } from "./documentFileFormats";
 import * as w from "./documentWorkflow";
+import { Spin3dStereoReference } from "./interaction/spin3dStereo";
 import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { DOUBLE, DRAWINGS, HASH, WEDGE, cdxmlPage, drawing, line, moleculeOf, moleculesOf, node, opened, pictureSmiles, tiltedPart, tiltedTo } from "./testSupport/tiltDrawings";
 
@@ -452,6 +456,67 @@ describe("charge marks", () => {
     expect(moleculeOf(shown).atoms[3]!.formalCharge).toBe(1);
     expect(distance(shown)).toBeLessThan(distance(flat) * 1.5);
   });
+});
+
+// The marks sit beside the atoms of the page, which the tilt moved; the stereo reference is read from the flat drawing.
+describe("Spin 3D on a tilted molecule with charges and a lone pair", () => {
+  const FRONT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  // N+, the center, its methyl (wedge), C, =O and O-.
+  const ALANINE = node(3, 72, 100, 7) + node(4, 86, 108) + node(5, 86, 126) + node(6, 100, 100) + node(7, 100, 84, 8) + node(8, 114, 108, 8) +
+    line(10, 3, 4) + line(11, 4, 5, WEDGE) + line(12, 4, 6) + line(13, 6, 7, DOUBLE) + line(14, 6, 8);
+  const marked = () => ([[0, { kind: "charge", charge: 1 }], [5, { kind: "charge", charge: -1 }], [4, { kind: "lone-pair" }]] as const)
+    .reduce((document, [index, tool]) => norm(w.applyChargeToolAtNativeAtom(document, tool,
+      { kind: "atom", objectId: moleculeOf(document).id, atomId: moleculeOf(document).atoms[index]!.id, distanceToPointer: 0 })), opened(cdxmlPage(ALANINE)));
+
+  it.each([[0, 10], [0, 40], [0, 120], [60, 0]])("is released at X %s Y %s", async (x, y) => {
+    const flat = marked(), start = commit(flat, tiltedTo(flat, x, y)), molecule = moleculeOf(start);
+    expect(start.pages[0]!.objects.filter((object) => object.type === "electron-mark")).toHaveLength(3);
+    const stereo = new Spin3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
+    const coords = moleculeOf(flat).atoms.flatMap(({ x: atomX, y: atomY }, index) => [atomX / 15, -atomY / 15, index === 2 ? 0.8 : 0]);
+    const { document, status, refusalReasons } = w.flattenSpunMolecule(start, molecule.id, coords, FRONT,
+      { perceiveStereo: perceiveStereoCentersFromMolfile, stereoReference: stereo });
+    expect(status, refusalReasons.join()).toBe("committed");
+    expect(() => w.assertSpin3dDocumentIdentity(start, norm(document), stereo)).not.toThrow();
+  });
+});
+
+// ---- tilted to exactly 90 degrees, and allenes -----------------------------------------------------------------
+
+describe("a whole turn, resize or Flip of a molecule on one line", () => {
+  const rows: [string, (document: ChemDraftDocument) => ChemDraftDocument, CommitChemistryPolicy][] = [
+    ["a turn by 90", (d) => w.rotateNativeMoleculeObjectAroundPoint(d, moleculeOf(d).id, centerOf(d), 90), PRESERVE_CHEMISTRY],
+    ["a turn by 35", (d) => w.rotateNativeMoleculeObjectAroundPoint(d, moleculeOf(d).id, centerOf(d), 35), PRESERVE_CHEMISTRY],
+    ["a resize", (d) => w.scaleDocumentObjectsAroundPoint(d, [moleculeOf(d).id], centerOf(d), 0.5, 0.5), PRESERVE_CHEMISTRY],
+    ["Flip Horizontal", (d) => w.flipSelectedDocumentObjects(selected(d), "horizontal"), flipChemistry()],
+    ["Flip Vertical", (d) => w.flipSelectedDocumentObjects(selected(d), "vertical"), flipChemistry()]
+  ];
+  // No (!) is read here: the answer must not wait for one, and a plugin is given none.
+  it.each((["wedge", "T-shape", "E-but-2-ene"] as const).flatMap((name) => ([[0, 90], [90, 0], [0, 180], [180, 0]] as const).map(([x, y]) => [name, x, y] as const)))(
+    "%s at X %s Y %s is not refused", (name, x, y) => {
+      const start = norm(tiltedTo(drawing(name), x, y));
+      for (const [what, change, policy] of rows) expect(refusals(start, change(start), policy), what).toEqual([]);
+    });
+
+  it("a part moved is still checked", () => {
+    const start = norm(tiltedTo(drawing("wedge"), 20, 0)), molecule = moleculeOf(start);
+    const [first, second] = [molecule.atoms[1]!, molecule.atoms[2]!];
+    const swapped = applyPatch(start, { op: "updateObject", objectId: molecule.id, changes: {
+      atoms: molecule.atoms.map((atom) => atom === first ? { ...atom, x: second.x, y: second.y } : atom === second ? { ...atom, x: first.x, y: first.y } : atom) } });
+    expect(tiltedPictureChanges(molecule, moleculeOf(swapped), engine)).not.toEqual([]);
+  });
+});
+
+it.each([[90, 0], [89.6, 0], [0, 89.6]])("an allene that carries the (!) may be nudged at X %s Y %s, as any marked place", async (x, y) => {
+  const molecule = moleculeOf(norm(tiltedTo(drawing("allene"), x, y)));
+  const { marks } = await readTiltedPicture(molecule, { rdkit: computeDrawnStereoReading, openChemLib: { ...engine, ...oclReaders } });
+  expect(marks).not.toEqual([]);
+  let checked = 0;
+  for (const [index] of molecule.atoms.entries()) {
+    const nudged = { ...molecule, atoms: molecule.atoms.map((atom, at) => at === index ? { ...atom, x: atom.x + 1, y: atom.y + 1 } : atom) };
+    checked += tiltedPictureChanges(molecule, nudged, engine).length;
+    expect(tiltedPictureChanges(molecule, nudged, engine, false, marks), `atom ${index}`).toEqual([]);
+  }
+  expect(checked).toBeGreaterThan(0);
 });
 
 // ---- files -----------------------------------------------------------------------------------------------------

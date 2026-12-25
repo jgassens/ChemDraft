@@ -38,10 +38,10 @@ const marksOf = async (document: ChemDraftDocument, which = readers) => (await r
 const rdkitMarks = (document: ChemDraftDocument) => marksOf(document, { rdkit: readers.rdkit! });
 
 const DIFFER = "Tilted: programs read this picture differently here.";
-const shows = (now: string, meant: string) => `Tilted: the picture now shows ${now} here. The molecule is ${meant}, as drawn before the tilt.`;
+const shows = (now: string, meant: string) => `Tilted: the picture now shows ${now} here. The molecule is ${meant}.`;
 
 /** Lowercase: the hand of a center that depends on the other centers. */
-const LOST_S = "Tilted: the picture no longer shows R or S here. The molecule is s, as drawn before the tilt.";
+const LOST_S = "Tilted: the picture no longer shows R or S here. The molecule is s.";
 
 describe("a center tilted about one axis", () => {
   // Measured on the exported file: the hand is kept, lost, or the opposite one.
@@ -84,7 +84,7 @@ describe("the drawings that an earlier rule missed", () => {
   const cases: [string, DrawingName, (flat: ChemDraftDocument) => ChemDraftDocument, boolean, string[]][] = [
     ["E-but-2-ene, Y 90: RDKit reads Z", "E-but-2-ene", (flat) => tiltedTo(flat, 0, 90), true, [DIFFER]],
     ["E-but-2-ene, X 90: a line", "E-but-2-ene", (flat) => tiltedTo(flat, 90, 0), true,
-      ["Tilted: the picture no longer shows this double bond as E or Z. The molecule is E, as drawn before the tilt."]],
+      ["Tilted: the picture no longer shows this double bond as E or Z. The molecule is E."]],
     ["trans-1,4-dimethylcyclohexane, Y 120: both hands turn over, the same molecule", "trans-1,4-dimethylcyclohexane", (flat) => tiltedTo(flat, 0, 120), false, []],
     ["trans-1,4-dimethylcyclohexane, X 90", "trans-1,4-dimethylcyclohexane", (flat) => tiltedTo(flat, 90, 0), true, [DIFFER, DIFFER]],
     ["cis-1,4-dimethylcyclohexane, X 90", "cis-1,4-dimethylcyclohexane", (flat) => tiltedTo(flat, 90, 0), true, [LOST_S, LOST_S]],

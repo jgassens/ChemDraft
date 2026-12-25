@@ -86,3 +86,42 @@ it.each([["a request"], ["a command"]])("%s that edits the chemistry edits what 
   expect(onTilted.chemistry!.stereochemistry).toEqual(onFlat.chemistry!.stereochemistry);
   expect(flatPlaces(onTilted).slice(0, 4)).toEqual(flatPlaces(moleculeOf(start)));
 }, 30_000);
+
+// Every atom written back on a new id leaves nothing of the flat drawing to keep, and the picture would be what is meant.
+// The request path refuses it earlier, in words of its own.
+it.each([["a request", request, /there would change its atom count or charges/], ["a command", command, /abbreviation or R-group/]] as const)(
+  "%s cannot write the same atoms on new ids", async (_name, write, message) => {
+  const renamed = (atom: string) => `${atom}-again`, { bonds } = moleculeOf(start);
+  await expect(write({ atoms: atoms.map((atom) => ({ ...atom, id: renamed(atom.id) })),
+    bonds: bonds.map((bond) => ({ ...bond, fromAtomId: renamed(bond.fromAtomId), toAtomId: renamed(bond.toAtomId) })) })).rejects.toThrow(message);
+}, 30_000);
+
+it.each([["a request"], ["a command"]])("%s with a bond to a missing atom is refused as on a flat molecule", async (name) => {
+  const context = desktopWriteInspectionContext();
+  const refusal = async (document: ChemDraftDocument) => {
+    const { atoms, bonds } = moleculeOf(document);
+    const patch = ProposedDocumentPatchSchema.parse({ reason: "Edit", patch: { op: "updateObject", objectId: id,
+      changes: { bonds: [...bonds, { id: "dangling", fromAtomId: atoms[3]!.id, toAtomId: "gone", order: "single" }] } } }) as NormalizedProposedDocumentPatch;
+    try {
+      const draft = applyPatch(document, patch.patch);
+      await (name === "a request" ? verifyNormalizedWrite(context, document, draft, new Set([id])) : refreshPluginPatchChemistry(document, draft, patch, [id]));
+    } catch (error) {
+      return { type: (error as Error).constructor.name, message: (error as Error).message };
+    }
+    return undefined;
+  };
+  const onFlat = await refusal(drawing("wedge"));
+  expect(onFlat).toBeDefined();
+  expect(await refusal(start)).toEqual(onFlat);
+}, 30_000);
+
+// At Y 90 every atom stands on one line, which a reader reads differently once it is turned: the picture check must not ask.
+it.each([["a request"], ["a command"]])("%s turns a molecule tilted to exactly 90 degrees", async (name) => {
+  const edgeOn = normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 90)), molecule = moleculeOf(edgeOn);
+  const [pivot] = molecule.atoms;
+  const turned = { atoms: molecule.atoms.map((atom) => ({ ...atom, x: pivot!.x - (atom.y - pivot!.y), y: pivot!.y + (atom.x - pivot!.x) })) };
+  const patch = ProposedDocumentPatchSchema.parse({ reason: "Turn", patch: { op: "updateObject", objectId: molecule.id, changes: turned } }) as NormalizedProposedDocumentPatch;
+  const draft = applyPatch(edgeOn, patch.patch);
+  await (name === "a request" ? verifyNormalizedWrite(desktopWriteInspectionContext(), edgeOn, draft, new Set([molecule.id]))
+    : refreshPluginPatchChemistry(edgeOn, draft, patch, [molecule.id]));
+}, 30_000);

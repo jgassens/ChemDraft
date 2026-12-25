@@ -1042,6 +1042,9 @@ export function tiltedPictureChanges(
   mirrorIsTheOperation = false,
   marked: readonly TiltedPictureMark[] = []
 ): MoleculeInvariantChange[] {
+  // A turn, a change of size or a Flip of the whole picture changes no reading. Asked first, because on one line, as
+  // edge-on, a reader answers differently for the turned line, and before any (!) is there to say so.
+  if (!stereoMarksChanged(before, after) && movedAsUnit(before, after, mirrorIsTheOperation, ROUNDED_COORDINATE_SLACK_PX)) return [];
   const moved = drawingInvariantChanges(pictureOf(before), pictureOf(after), stereoEngine, mirrorIsTheOperation);
   if (moved.length === 0) return moved;
   const misread = new Set(drawingInvariantChanges(withoutDepth(moleculeBeforeTilt(before)), pictureOf(before), stereoEngine)
@@ -1050,8 +1053,49 @@ export function tiltedPictureChanges(
     const bond = "bondId" in mark ? before.bonds.find(({ id }) => id === mark.bondId) : undefined;
     if ("atomId" in mark) misread.add(mark.atomId);
     else if (bond) misread.add(JSON.stringify([bond.fromAtomId, bond.toAtomId].sort()));
+    // The guard names all allenes and axes as one place. A mark on a single bond is on an axis, and one on an atom
+    // between two double bonds on an allene.
+    if (bond ? bond.order !== "double" : "atomId" in mark && before.bonds.filter(({ order, fromAtomId, toAtomId }) =>
+      order === "double" && (fromAtomId === mark.atomId || toAtomId === mark.atomId)).length === 2) misread.add("axes");
   }
   return moved.filter(({ place }) => place === undefined || !misread.has(place));
+}
+
+/** A thousandth of a pixel is how coordinates are rounded. */
+const ROUNDED_COORDINATE_SLACK_PX = 0.005;
+
+/**
+ * True when the same atoms moved by one translation, rotation and uniform scale, or, with `mirrorAllowed` (Flip), a
+ * mirror of that. Such a move keeps every wedge's handedness and every double bond's sides; a reshaped molecule does not
+ * count. Atoms on one line count too: a line has no side, so nothing is asked of them but that each keeps its place
+ * along it. `slackPx`: how far an atom may be from the fit, beyond floating-point rounding.
+ */
+export function movedAsUnit(before: MoleculeObject, after: MoleculeObject, mirrorAllowed = false, slackPx = 0): boolean {
+  const start = new Map(before.atoms.map((atom) => [atom.id, atom]));
+  const pairs = after.atoms.map((atom) => [start.get(atom.id), atom] as const);
+  if (pairs.length !== start.size || pairs.some(([from]) => !from)) return false;
+  if (!pairs.length) return true;
+  const centre = (points: readonly { x: number; y: number }[]) => ({
+    x: points.reduce((sum, point) => sum + point.x, 0) / points.length,
+    y: points.reduce((sum, point) => sum + point.y, 0) / points.length
+  });
+  const a = centre(pairs.map(([from]) => from!)), b = centre(pairs.map(([, to]) => to));
+  return (mirrorAllowed ? [1, -1] : [1]).some((side) => {
+    const offsets = pairs.map(([from, to]) => ({ ux: from!.x - a.x, uy: side * (from!.y - a.y), vx: to.x - b.x, vy: to.y - b.y }));
+    // The least-squares similarity maps u to z·u, with z = Σ v·conj(u) / Σ |u|² as a complex number.
+    let spread = 0, real = 0, imaginary = 0, extent = 0;
+    for (const { ux, uy, vx, vy } of offsets) {
+      spread += ux * ux + uy * uy;
+      real += vx * ux + vy * uy;
+      imaginary += vy * ux - vx * uy;
+      extent = Math.max(extent, Math.hypot(ux, uy), Math.hypot(vx, vy));
+    }
+    const tolerance = Math.max(slackPx, 1e-6 * Math.max(1, extent));
+    if (!(spread > 0)) return offsets.every(({ vx, vy }) => Math.hypot(vx, vy) <= tolerance);
+    const zx = real / spread, zy = imaginary / spread;
+    if (!(Math.hypot(zx, zy) > 1e-9)) return false;
+    return offsets.every(({ ux, uy, vx, vy }) => Math.hypot(vx - (zx * ux - zy * uy), vy - (zx * uy + zy * ux)) <= tolerance);
+  });
 }
 
 /** The refusal of a plugin's or an assistant's write that moves a tilted molecule's atoms into another reading. */

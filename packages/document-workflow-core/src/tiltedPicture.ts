@@ -160,7 +160,8 @@ function sentence(isBond: boolean, meant: Letter, now: Letter, readersAgree: boo
   if (!readersAgree || meant === undefined) return "Tilted: programs read this picture differently here.";
   const here = isBond ? "this double bond as" : "";
   const shows = now === undefined ? `no longer shows ${isBond ? `${here} E or Z` : "R or S here"}` : `now shows ${isBond ? `${here} ${now}` : `${now} here`}`;
-  return `Tilted: the picture ${shows}. The molecule is ${meant}, as drawn before the tilt.`;
+  // Not "as drawn before the tilt": a centre can be made, or given a new ligand, after it.
+  return `Tilted: the picture ${shows}. The molecule is ${meant}.`;
 }
 
 /**
