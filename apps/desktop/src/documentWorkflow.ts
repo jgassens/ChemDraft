@@ -1312,7 +1312,9 @@ export function nativeSingleBondPlacementDrag(
   );
   if (!molecule || molecule.atoms.length !== 2) return { document };
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
-  const endAtom = startDocument && nativeBondEndAtomByLabel(firstPage(startDocument), start, end);
+  // A turned molecule is not joined: the atom added to it would be read in its stored coordinates and move it.
+  const joinPage = startDocument && { objects: firstPage(startDocument).objects.filter((object) => object.type !== "molecule" || object.rotation === 0) };
+  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end);
   const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
     atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end, endAtom,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
@@ -1320,7 +1322,7 @@ export function nativeSingleBondPlacementDrag(
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
     pageBounds: { x: 0, y: 0, width: page.width, height: page.height }
   });
-  const others = startDocument ? otherMoleculeAtomsWithinReach(firstPage(startDocument).objects, molecule, start, end) : [];
+  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end) : [];
   const plan = planAmong(others);
   if (!plan) {
     // Planned without the other atoms, the bond fits: the page edge pushed its end onto one of them.
@@ -1817,7 +1819,8 @@ export function applyNativeChainTool(
     };
     // A click with nothing to draw is refused, which lets the drag it may become start.
     const settled = settleNativeChain(page, [() => sideAFree ? sideA : undefined, ...(flexible ? [] : [sideB])],
-      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click);
+      // A turned molecule's chain is planned in its stored coordinates, which are not the page's: it joins nothing.
+      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click && molecule.rotation === 0);
     if (!settled || !settled.drawable) {
       options.onRefusal?.(nativeChainOverlapRefusal);
       return document;
@@ -27480,6 +27483,10 @@ function mergeNativeMoleculeObjects(
     return undefined;
   }
 
+  // One frame holds both, so each is first turned as its own frame draws it: a stored rotation left on
+  // the host would turn the absorbed atoms, and one on the absorbed molecule would be lost.
+  host = nativeMoleculeAtomsOnPage(host);
+  absorbed = nativeMoleculeAtomsOnPage(absorbed);
   const { atoms, bonds, atomIdMap, bondIdMap } = mergedNativeGraph(host, absorbed);
   return {
     molecule: refreshNativeSingleBondGraph(

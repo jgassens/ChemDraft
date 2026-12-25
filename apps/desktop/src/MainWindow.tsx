@@ -23086,6 +23086,7 @@ export function MainWindow({
       placementMachineRef.current = initialInteractionState();
       replacePresentDocument(nativePlacementDrag.startDocument);
       clearNativePlacementDrag(event);
+      if (nativePlacementSayings.get(nativePlacementDrag)?.shown) setStatus("");
     }
 
     const freehandArtDrag = freehandArtDragRef.current;
@@ -25825,6 +25826,7 @@ export function MainWindow({
       placementMachineRef.current = initialInteractionState();
       replacePresentDocument(nativePlacementDrag.startDocument);
       clearNativePlacementDrag(event);
+      if (nativePlacementSayings.get(nativePlacementDrag)?.shown) setStatus("");
     }
 
     if (textDragOutPressRef.current?.pointerId === event.pointerId) endTextDragOut();
