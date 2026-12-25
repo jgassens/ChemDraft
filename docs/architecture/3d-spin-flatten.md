@@ -14,7 +14,8 @@ measurement. (Revised twice after external review — wedging is a constrained s
 identity is a mandatory layered service; phases front-load safety before UI.)
 
 **Current contract.** Flattening, placement, reopening, and rotation share the
-`ScreenPlacement` contract in AGENTS.md §9, “Shared rendering math and Spin 3D.”
+`ScreenPlacement` contract in AGENTS.md §9, “Shared rendering math and Spin 3D.” The stereochemistry a
+spin starts from, and is checked against, is that of `moleculeBeforeTilt`, not of a tilted picture.
 
 ## Context
 

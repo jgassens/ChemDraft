@@ -4,6 +4,7 @@ import { chemicalBonds, molfileWritableBonds, UnknownBondOrderError, type Molecu
 // module mocker the overlapping import resolved to the real module, not the test's mock. The browser
 // build loads this module too: `invoke` throws only when called, and every caller here handles that.
 import { invoke } from "@tauri-apps/api/core";
+import { moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
 import { overfilledSpelledLabels } from "./interaction/overfilledSpelledLabels";
 import { serializeSpin3dStoredMolfile } from "./interaction/spin3dStereo";
 import {
@@ -325,9 +326,10 @@ export function engine3dMoleculeSizeLimitReason(molecule: Pick<MoleculeObject, "
  * molfile index i is molecule.atoms[i] and the conformer maps back unchanged. The same molecule
  * always gives the same text (the conformer worker caches by it). Unknown-order bonds are refused,
  * never written, and so is a molecule past 999 atoms or bonds (`engine3dMoleculeSizeLimitReason`):
- * the text is always V2000.
+ * the text is always V2000. A tilted molecule is written from the drawing before the tilt, which is what it means.
  */
-export function serializeEngine3dMolfile(molecule: MoleculeObject, warnings?: string[]): string {
+export function serializeEngine3dMolfile(drawn: MoleculeObject, warnings?: string[]): string {
+  const molecule = moleculeBeforeTilt(drawn);
   const unknownBondIds = molecule.bonds.filter((bond) => bond.order === "unknown").map((bond) => bond.id);
   if (unknownBondIds.length > 0) throw new UnknownBondOrderError(unknownBondIds);
   const tooLarge = engine3dMoleculeSizeLimitReason(molecule);

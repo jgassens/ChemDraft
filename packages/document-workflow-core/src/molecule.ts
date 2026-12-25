@@ -28,6 +28,7 @@ import {
 } from "./shared";
 
 import { documentDrawingDefaults, type DocumentDrawingDefaults } from "./drawingDefaults";
+import { withFlatDrawingMoved } from "./flatDrawing";
 import { pageConstrainedShift } from "./pageConstraint";
 import { placeRadicalDotsForMolecule, promoteImpliedHydrogenRadicals, RadicalRepresentationError } from "./radicalRepresentation";
 import { elementDrawsRadicals } from "./radicalRepresentationRule";
@@ -403,9 +404,17 @@ export function moleculeTargetBondLengthChanges(
   if (options.preserveFrameCenter && representative) {
     // The minimum storage frame can be asymmetric around short bonds. Keep its old pivot
     // while enclosing the resized graph, so rotating about that pivot cannot shift the drawing.
-    return moleculeObjectChanges(object, encloseMoleculeAround(scaled, objectRotationCenter(object)));
+    return withFlatDrawingScaled(moleculeObjectChanges(object, encloseMoleculeAround(scaled, objectRotationCenter(object))));
   }
-  return moleculeObjectChanges(object, scaled);
+  return withFlatDrawingScaled(moleculeObjectChanges(object, scaled));
+
+  /** The flat drawing of a tilted molecule keeps its size beside the picture. */
+  function withFlatDrawingScaled(changes: Partial<MoleculeObject>): Partial<MoleculeObject> {
+    if (!representative) return changes;
+    const factor = targetBondLengthPx / representative;
+    const { compatibility } = withFlatDrawingMoved(object, { ...object, ...changes }, { scaleX: factor, scaleY: factor });
+    return compatibility === object.compatibility ? changes : { ...changes, compatibility };
+  }
 }
 
 export function representativeNativeMoleculeBondLength(molecule: MoleculeObject): number | undefined {

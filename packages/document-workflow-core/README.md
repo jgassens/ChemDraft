@@ -23,6 +23,9 @@ desktop importers did not change.
 | `nativeStylePresets.ts` | Pure `applyNativeStylePreset(document, presetId, scope, warnings?)` planner for one batched edit of selected molecules/text, or every page plus drawing/text insertion defaults |
 | `electronMarks.ts` | One electron-mark association for presets and desktop commit reconciliation: explicit anchors at any distance, sticky legacy anchors and nearest atoms in radius, floating-drop suppression, no valence gate; shared charge/radical contributions and anchor helpers. `withElectronMarksOffMovedHydrogens` slides a mark of a drawing that is read off its own atom's label, where the label now writes its H there: to the nearest free spot of its own circle, else of the circles 1 px wider each time out to what a charge may stand, again on its own result until nothing moves |
 | `molecule.ts` | SMILES/molfile depiction → native molecule, target bond length, double-bond sides |
+| `flatDrawing.ts` | The drawing from before a molecule's first tilt, stored in `compatibility.unknown.flatDrawing`: what a tilted molecule means. `moleculeBeforeTilt` is what every reading of its stereochemistry reads and what Clean Up starts from (a molecule that is not tilted comes back as the same object). An edit is carried to it when it is read; the other functions store it, take it along, mirror it, join two, and end it |
+| `tiltedPicture.ts` | Where the picture of a tilted molecule reads differently from its flat drawing, per atom or double bond, with the sentence for the user (`readTiltedPicture`), and the warning of a file that keeps only the picture. RDKit and OpenChemLib are injected |
+| `drawnStereo.ts` | Whether a drawing or a SMILES states stereochemistry, without an engine |
 | `cleanupSelection.ts` | Constrained partial-molecule 2D cleanup using injected layout and identity engines; fixed native atom coordinates are retained exactly |
 | `documentStyle.ts` | Scale first-page layout using layout-engine geometry, including pixel style overrides; keep picture dimensions physical, preserve colours and appearance toggles and apply fixed molecule size keys |
 | `documentInventory.ts` | Native atom/bond ids and page geometry, with rings from layout-engine |
@@ -48,6 +51,45 @@ arrow/plus links, condition text and mapping state. `documentInventory().reactio
 summary to headless document consumers. Shared intermediates retain their object ids. The summary
 reads recorded roles rather than guessing chemistry from placement; `layoutReactionScheme` remains
 a visual layout builder and does not synthesize reaction semantics from drawings.
+
+### A tilted molecule
+
+A tilt out of the page squeezes the picture, and a squeezed picture can read as another isomer. The
+molecule stays what was drawn, so the first tilt stores that drawing (`v`, a position per atom, a key
+of the graph, and a key of the picture as last committed). Every caller follows one rule:
+
+- **What the molecule is** (SMILES, InChI, names, analysis, plugins, the commit guard, Clean Up) is read
+  from `moleculeBeforeTilt(molecule)`. A text that states stereochemistry carries the line of
+  `writtenBeforeTiltWarnings`.
+- **What the page shows** (canvas, SVG, PDF, CDXML, CDX, MOL, SDF) is the molecule itself. A file without
+  the ChemDraft document in it carries the warnings of `tiltedPictureExportWarnings`; CDXML and CDX of a
+  molecule whose depth no tilt drew hold that depth as xyz, and carry none.
+- **What may change the picture.** A tilt may, always. Anything else that moves atoms (a part drag, turn or
+  resize, a stretch, a plugin's or an assistant's write) is also checked on the picture, as on a molecule that
+  is not tilted, and refused when the picture read as meant before and does not after. A place that already
+  has a (!) may change. A turn, uniform resize or Flip of the whole molecule is never refused for this.
+- **An edit of the chemistry edits the drawing too**, and needs no call: element, charge, order and wedge are
+  the molecule's own, and `moleculeBeforeTilt` gives every atom the record does not know a place. A new atom
+  gets the offset from its bonded neighbor that it has in the picture, atoms bonded to each other move as one
+  rigid piece, and a joined molecule brings its own flat drawing as that piece. Where the picture is turned over
+  about the neighbor (a mirror image of the flat drawing there, or upside down), the offset is mirrored or turned
+  back first, and so is a new piece; a piece that states a hand of its own, or has its own flat drawing, is only
+  turned. Within about 7 degrees of edge-on the picture shows no side, and the new bond takes the widest free gap.
+  No added atom lands within 2 px of another. What the drawing then says is the molecule; where the picture says
+  something else, the (!) shows it: at most centers of a turned-over picture it does. The next commit writes the
+  record anew.
+- The record ends only where a new drawing replaces the old one: a save from the structure editor, Clean Up,
+  3D Cleanup, a Spin 3D release, "Show the flat drawing again", a tilt back to flat, and in `openedFlatDrawings`,
+  a file whose picture or atoms were changed by a release that does not know the record. A broken record counts
+  as none.
+
+An operation on a whole molecule that turns, mirrors or resizes it calls `withFlatDrawingMoved`; one that puts
+two molecules into one calls `withJoinedFlatDrawings`. One that only moves atoms needs neither: the record
+stays as it is, and what the move may do to the picture is the check above. A Flip also reverses the stored
+tilt angle, so that typing 0 and 0 still undoes the tilt; the record then ends once no atom keeps depth from
+the tilt and the picture reads as meant.
+An edit that changes stereochemistry by moving atoms alone (the other geometry of a double bond) must do the same
+to the flat drawing, or drop it with `withoutFlatDrawing`.
 
 ## What belongs here
 
@@ -238,6 +280,14 @@ authoring preference and history transaction. nativeFormattedTextObjectSize meas
 formatted lines using layout-engine metrics; no chemistry is changed.
 
 ## Known limitations
+
+- `readTiltedPicture` asks RDKit at three sizes: as drawn, with the drawn bonds at 1.5 (a MOL file), and with the
+  bond length of the molecule's style at 1.5 (a CDXML file). RDKit's limits are absolute lengths, so another program,
+  or a CDXML file whose document style states another bond length than the molecule's, can read a picture close to
+  edge-on differently without a mark. In 17,941 tilts of 4,000 random drawings RDKit misread 4,371 of the exported
+  pictures; every one had a mark, and one mark was on a picture whose file read the same. A molecule with a dative
+  bond is read by OpenChemLib only (RDKit cannot parse its molfile), and a mark can be worded more strongly than
+  RDKit's reading of the CDXML bears out (one in 13,126 tilts).
 
 Desktop single SMILES paste (depicted with `radicals: "verified"`) is the only place a pasted radical is drawn: a verified radical on H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br, Te, I or a noble gas becomes an editable dot. A metal is never drawn with a dot there, and is never refused for a radical. The metal rule is opt-in (`closedShellMetals`, `radicalAtomCountsFromEngineGraph`, `besideLabels`); every other caller (the CLI, MCP, list and grid paste, plugins, render-document, MOL, SDF and SMILES export) keeps release 1.2.5's behaviour.
 
