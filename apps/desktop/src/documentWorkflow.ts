@@ -12812,9 +12812,10 @@ function bondStereoSourceHasAtomMapping(molecule: MoleculeObject): boolean {
   return moleculeSourceHasAtomMaps(molecule);
 }
 
+/** The molfile states what the molecule is, so a tilted molecule's is written from its flat drawing. */
 function withStoredBondStereoMolfile(molecule: MoleculeObject): MoleculeObject {
   if (bondStereoSourceHasAtomMapping(molecule)) throw new Error(atomMappedBondStereoDisabledReason);
-  const { molecule: expanded, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  const { molecule: expanded, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
   const molfile = moleculeToMolfileV2000(expanded, {
     fromDocFrame: true, unknownBondOrders: "refuse",
     abbreviations: "rgroup", superatomGroups: expansions, placeholderAtoms,
@@ -12974,7 +12975,6 @@ function applyFlippedMoleculeBondStereo(
   const dx = to.x - from.x, dy = to.y - from.y;
   // The same mirror Clean Up's branch reflection uses (layout-engine, AGENTS.md section 9).
   const reflect = (point: PagePoint): PagePoint => reflectPointAcrossLine(point, from, to);
-  const atoms = molecule.atoms.map(atom => end.has(atom.id) ? { ...atom, ...reflect(atom) } : atom);
   const bonds = molecule.bonds.map(edge => {
     if (edge.id === bond.id) return withoutDoubleBondStereo(edge);
     // Reflection reverses the drawing plane: swap wedges/hashes on the reflected end
@@ -12983,7 +12983,15 @@ function applyFlippedMoleculeBondStereo(
     return end.has(edge.fromAtomId) && end.has(edge.toAtomId) && (style === "wedge" || style === "hashed")
       ? { ...edge, display: { ...edge.display, bondStyle: style === "wedge" ? "hashed" as const : "wedge" as const } } : edge;
   });
-  const changes = withStoredBondStereoMolfile(normalizeNativeMoleculeGeometry({ ...molecule, atoms, bonds }));
+  const flipped = (drawing: MoleculeObject): MoleculeObject => {
+    const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => drawing.atoms.find(atom => atom.id === id)!) as [MoleculeAtom, MoleculeAtom];
+    return normalizeNativeMoleculeGeometry({ ...drawing, bonds,
+      atoms: drawing.atoms.map(atom => end.has(atom.id) ? { ...atom, ...reflectPointAcrossLine(atom, a, b) } : atom) });
+  };
+  // The flat drawing of a tilted molecule is flipped too: it is what the molecule means, whatever its picture shows.
+  const picture = flipped(molecule);
+  const changes = withStoredBondStereoMolfile(isTilted(molecule)
+    ? withFlatDrawingOfTilt(flipped(moleculeBeforeTilt(molecule)), picture) : picture);
   // The end's double-bond atom lies on the mirror line and does not move: its marks stay exactly
   // as they were (owner ruling 2026-11-21), so only the marks of atoms the reflection moves are carried.
   const movedEnd = new Set(molecule.atoms.filter(atom => {
@@ -28294,8 +28302,9 @@ function syncMoleculePreviewFromEditorSave(
   delete styleWithoutPrimitive.drawingPrimitive;
 
   return {
+    // The editor hands back a new drawing on the old ids, so what was drawn before a tilt ends with the old one.
     molecule: normalizeNativeMoleculeGeometry({
-      ...saved,
+      ...withoutFlatDrawing(saved),
       style: {
         ...styleWithoutPrimitive,
         source: "ketcher-adapter"

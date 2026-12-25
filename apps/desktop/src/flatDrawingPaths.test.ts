@@ -7,7 +7,7 @@ import { applyPatch, serializeDocument, type ChemDraftDocument, type MoleculeObj
 import {
   FLAT_DRAWING_DROPPED_CODE, applyDocumentStyle, applyMoleculeTargetBondLength, endedFlatDrawings, flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeSmiles
 } from "@chemdraft/document-workflow-core";
-import { assertConstrainedLayoutIdentity, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
+import { assertConstrainedLayoutIdentity, perceiveDoubleBondStereoFromMolfile, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
@@ -227,6 +227,31 @@ describe("an edit of the chemistry ends it: the molecule is what is drawn now", 
     expect(isTilted(molecule)).toBe(false);
     expect(molecule.compatibility?.unknown).not.toHaveProperty(flatDrawingKey);
     expect(await meaning(molecule)).toBe(await pictureSmiles(after));
+  });
+
+  it("Use the other geometry flips the double bond of the drawing too, also where the picture shows the wrong one", async () => {
+    const flat = drawing("E-but-2-ene"), other = await pictureSmiles(drawing("Z-but-2-ene"));
+    const flip = (document: ChemDraftDocument) => w.applyMoleculeBondStereo(document, [{ objectId: moleculeOf(document).id, bondId: moleculeOf(document).bonds[1]!.id }],
+      "flipped", perceiveDoubleBondStereoFromMolfile);
+    for (const angle of [60, 88, 120]) {
+      const start = norm(tiltedTo(flat, 0, angle)), after = commit(start, flip(start)), molecule = moleculeOf(after);
+      expect(isTilted(molecule), `${angle}`).toBe(true);
+      expect(await meaning(molecule), `${angle}`).toBe(other);
+      expect((await computeStructureIdentifiers(molecule.structure))!.smiles, `${angle}`).toBe(other);
+      expect(await meaning(moleculeOf(commit(after, flip(after)))), `${angle}`).toBe(await pictureSmiles(flat));
+    }
+    const over = norm(tiltedTo(flat, 0, 90));
+    expect(await pictureSmiles(over)).toBe(other);
+    expect(w.nativeBondStereoAvailability(over, [{ objectId: moleculeOf(over).id, bondId: moleculeOf(over).bonds[1]!.id }], perceiveDoubleBondStereoFromMolfile).descriptor).toBe("E");
+    expect(await meaning(moleculeOf(commit(over, flip(over))))).toBe(other);
+  });
+
+  it("a save from the structure editor is a new drawing, though it has the same atoms and bonds", async () => {
+    const start = selected(norm(tiltedTo(drawing("E-but-2-ene"), 0, 60))), saved = drawing("Z-but-2-ene");
+    const { document } = w.applyEditorSaveResultWithLabelWarnings(start, { object: { ...moleculeOf(start), structureFormat: "molfile-v3000",
+      structure: w.copyAsMolfile(selected(saved), "v3000")! }, warnings: [] } as unknown as Parameters<typeof w.applyEditorSaveResultWithLabelWarnings>[1]);
+    expect(isTilted(moleculeOf(norm(document)))).toBe(false);
+    expect(await meaning(moleculeOf(norm(document)))).toBe(await pictureSmiles(saved));
   });
 
   it("a color does not", () => {

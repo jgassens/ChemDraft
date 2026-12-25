@@ -64,6 +64,22 @@ describe("what a tilted picture reads as", () => {
     expect((await readTiltedPicture(tilted, { rdkit: rdkit(R_E, R_E), openChemLib: openChemLib(R_E, changed) })).marks).toEqual(differ);
   });
 
+  it("asks RDKit at the size of the drawing, of a MOL file and of a CDXML file: a change at one of them is a mark", async () => {
+    const styled = { ...drawn, style: { bondLengthPx: 32 } }, molecule = withFlatDrawingOfTilt(styled, squeezed(styled));
+    const firstBond = (molfile: string) => {
+      const [from, to] = [4, 5].map((row) => [0, 10].map((at) => Number(molfile.split("\n")[row]!.slice(at, at + 10)))) as [number[], number[]];
+      return Math.hypot(from[0]! - to[0]!, from[1]! - to[1]!);
+    };
+    const sizes = new Set<string>();
+    // The picture turns over at the CDXML size only: half the bond length that the style states.
+    const reader = vi.fn(async (molfile: string) => {
+      if (isFlat(molfile)) sizes.add(firstBond(molfile).toFixed(2));
+      return rdkitReading(!isFlat(molfile) && firstBond(molfile) < 0.75 ? { ...R_E, center: "S" } : R_E);
+    });
+    expect((await readTiltedPicture(molecule, { rdkit: reader })).marks).toMatchObject([{ atomId: "c", now: "readers differ" }]);
+    expect([...sizes]).toEqual(["16.12", "1.50", "0.76"]);
+  });
+
   it("goes on with one reader when the other is missing or fails, and says which ones answered", async () => {
     const changed: Places = { ...R_E, center: "S" };
     const failing = vi.fn(async () => { throw new Error("The engine stopped."); });

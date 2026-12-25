@@ -2992,3 +2992,5 @@ Clean Up (the hand comes back as drawn); move, turn in the page, corner resize, 
 Paste, then Copy As SMILES (the same text); Flip Horizontal (the mirror image); save as .chemdraft,
 close and reopen, then Copy As SMILES (the same text, no open warning). Start it right after launch
 too: a tilt never waits for the chemistry check.
+Draw E-but-2-ene, tilt it by Y 60 and by Y 88, and choose Use the other geometry on its double bond:
+Copy As SMILES changes from E to Z each time, and back when it is chosen again.

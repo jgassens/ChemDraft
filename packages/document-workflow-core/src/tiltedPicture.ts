@@ -164,7 +164,7 @@ function sentence(isBond: boolean, meant: Letter, now: Letter, readersAgree: boo
 }
 
 /**
- * Where the picture of a tilted molecule reads as another molecule than its flat drawing does, for RDKit (at two sizes),
+ * Where the picture of a tilted molecule reads as another molecule than its flat drawing does, for RDKit (at three sizes),
  * for OpenChemLib, or for nobody at all. A molecule that is not tilted, or that states no stereochemistry, has no marks,
  * and no reader is asked. The answer depends on nothing but the molecule object and the readers, so callers can keep it.
  */
@@ -181,8 +181,11 @@ export async function readTiltedPicture(molecule: MoleculeObject, readers: Tilte
   if (readers.rdkit) {
     try {
       const answers = [];
-      // One size alone misses pictures that a program reading the other size gets wrong.
-      for (const coordinateScale of [1, scale]) {
+      // RDKit's limits are lengths, so near edge-on the answer can turn on the size: as drawn, scaled by the drawn bonds (a
+      // MOL file), and by the bond length the style states (a CDXML file).
+      const { bondLengthPx } = molecule.style;
+      const stated = typeof bondLengthPx === "number" && bondLengthPx > 0 ? bondLengthPx : nativeBondLengthPx;
+      for (const coordinateScale of new Set([1, scale, RDKIT_BOND_LENGTH / stated])) {
         answers.push(await askRdkit(readers.rdkit, smilesMolfile(flatGraph, { coordinateScale }), smilesMolfile(pictureGraph, { coordinateScale })));
       }
       if (answers.every((answer) => answer !== undefined)) rdkit = answers;

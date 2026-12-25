@@ -69,6 +69,8 @@ of the graph, and a key of the picture as last committed). Every caller follows 
 
 An operation on a whole molecule that turns, mirrors or resizes it calls `withFlatDrawingMoved`; one that
 leaves some of its atoms calls `withFlatDrawingOfPart`. One that only moves atoms needs neither.
+An edit that changes stereochemistry by moving atoms alone (the other geometry of a double bond) leaves the
+graph key as it was, so it must do the same to the flat drawing, or drop it with `withoutFlatDrawing`.
 
 ## What belongs here
 
@@ -260,10 +262,11 @@ formatted lines using layout-engine metrics; no chemistry is changed.
 
 ## Known limitations
 
-- `readTiltedPicture` asks RDKit at two sizes: as drawn, and scaled to its own bond length of 1.5. RDKit's
-  limits are absolute lengths, and its CDXML reader scales by the file's `BondLength`, so a drawing whose bonds are
-  shorter than that reads at a third size. Of 6,746 tilts of 1,500 random drawings, 1,654 were misread in the CDXML
-  and two of those, both within 1.7 degrees of edge-on, had no mark.
+- `readTiltedPicture` asks RDKit at three sizes: as drawn, with the drawn bonds at 1.5 (a MOL file), and with the
+  bond length of the molecule's style at 1.5 (a CDXML file). RDKit's limits are absolute lengths, so another program,
+  or a CDXML file whose document style states another bond length than the molecule's, can read a picture close to
+  edge-on differently without a mark. In 17,941 tilts of 4,000 random drawings RDKit misread 4,371 of the exported
+  pictures; every one had a mark, and one mark was on a picture whose file read the same.
 
 Desktop single SMILES paste (depicted with `radicals: "verified"`) is the only place a pasted radical is drawn: a verified radical on H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br, Te, I or a noble gas becomes an editable dot. A metal is never drawn with a dot there, and is never refused for a radical. The metal rule is opt-in (`closedShellMetals`, `radicalAtomCountsFromEngineGraph`, `besideLabels`); every other caller (the CLI, MCP, list and grid paste, plugins, render-document, MOL, SDF and SMILES export) keeps release 1.2.5's behaviour.
 
