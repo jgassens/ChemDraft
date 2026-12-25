@@ -26365,8 +26365,9 @@ export async function copyAsSmiles(document: ChemDraftDocument, warningsOut?: st
   const parts: string[] = [];
   try {
     for (const [index, molecule] of molecules.entries()) {
-      const smiles = await (dative ? plainDativeClipboardFallback : moleculeSmiles)(
-        molecule, index, warnings, computeStructureIdentifiers);
+      const smiles = dative
+        ? await plainDativeClipboardFallback(molecule, index, warnings, computeStructureIdentifiers, dativeClipboardEngines())
+        : await moleculeSmiles(molecule, index, warnings, computeStructureIdentifiers);
       // The stored-SMILES fallback writes a mapped source as it is; every other route drops the maps.
       if (smiles !== molecule.structure) pushAtomMapsDroppedWarning(warnings, molecule, "SMILES");
       if (smiles.length > 0) parts.push(smiles);

@@ -1,6 +1,6 @@
 /** Desktop single-text paste and Copy As SMILES only. No stored-source or export policy lives here. */
 import {
-  atomicNumberForElementSymbol, bridgeBondIndices, createEmptyDocument, isDativeBond, isMetalSymbol, moleculeRadicalCount,
+  atomicNumberForElementSymbol, bridgeBondIndices, chemicalMolecule, createEmptyDocument, isDativeBond, isMetalSymbol, moleculeRadicalCount,
   moleculeToMolfileV3000, v3000DativeBondEnds, type ChemDraftDocument, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { atomDrawnHydrogenCount, atomImplicitHydrogenCount, nativeBondOrderResolution } from "@chemdraft/layout-engine";
@@ -9,7 +9,9 @@ import type { RdkitJson } from "@chemdraft/rdkit-adapter";
 import { moleculeSourceHasAtomMaps, smilesAtomSymbol, smilesGraph } from "./atomMaps";
 import { expandNativeMoleculeLabelGroups, nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence } from "./atoms";
 import { createSmilesMolecule, type PastedStructureDepiction } from "./molecule";
-import { moleculeSmiles, type ComputeStructureIdentifiers } from "./moleculeSmiles";
+import { liveStereoPerceptionMolfile } from "./liveStereoPerception";
+import { moleculeSmiles, smilesHydrogenWarning, type ComputeStructureIdentifiers } from "./moleculeSmiles";
+import { nativeSingleBondGraphSmiles } from "./smiles";
 import type { PagePoint } from "./shared";
 
 interface Reading {
@@ -19,7 +21,14 @@ interface Reading {
   atomOrder: number[];
 }
 
+interface StereoTags { CIP_atoms?: [number, string][]; CIP_bonds?: [number, number, string][] }
+
 export interface DativeClipboardEngines {
+  stereoTags(text: string): Promise<StereoTags>;
+  perceiveStereo(molfile: string): Promise<{
+    centers: { descriptor: "R" | "S" | "unspecified" }[];
+    doubles: { from: number; to: number; descriptor: "E" | "Z" | "unspecified" }[];
+  }>;
   inspect(format: "smiles" | "molfile", value: string): Promise<Reading>;
   depict(smiles: string): Promise<{ depiction: PastedStructureDepiction; warnings?: string[] }>;
 }
@@ -166,7 +175,8 @@ async function sourceReading(text: string, parsed: ReturnType<typeof parseText>,
   const changes = arrows.filter(a => a.shift).map(({ donor, acceptor }) => ({
     start: offsets[Math.max(donor, acceptor)]! - 2, length: 2, value: "~"
   }));
-  const source = await engines.inspect("smiles", edited(text, changes));
+  const sourceText = edited(text, changes);
+  const source = await engines.inspect("smiles", sourceText);
   const original = states(source);
   check(atoms.length === original.length);
   atoms.forEach((atom, i) => {
@@ -209,7 +219,7 @@ async function sourceReading(text: string, parsed: ReturnType<typeof parseText>,
     }
   }
   const layout = edited(text, changes.map(e => e.value === "~" ? { ...e, value: "-" } : e));
-  return { source, layout };
+  return { source, sourceText, layout };
 }
 
 /** Inverse of the private shift, at RDKit's actual output positions, including symmetric ends. */
@@ -359,7 +369,7 @@ export async function readDativeClipboardSmiles(
   document: ChemDraftDocument, point: PagePoint, text: string, engines: DativeClipboardEngines
 ) {
   const parsed = parseText(text);
-  const { source, layout } = await sourceReading(text, parsed, engines);
+  const { source, sourceText, layout } = await sourceReading(text, parsed, engines);
   const shifted = layout === text ? source : await engines.inspect("smiles", layout);
   const { depiction, warnings } = await engines.depict(layout);
   const built = createSmilesMolecule(document, point, depiction, text, undefined, { openUnspecifiedDoubleBonds: true });
@@ -393,7 +403,55 @@ export async function readDativeClipboardSmiles(
     const marked = await sourceReading(restored, parseText(restored), engines);
     check(marked.source.canonicalSmiles === source.canonicalSmiles);
   }
-  return { molecule, warnings, source, shifted };
+  return { molecule, warnings, source, sourceText, shifted };
+}
+
+// Use the canvas CIP perceiver on the live drawing, independent of the shifted V3000 writer.
+async function drawnStereo(mol: MoleculeObject, engines: DativeClipboardEngines) {
+  const { molfile } = liveStereoPerceptionMolfile(mol);
+  const { centers, doubles } = await engines.perceiveStereo(molfile);
+  const atoms = new Map<number, string>();
+  const bonds = new Map<string, string>();
+  centers.forEach(({ descriptor }, i) => {
+    if (descriptor !== "unspecified") atoms.set(i, descriptor);
+  });
+  const index = new Map(mol.atoms.map((atom, i) => [atom.id, i]));
+  const specified = new Set(mol.bonds.filter(b => b.order === "double" && b.stereo !== "either")
+    .map(b => edge(index.get(b.fromAtomId)!, index.get(b.toAtomId)!)));
+  function recordDoubles(entries: typeof doubles) {
+    for (const { from, to, descriptor } of entries) {
+      const key = edge(from, to);
+      if (descriptor !== "unspecified" && specified.has(key) && !bonds.has(key)) bonds.set(key, descriptor);
+    }
+  }
+  recordDoubles(doubles);
+  // The V2000 perceiver sees an ordinary single bond at the arrow. Recover E/Z
+  // hidden by a resulting small ring using just the covalent bonds in the drawing.
+  if (bonds.size < specified.size) {
+    const covalent = { ...mol, bonds: mol.bonds.filter(b => !isDativeBond(b)) };
+    recordDoubles((await engines.perceiveStereo(liveStereoPerceptionMolfile(covalent).molfile)).doubles);
+  }
+  return { atoms, bonds };
+}
+
+// RDKit tags refer to the text's token order. Match sites, not counts or sorted descriptors.
+function stereoDifferences(drawn: Awaited<ReturnType<typeof drawnStereo>>, tags: StereoTags, order: number[]) {
+  const atoms = new Map((tags.CIP_atoms ?? []).filter(([, tag]) => tag !== "(?)")
+    .map(([i, tag]) => [order[i]!, tag]));
+  const bonds = new Map((tags.CIP_bonds ?? []).filter(([, , tag]) => tag !== "(?)")
+    .map(([a, b, tag]) => [edge(order[a]!, order[b]!), tag]));
+  const differences: string[] = [];
+  for (const [i, descriptor] of drawn.atoms) {
+    if (atoms.get(i) !== `(${descriptor})`) differences.push(`R/S at atom ${i + 1} (${descriptor})`);
+  }
+  for (const [key, descriptor] of drawn.bonds) {
+    if (bonds.get(key) !== `(${descriptor})`) {
+      const [a, b] = key.split(":").map(Number);
+      differences.push(`E/Z at bond ${a! + 1}–${b! + 1} (${descriptor})`);
+    }
+  }
+  if (atoms.size > drawn.atoms.size || bonds.size > drawn.bonds.size) differences.push("additional stereo assignments");
+  return differences;
 }
 
 export async function writeDativeClipboardSmiles(mol: MoleculeObject, engines: DativeClipboardEngines) {
@@ -403,51 +461,86 @@ export async function writeDativeClipboardSmiles(mol: MoleculeObject, engines: D
   const paste = await readDativeClipboardSmiles(createEmptyDocument(), { x: 200, y: 200 }, text, engines);
   checkDrawing(drawing, paste.source, false, read.atomOrder);
   check(paste.shifted.canonicalSmiles === read.canonicalSmiles);
+  if (drawing.centers.size || mol.bonds.some(b => b.order === "double" && b.stereo !== "either")) {
+    const stereo = await drawnStereo(mol, engines);
+    for (const i of drawing.centers) check(stereo.atoms.has(i));
+    for (const bond of mol.bonds) {
+      if (drawing.alkenes.has(bond.id)) {
+        check(stereo.bonds.has(edge(drawing.index.get(bond.fromAtomId)!, drawing.index.get(bond.toAtomId)!)));
+      }
+    }
+    check(!stereoDifferences(stereo, await engines.stereoTags(paste.sourceText), read.atomOrder).length);
+  }
   return { text, warn: drawing.replace.size > 0 };
+}
+
+// Without a reparse, predict only the bare atoms whose implicit H can change when
+// the arrow is flattened. Bracket atoms already spell their H count explicitly.
+function nativeHydrogenWarnings(mol: MoleculeObject, text: string, warnings: ExportWarning[]) {
+  const order: string[] = [];
+  if (nativeSingleBondGraphSmiles(mol.atoms, mol.bonds, undefined, order) !== text) return;
+  const tokens = smilesGraph(text).atoms;
+  if (tokens.length !== order.length) return;
+  const bare = new Set(order.filter((_, i) => !tokens[i]!.startsWith("[")));
+  const expanded = expandNativeMoleculeLabelGroups(chemicalMolecule(mol)).molecule;
+  const { atoms, bonds } = expanded;
+  const ends = new Set(bonds.filter(isDativeBond).flatMap(b => [b.fromAtomId, b.toAtomId]));
+  const resolution = nativeBondOrderResolution(atoms, bonds);
+  const flattened = bonds.map(b => isDativeBond(b) ? { ...b, display: undefined } : b);
+  const flatResolution = nativeBondOrderResolution(atoms, flattened);
+  for (const atom of atoms) {
+    if (!ends.has(atom.id) || !bare.has(atom.id)) continue;
+    const before = atomDrawnHydrogenCount(atom, bonds, atoms, resolution);
+    const after = atomImplicitHydrogenCount(atom, flattened, atoms, flatResolution);
+    if (before === undefined || after === undefined) continue;
+    const warning = smilesHydrogenWarning(mol, atom, resolution, before, { predictedImplicit: after });
+    if (warning) warnings.push(warning);
+  }
 }
 
 /** Preserve the ordinary export route and diagnostics. Its V2000 reader can itself promote
  * an ordinary metal bond to an arrow. Neither that nor an old stored arrow is a verified copy. */
 export async function plainDativeClipboardFallback(
-  mol: MoleculeObject, index: number, warnings: ExportWarning[], compute?: ComputeStructureIdentifiers
+  mol: MoleculeObject, index: number, warnings: ExportWarning[], compute?: ComputeStructureIdentifiers,
+  engines?: DativeClipboardEngines
 ) {
   let written: Awaited<ReturnType<ComputeStructureIdentifiers>>;
+  let reparsed = false;
   const plain: ComputeStructureIdentifiers | undefined = compute && (async (value, options) => {
     const ids = await compute(value, options);
     if (ids?.smiles && arrowSymbol.test(ids.smiles)) return undefined;
     if (ids?.smiles && value.includes("V2000")) written = ids;
+    if (ids?.smilesAtomOrder && ids.smilesAtomStates) reparsed = true;
     return ids;
   });
   const unstored = mol.structureFormat === "smiles" && arrowSymbol.test(mol.structure) ? { ...mol, structure: "" } : mol;
+  const start = warnings.length;
   const text = await moleculeSmiles(unstored, index, warnings, plain);
   if (!mol.bonds.some(isDativeBond)) return text;
-  const expanded = expandNativeMoleculeLabelGroups(mol).molecule;
-  const resolution = nativeBondOrderResolution(mol.atoms, mol.bonds);
-  const flattened = mol.bonds.map(b => isDativeBond(b) ? { ...b, display: undefined } : b);
-  const flatResolution = nativeBondOrderResolution(mol.atoms, flattened);
-  const donorIds = new Set(mol.bonds.filter(isDativeBond).map(b =>
-    v3000DativeBondEnds(mol, b, { kekuleBondOrders: resolution.kekuleOrders }).donorAtomId));
-  for (const id of donorIds) {
-    const i = mol.atoms.findIndex(a => a.id === id);
-    const atom = mol.atoms[i];
-    if (!atom) continue;
-    const literal = atom.labelLiteral || !atomicNumberForElementSymbol(atom.element);
-    const before = literal ? nativeSingleHeavyElementLabelValence(atom.element)?.hydrogens
-      : atomDrawnHydrogenCount(atom, mol.bonds, mol.atoms, resolution);
-    const out = written?.smilesAtomOrder?.indexOf(expanded.atoms.findIndex(a => a.id === id));
-    const state = out === undefined ? undefined : written?.smilesAtomStates?.[out];
-    // The native writer spells bracket hydrogen counts explicitly. Only a bare donor
-    // can lose implicit H to an ordinary bond when there was no engine reading.
-    const after = state ? state.hydrogenCount - (resolution.bondsByAtom.get(id) ?? []).filter(b =>
-      ["H", "D", "T"].includes(resolution.atomById.get(b.fromAtomId === id ? b.toAtomId : b.fromAtomId)?.element ?? "")).length
-      : !written && text !== mol.structure && !literal && !atom.isotope && !atom.formalCharge && !atom.markRadicals &&
-          (donors.has(atom.element) || atom.element === "C" || atom.element === "B") &&
-          before === atomImplicitHydrogenCount(atom, mol.bonds, mol.atoms, resolution)
-        ? atomImplicitHydrogenCount(atom, flattened, mol.atoms, flatResolution) : undefined;
-    if (before !== undefined && after !== undefined && before !== after) {
-      warnings.push({ code: "export.smiles_hydrogen_loss", severity: "warning", objectId: mol.id,
-        message: `The ${atom.element}${i + 1} donor's hydrogen count changes from ${before} to ${after}.` });
-    }
+  // moleculeSmiles already compared every atom if the engine returned states,
+  // including a successful reparse of the native writer's radical spelling.
+  if (!written && !reparsed) nativeHydrogenWarnings(mol, text, warnings);
+  const dropped = warnings.slice(start).find(w => w.code === "export.smiles_stereo_dropped");
+  if (dropped) {
+    if (compute) dropped.message = dropped.message.replace("the structure engine was unavailable",
+      "the structure engine could not write this molecule");
+    return text;
+  }
+  if (!mol.bonds.some(b => b.display?.bondStyle === "wedge" || b.display?.bondStyle === "hashed" ||
+      (b.order === "double" && b.stereo !== "either"))) return text;
+  try {
+    check(engines);
+    const stereo = await drawnStereo(mol, engines);
+    if (!stereo.atoms.size && !stereo.bonds.size) return text;
+    check(written?.smilesAtomOrder);
+    const differences = stereoDifferences(stereo, await engines.stereoTags(text), written.smilesAtomOrder);
+    if (differences.length) warnings.push({
+      code: "export.smiles_stereo_dropped", severity: "warning", objectId: mol.id,
+      message: `Plain-bond SMILES differs from the stereochemistry of molecule ${index + 1} at ${differences.join(", ")}.`
+    });
+  } catch {
+    warnings.push({ code: "export.smiles_stereo_unverified", severity: "warning", objectId: mol.id,
+      message: `R/S and E/Z stereochemistry could not be verified in plain-bond SMILES for molecule ${index + 1}.` });
   }
   return text;
 }

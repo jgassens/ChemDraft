@@ -541,8 +541,7 @@ describe("structure list export", () => {
       const result = await exportList(document);
       expect(result.warnings).toEqual([wedge, hashed].map((molecule, index) => ({
         code: "export.smiles_stereo_dropped",
-        message: `Stereochemistry could not be written to SMILES for molecule ${index + 2}; ${failure === "loader-error"
-          ? "the structure engine was unavailable" : "the structure engine could not write this molecule"}.`,
+        message: `Stereochemistry could not be written to SMILES for molecule ${index + 2}; the structure engine was unavailable.`,
         severity: "warning",
         objectId: molecule.id
       })));

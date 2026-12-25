@@ -113,6 +113,13 @@ export function inspectStructureInWorker(
       return { ...result, dativeClipboard: { graph, atomOrder } };
     }
     const withStereo = molecule as typeof molecule & { get_stereo_tags?: () => string };
+    // Only ask for CIP tags on verified clipboard output. Unsupported arrow inputs
+    // (e.g. a double bond at the donor) can throw inside the stereo perceiver.
+    if (details === "dativeClipboardStereo") {
+      const tags = withStereo.get_stereo_tags?.();
+      if (tags) result.stereoTags = JSON.parse(tags) as StereoTags;
+      return result;
+    }
     if (writeIdentity) {
       if (rdkitHasIndeterminateBonds(graph) || hasUnexpectedWriteQueries(graph, value,
         typeof details === "object" ? details.connectionPointAtomIndices : undefined)) {

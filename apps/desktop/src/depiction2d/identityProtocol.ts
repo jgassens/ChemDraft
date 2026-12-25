@@ -1,7 +1,8 @@
 import type { StructureInspection } from "../plugins/requestWrites/structureIdentity";
 import type { RdkitJson } from "@chemdraft/rdkit-adapter";
 
-export type StructureInspectionDetails = "stereochemistry" | "topology" | "graphSize" | "writeIdentity" | "dativeClipboard" |
+export type StructureInspectionDetails = "stereochemistry" | "topology" | "graphSize" | "writeIdentity" |
+  "dativeClipboard" | "dativeClipboardStereo" |
   { connectionPointAtomIndices: readonly number[] };
 
 export type WorkerInspection = StructureInspection & {

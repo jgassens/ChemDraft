@@ -1,12 +1,14 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createEmptyDocument, isDativeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomDrawnHydrogenCount } from "@chemdraft/layout-engine";
 import { compareStoredSource, createSmilesMolecule, isDativeClipboardSmiles, nativeSingleBondGraphMetadata,
-  readDativeClipboardSmiles } from "@chemdraft/document-workflow-core";
+  plainDativeClipboardFallback, readDativeClipboardSmiles, writeDativeClipboardSmiles } from "@chemdraft/document-workflow-core";
+import type { ExportWarning } from "@chemdraft/export-engine";
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
+import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
 import { runDocumentCommand } from "../../../packages/chemdraft-cli/src/commands/document";
 import { runExportCommand } from "../../../packages/chemdraft-cli/src/commands/export";
@@ -71,7 +73,7 @@ describe("Copy As SMILES", () => {
   });
 
   it("keeps CLI document and export output for N->[Pt]", async () => {
-    const dir = await mkdtemp(join(fileURLToPath(new URL(".", import.meta.url)), ".dative-"));
+    const dir = await mkdtemp(join(tmpdir(), "chemdraft-dative-"));
     const lines: string[] = [];
     const io = { stdout: (s: string) => lines.push(s), stderr: () => {} };
     const doc = join(dir, "baseline-dative.json"), out = join(dir, "baseline-dative.smi");
@@ -179,6 +181,41 @@ describe("verified arrow clipboard round trips through the real worker entry poi
     };
     await expect(readDativeClipboardSmiles(createEmptyDocument(), point, "C[C@H](F)CN->B", engines)).rejects.toThrow();
   });
+
+  it("rejects a copy that inverts the wedge in the first serialized drawing", async () => {
+    const mol = await paste("C[C@H](F)CN->B");
+    const engines = dativeClipboardEngines();
+    const inspect = engines.inspect;
+    let flipped = false;
+    engines.inspect = (format, value) => {
+      if (format === "molfile" && !flipped) {
+        value = value.replace(/CFG=([13])/, (_, flag) => {
+          flipped = true;
+          return flag === "1" ? "CFG=3" : "CFG=1";
+        });
+      }
+      return inspect(format, value);
+    };
+    await expect(writeDativeClipboardSmiles(mol, engines)).rejects.toThrow();
+    expect(flipped).toBe(true);
+  });
+
+  it("rejects a copy whose first serialized drawing has the opposite E/Z", async () => {
+    const trans = await paste("C/C=C/CN->B");
+    const cis = await paste("C/C=C\\CN->B");
+    const engines = dativeClipboardEngines();
+    const inspect = engines.inspect;
+    let opposite: string | undefined;
+    engines.inspect = (format, value) => {
+      if (format === "molfile") opposite ??= value;
+      return inspect(format, value);
+    };
+    await writeDativeClipboardSmiles(cis, engines);
+    expect(opposite).toBeDefined();
+    engines.inspect = vi.fn(inspect).mockImplementationOnce(format => inspect(format, opposite!));
+    await expect(writeDativeClipboardSmiles(trans, engines)).rejects.toThrow();
+  });
+
   it.each(fixtures)("preserves the drawing of %s", async (text, expected, directions) => {
     const mol = await paste(text);
     expect(atomStates(mol).join(" ")).toBe(expected);
@@ -207,6 +244,53 @@ describe("verified arrow clipboard round trips through the real worker entry poi
 });
 
 describe("refused drawings retain the plain-bond fallback", () => {
+  it("reports lost E geometry when flattening the arrow closes a small ring", async () => {
+    const mol = await paste("C/C=C/CN->B");
+    mol.bonds.push({ id: "cb", fromAtomId: "a0", toAtomId: "a5", order: "single" });
+    const warnings: string[] = [];
+    expect(await copyAsSmiles(drawing(mol), warnings)).toBe("B1CC=CCN1");
+    expect(warnings.join(" ")).toContain("E/Z at bond 2–3 (E)");
+  });
+
+  it("detects a fallback inversion even when the number of specified centers is unchanged", async () => {
+    const mol = await paste("C[C@H](F)CN->B");
+    for (const flip of [false, true]) {
+      const warnings: ExportWarning[] = [];
+      const text = await plainDativeClipboardFallback(mol, 0, warnings, async (value, options) => {
+        const ids = await computeStructureIdentifiers(value, options);
+        if (flip && ids?.smiles) ids.smiles = ids.smiles.replace(/@@?/, tag => tag === "@" ? "@@" : "@");
+        return ids;
+      }, dativeClipboardEngines());
+      expect(text).toContain("@");
+      const stereo = warnings.filter(w => w.code.includes("stereo"));
+      if (flip) expect(stereo).toMatchObject([{ message: expect.stringContaining("R/S at atom 2") }]);
+      else expect(stereo).toEqual([]);
+    }
+  });
+
+  it("counts a drawn N-H in the total and warns just once for each end", async () => {
+    const mol = ammoniaBorane();
+    mol.atoms.push({ id: "h", element: "H", x: -20, y: 0, formalCharge: 0 });
+    mol.bonds.push({ id: "nh", fromAtomId: "n", toAtomId: "h", order: "single" });
+    const warnings: string[] = [];
+    expect(await copyAsSmiles(drawing(mol), warnings)).not.toMatch(/->|<-/);
+    expect(warnings.filter(w => /hydrogen/i.test(w))).toEqual([
+      expect.stringMatching(/\(N\).*3 total hydrogens.*2 total hydrogens/),
+      expect.stringMatching(/\(B\).*3 total hydrogens.*2 total hydrogens/)
+    ]);
+  });
+
+  it("warns about both total hydrogen losses without the structure engine", async () => {
+    const mol = ammoniaBorane();
+    mol.atoms.push({ id: "radical", x: 50, y: 50, element: "C", formalCharge: 0, markRadicals: 1 });
+    const warnings: ExportWarning[] = [];
+    await plainDativeClipboardFallback(mol, 0, warnings);
+    expect(warnings.filter(w => w.code === "export.smiles_hydrogen_loss").map(w => w.message)).toEqual([
+      expect.stringMatching(/\(N\).*3 total hydrogens.*2 total hydrogens/),
+      expect.stringMatching(/\(B\).*3 total hydrogens.*2 total hydrogens/)
+    ]);
+  });
+
   it("does not release an arrow when the engine cannot read the drawn alkene geometry", async () => {
     const mol = await paste("C/C=C/CN->B");
     mol.atoms.forEach((a, i) => { a.x = i * 30; a.y = 0; });
@@ -224,7 +308,7 @@ describe("refused drawings retain the plain-bond fallback", () => {
     mol.atoms.push({ id: "radical", x: 50, y: 50, element: "C", formalCharge: 0, markRadicals: 1 });
     const warnings: string[] = [];
     expect(await copyAsSmiles(drawing(mol), warnings)).toBe("BN.[CH3]");
-    expect(warnings.join(" ")).toContain("donor's hydrogen count changes from 3 to 2");
+    expect(warnings.join(" ")).toContain("(N) is drawn with 3 total hydrogens; SMILES reparses with 2 total hydrogens");
     expect(warnings.join(" ")).toContain("written as plain single");
     expect(warnings).not.toContain(note);
   });
@@ -236,7 +320,7 @@ describe("refused drawings retain the plain-bond fallback", () => {
     mol.bonds.push({ id: "cc", fromAtomId: "methyl", toAtomId: "n", order: "single" });
     const warnings: string[] = [];
     expect(await copyAsSmiles(drawing(mol), warnings)).toBe("BCC");
-    expect(warnings.join(" ")).toContain("donor's hydrogen count changes from 3 to 2");
+    expect(warnings.join(" ")).toContain("(C) is drawn with 3 total hydrogens; SMILES reparses with 2 total hydrogens");
   });
 
   it("never leaks an unverified arrow via metal sanitization or a stored string", async () => {
@@ -246,7 +330,7 @@ describe("refused drawings retain the plain-bond fallback", () => {
     const warnings: string[] = [];
     expect(await copyAsSmiles(drawing(mol), warnings)).not.toMatch(/->|<-/);
     expect(warnings.join(" ")).toContain("written as plain single");
-    expect(warnings.join(" ")).not.toContain("donor's hydrogen count changes");
+    expect(warnings.join(" ")).not.toContain("(N) is drawn with");
   });
 
   it("refuses an arrow if the placed structure would regain the donor H", async () => {

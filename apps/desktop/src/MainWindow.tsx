@@ -20,9 +20,9 @@ import { createBracketCommands, setBracketRepeatLabel, prepareCleanupRepeatUnits
 import { bracketLabelPlan, bracketLabelContainsPoint, carriedElectronMarkSvgTransform, inverseTransformPointForObject, lonePairDragDirection, nativeElementWithChargeLabel, nativeRelabelElementAndCharge, transformPointForObject } from "@chemdraft/layout-engine";
 import { useCanvasHandwritingFont } from "./canvasHandwritingFont";
 import { nativeTemplateForToolCommand } from "./ringTemplates";
-import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmiles, readDativeClipboardSmiles,
+import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmiles,
   stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
-import { dativeClipboardEngines } from "./moleculeSmiles";
+import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
 import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
@@ -9117,14 +9117,14 @@ export function MainWindow({
       const layoutDocument = documentRef.current;
       const point = anchor.point;
       const parsed = mode === "dative"
-        ? await readDativeClipboardSmiles(layoutDocument, point, smilesText, dativeClipboardEngines(signal))
-          .catch(() => undefined) // As before, unverified arrow text belongs in a text box.
+        ? await readDativePaste(layoutDocument, point, smilesText)
         : await depictSmilesForPaste(pasteSmiles, { signal, radicals: "verified" }, {
           document: layoutDocument, centre: point, reservedObjectIds: new Set<string>()
         });
       terminal = terminalResult();
       if (terminal) return terminal;
       if (!parsed) return { outcome: "no-structure" };
+      if ("reason" in parsed) return { outcome: "no-structure", reason: parsed.reason };
       const depiction = "depiction" in parsed ? parsed.depiction : undefined;
       if (depiction) await verifySmilesPaste(depiction, pasteSmiles);
       terminal = terminalResult();
@@ -9389,9 +9389,17 @@ export function MainWindow({
       if ((dative || detectedPayload.kind === "smiles" || looksLikeSmiles(trimmedText)) && !/\s/.test(trimmedText)) {
         // Keep ordinary single SMILES pastes independent of later pastes, as before.
         // Only lists and picture candidate loops register their cancellation controller.
+        const before = documentRef.current;
         void renderPastedSmiles(trimmedText, new AbortController().signal, anchor, dative ? "dative" : "single").then(result => {
           if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
           if (result.outcome !== "no-structure") return;
+          if (dative) {
+            if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return;
+            if (documentRef.current !== before) {
+              setStatus("The document changed while preparing SMILES paste; paste again.");
+              return;
+            }
+          }
           if (!pasteFallbackImage()) finishSingleFallback(result);
         });
         return;
@@ -9411,7 +9419,7 @@ export function MainWindow({
       return;
     }
     applySyncClipboardPayload(detectedPayload, anchor);
-  }, [applySyncClipboardPayload, applyTableClipboardResult, renderPastedSmiles, renderPastedSmilesList]);
+  }, [applySyncClipboardPayload, applyTableClipboardResult, refusePasteAfterTabChange, refusePasteDuringHeldGesture, renderPastedSmiles, renderPastedSmilesList]);
 
   const applySelectionClipboardPayload = useCallback((payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     smilesListPasteAbortRef.current?.abort();
