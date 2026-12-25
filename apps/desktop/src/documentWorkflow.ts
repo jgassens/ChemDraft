@@ -64,7 +64,8 @@ import type { storedCoordinatesMatchStereo } from "@chemdraft/ocl-adapter";
 import type { DoubleBondStereoReader } from "./interaction/doubleBondStereo";
 import { CLEAN_UP_STEREO_READER_UNAVAILABLE, CleanUpStereoEngineTimeoutError, cleanUpDrawingMayCarryStereo, cleanUpStereoVerdict, type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoVerdict } from "./cleanUpStereoGuard";
 import { pasteOutsideMolText, type OutsideMolPasteKit } from "./outsideMolPaste";
-import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings } from "@chemdraft/document-workflow-core";
+import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings, plainDativeClipboardFallback,
+  writeDativeClipboardSmiles } from "@chemdraft/document-workflow-core";
 import { objectIdentity, type ObjectIdentity } from "@chemdraft/chem-core";
 import {
   ATOM_MAPS_NOT_KEPT_NOTICE, ATOM_MAPS_NOT_KEPT_OPEN_CODE, atomMapsDroppedMessage, atomMapsNotKeptOpenWarnings, molfileAtomMapNumbers,
@@ -26347,13 +26348,26 @@ export async function copyAsSmiles(document: ChemDraftDocument, warningsOut?: st
   if (molecules.length === 0) {
     return undefined;
   }
-  const { loadStructureIdentifiers, moleculeSmiles } = await import("./moleculeSmiles");
+  const { dativeClipboardEngines, loadStructureIdentifiers, moleculeSmiles } = await import("./moleculeSmiles");
+  const dative = molecules.some(mol => mol.bonds.some(isDativeBond));
+  // Check the complete dot-separated clipboard value, including any ordinary components.
+  if (dative && !molecules.some(mol => moleculeSourceHasAtomMaps(mol) || mol.superatoms.length || mol.rGroups.length)) {
+    const result = await writeDativeClipboardSmiles(copyAsMergedMolecule(molecules)!, dativeClipboardEngines())
+      .catch(() => undefined);
+    if (result) {
+      for (const mol of molecules) warningsOut?.push(...nativeMoleculeExportWarnings(mol).map(w => w.message));
+      if (result.warn) warningsOut?.push("Some programs can't read the arrow in this SMILES.");
+      return result.text;
+    }
+  }
   const computeStructureIdentifiers = await loadStructureIdentifiers();
   const warnings: ExportWarning[] = [];
   const parts: string[] = [];
   try {
     for (const [index, molecule] of molecules.entries()) {
-      const smiles = await moleculeSmiles(molecule, index, warnings, computeStructureIdentifiers);
+      const smiles = dative
+        ? await plainDativeClipboardFallback(molecule, index, warnings, computeStructureIdentifiers, dativeClipboardEngines())
+        : await moleculeSmiles(molecule, index, warnings, computeStructureIdentifiers);
       // The stored-SMILES fallback writes a mapped source as it is; every other route drops the maps.
       if (smiles !== molecule.structure) pushAtomMapsDroppedWarning(warnings, molecule, "SMILES");
       if (smiles.length > 0) parts.push(smiles);

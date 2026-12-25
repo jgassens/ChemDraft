@@ -12938,10 +12938,12 @@ describe("Phase 4 document workflow", () => {
       expect(smiles).toBe("[Zn]CC");
       expect(smiles).not.toContain(".");
       // Without an engine the native valence table cannot verify the metal's radical state.
-      expect(warnings).toHaveLength(2);
+      expect(warnings).toHaveLength(3);
       expect(warnings[0]).toContain("dative");
       expect(warnings[1]).toContain("(Zn) is drawn with 0 radical electrons");
       expect(warnings[1]).toContain("cannot be reliably determined without the structure engine");
+      // Flattening the bond also changes the implied carbon hydrogen count.
+      expect(warnings[2]).toBe("Atom atom_003 (C) is drawn with 3 total hydrogens; SMILES would imply 2 total hydrogens.");
     });
 
     it("writes V3000 with coordination bond type 9 and no warning; V2000 flattens with a warning", () => {
