@@ -2,7 +2,7 @@
 // (in a Node stand-in for its worker), hydrogens from the app's conformer worker runtime, pulls of 1, 2
 // and 4 A in three directions on four atoms (a ring atom and an added hydrogen among them), out and back
 // to the start, 2 A pulls let go at the far end, and for some the pulls that would turn a center, a
-// double bond or an axis over. Every different reported shape is judged once: every stereo element of
+// double bond, an axis or a ring nitrogen over. Every different reported shape is judged once: every stereo element of
 // the whole structure against the opening shape (`atomPullStereoJudge`), the drawing's own strict check,
 // the held centers, atoms on top of each other and stretched bonds. It fails on a molecule that doesn't
 // open, an out-and-back pull that doesn't come home, more than a tenth of its releases put back, a
@@ -33,8 +33,14 @@ const RUN = process.env.ATOM_PULL_BENCHMARK === "1";
 type Turns = (shape: Float64Array, hydrogenOn: (atom: number) => number) => [number, AtomPullVec3][];
 type Case = {
   name: string; smiles: string; labels?: Record<number, string>; flipRing?: number[]; turns?: Turns;
+  /** Why it can't be pulled at all. */
+  unavailable?: string;
   /** Why more than a tenth of its releases may be put back. */
   sticks?: string;
+  /** Nitrogens a cage holds that RDKit's smallest rings don't show (docs/benchmarks/atom-pull.md). */
+  caged?: number[];
+  /** Also aim each three-bonded nitrogen, and each of its neighbors, straight through to the other side. */
+  aimAtNitrogens?: boolean;
 };
 
 const at = (shape: Float64Array, atom: number): AtomPullVec3 => [shape[3 * atom]!, shape[3 * atom + 1]!, shape[3 * atom + 2]!];
@@ -46,6 +52,8 @@ const throughCenter = ([center, a, b, c]: readonly [number, number, number, numb
 /** Atoms taken across the plane through three others. */
 const across = (...moves: [number, [number, number, number]][]): Turns => shape =>
   moves.map(([atom, plane]) => [atom, mirrored(shape, atom, plane)]);
+const CAGE = "pulls aim its nitrogens through their planes, which the cage forbids";
+const THREE_RING = "UFF's energy of the opening shape is beyond the display range";
 const CASES: Case[] = [
   { name: "ethanol", smiles: "CCO" },
   { name: "cyclohexane", smiles: "C1CCCCC1" },
@@ -55,9 +63,9 @@ const CASES: Case[] = [
   { name: "(S)-ibuprofen", smiles: "CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O" },
   { name: "testosterone", smiles: "C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@]34C)[C@@H]1CC[C@@H]2O" },
   { name: "atorvastatin", smiles: "CC(C)c1c(C(=O)Nc2ccccc2)c(-c2ccccc2)c(-c2ccc(F)cc2)n1CC[C@@H](O)C[C@@H](O)CC(=O)O" },
-  { name: "penicillin G", smiles: "CC1(C)S[C@@H]2[C@H](NC(=O)Cc3ccccc3)C(=O)N2[C@H]1C(=O)O" },
+  { name: "penicillin G", smiles: "CC1(C)S[C@@H]2[C@H](NC(=O)Cc3ccccc3)C(=O)N2[C@H]1C(=O)O", aimAtNitrogens: true },
   { name: "morphine", smiles: "CN1CC[C@]23c4c5ccc(O)c4O[C@H]2[C@@H](O)C=C[C@H]3[C@H]1C5" },
-  { name: "strychnine", smiles: "C1CN2CC3=CCO[C@H]4CC(=O)N5[C@H]6[C@H]4[C@H]3C[C@H]2[C@@]61C7=CC=CC=C75" },
+  { name: "strychnine", smiles: "C1CN2CC3=CCO[C@H]4CC(=O)N5[C@H]6[C@H]4[C@H]3C[C@H]2[C@@]61C7=CC=CC=C75", aimAtNitrogens: true, caged: [2] },
   { name: "Leu-enkephalin", smiles: "N[C@@H](Cc1ccc(O)cc1)C(=O)NCC(=O)NCC(=O)N[C@@H](Cc1ccccc1)C(=O)N[C@@H](CC(C)C)C(=O)O" },
   {
     name: "paclitaxel",
@@ -67,7 +75,7 @@ const CASES: Case[] = [
     name: "cyclosporin A",
     smiles: "CC[C@H]1C(=O)N(CC(=O)N([C@H](C(=O)N[C@H](C(=O)N([C@H](C(=O)N[C@H](C(=O)N[C@@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N1)[C@@H]([C@H](C)C/C=C/C)O)C)C(C)C)C)CC(C)C)C)CC(C)C)C)C)C)CC(C)C)C)C(C)C)CC(C)C)C)C"
   },
-  { name: "Tröger's base", smiles: "Cc1ccc2c(c1)CN3c4ccc(C)cc4CN2C3" },
+  { name: "Tröger's base", smiles: "Cc1ccc2c(c1)CN3c4ccc(C)cc4CN2C3", aimAtNitrogens: true },
   {
     name: "1-methylbicyclo[2.1.0]pentane", smiles: "C[C@@]12CC[C@@H]1C2",
     sticks: "the two rings are so strained that the engine's settle refuses every release, as it would invert or flatten a stereocenter"
@@ -75,10 +83,10 @@ const CASES: Case[] = [
   { name: "(E)-cinnamic acid", smiles: "OC(=O)/C=C/c1ccccc1" },
   { name: "L-alanine zwitterion", smiles: "C[C@H]([NH3+])C(=O)[O-]" },
   { name: "TEMPO (radical)", smiles: "CC1(C)CCCC(C)(C)N1[O]" },
-  { name: "aza Tröger's base", smiles: "Cc1ccc2c(c1)CN3c4ncc(C)cc4CN2C3" },
+  { name: "aza Tröger's base", smiles: "Cc1ccc2c(c1)CN3c4ncc(C)cc4CN2C3", aimAtNitrogens: true },
   { name: "aza Tröger's base, other Kekulé", smiles: "Cc1ccc2c(c1)CN3c4ncc(C)cc4CN2C3", flipRing: [9, 10, 11, 12, 14, 15] },
-  { name: "quinolizidine", smiles: "C1CCN2CCCCC2C1" },
-  { name: "quinuclidine", smiles: "C1CN2CCC1CC2" },
+  { name: "quinolizidine", smiles: "C1CCN2CCCCC2C1", aimAtNitrogens: true },
+  { name: "quinuclidine", smiles: "C1CN2CCC1CC2", aimAtNitrogens: true },
   { name: "labels OH, NH2, Me", smiles: "CC(O)CCN", labels: { 0: "Me", 2: "OH", 5: "NH2" } },
   { name: "anisole, label OMe", smiles: "Oc1ccccc1", labels: { 0: "OMe" } },
   { name: "label Ph", smiles: "Cc1ccccc1O", labels: { 0: "Ph" } },
@@ -108,16 +116,26 @@ const CASES: Case[] = [
     turns: across([7, [9, 10, 15]], [11, [8, 2, 6]], [1, [9, 10, 15]])
   },
   // Ring nitrogens that turn over freely, and caged ones that do not.
-  { name: "julolidine", smiles: "c1cc2c3c(c1)CCCN3CCC2" },
-  { name: "lilolidine", smiles: "c1cc2c3c(c1)CCN3CCC2" },
-  { name: "fused enamine", smiles: "C1CCN2C=CCCC2C1" },
-  { name: "hexahydropyridoquinoline", smiles: "C1CCN2CCCC3=CC=CC1=C23" },
-  { name: "fused indoline", smiles: "c1ccc2c(c1)CC1CCCCN21" },
-  { name: "hexahydropyrroloindole", smiles: "c1ccc2c(c1)CC1CCCN21" },
-  { name: "benzoquinuclidine", smiles: "c1ccc2c(c1)C1CCN2CC1" },
-  { name: "DABCO", smiles: "C1CN2CCN1CC2" },
-  { name: "hexamethylenetetramine", smiles: "C1N2CN3CN1CN(C2)C3" },
-  { name: "2-quinuclidone", smiles: "O=C1CN2CCC1CC2" }
+  { name: "julolidine", smiles: "c1cc2c3c(c1)CCCN3CCC2", aimAtNitrogens: true },
+  { name: "lilolidine", smiles: "c1cc2c3c(c1)CCN3CCC2", aimAtNitrogens: true },
+  { name: "fused enamine", smiles: "C1CCN2C=CCCC2C1", aimAtNitrogens: true },
+  { name: "hexahydropyridoquinoline", smiles: "C1CCN2CCCC3=CC=CC1=C23", aimAtNitrogens: true },
+  { name: "fused indoline", smiles: "c1ccc2c(c1)CC1CCCCN21", aimAtNitrogens: true },
+  { name: "hexahydropyrroloindole", smiles: "c1ccc2c(c1)CC1CCCN21", aimAtNitrogens: true },
+  { name: "benzoquinuclidine", smiles: "c1ccc2c(c1)C1CCN2CC1", aimAtNitrogens: true },
+  { name: "DABCO", smiles: "C1CN2CCN1CC2", aimAtNitrogens: true, sticks: CAGE },
+  { name: "hexamethylenetetramine", smiles: "C1N2CN3CN1CN(C2)C3", aimAtNitrogens: true, sticks: CAGE },
+  { name: "2-quinuclidone", smiles: "O=C1CN2CCC1CC2", aimAtNitrogens: true },
+  { name: "ethano-bridged Tröger's base", smiles: "c1ccc2c(c1)CN1CCN2Cc2ccccc21", aimAtNitrogens: true, sticks: CAGE },
+  { name: "carbapenem core", smiles: "O=C1C[C@@H]2CC=C(C(=O)O)N12", aimAtNitrogens: true },
+  { name: "cephem core", smiles: "O=C1C[C@@H]2SCC=C(C(=O)O)N12", aimAtNitrogens: true },
+  { name: "azirino-indoline", smiles: "c1ccc2c(c1)CC1CN12", unavailable: THREE_RING },
+  { name: "1-azabicyclo[3.1.0]hex-2-ene", smiles: "C1C=CN2CC12", unavailable: THREE_RING },
+  { name: "bicyclo[3.3.1] lactam", smiles: "O=C1CCC2CCCN1C2", aimAtNitrogens: true },
+  { name: "bicyclo[4.3.1] lactam", smiles: "O=C1CCCC2CCCN1C2", aimAtNitrogens: true },
+  { name: "pyrrolo[2,1-a]isoquinoline", smiles: "c1ccc2c(c1)C=Cn1cccc1-2", aimAtNitrogens: true },
+  { name: "isoindoline fused to piperidine", smiles: "c1ccc2c(c1)CN1CCCCC21", aimAtNitrogens: true },
+  { name: "sparteine", smiles: "C1CCN2C[C@@H]3C[C@H]([C@H]2C1)CN1CCCC[C@@H]13", aimAtNitrogens: true }
 ];
 
 const DIRECTIONS: [number, number, number][] = [[1, 0, 0], [0, -0.6, 0.8], [0.577, 0.577, -0.577]];
@@ -135,6 +153,10 @@ interface Row {
   held: Partial<Record<Engine3DPullHold | "stereo" | "catching-up" | "no gap", number>>;
   returned: number; outAndBack: number; releases: number; putBack: number; putBackReasons: string[];
   refusedFrames: number; refusals: Record<string, number>;
+  /** Of the releases, those of pulls aimed through a plane, and how many of them were put back. */
+  aimed: number; aimedPutBack: number;
+  /** Ring nitrogens the judge counts, and the engine's answers with `energy: null`, by request and report. */
+  nitrogens: number; noEnergy: Record<string, number>;
   /** Stereo elements the opening shape has, those the engine said it doesn't hold, and those that changed. */
   elements: number; unheld: number; changed: Record<string, number>;
   shapes: number; stereoBreaks: number;
@@ -184,14 +206,21 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
     if (out) writeFileSync(out, JSON.stringify(rows, null, 2));
   });
 
-  it.each(CASES)("$name", { timeout: 900_000 }, async ({ smiles, labels, flipRing, name, turns, sticks }) => {
+  it.each(CASES)("$name", { timeout: 900_000 }, async ({ smiles, labels, flipRing, name, turns, sticks, caged, aimAtNitrogens, unavailable }) => {
     const plain = drawSmiles(rdkit, smiles);
     const drawn = flipRing ? otherKekule(plain, flipRing) : plain;
     const molecule = labels ? relabel(drawn, labels) : drawn;
     const coords = await spin3dShape(molecule);
     const strict = await strictStereoCheck(molecule);
     const frames = manualFrames();
-    const recorder = recordingTransport(moduleTransport());
+    const noEnergy: Record<string, number> = {};
+    const recorder = recordingTransport(moduleTransport(), message => {
+      const { eventType, energy, forceField, requestType } = message as typeof message &
+        { eventType?: string; energy?: number | null; forceField?: { status: string; warning?: string } };
+      if (eventType !== "energyChanged" || energy !== null) return;
+      const key = `${requestType} ${forceField?.status}${forceField?.warning ? ", with a warning" : ""}`;
+      noEnergy[key] = (noEnergy[key] ?? 0) + 1;
+    });
     const traces: AtomPullTrace[] = [];
     const opening = await openAtomPull({
       molecule, coords, checkStereo: strict, placeHydrogens: inProcessHydrogenPlacer(), transport: recorder.transport,
@@ -200,13 +229,15 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
     const row: Row = {
       name, atoms: molecule.atoms.length, available: "yes", frames: 0, pulls: 0, atPointer: 0, held: {},
       returned: 0, outAndBack: 0, releases: 0, putBack: 0, putBackReasons: [], refusedFrames: 0, refusals: {},
-      elements: 0, unheld: 0, changed: {}, shapes: 0, stereoBreaks: 0,
+      elements: 0, unheld: 0, changed: {}, shapes: 0, stereoBreaks: 0, aimed: 0, aimedPutBack: 0, nitrogens: 0, noEnergy,
       pulling: geometry(), settled: geometry()
     };
     rows.push(row);
     if (opening.status !== "ready") {
       row.available = `no (${opening.code}: ${opening.reason})`;
+      console.log(JSON.stringify(row));
     }
+    if (unavailable) return expect(row.available, unavailable).toMatch(/not finite/);
     expect(row.available).toBe("yes");
     const session = (opening as Extract<typeof opening, { status: "ready" }>).session;
     const open = traces.find((event): event is Extract<AtomPullTrace, { kind: "open" }> => event.kind === "open")!;
@@ -214,9 +245,10 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
     const start = Float64Array.from([...session.state.drawn, ...session.state.hydrogens]);
     const count = molecule.atoms.length;
     const sentMolfile = (recorder.requests[0] as unknown as { input: { molfile: string } }).input.molfile;
-    const read = stereoJudge(rdkit, judgeMolfile(sentMolfile, molecule, session.standInAtoms));
+    const read = stereoJudge(rdkit, judgeMolfile(sentMolfile, molecule, session.standInAtoms), start, caged);
     const openingElements = read(start);
-    Object.assign(row, { elements: openingElements.size, unheld: session.unheldStereo.length });
+    Object.assign(row, { elements: openingElements.size, unheld: session.unheldStereo.length,
+      nitrogens: [...openingElements.keys()].filter(key => key.startsWith("nitrogen")).length });
     const sent = molfileAtomSymbols(sentMolfile);
     const locked = lockedCenters(molecule, session.state.hydrogenParents, start, session.unheldStereo);
     const bonds: [number, number, number][] = [
@@ -296,8 +328,17 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
         await session.whenIdle();
       }
     }
+    const releases = () => traces.filter((event): event is Extract<AtomPullTrace, { kind: "settle" }> =>
+      event.kind === "settle" && event.outcome !== "cancelled");
+    const ordinary = releases().length;
     const hydrogenOn = (atom: number) => count + session.state.hydrogenParents.indexOf(atom);
-    for (const [atom, target] of turns?.(start, hydrogenOn) ?? []) {
+    const atNitrogens = !aimAtNitrogens ? [] : molecule.atoms.flatMap((atom, index) => {
+      const near = molecule.bonds.flatMap(bond => [bond.fromAtomId, bond.toAtomId].includes(atom.id)
+        ? [molecule.atoms.findIndex(a => a.id === (bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId))] : []);
+      return atom.element === "N" && near.length === 3
+        ? throughCenter([index, ...near] as [number, number, number, number])(start, hydrogenOn) : [];
+    });
+    for (const [atom, target] of [...turns?.(start, hydrogenOn) ?? [], ...atNitrogens]) {
       // Toward the other side and a third as far again: out and back, then out and let go.
       for (const letGoThere of [false, true]) {
         session.grab(atom);
@@ -324,8 +365,9 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
       row.refusedFrames += 1;
       row.refusals[event.refusal ?? ""] = (row.refusals[event.refusal ?? ""] ?? 0) + 1;
     }
-    const settles = traces.filter((event): event is Extract<AtomPullTrace, { kind: "settle" }> =>
-      event.kind === "settle" && event.outcome !== "cancelled");
+    const settles = releases();
+    row.aimed = settles.length - ordinary;
+    row.aimedPutBack = settles.slice(ordinary).filter(event => event.outcome === "put-back").length;
     const putBacks = settles.filter(event => event.outcome === "put-back");
     row.releases = settles.length;
     row.putBack = putBacks.length;

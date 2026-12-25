@@ -161,13 +161,13 @@ describe("what the engine does not hold", () => {
     session.close();
   });
 
-  // The engine turns N4 over in these pulls and, left there, the atom never came back.
+  // The engine turns a nitrogen over in these pulls and, left there, the atom never came back.
   it("brings the atom home from a pull that the engine answered by turning a held center over", LIMIT, async () => {
-    const quinolizidine = drawSmiles(rdkit, "C1CCN2CCCCC2C1");
-    const { session, frames, states } = await openOn(quinolizidine);
+    const cage = drawSmiles(rdkit, "C1N2CN3CN1CN(C2)C3");
+    const { session, frames, states } = await openOn(cage);
     let refused = 0;
     session.subscribe(state => { if (state.gap?.heldBy === "stereo") refused += 1; });
-    for (const atom of [0, 5, 9]) {
+    for (const atom of [0, 1, 2]) {
       for (const direction of [[1, 0, 0], [0, -0.6, 0.8], [0.577, 0.577, -0.577]] as const) {
         session.grab(atom);
         const from = session.state.heldPosition!;
@@ -220,7 +220,9 @@ describe("a ring nitrogen that turns over freely", () => {
   it.each([
     ["a fused aniline", "c1cc2c3c(c1)CCCN3CCC2"],
     ["a fused aniline as pyramidal as an alkyl amine", "c1cc2c3c(c1)CCN3CCC2"],
-    ["a fused enamine", "C1CCN2C=CCCC2C1"]
+    ["a fused enamine", "C1CCN2C=CCCC2C1"],
+    ["an isoindoline fused to piperidine", "c1ccc2c(c1)CN1CCCCC21"],
+    ["a pyrrolo[2,1-a]isoquinoline", "c1ccc2c(c1)C=Cn1cccc1-2"]
   ])("does not stick in %s", LIMIT, async (_name, smiles) => {
     const molecule = drawSmiles(rdkit, smiles);
     const { session, frames } = await openOn(molecule);

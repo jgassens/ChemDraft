@@ -6,8 +6,9 @@
  *
  * Two readings, side by side: RDKit's CIP labels of the 3D molfile (ring and pseudoasymmetric centers
  * too), and signed volumes for every center with all its ligands different, and for the allene and
- * hindered biaryl axes CIP does not read. A nitrogen's pyramid is no element here: it inverts, and the
- * caged ones are the held centers' business.
+ * hindered biaryl axes CIP does not read. A nitrogen's pyramid inverts, so it is an element only where
+ * RDKit's own rings say it cannot: three ring bonds, and a ring of three or four atoms or two rings
+ * that share two bonds or more. The pull's own rule is not asked.
  */
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { RdkitJsMol, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
@@ -130,8 +131,32 @@ function geometricElements({ symbols, links, classes, inSmallRing }: Graph): Geo
   return found;
 }
 
-/** Reads every element from a whole shape (x, y, z of every atom of `molfile`); keys are stable. */
-export function stereoJudge(rdkit: RdkitMinimalModule, molfile: string): (shape: ArrayLike<number>) => Map<string, string> {
+/** The nitrogens of `links` that cannot turn over, by the rings given, with a clear side in `opening`. */
+function cagedNitrogens({ symbols, links }: Graph, rings: readonly number[][], opening: ArrayLike<number>, more: readonly number[]): Geometric[] {
+  const ringBonds = rings.map(ring => new Set(ring.map((atom, i) => [atom, ring[(i + 1) % ring.length]!].sort((a, b) => a - b).join("-"))));
+  return symbols.flatMap((symbol, n): Geometric[] => {
+    const near = links[n]!.map(link => link.atom);
+    if (symbol !== "N" || near.length !== 3) return [];
+    const own = ringBonds.filter((_, i) => rings[i]!.includes(n));
+    const inRing = near.every(atom => own.some(bonds => bonds.has([n, atom].sort((a, b) => a - b).join("-"))));
+    const caged = own.some((bonds, i) => bonds.size <= 4 || own.slice(i + 1).some(other => [...bonds].filter(bond => other.has(bond)).length >= 2));
+    const [u, v, w] = near.map(atom => {
+      const d = [0, 1, 2].map(axis => opening[3 * atom + axis]! - opening[3 * n + axis]!);
+      return d.map(x => x / Math.hypot(...d));
+    }) as [number[], number[], number[]];
+    const volume = u[0]! * (v[1]! * w[2]! - v[2]! * w[1]!) - u[1]! * (v[0]! * w[2]! - v[2]! * w[0]!) + u[2]! * (v[0]! * w[1]! - v[1]! * w[0]!);
+    if (!(inRing && (caged || more.includes(n))) || Math.abs(volume) < 0.35) return [];
+    return [{ key: `nitrogen ${n}`, read: shape => handedness(shape, [n, ...near]) }];
+  });
+}
+
+/**
+ * Reads every element from a whole shape (x, y, z of every atom of `molfile`); keys are stable.
+ * `opening` is the shape whose nitrogens count; `caged` names some that RDKit's rings don't show as caged.
+ */
+export function stereoJudge(
+  rdkit: RdkitMinimalModule, molfile: string, opening: ArrayLike<number>, caged: readonly number[] = []
+): (shape: ArrayLike<number>) => Map<string, string> {
   const withShape = (shape: ArrayLike<number>) => {
     const lines = molfile.split("\n");
     lines[1] = "  ChemDraft         3D";
@@ -142,15 +167,19 @@ export function stereoJudge(rdkit: RdkitMinimalModule, molfile: string): (shape:
   };
   const plain = rdkit.get_mol(molfile, JSON.stringify({ removeHs: false }))!;
   let aromatic: number[] = [];
+  let rings: number[][] = [];
   try {
     const json = JSON.parse((plain as RdkitJsMol & { get_json(): string }).get_json()) as {
-      molecules: { extensions?: { name: string; aromaticBonds?: number[] }[] }[];
+      molecules: { extensions?: { name: string; aromaticBonds?: number[]; atomRings?: number[][] }[] }[];
     };
-    aromatic = json.molecules[0]?.extensions?.find(e => e.name === "rdkitRepresentation")?.aromaticBonds ?? [];
+    const found = json.molecules[0]?.extensions?.find(e => e.name === "rdkitRepresentation");
+    aromatic = found?.aromaticBonds ?? [];
+    rings = found?.atomRings ?? [];
   } finally {
     plain.delete();
   }
-  const elements = geometricElements(readGraph(molfile, new Set(aromatic)));
+  const graph = readGraph(molfile, new Set(aromatic));
+  const elements = [...geometricElements(graph), ...cagedNitrogens(graph, rings, opening, caged)];
   return shape => {
     const read = new Map<string, string>(elements.map(element => [element.key, String(element.read(shape))]));
     const mol = withShape(shape);

@@ -26,7 +26,7 @@ if (jsonAt > 0 && process.argv[jsonAt + 1]) writeFileSync(process.argv[jsonAt + 
 const ms = value => value === undefined ? "" : value < 10 ? value.toFixed(1) : Math.round(value).toString();
 const held = row => Object.entries(row.held).map(([why, count]) => `${count} ${why}`).join(", ") || "0";
 const contact = (g, c) => `${c.shapes}${c.shapes ? `, closest ${c.closest.toFixed(2)} A (${c.pair})` : ""}`;
-console.log("| Molecule | Atoms with H | Open ms (H / engine) | Frames: count, ms median / p95 | Pulls ended: at pointer / held | Back to start | Frames refused | Releases put back | Stereo elements (engine holds none of) | Stereo breaks of different shapes | Pulling: different shapes | Pulling: H pressed together on one atom | Pulling: other contacts | Pulling: stretched | Settled: shapes, overlaps, worst stretch |");
+console.log("| Molecule | Atoms with H | Open ms (H / engine) | Frames: count, ms median / p95 | Pulls ended: at pointer / held | Back to start | Frames refused | Releases put back (of them in pulls aimed through a plane) | Stereo elements (engine holds none of; ring nitrogens) | Stereo breaks of different shapes | Pulling: different shapes | Pulling: H pressed together on one atom | Pulling: other contacts | Pulling: stretched | Settled: shapes, overlaps, worst stretch |");
 console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 for (const row of rows) {
   if (row.available !== "yes") {
@@ -36,7 +36,8 @@ for (const row of rows) {
   const { pulling, settled } = row;
   console.log(`| ${row.name} | ${row.atoms} | ${ms(row.hydrogensMs)} / ${ms(row.engineMs)} | ${row.frames}, ${ms(row.medianMs)} / ${ms(row.p95Ms)} | ` +
     `${row.atPointer} / ${held(row)} of ${row.pulls} | ${row.returned} of ${row.outAndBack} | ${row.refusedFrames} | ` +
-    `${row.putBack} of ${row.releases} | ${row.elements}${row.unheld ? ` (${row.unheld})` : ""} | ${row.stereoBreaks} of ${row.shapes} | ` +
+    `${row.putBack} of ${row.releases}${row.aimed ? ` (${row.aimedPutBack} of ${row.aimed})` : ""} | ` +
+    `${row.elements}${row.unheld || row.nitrogens ? ` (${row.unheld}; ${row.nitrogens} N)` : ""} | ${row.stereoBreaks} of ${row.shapes} | ` +
     `${pulling.shapes} | ${contact(pulling, pulling.hydrogenPairs)} | ${contact(pulling, pulling.others)} | ${pulling.stretched}, worst ${pulling.maxStretch.toFixed(2)}x | ` +
     `${settled.shapes}, ${settled.hydrogenPairs.shapes + settled.others.shapes}, ${settled.maxStretch.toFixed(2)}x |`);
 }
@@ -48,4 +49,8 @@ console.log(`\nTotals: ${rows.length} molecules, ${sum(r => r.pulls)} pulls, ${s
   `${sum(r => r.pulling.stretched)} stretched, ${sum(r => r.pulling.hydrogenPairs.shapes)} with hydrogens pressed together on one atom ` +
   `(${rows.filter(r => r.pulling.hydrogenPairs.shapes).length} molecules), ${sum(r => r.pulling.others.shapes)} with another contact ` +
   `(${rows.filter(r => r.pulling.others.shapes).length} molecules).`);
+const noEnergy = {};
+for (const row of rows) for (const [key, n] of Object.entries(row.noEnergy)) noEnergy[key] = (noEnergy[key] ?? 0) + n;
+console.log(`Answers with energy null: ${JSON.stringify(noEnergy)}. Releases put back outside the pulls aimed through a plane: ` +
+  `${sum(r => r.putBack - r.aimedPutBack)} of ${sum(r => r.releases - r.aimed)}.`);
 process.exit(run.status ?? 1);

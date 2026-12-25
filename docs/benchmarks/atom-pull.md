@@ -1,6 +1,6 @@
 # Pulling atoms in Spin 3D: measurement
 
-Run with `node scripts/atom-pull-benchmark.mjs` (about two minutes). It drives `openAtomPull` as the app
+Run with `node scripts/atom-pull-benchmark.mjs` (about three minutes). It drives `openAtomPull` as the app
 will, with Spin 3D's own conformer as the shape and the real engine module (`keepSeed`, UFF). Measured
 2026-12-25 on macOS, Intel Core i7-10700K, Node 24, while the machine was busy with other work. Windows
 and Linux were not measured.
@@ -16,7 +16,8 @@ hydrogen). Each atom goes 1, 2 and 4 Å out in three directions, in 0.5 Å point
 resting frames at the end, back to the start, and is let go. Each atom also gets one 2 Å pull per
 direction that is let go at the far end. Where a center, double bond or axis could be turned over, more
 pulls try: the atom goes toward where it would be on the other side and a third as far again, out and
-back, then out and let go. "At pointer" means the gap is at most 0.1 Å at the far point. "Back to start"
+back, then out and let go. That includes each three-bonded nitrogen of the ring-nitrogen molecules and
+each of its neighbors, aimed straight through the other side. "At pointer" means the gap is at most 0.1 Å at the far point. "Back to start"
 means the atom came within 0.1 Å of where it was grabbed.
 
 **Every different reported shape is judged once,** during pulls and after settling, against the shape at
@@ -28,7 +29,13 @@ opening. A shape reported again (a state change that moved nothing) is not count
   hydrogen (ring and pseudoasymmetric centers too), and signed volumes for every center whose ligands
   all differ (carbon, sulfur, phosphorus), for double bonds, and for allene and hindered biaryl axes,
   which CIP does not read. A break is any change, a failure of the drawing's strict check, or a held
-  center that turns over. A nitrogen's pyramid is judged only where it is held.
+  center that turns over.
+- **Ring nitrogens:** the judge finds those that cannot turn over itself, from the ring list RDKit puts
+  in the molecule's JSON (three ring bonds, and a ring of three or four atoms or two rings that share two
+  bonds or more), not from the rule the pull uses. Each with a clear side at opening must stay on it in
+  every shape. Strychnine's is named to it by hand, since RDKit's rings don't show that cage. (With the
+  pull's nitrogen rule switched off, the judge reported 7 to 90 turned-over shapes in each of
+  strychnine, DABCO, the ethano-bridged Tröger's base, the cephem core and the [4.3.1] lactam.)
 - **H pressed together on one atom:** two hydrogens of the same atom closer than 0.7 Å.
 - **Other contacts:** any other two atoms that are not bonded to each other, closer than 0.7 Å.
 - **Stretched:** a bond longer than 1.5 times its length at opening. Spin 3D places a label's placeholder
@@ -37,80 +44,91 @@ opening. A shape reported again (a state change that moved nothing) is not count
 
 The run fails if a molecule doesn't open, an out-and-back pull doesn't come home, **more than a tenth of
 a molecule's releases are put back**, a settled shape has an overlap or a bond stretched past 1.5 times,
-any stereo change shows, or a pull loses its atom. One named exception to the tenth:
-1-methylbicyclo[2.1.0]pentane, whose two rings are so strained that the engine's settle refuses every
-release, as it would invert or flatten a stereocenter.
+any stereo change shows, or a pull loses its atom. Exceptions are named: two molecules that can't open,
+and four cages that may have more than a tenth put back (see the verdict).
 
-| Molecule | Atoms with H | Open ms (H / engine) | Frames: count, ms median / p95 | Pulls ended: at pointer / held | Back to start | Frames refused | Releases put back | Stereo elements (engine holds none of) | Stereo breaks of different shapes | Pulling: different shapes | Pulling: H pressed together on one atom | Pulling: other contacts | Pulling: stretched | Settled: shapes, overlaps, worst stretch |
+| Molecule | Atoms with H | Open ms (H / engine) | Frames: count, ms median / p95 | Pulls ended: at pointer / held | Back to start | Frames refused | Releases put back (of them in pulls aimed through a plane) | Stereo elements (engine holds none of; ring nitrogens) | Stereo breaks of different shapes | Pulling: different shapes | Pulling: H pressed together on one atom | Pulling: other contacts | Pulling: stretched | Settled: shapes, overlaps, worst stretch |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| ethanol | 9 | 145 / 54 | 288, 0.8 / 1.1 | 29 / 7 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 325 | 324 | 37, closest 0.41 A (H4-H6) | 0 | 70, worst 2.42x | 37, 0, 1.01x |
-| cyclohexane | 18 | 1.5 / 13 | 192, 0.6 / 0.9 | 19 / 5 reach of 24 | 18 of 18 | 0 | 1 of 24 | 0 | 0 of 212 | 211 | 18, closest 0.17 A (H15-H16) | 9, closest 0.40 A (C1-H18) | 50, worst 2.17x | 24, 0, 1.02x |
-| menthol | 31 | 1.5 / 9.5 | 788, 1.9 / 2.9 | 32 / 13 stereo, 3 reach of 48 | 36 of 36 | 0 | 0 of 48 | 6 | 0 of 670 | 669 | 0 | 0 | 50, worst 2.06x | 49, 0, 1.04x |
-| beta-D-glucose | 24 | 0.7 / 6.4 | 708, 1.3 / 2.0 | 21 / 14 stereo, 1 reach of 36 | 27 of 27 | 0 | 0 of 36 | 10 | 0 of 293 | 292 | 0 | 0 | 27, worst 1.98x | 37, 0, 1.02x |
-| caffeine | 24 | 0.8 / 7.9 | 386, 0.6 / 1.0 | 35 / 13 reach of 48 | 36 of 36 | 0 | 0 of 48 | 0 | 0 of 435 | 434 | 16, closest 0.28 A (H22-H23) | 0 | 141, worst 2.33x | 49, 0, 1.04x |
-| (S)-ibuprofen | 33 | 1.0 / 6.6 | 558, 1.5 / 2.3 | 27 / 9 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 281 | 280 | 5, closest 0.54 A (H16-H17) | 0 | 45, worst 2.18x | 37, 0, 1.02x |
-| testosterone | 49 | 1.1 / 6.1 | 732, 2.1 / 3.2 | 34 / 11 stereo, 3 reach of 48 | 36 of 36 | 0 | 0 of 48 | 12 | 0 of 516 | 515 | 0 | 1, closest 0.68 A (O12-H35) | 59, worst 2.07x | 49, 0, 1.04x |
-| atorvastatin | 76 | 2.2 / 11 | 385, 2.8 / 3.8 | 37 / 11 reach of 48 | 36 of 36 | 0 | 0 of 48 | 4 | 0 of 434 | 433 | 8, closest 0.35 A (H43-H44) | 2, closest 0.57 A (H59-H60) | 116, worst 2.07x | 49, 0, 1.02x |
-| penicillin G | 41 | 1.5 / 8.6 | 427, 1.9 / 3.1 | 40 / 7 reach, 1 geometry of 48 | 36 of 36 | 8 | 0 of 48 | 6 | 0 of 433 | 432 | 0 | 4, closest 0.37 A (N19-H41) | 121, worst 2.11x | 49, 0, 1.08x |
-| morphine | 40 | 1.0 / 8.9 | 447, 1.8 / 2.9 | 40 / 6 reach, 2 stereo of 48 | 36 of 36 | 0 | 0 of 48 | 10 | 0 of 411 | 410 | 15, closest 0.25 A (H39-H40) | 4, closest 0.45 A (C1-C20) | 90, worst 2.18x | 49, 0, 1.02x |
-| strychnine | 47 | 1.2 / 7.0 | 558, 2.7 / 3.9 | 23 / 9 stereo, 4 reach of 36 | 27 of 27 | 0 | 0 of 36 | 12 | 0 of 304 | 303 | 0 | 0 | 49, worst 2.35x | 37, 0, 1.03x |
-| Leu-enkephalin | 77 | 1.4 / 9.1 | 490, 2.9 / 5.7 | 42 / 3 reach, 1 geometry, 2 stereo of 48 | 36 of 36 | 1 | 0 of 48 | 6 | 0 of 418 | 417 | 0 | 0 | 95, worst 2.13x | 49, 0, 1.03x |
-| paclitaxel | 113 | 3.3 / 14 | 386, 3.7 / 5.5 | 38 / 10 reach of 48 | 36 of 36 | 0 | 0 of 48 | 22 | 0 of 435 | 434 | 17, closest 0.33 A (H112-H113) | 0 | 133, worst 2.07x | 49, 0, 1.02x |
-| cyclosporin A | 196 | 3.7 / 23 | 828, 8.8 / 14 | 33 / 13 stereo, 2 reach of 48 | 36 of 36 | 0 | 0 of 48 | 26 | 0 of 626 | 625 | 6, closest 0.38 A (H195-H196) | 2, closest 0.53 A (C1-H90) | 42, worst 2.20x | 49, 0, 1.04x |
-| Tröger's base | 37 | 1.3 / 8.7 | 389, 0.7 / 1.3 | 39 / 9 reach of 48 | 36 of 36 | 0 | 0 of 48 | 0 | 0 of 432 | 431 | 2, closest 0.60 A (H36-H37) | 3, closest 0.54 A (H22-H23) | 136, worst 2.27x | 49, 0, 1.02x |
-| 1-methylbicyclo[2.1.0]pentane | 16 | 1.0 / 7.7 | 1155, 1.3 / 2.1 | 22 / 26 stereo of 48 | 36 of 36 | 18 | 48 of 48 | 4 (1) | 0 of 115 | 115 | 0 | 0 | 22, worst 2.13x | 1, 0, 1.00x |
-| (E)-cinnamic acid | 19 | 0.7 / 6.6 | 509, 1.2 / 1.9 | 34 / 10 reach, 4 stereo of 48 | 36 of 36 | 2 | 0 of 48 | 2 | 0 of 418 | 417 | 0 | 3, closest 0.62 A (C6-C9) | 123, worst 2.37x | 49, 0, 1.05x |
-| L-alanine zwitterion | 13 | 0.5 / 4.8 | 628, 0.9 / 1.5 | 22 / 11 stereo, 3 reach of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 267 | 266 | 2, closest 0.67 A (H11-H12) | 0 | 41, worst 2.41x | 37, 0, 1.10x |
-| TEMPO (radical) | 29 | 1.1 / 5.4 | 288, 0.5 / 1.0 | 31 / 5 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 325 | 324 | 20, closest 0.15 A (H22-H23) | 2, closest 0.54 A (C5-H22) | 50, worst 2.08x | 37, 0, 1.02x |
-| aza Tröger's base | 36 | 1.1 / 5.9 | 401, 0.6 / 1.1 | 37 / 11 reach of 48 | 36 of 36 | 17 | 0 of 48 | 0 | 0 of 425 | 424 | 8, closest 0.50 A (H26-H27) | 0 | 129, worst 2.33x | 49, 0, 1.01x |
-| aza Tröger's base, other Kekulé | 36 | 1.7 / 9.5 | 401, 1.1 / 1.5 | 37 / 11 reach of 48 | 36 of 36 | 17 | 0 of 48 | 0 | 0 of 425 | 424 | 8, closest 0.50 A (H26-H27) | 0 | 129, worst 2.33x | 49, 0, 1.01x |
-| quinolizidine | 27 | 1.1 / 7.6 | 327, 0.8 / 1.1 | 25 / 10 reach, 1 stereo of 36 | 27 of 27 | 36 | 0 of 36 | 0 | 0 of 316 | 315 | 4, closest 0.63 A (H17-H18) | 10, closest 0.53 A (C5-H19) | 82, worst 2.24x | 36, 0, 1.01x |
-| quinuclidine | 21 | 1.2 / 5.9 | 397, 0.7 / 1.3 | 27 / 6 reach, 3 stereo of 36 | 27 of 27 | 11 | 0 of 36 | 0 | 0 of 347 | 346 | 13, closest 0.15 A (H13-H14) | 0 | 81, worst 2.26x | 37, 0, 1.01x |
-| labels OH, NH2, Me | 17 | 0.8 / 5.7 | 442, 0.6 / 1.0 | 29 / 2 reach, 5 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 300 | 299 | 23, closest 0.19 A (H14-H15) | 0 | 58, worst 2.23x | 37, 0, 1.03x |
-| anisole, label OMe | 13 | 1.0 / 7.1 | 389, 0.5 / 0.7 | 34 / 14 reach of 48 | 36 of 36 | 1 | 0 of 48 | 0 | 0 of 415 | 414 | 0 | 14, closest 0.12 A (C3-C5) | 144, worst 2.33x | 47, 0, 1.02x |
-| label Ph | 16 | 0.9 / 5.4 | 289, 0.4 / 0.6 | 28 / 8 reach of 36 | 27 of 27 | 1 | 0 of 36 | 0 | 0 of 316 | 315 | 0 | 11, closest 0.22 A (H14-H15) | 88, worst 2.59x | 37, 0, 1.03x |
-| label CO2H | 21 | 0.7 / 5.7 | 394, 0.5 / 0.9 | 35 / 13 reach of 48 | 36 of 36 | 1 | 0 of 48 | 0 | 0 of 430 | 429 | 0 | 0 | 143, worst 2.35x | 49, 0, 1.01x |
-| label R1 | 16 | 0.8 / 6.7 | 678, 1.3 / 1.9 | 21 / 13 stereo, 2 reach of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 450 | 449 | 13, closest 0.31 A (H14-H16) | 0 | 42, worst 2.27x | 37, 0, 1.02x |
-| sugar, labels OMe and OAc | 24 | 1.2 / 5.7 | 681, 1.5 / 2.2 | 23 / 13 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 10 | 0 of 389 | 388 | 0 | 0 | 17, worst 2.18x | 37, 0, 1.03x |
-| undrawn, label Ph beside CH3 | 12 | 0.7 / 5.3 | 985, 0.8 / 1.4 | 24 / 19 stereo, 1 reach of 44 | 31 of 31 | 0 | 0 of 44 | 2 | 0 of 438 | 437 | 1, closest 0.67 A (H10-H11) | 5, closest 0.46 A (O3-H8) | 40, worst 2.27x | 45, 0, 1.02x |
-| undrawn, label OMe beside OH | 13 | 1.2 / 6.7 | 542, 0.7 / 1.1 | 34 / 5 reach, 5 stereo of 44 | 31 of 31 | 0 | 0 of 44 | 2 | 0 of 397 | 396 | 10, closest 0.14 A (H11-H12) | 1, closest 0.62 A (O3-C4) | 78, worst 2.31x | 45, 0, 1.02x |
-| undrawn, label CO2H beside CH2OH | 15 | 0.8 / 6.1 | 985, 1.1 / 1.7 | 22 / 21 stereo, 1 reach of 44 | 31 of 31 | 0 | 0 of 44 | 2 | 0 of 574 | 573 | 6, closest 0.55 A (H13-H14) | 3, closest 0.31 A (O1-C3) | 41, worst 2.23x | 45, 0, 1.02x |
-| undrawn, labels Et and OMe | 12 | 0.9 / 5.9 | 761, 0.7 / 1.3 | 30 / 12 stereo, 2 reach of 44 | 31 of 31 | 0 | 0 of 44 | 2 | 0 of 441 | 440 | 0 | 0 | 37, worst 2.13x | 45, 0, 1.01x |
-| wedged, label Ph | 12 | 1.1 / 6.7 | 985, 0.7 / 1.8 | 24 / 19 stereo, 1 reach of 44 | 31 of 31 | 0 | 0 of 44 | 2 | 0 of 438 | 437 | 1, closest 0.67 A (H10-H11) | 5, closest 0.46 A (O3-H8) | 40, worst 2.27x | 45, 0, 1.02x |
-| alkene, labels Ph and Et | 15 | 1.4 / 9.9 | 425, 1.7 / 2.3 | 31 / 6 reach, 3 stereo of 40 | 29 of 29 | 0 | 0 of 40 | 1 | 0 of 354 | 353 | 4, closest 0.43 A (H14-H15) | 16, closest 0.35 A (C4-H15) | 85, worst 2.27x | 41, 0, 1.02x |
-| methyl phenyl sulfoxide, undrawn | 17 | 1.4 / 5.9 | 539, 0.8 / 1.5 | 39 / 10 reach, 3 stereo of 52 | 38 of 38 | 0 | 1 of 52 | 2 | 0 of 472 | 471 | 0 | 0 | 131, worst 2.35x | 52, 0, 1.02x |
-| methyl phenyl sulfoxide, drawn | 17 | 1.2 / 7.1 | 533, 1.7 / 2.5 | 38 / 11 reach, 3 stereo of 52 | 38 of 38 | 2 | 1 of 52 | 2 | 0 of 492 | 491 | 0 | 1, closest 0.59 A (H11-H15) | 144, worst 2.36x | 52, 0, 1.03x |
-| methylphenylpropylphosphine | 26 | 1.3 / 8.0 | 500, 0.9 / 1.8 | 41 / 9 reach, 2 stereo of 52 | 38 of 38 | 1 | 0 of 52 | 1 | 0 of 533 | 532 | 0 | 1, closest 0.69 A (H19-H26) | 136, worst 2.36x | 53, 0, 1.02x |
-| penta-2,3-diene | 13 | 1.1 / 8.9 | 831, 1.0 / 1.6 | 21 / 17 stereo, 4 reach of 42 | 30 of 30 | 0 | 1 of 42 | 1 | 0 of 519 | 519 | 1, closest 0.67 A (H11-H12) | 6, closest 0.32 A (H7-H13) | 70, worst 2.42x | 42, 0, 1.04x |
-| 2,2'-dimethyl-6,6'-dimethoxybiphenyl | 36 | 2.4 / 8.6 | 942, 1.7 / 3.5 | 36 / 5 reach, 1 geometry, 12 stereo of 54 | 39 of 39 | 1 | 2 of 54 | 1 | 0 of 500 | 499 | 14, closest 0.31 A (H34-H36) | 18, closest 0.28 A (C10-H29) | 132, worst 2.08x | 53, 0, 1.03x |
-| julolidine | 28 | 1.7 / 9.2 | 292, 1.0 / 1.6 | 29 / 7 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 321 | 320 | 4, closest 0.30 A (H27-H28) | 9, closest 0.33 A (C7-H20) | 108, worst 2.15x | 37, 0, 1.02x |
-| lilolidine | 25 | 1.1 / 8.4 | 288, 0.8 / 1.2 | 27 / 9 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 317 | 316 | 7, closest 0.08 A (H24-H25) | 0 | 112, worst 2.31x | 37, 0, 1.03x |
-| fused enamine | 25 | 1.3 / 7.3 | 328, 0.8 / 1.3 | 25 / 10 reach, 1 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 312 | 311 | 11, closest 0.24 A (H24-H25) | 3, closest 0.62 A (C6-H19) | 95, worst 2.22x | 37, 0, 1.01x |
-| hexahydropyridoquinoline | 28 | 1.4 / 7.5 | 297, 0.7 / 1.0 | 27 / 9 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 330 | 329 | 7, closest 0.18 A (H22-H23) | 5, closest 0.61 A (C7-H23) | 134, worst 2.39x | 37, 0, 1.02x |
-| fused indoline | 28 | 0.9 / 6.1 | 353, 0.8 / 1.4 | 25 / 9 reach, 1 geometry, 1 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 306 | 305 | 2, closest 0.67 A (H27-H28) | 11, closest 0.18 A (H16-H28) | 101, worst 2.37x | 37, 0, 1.01x |
-| hexahydropyrroloindole | 25 | 0.9 / 8.0 | 341, 0.7 / 1.5 | 25 / 10 reach, 1 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 319 | 318 | 3, closest 0.19 A (H24-H25) | 0 | 124, worst 2.33x | 37, 0, 1.02x |
-| benzoquinuclidine | 25 | 0.8 / 7.1 | 682, 1.1 / 1.7 | 21 / 12 stereo, 3 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 408 | 407 | 38, closest 0.10 A (H18-H19) | 0 | 64, worst 2.29x | 37, 0, 1.01x |
-| DABCO | 20 | 0.9 / 6.3 | 303, 0.6 / 0.9 | 26 / 9 reach, 1 stereo of 36 | 27 of 27 | 22 | 0 of 36 | 0 | 0 of 317 | 316 | 21, closest 0.35 A (H17-H18) | 1, closest 0.67 A (C8-H14) | 79, worst 2.26x | 37, 0, 1.02x |
-| hexamethylenetetramine | 22 | 1.0 / 5.9 | 325, 0.6 / 0.9 | 25 / 5 stereo, 6 reach of 36 | 27 of 27 | 67 | 1 of 36 | 0 | 0 of 269 | 268 | 34, closest 0.09 A (H13-H14) | 7, closest 0.34 A (N6-H12) | 68, worst 2.27x | 29, 0, 1.01x |
-| 2-quinuclidone | 20 | 1.2 / 6.9 | 478, 0.6 / 1.1 | 35 / 4 stereo, 9 reach of 48 | 36 of 36 | 50 | 0 of 48 | 0 | 0 of 390 | 389 | 2, closest 0.62 A (H19-H20) | 0 | 103, worst 2.28x | 49, 0, 1.01x |
+| ethanol | 9 | 214 / 76 | 288, 1.0 / 1.6 | 29 / 7 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 325 | 324 | 37, closest 0.41 A (H4-H6) | 0 | 70, worst 2.42x | 37, 0, 1.01x |
+| cyclohexane | 18 | 2.8 / 21 | 192, 1.1 / 1.7 | 19 / 5 reach of 24 | 18 of 18 | 0 | 1 of 24 | 0 | 0 of 212 | 211 | 18, closest 0.17 A (H15-H16) | 9, closest 0.40 A (C1-H18) | 50, worst 2.17x | 24, 0, 1.02x |
+| menthol | 31 | 2.0 / 11 | 788, 3.0 / 4.2 | 32 / 13 stereo, 3 reach of 48 | 36 of 36 | 0 | 0 of 48 | 6 | 0 of 670 | 669 | 0 | 0 | 50, worst 2.06x | 49, 0, 1.04x |
+| beta-D-glucose | 24 | 1.9 / 12 | 708, 2.7 / 3.8 | 21 / 14 stereo, 1 reach of 36 | 27 of 27 | 0 | 0 of 36 | 10 | 0 of 293 | 292 | 0 | 0 | 27, worst 1.98x | 37, 0, 1.02x |
+| caffeine | 24 | 2.2 / 12 | 386, 1.1 / 1.6 | 35 / 13 reach of 48 | 36 of 36 | 0 | 0 of 48 | 0 | 0 of 435 | 434 | 16, closest 0.28 A (H22-H23) | 0 | 141, worst 2.33x | 49, 0, 1.04x |
+| (S)-ibuprofen | 33 | 1.3 / 15 | 558, 3.0 / 4.3 | 27 / 9 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 281 | 280 | 5, closest 0.54 A (H16-H17) | 0 | 45, worst 2.18x | 37, 0, 1.02x |
+| testosterone | 49 | 2.6 / 15 | 732, 4.2 / 5.7 | 34 / 11 stereo, 3 reach of 48 | 36 of 36 | 0 | 0 of 48 | 12 | 0 of 516 | 515 | 0 | 1, closest 0.68 A (O12-H35) | 59, worst 2.07x | 49, 0, 1.04x |
+| atorvastatin | 76 | 4.3 / 22 | 385, 4.4 / 5.6 | 37 / 11 reach of 48 | 36 of 36 | 0 | 0 of 48 | 4 | 0 of 434 | 433 | 8, closest 0.35 A (H43-H44) | 2, closest 0.57 A (H59-H60) | 116, worst 2.07x | 49, 0, 1.02x |
+| penicillin G | 41 | 2.4 / 12 | 654, 3.5 / 5.3 | 37 / 11 reach, 8 stereo of 56 | 40 of 40 | 21 | 1 of 56 (1 of 8) | 7 (0; 1 N) | 0 of 547 | 547 | 0 | 1, closest 0.34 A (N19-H41) | 126, worst 2.36x | 56, 0, 1.08x |
+| morphine | 40 | 3.1 / 14 | 447, 3.1 / 4.5 | 40 / 6 reach, 2 stereo of 48 | 36 of 36 | 0 | 0 of 48 | 10 | 0 of 411 | 410 | 15, closest 0.25 A (H39-H40) | 4, closest 0.45 A (C1-C20) | 90, worst 2.18x | 49, 0, 1.02x |
+| strychnine | 47 | 2.9 / 15 | 725, 4.3 / 5.9 | 33 / 14 stereo, 5 reach of 52 | 35 of 35 | 18 | 1 of 52 (1 of 16) | 13 (0; 1 N) | 0 of 461 | 460 | 0 | 0 | 116, worst 2.35x | 52, 0, 1.06x |
+| Leu-enkephalin | 77 | 2.6 / 12 | 512, 4.5 / 7.0 | 41 / 3 reach, 1 geometry, 3 stereo of 48 | 36 of 36 | 0 | 0 of 48 | 6 | 0 of 401 | 400 | 0 | 0 | 83, worst 2.13x | 49, 0, 1.03x |
+| paclitaxel | 113 | 4.6 / 18 | 386, 6.1 / 7.4 | 38 / 10 reach of 48 | 36 of 36 | 0 | 0 of 48 | 22 | 0 of 435 | 434 | 17, closest 0.33 A (H112-H113) | 0 | 133, worst 2.07x | 49, 0, 1.02x |
+| cyclosporin A | 196 | 5.4 / 26 | 828, 16 / 29 | 33 / 13 stereo, 2 reach of 48 | 36 of 36 | 0 | 0 of 48 | 26 | 0 of 626 | 625 | 6, closest 0.38 A (H195-H196) | 2, closest 0.53 A (C1-H90) | 42, worst 2.20x | 49, 0, 1.04x |
+| Tröger's base | 37 | 3.3 / 14 | 549, 1.6 / 2.5 | 39 / 16 reach, 9 stereo of 64 | 44 of 44 | 62 | 4 of 64 (4 of 16) | 2 (0; 2 N) | 0 of 541 | 541 | 2, closest 0.60 A (H36-H37) | 3, closest 0.54 A (H22-H23) | 178, worst 2.27x | 61, 0, 1.02x |
+| 1-methylbicyclo[2.1.0]pentane | 16 | 0.7 / 9.2 | 1155, 2.8 / 4.2 | 22 / 26 stereo of 48 | 36 of 36 | 18 | 48 of 48 | 4 (1; 0 N) | 0 of 115 | 115 | 0 | 0 | 22, worst 2.13x | 1, 0, 1.00x |
+| (E)-cinnamic acid | 19 | 1.5 / 9.9 | 538, 2.7 / 4.1 | 33 / 10 reach, 1 catching-up, 4 stereo of 48 | 36 of 36 | 0 | 0 of 48 | 2 | 0 of 410 | 409 | 0 | 3, closest 0.62 A (C6-C9) | 120, worst 2.37x | 49, 0, 1.05x |
+| L-alanine zwitterion | 13 | 1.2 / 13 | 628, 2.5 / 4.6 | 22 / 11 stereo, 3 reach of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 267 | 266 | 2, closest 0.67 A (H11-H12) | 0 | 41, worst 2.41x | 37, 0, 1.10x |
+| TEMPO (radical) | 29 | 1.7 / 10 | 288, 1.2 / 1.7 | 31 / 5 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 325 | 324 | 20, closest 0.15 A (H22-H23) | 2, closest 0.54 A (C5-H22) | 50, worst 2.08x | 37, 0, 1.02x |
+| aza Tröger's base | 36 | 2.1 / 15 | 579, 1.6 / 2.6 | 37 / 16 reach, 11 stereo of 64 | 44 of 44 | 101 | 6 of 64 (6 of 16) | 2 (0; 2 N) | 0 of 512 | 512 | 8, closest 0.50 A (H26-H27) | 0 | 165, worst 2.33x | 58, 0, 1.01x |
+| aza Tröger's base, other Kekulé | 36 | 2.2 / 13 | 401, 1.6 / 3.0 | 37 / 11 reach of 48 | 36 of 36 | 17 | 0 of 48 | 2 (0; 2 N) | 0 of 425 | 424 | 8, closest 0.50 A (H26-H27) | 0 | 129, worst 2.33x | 49, 0, 1.01x |
+| quinolizidine | 27 | 1.9 / 13 | 418, 1.5 / 3.5 | 34 / 8 reach, 2 stereo of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 0 | 0 of 454 | 453 | 10, closest 0.29 A (H17-H18) | 9, closest 0.51 A (H18-H27) | 90, worst 2.36x | 45, 0, 1.01x |
+| quinuclidine | 21 | 1.5 / 8.3 | 498, 1.6 / 3.1 | 27 / 6 reach, 11 stereo of 44 | 31 of 31 | 69 | 4 of 44 (4 of 8) | 1 (0; 1 N) | 0 of 393 | 393 | 13, closest 0.15 A (H13-H14) | 0 | 93, worst 2.26x | 41, 0, 1.01x |
+| labels OH, NH2, Me | 17 | 3.0 / 12 | 442, 1.1 / 2.3 | 29 / 2 reach, 5 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 300 | 299 | 23, closest 0.19 A (H14-H15) | 0 | 58, worst 2.23x | 37, 0, 1.03x |
+| anisole, label OMe | 13 | 2.5 / 13 | 390, 1.0 / 1.9 | 35 / 13 reach of 48 | 36 of 36 | 0 | 0 of 48 | 0 | 0 of 416 | 415 | 0 | 11, closest 0.39 A (C3-C5) | 140, worst 2.33x | 47, 0, 1.02x |
+| label Ph | 16 | 2.4 / 10 | 288, 1.0 / 1.5 | 28 / 8 reach of 36 | 27 of 27 | 0 | 0 of 36 | 0 | 0 of 311 | 310 | 0 | 10, closest 0.22 A (H14-H15) | 88, worst 2.59x | 37, 0, 1.03x |
+| label CO2H | 21 | 2.3 / 15 | 395, 1.1 / 1.7 | 36 / 12 reach of 48 | 36 of 36 | 0 | 0 of 48 | 0 | 0 of 427 | 426 | 0 | 0 | 142, worst 2.32x | 49, 0, 1.02x |
+| label R1 | 16 | 1.5 / 9.6 | 678, 2.4 / 4.0 | 21 / 13 stereo, 2 reach of 36 | 27 of 27 | 0 | 0 of 36 | 2 | 0 of 450 | 449 | 13, closest 0.31 A (H14-H16) | 0 | 42, worst 2.27x | 37, 0, 1.02x |
+| sugar, labels OMe and OAc | 24 | 2.2 / 13 | 681, 3.3 / 5.0 | 23 / 13 stereo of 36 | 27 of 27 | 0 | 0 of 36 | 10 | 0 of 389 | 388 | 0 | 0 | 17, worst 2.18x | 37, 0, 1.03x |
+| undrawn, label Ph beside CH3 | 12 | 2.1 / 14 | 985, 1.2 / 2.4 | 24 / 19 stereo, 1 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 438 | 437 | 1, closest 0.67 A (H10-H11) | 5, closest 0.46 A (O3-H8) | 40, worst 2.27x | 45, 0, 1.02x |
+| undrawn, label OMe beside OH | 13 | 2.6 / 12 | 542, 1.0 / 1.5 | 34 / 5 reach, 5 stereo of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 397 | 396 | 10, closest 0.14 A (H11-H12) | 1, closest 0.62 A (O3-C4) | 78, worst 2.31x | 45, 0, 1.02x |
+| undrawn, label CO2H beside CH2OH | 15 | 1.5 / 8.0 | 985, 1.5 / 2.9 | 22 / 21 stereo, 1 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 574 | 573 | 6, closest 0.55 A (H13-H14) | 3, closest 0.31 A (O1-C3) | 41, worst 2.23x | 45, 0, 1.02x |
+| undrawn, labels Et and OMe | 12 | 2.3 / 18 | 761, 1.2 / 2.7 | 30 / 12 stereo, 2 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 441 | 440 | 0 | 0 | 37, worst 2.13x | 45, 0, 1.01x |
+| wedged, label Ph | 12 | 1.7 / 7.7 | 985, 1.2 / 2.5 | 24 / 19 stereo, 1 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 438 | 437 | 1, closest 0.67 A (H10-H11) | 5, closest 0.46 A (O3-H8) | 40, worst 2.27x | 45, 0, 1.02x |
+| alkene, labels Ph and Et | 15 | 2.5 / 8.7 | 425, 2.4 / 3.3 | 31 / 6 reach, 3 stereo of 40 | 29 of 29 | 0 | 0 of 40 (0 of 4) | 1 | 0 of 354 | 353 | 4, closest 0.43 A (H14-H15) | 16, closest 0.35 A (C4-H15) | 85, worst 2.27x | 41, 0, 1.02x |
+| methyl phenyl sulfoxide, undrawn | 17 | 1.9 / 9.7 | 539, 1.1 / 1.8 | 39 / 10 reach, 3 stereo of 52 | 38 of 38 | 0 | 1 of 52 (1 of 4) | 2 | 0 of 472 | 471 | 0 | 0 | 131, worst 2.35x | 52, 0, 1.02x |
+| methyl phenyl sulfoxide, drawn | 17 | 0.9 / 8.6 | 533, 2.3 / 3.4 | 38 / 11 reach, 3 stereo of 52 | 38 of 38 | 2 | 1 of 52 (1 of 4) | 2 | 0 of 492 | 491 | 0 | 1, closest 0.59 A (H11-H15) | 144, worst 2.36x | 52, 0, 1.03x |
+| methylphenylpropylphosphine | 26 | 1.6 / 8.6 | 494, 1.3 / 2.3 | 41 / 9 reach, 2 stereo of 52 | 38 of 38 | 0 | 0 of 52 (0 of 4) | 1 | 0 of 525 | 524 | 0 | 5, closest 0.55 A (H18-H26) | 124, worst 2.33x | 53, 0, 1.02x |
+| penta-2,3-diene | 13 | 1.2 / 8.5 | 831, 1.2 / 2.2 | 21 / 17 stereo, 4 reach of 42 | 30 of 30 | 0 | 1 of 42 (1 of 6) | 1 | 0 of 519 | 519 | 1, closest 0.67 A (H11-H12) | 6, closest 0.32 A (H7-H13) | 70, worst 2.42x | 42, 0, 1.04x |
+| 2,2'-dimethyl-6,6'-dimethoxybiphenyl | 36 | 2.4 / 13 | 941, 2.3 / 4.1 | 36 / 5 reach, 1 geometry, 12 stereo of 54 | 39 of 39 | 0 | 1 of 54 (1 of 6) | 1 | 0 of 498 | 497 | 14, closest 0.31 A (H34-H36) | 15, closest 0.30 A (C10-H29) | 133, worst 2.08x | 54, 0, 1.03x |
+| julolidine | 28 | 2.3 / 11 | 337, 1.3 / 1.9 | 37 / 7 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 0 | 0 of 374 | 373 | 4, closest 0.30 A (H27-H28) | 9, closest 0.33 A (C7-H20) | 111, worst 2.15x | 45, 0, 1.02x |
+| lilolidine | 25 | 3.4 / 13 | 351, 1.1 / 1.9 | 33 / 11 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 0 | 0 of 388 | 387 | 7, closest 0.08 A (H24-H25) | 0 | 125, worst 2.31x | 45, 0, 1.03x |
+| fused enamine | 25 | 2.1 / 9.4 | 427, 1.3 / 2.4 | 31 / 10 reach, 3 stereo of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 419 | 418 | 11, closest 0.24 A (H24-H25) | 3, closest 0.62 A (C6-H19) | 97, worst 2.22x | 45, 0, 1.01x |
+| hexahydropyridoquinoline | 28 | 2.3 / 11 | 342, 1.3 / 2.4 | 35 / 9 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 0 | 0 of 383 | 382 | 7, closest 0.18 A (H22-H23) | 5, closest 0.61 A (C7-H23) | 136, worst 2.39x | 45, 0, 1.02x |
+| fused indoline | 28 | 2.4 / 13 | 467, 1.6 / 2.8 | 30 / 10 reach, 1 geometry, 3 stereo of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 428 | 427 | 2, closest 0.67 A (H27-H28) | 11, closest 0.18 A (H16-H28) | 108, worst 2.37x | 45, 0, 1.01x |
+| hexahydropyrroloindole | 25 | 1.8 / 12 | 470, 1.4 / 2.5 | 29 / 12 reach, 3 stereo of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 386 | 385 | 3, closest 0.19 A (H24-H25) | 0 | 136, worst 2.33x | 45, 0, 1.02x |
+| benzoquinuclidine | 25 | 2.6 / 12 | 812, 1.9 / 2.7 | 21 / 18 stereo, 4 reach, 1 geometry of 44 | 31 of 31 | 48 | 3 of 44 (3 of 8) | 1 (0; 1 N) | 0 of 461 | 461 | 38, closest 0.10 A (H18-H19) | 0 | 82, worst 2.29x | 42, 0, 1.01x |
+| DABCO | 20 | 1.7 / 11 | 517, 1.4 / 2.6 | 26 / 9 reach, 17 stereo of 52 | 35 of 35 | 138 | 8 of 52 (8 of 16) | 2 (0; 2 N) | 0 of 421 | 421 | 21, closest 0.35 A (H17-H18) | 1, closest 0.67 A (C8-H14) | 111, worst 2.26x | 45, 0, 1.02x |
+| hexamethylenetetramine | 22 | 2.5 / 17 | 705, 1.5 / 2.4 | 25 / 37 stereo, 6 reach of 68 | 43 of 43 | 251 | 17 of 68 (16 of 32) | 4 (0; 4 N) | 0 of 464 | 464 | 34, closest 0.09 A (H13-H14) | 7, closest 0.34 A (N6-H12) | 140, worst 2.27x | 32, 0, 1.01x |
+| 2-quinuclidone | 20 | 2.8 / 14 | 579, 1.3 / 2.5 | 35 / 12 stereo, 9 reach of 56 | 40 of 40 | 108 | 4 of 56 (4 of 8) | 1 (0; 1 N) | 0 of 436 | 436 | 2, closest 0.62 A (H19-H20) | 0 | 117, worst 2.28x | 53, 0, 1.01x |
+| ethano-bridged Tröger's base | 34 | 2.3 / 12 | 485, 1.4 / 2.2 | 23 / 14 reach, 15 stereo of 52 | 35 of 35 | 156 | 7 of 52 (6 of 16) | 2 (0; 2 N) | 0 of 360 | 360 | 0 | 0 | 103, worst 2.33x | 44, 0, 1.02x |
+| carbapenem core | 18 | 2.2 / 8.5 | 693, 2.5 / 3.8 | 32 / 8 stereo, 16 reach of 56 | 40 of 40 | 11 | 1 of 56 (1 of 8) | 3 (0; 1 N) | 0 of 572 | 572 | 0 | 0 | 161, worst 2.42x | 56, 0, 1.09x |
+| cephem core | 19 | 1.5 / 13 | 514, 2.4 / 4.8 | 38 / 11 reach, 7 stereo of 56 | 40 of 40 | 42 | 2 of 56 (2 of 8) | 3 (0; 1 N) | 0 of 449 | 449 | 0 | 0 | 151, worst 2.55x | 53, 0, 1.09x |
+| azirino-indoline | 10 drawn | not available: start-failed: the 3D engine didn't start: UFF's energy of the shape is not finite | | | | | | | | | | | | |
+| 1-azabicyclo[3.1.0]hex-2-ene | 6 drawn | not available: start-failed: the 3D engine didn't start: UFF's energy of the shape is not finite | | | | | | | | | | | | |
+| bicyclo[3.3.1] lactam | 23 | 2.3 / 17 | 480, 1.5 / 3.2 | 28 / 9 stereo, 7 reach of 44 | 31 of 31 | 35 | 3 of 44 (3 of 8) | 3 (0; 1 N) | 0 of 418 | 418 | 17, closest 0.44 A (H22-H23) | 1, closest 0.69 A (C4-C6) | 71, worst 2.28x | 41, 0, 1.01x |
+| bicyclo[4.3.1] lactam | 26 | 5.0 / 15 | 837, 2.0 / 3.2 | 29 / 6 reach, 21 stereo of 56 | 40 of 40 | 95 | 4 of 56 (3 of 8) | 3 (0; 1 N) | 0 of 598 | 598 | 8, closest 0.51 A (H25-H26) | 4, closest 0.33 A (H13-H26) | 92, worst 2.32x | 48, 0, 1.01x |
+| pyrrolo[2,1-a]isoquinoline | 22 | 3.3 / 10.0 | 387, 1.3 / 2.2 | 29 / 3 geometry, 12 reach of 44 | 31 of 31 | 0 | 0 of 42 (0 of 6) | 0 | 0 of 303 | 302 | 0 | 9, closest 0.09 A (H16-H22) | 113, worst 2.33x | 43, 0, 1.04x |
+| isoindoline fused to piperidine | 28 | 6.5 / 15 | 893, 2.3 / 3.8 | 23 / 3 geometry, 15 stereo, 3 reach of 44 | 31 of 31 | 0 | 0 of 44 (0 of 8) | 2 | 0 of 388 | 387 | 0 | 9, closest 0.39 A (C5-H19) | 66, worst 2.07x | 45, 0, 1.01x |
+| sparteine | 43 | 2.0 / 12 | 1191, 4.5 / 7.1 | 27 / 25 stereo of 52 | 35 of 35 | 0 | 0 of 52 (0 of 16) | 8 | 0 of 642 | 641 | 8, closest 0.42 A (H24-H25) | 0 | 36, worst 1.78x | 53, 0, 1.04x |
 
-**Totals:** 50 molecules, 2,108 pulls, 26,256 engine frames, 19,610 different shapes.
+**Totals:** 60 molecules (58 open), 2,696 pulls, 34,025 engine frames, 24,820 different shapes.
 
-- **Stereo changes: 0.**
-- **Came home: 1,564 of 1,564** out-and-back pulls. **Settled shapes:** no overlaps, worst bond 1.10
+- **Stereo changes: 0,** held ring nitrogens included.
+- **Came home: 1,939 of 1,939** out-and-back pulls. **Settled shapes:** no overlaps, worst bond 1.10
   times its length at opening.
-- **Pulls ended:** 1,499 at the pointer; the rest were held by stereo (290), the engine's reach limit
-  (315) or geometry (4).
-- **Frames refused: 256,** none shown. 247 are a center that turned over, on the engine, against the
-  drawing or a held center. 9, in 8 molecules, had **no finite energy**: a drag frame the engine marks
-  `running` with `energy: null` and no warning. A refused point is asked once more after the engine
-  starts over, and the count includes that second answer.
-- **Put back: 55 of 2,108 releases.** 48 are 1-methylbicyclo[2.1.0]pentane. The other 7: the engine's
-  own settle (cyclohexane 1, a hydrogen left on another atom; the sulfoxides 1 each; penta-2,3-diene 1;
-  the biaryl 2) and hexamethylenetetramine 1, a nitrogen turning over.
-- **Open:** hydrogens took 0.5–3.7 ms per molecule, 145 ms for the first, which loads RDKit. The engine
-  took 5–23 ms, 54 ms for the first module start.
-- **Frames** took 0.4–8.8 ms median, and 14 ms p95 at worst (cyclosporin A, 196 atoms).
+- **Pulls ended:** 1,781 at the pointer; the rest were held by stereo (501), the engine's reach limit
+  (403), geometry (10) or were still catching up (1).
+- **Frames refused: 1,192,** none shown, each for stereochemistry: 1,172 name a nitrogen that would turn
+  over (most of them in the pulls aimed through one), 20 another center.
+- **Energy.** The engine answered with `energy: null` 348 times. 346 were drag frames of shapes beyond
+  its display range (above 1e6), never a value that was not finite: 133 `running` with the warning that
+  says so, 180 `guarded` (the refusal's reason takes the warning's place) and 33 `running` with no
+  warning (a step back along the trail loses it). None of these is refused, since a pull does not use
+  the number. The other 2 are the opening shapes of the two molecules that can't open.
+- **Put back: 118 of 2,694 releases:** 52 of the 2,364 in ordinary pulls (48 of them
+  1-methylbicyclo[2.1.0]pentane) and 66 of the 330 in pulls aimed through a plane.
+- **Open:** hydrogens took 0.7–6.5 ms per molecule, 214 ms for the first, which loads RDKit. The engine
+  took 8–26 ms, 76 ms for the first module start.
+- **Frames** took 1.0–16 ms median, and 29 ms p95 at worst (cyclosporin A, 196 atoms).
 
 ## What the engine holds, and how it is told
 
@@ -122,61 +140,54 @@ else. Without it, "Ph" beside CH3 looked like two methyls, and pulls turned the 
 
 ## Which centers are held
 
-An atom with three ring bonds keeps its side if it has four ligands, or if it has three and the volume of
-its three unit bond vectors is at least **0.62** at the start (about 0.77 for a tetrahedral amine). One
-exception: a nitrogen on an aromatic ring or an alkene is left free unless it is a bridgehead.
+A nitrogen turns over by itself, and that makes another conformer of the same compound. So a nitrogen
+with three ligands, all by ring bonds, is held only where its rings forbid the turned-over form:
 
-Measured on 12 conformers of each molecule (three-ligand ring junctions):
+- it lies in a ring of three or four atoms (aziridines, β-lactams), or
+- it is a **bridgehead**: two of the smallest rings through it share two bonds or more.
 
-| Ring nitrogen or junction | Volume | Turns over freely |
-|---|---|---|
-| Flat: aromatic and alkene carbons, strychnine's lactam N | 0.00–0.26 | |
-| Enamines | 0.15–0.39 | yes |
-| Manxine, 1-azabicyclo[4.3.3]dodecane (large, flexible cages) | 0.22–0.47 | yes |
-| Fused lactams | 0.41–0.42 | yes |
-| Fused anilines | 0.19–0.94 | yes, if not caged |
-| Alkyl amines: quinolizidine, indolizidine, pyrrolizidine, penicillin, strychnine, Tröger's bases, yohimbine and berbine cores, isoindoline fused | 0.65–0.80 | held |
-| Caged: quinuclidine, DABCO, hexamethylenetetramine, 2-quinuclidone, 1-azaadamantane, small bicycles | 0.65–0.96 | cannot |
-| Twisted lactams in bicyclo[3.3.1] and [4.3.1] | 0.38–0.58 | see below |
+Every other ring nitrogen is free, whatever its double bonds, aromatic neighbors or shape:
+quinolizidine, indolizidine, julolidine, lilolidine, fused enamines, indolines, lactams, sparteine.
+Atoms of other elements with three ring bonds (P, As, S+) don't turn over by themselves and are held.
+Four ligands, and the centers the engine says it doesn't hold, are held as the drawing's check reads
+them. A three-ligand atom is held only with a clear side at opening (the volume of its three unit bond
+vectors at least 0.35; about 0.77 for a tetrahedral amine): a flatter one has no side to lose.
 
-Morphine's nitrogen has only two ring bonds, so it is not held.
-
-- **Alkyl amines and lactams** part between 0.58 and 0.65; 0.62 is in that gap.
-- **Anilines and enamines** do not part from amines by any number: lilolidine (0.66) and a
-  hexahydropyrroloindole (0.76) are as pyramidal as quinolizidine. Held, their pulls were put back 10 and
-  4 times of 42; free, 0 and 1. Hence the exception, which also frees julolidine and the enamines
-  whatever their shape. Tröger's base and benzoquinuclidine are anilines too, and a bridge holds them.
-- A held amine such as quinolizidine inverts quickly in a flask: a pull does not quietly make the other
-  form.
+"The smallest rings" are, for each two of the three ring bonds, the smallest ring through both that does
+not pass the third neighbor, counted if it is no larger than the other two rings merged. The plainer
+reading, the two smallest rings only, is wrong for **strychnine**: its amine's 5- and 6-rings share one
+bond, yet they are bridged to each other and it cannot turn over (60 embeddings all gave one form, and
+the other, settled with UFF, was about 560 kJ/mol higher). The test in `lockedCenters.test.ts` lists
+the cages and fused systems the rule is checked on. Rings beyond 12 atoms are not looked at: a cryptand's
+nitrogens turn inside out, and the search stays near each atom.
 
 ## Verdict
 
-No reported shape changed a stereo element, every settled shape was clean, and every out-and-back pull
-came home.
+No reported shape changed a stereo element, every settled shape was clean, every out-and-back pull came
+home, and no pull of an ordinary fused amine was put back.
 
 **Not reliable:**
 
-- **1-methylbicyclo[2.1.0]pentane**, and 1-azabicyclo[1.1.0]butane (measured apart, 24 of 24 releases put
-  back): they can be pulled, but the engine's settle rejects every release, so no pull is kept.
-- **Twisted lactams in small cages.** The engine turns the bridgehead nitrogen of the bicyclo[3.3.1] and
-  [4.3.1] lactams over in shown shapes (18 of 685 and 55 of 648, in pulls aimed at the nitrogen and its
-  neighbors in six directions). Holding every bridgehead whose system has a one-atom bridge would stop
-  it, and leave the large flexible cages free; held, those two were put back 4 and 5 times of 42. Not
-  done.
-- **Pulls aimed straight at a held ring-fused amine** can be refused more often than one in ten: an
-  isoindoline fused to piperidine was put back 5 times of 42 in the same six-direction pulls.
+- **1-methylbicyclo[2.1.0]pentane** (48 of 48 releases put back), and 1-azabicyclo[1.1.0]butane
+  (measured apart before this change, 24 of 24): they can be pulled, but the engine's settle rejects
+  every release, so no pull is kept.
+- **Cages, when a pull asks them to turn a nitrogen over.** Put back: hexamethylenetetramine 17 of 68
+  (16 of 32 aimed through a nitrogen, 1 of 36 others), DABCO 8 of 52 (8 of 16 aimed), the ethano-bridged
+  Tröger's base 7 of 52 (6 of 16 aimed, 1 of 36 others). These ask for what the cage forbids.
+- **Azirino-indoline and 1-azabicyclo[3.1.0]hex-2-ene can't be pulled.** UFF puts even their opening
+  shape beyond the display range, and such a shape is not one to keep.
 
 The shapes shown **during** a pull are not clean, and that is the engine's drag, not the controller. The
 engine moves the pulled atom straight to the pointer (bonds may stretch up to 2.05–2.55 times their rest
 length; `clampToDragReach`) and runs 3 optimizer steps per frame. It asks for no more frames once the
-atom reaches the pointer, so the rest of the molecule lags. Of 19,562 different shapes shown during
+atom reaches the pointer, so the rest of the molecule lags. Of 24,777 different shapes shown during
 pulls:
 
-- 4,295 had a bond more than 1.5 times its length, the worst 2.59 times.
-- 381, in 34 of the 50 molecules, had hydrogens of one atom pressed closer than 0.7 Å, the closest
-  0.08 Å. The engine's own notes record this (engine3d_session.cpp, "drag frames press two hydrogens on
-  the carbon to 0.10-0.13 A apart").
-- 157, in 27 molecules, had another contact below 0.7 Å, the closest 0.12 Å.
+- 5,402 had a bond more than 1.5 times its length, the worst 2.59 times.
+- 420, in 37 molecules, had hydrogens of one atom pressed closer than 0.7 Å, the closest 0.08 Å. The
+  engine's own notes record this (engine3d_session.cpp, "drag frames press two hydrogens on the carbon
+  to 0.10-0.13 A apart").
+- 173, in 31 molecules, had another contact below 0.7 Å, the closest 0.09 Å.
 
 Every settle parted them again. Interactive 3D stretches the same way, Spin 3D does not show added
 hydrogens, and a view that shows them has to deal with it.

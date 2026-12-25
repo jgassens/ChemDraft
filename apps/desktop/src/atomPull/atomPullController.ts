@@ -13,12 +13,13 @@
  * What it guarantees:
  * - Nothing changes without a pull: after opening, after a grab released before the pointer moved past
  *   the engine's start distance, and after cancel(), the coordinates are those before, digit for digit.
- * - Every reported shape passes the caller's stereo check. A frame that fails, or has no finite energy,
- *   is not shown; the engine starts over from the shape before the pull and is asked for that point once
- *   more. A release while the newest answer is such a one puts the pull back, and so do a settled shape
- *   that fails or that the engine put back, and any failure of the engine or its transport, put back the
- *   shape from before the pull, and the engine continues from it in a new session. If there is none to be
- *   had, the session closes on that shape.
+ * - Every reported shape passes the caller's stereo check. A frame that fails it is not shown; the engine
+ *   starts over from the shape before the pull and is asked for that point once more. A release while
+ *   the newest answer is such a one puts the pull back, and so do a settled shape that fails, that the
+ *   engine put back, or that has no finite energy. Any failure of the engine or its transport (a status
+ *   of "failed" or coordinates that are not finite among them) puts back the shape from before the pull,
+ *   and the engine continues from it in a new session. If there is none to be had, the session closes on
+ *   that shape.
  * - Each gesture (grab to release or cancel) is its own: a call reaches only the newest, and a later
  *   one begins from what the one before leaves.
  * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
@@ -67,9 +68,8 @@ export interface AtomPullGap {
   distance: number;
   /**
    * The engine's reason (`Engine3DPullHold`), for the frame shown at this pointer position. `stereo` too
-   * when the engine's frame failed the stereo check, `geometry` when it had no finite energy, and the
-   * last good one is shown. Undefined while the atom is at the pointer, or the newest pointer position
-   * has no answer yet.
+   * when the engine's frame failed the stereo check and the last good one is shown. Undefined while the
+   * atom is at the pointer, or the newest pointer position has no answer yet.
    */
   heldBy?: Engine3DPullHold;
 }
@@ -302,7 +302,7 @@ async function startOnShape(
     if (status === "unsupported-element" || status === "failed") {
       throw new Error(answer.forceField?.warning ?? "UFF has no parameters for this molecule");
     }
-    if (energyNotFinite(answer)) throw new Error(NO_ENERGY);
+    if (!Number.isFinite(answer.energy)) throw new Error(NO_ENERGY);
     const embedded = answer.coords && engine3dCoordsInAtomOrder(atomIds, answer.coords);
     if (!embedded || !sameShape(embedded, shape)) throw new Error("the 3D engine moved the shape it was given");
     return { link, unheldStereo: result.unheldStereo ?? [] };
@@ -555,11 +555,11 @@ class Controller implements AtomPullSession {
     const result = parseEngine3DUpdateDragResult(answer.result);
     if (!result) throw new Error("the 3D engine's answer had no pull result");
     const coords = this.answeredShape(answer);
-    const noEnergy = energyNotFinite(answer);
-    const refusal = noEnergy ? NO_ENERGY : this.init.check(coords);
+    // The energy is not asked for: a pull does not use it, and the engine sends none for a strained shape.
+    const refusal = this.init.check(coords);
     if (!refusal) this.shown = coords;
     gesture.refusal = refusal;
-    gesture.heldBy = noEnergy ? "geometry" : refusal ? "stereo" : result.heldBy;
+    gesture.heldBy = refusal ? "stereo" : result.heldBy;
     gesture.answeredSerial = serial;
     tell(this.init.options, { kind: "frame", ms: performance.now() - started, shown: !refusal, atomToTarget: result.atomToTarget,
       ...(result.heldBy ? { heldBy: result.heldBy } : {}), ...(refusal ? { refusal } : {}) });
@@ -586,12 +586,12 @@ class Controller implements AtomPullSession {
       gesture.ending === "cancel" ? { cancelled: true } : {});
     if (this.closed) return;
     const settled = this.answeredShape(answer);
-    if (energyNotFinite(answer)) throw new Error(NO_ENERGY);
     // Read after the answer: a cancel while the release was out wins.
     const keep = gesture.ending === "release";
     // `guarded`: the engine went back to its own shape from before the pull.
     const reason = !keep ? undefined : gesture.refusal ?? (answer.forceField?.status === "guarded"
-      ? answer.forceField.warning ?? "the 3D engine put the shape back" : this.init.check(settled));
+      ? answer.forceField.warning ?? "the 3D engine put the shape back"
+      : Number.isFinite(answer.energy) ? this.init.check(settled) : NO_ENERGY);
     this.shown = keep && !reason ? settled : gesture.prePull!;
     this.engineHoldsShown = sameShape(settled, this.shown);
     if (reason) this.putBack = reason;
@@ -698,18 +698,8 @@ function tell(options: AtomPullOptions, event: AtomPullTrace): void {
   }
 }
 
+/** A shape to be kept needs a number: the engine sends null for an energy that is huge or not finite. */
 const NO_ENERGY = "UFF's energy of the shape is not finite";
-
-/**
- * The engine sends `energy: null` where UFF has no finite number for the shape. One past its display
- * range is sent so too and is a finite, usable answer: its report says so, except on a `guarded` one,
- * where the refusal's reason takes that warning's place. `guarded` moved no atom (a settle so marked is
- * put back anyway), so there is no new shape to refuse.
- */
-function energyNotFinite(answer: EngineAnswer): boolean {
-  return answer.energy === null && answer.forceField?.status !== "guarded" &&
-    !/exceeded the display range/.test(answer.forceField?.warning ?? "");
-}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

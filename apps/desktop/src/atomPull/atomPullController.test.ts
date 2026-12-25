@@ -742,52 +742,52 @@ describe("the engine's own word", () => {
   });
 });
 
-describe("an energy that is not a finite number", () => {
-  // As the engine prints it (`emitEnergyChanged`, `forceFieldJson`): the event has `energy: null`, its
-  // report no `energy` at all.
-  const noEnergy = (from: (request: Engine3DRequest) => boolean, warning?: string) => fakeEngineTransport({
+describe("an energy the engine sends as null", () => {
+  // The engine's own reports (`energyReport`, `reportCurrentShape` in engine3d_session.cpp) for a shape
+  // with no number: the event has `energy: null`, its report no `energy` at all.
+  const reports = {
+    "a drag step with no finite energy": { status: "optimized" },
+    "a drag step past the display range": {
+      status: "running", warning: "UFF energy exceeded the display range during constrained local relaxation."
+    },
+    "a step back along the trail, which loses that warning": { status: "running" }
+  };
+  const nullEnergy = (from: (request: Engine3DRequest) => boolean, report: object = { status: "running" }) => fakeEngineTransport({
     change: (request, messages) => {
       const event = messages.find(message => message.eventType === "energyChanged");
       if (!event || !from(request)) return;
       event.energy = null;
-      event.forceField = { name: "UFF", status: "running", avogadroBacked: true, ...(warning ? { warning } : {}) };
+      event.forceField = { name: "UFF", avogadroBacked: true, ...report };
     }
   });
 
-  it("is refused at opening", async () => {
-    const opening = await openAtomPull({
-      molecule: alanine, coords: alanineShape, checkStereo: check, placeHydrogens, engineStatus: async () => undefined,
-      transport: noEnergy(() => true).transport
-    });
-    expect(opening).toMatchObject({ status: "unavailable", code: "start-failed", reason: expect.stringMatching(/not finite/) });
-  });
-
-  it("shows no frame that has none, and the pull goes on with the next that has", async () => {
-    let bad = 0;
-    const fake = noEnergy(request => request.type === "updateDrag" && bad-- > 0);
-    const { session, states } = await open(fake);
-    const start = position(session, 0);
+  it.each(Object.entries(reports))("shows a frame reported as %s: a pull does not use the number", async (_name, report) => {
+    const { session } = await open(nullEnergy(request => request.type === "updateDrag", report));
     session.grab(0);
-    bad = 1;
-    const target = plus(start, [0.5, 0, 0]);
+    const target = plus(position(session, 0), [0.4, 0, 0]);
     session.aim(target);
     await session.whenQuiet();
-    // Not shown; asked once more on a fresh seed, and that one is.
-    expect(fake.types().slice(1)).toEqual(["beginDrag", "updateDrag", "createSession", "beginDrag", "updateDrag"]);
-    expect(states.filter(state => state.gap?.heldBy === "geometry").map(state => state.drawn[0])).toEqual(
-      expect.arrayContaining([start[0]]));
     expect(position(session, 0)).toEqual(target);
     session.release();
     expect((await session.whenIdle()).putBack).toBeUndefined();
     session.close();
   });
 
-  it.each(["updateDrag", "endDrag"] as const)("is refused in the answer to %s", async type => {
-    const { session } = await open(noEnergy(request => request.type === type));
+  it("keeps no such shape at opening, whatever the report says", async () => {
+    for (const report of Object.values(reports)) {
+      const opening = await openAtomPull({
+        molecule: alanine, coords: alanineShape, checkStereo: check, placeHydrogens, engineStatus: async () => undefined,
+        transport: nullEnergy(() => true, report).transport
+      });
+      expect(opening).toMatchObject({ status: "unavailable", code: "start-failed", reason: expect.stringMatching(/not finite/) });
+    }
+  });
+
+  it("keeps no such settled shape", async () => {
+    const { session } = await open(nullEnergy(request => request.type === "endDrag"));
     const before = whole(session.state);
     session.grab(0);
     session.aim(plus(position(session, 0), [0.5, 0, 0]));
-    await session.whenQuiet();
     session.release();
     const after = await session.whenIdle();
     expect(Array.from(whole(after))).toEqual(Array.from(before));
@@ -795,9 +795,9 @@ describe("an energy that is not a finite number", () => {
     session.close();
   });
 
-  it("is refused at a reseed", async () => {
+  it("keeps no such seed at a reseed", async () => {
     let opened = false;
-    const { session } = await open(noEnergy(request => request.type === "createSession" && opened));
+    const { session } = await open(nullEnergy(request => request.type === "createSession" && opened));
     opened = true;
     session.grab(0);
     session.aim(plus(position(session, 0), [0.5, 0, 0]));
@@ -806,38 +806,6 @@ describe("an energy that is not a finite number", () => {
     const after = await session.whenIdle();
     expect(after).toMatchObject({ phase: "closed", closedReason: expect.stringMatching(/not finite/) });
   });
-
-  it("is taken where the report says it is past the display range", async () => {
-    const { session } = await open(noEnergy(() => true,
-      "UFF energy exceeded the display range during constrained local relaxation."));
-    session.grab(0);
-    const target = plus(position(session, 0), [0.4, 0, 0]);
-    session.aim(target);
-    session.release();
-    const after = await session.whenIdle();
-    expect(after.putBack).toBeUndefined();
-    expect(Array.from(after.drawn.slice(0, 3))).toEqual(target);
-    session.close();
-  });
-});
-
-// A refused step's reason takes the display-range warning's place, and no atom moved in that frame.
-it("goes on after a guarded frame whose energy is past the display range", async () => {
-  const fake = fakeEngineTransport({
-    change: (request, messages) => {
-      const event = messages.find(message => message.eventType === "energyChanged");
-      if (!event || request.type !== "updateDrag") return;
-      event.energy = null;
-      event.forceField = { name: "UFF", status: "guarded", avogadroBacked: true,
-        warning: "Rejected UFF step because bonded atoms collapsed together." };
-    }
-  });
-  const { session } = await open(fake);
-  session.grab(0);
-  session.aim(plus(position(session, 0), [0.4, 0, 0]));
-  session.release();
-  expect((await session.whenIdle()).putBack).toBeUndefined();
-  session.close();
 });
 
 describe("a trace that throws", () => {

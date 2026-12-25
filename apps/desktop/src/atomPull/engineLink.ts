@@ -59,7 +59,7 @@ export interface EngineAnswer {
   /** The last coordinates the request's events carried, by atom id. */
   coords?: Readonly<Record<string, Engine3DCoordinate>>;
   forceField?: Engine3DForceFieldReport;
-  /** The energy event's own number: the engine sends null for one that is not finite. */
+  /** The energy event's own number: the engine sends null for one that is huge or not finite. */
   energy?: number | null;
 }
 
