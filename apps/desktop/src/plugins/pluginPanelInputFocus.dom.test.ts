@@ -193,18 +193,24 @@ describe.each(["macos", "windows"] as const)("persistent panel focus (%s)", (pla
     expect(request.mock.calls.map(([active]) => active)).toEqual([true, false]);
   });
 
-  it("keeps input Enter, Escape and Tab local without returning OS focus", async () => {
+  it("keeps input Enter and Escape local, leaves interior Tab to the browser, and holds the last stop", async () => {
     const { shell, press, request } = mount('<input id="first"><button>Run</button><input id="last">', platform);
     const first = shell.querySelector<HTMLInputElement>("#first")!;
+    const button = shell.querySelector<HTMLButtonElement>("button")!;
     const last = shell.querySelector<HTMLInputElement>("#last")!;
-    const send = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", {
-      key, bubbles: true, cancelable: true
-    }));
+    const send = (target: HTMLElement, key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
     press(first); first.focus();
     await flush();
-    send(first, "Tab");
-    expect(document.activeElement).toBe(last);
-    send(last, "Tab");
+    // jsdom does not move focus on Tab, so each uncanceled event is followed here by the browser's destination.
+    expect(send(first, "Tab").defaultPrevented).toBe(false);
+    button.focus();
+    expect(send(button, "Tab").defaultPrevented).toBe(false);
+    last.focus();
+    expect(send(last, "Tab").defaultPrevented).toBe(true);
     expect(document.activeElement).not.toBe(last);
     first.focus();
     send(first, "Enter");
@@ -649,6 +655,67 @@ it("preserves multiline, IME and local button keys", async () => {
   }
   expect(forward).not.toHaveBeenCalled();
   expect(request.mock.calls.map(([active]) => active)).toEqual([true]);
+});
+
+it("leaves browser traversal to buttons, links, sections and SVG peaks in positive tabindex order", () => {
+  const { shell, key } = mount(`
+    <input id="second" tabindex="2">
+    <button id="ordinary">Ordinary</button>
+    <a id="link" href="#peak">Peak</a>
+    <details><summary id="closed">Closed <a id="summary-link" href="#peak">Summary link</a></summary><button>Hidden closed content</button></details>
+    <details><summary id="outer">Outer</summary><details><summary id="nested">Nested</summary></details></details>
+    <details open><summary id="open">Open</summary><button id="open-content">Open content</button></details>
+    <svg><g id="peak" tabindex="0"></g></svg>
+    <input id="first" tabindex="1">
+  `);
+  const stops = ["first", "second", "ordinary", "link", "closed", "summary-link", "outer", "open", "open-content", "peak"]
+    .map((id) => shell.querySelector<HTMLElement>(`#${id}`)!);
+  for (let index = 0; index < stops.length - 1; index++) {
+    stops[index]!.focus();
+    expect(key(stops[index]!, "Tab").defaultPrevented).toBe(false);
+    stops[index + 1]!.focus();
+  }
+  for (let index = stops.length - 1; index > 1; index--) {
+    stops[index]!.focus();
+    expect(key(stops[index]!, "Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    stops[index - 1]!.focus();
+  }
+  stops[0]!.focus();
+  expect(key(stops[0]!, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(stops[0]);
+});
+
+it("skips disabled, hidden, inert and closed-section contents at a panel end", () => {
+  const { shell, key } = mount(`
+    <input id="only">
+    <button disabled>Disabled</button>
+    <div hidden><button>Hidden</button></div>
+    <div style="display:none"><button>CSS hidden</button></div>
+    <div inert><button>Inert</button></div>
+    <details><button>Closed content</button></details>
+    <area href="#area"><audio controls></audio><video controls></video>
+    <iframe></iframe><embed><object></object>
+    <svg><g tabindex="-1"></g></svg>
+  `);
+  const only = shell.querySelector<HTMLInputElement>("#only")!;
+  only.focus();
+  expect(key(only, "Tab").defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(only);
+  only.focus();
+  expect(key(only, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(only);
+});
+
+it.each(["Unidentified", "ISO_Left_Tab"])("leaves Linux WebKit %s Shift+Tab to the browser", async (keyName) => {
+  const { shell, press, key } = mount('<select><option>One</option></select><button>Copy</button>', "linux");
+  const select = shell.querySelector<HTMLSelectElement>("select")!;
+  press(select); select.focus();
+  await flush();
+  expect(key(select, keyName, { shiftKey: true }).defaultPrevented).toBe(false);
+  expect(key(select, " ").defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(select);
+  expect(key(select, "Enter").defaultPrevented).toBe(false);
+  expect(document.activeElement).not.toBe(select);
 });
 
 it("keeps Tab in a portalled modal while retaining native panel focus at either end", async () => {

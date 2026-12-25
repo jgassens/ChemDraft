@@ -1,7 +1,7 @@
 import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
-import { isUnlabeledPeak, MOST_GROWTH_BESIDE_STRUCTURE, NMR_TEXT_SIZE_PX, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
+import { isUnlabeledPeak, NMR_TEXT_SIZE_PX, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
 import { layoutShiftStrip, type StripLabelRequest } from "./nmrShiftStrip";
 import { NMR_PLOT_HEADROOM, type SpectrumRoom } from "./nmrSpectrumGeometry";
 
@@ -170,8 +170,7 @@ export function highestCurveBetween(xs: readonly number[], totals: readonly numb
 
 /** The height of the drawing: its usual one, or the room it may grow into. */
 function grownHeight(usual: number, room: SpectrumRoom | undefined): number {
-  const beside = Math.min(room?.beside ?? 0, usual * MOST_GROWTH_BESIDE_STRUCTURE);
-  return Math.max(usual, Math.floor(Math.max(beside, room?.screen ?? 0)));
+  return Math.max(usual, Math.floor(Math.max(room?.beside ?? 0, room?.screen ?? 0)));
 }
 
 function signalReach(peak: NmrPlanPeak): { from: number; to: number } {

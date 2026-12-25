@@ -16,7 +16,11 @@ export * from "./layoutBranchReflection";
 export { routeAtomAnnotationLeaders, type AnnotationLeader } from "./annotationLeaders";
 export { BESIDE_GAP, placeAnnotationsBesideAtoms, type BesideAnnotationInput, type BesideAnnotationLabel } from "./besideAnnotationLabels";
 export { orientAnnotationAtoms } from "./annotationOrientation";
-export { annotationHeteroLabels, annotationHeteroLabelElement, annotationLetterInk, type AnnotationHeteroAtom, type AnnotationHeteroLabel, type AnnotationHeteroRun } from "./annotationHeteroLabels";
+export { annotationHeteroLabelElement, annotationLetterInk, type AnnotationHeteroLabel } from "./annotationHeteroLabels";
+export {
+  atomLabelBackgrounds, backgroundInterval, backgroundReach, vertexScale, visibleIntervals,
+  type AtomLabelBackground, type AtomLabelBackgroundScale, type AtomLabelBackgroundSource, type BackgroundLine
+} from "./labelBackgrounds";
 export { DocumentStyleScale, documentStylePointBounds, FigureStyles, type FigureStyle } from "./documentStyle";
 export {
   planTableLayout, planTableObjectSvg, tableCellElementId, tableVisualBoundsForArrangement, type TableLayout
@@ -2256,17 +2260,21 @@ function planMoleculeObjectSvg(
   ]);
 }
 
-function planNativeMoleculeGraphSvg(
+/**
+ * The bonds of a native molecule as drawn: each bond's line segments, ended against its atoms' planned labels (the
+ * labels' layouts and styles, so a bond stops where the letters' ink is), with the ring sides of its double bonds,
+ * the joins of centered double bonds and of bold bonds with their neighbors. The page, its effects and the
+ * declarative figures all draw from these groups. `bondDrawingStyle` gives one bond's style, by default the
+ * molecule's own (`nativeMoleculeBondDrawingStyle`).
+ */
+function planNativeMoleculeBondSegmentGroups(
   object: MoleculeObject,
-  layerIndex: number,
-  gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>,
-  plannedAtomLabels?: readonly AtomLabelPlan[]
-): PageSvgElementFragment {
-  const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
+  resolution: NativeBondOrderResolution,
+  drawingStyle: NativeDrawingStyle,
+  atomLabels: readonly AtomLabelPlan[],
+  bondDrawingStyle: (bond: CoreMoleculeBond) => NativeDrawingStyle = (bond) => nativeMoleculeBondDrawingStyle(object, bond.id, drawingStyle)
+): PageMoleculeBondSegmentGroup[] {
   const atomById = new Map(object.atoms.map((atom) => [atom.id, atom]));
-  const drawingStyle = nativeDrawingStyleFromObjectStyle(object.style);
-  const moleculeStrokeOpacity = nativeMoleculeStrokeOpacity(object);
-  const atomLabels = plannedAtomLabels ?? planMoleculeAtomLabels(object, resolution);
   const labelPlanByAtomId = new Map(atomLabels.map((plan) => [plan.atom.id, plan]));
   // Ring double bonds default their inner line to the ring interior. Computed once per molecule.
   const ringInteriorSides = ringInteriorBondSides(object);
@@ -2278,14 +2286,14 @@ function planNativeMoleculeGraphSvg(
     }
     const fromLabelPlan = labelPlanByAtomId.get(fromAtom.id);
     const toLabelPlan = labelPlanByAtomId.get(toAtom.id);
-    const bondDrawingStyle = nativeMoleculeBondDrawingStyle(object, bond.id, drawingStyle);
+    const bondStyle = bondDrawingStyle(bond);
 
     const segments = bondLineSegments(
       fromAtom,
       toAtom,
       object,
       bond,
-      bondDrawingStyle,
+      bondStyle,
       fromLabelPlan?.label,
       toLabelPlan?.label,
       fromLabelPlan?.drawingStyle,
@@ -2299,11 +2307,25 @@ function planNativeMoleculeGraphSvg(
       key: `${bond.id}-${segmentIndex}`
     }));
 
-    return [{ bond, drawingStyle: bondDrawingStyle, segments }];
+    return [{ bond, drawingStyle: bondStyle, segments }];
   });
-  const labeledAtomIds = new Set(labelPlanByAtomId.keys());
-  joinCenteredDoubleBondSegments(bondSegmentGroups, labeledAtomIds);
+  joinCenteredDoubleBondSegments(bondSegmentGroups, new Set(labelPlanByAtomId.keys()));
   joinBoldBondNeighbors(object, bondSegmentGroups, resolution);
+  return bondSegmentGroups;
+}
+
+function planNativeMoleculeGraphSvg(
+  object: MoleculeObject,
+  layerIndex: number,
+  gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>,
+  plannedAtomLabels?: readonly AtomLabelPlan[]
+): PageSvgElementFragment {
+  const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
+  const drawingStyle = nativeDrawingStyleFromObjectStyle(object.style);
+  const moleculeStrokeOpacity = nativeMoleculeStrokeOpacity(object);
+  const atomLabels = plannedAtomLabels ?? planMoleculeAtomLabels(object, resolution);
+  const bondSegmentGroups = planNativeMoleculeBondSegmentGroups(object, resolution, drawingStyle, atomLabels);
+  const labeledAtomIds = new Set(atomLabels.map((plan) => plan.atom.id));
   const primitive = moleculeDrawingPrimitive(object) === "single-bond"
     ? "single-bond"
     : "connected-carbon-chain";
@@ -3942,6 +3964,130 @@ function nativeBondHoverDecoratorFragments(
   );
 }
 
+/** One straight stroke of a bond's ink, in the drawing's coordinates. */
+export interface NativeBondInkLine {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  strokeWidth: number;
+  linecap: PageSvgAttributeValue;
+  /** Present for a line that may be dashed (or dotted, for an unknown order); a hash bar and a dative shaft have none. */
+  dasharray?: PageSvgAttributeValue;
+  /** A hash bar: its place among the bond's bars, and which visible piece of it this is where a crossing splits it. */
+  hash?: { index: number; piece: number };
+  /** The piece of a plain line or a dative shaft, where a crossing gap splits it. */
+  piece?: number;
+}
+
+/** One closed shape of a bond's ink, filled. */
+export interface NativeBondInkPolygon {
+  points: string;
+  role: "bold" | "wedge" | "hash-terminal" | "dative-arrowhead";
+  /** Its place among the polygons of its role (the hash terminal's own index among the bars). */
+  index: number;
+}
+
+/** One stroked path of a bond's ink (a wavy bond). */
+export interface NativeBondInkPath {
+  d: string;
+  strokeWidth: number;
+  linecap: PageSvgAttributeValue;
+}
+
+/**
+ * The ink of one bond segment as plain geometry: what the page and every export draw, before it becomes elements,
+ * and what the declarative figures draw directly. `form` says how the segment is drawn; its lines, polygons and
+ * paths are in the order the elements are written.
+ */
+export interface NativeBondInk {
+  form: "dative-arrow" | "bold" | "wavy" | "wedge" | "hashed" | "line";
+  lines: NativeBondInkLine[];
+  polygons: NativeBondInkPolygon[];
+  paths: NativeBondInkPath[];
+}
+
+/** The ink of one bond segment: lines with widths, polygons and paths, for every bond look. */
+function nativeBondSegmentInk(
+  object: MoleculeObject,
+  segment: PageMoleculeBondSegment,
+  drawingStyle: NativeDrawingStyle,
+  crossingGaps: readonly BondCrossingGap[],
+  resolution: NativeBondOrderResolution
+): NativeBondInk {
+  const bondStyle = nativeBondDisplayStyle(segment.bond);
+  const arrow = nativeBondDrawsDativeArrow(segment.bond);
+  const arrowPlan = arrow && segment.segment === "primary"
+    ? nativeDativeArrowPlan(segment, nativeBondStrokeWidth(segment.bond, drawingStyle)) : undefined;
+  if (arrowPlan) {
+    return {
+      form: "dative-arrow",
+      lines: splitSegmentByCrossingGaps(arrowPlan.shaft, crossingGaps).map((visibleSegment, index) => ({
+        x1: visibleSegment.x1, y1: visibleSegment.y1, x2: visibleSegment.x2, y2: visibleSegment.y2,
+        strokeWidth: nativeBondStrokeWidth(segment.bond, drawingStyle), linecap: drawingStyle.bondLineCap, piece: index
+      })),
+      polygons: [{ points: layoutPointsAttribute(arrowPlan.head), role: "dative-arrowhead", index: 0 }],
+      paths: []
+    };
+  }
+
+  if (segment.bond.order !== "unknown" && bondStyle === "bold" && segment.segment === "primary") {
+    return {
+      form: "bold", lines: [], paths: [],
+      polygons: nativeBoldBondPolygons(object, segment, drawingStyle, crossingGaps, resolution)
+        .map((points, index) => ({ points, role: "bold" as const, index }))
+    };
+  }
+
+  if (segment.bond.order !== "unknown" && bondStyle === "wavy") {
+    return {
+      form: "wavy", lines: [], polygons: [],
+      paths: nativeWavyBondPaths(segment, drawingStyle, crossingGaps).map((d) => ({
+        d, strokeWidth: nativeBondStrokeWidth(segment.bond, drawingStyle), linecap: drawingStyle.bondLineCap
+      }))
+    };
+  }
+
+  if (segment.bond.order !== "unknown" && bondStyle === "wedge" && segment.segment === "primary") {
+    const segmentLength = Math.hypot(segment.x2 - segment.x1, segment.y2 - segment.y1);
+    return {
+      form: "wedge", lines: [], paths: [],
+      polygons: splitSegmentByCrossingGaps(segment, crossingGaps).map((visibleSegment, index) => ({
+        points: nativeWedgePolygonPoints(visibleSegment, drawingStyle, object, segment.bond, segmentLength, resolution),
+        role: "wedge" as const, index
+      }))
+    };
+  }
+
+  if (segment.bond.order !== "unknown" && bondStyle === "hashed" && segment.segment === "primary") {
+    const hashedWedge = nativeHashedWedgePlan(segment, drawingStyle, object, segment.bond, crossingGaps, resolution);
+    return {
+      form: "hashed", paths: [],
+      lines: hashedWedge.hashes.flatMap((hash, index) =>
+        splitSegmentByCrossingGaps(hash, crossingGaps).map((visibleHash, piece) => ({
+          x1: visibleHash.x1, y1: visibleHash.y1, x2: visibleHash.x2, y2: visibleHash.y2,
+          strokeWidth: hashedWedge.strokeWidth, linecap: "butt", hash: { index, piece }
+        }))
+      ),
+      polygons: hashedWedge.terminalJoin
+        ? [{ points: hashedWedge.terminalJoin.points, role: "hash-terminal", index: hashedWedge.terminalJoin.index }]
+        : []
+    };
+  }
+
+  return {
+    form: "line", polygons: [], paths: [],
+    lines: splitSegmentByCrossingGaps(segment, crossingGaps).map((visibleSegment, index) => {
+      const pattern = nativeBondStrokePattern(segment.bond, drawingStyle, segment, visibleSegment);
+      return {
+        x1: visibleSegment.x1, y1: visibleSegment.y1, x2: visibleSegment.x2, y2: visibleSegment.y2,
+        strokeWidth: nativeBondSegmentStrokeWidth(segment, drawingStyle),
+        linecap: pattern["stroke-linecap"], dasharray: pattern["stroke-dasharray"], piece: index
+      };
+    })
+  };
+}
+
 function nativeBondSegmentFragments(
   object: MoleculeObject,
   segment: PageMoleculeBondSegment,
@@ -3950,7 +4096,6 @@ function nativeBondSegmentFragments(
   crossingGaps: readonly BondCrossingGap[],
   resolution: NativeBondOrderResolution
 ): PageSvgElementFragment[] {
-  const bondStyle = nativeBondDisplayStyle(segment.bond);
   const storedStyle = segment.bond.display?.bondStyle;
   const arrow = nativeBondDrawsDativeArrow(segment.bond);
   const className = [
@@ -3970,115 +4115,104 @@ function nativeBondSegmentFragments(
     "data-double-bond-side": segment.doubleBondSide
   };
   const stroke = nativeMoleculeBondColor(object, segment.bond, drawingStyle);
+  const strokeOpacity = moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity;
+  const ink = nativeBondSegmentInk(object, segment, drawingStyle, crossingGaps, resolution);
 
-  const arrowPlan = arrow && segment.segment === "primary"
-    ? nativeDativeArrowPlan(segment, nativeBondStrokeWidth(segment.bond, drawingStyle)) : undefined;
-  if (arrowPlan) {
-    return [
-      ...splitSegmentByCrossingGaps(arrowPlan.shaft, crossingGaps).map((visibleSegment, index) =>
-        elementFragment("line", `bond-${object.id}-${segment.key}-${index}`, {
-          ...commonAttrs,
-          x1: visibleSegment.x1,
-          y1: visibleSegment.y1,
-          x2: visibleSegment.x2,
-          y2: visibleSegment.y2,
-          stroke,
-          "stroke-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
-          "stroke-width": nativeBondStrokeWidth(segment.bond, drawingStyle),
-          "stroke-linecap": drawingStyle.bondLineCap
-        })),
-      elementFragment("polygon", `bond-${object.id}-${segment.key}-arrowhead`, {
-        ...commonAttrs,
-        class: `${className} native-bond-dative-arrowhead`,
-        points: layoutPointsAttribute(arrowPlan.head),
-        fill: stroke,
-        "fill-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
-        stroke: "none"
-      })
-    ];
-  }
-
-  if (segment.bond.order !== "unknown" && bondStyle === "bold" && segment.segment === "primary") {
-    return nativeBoldBondPolygons(object, segment, drawingStyle, crossingGaps, resolution).map((points, index) =>
-      elementFragment("polygon", `bond-${object.id}-${segment.key}-${index}`, {
-        ...commonAttrs, points, fill: stroke, stroke: "none",
-        "fill-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity
-      }));
-  }
-
-  if (segment.bond.order !== "unknown" && bondStyle === "wavy") {
-    return nativeWavyBondPaths(segment, drawingStyle, crossingGaps).map((d, index) =>
-      elementFragment("path", `bond-${object.id}-${segment.key}-${index}`, {
-        ...commonAttrs, d, fill: "none", stroke,
-        "stroke-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
-        "stroke-width": nativeBondStrokeWidth(segment.bond, drawingStyle),
-        "stroke-linecap": drawingStyle.bondLineCap
-      })
-    );
-  }
-
-  if (segment.bond.order !== "unknown" && bondStyle === "wedge" && segment.segment === "primary") {
-    const segmentLength = Math.hypot(segment.x2 - segment.x1, segment.y2 - segment.y1);
-    return splitSegmentByCrossingGaps(segment, crossingGaps).map((visibleSegment, index) =>
-      elementFragment("polygon", `bond-${object.id}-${segment.key}-${index}`, {
-        ...commonAttrs,
-        points: nativeWedgePolygonPoints(visibleSegment, drawingStyle, object, segment.bond, segmentLength, resolution),
-        fill: stroke,
-        "fill-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
-        stroke: "none"
-      })
-    );
-  }
-
-  if (segment.bond.order !== "unknown" && bondStyle === "hashed" && segment.segment === "primary") {
-    const hashedWedge = nativeHashedWedgePlan(segment, drawingStyle, object, segment.bond, crossingGaps, resolution);
-    return [
-      elementFragment("g", `bond-${object.id}-${segment.key}`, commonAttrs, [
-        ...hashedWedge.hashes.flatMap((hash, index) =>
-          splitSegmentByCrossingGaps(hash, crossingGaps).map((visibleHash, visibleIndex) =>
-          elementFragment("line", `bond-hash-${object.id}-${segment.key}-${index}-${visibleIndex}`, {
-            class: "native-bond-hash",
-            "data-bond-hash-index": index,
-            x1: visibleHash.x1,
-            y1: visibleHash.y1,
-            x2: visibleHash.x2,
-            y2: visibleHash.y2,
+  switch (ink.form) {
+    case "dative-arrow":
+      return [
+        ...ink.lines.map((line, index) =>
+          elementFragment("line", `bond-${object.id}-${segment.key}-${index}`, {
+            ...commonAttrs,
+            x1: line.x1,
+            y1: line.y1,
+            x2: line.x2,
+            y2: line.y2,
             stroke,
-            "stroke-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
-            "stroke-width": hashedWedge.strokeWidth,
-            "stroke-linecap": "butt"
-          })
-        )
-        ),
-        ...(hashedWedge.terminalJoin
-          ? [
-              elementFragment("polygon", `bond-hash-${object.id}-${segment.key}-terminal`, {
-                class: "native-bond-hash",
-                "data-bond-hash-index": hashedWedge.terminalJoin.index,
-                points: hashedWedge.terminalJoin.points,
-                fill: stroke,
-                "fill-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
-                stroke: "none"
-              })
-            ]
-          : [])
-      ])
-    ];
+            "stroke-opacity": strokeOpacity,
+            "stroke-width": line.strokeWidth,
+            "stroke-linecap": line.linecap
+          })),
+        ...ink.polygons.map((polygon) =>
+          elementFragment("polygon", `bond-${object.id}-${segment.key}-arrowhead`, {
+            ...commonAttrs,
+            class: `${className} native-bond-dative-arrowhead`,
+            points: polygon.points,
+            fill: stroke,
+            "fill-opacity": strokeOpacity,
+            stroke: "none"
+          }))
+      ];
+    case "bold":
+      return ink.polygons.map((polygon) =>
+        elementFragment("polygon", `bond-${object.id}-${segment.key}-${polygon.index}`, {
+          ...commonAttrs, points: polygon.points, fill: stroke, stroke: "none",
+          "fill-opacity": strokeOpacity
+        }));
+    case "wavy":
+      return ink.paths.map((path, index) =>
+        elementFragment("path", `bond-${object.id}-${segment.key}-${index}`, {
+          ...commonAttrs, d: path.d, fill: "none", stroke,
+          "stroke-opacity": strokeOpacity,
+          "stroke-width": path.strokeWidth,
+          "stroke-linecap": path.linecap
+        })
+      );
+    case "wedge":
+      return ink.polygons.map((polygon) =>
+        elementFragment("polygon", `bond-${object.id}-${segment.key}-${polygon.index}`, {
+          ...commonAttrs,
+          points: polygon.points,
+          fill: stroke,
+          "fill-opacity": strokeOpacity,
+          stroke: "none"
+        })
+      );
+    case "hashed":
+      return [
+        elementFragment("g", `bond-${object.id}-${segment.key}`, commonAttrs, [
+          ...ink.lines.map((hash) =>
+            elementFragment("line", `bond-hash-${object.id}-${segment.key}-${hash.hash!.index}-${hash.hash!.piece}`, {
+              class: "native-bond-hash",
+              "data-bond-hash-index": hash.hash!.index,
+              x1: hash.x1,
+              y1: hash.y1,
+              x2: hash.x2,
+              y2: hash.y2,
+              stroke,
+              "stroke-opacity": strokeOpacity,
+              "stroke-width": hash.strokeWidth,
+              "stroke-linecap": hash.linecap
+            })
+          ),
+          ...ink.polygons.map((polygon) =>
+            elementFragment("polygon", `bond-hash-${object.id}-${segment.key}-terminal`, {
+              class: "native-bond-hash",
+              "data-bond-hash-index": polygon.index,
+              points: polygon.points,
+              fill: stroke,
+              "fill-opacity": strokeOpacity,
+              stroke: "none"
+            })
+          )
+        ])
+      ];
+    case "line":
+      return ink.lines.map((line) =>
+        elementFragment("line", `bond-${object.id}-${segment.key}-${line.piece}`, {
+          ...commonAttrs,
+          x1: line.x1,
+          y1: line.y1,
+          x2: line.x2,
+          y2: line.y2,
+          stroke,
+          "stroke-opacity": strokeOpacity,
+          "stroke-width": line.strokeWidth,
+          "stroke-linecap": line.linecap,
+          "stroke-dasharray": line.dasharray
+        })
+      );
   }
-
-  return splitSegmentByCrossingGaps(segment, crossingGaps).map((visibleSegment, index) =>
-    elementFragment("line", `bond-${object.id}-${segment.key}-${index}`, {
-      ...commonAttrs,
-      x1: visibleSegment.x1,
-      y1: visibleSegment.y1,
-      x2: visibleSegment.x2,
-      y2: visibleSegment.y2,
-      stroke,
-      "stroke-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
-      "stroke-width": nativeBondSegmentStrokeWidth(segment, drawingStyle),
-      ...nativeBondStrokePattern(segment.bond, drawingStyle, segment, visibleSegment)
-    })
-  );
 }
 
 function moleculeStructureIndicatorFragments(
@@ -9166,6 +9300,144 @@ export function bondLineSegments(
   }), bond.stereo === "either", (edge) => lines(edge)[1]);
 }
 
+/** One run of a figure atom's label: its text, script and anchor, offset from the atom's position, at the size it is drawn. */
+export interface NativeFigureLabelRun {
+  text: string;
+  script: AtomLabelScript;
+  x: number;
+  y: number;
+  textAnchor: "middle" | "start" | "end";
+  fontSize: number;
+}
+
+/** An atom's label of a declarative figure, as the page would plan it at the figure's size. Offsets are from the atom's position. */
+export interface NativeFigureAtomLabel {
+  atomId: string;
+  /** The label on one line, as ChemDraft writes it: "OH", "HO", "H2N", "13C", "CF3". */
+  label: string;
+  /** Where the label is anchored. */
+  anchor: LayoutPoint;
+  runs: NativeFigureLabelRun[];
+  /** The label's padded box, which `bondLineSegments` clips against. */
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+/** One bond of a declarative figure: the ink of each of its segments, and the outline that labels keep clear of. */
+export interface NativeFigureBond {
+  bondId: string;
+  inks: NativeBondInk[];
+  /** The ink's own edges and centerlines, plus a hashed bond's whole tapered outline (the spaces between its bars). */
+  outline: { x1: number; y1: number; x2: number; y2: number }[];
+}
+
+export interface NativeFigureRadicalDot {
+  atomId: string;
+  x: number;
+  y: number;
+  r: number;
+}
+
+export interface NativeFigureMoleculePlan {
+  /** By atom id; an atom that draws no label (a bare carbon) has none. */
+  labels: Map<string, NativeFigureAtomLabel>;
+  /** By bond id. */
+  bonds: Map<string, NativeFigureBond>;
+  /** Separately placed like the page's electron marks, so dots do not change label trimming. */
+  radicalDots: NativeFigureRadicalDot[];
+}
+
+export function nativeFigureDrawingStyle(bondLengthPx: number, atomLabelFontSizePx: number): NativeDrawingStyle {
+  return {
+    ...DefaultNativeDrawingStyle,
+    // Figure bonds are long beside their small letters, so a width derived from bond length makes a hash bar as tall as a letter.
+    stylePresetId: DocumentStylePreset.id,
+    bondLengthPx,
+    bondStrokeWidthPx: 1.6,
+    bondBoldWidthPx: atomLabelFontSizePx * 5.28 / 15,
+    multipleBondGapPx: bondLengthPx / 15,
+    doubleBondInsetPx: bondLengthPx / 15,
+    atomLabelFontSizePx
+  };
+}
+
+/**
+ * A small declarative figure (the NMR Prediction window's structure) planned as the page plans a molecule: each
+ * atom's label as `planMoleculeAtomLabels` lays it out at the figure's size and style, each bond's segments ended
+ * against those labels' layouts and styles (`planNativeMoleculeBondSegmentGroups`), and each segment's ink
+ * (`nativeBondSegmentInk`). The figure draws these runs and this ink, and keeps no geometry rule of its own, so
+ * the letters painted are the letters the bonds were ended against. `object` carries the figure's atoms at the
+ * positions it draws them; a figure states the hydrogens it is certain of (`hydrogenCount`) and marks every other
+ * letter literal (`labelLiteral`), so none is drawn that was not stated. A crossed bond's line spacing is a
+ * percent of its own length, a style input only. Radical dots use the page's separate placement beside the labels,
+ * leaving the label runs and bond ends unchanged.
+ */
+export function planNativeFigureMolecule(object: MoleculeObject, drawingStyle: NativeDrawingStyle): NativeFigureMoleculePlan {
+  const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
+  const atomById = new Map(object.atoms.map((atom) => [atom.id, atom]));
+  const atomLabels = planMoleculeAtomLabels(object, resolution, undefined, drawingStyle);
+  const groups = planNativeMoleculeBondSegmentGroups(object, resolution, drawingStyle, atomLabels, (bond) => {
+    const from = atomById.get(bond.fromAtomId);
+    const to = atomById.get(bond.toAtomId);
+    return nativeMoleculeBondDrawingStyle(object, bond.id, bond.stereo === "either" && from && to
+      ? { ...drawingStyle, bondLengthPx: distance(from, to), bondSpacingMode: "percent" }
+      : drawingStyle);
+  });
+  const labels = new Map<string, NativeFigureAtomLabel>(atomLabels.map((plan) => [plan.atom.id, {
+    atomId: plan.atom.id,
+    label: plan.label,
+    anchor: { x: plan.anchorOffset.x, y: plan.anchorOffset.y },
+    runs: plan.layout.runs.map((run): NativeFigureLabelRun => ({
+      text: run.text, script: run.script, textAnchor: run.textAnchor,
+      x: plan.anchorOffset.x + run.x, y: plan.anchorOffset.y + run.y,
+      fontSize: atomLabelRunFontSize(run, plan.drawingStyle) ?? plan.drawingStyle.atomLabelFontSizePx
+    })),
+    bounds: {
+      x: plan.anchorOffset.x + plan.layout.bounds.x, y: plan.anchorOffset.y + plan.layout.bounds.y,
+      width: plan.layout.bounds.width, height: plan.layout.bounds.height
+    }
+  }]));
+  const bonds = new Map<string, NativeFigureBond>();
+  for (const { bond, drawingStyle: bondStyle, segments } of groups) {
+    const outline: NativeFigureBond["outline"] = [];
+    const inks = segments.map((segment) => {
+      const ink = nativeBondSegmentInk(object, segment, bondStyle, [], resolution);
+      for (const polygon of ink.polygons) outline.push(...closedPointsEdges(polygon.points));
+      for (const path of ink.paths) {
+        const points = svgPathSamplePoints(path.d);
+        for (let index = 1; index < points.length; index += 1) {
+          outline.push({ x1: points[index - 1]!.x, y1: points[index - 1]!.y, x2: points[index]!.x, y2: points[index]!.y });
+        }
+      }
+      for (const line of ink.lines) outline.push({ x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2 });
+      // Labels keep out of the whole tapered outline of a hashed bond, including the spaces between its bars.
+      if (ink.form === "hashed") {
+        const length = Math.hypot(segment.x2 - segment.x1, segment.y2 - segment.y1);
+        outline.push(...closedPointsEdges(nativeWedgePolygonPoints(segment, bondStyle, object, bond, length, resolution)));
+      }
+      return ink;
+    });
+    bonds.set(bond.id, { bondId: bond.id, inks, outline });
+  }
+  const placements = planNativeRadicalDots({ ...object, style: { ...object.style, ...drawingStyle } }, [], "unbounded", { besideLabels: true });
+  const radicalDots = placements.flatMap((placement) => electronMarkDrawnInk({
+    id: `${object.id}_${placement.atomId}_radical_${placement.ordinal}`, type: "electron-mark", markKind: "radical-dot",
+    x: placement.x, y: placement.y, width: placement.width, height: placement.height, rotation: 0, style: {},
+    anchor: { kind: "atom", objectId: object.id, atomId: placement.atomId }
+  }).map((dot) => ({ atomId: placement.atomId, ...dot })));
+  return { labels, bonds, radicalDots };
+}
+
+/** The edges of a closed polygon given as an SVG points attribute. */
+function closedPointsEdges(points: string): { x1: number; y1: number; x2: number; y2: number }[] {
+  const vertices = points.trim().split(/\s+/).flatMap((pair) => {
+    const [x, y] = pair.split(",").map(Number);
+    return x !== undefined && y !== undefined && Number.isFinite(x) && Number.isFinite(y) ? [{ x, y }] : [];
+  });
+  return vertices.map((a, index) => {
+    const b = vertices[(index + 1) % vertices.length]!;
+    return { x1: a.x, y1: a.y, x2: b.x, y2: b.y };
+  });
+}
 /**
  * Where the shared plane `clearance` leaves a double or triple bond short of its floor, each of its `drawn` lines'
  * ends (#655 b r19, r20), as clearances from each atom along the bond. First each line's own (`own(index)`: clear of
@@ -16544,17 +16816,11 @@ function nativeHashedWedgePlan(
   );
   // Collision handling omits the terminal bar at the shared broad endpoint. Start with at least
   // three bars in that case so even a short wedge retains the two marks needed to read as hashed.
-  const minimumHashCount = wideEndCollides ? 3 : 2;
+  const leastBarCount = wideEndCollides ? 3 : 2;
   const minimumWhiteGap = Math.max(1, strokeWidth);
-  const maximumReadableHashCount = Math.max(
-    minimumHashCount,
-    Math.floor(
-      geometry.length /
-        (strokeWidth + minimumWhiteGap)
-    )
-  );
+  const maximumReadableHashCount = Math.floor(geometry.length / (strokeWidth + minimumWhiteGap));
   const hashCount = Math.max(
-    minimumHashCount,
+    leastBarCount,
     // White space is part of a hashed wedge's meaning. Count bars from the visible ink length and
     // keep each white interval at least one stroke wide, so antialiasing cannot fuse a short bond
     // into a solid wedge at fit-to-page zoom. The independent profileLength below still preserves

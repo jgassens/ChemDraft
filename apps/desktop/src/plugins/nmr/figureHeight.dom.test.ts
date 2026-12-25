@@ -27,7 +27,7 @@ const small = () => report("CC(O)CC", [23.27, 68.85, 32, 9.73]);
 const PARTS = { ".nmr-top": 70, ".nmr-under": 52, ".nmr-key": 40 };
 
 describe("the spectrum beside its structure", () => {
-  it("grows with a taller structure, at most to one and a half times its usual height, and stays through hovering", () => {
+  it("grows to the height of the structure beside it and stays through hovering", () => {
     page.width = 700;
     // Without heights to measure nothing is known to be taller.
     page.heights = { ".nmr-under": 10000 };
@@ -37,7 +37,7 @@ describe("the spectrum beside its structure", () => {
     page.resized();
     const side = structureHeight() + 6 + 40;
     expect(side - 52).toBeGreaterThan(usual);
-    expect(spectrumHeight()).toBe(Math.floor(Math.min(side - 52, usual * 1.5)));
+    expect(spectrumHeight()).toBe(side - 52);
     // Nothing the spectrum does to its own height changes anything again.
     const before = page.find(".nmr-figure")!.outerHTML;
     page.resized();
@@ -46,8 +46,15 @@ describe("the spectrum beside its structure", () => {
     for (const selector of ['g.lf-atom[data-atom-index="3"]', 'g.lf-peak[data-peak-id="c3"]']) {
       act(() => { page.find(selector)!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
       expect(page.find(".is-active")).not.toBeNull();
-      expect(spectrumHeight()).toBe(Math.floor(Math.min(side - 52, usual * 1.5)));
+      expect(spectrumHeight()).toBe(side - 52);
     }
+    const wideHeight = spectrumHeight();
+    page.width = 380;
+    page.resized();
+    expect(spectrumHeight()).toBeLessThan(wideHeight);
+    page.width = 700;
+    page.resized();
+    expect(spectrumHeight()).toBe(wideHeight);
   });
 
   it("keeps its usual height beside a small structure, and in the narrow layout", () => {
@@ -61,7 +68,7 @@ describe("the spectrum beside its structure", () => {
       page.heights = PARTS;
       page.resized();
       if (width === 380) expect(spectrumHeight()).toBe(usual);
-      else expect(spectrumHeight()).toBe(Math.max(usual, Math.min(Math.floor(usual * 1.5), structureHeight() + 46 - 52)));
+      else expect(spectrumHeight()).toBe(Math.max(usual, structureHeight() + 46 - 52));
     }
   });
 
@@ -102,6 +109,15 @@ describe("Full size", () => {
     expect(70 + spectrumHeight() + 52).toBe(screen + 100);
   });
 
+  it("keeps the buttons on screen beside a tall structure instead of growing to its height", () => {
+    page.show(tallReport());
+    Object.assign(page, { width: 1333, screen: 700, heights: PARTS });
+    page.press("Full size");
+    expect(page.find(".nmr-figure")!.getAttribute("data-wide")).toBe("true");
+    expect(70 + spectrumHeight() + 52).toBe(700);
+    expect(page.find(".nmr-under")!.getBoundingClientRect().bottom).toBeLessThanOrEqual(700);
+  });
+
   it("leaves the structure its room below the spectrum where the screen is narrow", () => {
     page.show(small());
     Object.assign(page, { width: 420, screen: 1100, heights: PARTS });
@@ -133,6 +149,7 @@ it("the room for the spectrum follows from the parts around it alone", () => {
   expect(spectrumRoom(parts, true, undefined)).toBeUndefined();
   expect(spectrumRoom(parts, true, 300)).toEqual({ beside: 294 });
   expect(spectrumRoom({ ...parts, screen: 900 }, true, 300)).toEqual({ beside: 294, screen: 778 });
+  expect(spectrumRoom({ ...parts, screen: 900 }, true, 300, false)).toEqual({ screen: 778 });
   expect(spectrumRoom({ ...parts, screen: 900 }, false, 300)).toEqual({ screen: 432 });
   // The room beside the page's own padding of the structure's box is what App.css gives it.
   expect(cssRules(".nmr-structure-box")[0]).toContain("padding: var(--cd-space-3)");

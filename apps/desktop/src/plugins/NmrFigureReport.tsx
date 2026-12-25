@@ -1,4 +1,4 @@
-import { useId, useMemo, type ReactElement, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import type { PluginPanelSection } from "@chemdraft/plugin-api";
 
 import { LinkedFigureView } from "./LinkedFigureView";
@@ -8,6 +8,7 @@ import type { HydrogenCounts } from "./nmrDocumentHydrogens";
 import type { NmrBlock, NmrFold, NmrReportPlan } from "./nmrReportPlan";
 import { atomNamesOf } from "./nmrShiftRows";
 import type { SpectrumComparisonMode } from "./spectrumExport";
+import type { DocumentBondStyle, NmrFigureHover } from "./types";
 
 /**
  * A figure report of the NMR prediction plugin in the NMR Prediction window's look: one white box per
@@ -20,7 +21,7 @@ import type { SpectrumComparisonMode } from "./spectrumExport";
  * one replaces the other. Undefined where there is no plan.
  */
 export function useNmrReportBoxes({
-  plan, openKeys, onToggle, nucleusSwitch, hydrogens, comparisonChoice, onComparisonChange, renderSection
+  plan, openKeys, onToggle, nucleusSwitch, hydrogens, bondStyles, comparisonChoice, onComparisonChange, renderSection
 }: {
   plan: NmrReportPlan | undefined;
   openKeys: ReadonlySet<string>;
@@ -29,14 +30,23 @@ export function useNmrReportBoxes({
   nucleusSwitch: NucleusSwitchProps | undefined;
   /** The hydrogens the document's own molecule has on the atoms of the one figure ([atom index, count]). */
   hydrogens: HydrogenCounts | undefined;
+  /** Display stereo proven against the molecule this report was predicted from. */
+  bondStyles: readonly DocumentBondStyle[] | undefined;
   comparisonChoice: SpectrumComparisonMode | undefined;
   onComparisonChange: (mode: SpectrumComparisonMode) => void;
   /** Draws a section of the plugin's report as the page always has; `hideTitle` where a heading of ours is above it. */
   renderSection: (section: PluginPanelSection, hideTitle: boolean) => ReactNode;
 }): ReactElement[] | undefined {
   const sole = plan?.figures.length === 1;
+  const [figureHover, setFigureHover] = useState<NmrFigureHover>({ figureKey: null, peakId: null, atomIndex: null });
+  const [hoverPlan, setHoverPlan] = useState(plan);
+  if (hoverPlan !== plan) {
+    setHoverPlan(plan);
+    setFigureHover({ figureKey: null, peakId: null, atomIndex: null });
+  }
+  const figures = useMemo(() => (plan?.figures ?? []).map(({ key, section }) => ({ key, ...section })), [plan]);
   // What the atoms of the shifts table are called, in the figure of each row's nucleus.
-  const names = useMemo(() => atomNamesOf((plan?.figures ?? []).map(({ section }) => section)), [plan]);
+  const names = useMemo(() => atomNamesOf(figures), [figures]);
   // By value: every message of the document window brings an equal list anew, which must not lay the structure out again.
   const hydrogenKey = sole && hydrogens ? JSON.stringify(hydrogens) : undefined;
   const hydrogenCounts = useMemo(() => (hydrogenKey === undefined ? undefined : new Map(JSON.parse(hydrogenKey) as [number, number][])), [hydrogenKey]);
@@ -46,6 +56,7 @@ export function useNmrReportBoxes({
     if (block.kind === "shifts") {
       return (
         <NmrShiftsTable key={index} section={block.section} names={names} fallbackNucleus={fallbackNucleus}
+          figures={figures} hover={figureHover} onHover={setFigureHover}
           renderTable={(table) => renderSection(table, false)} />
       );
     }
@@ -60,17 +71,19 @@ export function useNmrReportBoxes({
     );
   };
   return [
-    ...plan.figures.map(({ key, section, omitted, titleSaysMore, ranges }) => (
+    ...plan.figures.map(({ key, section, omitted, titleSaysMore, titleNote, ranges }) => (
       <section key={key} className="nmr-box nmr-figure-box">
         <LinkedFigureView
           spectrum={section.spectrum} structure={section.structure}
           look={{
             ...(sole && nucleusSwitch !== undefined ? { nucleusSwitch } : {}), ...(section.title ? { title: section.title } : {}),
-            titleSaysMore, ranges, shiftsNameMethods: plan.shiftsNameMethods
+            titleSaysMore, ...(titleNote ? { titleNote } : {}), ranges, shiftsNameMethods: plan.shiftsNameMethods
           }}
           {...(comparisonChoice !== undefined ? { defaultComparisonMode: comparisonChoice } : {})}
           onComparisonChange={onComparisonChange}
           {...(hydrogenCounts ? { hydrogenCounts } : {})}
+          {...(bondStyles ? { bondStyles } : {})}
+          figureKey={key} figureHover={figureHover} onFigureHover={setFigureHover}
         />
         {omitted ? <p className="nmr-figure-note">{omitted}</p> : null}
       </section>
