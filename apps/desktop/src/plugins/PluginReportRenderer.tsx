@@ -3,6 +3,7 @@ import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-ap
 import { LinkedFigureView } from "./LinkedFigureView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { writeClipboardText } from "../clipboard";
+import type { CanvasOverlayPrompt } from "./pluginCanvasOverlayControls";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
@@ -220,6 +221,35 @@ export type PromptComposerOptions = {
   conversationEmptiedKey?: unknown;
 };
 
+/** The overlay's second list: a pick is shown while its own command runs, and otherwise the plugin's value. */
+function useSecondSelect(section: PromptSection, onAction: PluginPanelActionHandler | undefined,
+  setMessage: (message: string | undefined) => void) {
+  // Only an overlay's prompt can have one; its value never travels with Send.
+  const select = (section as CanvasOverlayPrompt).secondSelect;
+  const [pick, setPick] = useState<{ id: string; value: string }>();
+  const latestPick = useRef<typeof pick>(undefined);
+  // Never on a list with another id, or on one that does not offer it.
+  const picked = pick && pick.id === select?.id && select.options.some(option => option.value === pick.value)
+    ? pick.value : undefined;
+  const change = (value: string) => {
+    if (!onAction || !select) return;
+    const mine = { id: select.id, value };
+    latestPick.current = mine;
+    setPick(mine);
+    setMessage(undefined);
+    // A "button" request is answered when its command ends; a "select" one as soon as it is accepted.
+    void onAction({ sectionId: section.id, control: "button", controlId: select.id, selected: value })
+      .then(result => result.ok ? undefined : result.message, () => "The action could not be completed.")
+      .then(failure => {
+        // An earlier pick that ends later leaves the newer one in place.
+        if (latestPick.current !== mine) return;
+        setPick(undefined);
+        if (failure !== undefined) setMessage(failure);
+      });
+  };
+  return { value: picked ?? select?.value, change };
+}
+
 /** Draft, submission and select state shared by the panel prompt and the overlay composer. */
 export function usePromptComposer(section: PromptSection, { onAction, includeSelected = false, busyMessage, disabledMessage,
   messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason,
@@ -254,6 +284,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   }, [draftRestore, pending, onConsumeDraftRestore]);
   const [selected, setSelected] = useState(section.select?.value);
   useEffect(() => setSelected(section.select?.value), [section.select?.value]);
+  const second = useSecondSelect(section, onAction, setMessage);
   const busy = section.disabled || pending || requestPending;
   const overLimit = draft.length > section.maxLength;
   const lengthMessage = overLimit
@@ -328,6 +359,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
      */
     clean: draft.length === 0 && !edited && !pending && !requestPending,
     selectValue: includeSelected ? chosen : select?.value, changeSelect,
+    secondSelectValue: second.value, changeSecondSelect: second.change,
     /** The visible inline message: the length limit first, then a refusal. */
     alert: lengthMessage ?? refusal,
     showCounter: draft.length > section.maxLength * 0.9,

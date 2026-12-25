@@ -827,6 +827,40 @@ fn run_templates_first_turn_and_resume() {
     }
 }
 #[test]
+fn every_effort_level_reaches_both_programs_and_no_other_is_read() {
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        let effort: Effort = serde_json::from_value(level.into()).unwrap();
+        for resume in [None, Some("session-123")] {
+            let mut input = inputs(resume);
+            input.effort = Some(effort);
+            let claude = render_run(&ToolId::Claude.spec(), input).unwrap();
+            assert!(claude
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--effort", level]));
+
+            let mut input = inputs(resume);
+            input.effort = Some(effort);
+            let codex = render_run(&ToolId::Codex.spec(), input).unwrap();
+            let setting = format!("model_reasoning_effort=\"{level}\"");
+            assert!(codex
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == setting));
+            assert_eq!(codex.args.last().unwrap(), "-");
+        }
+    }
+    let mut value = serde_json::to_value(request(ToolId::Codex, "conversation_1")).unwrap();
+    for level in ["xhigh", "max"] {
+        value["effort"] = level.into();
+        assert!(serde_json::from_value::<ExternalToolRunRequest>(value.clone()).is_ok());
+    }
+    for unknown in ["ultra", "XHigh", "minimal", ""] {
+        value["effort"] = unknown.into();
+        assert!(serde_json::from_value::<ExternalToolRunRequest>(value.clone()).is_err());
+    }
+}
+#[test]
 fn codex_feature_policy_has_no_duplicates_or_overlap() {
     let mut classified = std::collections::HashSet::new();
     for feature in CODEX_FEATURES_KEEP.iter().chain(CODEX_FEATURES_DISABLE) {

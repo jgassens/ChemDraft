@@ -5,6 +5,10 @@
  */
 export type PluginPanelActionRequest = {
   sectionId: string;
+  /**
+   * An overlay's second list sends its pick as "button" with `selected`: like a button's, that request is
+   * answered when its command ends. The command's input still says `control: "select"`.
+   */
   control: "prompt" | "select" | "button";
   controlId?: string;
   text?: string;

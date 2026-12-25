@@ -844,10 +844,13 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         // Omitted select, hint and placeholder fall back to the declaration; a null select removes it.
         const { select: declaredSelect, ...rest } = declared;
         const select = prompt?.select === undefined ? declaredSelect : prompt.select ?? undefined;
-        const live = { ...rest, disabled, ...(select ? { select } : {}),
+        // The second list is never declared: each content brings its own or has none.
+        const secondSelect = prompt?.secondSelect ?? undefined;
+        const live = { ...rest, disabled, ...(select ? { select } : {}), ...(secondSelect ? { secondSelect } : {}),
           ...(prompt?.hint !== undefined ? { hint: prompt.hint } : {}),
           ...(prompt?.placeholder !== undefined ? { placeholder: prompt.placeholder } : {}) };
-        const overridden = prompt?.select !== undefined || prompt?.hint !== undefined || prompt?.placeholder !== undefined;
+        const overridden = prompt?.select !== undefined || secondSelect !== undefined
+          || prompt?.hint !== undefined || prompt?.placeholder !== undefined;
         const content: CanvasOverlayContentSection[] = disabled || declared.disabled || overridden
           ? [...sections, live] : sections;
         if (content.length === 0) {

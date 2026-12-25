@@ -80,6 +80,8 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * It also adds files the user attaches to an overlay request: `attachments` on the overlay contribution, on
  * the prompt's command input and in overlays.setContent, `attachmentIds` in tools.run, and `files` on user
  * transcript entries. The host keeps the files; a plugin sees only their names, kinds and sizes.
+ * It also adds `secondSelect` to the overlay prompt in overlays.setContent, a second list beside `select`
+ * whose choice runs its own command, and the `xhigh` and `max` effort levels in tools.run.
  * It also signs in through the browser: tools.signIn runs the program's own login in the background
  * (`method: "browser"` with a `signInId`), takes `terminal` and `account`, and adds tools.signInPoll and
  * tools.signInCancel. A plugin declaring an older API gets the older result shape for the same sign-in.
@@ -535,7 +537,8 @@ export const PluginCanvasOverlayHeaderActionSchema = z.object({
   commandId: PluginCommandIdSchema
 }).strict();
 export type PluginCanvasOverlayHeaderAction = z.infer<typeof PluginCanvasOverlayHeaderActionSchema>;
-/** The section id header actions dispatch with; content, the prompt and its select may not reuse it. */
+/** The section id header actions dispatch with; content, the prompt and its select may not reuse it,
+ * and `secondSelect` never may. */
 export const PluginCanvasOverlayHeaderSectionId = "header";
 
 /** Files a user can attach to an overlay request (0.1.32). */
@@ -602,6 +605,9 @@ export interface PluginOverlaysAPI {
   /** Replace the overlay's content; [] clears it. Requires ui.canvas and owned commands.
    * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends.
    * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration.
+   * prompt.secondSelect (0.1.32) draws a second list after it, whose commandId is required and may not be the
+   * overlay's own; it is never declared, so omitted or null means none. A pick shows while its command runs,
+   * then the list shows the latest content's value. Send does not carry that value.
    * prompt.attachments.refuse (0.1.32) names kinds that cannot be sent now; omitted means none. */
   setContent(request: z.input<typeof PluginOverlayContentRequestSchema>): Promise<void>;
   /** Expand during an owned command. Only focus:true may move keyboard focus to the prompt. */
@@ -1173,6 +1179,9 @@ export const PluginOverlayContentRequestSchema = z.object({
     restoreDraft: z.string().max(20000).optional(),
     /** 0.1.32: replaces the declared select for this content; null removes it. */
     select: PromptSelectSchema.nullable().optional(),
+    /** 0.1.32: a second list after `select`, with its own command (never the overlay's `commandId`, which the
+     * host refuses); null or omitted means none. */
+    secondSelect: PromptSelectSchema.extend({ commandId: PluginCommandIdSchema }).nullable().optional(),
     hint: PluginPanelPromptSectionSchema.shape.hint,
     placeholder: PluginPanelPromptSectionSchema.shape.placeholder,
     /** 0.1.32: file kinds the chosen AI cannot read now, each with the sentence to show. */
@@ -1194,10 +1203,19 @@ export const PluginOverlayContentRequestSchema = z.object({
     ids.add(id);
   };
   if (request.prompt?.select) add(request.prompt.select.id, ["prompt", "select", "id"]);
+  const secondSelect = request.prompt?.secondSelect;
+  if (secondSelect) {
+    add(secondSelect.id, ["prompt", "secondSelect", "id"]);
+    if (secondSelect.id === PluginCanvasOverlayHeaderSectionId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["prompt", "secondSelect", "id"],
+        message: `The second select cannot use the id "${PluginCanvasOverlayHeaderSectionId}".` });
+    }
+  }
   for (const { id, path } of overlayContentControlIds(request.sections)) add(id, ["sections", ...path]);
 });
 export type PluginOverlayContentSection = z.infer<typeof PluginOverlayContentSectionSchema>;
 export type PluginOverlayContentPrompt = NonNullable<z.infer<typeof PluginOverlayContentRequestSchema>["prompt"]>;
+export type PluginOverlaySecondSelect = NonNullable<PluginOverlayContentPrompt["secondSelect"]>;
 
 /** Section and control ids of overlay content, in one namespace as for panel reports. */
 export function overlayContentControlIds(sections: readonly PluginOverlayContentSection[]): { id: string; path: (string | number)[] }[] {
@@ -2106,7 +2124,7 @@ export const PluginExternalToolRunRequestSchema = z
     systemPrompt: z.string().max(65_536),
     resumeId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
     model: z.string().regex(/^[a-z0-9.-]{1,64}$/).optional(),
-    effort: z.enum(["low", "medium", "high"]).optional(),
+    effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
     mcpSessionId: z.string().regex(/^[A-Za-z0-9_-]{0,128}$/).optional(),
     timeoutMs: z.number().int().min(1_000).max(1_800_000).optional(),
     /** Ids from this command's own `input.attachments` (0.1.32); the host sends the files they name. */

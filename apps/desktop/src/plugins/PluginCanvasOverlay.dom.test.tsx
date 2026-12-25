@@ -10,6 +10,7 @@ import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
 import { isCleanPromptComposer, resolveEditHistoryRoute } from "../editHistoryRouting";
+import { OverlayAttachments } from "../assistantFiles/overlayAttachments";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const overlay = PluginCanvasOverlayContributionSchema.parse({
@@ -45,6 +46,9 @@ let requestPending: boolean;
 let documentState: object;
 let contentSource: ComponentProps<typeof PluginCanvasOverlay>["contentSource"];
 let overlayExtra: Partial<typeof overlay>;
+let attachments: OverlayAttachments | undefined;
+// The second list's own command: it may not be the overlay's, which Send runs.
+const effortCommandId = "plugin.widget.effort";
 class CanvasOverlayStatusSource {
   private readonly statuses = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
@@ -106,6 +110,7 @@ async function render(windowId = "main"): Promise<void> {
     documentState={documentState}
     onStop={requestPending ? () => { requestPending = false; } : undefined}
     statusSource={statusSource}
+    attachments={attachments}
     transcriptSource={transcriptSource}
     contentSource={contentSource ?? contentRuntime} openSource={contentRuntime}
     onOpenPanel={withPanel ? openPanel : undefined} panelTitle={panelTitle} onFocusDrawing={() => drawing.focus()} />));
@@ -118,11 +123,13 @@ function widget(): HTMLDivElement { return container.querySelector(".plugin-canv
 describe("PluginCanvasOverlay", () => {
   beforeEach(async () => {
     maxLength = 20; contentSource = undefined; requestPending = false; documentState = {}; overlayExtra = {};
-    showPanelLink = undefined;
+    showPanelLink = undefined; attachments = undefined;
     contentRuntime = createPluginRuntime({ getActiveDocument: () => undefined });
     contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "0", apiVersion: "^0.1.12", entry: "test.js",
-      permissions: ["ui.canvas"], contributes: { canvasOverlays: [overlay], commands: [{ id: overlay.commandId, title: "Open" }] }
-    }, { commandHandlers: { [overlay.commandId]: ctx => ctx.overlays!.open({ overlayId: overlay.id, focus: ctx.input?.text === "focus" }) } });
+      permissions: ["ui.canvas"], contributes: { canvasOverlays: [overlay],
+        commands: [{ id: overlay.commandId, title: "Open" }, { id: effortCommandId, title: "Effort" }] }
+    }, { commandHandlers: { [overlay.commandId]: ctx => ctx.overlays!.open({ overlayId: overlay.id, focus: ctx.input?.text === "focus" }),
+      [effortCommandId]: () => undefined } });
     vi.stubGlobal("localStorage", new MemoryStorage()); gestureActive = false; status = ""; withPanel = false; panelTitle = undefined; platform = "macos";
     statusSource = new CanvasOverlayStatusSource();
     transcriptSource = new CanvasOverlayTranscriptSource();
@@ -2053,5 +2060,261 @@ describe("PluginCanvasOverlay", () => {
     root = createRoot(container); await render(); await expand(); const header = container.querySelector(".plugin-canvas-overlay-header")!;
     await act(async () => { pointer(header, "pointerdown", 0, 0); pointer(header, "pointermove", 10, 10); pointer(header, "pointerup", 10, 10); });
     expect(widget().hidden).toBe(false);
+  });
+
+  describe("a second list beside the first", () => {
+    const first = { id: "ai", label: "AI", value: "claude", options: [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }] };
+    const secondSelect = { id: "effort", label: "Effort", value: "high", commandId: effortCommandId,
+      options: [{ value: "medium", label: "Medium effort" }, { value: "high", label: "High effort" }, { value: "max", label: "Extra high effort" }] };
+    const api = () => contentRuntime.host.createCommandContext("widget").overlays!;
+    const show = (prompt: Record<string, unknown> | undefined) => act(async () =>
+      api().setContent({ overlayId: overlay.id, sections: [], ...(prompt ? { prompt } : {}) } as never));
+    const lists = () => [...container.querySelectorAll<HTMLSelectElement>("select")];
+    const names = () => lists().map(list => list.getAttribute("aria-label"));
+    const effort = () => container.querySelector<HTMLSelectElement>('select[aria-label="Effort"]')!;
+    const alert = () => container.querySelector("[role=alert]")?.textContent ?? null;
+    const choose = (list: HTMLSelectElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(list, value);
+      list.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const pressSend = () => act(async () => container.querySelector("textarea")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const effortRequest = (selected: string) => ({ sectionId: "message", control: "button", controlId: "effort", selected });
+    /** The next action stays running until the test ends it. */
+    function hold() {
+      let resolve!: (result: Awaited<ReturnType<PluginPanelActionHandler>>) => void;
+      let reject!: (error: Error) => void;
+      action.mockImplementationOnce(() => new Promise((done, failed) => { resolve = done; reject = failed; }));
+      return {
+        finish: (result: Awaited<ReturnType<PluginPanelActionHandler>> = { ok: true }) => act(async () => resolve(result)),
+        fail: () => act(async () => reject(new Error("gone")))
+      };
+    }
+
+    it("is drawn right after the first, in the same style, in the order +, lists, Send", async () => {
+      attachments = new OverlayAttachments({ kinds: ["image"], prepare: () => new Promise(() => undefined) });
+      await render();
+      await expand();
+      await show({ select: first, secondSelect });
+      expect(names()).toEqual(["AI", "Effort"]);
+      expect(effort().previousElementSibling).toBe(lists()[0]);
+      expect(lists().map(list => list.className)).toEqual(["plugin-canvas-overlay-select", "plugin-canvas-overlay-select"]);
+      expect(effort().title).toBe("Effort");
+      expect(effort().value).toBe("high");
+      expect([...effort().options].map(option => option.textContent)).toEqual(secondSelect.options.map(option => option.label));
+      const row = container.querySelector(".plugin-canvas-overlay-composer-row")!;
+      expect([...row.querySelectorAll("button, select")].map(control => control.getAttribute("aria-label") ?? control.textContent))
+        .toEqual(["Add images or documents", "AI", "Effort", "Send"]);
+      // Tab follows that order; only the hidden file input of the + button says anything about it.
+      expect(row.querySelectorAll('[tabindex]:not(input[type="file"][hidden])')).toHaveLength(0);
+    });
+
+    it("is drawn without a first list, keeps the declared first list when content omits it, and goes when left out or null", async () => {
+      await expand();
+      await show({ select: null, secondSelect });
+      expect(names()).toEqual(["Effort"]);
+      await show({ secondSelect });
+      expect(names()).toEqual(["Provider", "Effort"]);
+      await show({ secondSelect: null });
+      expect(names()).toEqual(["Provider"]);
+      await show({ secondSelect });
+      expect(names()).toEqual(["Provider", "Effort"]);
+      await show({ hint: "No effort here" });
+      expect(names()).toEqual(["Provider"]);
+      await show({ secondSelect });
+      expect(names()).toEqual(["Provider", "Effort"]);
+      await show(undefined);
+      expect(names()).toEqual(["Provider"]);
+    });
+
+    it("dispatches at once and leaves Send's input alone, even while the pick's command runs", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      const textarea = container.querySelector("textarea")!;
+      const pick = hold();
+      await choose(effort(), "max");
+      expect(action).toHaveBeenCalledExactlyOnceWith(effortRequest("max"));
+      expect(effort().value).toBe("max");
+      expect(lists()[0]!.value).toBe("claude");
+      // Choosing is not typing: the empty box still hands Undo to the drawing.
+      expect(textarea.dataset.promptClean).toBe("true");
+      // Send can be pressed right after a pick, and carries the first list's value only.
+      await act(async () => enterText("Draw water"));
+      await pressSend();
+      expect(action).toHaveBeenLastCalledWith({ sectionId: "message", control: "prompt", text: "Draw water", selected: "claude" });
+      expect(effort().value).toBe("max");
+      await pick.finish();
+      await choose(lists()[0]!, "codex");
+      expect(action).toHaveBeenLastCalledWith({ sectionId: "message", control: "select", controlId: "ai", selected: "codex" });
+      await act(async () => enterText("Draw water"));
+      await pressSend();
+      expect(action).toHaveBeenLastCalledWith({ sectionId: "message", control: "prompt", text: "Draw water", selected: "codex" });
+    });
+
+    it("sends no selected value when only the second list is shown", async () => {
+      await expand();
+      await show({ select: null, secondSelect });
+      expect(names()).toEqual(["Effort"]);
+      const pick = hold();
+      await choose(effort(), "max");
+      expect(effort().value).toBe("max");
+      await act(async () => enterText("Draw water"));
+      await act(async () => container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-send")!.click());
+      expect(action).toHaveBeenLastCalledWith({ sectionId: "message", control: "prompt", text: "Draw water" });
+      await pick.finish();
+    });
+
+    it("shows the pick while its command runs, whatever content says, then the latest content's value", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      // The plugin's value did not change, as after a save that failed.
+      let pick = hold();
+      await choose(effort(), "max");
+      await show({ select: first, secondSelect });
+      expect(effort().value).toBe("max");
+      await pick.finish();
+      expect(effort().value).toBe("high");
+      // The plugin's value changed while the command ran.
+      pick = hold();
+      await choose(effort(), "max");
+      await show({ select: first, secondSelect: { ...secondSelect, value: "medium" } });
+      expect(effort().value).toBe("max");
+      await pick.finish();
+      expect(effort().value).toBe("medium");
+    });
+
+    it("never shows the pick on a list with another id, or without the picked option", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      const pick = hold();
+      await choose(effort(), "max");
+      // Another AI's list offers the same levels.
+      await show({ select: first, secondSelect: { ...secondSelect, id: "effort-codex", value: "medium" } });
+      expect(effort().value).toBe("medium");
+      // The plugin's value is not the first option, which a select with an unknown value would fall back to.
+      await show({ select: first, secondSelect: { ...secondSelect, options: secondSelect.options.slice(0, 2) } });
+      expect(effort().value).toBe("high");
+      await pick.finish();
+      await show({ select: first, secondSelect });
+      expect(effort().value).toBe("high");
+    });
+
+    it("lets the last pick count, whichever command ends first", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      let earlier = hold();
+      await choose(effort(), "max");
+      let later = hold();
+      await choose(effort(), "medium");
+      expect(effort().value).toBe("medium");
+      await earlier.finish({ ok: false, message: "Too late to matter." });
+      expect(effort().value).toBe("medium");
+      expect(alert()).toBeNull();
+      await later.finish();
+      expect(effort().value).toBe("high");
+      earlier = hold();
+      await choose(effort(), "max");
+      later = hold();
+      await choose(effort(), "medium");
+      await later.finish();
+      expect(effort().value).toBe("high");
+      await earlier.fail();
+      expect(effort().value).toBe("high");
+      expect(alert()).toBeNull();
+    });
+
+    it("moves no focus when the pick's command ends", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      effort().focus();
+      const pick = hold();
+      await choose(effort(), "max");
+      await pick.finish();
+      expect(document.activeElement).toBe(effort());
+    });
+
+    it("goes back to the plugin's value and says why when the choice is refused", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      action.mockResolvedValueOnce({ ok: false, message: "Not now." });
+      await choose(effort(), "max");
+      expect(effort().value).toBe("high");
+      expect(alert()).toBe("Not now.");
+      action.mockRejectedValueOnce(new Error("gone"));
+      await choose(effort(), "max");
+      expect(effort().value).toBe("high");
+      expect(alert()).toBe("The action could not be completed.");
+      const pick = hold();
+      await choose(effort(), "max");
+      expect(effort().value).toBe("max");
+      expect(alert()).toBeNull();
+      await pick.finish();
+      expect(effort().value).toBe("high");
+      expect(alert()).toBeNull();
+    });
+
+    it("is usable exactly when the first list is", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      const disabled = () => lists().map(list => list.disabled);
+      expect(disabled()).toEqual([false, false]);
+      requestPending = true; await render();
+      expect(disabled()).toEqual([true, true]);
+      requestPending = false; await render();
+      await show({ select: first, secondSelect, disabled: true });
+      expect(disabled()).toEqual([true, true]);
+      await show({ select: first, secondSelect });
+      const request = hold();
+      await act(async () => enterText("Draw"));
+      await act(async () => container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-send")!.click());
+      expect(disabled()).toEqual([true, true]);
+      await request.finish();
+      expect(disabled()).toEqual([false, false]);
+    });
+
+    it("stays as it was after a refused update and after one that arrives too late", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      let pick = hold();
+      await choose(effort(), "max");
+      for (const change of [{ id: "message" }, { commandId: "plugin.other.run" }, { commandId: overlay.commandId }]) {
+        await expect(api().setContent({ overlayId: overlay.id, sections: [],
+          prompt: { secondSelect: { ...secondSelect, value: "medium", ...change } } }))
+          .rejects.toThrow(/Duplicate|own commands|command of its own/);
+      }
+      expect(names()).toEqual(["AI", "Effort"]);
+      expect(effort().value).toBe("max");
+      await pick.finish();
+      expect(effort().value).toBe("high");
+
+      let late!: ReturnType<typeof api>;
+      await act(async () => {
+        contentRuntime.unregisterPlugin("widget");
+        contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "0", apiVersion: "^0.1.32", entry: "test.js",
+          permissions: ["ui.canvas"], contributes: { canvasOverlays: [overlay],
+            commands: [{ id: overlay.commandId, title: "Open" }, { id: effortCommandId, title: "Effort" }] }
+        }, { commandHandlers: { [overlay.commandId]: async ctx => {
+          late = ctx.overlays!;
+          await late.setContent({ overlayId: overlay.id, sections: [], prompt: { select: first, secondSelect } });
+          await new Promise(() => undefined);
+        }, [effortCommandId]: () => undefined } });
+      });
+      const stop = new AbortController();
+      let command!: Promise<unknown>;
+      await act(async () => {
+        command = contentRuntime.host.invokeCommand(overlay.commandId, { signal: stop.signal }).catch((error: unknown) => error);
+      });
+      await act(async () => { stop.abort(new Error("Stopped")); await command; });
+      expect(effort().value).toBe("high");
+      pick = hold();
+      await choose(effort(), "max");
+      await expect(late.setContent({ overlayId: overlay.id, sections: [], prompt: { secondSelect: null } }))
+        .rejects.toThrow("Stopped");
+      expect(names()).toEqual(["AI", "Effort"]);
+      // The user's choice too: nothing the late call carried was applied.
+      expect(effort().value).toBe("max");
+      await pick.finish();
+      expect(effort().value).toBe("high");
+    });
   });
 });

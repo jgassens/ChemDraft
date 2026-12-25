@@ -287,6 +287,23 @@ fn wire_fixtures_are_current() {
         .unwrap(),
     );
 
+    // A request-side fixture: the effort names TypeScript sends, all of which Rust must read back.
+    let efforts = to_value([
+        catalog::Effort::Low,
+        catalog::Effort::Medium,
+        catalog::Effort::High,
+        catalog::Effort::XHigh,
+        catalog::Effort::Max,
+    ])
+    .unwrap();
+    for name in efforts.as_array().unwrap() {
+        assert!(serde_json::from_value::<catalog::Effort>(name.clone()).is_ok());
+    }
+    for unknown in ["none", "minimal", "XHigh", "x-high", "ultra", ""] {
+        assert!(serde_json::from_value::<catalog::Effort>(unknown.into()).is_err());
+    }
+    fixtures.insert("effort-levels".into(), efforts);
+
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/externalTools/__fixtures__/wire");
     let update = std::env::var("CHEMDRAFT_UPDATE_WIRE_FIXTURES").as_deref() == Ok("1");
     if update {

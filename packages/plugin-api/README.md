@@ -42,6 +42,11 @@ the overlay's own `commandId`, which Send runs, because the button could not wor
 removes it); the `card` content section with an optional status, `toggle` checkbox and up to three buttons;
 and `layout: "row" | "list"` on overlay `actions`. All are optional and need no new permission.
 
+`setContent`'s `prompt` also takes `secondSelect`, a second list after `select` with a required `commandId` of its
+own (never the overlay's). It shows a pick while that command runs and then the latest content's `value`; Send
+does not carry it. `tools.run` accepts the `effort` levels `"xhigh"` and `"max"` beside `"low"`, `"medium"` and
+`"high"`. See `docs/plugin-architecture/AUTHORING.md`.
+
 It also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add
 button and file drops, and needs the permissions of `tools.run` (`assistant.run`, `native.execute`). The
 prompt's input then carries `attachments: { id, name, kind, byteSize }[]` (at most 10), whose ids go to

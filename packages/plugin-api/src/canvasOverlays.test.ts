@@ -186,6 +186,69 @@ describe("canvas overlay schemas (API 0.1.32)", () => {
     }
   });
 
+  describe("the second list", () => {
+    const options = [{ value: "high", label: "High" }, { value: "xhigh", label: "Extra high effort" }];
+    const first = { id: "ai", label: "AI", value: "a", options: [{ value: "a", label: "A" }] };
+    const secondSelect = { id: "effort", label: "Effort", value: "high", options, commandId: otherId };
+    const parse = (prompt: object, sections: unknown[] = []) =>
+      PluginOverlayContentRequestSchema.safeParse({ overlayId: overlay.id, sections, prompt });
+
+    it("accepts it with or without a first list, and null to have none", () => {
+      for (const live of [{ secondSelect }, { select: first, secondSelect }, { select: null, secondSelect },
+        { secondSelect: null }, { select: first, secondSelect: null }]) {
+        expect(parse(live).data?.prompt).toEqual(live);
+      }
+    });
+
+    it("requires its command", () => {
+      const { commandId: _commandId, ...missing } = secondSelect;
+      expect(parse({ secondSelect: missing }).error?.issues).toEqual([expect.objectContaining({
+        path: ["prompt", "secondSelect", "commandId"] })]);
+      // The first list's command stays optional.
+      expect(parse({ select: first }).success).toBe(true);
+    });
+
+    it("checks its options as for the first list", () => {
+      const full = Array.from({ length: 20 }, (_, index) => ({ value: `${index}`.padEnd(100, "x"), label: "A" }));
+      expect(parse({ secondSelect: { ...secondSelect, options: full, value: full[0]!.value } }).success).toBe(true);
+      for (const change of [{ options: [] }, { options: Array(21).fill(options[0]) }, { options: [{ value: "a", label: "" }] },
+        { options: [{ value: "x".repeat(101), label: "A" }] }, { value: "x".repeat(101) }, { label: "" }, { id: "-bad" },
+        { commandId: "not a command" }, { extra: 1 }]) {
+        const refused = parse({ secondSelect: { ...secondSelect, ...change } });
+        const name = JSON.stringify(change).slice(0, 80);
+        expect(refused.success, name).toBe(false);
+        // Refused for what is wrong inside the list, not for the list being there.
+        expect(refused.error!.issues.map(issue => issue.path.slice(0, 2)), name)
+          .toEqual(refused.error!.issues.map(() => ["prompt", "secondSelect"]));
+        expect(parse({ select: { ...secondSelect, ...change } }).success, name).toBe(false);
+      }
+    });
+
+    it("shares the one namespace of control ids and never takes the header id", () => {
+      expect(parse({ select: first, secondSelect }).success).toBe(true);
+      const messages = (prompt: object, sections: unknown[] = []) =>
+        parse(prompt, sections).error?.issues.map(issue => issue.message);
+      expect(messages({ select: first, secondSelect: { ...secondSelect, id: "ai" } }))
+        .toEqual(['Duplicate panel control id "ai".']);
+      expect(messages({ secondSelect }, [{ kind: "card", id: "effort", title: "T" }]))
+        .toEqual(['Duplicate panel control id "effort".']);
+      expect(messages({ secondSelect }, [{ kind: "actions", id: "a", buttons: [{ id: "effort", label: "x", commandId }] }]))
+        .toEqual(['Duplicate panel control id "effort".']);
+      expect(parse({ secondSelect: { ...secondSelect, id: "header" } }).error?.issues).toEqual([expect.objectContaining({
+        path: ["prompt", "secondSelect", "id"], message: 'The second select cannot use the id "header".' })]);
+    });
+
+    it("cannot be declared by a manifest or a panel", () => {
+      const declare = (extra: object) => PluginManifestSchema.safeParse({ ...withCommands, contributes: {
+        ...withCommands.contributes, canvasOverlays: [{ ...overlay, prompt: { ...prompt, ...extra } }] } });
+      const unknownKey = expect.objectContaining({ code: "unrecognized_keys", keys: ["secondSelect"] });
+      expect(declare({}).success).toBe(true);
+      expect(declare({ secondSelect }).error?.issues).toEqual([unknownKey]);
+      expect(PluginPanelSectionSchema.safeParse(prompt).success).toBe(true);
+      expect(PluginPanelSectionSchema.safeParse({ ...prompt, secondSelect }).error?.issues).toEqual([unknownKey]);
+    });
+  });
+
   it("accepts cards with a toggle, status, tone and up to three buttons", () => {
     const card = { kind: "card", id: "claude", title: "Claude Code", body: "Made by Anthropic.", tone: "default",
       status: { text: "Ready", tone: "ok" },
