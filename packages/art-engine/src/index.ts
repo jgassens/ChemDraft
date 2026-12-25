@@ -2653,7 +2653,7 @@ function editSemanticArcGeometry(
   };
 }
 
-function circularGraphicArcGeometry(
+export function circularGraphicArcGeometry(
   object: GraphicObject,
   data: GraphicObject["data"] = object.data
 ): CircularGraphicArcGeometry {
