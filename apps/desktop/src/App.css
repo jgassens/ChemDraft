@@ -932,7 +932,9 @@ textarea:focus-visible,
   top: var(--palette-y);
   left: var(--palette-x);
   display: grid;
-  width: var(--palette-width, 96px);
+  width: var(--palette-width, max-content);
+  min-width: 62px;
+  --palette-visible-width: max(280px, calc(100vw - var(--palette-x) - 10px));
   max-height: calc(100vh - var(--palette-y) - 8px);
   border: 1px solid var(--cd-border);
   background: var(--cd-bg-panel);
@@ -947,17 +949,13 @@ textarea:focus-visible,
   cursor: grabbing;
 }
 
+.web-floating-palette > .palette-title {
+  contain: inline-size;
+  padding-inline: 4px;
+}
+
 .web-floating-palette .tool-palette.floating {
   max-height: calc(100vh - var(--palette-y) - 38px);
-}
-
-.web-floating-palette[data-toolset-id="core.main"] {
-  max-width: calc(100vw - var(--palette-x) - 8px);
-}
-
-.web-floating-palette:has(> .ring-inspector-palette) {
-  /* Rings hides the command grid, so the widget determines the browser frame width. */
-  width: max-content;
 }
 
 .document-viewport {
@@ -1677,6 +1675,11 @@ textarea:focus-visible,
   cursor: grab;
   opacity: 0.58;
   -webkit-app-region: drag;
+}
+
+/* Firefox needs an explicit minimum to include the flex basis in max-content. */
+.web-floating-palette > .tool-palette.horizontal:not(.art-style-palette, .molecule-inspector-palette, .ring-inspector-palette) > .palette-content-drag-grip {
+  min-width: 7px;
 }
 
 .tool-palette.vertical .palette-content-drag-grip {
@@ -3129,6 +3132,12 @@ textarea:focus-visible,
   font-size: 11px;
 }
 
+/* Keep browser customization controls inside the visible frame. */
+.web-floating-palette .customize-main-toolbar-bar {
+  box-sizing: border-box;
+  max-width: var(--palette-visible-width);
+}
+
 /* When the bar is capped at the on-screen width (CustomizeBar maxWidth), the hint gives way with an
    ellipsis and the actions keep their size, so Done stays inside the capped row at its end. */
 .customize-main-toolbar-hint {
@@ -3185,6 +3194,12 @@ textarea:focus-visible,
   padding: 10px 12px 8px;
   border-top: 1px solid var(--line-soft, #ddd);
   background: var(--cd-bg-panel, #fff);
+}
+
+.web-floating-palette .customize-gallery-tray {
+  justify-self: start;
+  max-width: min(100%, var(--palette-visible-width));
+  margin-inline-start: max(0px, calc((min(100%, var(--palette-visible-width)) - 560px) / 2));
 }
 
 .customize-gallery-tray-over {

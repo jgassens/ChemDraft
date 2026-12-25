@@ -980,6 +980,7 @@ import {
   type DesktopToolsetRegistry,
   type ToolbarPaletteGroupModel
 } from "./toolsets";
+import { webFloatingPaletteStyle } from "./webFloatingPalette";
 import { MenuBar } from "./MenuBar";
 import { buildAppMenuModel, structureSearchMenuItems, PLUGIN_MANAGER_COMMAND_ID, PLUGIN_UPDATES_COMMAND_ID, TOOLSET_TOGGLE_COMMAND_PREFIX } from "./appMenu";
 import { registerVibeCodeStarter, VIBE_CODE_SAVE_COMMAND_ID } from "./commands/vibeCodeStarter";
@@ -26346,6 +26347,7 @@ export function MainWindow({
       {!effectiveNativePalette
         ? visibleFloatingToolsets.map((toolset) => {
             const position = webPalettePositions[toolset.id] ?? defaultToolsetPosition(toolset.id, toolsetRegistry);
+            const paletteTitle = toolset.title.replace(/ Toolbar$/, "");
             const customizingThis = customizeMainToolbarActive && toolset.id === DEFAULT_TOOLSET_ID;
             const paletteGroups = getToolsetPaletteGroups(toolset.id, toolsetRegistry, shellCommandsById, compoundLayoutsEnabled, compoundLayoutSettings);
             // Render from a given set of groups — the controller passes an optimistic overlay while a
@@ -26396,13 +26398,7 @@ export function MainWindow({
                 data-floating-palette="web-preview"
                 data-toolset-id={toolset.id}
                 key={toolset.id}
-                style={
-                  {
-                    "--palette-x": `${position.x}px`,
-                    "--palette-y": `${position.y}px`,
-                    "--palette-width": `${initialToolsetWindowSize(toolset, paletteGroups.map(group => group.items)).width}px`
-                  } as CSSProperties
-                }
+                style={webFloatingPaletteStyle(toolset, paletteGroups.map(group => group.items), position)}
                 onPointerDown={(event) => startWebPaletteDrag(toolset.id, event)}
                 onPointerMove={moveWebPalette}
                 onPointerUp={stopWebPaletteDrag}
@@ -26420,7 +26416,7 @@ export function MainWindow({
                   onPointerUp={stopWebPaletteDrag}
                   onPointerCancel={stopWebPaletteDrag}
                 >
-                  <span className="palette-title-label">{toolset.title.replace(/ Toolbar$/, "")}</span>
+                  <span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span>
                 </div>
                 {customizingThis ? (
                   <ToolbarCustomizeController
