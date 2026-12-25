@@ -4,7 +4,7 @@ import { rawMolfileFixture } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it, vi } from "vitest";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { planNativeArtVisual, projectGraphicObjectPoint } from "@chemdraft/art-engine";
+import { circularGraphicArcGeometry, planNativeArtVisual, projectGraphicObjectPoint } from "@chemdraft/art-engine";
 import { atomDisplayLabel, mechanismArrowGeometry, nativeMoleculeRings, representativeMoleculeBondLength, resolvePageAnchorPoint } from "@chemdraft/layout-engine";
 import * as layoutEngine from "@chemdraft/layout-engine";
 import { doubleBondStereoState } from "./interaction/doubleBondStereo";
@@ -14495,6 +14495,47 @@ describe("Phase 4 document workflow", () => {
         expect(point.y).toBeCloseTo(2 * pivot.y - original[index]!.y, 2);
       });
     }
+  });
+
+  it("preserves exact stated sweep magnitudes through two vertical flips", () => {
+    for (const sweep of [2 * Math.PI, Math.PI / 360]) {
+      const inserted = insertNativeArtGraphicObject(createPhase4Document("Arc"), { x: 200, y: 200 }, "tool.art.arc180");
+      const id = inserted.selection.objectIds[0]!;
+      const original = graphicById(inserted, id);
+      const doc = applyPatches(inserted, [{ op: "updateObject", objectId: id, changes: { data: {
+        ...original.data, arcStartRadians: 7, arcSweepRadians: sweep, arcRadiusX: 40, arcRadiusY: 25
+      } } }]);
+      const before = graphicById(doc, id);
+      const pivot = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+      const once = flipDocumentObjectsAroundPoint(doc, [id], pivot, "vertical");
+      expect(graphicById(once, id).data.arcSweepRadians).toBe(-sweep);
+      const twice = graphicById(flipDocumentObjectsAroundPoint(once, [id], pivot, "vertical"), id);
+      expect(twice.data.arcSweepRadians).toBe(sweep);
+      expect(twice.data.arcStartRadians).toBe(7);
+      expect(twice.data.arcRadiusX).toBe(40);
+      expect(twice.data.arcRadiusY).toBe(25);
+      expect(planNativeArtVisual(twice).pathD).toBe(planNativeArtVisual(before).pathD);
+    }
+  });
+
+  it("keeps frame-derived radii through flips and subsequent resizes", () => {
+    const doc = insertNativeArtGraphicObject(createPhase4Document("Arc"), { x: 200, y: 200 }, "tool.art.arc180");
+    const id = doc.selection.objectIds[0]!;
+    const before = graphicById(doc, id);
+    const pivot = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+    const once = flipDocumentObjectsAroundPoint(doc, [id], pivot, "vertical");
+    const twice = flipDocumentObjectsAroundPoint(once, [id], pivot, "vertical");
+    for (const flipped of [once, twice]) {
+      expect(graphicById(flipped, id).data.arcRadiusX).toBeUndefined();
+      expect(graphicById(flipped, id).data.arcRadiusY).toBeUndefined();
+      for (const scale of [2, 0.5]) {
+        const expected = circularGraphicArcGeometry(graphicById(scaleDocumentObjectsAroundPoint(doc, [id], pivot, scale, scale), id));
+        const actual = circularGraphicArcGeometry(graphicById(scaleDocumentObjectsAroundPoint(flipped, [id], pivot, scale, scale), id));
+        expect(actual.radiusX).toBeCloseTo(expected.radiusX, 9);
+        expect(actual.radiusY).toBeCloseTo(expected.radiusY, 9);
+      }
+    }
+    expect(planNativeArtVisual(graphicById(twice, id)).pathD).toBe(planNativeArtVisual(before).pathD);
   });
 
   it("mirrors a parametric arc's sweep when it is flipped", () => {

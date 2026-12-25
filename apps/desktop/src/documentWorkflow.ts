@@ -16276,7 +16276,7 @@ function resizeGraphicObjectDataForFrame(
   // A parametric arc traces (cx + rx*cos t, cy + ry*sin t). Mirroring the centre and radii alone
   // left t untouched, so a flipped curved arrow kept its original sweep direction — and for the
   // curved pushing arrows that direction IS the chemistry. Under a mirror cos t and/or sin t change
-  // sign, which is exactly atan2 of the signed components; the sweep reverses only when a single
+  // sign; the sweep reverses only when a single
   // axis flipped (a negative determinant). Mapping the START angle rather than the end keeps
   // markerStart/markerEnd on the ends they were already attached to.
   const signX = scaleX < 0 ? -1 : 1;
@@ -16284,13 +16284,11 @@ function resizeGraphicObjectDataForFrame(
   if (signX < 0 || signY < 0) {
     if (data.artPathKind === "arc") {
       const arc = circularGraphicArcGeometry(object);
-      nextData.arcStartRadians = Math.atan2(
-        signY * Math.sin(arc.startRadians),
-        signX * Math.cos(arc.startRadians)
-      );
-      nextData.arcSweepRadians = signX * signY < 0 ? -arc.sweepRadians : arc.sweepRadians;
-      nextData.arcRadiusX = Math.max(1, arc.radiusX * Math.abs(scaleX));
-      nextData.arcRadiusY = Math.max(1, arc.radiusY * Math.abs(scaleY));
+      nextData.arcStartRadians = signX > 0 ? -arc.startRadians : signY > 0
+        ? Math.PI - arc.startRadians
+        : Math.atan2(-Math.sin(arc.startRadians), -Math.cos(arc.startRadians));
+      const sweep = data.arcSweepRadians ?? arc.sweepRadians;
+      nextData.arcSweepRadians = signX * signY < 0 ? -sweep : sweep;
     }
   }
 
