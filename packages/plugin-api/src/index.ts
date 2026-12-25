@@ -83,6 +83,8 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * It also signs in through the browser: tools.signIn runs the program's own login in the background
  * (`method: "browser"` with a `signInId`), takes `terminal` and `account`, and adds tools.signInPoll and
  * tools.signInCancel. A plugin declaring an older API gets the older result shape for the same sign-in.
+ * It also adds `changed` to assistant.endRequest's answer (true when the request wrote anything, deletions
+ * included) and storage.loadState(), which says when a plugin's saved file could not be read or parsed.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -1419,7 +1421,16 @@ export interface PluginStorage {
   set(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<void>;
   listKeys(): Promise<string[]>;
+  /**
+   * API 0.1.32. `"failed"`: the plugin's saved file exists but could not be read or parsed, so `get` answers
+   * undefined for keys that may have been saved. After a corrupt file it lasts until something is saved
+   * successfully; after an unreadable one, for the session (nothing is saved then). No file yet is `"ok"`.
+   * Absent on older hosts, for a plugin declaring an API before 0.1.32 in a Worker, and in setup hooks.
+   */
+  loadState?(): Promise<PluginStorageLoadState>;
 }
+
+export type PluginStorageLoadState = "ok" | "failed";
 
 /** Native table input. Plain strings in text columns receive automatic formula subscripts;
  * decimal columns default to formula off. Tables display supplied values and never compute them. */
@@ -2240,8 +2251,12 @@ export interface PluginAssistantAPI {
   callTool(request: { name: string; input: unknown }): Promise<PluginAssistantToolResult>;
   /** Capture the tab and selection at Send; open one labelled history transaction. */
   beginRequest(request: { prompt: string; label?: string }): Promise<{ requestId: string }>;
-  /** Ends the request; previewSvg is an optional SVG data URI, capped at 256 KiB. */
-  endRequest(request: { requestId: string }): Promise<{ touchedIds: string[]; summary: string; split: boolean; previewSvg?: string }>;
+  /**
+   * Ends the request; previewSvg is an optional SVG data URI, capped at 256 KiB. `changed` (API 0.1.32) is true
+   * when this request wrote anything to the document, deletions included, which `touchedIds` leaves out.
+   * A refused write does not count. Absent on older hosts.
+   */
+  endRequest(request: { requestId: string }): Promise<{ touchedIds: string[]; summary: string; split: boolean; changed?: boolean; previewSvg?: string }>;
   createToolSession(request: PluginAssistantToolSessionRequest): Promise<{ sessionId: string; serverName: "chemdraft"; tools: string[] }>;
   closeToolSession(request: { sessionId: string }): Promise<void>;
 }

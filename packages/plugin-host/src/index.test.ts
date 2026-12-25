@@ -1851,6 +1851,9 @@ describe("PluginHost", () => {
     await expect(host.getStorage("org.chemdraft.storage.a").get("token")).resolves.toBe("a-only");
     await expect(host.getStorage("org.chemdraft.storage.b").get("token")).resolves.toBe("b-only");
     await expect(host.getStorage("org.chemdraft.storage.a").listKeys()).resolves.toEqual(["token"]);
+    await expect(host.getStorage("org.chemdraft.storage.a").loadState!()).resolves.toBe("ok");
+    await expect(host.createCommandContext("org.chemdraft.storage.a").storage!.loadState!()).resolves.toBe("ok");
+    expect(host.createCommandContext("org.chemdraft.no.storage").storage).toBeUndefined();
     expect(() => host.getStorage("org.chemdraft.no.storage")).toThrow(PluginPermissionError);
   });
 

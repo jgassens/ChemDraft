@@ -1685,7 +1685,7 @@ describe("tools survive the worker boundary", () => {
       listTools: vi.fn(async () => [{ name: "insert_text", description: "Insert", inputSchema: {} }]),
       beginRequest: vi.fn(async () => ({ requestId: "req" })),
       callTool: vi.fn(async () => ({ content: [{ type: "text" as const, text: "inserted" }] })),
-      endRequest: vi.fn(async () => ({ touchedIds: ["text"], summary: "One text", split: false })),
+      endRequest: vi.fn(async () => ({ touchedIds: ["text"], summary: "One text", split: false, changed: true })),
       createToolSession: vi.fn(async () => ({ sessionId: "mcp", serverName: "chemdraft" as const, tools: ["insert_text"] })),
       closeToolSession: vi.fn(async () => {}), closeAllForPlugin: vi.fn()
     };
@@ -1701,13 +1701,35 @@ describe("tools survive the worker boundary", () => {
     } } });
     host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
     await expect(host.invokeCommand("plugin.assistantWorker.submit")).resolves.toMatchObject({
-      result: { content: [{ text: "inserted" }] }, end: { touchedIds: ["text"], split: false }
+      result: { content: [{ text: "inserted" }] }, end: { touchedIds: ["text"], split: false, changed: true }
     });
     expect(assistant.beginRequest).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { prompt: "caption", label: "Caption" });
     expect(assistant.createToolSession).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { requestId: "req" });
     expect(assistant.endRequest).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { requestId: "req" });
     bridge.terminate();
   });
+  it.each([["^0.1.31", "absent"], [`^${PluginApiVersion}`, "failed"]])(
+    "serves storage to a plugin declaring %s", async (apiVersion, loadState) => {
+      const manifest = parsePluginManifest({ id: "org.test.storage-worker", name: "Storage Worker", version: "0",
+        apiVersion, entry: "worker.js", permissions: ["plugin.storage"],
+        contributes: { commands: [{ id: "plugin.storageWorker.run", title: "Run" }] } });
+      const values = new Map<string, unknown>();
+      const host = new PluginHost({ createStorage: () => ({
+        get: async <T,>(key: string) => values.get(key) as T | undefined,
+        set: async (key, value) => { values.set(key, value); },
+        delete: async key => { values.delete(key); },
+        listKeys: async () => [...values.keys()],
+        loadState: async () => "failed"
+      }) });
+      const bridge = startWorkerRoutedPlugin({ manifest, commandHandlers: { "plugin.storageWorker.run": async ({ storage }) => {
+        await storage!.set("a", 1);
+        return { a: await storage!.get("a"), keys: await storage!.listKeys(),
+          state: storage!.loadState ? await storage!.loadState() : "absent" };
+      } } });
+      host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
+      await expect(host.invokeCommand("plugin.storageWorker.run")).resolves.toEqual({ a: 1, keys: ["a"], state: loadState });
+      bridge.terminate();
+    });
   it("round-trips every external-tools method and omits it without assistant.run", async () => {
     const manifest = parsePluginManifest({
       id: "org.test.tools-worker", name: "Worker Tools", version: "0", apiVersion: "^0.1.8", entry: "x",

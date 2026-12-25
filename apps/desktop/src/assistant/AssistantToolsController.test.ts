@@ -138,6 +138,28 @@ function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = 
 
 afterEach(() => vi.useRealTimers());
 
+describe("assistant endRequest changed", () => {
+  it("is true for a request that only deletes, whose touchedIds are empty", async () => {
+    const s = setup();
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "Delete it" });
+      const deleted = await s.controller.callTool(s.plugin, { name: "delete_objects", input: { objectIds: [s.molecule.id] } });
+      expect(deleted.isError, JSON.stringify(deleted)).not.toBe(true);
+      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: [], changed: true });
+    } finally { await s.finish(); }
+  });
+
+  it("is false after a refused write", async () => {
+    const s = setup();
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "Delete something else" });
+      const refused = await s.controller.callTool(s.plugin, { name: "delete_objects", input: { objectIds: [s.text.id] } });
+      expect(refused.structuredContent).toMatchObject({ refused: true });
+      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: [], changed: false });
+    } finally { await s.finish(); }
+  });
+});
+
 describe("assistant write structural sharing", () => {
   it("groups insert_table and a later scoped edit into one request transaction", async () => {
     const s = setup();

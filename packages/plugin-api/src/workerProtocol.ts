@@ -78,7 +78,7 @@ export type PluginWorkerCapabilityNamespace =
 export const PLUGIN_WORKER_CAPABILITY_METHODS = {
   selection: ["getSelection"],
   analysis: ["write", "list", "getLatest"],
-  storage: ["get", "set", "delete", "listKeys"],
+  storage: ["get", "set", "delete", "listKeys", "loadState"],
   documents: ["getActiveDocument", "proposePatch", "applyPatch", "insertTable", "addConnectionPoints", ...pluginRequestMethods("documents")],
   panels: ["showReport"],
   overlays: ["setStatus", "setTranscript", "setContent", "open"],
@@ -318,6 +318,13 @@ export function supportsPluginRefusalFields(declaredRange: string): boolean {
 /** Whether the declared API knows the browser sign-in result (`method: "browser"`, `signInId`). An older
  * plugin validates tools.signIn strictly, so it gets the older result shape. */
 export function supportsPluginBrowserSignIn(declaredRange: string): boolean {
+  const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
+  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 32 }) >= 0;
+}
+
+/** Whether the declared API has `storage.loadState`. A plugin declaring this much loads only on a host that
+ * answers it, so the worker never offers a method its host would refuse. */
+export function supportsPluginStorageLoadState(declaredRange: string): boolean {
   const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
   return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 32 }) >= 0;
 }

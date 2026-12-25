@@ -34,7 +34,8 @@ import type {
   PluginPermission,
   PluginSelectionAPI,
   PluginSetupContext,
-  PluginStorage
+  PluginStorage,
+  PluginStorageLoadState
 } from "./index";
 import { boundedHandoffText, PluginAppHandoffPermissions } from "./appHandoff";
 import {
@@ -49,7 +50,7 @@ import { PluginRequestLimits, requestValidationCode } from "./requestPayload";
 import type { PluginRefusalDetails } from "./refusal";
 import {
   PLUGIN_WORKER_PROTOCOL_VERSION,
-  supportsPluginTableInsertion,
+  supportsPluginStorageLoadState, supportsPluginTableInsertion,
   supportsPluginRequestTools,
   PluginWorkerErrorCodes,
   asHostToWorkerMessage,
@@ -221,6 +222,11 @@ export function runPluginWorker(
     delete: key => call("delete", [key]) as Promise<void>,
     listKeys: () => call("listKeys", []) as Promise<string[]>
   });
+  // Commands and tool calls only: the host's setup context does not carry loadState.
+  const loadStateStub = (call: (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => Promise<unknown>) =>
+    supportsPluginStorageLoadState(registration.manifest.apiVersion)
+      ? { loadState: () => call("loadState", []) as Promise<PluginStorageLoadState> }
+      : {};
 
   const onSetup = registration.manifest.setup === true ? registration.onSetup : undefined;
   const invokeSetup = async (commandRequestId: number): Promise<void> => {
@@ -325,7 +331,10 @@ export function runPluginWorker(
         : {})
     };
 
-    const storage = has("plugin.storage") ? storageStubs((method, args) => call("storage", method, args)) : undefined;
+    const storageCall = (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => call("storage", method, args);
+    const storage: PluginStorage | undefined = has("plugin.storage")
+      ? { ...storageStubs(storageCall), ...loadStateStub(storageCall) }
+      : undefined;
 
     const selection: PluginSelectionAPI | undefined = has("selection.read")
       ? { getSelection: async () => freezeSelection(await call("selection", "getSelection", []) as

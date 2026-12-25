@@ -4558,6 +4558,11 @@ class ScopedPluginStorage implements PluginStorage {
   async listKeys(): Promise<string[]> {
     return Array.from(this.values.keys()).sort();
   }
+
+  /** Nothing is read from disk, so nothing can fail to load. */
+  async loadState(): Promise<"ok"> {
+    return "ok";
+  }
 }
 
 export function validateTrustedPluginManifest(candidate: unknown): PluginManifest {

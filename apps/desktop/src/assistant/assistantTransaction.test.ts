@@ -49,7 +49,7 @@ describe("assistant request history", () => {
     const tx = f.begin();
     for (const id of ["one", "two", "three"]) f.add(tx, id);
     const result = f.transactions.endAssistantTransaction(tx, { touchedIds: [] });
-    expect(result).toEqual({ split: false, touchedIds: ["one", "two", "three"] });
+    expect(result).toEqual({ split: false, touchedIds: ["one", "two", "three"], changed: true });
     expect(f.history().past).toHaveLength(1);
     f.undo();
     expect(f.history().present).toEqual(before);
@@ -129,6 +129,32 @@ describe("assistant request history", () => {
     f.transactions.writeAssistantTransaction(tx, applyPatch(f.history().present, { op: "removeObject", objectId: "one" }));
     expect(f.transactions.endAssistantTransaction(tx, { touchedIds: ["one", "missing"] }).touchedIds).toEqual(["two"]);
     expect(f.history().present.selection.objectIds).toEqual(["two"]);
+  });
+
+  it("reports a delete-only request as changed although it touched nothing", () => {
+    const f = fixture(); const first = f.begin(); f.add(first, "one");
+    f.transactions.endAssistantTransaction(first, { touchedIds: [] });
+    const tx = f.begin();
+    f.transactions.writeAssistantTransaction(tx, applyPatch(f.history().present, { op: "removeObject", objectId: "one" }));
+    expect(f.transactions.endAssistantTransaction(tx, { touchedIds: ["one"] })).toEqual({ split: false, touchedIds: [], changed: true });
+  });
+
+  it("reports no change for a request that only read, wrote the same document, or was refused", () => {
+    const f = fixture(); const tx = f.begin();
+    f.transactions.writeAssistantTransaction(tx, f.history().present);
+    expect(f.transactions.endAssistantTransaction(tx, { touchedIds: [] }).changed).toBe(false);
+
+    const g = fixture();
+    g.port.push = () => { throw new Error("refused"); };
+    const refused = g.begin();
+    g.transactions.writeAssistantTransaction(refused, g.history().present);
+    expect(() => g.add(refused, "one")).toThrow("refused");
+    expect(g.transactions.endAssistantTransaction(refused, { touchedIds: [] }).changed).toBe(false);
+  });
+
+  it("keeps a split request's earlier writes counted", () => {
+    const f = fixture(); const tx = f.begin(); f.add(tx, "one"); f.userEdit();
+    expect(f.transactions.endAssistantTransaction(tx, { touchedIds: [] })).toMatchObject({ split: true, changed: true });
   });
 
   it("does not add an entry for a read-only request and refuses writes after end", () => {
