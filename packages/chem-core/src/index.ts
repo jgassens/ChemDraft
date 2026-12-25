@@ -318,6 +318,16 @@ export {
 export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, v3000DativeBondEnds, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
 
 export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
+export { conformerGraphSignature, doubleBondStereoState, legacyConformerGraphSignature } from "./conformerSignature";
+export {
+  MODEL3D_KEY, MODEL3D_MAX_ATOMS, MODEL3D_MAX_BONDS, attachModel3d, buildModel3dRecord, defaultModel3dSettings,
+  model3dAtomLabelModes, model3dBackgrounds, model3dBondOrders, model3dDrawingCenter, model3dGraphSignature,
+  model3dHydrogenModes, model3dLooks, model3dShows, model3dStyles, parseModel3dRecord, readModel3d, removeModel3d,
+  withModel3d, withoutModel3d,
+  type BuildModel3dInput, type Model3dAtom, type Model3dBond, type Model3dBondOrder, type Model3dEngine,
+  type Model3dQuaternion, type Model3dReadResult, type Model3dRecordV1, type Model3dSettings, type Model3dShow,
+  type Model3dView
+} from "./model3d";
 export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";
 export { molfileWithoutHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
 export {

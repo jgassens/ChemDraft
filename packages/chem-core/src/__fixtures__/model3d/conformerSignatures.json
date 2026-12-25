@@ -1,0 +1,77 @@
+[
+  {
+    "name": "empty",
+    "signature": "|",
+    "legacy": "|",
+    "doubleStereo": []
+  },
+  {
+    "name": "chain",
+    "signature": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:single,a2>a3:single",
+    "legacy": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:single,a2>a3:single",
+    "doubleStereo": []
+  },
+  {
+    "name": "wedge",
+    "signature": "a0:C:0,a1:F:0,a2:Cl:0,a3:Br:0|a0>a1:single:wedge,a0>a2:single,a0>a3:single|wedge-turns:a0:a1,a2,a3:1,1,-1,1",
+    "legacy": "a0:C:0,a1:F:0,a2:Cl:0,a3:Br:0|a0>a1:single,a0>a2:single,a0>a3:single",
+    "doubleStereo": []
+  },
+  {
+    "name": "hashed with H",
+    "signature": "a0:C:0,a1:F:0,a2:Cl:0,a3:Br:0,a4:H:0|a0>a1:single:hashed,a0>a2:single,a0>a3:single,a0>a4:single|wedge-turns:a0:a1,a2,a3,a4:1,1,1,-1,-1,0,1,1,1,-1",
+    "legacy": "a0:C:0,a1:F:0,a2:Cl:0,a3:Br:0,a4:H:0|a0>a1:single,a0>a2:single,a0>a3:single,a0>a4:single",
+    "doubleStereo": []
+  },
+  {
+    "name": "trans alkene",
+    "signature": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:double:-1,a2>a3:single",
+    "legacy": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:double,a2>a3:single",
+    "doubleStereo": [
+      [
+        "b1",
+        -1
+      ]
+    ]
+  },
+  {
+    "name": "cis alkene",
+    "signature": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:double:1,a2>a3:single",
+    "legacy": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:double,a2>a3:single",
+    "doubleStereo": [
+      [
+        "b1",
+        1
+      ]
+    ]
+  },
+  {
+    "name": "either alkene",
+    "signature": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:double:either,a2>a3:single",
+    "legacy": "a0:C:0,a1:C:0,a2:C:0,a3:C:0|a0>a1:single,a1>a2:double,a2>a3:single",
+    "doubleStereo": [
+      [
+        "b1",
+        "either"
+      ]
+    ]
+  },
+  {
+    "name": "charged labels and a hydrogen bond",
+    "signature": "n:N:1,o:OMe:0,h:H:0,o2:O:-1|n>o:aromatic,n>h:single,o>o2:triple",
+    "legacy": "n:N:1,o:OMe:0,h:H:0,o2:O:-1|n>o:aromatic,n>h:single,o>o2:triple",
+    "doubleStereo": []
+  },
+  {
+    "name": "unknown order and wavy",
+    "signature": "x:C:0,y:C:0,z:S:0|x>y:unknown,y>z:single",
+    "legacy": "x:C:0,y:C:0,z:S:0|x>y:unknown,y>z:single",
+    "doubleStereo": []
+  },
+  {
+    "name": "dative",
+    "signature": "fe:Fe:0,n:NH3:0|n>fe:single",
+    "legacy": "fe:Fe:0,n:NH3:0|n>fe:single",
+    "doubleStereo": []
+  }
+]
