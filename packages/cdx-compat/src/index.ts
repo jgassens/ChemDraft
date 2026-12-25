@@ -52,7 +52,7 @@ import {
   statedHydrogenCountNotCountedText
 } from "@chemdraft/chem-core";
 import { graphicPagePlacement, importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planTableLayout,
-  textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
+  reactionArrowPagePlacement, textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning, isGenericAtomLabel } from "@chemdraft/template-library";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel, nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
@@ -3214,7 +3214,7 @@ function exportReactionArrowObject(
         artToolId: equilibrium ? "equilibriumArrow" : retro ? "retroArrow"
           : arrow.arrowKind === "resonance" ? "resonanceArrow" : "reactionArrow"
       }
-    }, graphicId, warnings, colors);
+    }, graphicId, warnings, colors, reactionArrowPagePlacement(arrow));
   }
   if (arrowType === undefined) {
     // "unknown" means the source document's arrow type was not one this build understands. Writing
@@ -3229,9 +3229,14 @@ function exportReactionArrowObject(
     });
   }
   const arrowTypeAttribute = arrowType === undefined ? "" : ` ArrowType="${escapeXmlAttribute(arrowType)}"`;
-  // The anchors are stored unturned, and the arrow is drawn turned about its frame's centre: write where it lies on the page.
-  const placed = [start, end].map(point => transformPointForObject(arrow, point));
-  const [pageStart, pageEnd] = placed.every(isFinitePoint) ? placed : [start, end];
+  const placement = reactionArrowPagePlacement(arrow);
+  const placed = [start, end].map(point => placement?.place(point) ?? point);
+  const finite = placed.every(isFinitePoint);
+  if (!finite) warnings.push({ code: "cdxml.arrow_transform_not_finite", sourceObjectId: arrow.id,
+    message: `Reaction arrow ${arrow.id} is turned or tilted by an angle too extreme to place it; it is written as stored, not as drawn.` });
+  if (finite && placement?.tilted) warnings.push({ code: "cdxml.graphic_tilt_not_drawn_tilted", sourceObjectId: arrow.id,
+    message: `Reaction arrow ${arrow.id} is tilted: its ends are written where the tilt puts them, but standard CDXML cannot tilt line width, so other programs draw that upright.` });
+  const [pageStart, pageEnd] = finite ? placed : [start, end];
   const endpoints = format === "cdx"
     ? `Tail3D="${formatXyPoint(pageStart)}" Head3D="${formatXyPoint(pageEnd)}"`
     : `Start="${formatPoint(pageStart)}" End="${formatPoint(pageEnd)}"`;
@@ -3284,20 +3289,11 @@ function exportGraphicObject(
         transformPreservedGraphicGeometry(attributes, sourceBox, graphic);
         if (!attributes.BoundingBox && !graphicAxisBounds(sourceElement)) attributes.BoundingBox = formatBoundingBox(graphic);
       }
-      if (graphic.graphicKind === "ellipse" && attributes.GraphicType === "Oval") {
-        // The turn the file's own axes gave the oval on import is already in them; any other turn, or a tilt, or
-        // a resize of an oval that leans, is written as the page shows it (the axes the file had are not scaled to it).
-        const sourceTurn = ovalTurnFromAxes(sourceElement)?.rotation ?? 0;
-        const difference = (((turnDegrees(graphic) - sourceTurn) % 360) + 360) % 360;
-        const sameTurn = difference < 1e-6 || difference > 360 - 1e-6;
-        if (!sameTurn || graphicPagePlacement(graphic)?.tilted || (sourceTurn !== 0 && frameChanged)) {
-          const drawn = turnedGraphicOnPage(graphic, "Oval", format, warnings);
-          const asStored = graphicPagePlacement(graphic) === undefined;
-          const written = drawn ?? (asStored ? { boundingBox: formatXyBoundingBox(objectCornerPoints(graphic)), axes: cdxmlAxisValues(graphic) } : undefined);
-          if (written) {
-            attributes.BoundingBox = written.boundingBox;
-            Object.assign(attributes, written.axes);
-          }
+      if (graphic.graphicKind === "ellipse" && attributes.GraphicType === "Oval" && graphicPagePlacement(graphic)) {
+        const drawn = turnedGraphicOnPage(graphic, "Oval", format, warnings);
+        if (drawn) {
+          attributes.BoundingBox = drawn.boundingBox;
+          Object.assign(attributes, drawn.axes);
         }
       }
       attributes.id = graphicId;
@@ -3587,9 +3583,10 @@ function warnForGraphicCdxmlLimitations(
 
   const tiltX = typeof graphic.style.tiltXDegrees === "number" ? graphic.style.tiltXDegrees : 0;
   const tiltY = typeof graphic.style.tiltYDegrees === "number" ? graphic.style.tiltYDegrees : 0;
-  // A curve's tilt is written into its points (see `curveNodesAsDrawn`), and so is a straight shape's, an oval's
-  // and a rectangle's where the format can hold it; each of those has its own warning.
-  if (!exportsCurve && (Math.abs(tiltX) >= 0.001 || Math.abs(tiltY) >= 0.001) && !tiltIsWrittenAsDrawn(graphic)) {
+  const type = cdxmlGraphicTypeForNativeGraphic(graphic);
+  const rotationWarningFromWriter = type === "Line" || type === "Oval" || type === "Rectangle" || type === "Arc";
+  if (!exportsCurve && (Math.abs(tiltX) >= 0.001 || Math.abs(tiltY) >= 0.001) && !tiltIsWrittenAsDrawn(graphic) &&
+      (!rotationWarningFromWriter || turnDegrees(graphic) === 0)) {
     warnings.push({
       code: "cdxml.graphic_tilt_payload_only",
       message: "Native X/Y tilt is preserved exactly only in the embedded ChemDraft payload.",
@@ -3614,7 +3611,6 @@ function warnForGraphicCdxmlLimitations(
   }
 }
 
-/** The tilt of this (non-curve) graphic goes into the points the writer gives it, not only the native payload. */
 function tiltIsWrittenAsDrawn(graphic: GraphicObject): boolean {
   const type = cdxmlGraphicTypeForNativeGraphic(graphic);
   if (type === "Line") return straightGraphicAsDrawn(graphic, []) !== undefined;
@@ -3644,8 +3640,8 @@ function exportGraphicAsCdxmlGraphic(
   const drawn = turnedGraphicOnPage(graphic, type, format, warnings);
   const boundingBox = drawn ? drawn.boundingBox : arcFrame ? formatXyBoundingBox(objectCornerPoints(arcFrame))
     : cdxmlBoundingBoxForGraphic(graphic, objectCornerPoints(graphic));
-  if (type === "Arc" && graphic.rotation) warnings.push({ code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
-    message: `${format} export: arc ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation, which is kept only in the native document.` });
+  if (type === "Arc" && turnDegrees(graphic) !== 0) warnings.push({ code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
+    message: `${format} export: arc ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation.` });
   const attrs = [
     `id="${graphicId}"`,
     ...(rectangle ? cdxmlColorAttribute(rectangle.color, colors) : cdxmlGraphicColorAttribute(graphic, warnings, colors)),
@@ -3660,6 +3656,9 @@ function exportGraphicAsCdxmlGraphic(
   }
   if (type === "Line" || type === "Arc") {
     attrs.push(...cdxmlGraphicLineAttributes(graphic, drawn?.line));
+    if (type === "Line" && format === "CDX" && drawn?.line) {
+      attrs.push(`Tail3D="${formatXyPoint(drawn.line.start)}"`, `Head3D="${formatXyPoint(drawn.line.end)}"`);
+    }
   }
   const arrowType = graphic.compatibility?.unknown.cdxmlArrowType;
   if (type === "Line" && typeof arrowType === "string" && isCdxmlNoHead(arrowType)) {
@@ -3677,17 +3676,17 @@ function exportGraphicAsCdxmlGraphic(
 function turnedGraphicOnPage(graphic: GraphicObject, type: ReturnType<typeof cdxmlGraphicTypeForNativeGraphic>, format: string,
   warnings: CompatibilityConversionWarning[]): { boundingBox: string; axes?: Record<string, string>; line?: { start: Point; end: Point } } | undefined {
   const refuse = (what: "oval" | "rectangle", reason: ShapeRefusal) => {
-    if (reason === "not_finite") warnings.push(transformNotFiniteWarning(graphic));
+    if (reason === "not_finite") {
+      if (turnDegrees(graphic) !== 0) warnings.push(transformNotFiniteWarning(graphic));
+    }
     else if (turnDegrees(graphic) !== 0) warnings.push({ code: `cdxml.${what === "oval" ? "oval" : "rect"}_rotation_payload_only`, sourceObjectId: graphic.id,
       message: reason === "shadow"
-        ? `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees and has a shadow, which a ${format} ${what} would draw on the wrong side; it is written unturned, and its turn is kept only in the native document.`
-        : `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees, which a ${format} ${what} cannot hold (it can only lie square to the page); it is written unturned, and its turn is kept only in the native document.` });
+        ? `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees and has a shadow, which a ${format} ${what} would draw on the wrong side; it is written unturned.`
+        : `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees and cannot be written as drawn; it is written unturned.` });
   };
   if (type === "Line") {
     const line = straightGraphicAsDrawn(graphic, warnings);
-    // The corners are the line itself, start first: a reader that holds only the box (a CDX file has no
-    // Start and End) still gets the line, not its box's other diagonal.
-    return line && { line, boundingBox: [line.start, line.end].map(point => `${formatNumber(cssPxToCdxml(point.x))} ${formatNumber(cssPxToCdxml(point.y))}`).join(" ") };
+    return line && { line, boundingBox: formatLineBoundingBox(line.start, line.end) };
   }
   if (type === "Oval") {
     const oval = ovalAsDrawn(graphic);
@@ -3696,14 +3695,16 @@ function turnedGraphicOnPage(graphic: GraphicObject, type: ReturnType<typeof cdx
     if (oval.tilted) warnings.push(tiltNotDrawnTiltedWarning(graphic, "its centre and axes"));
     return { boundingBox: formatXyBoundingBox([{ x: oval.center.x - oval.halfWidth, y: oval.center.y - oval.halfHeight },
       { x: oval.center.x + oval.halfWidth, y: oval.center.y + oval.halfHeight }]),
-      axes: { Center3D: formatXyPoint(oval.center), MajorAxisEnd3D: formatXyPoint(oval.major), MinorAxisEnd3D: formatXyPoint(oval.minor) } };
+      axes: { Center3D: formatXyPoint(oval.center, sourceAxisDepth(graphic, "Center3D")),
+        MajorAxisEnd3D: formatXyPoint(oval.major, sourceAxisDepth(graphic, "MajorAxisEnd3D")),
+        MinorAxisEnd3D: formatXyPoint(oval.minor, sourceAxisDepth(graphic, "MinorAxisEnd3D")) } };
   }
   if (type === "Rectangle") {
     const rect = rectAsDrawn(graphic);
     if (typeof rect === "string") return void refuse("rectangle", rect);
     if (!rect) return undefined;
     if (rect.tilted) warnings.push(tiltNotDrawnTiltedWarning(graphic, "its sides"));
-    return { boundingBox: formatXyBoundingBox(objectCornerPoints(rect)), axes: cdxmlAxisValues(rect) };
+    return { boundingBox: formatXyBoundingBox(objectCornerPoints(rect)), axes: cdxmlAxisValues(rect, graphic) };
   }
   return undefined;
 }
@@ -3716,7 +3717,7 @@ function exportExplicitArc(graphic: GraphicObject, id: string, warnings: Compati
   const source = preservedCurveAttributes(graphic.compatibility?.unknown.sourceCdxmlAttributes);
   const sourceSize = parseNumber(source.HeadSize);
   if (d.artPathKind !== "arc" || !center || !rx || !ry || rx <= 0 || ry <= 0 || start === undefined ||
-      !sweep || Math.abs(sweep) > 2 * Math.PI || graphic.rotation || d.pathControlPoint || d.dualShaft || d.shaftMark ||
+      !sweep || Math.abs(sweep) > 2 * Math.PI || turnDegrees(graphic) !== 0 || d.pathControlPoint || d.dualShaft || d.shaftMark ||
       !sourceSize || sourceSize <= 0 || graphicHasVisibleFill(graphic)) return undefined;
   const markers = [d.markerEnd, d.markerStart].filter((m): m is GraphicMarker => !!m && m.kind !== "none");
   const marker = markers[0];
@@ -3815,12 +3816,13 @@ function exportGraphicAsCdxmlArrow(
   graphic: GraphicObject,
   graphicId: string,
   warnings: CompatibilityConversionWarning[],
-  colors: ExportColorTable
+  colors: ExportColorTable,
+  placement?: ReturnType<typeof graphicPagePlacement>
 ): string {
   const isArc = graphic.data.artPathKind === "arc" && !pointMetadata(graphic.data.pathControlPoint);
   const stored = isArc ? storedArcForCdxml(graphic, warnings) : undefined;
   // A turned arrow is written with its ends where the page shows them (an arc keeps its own, present, warning).
-  const drawn = isArc ? undefined : straightGraphicAsDrawn(graphic, warnings);
+  const drawn = isArc ? undefined : straightGraphicAsDrawn(graphic, warnings, placement);
   if (isArc && !stored && turnDegrees(graphic) !== 0) warnings.push(arcRotationPayloadOnlyWarning(graphic, "CDXML"));
   const line = stored ?? (drawn ? { start: drawn.start, end: drawn.end } : graphicLineEndpointsForCdxml(graphic));
   // A half head is drawn on one side by the renderer, and a mirroring tilt mirrors it (as for a curve).
@@ -3847,7 +3849,7 @@ function exportGraphicAsCdxmlArrow(
 
 const arcRotationPayloadOnlyWarning = (graphic: GraphicObject, format: string): CompatibilityConversionWarning => ({
   code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
-  message: `${format} export: arc arrow ${graphic.id} is written unrotated; its ${formatNumber(graphic.rotation)} degree rotation is kept only in the native payload.` });
+  message: `${format} export: arc arrow ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation.` });
 
 // An arc that carries its own ellipse is written as drawn (the renderer's fallbacks for a missing
 // field included); axes from the chord or endpoints from the padded frame would move it.
@@ -3868,7 +3870,7 @@ function storedArcForCdxml(graphic: GraphicObject, warnings: CompatibilityConver
   const sweep = storedSweep && Math.abs(storedSweep) <= 2 * Math.PI ? storedSweep : nativeGraphicArcAngles(graphic).sweepRadians;
   const startRadians = finite(d.arcStartRadians) ?? -Math.PI / 2 - sweep / 2;
   const endRadians = startRadians + sweep;
-  if (graphic.rotation) warnings.push(arcRotationPayloadOnlyWarning(graphic, "CDXML"));
+  if (turnDegrees(graphic) !== 0) warnings.push(arcRotationPayloadOnlyWarning(graphic, "CDXML"));
   return { start: ellipsePointAtRadians(center, rx, ry, startRadians), end: ellipsePointAtRadians(center, rx, ry, endRadians), sweep,
     axes: [`Center3D="${formatXyPoint(center)}"`, `MajorAxisEnd3D="${formatXyPoint({ x: center.x + rx, y: center.y })}"`,
       `MinorAxisEnd3D="${formatXyPoint({ x: center.x, y: center.y + ry })}"`] };
@@ -4404,33 +4406,48 @@ function graphicHasVisibleFill(graphic: GraphicObject): boolean {
   return typeof fill === "string" && fill.length > 0 && fill.trim().toLowerCase() !== "none";
 }
 
-function cdxmlAxisValues(graphic: { x: number; y: number; width: number; height: number }): Record<"Center3D" | "MajorAxisEnd3D" | "MinorAxisEnd3D", string> {
+function cdxmlAxisValues(graphic: { x: number; y: number; width: number; height: number }, source?: GraphicObject): Record<"Center3D" | "MajorAxisEnd3D" | "MinorAxisEnd3D", string> {
   const center = objectCenter(graphic);
   return {
-    Center3D: formatXyPoint(center),
-    MajorAxisEnd3D: formatXyPoint({ x: graphic.x + graphic.width, y: center.y }),
-    MinorAxisEnd3D: formatXyPoint({ x: center.x, y: graphic.y + graphic.height })
+    Center3D: formatXyPoint(center, sourceAxisDepth(source, "Center3D")),
+    MajorAxisEnd3D: formatXyPoint({ x: graphic.x + graphic.width, y: center.y }, sourceAxisDepth(source, "MajorAxisEnd3D")),
+    MinorAxisEnd3D: formatXyPoint({ x: center.x, y: graphic.y + graphic.height }, sourceAxisDepth(source, "MinorAxisEnd3D"))
   };
+}
+
+function sourceAxisDepth(graphic: GraphicObject | undefined, name: "Center3D" | "MajorAxisEnd3D" | "MinorAxisEnd3D"): string {
+  const value = graphic?.compatibility?.unknown.cdxmlGraphicAttributes;
+  const depth = isRecord(value) && typeof value[name] === "string" ? value[name].trim().split(/\s+/)[2] : undefined;
+  return depth !== undefined && Number.isFinite(Number(depth)) ? depth : "0";
 }
 
 /**
  * A straight arrow's or line's two ends, and its frame's four corners, where the page shows them. A turned,
  * flipped or tilted shape is stored unturned with its rotation and tilt as values, and standard CDXML and CDX
- * hold the page's points (the same map, `graphicPagePlacement`, that the curve writer and the renderer use).
- * Undefined when the shape is drawn as stored, or its angles are too extreme for finite numbers (said in a warning).
+ * hold the page's points. The supplied placement is the renderer's map for a native reaction arrow; other graphics
+ * use `graphicPagePlacement`. Native reversed endpoints need no transform. Undefined means write the shape as stored.
  */
-function straightGraphicAsDrawn(graphic: GraphicObject, warnings: CompatibilityConversionWarning[]):
+function straightGraphicAsDrawn(graphic: GraphicObject, warnings: CompatibilityConversionWarning[],
+  suppliedPlacement?: ReturnType<typeof graphicPagePlacement>):
   { start: Point; end: Point; corners: Point[]; tilted: boolean; mirrored: boolean } | undefined {
-  const placement = graphicPagePlacement(graphic);
-  if (!placement) return undefined;
-  const line = graphicLineEndpointsForCdxml(graphic);
-  const [start, end, ...corners] = [line.start, line.end, ...frameCorners(graphic)].map(placement.place);
-  if (![start, end, ...corners].every(isFinitePoint)) {
-    warnings.push(transformNotFiniteWarning(graphic));
+  const placement = suppliedPlacement ?? graphicPagePlacement(graphic);
+  const stored = graphicLineEndpointsForCdxml(graphic);
+  const nativeMirror = graphic.compatibility?.sourceFormat !== "cdxml" && pointMetadata(graphic.data.lineStart) && pointMetadata(graphic.data.lineEnd) &&
+    (stored.start.x > stored.end.x || stored.start.y > stored.end.y);
+  if (!placement && !nativeMirror) return undefined;
+  if (graphic.data.artPathKind === "wavy" && !(pointMetadata(graphic.data.lineStart) && pointMetadata(graphic.data.lineEnd))) {
+    if (turnDegrees(graphic) !== 0) warnings.push({ code: "cdxml.graphic_transform_not_written", sourceObjectId: graphic.id,
+      message: `Wavy line ${graphic.id} is turned or tilted but has no stored endpoints; it is written as stored, not as drawn.` });
     return undefined;
   }
-  if (placement.tilted) warnings.push(tiltNotDrawnTiltedWarning(graphic, "its ends"));
-  return { start, end, corners, tilted: placement.tilted, mirrored: placement.mirrored };
+  const place = placement?.place ?? ((point: Point) => point);
+  const [start, end, ...corners] = [stored.start, stored.end, ...frameCorners(graphic)].map(place);
+  if (![start, end, ...corners].every(isFinitePoint)) {
+    if (turnDegrees(graphic) !== 0 || suppliedPlacement) warnings.push(transformNotFiniteWarning(graphic));
+    return undefined;
+  }
+  if (placement?.tilted) warnings.push(tiltNotDrawnTiltedWarning(graphic, "its ends"));
+  return { start, end, corners, tilted: placement?.tilted ?? false, mirrored: placement?.mirrored ?? false };
 }
 
 const frameCorners = (frame: { x: number; y: number; width: number; height: number }): Point[] => [
@@ -4447,7 +4464,7 @@ const tiltNotDrawnTiltedWarning = (graphic: GraphicObject, what: string): Compat
 const turnDegrees = (graphic: GraphicObject) => Number.isFinite(graphic.rotation) ? graphic.rotation % 360 : 0;
 
 interface OvalOnPage { center: Point; major: Point; minor: Point; halfWidth: number; halfHeight: number; tilted: boolean }
-type ShapeRefusal = "not_finite" | "shadow" | "not_square_to_page";
+type ShapeRefusal = "not_finite" | "invalid_axes" | "shadow" | "not_square_to_page";
 
 /**
  * An oval's centre and the two axis points CDXML gives it, where the page shows them. The axes are the stored
@@ -4470,8 +4487,22 @@ function ovalAsDrawn(graphic: GraphicObject): OvalOnPage | ShapeRefusal | undefi
     major = { x: longer * Math.cos(angle), y: longer * Math.sin(angle) };
     minor = { x: -shorter * Math.sin(angle), y: shorter * Math.cos(angle) };
   }
-  return { center: c, major: { x: c.x + major.x, y: c.y + major.y }, minor: { x: c.x + minor.x, y: c.y + minor.y },
+  const result = { center: c, major: { x: c.x + major.x, y: c.y + major.y }, minor: { x: c.x + minor.x, y: c.y + minor.y },
     halfWidth: Math.hypot(major.x, minor.x), halfHeight: Math.hypot(major.y, minor.y), tilted: placement.tilted };
+  return Number.isFinite(result.halfWidth) && Number.isFinite(result.halfHeight) && roundedOvalAxesArePerpendicular(result) ? result : "invalid_axes";
+}
+
+function roundedOvalAxesArePerpendicular(oval: OvalOnPage): boolean {
+  const rounded = [oval.center, oval.major, oval.minor].map(point => ({
+    x: Number(formatNumber(cssPxToCdxml(point.x))), y: Number(formatNumber(cssPxToCdxml(point.y)))
+  }));
+  if (!rounded.every(isFinitePoint)) return false;
+  const [center, major, minor] = rounded;
+  const u = { x: major.x - center.x, y: major.y - center.y }, v = { x: minor.x - center.x, y: minor.y - center.y };
+  const a = Math.hypot(u.x, u.y), b = Math.hypot(v.x, v.y);
+  if (!(a > 0) || !(b > 0) || !Number.isFinite(a) || !Number.isFinite(b)) return false;
+  const cosine = (u.x / a) * (v.x / b) + (u.y / a) * (v.y / b);
+  return Number.isFinite(cosine) && Math.abs(cosine) <= 1e-3;
 }
 
 /**
@@ -7356,7 +7387,7 @@ function importShapeGraphic(
   const type = elementName === "arrow"
     ? graphicTypeForCdxmlArrow(element)
     : element.attributes.GraphicType;
-  const linePoints = cdxmlLinePointsForShape(element) ?? (type === "Line" && context.isChemDraftSource ? lineFromBoxCorners(element) : undefined);
+  const linePoints = cdxmlLinePointsForShape(element);
   const box = graphicBoundsForCdxmlShape(element, type, linePoints);
   const style = graphicStyleFromCdxmlCurve(element, context.colorTable);
   const data = graphicDataFromCdxmlShape(element, type, linePoints, box);
@@ -7369,7 +7400,7 @@ function importShapeGraphic(
     y: box.y,
     width: box.width,
     height: box.height,
-    rotation: (type === "Oval" ? ovalTurnFromAxes(element)?.rotation : undefined) ?? 0,
+    rotation: 0,
     style,
     graphicKind,
     data,
@@ -7399,18 +7430,6 @@ function importShapeGraphic(
   };
 }
 
-/**
- * A line this program wrote with no Start and End (a CDX line has none) holds the line itself in its box:
- * the first corner is where it starts. Only a box that is not left-top then right-bottom says anything, since
- * that one is also what a line without ends is read as; a reader other than ChemDraft's own is not asked.
- */
-function lineFromBoxCorners(element: XmlElementView): { start: Point; end: Point } | undefined {
-  const values = element.attributes.BoundingBox?.trim().split(/\s+/).map(Number);
-  if (values?.length !== 4 || !values.every(Number.isFinite)) return undefined;
-  const [x1, y1, x2, y2] = values;
-  return x1 > x2 || y1 > y2 ? { start: { x: cdxmlToCssPx(x1), y: cdxmlToCssPx(y1) }, end: { x: cdxmlToCssPx(x2), y: cdxmlToCssPx(y2) } } : undefined;
-}
-
 function graphicTypeForCdxmlArrow(element: XmlElementView): string {
   return element.attributes.AngularSize ? "Arc" : "Line";
 }
@@ -7425,32 +7444,11 @@ function cdxmlLinePointsForShape(element: XmlElementView): { start: Point; end: 
   return tail && head ? { start: tail, end: head } : undefined;
 }
 
-/**
- * An oval whose axis points lean on the page (neither along it nor across it): the unturned frame (twice the
- * two half axes, about the centre) and the turn of its first axis, as the writer gives a turned oval. An oval
- * with axes along the page is read as before, so a file that never leaned keeps its frame and no turn.
- */
-function ovalTurnFromAxes(element: XmlElementView): { box: { x: number; y: number; width: number; height: number }; rotation: number } | undefined {
-  const center = parseCdxmlXyPoint(element.attributes.Center3D);
-  const major = parseCdxmlXyPoint(element.attributes.MajorAxisEnd3D);
-  const minor = parseCdxmlXyPoint(element.attributes.MinorAxisEnd3D);
-  if (!center || !major || !minor) return undefined;
-  const p = { x: major.x - center.x, y: major.y - center.y }, q = { x: minor.x - center.x, y: minor.y - center.y };
-  const a = Math.hypot(p.x, p.y), b = Math.hypot(q.x, q.y);
-  if (!(a > 0) || !(b > 0) || Math.abs(p.x * q.x + p.y * q.y) > 1e-3 * a * b) return undefined;
-  const degrees = Math.atan2(p.y, p.x) * 180 / Math.PI;
-  const quarter = Math.abs(degrees / 90 - Math.round(degrees / 90)) * 90;
-  if (quarter < 0.01) return undefined;
-  return { box: { x: center.x - a, y: center.y - b, width: 2 * a, height: 2 * b }, rotation: (degrees % 360 + 360) % 360 };
-}
-
 function graphicBoundsForCdxmlShape(
   element: XmlElementView,
   type: string | undefined,
   linePoints: { start: Point; end: Point } | undefined
 ): { x: number; y: number; width: number; height: number } {
-  const turnedOval = type === "Oval" ? ovalTurnFromAxes(element) : undefined;
-  if (turnedOval) return turnedOval.box;
   if (type === "Line" || type === "Arc") {
     return parseCdxmlXyBoundingBox(element.attributes.BoundingBox)
       ?? (linePoints ? paddedBoundsForPoints([linePoints.start, linePoints.end], type === "Arc" ? 12 : 1) : undefined)
@@ -8538,8 +8536,8 @@ function formatColorComponent(value: number): string {
   return formatNumber(Math.max(0, Math.min(255, value)) / 255);
 }
 
-function formatXyPoint(point: Point): string {
-  return `${formatNumber(cssPxToCdxml(point.x))} ${formatNumber(cssPxToCdxml(point.y))} 0`;
+function formatXyPoint(point: Point, depth = "0"): string {
+  return `${formatNumber(cssPxToCdxml(point.x))} ${formatNumber(cssPxToCdxml(point.y))} ${depth}`;
 }
 
 function parseCdxmlXyPoint(point: string | undefined): Point | undefined {

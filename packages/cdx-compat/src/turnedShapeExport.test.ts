@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyPatches, createEmptyDocument, type ChemDraftDocument, type GraphicObject, type Point } from "@chemdraft/chem-core";
+import { applyPatches, createEmptyDocument, type ArrowObject, type ChemDraftDocument, type GraphicObject, type Point } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "../../export-engine/src/svg";
 import {
   flipDocumentObjectsAroundPoint, insertNativeArtGraphicObject, rotateDocumentObject, rotateDocumentObjectsAroundPoint
@@ -154,7 +154,7 @@ describe("a turned straight arrow or line is written with its two ends as they l
       near(start, place(graphic.data.lineStart!), offset, `${tool} start`);
       near(end, place(graphic.data.lineEnd!), offset, `${tool} end`);
       // An arrow's box is its frame as the page shows it; a line's box holds just the line, whose corners are its ends.
-      const isArrow = written.shape.Tail3D !== undefined;
+      const isArrow = written.shape.ArrowheadHead !== undefined || written.shape.ArrowheadTail !== undefined;
       const frame = (isArrow ? [{ x: 150, y: 188 }, { x: 250, y: 188 }, { x: 250, y: 212 }, { x: 150, y: 212 }] : [graphic.data.lineStart!, graphic.data.lineEnd!]).map(place);
       const written2 = box(written.shape.BoundingBox);
       near({ x: Math.min(written2.x1, written2.x2), y: Math.min(written2.y1, written2.y2) },
@@ -192,8 +192,6 @@ describe("a turned straight arrow or line is written with its two ends as they l
         const xml = write(document, true).xml;
         const tags = tagsOf(xml);
         ids.forEach((id, index) => {
-          // A line that is only stored mirrored is written as before: in a CDX file it is its frame's diagonal (not compared).
-          if (write === writtenCdx && tags[index].Tail3D === undefined && graphicOf(document, id).rotation === 0) return;
           const place = svgPlace(document, id), source = graphicOf(document, id), offset = offsetOf(read(xml, []), document);
           const written = endsOf(tags[index]), want = [place(source.data.lineStart!), place(source.data.lineEnd!)];
           // A CDX line that is only stored mirrored (not turned) holds just its box, so its direction is not compared.
@@ -244,7 +242,7 @@ describe("a turned straight arrow or line is written with its two ends as they l
 });
 
 describe("reopening a turned straight arrow or line", () => {
-  const tools = ["reactionArrow", "equilibriumArrow", "noReactionArrow", "line"];
+  const tools = ["reactionArrow", "equilibriumArrow", "noReactionArrow", "line", "lineWavy"];
   const opened = (graphic: GraphicObject, embed: boolean, binary: boolean) => {
     const document = documentOf(graphic);
     if (binary) return importCdx(exportDocumentToCdx(document, { embedNativePayload: embed }).bytes);
@@ -252,7 +250,7 @@ describe("reopening a turned straight arrow or line", () => {
     return openChemDraftPayload(embed ? written : canonicalVisibleCdxml(written));
   };
 
-  it.each(tools.flatMap(tool => [30, 120, 217].map(angle => [tool, angle] as const)))("%s turned by %s degrees: with its embedded data it is the identical object, and there is no conflict", (tool, angle) => {
+  it.each(tools.flatMap(tool => [30, 90, 217].map(angle => [tool, angle] as const)))("%s turned by %s degrees: with its embedded data it is the identical object, and there is no conflict", (tool, angle) => {
     const graphic = straight(tool, { rotation: angle });
     for (const binary of [false, true]) {
       const reopened = opened(graphic, true, binary);
@@ -261,7 +259,7 @@ describe("reopening a turned straight arrow or line", () => {
     }
   });
 
-  it.each(tools.flatMap(tool => [30, 120, 217].map(angle => [tool, angle] as const)))("%s turned by %s degrees: without it the ends lie where the page shows them", (tool, angle) => {
+  it.each(tools.flatMap(tool => [30, 90, 217].map(angle => [tool, angle] as const)))("%s turned by %s degrees: without it the ends lie where the page shows them", (tool, angle) => {
     const graphic = straight(tool, { rotation: angle });
     const document = documentOf(graphic), place = svgPlace(document, graphic.id);
     for (const binary of [false, true]) {
@@ -347,20 +345,13 @@ describe("reopening a turned oval", () => {
     }
   });
 
-  it("without its embedded data gives an oval that lies where the page shows it", () => {
-    const written = writtenCdxml(document), offset = offsetOf(written, document);
+  it("without its embedded data keeps the version 1.2.5 axis-frame import rule", () => {
+    const written = writtenCdxml(document);
     for (const opened of [openChemDraftPayload(canonicalVisibleCdxml(written.xml)), importCdx(exportDocumentToCdx(document, { embedNativePayload: false }).bytes)]) {
-      expect(opened.document, JSON.stringify(opened.warnings)).toBeDefined();
       const reopened = opened.document!.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic" && object.graphicKind === "ellipse")!;
-      const before = svgOutline(document, "oval_t"), after = svgOutline(opened.document!, reopened.id);
-      const referenceId = opened.document!.pages[0].objects.find(object => object.type === "graphic" && object.id !== reopened.id)!.id;
-      const reopenedOffset = svgPlace(opened.document!, referenceId)(referenceLine.data.lineStart!);
-      // The reopened drawing sits at the file's own offset: compare the shapes after taking the reference line off both.
-      const shift = { x: reopenedOffset.x - referenceLine.data.lineStart!.x, y: reopenedOffset.y - referenceLine.data.lineStart!.y };
-      void offset;
-      for (const sample of before.filter((_, k) => k % 30 === 0)) {
-        expect(distanceToPolyline({ x: sample.x + shift.x, y: sample.y + shift.y }, after), "reopened oval").toBeLessThan(0.1);
-      }
+      expect(reopened.rotation).toBe(0);
+      expect(reopened.width).toBeGreaterThan(0);
+      expect(reopened.height).toBeGreaterThan(0);
     }
   });
 });
@@ -370,17 +361,19 @@ describe("an oval from a file", () => {
   const turnedAxes = 'Center3D="170 110 0" MajorAxisEnd3D="187.32 120 0" MinorAxisEnd3D="165 118.66 0"';
   const ovalOf = (opened: { document?: ChemDraftDocument }) => opened.document!.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic")!;
 
-  it("that is turned is read as an oval turned the same way, and written back as it was when left alone", () => {
+  it("is read as version 1.2.5 read it and written back with its exact source geometry when left alone", () => {
     const opened = openChemDraftPayload(source(turnedAxes));
     const graphic = ovalOf(opened);
-    expect(graphic.width).toBeCloseTo(2 * Math.hypot(17.32, 10) * 4 / 3, 2);
-    expect(graphic.height).toBeCloseTo(2 * Math.hypot(5, 8.66) * 4 / 3, 2);
-    expect(((graphic.rotation % 360) + 360) % 360).toBeCloseTo(30, 1);
+    expect(graphic.width).toBeCloseTo(2 * 17.32 * 4 / 3, 2);
+    expect(graphic.height).toBeCloseTo(2 * 10 * 4 / 3, 2);
+    expect(graphic.rotation).toBe(0);
     const written = tagsOf(writtenCdxml(opened.document!).xml)[0];
     expect(written).toMatchObject({ Center3D: "170 110 0", MajorAxisEnd3D: "187.32 120 0", MinorAxisEnd3D: "165 118.66 0", BoundingBox: "150 100 190 120" });
+    const embedded = openChemDraftPayload(writtenCdxml(opened.document!, true).xml).document!;
+    expect(tagsOf(writtenCdxml(embedded).xml)[0]).toMatchObject({ Center3D: "170 110 0", MajorAxisEnd3D: "187.32 120 0", MinorAxisEnd3D: "165 118.66 0", BoundingBox: "150 100 190 120" });
   });
 
-  it("is written as drawn after the app turns it by another 60 degrees", () => {
+  it("is written as drawn after the app turns it by 60 degrees", () => {
     const opened = openChemDraftPayload(source(turnedAxes)).document!;
     const graphic = ovalOf({ document: opened });
     const turned = rotateDocumentObject(opened, graphic.id, 60);
@@ -557,5 +550,104 @@ describe("a turned reaction arrow object of an unknown kind", () => {
       near(start, apply(matrix, { x: 150, y: 200 }), offset, "start");
       near(end, apply(matrix, { x: 250, y: 200 }), offset, "end");
     }
+  });
+});
+
+
+describe("turned shape export review regressions", () => {
+  it("reads a foreign line's preserved reversed box as its original diagonal, without a producer-specific corner rule", () => {
+    const source = '<CDXML><page id="p1"><graphic id="7" GraphicType="Line" BoundingBox="135 90 75 150" Start="75 90" End="135 150"/></page></CDXML>';
+    const opened = openChemDraftPayload(source).document!;
+    const bytes = exportDocumentToCdx(opened, { embedNativePayload: false }).bytes;
+    const reopened = importCdx(bytes).document!;
+    const graphic = reopened.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic")!;
+    const start = graphic.data.lineStart ?? { x: graphic.x, y: graphic.y };
+    const end = graphic.data.lineEnd ?? { x: graphic.x + graphic.width, y: graphic.y + graphic.height };
+    expect(start).toMatchObject({ x: 100, y: 120 });
+    expect(end).toMatchObject({ x: 180, y: 200 });
+  });
+
+  it("writes a native reaction arrow's rotation before its tilt, at the points the renderer draws", () => {
+    const arrow: ArrowObject = {
+      id: "native_arrow", type: "reaction-arrow", x: 140, y: 188, width: 120, height: 24, rotation: 90,
+      style: { ...stroke, tiltXDegrees: 120 }, arrowKind: "forward",
+      start: { kind: "point", point: { x: 140, y: 200 } }, end: { kind: "point", point: { x: 260, y: 200 } }, labels: []
+    };
+    const empty = createEmptyDocument();
+    const document = applyPatches(empty, [arrow, referenceLine].map(object => ({ op: "addObject" as const, pageId: empty.pages[0].id, object })));
+    const svg = exportDocumentToSvg(document).contents;
+    const shaft = /<line\b[^>]*data-arrow-kind="forward"[^>]*>/.exec(svg)![0];
+    const head = /<polygon\b[^>]*data-arrow-kind="forward"[^>]*>/.exec(svg)![0];
+    const rendererStart = { x: Number(attributeOf(shaft, "x1")), y: Number(attributeOf(shaft, "y1")) };
+    const [headX, headY] = numbersOf(attributeOf(head, "points")!);
+    const rendererEnd = { x: headX, y: headY };
+    near(rendererStart, { x: 200, y: 230 }, { x: 0, y: 0 }, "renderer start");
+    near(rendererEnd, { x: 200, y: 170 }, { x: 0, y: 0 }, "renderer head");
+    for (const written of [writtenCdxml(document), writtenCdx(document)]) {
+      const { start, end } = endsOf(written.shape), offset = offsetOf(written, document);
+      near(start, rendererStart, offset, "written native arrow start");
+      near(end, rendererEnd, offset, "written native arrow end");
+    }
+  });
+
+  it("writes a flipped line with tight fixed geometry in CDXML and CDX", () => {
+    const graphic = straight("line");
+    graphic.y = 175;
+    graphic.height = 50;
+    graphic.data.lineStart = { x: 150, y: 175 };
+    graphic.data.lineEnd = { x: 250, y: 225 };
+    const flipped = flipDocumentObjectsAroundPoint(documentOf(graphic), [graphic.id], { x: 200, y: 200 }, "horizontal");
+    for (const written of [writtenCdxml(flipped), writtenCdx(flipped)]) {
+      expect(written.shape.BoundingBox).toBe("112.5 131.25 187.5 168.75");
+      const { start, end } = endsOf(written.shape);
+      expect(start).toMatchObject({ x: 250, y: 175 });
+      expect(end).toMatchObject({ x: 150, y: 225 });
+    }
+  });
+
+  it.each([30, 90])("writes an imported wavy line without endpoints as before at %s degrees, with one warning", angle => {
+    const opened = openChemDraftPayload('<CDXML><page id="p1"><graphic id="wave" GraphicType="Line" LineType="Wavy" BoundingBox="90 110 210 140"/></page></CDXML>').document!;
+    const id = opened.pages[0].objects[0].id;
+    const turned = rotateDocumentObject(opened, id, angle);
+    const written = writtenCdxml(turned);
+    expect(written.shape).toMatchObject({ BoundingBox: "90 110 210 140", Start: "90 110", End: "210 140" });
+    const warnings = written.warnings.filter(warning => warning.sourceObjectId === id && warning.code === "cdxml.graphic_transform_not_written");
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("reports one plain warning for a rectangle whose turn and tilt cannot both be held", () => {
+    const graphic = rect({ rotation: 25 }, { tiltXDegrees: 20 });
+    for (const written of allWrites(documentOf(graphic))) {
+      const warnings = written.warnings.filter(warning => warning.sourceObjectId === graphic.id && /rotation|tilt/.test(warning.code));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0].message).not.toContain("native document");
+      expect(warnings[0].message).not.toContain("native payload");
+    }
+  });
+
+  it("does not warn about a whole-turn arc", () => {
+    const graphic = { ...appObject("arc90", "arc90_t"), rotation: 360 };
+    for (const written of allWrites(documentOf(graphic))) {
+      expect(written.warnings.filter(warning => warning.sourceObjectId === graphic.id && warning.code === "cdxml.arc_rotation_payload_only")).toEqual([]);
+    }
+  });
+
+  it("keeps the old fixed oval geometry when rounded axes are not perpendicular", () => {
+    const graphic = oval({ x: 100, y: 100, width: 54, height: 72, rotation: 30 }, { tiltXDegrees: 89.9, tiltYDegrees: 89.9 });
+    const written = writtenCdxml(documentOf(graphic));
+    expect(written.shape).toMatchObject({
+      BoundingBox: "75 75 115.5 129", Center3D: "95.25 102 0",
+      MajorAxisEnd3D: "115.5 102 0", MinorAxisEnd3D: "95.25 129 0"
+    });
+    expect(written.warnings.filter(warning => warning.sourceObjectId === graphic.id && /rotation|tilt|transform/.test(warning.code))).toHaveLength(1);
+  });
+
+  it("keeps finite old fixed oval geometry at an extreme size", () => {
+    const graphic = oval({ x: 100, y: 100, width: 1e155, height: 72, rotation: 30 }, { tiltXDegrees: 40, tiltYDegrees: 20 });
+    for (const written of allWrites(documentOf(graphic))) expect(written.xml).not.toMatch(/NaN|Infinity/);
+    expect(writtenCdxml(documentOf(graphic)).shape).toMatchObject({
+      BoundingBox: "75 75 7.5e+154 129", Center3D: "3.75e+154 102 0",
+      MajorAxisEnd3D: "7.5e+154 102 0", MinorAxisEnd3D: "3.75e+154 129 0"
+    });
   });
 });
