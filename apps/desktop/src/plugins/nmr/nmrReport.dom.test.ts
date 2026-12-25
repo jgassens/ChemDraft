@@ -391,7 +391,10 @@ describe("the spectrometer field", () => {
   });
 
   it("spreads a multiplet three times as wide as at 300 MHz, pointer area and label line with it", () => {
-    page.show(butanolReport());
+    // The doublet alone: beside its neighbors its pointer area ends halfway to them.
+    const alone = butanolFigure() as unknown as { spectrum: { peaks: { id: string }[] } };
+    alone.spectrum.peaks = alone.spectrum.peaks.filter(({ id }) => id === "p1");
+    page.show(reportOf(alone));
     // The pointer area is the signal's width with 6 px at each side; the label's line stops above the curve in that width.
     const doublet = () => {
       const hit = page.find('[data-peak-id="p1"] .lf-hit')!;

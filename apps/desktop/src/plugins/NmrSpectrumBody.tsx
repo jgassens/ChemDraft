@@ -2,7 +2,7 @@ import type { PointerEventHandler, Ref } from "react";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
 import { estimateRange, isUnlabeledPeak, NMR_TEXT_SIZE_PX, type ConfidenceTier } from "./nmrLook";
-import { omittedPeaksNote, type NmrPlan, type RulerMark } from "./nmrSpectrumPlan";
+import { omittedPeaksNote, pointerAreas, type NmrPlan, type RulerMark } from "./nmrSpectrumPlan";
 
 /**
  * The drawing of the spectrum in the NMR Prediction window's look: a white page, ticks hanging from the
@@ -23,6 +23,8 @@ export interface NmrSpectrumPeakDrawing {
   spoken: string;
   /** The color of the label: the peak's confidence. A second value and a peak without a confidence have none. */
   tier: ConfidenceTier | undefined;
+  /** The signal's center, on the page. */
+  x: number;
   /** Left and right ends of the multiplet, on the page. */
   minX: number;
   maxX: number;
@@ -61,6 +63,8 @@ export function NmrSpectrumBody({
   const { margin } = geometry;
   const extras = geometry.nmr!;
   const plotRight = geometry.width - margin.right;
+  const drawnPeaks = peaks.filter((peak) => peak.inPlot);
+  const areas = pointerAreas(drawnPeaks);
   return (
     <svg
       ref={svgRef}
@@ -84,8 +88,7 @@ export function NmrSpectrumBody({
       ))}
       {curvePaths.map(({ key, className, d }) => <path key={key} className={className} d={d} strokeWidth={curveWidth?.normal} />)}
       {activeCurvePath ? <path className="lf-curve is-active" d={activeCurvePath} strokeWidth={curveWidth?.active} /> : null}
-      {peaks.map((peak) => {
-        if (!peak.inPlot) return null;
+      {drawnPeaks.map((peak, index) => {
         const label = plan.labels.get(peak.key);
         const active = activePeakIds.has(peak.sourceId);
         // A line of a multiplet whose label stands on another of its lines: drawn and pointed at, but no stop of its own.
@@ -125,8 +128,8 @@ export function NmrSpectrumBody({
                 </text>
               </>
             ) : null}
-            {/* Wider transparent hit area covering the whole multiplet, so it is easy to hover. */}
-            <rect className="lf-hit" x={round(peak.minX - 6)} y={plan.plotTop} width={round(peak.maxX - peak.minX + 12)} height={plan.baseY - plan.plotTop} />
+            {/* Wider transparent hit area covering the whole multiplet, so it is easy to hover; see `pointerAreas`. */}
+            {areas[index]!.map(({ x, width }) => <rect key={x} className="lf-hit" x={x} y={plan.plotTop} width={width} height={plan.baseY - plan.plotTop} />)}
           </g>
         );
       })}

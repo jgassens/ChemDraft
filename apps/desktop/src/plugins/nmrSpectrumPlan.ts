@@ -2,7 +2,7 @@ import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
 import { isUnlabeledPeak, NMR_TEXT_SIZE_PX, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
-import { layoutShiftStrip, type StripLabelRequest } from "./nmrShiftStrip";
+import { layoutShiftStrip, MOST_ROWS, type StripLabelRequest } from "./nmrShiftStrip";
 import { NMR_PLOT_HEADROOM, type SpectrumRoom } from "./nmrSpectrumGeometry";
 
 /**
@@ -211,6 +211,41 @@ function signalReach(peak: NmrPlanPeak): { from: number; to: number } {
   return { from, to };
 }
 
+/** From a signal to the edge of its pointer area, on each side. */
+const POINTER_ROOM = 6;
+
+export interface PointerArea { x: number; width: number }
+
+/**
+ * Where the pointer finds each signal: across its width and a little beyond. Where the areas of two signals overlap, the
+ * part on each side of the middle between their centers goes to the signal of that side, so every center highlights its
+ * own signal. A wide signal may so keep a second piece beyond a narrow one. Signals of one shift do not divide: the one
+ * drawn later lies on top.
+ */
+export function pointerAreas(signals: readonly { x: number; minX: number; maxX: number }[]): PointerArea[][] {
+  const tenth = (value: number): number => Math.round(value * 10) / 10;
+  const whole = signals.map(({ minX, maxX }) => ({ x: tenth(minX - POINTER_ROOM), width: tenth(maxX - minX + 2 * POINTER_ROOM) }));
+  return whole.map((area, index) => {
+    const center = signals[index]!.x;
+    let pieces: PointerArea[] = [area];
+    whole.forEach((other, at) => {
+      const otherCenter = signals[at]!.x;
+      if (otherCenter === center) return;
+      // What this signal gives up: the part of the overlap on the other one's side of the middle.
+      const middle = (center + otherCenter) / 2;
+      const from = Math.max(area.x, other.x, otherCenter > center ? middle : -Infinity);
+      const to = Math.min(area.x + area.width, other.x + other.width, otherCenter < center ? middle : Infinity);
+      if (to <= from) return;
+      pieces = pieces.flatMap((piece) => {
+        const end = piece.x + piece.width;
+        if (to <= piece.x || from >= end) return [piece];
+        return [{ x: piece.x, width: from - piece.x }, { x: to, width: end - to }].filter(({ width }) => width > 1e-9);
+      });
+    });
+    return pieces;
+  });
+}
+
 export function planNmrSpectrum(input: {
   geometry: SpectrumGeometry;
   peaks: readonly NmrPlanPeak[];
@@ -224,12 +259,19 @@ export function planNmrSpectrum(input: {
   const { margin } = geometry;
   const size = extras.labelSize;
   const byKey = new Map(peaks.map((peak) => [peak.key, peak]));
+  const lengthOf = (text: string): number => Math.ceil(estimateAnnotationTextWidth(text, size)) + 2;
+  let longestSplit = 0;
   const requests: StripLabelRequest[] = peaks.filter((peak) => !isUnlabeledPeak(peak.text)).map((peak) => {
-    const text = stripLabelText(peak.text, peak.estimated, peak.split);
-    return { key: peak.key, x: peak.x, text, length: Math.ceil(estimateAnnotationTextWidth(text, size)) + 2, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
+    const text = stripLabelText(peak.text, peak.estimated);
+    const length = lengthOf(stripLabelText(peak.text, peak.estimated, peak.split));
+    longestSplit = Math.max(longestSplit, length - lengthOf(text));
+    return { key: peak.key, x: peak.x, text, length, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
   });
+  // The strip has at most MOST_ROWS rows, and a splitting makes none of them longer than by `longestSplit`: with that
+  // much more for each row, every label that fits without the splittings still fits with them.
+  const maxHeight = extras.maxStripHeight + MOST_ROWS * longestSplit;
   const layout = layoutShiftStrip(requests, {
-    left: margin.left, right: geometry.width - margin.right, labelWidth: size * 1.2, pitch: 22, topPad: extras.topPad, maxHeight: extras.maxStripHeight
+    left: margin.left, right: geometry.width - margin.right, labelWidth: size * 1.2, pitch: 22, topPad: extras.topPad, maxHeight
   });
   const stripHeight = layout.placed.length === 0 ? LEAST_TOP : Math.ceil(layout.height);
   const plotTop = stripHeight;

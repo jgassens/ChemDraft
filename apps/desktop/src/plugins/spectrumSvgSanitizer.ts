@@ -38,10 +38,10 @@ export const STANDALONE_NMR_SPECTRUM_STYLE = [
   ".nmr-strip-label.is-alternative{fill:#b5651d}",
   ".nmr-strip-number{font-weight:700}",
   ".nmr-strip-split{font-weight:500}",
-  ".nmr-strip-est{fill:#687179}",
-  // The label of a peak with a confidence takes its color, "est." with it.
-  ...Object.entries(NMR_CONFIDENCE_COLORS).flatMap(([tier, color]) =>
-    [`.nmr-strip-label.is-${tier}{fill:${color}}`, `.nmr-strip-label.is-${tier} .nmr-strip-est{fill:${color}}`]),
+  // "est." is gray only on a label without a confidence. On the others it has no fill of its own and takes the label's,
+  // the highlight color too. (`fill:inherit` would not do: the PDF writer draws such text invisibly.)
+  `.nmr-strip-label${Object.keys(NMR_CONFIDENCE_COLORS).map((tier) => `:not(.is-${tier})`).join("")} .nmr-strip-est{fill:#687179}`,
+  ...Object.entries(NMR_CONFIDENCE_COLORS).map(([tier, color]) => `.nmr-strip-label.is-${tier}{fill:${color}}`),
   ".nmr-omitted-note,.nmr-estimated-list{fill:#687179}",
   ".lf-spectrum-note{fill:#5b6068;font-size:9.5px}",
   ".lf-hit{fill:transparent;stroke:none}"

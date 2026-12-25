@@ -71,7 +71,7 @@ export const NMR_FRAME_GAP_PX = 6;
 export const NMR_FRAME_RADIUS_PX = 8;
 
 /** The tallest strip of shift labels, including the zone where its lines bend, before labels are left out. It counts
- * only for more labels than are always shown (`MOST_ALWAYS_LABELED`). */
+ * only for more labels than are always shown (`MOST_ALWAYS_LABELED`), and the splittings add to it (`planNmrSpectrum`). */
 export const NMR_MOST_STRIP_HEIGHT_PX = 600;
 
 /** The report is drawn in this window's look: the NMR plugin's own report, with a figure in it. */

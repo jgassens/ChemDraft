@@ -279,7 +279,7 @@ export function SpectrumDrawing({
         // An estimate's range is read with its text, which the short label leaves out.
         spoken: !split ? text : estimateRange(text) ? `${text}, ${split}` : stripLabelText(text, estimated, split),
         tier: peak.variant === "primary" ? confidenceTier(peak) : undefined,
-        minX, maxX, inPlot: centerX >= margin.left - 1 && centerX <= margin.left + plotWidth + 1
+        x: centerX, minX, maxX, inPlot: centerX >= margin.left - 1 && centerX <= margin.left + plotWidth + 1
       };
     });
     const total = sampled.xs.length > 0 ? spectrumPathFrom(sampled.xs, sampled.totals, heightScale, baseY) : "";

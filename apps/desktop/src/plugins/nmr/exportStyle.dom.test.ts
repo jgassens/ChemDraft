@@ -52,7 +52,7 @@ describe("the new style as a file of its own", () => {
     const color = (name: string) => new RegExp(`--cd-${name}: (#[0-9a-f]{6});`).exec(css)![1]!;
     for (const [selector, name] of [
       [".lf-axis", "border-strong"], [".nmr-ppm", "text-secondary"], [".nmr-curve-fill", "accent"], [".lf-curve", "accent"],
-      [".lf-curve.is-active", "accent-strong"], [".nmr-strip-label", "accent-text"], [".nmr-strip-est", "text-muted"], [".nmr-omitted-note", "text-muted"]
+      [".lf-curve.is-active", "accent-strong"], [".nmr-strip-label", "accent-text"], [".nmr-strip-label:not(.is-good):not(.is-medium):not(.is-rough) .nmr-strip-est", "text-muted"], [".nmr-omitted-note", "text-muted"]
     ] as const) expect(ruleOf(selector), selector).toContain(color(name));
   });
 
@@ -70,7 +70,8 @@ describe("the new style as a file of its own", () => {
     for (const [tier, color] of Object.entries(NMR_CONFIDENCE_COLORS)) {
       expect(declared(`--nmr-${tier}`), tier).toEqual([color]);
       expect(ruleOf(`.nmr-strip-label.is-${tier}`), tier).toContain(`fill:${color}`);
-      expect(ruleOf(`.nmr-strip-label.is-${tier} .nmr-strip-est`), tier).toContain(`fill:${color}`);
+      // "est." has no color of its own there, so it takes the label's.
+      expect(ruleOf(`.nmr-strip-label.is-${tier} .nmr-strip-est`), tier).toBeUndefined();
       // The spectrum, the key and the Shifts table name the variable; the structure's shifts too, inside this window alone.
       for (const selector of [`.nmr-strip-label.is-${tier}`, `.nmr-key-item.is-${tier}`, `.nmr-tier.is-${tier}`]) {
         expect(css.split("}").find((rule) => rule.split("{")[0]!.trim() === selector), selector).toContain(`var(--nmr-${tier})`);
@@ -222,6 +223,38 @@ describe("the new style in a real PDF", () => {
     const { bytes } = await exportSvgToPdf(pdfMarkup(markup), { outputWidth: 680, outputHeight: 240, compress: false });
     const splits = drawnFaces(bytes).filter(({ run }) => /[dm]\\?\)$/.test(run));
     expect(splits.map(({ style }) => style)).toEqual(["Regular", "Regular"]);
+  });
+
+  it.each([["p1", "d"], ["p3", "m"]])("draws a highlighted label in one color, number, splitting and est. alike (%s)", async (id, split) => {
+    const markup = standaloneSpectrumSvg(drawNmrSpectrumAtExportSize({ ...props("primary", [id]), splitNames: new Map([[id, split]]) }),
+      "HOSE lookup", "GNN", spectrum.peaks);
+    const label = new DOMParser().parseFromString(markup, "image/svg+xml").querySelector(`[data-peak-id="${id}"] .nmr-strip-label`)!;
+    const parts = [...label.querySelectorAll("tspan")];
+    expect(parts.length).toBeGreaterThan(1);
+    // A viewer takes the most specific rule that names a fill, and otherwise the parent's.
+    const rules = STANDALONE_NMR_SPECTRUM_STYLE.split("}").flatMap((rule) => {
+      const [selector, body] = rule.split("{") as [string, string?];
+      const fill = /(?:^|;)fill:([^;]+)/.exec(body ?? "")?.[1];
+      return fill ? [{ selector, fill, weight: selector.split(".").length }] : [];
+    });
+    const fillOf = (element: Element): string => rules.filter(({ selector }) => element.matches(selector))
+      .sort((a, b) => a.weight - b.weight).at(-1)?.fill ?? fillOf(element.parentElement!);
+    expect(parts.map(fillOf)).toEqual(parts.map(() => "#0f6e5a"));
+    // The same in the PDF: the color set last before each shown text of this label. The writer reads the style sheet
+    // in a document of its own, where jsdom gives it none, so it gets this one.
+    vi.spyOn(document.implementation, "createHTMLDocument").mockReturnValue(document);
+    const { bytes } = await exportSvgToPdf(pdfMarkup(markup), { outputWidth: 680, outputHeight: 240, compress: false });
+    let color = "";
+    const colors: string[] = [];
+    for (const token of text(bytes).matchAll(/([\d.]+ [\d.]+ [\d.]+) rg\b|([\d.]+) g\b|<[\da-f]+>\s*Tj|\((?:\\.|[^\\)])*\)\s*Tj/gi)) {
+      if (token[1] || token[2]) color = (token[1] ?? `${token[2]} ${token[2]} ${token[2]}`).split(" ").map((part) => Math.round(Number(part) * 255)).join(",");
+      else colors.push(color);
+    }
+    const runs = extractPdfTextRuns(bytes);
+    const first = runs.indexOf(parts[0]!.textContent!);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(colors.slice(first, first + parts.length)).toEqual(parts.map(() => "15,110,90"));
+    document.head.innerHTML = document.body.innerHTML = "";
   });
 
   it("turns the labels, carries tspans of other fills, and places a viewBox that starts above zero", async () => {
