@@ -1,4 +1,4 @@
-import { chemicalBonds, isDativeBond, withModel3d, type Model3dRecordV1, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, isDativeBond, readModel3d, withModel3d, type Model3dRecordV1, type MoleculeObject } from "@chemdraft/chem-core";
 import { generate3DConformerProgressive, ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import { openAtomPull, type AtomPullSession } from "../atomPull/atomPullControll
 import {
   directHydrogenPlacer, drawSmiles, fakeEngineTransport, handedness, manualFrames, relabel, strictStereoCheck
 } from "../atomPull/atomPullTestKit";
+import { applyNativeAtomElementTarget, createPhase4Document } from "../documentWorkflow";
 import { quatToViewMatrix } from "../interaction/rotation3d";
 import { firstModel3dShape, type FirstModel3dShape, type Model3dEmbed } from "./firstShape";
 import { buildModel3dRecordFromSession, model3dSessionSeed } from "./record";
@@ -42,8 +43,21 @@ async function open(molecule: MoleculeObject, shape: FirstModel3dShape, checkSte
 
 function recordOf(molecule: MoleculeObject, session: AtomPullSession, shape: FirstModel3dShape): Model3dRecordV1 {
   return buildModel3dRecordFromSession({
-    molecule, session, state: session.state, view: shape.view, updatedAt: "2026-12-25T12:00:00Z"
+    molecule, session, state: session.state, view: shape.view, updatedAt: "2026-12-25T12:00:00Z", ...shape.stored
   });
+}
+
+/** `smiles` drawn, with atom `atom` relabeled as the label tool does it. */
+async function labelled(smiles: string, atom: number, label: string, literal: boolean): Promise<MoleculeObject> {
+  const molecule = drawSmiles(await ensureRdkit(), smiles);
+  const blank = createPhase4Document();
+  const document = { ...blank, pages: [{ ...blank.pages[0]!, objects: [molecule] }] };
+  const target = { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[atom]!.id, distanceToPointer: 0 } as
+    Parameters<typeof applyNativeAtomElementTarget>[1];
+  const changed = applyNativeAtomElementTarget(document, target, label, { literal });
+  const relabeled = changed.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+  if (!literal) expect(relabeled.atoms[atom]!.labelLiteral).not.toBe(true);
+  return relabeled;
 }
 
 function expectRecordRoundTrip(molecule: MoleculeObject, record: Model3dRecordV1, reopened: AtomPullSession) {
@@ -102,6 +116,35 @@ describe("shape to record to shape", () => {
     session.close();
     reopened.close();
   });
+});
+
+describe("every common label can be stored", () => {
+  // Ethanol's methyl carbon relabeled: the record holds the element the engine simulated there, and the drawn charge.
+  const cases: [label: string, element: string, charge?: number][] = [
+    ["OH", "O"], ["NH2", "N"], ["Me", "C"], ["CH3", "C"], ["OMe", "O"], ["NO2", "N"], ["Ph", "C"], ["NH3+", "N", 1],
+    ["O-", "O", -1], ["D", "D"], ["T", "T"]
+  ];
+  it.each(cases.flatMap(([label, element, charge]) => [true, false].map(literal => [label, literal, element, charge] as const)))(
+    "%s (labelLiteral %s) is stored as %s and opens again", LIMIT, async (label, literal, element, charge) => {
+      const molecule = await labelled("CCO", 0, label, literal);
+      const first = await fresh(molecule);
+      const session = await open(molecule, first, first.checkStereo);
+      const record = recordOf(molecule, session, first);
+      expect(record.atoms[0]).toEqual({ element, ...(charge ? { formalCharge: charge } : {}), id: molecule.atoms[0]!.id });
+      const storedMolecule = withModel3d(molecule, record);
+      expect(readModel3d(storedMolecule).status).toBe("current");
+      const reopenedShape = await firstModel3dShape({
+        molecule: storedMolecule, checkStereo: first.checkStereo,
+        embed: async () => { throw new Error("a current record must not be embedded again"); }
+      });
+      if (reopenedShape.status !== "ready") throw new Error(reopenedShape.reason);
+      expect(reopenedShape.shape.source).toBe("stored");
+      const reopened = await open(storedMolecule, reopenedShape.shape, first.checkStereo);
+      expectRecordRoundTrip(molecule, record, reopened);
+      expect(recordOf(storedMolecule, reopened, reopenedShape.shape)).toEqual(record);
+      session.close();
+      reopened.close();
+    });
 });
 
 describe("the first shape", () => {

@@ -24,7 +24,10 @@
  * - Each gesture (grab to release or cancel) is its own: a call reaches only the newest, and a later
  *   one begins from what the one before leaves.
  * - An optimization reports only checked chunks. A bad one leaves the last good shape and ends the run;
- *   a grab, cancel or close ends it too, and a release never resumes it.
+ *   a grab, cancel or close ends it too, and a release never resumes it. A step the engine undid does not
+ *   end it: the next, shorter one is asked for, up to `OPTIMIZE_UNDONE_IN_A_ROW` undone in a row. A run
+ *   the engine ends by going back to its last acceptable shape (`refused` with coordinates) keeps that
+ *   shape when it passes the same checks.
  * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
  *   something outside ends at the deadline or at close, and nothing late is applied.
  */
@@ -439,6 +442,8 @@ class Controller implements AtomPullSession {
   private cancelOptimizeFrame?: () => void;
   private optimizationStopReason?: Engine3DOptimizeStopReason;
   private optimizationReason?: string;
+  /** Steps of this run the engine undid since the last one it kept. */
+  private undoneInARow = 0;
   private putBack?: string;
   private closedReason?: string;
 
@@ -512,6 +517,7 @@ class Controller implements AtomPullSession {
     this.optimizing = true;
     this.optimizeDue = false;
     this.optimizeIterations = Engine3DOptimizeStepDefaultIterations;
+    this.undoneInARow = 0;
     this.scheduleOptimization();
     this.changed();
   }
@@ -721,12 +727,29 @@ class Controller implements AtomPullSession {
       return;
     }
     const reason = result.stopReason ? optimizationEndReason(result.stopReason, result.warning) : result.warning;
+    // Undone: the engine is back on the shape shown and tries fewer iterations next time, so the run goes on.
+    if (!answer.coords && !result.settled && result.maxForce === undefined && result.maxAtomMove === 0) {
+      this.undoneInARow += 1;
+      const endsRun = this.undoneInARow >= OPTIMIZE_UNDONE_IN_A_ROW;
+      if (endsRun) {
+        this.stopOptimization();
+        this.optimizationStopReason = undefined;
+        this.optimizationReason = `UFF could not take a step that keeps the shape (${this.undoneInARow} in a row were undone)` +
+          (result.warning ? `: ${result.warning}` : "");
+      } else {
+        this.optimizeIterations = Math.max(1, Math.floor(iterations / 4));
+        this.scheduleOptimization();
+      }
+      tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: false, settled: endsRun,
+        reason: endsRun ? this.optimizationReason! : result.warning ?? "the 3D engine undid the step" });
+      return;
+    }
     if (!answer.coords) {
       this.optimizing = false;
       this.optimizationStopReason = result.stopReason;
       this.optimizationReason = reason ?? "the 3D engine returned no coordinates";
-      // An undone step never left the last good shape; any other missing answer is recovered below.
-      this.engineHoldsShown = result.warning !== undefined || result.stopReason === "atom-held" || result.stopReason === "unavailable";
+      // A step undone or never taken left the last good shape; a kept one whose coordinates were lost did not.
+      this.engineHoldsShown = result.maxAtomMove === 0 && result.maxForce === undefined;
       tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: false, settled: true,
         ...(this.optimizationReason ? { reason: this.optimizationReason } : {}) });
       if (!this.engineHoldsShown) void this.pump();
@@ -735,11 +758,13 @@ class Controller implements AtomPullSession {
     try {
       const coords = this.answeredShape(answer);
       if (!Number.isFinite(answer.energy)) throw new Error(NO_ENERGY);
-      const refusal = this.init.check(coords) ?? (result.stopReason === "failed" || result.stopReason === "refused"
-        ? reason : undefined);
+      // `refused` with coordinates is the engine's last acceptable shape, which it now holds: kept when it
+      // passes the same checks as any chunk, with the engine's reason.
+      const refusal = this.init.check(coords) ?? (result.stopReason === "failed" ? reason : undefined);
       if (refusal) throw new Error(refusal);
       this.shown = coords;
       this.engineHoldsShown = true;
+      this.undoneInARow = 0;
       this.optimizationStopReason = result.stopReason;
       this.optimizationReason = result.settled ? reason : undefined;
       this.optimizing = !result.settled;
@@ -885,6 +910,10 @@ function tell(options: AtomPullOptions, event: AtomPullTrace): void {
     // Its own failure.
   }
 }
+
+/** Undone steps in a row that end a run. The engine quarters each next step and ends at one iteration, so
+ *  from its 50 at most four come in a row; more means it is not ending the run itself. */
+const OPTIMIZE_UNDONE_IN_A_ROW = 6;
 
 function adaptedIterations(previous: number, ms: number): number {
   // Leave a little of a 16 ms display frame for painting; double or halve at most to avoid oscillation.

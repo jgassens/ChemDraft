@@ -3,10 +3,11 @@ import {
   type BuildModel3dInput, type Model3dAtom, type Model3dBond, type Model3dBondOrder, type Model3dEngine,
   type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { atomPullStandIns } from "../atomPull/engineInput";
+import { atomPullStandIns, molfileAtomSymbols } from "../atomPull/engineInput";
 import type { AtomPullSession, AtomPullState } from "../atomPull/atomPullController";
 import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
+import { isModel3dDrawingView, type Model3dDrawingView } from "./view";
 
 export const MODEL3D_ENGINE: Model3dEngine = Object.freeze({
   name: "avogadro3d-wasm", version: "engine3d-module-1", forceField: "UFF"
@@ -16,7 +17,8 @@ export interface Model3dSessionRecordInput {
   molecule: MoleculeObject;
   session: Pick<AtomPullSession, "standInAtoms" | "standInHydrogens">;
   state: Pick<AtomPullState, "drawn" | "hydrogens" | "hydrogenParents">;
-  view: BuildModel3dInput["view"];
+  /** On the drawing as it is now; a record's own view is refused (`storedModel3dView` moves it there). */
+  view: Model3dDrawingView;
   show?: BuildModel3dInput["show"];
   settings?: BuildModel3dInput["settings"];
   engine?: Model3dEngine;
@@ -27,18 +29,23 @@ export interface Model3dSessionRecordInput {
 /** The session's checked shape as a stored record; the engine's bond orders never replace the drawing's. */
 export function buildModel3dRecordFromSession(input: Model3dSessionRecordInput): Model3dRecordV1 {
   const { molecule, session, state } = input;
+  if (!isModel3dDrawingView(input.view)) {
+    throw new RangeError("The 3D model's view must be placed on the drawing as it is now (model3dDrawingView or storedModel3dView).");
+  }
   const drawnCount = molecule.atoms.length;
   if (state.drawn.length !== drawnCount * 3 || state.hydrogens.length !== state.hydrogenParents.length * 3) {
     throw new RangeError("The 3D session's coordinates do not match its atoms.");
   }
   const standing = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, []));
+  // The engine's own atoms: a label ("OH", "Me", "OMe") is the element the engine simulated in its place,
+  // never the label's text. D and T stay as drawn, for the renderer.
+  const symbols = molfileAtomSymbols(standing.molfile);
   const hidden = new Set(session.standInHydrogens);
-  const atoms: Model3dAtom[] = standing.molecule.atoms.map((atom, index) => ({
-    // A label's record atom is its attachment element; D and T remain distinct for the renderer.
-    element: molecule.atoms[index]!.element === "D" || molecule.atoms[index]!.element === "T"
-      ? molecule.atoms[index]!.element : atom.element,
-    ...(molecule.atoms[index]!.formalCharge ? { formalCharge: molecule.atoms[index]!.formalCharge } : {}),
-    id: molecule.atoms[index]!.id
+  const atoms: Model3dAtom[] = molecule.atoms.map((atom, index) => ({
+    element: atom.element === "D" || atom.element === "T" ? atom.element : symbols[index] ?? "",
+    // The drawing's charge: a stand-in's own ("NO2" as N+) would show a charge the label does not have.
+    ...(atom.formalCharge ? { formalCharge: atom.formalCharge } : {}),
+    id: atom.id
   }));
   const bonds: Model3dBond[] = chemicalBonds(molecule.bonds).map(bond => [
     molecule.atoms.findIndex(atom => atom.id === bond.fromAtomId),
@@ -57,8 +64,9 @@ export function buildModel3dRecordFromSession(input: Model3dSessionRecordInput):
     bonds.push([parent, recordIndex, "single"]);
     coords3d.push(state.hydrogens[3 * h]!, state.hydrogens[3 * h + 1]!, state.hydrogens[3 * h + 2]!);
   });
+  const { rotation, unitsPerAngstrom, offset } = input.view;
   return buildModel3dRecord({
-    molecule, atoms, bonds, coords3d, view: input.view, show: input.show, settings: input.settings,
+    molecule, atoms, bonds, coords3d, view: { rotation, unitsPerAngstrom, offset }, show: input.show, settings: input.settings,
     engine: input.engine ?? MODEL3D_ENGINE, updatedAt: input.updatedAt, extra: input.extra
   });
 }

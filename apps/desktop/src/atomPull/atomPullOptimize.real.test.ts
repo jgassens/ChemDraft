@@ -1,9 +1,10 @@
 // Optimization and the drawing's hydrogen rules on the real Avogadro module.
 import type { MoleculeObject } from "@chemdraft/chem-core";
-import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
+import { ensureRdkit, generate3DConformerProgressive, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { openAtomPull, type AtomPullSession, type AtomPullState } from "./atomPullController";
+import { serializeEngine3dMolfile } from "../engine3dSidecar";
+import { openAtomPull, type AtomPullSession, type AtomPullState, type AtomPullTrace } from "./atomPullController";
 import {
   directHydrogenPlacer, drawSmiles, manualFrames, moduleTransport, recordingTransport, spin3dShape, strictStereoCheck
 } from "./atomPullTestKit";
@@ -24,17 +25,34 @@ const derivedHydrogens = (molecule: MoleculeObject, atoms: readonly number[]): M
   atoms: molecule.atoms.map((atom, index) => atoms.includes(index) ? { ...atom, hydrogenCount: undefined } : atom)
 });
 
-async function openOn(molecule: MoleculeObject, change?: Parameters<typeof recordingTransport>[1]) {
-  const coords = await spin3dShape(molecule);
+async function openOn(molecule: MoleculeObject, change?: Parameters<typeof recordingTransport>[1], shape?: Float64Array) {
+  const coords = shape ?? await spin3dShape(molecule);
   const checkStereo = await strictStereoCheck(molecule);
   const frames = manualFrames();
   const recorder = recordingTransport(moduleTransport(), change);
+  const traces: AtomPullTrace[] = [];
   const opening = await openAtomPull({
     molecule, coords, checkStereo, placeHydrogens, transport: recorder.transport,
-    engineStatus: async () => undefined, scheduleFrame: frames.schedule
+    engineStatus: async () => undefined, scheduleFrame: frames.schedule, trace: event => traces.push(event)
   });
   if (opening.status !== "ready") throw new Error(opening.reason);
-  return { session: opening.session, coords, checkStereo, frames, recorder };
+  return { session: opening.session, coords, checkStereo, frames, recorder, traces };
+}
+
+/** RDKit's embedded shape, unrefined, as the Workshop opens on. */
+async function embeddedShape(molecule: MoleculeObject): Promise<Float64Array> {
+  const { embedded } = await generate3DConformerProgressive(
+    { molfile: serializeEngine3dMolfile(molecule, []), originalAtomCount: molecule.atoms.length },
+    { optimize: "none", seed: 42, embedCandidates: 4 });
+  if (embedded.embed.status !== "ok") throw new Error("no embedded shape");
+  return Float64Array.from(embedded.mapping.coords3dByOriginalAtom);
+}
+
+/** `shape` pressed in depth by `squash` and moved by up to `magnitude` / 2 Å on each axis, the same for one seed. */
+function disturbed(shape: Float64Array, seed: number, magnitude: number, squash: number): Float64Array {
+  let state = seed;
+  const next = () => (state = (state * 16807) % 2147483647) / 2147483647 - 0.5;
+  return shape.map((value, index) => (index % 3 === 2 ? value * squash : value) + next() * magnitude);
 }
 
 async function finish(session: AtomPullSession, frames: ReturnType<typeof manualFrames>) {
@@ -131,6 +149,60 @@ describe("optimization on the real engine", () => {
     expect(checkStereo(after.drawn)).toBeUndefined();
     session.close();
   });
+});
+
+describe("an undone step on the real engine", () => {
+  // Bicyclo[1.1.0]butane: UFF's first steps would flatten a ring junction, so the engine undoes them.
+  it.each([
+    ["its embedded shape", (shape: Float64Array) => shape],
+    ["a flattened shape", (shape: Float64Array) => shape.map((value, index) => index % 3 === 2 ? value * 0.05 : value)],
+    ["a shaken shape", (shape: Float64Array) => disturbed(shape, 13, 0.6, 1)]
+  ] as const)("does not end the run, from %s", LIMIT, async (_name, disturb) => {
+    const molecule = drawSmiles(await ensureRdkit(), "C1C2C1C2");
+    const { session, frames, checkStereo, recorder, traces } = await openOn(molecule, undefined, disturb(await embeddedShape(molecule)));
+    const states: AtomPullState[] = [];
+    session.subscribe(state => states.push(state));
+    session.optimize();
+    const after = await finish(session, frames);
+    const chunks = traces.filter(event => event.kind === "optimize");
+    const firstUndone = chunks.findIndex(chunk => !chunk.shown && !chunk.settled);
+    expect(firstUndone).toBeGreaterThanOrEqual(0);
+    expect(chunks.length).toBeGreaterThan(firstUndone + 1);
+    expect(recorder.requests.filter(request => request.type === "optimizeStep")).toHaveLength(chunks.length);
+    expect(after.optimizationStopReason).toBeDefined();
+    expect(states.every(state => checkStereo(state.drawn) === undefined)).toBe(true);
+    expect(recorder.requests.filter(request => request.type === "createSession")).toHaveLength(1);
+    session.close();
+  });
+});
+
+describe("the engine's last acceptable shape on the real engine", () => {
+  // Norbornane shaken and pressed: on the way out a hydrogen passes another atom, and the run ends there.
+  it.each([[118_798, 1, 0.6], [174_231, 0.7, 0.3], [182_150, 1, 0.3]] as const)(
+    "is kept with the reason when the run ends on its way back (seed %i)", LIMIT, async (seed, magnitude, squash) => {
+      const molecule = drawSmiles(await ensureRdkit(), "C1CC2CCC1C2");
+      const shape = disturbed(await embeddedShape(molecule), seed, magnitude, squash);
+      let refusedWithShape = false;
+      let last: Record<string, { x: number; y: number; z: number }> | undefined;
+      const { session, frames, checkStereo, recorder } = await openOn(molecule, message => {
+        if (message.requestType !== "optimizeStep") return;
+        if (message.type === "response") refusedWithShape = (message.result as { stopReason?: string }).stopReason === "refused";
+        if (message.coords3dByAtomId) last = message.coords3dByAtomId;
+      }, shape);
+      session.optimize();
+      const after = await finish(session, frames);
+      expect(refusedWithShape).toBe(true);
+      expect(after.optimizationStopReason).toBe("refused");
+      expect(after.optimizationReason).toBe("Rejected UFF step because it left a hydrogen on another atom.");
+      const atomIds = recorder.requests.find(request => request.type === "createSession") as unknown as
+        { input: { atomIdByMolfileIndex: string[] } };
+      const returned = atomIds.input.atomIdByMolfileIndex.flatMap(id => [last![id]!.x, last![id]!.y, last![id]!.z]);
+      expect(Array.from(whole(after))).toEqual(returned);
+      expect(checkStereo(after.drawn)).toBeUndefined();
+      // The engine holds what is shown: nothing was sent again.
+      expect(recorder.requests.filter(request => request.type === "createSession")).toHaveLength(1);
+      session.close();
+    });
 });
 
 describe("the drawing's own hydrogen count", () => {

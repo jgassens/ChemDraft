@@ -265,8 +265,15 @@ hydrogens.
 until it is called; Spin 3D does not call it. One `optimizeStep` goes out per display frame, starting at 10
 iterations and adapting within the engine's 1 to 50 range toward a 14 ms engine chunk. Every shown chunk
 passes the pull's stereo and held-center checks and has finite coordinates and energy. A bad chunk is not
-shown, the last good shape is restored in the engine, and the run ends with `optimizationReason`. A grab ends
-the run without resuming it after release; cancel and close end it too.
+shown, the last good shape is restored in the engine, and the run ends with `optimizationReason`. A step the
+engine undoes (an answer without coordinates that is not `settled`) is not the end: the shape shown stays, and
+the next chunk asks for a quarter of the iterations, as the engine itself allows. The engine ends a run once a
+single iteration is undone, so from 50 iterations at most four come in a row; six in a row end the run with a
+plain reason. Bicyclo[1.1.0]butane, whose first steps would flatten a ring junction, goes on that way to the
+engine's own end. When the engine ends a run by going back to its last acceptable shape (`refused` with
+coordinates, as when a hydrogen was left on another atom), that shape is shown and kept with the engine's
+reason if it passes the same checks and its energy is finite. A grab ends the run without resuming it after
+release; cancel and close end it too.
 
 Run with `ATOM_PULL_OPTIMIZE_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
 apps/desktop/src/atomPull/atomPullOptimize.benchmark.real.test.ts --maxWorkers=4 --configLoader runner`.

@@ -4,7 +4,7 @@ import type { MoleculeObject } from "@chemdraft/chem-core";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { openAtomPull, type AtomPullOptions, type AtomPullSession, type AtomPullState } from "./atomPullController";
+import { openAtomPull, type AtomPullOptions, type AtomPullSession, type AtomPullState, type AtomPullTrace } from "./atomPullController";
 import { directHydrogenPlacer, drawSmiles, fakeEngineTransport, manualFrames, spin3dShape, strictStereoCheck } from "./atomPullTestKit";
 
 const LIMIT = { timeout: 60_000 };
@@ -187,6 +187,113 @@ describe("a bad chunk is never shown", () => {
     expect(Array.from(whole(after))).toEqual(Array.from(before));
     expect(states.every(state => whole(state).every(Number.isFinite) && checkStereo(state.drawn) === undefined)).toBe(true);
     expect(optimizeRequests(fake)).toHaveLength(1);
+    session.close();
+  });
+});
+
+type FakeMessages = Parameters<NonNullable<NonNullable<Parameters<typeof fakeEngineTransport>[0]>["change"]>>[1];
+const HYDROGEN_ON_ATOM = "Rejected UFF step because it left a hydrogen on another atom.";
+
+/** The answer of a step the engine undid: no coordinates, a warning, and not the end of the run. */
+function undo(messages: FakeMessages) {
+  const response = messages.find(message => message.type === "response")!;
+  const energy = (response.result as { energy?: number }).energy;
+  response.result = { iterationsRun: 10, energy, maxAtomMove: 0, settled: false, warning: "Rejected UFF step because it would invert or flatten a stereocenter." };
+  messages.splice(messages.findIndex(message => message.type === "event" && message.coords3dByAtomId), 1);
+}
+
+/** The engine's end on going back to its last acceptable shape: `refused`, with that shape's coordinates. */
+function refuseWithShape(messages: FakeMessages) {
+  const response = messages.find(message => message.type === "response")!;
+  const energy = (response.result as { energy?: number }).energy;
+  response.result = { iterationsRun: 1, energy, maxAtomMove: 0.01, settled: true, stopReason: "refused", warning: HYDROGEN_ON_ATOM };
+  const field = messages.find(message => message.eventType === "energyChanged")!;
+  Object.assign(field, { forceField: { ...(field.forceField as object), status: "guarded", warning: HYDROGEN_ON_ATOM } });
+}
+
+describe("an undone step does not end the run", () => {
+  it("keeps the shown shape, asks for a shorter next chunk, and goes on to the end", LIMIT, async () => {
+    let steps = 0;
+    const fake = fakeEngineTransport({ change: (request, messages) => {
+      if (request.type === "optimizeStep" && ++steps === 1) undo(messages);
+    } });
+    const traces: AtomPullTrace[] = [];
+    const { session, frames, states } = await open(fake, { trace: event => traces.push(event) });
+    const before = whole(session.state);
+    session.optimize();
+    frames.flush();
+    await session.whenQuiet();
+    expect(session.state.phase).toBe("optimizing");
+    expect(Array.from(whole(session.state))).toEqual(Array.from(before));
+    expect(traces.at(-1)).toMatchObject({ kind: "optimize", shown: false, settled: false });
+    const after = await finishOptimization(session, frames);
+    expect(after.optimizationStopReason).toBe("converged");
+    expect(after.optimizationReason).toBeUndefined();
+    const sent = optimizeRequests(fake) as { iterations?: number }[];
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent[1]!.iterations).toBe(Math.floor(sent[0]!.iterations! / 4));
+    // No reseed: the engine was still on the shape shown.
+    expect(fake.types().filter(type => type === "createSession")).toHaveLength(1);
+    expect(states.every(state => checkStereo(state.drawn) === undefined)).toBe(true);
+    session.close();
+  });
+
+  it("ends with a plain reason after six undone in a row, on the last good shape", LIMIT, async () => {
+    const fake = fakeEngineTransport({ change: (request, messages) => { if (request.type === "optimizeStep") undo(messages); } });
+    const { session, frames } = await open(fake);
+    const before = whole(session.state);
+    session.optimize();
+    const after = await finishOptimization(session, frames);
+    expect(after.phase).toBe("ready");
+    expect(after.optimizationStopReason).toBeUndefined();
+    expect(after.optimizationReason).toBe("UFF could not take a step that keeps the shape (6 in a row were undone): " +
+      "Rejected UFF step because it would invert or flatten a stereocenter.");
+    expect(optimizeRequests(fake)).toHaveLength(6);
+    expect(Array.from(whole(after))).toEqual(Array.from(before));
+    expect(frames.flush()).toBe(false);
+    session.close();
+  });
+});
+
+describe("the engine's last acceptable shape", () => {
+  it("is shown and kept, with the engine's reason, when it passes the checks", LIMIT, async () => {
+    let steps = 0;
+    let returned: Float64Array | undefined;
+    const fake = fakeEngineTransport({ change: (request, messages) => {
+      if (request.type !== "optimizeStep" || ++steps !== 2) return;
+      refuseWithShape(messages);
+      const event = messages.find(message => message.type === "event" && message.coords3dByAtomId)!;
+      returned = Float64Array.from(Object.values(event.coords3dByAtomId as Record<string, { x: number; y: number; z: number }>)
+        .flatMap(({ x, y, z }) => [x, y, z]));
+    } });
+    const { session, frames } = await open(fake);
+    session.optimize();
+    const after = await finishOptimization(session, frames);
+    expect(after.optimizationStopReason).toBe("refused");
+    expect(after.optimizationReason).toBe(HYDROGEN_ON_ATOM);
+    expect(Array.from(whole(after))).toEqual(Array.from(returned!));
+    expect(checkStereo(after.drawn)).toBeUndefined();
+    expect(fake.types().filter(type => type === "createSession")).toHaveLength(1);
+    session.close();
+  });
+
+  it("is not shown when it fails the stereo check", LIMIT, async () => {
+    let steps = 0;
+    const fake = fakeEngineTransport({ change: (request, messages) => {
+      if (request.type !== "optimizeStep" || ++steps !== 2) return;
+      refuseWithShape(messages);
+      const event = messages.find(message => message.type === "event" && message.coords3dByAtomId)!;
+      for (const value of Object.values(event.coords3dByAtomId as Record<string, { z: number }>)) value.z = -value.z;
+    } });
+    const { session, frames, states } = await open(fake);
+    session.optimize();
+    frames.flush();
+    await session.whenQuiet();
+    const kept = whole(session.state);
+    const after = await finishOptimization(session, frames);
+    expect(after.optimizationReason).toMatch(/would invert|turn over/);
+    expect(Array.from(whole(after))).toEqual(Array.from(kept));
+    expect(states.every(state => checkStereo(state.drawn) === undefined)).toBe(true);
     session.close();
   });
 });
