@@ -78,6 +78,124 @@ describe("PluginPanelWindow nucleus menu", () => {
     expect([...select()!.options].map((option) => option.value)).toEqual(["1H", "13C", "19F"]);
   });
 
+  it("lets the browser tab from the nucleus through every action, peak, setting and section, and back", async () => {
+    await mountWindow();
+    await broadcast(payload({
+      nucleusSwitch: menuView(),
+      report: {
+        title: "NMR Prediction",
+        sections: [
+          {
+            kind: "linkedFigure",
+            title: "Predicted 1H NMR",
+            spectrum: {
+              nucleus: "1H",
+              domain: { min: 0, max: 10 },
+              comparison: { primaryLabel: "HOSE", alternativeLabel: "increment" },
+              peaks: [
+                { id: "p1", ppm: 7.2, alternativePpm: 7.3, intensity: 1, label: "7.20", atomIndices: [0] },
+                { id: "p2", ppm: 2.1, intensity: 2, label: "2.10", atomIndices: [1, 2] }
+              ]
+            }
+          },
+          { kind: "table", title: "Predicted shifts", columns: ["Atom", "ppm"], rows: [["1", "7.20"]] },
+          { kind: "text", title: "Notices", body: "• A notice." },
+          { kind: "text", title: "Reference database", body: "Reference data." }
+        ]
+      }
+    }));
+    const stops = [...container!.querySelectorAll<HTMLElement | SVGElement>('select, button, .lf-peak[tabindex="0"]')]
+      .filter((element) => !element.matches(":disabled") && !element.closest("[hidden], [inert]"));
+    const start = stops.indexOf(select()!);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const fromNucleus = stops.slice(start);
+    const name = (element: HTMLElement | SVGElement): string | null | undefined =>
+      element === select() ? "Nucleus"
+        : element.classList.contains("lf-peak") ? `Peak ${element.getAttribute("data-peak-id")}`
+          : element.classList.contains("nmr-fold-toggle") ? element.querySelector(".nmr-fold-title")?.textContent
+            : element.getAttribute("aria-label") ?? element.textContent;
+    expect(fromNucleus.map(name)).toEqual([
+      "Nucleus", "Copy", "Export", "Full size", "Peak p1", "Peak p2",
+      "Field strength", "Values", "Zoom out", "Zoom in",
+      "Shifts", "Notices", "How it was predicted", "Data and credits"
+    ]);
+    const send = (target: HTMLElement | SVGElement, shiftKey = false): KeyboardEvent => {
+      const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
+    // jsdom does not move focus on Tab, so each uncanceled event is followed here by the browser's destination.
+    fromNucleus[0]!.focus();
+    for (let index = 0; index < fromNucleus.length - 1; index++) {
+      expect(send(fromNucleus[index]!).defaultPrevented).toBe(false);
+      await act(async () => fromNucleus[index + 1]!.focus());
+    }
+    for (let index = fromNucleus.length - 1; index > 0; index--) {
+      expect(send(fromNucleus[index]!, true).defaultPrevented).toBe(false);
+      await act(async () => fromNucleus[index - 1]!.focus());
+    }
+    expect(send(fromNucleus[0]!, true).defaultPrevented).toBe(false);
+    expect(send(fromNucleus[fromNucleus.length - 1]!).defaultPrevented).toBe(false);
+  });
+
+  it("keeps Full size traversal on visible controls and makes the covered report inert", async () => {
+    await mountWindow();
+    await broadcast(payload({ nucleusSwitch: menuView() }));
+    const report = container!.querySelector<HTMLElement>(".plugin-panel-content")!;
+    const titleBar = container!.querySelector<HTMLElement>(".plugin-panel-window-title")!;
+    const fullSize = [...container!.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Full size")!;
+    await act(async () => fullSize.click());
+
+    const region = document.querySelector<HTMLElement>(".lf-modal")!;
+    expect(report.hasAttribute("inert")).toBe(true);
+    expect(titleBar.hasAttribute("inert")).toBe(false);
+    expect(region.hasAttribute("inert")).toBe(false);
+    const coveredHeadings = [...report.querySelectorAll<HTMLElement>(".nmr-fold-toggle")];
+    expect(coveredHeadings.length).toBeGreaterThan(0);
+    expect(coveredHeadings.every((heading) => heading.closest("[inert]") === report)).toBe(true);
+
+    const stops = [...document.body.querySelectorAll<HTMLElement | SVGElement>('select, button, .lf-peak[tabindex="0"]')]
+      .filter((element) => !element.matches(":disabled") && !element.closest("[hidden], [inert]"));
+    const nucleus = region.querySelector<HTMLSelectElement>(".nucleus-menu select")!;
+    const runAgain = titleBar.querySelector<HTMLButtonElement>(".plugin-panel-run-again")!;
+    expect(stops[stops.indexOf(nucleus) - 1]).toBe(runAgain);
+    const send = (target: HTMLElement | SVGElement, shiftKey = false): KeyboardEvent => {
+      const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
+    // jsdom does not move focus on Tab; uncanceled events at every end are left to the browser.
+    expect(send(nucleus, true).defaultPrevented).toBe(false);
+    for (const target of [stops[0]!, stops[stops.length - 1]!]) {
+      expect(send(target).defaultPrevented).toBe(false);
+      expect(send(target, true).defaultPrevented).toBe(false);
+    }
+
+    await act(async () => region.querySelector<HTMLButtonElement>(".lf-modal-close")!.click());
+    expect(report.hasAttribute("inert")).toBe(false);
+    const restoredFullSize = [...report.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Full size")!;
+    expect(document.activeElement).toBe(restoredFullSize);
+  });
+
+  it("removes the covered report inert when a new report replaces Full size", async () => {
+    await mountWindow();
+    await broadcast(payload({ nucleusSwitch: menuView() }));
+    const report = container!.querySelector<HTMLElement>(".plugin-panel-content")!;
+    await act(async () => [...container!.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Full size")!.click());
+    expect(report.hasAttribute("inert")).toBe(true);
+
+    await broadcast(payload({
+      revision: 2,
+      report: { title: "NMR Prediction", sections: [{ kind: "text", title: "New report", body: "Replacement." }] }
+    }));
+    expect(document.querySelector(".lf-modal")).toBeNull();
+    expect(report.hasAttribute("inert")).toBe(false);
+    expect(report.textContent).toContain("Replacement.");
+  });
+
   it("ignores a malformed menu and still shows the report", async () => {
     await mountWindow();
     await broadcast(payload({ nucleusSwitch: { options: ["1H", "nope"], selected: "1H", busy: false } as never }));

@@ -112,6 +112,10 @@ the next place the tiers allow is taken, else the centered label. The sign's pla
 where such ink is near, from the resolution alone (`hydrogenSideSignInk`), and a line is on the sign only where it overlaps the
 sign's glyph shapes, not the box around them.
 
+`src/labelBackgrounds.ts` holds the opaque areas behind atom labels of an annotated structure (`atomLabelBackgrounds`),
+the stretches of a bond line they cover (`backgroundInterval`, `backgroundReach`, `visibleIntervals`) and `vertexScale`, so a
+figure draws the bond ends the layout measured. The NMR Prediction window imports them; it keeps no copy.
+
 `src/valence.ts` is the one implementation of how many bonds an atom uses: the element table,
 `nativeAtomValenceForCharge`, `nativeOpenValenceCount` (that valence less the bonds and radicals an atom
 has: the one place the subtraction is written; P and S fill to the smallest of RDKit's allowed valences
