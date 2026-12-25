@@ -256,6 +256,18 @@ describe("ExternalToolsController", () => {
     await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ consented: true });
     expect(e.runStart).not.toHaveBeenCalled();
   });
+  it("starts no process for a permitted command that stopped before the start", async () => {
+    const e = engine(); const checking = deferred<ReturnType<typeof status>>();
+    vi.mocked(e.status).mockReturnValue(checking.promise);
+    const controller = new ExternalToolsController(e);
+    const command = new AbortController();
+    const refused = expect(controller.run(plugin, request, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(e.status).toHaveBeenCalled());
+    command.abort();
+    checking.resolve(status(true));
+    await refused;
+    expect(e.runStart).not.toHaveBeenCalled();
+  });
   it("cancels a process whose command stopped while it was starting", async () => {
     const e = engine(); vi.mocked(e.status).mockResolvedValue(status(true));
     const starting = deferred<Awaited<ReturnType<ExternalToolsEngine["runStart"]>>>();
