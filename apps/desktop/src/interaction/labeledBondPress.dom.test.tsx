@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyPatches, type ChemDraftDocument, type MoleculeObject, type Point } from "@chemdraft/chem-core";
+import { nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
+import { MainWindow } from "../MainWindow";
+import {
+  createPhase4Document,
+  insertNativeSingleBondMolecule,
+  normalizeCommittedDocument,
+  selectDocumentObjects
+} from "../documentWorkflow";
+import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget } from "./hitTest";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
+
+function labeledBondDocument(element: "O" | "N"): ChemDraftDocument {
+  const inserted = insertNativeSingleBondMolecule(createPhase4Document(`C-${element} press`), { x: 300, y: 300 });
+  const molecule = inserted.pages[0].objects[0];
+  if (molecule?.type !== "molecule") throw new Error("Expected a single-bond molecule");
+  const labeled: MoleculeObject = {
+    ...molecule,
+    atoms: molecule.atoms.map((atom, index) => index === 1 ? { ...atom, element } : atom)
+  };
+  const changed = normalizeCommittedDocument(applyPatches(inserted, [{
+    op: "updateObject",
+    objectId: molecule.id,
+    changes: labeled
+  }]));
+  return selectDocumentObjects(changed, changed.pages[0].id, []);
+}
+
+const distance = (left: Point, right: Point) => Math.hypot(left.x - right.x, left.y - right.y);
+
+describe("Select presses on the visible bond beside a label", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  let captured: Element | undefined;
+  let scale = 1;
+  let descriptors: Array<PropertyDescriptor | undefined>;
+  const captureMethods = ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"] as const;
+
+  beforeEach(() => {
+    captured = undefined;
+    scale = 1;
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    descriptors = captureMethods.map((name) => Object.getOwnPropertyDescriptor(Element.prototype, name));
+    const methods = {
+      setPointerCapture(this: Element) { captured = this; },
+      releasePointerCapture() { captured = undefined; },
+      hasPointerCapture(this: Element) { return captured === this; }
+    };
+    for (const name of captureMethods) Object.defineProperty(Element.prototype, name, { configurable: true, value: methods[name] });
+    window.history.replaceState(null, "", "/?agentBridge=1");
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    captureMethods.forEach((name, index) => {
+      const descriptor = descriptors[index];
+      if (descriptor) Object.defineProperty(Element.prototype, name, descriptor);
+      else Reflect.deleteProperty(Element.prototype, name);
+    });
+    window.history.replaceState(null, "", "/");
+    delete window.__CHEMDRAFT_AGENT__;
+  });
+
+  const snapshot = () => window.__CHEMDRAFT_AGENT__!.snapshot();
+  const current = () => snapshot().document;
+  const page = () => container.querySelector<HTMLElement>(".page")!;
+  const molecule = () => {
+    const object = current().pages[0].objects[0];
+    if (object?.type !== "molecule") throw new Error("Expected the molecule");
+    return object;
+  };
+
+  async function mount(element: "O" | "N", percent: number) {
+    scale = 1;
+    await act(async () => root.render(createElement(MainWindow, {
+      initialDocument: labeledBondDocument(element),
+      initialActiveToolCommandId: "tool.select",
+      initialCrosshairsVisible: false,
+      initialRulersVisible: false,
+      initialPaletteMode: "hidden",
+      nativePalette: true
+    })));
+    for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) {
+      element.getBoundingClientRect = () => ({
+        x: 0, y: 0, left: 0, top: 0, right: 792 * scale, bottom: 612 * scale,
+        width: 792 * scale, height: 612 * scale, toJSON: () => ({})
+      });
+    }
+    if (percent !== 100) {
+      await act(async () => { await window.__CHEMDRAFT_AGENT__!.command("view.zoomPercent.400"); });
+      await act(async () => { await window.__CHEMDRAFT_AGENT__!.command("view.zoomOut"); });
+      scale = percent / 100;
+      expect(snapshot().viewport).toMatchObject({ scale });
+    }
+  }
+
+  function elementAt(point: Point): Element {
+    const number = (element: Element, name: string) => Number(element.getAttribute(name));
+    const catches = (element: Element) => {
+      if (element.tagName === "circle") {
+        return distance(point, { x: number(element, "cx"), y: number(element, "cy") }) <= number(element, "r");
+      }
+      if (element.tagName === "rect") {
+        const x = number(element, "x"), y = number(element, "y");
+        return point.x >= x && point.x <= x + number(element, "width") && point.y >= y && point.y <= y + number(element, "height");
+      }
+      const from = { x: number(element, "x1"), y: number(element, "y1") };
+      const to = { x: number(element, "x2"), y: number(element, "y2") };
+      const length = distance(from, to);
+      const along = ((point.x - from.x) * (to.x - from.x) + (point.y - from.y) * (to.y - from.y)) / length ** 2;
+      return along >= 0 && along <= 1 && distance(point, {
+        x: from.x + (to.x - from.x) * along,
+        y: from.y + (to.y - from.y) * along
+      }) <= 10 / scale;
+    };
+    const targets = [...container.querySelectorAll(".native-atom-hit-target, .native-bond-hit-target")].reverse();
+    return targets.find(catches) ?? page();
+  }
+
+  async function pointer(type: "pointerdown" | "pointermove" | "pointerup", point: Point, target = captured ?? elementAt(point)) {
+    await act(async () => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: type === "pointermove" && !captured ? 0 : 1,
+        clientX: point.x * scale,
+        clientY: point.y * scale
+      });
+      Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+      target.dispatchEvent(event);
+    });
+    return target;
+  }
+
+  async function click(point: Point) {
+    const target = await pointer("pointerdown", point);
+    await pointer("pointerup", point);
+    return target;
+  }
+
+  function pageRoutedBondPoint(): Point {
+    const object = molecule();
+    const bond = object.bonds[0]!;
+    const from = object.atoms.find((atom) => atom.id === bond.fromAtomId)!;
+    const to = object.atoms.find((atom) => atom.id === bond.toAtomId)!;
+    for (let index = 0; index <= 1000; index += 1) {
+      const fraction = index / 1000;
+      const point = { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction };
+      const target = nativeMoleculeCanvasHoverTarget(current(), point, elementAt(point), hitToleranceForScale(scale));
+      if (target?.kind === "bond" && target.bondId === bond.id && elementAt(point) === page()) return point;
+    }
+    throw new Error("Expected a visible-bond point routed to the page");
+  }
+
+  it.each([
+    ["O", 100],
+    ["O", 300],
+    ["N", 100],
+    ["N", 300]
+  ] as const)("selects the C-%s bond at %i%% when its visible stretch targets the page", async (element, percent) => {
+    await mount(element, percent);
+    const before = molecule();
+    const point = pageRoutedBondPoint();
+    await pointer("pointermove", point);
+    expect(container.querySelector(".native-bond-hover")).not.toBeNull();
+    expect(await click(point)).toBe(page());
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({
+      objectId: before.id,
+      kind: "bond",
+      bondId: before.bonds[0]!.id
+    });
+    expect(molecule().atoms).toEqual(before.atoms);
+    expect(molecule().bonds).toEqual(before.bonds);
+  });
+
+  it("still selects the atom on its label letter and clears on empty space", async () => {
+    await mount("O", 100);
+    const object = molecule();
+    const oxygen = object.atoms[1]!;
+    const label = nativeAtomLabelPressBoxes(object).labels.find((candidate) => candidate.atomId === oxygen.id)!;
+    const letter = label.letters.find((box) => distance(oxygen, { x: box.x + box.width / 2, y: box.y + box.height / 2 }) < 8)!;
+    const point = { x: letter.x + letter.width / 2, y: letter.y + letter.height / 2 };
+    expect(elementAt(point).getAttribute("data-atom-id")).toBe(oxygen.id);
+    await click(point);
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: oxygen.id });
+
+    await click({ x: 40, y: 40 });
+    expect(snapshot().selectedNativeMoleculePart).toBeUndefined();
+    expect(current().selection.objectIds).toEqual([]);
+    expect(container.querySelector("[data-status-message]")?.textContent).toBe("No selection");
+  });
+});

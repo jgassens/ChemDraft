@@ -21560,6 +21560,19 @@ export function MainWindow({
         return;
       }
 
+      // A label clips the bond's transparent catcher, but the geometric hover still sees the
+      // visible line. Give a page-routed press the same target instead of starting a marquee.
+      const target = nativeMoleculeCanvasHoverTarget(
+        document,
+        point,
+        event.target,
+        hitToleranceForScale(viewportRef.current.scale)
+      );
+      if (target && !event.altKey) {
+        handleObjectPointerDownRef.current(target.objectId, event);
+        return;
+      }
+
       const pressObject = nativeMoleculeObjectAtPoint(document.pages[0].objects, point);
       const press = { time: Date.now(), x: event.clientX, y: event.clientY, objectId: pressObject?.id };
       const doublePress = event.detail >= 2 || isSelectionDoublePress(lastSelectionPressRef.current, press);
