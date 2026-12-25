@@ -11,9 +11,12 @@ import {
 } from "./patches";
 import { createEmptyDocument, deserializeDocument } from "./document";
 import { applyPatchWithHistory, createDocumentHistory, redo, undo } from "./history";
-import { GraphicObjectSchema, type ChemDraftDocument, type DocumentObject, type GraphicObject, type ReactionObject } from "./schemas";
+import { GraphicObjectSchema, type ChemDraftDocument, type DocumentObject, type GraphicObject, type MoleculeObject,
+  type ReactionObject } from "./schemas";
 import { createImageGraphicObject } from "./image";
 import { hasObjectIdentity, objectIdentity } from "./objectIdentity";
+import { nativeSingleBondGraphMetadata } from "../../document-workflow-core/src/index";
+import { planMoleculeAtomLabels } from "../../layout-engine/src/index";
 
 const now = "2026-09-26T00:00:00.000Z";
 
@@ -646,5 +649,116 @@ describe("moving a graphic carries its page-space drawing", () => {
   it("moves non-graphic objects by their frame alone, as before", () => {
     const after = applyPatch(documentWith(1), { op: "moveObject", objectId: "t0", x: 50, y: 60 }, { now });
     expect(after.pages[0].objects[0]).toMatchObject({ x: 50, y: 60, width: 10, height: 10 });
+  });
+});
+
+describe("an update keeps stated hydrogen counts unless it holds atoms or bonds", () => {
+  // O states 0 H on an aromatic bond that is in no ring, as an opened file can hold it (addObject
+  // drops such a count, so the document is admitted whole). N and S state counts on no aromatic bond.
+  const molecule = (): MoleculeObject => ({
+    id: "m", type: "molecule", x: 0, y: 0, width: 100, height: 20, rotation: 0, style: {},
+    structureFormat: "smiles", structure: "cO.CN.S", superatoms: [], rGroups: [],
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0, formalCharge: 0 },
+      { id: "o", element: "O", x: 22, y: 0, formalCharge: 0, hydrogenCount: 0 },
+      { id: "c2", element: "C", x: 50, y: 0, formalCharge: 0 },
+      { id: "n", element: "N", x: 72, y: 0, formalCharge: 0, hydrogenCount: 1 },
+      { id: "s", element: "S", x: 100, y: 0, formalCharge: 0, hydrogenCount: 0 }
+    ],
+    bonds: [
+      { id: "aromatic", fromAtomId: "c1", toAtomId: "o", order: "aromatic" },
+      { id: "single", fromAtomId: "c2", toAtomId: "n", order: "single" }
+    ]
+  });
+
+  const opened = (): ChemDraftDocument => {
+    const document = createEmptyDocument({ title: "t", now });
+    return toEngineDocument({ ...document, pages: [{ ...document.pages[0]!, objects: [molecule()] }] });
+  };
+  const only = (document: ChemDraftDocument) => document.pages[0]!.objects[0] as MoleculeObject;
+  const counts = (document: ChemDraftDocument) =>
+    Object.fromEntries(only(document).atoms.map((atom) => [atom.id, atom.hydrogenCount]));
+  const formula = (document: ChemDraftDocument) =>
+    nativeSingleBondGraphMetadata(only(document).atoms, only(document).bonds).formula;
+  // The atom warnings, which quote a stated count that the bonds do not give.
+  const warnings = (document: ChemDraftDocument) =>
+    nativeSingleBondGraphMetadata(only(document).atoms, only(document).bonds).warnings.map((warning) => warning.message);
+  const oxygenLabel = (document: ChemDraftDocument) =>
+    planMoleculeAtomLabels(only(document)).find((plan) => plan.atom.id === "o")?.label;
+  const update = (changes: Partial<MoleculeObject>, document = opened()) =>
+    applyPatch(document, { op: "updateObject", objectId: "m", changes: changes as Partial<DocumentObject> }, { now });
+  const stated = { c1: undefined, o: 0, c2: undefined, n: 1, s: 0 };
+
+  it("starts from a stated count that the atom's warning quotes", () => {
+    const before = opened();
+    expect(counts(before)).toEqual(stated);
+    expect(warnings(before)).toContainEqual(expect.stringContaining("atom o states 0 hydrogens"));
+    expect(oxygenLabel(before)).toBe("OH");
+  });
+
+  it.each([
+    ["a color", { style: { bondColor: "#123456" } }],
+    ["compatibility data", { compatibility: { warnings: [], unknown: { source: "file" } } }],
+    ["the structure text", { structure: "CO.CN.S" }],
+    ["the position", { x: 40, y: 60 }]
+  ] as const)("keeps every count through a change of %s", (_name, changes) => {
+    const before = opened();
+    const after = update(changes as unknown as Partial<MoleculeObject>, before);
+    expect(only(after)).toMatchObject(changes);
+    expect(counts(after)).toEqual(stated);
+    expect(formula(after)).toBe(formula(before));
+    expect(oxygenLabel(after)).toBe(oxygenLabel(before));
+    expect(warnings(after)).toEqual(warnings(before));
+  });
+
+  it("keeps every count through moveObject", () => {
+    const after = applyPatch(opened(), { op: "moveObject", objectId: "m", x: 40, y: 60 }, { now });
+    expect(only(after)).toMatchObject({ x: 40, y: 60 });
+    expect(counts(after)).toEqual(stated);
+  });
+
+  const { atoms, bonds } = molecule();
+  const chargedNitrogen = atoms.map((atom) => atom.id === "n" ? { ...atom, formalCharge: 1 } : atom);
+  const doubled = bonds.map((bond) => bond.id === "single" ? { ...bond, order: "double" as const } : bond);
+
+  // The O loses its count in each: its aromatic bond is in no ring.
+  it.each([
+    ["only atoms, moved", { atoms: atoms.map((atom) => ({ ...atom, y: atom.y + 5 })) }, { n: 1, s: 0 }],
+    ["only atoms, one charged", { atoms: chargedNitrogen }, { n: undefined, s: 0 }],
+    ["only bonds, restyled", { bonds: bonds.map((bond) => ({ ...bond, display: { bondStyle: "bold" as const } })) }, { n: 1, s: 0 }],
+    ["only bonds, one order changed", { bonds: doubled }, { n: undefined, s: 0 }],
+    ["atoms and bonds", {
+      atoms: chargedNitrogen,
+      bonds: [...bonds, { id: "new", fromAtomId: "s", toAtomId: "c1", order: "single" as const }]
+    }, { n: undefined, s: undefined }]
+  ])("clears the affected counts on a change of %s", (_name, changes, kept) => {
+    expect(counts(update(changes))).toEqual({ c1: undefined, o: undefined, c2: undefined, ...kept });
+  });
+
+  it.each([
+    ["atoms", { atoms: undefined }],
+    ["bonds", { bonds: undefined }],
+    ["atoms and bonds", { atoms: undefined, bonds: undefined }]
+  ])("accepts present but undefined %s and does not count it as a change", (_name, changes) => {
+    const before = opened();
+    const after = update(changes, before);
+    // The merge keeps the graph it had, so nothing about the structure was edited.
+    expect(only(after).atoms).toEqual(only(before).atoms);
+    expect(only(after).bonds).toEqual(only(before).bonds);
+    expect(counts(after)).toEqual(stated);
+  });
+
+  it.each([
+    ["color", { style: { bondColor: "#123456" } }, stated],
+    ["bond", { bonds: doubled }, { c1: undefined, o: undefined, c2: undefined, n: undefined, s: 0 }]
+  ])("restores the state before a %s change on undo", (_name, changes, expected) => {
+    const before = opened();
+    const history = applyPatchWithHistory(createDocumentHistory(before),
+      { op: "updateObject", objectId: "m", changes: changes as Partial<DocumentObject> }, { now });
+    expect(counts(history.present)).toEqual(expected);
+    const undone = undo(history).present;
+    expect(undone).toEqual(before);
+    expect(counts(undone)).toEqual(stated);
+    expect(redo(undo(history)).present).toEqual(history.present);
   });
 });
