@@ -15,6 +15,12 @@ export const ROOT_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 export const FIXTURES_DIR = join(ROOT_DIR, "scripts", "fixtures", "engine3d-conformance");
 export const INPUTS_DIR = join(FIXTURES_DIR, "inputs");
 export const BOUNDS_PATH = join(FIXTURES_DIR, "bounds.json");
+/**
+ * The protocol version the inputs and the goldens carry: that of the engines they were recorded from.
+ * The module answers with its own number, and the engine reads none from a request, so a comparison
+ * against a golden takes each side's number (compareTranscripts' `protocolVersion`) and the files stay.
+ */
+export const RECORDED_PROTOCOL_VERSION = 2;
 
 /** The four switches the engine reads once at session start (engine3dEnvFlagEnabled in vendor/src/engine3d_session.cpp). */
 export const SWITCHES = Object.freeze([
@@ -167,12 +173,13 @@ const isCoordinate = (value) => isRecord(value) && ["x", "y", "z"].every((axis) 
 /**
  * Compare two transcripts (stdout strings or arrays of parsed messages) line by line. Every line
  * must have exactly the reference line's keys at every level, and every value must be equal, with
- * three exceptions: each atom of a `coords3dByAtomId` may move up to `b` (Euclidean), each `energy`
- * may differ by up to `be`, and `engine`, when `options.engine` is given, must equal
- * `options.engine.reference` on the reference side and `options.engine.candidate` on the other.
+ * four exceptions: each atom of a `coords3dByAtomId` may move up to `b` (Euclidean), each `energy`
+ * may differ by up to `be`, and `engine` and a line's `protocolVersion`, when `options.engine` or
+ * `options.protocolVersion` is given, must equal its `reference` on the reference side and its
+ * `candidate` on the other.
  * Returns the problems found, each `{ line, path, message }`; none means the transcripts conform.
  */
-export function compareTranscripts(reference, candidate, { b, be, engine } = {}) {
+export function compareTranscripts(reference, candidate, { b, be, engine, protocolVersion } = {}) {
   if (!(b >= 0) || !(be >= 0)) throw new Error("compareTranscripts needs non-negative b and be.");
   const left = parsedLines(reference);
   const right = parsedLines(candidate);
@@ -192,7 +199,7 @@ export function compareTranscripts(reference, candidate, { b, be, engine } = {})
       if (left[index].invalid !== right[index].invalid) report("", "is not a JSON line on one side");
       continue;
     }
-    compareValues(left[index].message, right[index].message, "", { b, be, engine }, report);
+    compareValues(left[index].message, right[index].message, "", { b, be, engine, protocolVersion }, report);
   }
   return problems;
 }
@@ -213,9 +220,9 @@ function compareValues(left, right, path, options, report) {
       } else if (key === "energy" && typeof left[key] === "number" && typeof right[key] === "number") {
         const difference = Math.abs(left[key] - right[key]);
         if (difference > options.be) report(childPath, `energy differs by ${difference} (more than be ${options.be})`);
-      } else if (key === "engine" && options.engine) {
-        if (!deepEqual(left[key], options.engine.reference)) report(childPath, `reference engine ${show(left[key])} is not ${show(options.engine.reference)}`);
-        if (!deepEqual(right[key], options.engine.candidate)) report(childPath, `candidate engine ${show(right[key])} is not ${show(options.engine.candidate)}`);
+      } else if ((key === "engine" && options.engine) || (childPath === "protocolVersion" && options.protocolVersion)) {
+        if (!deepEqual(left[key], options[key].reference)) report(childPath, `reference ${key} ${show(left[key])} is not ${show(options[key].reference)}`);
+        if (!deepEqual(right[key], options[key].candidate)) report(childPath, `candidate ${key} ${show(right[key])} is not ${show(options[key].candidate)}`);
       } else {
         compareValues(left[key], right[key], childPath, options, report);
       }
@@ -362,14 +369,15 @@ export async function writeInputs(inputsDir = INPUTS_DIR) {
   // feeds that file.
   const handshake = readInputLines("handshake", inputsDir);
 
+  const recorded = (requests) => requests.map((request) => JSON.stringify({ ...request, protocolVersion: RECORDED_PROTOCOL_VERSION }));
   const lines = {
-    structure43: structure43.map((request) => JSON.stringify(request)),
-    hold200: hold200.map((request) => JSON.stringify(request)),
-    "octane-fold": octaneFold.map((request) => JSON.stringify(request)),
+    structure43: recorded(structure43),
+    hold200: recorded(hold200),
+    "octane-fold": recorded(octaneFold),
     handshake,
-    reseed: reseedRequests(structure43).map((request) => JSON.stringify(request)),
+    reseed: recorded(reseedRequests(structure43)),
     refusals: refusalLines(handshake[0]),
-    stereo: stereoRequests(smoke, OCL).map((request) => JSON.stringify(request))
+    stereo: recorded(stereoRequests(smoke, OCL))
   };
   mkdirSync(inputsDir, { recursive: true });
   for (const input of INPUTS) {
@@ -639,6 +647,12 @@ export async function moduleEngineValues() {
   return { name: MODULE_ENGINE_NAME, version: MODULE_ENGINE_VERSION, sourceCommit: PINNED_AVOGADROLIBS_COMMIT };
 }
 
+/** Each side's protocol version in a comparison of a golden with the module: the recorded one and the app's. */
+export async function moduleProtocolVersions() {
+  const { Engine3DProtocolVersion } = await import("../packages/engine3d-api/src/index.ts");
+  return { reference: RECORDED_PROTOCOL_VERSION, candidate: Engine3DProtocolVersion };
+}
+
 /** The app's own energy label (interactive3dEnergyLabel), loaded lazily. */
 export async function appEnergyLabel() {
   const { interactive3dEnergyLabel } = await import("../apps/desktop/src/documentWindow/interactive3dWorkspaceModel.ts");
@@ -762,9 +776,10 @@ export function timingMarkers(diagnostics) {
 /**
  * Gate one transcript of the module against all three release natives' goldens.
  *
- * - Message order and every key at every level of nesting, with its exact value (protocolVersion,
- *   forceField.energyUnits, the commit's coordinateRevision, stereo and bond signatures included),
- *   except coordinates, energies and `engine`: A-01's compareTranscripts, unchanged.
+ * - Message order and every key at every level of nesting, with its exact value
+ *   (forceField.energyUnits, the commit's coordinateRevision, stereo and bond signatures included),
+ *   except coordinates, energies, `engine` and `protocolVersion`: compareTranscripts.
+ * - `protocolVersion`: each native's the recorded one, the module's the app's (moduleProtocolVersions).
  * - `engine`: each native's equal to the values its own golden recorded; the module's equal to the
  *   module's (`avogadro3d-wasm`, `engine3d-module-1`, the adapter's pinned commit).
  * - Every atom of every coordinate frame (embed, initial-relax, drag, settle, ready) and of the
@@ -800,6 +815,7 @@ export async function gateModuleTranscript(transcript, moduleLines, {
   }
   if (typeof moduleDiagnostics !== "string") throw new Error(`gateModuleTranscript needs the module's diagnostics for ${transcript}.`);
   const engine = moduleEngine ?? await moduleEngineValues();
+  const protocolVersion = await moduleProtocolVersions();
   const label = energyLabel ?? await appEnergyLabel();
   const candidateText = Array.isArray(moduleLines) ? moduleLines.map((line) => `${line}\n`).join("") : moduleLines;
   const candidate = parsedLines(candidateText);
@@ -815,7 +831,7 @@ export async function gateModuleTranscript(transcript, moduleLines, {
     nativeLines[triple] = lines;
     const nativeEngine = recordedEngine(lines);
     const found = compareTranscripts(references[triple], candidateText, {
-      b, be, ...(nativeEngine ? { engine: { reference: nativeEngine, candidate: engine } } : {})
+      b, be, protocolVersion, ...(nativeEngine ? { engine: { reference: nativeEngine, candidate: engine } } : {})
     });
     for (const problem of found) {
       // compareTranscripts prefixes its own "line N: path: "; the gate names line and field itself.

@@ -11,11 +11,13 @@ import { createEngine3dNodeWorkerFactory } from "./engine3dNodeWorker";
 import type { Engine3dSidecarSessionOutput } from "../engine3dSidecar";
 
 const conformance = await import(new URL("../../../../scripts/engine3d-conformance-lib.mjs", import.meta.url).href);
-const { RELEASE_NATIVES, TRANSCRIPTS, compareTranscripts, inputPath, readGolden, readInputLines, stdoutLines } = conformance;
+const { RELEASE_NATIVES, TRANSCRIPTS, compareTranscripts, inputPath, moduleProtocolVersions, readGolden, readInputLines, stdoutLines } = conformance;
 const smoke = await import(new URL("../../../../scripts/engine3d-smoke-lib.mjs", import.meta.url).href);
 // The module's bounds come from the conformance bounds.json, the single source the parity gate reads;
 // readModuleBounds refuses a missing, zero or infinite bound.
 const moduleBounds: { b: number; be: number } = smoke.readModuleBounds();
+// The goldens carry the protocol version they were recorded with, the module the app's.
+const protocolVersion = await moduleProtocolVersions();
 
 type Message = Record<string, any>;
 
@@ -40,6 +42,7 @@ function compareWithNative(triple: string, name: string, stdout: string): Messag
   return compareTranscripts(golden, stdout, {
     b: moduleBounds.b,
     be: moduleBounds.be,
+    protocolVersion,
     ...(reference ? { engine: { reference, candidate: wasmEngine } } : {})
   });
 }

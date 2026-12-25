@@ -1,0 +1,718 @@
+/**
+ * One atom-pulling session on a 3D shape: the atom follows the pointer and UFF (the Interactive 3D
+ * engine, with `keepSeed`) moves the rest of the molecule with it, every hydrogen included. No user
+ * interface: the caller turns pointer input into grab, aim, release and cancel, and draws what
+ * `subscribe` reports. It knows no React, window, SVG or page.
+ *
+ * Atoms are numbered as the engine has them: the drawn atoms in order (0 .. drawnAtomCount - 1), then
+ * the added hydrogens. Coordinates are Angstrom, y up, as Spin 3D shows them.
+ *
+ * A group label the engine could only take as a placeholder ("OMe", "Ph", "R1") is pulled as a stand-in
+ * atom at the drawn atom's place (`standInAtoms`, `standInHydrogens`).
+ *
+ * What it guarantees:
+ * - Nothing changes without a pull: after opening, after a grab released before the pointer moved past
+ *   the engine's start distance, and after cancel(), the coordinates are those before, digit for digit.
+ * - Every reported shape passes the caller's stereo check. A frame that fails it is not shown; the engine
+ *   starts over from the shape before the pull and is asked for that point once more. A release while
+ *   the newest answer is such a one puts the pull back, and so do a settled shape that fails, that the
+ *   engine put back, or that has no finite energy. Any failure of the engine or its transport (a status
+ *   of "failed" or coordinates that are not finite among them) puts back the shape from before the pull,
+ *   and the engine continues from it in a new session. If there is none to be had, the session closes on
+ *   that shape.
+ * - Each gesture (grab to release or cancel) is its own: a call reaches only the newest, and a later
+ *   one begins from what the one before leaves.
+ * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
+ *   something outside ends at the deadline or at close, and nothing late is applied.
+ */
+import {
+  Engine3DProtocolVersion,
+  Engine3DPullStartAngstroms,
+  parseEngine3DCreateSessionResult,
+  parseEngine3DUpdateDragResult,
+  type Engine3DPullHold,
+  type Engine3DRequest,
+  type Engine3DSessionInput,
+  type Engine3DUnheldStereo
+} from "@chemdraft/engine3d-api";
+import type { MoleculeObject } from "@chemdraft/chem-core";
+import type { HydrogenPlacementOutcome } from "../conformerClient";
+import {
+  createDefaultEngine3dTransport,
+  engine3dCoordsInAtomOrder,
+  engine3dMoleculeSizeLimitReason,
+  engine3dSidecarDisabledReason,
+  readEngine3dSidecarStatus,
+  serializeEngine3dMolfile,
+  type Engine3dSidecarStatus,
+  type Engine3dTransport
+} from "../engine3dSidecar";
+import {
+  AtomPullUnavailable,
+  assertDrawnHydrogenCounts,
+  assertPullableAtoms,
+  atomPullEngineInput,
+  atomPullStandIns,
+  coordsByAtomId,
+  type AtomPullUnavailableCode
+} from "./engineInput";
+import { bounded, DeadlinePassed, EngineLink, type EngineAnswer } from "./engineLink";
+import { lockedCenterChange, lockedCenters } from "./lockedCenters";
+
+export type AtomPullVec3 = readonly [number, number, number];
+export type AtomPullPhase = "ready" | "pulling" | "settling" | "closed";
+
+/** How far the held atom is behind the pointer, and why. */
+export interface AtomPullGap {
+  /** From the atom as shown to the pointer, in Angstrom. */
+  distance: number;
+  /**
+   * The engine's reason (`Engine3DPullHold`), for the frame shown at this pointer position. `stereo` too
+   * when the engine's frame failed the stereo check and the last good one is shown. Undefined while the
+   * atom is at the pointer, or the newest pointer position has no answer yet.
+   */
+  heldBy?: Engine3DPullHold;
+}
+
+export interface AtomPullState {
+  readonly phase: AtomPullPhase;
+  /** Goes up by one with every report. */
+  readonly revision: number;
+  /** The drawn atoms, x, y, z each, in atom order. */
+  readonly drawn: Float64Array;
+  /** The added hydrogens, x, y, z each. */
+  readonly hydrogens: Float64Array;
+  /** The drawn atom each added hydrogen is bonded to. */
+  readonly hydrogenParents: readonly number[];
+  /** The atom the pointer holds (a grab waiting for the last pull to settle included). */
+  readonly heldAtom?: number;
+  /** Where the held atom is shown. */
+  readonly heldPosition?: AtomPullVec3;
+  /** Where the pointer wants it. */
+  readonly target?: AtomPullVec3;
+  readonly gap?: AtomPullGap;
+  /** Why the last pull was put back, until the next grab. */
+  readonly putBack?: string;
+  /** Why the session closed. */
+  readonly closedReason?: string;
+}
+
+export interface AtomPullSession {
+  readonly drawnAtomCount: number;
+  /** Drawn atoms and added hydrogens. */
+  readonly atomCount: number;
+  /** Drawn atoms whose label the engine has as a stand-in atom, not as the group it names. */
+  readonly standInAtoms: readonly number[];
+  /** The added hydrogens on those atoms, which stand for the rest of the group: a view can leave them out. */
+  readonly standInHydrogens: readonly number[];
+  /** What the engine named as not held yet (`Engine3DUnheldStereo`) when it opened. */
+  readonly unheldStereo: readonly Engine3DUnheldStereo[];
+  readonly state: AtomPullState;
+  /** Called with every new state; returns the unsubscribe. */
+  subscribe(listener: (state: AtomPullState) => void): () => void;
+  /** Takes hold of an atom; false for an atom that does not exist or a closed session. */
+  grab(atom: number): boolean;
+  /** Where the pointer wants the held atom, in Angstrom. */
+  aim(point: AtomPullVec3): void;
+  /** Lets go: the molecule settles, and is checked. */
+  release(): void;
+  /** Lets go and puts back the shape from before the grab. */
+  cancel(): void;
+  close(): void;
+  /** Resolves when nothing is held, sent or waiting, or the session closed. */
+  whenIdle(): Promise<AtomPullState>;
+  /** Resolves when no request is out or about to go (one waiting for the next display frame aside). */
+  whenQuiet(): Promise<AtomPullState>;
+}
+
+export type AtomPullOpening =
+  | { status: "ready"; session: AtomPullSession }
+  | { status: "unavailable"; code: AtomPullUnavailableCode; reason: string };
+
+export type AtomPullHydrogenPlacer = (molfile: string, shape: Float64Array, signal: AbortSignal) => Promise<HydrogenPlacementOutcome>;
+
+/** A report for measurements and diagnostics; nothing here depends on it. */
+export type AtomPullTrace =
+  | { kind: "open"; hydrogensMs: number; engineMs: number; atoms: number }
+  | { kind: "frame"; ms: number; shown: boolean; atomToTarget?: number; heldBy?: Engine3DPullHold; refusal?: string }
+  | { kind: "settle"; ms: number; outcome: "kept" | "cancelled" | "put-back"; reason?: string }
+  | { kind: "reseed"; ms: number; restarted: boolean };
+
+export interface AtomPullOptions {
+  molecule: MoleculeObject;
+  /** x, y, z of each drawn atom, in atom order, in Angstrom, y up: what Spin 3D shows. Never changed. */
+  coords: ArrayLike<number>;
+  /** Why drawn-atom coordinates break the drawing's stereochemistry, or undefined when they don't. */
+  checkStereo: (drawn: Float64Array) => string | undefined;
+  signal?: AbortSignal;
+  /** RDKit's hydrogens, in the conformer worker; the shared worker client unless a test passes its own. */
+  placeHydrogens?: AtomPullHydrogenPlacer;
+  /** The engine's transport; a module transport of its own unless a test passes one. */
+  transport?: Engine3dTransport;
+  /** Whether this build has the engine; the shell's status unless a test passes its own. */
+  engineStatus?: () => Promise<Engine3dSidecarStatus | undefined>;
+  /** Runs a callback at the next display frame and returns its cancel; requestAnimationFrame by default. */
+  scheduleFrame?: (callback: () => void) => () => void;
+  timeouts?: Partial<AtomPullTimeouts>;
+  trace?: (event: AtomPullTrace) => void;
+}
+
+export interface AtomPullTimeouts {
+  /** The engine's start, its module load included; the status read before it too. */
+  startMs: number;
+  /** The hydrogens, waiting behind the conformer worker's other work included. */
+  hydrogensMs: number;
+  /** One pull frame. */
+  frameMs: number;
+  /** A release, its settle included. */
+  settleMs: number;
+}
+
+export const DefaultAtomPullTimeouts: AtomPullTimeouts = { startMs: 10_000, hydrogensMs: 10_000, frameMs: 5_000, settleMs: 10_000 };
+
+/**
+ * Opens a pulling session on the shape, in the background: hydrogens in the conformer worker, the
+ * engine in a worker of its own. Not available is an answer, not an error.
+ */
+export async function openAtomPull(options: AtomPullOptions): Promise<AtomPullOpening> {
+  // Ends everything the session starts; the caller's signal is listened to only until then.
+  const lifetime = new AbortController();
+  const outer = options.signal;
+  const forward = () => lifetime.abort();
+  outer?.addEventListener("abort", forward);
+  lifetime.signal.addEventListener("abort", () => outer?.removeEventListener("abort", forward));
+  if (outer?.aborted) lifetime.abort();
+  const closed: AtomPullOpening = { status: "unavailable", code: "closed", reason: "the view closed" };
+  try {
+    const session = await openSession(options, lifetime);
+    return lifetime.signal.aborted ? closed : { status: "ready", session };
+  } catch (error) {
+    // Only the caller's signal can have ended it by now.
+    if (lifetime.signal.aborted) return closed;
+    lifetime.abort();
+    return {
+      status: "unavailable",
+      code: error instanceof AtomPullUnavailable ? error.code : "start-failed",
+      reason: messageOf(error)
+    };
+  }
+}
+
+async function openSession(options: AtomPullOptions, lifetime: AbortController): Promise<Controller> {
+  const { molecule } = options;
+  const { signal } = lifetime;
+  if (signal.aborted) throw new AtomPullUnavailable("closed", "the view closed");
+  const drawnCount = molecule.atoms.length;
+  if (drawnCount === 0 || options.coords.length !== drawnCount * 3) {
+    throw new AtomPullUnavailable("start-failed", "the shape doesn't have one point per drawn atom");
+  }
+  const given = Float64Array.from(options.coords);
+  if (!given.every(Number.isFinite)) throw new AtomPullUnavailable("start-failed", "the shape has coordinates that are not finite");
+  const tooLarge = engine3dMoleculeSizeLimitReason(molecule);
+  if (tooLarge) throw new AtomPullUnavailable("too-large", tooLarge);
+  let drawnMolfile: string;
+  try {
+    drawnMolfile = serializeEngine3dMolfile(molecule, []);
+  } catch (error) {
+    throw new AtomPullUnavailable("unknown-bond", messageOf(error));
+  }
+  const standIn = atomPullStandIns(molecule, drawnMolfile);
+  assertPullableAtoms(molecule, standIn.molfile);
+  const refusal = options.checkStereo(given.slice());
+  if (refusal) throw new AtomPullUnavailable("stereo", `the shape doesn't match the drawing: ${refusal}`);
+
+  const timeouts = { ...DefaultAtomPullTimeouts, ...options.timeouts };
+  const within = <T>(work: Promise<T>, ms: number, code: AtomPullUnavailableCode, what: string) =>
+    bounded(work, signal, ms).catch(error => {
+      if (error instanceof AtomPullUnavailable) throw error;
+      throw new AtomPullUnavailable(code, `${what}: ${messageOf(error)}`);
+    });
+  const status = await within((options.engineStatus ?? readEngine3dSidecarStatus)(), timeouts.startMs,
+    "start-timeout", "the 3D engine's status didn't come");
+  const disabled = engine3dSidecarDisabledReason(status);
+  if (disabled) throw new AtomPullUnavailable("no-engine", disabled.replace("Interactive 3D", "Pulling atoms"));
+
+  const hydrogensStarted = performance.now();
+  const outcome = await within((options.placeHydrogens ?? defaultHydrogenPlacer)(standIn.molfile, given.slice(), signal),
+    timeouts.hydrogensMs, "hydrogens", "hydrogens could not be placed");
+  if (outcome.status !== "placed") {
+    throw new AtomPullUnavailable("hydrogens",
+      `hydrogens could not be placed: ${outcome.status === "failed" ? outcome.message : "the job was dropped"}`);
+  }
+  const placement = outcome.placement;
+  assertDrawnHydrogenCounts(molecule, placement, standIn.atoms);
+  const { atomIds, input } = atomPullEngineInput(standIn.molecule, standIn.molfile, placement);
+  const hydrogensMs = performance.now() - hydrogensStarted;
+
+  const shape = new Float64Array(atomIds.length * 3);
+  shape.set(given);
+  shape.set(placement.coords, given.length);
+  const transport = options.transport ?? createDefaultEngine3dTransport();
+  const engineStarted = performance.now();
+  const opened = await startOnShape(transport, input, atomIds, shape, signal, timeouts.startMs).catch(error => {
+    throw new AtomPullUnavailable(error instanceof DeadlinePassed ? "start-timeout" : "start-failed",
+      `the 3D engine didn't start: ${messageOf(error)}`);
+  });
+  if (signal.aborted) {
+    opened.link.stop();
+    throw new AtomPullUnavailable("closed", "the view closed");
+  }
+  tell(options, { kind: "open", hydrogensMs, engineMs: performance.now() - engineStarted, atoms: atomIds.length });
+  // What the drawing can't define but a bond would have to break to change: held as it is now.
+  const locked = lockedCenters(molecule, placement.parents, shape, opened.unheldStereo);
+  const check = (full: Float64Array) =>
+    options.checkStereo(full.slice(0, given.length)) ?? lockedCenterChange(molecule, locked, full);
+  return new Controller({
+    options, check, timeouts, transport, input, atomIds, drawnCount, shape, lifetime,
+    hydrogenParents: placement.parents, standInAtoms: standIn.atoms, link: opened.link, unheldStereo: opened.unheldStereo
+  });
+}
+
+const defaultHydrogenPlacer: AtomPullHydrogenPlacer = async (molfile, shape, signal) => {
+  const { getConformerWorkerClient } = await import("../conformerClient");
+  const client = getConformerWorkerClient();
+  if (!client) throw new AtomPullUnavailable("no-worker", "this window has no worker for hydrogens");
+  return client.placeHydrogens(molfile, shape, signal);
+};
+
+type AtomPullEngineInputValue = ReturnType<typeof atomPullEngineInput>["input"];
+
+/**
+ * A session on `shape`, checked: the engine took it as it is, digit for digit, and UFF can evaluate it.
+ * On `link`, a new seed in that session; without, a new session.
+ */
+async function startOnShape(
+  transport: Engine3dTransport, input: AtomPullEngineInputValue, atomIds: readonly string[], shape: Float64Array,
+  signal: AbortSignal, deadlineMs: number, link?: EngineLink
+): Promise<{ link: EngineLink; unheldStereo: readonly Engine3DUnheldStereo[] }> {
+  const seeded: Engine3DSessionInput = { ...input, coords3dByAtomId: coordsByAtomId(atomIds, shape) };
+  let answer: EngineAnswer;
+  if (link) {
+    answer = await link.request((requestId, sessionId) => ({
+      protocolVersion: Engine3DProtocolVersion, type: "createSession", requestId, sessionId, input: seeded
+    }), signal, deadlineMs);
+  } else {
+    ({ link, answer } = await EngineLink.start(transport, seeded, signal, deadlineMs));
+  }
+  try {
+    if (!answer.ok) throw new Error(`the 3D engine refused the shape: ${answer.error ?? "no reason given"}`);
+    const result = parseEngine3DCreateSessionResult(answer.result);
+    if (!result) throw new Error("the 3D engine's answer had no session");
+    const status = answer.forceField?.status;
+    if (status === "unsupported-element" || status === "failed") {
+      throw new Error(answer.forceField?.warning ?? "UFF has no parameters for this molecule");
+    }
+    if (!Number.isFinite(answer.energy)) throw new Error(NO_ENERGY);
+    const embedded = answer.coords && engine3dCoordsInAtomOrder(atomIds, answer.coords);
+    if (!embedded || !sameShape(embedded, shape)) throw new Error("the 3D engine moved the shape it was given");
+    return { link, unheldStereo: result.unheldStereo ?? [] };
+  } catch (error) {
+    link.stop();
+    throw error;
+  }
+}
+
+/** One grab, to its release or cancel. */
+interface Gesture {
+  readonly atom: number;
+  target?: AtomPullVec3;
+  ending?: "release" | "cancel";
+  /** The shape it returns to; set once the engine is asked to take hold of the atom. */
+  prePull?: Float64Array;
+  /** Goes up with every aim; a frame answers the serial it was sent for. */
+  targetSerial: number;
+  sentSerial: number;
+  /** The serial of the frame now shown or refused. */
+  answeredSerial: number;
+  /** The serial sent a second time, after a refused frame. */
+  retriedSerial?: number;
+  heldBy?: Engine3DPullHold;
+  /** Why the newest frame was not shown; a release then puts the pull back. */
+  refusal?: string;
+}
+
+interface ControllerInit {
+  options: AtomPullOptions;
+  /** The caller's stereo check, then the held centers, on a whole shape. */
+  check: (full: Float64Array) => string | undefined;
+  timeouts: AtomPullTimeouts;
+  transport: Engine3dTransport;
+  input: AtomPullEngineInputValue;
+  atomIds: readonly string[];
+  drawnCount: number;
+  shape: Float64Array;
+  lifetime: AbortController;
+  hydrogenParents: readonly number[];
+  standInAtoms: readonly number[];
+  link: EngineLink;
+  unheldStereo: readonly Engine3DUnheldStereo[];
+}
+
+class Controller implements AtomPullSession {
+  readonly drawnAtomCount: number;
+  readonly atomCount: number;
+  readonly standInAtoms: readonly number[];
+  readonly standInHydrogens: readonly number[];
+  readonly unheldStereo: readonly Engine3DUnheldStereo[];
+  state: AtomPullState;
+  private readonly listeners = new Set<(state: AtomPullState) => void>();
+  private readonly idleWaiters: ((state: AtomPullState) => void)[] = [];
+  private readonly quietWaiters: ((state: AtomPullState) => void)[] = [];
+  private readonly scheduleFrame: (callback: () => void) => () => void;
+  /** The shape reported last: every coordinate here passed the stereo check. */
+  private shown: Float64Array;
+  /** The engine is known to hold exactly `shown` (when no pull is under way). */
+  private engineHoldsShown = true;
+  private link: EngineLink;
+  /** The first is under way; only the last can still be held by the pointer. */
+  private readonly gestures: Gesture[] = [];
+  private busy = false;
+  private closed = false;
+  private reaskDue = false;
+  private cancelReask?: () => void;
+  private putBack?: string;
+  private closedReason?: string;
+
+  constructor(private readonly init: ControllerInit) {
+    this.drawnAtomCount = init.drawnCount;
+    this.atomCount = init.atomIds.length;
+    this.standInAtoms = init.standInAtoms;
+    this.standInHydrogens = init.hydrogenParents.flatMap((parent, h) =>
+      init.standInAtoms.includes(parent) ? [init.drawnCount + h] : []);
+    this.unheldStereo = init.unheldStereo;
+    this.scheduleFrame = init.options.scheduleFrame ?? defaultScheduleFrame;
+    this.shown = init.shape.slice();
+    this.link = init.link;
+    this.state = this.snapshot("ready", 0);
+    init.lifetime.signal.addEventListener("abort", () => this.close());
+  }
+
+  subscribe(listener: (state: AtomPullState) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  grab(atom: number): boolean {
+    if (this.closed || !Number.isInteger(atom) || atom < 0 || atom >= this.atomCount) return false;
+    const last = this.gestures.at(-1);
+    if (last) last.ending ??= "release";
+    this.gestures.push({ atom, targetSerial: 0, sentSerial: 0, answeredSerial: 0 });
+    this.putBack = undefined;
+    this.changed();
+    return true;
+  }
+
+  aim(point: AtomPullVec3): void {
+    const gesture = this.gestures.at(-1);
+    if (!gesture || gesture.ending || point.length !== 3 || !point.every(Number.isFinite)) return;
+    gesture.target = [point[0], point[1], point[2]];
+    gesture.targetSerial += 1;
+    this.changed();
+  }
+
+  release(): void {
+    const gesture = this.gestures.at(-1);
+    if (!gesture || gesture.ending) return;
+    gesture.ending = "release";
+    this.changed();
+  }
+
+  cancel(): void {
+    const gesture = this.gestures.at(-1);
+    if (!gesture || gesture.ending === "cancel") return;
+    gesture.ending = "cancel";
+    this.changed();
+  }
+
+  close(): void {
+    this.closeWith("closed");
+  }
+
+  whenIdle(): Promise<AtomPullState> {
+    if (this.idle()) return Promise.resolve(this.state);
+    return new Promise(resolve => this.idleWaiters.push(resolve));
+  }
+
+  whenQuiet(): Promise<AtomPullState> {
+    if (this.closed || !this.busy) return Promise.resolve(this.state);
+    return new Promise(resolve => this.quietWaiters.push(resolve));
+  }
+
+  /** After a call from the pointer: a pause is over, and there may be something to send. */
+  private changed(): void {
+    this.stopReasking();
+    this.report();
+    void this.pump();
+  }
+
+  private closeWith(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closedReason = reason;
+    this.gestures.length = 0;
+    this.stopReasking();
+    this.link.stop();
+    this.init.lifetime.abort();
+    this.report();
+    this.notifyIdle();
+  }
+
+  private idle(): boolean {
+    return this.closed || (!this.busy && this.gestures.length === 0 && this.engineHoldsShown);
+  }
+
+  private notifyIdle(): void {
+    if (this.closed || !this.busy) for (const resolve of this.quietWaiters.splice(0)) resolve(this.state);
+    if (!this.idle()) return;
+    for (const resolve of this.idleWaiters.splice(0)) resolve(this.state);
+  }
+
+  /** Runs the next step until there is none; one request at a time. */
+  private async pump(): Promise<void> {
+    if (this.busy || this.closed) return;
+    this.busy = true;
+    for (let step = this.nextStep(); step && !this.closed; step = this.nextStep()) {
+      try {
+        await step();
+      } catch (error) {
+        this.fail(messageOf(error));
+      }
+      this.report();
+    }
+    this.busy = false;
+    this.notifyIdle();
+  }
+
+  private nextStep(): (() => void | Promise<void>) | undefined {
+    const gesture = this.gestures[0];
+    if (!this.engineHoldsShown && !gesture?.prePull) return () => this.reseed();
+    if (!gesture) return undefined;
+    if (!gesture.prePull) {
+      const { atom, target, ending } = gesture;
+      if (ending !== "cancel" && target && distance(target, point(this.shown, atom)) > Engine3DPullStartAngstroms) {
+        return () => this.begin(gesture);
+      }
+      // Let go before the pointer passed the start distance: nothing is sent, nothing moves.
+      return ending ? () => { this.gestures.shift(); } : undefined;
+    }
+    // A release lands where the pointer was last: its newest position goes out once first.
+    if (gesture.targetSerial !== gesture.sentSerial && gesture.ending !== "cancel") return () => this.frame(gesture);
+    if (gesture.ending) return () => this.end(gesture);
+    if (!this.reaskDue) return undefined;
+    this.reaskDue = false;
+    return () => this.frame(gesture);
+  }
+
+  /** The one way back from any failure: the shape from before the pull, on a new session, or closed on it. */
+  private fail(reason: string): void {
+    if (this.closed) return;
+    const gesture = this.gestures[0];
+    if (!gesture?.prePull) return this.closeWith(`the 3D engine stopped: ${reason}`);
+    this.gestures.shift();
+    this.stopReasking();
+    this.link.stop();
+    this.shown = gesture.prePull;
+    this.engineHoldsShown = false;
+    this.putBack = reason;
+    tell(this.init.options, { kind: "settle", ms: 0, outcome: "put-back", reason });
+  }
+
+  private async ask(
+    type: "beginDrag" | "updateDrag" | "endDrag", atom: number, deadlineMs: number, extra: object = {}
+  ): Promise<EngineAnswer> {
+    const atomId = this.init.atomIds[atom]!;
+    const answer = await this.link.request((requestId, sessionId) => ({
+      protocolVersion: Engine3DProtocolVersion, type, requestId, sessionId, atomId, ...extra
+    }) as Engine3DRequest, this.init.lifetime.signal, deadlineMs);
+    if (!answer.ok) throw new Error(answer.error ?? `the 3D engine refused ${type}`);
+    return answer;
+  }
+
+  /** The shape a frame or settle answered with, unless the engine says it failed. */
+  private answeredShape(answer: EngineAnswer): Float64Array {
+    const field = answer.forceField;
+    if (field?.status === "failed") throw new Error(field.warning ?? "UFF failed on the shape");
+    const coords = answer.coords && engine3dCoordsInAtomOrder(this.init.atomIds, answer.coords);
+    if (!coords) {
+      throw new Error("the 3D engine returned numbers that are not finite");
+    }
+    return coords;
+  }
+
+  private async begin(gesture: Gesture): Promise<void> {
+    gesture.prePull = this.shown.slice();
+    this.putBack = undefined;
+    await this.ask("beginDrag", gesture.atom, this.init.timeouts.frameMs);
+  }
+
+  private async frame(gesture: Gesture): Promise<void> {
+    const serial = gesture.targetSerial;
+    const [x, y, z] = gesture.target!;
+    gesture.sentSerial = serial;
+    const started = performance.now();
+    const answer = await this.ask("updateDrag", gesture.atom, this.init.timeouts.frameMs, { target: { x, y, z } });
+    if (this.closed) return;
+    const result = parseEngine3DUpdateDragResult(answer.result);
+    if (!result) throw new Error("the 3D engine's answer had no pull result");
+    const coords = this.answeredShape(answer);
+    // The energy is not asked for: a pull does not use it, and the engine sends none for a strained shape.
+    const refusal = this.init.check(coords);
+    if (!refusal) this.shown = coords;
+    gesture.refusal = refusal;
+    gesture.heldBy = refusal ? "stereo" : result.heldBy;
+    gesture.answeredSerial = serial;
+    tell(this.init.options, { kind: "frame", ms: performance.now() - started, shown: !refusal, atomToTarget: result.atomToTarget,
+      ...(result.heldBy ? { heldBy: result.heldBy } : {}), ...(refusal ? { refusal } : {}) });
+    if (refusal) {
+      // The engine must not go on from a refused shape: a center it doesn't hold would stay turned over,
+      // and the atom would never come home.
+      await this.reseed(gesture.prePull!);
+      await this.ask("beginDrag", gesture.atom, this.init.timeouts.frameMs);
+      // From there the same target can have another answer: a pointer resting at the start must get there.
+      if (gesture.retriedSerial !== serial) {
+        gesture.retriedSerial = serial;
+        gesture.sentSerial = 0;
+      }
+      return;
+    }
+    if (!gesture.ending && gesture.targetSerial === serial && result.heldBy !== undefined && result.heldBy !== "reach") {
+      this.scheduleReask();
+    }
+  }
+
+  private async end(gesture: Gesture): Promise<void> {
+    const started = performance.now();
+    const answer = await this.ask("endDrag", gesture.atom, this.init.timeouts.settleMs,
+      gesture.ending === "cancel" ? { cancelled: true } : {});
+    if (this.closed) return;
+    const settled = this.answeredShape(answer);
+    // Read after the answer: a cancel while the release was out wins.
+    const keep = gesture.ending === "release";
+    // `guarded`: the engine went back to its own shape from before the pull.
+    const reason = !keep ? undefined : gesture.refusal ?? (answer.forceField?.status === "guarded"
+      ? answer.forceField.warning ?? "the 3D engine put the shape back"
+      : Number.isFinite(answer.energy) ? this.init.check(settled) : NO_ENERGY);
+    this.shown = keep && !reason ? settled : gesture.prePull!;
+    this.engineHoldsShown = sameShape(settled, this.shown);
+    if (reason) this.putBack = reason;
+    this.gestures.shift();
+    tell(this.init.options, { kind: "settle", ms: performance.now() - started,
+      outcome: !keep ? "cancelled" : reason ? "put-back" : "kept", ...(reason ? { reason } : {}) });
+  }
+
+  /** Puts the engine on `shape`: a new seed in this session, else a new session. */
+  private async reseed(shape = this.shown): Promise<void> {
+    const started = performance.now();
+    const { transport, input, atomIds, lifetime: { signal }, timeouts } = this.init;
+    const open = (link?: EngineLink) => startOnShape(transport, input, atomIds, shape, signal, timeouts.startMs, link);
+    let restarted = !this.link.alive;
+    // A session that refuses the seed, or has gone quiet, is replaced once.
+    if (!restarted) await open(this.link).catch(() => { restarted = true; });
+    if (this.closed) return;
+    if (restarted) {
+      const { link } = await open();
+      if (this.closed) return link.stop();
+      this.link = link;
+    }
+    this.engineHoldsShown = true;
+    tell(this.init.options, { kind: "reseed", ms: performance.now() - started, restarted });
+  }
+
+  private scheduleReask(): void {
+    this.stopReasking();
+    this.cancelReask = this.scheduleFrame(() => {
+      this.cancelReask = undefined;
+      this.reaskDue = true;
+      void this.pump();
+    });
+  }
+
+  private stopReasking(): void {
+    this.cancelReask?.();
+    this.cancelReask = undefined;
+    this.reaskDue = false;
+  }
+
+  /** The gesture the pointer still holds. */
+  private held(): Gesture | undefined {
+    const last = this.gestures.at(-1);
+    return last?.ending ? undefined : last;
+  }
+
+  private phase(): AtomPullPhase {
+    if (this.closed) return "closed";
+    if (this.gestures.length === 1 && this.held()) return "pulling";
+    return this.gestures.length || !this.engineHoldsShown ? "settling" : "ready";
+  }
+
+  private snapshot(phase: AtomPullPhase, revision: number): AtomPullState {
+    const n = this.drawnAtomCount * 3;
+    const held = this.held();
+    const heldPosition = held && point(this.shown, held.atom);
+    const gap = held === this.gestures[0] && held?.target && heldPosition ? {
+      distance: distance(heldPosition, held.target),
+      ...(held.answeredSerial === held.targetSerial && held.heldBy ? { heldBy: held.heldBy } : {})
+    } : undefined;
+    return {
+      phase,
+      revision,
+      drawn: this.shown.slice(0, n),
+      hydrogens: this.shown.slice(n),
+      hydrogenParents: this.init.hydrogenParents,
+      ...(held ? { heldAtom: held.atom, heldPosition } : {}),
+      ...(held?.target ? { target: held.target } : {}),
+      ...(gap ? { gap } : {}),
+      ...(this.putBack ? { putBack: this.putBack } : {}),
+      ...(this.closedReason ? { closedReason: this.closedReason } : {})
+    };
+  }
+
+  private report(): void {
+    if (this.state.phase === "closed") return;
+    this.state = this.snapshot(this.phase(), this.state.revision + 1);
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(this.state);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
+  }
+}
+
+function defaultScheduleFrame(callback: () => void): () => void {
+  if (typeof requestAnimationFrame === "function") {
+    const id = requestAnimationFrame(() => callback());
+    return () => cancelAnimationFrame(id);
+  }
+  const id = setTimeout(callback, 16);
+  return () => clearTimeout(id);
+}
+
+/** `trace` only measures: what it throws must not leave a step, and so the session, half done. */
+function tell(options: AtomPullOptions, event: AtomPullTrace): void {
+  try {
+    options.trace?.(event);
+  } catch {
+    // Its own failure.
+  }
+}
+
+/** A shape to be kept needs a number: the engine sends null for an energy that is huge or not finite. */
+const NO_ENERGY = "UFF's energy of the shape is not finite";
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function point(shape: ArrayLike<number>, atom: number): AtomPullVec3 {
+  return [shape[3 * atom]!, shape[3 * atom + 1]!, shape[3 * atom + 2]!];
+}
+
+function distance(a: AtomPullVec3, b: AtomPullVec3): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function sameShape(a: Float64Array, b: Float64Array): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i]);
+}

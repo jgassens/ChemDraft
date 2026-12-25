@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import { describe, expect, it, vi } from "vitest";
 import { createAvogadro3dSession, type Avogadro3dModule, type Avogadro3dSwitches } from "./index";
 import { createNodeAvogadro3dSession } from "./node";
@@ -9,6 +10,7 @@ const {
   RELEASE_NATIVES,
   TRANSCRIPTS,
   compareTranscripts,
+  moduleProtocolVersions,
   readGolden,
   readInputLines,
   stdoutLines
@@ -16,6 +18,7 @@ const {
 const smoke = await import(new URL("../../../scripts/engine3d-smoke-lib.mjs", import.meta.url).href);
 // How far the module may sit from a native, from the conformance bounds.json.
 const { b, be } = smoke.readModuleBounds();
+const protocolVersion = await moduleProtocolVersions();
 
 type Message = Record<string, any>;
 type Run = { stdout: string; diagnostics: string; buildInfo: string };
@@ -41,6 +44,7 @@ function expectExactFields(name: string, stdout: string): void {
     const problems = compareTranscripts(golden, stdout, {
       b,
       be,
+      protocolVersion,
       ...(reference ? { engine: { reference, candidate: wasmEngine } } : {})
     });
     expect(problems, `${name} vs ${triple}:\n${problems.map((problem: Message) => problem.message).join("\n")}`).toEqual([]);
@@ -87,14 +91,14 @@ describe("the real Avogadro 3D WebAssembly module", () => {
     });
     expect(child.error).toBeUndefined();
     expect(child.status, child.stderr).toBe(0);
-    expect(JSON.parse(child.stdout)).toEqual({ ...wasmEngine, protocolVersion: 2 });
+    expect(JSON.parse(child.stdout)).toEqual({ ...wasmEngine, protocolVersion: Engine3DProtocolVersion });
   });
 
   it("matches all release natives on the four-request ethanol handshake and reports its identity", { timeout: 120_000 }, async () => {
     const result = await run("handshake");
     expectExactFields("handshake", result.stdout);
     expect(commitEngine(result.stdout)).toEqual(wasmEngine);
-    expect(JSON.parse(result.buildInfo)).toEqual({ ...wasmEngine, protocolVersion: 2 });
+    expect(JSON.parse(result.buildInfo)).toEqual({ ...wasmEngine, protocolVersion: Engine3DProtocolVersion });
   });
 
   it("matches all release natives on every refusal, including exact error text", { timeout: 120_000 }, async () => {
@@ -159,7 +163,7 @@ describe("the session wrapper", () => {
         expect(module.ENV).toEqual({ CHEMDRAFT_ENGINE3D_TIMING: "1", CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG: "0" });
         return raw;
       }),
-      buildInfo: vi.fn(() => JSON.stringify({ ...wasmEngine, protocolVersion: 2 }))
+      buildInfo: vi.fn(() => JSON.stringify({ ...wasmEngine, protocolVersion: Engine3DProtocolVersion }))
     } as unknown as Avogadro3dModule;
     const session = await createAvogadro3dSession(async (options = {}) => {
       options.preRun?.(module);
@@ -171,7 +175,7 @@ describe("the session wrapper", () => {
     });
     expect(session.handle("request")).toEqual(["first", "", "third"]);
     expect(session.takeDiagnostics()).toBe("diagnostics\n");
-    expect(session.buildInfo()).toEqual({ ...wasmEngine, protocolVersion: 2 });
+    expect(session.buildInfo()).toEqual({ ...wasmEngine, protocolVersion: Engine3DProtocolVersion });
     session.dispose();
     expect(raw.delete).toHaveBeenCalledOnce();
     expect(() => session.handle("request")).toThrow("Interactive 3D session is disposed.");

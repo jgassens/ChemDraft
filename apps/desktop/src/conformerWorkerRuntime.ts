@@ -29,6 +29,7 @@ import {
   type RdkitGenerate3DConformerOptions
 } from "@chemdraft/rdkit-adapter";
 import { handleChemistry3dRequest, type Chemistry3dWorkRequest, type Chemistry3dWorkResponse } from "./chemistry3d/protocol";
+import { placeHydrogensOnShape } from "./chemistry3d/hydrogens";
 import { SPIN3D_EMBED_CANDIDATES } from "./chemistry3d/settings";
 import type {
   ChemistryWarning,
@@ -112,6 +113,7 @@ function traceSessionId(request: Pick<ConformerWorkRequest, "id" | "kind" | "ses
 
 function queueDepth(): number {
   return pendingGenerates.length +
+    pendingHydrogens.length +
     (pendingPrefetch ? 1 : 0) +
     (pendingRefine ? 1 : 0) +
     pendingWarmups.size;
@@ -122,6 +124,7 @@ function queueDepth(): number {
 function queueBreakdown(): string {
   const parts: string[] = [];
   if (pendingGenerates.length > 0) parts.push(`${pendingGenerates.length} generate`);
+  if (pendingHydrogens.length > 0) parts.push(`${pendingHydrogens.length} hydrogens`);
   if (pendingPrefetch) parts.push("1 prefetch");
   if (pendingRefine) parts.push("1 idle refine");
   if (pendingWarmups.size > 0) parts.push(`${pendingWarmups.size} warmup`);
@@ -172,6 +175,11 @@ function postOclTrace(request: ConformerWorkRequest, event: Parameters<typeof cr
 //   • warmup     → coalesced per preference, lowest priority; engine changes keep their job
 let running = false;
 const pendingGenerates: ConformerWorkRequest[] = [];
+// Hydrogens for an atom pull: after every generate (a Spin 3D opening never waits on one), before any
+// speculative work. Each takes milliseconds.
+const pendingHydrogens: ConformerWorkRequest[] = [];
+/** Ends the running hydrogens job's wait for RDKit, so a cancelled one does not hold the queue. */
+let runningHydrogens: { id: number; drop: () => void } | undefined;
 let pendingPrefetch: ConformerWorkRequest | null = null;
 // molfile with a cached entry awaiting idle refinement, plus the mode to refine it in
 let pendingRefine: { molfile: string; options?: Generate3DConformerOptions } | null = null;
@@ -184,6 +192,8 @@ type WorkItem =
 function takeNextWorkItem(): WorkItem | null {
   const generate = pendingGenerates.shift();
   if (generate) return { kind: "request", request: generate };
+  const hydrogens = pendingHydrogens.shift();
+  if (hydrogens) return { kind: "request", request: hydrogens };
   if (pendingPrefetch) {
     const prefetch = pendingPrefetch;
     pendingPrefetch = null;
@@ -310,6 +320,8 @@ async function drain(): Promise<void> {
           await runWarmup(item.request);
         } else if (item.request.kind === "refine-workspace-seed") {
           await runRefineWorkspaceSeed(item.request);
+        } else if (item.request.kind === "place-hydrogens") {
+          await runPlaceHydrogens(item.request);
         } else {
           await runGenerate(item.request);
         }
@@ -342,6 +354,14 @@ function submit(request: ConformerWorkRequest): void {
       });
     } else if (pendingPrefetch?.id === request.id) {
       pendingPrefetch = null;
+    } else {
+      const hydrogensIndex = pendingHydrogens.findIndex((queued) => queued.id === request.id);
+      if (hydrogensIndex >= 0) {
+        pendingHydrogens.splice(hydrogensIndex, 1);
+        post({ id: request.id, stage: "complete" });
+      } else if (runningHydrogens?.id === request.id) {
+        runningHydrogens.drop();
+      }
     }
     return;
   }
@@ -366,6 +386,8 @@ function submit(request: ConformerWorkRequest): void {
     pendingGenerates.push(request);
   } else if (request.kind === "refine-workspace-seed") {
     pendingGenerates.push(request);
+  } else if (request.kind === "place-hydrogens") {
+    pendingHydrogens.push(request);
   } else if (request.kind === "prefetch") {
     // Already computed UNDER THE ENGINE this prefetch would use? Nothing to do. A cached
     // embed produced by a DIFFERENT engine (e.g. after the user switched the Engine setting)
@@ -425,6 +447,27 @@ async function runRefineWorkspaceSeed(request: ConformerWorkRequest): Promise<vo
     post({ id: request.id, stage: "refined", result: refined });
   } else {
     post({ id: request.id, stage: "error" });
+  }
+}
+
+/** RDKit's hydrogens on the given shape (`placeHydrogensOnShape`); it never falls back to another engine. */
+async function runPlaceHydrogens(request: ConformerWorkRequest): Promise<void> {
+  const dropped = new Promise<undefined>(resolve => {
+    runningHydrogens = { id: request.id, drop: () => resolve(undefined) };
+  });
+  try {
+    // Only the load can be waited out: placing is synchronous and takes milliseconds.
+    const rdkit = await Promise.race([ensureRdkit(), dropped]);
+    if (!rdkit) {
+      post({ id: request.id, stage: "complete" });
+      return;
+    }
+    if (!request.molfile || !request.shape) throw new Error("hydrogens need a molfile and its shape");
+    post({ id: request.id, stage: "hydrogens", hydrogens: placeHydrogensOnShape(rdkit, request.molfile, request.shape) });
+  } catch (error) {
+    post({ id: request.id, stage: "error", message: error instanceof Error ? error.message : String(error) });
+  } finally {
+    runningHydrogens = undefined;
   }
 }
 

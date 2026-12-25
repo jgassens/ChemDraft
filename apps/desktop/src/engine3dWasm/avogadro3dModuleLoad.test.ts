@@ -12,6 +12,7 @@ import {
   type Avogadro3dModuleFactory,
   type Avogadro3dModuleFactoryOptions
 } from "@chemdraft/avogadro3d-adapter";
+import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import {
   createDefaultEngine3dTransport,
   createEngine3dSessionInputFromMolecule,
@@ -85,7 +86,7 @@ describe("loading the Interactive 3D module in the engine3d worker", () => {
     const session = await createAvogadro3dSession(factoryFor(vendoredWasm));
     try {
       const lines = session.handle(JSON.stringify({
-        protocolVersion: 2, requestId: "r1", sessionId: "s1", type: "createSession",
+        protocolVersion: Engine3DProtocolVersion, requestId: "r1", sessionId: "s1", type: "createSession",
         input: createEngine3dSessionInputFromMolecule(ethanol)
       })).map(line => JSON.parse(line) as { type: string; ok?: boolean; eventType?: string });
       expect(lines.some(line => line.type === "response" && line.ok === true)).toBe(true);

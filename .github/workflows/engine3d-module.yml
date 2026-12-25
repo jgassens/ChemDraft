@@ -513,7 +513,7 @@ jobs:
               } catch {
                 fail(`an output line is not JSON: ${text.slice(0, 200)}`);
               }
-              if (message.protocolVersion !== 2) fail(`an output line has protocolVersion ${JSON.stringify(message.protocolVersion)}: ${text.slice(0, 200)}`);
+              if (message.protocolVersion !== 3) fail(`an output line has protocolVersion ${JSON.stringify(message.protocolVersion)}: ${text.slice(0, 200)}`);
               messages.push(message);
             }
           }
@@ -541,7 +541,7 @@ jobs:
           if (commit.result?.forceField?.name !== "UFF") fail(`the commit reports force field ${JSON.stringify(commit.result?.forceField?.name)}`);
           if (commit.result?.forceField?.avogadroBacked !== true) fail("the commit's force field is not Avogadro-backed");
           const info = JSON.parse(Module.buildInfo());
-          if (!isDeepStrictEqual(info, { ...engine, protocolVersion: 2 })) fail(`buildInfo() is ${JSON.stringify(info)}`);
+          if (!isDeepStrictEqual(info, { ...engine, protocolVersion: 3 })) fail(`buildInfo() is ${JSON.stringify(info)}`);
           console.log(`Handshake passed: ${messages.length} lines; engine ${JSON.stringify(engine)}; buildInfo ${JSON.stringify(info)}`);
           EOJS
           )

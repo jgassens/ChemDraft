@@ -11,7 +11,8 @@
  * One batch is in the worker at a time; the rest wait here, in order. Because the engine relaxes a
  * little on every drag update, a skipped frame can change the settled shape: a held updateDrag
  * batch is replaced by a newer one only while a reply has been outstanding for over 250 ms, and
- * each replacement is counted and logged.
+ * each replacement is counted and logged. An optimizeStep is never replaced: each is answered, so a
+ * caller that asks for the next only once the last is answered has at most one waiting here.
  *
  * Every output carries a `seq`, so the reducer can tell an older one from a newer one whatever order
  * the caller applies them in: a reply's is its batch's number; an output with no reply repeats the
