@@ -71,6 +71,8 @@ import {
 } from "@chemdraft/chem-core";
 export * from "./arrowAttachments";
 export * from "./reactionConditionsLayout";
+export { layoutStoredModel3d, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
+import { layoutStoredModel3d, storedModel3d, whiteModel3dPaper, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
 import { resolveArrowAttachments } from "./arrowAttachments";
 import {
   graphicArrowAttachmentFrame,
@@ -1705,12 +1707,13 @@ function compareBondDepthWithOverride(
 
 function resolvePageBondCrossings(
   page: DocumentPage,
-  warnings: PageSvgRenderWarning[]
+  warnings: PageSvgRenderWarning[],
+  models?: ReadonlyMap<DocumentObject, StoredModel3dRecord>
 ): InternalResolvedBondCrossing[] {
   const candidateKeys = new Set<string>();
   let uniqueBondKeys = true;
   const candidates = page.objects.flatMap((object, objectLayerIndex) =>
-    object.type === "molecule" && isNativeMoleculeGraph(object)
+    object.type === "molecule" && isNativeMoleculeGraph(object) && models?.get(object)?.show !== "3d"
       ? nativeBondCandidates(object, objectLayerIndex).map((candidate) => {
           const key = bondRefKey(candidate.ref);
           if (candidateKeys.has(key)) uniqueBondKeys = false;
@@ -2027,11 +2030,19 @@ export function planPageSvgRender(
      * every bond plain, but a coordination bond read as plain would cost its atom's label a hydrogen.
      */
     atomLabelPlans?: ReadonlyMap<string, readonly AtomLabelPlan[]>;
+    /** What stored 3D models are drawn on; white, light paper when absent. Nothing else reads it. */
+    paper?: Readonly<Model3dPaper>;
   } = {}
 ): PageSvgRenderPlan {
   if (!options.anchorResolutionPage) page = resolveArrowAttachments(page);
   const warnings: PageSvgRenderWarning[] = [];
-  const crossings = resolvePageBondCrossings(page, warnings);
+  const models = pageStoredModels(page.objects, options.atomLabelPlans, warnings);
+  const crossings = resolvePageBondCrossings(page, warnings, models);
+  // A filtered page may hold a mark without the molecule it is attached to.
+  const hiddenDrawingIds = new Set<string>();
+  const anchorModels = options.anchorResolutionPage
+    ? pageStoredModels(options.anchorResolutionPage.objects, options.atomLabelPlans) : models;
+  anchorModels?.forEach((record, object) => { if (record.show === "3d") hiddenDrawingIds.add(object.id); });
   const gapsByBondKey = crossings.reduce<Map<string, BondCrossingGap[]>>((byBond, crossing) => {
     const key = bondRefKey(crossing.back);
     const gaps = byBond.get(key) ?? [];
@@ -2048,8 +2059,10 @@ export function planPageSvgRender(
         const atomLabels = options.atomLabelPlans?.get(object.id);
         // Not the object's own plan, so the per-object cache neither answers it nor keeps it.
         if (atomLabels) return flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey, atomLabels));
-        return plannedMoleculeFragments(object, layerIndex, gapsByBondKey, objectIdsWithGaps);
+        return plannedMoleculeFragments(object, layerIndex, gapsByBondKey, objectIdsWithGaps, models?.get(object), options.paper);
       }
+      if (object.type === "electron-mark" && object.anchor.kind !== "point" && object.anchor.objectId !== undefined &&
+        hiddenDrawingIds.has(object.anchor.objectId)) return [];
       const fragment = planDocumentObjectSvg(object, layerIndex, warnings, gapsByBondKey, options.anchorResolutionPage ?? page, options.directElectronMarkEditing);
       return fragment ? flattenDocumentObjectSvg(fragment) : [];
     }).concat(crossingHitTargets),
@@ -2059,9 +2072,44 @@ export function planPageSvgRender(
 }
 
 /**
- * A molecule's plan is a pure function of the object, its layer index, and the crossing gaps on its
- * own bonds, so it is cached per object. The patch engine shares unchanged objects between document
- * versions, so an edit to one molecule of a 5,000-molecule page re-plans that one: re-planning every
+ * The 3D models to draw on a page (current, and shown), or undefined when there is none. An outdated or
+ * unreadable one is left out with a warning, so its drawing stays: an old shape must not pass for the
+ * structure. A molecule with labels planned beforehand is a drawing asked for as such (Spin 3D).
+ */
+function pageStoredModels(
+  objects: readonly DocumentObject[],
+  drawingsOnly: { has(id: string): boolean } | undefined,
+  warnings?: PageSvgRenderWarning[]
+): Map<DocumentObject, StoredModel3dRecord> | undefined {
+  let models: Map<DocumentObject, StoredModel3dRecord> | undefined;
+  for (const object of objects) {
+    if (object.type !== "molecule") continue;
+    const stored = storedModel3d(object);
+    if (!stored || drawingsOnly?.has(object.id)) continue;
+    if (stored.warning) warnings?.push({ ...stored.warning, objectId: object.id });
+    else if (stored.record.show !== "2d") (models ??= new Map()).set(object, stored.record);
+  }
+  return models;
+}
+
+/** One group on the molecule's layer, so that the molecule's opacity fades the model as a whole. */
+function storedModel3dFragments(
+  object: MoleculeObject,
+  layerIndex: number,
+  record: StoredModel3dRecord,
+  paper: Readonly<Model3dPaper>
+): PageSvgElementFragment[] {
+  const opacity = nativeMoleculeObjectOpacity(object);
+  return [elementFragment("g", `stored-model3d-${object.id}`, objectAttributes(object, layerIndex, {
+    "data-model3d-style": record.settings.style,
+    opacity: opacity === 1 ? undefined : opacity
+  }), layoutStoredModel3d(object, record, paper)?.fragments ?? [])];
+}
+
+/**
+ * A molecule's plan is a pure function of the object, its layer index, the crossing gaps on its
+ * own bonds and, when it draws a 3D model, the paper, so it is cached per object. The patch engine
+ * shares unchanged objects between document versions, so an edit to one molecule of a 5,000-molecule page re-plans that one: re-planning every
  * molecule cost ~60 ms per edit. Planned fragments are treated as immutable by every consumer.
  *
  * Keyed by object id and layer index, one entry each, and checked against the object's identity: a
@@ -2074,27 +2122,32 @@ export function planPageSvgRender(
 const MOLECULE_PLAN_CACHE_LIMIT = 50_000;
 const moleculePlanCache = new Map<
   string,
-  { object: MoleculeObject; gaps: string; fragments: readonly PageSvgElementFragment[] }
+  { object: MoleculeObject; gaps: string; paper: string; fragments: readonly PageSvgElementFragment[] }
 >();
 
 function plannedMoleculeFragments(
   object: MoleculeObject,
   layerIndex: number,
   gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>,
-  objectIdsWithGaps: ReadonlySet<string>
+  objectIdsWithGaps: ReadonlySet<string>,
+  model?: StoredModel3dRecord,
+  paper: Readonly<Model3dPaper> = whiteModel3dPaper
 ): readonly PageSvgElementFragment[] {
   const key = `${layerIndex}:${object.id}`;
   // Only a molecule some crossing cuts has gaps to sign; the rest skip a walk over their bonds.
   const gaps = objectIdsWithGaps.has(object.id) ? moleculeGapSignature(object, gapsByBondKey) : "";
   const cached = moleculePlanCache.get(key);
-  if (cached && cached.object === object && cached.gaps === gaps) {
+  // The record is part of the object; only the paper it is drawn on comes from outside.
+  const paperKey = model ? `${paper.dark ? "dark" : "light"} ${paper.color}` : "";
+  if (cached && cached.object === object && cached.gaps === gaps && cached.paper === paperKey) {
     return cached.fragments;
   }
-  const fragments = flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey));
+  const drawing = model?.show === "3d" ? [] : flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey));
+  const fragments = model ? [...drawing, ...storedModel3dFragments(object, layerIndex, model, paper)] : drawing;
   if (moleculePlanCache.size >= MOLECULE_PLAN_CACHE_LIMIT && !moleculePlanCache.has(key)) {
     moleculePlanCache.clear();
   }
-  moleculePlanCache.set(key, { object, gaps, fragments });
+  moleculePlanCache.set(key, { object, gaps, paper: paperKey, fragments });
   return fragments;
 }
 

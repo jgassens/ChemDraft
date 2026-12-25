@@ -1,8 +1,8 @@
 # 3D Workshop model storage
 
-A 3D Workshop model is a 3D shape of a molecule that stays on the page. This page covers only how
-it is saved. Drawing, editing and exporting the model belong to other code. The code is
-`packages/chem-core/src/model3d.ts`, exported from `@chemdraft/chem-core`.
+A 3D Workshop model is a 3D shape of a molecule that stays on the page. This page covers how it is
+saved (`packages/chem-core/src/model3d.ts`, exported from `@chemdraft/chem-core`) and how the saved
+model is [drawn on the page](#drawing-the-stored-model). Making and editing one belong to other code.
 
 ## The record
 
@@ -91,6 +91,33 @@ atom of a three-atom drawing across the line of the other two rightly reads as a
 
 Code that stores a record again (to change a setting, say) must first apply this turn to the view it
 read, since the builder takes `drawnAt` from the drawing as it is then.
+
+## Drawing the stored model
+
+`planPageSvgRender` (`packages/layout-engine/src/index.ts`) plans the model where it plans the
+molecule, so the page and the SVG export show the same. `packages/layout-engine/src/storedModel3d.ts`
+joins the record to the drawing code in `packages/layout-engine/src/model3d`:
+`layoutStoredModel3d(molecule, record, paper)` gives the shapes and their bounds in page units.
+
+- Only a `current` record is drawn. `show` picks the drawing (`2d`), the model (`3d`) or the drawing
+  with the model over it (`both`). The model is one group on the molecule's layer, and the molecule's
+  own opacity applies to it as a whole.
+- An `outdated` or `unreadable` record is never drawn. The drawing is shown whatever `show` says, and
+  the plan gets one warning for the molecule, `model3d-outdated` or `model3d-unreadable`. A readable
+  record whose numbers the drawing code would replace or drop (a position beyond 1,000,000 Å, a size
+  outside 1e-6 to 1e12 units per Å, a middle beyond 1e12) counts as unreadable.
+- The object's `rotation`, which `model3dDrawingTurn` does not read, turns the model with the
+  drawing: its angle is added to the turn and the middle moves about the object's center. The shapes
+  themselves are not rotated, so letters stay upright.
+- With `3d`, the hidden drawing's bonds make no crossing and cut no other bond, it has no hit
+  targets, and electron marks attached to its atoms or bonds are left out. A mechanism arrow
+  anchored to its atoms still ends where the hidden atoms are, not at the atoms of the model.
+- Hydrogens with a `parent` grow from it, at full growth. A molecule of hydrogens alone always shows
+  them, since hiding them would leave an empty page.
+- The `paper` option (`{ color, dark }`, white and light by default) is what far atoms fade toward.
+  The SVG export passes its background; `transparent`, and a color that is not hex or `rgb()`, count
+  as white.
+- A molecule the caller planned labels for (`atomLabelPlans`, Spin 3D) is drawn as a drawing.
 
 ## When a model is outdated
 
@@ -199,9 +226,10 @@ proves that a file with a model is still a 1.1.1 file.
 - join, split and relabel;
 - undo and redo, also of attaching and removing;
 - byte-equal exports for other programs: CDXML apart from ChemDraft's own embedded copy and its
-  hash, CDX, MOL V2000 and V3000, SDF, SMILES, SVG and PDF;
+  hash, CDX, MOL V2000 and V3000, SDF and SMILES. SVG, and PDF and PNG made from it, show the model
+  unless `show` is `2d`;
 - unchanged chemical identity.
 
 `packages/chemdraft-cli/src/commands/model3dRecord.test.ts` and
 `packages/chemdraft-mcp/src/model3dRecord.test.ts` cover the CLI and MCP. A native save keeps the
-record. SVG and PNG are byte-equal, and the chemistry results are the same.
+record, and the chemistry results are the same.
