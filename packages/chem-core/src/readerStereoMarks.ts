@@ -10,8 +10,10 @@
  * three to other atoms, where the hydrogen's bond and exactly one other bond carry a mark that starts
  * at the center, one a wedge and the other a hash:
  *
- * 1. Without the hydrogen, the three other bonds leave a gap of more than 226 degrees and the marked
- *    bond is the middle one (a bridge drawn inside its ring): the hydrogen's mark is left out.
+ * 1. Without the hydrogen, the three other bonds leave a gap of more than 186 degrees and the marked
+ *    bond is the middle one (a bridge or substituent drawn inside its ring): the hydrogen's mark is left
+ *    out. From about 186 degrees on, the drawing without the hydrogen is already decided, and a hydrogen
+ *    opposite the wedge must not change that answer.
  * 2. Otherwise, the marked bond and the hydrogen are not neighbors around the center (one plain bond
  *    lies between them on each side): the other bond's mark is left out, and the hydrogen's stays.
  * 3. Everything else is read as drawn.
@@ -33,8 +35,11 @@ import { v3000Records } from "./hydrogenBondRecords";
 import { v3000ContinuedLines } from "./molfile";
 import type { MoleculeObject } from "./schemas";
 
-/** Degrees of gap past which rule 1 applies: the InChI program leaves such a center open up to 227.1. */
-const BRIDGE_GAP = 226;
+/**
+ * Degrees of gap past which rule 1 applies: from about here on the drawing without the hydrogen is already
+ * decided, and a hydrogen opposite the wedge must not change it.
+ */
+const BRIDGE_GAP = 186;
 
 /** Degrees between two bonds drawn on top of each other. RDKit reads no stereo from two that share no mark. */
 const SAME_DIRECTION = 2;

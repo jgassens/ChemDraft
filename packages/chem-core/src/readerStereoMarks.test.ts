@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { moleculeToMolfileV2000, moleculeToMolfileV3000 } from "./molfile";
 import { readerMolfile, readerOmittedMarkBondIds } from "./readerStereoMarks";
 import {
-  contradictingMarkDrawings, cyclooctanol, fourAround, markMolecule, swappedMarks, type MarkDrawing
+  contradictingMarkDrawings, cyclooctanol, fourAround, markMolecule, ringAlcohol, swappedMarks, type MarkDrawing
 } from "./readerStereoMarks.fixture";
 import type { MoleculeObject } from "./schemas";
 
@@ -98,18 +98,28 @@ describe("text a reader gets as drawn", () => {
 });
 
 describe("a ring carbon of a regular eight-membered ring", () => {
-  // The gap around the inward bond is 225 degrees, the other bond's mark is left out both ways round.
-  it.each([["the OH outward, the H inward", 1.5, -1.2], ["the OH inward, the H outward", -1.2, 1.5]] as const)(
-    "%s, in 48 positions, native and molfile text alike", (_name, oxygen, hydrogen) => {
+  // The gap around the inward bond is 225 degrees: with the OH inward the H's mark is left out.
+  it.each([["the OH outward, the H inward", 1.5, -1.2, "b8"], ["the OH inward, the H outward", -1.2, 1.5, "b9"]] as const)(
+    "%s, in 48 positions, native and molfile text alike", (_name, oxygen, hydrogen, left) => {
       const drawing = cyclooctanol(oxygen, hydrogen);
       for (let step = 0; step < 48; step += 1) {
         const molecule = markMolecule(drawing, { turn: step * 7.5 });
-        expect([...readerOmittedMarkBondIds(molecule)]).toEqual(["b8"]);
-        const plain = without(molecule, new Set(["b8"]));
+        expect([...readerOmittedMarkBondIds(molecule)]).toEqual([left]);
+        const plain = without(molecule, new Set([left]));
         expect(readerMolfile(v2000(molecule))).toBe(v2000(plain));
         expect(readerMolfile(v3000(molecule))).toBe(v3000(plain));
       }
     });
+});
+
+describe("a ring carbon of a regular ring of 5 to 12 atoms", () => {
+  // Inward, the gap is 180 degrees plus 360 / size, 210 at least: the H's mark is left out. Outward it is
+  // under 180: the OH's mark is left out.
+  it.each([5, 6, 7, 8, 9, 10, 11, 12])("%s atoms", size => {
+    for (const inward of [true, false]) for (const tilt of [-10, 0, 10]) for (const turn of [0, 37, 180]) for (const mirror of [false, true]) {
+      expect(omitted(ringAlcohol(size, inward, tilt), { turn, mirror })).toEqual([`b${inward ? size + 2 : size}`]);
+    }
+  });
 });
 
 describe("at the limits", () => {
@@ -119,25 +129,34 @@ describe("at the limits", () => {
       expect(omitted(fourAround(angles), { turn, shuffle, mirror })).toEqual(ids);
     }
   };
-  it("near a straight cross the other bond's mark is left out, however the plain bonds bend", () => {
+  it("near a straight cross the other bond's mark is left out, and the H's once the gap passes 186", () => {
     // F (marked) down, H up and then 15 and 20 degrees off; a bend above 0 takes a plain bond toward the F.
-    for (const bend of [0, 0.04, 0.2, 5, 12, 22]) for (const hydrogen of [90, 75, 105, 70, 110]) for (const sign of [1, -1]) {
-      same([270, 180 + sign * bend, -sign * bend, hydrogen], ["b0"]);
-      same([270, 180 + sign * bend, 0, hydrogen], ["b0"]);
-      same([270, 180, -sign * bend, hydrogen], ["b0"]);
+    for (const hydrogen of [90, 75, 105, 70, 110]) {
+      for (const bend of [0, 0.04, 0.2, 1, 2.9]) for (const sign of [1, -1]) {
+        same([270, 180 + sign * bend, -sign * bend, hydrogen], ["b0"]);
+      }
+      for (const bend of [5, 12, 22]) {
+        same([270, 180 - bend, bend, hydrogen], ["b0"]);
+        same([270, 180 + bend, -bend, hydrogen], ["b3"]);
+      }
+      // One plain bond bent: the gap is 180 degrees and the bend.
+      for (const [bend, ids] of [[5.9, ["b0"]], [6.1, ["b3"]], [-6.1, ["b0"]]] as const) {
+        same([270, 180 + bend, 0, hydrogen], [...ids]);
+        same([270, 180, -bend, hydrogen], [...ids]);
+      }
     }
   });
-  it("a gap over 226 degrees around the marked bond leaves out the H's mark, one under it the other bond's", () => {
+  it("a gap over 186 degrees around the marked bond leaves out the H's mark, one under it the other bond's", () => {
     // Plain bonds this far from the marked one, on both sides: the gap is 360 degrees less twice as much.
-    same([270, 270 - 66.9, 270 + 66.9, 90], ["b3"]);
-    same([270, 270 - 67.1, 270 + 67.1, 90], ["b0"]);
+    same([270, 270 - 86.9, 270 + 86.9, 90], ["b3"]);
+    same([270, 270 - 87.1, 270 + 87.1, 90], ["b0"]);
     same([270, 226, 314, 90], ["b3"]);
     same([270, 134, 46, 90], ["b0"]);
   });
-  it("with the H beside the marked bond, a gap under 226 degrees is read as drawn", () => {
+  it("with the H beside the marked bond, a gap under 186 degrees is read as drawn", () => {
     same([270, 180, 0, 300], []);
-    same([270, 270 - 67.1, 270 + 67.1, 300], []);
-    same([270, 270 - 66.9, 270 + 66.9, 300], ["b3"]);
+    same([270, 270 - 87.1, 270 + 87.1, 300], []);
+    same([270, 270 - 86.9, 270 + 86.9, 300], ["b3"]);
   });
   it("the H on top of a plain bond: the H's mark is read, which alone tells the two apart", () => {
     same([240, 120, 0, 120], ["b0"]);

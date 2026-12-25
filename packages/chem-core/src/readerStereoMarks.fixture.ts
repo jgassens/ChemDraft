@@ -115,8 +115,33 @@ export const cyclooctanol = (oxygen: number, hydrogen: number): MarkDrawing => {
       ...Array.from({ length: 8 }, (_, i) => [i, (i + 1) % 8] as const),
       [0, 8, "wedge"], [0, 9, "hashed"], [1, 10], [1, 11]
     ],
-    // H behind: O, CMe2 (left), CH2 turn left with the OH above (S), right with it below (R).
-    letters: { 0: oxygen > 0 ? "S" : "R" }
+    // The OH comes forward wherever it is drawn: O, CMe2, CH2 turn left, S, as in the drawing without the H.
+    // With the OH inward, the H hashed outside does not turn it over.
+    letters: { 0: "S" }
+  };
+};
+
+/**
+ * 2-Methylcycloalkanol, the ring a regular polygon with C1 at the top: the OH wedged outward or inward,
+ * `tilt` degrees off the ring's radius, and, unless `hydrogen` is false, C1's H hashed straight opposite
+ * that radius. The OH comes forward: O, CHMe, CH2 turn left, S, with or without the H.
+ */
+export const ringAlcohol = (size: number, inward: boolean, tilt = 0, hydrogen = true): MarkDrawing => {
+  const radius = 0.75 / Math.sin(Math.PI / size);
+  const ring = Array.from({ length: size }, (_, i) => at(90 + 360 / size * i, radius, 0, -radius));
+  const side = inward ? -90 : 90;
+  return {
+    name: `${size}-ring, OH ${inward ? "inward" : "outward"}, tilted ${tilt}`,
+    atoms: [
+      ...ring.map(([x, y]) => ["C", x, y] as const),
+      ["O", ...at(side + tilt, 1)], ["C", ...at(90 + 360 / size, 1.2, ...ring[1]!)],
+      ...(hydrogen ? [["H", ...at(side + 180, 1)] as const] : [])
+    ],
+    bonds: [
+      ...ring.map((_, i) => [i, (i + 1) % size] as const),
+      [0, size, "wedge"], [1, size + 1], ...(hydrogen ? [[0, size + 2, "hashed"] as const] : [])
+    ],
+    letters: { 0: "S" }
   };
 };
 
