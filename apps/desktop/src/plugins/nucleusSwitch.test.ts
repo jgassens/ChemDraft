@@ -878,3 +878,84 @@ describe("the hydrogens of the figure's letters", () => {
     expect(sameNucleusSwitchView(one, parseNucleusSwitchView(menu))).toBe(false);
   });
 });
+
+describe("Run again in the window", () => {
+  const again = (h: Harness) => h.controller.runAgain(NMR_PREDICTOR_PLUGIN_ID, PANEL);
+
+  it("runs the shown nucleus's command on the shown molecule and admits its spectrum", () => {
+    const h = harness([labelled("m1", undefined), labelled("m2", "CF3")]);
+    h.state.document = { ...h.state.document!, selection: { objectIds: ["m2"] } } as ChemDraftDocument;
+    expect(again(h)).toBe(true);
+    expect(h.invocations.map((entry) => entry.commandId)).toEqual([NUCLEUS_COMMANDS["1H"]]);
+    expect(h.invocations[0]!.scope.selection([]).molecules.map((entry) => entry.objectId)).toEqual(["m1"]);
+    expect(view(h)).toMatchObject({ selected: "1H", busy: true });
+    expect(h.show(0, h.answer(0, "1H"))).toBe(true);
+    expect(view(h)).toMatchObject({ selected: "1H", busy: false });
+  });
+
+  it("ends a running switch, and choosing the shown nucleus in the menu then changes nothing", () => {
+    const h = harness();
+    start(h, "13C");
+    expect(again(h)).toBe(true);
+    expect(h.invocations[0]!.scope.current()).toBe(false);
+    expect(start(h, "1H")).toEqual({ ok: true });
+    expect(h.invocations[1]!.scope.current()).toBe(true);
+    expect(h.invocations).toHaveLength(2);
+    expect(view(h)).toMatchObject({ selected: "1H", busy: true });
+  });
+
+  it("leaves it to the plain command when the molecule changed or is gone, or the window draws no single spectrum", () => {
+    const changed = harness();
+    changed.state.document = documentOf(labelled("m1", "CF3"));
+    const gone = harness();
+    gone.state.document = documentOf();
+    const closed = harness();
+    closed.controller.documentClosed("key-1");
+    const noFigure = harness();
+    noFigure.state.report = failedReport("No model.");
+    for (const h of [changed, gone, closed, noFigure]) {
+      expect(again(h)).toBe(false);
+      expect(h.invocations).toEqual([]);
+    }
+    expect(harness().controller.runAgain("org.example.other", PANEL)).toBe(false);
+  });
+
+  it("refuses from another tab with the menu's line, anew at every click, and ends a running switch", () => {
+    const h = harness();
+    start(h, "13C");
+    h.state.tabs.set("tab-1", h.state.document!);
+    h.state.tab = "tab-2";
+    h.state.document = documentOf(labelled("m9", undefined));
+    expect(again(h)).toBe(true);
+    const first = view(h)!;
+    expect(first).toMatchObject({ error: OTHER_TAB_REASON, busy: false });
+    expect(h.invocations[0]!.scope.current()).toBe(false);
+    expect(again(h)).toBe(true);
+    expect(sameNucleusSwitchView(first, view(h))).toBe(false);
+    expect(parseNucleusSwitchView(view(h))).toEqual(view(h));
+    expect(h.invocations).toHaveLength(1);
+  });
+
+  it("shows why the plain command failed only while the window still draws the report that was clicked", () => {
+    const h = harness();
+    const clicked = h.state.report;
+    h.controller.runAgainFailed(NMR_PREDICTOR_PLUGIN_ID, PANEL, clicked, "Select one molecule.");
+    expect(view(h)!.error).toBe("Select one molecule.");
+    start(h, "13C");
+    // A newer choice is running: the late failure says nothing about it.
+    h.controller.runAgainFailed(NMR_PREDICTOR_PLUGIN_ID, PANEL, clicked, "Late.");
+    expect(view(h)).toMatchObject({ busy: true });
+    expect(view(h)!.error).toBeUndefined();
+    start(h, "1H");
+    h.state.report = spectrumOf([labelled("m1", undefined)]);
+    h.controller.runAgainFailed(NMR_PREDICTOR_PLUGIN_ID, PANEL, clicked, "Late.");
+    expect(view(h)!.error).toBeUndefined();
+  });
+
+  it("gives both red messages one advice", () => {
+    for (const reason of [MOLECULE_CHANGED_REASON, MOLECULE_GONE_REASON, MOLECULE_UNCLEAR_REASON]) {
+      expect(reason.endsWith(". Select the molecule and click Run again.")).toBe(true);
+    }
+    expect(MOLECULE_CHANGED_REASON).toBe("This molecule has changed since the spectrum was predicted. Select the molecule and click Run again.");
+  });
+});

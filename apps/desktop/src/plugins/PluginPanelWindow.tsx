@@ -24,6 +24,7 @@ import {
 } from "./panelBridge";
 import { PluginReportRenderer } from "./PluginReportRenderer";
 import { chooseNucleus } from "./nucleusChoice";
+import { NMR_PREDICTOR_PLUGIN_ID, staleReportText } from "./pluginReportWording";
 import { restoreLinkedFigureWindowFrame } from "./LinkedFigureView";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { isScrolledToBottom, shouldAutoscroll } from "./pluginPanelAutoscroll";
@@ -184,6 +185,8 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
   const title = isCoreAnalysisWindow
     ? analysisWindowTitle(analysisPayload)
     : payload?.report.title ?? "Plugin panel";
+  const showsRunAgain = !isCoreAnalysisWindow && Boolean(payload?.commandId) &&
+    !payload?.report.sections.some((section) => section.kind === "prompt");
 
   const closeWindow = useCallback((): void => {
     // Await pending enlargement and the native restore so a failure stays visible and retryable.
@@ -247,11 +250,16 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
           onClick={closeWindow}
         />
         <span className="palette-title-label">{title}</span>
-        {!isCoreAnalysisWindow && payload?.commandId && !payload.report.sections.some((section) => section.kind === "prompt") ? (
+        {showsRunAgain ? (
           <button
             type="button"
             className="plugin-panel-run-again"
-            onClick={() => identity && void requestPluginPanelRerun(identity).catch(() => undefined)}
+            onClick={() => identity && void requestPluginPanelRerun(
+              // The NMR window says which report was clicked, as its nucleus menu does.
+              identity.pluginId === NMR_PREDICTOR_PLUGIN_ID
+                ? { ...identity, reportRevision: payload?.reportRevision ?? payload?.revision }
+                : identity
+            ).catch(() => undefined)}
           >
             Run again
           </button>
@@ -269,8 +277,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
           <>
             {stale ? (
               <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-                This result may be out of date — the structure changed since it was computed. Run again to
-                refresh.
+                {staleReportText(payload.pluginId, showsRunAgain)}
               </div>
             ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}

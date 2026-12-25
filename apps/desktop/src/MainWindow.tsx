@@ -2922,7 +2922,7 @@ export function MainWindow({
   const [saveStatusOverWorkspace, setSaveStatusOverWorkspace] =
     useState<{ openId: number; workspaceText: string } | undefined>();
   const [, setLastAnalysis] = useState<StructureAnalysisResult | null>(null);
-  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => void | Promise<void>>(() => undefined);
+  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => void | Promise<void>>(() => undefined);
   const documentRef = useRef(document);
   /**
    * The document a Text tool drag-out of a new box (`startTextDragOut`) shows with its pointer at `point`, from the
@@ -15806,19 +15806,47 @@ export function MainWindow({
     });
   }, [pluginRuntime.runtime]);
 
+  // "Run again", from the page and from a panel window: the panel's command on the selection. In the NMR
+  // window it means the molecule the window shows, while that molecule is unchanged.
+  // `clicked` and `current`: the number of the report the click was made on, and of the one the panel has now.
+  const runPanelAgain = useCallback((
+    panel: { pluginId: string; panelId: string; report: PluginPanelReport },
+    commandId: string,
+    clicked: number | undefined,
+    current: number | undefined
+  ) => {
+    if (panel.pluginId !== NMR_PREDICTOR_PLUGIN_ID) {
+      void invokeCommandRef.current(commandId);
+      return;
+    }
+    // As for a nucleus choice: a click on a report that has been replaced runs nothing.
+    if (current === undefined || clicked !== current) return;
+    const nucleusSwitch = pluginRuntime.runtime.nucleusSwitch;
+    const failed = (message: string) => nucleusSwitch.runAgainFailed(panel.pluginId, panel.panelId, panel.report, message);
+    if (keptDrawingsPromptRef.current || quitInteractionRef.current) {
+      failed("Finish the pending document confirmation before running this command.");
+      return;
+    }
+    if (nucleusSwitch.runAgain(panel.pluginId, panel.panelId)) return;
+    void invokeCommandRef.current(commandId, { onFailure: failed });
+  }, [pluginRuntime.runtime]);
+
   // Run again from a detached window executes in THIS window (the plugin runtime lives here). The
   // command id is resolved from the live detached entry, not trusted from the message.
   useEffect(() => {
     const runtime = pluginRuntime.runtime;
-    return listenForPluginPanelReruns(({ pluginId, panelId }) => {
+    return listenForPluginPanelReruns(({ pluginId, panelId, reportRevision }) => {
       const panel = runtime.panels
         .getDetachedPanels()
         .find((candidate) => candidate.pluginId === pluginId && candidate.panelId === panelId);
       if (panel?.commandId) {
-        void invokeCommandRef.current?.(panel.commandId);
+        // A panel window is compared with what it was sent, as for a nucleus choice.
+        const sent = pluginPanelReportsRef.current.get(pluginPanelIdentityKey(pluginId, panelId));
+        runPanelAgain(panel, panel.commandId, reportRevision,
+          sent?.report === panel.report ? sent.reportRevision ?? sent.revision : undefined);
       }
     });
-  }, [pluginRuntime.runtime]);
+  }, [pluginRuntime.runtime, runPanelAgain]);
 
   // When a detached panel leaves the set some other way than its own close button (plugin disabled,
   // uninstalled, or closed programmatically), hide its native window too.
@@ -16193,7 +16221,7 @@ export function MainWindow({
     []
   );
 
-  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
+  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => {
     if (!isSelectionNudgeCommand(commandId)) arrowNudgeBurstRef.current = undefined;
     if (commandId === "arrow.conditions" && !isDesktopRuntime()) { arrowCommandTargetRef.current = undefined; return; }
     const featureDisabled = compoundLayoutCommandDisabledReason(commandId, compoundLayoutSettingsRef.current);
@@ -16426,6 +16454,7 @@ export function MainWindow({
             setStatus(failedStatus(failure, isLabelEditWriteRefusal((result as { error?: unknown }).error) ||
               isHeldPressWriteRefusal((result as { error?: unknown }).error)));
             if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, failure);
+            options?.onFailure?.(failure);
           } else {
             // A run that went through supersedes whatever this analyzer refused earlier.
             if (analyzerOwned && owner) clearAnalyzerNoticeFor(owner.id);
@@ -16441,6 +16470,7 @@ export function MainWindow({
           const message = error instanceof Error ? error.message : String(error);
           setStatus(failedStatus(message, isLabelEditWriteRefusal(error) || isHeldPressWriteRefusal(error)));
           if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, message);
+          options?.onFailure?.(message);
         });
       let tracked: Promise<void>;
       tracked = run.finally(() => {
@@ -16491,7 +16521,7 @@ export function MainWindow({
 
   // Preserve the action's promise itself. Diagnostics never add an await or alter its outcome.
   const invoke = useMemo(() => {
-    return (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
+    return (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => {
       if (!perfProbe) return invokeUnmeasured(commandId, options);
       const span = perfHook(() => perfProbe?.command(isForcedDocumentHistoryCommandId(commandId) ? stripForcedDocumentHistorySuffix(commandId) : commandId));
       if (pluginCommandExists(commandId)) perfHook(() => perfProbe?.registryExpected(span));
@@ -26300,7 +26330,10 @@ export function MainWindow({
           reportRevision={pluginRuntime.openPanel ? inPageReportRevision(pluginRuntime.openPanel.report) : undefined}
           onClose={pluginRuntime.closePanel}
           onCloseDiagnostics={() => setPluginDiagnosticsOpen(false)}
-          onRunAgain={(commandId) => invoke(commandId)}
+          onRunAgain={(commandId, reportRevision) => {
+            const panel = pluginRuntime.runtime.panels.getOpenPanel();
+            if (panel) runPanelAgain(panel, commandId, reportRevision, inPageReportRevision(panel.report));
+          }}
         />
       ) : null}
 

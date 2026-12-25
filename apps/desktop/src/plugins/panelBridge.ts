@@ -698,8 +698,11 @@ export function listenForPluginPanelStaleness(
   return attachTauriListener(PLUGIN_PANEL_STALENESS_EVENT, domListener, isStalenessPayload, handler);
 }
 
+/** A "Run again" message: the panel, and from the NMR window the number of the report that was clicked. */
+export type PluginPanelRerunRequest = PluginPanelIdentity & { reportRevision?: number };
+
 /** Window → main: run this panel's "Run again" command in the main window (where plugins live). */
-export async function requestPluginPanelRerun(identity: PluginPanelIdentity): Promise<void> {
+export async function requestPluginPanelRerun(identity: PluginPanelRerunRequest): Promise<void> {
   window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_RERUN_EVENT, { detail: identity }));
   if (!isDesktopRuntime()) {
     return;
@@ -708,7 +711,7 @@ export async function requestPluginPanelRerun(identity: PluginPanelIdentity): Pr
   await emitPanelEvent(PLUGIN_PANEL_RERUN_EVENT, identity);
 }
 
-export function listenForPluginPanelReruns(handler: (identity: PluginPanelIdentity) => void): () => void {
+export function listenForPluginPanelReruns(handler: (identity: PluginPanelRerunRequest) => void): () => void {
   return listenForPanelIdentityEvent(PLUGIN_PANEL_RERUN_EVENT, handler);
 }
 

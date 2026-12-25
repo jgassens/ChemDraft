@@ -4,7 +4,7 @@ import { nativeElementFromAtomLabel, parseCondensedLabelFormula } from "@chemdra
 import type { PluginPanelReport, PluginSelectionSnapshot } from "@chemdraft/plugin-api";
 
 import { documentHydrogenCounts } from "./nmrDocumentHydrogens";
-import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
+import { NMR_PREDICTOR_PLUGIN_ID, RUN_AGAIN_ADVICE } from "./pluginReportWording";
 import { buildPluginSelectionSnapshot, sameChemistry, selectedMoleculeSource } from "./selectionSnapshot";
 import {
   isSwitchNucleus, limitSwitchError, MOST_ERROR_CHARACTERS, nucleusFromPanelAction, reportHasFigure, shownNucleus, SWITCH_NUCLEI,
@@ -15,7 +15,7 @@ export * from "./nucleusSwitchView";
 export { NMR_PREDICTOR_PLUGIN_ID };
 
 /**
- * Switching the nucleus inside the NMR Prediction window.
+ * Switching the nucleus inside the NMR Prediction window, and running it again.
  *
  * The released predictor has one command per nucleus. A choice in the window runs that command for
  * the molecule the window shows, on the app's side only: the invocation gets a selection snapshot
@@ -25,6 +25,8 @@ export { NMR_PREDICTOR_PLUGIN_ID };
  * whose chemistry is no longer what the report was predicted from ({@link sameChemistry}; the
  * fingerprint alone also changes with a flip or a restyle), is refused; another one is never
  * predicted in its place.
+ * "Run again" takes the same path for the nucleus on the screen ({@link NucleusSwitchController.runAgain});
+ * only where the window's molecule has changed or is gone does the plain command run on the selection.
  * Nothing here reaches the plugin API, the document's selection or its history.
  */
 
@@ -177,17 +179,15 @@ export type NucleusSwitchStart =
   /** Nothing was started; the window shows the reason and the menu stays on the nucleus shown. */
   | { readonly ok: false; readonly reason: string };
 
-export const MOLECULE_GONE_REASON =
-  "The molecule of this spectrum is no longer in the open document. Select a molecule and choose Predict in the Analyze menu.";
-export const MOLECULE_CHANGED_REASON =
-  "This molecule has changed since the spectrum was predicted. Select it and choose Predict in the Analyze menu.";
+export const MOLECULE_GONE_REASON = `The molecule of this spectrum is no longer in the open document. ${RUN_AGAIN_ADVICE}`;
+export const MOLECULE_CHANGED_REASON = `This molecule has changed since the spectrum was predicted. ${RUN_AGAIN_ADVICE}`;
 export const OTHER_TAB_REASON = "Open the document tab this spectrum came from, then choose again.";
-export const MOLECULE_UNCLEAR_REASON =
-  "The document has more than one molecule this spectrum could belong to. Select the molecule and choose Predict in the Analyze menu.";
+export const MOLECULE_UNCLEAR_REASON = `The document has more than one molecule this spectrum could belong to. ${RUN_AGAIN_ADVICE}`;
 export const WRONG_FIGURE_REASON =
   "The predictor answered with a spectrum of another nucleus or another molecule, so it is not shown.";
 export const DOCUMENT_CLOSED_REASON = "The document of this spectrum was closed, so the prediction was stopped.";
 export const NEWER_SPECTRUM_REASON = "This window has a newer spectrum. Choose the nucleus again.";
+const NOT_OFFERED_REASON = "That nucleus is not offered for this molecule.";
 
 interface Run {
   readonly id: number;
@@ -205,6 +205,8 @@ interface Run {
 interface PanelState {
   running?: Run;
   error?: string;
+  /** Set where Run again wrote the line: a new number for each, so that the same words count as news. */
+  errorNumber?: number;
   /** Where the shown report's molecule is; absent when no command of the plugin is known to have shown it. */
   origin?: SpectrumOrigin;
   /** Absent when the molecule did not have the report's fingerprint as the report was taken. */
@@ -339,6 +341,7 @@ export class NucleusSwitchController {
   private readonly states = new Map<string, PanelState>();
   private readonly listeners = new Set<() => void>();
   private nextRun = 0;
+  private nextError = 0;
   private statusSink: ((message: string) => void) | undefined;
 
   constructor(private readonly deps: NucleusSwitchDeps) {}
@@ -381,7 +384,7 @@ export class NucleusSwitchController {
       options,
       selected: state?.running?.nucleus ?? shown,
       busy: state?.running !== undefined,
-      ...(state?.error ? { error: state.error } : {}),
+      ...(state?.error ? { error: state.error, ...(state.errorNumber ? { errorNumber: state.errorNumber } : {}) } : {}),
       ...(hydrogens ? { hydrogens } : {})
     };
   }
@@ -407,7 +410,7 @@ export class NucleusSwitchController {
     const alreadyShown = nucleus === shownNucleus(panel.report);
     if (nucleus === state.running?.nucleus || alreadyShown) {
       let changed = false;
-      if (alreadyShown && state.running) {
+      if (alreadyShown && state.running && state.running.nucleus !== nucleus) {
         delete state.running;
         changed = true;
       }
@@ -421,8 +424,7 @@ export class NucleusSwitchController {
     const document = this.deps.getDocument();
     const located = this.locate(state, panel.report, document);
     const refusal = this.inAnotherTab(state) ? OTHER_TAB_REASON : typeof located === "string" ? located : undefined;
-    if (!refusal && !view.options.includes(nucleus)) return { ok: false, reason: "That nucleus is not offered for this molecule." };
-    const commandId = NUCLEUS_COMMANDS[nucleus];
+    if (!refusal && !view.options.includes(nucleus)) return { ok: false, reason: NOT_OFFERED_REASON };
     // The last choice wins: whatever was running no longer matters, and its reports are held back.
     delete state.running;
     delete state.error;
@@ -433,6 +435,65 @@ export class NucleusSwitchController {
       return { ok: false, reason: refusal ?? MOLECULE_GONE_REASON };
     }
 
+    return this.predict(key, state, located, nucleus);
+  }
+
+  /**
+   * "Run again" in the window: the nucleus on the screen for the molecule the shown report is about,
+   * whatever is selected, also while another nucleus is being predicted. True when that is dealt with:
+   * the run started, or the window says why not. False where this window has no such molecule any
+   * more (it changed or is gone, or the report draws no single spectrum): the caller then runs the
+   * plain command on the selection.
+   */
+  runAgain(pluginId: string, panelId: string): boolean {
+    if (pluginId !== NMR_PREDICTOR_PLUGIN_ID) return false;
+    const panel = this.deps.getPanel(pluginId, panelId);
+    const nucleus = panel && shownNucleus(panel.report);
+    if (!panel || !nucleus) return false;
+    const key = panelKey(pluginId, panelId);
+    const state = this.states.get(key) ?? {};
+    if (this.inAnotherTab(state)) {
+      this.showProblem(key, state, OTHER_TAB_REASON);
+      return true;
+    }
+    const located = this.locate(state, panel.report, this.deps.getDocument());
+    if (typeof located === "string") return false;
+    if (!offeredByPredictor((commandId) => this.deps.getCommand(commandId), NUCLEUS_COMMANDS[nucleus])) {
+      this.showProblem(key, state, NOT_OFFERED_REASON);
+      return true;
+    }
+    delete state.running;
+    delete state.error;
+    this.states.set(key, state);
+    const started = this.predict(key, state, located, nucleus);
+    if (!started.ok) this.showProblem(key, state, started.reason);
+    return true;
+  }
+
+  /**
+   * The plain command Run again fell back to has failed: the window says why, as long as it still
+   * draws `report`, the one that was clicked, and nothing newer has been chosen. A plugin that showed
+   * a report of its own has said it there.
+   */
+  runAgainFailed(pluginId: string, panelId: string, report: PluginPanelReport, message: string): void {
+    const key = panelKey(pluginId, panelId);
+    const state = this.states.get(key) ?? {};
+    if (pluginId !== NMR_PREDICTOR_PLUGIN_ID || state.running || this.deps.getPanel(pluginId, panelId)?.report !== report) return;
+    this.showProblem(key, state, message);
+  }
+
+  /** A line in the window for Run again; whatever was running ends. */
+  private showProblem(key: string, state: PanelState, reason: string): void {
+    delete state.running;
+    state.error = limitSwitchError(reason);
+    state.errorNumber = ++this.nextError;
+    this.states.set(key, state);
+    this.notify();
+  }
+
+  /** Runs the predictor's command for `nucleus` on `located`, scoped to that one molecule. */
+  private predict(key: string, state: PanelState, located: LocatedMolecule, nucleus: SwitchNucleus): NucleusSwitchStart {
+    const commandId = NUCLEUS_COMMANDS[nucleus];
     // The molecule is fixed here: whatever the user opens, edits or selects before the plugin reads, it reads this.
     const objectId = located.molecule.id;
     const lost: string[] = [];
@@ -609,6 +670,7 @@ export class NucleusSwitchController {
     const state = this.states.get(key)!;
     delete state.running;
     delete state.error;
+    delete state.errorNumber;
     // Only the figure that was asked for: this nucleus, of the molecule as the run was given it.
     const taken = shownNucleus(report) === run.nucleus && report.source?.objectId === run.source.objectId &&
       report.source.sourceFingerprint === run.source.sourceFingerprint;
@@ -637,6 +699,7 @@ export class NucleusSwitchController {
     if (!current) return;
     const state = this.states.get(key)!;
     delete state.running;
+    delete state.errorNumber;
     const threw = "error" in outcome;
     const failed = threw || isFailedResult(outcome.result);
     const message = !threw ? (failed ? failureMessage(outcome.result) : undefined)

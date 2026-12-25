@@ -463,3 +463,31 @@ describe("usePluginRuntime host persistence", () => {
     expect(plugins.at(-1)?.map((manifest) => manifest.id)).toContain(massFragmentManifest.id);
   });
 });
+
+describe("PluginPanelSurface Run again and the out-of-date line", () => {
+  const NMR = "org.chemdraft.nmr.predictor";
+  const nmrPanel: OpenPluginPanel = { ...linkedFigurePanel, pluginId: NMR };
+  const banner = () => container!.querySelector('[data-testid="plugin-panel-stale"]')!.textContent;
+  const click = () => act(() => { container!.querySelector<HTMLButtonElement>(".plugin-panel-run-again")!.click(); });
+
+  it("leaves another plugin's line and click as they were", () => {
+    const onRunAgain = vi.fn();
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel, stale: true, reportRevision: 7, onRunAgain })));
+    expect(banner()).toBe("This result may be out of date — the structure changed since it was computed. Run again to refresh.");
+    click();
+    expect(onRunAgain.mock.calls).toEqual([[RECOGNITION_FIXTURE_COMMAND_ID]]);
+  });
+
+  it("gives the NMR window the one advice, and sends the number of the report that was clicked", () => {
+    const onRunAgain = vi.fn();
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: nmrPanel, stale: true, reportRevision: 7, onRunAgain })));
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed. Select the molecule and click Run again.");
+    click();
+    expect(onRunAgain.mock.calls).toEqual([[RECOGNITION_FIXTURE_COMMAND_ID, 7]]);
+  });
+
+  it("does not name a button the NMR window does not have", () => {
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: { ...nmrPanel, commandId: undefined }, stale: true })));
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed.");
+  });
+});

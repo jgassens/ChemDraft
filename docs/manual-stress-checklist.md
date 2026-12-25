@@ -1646,6 +1646,13 @@ caption must use the atom-label size. Existing structures on the page must not c
   old spectrum stays; Undo makes it work again. Moving, turning, flipping or a bold bond keeps the
   choice working, also for a benzene with a typed OMe. A molecule with wedge bonds is refused after
   Flip, which draws its mirror image.
+- Run again, in the page and in the separate window: with 2-butanol shown, select a benzene beside it,
+  then select nothing. Each time it must predict 2-butanol, also while another nucleus is still being
+  predicted. From another document tab it says to open the spectrum's own tab and runs nothing.
+- Change or delete 2-butanol, select a benzene and click Run again: it predicts benzene. With nothing
+  selected, or two molecules, the reason is in the window's red box and the old spectrum stays; close
+  the box and click again, and it comes back. The red messages and the out-of-date line both end
+  "Select the molecule and click Run again." Another plugin's window keeps its own out-of-date line.
 - Make the window as narrow as it goes: all labels are there, with one scroll bar that reaches the
   last line. Make it very wide: the structure is beside the spectrum and the buttons are directly
   below the spectrum.

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PluginDiagnosticsPanel } from "./PluginDiagnosticsPanel";
 import { PluginReportRenderer } from "./PluginReportRenderer";
 import { chooseNucleus } from "./nucleusChoice";
+import { NMR_PREDICTOR_PLUGIN_ID, staleReportText } from "./pluginReportWording";
 import type { NucleusSwitchView } from "./nucleusSwitchView";
 import { requestPluginPanelAction } from "./panelBridge";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
@@ -18,11 +19,12 @@ export interface PluginPanelSurfaceProps {
   stale?: boolean;
   /** The open panel's nucleus menu (see nucleusSwitch.ts); absent for any other panel. */
   nucleusSwitch?: NucleusSwitchView;
-  /** The number the document window gave the open panel's report; a choice in the menu carries it back. */
+  /** The number the document window gave the open panel's report; a choice in the menu, and the NMR window's Run again, carry it back. */
   reportRevision?: number;
   onClose: () => void;
   onCloseDiagnostics: () => void;
-  onRunAgain: (commandId: string) => void;
+  /** `reportRevision` comes only from the NMR window: the report the click was made on. */
+  onRunAgain: (commandId: string, reportRevision?: number) => void;
 }
 
 interface PanelOffset {
@@ -158,9 +160,10 @@ function OpenPanelView({
   expanded: boolean;
   onToggleExpand: () => void;
   onClose: () => void;
-  onRunAgain: (commandId: string) => void;
+  onRunAgain: PluginPanelSurfaceProps["onRunAgain"];
 }) {
   const runCommandId = panel.commandId;
+  const showsRunAgain = Boolean(runCommandId) && !panel.report.sections.some((section) => section.kind === "prompt");
   const onAction = async (request: Parameters<PluginPanelActionHandler>[0]) => {
     try {
       const result = await requestPluginPanelAction({ panelId: panel.panelId, ...request });
@@ -294,8 +297,9 @@ function OpenPanelView({
               {expanded ? "Collapse" : "Expand"}
             </button>
           ) : null}
-          {runCommandId && !panel.report.sections.some((section) => section.kind === "prompt") ? (
-            <button type="button" className="plugin-panel-run-again" onClick={() => onRunAgain(runCommandId)}>
+          {runCommandId && showsRunAgain ? (
+            <button type="button" className="plugin-panel-run-again" onClick={() =>
+              panel.pluginId === NMR_PREDICTOR_PLUGIN_ID ? onRunAgain(runCommandId, reportRevision) : onRunAgain(runCommandId)}>
               Run again
             </button>
           ) : null}
@@ -306,7 +310,7 @@ function OpenPanelView({
       </header>
       {stale ? (
         <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-          This result may be out of date — the structure changed since it was computed. Run again to refresh.
+          {staleReportText(panel.pluginId, showsRunAgain)}
         </div>
       ) : null}
       {/* The open state of a report belongs to one plugin's panel; another panel starts closed, the same one run again keeps it. */}

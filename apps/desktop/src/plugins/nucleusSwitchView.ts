@@ -24,6 +24,8 @@ export interface NucleusSwitchView {
   readonly selected: SwitchNucleus;
   readonly busy: boolean;
   readonly error?: string;
+  /** Tells one Run again failure from the next with the same words, so a closed line opens again. */
+  readonly errorNumber?: number;
   /** The hydrogens on O, N, S and P atoms of the report's figure ([atom index, count]), as ChemDraft counts them on
    * the document's own molecule; only while that molecule is the one the report was predicted for. */
   readonly hydrogens?: readonly (readonly [number, number])[];
@@ -55,7 +57,7 @@ function parseHydrogens(value: unknown): NucleusSwitchView["hydrogens"] {
 /** The view out of a message from another window; anything that is not exactly a view is dropped. */
 export function parseNucleusSwitchView(value: unknown): NucleusSwitchView | undefined {
   if (value === null || typeof value !== "object") return undefined;
-  const candidate = value as { options?: unknown; selected?: unknown; busy?: unknown; error?: unknown; hydrogens?: unknown };
+  const candidate = value as { options?: unknown; selected?: unknown; busy?: unknown; error?: unknown; errorNumber?: unknown; hydrogens?: unknown };
   if (!Array.isArray(candidate.options) || candidate.options.length === 0 || candidate.options.length > SWITCH_NUCLEI.length) return undefined;
   if (!candidate.options.every(isSwitchNucleus) || new Set(candidate.options).size !== candidate.options.length) return undefined;
   if (!isSwitchNucleus(candidate.selected) || !candidate.options.includes(candidate.selected)) return undefined;
@@ -66,7 +68,10 @@ export function parseNucleusSwitchView(value: unknown): NucleusSwitchView | unde
     options: candidate.options,
     selected: candidate.selected,
     busy: candidate.busy,
-    ...(candidate.error !== undefined && candidate.error !== "" ? { error: limitSwitchError(candidate.error) } : {}),
+    ...(candidate.error !== undefined && candidate.error !== "" ? {
+      error: limitSwitchError(candidate.error),
+      ...(Number.isSafeInteger(candidate.errorNumber) ? { errorNumber: candidate.errorNumber as number } : {})
+    } : {}),
     ...(hydrogens ? { hydrogens } : {})
   };
 }
@@ -75,6 +80,7 @@ export function sameNucleusSwitchView(left: NucleusSwitchView | undefined, right
   if (left === right) return true;
   if (!left || !right) return false;
   return left.selected === right.selected && left.busy === right.busy && left.error === right.error &&
+    left.errorNumber === right.errorNumber &&
     left.options.length === right.options.length && left.options.every((option, index) => option === right.options[index]) &&
     JSON.stringify(left.hydrogens) === JSON.stringify(right.hydrogens);
 }

@@ -87,7 +87,7 @@ export function useNucleusChoice(props: NucleusSwitchProps | undefined): Nucleus
     const sent = sentRef.current;
     if (sent && view?.selected === sent.nucleus) sent.confirmed = true;
     if (!sent || sent.accepted || sent.confirmed) settle();
-  }, [view?.selected, view?.busy, view?.error, settle]);
+  }, [view?.selected, view?.busy, view?.error, view?.errorNumber, settle]);
 
   const reportKey = props?.reportKey;
   useLayoutEffect(() => {

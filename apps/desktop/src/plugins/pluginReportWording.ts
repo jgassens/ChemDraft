@@ -19,6 +19,18 @@
 /** The id of the NMR prediction plugin; only its reports are reworded. */
 export const NMR_PREDICTOR_PLUGIN_ID = "org.chemdraft.nmr.predictor";
 
+/** The one advice of the NMR window's red messages, where its spectrum and the document no longer agree. */
+export const RUN_AGAIN_ADVICE = "Select the molecule and click Run again.";
+
+/** The line over a report whose structure has changed. `runAgain`: whether the window has that button. */
+export function staleReportText(pluginId: string, runAgain: boolean): string {
+  if (pluginId !== NMR_PREDICTOR_PLUGIN_ID) {
+    return "This result may be out of date — the structure changed since it was computed. Run again to refresh.";
+  }
+  const text = "This result may be out of date: the structure changed since it was computed.";
+  return runAgain ? `${text} ${RUN_AGAIN_ADVICE}` : text;
+}
+
 /** Each whole phrase the plugin writes, and what is true now. Order does not matter: none overlaps. */
 export const NMR_PREDICTOR_WORDING_REPLACEMENTS: readonly (readonly [from: string, to: string])[] = [
   ["Peak shading follows the GNN tier;", "Atom colors in the structure follow the GNN tier;"],

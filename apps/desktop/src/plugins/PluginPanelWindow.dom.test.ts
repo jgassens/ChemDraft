@@ -1618,3 +1618,41 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
     });
   });
 });
+
+describe("PluginPanelWindow Run again and the out-of-date line", () => {
+  const NMR = "org.chemdraft.nmr.predictor";
+  const NMR_WINDOW = pluginPanelWindowId(NMR, PANEL_ID);
+  const banner = () => container!.querySelector('[data-testid="plugin-panel-stale"]')!.textContent;
+  const reruns: unknown[] = [];
+  const onRerun = (event: Event) => reruns.push((event as CustomEvent<unknown>).detail);
+  afterEach(() => window.removeEventListener(PLUGIN_PANEL_RERUN_EVENT, onRerun));
+
+  async function showStale(pluginId: string, overrides: Partial<PluginPanelReportPayload> = {}) {
+    reruns.length = 0;
+    window.addEventListener(PLUGIN_PANEL_RERUN_EVENT, onRerun);
+    await mountWindow(pluginPanelWindowId(pluginId, PANEL_ID));
+    await broadcast(reportPayload({ pluginId, revision: 4, reportRevision: 3, ...overrides }));
+    await act(async () => { await broadcastPluginPanelStaleness({ pluginId, panelId: PANEL_ID, stale: true, revision: 4 }); });
+  }
+  const click = () => act(async () => { container!.querySelector<HTMLButtonElement>(".plugin-panel-run-again")!.click(); });
+
+  it("leaves another plugin's line and message as they were", async () => {
+    await showStale(PLUGIN_ID);
+    expect(banner()).toBe("This result may be out of date — the structure changed since it was computed. Run again to refresh.");
+    await click();
+    expect(reruns).toEqual([{ pluginId: PLUGIN_ID, panelId: PANEL_ID }]);
+  });
+
+  it("gives the NMR window the one advice, and sends the number of the report that was clicked", async () => {
+    await showStale(NMR);
+    expect(parsePluginPanelWindowId(NMR_WINDOW)!.pluginId).toBe(NMR);
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed. Select the molecule and click Run again.");
+    await click();
+    expect(reruns).toEqual([{ pluginId: NMR, panelId: PANEL_ID, reportRevision: 3 }]);
+  });
+
+  it("does not name a button the NMR window does not have", async () => {
+    await showStale(NMR, { commandId: undefined });
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed.");
+  });
+});

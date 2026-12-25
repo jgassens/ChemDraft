@@ -13,6 +13,7 @@ import {
   PLUGIN_PANEL_ACTION_RESULT_EVENT,
   PLUGIN_PANEL_REPORT_EVENT,
   pluginPanelWindowLabel,
+  requestPluginPanelRerun,
   type PluginPanelReportPayload
 } from "./panelBridge";
 import {
@@ -96,9 +97,10 @@ async function renderWith(initial: ChemDraftDocument): Promise<void> {
 
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
 
-function figure(nucleus: string, selected: { objectId: string; sourceFingerprint: string }): PluginPanelReport {
+function figure(nucleus: keyof typeof NUCLEUS_COMMANDS, selected: { objectId: string; sourceFingerprint: string }): PluginPanelReport {
   return {
     title: "NMR Prediction",
+    rerunCommandId: NUCLEUS_COMMANDS[nucleus],
     source: { objectId: selected.objectId, sourceFingerprint: selected.sourceFingerprint },
     sections: [{ kind: "linkedFigure", title: `Predicted ${nucleus} NMR`, spectrum: { nucleus, domain: { min: 0, max: 10 }, reversed: true, peaks: [] } }]
   } as unknown as PluginPanelReport;
@@ -106,7 +108,7 @@ function figure(nucleus: string, selected: { objectId: string; sourceFingerprint
 
 function registerPredictor(gates: { release?: Promise<void>; fail?: boolean } = {}): { reads: string[][] } {
   const reads: string[][] = [];
-  const predict = (nucleus: string, options: { wait?: () => Promise<void>; failWith?: () => string | undefined } = {}) =>
+  const predict = (nucleus: keyof typeof NUCLEUS_COMMANDS, options: { wait?: () => Promise<void>; failWith?: () => string | undefined } = {}) =>
     async (context: PluginCommandContext) => {
       await options.wait?.();
       const selection = await context.selection!.getSelection();
@@ -409,5 +411,248 @@ describe("MainWindow nucleus switch (in-page panel)", () => {
     act(() => { captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { title: "Other", sections: [{ kind: "text", body: "No figure." }] } as PluginPanelReport); });
     await flush();
     expect(select()).toBeNull();
+  });
+});
+
+const OTHER_ID = "org.example.other";
+const OTHER_PANEL = "panel.other.report";
+const OTHER_COMMAND = "plugin.other.run";
+const NO_SELECTION = "Select one molecule before predicting an NMR spectrum.";
+
+const runAgainButton = () => container!.querySelector<HTMLButtonElement>(".plugin-panel-run-again");
+const problem = () => container!.querySelector('[role="alert"]')?.textContent;
+const statusLine = () => container!.textContent!;
+
+/** A panel of the predictor showing the spectrum of `objectId`, with `selection` selected. */
+async function showSpectrumOf(objectId: string, selection: string[], gates?: Parameters<typeof registerPredictor>[0]) {
+  const shown = documentWith(selection);
+  await renderWith(shown);
+  const predictor = registerPredictor(gates);
+  const [entry] = buildPluginSelectionSnapshot({ ...shown, selection: { ...shown.selection, objectIds: [objectId] } }).molecules;
+  act(() => { captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, figure("1H", entry!)); });
+  await flush();
+  return { ...predictor, shown, report: captured.runtime!.panels.getOpenPanel()!.report };
+}
+
+/** The same, with the molecule of the spectrum no longer there. */
+async function showSpectrumOfGoneMolecule(selection: string[]) {
+  await renderWith(documentWith(selection));
+  const predictor = registerPredictor();
+  act(() => { captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, figure("1H", { objectId: "gone", sourceFingerprint: "x" })); });
+  await flush();
+  return { ...predictor, report: captured.runtime!.panels.getOpenPanel()!.report };
+}
+
+/** Registers another plugin with a panel; its command records what it read and fails with nothing selected. */
+function registerOther(): { reads: string[][] } {
+  const reads: string[][] = [];
+  act(() => {
+    captured.runtime!.registerPlugin({
+      id: OTHER_ID, name: "Other", version: "1.0.0", apiVersion: "^0.1.25", entry: "index.js",
+      permissions: ["selection.read", "ui.panel"],
+      contributes: { commands: [{ id: OTHER_COMMAND, title: "Run" }], panels: [{ id: OTHER_PANEL, title: "Other" }] }
+    } as never, { commandHandlers: {
+      [OTHER_COMMAND]: async (context: PluginCommandContext) => {
+        const selection = await context.selection!.getSelection();
+        reads.push(selection.molecules.map((entry) => entry.objectId));
+        return selection.molecules.length ? { ok: true } : { ok: false, error: { code: "NO_SELECTION", message: "Pick something." } };
+      }
+    } });
+  });
+  return { reads };
+}
+
+const otherReport = (source: { objectId: string; sourceFingerprint: string }) =>
+  ({ ...figure("1H", source), title: "Other", rerunCommandId: OTHER_COMMAND }) as PluginPanelReport;
+
+async function click(button: HTMLButtonElement): Promise<void> {
+  await act(async () => { button.click(); await Promise.resolve(); });
+  await flush();
+  await flush();
+}
+
+describe("MainWindow Run again (in-page panel)", () => {
+  it.each([["another molecule selected", ["m2"]], ["nothing selected", []]])(
+    "predicts the window's unchanged molecule with %s", async (_name, selection) => {
+      const { reads, report } = await showSpectrumOf("m1", selection as string[]);
+      await click(runAgainButton()!);
+      expect(reads).toEqual([["m1"]]);
+      const next = captured.runtime!.panels.getOpenPanel()!.report;
+      expect(next).not.toBe(report);
+      expect(next.source!.objectId).toBe("m1");
+      expect(figureTitle()).toBe("Predicted 1H NMR");
+      expect(problem()).toBeUndefined();
+    });
+
+  it("predicts the selection when the window's molecule is gone", async () => {
+    const { reads } = await showSpectrumOfGoneMolecule(["m2"]);
+    await click(runAgainButton()!);
+    expect(reads).toEqual([["m2"]]);
+    expect(captured.runtime!.panels.getOpenPanel()!.report.source!.objectId).toBe("m2");
+    expect(problem()).toBeUndefined();
+  });
+
+  it("says in the window why nothing was predicted, and again after the message was closed", async () => {
+    const { reads, report } = await showSpectrumOfGoneMolecule([]);
+    for (let time = 1; time <= 2; time += 1) {
+      await click(runAgainButton()!);
+      expect(reads).toHaveLength(time);
+      expect(problem()).toBe(NO_SELECTION);
+      expect(statusLine()).toContain(`Plugin command failed: ${NO_SELECTION}`);
+      expect(captured.runtime!.panels.getOpenPanel()!.report).toBe(report);
+      await click(container!.querySelector<HTMLButtonElement>(".nmr-problem-close")!);
+      expect(problem()).toBeUndefined();
+    }
+  });
+
+  it("refuses from another tab with the nucleus menu's line", async () => {
+    await renderWith(documentWith(["m1"]));
+    const { reads } = registerPredictor();
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    await act(async () => { await captured.runtime!.invokeCommand("document.new"); });
+    await flush();
+    await click(runAgainButton()!);
+    expect(problem()).toBe(OTHER_TAB_REASON);
+    expect(reads).toEqual([["m1"]]);
+    expect(figureTitle()).toBe("Predicted 1H NMR");
+  });
+
+  it("ends a running switch and predicts the nucleus on the screen", async () => {
+    await renderWith(documentWith(["m1"]));
+    let release!: () => void;
+    const { reads } = registerPredictor({ release: new Promise<void>((resolve) => { release = resolve; }) });
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    await choose("19F");
+    await flush();
+    await click(runAgainButton()!);
+    expect(reads).toEqual([["m1"], ["m1"]]);
+    expect(select()!.value).toBe("1H");
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
+    await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await flush();
+    expect(figureTitle()).toBe("Predicted 1H NMR");
+  });
+
+  it("runs nothing for a click on a report that has been replaced", async () => {
+    const { reads, report } = await showSpectrumOf("m1", ["m2"]);
+    await act(async () => {
+      captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { ...report });
+      runAgainButton()!.click();
+    });
+    await flush();
+    expect(reads).toEqual([]);
+  });
+
+  it("keeps another plugin's Run again the plain command on the selection, with no line in its window", async () => {
+    const shown = documentWith(["m2"]);
+    await renderWith(shown);
+    const other = registerOther();
+    const [entry] = buildPluginSelectionSnapshot({ ...shown, selection: { ...shown.selection, objectIds: ["m1"] } }).molecules;
+    act(() => { captured.runtime!.panels.showReport(OTHER_ID, OTHER_PANEL, otherReport(entry!)); });
+    await flush();
+    await click(runAgainButton()!);
+    expect(other.reads).toEqual([["m2"]]);
+  });
+});
+
+describe("MainWindow Run again (panel window)", () => {
+  const sent: PluginPanelReportPayload[] = [];
+  const record = (event: Event) => sent.push((event as CustomEvent<PluginPanelReportPayload>).detail);
+  const identity = { pluginId: NMR_PREDICTOR_PLUGIN_ID, panelId: PANEL };
+  afterEach(() => window.removeEventListener(PLUGIN_PANEL_REPORT_EVENT, record));
+
+  async function detach(pluginId = NMR_PREDICTOR_PLUGIN_ID, panelId = PANEL): Promise<number> {
+    sent.length = 0;
+    window.addEventListener(PLUGIN_PANEL_REPORT_EVENT, record);
+    act(() => captured.runtime!.panels.detachPanel(pluginId, panelId));
+    await flush();
+    return sent.at(-1)!.reportRevision!;
+  }
+
+  const rerun = async (request: Parameters<typeof requestPluginPanelRerun>[0]) => {
+    await act(async () => { await requestPluginPanelRerun(request); });
+    await flush();
+    await flush();
+  };
+
+  it.each([["another molecule selected", ["m2"]], ["nothing selected", []]])(
+    "predicts the window's unchanged molecule with %s", async (_name, selection) => {
+      const { reads } = await showSpectrumOf("m1", selection as string[]);
+      const revision = await detach();
+      await rerun({ ...identity, reportRevision: revision });
+      expect(reads).toEqual([["m1"]]);
+      expect(sent.at(-1)!.report.source!.objectId).toBe("m1");
+      expect(sent.at(-1)!.reportRevision).toBeGreaterThan(revision);
+      expect(sent.at(-1)!.nucleusSwitch!.error).toBeUndefined();
+    });
+
+  it("predicts the selection when the window's molecule is gone, and says why when it cannot", async () => {
+    const selected = await showSpectrumOfGoneMolecule(["m2"]);
+    await rerun({ ...identity, reportRevision: await detach() });
+    expect(selected.reads).toEqual([["m2"]]);
+    expect(sent.at(-1)!.report.source!.objectId).toBe("m2");
+
+    act(() => root?.unmount());
+    container?.remove();
+    const nothing = await showSpectrumOfGoneMolecule([]);
+    const revision = await detach();
+    await rerun({ ...identity, reportRevision: revision });
+    expect(nothing.reads).toEqual([[]]);
+    expect(sent.at(-1)!.nucleusSwitch!.error).toBe(NO_SELECTION);
+    expect(sent.at(-1)!.report).toBe(nothing.report);
+    expect(sent.at(-1)!.reportRevision).toBe(revision);
+  });
+
+  it("refuses from another tab, and ends a running switch in its own tab", async () => {
+    await renderWith(documentWith(["m1"]));
+    let release!: () => void;
+    const { reads } = registerPredictor({ release: new Promise<void>((resolve) => { release = resolve; }) });
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    const revision = await detach();
+    act(() => { captured.runtime!.nucleusSwitch.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F"); });
+    await flush();
+    await rerun({ ...identity, reportRevision: revision });
+    expect(reads).toEqual([["m1"], ["m1"]]);
+    await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await flush();
+    expect(sent.at(-1)!.nucleusSwitch).toMatchObject({ selected: "1H", busy: false });
+    const before = reads.length;
+    await act(async () => { await captured.runtime!.invokeCommand("document.new"); });
+    await flush();
+    await rerun({ ...identity, reportRevision: sent.at(-1)!.reportRevision! });
+    expect(reads).toHaveLength(before);
+    expect(sent.at(-1)!.nucleusSwitch!.error).toBe(OTHER_TAB_REASON);
+  });
+
+  it("runs nothing unless the click carries the number of the current report", async () => {
+    const { reads, report } = await showSpectrumOf("m1", ["m2"]);
+    const first = await detach();
+    await act(async () => {
+      captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { ...report });
+      // The document window holds the new report and has not sent it to the window.
+      await requestPluginPanelRerun({ ...identity, reportRevision: first });
+    });
+    await flush();
+    await rerun({ ...identity, reportRevision: first });
+    await rerun(identity);
+    expect(reads).toEqual([]);
+    await rerun({ ...identity, reportRevision: sent.at(-1)!.reportRevision! });
+    expect(reads).toEqual([["m1"]]);
+  });
+
+  it("runs another plugin's command on the selection, its message as it always was", async () => {
+    const shown = documentWith(["m2"]);
+    await renderWith(shown);
+    const other = registerOther();
+    const [entry] = buildPluginSelectionSnapshot({ ...shown, selection: { ...shown.selection, objectIds: ["m1"] } }).molecules;
+    act(() => { captured.runtime!.panels.showReport(OTHER_ID, OTHER_PANEL, otherReport(entry!)); });
+    await flush();
+    await detach(OTHER_ID, OTHER_PANEL);
+    await rerun({ pluginId: OTHER_ID, panelId: OTHER_PANEL });
+    expect(other.reads).toEqual([["m2"]]);
+    expect(sent.at(-1)!.nucleusSwitch).toBeUndefined();
   });
 });
