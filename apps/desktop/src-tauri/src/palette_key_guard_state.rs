@@ -414,6 +414,178 @@ pub(super) fn focus_handoff(lost_at: Option<u64>, pressed_at: u64) -> bool {
     lost_at.is_some_and(|lost| pressed_at.saturating_sub(lost) <= FOCUS_HANDOFF_MS)
 }
 
+/// What `palette_focus_linux::grab_holder` reads from the widget holding GTK's grab.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
+pub(super) struct GrabFacts {
+    /// The widget is a `GtkMenu` (a context menu).
+    pub(super) is_menu: bool,
+    /// The widget is, or lies in, a `GtkWindow` of type `GTK_WINDOW_POPUP`. WebKitGTK shows a
+    /// select's list that way: a popup window which takes `gtk_grab_add`.
+    pub(super) in_popup_window: bool,
+    /// The widget lies in the toplevel that lost focus.
+    pub(super) in_own_toplevel: bool,
+}
+
+/// Whether the grab belongs to a menu or popup window of another toplevel. ChemDraft's own
+/// tooltip and flyout windows never count: they are Tauri windows, so GTK toplevels, and they
+/// hold no grab.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn is_menu_popup_grab(grab: Option<GrabFacts>) -> bool {
+    grab.is_some_and(|grab| !grab.in_own_toplevel && (grab.is_menu || grab.in_popup_window))
+}
+
+/// A plugin panel's select list is a popup window of this application that grabs the keyboard,
+/// so the panel loses focus as the list opens although the user never left. That loss is held
+/// back (`palette_focus_linux::focus_changed`); every other loss, a toolset window's included,
+/// is reported at once.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn holds_back_loss(plugin_panel: bool, window_visible: bool, menu_popup: bool) -> bool {
+    plugin_panel && window_visible && menu_popup
+}
+
+/// The held-back losses, at most one per window. Each gets a number; whatever makes a loss out of
+/// date (a newer press in the window, its focus back, a page load, hide or close, a press in
+/// another window) ends it, and a number is never reused, so the poll of an old number finds
+/// itself stale and does nothing.
+#[cfg(any(target_os = "linux", test))]
+pub(super) struct HeldLosses {
+    next: u64,
+    /// Window label, number, and the `now()` the loss began.
+    held: Vec<(String, u64, u64)>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl HeldLosses {
+    pub(super) const fn new() -> Self {
+        Self {
+            next: 0,
+            held: Vec::new(),
+        }
+    }
+
+    /// Holds a loss for `label`, replacing an older one; returns the number to poll with.
+    pub(super) fn hold(&mut self, label: &str, since: u64) -> u64 {
+        self.held.retain(|(held, _, _)| held != label);
+        self.next += 1;
+        self.held.push((label.to_owned(), self.next, since));
+        self.next
+    }
+
+    pub(super) fn is_current(&self, label: &str, number: u64) -> bool {
+        self.held
+            .iter()
+            .any(|(held, n, _)| held == label && *n == number)
+    }
+
+    /// Ends `label`'s held loss, whichever it is; returns when it began.
+    pub(super) fn end(&mut self, label: &str) -> Option<u64> {
+        let at = self.held.iter().position(|(held, _, _)| held == label)?;
+        Some(self.held.remove(at).2)
+    }
+
+    /// The poll's own ending: only while its number is still the current one.
+    pub(super) fn end_if_current(&mut self, label: &str, number: u64) -> Option<u64> {
+        self.is_current(label, number)
+            .then(|| self.end(label))
+            .flatten()
+    }
+
+    /// The held losses of windows other than `label`, with their numbers; none ends.
+    pub(super) fn others(&self, label: &str) -> Vec<(String, u64)> {
+        self.held
+            .iter()
+            .filter(|(held, _, _)| held != label)
+            .map(|(held, number, _)| (held.clone(), *number))
+            .collect()
+    }
+
+    /// A press in `label`: every other window's held loss ends. Returns each label and start.
+    pub(super) fn end_others(&mut self, label: &str) -> Vec<(String, u64)> {
+        let (own, others) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(held, _, _)| held == label);
+        self.held = own;
+        others
+            .into_iter()
+            .map(|(held, _, since)| (held, since))
+            .collect()
+    }
+}
+
+/// What holds the grab at a look: the same popup the loss was held for, some other popup or
+/// menu, or no popup.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(super) enum GrabNow {
+    Same,
+    Other,
+    Gone,
+}
+
+/// `same_popup_holds_grab`: the widget found at the loss still is GTK's current grab.
+/// `other_popup`: otherwise, `is_menu_popup_grab` of what is.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn grab_now(same_popup_holds_grab: bool, other_popup: bool) -> GrabNow {
+    if same_popup_holds_grab {
+        GrabNow::Same
+    } else if other_popup {
+        GrabNow::Other
+    } else {
+        GrabNow::Gone
+    }
+}
+
+/// How often a held loss is looked at again.
+#[cfg(any(target_os = "linux", test))]
+pub(super) const MENU_POPUP_POLL_MS: u64 = 100;
+/// Once the popup is gone the window gets its focus back within a few frames (the page saw it
+/// 24 ms later in the measured trace). Later than this the user went elsewhere.
+#[cfg(any(target_os = "linux", test))]
+pub(super) const MENU_POPUP_REFOCUS_MS: u64 = 400;
+
+/// Another ChemDraft window took the toplevel focus: the held popup's grab may still be about to
+/// go. Looks: at once, in an idle callback, then `MENU_POPUP_LOOK_MS` apart, so that the last is
+/// about 30 ms after the focus moved.
+#[cfg(any(target_os = "linux", test))]
+pub(super) const MENU_POPUP_LOOK_MS: u64 = 10;
+#[cfg(any(target_os = "linux", test))]
+pub(super) const MENU_POPUP_LOOKS: u32 = 3;
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq)]
+pub(super) enum HeldStep {
+    Wait,
+    Settled,
+    Deactivate,
+}
+
+/// One look at a held loss. `closed_for_ms`: how long the same popup has been gone. No time
+/// limit while it is open: a list left open for minutes stays usable. A hidden window keeps no
+/// loss; another popup is not this one, so it ends the loss unless the window has the focus.
+/// `other_window_focused`: another ChemDraft window has the toplevel focus. With the popup gone
+/// the user has gone there (the popup's own opening never sets it), so the loss was real and
+/// needs no wait.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn held_step(
+    grab: GrabNow,
+    window_focused: bool,
+    window_visible: bool,
+    closed_for_ms: u64,
+    other_window_focused: bool,
+) -> HeldStep {
+    match grab {
+        _ if !window_visible => HeldStep::Deactivate,
+        GrabNow::Same => HeldStep::Wait,
+        _ if window_focused => HeldStep::Settled,
+        GrabNow::Other => HeldStep::Deactivate,
+        GrabNow::Gone if other_window_focused || closed_for_ms >= MENU_POPUP_REFOCUS_MS => {
+            HeldStep::Deactivate
+        }
+        GrabNow::Gone => HeldStep::Wait,
+    }
+}
+
 /// Which X window holds the keyboard when a field acquisition runs, classified from
 /// `XGetInputFocus` and the root window's `_NET_ACTIVE_WINDOW`. The ids are X window ids
 /// (Xlib's `Window`, a C `unsigned long`), kept for the acquire log.
@@ -894,6 +1066,148 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn palette_focus_only_a_visible_plugin_panel_holds_back_a_loss_to_a_menu_popup() {
+        // Toolset windows keep their path: their loss is reported at once, as before.
+        assert!(holds_back_loss(true, true, true));
+        assert!(!holds_back_loss(false, true, true));
+        assert!(!holds_back_loss(true, true, false));
+        assert!(!holds_back_loss(true, false, true));
+    }
+
+    #[test]
+    fn palette_focus_webkit_select_popup_window_counts_as_a_menu_popup() {
+        // WebKitGTK's select list: a GtkWindow of type POPUP (not a GtkMenu) holding the grab.
+        let popup = GrabFacts {
+            in_popup_window: true,
+            ..GrabFacts::default()
+        };
+        let menu = GrabFacts {
+            is_menu: true,
+            ..GrabFacts::default()
+        };
+        assert!(is_menu_popup_grab(Some(popup)) && is_menu_popup_grab(Some(menu)));
+        assert!(!is_menu_popup_grab(None));
+        assert!(!is_menu_popup_grab(Some(GrabFacts {
+            in_own_toplevel: true,
+            ..menu
+        })));
+        assert!(!is_menu_popup_grab(Some(GrabFacts::default())));
+    }
+
+    #[test]
+    fn palette_focus_a_held_loss_has_a_number_and_a_newer_one_replaces_it() {
+        let mut held = HeldLosses::new();
+        let first = held.hold("plugin-panel-a", 10);
+        assert!(held.is_current("plugin-panel-a", first));
+        assert!(!held.is_current("plugin-panel-b", first));
+        // One held loss per window: the older number is out of date and its poll stops.
+        let second = held.hold("plugin-panel-a", 500);
+        assert_ne!(first, second);
+        assert!(!held.is_current("plugin-panel-a", first));
+        assert_eq!(held.end_if_current("plugin-panel-a", first), None);
+        assert!(held.is_current("plugin-panel-a", second));
+    }
+
+    #[test]
+    fn palette_focus_whatever_ends_a_held_loss_makes_its_number_stale_for_good() {
+        let mut held = HeldLosses::new();
+        // A new press in the panel, its focus back, a page load, a hide and a close all end it
+        // the same way; the old poll then does nothing, even after a newer loss began.
+        let old = held.hold("plugin-panel-a", 10);
+        assert_eq!(held.end("plugin-panel-a"), Some(10));
+        assert_eq!(held.end("plugin-panel-a"), None);
+        let newer = held.hold("plugin-panel-a", 900);
+        assert_ne!(old, newer);
+        assert_eq!(held.end_if_current("plugin-panel-a", old), None);
+        assert!(held.is_current("plugin-panel-a", newer));
+        // The poll's own ending takes it once.
+        assert_eq!(held.end_if_current("plugin-panel-a", newer), Some(900));
+        assert_eq!(held.end_if_current("plugin-panel-a", newer), None);
+    }
+
+    #[test]
+    fn palette_focus_a_press_in_another_window_ends_the_other_held_losses() {
+        let mut held = HeldLosses::new();
+        held.hold("plugin-panel-a", 10);
+        held.hold("plugin-panel-b", 20);
+        assert_eq!(
+            held.end_others("main"),
+            vec![
+                ("plugin-panel-a".to_owned(), 10),
+                ("plugin-panel-b".to_owned(), 20)
+            ]
+        );
+        // A press in the panel itself is `end` (superseded), not this.
+        let own = held.hold("plugin-panel-a", 30);
+        assert!(held.end_others("plugin-panel-a").is_empty());
+        assert!(held.is_current("plugin-panel-a", own));
+    }
+
+    #[test]
+    fn palette_focus_waits_without_a_limit_while_the_same_popup_is_open() {
+        assert_eq!(grab_now(true, true), GrabNow::Same);
+        for closed_for in [0, MENU_POPUP_REFOCUS_MS, u64::MAX] {
+            assert_eq!(
+                held_step(GrabNow::Same, false, true, closed_for, false),
+                HeldStep::Wait
+            );
+        }
+    }
+
+    #[test]
+    fn palette_focus_settles_or_deactivates_when_the_popup_is_gone() {
+        use HeldStep::{Deactivate, Settled, Wait};
+        assert_eq!(grab_now(false, false), GrabNow::Gone);
+        assert_eq!(held_step(GrabNow::Gone, true, true, 0, false), Settled);
+        // Focus not back yet: a short wait, then it was a real loss.
+        let wait = MENU_POPUP_REFOCUS_MS;
+        assert_eq!(held_step(GrabNow::Gone, false, true, 0, false), Wait);
+        assert_eq!(held_step(GrabNow::Gone, false, true, wait - 1, false), Wait);
+        assert_eq!(
+            held_step(GrabNow::Gone, false, true, wait, false),
+            Deactivate
+        );
+        assert!(MENU_POPUP_POLL_MS * 2 <= wait);
+    }
+
+    #[test]
+    fn palette_focus_another_window_with_the_focus_ends_a_loss_whose_popup_is_gone() {
+        use HeldStep::{Deactivate, Settled, Wait};
+        // Popup gone, another ChemDraft window focused, own focus not back: no wait.
+        assert_eq!(held_step(GrabNow::Gone, false, true, 0, true), Deactivate);
+        // The popup still open: the other window's focus alone ends nothing.
+        assert_eq!(held_step(GrabNow::Same, false, true, 0, true), Wait);
+        // Own focus back wins.
+        assert_eq!(held_step(GrabNow::Gone, true, true, 0, true), Settled);
+        // Nobody else focused: the wait stays.
+        assert_eq!(held_step(GrabNow::Gone, false, true, 0, false), Wait);
+        // The looks after a focus move end within about 30 ms.
+        assert!(MENU_POPUP_LOOK_MS * u64::from(MENU_POPUP_LOOKS) <= 30);
+    }
+
+    #[test]
+    fn palette_focus_lists_the_held_losses_of_other_windows_without_ending_them() {
+        let mut held = HeldLosses::new();
+        let a = held.hold("plugin-panel-a", 10);
+        held.hold("plugin-panel-b", 20);
+        let others = held.others("plugin-panel-b");
+        assert_eq!(others, vec![("plugin-panel-a".to_owned(), a)]);
+        assert!(held.is_current("plugin-panel-a", a));
+        assert!(held.others("plugin-panel-a").len() == 1);
+    }
+
+    #[test]
+    fn palette_focus_another_popup_is_not_this_one_and_a_hidden_window_keeps_no_loss() {
+        use HeldStep::{Deactivate, Settled};
+        assert_eq!(grab_now(false, true), GrabNow::Other);
+        assert_eq!(held_step(GrabNow::Other, false, true, 0, false), Deactivate);
+        assert_eq!(held_step(GrabNow::Other, true, true, 0, false), Settled);
+        for grab in [GrabNow::Same, GrabNow::Other, GrabNow::Gone] {
+            assert_eq!(held_step(grab, true, false, 0, false), Deactivate);
+        }
     }
 
     #[test]
