@@ -1,7 +1,16 @@
 import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
-import { MAX_IMAGE_OBJECT_BYTES, validatePngImage } from "@chemdraft/chem-core";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { isDesktopRuntime } from "./window-manager";
 import { withDamagedPngsSkipped } from "./clipboardPngIntegrity";
+import {
+  addClipboardImage,
+  isClipboardImageType,
+  readBrowserClipboard,
+  type ClipboardImageDecoder
+} from "./clipboardBrowserRead";
+import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
+
+export type { ClipboardImageDecoder } from "./clipboardBrowserRead";
 
 export interface ClipboardWriteTextItem {
   type: string;
@@ -43,17 +52,16 @@ export interface ClipboardWriteOptions {
   onlyIfStillThisCopy?: boolean;
 }
 
-export async function readClipboardPayload(): Promise<ClipboardReadPayload> {
+/** `platform` and `decoder` serve only the browser read. */
+export async function readClipboardPayload(
+  platform: ShortcutPlatform = detectDesktopShortcutPlatform(), decoder?: ClipboardImageDecoder
+): Promise<ClipboardReadPayload> {
   if (isDesktopRuntime()) {
     const { invoke } = await import("@tauri-apps/api/core");
     return skipDamagedPngs(await invoke<ClipboardReadPayload>("read_clipboard_payload"));
   }
 
-  const text = await readBrowserClipboardText();
-  return {
-    types: text ? ["text/plain"] : [],
-    textItems: text ? [{ type: "text/plain", text }] : []
-  };
+  return skipDamagedPngs(await readBrowserClipboard(platform, decoder));
 }
 
 /**
@@ -257,19 +265,6 @@ function preferredPlainText(items: readonly ClipboardWriteTextItem[]): string | 
   return items.find((item) => item.type === "text/plain")?.text ?? items[0]?.text;
 }
 
-async function readBrowserClipboardText(): Promise<string> {
-  const clipboard = globalThis.navigator?.clipboard;
-  if (!clipboard?.readText) {
-    return "";
-  }
-
-  try {
-    return await clipboard.readText();
-  } catch {
-    return "";
-  }
-}
-
 /** Copy As ▸ PNG: raster bytes onto the clipboard — natively as public.png, or via ClipboardItem. */
 export async function writeClipboardImage(pngBytes: Uint8Array): Promise<boolean> {
   return (await writeClipboardItems([{ type: "image/png", bytes: pngBytes }])).ok;
@@ -393,16 +388,8 @@ export async function rasterizeSvgInBrowser(
   }
 }
 
-export type ClipboardImageDecoder = (dataUrl: string) => Promise<void>;
-
-async function decodeClipboardImage(dataUrl: string): Promise<void> {
-  const image = new Image();
-  image.src = dataUrl;
-  await image.decode();
-}
-
 export async function clipboardPayloadFromDataTransfer(
-  dataTransfer: DataTransfer, decoder: ClipboardImageDecoder = decodeClipboardImage
+  dataTransfer: DataTransfer, decoder?: ClipboardImageDecoder
 ): Promise<ClipboardReadPayload> {
   // Snapshot text and File references while the paste event still owns DataTransfer access.
   const types = Array.from(dataTransfer.types);
@@ -410,45 +397,12 @@ export async function clipboardPayloadFromDataTransfer(
     .map((type) => ({ type, text: dataTransfer.getData(type) }))
     .filter((item) => item.text.length > 0);
   const files = Array.from(dataTransfer.files ?? [])
-    .filter((file) => file.type === "image/png" || file.type === "image/svg+xml");
+    .filter((file) => isClipboardImageType(file.type));
   const payload: ClipboardReadPayload = { types, textItems };
   for (const file of files) {
     const type = file.type as "image/png" | "image/svg+xml";
     if (!types.includes(type)) types.push(type);
-    if (file.size > MAX_IMAGE_OBJECT_BYTES) {
-      (payload.skippedImageItems ??= []).push({
-        type, byteLength: file.size,
-        reason: `${type === "image/png" ? "PNG" : "SVG"} is ${(file.size / (1024 * 1024)).toFixed(1)} MB; the limit is 25 MB.`
-      });
-      continue;
-    }
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(reader.error ?? new Error(`Could not read clipboard ${type} file.`));
-      reader.onabort = () => reject(new Error(`Reading clipboard ${type} file was canceled.`));
-      reader.readAsDataURL(file);
-    });
-    const bytesBase64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-    if (type === "image/png") {
-      const bytes = Uint8Array.from(atob(bytesBase64), char => char.charCodeAt(0));
-      // Preserve the more specific structural and size errors from the shared validator.
-      if (!validatePngImage(bytes).error) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([decoder(dataUrl), new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Image decode timed out")), 5000);
-          })]);
-        } catch {
-          (payload.skippedImageItems ??= []).push({ type, byteLength: file.size,
-            reason: "the image data could not be decoded." });
-          continue;
-        } finally {
-          if (timer !== undefined) clearTimeout(timer);
-        }
-      }
-    }
-    (payload.imageItems ??= []).push({ type, bytesBase64 });
+    await addClipboardImage(payload, type, file, decoder);
   }
 
   // After the webview decode, so what it refuses keeps its own reason.
