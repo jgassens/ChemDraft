@@ -211,6 +211,25 @@ impl UtilitySuspension {
         RestorePlacement::AboveDocument
     }
 
+    /// Linux, after a restore pass: the windows to raise, one after another, bottom to top, to
+    /// leave the stack as the recorded order has it. `pass` is what the pass set out to show. It
+    /// starts at the lowest window the pass restored and goes up through every window already
+    /// restored above it (an earlier pass's too), so a retry that restores a middle window lifts the
+    /// ones above it again and does not leave it on top. A window still waiting is not in it.
+    /// Call before `finish_restore`, which forgets the order once nothing is left to restore.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn restack_after(&self, pass: &[String]) -> Vec<String> {
+        let shown: Vec<&String> = self
+            .restore_order
+            .iter()
+            .filter(|label| !self.restore.contains(*label))
+            .collect();
+        let Some(lowest) = shown.iter().position(|label| pass.contains(*label)) else {
+            return Vec::new();
+        };
+        shown[lowest..].iter().copied().cloned().collect()
+    }
+
     pub(crate) fn restored(&mut self, label: &str) {
         self.restore.remove(label);
         self.hidden_positions.remove(label);
@@ -666,6 +685,134 @@ mod tests {
             );
             assert!(!state.active());
         }
+    }
+
+    /// Model the Linux raise: a restack request puts the window on top of the group.
+    fn raise_to_top(stack: &mut Vec<String>, label: &str) {
+        stack.retain(|entry| entry != label);
+        stack.push(label.into());
+    }
+
+    fn three_windows() -> UtilitySuspension {
+        let mut state = UtilitySuspension::default();
+        state.begin(
+            ["Top", "Middle", "Bottom"].map(|label| (label.into(), true, false, false)),
+            Some(vec!["Top".into(), "Middle".into(), "Bottom".into()]),
+        );
+        state
+    }
+
+    #[test]
+    fn linux_restack_leaves_the_recorded_order_whatever_order_the_windows_were_mapped_in() {
+        let recorded = ["Bottom", "Middle", "Top"];
+        // Every order a window manager could have mapped the three in.
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mapped = order.map(|index| recorded[index]);
+            let mut state = three_windows();
+            let pass = state.release(false).unwrap();
+            assert_eq!(pass, recorded);
+            state.start_restore();
+            let mut stack = vec!["document".to_string()];
+            for label in mapped {
+                stack.push(label.into());
+                state.restored(label);
+            }
+            let restack = state.restack_after(&pass);
+            // Bottom to top: raised in this order, the last raised ends on top.
+            assert_eq!(restack, recorded);
+            for label in &restack {
+                raise_to_top(&mut stack, label);
+            }
+            state.finish_restore();
+            assert_eq!(stack, ["document", "Bottom", "Middle", "Top"], "{mapped:?}");
+            assert!(!state.active());
+        }
+    }
+
+    #[test]
+    fn a_linux_retry_lifts_the_restored_windows_above_its_lowest_again() {
+        for first_pass in [
+            vec!["Top"],
+            vec!["Middle"],
+            vec!["Bottom"],
+            vec!["Top", "Middle"],
+            vec!["Top", "Bottom"],
+            vec!["Middle", "Bottom"],
+        ] {
+            let mut state = three_windows();
+            let pass = state.release(false).unwrap();
+            let mut stack = vec!["document".to_string()];
+            state.start_restore();
+            for label in first_pass.iter().rev() {
+                stack.push((*label).into());
+                state.restored(label);
+            }
+            // Only windows that came back are raised, and they keep their recorded order.
+            let restack = state.restack_after(&pass);
+            let recorded = ["Bottom", "Middle", "Top"];
+            let expected: Vec<_> = recorded
+                .into_iter()
+                .filter(|label| first_pass.contains(label))
+                .collect();
+            assert_eq!(restack, expected);
+            for label in &restack {
+                raise_to_top(&mut stack, label);
+            }
+            state.finish_restore();
+            // The retry maps what was left, the other way round, on top of the stack.
+            let retry = state.pending_restore().unwrap();
+            state.start_restore();
+            for label in retry.iter().rev() {
+                stack.push(label.clone());
+                state.restored(label);
+            }
+            let restack = state.restack_after(&retry);
+            // It starts at the retry's lowest window; whatever was restored below is not touched.
+            let lowest = recorded
+                .iter()
+                .position(|label| retry.iter().any(|entry| entry == label))
+                .unwrap();
+            assert_eq!(restack, recorded[lowest..]);
+            for label in &restack {
+                raise_to_top(&mut stack, label);
+            }
+            state.finish_restore();
+            assert_eq!(
+                stack,
+                ["document", "Bottom", "Middle", "Top"],
+                "{first_pass:?}"
+            );
+            assert!(!state.active());
+        }
+    }
+
+    #[test]
+    fn linux_restack_skips_waiting_closed_and_unasked_windows_and_forgets_a_quit() {
+        let mut state = three_windows();
+        // A reveal asked for during the prompt joins at the top.
+        state.defer_show("Late".into());
+        let pass = state.release(false).unwrap();
+        assert_eq!(pass, ["Bottom", "Middle", "Top", "Late"]);
+        state.start_restore();
+        // The document is minimized: nothing came back, so there is nothing to restack.
+        assert!(state.restack_after(&pass).is_empty());
+        state.restored("Bottom");
+        state.restored("Late");
+        state.closed("Middle");
+        // Top still waits; Middle is gone.
+        assert_eq!(state.restack_after(&pass), ["Bottom", "Late"]);
+        // A pass that asked for none of the restored windows has nothing to restack.
+        assert!(state.restack_after(&["Top".to_string()]).is_empty());
+        assert!(state.restack_after(&[]).is_empty());
+        state.release(true);
+        assert!(state.restack_after(&pass).is_empty());
     }
 
     #[test]

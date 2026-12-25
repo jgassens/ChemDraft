@@ -490,3 +490,17 @@ describe("documentZoomPointerFocalPoint (zoom-wheel-residual-creep)", () => {
     expect(documentZoomPointerFocalPoint(scrolled, { x: 700, y: 400 }, 1, 2, previous)).toBe(scrolled);
   });
 });
+
+describe("applyDocumentZoomAnchorLayout", () => {
+  it("returns the scroll it assigned, stage offset included, not what the element snapped it to", () => {
+    let left = 0, top = 0;
+    const scroller = {
+      get scrollLeft() { return left; }, set scrollLeft(value: number) { left = Math.round(value); },
+      get scrollTop() { return top; }, set scrollTop(value: number) { top = Math.round(value); }
+    };
+    const stage = { offsetWidth: 900, offsetHeight: 1180, offsetLeft: 12, offsetTop: 8, style: { setProperty: () => {} } };
+    expect(applyDocumentZoomAnchorLayout(scroller, stage, { scrollLeft: 66.4, scrollTop: 433.6, translateX: 0, translateY: 0 }))
+      .toEqual({ left: 78.4, top: 441.6 });
+    expect({ left, top }).toEqual({ left: 78, top: 442 });
+  });
+});
