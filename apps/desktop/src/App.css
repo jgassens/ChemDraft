@@ -929,8 +929,7 @@ textarea:focus-visible,
   top: var(--palette-y);
   left: var(--palette-x);
   display: grid;
-  width: max-content;
-  max-width: calc(100vw - var(--palette-x) - 8px);
+  width: var(--palette-width, max-content);
   max-height: calc(100vh - var(--palette-y) - 8px);
   border: 1px solid var(--cd-border);
   background: var(--cd-bg-panel);
@@ -945,8 +944,9 @@ textarea:focus-visible,
   cursor: grabbing;
 }
 
-.web-floating-palette > .tool-palette {
-  min-width: 0;
+.web-floating-palette > .palette-title {
+  contain: inline-size;
+  padding-inline: 4px;
 }
 
 .web-floating-palette .tool-palette.floating {
@@ -1662,6 +1662,11 @@ textarea:focus-visible,
   cursor: grab;
   opacity: 0.58;
   -webkit-app-region: drag;
+}
+
+/* Firefox needs an explicit minimum to include the flex basis in max-content. */
+.web-floating-palette > .tool-palette.horizontal:not(.art-style-palette, .molecule-inspector-palette, .ring-inspector-palette, .molecular-inspector-palette) > .palette-content-drag-grip {
+  min-width: 7px;
 }
 
 .tool-palette.vertical .palette-content-drag-grip {

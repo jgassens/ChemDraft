@@ -2,15 +2,15 @@
 
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { CSSProperties } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ToolsetRegistry } from "@chemdraft/toolset-registry";
 import { ToolPalette } from "./ToolPalette";
 import { desktopToolsetRegistry, getToolsetItemGroups, initialToolsetWindowSize, type DesktopToolsetDefinition } from "./toolsets";
+import { webFloatingPaletteStyle } from "./webFloatingPalette";
 
 const pluginToolset: DesktopToolsetDefinition = {
   id: "plugin.example.tools",
-  title: "Example Tools",
+  title: "Example Tools With an Intentionally Long Name",
   source: "plugin",
   defaultVisible: true,
   defaultMode: "floating",
@@ -29,19 +29,20 @@ afterAll(() => styles.remove());
 
 describe("browser floating palette frame", () => {
   it.each([...desktopToolsetRegistry.listToolsets(), pluginToolset].map(toolset => [toolset.id, toolset] as const))(
-    "sizes %s to its rendered content and caps both frame and toolbar at the window",
+    "sizes %s to its rendered content without a window-width cap",
     (_toolsetId, toolset) => {
       const registry = toolset.source === "plugin" ? pluginRegistry : desktopToolsetRegistry;
       const itemGroups = getToolsetItemGroups(toolset.id, registry);
-      const paletteWidth = initialToolsetWindowSize(toolset, itemGroups).width;
+      const isDrawnStructureSettings = toolset.id === "core.drawnStructureSettings";
+      const paletteTitle = toolset.title.replace(/ Toolbar$/, "");
       const container = document.createElement("div");
       container.innerHTML = renderToStaticMarkup(
         <section
           className="web-floating-palette"
           data-toolset-id={toolset.id}
-          style={{ "--palette-x": "34px", "--palette-y": "116px", "--palette-width": `${paletteWidth}px` } as CSSProperties}
+          style={webFloatingPaletteStyle(toolset, itemGroups, { x: 34, y: 116 })}
         >
-          <div className="palette-title"><span className="palette-title-label">{toolset.title}</span></div>
+          <div className="palette-title"><span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span></div>
           <ToolPalette
             itemGroups={itemGroups}
             gridLayout={toolset.gridLayout}
@@ -56,24 +57,57 @@ describe("browser floating palette frame", () => {
       try {
         const frame = container.querySelector<HTMLElement>(".web-floating-palette")!;
         const title = frame.querySelector<HTMLElement>(".palette-title")!;
+        const label = frame.querySelector<HTMLElement>(".palette-title-label")!;
         const toolbar = frame.querySelector<HTMLElement>(".tool-palette")!;
         const frameStyle = getComputedStyle(frame);
+        const titleStyle = getComputedStyle(title);
+        const labelStyle = getComputedStyle(label);
         const toolbarStyle = getComputedStyle(toolbar);
 
         // JSDOM exposes the sizing declarations but cannot resolve intrinsic layout into pixels.
-        expect(frameStyle.width).toBe("max-content");
-        expect(frameStyle.maxWidth).toBe("calc(100vw - var(--palette-x) - 8px)");
-        expect(frame.style.getPropertyValue("--palette-width")).toBe(`${paletteWidth}px`);
-        expect(getComputedStyle(title).width).toBe("100%");
-        expect(toolbarStyle.minWidth).toBe("0px");
+        expect(frameStyle.width).toBe("var(--palette-width, max-content)");
+        expect(frameStyle.maxWidth).toBe("none");
+        expect(frame.style.getPropertyValue("--palette-width")).toBe(isDrawnStructureSettings
+          ? `${initialToolsetWindowSize(toolset, itemGroups).width}px`
+          : "");
+        expect(titleStyle.contain).toBe("inline-size");
+        expect(titleStyle.paddingInline).toBe("4px");
+        expect(label.title).toBe(paletteTitle);
+        expect(labelStyle.overflow).toBe("hidden");
+        expect(labelStyle.textOverflow).toBe("ellipsis");
+        expect(labelStyle.whiteSpace).toBe("nowrap");
         if (toolset.gridLayout?.orientation === "horizontal") {
           expect(toolbarStyle.maxWidth).toBe("100%");
         } else {
           expect(toolbarStyle.width).toBe("100%");
+        }
+
+        const grip = toolbar.querySelector<HTMLElement>(".palette-content-drag-grip");
+        if (grip) {
+          const specialLayout = toolbar.matches(".art-style-palette, .molecule-inspector-palette, .ring-inspector-palette, .molecular-inspector-palette");
+          const gripMinWidth = getComputedStyle(grip).minWidth;
+          if (toolset.gridLayout?.orientation === "horizontal" && !specialLayout) {
+            expect(gripMinWidth).toBe("7px");
+          } else {
+            expect(gripMinWidth).not.toBe("7px");
+          }
         }
       } finally {
         container.remove();
       }
     }
   );
+
+  it("keeps the stable settings width on a Customize copy", () => {
+    const source = desktopToolsetRegistry.require("core.drawnStructureSettings");
+    const copy: DesktopToolsetDefinition = {
+      ...source,
+      id: "user.drawn-structure-settings-copy",
+      source: "user",
+      clonedFromToolsetId: source.id
+    };
+    const itemGroups = getToolsetItemGroups(source.id);
+    const style = webFloatingPaletteStyle(copy, itemGroups, { x: 34, y: 116 }) as Record<string, string>;
+    expect(style["--palette-width"]).toBe(`${initialToolsetWindowSize(source, itemGroups).width}px`);
+  });
 });
