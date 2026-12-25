@@ -3,9 +3,12 @@ import {
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence, storedSourceDescribesDrawing, tryNativeSingleBondGraphSmiles
+  expandNativeMoleculeLabelGroups, nativeLabelBondSide, nativeSingleHeavyElementLabelValence, storedSourceDescribesDrawing,
+  tryNativeSingleBondGraphSmiles
 } from "@chemdraft/document-workflow-core";
-import { nativeBondOrderResolution, nativeBondOrderValue } from "@chemdraft/layout-engine";
+import {
+  nativeBondOrderResolution, nativeBondOrderValue, nativeLabelReadingDependsOnBondSide
+} from "@chemdraft/layout-engine";
 import {
   createStructureSourceFingerprint,
   type PluginSelectedMolecule,
@@ -270,12 +273,79 @@ function moleculeStereoGeometry(molecule: MoleculeObject): Array<[string, number
 function moleculeGraphKey(molecule: MoleculeObject): string {
   return JSON.stringify({
     chemistry: molecule.chemistry,
-    atoms: molecule.atoms.map(({ x: _x, y: _y, z: _z, labelOffset: _labelOffset, ...atom }) => atom),
+    atoms: molecule.atoms.map(({ x: _x, y: _y, z: _z, labelOffset: _labelOffset, labelEnds: _labelEnds, ...atom }) => atom),
     bonds: molecule.bonds,
     stereoGeometry: moleculeStereoGeometry(molecule),
     superatoms: molecule.superatoms,
     rGroups: molecule.rGroups
   });
+}
+
+/**
+ * Whether two molecule objects draw the same chemistry, so that a spectrum predicted from one is the
+ * other's too. Moving, turning and restyling keep it; so does mirroring a drawing without wedges or
+ * hashes. It reads the graph the fingerprint's key reads, less what only changes the picture, and not
+ * the stored record, which describes that graph. It says "not the same" when in doubt: a refusal
+ * costs a click, a wrong acceptance costs a wrong spectrum. The fingerprint is unaffected.
+ */
+export function sameChemistry(a: MoleculeObject, b: MoleculeObject): boolean {
+  if (a === b) return true;
+  // Without a drawn graph there is only the stored text, which the fingerprint compares already.
+  if (!a.atoms?.length || !b.atoms?.length) return false;
+  return chemistryKey(a) === chemistryKey(b) && sameStereo(a, b);
+}
+
+/** JSON with every object's keys sorted, so an edit that only rebuilds a record compares equal. */
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) => entry && typeof entry === "object" && !Array.isArray(entry)
+    ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+    : entry);
+}
+
+/** The graph and its records without positions and looks. */
+function chemistryKey(molecule: MoleculeObject): string {
+  const bondsByAtom = new Map(molecule.atoms.map(atom => [atom.id, [] as MoleculeBond[]]));
+  for (const bond of molecule.bonds) {
+    bondsByAtom.get(bond.fromAtomId)?.push(bond);
+    bondsByAtom.get(bond.toAtomId)?.push(bond);
+  }
+  return sortedJson({
+    atoms: molecule.atoms.map(atom => {
+      const {
+        x: _x, y: _y, z: _z, labelOffset: _offset, labelVisible: _visible, warningSuppressed: _suppressed,
+        cdxmlSourceId: _source, labelBondSide: _side, ...kept
+      } = atom;
+      // Only a label such as "SCN" or "CN" reads by the side its bond is on: the recorded side, else the drawn one.
+      const side = nativeLabelReadingDependsOnBondSide(atom.element)
+        ? nativeLabelBondSide(atom, bondsByAtom.get(atom.id)!, molecule.atoms) : undefined;
+      return { ...kept, side };
+    }),
+    bonds: molecule.bonds.map(({ cdxmlSourceId: _source, display, ...bond }) => {
+      const {
+        doubleBondSide: _side, doubleBondSideSource: _sideSource, depthWeight: _depth, dativeArrow: _arrow, bondStyle, ...rest
+      } = display ?? {};
+      const style = bondStyle === "bold" || bondStyle === "dashed-second-line" || bondStyle === "dashed-single" ? undefined : bondStyle;
+      return { ...bond, display: { ...rest, bondStyle: style } };
+    }),
+    superatoms: molecule.superatoms,
+    rGroups: molecule.rGroups
+  });
+}
+
+/**
+ * Both molecules have the same {@link chemistryKey}, wedges and hashes included. Their stereo entries
+ * must be equal too: a mirror image keeps a double bond's and changes a wedged atom's. A wedge or
+ * hash at an atom with fewer than three or more than four neighbors has no entry to compare, so a
+ * changed object with one is never taken.
+ */
+function sameStereo(a: MoleculeObject, b: MoleculeObject): boolean {
+  const bonds = chemicalBonds(a.bonds);
+  const uncovered = a.bonds.some(({ display, fromAtomId }) => {
+    if (display?.bondStyle !== "wedge" && display?.bondStyle !== "hashed") return false;
+    const neighbors = bonds.filter(bond => bond.fromAtomId === fromAtomId || bond.toAtomId === fromAtomId).length;
+    return neighbors < 3 || neighbors > 4;
+  });
+  return !uncovered && JSON.stringify(moleculeStereoGeometry(a)) === JSON.stringify(moleculeStereoGeometry(b));
 }
 
 // Engine documents own immutable objects: applyPatches shares untouched molecules and replaces

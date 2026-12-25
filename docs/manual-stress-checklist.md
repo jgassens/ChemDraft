@@ -639,6 +639,12 @@ and Windows x64 (WebView2). Record the build, platform, probe results and any er
   that **Probe: Print active-document events** shows a fresh worker log. With a host-authorized
   client, verify separately that subsequent calls to the original session fail.
 
+Plugin panel shape: on macOS, confirm rounded corners with one thin border and no light or dark
+slivers. After resizing from every edge and corner, using Full size and back, closing and reopening,
+moving to a second screen with another scale, and waking from sleep, confirm the shadow follows the
+arc. The close dot, title-strip dragging and resizing still work, and opening shows no black or white
+flash. Windows 11 uses the system's rounded corners; Windows 10 and Linux stay square.
+
 Plugin panel focus (both macOS and Windows): open/re-show a panel from Analyze or a plugin command;
 click a panel button, heading, chart, empty area and title/drag area, hover its controls and scroll.
 Buttons must run exactly once and hover feedback must work; after each ordinary click the drawing
@@ -1697,19 +1703,50 @@ caption must use the atom-label size. Existing structures on the page must not c
 
 - Ask the assistant for a two-step Sharpless-style scheme and run `pnpm -s chemdraft reaction` with `--above`, `--below`, and `--caption`. Check that reagents stack above and conditions below, close to and centered on the arrow, which is only as long as the widest line; CH2Cl2 and Ti(OiPr)4 show subscripts while step numbers, mol%, °C and h do not. Check the caption sits under the scheme and old single-string conditions still work.
 
-## NMR panel (macOS and Windows)
+## NMR panel (macOS, Windows and Linux)
 
-- Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows: only the panel closes.
+- Draw 2-butanol, select it and predict 1H from Analyze (NMR predictor installed). The window shows
+  the spectrum on top, the structure below it, and the other sections closed. No text is cut off or
+  drawn over other text. Each shift label stands upright in a strip above the spectrum and its thin
+  line ends at its own peak; estimated peaks are the same green as the others and say "est.".
+- Choose 13C in the nucleus menu, then repeat with the keyboard only (Tab, arrow keys, Enter). The
+  menu says it is working, then shows the spectrum of the same molecule. Select a benzene drawn
+  beside it and choose 1H: it must predict 2-butanol, never benzene.
+- Delete 2-butanol and choose a nucleus: a plain sentence says the molecule is gone, the old spectrum
+  stays and nothing else is predicted, even with another ring drawn in its place. Undo until it is
+  back: choosing works again.
+- Add a bond to 2-butanol and choose a nucleus: a plain sentence says the molecule has changed and the
+  old spectrum stays; Undo makes it work again. Moving, turning, flipping or a bold bond keeps the
+  choice working, also for a benzene with a typed OMe. A molecule with wedge bonds is refused after
+  Flip, which draws its mirror image.
+- Run again, in the page and in the separate window: with 2-butanol shown, select a benzene beside it,
+  then select nothing. Each time it must predict 2-butanol, also while another nucleus is still being
+  predicted. From another document tab it says to open the spectrum's own tab and runs nothing.
+- Change or delete 2-butanol, select a benzene and click Run again: it predicts benzene. With nothing
+  selected, or two molecules, the reason is in the window's red box and the old spectrum stays; close
+  the box and click again, and it comes back. The red messages and the out-of-date line both end
+  "Select the molecule and click Run again." Another plugin's window keeps its own out-of-date line.
+- Make the window as narrow as it goes: all labels are there, with one scroll bar that reaches the
+  last line. Make it very wide: the structure is beside the spectrum and the buttons are directly
+  below the spectrum.
+- Use Full size: the spectrum fills the height of the screen, and equal carbon peaks look equally high
+  (quinine by name, 13C). Press Esc: the exact previous frame returns. Repeat across monitors with
+  different scaling.
+- Open and close two sections with the mouse and with Enter/Space, then predict again: they stay as
+  you left them.
+- Hover a peak, a shift on the structure and a row in Shifts: the partners light up, nothing moves and
+  no empty tooltip appears.
+- Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.
   Reopen it, click a panel button, then use a drawing shortcut: it reaches the document.
-- Open Export and use its menu by keyboard: it stays open and each choice works. Export
-  JCAMP-DX, PNG, SVG, and PDF and open each file to check it. Paste valid SVG with and
-  without xmlns: each becomes a picture with “Pasted picture”. Malformed or sanitizer-refused
-  SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a text box.
-  Copy into Word and a rich-text editor; check the size is sensible.
-- Drag every edge and corner using the system's own grab band on macOS (within about 1.5 pt of
-  the border) or 6 px inside on Windows. Use Full size, then Esc: the
-  exact previous frame returns. Repeat across monitors with different scaling.
-- Hover over peaks and verify no empty tooltip appears.
+- Use Copy and paste into Word and another rich-text editor; check the size is sensible. Open Export
+  and use its menu by keyboard: it stays open and each choice works. Export JCAMP-DX, PNG, SVG and
+  PDF and open each file; in the copy and the pictures the note at the top is complete, on two lines
+  where needed.
+- Paste valid SVG with and without xmlns: each becomes a picture with “Pasted picture”. Malformed or
+  sanitizer-refused SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a
+  text box.
+- Drag every edge and corner using the system's own grab band on macOS (within about 1.5 pt of the
+  border), 6 px inside on Windows, and the window's resize edge on Linux.
 
 ## Text editing
 
@@ -2949,3 +2986,59 @@ Edit > Paste chosen with the mouse work, and Edit > Cut removes it; Window > Min
 Restore and Close Window act on the document window; the title shows the plain version; Ctrl+Y
 redoes; F5 does not reload; click Target bond length and type 30: the digits go into the field;
 closing the window saves the session as before and the relaunch restores it.
+
+## Rotate and stretch boxes under floating windows (macOS, Windows and Linux)
+
+- Select benzene, type 3 in Drawn Structure Settings > Line width without Enter, then right-click benzene and choose Rotate molecule. The width changes once and the box stays open with 0 selected. Type 45 and press Enter. Undo removes the rotation first, then the width change. Repeat with Settings over the box and well away from it.
+- With rulers on and a molecule near the bottom of the visible page, double-click a corner handle and press Escape. The stretch box opens in view and the page, tabs and rulers stay in place throughout. Repeat with the Z and X/Y rotation handles near the top.
+- Select a molecule and drag a floating toolbar (and the Molecular Inspector, if you use it) so it
+  lies over the place the rotate box opens (above the molecule). Right-click the molecule, Rotate
+  molecule: the floating windows hide, the box is visible and the keyboard is in it. Type 45 (and
+  paste 30): the field takes every key. Press Enter: the windows come back in the same places, and
+  one Undo restores the molecule. Repeat with Escape, a click on the page, and a tool change: the
+  windows come back each time. Double-click a corner resize handle for the stretch box and repeat.
+- On macOS, Windows and Linux X11 (XWayland included): with nothing over the box, nothing hides. With
+  the box open, drag a toolbar over it: the toolbar stays. Scroll or zoom the box under a toolbar:
+  the windows hide then. On every system, a toolbar you closed before stays closed after the windows
+  come back.
+- With a box open and covered, choose Preferences, a dialog (Insert Table), a plugin panel and a
+  toolbar from the menu: the typed value is kept as one Undo step, the windows come back, and the new
+  window opens visible. Opening Preferences with nothing covered ends the box too.
+- A toolbar close to the box hides too: drag a toolbar to within about a menu-bar height (30 pixels)
+  of the open box, beside it and above or below it, and reopen the box: the windows hide. Linux at
+  100% and at 150% (KDE, fractional scale), Windows at 100%, 150% and with a larger Text size
+  (Settings > Accessibility > Text size), and macOS: a toolbar over only the lowest edge of the box,
+  and one a finger's width beside it, both hide; one clearly farther away does not. On native Wayland,
+  windows always hide while a box is open.
+- With a box open and covered, choose View > Customize Toolbars and View > Customize Main Toolbar
+  (also with the Main toolbar closed): the typed value is kept as one Undo step, the windows come
+  back first, then the dialog opens, or customize mode starts on a Main toolbar you can see and stays
+  on. Uncheck a toolbar in the dialog: it stays closed after you close the dialog. Turning customize
+  mode off leaves an open box alone.
+- With a file that has warnings open, and a box open and covered, click the warnings count: the box
+  ends, the windows come back, then the warnings window opens and stays. Clicking the count to close
+  the list leaves an open box alone. In the browser build the in-page list leaves the box alone.
+- Make the status text long enough to wrap to three lines (a plugin refusal) and open the stretch
+  box under a molecule near the bottom edge: the box never lies over the text, and moves when the
+  text wraps. With only a short status at the left the box does not move for the empty space of the
+  row. Rulers on and off.
+- Open the rotate box (it opens on a 4, say) and type a 4, then 5: 45, not 5, even when a handle
+  press moved the focus away and back. Paste the opening value into the stretch box and type on:
+  the typed digits follow the pasted text.
+- Put the molecule against each edge of the drawing area, with rulers on and off, then scroll and
+  zoom: both boxes stay completely inside the visible area, are never under a ruler, and keep the
+  caret where it was. Repeat in the browser build: same placement, no window changes.
+- Windows: no taskbar entry appears or flickers when the windows hide and return. Linux: on X11
+  (XWayland included) the windows return in the same places and in the same stacking order they had,
+  so a toolbar that lay on another one is still on it (windows missing from the window manager's list
+  return in a fixed order instead); on Wayland the windows always hide while a box is open, because
+  their places cannot be read. macOS: the windows return in front of the document
+  and the box keeps the keyboard throughout.
+- Linux, X11 (XWayland included; check KDE Plasma in particular): a toolbar opened for the first time
+  appears in front of the others, even right after a native prompt (the first-launch notice, a file
+  chooser) has brought the other toolbars back. Open one you have never opened (View > Toolbars >
+  Drawn Structure Settings) with the Art toolbar over the place it opens: it is the one on top, the
+  keyboard stays where it was, and nothing moves. A Preferences, a dialog, a plugin panel or the
+  file warnings window opened for the first time is in front of the toolbars too. With several
+  toolbars saved as open, start the app twice: they stack the same way both times, the one opened
+  last in front.

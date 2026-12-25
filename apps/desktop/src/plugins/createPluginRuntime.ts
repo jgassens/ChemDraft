@@ -89,6 +89,7 @@ import { chemistry3dReplyLogRequestedFromWindow } from "../chemistry3d/client";
 import { handoffGraphForPlugin, suggestConnectionPointsForPlugin } from "./handoffGraph";
 import { configureChemistry3dReplyLogger } from "./PluginWorkerBridge";
 import { createPluginSetupStore, createTauriSetupAppChooser, pluginSetupCommandId } from "./pluginSetup";
+import { NMR_PREDICTOR_PLUGIN_ID, NucleusSwitchController, reportSourceKey, type MoleculeRead, type ReportOrigin, type ScopedInvocation } from "./nucleusSwitch";
 
 /** Serves an isotope envelope to a plugin holding `chemistry.compute`. */
 export type DesktopIsotopeEnvelopeProvider = (
@@ -292,6 +293,8 @@ function assertDesktopPluginPermissionsAvailable(manifest: PluginManifest): void
 export interface DesktopPluginRuntime {
   host: PluginHost;
   panels: PluginPanelController;
+  /** The nucleus menu of the NMR Prediction window (see nucleusSwitch.ts). */
+  nucleusSwitch: NucleusSwitchController;
   prompts: PluginPromptTextController;
   images: PluginImageRequestController;
   recognition: StructureRecognitionController;
@@ -321,7 +324,17 @@ export interface DesktopPluginRuntime {
    * the selection meanwhile, or this one reading it after its own patch changed the document, can
    * neither add to it nor take from it.
    */
-  invokeCommand(commandId: string, options?: { selectionWarnings?: string[]; input?: PluginCommandInput; signal?: AbortSignal }): Promise<unknown>;
+  invokeCommand(commandId: string, options?: {
+    selectionWarnings?: string[];
+    input?: PluginCommandInput;
+    signal?: AbortSignal;
+    /**
+     * Gives this one invocation its own selection (its reads see `scope.selection`, not the document's)
+     * and filters the panel reports it shows (`scope.admit`). The document's selection is untouched and
+     * no other invocation is affected; the plugin sees only an ordinary selection read.
+     */
+    scope?: ScopedInvocation;
+  }): Promise<unknown>;
   invokeAppHandoffMenuCommand(invocation: AppHandoffMenuInvocation, selectionWarnings?: string[], feedback?: AppHandoffMenuFeedback): Promise<unknown>;
   listCanvasOverlays(): RegisteredCanvasOverlay[];
   getCanvasOverlayStatuses(): ReadonlyMap<string, string>;
@@ -455,6 +468,18 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   const commandInvocations = new Map<symbol, { pluginId: string; stop: AbortController }>();
   let commandFrame: symbol[] | undefined;
   let armedSelectionWarnings: string[] | undefined;
+  // A scoped invocation (the nucleus menu's) is armed and claimed the same way, and keyed by its
+  // warning collector for its selection reads: the collector is what the host hands the selection
+  // reader for exactly this invocation, so no other command's read can see the scope.
+  let armedScope: ScopedInvocation | undefined;
+  const scopedSelections = new WeakMap<string[], ScopedInvocation>();
+  // The scope of the command whose context was captured last: the host captures its selection in the
+  // same synchronous step, so `captureSelection` below knows whether it is asked for a scoped command.
+  let capturedScope: ScopedInvocation | undefined;
+  // Set for the synchronous span of one `panels.showReport` call, so the report handler knows which
+  // invocation (and which tab) the report belongs to.
+  let reportOrigin: ReportOrigin | undefined;
+  let switches: NucleusSwitchController;
   const proposalTabs = new Map<string, string>();
   const closedTabTitles = new Map<string, string>();
   const runningTabCommands = new Map<string, number>();
@@ -599,6 +624,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     }
 
     override unregisterPlugin(pluginId: string): void {
+      switches?.pluginRemoved(pluginId);
       for (const [token, invocation] of commandInvocations) {
         if (invocation.pluginId === pluginId) { invocation.stop.abort(); commandInvocations.delete(token); }
       }
@@ -608,6 +634,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     }
 
     override notifyPanelClosed(pluginId: string, panelId: string): void {
+      switches?.panelClosed(pluginId, panelId);
       forgetPanelDrawing(pluginId, panelId);
       // A running command of this plugin may still report about its read (and that report may close
       // this panel by replacing it in-app); otherwise the read is dropped.
@@ -618,6 +645,9 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     protected override captureCommandContext() {
       const collector = armedSelectionWarnings;
       armedSelectionWarnings = undefined;
+      const scope = armedScope;
+      armedScope = undefined;
+      capturedScope = scope;
       const frame = commandFrame;
       const document = commandDocument();
       return (pluginId: string, token: symbol, input?: PluginCommandInput) => {
@@ -625,13 +655,13 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
           frame.push(token);
           commandInvocations.set(token, { pluginId, stop: new AbortController() });
         }
-        const build = () => this.createCommandContext(pluginId, token, input, collector, document);
+        const build = () => this.createCommandContext(pluginId, token, input, collector, document, scope);
         return nativeIdentityReady ? nativeIdentityReady.then(build) : build();
       };
     }
 
     override createCommandContext(pluginId: string, invocationToken?: symbol, input?: PluginCommandInput,
-      selectionWarnings?: string[], document = commandDocument()): PluginCommandContext {
+      selectionWarnings?: string[], document = commandDocument(), scope?: ScopedInvocation): PluginCommandContext {
       const context = super.createCommandContext(pluginId, invocationToken, input, selectionWarnings);
       if (nativeIdentity) context.host = nativeIdentity;
       const commandSignal = invocationToken ? commandInvocations.get(invocationToken)?.stop.signal : undefined;
@@ -662,6 +692,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
           return naming.name(manifest, molecule, invocation.stop.signal);
         };
       }
+      // Where each molecule this command read was read from (its tab, document and page), and the object read.
+      const reads = new Map<string, MoleculeRead>();
       if (context.selection) {
         const getSelection = context.selection.getSelection;
         context.selection.getSelection = async () => {
@@ -669,6 +701,25 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
           try {
             const bound = this.commandRequestDocument(pluginId, invocationToken);
             const activeTabId = options.getActiveDocumentTab?.().id;
+            const from = bound ? { tabId: bound.tabId, key: bound.key } : commandDocument();
+            for (const entry of snapshot.molecules) {
+              // Taken now: the molecule may be restyled before the report arrives. Only the NMR window uses it.
+              let predictedFrom: MoleculeRead["predictedFrom"];
+              if (pluginId === NMR_PREDICTOR_PLUGIN_ID) {
+                const read = bound ? bound.read() : from.tabId !== undefined && from.tabId !== activeTabId
+                  ? options.getDocumentForTab?.(from.tabId) : options.getActiveDocument();
+                const molecule = read && selectedMoleculeSource(read, entry);
+                if (molecule) predictedFrom = { documentId: read.id, sourceFingerprint: entry.sourceFingerprint, molecule };
+              }
+              reads.set(reportSourceKey(entry), { tabId: from.tabId, documentKey: from.key, pageId: entry.pageId, predictedFrom });
+            }
+            // A run that a later choice or command has replaced reads an older drawing: it must not take
+            // the place of the newer run's.
+            if (scope && !scope.current()) return snapshot;
+            if (scope?.document) {
+              rememberSelectionDrawings(pluginId, snapshot, [{ document: scope.document, tabId: document.tabId }]);
+              return snapshot;
+            }
             // A request-bound read is of the bound document instance, in its own tab.
             rememberSelectionDrawings(pluginId, snapshot, bound ? [{ document: bound.read(), tabId: bound.tabId }] : [
               { document: options.getActiveDocument(), tabId: activeTabId },
@@ -679,6 +730,15 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
             pendingDrawings.delete(pluginId);
           }
           return snapshot;
+        };
+      }
+      if (context.panels) {
+        const showReport = context.panels.showReport;
+        // The host calls its report handler synchronously from here, so the origin is exact.
+        context.panels.showReport = (panelId, report) => {
+          const previous = reportOrigin;
+          reportOrigin = { scope, tabId: document.tabId, documentKey: document.key, reads };
+          try { return showReport(panelId, report); } finally { reportOrigin = previous; }
         };
       }
       const proposePatch = context.documents.proposePatch;
@@ -746,7 +806,10 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   const canvasOverlayStatusListeners = new Set<() => void>();
   const notify = () => listeners.forEach((listener) => listener());
   const notifyCanvasOverlayStatus = () => canvasOverlayStatusListeners.forEach((listener) => listener());
-  const readSelection = options.getSelection;
+  const readSelection: DesktopPluginRuntimeOptions["getSelection"] = (warnings) => {
+    const scoped = warnings && scopedSelections.get(warnings);
+    return scoped ? scoped.selection(warnings) : options.getSelection?.(warnings);
+  };
   let registeringRecord: InstalledPluginRecord | undefined;
   const handoffTransport = options.appHandoffTransport ?? (isTauriHost() ? createTauriAppHandoffTransport() : undefined);
   const handoffFeedback = new WeakMap<AppHandoffMenuInvocation, AppHandoffMenuFeedback>();
@@ -834,6 +897,9 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     getRequestSelection: (document, budget, warnings) => buildPluginSelectionSnapshot(document, warnings, budget),
     getSelection: readSelection,
     captureSelection: options.captureSelection && (() => {
+      // A scoped command has no captured selection: the host then asks `getSelection` for every read, whatever
+      // API version the plugin declares, and that answers with the scope's own.
+      if (capturedScope) return undefined as unknown as ReturnType<NonNullable<PluginHostOptions["captureSelection"]>>;
       const document = options.getActiveDocument();
       if (!document) return { objectIds: [], read: () => ({ objectIds: [], molecules: [] }) };
       return options.captureSelection!(document);
@@ -863,6 +929,16 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       return buildPluginTablePatch(spec, document, selection, viewport);
     },
     showPanelReport: (pluginId, panelId, report) => {
+      const origin = reportOrigin;
+      if (origin?.scope) {
+        // A report of a nucleus switch reaches the window only as its spectrum; the rest is held back.
+        if (!origin.scope.admit(pluginId, panelId, report)) return;
+      } else {
+        const started = origin ? { tabId: origin.tabId, documentKey: origin.documentKey }
+          : { tabId: commandDocument().tabId, documentKey: commandDocument().key };
+        switches?.noteForeignReport(pluginId, panelId,
+          (report.source && origin?.reads?.get(reportSourceKey(report.source))) ?? started, report);
+      }
       controller?.showReport(pluginId, panelId, withDrawnGeometry(pluginId, panelId, report));
     },
     promptText: (plugin, request, signal, context) => prompts.promptText(plugin, request, signal, context?.documentKey),
@@ -879,6 +955,23 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     now
   });
   controller = new PluginPanelController(host, nowIso, options.defaultPanelSurface);
+  const panelController = controller;
+  switches = new NucleusSwitchController({
+    getDocument: () => options.getActiveDocument(),
+    getActiveTabId: () => options.getActiveDocumentTab?.().id,
+    getActiveDocumentKey: () => commandDocument().key,
+    ...(options.getDocumentForTab ? { getDocumentForTab: options.getDocumentForTab } : {}),
+    getCommand: (commandId) => {
+      const command = host.commands.get(commandId);
+      return command ? { pluginId: command.pluginId, enabled: command.enabled === true } : undefined;
+    },
+    getPanel: (pluginId, panelId) => {
+      const open = panelController.getOpenPanel();
+      if (open?.pluginId === pluginId && open.panelId === panelId) return open;
+      return panelController.getDetachedPanels().find((panel) => panel.pluginId === pluginId && panel.panelId === panelId);
+    },
+    invoke: (commandId, scope, selectionWarnings) => runtime.invokeCommand(commandId, { selectionWarnings, scope })
+  });
 
   const toolsetsByPluginId = new Map<string, DesktopToolsetDefinition[]>();
   const pluginIdByToolsetId = new Map<string, string>();
@@ -943,6 +1036,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     },
     host,
     panels: controller,
+    nucleusSwitch: switches,
     prompts,
     images,
     recognition,
@@ -1083,8 +1177,10 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       notify();
     },
     invokeCommand(commandId, invokeOptions = {}) {
-      const { input, signal } = invokeOptions;
+      const { input, signal, scope } = invokeOptions;
       const pluginId = host.commands.get(commandId)?.pluginId;
+      // Any other command of the nucleus menu's plugin ends a running switch, as it always ended the old run.
+      if (!scope && pluginId) switches?.noteForeignInvocation(pluginId);
       const owner = pluginId && host.getPlugin(pluginId);
       const overlayId = owner ? owner.manifest.contributes.canvasOverlays?.find(overlay => overlay.commandId === commandId)?.id : undefined;
       const cancel = () => {
@@ -1094,7 +1190,13 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         canvasOverlayStatuses.set(overlayId, signal?.reason instanceof Error ? signal.reason.message : "Request stopped.");
         notifyCanvasOverlayStatus();
       };
-      armedSelectionWarnings = invokeOptions.selectionWarnings;
+      let collector = invokeOptions.selectionWarnings;
+      if (scope) {
+        collector ??= [];
+        scopedSelections.set(collector, scope);
+        armedScope = scope;
+      }
+      armedSelectionWarnings = collector;
       try {
         signal?.throwIfAborted();
         signal?.addEventListener("abort", cancel, { once: true });
@@ -1110,6 +1212,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       } finally {
         // Unclaimed when the command is not a plugin's or failed before its context was built.
         armedSelectionWarnings = undefined;
+        armedScope = undefined;
+        capturedScope = undefined;
       }
     },
     invokeAppHandoffMenuCommand(invocation, selectionWarnings, feedback) {

@@ -1,8 +1,16 @@
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { PluginManifest, PluginPanelReport, RecognitionProposalReview } from "@chemdraft/plugin-api";
+import { endTransformEntriesBeforeWindowOpens } from "../transformEntryHold";
 import { isDesktopRuntime } from "../window-manager";
 import { listenTauriEvent } from "../window-manager/tauriEvents";
 import type { PluginPanelActionRequest } from "./pluginPanelActionTypes";
+import {
+  NUCLEUS_SWITCH_CONTROL_ID,
+  NUCLEUS_SWITCH_SECTION_ID,
+  parseNucleusSwitchView,
+  type NucleusSwitchView,
+  type SwitchNucleus
+} from "./nucleusSwitchView";
 import type { SpectrumSaveFormat, SaveTextFileResult } from "./spectrumExport";
 import type { PluginDiagnostic } from "./types";
 
@@ -65,6 +73,17 @@ export interface PluginPanelReportPayload extends PluginPanelIdentity {
   /** The command "Run again" re-invokes (report.rerunCommandId ?? the panel's default command).
    *  Display-only in the window: the main window re-resolves it before dispatching. */
   commandId?: string;
+  /**
+   * The nucleus menu of the window, with the report: the nuclei to choose from, the one shown, and
+   * whether a switch runs or failed. Absent for any other panel and from an older document window.
+   */
+  nucleusSwitch?: NucleusSwitchView;
+  /**
+   * The revision at which this report's content first appeared. A new `revision` that carries the
+   * same report with only the menu's state changed keeps this value, so the window does not scroll
+   * back to the top for it.
+   */
+  reportRevision?: number;
 }
 
 /** A revision tombstone also invalidates late reports already in transit to a hidden webview. */
@@ -286,6 +305,9 @@ export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Pr
     return;
   }
 
+  // A number box open in the page ends first, and the floating windows it hid are back: a panel
+  // opened under that suspension would be held back with them and stay invisible.
+  await endTransformEntriesBeforeWindowOpens();
   const { invoke } = await import("@tauri-apps/api/core");
   // Rust uses `request.panelId` in both the native window label and its query string. Pass a
   // reversible, label-safe composite id so two plugins may legally contribute the same panel id
@@ -579,17 +601,51 @@ export function listenForAnalysisWindowActions(
   });
 }
 
+/** The payload with its menu fields checked: a malformed menu is dropped, the report is still shown. */
+function withCheckedMenuFields(payload: PluginPanelReportPayload): PluginPanelReportPayload {
+  const { nucleusSwitch, reportRevision, ...rest } = payload as PluginPanelReportPayload & { nucleusSwitch?: unknown; reportRevision?: unknown };
+  const view = parseNucleusSwitchView(nucleusSwitch);
+  return {
+    ...rest,
+    ...(view ? { nucleusSwitch: view } : {}),
+    ...(typeof reportRevision === "number" ? { reportRevision } : {})
+  };
+}
+
 export function listenForPluginPanelReports(
   handler: (payload: PluginPanelReportPayload) => void
 ): PanelBridgeListener {
+  const deliver = (payload: PluginPanelReportPayload) => handler(withCheckedMenuFields(payload));
   const domListener = (event: Event) => {
     const payload = (event as CustomEvent<unknown>).detail;
     if (isPanelReportPayload(payload)) {
-      handler(payload);
+      deliver(payload);
     }
   };
   window.addEventListener(PLUGIN_PANEL_REPORT_EVENT, domListener);
-  return attachTauriListener(PLUGIN_PANEL_REPORT_EVENT, domListener, isPanelReportPayload, handler);
+  return attachTauriListener(PLUGIN_PANEL_REPORT_EVENT, domListener, isPanelReportPayload, deliver);
+}
+
+/**
+ * Ask the document window to predict another nucleus for the panel's molecule. The message names the
+ * panel, the nucleus and the report the choice was made on (`reportRevision`), so that the document
+ * window can refuse a choice made on a report it has replaced. It resolves the plugin's command itself,
+ * so a message can never carry a command id. It travels the authenticated panel-action channel, whose answer says
+ * whether the switch started.
+ */
+export function requestPluginPanelNucleusSwitch(
+  panelId: string,
+  nucleus: SwitchNucleus,
+  timeoutMs?: number,
+  reportRevision?: number
+): Promise<PluginPanelActionResult> {
+  return requestPluginPanelAction(
+    {
+      panelId, sectionId: NUCLEUS_SWITCH_SECTION_ID, control: "select", controlId: NUCLEUS_SWITCH_CONTROL_ID, selected: nucleus,
+      ...(reportRevision === undefined ? {} : { reportRevision })
+    },
+    timeoutMs
+  );
 }
 
 export async function requestPluginPanelReport(identity: PluginPanelIdentity): Promise<void> {
@@ -642,8 +698,11 @@ export function listenForPluginPanelStaleness(
   return attachTauriListener(PLUGIN_PANEL_STALENESS_EVENT, domListener, isStalenessPayload, handler);
 }
 
+/** A "Run again" message: the panel, and from the NMR window the number of the report that was clicked. */
+export type PluginPanelRerunRequest = PluginPanelIdentity & { reportRevision?: number };
+
 /** Window → main: run this panel's "Run again" command in the main window (where plugins live). */
-export async function requestPluginPanelRerun(identity: PluginPanelIdentity): Promise<void> {
+export async function requestPluginPanelRerun(identity: PluginPanelRerunRequest): Promise<void> {
   window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_RERUN_EVENT, { detail: identity }));
   if (!isDesktopRuntime()) {
     return;
@@ -652,7 +711,7 @@ export async function requestPluginPanelRerun(identity: PluginPanelIdentity): Pr
   await emitPanelEvent(PLUGIN_PANEL_RERUN_EVENT, identity);
 }
 
-export function listenForPluginPanelReruns(handler: (identity: PluginPanelIdentity) => void): () => void {
+export function listenForPluginPanelReruns(handler: (identity: PluginPanelRerunRequest) => void): () => void {
   return listenForPanelIdentityEvent(PLUGIN_PANEL_RERUN_EVENT, handler);
 }
 
@@ -836,7 +895,8 @@ function isPluginPanelActionRequest(payload: unknown): payload is PluginPanelAct
     (candidate.control === "prompt" || candidate.control === "select" || candidate.control === "button") &&
     (candidate.controlId === undefined || typeof candidate.controlId === "string") &&
     (candidate.text === undefined || typeof candidate.text === "string") &&
-    (candidate.selected === undefined || typeof candidate.selected === "string")
+    (candidate.selected === undefined || typeof candidate.selected === "string") &&
+    (candidate.reportRevision === undefined || typeof candidate.reportRevision === "number")
   );
 }
 

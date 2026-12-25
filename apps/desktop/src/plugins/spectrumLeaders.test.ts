@@ -95,10 +95,10 @@ const CROWDED_PEAKS: { ppm: number; atomIndices: number[] }[] = [
   { ppm: 128.3, atomIndices: [12, 14, 18, 20, 24, 26, 30, 32] },
   { ppm: 128.15, atomIndices: [13, 19, 25, 31] }
 ];
-// STRUCT_W and STRUCT_H in LinkedFigureView.tsx.
+// The figure size these work-limit measurements were made at.
 const STRUCT_W = 340, STRUCT_H = 260;
 
-/** Router input built as layoutStructure in LinkedFigureView.tsx builds it. `copies` places
+/** Router input for a figure fitted to that size, text included. `copies` places
  * further copies of the figure side by side, for a larger crowded drawing. */
 function crowdedFigure(copies = 1) {
   const n = CROWDED_ATOMS.length;
@@ -284,6 +284,68 @@ describe("spectrum structure leaders", () => {
       for (const other of segments) {
         if (other.index !== segment.index) expect(intersects(segment.a, segment.b, other.a, other.b),
           `leaders ${segment.index} and ${other.index} cross`).toBe(false);
+      }
+    }
+  });
+
+  // The panel's own layout: text of 12 px, a skeleton that suits it, labels within the width.
+  it.each([
+    { name: "toluene", smiles: "Cc1ccccc1" },
+    { name: "naphthalene", smiles: "c1ccc2ccccc2c1" },
+    { name: "aspirin", smiles: "CC(=O)Oc1ccccc1C(=O)O" },
+    { name: "estradiol", smiles: "CC12CCC3C(C1CCC2O)CCC4=C3C=CC(=C4)O" },
+    { name: "octadecane", smiles: "CCCCCCCCCCCCCCCCCC" }
+  ].flatMap(molecule => [234, 300, 420, 700, 1300].map(width => ({ ...molecule, width }))))(
+    "keeps $name labels at 12 px within $width px, each joined to its atom", ({ smiles, width }) => {
+      const depiction = depictSmiles2D(smiles);
+      const atoms = depiction.atoms.map((atom, index) => ({
+        ...atom, index, annotation: atom.element === "C" ? `${120 + index}.00` : undefined
+      }));
+      const bonds = depiction.bonds.map(bond => ({ ...bond, order: bond.order === "double" ? 2 : 1 }));
+      const placement = layoutAtomAnnotationLabels({ atoms, bonds, width, fixedFontSize: 12 });
+      expect([placement.labelFontSize, placement.atomFontSize]).toEqual([12, 12]);
+      const byIndex = new Map(placement.atoms.map(atom => [atom.index, atom]));
+      const bondLines = bonds.flatMap(bond => annotationBondLines(byIndex.get(bond.from)!, byIndex.get(bond.to)!, bond.order, placement.fitScale));
+      const input = { ...placement, bonds, bondLines };
+      const leaders = routeAtomAnnotationLeaders(input);
+      expectCompleteRouting(input, leaders);
+      const rings = ringsOf(placement.atoms, bonds);
+      for (const { index, label, points } of leaders) {
+        expect(label.width).toBeCloseTo(estimateAnnotationTextWidth(`${120 + index}.00`, 12));
+        expect(label.x).toBeGreaterThanOrEqual(8 - 1e-6);
+        expect(label.x + label.width).toBeLessThanOrEqual(width - 8 + 1e-6);
+        for (const point of points) {
+          expect(point.x).toBeGreaterThanOrEqual(0);
+          expect(point.x).toBeLessThanOrEqual(width);
+        }
+        for (const ring of rings) for (const corner of boxCorners(label)) expect(insideRing(corner, ring)).toBe(false);
+        for (const line of bondLines) {
+          expect(boxCorners(label).some((p, i, corners) => intersects({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 }, p, corners[(i + 1) % 4])),
+            `label ${index} touches a bond`).toBe(false);
+        }
+        for (const atom of placement.atoms) {
+          expect(boxesOverlap(label, { x: atom.x - 2, y: atom.y - 2, width: 4, height: 4 })).toBe(false);
+        }
+      }
+    }
+  );
+
+  it("keeps the labels of a hopelessly crowded figure within its width when the work limit ends their search", { timeout: 20_000 }, () => {
+    const atoms = CROWDED_ATOMS.map(([x, y, element], index) => ({
+      index, x, y, element, annotation: CROWDED_PEAKS.find(peak => peak.atomIndices.includes(index))?.ppm.toFixed(2)
+    }));
+    const bonds = CROWDED_BONDS.map(([from, to, order]) => ({ from, to, order }));
+    for (const width of [300, 700]) {
+      const placement = layoutAtomAnnotationLabels({ atoms, bonds, width, fixedFontSize: 12 });
+      const byIndex = new Map(placement.atoms.map(atom => [atom.index, atom]));
+      const bondLines = bonds.flatMap(bond => annotationBondLines(byIndex.get(bond.from)!, byIndex.get(bond.to)!, bond.order, placement.fitScale));
+      const input = { ...placement, bonds, bondLines };
+      const measured = routeAtomAnnotationLeadersMeasured(input, { perLabel: 3_000, total: 40_000, reservePerLabel: 500 });
+      expect(measured.limited.some(Boolean)).toBe(true);
+      expectCompleteRouting(input, measured.leaders);
+      for (const { label } of measured.leaders) {
+        expect(label.x).toBeGreaterThanOrEqual(8 - 1e-6);
+        expect(label.x + label.width).toBeLessThanOrEqual(width - 8 + 1e-6);
       }
     }
   });
@@ -474,6 +536,33 @@ describe("spectrum structure leaders", () => {
       // The enclosed atom's straight leader is what an unlimited search ends with too.
       expect(shared.leaders).toEqual(unlimited.leaders);
       expect(shared.leaders[0].crossesBonds).toBe(true);
+    });
+  });
+
+  describe("long lists", () => {
+    it("routes one label beside 8,001 atoms and 8,000 bonds without passing the engine's argument limit", () => {
+      const atoms = Array.from({ length: 8001 }, (_, index) => ({ index, x: 100 + index % 2 * 12, y: index * 10, element: "C" }));
+      const bonds = atoms.slice(1).map((atom, index) => ({ from: index, to: atom.index }));
+      const bondLines = bonds.flatMap(({ from, to }) => annotationBondLines(atoms[from], atoms[to], 1, 1));
+      const input: RouterInput = {
+        atoms, bonds, bondLines, fitScale: 1, atomFontSize: 12, range: { left: 8, right: 392 },
+        labels: [{ index: 4000, x: 200, y: 40000 - 8, width: 40, height: 15 }]
+      };
+      const [leader] = routeAtomAnnotationLeadersMeasured(input).leaders;
+      expect(leader.index).toBe(4000);
+      visible(leader.points);
+    });
+  });
+
+  describe("without a range", () => {
+    it("sizes a letter beside a small skeleton as it always was", () => {
+      const input: RouterInput = {
+        atoms: [{ index: 0, x: 0, y: 0, element: "C" }, { index: 1, x: 20, y: 6, element: "O" }],
+        bonds: [{ from: 0, to: 1 }], bondLines: [{ x1: 0, y1: 0, x2: 20, y2: 6 }],
+        labels: [{ index: 0, x: 40, y: -4, width: 20, height: 8 }], fitScale: 0.2, atomFontSize: 12
+      };
+      const [leader] = route(input);
+      expect(leader.points[leader.points.length - 1]).toEqual({ x: 40, y: 0 });
     });
   });
 });

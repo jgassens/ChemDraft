@@ -374,6 +374,10 @@ that expands into a prompt box with a status line, permission `ui.canvas` — is
 in-viewport plugin surface. It is draggable, remembers its place, hides during canvas gestures and in
 exports, and takes focus only when clicked. Dialogs, palettes and panels still float as native windows.
 
+**Number boxes exception (owner rule, 2026-12-23).** The rotate and stretch number boxes stay in the
+page, with their typing in it (a second native window lost keys and pastes). While one is open and a
+floating window covers it, the floating windows hide, and they come back when the box closes.
+
 ## 13. Security, errors, and performance
 
 - **Security.** Plugins get no file, network, native, model, clipboard, or remote-recognition access

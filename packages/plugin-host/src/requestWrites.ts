@@ -176,11 +176,11 @@ const sameEntry = (left: Entry | undefined, right: Entry | undefined) =>
 const objectTarget = (op: Exclude<DocumentPatch, { op: "batch" }>): string[] =>
   "objectId" in op ? [op.objectId] : op.op === "setObjectOrder" ? op.objectIds : [];
 
-/** The verifier may refresh storage and record a label's bond side. The authored native graph,
+/** The verifier may refresh storage and record a label's bond side and ends. The authored native graph,
  * including coordinates that encode E/Z and the charge/radical contributions of marks, is fixed.
  * The desktop verifier compares the chemical reading of side-dependent labels with RDKit. */
 function assertVerifiedGraph(authored: MoleculeObject, verified: MoleculeObject): void {
-  const atomFields = ({ labelBondSide: _side, ...atom }: MoleculeObject["atoms"][number]) => atom;
+  const atomFields = ({ labelBondSide: _side, labelEnds: _ends, ...atom }: MoleculeObject["atoms"][number]) => atom;
   const sameAtoms = authored.atoms === verified.atoms || (authored.atoms.length === verified.atoms.length &&
     authored.atoms.every((atom, index) => atom === verified.atoms[index] ||
       sameDocumentValue(atomFields(atom), atomFields(verified.atoms[index]!))));

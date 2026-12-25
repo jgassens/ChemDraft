@@ -6,13 +6,18 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LinkedFigureView } from "./LinkedFigureView";
-import { spectrumToPdf, standaloneSpectrumSvg } from "./spectrumExport";
+import { copySpectrumToClipboard, spectrumToPdf } from "./spectrumExport";
 import {
   MAX_SPECTRUM_SVG_BYTES,
   MAX_SPECTRUM_SVG_DEPTH,
   MAX_SPECTRUM_SVG_NODES,
-  sanitizeSpectrumSvg
+  sanitizeSpectrumSvg,
+  STANDALONE_NMR_SPECTRUM_STYLE
 } from "./spectrumSvgSanitizer";
+
+vi.mock("./spectrumExport", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./spectrumExport")>(), copySpectrumToClipboard: vi.fn(async () => "none")
+}));
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg">${body}</svg>`;
@@ -37,14 +42,18 @@ describe("spectrum SVG sanitizer", () => {
     const root = createRoot(container);
     try {
       act(() => root.render(createElement(LinkedFigureView, { spectrum })));
-      const figure = container.querySelector<SVGSVGElement>(".lf-spectrum")!;
-      const primary = standaloneSpectrumSvg(figure, "increment", "HOSE");
+      // The copied figure is a drawing of its own, not the one on the screen.
+      const copied = (): string => {
+        act(() => [...container.querySelectorAll("button")].find((button) => button.textContent === "Copy")!.click());
+        return vi.mocked(copySpectrumToClipboard).mock.calls.at(-1)![0];
+      };
+      const primary = copied();
       expect(new DOMParser().parseFromString(primary, "image/svg+xml").querySelector("parsererror")?.textContent).toBeUndefined();
       expect(sanitizeSpectrumSvg(primary)).toBe(primary);
       const comparison = [...container.querySelectorAll("select")].find((select) => [...select.options].some((option) => option.value === "both"))!;
       act(() => { comparison.value = "both"; comparison.dispatchEvent(new Event("change", { bubbles: true })); });
       act(() => container.querySelector("[data-peak-id]")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
-      const both = standaloneSpectrumSvg(figure, "increment", "HOSE");
+      const both = copied();
       expect(both).toContain("is-alternative");
       expect(both).toContain('class="lf-curve is-active"');
       expect(both).toContain("lf-label-leader");
@@ -176,7 +185,8 @@ describe("shared SVG-to-PDF boundary", () => {
     const root = createRoot(container);
     try {
       act(() => root.render(createElement(LinkedFigureView, { spectrum })));
-      const markup = standaloneSpectrumSvg(container.querySelector<SVGSVGElement>(".lf-spectrum")!);
+      act(() => [...container.querySelectorAll("button")].find((button) => button.textContent === "Copy")!.click());
+      const markup = vi.mocked(copySpectrumToClipboard).mock.calls.at(-1)![0];
       const pdf = new TextDecoder("latin1").decode(await spectrumToPdf(markup));
       expect(pdf.startsWith("%PDF-")).toBe(true);
       expect(pdf).not.toContain("/URI");
@@ -187,5 +197,43 @@ describe("shared SVG-to-PDF boundary", () => {
       if (originalBBox) Object.defineProperty(SVGElement.prototype, "getBBox", originalBBox);
       else Reflect.deleteProperty(SVGElement.prototype, "getBBox");
     }
+  });
+
+  describe("the bold of a shift number", () => {
+    // A comparison value ends in "ₕ", which a PDF draws with an embedded font; its bold comes from the attribute.
+    const label = (number: string) => svg(`<style>${STANDALONE_NMR_SPECTRUM_STYLE}</style><text class="lf-peak-label nmr-strip-label" transform="translate(40 60) rotate(-90)" x="0" y="4" style="font-size:11px" text-anchor="start">${number}<tspan class="nmr-strip-rest"> x</tspan></text>`);
+    const bold = '<tspan class="nmr-strip-number" font-weight="700">3.82ₕ</tspan>';
+    const classOnly = '<tspan class="nmr-strip-number">3.82ₕ</tspan>';
+
+    it("passes exactly 700 on a tspan and nothing wider", () => {
+      expect(sanitizeSpectrumSvg(label(bold))).toBe(label(bold));
+      for (const value of ["bold", "600", "800", "400", "700 ", ""]) {
+        expect(() => sanitizeSpectrumSvg(label(`<tspan class="nmr-strip-number" font-weight="${value}">3.82</tspan>`)), value).toThrow("Invalid spectrum SVG");
+      }
+      expect(() => sanitizeSpectrumSvg(svg('<text font-weight="700" x="0" y="0">3</text>'))).toThrow("Invalid spectrum SVG");
+      expect(() => sanitizeSpectrumSvg(svg('<g font-weight="700"/>'))).toThrow("Invalid spectrum SVG");
+    });
+
+    it("stays bold in the PDF, which the class alone does not do", async () => {
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+      const originalBBox = Object.getOwnPropertyDescriptor(SVGElement.prototype, "getBBox");
+      Object.defineProperty(SVGElement.prototype, "getBBox", { configurable: true, value: () => ({ x: 0, y: 0, width: 80, height: 16 }) });
+      try {
+        // The faces a PDF embeds, told apart by their bounding boxes: the regular face and the bold face differ in them.
+        const embeddedFaces = async (number: string) => {
+          const markup = label(number).replace("<svg ", '<svg viewBox="0 0 100 100" width="100" height="100" ');
+          const pdf = new TextDecoder("latin1").decode(await spectrumToPdf(markup));
+          return new Set([...pdf.matchAll(/\/FontName \/ChemDraftNotoSans\s+\/FontFile2 \d+ 0 R\s+\/FontBBox (\[[^\]]*\])/g)].map((match) => match[1]!));
+        };
+        const regular = await embeddedFaces(classOnly);
+        const withAttribute = await embeddedFaces(bold);
+        expect(regular.size).toBe(1);
+        expect(withAttribute.size).toBe(2);
+        expect(withAttribute).toContain([...regular][0]);
+      } finally {
+        if (originalBBox) Object.defineProperty(SVGElement.prototype, "getBBox", originalBBox);
+        else Reflect.deleteProperty(SVGElement.prototype, "getBBox");
+      }
+    });
   });
 });

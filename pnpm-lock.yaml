@@ -452,6 +452,9 @@ importers:
       '@chemdraft/analysis-core':
         specifier: workspace:*
         version: link:../analysis-core
+      '@chemdraft/chem-core':
+        specifier: workspace:*
+        version: link:../chem-core
       '@chemdraft/chemistry-adapter':
         specifier: workspace:*
         version: link:../chemistry-adapter

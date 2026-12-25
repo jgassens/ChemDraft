@@ -40,7 +40,8 @@ export function createAtomLabelDraftRollback(molecule: MoleculeObject): AtomLabe
  * (`restoreAtomLabelFields`).
  */
 const atomLabelFields = new Set<string>([
-  "element", "isotope", "labelVisible", "labelLiteral", "labelAsGroup", "labelBondSide", "warningSuppressed", "hydrogenCount"
+  "element", "isotope", "labelVisible", "labelLiteral", "labelAsGroup", "labelBondSide", "labelEnds", "warningSuppressed",
+  "hydrogenCount"
 ]);
 /** Every field a draft may write on its atom: the label fields and the formal charge. */
 const atomLabelDraftFields = new Set<string>([...atomLabelFields, "formalCharge"]);
@@ -59,6 +60,7 @@ function sameAtomLabelFields(atom: MoleculeAtom | undefined, preview: MoleculeAt
       return atom.labelBondSide === preview.labelBondSide ||
         (!!atom.labelBondSide && !!preview.labelBondSide && sameOwnFields(atom.labelBondSide, preview.labelBondSide));
     }
+    if (key === "labelEnds") return JSON.stringify(atom.labelEnds) === JSON.stringify(preview.labelEnds);
     return Object.is(atom[key as keyof MoleculeAtom], preview[key as keyof MoleculeAtom]);
   });
 }
@@ -223,7 +225,7 @@ function restoreAtomLabelFields(
 ): MoleculeAtom {
   const restored = { ...atom };
   const fields = [
-    "element", "isotope", "labelVisible", "labelLiteral", "labelAsGroup", "labelBondSide", "warningSuppressed",
+    "element", "isotope", "labelVisible", "labelLiteral", "labelAsGroup", "labelBondSide", "labelEnds", "warningSuppressed",
     "hydrogenCount"
   ] as const;
   for (const key of fields) {

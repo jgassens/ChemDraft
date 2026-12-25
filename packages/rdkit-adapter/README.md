@@ -10,8 +10,76 @@ package, as required by AGENTS.md §6 Package boundaries.
 Unknown/query bond orders are outside the analysis contract: the engine's JSON evidence is checked
 before composition or descriptor calculation. Every requested method returns `unsupported` with
 `structure.unknown_bond_order` and no result payload, including formula, average/exact mass and
-identifiers. The legacy adapter and CLI/MCP analysis share this behavior; identifier export also
-declines. Known bonds, including aromatic and coordination bonds, keep their existing behavior.
+identifiers. CLI/MCP analysis shares this behavior, `createRdkitAdapter().analyzeStructure` rejects such a run
+as not checked (below), and identifier export also declines. Known bonds, including aromatic bonds and dative
+bonds to a transition metal, keep their existing behavior.
+
+## Dative bonds
+
+RDKit counts a dative bond in its acceptor's valence, which costs some acceptors a hydrogen (H3N to BH3
+reads BH5N) or makes the structure unreadable (ether to BF3). For the common case, analysis leaves the bond out
+of what the engine reads and says so ([`src/dativeBonds.ts`](src/dativeBonds.ts)). That is a narrow case. Every
+other input is read exactly as written, as if the module did not exist: the same text goes to the engine, nothing
+is left out, and no extra decline is added. The results, warnings and codes equal those of a run with the module
+switched off, and the module asks the engine for nothing beyond what deciding this takes.
+
+**The rule.** A dative bond is left out only when all five hold.
+1. *Format.* The input is a SMILES whose structure, the text before the first space, has an arrow (`->` or `<-`), or
+   a V3000 molfile whose ordinary reading shows a miscounted dative bond or fails. A V2000 molfile is read as
+   written, and so is a bond written only in a CXSMILES extension (`|C:...|`) when the structure itself has no
+   arrow. When it has one, the bonds of the extension count too (`N->B.NB |C:2.1|` leaves out both). An arrow in a
+   name or a label counts for nothing.
+2. *Acceptor.* The acceptor is a nonmetal, or Be, Al, Ga, In or Sn, tin only when its ordinary bond orders and
+   charge add up to four (tin(IV)). Every other metal keeps its bond, and so does tin that is not tin(IV).
+3. *Donor.* The donor is any real atom, a metal too, but not a placeholder. In a molfile it is also not a bond that
+   joins a metal to a thiol or a selenol (a sulfur or selenium with one ordinary bond and no stated hydrogen) or to
+   a pyrrole-type nitrogen, whichever way the arrow points. The drawing takes a hydrogen off such an atom, which the
+   engine does not. The condition is wider than the drawing's own rule: a charged atom counts here too, although the
+   drawing takes no hydrogen off it.
+4. *No unpaired electron is marked anywhere in the input* (a radical in a molfile, or in a CXSMILES extension).
+5. *A SMILES is a valid structure without its arrows.* One the engine cannot read as written is read again with each
+   arrow counting for nothing (`~`). If that fails too (`n->B`, `C[nH]1cccc1.N->B`, `[NH3]->[H]`), it is no valid structure.
+
+A dative bond to a metal that the second condition does not name stays in what the engine reads, and a miscounted one
+beside it is still left out: `N->B.N->[Pt](Cl)Cl` is BCl2H9N2Pt, 313.88. What hands the whole input back is a
+miscounted bond that fails the third condition, a bond to tin that is not tin(IV), a marked unpaired electron, or a
+SMILES that fails the fifth condition.
+
+**What is handed back.** Inputs outside the rule are read as written, so what the engine counts is the engine's own
+number, right or wrong: a thiol, a selenol or a pyrrole nitrogen to a metal, a molfile in V2000, a coordinate bond
+written only in a CXSMILES extension of a structure without an arrow, a marked radical, tin(II), PbCl2, BiCl3, and the like. Only a drawing can say
+whether that number is the drawn one, so only the app compares it: Validate and the Molecular Inspector refuse a
+formula that is not the drawing's, and name both (see `dativeFormulaDisagreement` in the desktop app). A caller
+that passes a molfile without a drawing, a plugin for example, gets the engine's own number for such an input and
+nothing compares it with anything.
+
+**How the rule is decided.** Every input is read the ordinary way first, and an ordinary structure costs that one
+read. Only when the text has an arrow, or a molfile shows such a bond or fails, a reading with no valence check says
+which dative bonds the input holds and what each atom has. The fifth condition is tested before that, and an aromatic
+bond at an acceptor is declined before any writer is called, because writing out such a structure can be fatal to the
+engine. `[nH]1(=O)CCCC1.N->B`, `[nH]1([Zn])cccc1.N->B` and `[nH]1([Fe])cccc1.N->B` are known to pass and still stop
+the engine, which restarts while the analysis reports an engine failure. Only an acceptor that states no hydrogens
+needs the count that follows from its other bonds, and only then is a molfile written to take it. The engine is then
+given the structure as its own JSON without the bond, every atom's hydrogens stated: the count of a SMILES bracket or
+a molfile valence stands, any other follows from the atom's other bonds.
+
+Inside the rule, every method declines with `structure.dative_bond_unsupported` and one sentence of reason when the
+engine's reading of it has other atoms, when the structure holds an atom query, or when an acceptor has an
+aromatic bond.
+
+`createRdkitAdapter().analyzeStructure` rejects such a run, or one declined for an unknown bond order, with
+`RdkitAnalysisIncompleteError`, as it does a size refusal: the structure was not checked, so it is neither valid nor invalid.
+The source interpretation carries a `dative-bonds-left-out` step naming each bond, the run carries one
+`structure.dative_bond_left_out` warning, and only methods whose contract declares
+`dependsOnConnections: false` (formula, masses, isotope envelope, plain ion m/z, atom counts) give a value.
+Every other method, including any added later without the flag, returns `unsupported`. The number of unpaired
+electrons counts only the electrons found on atoms away from a left-out bond (`[CH2]N->B` has one). It is `null`, not zero,
+when none is found there, because the donated pair decides what the atoms at the bond have.
+
+The reaction command refuses a radical agent. For an agent with a left-out bond, `isRadicalWithLeftOutBond` decides
+from the engine's reading of the text as written, the dative bonds left in: any unpaired electron makes it a radical
+(`[NH2]->B`). Only where the engine cannot read that text (`CCO(CC)->B(F)(F)F`) does the count above decide, and
+when it is `null`, whether a nonmetal donor has an odd number of unpaired electrons without the bond.
 
 ## Entry points
 

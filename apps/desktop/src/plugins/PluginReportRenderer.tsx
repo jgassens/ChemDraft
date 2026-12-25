@@ -1,10 +1,19 @@
 import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
 
 import { LinkedFigureView } from "./LinkedFigureView";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
+import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
+import { controlBox, useNmrReportBoxes } from "./NmrFigureReport";
+import type { NucleusSwitchProps } from "./nmr/useNucleusChoice";
+import type { HydrogenCounts } from "./nmrDocumentHydrogens";
+import { usesNmrLook } from "./nmrLook";
+import { planNmrReport } from "./nmrReportPlan";
+import type { SpectrumComparisonMode } from "./spectrumExport";
+
+export { bulletCount, findOmittedStructureNote } from "./nmrReportPlan";
 
 export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelActionResult } from "./pluginPanelActionTypes";
 
@@ -13,30 +22,80 @@ export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelAct
  * they describe results as data, and this is the single renderer for all of them. SVG sections are
  * drawn through an `<img>` data URL so any embedded script is inert (an `<img>` never executes
  * script), matching the security contract documented on the panel-report schema.
+ *
+ * `pluginId` names the plugin the report came from. It decides whether the report is drawn in the NMR
+ * Prediction window's look (`usesNmrLook`, `useNmrReportBoxes`), with the plugin's outdated wording
+ * corrected (see `pluginReportWording.ts`): only the NMR prediction plugin's own figure reports are. Every
+ * other report, a figure report of another plugin included, is drawn section by section, as it always was.
  */
-export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction }: {
+export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusSwitch, figureHydrogens }: {
   report: PluginPanelReport;
   copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
+  pluginId?: string;
+  /** A change of this value closes every opened section, as when a window is closed and opened again. */
+  closeAllKey?: unknown;
+  /** The nucleus menu, which the NMR look puts in the top row of its figure (a report of one spectrum). */
+  nucleusSwitch?: NucleusSwitchProps;
+  /** The hydrogens on O, N, S and P atoms of its figure, where the document's own molecule says them (the NMR look). */
+  figureHydrogens?: HydrogenCounts;
 }) {
+  // Which closed sections of the NMR look the reader opened, keyed by heading. It lives here, not in a section,
+  // so a "Predicting..." report drawn in between, a rerun, zooming or Full size do not close them.
+  const [openHeadings, setOpenHeadings] = useState<ReadonlySet<string>>(() => new Set());
+  const [closeAllSeen, setCloseAllSeen] = useState(closeAllKey);
+  if (closeAllSeen !== closeAllKey) {
+    setCloseAllSeen(closeAllKey);
+    setOpenHeadings(new Set());
+  }
+  const toggleHeading = useCallback((key: string) => setOpenHeadings((current) => {
+    const next = new Set(current);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  }), []);
+  const nmrLook = usesNmrLook(pluginId, report);
+  // The shift-comparison choice the reader made on the one spectrum of a report of the NMR predictor. A new
+  // spectrum of the same panel (another nucleus) starts from it, where the new report has a comparison at all;
+  // the figure itself falls back to its default where it has none.
+  const [comparisonChoice, setComparisonChoice] = useState<SpectrumComparisonMode>("primary");
+  const rememberComparison = useCallback((mode: SpectrumComparisonMode) => setComparisonChoice(mode), []);
+  const soleFigure = report.sections.filter((section) => section.kind === "linkedFigure").length === 1;
+  // Planned once per report, so opening or closing a section does not plan (and search captions) again.
+  const nmrPlan = useMemo(() => (nmrLook ? planNmrReport(report.sections, pluginId) : undefined), [nmrLook, report.sections, pluginId]);
+  const nmrBoxes = useNmrReportBoxes({
+    plan: nmrPlan, openKeys: openHeadings, onToggle: toggleHeading, nucleusSwitch, hydrogens: figureHydrogens,
+    comparisonChoice: soleFigure ? comparisonChoice : undefined, onComparisonChange: rememberComparison,
+    renderSection: (section, hideTitle) => <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} hideTitle={hideTitle} />
+  });
+  if (nmrBoxes) return <div className="plugin-report nmr-window">{nmrBoxes}</div>;
+  // The same parent element as the NMR look's, and the same element type and key for a prompt or actions section in
+  // both, so such a section keeps its typed text, focus and pending state when a plugin's report goes from one layout
+  // to the other.
   return (
     <div className="plugin-report">
-      {report.sections.map((section, index) => (
-        <PluginReportSectionView
-          key={(section.kind === "prompt" || section.kind === "actions") ? `ctl:${section.id}` : `idx:${index}`}
-          section={section}
-          copyText={copyText}
-          onAction={onAction}
-        />
-      ))}
+      {report.sections.map((section, index) => {
+        const key = controlKey(section) ?? `idx:${index}`;
+        const view = <PluginReportSectionView key={key} section={section} copyText={copyText} onAction={onAction} />;
+        // The NMR look puts such a section in a box; the same element stands around it here, without a look of its own.
+        return pluginId === NMR_PREDICTOR_PLUGIN_ID && controlKey(section) !== undefined
+          ? controlBox(section, key, "nmr-control-plain", <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} />)
+          : view;
+      })}
     </div>
   );
 }
 
-export function PluginReportSectionView({ section, copyText = writeClipboardText, onAction }: {
+/** The React key of a prompt or actions section, which is its id, or undefined for any other section. */
+function controlKey(section: PluginPanelSection): string | undefined {
+  return section.kind === "prompt" || section.kind === "actions" ? `ctl:${section.id}` : undefined;
+}
+
+export function PluginReportSectionView({ section, copyText = writeClipboardText, onAction, hideTitle = false }: {
   section: PluginPanelSection;
   copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
+  /** The NMR window draws the heading itself (`NmrFigureReport`): the fold's, or the block's inside the fold. */
+  hideTitle?: boolean;
 }) {
   switch (section.kind) {
     case "prompt":
@@ -46,7 +105,7 @@ export function PluginReportSectionView({ section, copyText = writeClipboardText
     case "image":
       return (
         <section className="plugin-report-section plugin-report-image">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <img
             className="plugin-report-image-content"
             src={section.dataUri}
@@ -57,18 +116,18 @@ export function PluginReportSectionView({ section, copyText = writeClipboardText
         </section>
       );
     case "chemicalName":
-      return <ChemicalNameSection section={section} copyText={copyText} />;
+      return <ChemicalNameSection section={section} copyText={copyText} hideTitle={hideTitle} />;
     case "text":
       return (
         <section className="plugin-report-section plugin-report-text">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <p><PluginInlineMarkdown text={section.body} /></p>
         </section>
       );
     case "keyValue":
       return (
         <section className="plugin-report-section plugin-report-keyvalue">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <dl>
             {section.rows.map((row, index) => (
               <div key={index} className="plugin-report-kv-row">
@@ -82,7 +141,7 @@ export function PluginReportSectionView({ section, copyText = writeClipboardText
     case "table":
       return (
         <section className="plugin-report-section plugin-report-table">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <div className="plugin-report-table-scroll">
             <table>
               <thead>
@@ -108,7 +167,7 @@ export function PluginReportSectionView({ section, copyText = writeClipboardText
     case "svg":
       return (
         <section className="plugin-report-section plugin-report-svg">
-          {section.title ? <h4>{section.title}</h4> : null}
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
           <img
             className="plugin-report-svg-image"
             alt={section.title ?? section.caption ?? "Plugin visualization"}
@@ -120,8 +179,9 @@ export function PluginReportSectionView({ section, copyText = writeClipboardText
     case "linkedFigure":
       return (
         <section className="plugin-report-section plugin-report-figure">
-          {section.title ? <h4>{section.title}</h4> : null}
-          <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
+          {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
+          {/* Another plugin's picture has its note as it always was; the NMR predictor's figures are drawn elsewhere. */}
+          <LinkedFigureView spectrum={section.spectrum} structure={section.structure} oneLineNote />
           {section.caption ? <p className="plugin-report-caption">{section.caption}</p> : null}
         </section>
       );
@@ -312,9 +372,10 @@ export function ActionsSection({ section, onAction }: {
   </section>;
 }
 
-function ChemicalNameSection({ section, copyText }: {
+function ChemicalNameSection({ section, copyText, hideTitle = false }: {
   section: Extract<PluginPanelSection, { kind: "chemicalName" }>;
   copyText: (text: string) => Promise<boolean>;
+  hideTitle?: boolean;
 }) {
   const [error, setError] = useState<string>();
   const copy = async () => {
@@ -324,7 +385,7 @@ function ChemicalNameSection({ section, copyText }: {
     } catch { setError("The name could not be copied to the clipboard."); }
   };
   return <section className="plugin-report-section plugin-report-chemical-name">
-    <h4>{section.label}</h4>
+    {hideTitle ? null : <h4>{section.label}</h4>}
     <pre style={{ userSelect: "text", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{section.name}</pre>
     <button type="button" onClick={() => void copy()}>Copy</button>
     <p>{section.kindLabel}</p>

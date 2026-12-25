@@ -84,6 +84,8 @@ function atomEndpoint(object: DocumentObject | undefined, atomId: string | undef
 }
 
 function label({ molecule, atom }: AtomEndpoint): string {
+  // An in-chain group may be drawn turned or on two lines; a message names it as it is stored.
+  if (atom.labelEnds) return atom.element;
   return atomDisplayLabel(atom, molecule.bonds, nativeDrawingStyleFromObjectStyle(molecule.style), molecule.atoms) ?? atom.element;
 }
 

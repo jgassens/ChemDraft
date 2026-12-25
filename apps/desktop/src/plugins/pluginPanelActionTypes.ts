@@ -9,6 +9,8 @@ export type PluginPanelActionRequest = {
   controlId?: string;
   text?: string;
   selected?: string;
+  /** The nucleus menu's only: the number of the report the choice was made on (answerNucleusSwitchRequest). */
+  reportRevision?: number;
 };
 
 export type PluginPanelActionResult = { ok: true } | { ok: false; message: string };

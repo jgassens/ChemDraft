@@ -184,7 +184,8 @@ export interface CompositionResult extends AnalysisResultBase {
   components: CompositionComponent[];
   /** True when at least one atom carries an explicit isotope label that the formula reflects. */
   hasExplicitIsotopes: boolean;
-  radicalElectronCount: number;
+  /** Null when the count is not known, which is not the same as zero. */
+  radicalElectronCount: number | null;
 }
 
 /**
@@ -511,7 +512,7 @@ const CompositionResultSchema = z
     elements: z.array(ElementCountSchema).default([]),
     components: z.array(CompositionComponentSchema).default([]),
     hasExplicitIsotopes: z.boolean(),
-    radicalElectronCount: z.number().int().nonnegative()
+    radicalElectronCount: z.number().int().nonnegative().nullable()
   })
   .strict();
 
