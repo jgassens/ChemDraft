@@ -131,6 +131,8 @@ export class SpinAtomPull {
   private flattening?: object;
   /** This build has no 3D engine (`checkBuild`). */
   private noEngine = false;
+  private wasRefining = false;
+  private refineLookPending = false;
   /** Where the pointer rests over the overlay, and the page it is on. */
   private hover?: { pointer: SpinPullPointer; page: { width: number; height: number } };
   private revision = 0;
@@ -154,7 +156,18 @@ export class SpinAtomPull {
 
   /** Each render: the host's callbacks close over the window's latest functions. */
   connect(host: SpinAtomPullHost): void {
+    const refining = host.refining();
     this.host = host;
+    // A refinement can end under a resting pointer; its atom lights without another pointer event.
+    if (this.wasRefining && !refining && this.hover && !this.refineLookPending) {
+      this.refineLookPending = true;
+      // connect runs during the window's render; its listeners update React after that render.
+      queueMicrotask(() => {
+        this.refineLookPending = false;
+        if (this.hover && !this.host?.refining()) this.notify();
+      });
+    }
+    this.wasRefining = refining;
   }
 
   /** A press on the overlay, before the rotate area is tested. */

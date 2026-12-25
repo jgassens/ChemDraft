@@ -278,6 +278,18 @@ Smaller molecules, 10 iterations per request, in ms:
 
 The module's longest cyclosporin frame was 12.75 ms in the second run.
 
+### Adaptive chunks for the 3D Workshop
+
+`openAtomPull(...).optimize()` starts at 10 iterations and adapts each later `optimizeStep` within 1 to 50,
+toward a 14 ms engine chunk and one request per display frame. On 2026-12-25, the same Intel i7-10700K Mac
+and Node 24 module used above took 224 ms wall time to converge (S)-ibuprofen (33 atoms, 11 frames, 2.69 ms
+median), 168 ms for caffeine (24 atoms, 9 frames, 1.97 ms), 201 ms for testosterone (49 atoms, 9 frames,
+5.21 ms), 3,021 ms for cyclosporin A (199 atoms, 93 frames, 13.97 ms median / 15.83 ms p95), and 6,133 ms
+for a 300-atom peptide (181 frames, 14.00 ms median / 15.97 ms p95). Wall time includes a 16 ms pacer and
+message overhead. All five converged from unrefined RDKit embedded seeds. The complete protocol, machine
+conditions and engine-time totals are in [Pulling atoms in Spin 3D: measurement](atom-pull.md#optimization-for-the-3d-workshop).
+Windows, Linux and the app's webviews were not measured.
+
 ## The bench
 
 ```sh
