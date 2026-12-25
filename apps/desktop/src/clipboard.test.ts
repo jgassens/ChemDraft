@@ -14,6 +14,7 @@ import {
   writeWhileClipboardInUse,
   type ClipboardWriteResult
 } from "./clipboard";
+import { ownPictureCopyFor, rememberOwnPictureCopy } from "./ownPictureCopy";
 import { bytesToBase64 } from "./imageDrop/prepareDroppedImage";
 import { damagedDropFixture, testPng } from "./imageDrop/pngTestImages";
 
@@ -600,5 +601,49 @@ describe("writeWhileClipboardInUse", () => {
     expect(write).toHaveBeenCalledOnce();
     expect(await writeWhileClipboardInUse(write, () => false)).toBeUndefined();
     expect(write).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the browser's own picture copy", () => {
+  const written = testPng({ width: 6, height: 3 });
+  const pixels = { width: 6, height: 3, data: Uint8Array.of(1, 2, 3) };
+  const decode = async () => pixels;
+
+  beforeEach(() => {
+    native.desktop = false;
+    rememberOwnPictureCopy(written, { pixelsPerInch: 288 }, decode);
+  });
+
+  it("is forgotten when other items are written", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => undefined) } });
+    await writeClipboardText("CCO");
+    await expect(ownPictureCopyFor(written, decode)).resolves.toBeUndefined();
+  });
+
+  it("is forgotten when a copy event is written", async () => {
+    writeClipboardDataTransfer({ setData: vi.fn() } as unknown as DataTransfer, [{ type: "text/plain", text: "CCO" }]);
+    await expect(ownPictureCopyFor(written, decode)).resolves.toBeUndefined();
+  });
+
+  it("gets its density back on a browser read, and not on the desktop", async () => {
+    vi.stubGlobal("createImageBitmap", async () => ({ ...pixels, close() {} }));
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() { return { drawImage() {}, getImageData: () => pixels }; }
+    });
+    const read = async () => [{ types: ["image/png"],
+      getType: async () => new Blob([new Uint8Array(written)], { type: "image/png" }) }];
+    vi.stubGlobal("navigator", { clipboard: { read } });
+    vi.stubGlobal("FileReader", class {
+      onload?: () => void;
+      result = `data:image/png;base64,${bytesToBase64(written)}`;
+      readAsDataURL() { this.onload!(); }
+    });
+    const payload = await readClipboardPayload("macos", async () => {});
+    expect(payload.imageItems).toEqual([{ type: "image/png", bytesBase64: bytesToBase64(pngWithPhysicalDensity(written, 288)) }]);
+
+    native.desktop = true;
+    native.invoke.mockResolvedValue({ types: ["image/png"], textItems: [],
+      imageItems: [{ type: "image/png", bytesBase64: bytesToBase64(written) }] });
+    expect((await readClipboardPayload("macos")).imageItems![0]!.bytesBase64).toBe(bytesToBase64(written));
   });
 });

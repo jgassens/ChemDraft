@@ -83,6 +83,7 @@ import { loadStartWithFreshDocument } from "./startupSettings";
 import { scheduleMacos14Notice } from "./macos14Notice";
 import { scheduleLinuxUntestedNotice } from "./linuxUntestedNotice";
 import { nativePrompt, useNativePrompt } from "./nativePrompt";
+import { onOwnPictureCopy } from "./ownPictureCopy";
 import { collapseRepeatedFileExtension, DOCUMENT_SAVE_EXTENSIONS, type RepeatedExtensionSaveTarget } from "./repeatedSaveExtension";
 import { resolveNativeAppendedExtensionPath, resolveNativeSavePanelPath, resolveNativeSavePanelTarget, writeNativeSavePanelGrant } from "./nativeSavePanelPath";
 import { notifyNativeDocumentCompatibility } from "./nativeDocumentNotice";
@@ -2289,6 +2290,9 @@ export function MainWindow({
   }>({ changeInterpretation: () => undefined });
   const selectionClipboardPayloadRef = useRef<ReturnType<typeof createSelectionClipboardPayload>>(undefined);
   const selectionClipboardPasteStateRef = useRef<SelectionClipboardPasteState | undefined>(undefined);
+  // A picture ChemDraft copies (the plugin panel's spectrum) replaces the selection on the clipboard, so a paste
+  // that reads nothing must say so instead of pasting that older selection.
+  useEffect(() => onOwnPictureCopy(() => { selectionClipboardPayloadRef.current = undefined; }), []);
   // Each copy or cut takes the next number. The newest one whose write succeeded has the clipboard: an older one
   // that comes to its write later (it took longer to render) must not write. One that failed stops nobody.
   const clipboardCopyCountRef = useRef(0);
@@ -9067,7 +9071,9 @@ export function MainWindow({
         const page = before.pages[0]!;
         const picture = result.document.pages[0]!.objects.find(object => object.id === result.selectedObjectId)!;
         const { x, y, width, height } = picture;
-        const usual = anchor.imagePoint;
+        // A picture narrowed to fit sits between the margins, which need not be the middle of the view.
+        const usual = Math.abs(x + width / 2 - anchor.imagePoint.x) < 1e-6
+          ? anchor.imagePoint : { x: x + width / 2, y: anchor.imagePoint.y };
         const point = width > page.width || height > page.height ? usual : clearSelectionClipboardPastePoint(
           { objects: [picture], bounds: { x, y, width, height, centerX: usual.x, centerY: usual.y } }, page, usual,
           { view: anchor.view });
@@ -9789,6 +9795,8 @@ export function MainWindow({
               })).bytes
             : await rasterizeSvgInBrowser(svgResult.contents, 4, CSS_PX_PER_INCH, 8192);
           const didWrite = await writeClipboardImage(pngBytes);
+          // A refused paste must not fall back to a selection copied before this picture.
+          if (didWrite) selectionClipboardPayloadRef.current = undefined;
           setStatus(didWrite ? "Copied PNG to clipboard" : "Copy as PNG failed: clipboard unavailable");
         } catch (error) {
           setStatus(`Copy as PNG failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -16329,7 +16337,12 @@ export function MainWindow({
           case "saveBinaryFile":
           case "saveTextFile":
             void handleSpectrumWindowAction(action, {
-              writeClipboard: writeClipboardItems,
+              writeClipboard: async (items) => {
+                const result = await writeClipboardItems(items);
+                // As `onOwnPictureCopy` above, for a picture the desktop's plugin panel window copied.
+                if (result.ok) selectionClipboardPayloadRef.current = undefined;
+                return result;
+              },
               saveBinary: saveBinaryFileHere,
               saveText: saveTextFileHere,
               pdf: spectrumToPdf,

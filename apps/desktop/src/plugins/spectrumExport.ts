@@ -1,10 +1,12 @@
 import type { PluginLinkedFigurePeak, PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 
+import { readPngInfo } from "@chemdraft/chem-core";
 import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 import { pngWithPhysicalDensity, writeClipboardItems } from "../clipboard";
 import type { ClipboardWriteItem, ClipboardWriteResult } from "../clipboard";
 import { isDesktopRuntime } from "../window-manager";
 import { saveInExportDirectory } from "../exportDirectory";
+import { forgetOwnPictureCopy, rememberOwnPictureCopy } from "../ownPictureCopy";
 import { isUnlabeledPeak } from "./nmrLook";
 import { sanitizeSpectrumSvg, STANDALONE_NMR_SPECTRUM_STYLE, STANDALONE_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
 import {
@@ -453,8 +455,12 @@ export function copySpectrumToClipboard(
         contents["image/svg+xml"] = new Blob([svgMarkup], { type: "image/svg+xml" });
       }
       const item = new ClipboardItem(contents);
+      const stillNewest = forgetOwnPictureCopy();
       return clipboard.write([item]).then(
-        () => "image" as const,
+        async () => {
+          await rememberSpectrumCopy(png, stillNewest);
+          return "image" as const;
+        },
         () => "none" as const
       );
     } catch {
@@ -462,6 +468,18 @@ export function copySpectrumToClipboard(
     }
   }
   return Promise.resolve("none");
+}
+
+/** A browser drops the written picture's density stamp; the tab keeps it for its own paste. */
+async function rememberSpectrumCopy(png: Promise<Blob>, stillNewest: () => boolean): Promise<void> {
+  try {
+    const bytes = new Uint8Array(await (await png).arrayBuffer());
+    const perMeter = readPngInfo(bytes)?.pixelsPerMeter?.x;
+    // 96 is the size an unstamped picture pastes at anyway.
+    if (stillNewest()) rememberOwnPictureCopy(bytes, { pixelsPerInch: perMeter ? perMeter * 0.0254 : 96 });
+  } catch {
+    // The picture is on the clipboard all the same; it only pastes at its pixel size.
+  }
 }
 
 function spectrumClipboardItems(png: Uint8Array, svg?: string): ClipboardWriteItem[] {

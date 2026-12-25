@@ -9,6 +9,7 @@ import {
   type ClipboardImageDecoder
 } from "./clipboardBrowserRead";
 import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
+import { forgetOwnPictureCopy, ownPictureCopyFor } from "./ownPictureCopy";
 
 export type { ClipboardImageDecoder } from "./clipboardBrowserRead";
 
@@ -61,7 +62,24 @@ export async function readClipboardPayload(
     return skipDamagedPngs(await invoke<ClipboardReadPayload>("read_clipboard_payload"));
   }
 
-  return skipDamagedPngs(await readBrowserClipboard(platform, decoder));
+  return withOwnPictureDensity(await skipDamagedPngs(await readBrowserClipboard(platform, decoder)));
+}
+
+/**
+ * In a browser, a pasted picture that is the tab's own last copy gets back the density stamp the browser
+ * dropped when it wrote the picture, so it lands at the size it was copied at.
+ */
+async function withOwnPictureDensity(payload: ClipboardReadPayload): Promise<ClipboardReadPayload> {
+  if (!payload.imageItems?.some(item => item.type === "image/png")) return payload;
+  const imageItems = await Promise.all(payload.imageItems.map(async item => {
+    if (item.type !== "image/png") return item;
+    const bytes = Uint8Array.from(atob(item.bytesBase64), char => char.charCodeAt(0));
+    const own = await ownPictureCopyFor(bytes);
+    return own
+      ? { ...item, bytesBase64: clipboardBytesBase64(pngWithPhysicalDensity(bytes, own.pixelsPerInch)) }
+      : item;
+  }));
+  return { ...payload, imageItems };
 }
 
 /**
@@ -167,6 +185,7 @@ function clipboardBytesBase64(bytes: Uint8Array): string {
 }
 
 async function writeBrowserClipboardItems(items: readonly ClipboardWriteItem[]): Promise<ClipboardWriteResult> {
+  forgetOwnPictureCopy();
   const clipboard = globalThis.navigator?.clipboard;
   let reason = "Browser clipboard does not support this format.";
   const result = (written: string[]): ClipboardWriteResult => ({
@@ -234,6 +253,7 @@ export function writeClipboardDataTransfer(
     return false;
   }
 
+  forgetOwnPictureCopy();
   try {
     normalizedItems.forEach((item) => dataTransfer.setData(item.type, item.text));
     return true;
@@ -406,5 +426,6 @@ export async function clipboardPayloadFromDataTransfer(
   }
 
   // After the webview decode, so what it refuses keeps its own reason.
-  return skipDamagedPngs(payload);
+  const checked = await skipDamagedPngs(payload);
+  return isDesktopRuntime() ? checked : withOwnPictureDensity(checked);
 }
