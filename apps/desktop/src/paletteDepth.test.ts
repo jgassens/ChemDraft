@@ -41,6 +41,23 @@ describe("floating frame depth and document tabs", () => {
       .toContain("linear-gradient(to bottom, var(--cd-bg-panel-raised), var(--cd-bg-panel))");
   });
 
+  it("uses the native macOS panel arc while keeping the shared panel frame elsewhere", () => {
+    const macos = rule(':root[data-resize-corner-inset="macos"] .plugin-panel-shell');
+    expect(macos).toContain("border: 0");
+    expect(macos).toContain("border-radius: 0");
+    const macosEdge = rule(':root[data-resize-corner-inset="macos"] .plugin-panel-shell::after');
+    expect(macosEdge).toContain("border-radius: 12px");
+    expect(macosEdge).toContain("box-shadow: inset 0 2px 0 var(--cd-panel-edge-highlight);");
+    expect(rule(".plugin-panel-shell")).toContain("border: 1px solid var(--cd-border, #c8c4ba)");
+    expect(rule(".plugin-panel-shell")).toContain("border-radius: 8px");
+    const shapeSource = readFileSync(new URL("../src-tauri/src/panel_window_shape.rs", import.meta.url), "utf8");
+    const radius = shapeSource.match(/pub\(crate\) const CORNER_RADIUS: f64 = ([\d.]+);/);
+    expect(radius).not.toBeNull();
+    const cssRadius = macosEdge.match(/border-radius:\s*([\d.]+)px/);
+    expect(cssRadius).not.toBeNull();
+    expect(Number(cssRadius![1])).toBe(Number(radius![1]));
+  });
+
   it.each(["build_or_show_plugin_panel", "ensure_toolset_window"])(
     "%s enables a native shadow in the shared window builder",
     (name) => {

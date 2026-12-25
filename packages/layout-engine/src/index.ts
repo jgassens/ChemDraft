@@ -14,6 +14,9 @@ import { bondsOverlap } from "./layoutQuality";
 export * from "./layoutRepair";
 export * from "./layoutBranchReflection";
 export { routeAtomAnnotationLeaders, type AnnotationLeader } from "./annotationLeaders";
+export { BESIDE_GAP, placeAnnotationsBesideAtoms, type BesideAnnotationInput, type BesideAnnotationLabel } from "./besideAnnotationLabels";
+export { orientAnnotationAtoms } from "./annotationOrientation";
+export { annotationHeteroLabels, annotationHeteroLabelElement, annotationLetterInk, type AnnotationHeteroAtom, type AnnotationHeteroLabel, type AnnotationHeteroRun } from "./annotationHeteroLabels";
 export { DocumentStyleScale, documentStylePointBounds, FigureStyles, type FigureStyle } from "./documentStyle";
 export {
   planTableLayout, planTableObjectSvg, tableCellElementId, tableVisualBoundsForArrangement, type TableLayout
@@ -23,7 +26,8 @@ export { planTextObjectPlacement, planTextObjectEditorPlacement, cssTextFirstBas
 export { medianLength, representativeMoleculeBondLength, scalePageGeometry } from "./pageScale";
 export {
   layoutAtomAnnotationLabels, estimateAnnotationTextWidth, annotationLabelBoxesOverlap, annotationBondLines,
-  type AnnotationAtom, type AnnotationLabelBox
+  fixedTextAnnotationWidth, annotationFrame, layoutAnnotationSkeleton,
+  type AnnotationAtom, type AnnotationLabelBox, type AnnotationRange, type AnnotationSkeleton, type FixedTextAnnotationLayout
 } from "./atomAnnotationLabels";
 export {
   nativeTextMetrics, nativeTextCharacterWidthFactor, nativeTextSubscriptBottomEm,

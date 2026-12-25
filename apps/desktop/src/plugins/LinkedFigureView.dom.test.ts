@@ -15,7 +15,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createSpectrumEnvelope, LinkedFigureView, restoreLinkedFigureWindowFrame, sampleStyledEnvelope } from "./LinkedFigureView";
-import { copySpectrumToClipboard, exportSpectrumFigure, saveTextFile, standaloneSpectrumSvg } from "./spectrumExport";
+import { formatNucleus } from "./LinkedFigureSpectrum";
+import { copySpectrumToClipboard, exportSpectrumFigure, saveTextFile } from "./spectrumExport";
 import { installPluginPanelInputFocus, type NativePanelFocusEvent } from "./pluginPanelInputFocus";
 
 const nativePanel = vi.hoisted(() => ({
@@ -317,17 +318,18 @@ describe("LinkedFigureView", () => {
   it("keeps the tallest labels on overflow, with hover, keyboard and atom links for every peak", () => {
     const dense: PluginLinkedFigureSpectrum = {
       nucleus: "1H", domain: { min: 0, max: 8 },
-      peaks: Array.from({ length: 30 }, (_, index) => ({
+      peaks: Array.from({ length: 40 }, (_, index) => ({
         id: `dense${index}`, ppm: 4, intensity: index + 1, label: `4.00 (${index})`, atomIndices: [index % 3]
       }))
     };
     mount(createElement(LinkedFigureView, { spectrum: dense, structure }));
-    expect(container!.querySelectorAll(".lf-peak")).toHaveLength(30);
-    expect(container!.querySelectorAll(".lf-peak-label")).toHaveLength(10);
+    expect(container!.querySelectorAll(".lf-peak")).toHaveLength(40);
+    // The drawing grows to 600 px for the rows its labels need; the 30 rows there are all there are.
+    expect(container!.querySelectorAll(".lf-peak-label")).toHaveLength(30);
     expectSeparateLabels(".lf-peak-label");
-    for (let index = 0; index < 30; index += 1) {
+    for (let index = 0; index < 40; index += 1) {
       const group = container!.querySelector(`[data-peak-id="dense${index}"]`)!;
-      expect(group.querySelector(".lf-peak-label") !== null).toBe(index >= 20);
+      expect(group.querySelector(".lf-peak-label") !== null).toBe(index >= 10);
       expect(group.getAttribute("aria-label")).toBe(`4.00 (${index}) ppm`);
       expect(group.getAttribute("tabindex")).toBe("0");
     }
@@ -339,21 +341,22 @@ describe("LinkedFigureView", () => {
     expect(isActive('[data-atom-index="2"]')).toBe(true);
   });
 
-  it("preserves leader lines, annotation sizes and the honesty note in the standalone clone", () => {
+  it("preserves leader lines, annotation sizes and the honesty note in the copied figure", () => {
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("none");
     mount(createElement(LinkedFigureView, { spectrum }));
-    const svg = container!.querySelector<SVGSVGElement>(".lf-spectrum")!;
-    const exported = new DOMParser().parseFromString(standaloneSpectrumSvg(svg), "text/html");
+    click([...container!.querySelectorAll("button")].find((button) => button.textContent === "Copy")!);
+    const exported = new DOMParser().parseFromString(vi.mocked(copySpectrumToClipboard).mock.calls[0][0], "text/html");
     expect(exported.querySelectorAll(".lf-label-leader")).toHaveLength(2);
     for (const line of exported.querySelectorAll(".lf-label-leader")) {
       expect(line.getAttribute("stroke")).toBe("#8a8f98");
       expect(line.getAttribute("stroke-width")).toBe("0.6");
     }
     expect(exported.querySelector<SVGTextElement>(".lf-peak-label")!.style.fontSize).toBe("13px");
-    expect(exported.querySelector(".lf-spectrum-note")!.textContent).toBe(svg.querySelector(".lf-spectrum-note")!.textContent);
+    expect(exported.querySelector(".lf-spectrum-note")!.textContent).toBe(container!.querySelector(".lf-spectrum-note")!.textContent);
   });
 
   it("breaks equal-height overflow ties by ppm independently of report order", () => {
-    const peaks = Array.from({ length: 15 }, (_, index) => ({
+    const peaks = Array.from({ length: 40 }, (_, index) => ({
       id: `tie${index}`, ppm: 4 + index * 0.00001, intensity: 1, label: `peak ${index}`, atomIndices: [0]
     }));
     const spec: PluginLinkedFigureSpectrum = { nucleus: "1H", domain: { min: 0, max: 8 }, peaks: [...peaks].reverse() };
@@ -362,7 +365,7 @@ describe("LinkedFigureView", () => {
       [...container!.querySelectorAll<SVGTextElement>(".lf-peak-label")].map((node) => [node.textContent!, textBox(node)])
     );
     const before = placements();
-    expect(Object.keys(before).sort()).toEqual(peaks.slice(0, 10).map((peak) => peak.label).sort());
+    expect(Object.keys(before).sort()).toEqual(peaks.slice(0, 30).map((peak) => peak.label).sort());
     rerender(createElement(LinkedFigureView, { spectrum: { ...spec, peaks } }));
     expect(placements()).toEqual(before);
   });
@@ -381,11 +384,14 @@ describe("LinkedFigureView", () => {
     mount(createElement(LinkedFigureView, { spectrum: spec, structure: crowded }));
     expect(container!.querySelectorAll(".lf-shift-label")).toHaveLength(atoms.length);
     const boxes = expectSeparateLabels(".lf-shift-label");
+    // The frame is as wide as its box, 680 px where nothing can be measured, and as tall as needed.
+    const [left, top, width, height] = container!.querySelector(".lf-structure")!.getAttribute("viewBox")!.split(" ").map(Number);
+    expect(width).toBe(680);
     for (const box of boxes) {
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.y).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(340);
-      expect(box.y + box.height).toBeLessThanOrEqual(260);
+      expect(box.x).toBeGreaterThanOrEqual(left);
+      expect(box.y).toBeGreaterThanOrEqual(top);
+      expect(box.x + box.width).toBeLessThanOrEqual(left + width);
+      expect(box.y + box.height).toBeLessThanOrEqual(top + height);
       for (const atom of container!.querySelectorAll<SVGCircleElement>(".lf-atom > .lf-hit")) {
         const fontSize = parseFloat(container!.querySelector<SVGTextElement>(".lf-atom-label")!.style.fontSize);
         const radius = fontSize / 15 * 13;
@@ -396,10 +402,10 @@ describe("LinkedFigureView", () => {
       }
     }
     for (const line of container!.querySelectorAll(".lf-bond line")) {
-      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(0);
-      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(340);
-      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(0);
-      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(260);
+      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(left);
+      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(left + width);
+      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(top);
+      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(top + height);
     }
   });
 
@@ -655,16 +661,50 @@ describe("LinkedFigureView", () => {
     expect(Math.min(...ticks)).toBeLessThan(1.5);
   });
 
-  it("marks a rule-estimated peak with a muted italic label (never reads as measured)", () => {
+  it("draws a rule-estimated peak like every other peak and keeps its est. label", () => {
     const estimatedSpectrum: PluginLinkedFigureSpectrum = {
       nucleus: "1H",
       domain: { min: 0, max: 12 },
       reversed: true,
-      peaks: [{ id: "e", ppm: 9.7, intensity: 1, label: "9.70", atomIndices: [0], estimated: true }]
+      peaks: [
+        { id: "e", ppm: 9.7, intensity: 1, label: "9.70 est.", atomIndices: [0], estimated: true },
+        { id: "n", ppm: 3.2, intensity: 1, label: "3.20", atomIndices: [1] }
+      ]
     };
     mount(createElement(LinkedFigureView, { spectrum: estimatedSpectrum }));
-    expect(container!.querySelector('[data-peak-id="e"] .lf-peak-label.is-estimated')).not.toBeNull();
+    const label = container!.querySelector('[data-peak-id="e"] .lf-peak-label')!;
+    // The classes stay, so the exports can tell estimates are present; the page gives them no look of their own.
+    expect(label.getAttribute("class")).toContain("is-estimated");
+    expect(label.textContent).toBe("9.70 est.");
+    expect(label.getAttribute("style") ?? "").not.toMatch(/italic|opacity/);
     expect(container!.querySelector("path.lf-curve.is-estimated")).not.toBeNull();
+    const stylesheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
+    expect(stylesheet).not.toMatch(/\.lf-curve\.is-estimated\s*\{/);
+    expect(stylesheet).not.toMatch(/\.lf-peak-label\.is-estimated\s*\{/);
+    const note = container!.querySelector(".lf-spectrum-note")!.textContent!;
+    expect(note).toBe("Height = predicted equivalent nuclei (not experimental integration)");
+    expect(note).not.toMatch(/gray|rule-estimated|rule-based/);
+  });
+
+  it.each([["7.18"], [undefined], ["7.18 est."]])("says est. on every label of an estimated peak whose label is %s", (label) => {
+    const spec: PluginLinkedFigureSpectrum = {
+      nucleus: "1H", domain: { min: 0, max: 10 }, reversed: true,
+      peaks: [
+        { id: "e", ppm: 7.18, intensity: 1, label, atomIndices: [0], estimated: true },
+        { id: "n", ppm: 2.4, intensity: 1, label: "2.40", atomIndices: [1] }
+      ]
+    };
+    mount(createElement(LinkedFigureView, { spectrum: spec, structure }));
+    expect(container!.querySelector('[data-peak-id="e"] .lf-peak-label')!.textContent).toBe("7.18 est.");
+    expect(container!.querySelector('[data-peak-id="n"] .lf-peak-label')!.textContent).toBe("2.40");
+    const shifts = [...container!.querySelectorAll(".lf-shift-label")].map((node) => node.textContent);
+    expect(shifts).toContain("7.18 est.");
+    expect(shifts).toContain("2.40");
+    // The copied picture carries the same labels.
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("none");
+    click([...container!.querySelectorAll("button")].find((button) => button.textContent === "Copy")!);
+    const exported = new DOMParser().parseFromString(vi.mocked(copySpectrumToClipboard).mock.calls.at(-1)![0], "image/svg+xml");
+    expect(exported.querySelector('[data-peak-id="e"] .lf-peak-label')!.textContent).toBe("7.18 est.");
   });
 
   it("renders a low-confidence peak exactly like any other in the spectrum (confidence lives in structure labels/table)", () => {
@@ -704,6 +744,43 @@ describe("LinkedFigureView", () => {
     const apexY = Math.min(...pathYs(container!.querySelector(".lf-curve")!));
     const labelY = Number(container!.querySelector('[data-peak-id="d"] .lf-peak-label')!.getAttribute("y"));
     expect(labelY).toBeLessThan(apexY);
+  });
+
+  it.each([
+    ["31P", 300, "³¹P", "121.44"], ["31P", 400, "³¹P", "161.92"], ["31P", 600, "³¹P", "242.88"],
+    ["19F", 400, "¹⁹F", "376.35"], ["2H", 600, "²H", "92.10"], ["15N", 600, "¹⁵N", "60.80"],
+    ["11B", 300, "¹¹B", "96.25"], ["29Si", 400, "²⁹Si", "79.48"], ["13C", 400, "¹³C", "100.58"], ["1H", 600, "¹H", "600"]
+  ] as const)("shows the %s observe frequency at a %s MHz proton field", (nucleus, field, label, expected) => {
+    mount(createElement(LinkedFigureView, { spectrum: { ...spectrum, nucleus }, defaultSpectrometerMHz: field }));
+    expect(container!.querySelector(".lf-observe-frequency")!.textContent).toBe(`Observe ${label}: ${expected} MHz`);
+    // Every other place the figure names the nucleus raises it too; the data attribute stays a plain number.
+    expect(container!.querySelector(".lf-axis-name")!.textContent).toBe(label);
+    expect(container!.querySelector(".lf-spectrum")!.getAttribute("aria-label")).toBe(
+      `Predicted ${label} spectrum; scroll to zoom, drag to pan`
+    );
+    expect(container!.querySelector(".lf-spectrum")!.getAttribute("data-observe-frequency-mhz")).toBe(expected);
+  });
+
+  it.each([
+    ["1H", "¹H"], ["13C", "¹³C"], ["31P", "³¹P"], ["195Pt", "¹⁹⁵Pt"], ["29Si", "²⁹Si"], ["2H", "²H"],
+    ["119Sn", "¹¹⁹Sn"], ["10B", "¹⁰B"], ["H", "H"], ["P31", "P31"], ["31p", "31p"], ["", ""]
+  ])("formats nucleus %j as %j", (nucleus, expected) => {
+    expect(formatNucleus(nucleus)).toBe(expected);
+  });
+
+  it("shows no observe frequency for a nucleus outside the ratio table, never the 1H value", () => {
+    const platinum: PluginLinkedFigureSpectrum = {
+      ...spectrum,
+      nucleus: "195Pt",
+      peaks: [{ id: "pt", ppm: 4, intensity: 1, label: "4.00", atomIndices: [0], couplings: [{ jHz: 300, partnerCount: 1 }] }]
+    };
+    mount(createElement(LinkedFigureView, { spectrum: platinum }));
+    expect(container!.querySelector(".lf-observe-frequency")).toBeNull();
+    expect(container!.querySelector(".lf-spectrum")!.hasAttribute("data-observe-frequency-mhz")).toBe(false);
+    expect(container!.textContent).not.toMatch(/Observe/);
+    // Still renders, as an unsplit resonance with finite geometry.
+    expect(container!.querySelector('[data-peak-id="pt"]')!.getAttribute("data-line-count")).toBe("1");
+    expect(container!.querySelector(".lf-curve")!.getAttribute("d")).not.toMatch(/NaN|Infinity/);
   });
 
   it("offers Copy, Export (JCAMP-DX), and Full size actions in the toolbar", () => {
@@ -1161,12 +1238,12 @@ describe("LinkedFigureView", () => {
     await act(async () => items[["jdx", "png", "svg", "pdf"].indexOf(format)].click());
     if (format === "jdx") {
       const jdx = vi.mocked(saveTextFile).mock.calls[0]![1];
-      expect(jdx).toContain("Rule-based shift estimates are present");
-      expect(jdx).toContain("HOSE (non-estimated primary peaks only); rule-based estimates");
+      expect(jdx).toContain("Shift estimates are present");
+      expect(jdx).toContain("HOSE (non-estimated primary peaks only); estimates");
     } else {
       const markup = vi.mocked(exportSpectrumFigure).mock.calls[0]![1];
       const exported = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
-      expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("rule-estimated");
+      expect(exported.querySelector(".lf-spectrum-note")?.textContent).toContain("peaks labeled est. are estimates");
       expect(markup).toContain("HOSE = non-estimated primary peaks only");
       expect(markup).not.toContain("method = HOSE only");
     }
@@ -1577,8 +1654,9 @@ describe("LinkedFigureView", () => {
       expect(points.every(point => point.length === 2 && point.every(Number.isFinite))).toBe(true);
       expect(new Set(points.map(point => point.join(","))).size).toBeGreaterThanOrEqual(2);
     }
-    const svg = standaloneSpectrumSvg(container!.querySelector<SVGSVGElement>(".lf-spectrum")!);
-    const exported = new DOMParser().parseFromString(svg, "text/html");
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("none");
+    click([...container!.querySelectorAll("button")].find((button) => button.textContent === "Copy")!);
+    const exported = new DOMParser().parseFromString(vi.mocked(copySpectrumToClipboard).mock.calls[0][0], "text/html");
     checkBackgrounds(exported.querySelector("svg")!, ".lf-peak-label");
   });
 
@@ -1659,7 +1737,7 @@ describe("LinkedFigureView", () => {
     expect(rule(".plugin-report-table-scroll")).toContain("max-width: 100%;");
   });
 
-  it("shrinks shift labels for a crowded structure but keeps them full-size for a sparse one", () => {
+  it("keeps shift labels at the one size and shortens the bonds of a long structure instead", () => {
     const shiftAll = (count: number): PluginLinkedFigureSpectrum => ({
       nucleus: "13C",
       domain: { min: 0, max: 200 },
@@ -1670,14 +1748,22 @@ describe("LinkedFigureView", () => {
       atoms: Array.from({ length: count }, (_, i) => ({ index: i, x: i, y: 0, element: "C" })),
       bonds: Array.from({ length: count - 1 }, (_, i) => ({ from: i, to: i + 1, order: 1 }))
     });
-    const fontOf = (count: number): number => {
+    const drawn = (count: number): { fontSize: string; bond: number; separate: number } => {
       mount(createElement(LinkedFigureView, { spectrum: shiftAll(count), structure: chain(count) }));
-      return parseFloat(container!.querySelector<SVGTextElement>(".lf-shift-label")!.style.fontSize);
+      const line = container!.querySelector(".lf-bond line")!;
+      return {
+        fontSize: container!.querySelector<SVGTextElement>(".lf-shift-label")!.style.fontSize,
+        bond: Math.abs(Number(line.getAttribute("x2")) - Number(line.getAttribute("x1"))),
+        separate: expectSeparateLabels(".lf-shift-label").length
+      };
     };
 
-    expect(fontOf(2)).toBeGreaterThan(12); // sparse → near the full 14px
+    const sparse = drawn(2);
     act(() => root!.unmount());
-    expect(fontOf(24)).toBeLessThan(9); // crowded → shrunk so numbers don't overlap
+    const crowded = drawn(24);
+    expect(sparse).toEqual({ fontSize: "12px", bond: 48, separate: 2 });
+    expect(crowded).toMatchObject({ fontSize: "12px", separate: 24 });
+    expect(crowded.bond).toBeLessThan(30);
   });
 
   it("colors structure shift labels by estimation quality and shows the legend", () => {
