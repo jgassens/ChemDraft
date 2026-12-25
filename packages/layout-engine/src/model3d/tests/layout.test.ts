@@ -397,6 +397,14 @@ it("draws an added H's parent bond exactly once, whatever else the H is bonded t
   }
 });
 
+it("draws one bond between two H that name each other as parent", () => {
+  const atoms = [{ ...atom("a", 0, 0, 0, "H"), parentAtomId: "b" }, { ...atom("b", 0.74, 0, 0, "H"), parentAtomId: "a" }];
+  for (const style of ["ball-stick", "stick", "wireframe"] as const) {
+    const { fragments } = layoutModel3D({ ...input, atoms, bonds: [], settings: { style } });
+    expect(fragments.flatMap(f => f.key.match(/^bond-.*$/)?.[0] ?? []).sort()).toEqual(["bond-0-0-a", "bond-0-0-b"]);
+  }
+});
+
 it.each(["D", "T"])("treats %s as hydrogen in everything but its label", symbol => {
   // A drawn H on O and an added H on an sp2 carbon, where it must not set the double bond's plane.
   const scene = (h: string, settings: Model3DInput["settings"], morph: number, dark: boolean) => layoutModel3D({

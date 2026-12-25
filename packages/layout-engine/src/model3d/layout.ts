@@ -58,7 +58,11 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
       if (settings.hydrogens === "none" || (parent && !grown)) continue;
       const bonded = parent ?? parents.get(atom.id);
       if (settings.hydrogens === "polar" && (!bonded || !["N", "O", "S"].includes(bonded.element))) continue;
-      if (parent && !joined.has(atom.id)) bonds.push({ a: parent.id, b: atom.id, order: "single" });
+      if (parent && !joined.has(atom.id)) {
+        bonds.push({ a: parent.id, b: atom.id, order: "single" });
+        // Two H can name each other; this bond then serves both.
+        if (parent.parentAtomId === atom.id) joined.add(parent.id);
+      }
     }
     const { color, radius } = element(atom.element, settings.style, view?.dark);
     let position = atom.position;

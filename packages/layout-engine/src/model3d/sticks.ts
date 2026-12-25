@@ -158,7 +158,12 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
     } else {
       // Overlap the first half under its mate to hide the antialiasing seam.
       const overlap = last && first ? opacity * Math.min(0.05, rail.radius / distance, Math.abs(v.z)) : 0;
-      const tip = overlap ? camera.projectView(offset(start, v, 0.5 + overlap)) : next;
+      let tip = overlap ? camera.projectView(offset(start, v, 0.5 + overlap)) : next;
+      // A depth split can fall on a joint, where two butted stick pieces would let paper through.
+      if (!last && style === "stick") {
+        const past = opacity * 0.25 * rail.radius * next.scale / Math.hypot(b.x - next.x, b.y - next.y);
+        tip = camera.projectView(offset(start, v, cuts[i] + (0.5 - cuts[i]) * Math.min(1, past)));
+      }
       let layer = z;
       if (multiple && prev === a) {
         // Both rails enter under the same joint.
@@ -271,33 +276,37 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
 }
 
 // Blend the cylinder into its end disc as its projected length vanishes.
-function stickTilt(p: Point, q: Point) {
+// Bonds and their joints share this one fade, so a joint knows what a bond still covers.
+function stickFade(p: Point, q: Point) {
   const t = Math.hypot(q.x - p.x, q.y - p.y) / (0.8 * stickRadius * Math.max(p.scale, q.scale));
-  return Math.min(1, t);
+  return Math.min(1, 2 * t);
 }
 
+// The share of a ball or stub still needed over what already covers a joint. Two partial
+// pieces do not add up to one, so it holds on late: together they stay above 1 - 1/24.
+const needed = (covered: number) => Math.min(1, 6 * (1 - covered));
+
 export function drawJoint(paint: Paint, key: string, ball: Ball, neighbors: Neighbors) {
-  const covalent = (neighbors.get(ball) ?? []).filter(({ order }) =>
-    ["single", "double", "triple", "aromatic"].includes(order));
   const p = ball.page;
-  const distance = (q: Point) => Math.hypot(q.x - p.x, q.y - p.y);
-  if (!covalent.some(({ other }) => distance(other.page) >= 1e-6)) return drawBall(paint, ball, key);
-  // A growing H brings its bond in gradually, so count bonds by how strongly their far atom shows.
-  const single = Math.max(0, ...covalent.filter(b => b.order === "single").map(b => b.other.opacity));
-  const second = covalent.map(b => b.other.opacity).sort((a, b) => b - a)[1] ?? 0;
-  // A ball stands in when even the bond that looks longest is short.
-  const longest = Math.max(...covalent.map(({ other }) => stickTilt(p, other.page)));
-  const opacity = ball.opacity * Math.min(1, 2 * (1 - longest)) * (1 - Math.min(single, second));
-  if (opacity > 0) drawBall(paint, { ...ball, opacity }, key + "-end");
-  if (single >= 1) return;
+  // How strongly each bond is drawn here, as a share of the atom's own opacity.
+  const bonds = (neighbors.get(ball) ?? []).filter(({ order }) => ["single", "double", "triple", "aromatic"].includes(order))
+    .map(({ other, order }) => ({ q: other.page, single: order === "single",
+      shows: Math.min(1, other.opacity / ball.opacity) * stickFade(p, other.page) }));
+  const strongest = (list: typeof bonds) => Math.max(0, ...list.map(b => b.shows));
+  const opacity = ball.opacity * needed(strongest(bonds));
+  if (opacity > 0) drawBall(paint, { ...ball, opacity }, key);
+  // A single bond runs through the center and is its own stub. Double and triple rails pass beside it.
+  const open = needed(strongest(bonds.filter(b => b.single)));
   // One stub toward each bond. Following only the longest would jump when two look equally long.
-  covalent.forEach(({ other, order }, i) => {
-    const q = other.page, length = distance(q);
-    if (order === "single" || length < 1e-6) return;
-    const d = Math.min(p.radius * 0.75, length / 4) / length;
+  bonds.forEach(({ q, single, shows }, i) => {
+    const opacity = ball.opacity * shows * open;
+    const length = Math.hypot(q.x - p.x, q.y - p.y);
+    if (single || !opacity) return;
+    // A quarter of the bond, but across the center even when the bond is only a pixel or two long.
+    const d = Math.min(p.radius * 0.75, Math.max(length / 4, Math.min(length, p.radius / 4))) / length;
     const end = { ...p, x: p.x + d * (q.x - p.x), y: p.y + d * (q.y - p.y) };
-    cylinder(paint, i ? key + "-" + i : key, p, end, stickRadius, paint.base(ball.color, p.depth), p.depth,
-      ball.opacity * (1 - single) * Math.min(1, 2 * stickTilt(p, q)), { cap: 1, closed: true });
+    cylinder(paint, key + "-" + i, p, end, stickRadius, paint.base(ball.color, p.depth), p.depth,
+      opacity, { cap: 1, closed: true });
   });
 }
 
@@ -309,7 +318,7 @@ export function drawRail(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail
     return;
   }
   if (paint.settings.style === "stick") {
-    opacity *= Math.min(1, 2 * stickTilt(a.page, b.page));
+    opacity *= stickFade(a.page, b.page);
     if (!opacity) return;
   }
   half(paint, key + "-a", a, rail, start, end, opacity, start.z <= end.z, candidates, b, neighbors);
