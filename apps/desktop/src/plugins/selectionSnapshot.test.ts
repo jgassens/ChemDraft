@@ -1058,6 +1058,39 @@ describe("sameChemistry", () => {
     expect(compare(only(engineDocumentWith(thiocyanate(false))), flipped(thiocyanate(false), "horizontal"))).toBe(false);
   });
 
+  /** Benzene with a typed label on the right of the ring. */
+  const substituted = (label: string) => drawn(
+    [["a1", "C", 130, 100], ["a2", "C", 115, 126], ["a3", "C", 85, 126], ["a4", "C", 70, 100], ["a5", "C", 85, 74],
+      ["a6", "C", 115, 74], ["g1", label, 160, 100, { labelLiteral: true }]],
+    [["a1", "a2", "b1", double], ["a2", "a3", "b2"], ["a3", "a4", "b3", double], ["a4", "a5", "b4"],
+      ["a5", "a6", "b5", double], ["a6", "a1", "b6"], ["a1", "g1", "b7"]]
+  );
+  const xOf = (molecule: MoleculeObject, id: string) => molecule.atoms.find(atom => atom.id === id)!.x;
+
+  it.each(["OMe", "OH", "CF3", "NO2", "CO2H"])("takes a ring with a typed %s flipped or turned to the other side", label => {
+    const document = engineDocumentWith(substituted(label));
+    const before = only(document);
+    const mirrored = flipped(substituted(label), "horizontal");
+    const turned = rotateDocumentObjectsAroundPoint(document, ["m1"], centre, 180);
+    const bold = only(applyNativeBondDisplayStyleTarget(turned, target("b2"), "bold"));
+    expect(bold.bonds.find(bond => bond.id === "b2")!.display?.bondStyle).toBe("bold");
+    for (const after of [mirrored, bold]) {
+      expect(xOf(after, "g1")).toBeLessThan(xOf(after, "a1"));
+      expect(compare(before, after)).toBe(true);
+    }
+  });
+
+  it.each(["SCN", "CN"])("refuses a typed %s without a recorded side flipped or turned to the other side", label => {
+    const document = engineDocumentWith(substituted(label));
+    const before = only(document);
+    const mirrored = flipped(substituted(label), "horizontal");
+    const turned = only(rotateDocumentObjectsAroundPoint(document, ["m1"], centre, 180));
+    for (const after of [mirrored, turned]) {
+      expect(xOf(after, "g1")).toBeLessThan(xOf(after, "a1"));
+      expect(compare(before, after)).toBe(false);
+    }
+  });
+
   it("refuses a changed molecule with a wedge that no stereo entry covers", () => {
     // Wedges at an atom with two neighbors, and at one with five.
     const two = drawn([["a1", "C", 100, 100], ["a2", "C", 130, 80], ["a3", "C", 160, 100]],

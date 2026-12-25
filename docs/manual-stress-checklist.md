@@ -1624,19 +1624,43 @@ caption must use the atom-label size. Existing structures on the page must not c
 
 - Ask the assistant for a two-step Sharpless-style scheme and run `pnpm -s chemdraft reaction` with `--above`, `--below`, and `--caption`. Check that reagents stack above and conditions below, close to and centered on the arrow, which is only as long as the widest line; CH2Cl2 and Ti(OiPr)4 show subscripts while step numbers, mol%, °C and h do not. Check the caption sits under the scheme and old single-string conditions still work.
 
-## NMR panel (macOS and Windows)
+## NMR panel (macOS, Windows and Linux)
 
-- Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows: only the panel closes.
+- Draw 2-butanol, select it and predict 1H from Analyze (NMR predictor installed). The window shows
+  the spectrum on top, the structure below it, and the other sections closed. No text is cut off or
+  drawn over other text. Each shift label stands upright in a strip above the spectrum and its thin
+  line ends at its own peak; estimated peaks are the same green as the others and say "est.".
+- Choose 13C in the nucleus menu, then repeat with the keyboard only (Tab, arrow keys, Enter). The
+  menu says it is working, then shows the spectrum of the same molecule. Select a benzene drawn
+  beside it and choose 1H: it must predict 2-butanol, never benzene.
+- Delete 2-butanol and choose a nucleus: a plain sentence says the molecule is gone, the old spectrum
+  stays and nothing else is predicted, even with another ring drawn in its place. Undo until it is
+  back: choosing works again.
+- Add a bond to 2-butanol and choose a nucleus: a plain sentence says the molecule has changed and the
+  old spectrum stays; Undo makes it work again. Moving, turning, flipping or a bold bond keeps the
+  choice working, also for a benzene with a typed OMe. A molecule with wedge bonds is refused after
+  Flip, which draws its mirror image.
+- Make the window as narrow as it goes: all labels are there, with one scroll bar that reaches the
+  last line. Make it very wide: the structure is beside the spectrum and the buttons are directly
+  below the spectrum.
+- Use Full size: the spectrum fills the height of the screen, and equal carbon peaks look equally high
+  (quinine by name, 13C). Press Esc: the exact previous frame returns. Repeat across monitors with
+  different scaling.
+- Open and close two sections with the mouse and with Enter/Space, then predict again: they stay as
+  you left them.
+- Hover a peak, a shift on the structure and a row in Shifts: the partners light up, nothing moves and
+  no empty tooltip appears.
+- Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.
   Reopen it, click a panel button, then use a drawing shortcut: it reaches the document.
-- Open Export and use its menu by keyboard: it stays open and each choice works. Export
-  JCAMP-DX, PNG, SVG, and PDF and open each file to check it. Paste valid SVG with and
-  without xmlns: each becomes a picture with “Pasted picture”. Malformed or sanitizer-refused
-  SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a text box.
-  Copy into Word and a rich-text editor; check the size is sensible.
-- Drag every edge and corner using the system's own grab band on macOS (within about 1.5 pt of
-  the border) or 6 px inside on Windows. Use Full size, then Esc: the
-  exact previous frame returns. Repeat across monitors with different scaling.
-- Hover over peaks and verify no empty tooltip appears.
+- Use Copy and paste into Word and another rich-text editor; check the size is sensible. Open Export
+  and use its menu by keyboard: it stays open and each choice works. Export JCAMP-DX, PNG, SVG and
+  PDF and open each file; in the copy and the pictures the note at the top is complete, on two lines
+  where needed.
+- Paste valid SVG with and without xmlns: each becomes a picture with “Pasted picture”. Malformed or
+  sanitizer-refused SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a
+  text box.
+- Drag every edge and corner using the system's own grab band on macOS (within about 1.5 pt of the
+  border), 6 px inside on Windows, and the window's resize edge on Linux.
 
 ## Text editing
 

@@ -6,7 +6,9 @@ import {
   expandNativeMoleculeLabelGroups, nativeLabelBondSide, nativeSingleHeavyElementLabelValence, storedSourceDescribesDrawing,
   tryNativeSingleBondGraphSmiles
 } from "@chemdraft/document-workflow-core";
-import { nativeBondOrderResolution, nativeBondOrderValue, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
+import {
+  nativeBondOrderResolution, nativeBondOrderValue, nativeLabelReadingDependsOnBondSide
+} from "@chemdraft/layout-engine";
 import {
   createStructureSourceFingerprint,
   type PluginSelectedMolecule,
@@ -313,9 +315,9 @@ function chemistryKey(molecule: MoleculeObject): string {
         x: _x, y: _y, z: _z, labelOffset: _offset, labelVisible: _visible, warningSuppressed: _suppressed,
         cdxmlSourceId: _source, labelBondSide: _side, ...kept
       } = atom;
-      // A typed label such as "SCN" reads by the side its bond is on: the recorded side, else the drawn one.
-      const side = nativeElementFromAtomLabel(atom.element) ? undefined
-        : nativeLabelBondSide(atom, bondsByAtom.get(atom.id)!, molecule.atoms);
+      // Only a label such as "SCN" or "CN" reads by the side its bond is on: the recorded side, else the drawn one.
+      const side = nativeLabelReadingDependsOnBondSide(atom.element)
+        ? nativeLabelBondSide(atom, bondsByAtom.get(atom.id)!, molecule.atoms) : undefined;
       return { ...kept, side };
     }),
     bonds: molecule.bonds.map(({ cdxmlSourceId: _source, display, ...bond }) => {
