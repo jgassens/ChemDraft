@@ -166,6 +166,7 @@ import {
   DashedSingleBondStyle,
   minimumAppVersionForDocument,
   warningsBesideDashedSecondLine,
+  warningsBesideUnchangedDativeBonds,
   nativeDrawingStyleFromObjectStyle,
   nativeTextStyleFromObjectStyle,
   textStyleToObjectStyle,
@@ -21063,7 +21064,9 @@ export async function prepareGuardedCleanUpEngineRelayout(
   if (verdict) return keepDrawn(verdict);
   // Clean Up moves atoms only: a one-line-dashed double bond still there kept its style, so the
   // intermediate molfiles' note that they cannot say it is no loss.
-  options.warnings?.push(...warningsBesideDashedSecondLine(warnings, (after ?? molecule).bonds));
+  // The same holds for a dative bond V2000 cannot say, when every one is still as drawn.
+  const result = after ?? molecule;
+  options.warnings?.push(...warningsBesideUnchangedDativeBonds(warningsBesideDashedSecondLine(warnings, result.bonds), molecule.bonds, result.bonds));
   return replaceCleanupPage(document, local, next);
 }
 

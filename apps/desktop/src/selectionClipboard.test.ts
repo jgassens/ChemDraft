@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { Resvg } from "@resvg/resvg-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readPngInfo } from "@chemdraft/chem-core";
+import { applyPatches, createImageGraphicObject, readPngInfo } from "@chemdraft/chem-core";
 import {
   CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, copyAsScopedDocument, createPhase4Document,
   createSelectionClipboardPayload, exportPhase4Svg, insertNativeSingleBondMolecule,
@@ -10,6 +10,7 @@ import {
 import { selectionClipboardImageItems } from "./selectionClipboard";
 import { pngWithPhysicalDensity, writeClipboardItems } from "./clipboard";
 import { rasterizeSvgNative } from "./nativeRasterExport";
+import { testPng } from "./imageDrop/pngTestImages";
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("./window-manager", () => ({ isDesktopRuntime: () => true }));
@@ -108,6 +109,27 @@ describe("selection picture copy", () => {
       ])
     });
     expect(source).toEqual(before);
+  });
+
+  it.each(["macos", "windows"] as const)("renders a copied picture at its own resolution on %s, a molecule still at 4", async platform => {
+    const empty = createPhase4Document();
+    const pageId = empty.pages[0]!.id;
+    // 960 × 480 pixels drawn 640 × 320 units: 144 dpi, 1.5 pixels per unit.
+    const picture = { ...createImageGraphicObject({ id: "image-1", mimeType: "image/png", center: { x: 0, y: 0 },
+      dataBase64: Buffer.from(testPng({ width: 960, height: 480 })).toString("base64") }),
+      x: 50, y: 60, width: 640, height: 320 };
+    const withPicture = applyPatches(empty, [{ op: "addObject", pageId, object: picture }]);
+    const selected = { ...withPicture, selection: { ...withPicture.selection, objectIds: ["image-1"] } };
+    await selectionClipboardImageItems(selected, createSelectionClipboardPayload(selected)!, platform);
+    expect(rasterizeSvgNative).toHaveBeenLastCalledWith(expect.any(String), "png", {
+      scale: 1.5, background: "#ffffff", maxDimensionPx: 8192, cssPxPerInch: 96
+    });
+
+    // Anything else in the selection keeps scale 4.
+    const mixed = insertNativeSingleBondMolecule(selected, { x: 500, y: 500 });
+    const everything = { ...mixed, selection: { ...mixed.selection, objectIds: mixed.pages[0]!.objects.map(object => object.id) } };
+    await selectionClipboardImageItems(everything, createSelectionClipboardPayload(everything)!, platform);
+    expect(rasterizeSvgNative).toHaveBeenLastCalledWith(expect.any(String), "png", expect.objectContaining({ scale: 4 }));
   });
 
   it("does not fall back to a JSON-only copy when rasterization fails", async () => {

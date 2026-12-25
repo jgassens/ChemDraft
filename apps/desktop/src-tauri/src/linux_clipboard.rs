@@ -6,8 +6,11 @@
 //! follows the same admission order and byte budget as the macOS and Windows readers
 //! (`clipboard_limits`), so a paste resolves the same way on every platform.
 //!
-//! Both commands run on the main thread (they are sync Tauri commands off Windows), which GTK
-//! requires. `wait_for_*` spins a nested main loop there, as every GTK application's paste does.
+//! `read_payload` and `write_items` run on the main thread (they are sync Tauri commands off
+//! Windows), which GTK requires. `wait_for_*` spins a nested main loop there, as every GTK
+//! application's paste does. Only a picture copy's late full write, which may replace nothing but
+//! the same copy, is an async command (`replace_same_copy`): it may have to ask another program,
+//! and the main thread must not wait for the answer.
 //!
 //! A clipboard manager that saves pictures (GPaste 51, as reported in GitHub #304) can replace a
 //! ChemDraft copy with its own picture-only copy within milliseconds, so a paste gives a picture.
@@ -25,8 +28,11 @@ use std::time::Instant;
 use gtk::gdk;
 use gtk::glib::prelude::{ObjectExt, ObjectType};
 
+use crate::clipboard_formats::linux_replace::{self, Holder};
 use crate::clipboard_formats::linux_retake::{self, OwnerChangeQuery, RetakeWatch};
-use crate::clipboard_formats::{ClipboardWriteResult, ValidatedClipboardItem};
+use crate::clipboard_formats::{
+    private_item_bytes, same_copy, ClipboardWriteResult, ValidatedClipboardItem, SELECTION_TYPE,
+};
 use crate::clipboard_images::{self, ClipboardImageItem, SkippedClipboardImageItem};
 use crate::clipboard_limits;
 use crate::{ClipboardReadPayload, ClipboardTextItem};
@@ -96,6 +102,16 @@ impl PreparedOffer {
         }
         Self { targets, payloads }
     }
+
+    /// The bytes served under the private selection target, if the offer has one.
+    fn private_item(&self) -> Option<&[u8]> {
+        let (_, index) = self
+            .targets
+            .iter()
+            .find(|(name, _)| name == SELECTION_TYPE)?;
+        let (_, bytes) = self.payloads.get(*index as usize)?;
+        Some(bytes.as_slice())
+    }
 }
 
 /// The offer as GTK holds it while ChemDraft owns the clipboard. GTK drops it when another owner
@@ -111,6 +127,11 @@ impl Drop for PublishedOffer {
         let _ = OWNING_PUBLISH.try_with(|owner| {
             if owner.get() == self.publish {
                 owner.set(0);
+                let _ = OWNING_OFFER.try_with(|offer| {
+                    if let Ok(mut offer) = offer.try_borrow_mut() {
+                        *offer = None;
+                    }
+                });
             }
         });
     }
@@ -122,12 +143,24 @@ thread_local! {
         const { RefCell::new(RetakeWatch::new()) };
     /// The publish GTK currently holds for ChemDraft, or 0 when another owner has the clipboard.
     static OWNING_PUBLISH: Cell<u64> = const { Cell::new(0) };
+    /// The offer behind `OWNING_PUBLISH`, for comparing it with a write's private item in memory.
+    /// It shares the bytes GTK holds for the offer and goes when GTK drops it.
+    static OWNING_OFFER: RefCell<Option<Rc<PreparedOffer>>> = const { RefCell::new(None) };
+    /// Owner changes GTK has reported, ChemDraft's own included (see [`Holder::Other`]).
+    static OWNER_CHANGES: Cell<u64> = const { Cell::new(0) };
     static LAST_PUBLISH: Cell<u64> = const { Cell::new(0) };
     static WATCHING_OWNER: Cell<bool> = const { Cell::new(false) };
 }
 
 fn owns_clipboard() -> bool {
     OWNING_PUBLISH.with(Cell::get) != 0
+}
+
+fn clipboard_holder() -> Holder {
+    Holder::new(
+        OWNING_PUBLISH.with(Cell::get),
+        OWNER_CHANGES.with(Cell::get),
+    )
 }
 
 /// Put `offer` on the clipboard. Returns whether GTK took ownership.
@@ -159,13 +192,18 @@ fn publish(offer: &Rc<PreparedOffer>) -> bool {
     });
     if owned {
         OWNING_PUBLISH.with(|owner| owner.set(publish));
+        OWNING_OFFER.with(|owning| *owning.borrow_mut() = Some(Rc::clone(offer)));
     }
     owned
 }
 
 pub(crate) fn write_items(items: &[ValidatedClipboardItem]) -> ClipboardWriteResult {
     watch_owner_changes();
-    let offer = Rc::new(PreparedOffer::new(items));
+    write_offer(items, Rc::new(PreparedOffer::new(items)))
+}
+
+/// Publish `offer`, which holds the bytes of `items`, and say what became of each item.
+fn write_offer(items: &[ValidatedClipboardItem], offer: Rc<PreparedOffer>) -> ClipboardWriteResult {
     // The copy's write time, the start of its retake window: taken as it is published.
     let written_at = Instant::now();
     let owned = publish(&offer);
@@ -191,6 +229,153 @@ pub(crate) fn write_items(items: &[ValidatedClipboardItem]) -> ClipboardWriteRes
         clipboard().store();
     }
     result
+}
+
+/// A picture copy's late full write while it is under way. Everything the write needs is ready
+/// before the clipboard is looked at, so nothing slow comes between the last look and the write.
+struct Replacement {
+    items: Vec<ValidatedClipboardItem>,
+    offer: Rc<PreparedOffer>,
+    started: Instant,
+    done: Box<dyn FnOnce(ClipboardWriteResult)>,
+}
+
+/// The step that ends the replacement takes it out; every later step finds nothing and does nothing.
+type PendingReplacement = Rc<RefCell<Option<Replacement>>>;
+
+/// Write `items`, but only while the clipboard still holds the private item they carry. Any doubt
+/// (another copy, no answer, too late) leaves the clipboard alone and the result says `skipped`.
+///
+/// The main thread never waits here. Each look at the clipboard is an idle callback, which GLib runs
+/// only when the events already waiting have been handled, so a newer owner is known by then:
+/// [`compare_copy`] compares, and [`write_if_still_held_by`] looks once more and writes.
+pub(crate) async fn replace_same_copy(
+    app: &tauri::AppHandle,
+    items: Vec<ValidatedClipboardItem>,
+) -> Result<ClipboardWriteResult, String> {
+    let started = Instant::now();
+    let offer = PreparedOffer::new(&items);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        watch_owner_changes();
+        let pending = Rc::new(RefCell::new(Some(Replacement {
+            items,
+            offer: Rc::new(offer),
+            started,
+            done: Box::new(move |result| {
+                let _ = sender.send(result);
+            }),
+        })));
+        let late = Rc::clone(&pending);
+        gtk::glib::timeout_add_local_once(
+            linux_replace::OPERATION_LIMIT.saturating_sub(started.elapsed()),
+            move || skip_replacement(&late),
+        );
+        when_idle(move || compare_copy(pending));
+    })
+    .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "The clipboard write did not finish: the main thread stopped.".to_string())
+}
+
+/// Run `step` once from the main loop at `G_PRIORITY_DEFAULT_IDLE`: after everything that is ready.
+fn when_idle(step: impl FnOnce() + 'static) {
+    gtk::glib::idle_add_local_once(move || {
+        // GLib calls this from C: contain any panic.
+        let _ = panic::catch_unwind(AssertUnwindSafe(step));
+    });
+}
+
+/// Compare the clipboard's private item with the one the replacement carries. ChemDraft's own offer
+/// is in memory, so the write follows at once. Another program (a clipboard manager may have taken
+/// the copy over) is asked for it, and the write follows when a good answer has come in time.
+fn compare_copy(pending: PendingReplacement) {
+    let holder = clipboard_holder();
+    if matches!(holder, Holder::ChemDraft { .. }) {
+        let same = OWNING_OFFER.with(|offer| {
+            let offer = offer.borrow();
+            holds_same_copy(
+                &pending,
+                offer.as_ref().and_then(|offer| offer.private_item()),
+            )
+        });
+        if same {
+            write_if_still_held_by(&pending, holder);
+        } else {
+            skip_replacement(&pending);
+        }
+        return;
+    }
+
+    let asked = Instant::now();
+    let waiting = Rc::new(Cell::new(true));
+    let (unanswered, late) = (Rc::clone(&waiting), Rc::clone(&pending));
+    gtk::glib::timeout_add_local_once(linux_replace::ANSWER_LIMIT, move || {
+        if unanswered.replace(false) {
+            skip_replacement(&late);
+        }
+    });
+    clipboard().request_contents(&gdk::Atom::intern(SELECTION_TYPE), move |_, selection| {
+        let handled = Instant::now();
+        // Called from C: contain any panic.
+        let _ = panic::catch_unwind(AssertUnwindSafe(move || {
+            if !waiting.replace(false) {
+                return;
+            }
+            if linux_replace::in_time(asked, handled, linux_replace::ANSWER_LIMIT)
+                && answers_same_copy(&pending, selection)
+            {
+                when_idle(move || write_if_still_held_by(&pending, holder));
+            } else {
+                skip_replacement(&pending);
+            }
+        }));
+    });
+}
+
+fn holds_same_copy(pending: &PendingReplacement, found: Option<&[u8]>) -> bool {
+    pending
+        .borrow()
+        .as_ref()
+        .is_some_and(|replacement| same_copy(private_item_bytes(&replacement.items), found))
+}
+
+/// Another program's answer. Its length is checked first: a wrong one is not worth a copy.
+fn answers_same_copy(pending: &PendingReplacement, selection: &gtk::SelectionData) -> bool {
+    let fits = pending
+        .borrow()
+        .as_ref()
+        .and_then(|replacement| private_item_bytes(&replacement.items))
+        .is_some_and(|wanted| linux_replace::answer_length_fits(wanted.len(), selection.length()));
+    fits && holds_same_copy(pending, Some(selection.data().as_slice()))
+}
+
+/// The last look and the write, in one callback: write only if the clipboard is still held as it was
+/// when the copies were compared, and the operation's time is not up.
+fn write_if_still_held_by(pending: &PendingReplacement, holder: Holder) {
+    let replacement = pending.borrow_mut().take();
+    let Some(replacement) = replacement else {
+        return;
+    };
+    let in_time = linux_replace::in_time(
+        replacement.started,
+        Instant::now(),
+        linux_replace::OPERATION_LIMIT,
+    );
+    let result = if in_time && clipboard_holder() == holder {
+        write_offer(&replacement.items, replacement.offer)
+    } else {
+        ClipboardWriteResult::skipped()
+    };
+    (replacement.done)(result);
+}
+
+fn skip_replacement(pending: &PendingReplacement) {
+    let replacement = pending.borrow_mut().take();
+    if let Some(replacement) = replacement {
+        (replacement.done)(ClipboardWriteResult::skipped());
+    }
 }
 
 /// Start a fresh retake window for this copy, and drop its offer when its time is up.
@@ -233,6 +418,7 @@ fn watch_owner_changes() {
         // First, before anything else: the window is judged from when the signal fired, not from
         // when the targets reply is handled.
         let changed_at = Instant::now();
+        OWNER_CHANGES.with(|changes| changes.set(changes.get().wrapping_add(1)));
         // GTK calls this from C. Nothing below should panic; if it does, the panic stops here
         // instead of unwinding into GTK.
         let _ = panic::catch_unwind(AssertUnwindSafe(|| owner_changed(changed_at)));
@@ -555,6 +741,55 @@ fn picture_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_of(items: serde_json::Value) -> Vec<ValidatedClipboardItem> {
+        crate::clipboard_formats::validate_clipboard_items(
+            serde_json::from_value(items).expect("valid items"),
+        )
+        .expect("valid write")
+    }
+
+    #[test]
+    fn a_published_offer_holds_the_private_item_as_it_was_written() {
+        let items = write_of(serde_json::json!([
+            { "type": "text/plain", "text": "shown" },
+            { "type": SELECTION_TYPE, "text": "{\"kind\":\"chemdraft-selection\"}" },
+            { "type": "image/png", "bytesBase64": "iVA=" },
+        ]));
+        let offer = PreparedOffer::new(&items);
+        assert_eq!(
+            offer.private_item(),
+            Some(br#"{"kind":"chemdraft-selection"}"#.as_slice())
+        );
+        // Compared with the write that made it, it is the same copy; with another copy it is not.
+        assert!(same_copy(private_item_bytes(&items), offer.private_item()));
+        let other = write_of(serde_json::json!([
+            { "type": SELECTION_TYPE, "text": "{\"kind\":\"another\"}" },
+        ]));
+        assert!(!same_copy(private_item_bytes(&other), offer.private_item()));
+    }
+
+    #[test]
+    fn an_offer_without_the_private_item_is_never_the_same_copy() {
+        let items = write_of(serde_json::json!([
+            { "type": "text/plain", "text": "shown" },
+            { "type": "image/png", "bytesBase64": "iVA=" },
+        ]));
+        let offer = PreparedOffer::new(&items);
+        assert_eq!(offer.private_item(), None);
+        let with_private = write_of(serde_json::json!([
+            { "type": SELECTION_TYPE, "text": "{}" },
+        ]));
+        assert!(!same_copy(
+            private_item_bytes(&with_private),
+            offer.private_item()
+        ));
+        // And a write that has none cannot be compared with anything.
+        assert!(!same_copy(
+            private_item_bytes(&items),
+            PreparedOffer::new(&with_private).private_item()
+        ));
+    }
 
     #[test]
     fn plain_text_aliases_collapse_to_one_mime_type() {

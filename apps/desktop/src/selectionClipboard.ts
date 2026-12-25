@@ -8,6 +8,7 @@ import {
 } from "./documentWorkflow";
 import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import { rasterizeSvgNative } from "./nativeRasterExport";
+import { selectionClipboardRasterScale } from "./selectionClipboardScale";
 
 /** Prepare every flavor before the single native write clears the clipboard. */
 export async function selectionClipboardImageItems(
@@ -24,8 +25,9 @@ export async function selectionClipboardImageItems(
   });
   const json = serializeSelectionClipboardPayload(payload);
   const svg = await exportPhase4Svg(scoped, { includeWarnings: false });
+  // 4 for lines and letters; a copy of only bitmap pictures renders at their own resolution.
   const raster = await rasterizeSvgNative(svg.contents, "png", {
-    scale: 4, background: "#ffffff", maxDimensionPx: 8192, cssPxPerInch: CSS_PX_PER_INCH
+    scale: selectionClipboardRasterScale(scoped.pages[0]!), background: "#ffffff", maxDimensionPx: 8192, cssPxPerInch: CSS_PX_PER_INCH
   });
   const items: ClipboardWriteItem[] = [
     { type: CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, text: json, required: true },

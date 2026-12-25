@@ -299,6 +299,7 @@ export {
 export {
   DEFAULT_MIN_PROJECTED_BOND_LENGTH_FRACTION,
   flattenPerspectiveFrom3D,
+  tetrahedralParity,
   type FlattenOptions,
   type FlattenResult,
   type FlattenStatus,
@@ -315,7 +316,7 @@ export {
   elementSymbols,
   isMetalSymbol
 } from "./elements";
-export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, v3000DativeBondEnds, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
+export { dativeBondsUnchanged, isDativeBond, isV2000DativeBondWarning, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, v2000DativeBondWarning, v3000DativeBondEnds, warningsBesideUnchangedDativeBonds, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
 
 export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
 export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";
