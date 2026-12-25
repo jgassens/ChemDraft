@@ -2300,14 +2300,20 @@ XWayland). Start from a terminal so stderr is visible.
 - Copy a molecule, quit with File > Exit (and once more with the window's close button), then paste
   it into ChemDraft started again (editable) and into LibreOffice Draw (picture). A molecule copy
   offers no plain text, so for a text editor copy a ChemDraft text box instead. The quit looks as
-  quick as before, and the window disappears at once. `pgrep -af chemdraft-keep-clipboard` shows
-  one process.
-- Copy something else in any app: within about three seconds the process is gone, and your newer
-  copy pastes, never the molecule.
+  quick as before. On X11 the window disappears at once; in a Wayland session it stays until the
+  hand-over is over (at most two seconds). `pgrep -af chemdraft-keep-clipboard` shows one process.
+- Copy something else in any app: your newer copy pastes, never the molecule, and within about
+  three seconds the process is gone. One exception: in KDE's Wayland session, after a copy in a
+  native Wayland program, the newer copy pastes at once but the process stays until an X11 program
+  is next used.
 - Copy a molecule in ChemDraft, copy text in another app, then quit ChemDraft: no keeper starts,
   and the text still pastes.
 - In KDE's Wayland session copy a molecule, copy text in a native program, close ChemDraft from the
   taskbar: the text still pastes.
+- On KDE Plasma 5 in a Wayland session, copy a molecule and quit: it pastes into a native Wayland
+  program.
+- In a Wayland session copy a molecule, then quit right as a ChemDraft dialog closes (answer the
+  unsaved-changes question with "Don't Save"): the copy is kept.
 - Quit twice in a row with a different molecule each time: at most one keeper remains, and it holds
   the newest copy.
 - Copy a large picture (a page of structures), quit, and paste it: it pastes whole. While a paste

@@ -4,6 +4,8 @@
 //!
 //! Steps, ChemDraft on the left, the keeper on the right, one byte each over its pipes:
 //! offer ->, start GTK, `LOADED` <-, check it still owns the copy, `GO` ->, publish, `OWNED` <-.
+//! The check asks the X server, and ChemDraft handles no GTK event meanwhile: on Debian some GLib
+//! source is always ready, so the events never run out.
 //! The keeper publishes only after `GO`; end of input before it means exit. ChemDraft kills it only
 //! before `GO`, because after it the keeper may already own the copy. The whole hand-over in
 //! ChemDraft takes 2 seconds at most, and a failure leaves the quit as it was.
@@ -11,7 +13,9 @@
 //! In a Wayland session ChemDraft hands over only while one of its windows is active. KWin tells an
 //! X11 program of a copy made in a native Wayland program only when an X11 window is next active, so
 //! a ChemDraft in the background may not know it lost the clipboard. The keeper learns of such a
-//! copy the same way, so it can stay in memory until an X11 program is next used.
+//! copy the same way, so it can stay in memory until an X11 program is next used. There the windows
+//! are hidden only after the hand-over, because KWin of Plasma 5 ignores a claim by an X11 program
+//! while no X11 window is active. On plain X11 they are hidden first.
 //!
 //! The keeper shows no window, opens no app data, writes no file, takes no lock and claims no
 //! D-Bus name. GDK ends it when the X11 connection closes. Native Wayland is not handled: the
@@ -28,8 +32,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gtk::gdk;
-use gtk::glib::prelude::{Cast, ObjectExt};
-use gtk::prelude::{GtkWindowExt, WidgetExt};
+use gtk::glib::prelude::ObjectExt;
+use gtk::glib::translate::{from_glib_full, ToGlibPtr};
+use gtk::prelude::WidgetExt;
 
 use super::{publish, PreparedOffer, OWNING_OFFER, OWNING_PUBLISH};
 use crate::clipboard_formats::linux_keeper as wire;
@@ -39,6 +44,9 @@ const FLAG: &str = "--chemdraft-keep-clipboard";
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// After losing the clipboard the keeper stays this long, so a large paste under way can finish.
 const STAY_AFTER_LOSS: Duration = Duration::from_millis(2000);
+/// How long a Wayland quit waits for a ChemDraft window to be active, after a dialog just closed.
+const ACTIVE_WAIT: Duration = Duration::from_millis(300);
+const ACTIVE_LOOK_EVERY: Duration = Duration::from_millis(20);
 
 fn x11_display() -> Option<gdk::Display> {
     gdk::Display::default().filter(|display| display.type_().name() == "GdkX11Display")
@@ -96,6 +104,45 @@ fn keep() -> i32 {
     0
 }
 
+/// Whether the X server names a window of this process as the active one. GTK's `is_active` is out
+/// of date here, because no events are handled.
+fn own_window_active(display: &gdk::Display) -> bool {
+    let screen = display.default_screen();
+    // SAFETY: a live screen, on the main thread. The call returns a full reference or null, also
+    // null for a window that is already destroyed (GDK traps that X error).
+    let active: Option<gdk::Window> = unsafe {
+        from_glib_full(gdk::ffi::gdk_screen_get_active_window(
+            screen.to_glib_none().0,
+        ))
+    };
+    // Another program's window comes back as a foreign one.
+    active.is_some_and(|window| window.window_type() != gdk::WindowType::Foreign)
+}
+
+/// [`wire::may_hand_over`], asked again for up to [`ACTIVE_WAIT`].
+fn wait_to_hand_over(
+    display: &gdk::Display,
+    wayland_display: Option<&OsStr>,
+    started: Instant,
+) -> bool {
+    loop {
+        if wire::may_hand_over(wayland_display, own_window_active(display)) {
+            return true;
+        }
+        if started.elapsed() >= ACTIVE_WAIT {
+            return false;
+        }
+        std::thread::sleep(ACTIVE_LOOK_EVERY);
+    }
+}
+
+fn hide_windows(display: &gdk::Display) {
+    for window in gtk::Window::list_toplevels() {
+        window.hide();
+    }
+    display.flush();
+}
+
 /// The last step of `RunEvent::Exit`: keep the copy when ChemDraft still owns the clipboard on an
 /// X11 display. Never panics, and never takes longer than [`wire::HAND_OVER_LIMIT`].
 pub(crate) fn keep_copy_after_exit() {
@@ -110,28 +157,32 @@ pub(crate) fn keep_copy_after_exit() {
         let Some(display) = x11_display() else {
             return;
         };
-        let windows = gtk::Window::list_toplevels();
-        // Looked at before the windows are hidden.
-        let active = windows.iter().any(|widget| {
-            widget
-                .downcast_ref::<gtk::Window>()
-                .is_some_and(|window| window.is_active())
-        });
-        if !wire::may_hand_over(std::env::var_os("WAYLAND_DISPLAY").as_deref(), active) {
+        let wayland_display = std::env::var_os("WAYLAND_DISPLAY");
+        // Asked before the windows are hidden.
+        if !wait_to_hand_over(&display, wayland_display.as_deref(), started) {
+            eprintln!("ChemDraft: the copy is not kept: ChemDraft was not the active program.");
             return;
         }
-        // The window goes first, so the quit never looks frozen while the keeper starts.
-        for window in windows {
-            window.hide();
+        let wayland = wire::is_wayland_session(wayland_display.as_deref());
+        // On X11 the windows go first, so the quit never looks frozen while the keeper starts.
+        if !wayland {
+            hide_windows(&display);
         }
-        display.flush();
-        if let Err(why) = hand_over(&offer, number, started) {
+        if let Err(why) = hand_over(&display, &offer, number, started) {
             eprintln!("ChemDraft: the copy was not handed to the clipboard keeper: {why}");
+        }
+        if wayland {
+            hide_windows(&display);
         }
     });
 }
 
-fn hand_over(offer: &PreparedOffer, number: u64, started: Instant) -> Result<(), String> {
+fn hand_over(
+    display: &gdk::Display,
+    offer: &PreparedOffer,
+    number: u64,
+    started: Instant,
+) -> Result<(), String> {
     let frame = wire::encode(&offer.targets, &offer.payloads).map_err(|why| why.to_string())?;
     // `/proc/self/exe` still runs this build after a package update replaced the file.
     let mut command = crate::child_command("/proc/self/exe");
@@ -154,7 +205,7 @@ fn hand_over(offer: &PreparedOffer, number: u64, started: Instant) -> Result<(),
         })
     };
     let mut child = command.spawn().map_err(|why| format!("no start: {why}"))?;
-    let result = talk(&mut child, frame, number, started);
+    let result = talk(display, &mut child, frame, number, started);
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -164,7 +215,13 @@ fn hand_over(offer: &PreparedOffer, number: u64, started: Instant) -> Result<(),
 
 /// The conversation with a started keeper. The pipes belong to a thread, so a stuck keeper or a
 /// 25 MB picture cannot hold the main thread; the main thread only waits up to the limit.
-fn talk(child: &mut Child, frame: Vec<u8>, number: u64, started: Instant) -> Result<(), String> {
+fn talk(
+    display: &gdk::Display,
+    child: &mut Child,
+    frame: Vec<u8>,
+    number: u64,
+    started: Instant,
+) -> Result<(), String> {
     let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("no pipes".into());
     };
@@ -197,18 +254,12 @@ fn talk(child: &mut Child, frame: Vec<u8>, number: u64, started: Instant) -> Res
         }
     };
     wait_for(wire::LOADED)?;
-    // A copy by another program may be waiting among the events: take it in before looking.
-    for _ in 0..200 {
-        if started.elapsed() > wire::HAND_OVER_LIMIT || !gtk::events_pending() {
-            break;
-        }
-        gtk::main_iteration_do(false);
-    }
-    if gtk::events_pending() {
-        return Err("events were still waiting, maybe with a newer copy".into());
-    }
+    // A newer copy by another program shows only at the X server. It answers with a window only
+    // when this process owns the clipboard.
+    let server_says_ours = gdk::selection_owner_get_for_display(display, &gdk::SELECTION_CLIPBOARD)
+        .is_some_and(|window| window.window_type() != gdk::WindowType::Foreign);
     let owning_now = OWNING_PUBLISH.with(Cell::get);
-    if !wire::may_say_go(number, owning_now, started.elapsed()) {
+    if !wire::may_say_go(number, owning_now, server_says_ours, started.elapsed()) {
         return Err("another program copied meanwhile, or time was up".into());
     }
     go_tx.send(()).map_err(|_| "the keeper stopped")?;

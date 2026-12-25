@@ -462,11 +462,12 @@ them, as the Windows job does after Authenticode: `node apps/desktop/node_module
   `--chemdraft-keep-clipboard` (the clipboard keeper) and hands it the copy with all its formats.
   The keeper has no window and opens no app data; it owns the clipboard until another program
   copies, then leaves after two seconds, or when the X11 connection closes. In a Wayland session the
-  copy is kept only when ChemDraft is the active program as it quits. On KDE the helper notices a
-  copy made in a native Wayland program only when an X11 program (through XWayland) is next used, so
-  it can stay in memory until then. The hand-over takes two
-  seconds at most and, if it fails, the quit goes on as before and the copy is gone. It never
-  replaces a newer copy. It needs an X11 display, which ChemDraft asks for by default, also in a
+  copy is kept only when ChemDraft is the active program as it quits (asked from the X server, for
+  up to 300 ms after a dialog closes), and its windows stay until the hand-over is over, because
+  KWin of Plasma 5 ignores a helper's claim while no X11 window is active. On KDE the helper notices
+  a copy made in a native Wayland program only when an X11 program (through XWayland) is next used,
+  so it can stay in memory until then. The hand-over takes two seconds at most and, if it fails, the
+  quit goes on as before and the copy is gone. It never replaces a newer copy. It needs an X11 display, which ChemDraft asks for by default, also in a
   Wayland session (through XWayland). **Native Wayland (`GDK_BACKEND=wayland`) is not supported:**
   a copy does not survive quitting there. The AppImage's keeper runs from the same mount, so it
   must start before ChemDraft ends. GTK's own store at exit is not used: it needs a clipboard

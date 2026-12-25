@@ -203,16 +203,30 @@ fn decode_body(body: &[u8]) -> Result<WireOffer, Refusal> {
     Ok(WireOffer { targets, payloads })
 }
 
-/// Whether the quit may hand the copy over at all. In a Wayland session (`WAYLAND_DISPLAY` set and
-/// not empty) only an active ChemDraft surely knows of a newer copy.
-pub(crate) fn may_hand_over(wayland_display: Option<&OsStr>, own_window_active: bool) -> bool {
-    own_window_active || wayland_display.is_none_or(OsStr::is_empty)
+/// A Wayland session: `WAYLAND_DISPLAY` set and not empty.
+pub(crate) fn is_wayland_session(wayland_display: Option<&OsStr>) -> bool {
+    wayland_display.is_some_and(|name| !name.is_empty())
 }
 
-/// Whether ChemDraft may tell the keeper "go": it still owns the clipboard with the same publish
-/// (`started_with`, never 0 for an owner) as when the hand-over began, and time is not up.
-pub(crate) fn may_say_go(started_with: u64, owning_now: u64, elapsed: Duration) -> bool {
-    started_with != 0 && owning_now == started_with && elapsed <= HAND_OVER_LIMIT
+/// Whether the quit may hand the copy over at all. In a Wayland session only an active ChemDraft
+/// surely knows of a newer copy.
+pub(crate) fn may_hand_over(wayland_display: Option<&OsStr>, own_window_active: bool) -> bool {
+    own_window_active || !is_wayland_session(wayland_display)
+}
+
+/// Whether ChemDraft may tell the keeper "go": it still has the same publish (`started_with`, never
+/// 0 for an owner) as when the hand-over began, the X server says this process owns the clipboard,
+/// and time is not up.
+pub(crate) fn may_say_go(
+    started_with: u64,
+    owning_now: u64,
+    server_says_ours: bool,
+    elapsed: Duration,
+) -> bool {
+    started_with != 0
+        && owning_now == started_with
+        && server_says_ours
+        && elapsed <= HAND_OVER_LIMIT
 }
 
 #[cfg(test)]
@@ -389,9 +403,11 @@ mod tests {
     #[test]
     fn linux_keeper_a_wayland_session_hands_over_only_from_an_active_window() {
         let wayland = Some(OsStr::new("wayland-0"));
+        assert!(is_wayland_session(wayland));
         assert!(may_hand_over(wayland, true));
         assert!(!may_hand_over(wayland, false));
         for x11 in [None, Some(OsStr::new(""))] {
+            assert!(!is_wayland_session(x11));
             assert!(may_hand_over(x11, true));
             assert!(may_hand_over(x11, false));
         }
@@ -400,13 +416,15 @@ mod tests {
     #[test]
     fn linux_keeper_go_needs_the_same_owner_and_time() {
         let limit = HAND_OVER_LIMIT;
-        assert!(may_say_go(7, 7, Duration::ZERO));
-        assert!(may_say_go(7, 7, limit));
-        assert!(!may_say_go(7, 7, limit + Duration::from_millis(1)));
+        assert!(may_say_go(7, 7, true, Duration::ZERO));
+        assert!(may_say_go(7, 7, true, limit));
+        assert!(!may_say_go(7, 7, true, limit + Duration::from_millis(1)));
         // Another program took the clipboard, or ChemDraft published again.
-        assert!(!may_say_go(7, 0, Duration::ZERO));
-        assert!(!may_say_go(7, 8, Duration::ZERO));
+        assert!(!may_say_go(7, 0, true, Duration::ZERO));
+        assert!(!may_say_go(7, 8, true, Duration::ZERO));
+        // The X server knows of a newer copy that no event has told GTK of yet.
+        assert!(!may_say_go(7, 7, false, Duration::ZERO));
         // Never for a start that was not an owner.
-        assert!(!may_say_go(0, 0, Duration::ZERO));
+        assert!(!may_say_go(0, 0, true, Duration::ZERO));
     }
 }
