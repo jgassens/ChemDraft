@@ -60,6 +60,13 @@ async function drawn(smiles: string, into = w.createPhase4Document("t"), at = { 
   const d = w.normalizeCommittedDocument(insertSmilesMolecule(into, at, depiction, smiles, w.SMILES_PASTE_OPTIONS));
   return { d, m: last(d) };
 }
+/** Single SMILES paste with its verified radicals carried as editable marks. */
+async function drawnRadical(smiles: string): Promise<{ d: ChemDraftDocument; m: MoleculeObject }> {
+  const depiction = pastedStructureDepictionFromMolfile(await generateSmiles2DMolfile(smiles), { radicals: true, closedShellMetals: true });
+  const d = w.normalizeCommittedDocument(insertSmilesMolecule(w.createPhase4Document("t"), { x: 300, y: 300 },
+    depiction, smiles, w.SMILES_PASTE_RADICAL_OPTIONS));
+  return { d, m: last(d) };
+}
 /** Clean Up 2D with the guard, as MainWindow runs it. `stereoReader: null` runs it with no reader loaded. */
 async function guardedCleanUp(d: ChemDraftDocument, ids: readonly string[], stereoReader: CleanUpStereoReader | null = reader) {
   const skipped: Skipped = [];
@@ -1053,8 +1060,8 @@ describe("Clean Up stereo guard with a miscounted dative bond", () => {
     ({ id: `dative-${fromAtomId}-${toAtomId}`, fromAtomId, toAtomId, order: "single", display: { bondStyle: "dashed", dativeArrow: true } });
 
   async function adduct(smiles: string, donor: string | ((atom: MoleculeObject["atoms"][number]) => boolean), acceptor: string,
-    donorOccurrence = 0, acceptorOccurrence = 0) {
-    const pasted = await drawn(smiles);
+    donorOccurrence = 0, acceptorOccurrence = 0, radicals = false) {
+    const pasted = radicals ? await drawnRadical(smiles) : await drawn(smiles);
     const from = pasted.m.atoms.filter(atom => typeof donor === "string" ? atom.element === donor : donor(atom))[donorOccurrence]!;
     const to = pasted.m.atoms.filter(atom => atom.element === acceptor)[acceptorOccurrence]!;
     expect(from, `${donor} in ${smiles}`).toBeDefined();
@@ -1064,7 +1071,7 @@ describe("Clean Up stereo guard with a miscounted dative bond", () => {
     return { d: withMolecule(pasted.d, m.id, () => m), m, bond };
   }
 
-  function oriented(d: ChemDraftDocument, id: string, degrees: number): ChemDraftDocument {
+  function oriented(d: ChemDraftDocument, id: string, degrees: number, crooked = true): ChemDraftDocument {
     const molecule = byId(d, id);
     const center = molecule.atoms.reduce((point, atom) => ({ x: point.x + atom.x / molecule.atoms.length,
       y: point.y + atom.y / molecule.atoms.length }), { x: 0, y: 0 });
@@ -1073,7 +1080,7 @@ describe("Clean Up stereo guard with a miscounted dative bond", () => {
       const x = atom.x - center.x, y = atom.y - center.y;
       return { ...atom, x: center.x + x * cosine - y * sine, y: center.y + x * sine + y * cosine };
     }) }));
-    return scuffed(rotated, id);
+    return crooked ? scuffed(rotated, id) : rotated;
   }
 
   async function cleanAdduct(d: ChemDraftDocument, m: MoleculeObject, route: "whole" | "boxed" | "engine") {
@@ -1118,12 +1125,13 @@ describe("Clean Up stereo guard with a miscounted dative bond", () => {
     expect(await written(byId(committed(d, document), m.id)), smiles).toBe(before);
   }
 
-  function wedgeBetween(m: MoleculeObject, centerId: string, neighborId: string): MoleculeObject {
+  function wedgeBetween(m: MoleculeObject, centerId: string, neighborId: string,
+    style: "wedge" | "hashed" = "wedge"): MoleculeObject {
     const bond = m.bonds.find(candidate => [candidate.fromAtomId, candidate.toAtomId].includes(centerId) &&
       [candidate.fromAtomId, candidate.toAtomId].includes(neighborId))!;
     expect(bond, `bond from ${centerId} to ${neighborId}`).toBeDefined();
     return { ...m, structure: "", bonds: m.bonds.map(candidate => candidate.id === bond.id
-      ? { ...candidate, fromAtomId: centerId, toAtomId: neighborId, display: { bondStyle: "wedge" as const } } : candidate) };
+      ? { ...candidate, fromAtomId: centerId, toAtomId: neighborId, display: { bondStyle: style } } : candidate) };
   }
 
   function wedgedDocument(pasted: { d: ChemDraftDocument; m: MoleculeObject }, m: MoleculeObject) {
@@ -1452,6 +1460,197 @@ describe("Clean Up stereo guard with a miscounted dative bond", () => {
     expect(await restricted(imine.m)).toMatchObject({ ok: true, reading: { readForm: "bond-omitted" } });
     expect(calls).toBe(3);
   }, 60_000);
+
+  describe("equal substituents preserve every drawn stereo mark", () => {
+    const flipSubstituent = (m: MoleculeObject, bond: MoleculeBond, movedId: string): MoleculeObject => {
+      const from = m.atoms.find(atom => atom.id === bond.fromAtomId)!;
+      const to = m.atoms.find(atom => atom.id === bond.toAtomId)!;
+      return { ...m, atoms: m.atoms.map(atom => atom.id === movedId
+        ? { ...atom, ...reflectPointAcrossLine(atom, from, to) } : atom) };
+    };
+
+    function flippedCarbonDoubleBond(m: MoleculeObject): MoleculeObject {
+      const bond = m.bonds.find(candidate => candidate.order === "double" &&
+        [candidate.fromAtomId, candidate.toAtomId].every(id => m.atoms.find(atom => atom.id === id)?.element === "C"))!;
+      const substituents = (id: string, other: string) => m.bonds.filter(candidate => candidate.id !== bond.id &&
+        !candidate.display?.dativeArrow && [candidate.fromAtomId, candidate.toAtomId].includes(id) &&
+        ![candidate.fromAtomId, candidate.toAtomId].includes(other));
+      const end = [bond.fromAtomId, bond.toAtomId].find(id => substituents(id, id === bond.fromAtomId ? bond.toAtomId : bond.fromAtomId).length === 1)!;
+      const other = end === bond.fromAtomId ? bond.toAtomId : bond.fromAtomId;
+      const substituent = substituents(end, other)[0]!;
+      const movedId = substituent.fromAtomId === end ? substituent.toAtomId : substituent.fromAtomId;
+      return flipSubstituent(m, bond, movedId);
+    }
+
+    function doubleBondSides(m: MoleculeObject): [string, string, string, number][] {
+      const sides: [string, string, string, number][] = [];
+      const cross = (ax: number, ay: number, bx: number, by: number) => Math.sign(ax * by - ay * bx);
+      for (const bond of m.bonds) {
+        if (bond.order !== "double" || bond.stereo === "either") continue;
+        const neighbors = (id: string, other: string) => m.bonds.filter(candidate => candidate.id !== bond.id &&
+          !candidate.display?.dativeArrow && [candidate.fromAtomId, candidate.toAtomId].includes(id))
+          .map(candidate => candidate.fromAtomId === id ? candidate.toAtomId : candidate.fromAtomId)
+          .filter(id => id !== other);
+        for (const a of neighbors(bond.fromAtomId, bond.toAtomId)) for (const d of neighbors(bond.toAtomId, bond.fromAtomId)) {
+          const [from, to, first, second] = [bond.fromAtomId, bond.toAtomId, a, d].map(id => m.atoms.find(atom => atom.id === id)!);
+          const firstSide = cross(to.x - from.x, to.y - from.y, first.x - from.x, first.y - from.y);
+          const secondSide = cross(to.x - from.x, to.y - from.y, second.x - to.x, second.y - to.y);
+          sides.push([bond.id, a, d, firstSide === 0 || secondSide === 0 ? 0 : firstSide === secondSide ? 1 : -1]);
+        }
+      }
+      return sides;
+    }
+
+    async function expectPreserved(d: ChemDraftDocument, m: MoleculeObject, route: "whole" | "boxed") {
+      const before = await written(m), beforeSides = doubleBondSides(m);
+      const { document, skipped } = await cleanAdduct(d, m, route);
+      if (skipped.length) {
+        expect(skipped).toHaveLength(1);
+        expect(document).toBe(d);
+      } else {
+        const after = byId(document, m.id);
+        expect(doubleBondSides(after)).toEqual(beforeSides);
+        expect(await written(after)).toBe(before);
+      }
+      expect(byId(document, m.id).bonds.find(bond => bond.display?.dativeArrow)).toEqual(m.bonds.find(bond => bond.display?.dativeArrow));
+    }
+
+    async function markedRingImine(smiles: string, acceptor: string, terminalElement: string,
+      style: "wedge" | "hashed", degrees: number) {
+      const pasted = await adduct(smiles, "N", acceptor);
+      const degree = new Map(pasted.m.atoms.map(atom => [atom.id, 0]));
+      for (const bond of pasted.m.bonds) {
+        if (bond.display?.dativeArrow) continue;
+        degree.set(bond.fromAtomId, degree.get(bond.fromAtomId)! + 1);
+        degree.set(bond.toAtomId, degree.get(bond.toAtomId)! + 1);
+      }
+      const bond = pasted.m.bonds.find(candidate => !candidate.display?.dativeArrow &&
+        [candidate.fromAtomId, candidate.toAtomId].some(id => pasted.m.atoms.find(atom => atom.id === id)?.element === terminalElement && degree.get(id) === 1) &&
+        [candidate.fromAtomId, candidate.toAtomId].some(id => pasted.m.atoms.find(atom => atom.id === id)?.element === "C" && degree.get(id)! >= 3))!;
+      expect(bond, `terminal ${terminalElement} bond in ${smiles}`).toBeDefined();
+      const terminalId = [bond.fromAtomId, bond.toAtomId].find(id => pasted.m.atoms.find(atom => atom.id === id)?.element === terminalElement && degree.get(id) === 1)!;
+      const centerId = terminalId === bond.fromAtomId ? bond.toAtomId : bond.fromAtomId;
+      const m = wedgeBetween(pasted.m, centerId, terminalId, style);
+      const d = oriented(wedgedDocument(pasted, m), m.id, degrees, false);
+      return { d, m: byId(d, m.id) };
+    }
+
+    const ringCases = [
+      { name: "N-phenyl BH3", smiles: "N(=C1CCC(C)CC1)c1ccccc1.B", acceptor: "B", terminal: "C", styles: ["wedge", "hashed"], boxed: true },
+      { name: "N-benzyl BH3", smiles: "N(=C1CCC(C)CC1)Cc1ccccc1.B", acceptor: "B", terminal: "C", styles: ["wedge"], boxed: true },
+      { name: "4-hydroxy BH3", smiles: "N(=C1CCC(O)CC1)c1ccccc1.B", acceptor: "B", terminal: "O", styles: ["wedge"], boxed: true },
+      { name: "N-phenyl BF3", smiles: "N(=C1CCC(C)CC1)c1ccccc1.B(F)(F)F", acceptor: "B", terminal: "C", styles: ["wedge"], boxed: false },
+      { name: "3-methylcyclobutanone N-benzyl imine", smiles: "N(=C1CC(C)C1)Cc1ccccc1.B", acceptor: "B", terminal: "C", styles: ["wedge"], boxed: true }
+    ] as const;
+    it.each(ringCases.flatMap(item => item.styles.flatMap(style =>
+      [0, 120, 240].flatMap(degrees => (["whole", ...(item.boxed ? ["boxed" as const] : [])] as const).map(route =>
+        ({ ...item, style, degrees, route }))))) )(
+      "keeps $name with a $style through $route Clean Up at $degrees degrees", async ({ smiles, acceptor, terminal, style, degrees, route }) => {
+        const { d, m } = await markedRingImine(smiles, acceptor, terminal, style, degrees);
+        await expectPreserved(d, m, route);
+      }, 60_000);
+
+    it("refuses a BF3 ring-imine reversal in a direct before/after comparison", async () => {
+      const { m } = await markedRingImine("N(=C1CCC(C)CC1)c1ccccc1.B(F)(F)F", "B", "C", "wedge", 0);
+      const bond = m.bonds.find(candidate => candidate.order === "double" &&
+        [candidate.fromAtomId, candidate.toAtomId].some(id => m.atoms.find(atom => atom.id === id)?.element === "N"))!;
+      const nitrogenId = [bond.fromAtomId, bond.toAtomId].find(id => m.atoms.find(atom => atom.id === id)?.element === "N")!;
+      const phenyl = m.bonds.find(candidate => candidate.id !== bond.id && !candidate.display?.dativeArrow &&
+        [candidate.fromAtomId, candidate.toAtomId].includes(nitrogenId))!;
+      const phenylId = phenyl.fromAtomId === nitrogenId ? phenyl.toAtomId : phenyl.fromAtomId;
+      expect(await cleanUpStereoVerdict(m, flipSubstituent(m, bond, phenylId), reader)).toMatchObject({ reason: "changed" });
+    }, 60_000);
+
+    it.each([0, 120, 240].flatMap(degrees => (["whole", "boxed"] as const).map(route => ({ degrees, route }))))(
+      "keeps the remote oxime's syn/anti geometry through $route Clean Up at $degrees degrees", async ({ degrees, route }) => {
+        const pasted = await adduct("N(=C1CCC(=NOC)CC1)c1ccccc1.B", "N", "B");
+        const d = oriented(pasted.d, pasted.m.id, degrees, false), m = byId(d, pasted.m.id);
+        await expectPreserved(d, m, route);
+      }, 60_000);
+
+    it.each([0, 120, 240].flatMap(degrees => (["whole", "boxed"] as const).map(route => ({ degrees, route }))))(
+      "distinguishes a stated radical from methyl through $route Clean Up at $degrees degrees", async ({ degrees, route }) => {
+        const pasted = await adduct("CN(C)C/C=C(/C)[CH2].B", "N", "B", 0, 0, true);
+        const d = oriented(pasted.d, pasted.m.id, degrees, false), m = byId(d, pasted.m.id);
+        await expectPreserved(d, m, route);
+      }, 60_000);
+
+    it.each([
+      ["cyclohexanone N-phenyl imine", "N(=C1CCCCC1)c1ccccc1.B"],
+      ["unmarked 4-methylcyclohexanone N-phenyl imine", "N(=C1CCC(C)CC1)c1ccccc1.B"],
+      ["acetone N-phenyl imine", "N(=C(C)C)c1ccccc1.B"]
+    ].flatMap(([name, smiles]) => [60, 240].flatMap(degrees => (["whole", "boxed"] as const).map(route => ({ name, smiles, degrees, route }))))) (
+      "still cleans $name with BH3 through $route Clean Up at $degrees degrees", async ({ smiles, degrees, route }) => {
+        const pasted = await adduct(smiles, "N", "B");
+        const d = oriented(pasted.d, pasted.m.id, degrees), m = byId(d, pasted.m.id);
+        const before = await written(m);
+        const { document, skipped } = await cleanAdduct(d, m, route);
+        expect(skipped, `${smiles} at ${degrees} degrees through ${route}`).toEqual([]);
+        expect(await written(byId(document, m.id)), smiles).toBe(before);
+        expect(byId(document, m.id).bonds.find(bond => bond.id === pasted.bond.id)).toEqual(pasted.bond);
+      }, 60_000);
+
+    it("refines unlike long branches to their ends when comparing a reversed alkene to SO3", async () => {
+      const { m, bond: arrowBond } = await adduct("CC=C(CCN(C)C)CCN(C)C.O=S(=O)=O", "N", "S");
+      const flipped = flippedCarbonDoubleBond(m);
+      expect(await cleanUpStereoVerdict(m, flipped, reader)).toMatchObject({ reason: "changed" });
+      const result = await reader(m);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(cleanUpDrawnStereoRefusal(m, flipped, result.readings ?? [result.reading],
+        result.readings ?? [result.reading], new Set([arrowBond.id]))?.reason).toBe("changed");
+    }, 60_000);
+
+    it("keeps isotope labels in the classes used to skip equal alkene groups", async () => {
+      const { m } = await drawn("F/C(Cl)=C(/C)[13CH3]");
+      const bond = m.bonds.find(candidate => candidate.order === "double")!;
+      const fluorine = m.atoms.find(atom => atom.element === "F")!;
+      expect(cleanUpDrawnStereoRefusal(m, flipSubstituent(m, bond, fluorine.id))?.reason).toBe("changed");
+    });
+
+    it("keeps wedge marks in the classes used to skip equal alkene groups", async () => {
+      const pasted = await drawn("F/C(Cl)=C(/CC)CC");
+      const double = pasted.m.bonds.find(candidate => candidate.order === "double")!;
+      const end = [double.fromAtomId, double.toAtomId].find(id => pasted.m.bonds.some(bond =>
+        [bond.fromAtomId, bond.toAtomId].includes(id) && pasted.m.atoms.find(atom => atom.id === (bond.fromAtomId === id ? bond.toAtomId : bond.fromAtomId))?.element === "F"))!;
+      const substituentEnd = end === double.fromAtomId ? double.toAtomId : double.fromAtomId;
+      const branch = pasted.m.bonds.find(bond => bond.order === "single" && [bond.fromAtomId, bond.toAtomId].includes(substituentEnd) &&
+        pasted.m.atoms.some(atom => atom.id === (bond.fromAtomId === substituentEnd ? bond.toAtomId : bond.fromAtomId) && atom.element === "C"))!;
+      const branchId = branch.fromAtomId === substituentEnd ? branch.toAtomId : branch.fromAtomId;
+      const terminal = pasted.m.bonds.find(bond => bond.id !== branch.id && [bond.fromAtomId, bond.toAtomId].includes(branchId))!;
+      const terminalId = terminal.fromAtomId === branchId ? terminal.toAtomId : terminal.fromAtomId;
+      const m = wedgeBetween(pasted.m, branchId, terminalId);
+      const fluorine = m.atoms.find(atom => atom.element === "F")!;
+      expect(cleanUpDrawnStereoRefusal(m, flipSubstituent(m, double, fluorine.id))?.reason).toBe("changed");
+    });
+
+    it("does not treat a ring closed only by the dative arrow as a small ring", async () => {
+      const { m, bond: arrowBond } = await adduct("BCCC/C=N\\C", "N", "B");
+      const bond = m.bonds.find(candidate => candidate.order === "double")!;
+      const methyl = m.atoms.find(atom => atom.element === "C" && m.bonds.filter(candidate =>
+        [candidate.fromAtomId, candidate.toAtomId].includes(atom.id)).length === 1)!;
+      const flipped = flipSubstituent(m, bond, methyl.id);
+      expect(cleanUpDrawnStereoRefusal(m, flipped, [], [], new Set([arrowBond.id]))?.reason).toBe("changed");
+    });
+
+    it("refuses an added wedge from the center's own before and after readings", async () => {
+      const { m: after } = await drawn("C[C@H](O)F");
+      const before = { ...after, bonds: after.bonds.map(bond => ({ ...bond, display: undefined })) };
+      const defined = await reading(after);
+      expect([...defined.centers.values()]).toEqual([expect.stringMatching(/^(cw|ccw)$/)]);
+      expect(cleanUpDrawnStereoRefusal(before, after, [defined], [])?.reason).toBe("changed");
+    });
+
+    it("refines a 900-atom chain in less than half a second", async () => {
+      const { m: ethane } = await drawn("CC");
+      const chain: MoleculeObject = { ...ethane,
+        atoms: Array.from({ length: 900 }, (_, i) => ({ ...ethane.atoms[0]!, id: `c${i}`, x: i * 20, y: (i % 2) * 20 })),
+        bonds: Array.from({ length: 899 }, (_, i) => ({ ...ethane.bonds[0]!, id: `b${i}`,
+          fromAtomId: `c${i}`, toAtomId: `c${i + 1}`, order: i === 450 ? "double" as const : "single" as const })) };
+      const started = performance.now();
+      expect(cleanUpDrawnStereoRefusal(chain, chain)).toBeUndefined();
+      expect(performance.now() - started).toBeLessThan(500);
+    });
+  });
 
   it("uses exactly one engine read for ordinary molecules and correctly counted metals, including legacy metal-first dashes", async () => {
     const molecules = [(await drawn("CCO")).m, (await adduct("c1ccncc1.[Pt](Cl)(Cl)Cl", "N", "Pt")).m];

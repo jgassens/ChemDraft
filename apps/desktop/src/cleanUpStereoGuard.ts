@@ -465,7 +465,7 @@ function drawnAdjacency(molecule: MoleculeObject, omittedBondIds: ReadonlySet<st
   return adjacent;
 }
 
-/** Constitutional atom classes, refined through the whole drawn graph until stable. */
+/** Constitutional atom classes, including drawn atom marks, refined until the partition stops growing. */
 function drawnAtomClasses(molecule: MoleculeObject, adjacent: DrawnAdjacency): ReadonlyMap<string, number> {
   const marked = new Set(molecule.bonds.filter(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""))
     .map(bond => bond.fromAtomId));
@@ -475,21 +475,113 @@ function drawnAtomClasses(molecule: MoleculeObject, adjacent: DrawnAdjacency): R
     return new Map(entries.map(([id, signature]) => [id, numbers.get(signature)!]));
   };
   let classes = compress(molecule.atoms.map(atom => [atom.id,
-    JSON.stringify([atom.element, atom.formalCharge, atom.isotope ?? 0, marked.has(atom.id)])]));
+    JSON.stringify([atom.element, atom.formalCharge, atom.isotope ?? 0, marked.has(atom.id),
+      atom.markRadicals ?? 0, atom.hydrogenCount ?? 0])]));
+  let distinct = new Set(classes.values()).size;
   for (;;) {
     const next = compress(molecule.atoms.map(atom => [atom.id, JSON.stringify([
       classes.get(atom.id),
       (adjacent.get(atom.id) ?? []).map(({ atomId, bond }) =>
         `${classes.get(atomId)}:${isDativeBond(bond) ? "dative" : bond.order}`).sort()
     ])]));
-    if (next.size === classes.size) return next;
+    const nextDistinct = new Set(next.values()).size;
+    if (nextDistinct === distinct) return next;
     classes = next;
+    distinct = nextDistinct;
   }
 }
 
-function drawnHasEqualSubstituents(substituents: readonly string[], classes: ReadonlyMap<string, number>): boolean {
-  return substituents.some((id, index) => substituents.slice(index + 1)
-    .some(other => classes.get(id) !== undefined && classes.get(id) === classes.get(other)));
+function drawnOrdinaryEdges(adjacent: DrawnAdjacency, id: string) {
+  return (adjacent.get(id) ?? []).filter(edge => !isDativeBond(edge.bond));
+}
+
+function drawnRingPath(adjacent: DrawnAdjacency, endId: string, first: string, second: string): boolean {
+  const seen = new Set([endId, first]);
+  const queue = [first];
+  for (let index = 0; index < queue.length; index++) {
+    for (const edge of drawnOrdinaryEdges(adjacent, queue[index]!)) {
+      if (edge.atomId === second) return true;
+      if (!seen.has(edge.atomId)) {
+        seen.add(edge.atomId);
+        queue.push(edge.atomId);
+      }
+    }
+  }
+  return false;
+}
+
+function drawnRingAndAttachments(adjacent: DrawnAdjacency, endId: string): { ring: Set<string>; attached: Set<string> } {
+  const remaining = new Set([...adjacent].filter(([id]) => drawnOrdinaryEdges(adjacent, id).length > 0).map(([id]) => id));
+  const degree = new Map([...remaining].map(id => [id, drawnOrdinaryEdges(adjacent, id).filter(edge => remaining.has(edge.atomId)).length]));
+  const queue = [...remaining].filter(id => degree.get(id)! < 2);
+  for (let index = 0; index < queue.length; index++) {
+    const id = queue[index]!;
+    if (!remaining.delete(id)) continue;
+    for (const edge of drawnOrdinaryEdges(adjacent, id)) {
+      if (!remaining.has(edge.atomId)) continue;
+      const next = degree.get(edge.atomId)! - 1;
+      degree.set(edge.atomId, next);
+      if (next < 2) queue.push(edge.atomId);
+    }
+  }
+  const ring = new Set<string>();
+  if (remaining.has(endId)) {
+    ring.add(endId);
+    const ringQueue = [endId];
+    for (let index = 0; index < ringQueue.length; index++) {
+      for (const edge of drawnOrdinaryEdges(adjacent, ringQueue[index]!)) {
+        if (remaining.has(edge.atomId) && !ring.has(edge.atomId)) {
+          ring.add(edge.atomId);
+          ringQueue.push(edge.atomId);
+        }
+      }
+    }
+  }
+  const attached = new Set(ring);
+  const attachedQueue = [...ring];
+  for (let index = 0; index < attachedQueue.length; index++) {
+    for (const edge of drawnOrdinaryEdges(adjacent, attachedQueue[index]!)) {
+      if (!attached.has(edge.atomId)) {
+        attached.add(edge.atomId);
+        attachedQueue.push(edge.atomId);
+      }
+    }
+  }
+  return { ring, attached };
+}
+
+function drawnRingSwapIsStereoFree(molecule: MoleculeObject, adjacent: DrawnAdjacency, bond: MoleculeBond,
+  endId: string, beforeReadings: readonly CleanUpStereoReading[]): boolean {
+  const { ring, attached } = drawnRingAndAttachments(adjacent, endId);
+  if (!ring.has(endId)) return false;
+  if (molecule.bonds.some(candidate => ["wedge", "hashed"].includes(candidate.display?.bondStyle ?? "") &&
+    (attached.has(candidate.fromAtomId) || attached.has(candidate.toAtomId)))) return false;
+  const substituents = (id: string, otherId: string, omitted: string) => drawnOrdinaryEdges(adjacent, id)
+    .filter(edge => edge.atomId !== otherId && edge.bond.id !== omitted);
+  for (const candidate of molecule.bonds) {
+    if (candidate.id === bond.id || candidate.order !== "double" || candidate.stereo === "either") continue;
+    if (ring.has(candidate.fromAtomId) === ring.has(candidate.toAtomId)) continue;
+    if (substituents(candidate.fromAtomId, candidate.toAtomId, candidate.id).length > 0 &&
+      substituents(candidate.toAtomId, candidate.fromAtomId, candidate.id).length > 0) return false;
+  }
+  return !molecule.atoms.some((atom, index) => attached.has(atom.id) &&
+    beforeReadings.some(reading => {
+      const tag = reading.centers.get(index);
+      return tag === "cw" || tag === "ccw";
+    }));
+}
+
+/** Swap equal groups only when that leaves the whole drawn molecule, including its stereo marks, unchanged. */
+function drawnHasEqualSubstituents(molecule: MoleculeObject, adjacent: DrawnAdjacency, bond: MoleculeBond, endId: string,
+  substituents: readonly string[], classes: ReadonlyMap<string, number>, beforeReadings: readonly CleanUpStereoReading[]): boolean {
+  let equal = false;
+  for (const [index, id] of substituents.entries()) for (const other of substituents.slice(index + 1)) {
+    if (classes.get(id) === undefined || classes.get(id) !== classes.get(other)) continue;
+    equal = true;
+    if (drawnRingPath(adjacent, endId, id, other) &&
+      !drawnRingSwapIsStereoFree(molecule, adjacent, bond, endId, beforeReadings)) return false;
+  }
+  return equal;
 }
 
 /** A double bond in a ring of three through seven atoms has no freely drawn E/Z geometry.
@@ -544,7 +636,7 @@ function drawnCenterTurn(molecule: MoleculeObject, centerId: string, order: read
   const readings = [...marks].map(([markedId, style]) => {
     if (!flat.has(markedId)) return undefined;
     const points = order.map(id => [...flat.get(id)!, id === markedId ? style === "wedge" ? 1 : -1 : 0] as const);
-    // The implicit fourth vector in the former three-neighbor calculation contributed a factor of four.
+    // A nearly flat center has no reliable hand; drawnTurn applies that tolerance to the volume.
     return drawnTurn((order.length === 3 ? 4 : 1) * tetrahedralParity([0, 0, 0], points));
   });
   return readings.every(reading => reading === readings[0]) ? readings[0] : undefined;
@@ -587,7 +679,8 @@ export function cleanUpDrawnStereoRefusal(before: MoleculeObject, after: Molecul
     const second = substituents(bond.toAtomId, bond.fromAtomId);
     if (!first.length || !second.length) continue;
     classes ??= drawnAtomClasses(before, adjacent);
-    if (drawnHasEqualSubstituents(first, classes) || drawnHasEqualSubstituents(second, classes)) continue;
+    if (drawnHasEqualSubstituents(before, adjacent, bond, bond.fromAtomId, first, classes, beforeReadings) ||
+      drawnHasEqualSubstituents(before, adjacent, bond, bond.toAtomId, second, classes, beforeReadings)) continue;
     for (const a of first) for (const d of second) {
       const was = drawnDoubleBondSide(before, a, bond.fromAtomId, bond.toAtomId, d);
       const now = drawnDoubleBondSide(after, a, bond.fromAtomId, bond.toAtomId, d);
