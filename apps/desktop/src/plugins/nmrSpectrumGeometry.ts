@@ -20,7 +20,7 @@ export interface NmrGeometryExtras {
 
 /** Heights the spectrum's drawing takes up where they are more than its usual one; only the plot grows. */
 export interface SpectrumRoom {
-  /** The height beside the structure: taken up to `MOST_GROWTH_BESIDE_STRUCTURE` times the usual height. */
+  /** The height beside the structure, less the bar and notes below the spectrum. */
   beside?: number;
   /** The height the screen leaves in Full size: taken whole. */
   screen?: number;
