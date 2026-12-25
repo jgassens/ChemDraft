@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { installPluginPanelInputFocus } from "./pluginPanelInputFocus";
 import { installPluginPanelPointerFeed } from "./pluginPanelPointerFeed";
-import { installPluginPanelTabLoop } from "./pluginPanelTabLoop";
 import { startPaletteWindowDrag } from "../window-manager";
 import { hideCurrentPanelWindow } from "./panelWindowControls";
 import {
@@ -55,7 +54,9 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
     }
   };
   // This webview belongs to the panel, including full-size figures portalled outside the aside.
-  useEffect(() => installPluginPanelInputFocus(document.body), []);
+  const wrapTabRef = useRef(false);
+  useEffect(() => installPluginPanelInputFocus(document.body, undefined, undefined, undefined, undefined,
+    () => wrapTabRef.current), []);
   useEffect(() => installPluginPanelPointerFeed(panelId), [panelId]);
   // The Rust window route still calls this query field `panelId`, but the value is the reversible
   // composite window id produced by panelBridge. Decode it before filtering any messages.
@@ -183,7 +184,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
 
   const isCoreAnalysisWindow = identity?.pluginId === ANALYSIS_WINDOW_OWNER_ID;
   const isNmrWindow = identity?.pluginId === NMR_PREDICTOR_PLUGIN_ID;
-  useEffect(() => isNmrWindow ? installPluginPanelTabLoop() : undefined, [isNmrWindow]);
+  wrapTabRef.current = isNmrWindow;
   const stale = payload !== undefined && staleness?.revision === payload.revision && staleness.stale;
   const title = isCoreAnalysisWindow
     ? analysisWindowTitle(analysisPayload)

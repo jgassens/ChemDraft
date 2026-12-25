@@ -1664,7 +1664,10 @@ describe("PluginPanelWindow Tab from the last control", () => {
     await mountWindow(pluginPanelWindowId(NMR, PANEL_ID));
     await broadcast(reportPayload({ pluginId: NMR, report: {
       title: "NMR Prediction",
-      sections: [{ kind: "actions", id: "a", buttons: [{ actionId: "one", label: "One" }, { actionId: "two", label: "Two" }] }]
+      sections: [{ kind: "actions", id: "a", buttons: [
+        { id: "one", label: "One", commandId: "plugin.nmr.one", disabled: false, tone: "default" },
+        { id: "two", label: "Two", commandId: "plugin.nmr.two", disabled: false, tone: "default" }
+      ] }]
     } as PluginPanelReport }));
     const first = container!.querySelector<HTMLButtonElement>(".palette-close-button")!;
     const last = [...container!.querySelectorAll<HTMLButtonElement>(".plugin-panel-content button")].at(-1)!;
@@ -1681,4 +1684,26 @@ describe("PluginPanelWindow Tab from the last control", () => {
     // Between the ends Tab is the web view's own.
     expect(press(first, false)).toBe(false);
   });
+
+  it("wraps from a text field too, so the keyboard never stands on nothing", async () => {
+    await mountWindow(pluginPanelWindowId(NMR, PANEL_ID));
+    await broadcast(reportPayload({ pluginId: NMR, report: {
+      title: "NMR Prediction",
+      sections: [{ kind: "prompt", id: "ask", commandId: "plugin.nmr.run", submitLabel: "Send", maxLength: 4000, rows: 3, disabled: false }]
+    } as PluginPanelReport }));
+    const first = container!.querySelector<HTMLButtonElement>(".palette-close-button")!;
+    const field = container!.querySelector<HTMLTextAreaElement>("textarea")!;
+    const send = (from: HTMLElement, shiftKey: boolean) => {
+      from.focus();
+      const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      act(() => { from.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    for (const button of container!.querySelectorAll<HTMLButtonElement>(".plugin-panel-content button")) button.disabled = true;
+    expect(send(field, false)).toBe(true);
+    expect(document.activeElement).toBe(first);
+    expect(send(first, true)).toBe(true);
+    expect(document.activeElement).toBe(field);
+  });
+
 });

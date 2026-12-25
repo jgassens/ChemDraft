@@ -968,6 +968,27 @@ describe("Run again in the window", () => {
     expect(h.invocations).toHaveLength(1);
   });
 
+  it("drops the other-tab line as soon as the spectrum's own tab is in front, and keeps every other line", () => {
+    const h = harness();
+    const own = h.state.document!;
+    h.state.tabs.set("tab-1", own);
+    h.state.tab = "tab-2";
+    h.state.document = documentOf(labelled("m9", undefined));
+    expect(again(h)).toBe(true);
+    expect(view(h)).toMatchObject({ error: OTHER_TAB_REASON, otherTab: true });
+    h.state.tab = "tab-1";
+    h.state.document = own;
+    expect(view(h)?.error).toBeUndefined();
+    // Leaving again does not bring back a line nobody asked for.
+    h.state.tab = "tab-2";
+    h.state.document = documentOf(labelled("m9", undefined));
+    expect(view(h)?.error).toBeUndefined();
+    h.state.tab = "tab-1";
+    h.state.document = own;
+    h.controller.runAgainFailed(NMR_PREDICTOR_PLUGIN_ID, PANEL, h.state.report, "Select one molecule.");
+    expect(view(h)?.error).toBe("Select one molecule.");
+  });
+
   it("shows why the plain command failed only while the window still draws the report that was clicked", () => {
     const h = harness();
     const clicked = h.state.report;

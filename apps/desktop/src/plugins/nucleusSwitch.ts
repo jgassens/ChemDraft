@@ -390,6 +390,11 @@ export class NucleusSwitchController {
       captureDocumentFigureDetails(original, report);
     }
     const details = knownDocumentFigureDetails(report);
+    // The line for another tab is only true while that tab is in front; it goes with the bar's sentence.
+    if (state?.error === limitSwitchError(OTHER_TAB_REASON) && !this.inAnotherTab(state)) {
+      delete state.error;
+      delete state.errorNumber;
+    }
     return {
       options,
       selected: state?.running?.nucleus ?? shown,
