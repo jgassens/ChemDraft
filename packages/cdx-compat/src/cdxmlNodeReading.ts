@@ -202,13 +202,16 @@ export function cdxmlTypedAtomNumbers(label: string): { Element?: string; NumHyd
 /**
  * The typed label of a node the writer wrote with its numbers: "OH", or "O" where the text draws the charge too ("O-").
  * Undefined for any other node: nickname, text, Element, NumHydrogens and Charge must all say the same atom.
+ * White space at the ends, and between the label and its sign (a re-indented file), is not part of either.
  */
 export function cdxmlTypedAtomLabel(attributes: Record<string, string>, text: string | undefined): string | undefined {
-  const label = attributes.GenericNickname, charge = Number(attributes.Charge ?? 0);
+  const label = attributes.GenericNickname?.trim(), charge = Number(attributes.Charge ?? 0);
   const numbers = label && cdxmlNodeTypeIs(attributes, CdxmlNodeType.GenericNickname) ? cdxmlTypedAtomNumbers(label) : undefined;
   if (!numbers || numbers.Element !== attributes.Element || numbers.NumHydrogens !== attributes.NumHydrogens) return undefined;
-  const charged = charge && text ? nativeTypedChargedLabel(text) : undefined;
-  return (charge ? charged?.label === label && charged?.charge === charge : text === label && numbers.NumHydrogens) ? label : undefined;
+  const whole = text?.trim();
+  const drawn = whole?.startsWith(label!) ? label + whole.slice(label!.length).trimStart() : whole;
+  const charged = charge && drawn ? nativeTypedChargedLabel(drawn) : undefined;
+  return (charge ? charged?.label === label && charged?.charge === charge : drawn === label && numbers.NumHydrogens) ? label : undefined;
 }
 
 /**

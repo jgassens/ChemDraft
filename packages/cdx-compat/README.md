@@ -71,8 +71,9 @@ other readers. A label typed in ChemDraft that is one heavy atom, with or withou
 (`OH`, `NH2`, `CH3`, `O-`, `NH3+`), is written with that atom's numbers beside its `GenericNickname`:
 the atomic number, `NumHydrogens` where the label says hydrogens, and `Charge`, whose sign the text
 draws as a superscript. The import reads such a node (`cdxmlTypedAtomLabel`: nickname, text and
-numbers all say the same atom) as the typed label again. An atom that carries a record of an opened
-file keeps its source node, and its label is written as before. So is an element with a charge (`O-`)
+numbers all say the same atom, white space aside) as the typed label again. This is for a new atom,
+and also for a plain atom without a record in an opened file, when the user types such a label on it.
+An atom that carries a record of an opened file keeps its source node, and its label is written as before. So is an element with a charge (`O-`)
 typed in a molecule opened from a file: its numbers are right, and its text shows no sign.
 
 Whether a node reads its own label or its `Element` decides it is one rule, `cdxmlNodeLabelRead`,

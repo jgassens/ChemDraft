@@ -130,3 +130,52 @@ describe("a reopened typed label that is edited", () => {
     expect(node(cdxmlOf(bonded))).toBe('<n Element="8" NodeType="GenericNickname" GenericNickname="OH" NumHydrogens="1"><t><s>OH</s></t></n>');
   });
 });
+
+describe("the run formatting warning when a reopened typed label is retyped", () => {
+  const code = "cdxml.atom_snapshot_attribute_not_written";
+  const warned = (document: ChemDraftDocument) => exportDocumentToCdxml(document, VISIBLE).warnings.filter((warning) => warning.code === code);
+  it.each([["O-", "S-"], ["O-", "NH2"], ["NH3+", "OH"], ["N+", "Foo"]])("is not raised for %s retyped as %s, whose text is written anew", (from, to) => {
+    for (const reopen of [open.CDXML, open.CDX]) {
+      const document = type(reopen(typed(from)), to);
+      expect(warned(document)).toEqual([]);
+      expect(exportDocumentToCdx(document, VISIBLE).warnings.filter((warning) => warning.code === code)).toEqual([]);
+    }
+  });
+
+  it("is raised for the runs of an opened label that keeps the first run's formatting", () => {
+    const file = '<CDXML><page id="1"><fragment id="2"><n id="3" p="10 20"/><n id="4" p="30 20" NodeType="Nickname">' +
+      '<t><s face="96">NH</s><s face="64">+</s></t></n><b id="5" B="3" E="4"/></fragment></page></CDXML>';
+    const document = type(openChemDraftPayload(file).document!, "OH");
+    expect(warned(document)).toEqual([expect.objectContaining({ message: expect.stringContaining("run formatting") })]);
+  });
+});
+
+describe("a charged typed label in a re-indented file", () => {
+  const indented = (contents: string) => contents.replace(/<t>(.*?)<\/t>/g, (_match, runs: string) =>
+    `\n  <t>\n    ${runs.replace(/<s([^>]*)>(.*?)<\/s>/g, "<s$1>\n      $2\n    </s>\n    ")}\n  </t>\n`);
+  const between = (contents: string) => contents.replace("</s><s ", "</s>\n    <s ").replace("<t><s>", "<t>\n    <s>").replace("</s></t>", "</s>\n  </t>");
+
+  it.each(["O-", "NH3+"])("reads %s as the same atom, with the trimmed label", (label) => {
+    const document = typed(label);
+    for (const change of [indented, between]) {
+      const contents = change(cdxmlOf(document));
+      expect(contents).not.toBe(cdxmlOf(document));
+      const opened = openChemDraftPayload(contents).document!;
+      expect(chemistry(opened)).toEqual(chemistry(document));
+      expect(chemistry(open.CDXML(opened))).toEqual(chemistry(document));
+      expect(chemistry(open.CDX(opened))).toEqual(chemistry(document));
+    }
+  });
+
+  it("reads a padded nickname and text as the trimmed label", () => {
+    const contents = cdxmlOf(typed("OH")).replace('GenericNickname="OH"', 'GenericNickname=" OH "').replace("<s>OH</s>", "<s> OH </s>");
+    expect(chemistry(openChemDraftPayload(contents).document!)).toEqual(chemistry(typed("OH")));
+  });
+
+  it.each([["<s>O</s>", "<s>\n O x\n </s>"], ["<s>O</s>", "<s>\n S\n </s>"]])("does not take %s changed to %j for the typed atom", (from, to) => {
+    const contents = cdxmlOf(typed("O-")).replace(from, to);
+    expect(contents).not.toBe(cdxmlOf(typed("O-")));
+    const atom = moleculeOf(openChemDraftPayload(contents).document!).atoms[1]!;
+    expect(atom.element).not.toBe("O");
+  });
+});

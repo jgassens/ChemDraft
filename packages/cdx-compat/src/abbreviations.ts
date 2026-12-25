@@ -269,7 +269,7 @@ function abbreviationLabelIssue(group: Superatom, source: SourceAbbreviation | u
 }
 
 function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: MoleculeAtom,
-  record: SourceAbbreviation, molecule: MoleculeObject, warnings: CompatibilityConversionWarning[]): void {
+  record: SourceAbbreviation, molecule: MoleculeObject, warnings: CompatibilityConversionWarning[], textReplaced: boolean): void {
   const original = record.nativeState ?? legacyNativeState(record.source, atom, molecule);
   const current = cdxmlAtomNativeState(atom, molecule.chemistry?.stereochemistry);
   const warn = (reason: string) => warnings.push({ code: "cdxml.atom_snapshot_attribute_not_written",
@@ -278,6 +278,8 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   const set = (key: string, value: string | undefined) => {
     if (value === undefined) delete copy.attrs[key]; else copy.attrs[key] = value;
   };
+  // Where the caller replaces the whole text afterwards, nothing about the old runs' formatting is used.
+  const warnRuns = textReplaced ? () => {} : warn;
   if (current.formalCharge !== original.formalCharge) set("Charge", String(current.formalCharge));
   if (current.markRadicals !== original.markRadicals) set("Radical", generated.attrs.Radical);
   if (current.hydrogenCount !== original.hydrogenCount) set("NumHydrogens", generated.attrs.NumHydrogens);
@@ -307,14 +309,14 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
     if (current.labelLiteral) {
       const sourceLabel = abbreviationLabel(record.source);
       const label = sourceLabel === "H" && ["H", "D", "T"].includes(current.element) ? "H" : current.element;
-      mergeLabel(copy, label, warn);
+      mergeLabel(copy, label, warnRuns);
     }
   }
   if (current.labelLiteral !== original.labelLiteral) {
     set("NodeType", generated.attrs.NodeType);
     set("GenericNickname", generated.attrs.GenericNickname);
     set("Element", generated.attrs.Element ?? (current.labelLiteral ? undefined : "6"));
-    if (current.labelLiteral) mergeLabel(copy, current.element, warn);
+    if (current.labelLiteral) mergeLabel(copy, current.element, warnRuns);
   }
   if (!sameMembers(current.stereo, original.stereo)) {
     set("AS", current.stereo.length === 1 && ["R", "S"].includes(current.stereo[0]) ? current.stereo[0] : undefined);
@@ -548,11 +550,12 @@ export function restoreCdxmlAbbreviations(
     // What the group hides is then placed by how the drawing around it changed.
     const closedGroup = closedGroups.get(record);
     const handUnsure = !!closedGroup && placeHiddenBody(copy, closedGroup, hiddenPlans.get(closedGroup)!, drawing, bondLength, shiftPositions);
-    mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings);
+    // The numbers and the sign of a typed "OH" or "O-" say the atom as it was opened. An unchanged label still says its own count.
+    const now = !edit || !nativeAtom.labelLiteral || cdxmlTypedAtomLabel(record.source.attrs, labelText(record.source)) === undefined
+      ? undefined : edit === "hydrogen count" ? record.source : fragment.kids[index];
+    mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings, now !== undefined && now !== record.source);
     positionLabel(copy, nativeAtom);
-    if (edit && nativeAtom.labelLiteral && cdxmlTypedAtomLabel(record.source.attrs, labelText(record.source)) !== undefined) {
-      // The numbers and the sign of a typed "OH" or "O-" say the atom as it was opened. An unchanged label still says its own count.
-      const now = edit === "hydrogen count" ? record.source : fragment.kids[index];
+    if (now) {
       for (const key of ["Element", "NumHydrogens", "Charge", "GenericNickname"]) {
         if (now.attrs[key] === undefined) delete copy.attrs[key]; else copy.attrs[key] = now.attrs[key];
       }
