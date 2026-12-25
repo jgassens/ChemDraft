@@ -75,6 +75,8 @@ import {
 } from "@chemdraft/chem-core";
 export * from "./arrowAttachments";
 export * from "./reactionConditionsLayout";
+export { layoutStoredModel3d, storedModel3dOnPage, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
+import { hiddenByStoredModels, layoutStoredModel3d, pageStoredModels, whiteModel3dPaper, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
 import { resolveArrowAttachments } from "./arrowAttachments";
 import {
   graphicArrowAttachmentFrame,
@@ -129,6 +131,8 @@ import { atomLabelPlanningWork, atomLabelSignRelocationEnabled } from "./atomLab
 import { atomLabelOvalClippingEnabled } from "./atomLabelOvalClipping";
 import { bondEndsFastPathEnabled, bondEndsFastPathWork } from "./bondEndsFastPath";
 import { sansSerifLabelFontInk, sansSerifLabelGlyphInk } from "./labelGlyphInk.generated";
+import { ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM, ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignOf, atomLabelChargeSignRaiseEm } from "./chargeSign";
+export { ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM, ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignRaiseEm } from "./chargeSign";
 export { sansSerifLabelFontInk, sansSerifLabelGlyphInk } from "./labelGlyphInk.generated";
 import {
   nativeTextObjectLineMetrics, nativeTextSpanLayout, nativeTextRenderedSpanFont, nativeTextRenderedSpanMetrics, nativeTextSpanMetrics,
@@ -1711,12 +1715,13 @@ function compareBondDepthWithOverride(
 
 function resolvePageBondCrossings(
   page: DocumentPage,
-  warnings: PageSvgRenderWarning[]
+  warnings: PageSvgRenderWarning[],
+  models?: ReadonlyMap<DocumentObject, StoredModel3dRecord>
 ): InternalResolvedBondCrossing[] {
   const candidateKeys = new Set<string>();
   let uniqueBondKeys = true;
   const candidates = page.objects.flatMap((object, objectLayerIndex) =>
-    object.type === "molecule" && isNativeMoleculeGraph(object)
+    object.type === "molecule" && isNativeMoleculeGraph(object) && models?.get(object)?.show !== "3d"
       ? nativeBondCandidates(object, objectLayerIndex).map((candidate) => {
           const key = bondRefKey(candidate.ref);
           if (candidateKeys.has(key)) uniqueBondKeys = false;
@@ -2033,11 +2038,17 @@ export function planPageSvgRender(
      * every bond plain, but a coordination bond read as plain would cost its atom's label a hydrogen.
      */
     atomLabelPlans?: ReadonlyMap<string, readonly AtomLabelPlan[]>;
+    /** What stored 3D models are drawn on; white, light paper when absent. Nothing else reads it. */
+    paper?: Readonly<Model3dPaper>;
   } = {}
 ): PageSvgRenderPlan {
   if (!options.anchorResolutionPage) page = resolveArrowAttachments(page);
   const warnings: PageSvgRenderWarning[] = [];
-  const crossings = resolvePageBondCrossings(page, warnings);
+  const models = pageStoredModels(page.objects, options.atomLabelPlans, warnings);
+  const crossings = resolvePageBondCrossings(page, warnings, models);
+  // A filtered page may hold a mark or an arrow without the molecule it is attached to.
+  const hidden = hiddenByStoredModels(page.objects, options.anchorResolutionPage ?? page, options.anchorResolutionPage
+    ? pageStoredModels(options.anchorResolutionPage.objects, options.atomLabelPlans) : models);
   const gapsByBondKey = crossings.reduce<Map<string, BondCrossingGap[]>>((byBond, crossing) => {
     const key = bondRefKey(crossing.back);
     const gaps = byBond.get(key) ?? [];
@@ -2054,9 +2065,11 @@ export function planPageSvgRender(
         const atomLabels = options.atomLabelPlans?.get(object.id);
         // Not the object's own plan, so the per-object cache neither answers it nor keeps it.
         if (atomLabels) return flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey, atomLabels));
-        return plannedMoleculeFragments(object, layerIndex, gapsByBondKey, objectIdsWithGaps);
+        return plannedMoleculeFragments(object, layerIndex, gapsByBondKey, objectIdsWithGaps, models?.get(object), options.paper);
       }
-      const fragment = planDocumentObjectSvg(object, layerIndex, warnings, gapsByBondKey, options.anchorResolutionPage ?? page, options.directElectronMarkEditing);
+      if (object.type === "electron-mark" && hidden?.markIds.has(object.id)) return [];
+      const fragment = planDocumentObjectSvg(object, layerIndex, warnings, gapsByBondKey,
+        hidden?.anchorPage ?? options.anchorResolutionPage ?? page, options.directElectronMarkEditing);
       return fragment ? flattenDocumentObjectSvg(fragment) : [];
     }).concat(crossingHitTargets),
     crossings,
@@ -2064,10 +2077,24 @@ export function planPageSvgRender(
   };
 }
 
+/** One group on the molecule's layer, so that the molecule's opacity fades the model as a whole. */
+function storedModel3dFragments(
+  object: MoleculeObject,
+  layerIndex: number,
+  record: StoredModel3dRecord,
+  paper: Readonly<Model3dPaper>
+): PageSvgElementFragment[] {
+  const opacity = nativeMoleculeObjectOpacity(object);
+  return [elementFragment("g", `stored-model3d-${object.id}`, objectAttributes(object, layerIndex, {
+    "data-model3d-style": record.settings.style,
+    opacity: opacity === 1 ? undefined : opacity
+  }), layoutStoredModel3d(object, record, paper)?.fragments ?? [])];
+}
+
 /**
- * A molecule's plan is a pure function of the object, its layer index, and the crossing gaps on its
- * own bonds, so it is cached per object. The patch engine shares unchanged objects between document
- * versions, so an edit to one molecule of a 5,000-molecule page re-plans that one: re-planning every
+ * A molecule's plan is a pure function of the object, its layer index, the crossing gaps on its
+ * own bonds and, when it draws a 3D model, the paper, so it is cached per object. The patch engine
+ * shares unchanged objects between document versions, so an edit to one molecule of a 5,000-molecule page re-plans that one: re-planning every
  * molecule cost ~60 ms per edit. Planned fragments are treated as immutable by every consumer.
  *
  * Keyed by object id and layer index, one entry each, and checked against the object's identity: a
@@ -2080,27 +2107,32 @@ export function planPageSvgRender(
 const MOLECULE_PLAN_CACHE_LIMIT = 50_000;
 const moleculePlanCache = new Map<
   string,
-  { object: MoleculeObject; gaps: string; fragments: readonly PageSvgElementFragment[] }
+  { object: MoleculeObject; gaps: string; paper: string; fragments: readonly PageSvgElementFragment[] }
 >();
 
 function plannedMoleculeFragments(
   object: MoleculeObject,
   layerIndex: number,
   gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>,
-  objectIdsWithGaps: ReadonlySet<string>
+  objectIdsWithGaps: ReadonlySet<string>,
+  model?: StoredModel3dRecord,
+  paper: Readonly<Model3dPaper> = whiteModel3dPaper
 ): readonly PageSvgElementFragment[] {
   const key = `${layerIndex}:${object.id}`;
   // Only a molecule some crossing cuts has gaps to sign; the rest skip a walk over their bonds.
   const gaps = objectIdsWithGaps.has(object.id) ? moleculeGapSignature(object, gapsByBondKey) : "";
   const cached = moleculePlanCache.get(key);
-  if (cached && cached.object === object && cached.gaps === gaps) {
+  // The record is part of the object; only the paper it is drawn on comes from outside.
+  const paperKey = model ? `${paper.dark ? "dark" : "light"} ${paper.color}` : "";
+  if (cached && cached.object === object && cached.gaps === gaps && cached.paper === paperKey) {
     return cached.fragments;
   }
-  const fragments = flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey));
+  const drawing = model?.show === "3d" ? [] : flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey));
+  const fragments = model ? [...drawing, ...storedModel3dFragments(object, layerIndex, model, paper)] : drawing;
   if (moleculePlanCache.size >= MOLECULE_PLAN_CACHE_LIMIT && !moleculePlanCache.has(key)) {
     moleculePlanCache.clear();
   }
-  moleculePlanCache.set(key, { object, gaps, fragments });
+  moleculePlanCache.set(key, { object, gaps, paper: paperKey, fragments });
   return fragments;
 }
 
@@ -14482,35 +14514,6 @@ export function atomLabelRunFontSize(run: AtomLabelScript | AtomLabelRun, drawin
   }
 
   return drawingStyle.atomLabelFontSizePx * (script === "superscript" ? 0.88 : nativeTextScriptFontScale);
-}
-
-/** A charge sign's size as a fraction of its label's font size. */
-export const ATOM_LABEL_CHARGE_SIGN_SCALE = 0.75;
-
-/**
- * Where a charge sign's ink is centred, in em of its label's font, below the top of the ink of the letter it is
- * set by: a "+" by a capital N's top, a "-" (or "\u2212") by an O's. At a 10 pt label, 0.93 pt and 1.76 pt. Each
- * sign is placed by its own ink (`atomLabelChargeSignRaiseEm`), read with its letter's from one font
- * (`sansSerifLabelFontInk`), so a "+", whose ink stands far above its baseline, and a "-", whose ink is a thin bar,
- * each land where they should rather than sharing one baseline.
- */
-export const ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM: Readonly<Record<"+" | "-", number>> = { "+": 0.093, "-": 0.176 };
-
-/** The sign a charge run is placed by: "-" for a negative charge ("-", "2-", "\u2212"), else "+". */
-function atomLabelChargeSignOf(text: string): "+" | "-" {
-  return !text.includes("+") && /[-\u2212]/.test(text) ? "-" : "+";
-}
-
-/**
- * How far a charge run's baseline sits above its label's baseline, in em of the label's font: so that, with the
- * sign at `ATOM_LABEL_CHARGE_SIGN_SCALE`, its sign's ink is centred `ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM` below its
- * letter's ink top, at every font size. A count before the sign ("2+") rides on the sign's baseline.
- */
-export function atomLabelChargeSignRaiseEm(text: string): number {
-  const sign = atomLabelChargeSignOf(text);
-  const [, signBottom, , signTop] = sansSerifLabelFontInk[sign]!;
-  const letterTop = sansSerifLabelFontInk[sign === "+" ? "N" : "O"]![3];
-  return letterTop - ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM[sign] - ATOM_LABEL_CHARGE_SIGN_SCALE * (signBottom + signTop) / 2;
 }
 
 /**

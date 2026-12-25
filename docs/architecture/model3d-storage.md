@@ -1,8 +1,8 @@
 # 3D Workshop model storage
 
-A 3D Workshop model is a 3D shape of a molecule that stays on the page. This page covers only how
-it is saved. Drawing, editing and exporting the model belong to other code. The code is
-`packages/chem-core/src/model3d.ts`, exported from `@chemdraft/chem-core`.
+A 3D Workshop model is a 3D shape of a molecule that stays on the page. This page covers how it is
+saved (`packages/chem-core/src/model3d.ts`, exported from `@chemdraft/chem-core`) and how the saved
+model is [drawn on the page](#drawing-the-stored-model). Making and editing one belong to other code.
 
 ## The record
 
@@ -29,6 +29,12 @@ stays on the same spot of the drawing however the drawing is turned, flipped or 
 `view.drawnAt` is one flat array `[x, y, ...]`: where each record atom with an `id` was drawn, in
 record order, in page units (y down) from the middle of the drawing, rounded to 2 decimals.
 `buildModel3dRecord` takes it from the molecule.
+
+`view` and `drawnAt` are in the molecule's own frame: that of its atoms' stored positions, before the
+object's `rotation` turns it on the page. `view.rotation` is the model's turn and `view.offset` its
+place as they would be with `rotation` at 0. Drawing then adds that angle (clockwise on the page) to
+the model and moves its middle about the middle of the object's frame. So code that stores a model
+for a turned molecule takes the object's turn back out of what it shows on the page.
 
 Functions: `buildModel3dRecord` signs the record against the drawing and returns a copy that shares
 nothing with its input. It throws a `RangeError` rather than store a record it could not read back,
@@ -91,6 +97,66 @@ atom of a three-atom drawing across the line of the other two rightly reads as a
 
 Code that stores a record again (to change a setting, say) must first apply this turn to the view it
 read, since the builder takes `drawnAt` from the drawing as it is then.
+
+## Drawing the stored model
+
+`planPageSvgRender` (`packages/layout-engine/src/index.ts`) plans the model where it plans the
+molecule, so the page and the SVG export show the same. `packages/layout-engine/src/storedModel3d.ts`
+joins the record to the drawing code in `packages/layout-engine/src/model3d`:
+`layoutStoredModel3d(molecule, record, paper)` gives the shapes and their bounds in page units.
+
+- Only a `current` record is drawn. `show` picks the drawing (`2d`), the model (`3d`) or the drawing
+  with the model over it (`both`). The model is one group on the molecule's layer, and the molecule's
+  own opacity applies to it as a whole.
+- An `outdated` or `unreadable` record is never drawn. The drawing is shown whatever `show` says, and
+  the plan gets one warning for the molecule, `model3d-outdated` or `model3d-unreadable`.
+- A readable record that cannot be drawn counts as unreadable, with the reason in the warning
+  ([limits](#what-is-not-drawn)).
+- The object's `rotation`, which `model3dDrawingTurn` does not read, turns the model with the
+  drawing: its angle is added to the turn and the middle moves about the object's center. The shapes
+  themselves are not rotated, so letters stay upright.
+- With `3d`, the hidden drawing's bonds make no crossing and cut no other bond, and it has no hit
+  targets. An electron mark that belongs to one of its atoms by the commit's own rule is left out. A
+  mark that the rule gives to a shown molecule is drawn, even when it is linked to a hidden one; a
+  mark linked to a hidden one that no atom claims is left out. A mechanism arrow anchored to a hidden
+  atom ends on that atom of the model, and one anchored to a hidden mark moves that end as far as the
+  mark's atom moved. Only the painted arrow's anchored ends move: stored control points stay, and its
+  frame for selection and for the app's Page export is still taken from the drawing.
+- Labels are two texts, a halo below the letter, and charges are raised plain characters, set as
+  the drawing sets them (some programs ignore `paint-order`; superscript characters change font).
+- Hydrogens with a `parent` grow from it, at full growth. A hydrogen bonded to some other atom than
+  its `parent` is drawn where it is, without a bond to the parent; a hydrogen bond does not count, so
+  a hydrogen with no other bond keeps the one to its parent. A molecule of hydrogens alone always shows
+  them, since hiding them would leave an empty page.
+- The `paper` option (`{ color, dark }`, white and light by default) is what far atoms fade toward.
+  The SVG export passes its background; `transparent`, and a color that is not hex or `rgb()`, count
+  as white.
+- A molecule the caller planned labels for (`atomLabelPlans`, Spin 3D) is drawn as a drawing.
+- `storedModel3dOnPage(page)` tells code that measures a page what the plan shows: each model's
+  bounds, whether it hides its drawing, and the marks left out. The CLI's `render-document` (and so
+  the MCP server) crops its pictures by it, and grows the PDF page to hold a model.
+
+### What is not drawn
+
+A record comes from a file, so planning it must stay quick. Whether it is drawn depends only on the
+record (its atoms, bonds, scale and place), never on the turn, the perspective, the style or the
+paper, so a model does not vanish while it is turned or restyled. The drawing is shown instead when:
+
+| Limit | Why |
+| --- | --- |
+| more than 1,000 atoms | the 3D engine refuses more than 999, so the app makes none larger |
+| closer pairs of atoms than 1.2 Å numbering more than the atoms plus 10 | a molecule's close pairs are nearly all bonds to hydrogen, about one per atom at most; the 10 spare pairs are for a very small one, whose pressed hydrogens would pass that |
+| more than 7,000 bonds, a single bond counting once and any other twice | numerous bonds cost time, double, triple and dashed ones most; 999 close-packed atoms have under 6,000 nearest-neighbor bonds |
+| more than 7,000 Å of bond beyond 3.5 Å per bond, summed, a single bond counting once and any other four times; an added hydrogen's distance to its parent counts too, once if it is also a bond | long bonds cost time, long dashed ones most; only the excess is summed, so a large cluster's many ordinary bonds do not add up. A 999-atom cesium cluster, at 5.3 Å a bond, has about 6,300 Å |
+| under 2 page units across, taken as the widest side of the box around the atoms' van der Waals spheres in 3D, times the scale | it could not be seen |
+| its middle more than 100,000 page units from the drawing | it could not be seen |
+| a position beyond 1,000,000 Å, a size outside 1e-6 to 1e12 units per Å, or a middle beyond 1e12 | the drawing code would replace or drop the number |
+
+Measured on 2026-12-25 in Node (no webview) on an 8-core Intel Mac busy with other work (load average
+5 to 12 on 16 threads). The slowest passing record found, atoms 1.21 Å apart with aromatic bonds up to
+both bond limits, drawn as wireframe, took 1.3 s at a load of 5 to 7. A 1,000-atom nanotube and a graphite stack took under 0.25 s. 333 spots
+of three cesium atoms each, packed just inside the crowding limit and drawn space-filling, took 0.7 to
+1.4 s at a load of 5 to 10, and 2 s once at a load near 12.
 
 ## When a model is outdated
 
@@ -198,10 +264,14 @@ proves that a file with a model is still a 1.1.1 file.
 - the model's turn under those commands, checked by projection;
 - join, split and relabel;
 - undo and redo, also of attaching and removing;
-- byte-equal exports for other programs: CDXML apart from ChemDraft's own embedded copy and its
-  hash, CDX, MOL V2000 and V3000, SDF, SMILES, SVG and PDF;
+- byte-equal exports for other programs with and without the record: CDXML apart from ChemDraft's
+  own embedded copy and its hash, CDX, MOL V2000 and V3000, SDF and SMILES. The app's SVG and PDF
+  are equal too for `show: "2d"`, and hold the model for `3d` and `both`;
 - unchanged chemical identity.
 
 `packages/chemdraft-cli/src/commands/model3dRecord.test.ts` and
 `packages/chemdraft-mcp/src/model3dRecord.test.ts` cover the CLI and MCP. A native save keeps the
-record. SVG and PNG are byte-equal, and the chemistry results are the same.
+record, the chemistry results are the same, and the CLI's SVG, PDF and PNG are equal without the
+record for `show: "2d"` and hold the model for `3d` and `both`.
+`packages/chemdraft-cli/src/commands/model3dPicture.test.ts` proves that the crop and the PDF page
+hold the model.

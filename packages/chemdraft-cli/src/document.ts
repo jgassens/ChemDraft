@@ -27,9 +27,11 @@ import {
   DocumentStyleScale,
   documentStylePointBounds,
   type FigureStyle,
+  mechanismArrowGeometry,
   nativeBondOrderResolution,
   planMoleculeAtomLabels,
   planPageSvgRender,
+  storedModel3dOnPage,
   textVisualBoundsForPageFit,
   type PageSvgAttributeValue,
   type PageSvgFragment
@@ -948,6 +950,9 @@ function includePlannedGeometry(bounds: Bounds, fragment: PageSvgFragment): void
   fragment.children.forEach((child) => includePlannedGeometry(bounds, child));
 }
 
+/** The length of a mechanism arrow's head, which reaches past the curve's points. */
+const mechanismHeadPx = 9;
+
 /** Visible bounds for the first page, including every molecule label and native text object. */
 export function documentVisualBounds(document: ChemDraftDocument, includeObjectFrames = false): Bounds {
   const bounds: Bounds = {
@@ -960,10 +965,30 @@ export function documentVisualBounds(document: ChemDraftDocument, includeObjectF
   const page = document.pages[0];
   if (!page) throw new Error("The render document has no page.");
 
+  // Stored 3D models: what they draw is measured, and what they hide is not.
+  const stored = storedModel3dOnPage(page);
+  const hides = (id: string | undefined) => page.objects.some(object => object.id === id && stored?.models.get(object)?.hidesDrawing);
+
   for (const object of page.objects) {
     // Groups reference children in this same flat array and render no geometry of their own.
     // Their stored frames must not enlarge the crop; each child is measured below.
-    if (object.type === "group") continue;
+    if (object.type === "group" || stored?.hiddenMarkIds.has(object.id)) continue;
+    const model = stored?.models.get(object);
+    if (model) {
+      includePoint(bounds, model.bounds.x, model.bounds.y);
+      includePoint(bounds, model.bounds.x + model.bounds.width, model.bounds.y + model.bounds.height);
+      if (model.hidesDrawing) continue;
+    }
+    // An arrow on a hidden drawing ends on the model, away from where its stored frame was taken.
+    if (object.type === "mechanism-arrow" && stored &&
+      [object.source, object.target].some(anchor => anchor.kind === "atom" ? hides(anchor.objectId)
+        : anchor.kind === "object" && stored.hiddenMarkIds.has(anchor.objectId ?? ""))) {
+      const geometry = mechanismArrowGeometry(stored.anchorPage, object);
+      if (geometry) for (const point of [geometry.source, geometry.target, ...geometry.controls]) {
+        includePoint(bounds, point.x, point.y, mechanismHeadPx);
+      }
+      continue;
+    }
     if (includeObjectFrames && object.type !== "molecule" && object.type !== "text") {
       // Native object frames conservatively include art paths which are not line/polygon fragments.
       const cx = object.x + object.width / 2, cy = object.y + object.height / 2;

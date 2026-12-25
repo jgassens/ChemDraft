@@ -130,7 +130,9 @@ it("splits an inclined bond that passes behind a ball near its far end", () => {
 it("centers contrasting labels on light and dark balls", () => {
   const { fragments, atoms } = layoutModel3D({ ...input, settings: { atomLabels: "all", depthFade: 0 },
     atoms: [atom("a", -1, 0, 0, "H"), atom("b", 1, 0, 0, "N")] });
-  const labels = fragments.filter(f => f.tag === "text");
+  // The letter is the last text of each label's group, over its halo.
+  const labels = fragments.filter(f => f.key.endsWith("-label")).map(f => f.children.at(-1)!)
+    .flatMap(child => child.kind === "element" ? [child] : []);
   expect(labels.map(f => f.attrs.fill)).toEqual(["#000000", "#ffffff"]);
   labels.forEach(({ attrs }, i) => {
     expect(attrs["text-anchor"]).toBe("middle");
@@ -424,8 +426,10 @@ it.each(["D", "T"])("treats %s as hydrogen in everything but its label", symbol 
       }
     }
   }
-  const labels = scene(symbol, { atomLabels: "all" }, 1, false).fragments.filter(f => f.tag === "text")
-    .flatMap(f => f.children.map(child => child.kind === "text" ? child.text : ""));
+  const labels = scene(symbol, { atomLabels: "all" }, 1, false).fragments.filter(f => f.key.endsWith("-label"))
+    // The letter over the halo.
+    .flatMap(f => f.children.slice(-1))
+    .flatMap(f => f.kind === "element" ? f.children.map(child => child.kind === "text" ? child.text : "") : []);
   expect(labels.filter(text => text === symbol)).toHaveLength(2);
 });
 

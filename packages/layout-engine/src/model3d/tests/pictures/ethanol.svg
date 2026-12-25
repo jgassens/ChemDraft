@@ -22,7 +22,7 @@
 <path d="M328.358 283.242L334.863 308.587L343.527 306.352L336.956 281.024" fill="url(#ethanol-g14)" stroke="#1e2226" stroke-width="0.998" stroke-opacity="0.85" stroke-linejoin="round"/>
 <path d="M242.574 216.043L244.334 228.278C244.55 229.795 246.701 230.744 249.141 230.397C251.58 230.051 253.382 228.541 253.167 227.024L251.452 214.782" fill="url(#ethanol-g9)" stroke="#1e2226" stroke-width="0.998" stroke-opacity="0.85" stroke-linejoin="round"/>
 <circle cx="367.53" cy="204.128" r="16.305" fill="url(#ethanol-g19)" stroke="#1e2226" stroke-width="1.248" stroke-opacity="0.85"/>
-<text x="367.53" y="210.387" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="17.882" fill="#000000" paint-order="stroke" stroke="#ffffff" stroke-width="1.788" stroke-linejoin="round">O</text>
+<g><text x="367.53" y="210.387" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="17.882" fill="#ffffff" stroke="#ffffff" stroke-width="1.788" stroke-linejoin="round">O</text><text x="367.53" y="210.387" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="17.882" fill="#000000">O</text></g>
 <path d="M232.581 261.793L218.199 285.488L225.872 290.136L240.211 266.415" fill="url(#ethanol-g8)" stroke="#1e2226" stroke-width="0.998" stroke-opacity="0.85" stroke-linejoin="round"/>
 <circle cx="339.195" cy="307.47" r="12.105" fill="url(#ethanol-g24)" stroke="#1e2226" stroke-width="1.248" stroke-opacity="0.85"/>
 <circle cx="222.035" cy="287.812" r="12.138" fill="url(#ethanol-g21)" stroke="#1e2226" stroke-width="1.248" stroke-opacity="0.85"/>

@@ -388,8 +388,8 @@ describe("undo and redo", () => {
 
 describe("exports for other programs are byte for byte the same with and without the record", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
-  it("CDXML, CDX, MOL and SVG/PDF", async () => {
-    const { plain, document } = documentWithModel();
+  it("CDXML, CDX, MOL and SMILES, and SVG/PDF while only the drawing is shown", async () => {
+    const { plain, document, model } = documentWithModel();
     // CDXML always carries ChemDraft's own embedded copy and its hash; everything else is the same bytes.
     const ownCopy = (contents: string) => contents.replace(/<objecttag Name="org\.chemdraft\/native-(?:payload-hash|document)"[^>]*\/>/g, "");
     const cdxml = [exportPhase4Cdxml(document).contents, exportPhase4Cdxml(plain).contents];
@@ -408,7 +408,6 @@ describe("exports for other programs are byte for byte the same with and without
     const smiles = [await copyAsSmiles(document), await copyAsSmiles(plain)];
     expect(smiles[0]).toBeTruthy();
     expect(smiles[0]).toBe(smiles[1]);
-    expect((await exportPhase4Svg(document)).contents).toBe((await exportPhase4Svg(plain)).contents);
     const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
     for (const key of ["window", "document", "Node", "Element", "SVGElement", "HTMLElement", "XMLSerializer", "DOMParser", "navigator"] as const) {
       vi.stubGlobal(key, key === "window" ? dom.window : dom.window[key]);
@@ -418,7 +417,19 @@ describe("exports for other programs are byte for byte the same with and without
     Object.defineProperty(dom.window.HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => null });
     const pdf = async (value: ChemDraftDocument) => Buffer.from((await exportPhase4Pdf(value, { compress: false })).bytes).toString("latin1")
       .replace(/\/CreationDate \([^)]*\)/g, "").replace(/\/ModDate \([^)]*\)/g, "").replace(/\/ID \[[^\]]*\]/g, "");
-    expect(await pdf(document)).toBe(await pdf(plain));
+    // The SVG, and the PDF made from it, draw what the page shows.
+    const plainSvg = (await exportPhase4Svg(plain)).contents, plainPdf = await pdf(plain);
+    for (const show of ["2d", "3d", "both"] as const) {
+      const shown = attachModel3d(plain, "mol", { ...model, show });
+      const svg = (await exportPhase4Svg(shown)).contents;
+      if (show === "2d") {
+        expect(svg).toBe(plainSvg);
+        expect(await pdf(shown)).toBe(plainPdf);
+      } else {
+        expect(svg).toContain('data-model3d-style="stick"');
+        expect(await pdf(shown)).not.toBe(plainPdf);
+      }
+    }
   }, 30_000);
 
   it("the saved .chemdraft envelope differs only in ChemDraft's own embedded copy", () => {
