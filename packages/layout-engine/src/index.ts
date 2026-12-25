@@ -17619,12 +17619,51 @@ export function projectedPlaneMatrixForObject(object: DocumentObject): Projected
   return projectedPlaneMatrix(tiltX, tiltY, object.rotation);
 }
 
-export function projectPointInObjectPlane(object: DocumentObject, point: LayoutPoint, matrix: ProjectedPlaneMatrix): LayoutPoint {
+export function projectPointInObjectPlane(object: Pick<DocumentObject, "x" | "y" | "width" | "height">, point: LayoutPoint, matrix: ProjectedPlaneMatrix): LayoutPoint {
   const cx = object.x + Math.max(object.width, 1) / 2;
   const cy = object.y + Math.max(object.height, 1) / 2;
   return {
     x: cx + matrix.a * (point.x - cx) + matrix.c * (point.y - cy),
     y: cy + matrix.b * (point.x - cx) + matrix.d * (point.y - cy)
+  };
+}
+
+/** Where a native graphic's points are drawn on the page, as a pure point map with no visual plan behind it. */
+export interface GraphicPagePlacement {
+  /** A point of the stored (untilted, unturned) graphic, as the page shows it. */
+  place(point: LayoutPoint): LayoutPoint;
+  /** The tilt is in effect (as opposed to a plain turn). */
+  tilted: boolean;
+  /** The tilt reverses handedness (negative determinant), which mirrors a one-sided head with the curve. */
+  mirrored: boolean;
+}
+
+/** An angle brought into one turn. Exact for any finite value, so an angle too large for `degrees * PI / 180` still works. */
+function angleWithinOneTurn(degrees: number): number {
+  return Number.isFinite(degrees) ? degrees % 360 : 0;
+}
+
+/**
+ * How a graphic's stored points reach the page: the tilt about the frame's centre (the projection
+ * `planNativeArtVisual` draws, the same matrix with no turn in it), then the object's own turn about that
+ * centre. Used by the exporters to write the points as drawn without building a visual plan; a test holds
+ * it equal to the plan's `projectionMatrix`. Undefined when the graphic is neither turned nor tilted.
+ * Angles are wrapped to one turn first, so the map stays finite for any finite angle.
+ */
+export function graphicPagePlacement(object: ObjectRotationFrame & Pick<DocumentObject, "style">): GraphicPagePlacement | undefined {
+  const tiltX = angleWithinOneTurn(metadataNumber(object.style.tiltXDegrees) ?? 0);
+  const tiltY = angleWithinOneTurn(metadataNumber(object.style.tiltYDegrees) ?? 0);
+  const rotation = angleWithinOneTurn(object.rotation);
+  const matrix = Math.abs(tiltX) < 0.001 && Math.abs(tiltY) < 0.001 ? undefined : projectedPlaneMatrix(tiltX, tiltY, 0);
+  if (!matrix && rotation === 0) return undefined;
+  const centre = objectRotationCenter(object);
+  return {
+    place: point => {
+      const tilted = matrix ? projectPointInObjectPlane(object, point, matrix) : point;
+      return rotation === 0 ? tilted : rotatePoint(tilted, centre, degreesToRadians(rotation));
+    },
+    tilted: matrix !== undefined,
+    mirrored: matrix !== undefined && matrix.a * matrix.d - matrix.b * matrix.c < 0
   };
 }
 

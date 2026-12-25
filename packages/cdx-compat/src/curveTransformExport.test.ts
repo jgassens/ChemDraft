@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyPatches, createEmptyDocument, type ChemDraftDocument, type GraphicObject, type GraphicPathNode, type Point } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "../../export-engine/src/svg";
+import { flipDocumentObjectsAroundPoint, rotateDocumentObject } from "../../../apps/desktop/src/documentWorkflow";
 import { cdxElementToCdxml, readCdx } from "./cdxBinary";
 import { canonicalVisibleCdxml, exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload } from "./index";
 
@@ -20,9 +21,16 @@ function curveGraphic(overrides: Partial<GraphicObject> = {}, data: Partial<Grap
     data: { artPathKind: "bezier", pathNodes: nodes, ...data }, ...overrides
   };
 }
+/** An untouched curve placed away from the curve under test: the fixed line every absolute place is measured from. */
+const referenceCurve: GraphicObject = {
+  id: "ref_1", type: "graphic", graphicKind: "path", x: 20, y: 400, width: 60, height: 30, rotation: 0,
+  style: { strokeColor: "#000000", strokeWidth: 1.5 },
+  data: { artPathKind: "bezier", pathNodes: [{ point: { x: 20, y: 400 }, outControl: { x: 40, y: 430 } }, { point: { x: 80, y: 410 }, inControl: { x: 60, y: 400 } }] }
+};
 const documentOf = (graphic: GraphicObject): ChemDraftDocument => {
   const document = createEmptyDocument();
-  return applyPatches(document, [{ op: "addObject", pageId: document.pages[0].id, object: graphic }]);
+  return applyPatches(document, [{ op: "addObject", pageId: document.pages[0].id, object: graphic },
+    { op: "addObject", pageId: document.pages[0].id, object: referenceCurve }]);
 };
 
 /** What a flip does to a curve (`flipOtherObjectAroundPointPatches`): the points mirror, the angle changes sign. */
@@ -58,9 +66,9 @@ const attributeOf = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]
 
 /** The curve's points exactly as the SVG export draws them, in the page's own units: its path with the
  *  projection and rotation transforms of the export, the document scale left out. */
-function svgPoints(graphic: GraphicObject): Point[] {
+function svgPoints(graphic: GraphicObject, objectId = graphic.id): Point[] {
   const { contents: svg } = exportDocumentToSvg(documentOf(graphic));
-  const path = new RegExp(`<path\\b[^>]*data-object-id="${graphic.id}"[^>]*>`).exec(svg)![0];
+  const path = new RegExp(`<path\\b[^>]*data-object-id="${objectId}"[^>]*>`).exec(svg)![0];
   // The export writes the object's rotation and the projection of a tilt in one transform, rotation last.
   const matrix = parseTransform(attributeOf(path, "transform"));
   const values = [...attributeOf(path, "d")!.matchAll(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g)].map(match => Number(match[0]));
@@ -71,18 +79,19 @@ function svgPoints(graphic: GraphicObject): Point[] {
   return points;
 }
 
-const curveAttributes = (xml: string) => {
-  const tag = /<curve\b[^>]*>/.exec(xml)![0];
+const curveAttributes = (xml: string, which: "first" | "last" = "first") => {
+  const tags = xml.match(/<curve\b[^>]*>/g)!;
+  const tag = which === "first" ? tags[0] : tags[tags.length - 1];
   return Object.fromEntries([...tag.matchAll(/([\w:.-]+)="([^"]*)"/g)].map(match => [match[1], match[2]]));
 };
 const writtenCdxml = (document: ChemDraftDocument, embedNativePayload = false) => {
   const exported = exportDocumentToCdxml(document, { embedNativePayload });
-  return { ...exported, xml: exported.contents, curve: curveAttributes(exported.contents) };
+  return { ...exported, xml: exported.contents, curve: curveAttributes(exported.contents), reference: curveAttributes(exported.contents, "last") };
 };
 const writtenCdx = (document: ChemDraftDocument, embedNativePayload = false) => {
   const exported = exportDocumentToCdx(document, { embedNativePayload });
   const xml = cdxElementToCdxml(readCdx(exported.bytes));
-  return { ...exported, xml, curve: curveAttributes(xml) };
+  return { ...exported, xml, curve: curveAttributes(xml), reference: curveAttributes(xml, "last") };
 };
 const pairs = (text: string): Point[] => {
   const values = text.trim().split(/\s+/).map(Number);
@@ -95,15 +104,33 @@ const pxPerPoint = 1 / 0.75;
 function writtenPx(curve: Record<string, string>): Point[] {
   return pairs(curve.CurvePoints).map(p => ({ x: p.x * pxPerPoint, y: p.y * pxPerPoint }));
 }
-function expectSamePlace(written: Point[], drawn: Point[]) {
+/** Two renderings of one curve match up to the page offset the second one may have (a reopened file). */
+function expectSameShapeUpToOffset(written: Point[], drawn: Point[]) {
   expect(written).toHaveLength(drawn.length);
-  // One shared offset: the page may be moved to hold the drawing, but never any point on its own.
   const dx = written[0].x - drawn[0].x, dy = written[0].y - drawn[0].y;
   written.forEach((point, k) => {
     expect(Math.abs(point.x - drawn[k].x - dx), `x of point ${k}`).toBeLessThan(0.1);
     expect(Math.abs(point.y - drawn[k].y - dy), `y of point ${k}`).toBeLessThan(0.1);
   });
-  return { dx, dy };
+}
+
+/**
+ * The written points are where the SVG export draws them, measured from a line that is not part of the curve:
+ * the untouched reference curve of the same drawing. A page may move to hold the drawing, but it moves the
+ * reference by the same amount, so the offset the reference shows is the one every point must show. (Measured
+ * from the curve's own first point, a whole curve written in the wrong place would still pass.)
+ */
+function expectSamePlace(written: { curve: Record<string, string>; reference: Record<string, string> }, graphic: GraphicObject,
+  drawn: Point[] = svgPoints(graphic), only?: (index: number) => boolean) {
+  const points = writtenPx(written.curve);
+  expect(points).toHaveLength(drawn.length);
+  const writtenReference = writtenPx(written.reference)[0], drawnReference = svgPoints(graphic, "ref_1")[0];
+  const dx = writtenReference.x - drawnReference.x, dy = writtenReference.y - drawnReference.y;
+  points.forEach((point, k) => {
+    if (only && !only(k)) return;
+    expect(Math.abs(point.x - drawn[k].x - dx), `x of point ${k}`).toBeLessThan(0.1);
+    expect(Math.abs(point.y - drawn[k].y - dy), `y of point ${k}`).toBeLessThan(0.1);
+  });
 }
 
 const cases: Array<[string, GraphicObject]> = [
@@ -129,7 +156,7 @@ describe("a turned, flipped or tilted curved arrow in CDXML and CDX", () => {
     expect(drawn).toHaveLength(7);
     const document = documentOf(graphic);
     for (const written of [writtenCdxml(document), writtenCdxml(document, true), writtenCdx(document), writtenCdx(document, true)]) {
-      expectSamePlace(writtenPx(written.curve), drawn);
+      expectSamePlace(written, graphic, drawn);
     }
   });
 
@@ -152,20 +179,22 @@ describe("a turned, flipped or tilted curved arrow in CDXML and CDX", () => {
   ])("turns %s as well, since it is written as the same kind of curve", (_name, data) => {
     const graphic = curveGraphic({ rotation: 40 }, data, { tiltYDegrees: 25 });
     const drawn = svgPoints(graphic);
-    const written = writtenPx(writtenCdxml(documentOf(graphic)).curve);
-    expect(written.length).toBeGreaterThanOrEqual(2);
-    expectSamePlace([written[0], written[written.length - 1]], [drawn[0], drawn[drawn.length - 1]]);
+    const written = writtenCdxml(documentOf(graphic));
+    const count = writtenPx(written.curve).length;
+    expect(count).toBeGreaterThanOrEqual(2);
+    // Only the two ends of the curve are compared: the SVG samples a quadratic or polyline into more points.
+    expectSamePlace(written, graphic, [drawn[0], ...Array(count - 2).fill(drawn[0]), drawn[drawn.length - 1]], k => k === 0 || k === count - 1);
   });
 
   it("keeps the other attributes of a curve the file came with, and the drawing beside it", () => {
-    const source = '<fragment id="m1"><n id="n1" p="24 72" Element="7"/><n id="c1" p="96 72"/><b id="b1" B="n1" E="c1" Order="1"/></fragment>'
-      + '<curve id="curve1" CurvePoints="27 66 42 33 84 33 108 72" ArrowheadHead="Full" ArrowheadType="Solid" BeginAttach="n1" EndAttach="c1" Z="9"/>';
+    const source = '<fragment id="1"><n id="11" p="24 72" Element="7"/><n id="12" p="96 72"/><b id="13" B="11" E="12" Order="1"/></fragment>'
+      + '<curve id="21" CurvePoints="27 66 42 33 84 33 108 72" ArrowheadHead="Full" ArrowheadType="Solid" BeginAttach="11" EndAttach="12" Z="9"/>';
     const opened = openChemDraftPayload(`<CDXML><page id="p1">${source}</page></CDXML>`).document!;
     const curve = opened.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic")!;
     const turned = applyPatches(opened, [{ op: "updateObject", objectId: curve.id, changes: { rotation: 90 } }]);
     const before = writtenCdxml(opened), after = writtenCdxml(turned);
-    expect(before.curve).toMatchObject({ BeginAttach: "n1", EndAttach: "c1", Z: "9" });
-    expect(after.curve).toMatchObject({ BeginAttach: "n1", EndAttach: "c1", Z: "9", ArrowheadHead: "Full" });
+    expect(before.curve).toMatchObject({ BeginAttach: "11", EndAttach: "12", Z: "9" });
+    expect(after.curve).toMatchObject({ BeginAttach: "11", EndAttach: "12", Z: "9", ArrowheadHead: "Full" });
     expect(after.curve.CurvePoints).not.toBe(before.curve.CurvePoints);
     expect(/<fragment[\s\S]*<\/fragment>/.exec(after.xml)![0]).toBe(/<fragment[\s\S]*<\/fragment>/.exec(before.xml)![0]);
     expect(after.warnings.filter(w => w.code === "cdxml.curve_transform_payload_only")).toEqual([]);
@@ -216,14 +245,189 @@ describe("the half head of a curved arrow follows the side the renderer draws it
     }
   });
 
-  it("swaps the spelling of a half head the file came with when the curve is mirrored", () => {
-    const opened = openChemDraftPayload('<CDXML><page id="p1"><curve id="c1" CurvePoints="27 66 42 33 84 33 108 72" ArrowheadHead="HalfRight" ArrowheadType="Solid"/></page></CDXML>').document!;
-    const curve = opened.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic")!;
+  const openedHalf = (head: string, tail = "") => {
+    const opened = openChemDraftPayload(`<CDXML><page id="p1"><curve id="1" CurvePoints="27 66 42 33 84 33 108 72" ArrowheadHead="${head}"${tail ? ` ArrowheadTail="${tail}"` : ""} ArrowheadType="Solid"/></page></CDXML>`).document!;
+    return { opened, curve: opened.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic")! };
+  };
+  const withChanges = (document: ChemDraftDocument, curve: GraphicObject, changes: Partial<GraphicObject>) =>
+    applyPatches(document, [{ op: "updateObject", objectId: curve.id, changes }]);
+
+  it("keeps the spelling of a half head the file came with until the curve is turned, then says the side that is drawn", () => {
+    const { opened, curve } = openedHalf("HalfRight");
     expect(writtenCdxml(opened).curve.ArrowheadHead).toBe("HalfRight");
-    const turned = applyPatches(opened, [{ op: "updateObject", objectId: curve.id, changes: { rotation: 40 } }]);
-    expect(writtenCdxml(turned).curve.ArrowheadHead).toBe("HalfRight");
-    const mirroring = applyPatches(opened, [{ op: "updateObject", objectId: curve.id, changes: { style: { ...curve.style, tiltXDegrees: 150 } } }]);
-    expect(writtenCdxml(mirroring).curve.ArrowheadHead).toBe("HalfLeft");
+    // The renderer draws every native half head from a left-handed marker, whatever the file's spelling was,
+    // so a turn that keeps the handedness is written as the left side that is drawn.
+    const turned = withChanges(opened, curve, { rotation: 40 });
+    expect(drawnHalfHeadSide(graphicOf(turned))).toBe("HalfLeft");
+    expect(writtenCdxml(turned).curve.ArrowheadHead).toBe("HalfLeft");
+    // A tilt past 90 degrees mirrors the curve and its head: the canvas and the SVG export draw the barb on the
+    // right, and "HalfRight" is the file's own spelling for that, not something to swap away from.
+    const mirroring = withChanges(opened, curve, { style: { ...curve.style, tiltXDegrees: 120 } });
+    expect(drawnHalfHeadSide(graphicOf(mirroring))).toBe("HalfRight");
+    for (const written of [writtenCdxml(mirroring), writtenCdxml(mirroring, true), writtenCdx(mirroring), writtenCdx(mirroring, true)]) {
+      expect(written.curve.ArrowheadHead).toBe("HalfRight");
+    }
+    const left = openedHalf("HalfLeft");
+    expect(writtenCdxml(withChanges(left.opened, left.curve, { style: { ...left.curve.style, tiltXDegrees: 120 } })).curve.ArrowheadHead).toBe("HalfRight");
+    expect(writtenCdxml(withChanges(left.opened, left.curve, { rotation: 40 })).curve.ArrowheadHead).toBe("HalfLeft");
+  });
+
+  it("reads the source spelling in any letter case and leaves other head words alone", () => {
+    for (const [word, side] of [["halfright", "HalfRight"], ["HALFLEFT", "HalfLeft"], ["Half Right", "HalfRight"]] as const) {
+      const { opened, curve } = openedHalf(word);
+      expect(writtenCdxml(opened).curve.ArrowheadHead).toBe(word);
+      expect(writtenCdxml(withChanges(opened, curve, { style: { ...curve.style, tiltXDegrees: 120 } })).curve.ArrowheadHead, word).toBe("HalfRight");
+      expect(writtenCdxml(withChanges(opened, curve, { rotation: 40 })).curve.ArrowheadHead, word).toBe("HalfLeft");
+      expect(side).toMatch(/^Half(Left|Right)$/);
+    }
+    // Words that are properties of every object ("constructor", "toString") are not head spellings.
+    for (const word of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      const { opened, curve } = openedHalf(word);
+      const written = writtenCdxml(withChanges(opened, curve, { style: { ...curve.style, tiltXDegrees: 120 } })).curve.ArrowheadHead;
+      expect(written, word).toBe(word);
+    }
+  });
+
+  it("does the same for the tail end", () => {
+    const { opened, curve } = openedHalf("Full", "HalfRight");
+    const mirroring = withChanges(opened, curve, { style: { ...curve.style, tiltXDegrees: 120 } });
+    expect(writtenCdxml(mirroring).curve.ArrowheadTail).toBe("HalfRight");
+    expect(writtenCdxml(withChanges(opened, curve, { rotation: 40 })).curve.ArrowheadTail).toBe("HalfLeft");
+  });
+});
+
+const graphicOf = (document: ChemDraftDocument) => document.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic")!;
+
+describe("a spline with handles outside its ends", () => {
+  const source = (extra: string) => `<CDXML><page id="p1"><curve id="1" BoundingBox="10 10 140 95" CurvePoints="20 75 27 66 42 33 84 33 108 72 123 95" ArrowheadHead="Full" ArrowheadType="Solid"${extra}/></page></CDXML>`;
+  const sourcePoints = pairs("20 75 27 66 42 33 84 33 108 72 123 95");
+
+  it("keeps all six points, each turned with the curve, in CDXML and CDX", () => {
+    const imported = openChemDraftPayload(source("")).document!;
+    const opened = applyPatches(imported, [{ op: "addObject", pageId: imported.pages[0].id, object: referenceCurve }]);
+    const turned = rotateDocumentObject(opened, graphicOf(opened).id, 90);
+    const object = graphicOf(turned);
+    expect(object.rotation).toBe(90);
+    // The curve's points in the stored order (incoming handle, knot, outgoing handle), turned 90 degrees clockwise
+    // on the page about the object's own centre.
+    const cx = object.x + Math.max(object.width, 1) / 2, cy = object.y + Math.max(object.height, 1) / 2;
+    const expected = object.data.pathNodes!.flatMap(node => [node.inControl!, node.point, node.outControl!])
+      .map(p => ({ x: cx - (p.y - cy), y: cy + (p.x - cx) }));
+    expect(expected).toHaveLength(6);
+    for (const written of [writtenCdxml(turned), writtenCdxml(turned, true), writtenCdx(turned), writtenCdx(turned, true)]) {
+      const points = writtenPx(written.curve);
+      expect(points, written.curve.CurvePoints).toHaveLength(6);
+      // The untouched reference curve gives the page offset: the absolute place of each point is checked, not its place relative to the first.
+      const reference = writtenPx(written.reference)[0];
+      const offset = { x: reference.x - referenceCurve.data.pathNodes![0].point.x, y: reference.y - referenceCurve.data.pathNodes![0].point.y };
+      points.forEach((point, k) => {
+        expect(Math.abs(point.x - expected[k].x - offset.x), `x of point ${k}`).toBeLessThan(0.1);
+        expect(Math.abs(point.y - expected[k].y - offset.y), `y of point ${k}`).toBeLessThan(0.1);
+      });
+    }
+  });
+
+  it("is still read back as the same spline", () => {
+    const opened = openChemDraftPayload(source("")).document!;
+    const turned = applyPatches(opened, [{ op: "updateObject", objectId: graphicOf(opened).id, changes: { rotation: 90 } }]);
+    const reopened = openChemDraftPayload(canonicalVisibleCdxml(writtenCdxml(turned, false).xml)).document!;
+    expect(graphicOf(reopened).data.pathNodes).toHaveLength(2);
+    expect(graphicOf(reopened).data.pathNodes!.map(node => [Boolean(node.inControl), Boolean(node.outControl)])).toEqual([[true, true], [true, true]]);
+  });
+});
+
+describe("the app's own turn and flip of a curved arrow", () => {
+  const imported = () => {
+    // No head, so the SVG path is the whole curve.
+    const opened = openChemDraftPayload('<CDXML><page id="p1"><curve id="1" CurvePoints="27 66 42 33 84 33 108 72"/></page></CDXML>').document!;
+    return applyPatches(opened, [{ op: "addObject", pageId: opened.pages[0].id, object: referenceCurve }]);
+  };
+  const curveOnly = (document: ChemDraftDocument) => graphicOf(document);
+  const checkAgainstSvg = (document: ChemDraftDocument) => {
+    const graphic = curveOnly(document);
+    const { contents } = exportDocumentToSvg(document);
+    const pathOf = (id: string) => new RegExp(`<path\\b[^>]*data-object-id="${id}"[^>]*>`).exec(contents)![0];
+    const pointsOf = (id: string) => {
+      const path = pathOf(id), matrix = parseTransform(attributeOf(path, "transform"));
+      const values = [...attributeOf(path, "d")!.matchAll(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g)].map(match => Number(match[0]));
+      return Array.from({ length: Math.floor(values.length / 2) }, (_, k) => ({ x: matrix[0] * values[2 * k] + matrix[2] * values[2 * k + 1] + matrix[4], y: matrix[1] * values[2 * k] + matrix[3] * values[2 * k + 1] + matrix[5] }));
+    };
+    const drawn = pointsOf(graphic.id), drawnReference = pointsOf("ref_1")[0];
+    for (const written of [writtenCdxml(document), writtenCdx(document, true)]) {
+      const points = writtenPx(written.curve), reference = writtenPx(written.reference)[0];
+      expect(points).toHaveLength(drawn.length);
+      points.forEach((point, k) => {
+        expect(Math.abs(point.x - drawn[k].x - (reference.x - drawnReference.x)), `x of point ${k}`).toBeLessThan(0.1);
+        expect(Math.abs(point.y - drawn[k].y - (reference.y - drawnReference.y)), `y of point ${k}`).toBeLessThan(0.1);
+      });
+    }
+  };
+
+  it.each([["a turn of 40 degrees", 40], ["a turn of 133 degrees", 133]])("holds the points as drawn after %s", (_name, angle) => {
+    const turned = rotateDocumentObject(imported(), graphicOf(imported()).id, angle);
+    expect(graphicOf(turned).rotation).not.toBe(0);
+    checkAgainstSvg(turned);
+  });
+
+  it.each(["horizontal", "vertical"] as const)("holds the points as drawn after a %s flip, alone and after a turn", axis => {
+    const start = imported(), curve = graphicOf(start);
+    const centre = { x: curve.x + curve.width / 2, y: curve.y + curve.height / 2 };
+    const flipped = flipDocumentObjectsAroundPoint(start, [curve.id], centre, axis);
+    checkAgainstSvg(flipped);
+    const both = flipDocumentObjectsAroundPoint(rotateDocumentObject(start, curve.id, 37), [curve.id], centre, axis);
+    checkAgainstSvg(both);
+  });
+});
+
+describe("a curve that is turned by an angle too large to compute with", () => {
+  const numbersOf = (written: { xml: string }) => [...written.xml.matchAll(/(?:CurvePoints|BoundingBox)="([^"]*)"/g)].flatMap(match => match[1].trim().split(/\s+/));
+  it.each([
+    ["a rotation of 1e308", curveGraphic({ rotation: 1e308 })],
+    ["a vertical tilt of 1e308", curveGraphic({}, {}, { tiltYDegrees: 1e308 })],
+    ["a horizontal tilt of -1e308 with a turn", curveGraphic({ rotation: 30 }, {}, { tiltXDegrees: -1e308 })]
+  ])("writes only finite numbers for %s", (_name, graphic) => {
+    const document = documentOf(graphic);
+    for (const written of [writtenCdxml(document), writtenCdxml(document, true), writtenCdx(document), writtenCdx(document, true)]) {
+      const numbers = numbersOf(written);
+      expect(numbers.length).toBeGreaterThan(0);
+      for (const text of numbers) expect(Number.isFinite(Number(text)), `${text} in ${written.curve.CurvePoints}`).toBe(true);
+      expect(written.curve.CurvePoints).not.toMatch(/NaN|Infinity/);
+    }
+  });
+});
+
+describe("a curve whose turned points cannot be held as numbers", () => {
+  it("is written as stored, with a warning, and never with a number that is not finite", () => {
+    const far = (x: number, y: number) => ({ x: x * 1.7e308, y: y * 1.7e308 });
+    const graphic = curveGraphic({ rotation: 45, x: 0, y: 0, width: 1e308, height: 1e308 }, { pathNodes: [
+      { point: far(0.9, 0.9), outControl: far(0.9, -0.9) }, { point: far(-0.9, 0.9), inControl: far(-0.9, -0.9) }] });
+    const document = documentOf(graphic);
+    for (const written of [writtenCdxml(document), writtenCdx(document)]) {
+      expect(written.warnings.map(w => w.code)).toContain("cdxml.curve_transform_not_finite");
+      // Points as stored are written in CDXML; a CDX file cannot hold numbers this large and leaves the points out.
+      expect(written.xml).not.toMatch(/NaN|Infinity/);
+    }
+  });
+});
+
+describe("saving a turned curve is not slow", () => {
+  const manySegments = (count: number): GraphicPathNode[] => Array.from({ length: count + 1 }, (_, k) => ({
+    point: { x: 10 + 3 * k, y: 100 + 40 * Math.sin(k / 9) },
+    inControl: { x: 10 + 3 * k - 1, y: 100 + 40 * Math.sin(k / 9) }, outControl: { x: 10 + 3 * k + 1, y: 100 + 40 * Math.sin(k / 9) }
+  }));
+  const median = (run: () => void) => {
+    const times: number[] = [];
+    for (let k = 0; k < 7; k += 1) { const t = performance.now(); run(); times.push(performance.now() - t); }
+    return times.sort((a, b) => a - b)[3];
+  };
+  it("takes about as long as saving the same curve unturned", () => {
+    const path = (rotation: number) => documentOf(curveGraphic({ rotation, x: 10, y: 60, width: 3000, height: 80 }, { pathNodes: manySegments(1000) }));
+    const turned = path(30), plain = path(0);
+    exportDocumentToCdxml(plain, { embedNativePayload: false });
+    const slow = median(() => exportDocumentToCdxml(turned, { embedNativePayload: false }));
+    const base = median(() => exportDocumentToCdxml(plain, { embedNativePayload: false }));
+    // Mapping a point is a few multiplications; building a whole visual plan with SVG sampling took 30 times as long.
+    expect(slow, `turned ${slow.toFixed(1)} ms, unturned ${base.toFixed(1)} ms`).toBeLessThan(Math.max(4 * base, base + 15));
   });
 });
 
@@ -255,6 +459,6 @@ describe("reopening a turned curved arrow", () => {
     const curve = curveOf(opened);
     expect(curve.rotation).toBe(0);
     const reopened = svgPoints(curve);
-    expectSamePlace(reopened, drawn);
+    expectSameShapeUpToOffset(reopened, drawn);
   });
 });
