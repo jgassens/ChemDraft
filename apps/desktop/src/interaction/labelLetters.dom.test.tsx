@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
+import * as oclAdapter from "@chemdraft/ocl-adapter";
 import {
   applyPatch,
   ChemDraftSyntheticStylePreset,
@@ -16,7 +17,14 @@ import {
 import { inChainGroupFiles } from "../../../../packages/cdx-compat/src/labelEnds.testkit";
 import { letterInk } from "../testSupport/letterInk";
 import { MainWindow } from "../MainWindow";
-import { createPhase4Document, normalizeCommittedDocument } from "../documentWorkflow";
+import {
+  applyChargeToolAtNativeAtom,
+  applyNativeMoleculeDeleteTarget,
+  createPhase4Document,
+  insertSmilesMolecule,
+  normalizeCommittedDocument,
+  type NativeMoleculeDeleteTarget
+} from "../documentWorkflow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -49,6 +57,15 @@ function labeledMolecule(element: string, formalCharge = 0, extra: Partial<Molec
 function documentWith(molecule: MoleculeObject): ChemDraftDocument {
   const document = createPhase4Document("Label letter presses");
   return { ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] };
+}
+
+function nh2Chain(): MoleculeObject {
+  const molecule = labeledMolecule("NH2");
+  return {
+    ...molecule,
+    atoms: [...molecule.atoms, { id: "lower", element: "C", formalCharge: 0, x: 299, y: 319 }],
+    bonds: [...molecule.bonds, { id: "lower-bond", fromAtomId: "label", toAtomId: "lower", order: "single" }]
+  };
 }
 
 function conhWithSelectedNeighbor(): ChemDraftDocument {
@@ -164,12 +181,19 @@ describe("Select presses and hover keys on every part of a label", () => {
         y: from.y + (to.y - from.y) * along
       }) <= 10 / scale;
     };
-    const targets = [...container.querySelectorAll(".native-atom-hit-target, .native-bond-hit-target")].reverse();
+    const targets = [...container.querySelectorAll(
+      "[data-electron-mark-hit-target], .native-atom-hit-target, .native-bond-hit-target"
+    )].reverse();
     return targets.find(catches) ?? page();
   }
 
-  async function pointer(type: "pointerdown" | "pointermove" | "pointerup", point: Point) {
-    const target = captured ?? elementAt(point);
+  async function pointer(
+    type: "pointerdown" | "pointermove" | "pointerup",
+    point: Point,
+    modifiers: { altKey?: boolean; shiftKey?: boolean } = {},
+    directTarget?: Element
+  ) {
+    const target = captured ?? directTarget ?? elementAt(point);
     await act(async () => {
       const event = new MouseEvent(type, {
         bubbles: true,
@@ -177,7 +201,8 @@ describe("Select presses and hover keys on every part of a label", () => {
         button: 0,
         buttons: type === "pointermove" && !captured ? 0 : 1,
         clientX: point.x * scale,
-        clientY: point.y * scale
+        clientY: point.y * scale,
+        ...modifiers
       });
       Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
       target.dispatchEvent(event);
@@ -185,10 +210,15 @@ describe("Select presses and hover keys on every part of a label", () => {
     return target;
   }
 
-  async function click(point: Point) {
-    await pointer("pointerdown", point);
-    await pointer("pointerup", point);
+  async function click(point: Point, modifiers: { altKey?: boolean; shiftKey?: boolean } = {}, directTarget?: Element) {
+    await pointer("pointerdown", point, modifiers, directTarget);
+    await pointer("pointerup", point, modifiers, directTarget);
   }
+
+  const command = (id: string) => act(async () => { await window.__CHEMDRAFT_AGENT__!.command(id); });
+  const key = (value: string) => act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+  });
 
   function highlightedAtomId(): string | undefined {
     const [circle] = container.querySelectorAll<SVGCircleElement>(".native-atom-hover");
@@ -200,6 +230,11 @@ describe("Select presses and hover keys on every part of a label", () => {
       y: molecule().y + Number(circle.getAttribute("cy"))
     };
     return molecule().atoms.find((atom) => distance(atom, center) < 0.01)?.id;
+  }
+
+  function highlightedBondId(): string | undefined {
+    const hovered = snapshot().hoveredNativeTarget as NativeMoleculeDeleteTarget | undefined;
+    return container.querySelector(".native-bond-hover") && hovered?.kind === "bond" ? hovered.bondId : undefined;
   }
 
   it.each([
@@ -249,5 +284,115 @@ describe("Select presses and hover keys on every part of a label", () => {
     expect(cleared?.element).toBe("C");
     expect(cleared?.labelLiteral).not.toBe(true);
     expect(container.querySelector("[data-status-message]")?.textContent).toBe("Deleted atom label");
+  });
+
+  it("changing Bond to Select re-resolves the hover before Backspace", async () => {
+    await mount(documentWith(labeledMolecule("NH2")));
+    await command("tool.bond");
+    await pointer("pointermove", { x: 290, y: 300 });
+    expect(highlightedAtomId()).toBe("label");
+
+    await key(" ");
+    expect(snapshot().activeToolCommandId).toBe("tool.select");
+    expect(window.__CHEMDRAFT_AGENT__!.hitTest({ page: { x: 290, y: 300 } }).target).toMatchObject({ kind: "bond" });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: "bond" });
+    expect(highlightedAtomId()).toBeUndefined();
+    expect(highlightedBondId()).toBe("bond");
+    const target = snapshot().hoveredNativeTarget as NativeMoleculeDeleteTarget;
+    const expected = applyNativeMoleculeDeleteTarget(current(), target).pages[0]!.objects[0]!;
+    await key("Backspace");
+
+    expect(molecule()).toEqual(expected);
+  });
+
+  it("changing Select to Eraser clears the old letter target before Backspace", async () => {
+    await mount(documentWith(labeledMolecule("NH2")));
+    const before = molecule();
+    await pointer("pointermove", { x: 313, y: 305 });
+    expect(highlightedAtomId()).toBe("label");
+
+    await command("tool.eraser");
+    expect(highlightedAtomId()).toBeUndefined();
+    expect(highlightedBondId()).toBeUndefined();
+    await key("Backspace");
+
+    expect(molecule()).toEqual(before);
+  });
+
+  it("opens the atom context menu from the lit 2", async () => {
+    await mount(documentWith(labeledMolecule("NH2")));
+    const point = { x: 313, y: 305 };
+    await pointer("pointermove", point);
+    expect(highlightedAtomId()).toBe("label");
+    await act(async () => {
+      elementAt(point).dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true, cancelable: true, button: 2, clientX: point.x, clientY: point.y
+      }));
+    });
+
+    expect(container.querySelector('[role="menu"]')).toMatchObject({
+      dataset: { contextObjectId: molecule().id, contextTargetKind: "atom" }
+    });
+  });
+
+  it("adds the atom through a compact resize handle over its lit 2", async () => {
+    await mount(documentWith(nh2Chain()));
+    await click({ x: 299, y: 319 });
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: "lower" });
+    const handle = container.querySelector(".object-resize-top-right");
+    expect(handle).not.toBeNull();
+
+    await click({ x: 313, y: 305 }, { shiftKey: true }, handle!);
+
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({
+      kind: "parts", atomIds: expect.arrayContaining(["lower", "label"])
+    });
+  });
+
+  it("keeps hover and press on nitrogen inside a lone pair's transparent catcher", async () => {
+    const inserted = normalizeCommittedDocument(insertSmilesMolecule(
+      createPhase4Document("Lone pair over a label"),
+      { x: 300, y: 300 },
+      oclAdapter.depictSmiles2D("C/C=C/CN"),
+      "C/C=C/CN"
+    ));
+    const original = inserted.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+    const nitrogen = original.atoms.find((atom) => atom.element === "N")!;
+    const withMark = applyChargeToolAtNativeAtom(inserted, { kind: "lone-pair" }, {
+      objectId: original.id, kind: "atom", atomId: nitrogen.id, distanceToPointer: 0
+    });
+    await mount(withMark);
+    const point = letterInk(molecule()).filter((glyph) => glyph.atomId === nitrogen.id)
+      .map((glyph) => ({ x: glyph.x + glyph.width / 2, y: glyph.y + glyph.height / 2 }))
+      .find((candidate) => elementAt(candidate).hasAttribute("data-electron-mark-hit-target"));
+    expect(point).toBeDefined();
+
+    await pointer("pointermove", point!);
+    expect(highlightedAtomId()).toBe(nitrogen.id);
+    await click(point!);
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: nitrogen.id });
+  });
+
+  it("subtracts a selected atom by Alt-clicking its lit 2", async () => {
+    await mount(documentWith(labeledMolecule("NH2")));
+    await click({ x: 278, y: 300 });
+    await click({ x: 300, y: 300 }, { shiftKey: true });
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({
+      kind: "parts", atomIds: expect.arrayContaining(["neighbor", "label"])
+    });
+
+    await click({ x: 313, y: 305 }, { altKey: true });
+
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: "neighbor" });
+  });
+
+  it("reports the active tool's real press target through the agent hit test", async () => {
+    await mount(documentWith(labeledMolecule("NH2")));
+    const point = { x: 313, y: 305 };
+    expect(window.__CHEMDRAFT_AGENT__!.hitTest({ page: point }).target).toMatchObject({
+      kind: "atom", objectId: molecule().id, atomId: "label"
+    });
+    await command("tool.eraser");
+    expect(window.__CHEMDRAFT_AGENT__!.hitTest({ page: point }).target).toBeUndefined();
   });
 });

@@ -11149,10 +11149,12 @@ function planAtomLabelPressBoxes(
       const capital = runs[index]!.script === "normal" ? capitals?.[index] : undefined;
       return capital && capital.y + capital.height < box.y + box.height ? { ...box, height: capital.y + capital.height - box.y } : box;
     });
+    const glyphInk = atomLabelRunClipShapes(runs, plan.drawingStyle)?.map(({ box }) => onPage(box));
     return {
       atomId: plan.atom.id,
       atom: { x: plan.atom.x, y: plan.atom.y },
       letters: (sign ? [...drawn, sign] : drawn).map(onPage),
+      ...(glyphInk ? { ink: glyphInk } : {}),
       hanging: letters.filter((box, index) => drawn[index] !== box).map(onPage),
       ...(space.length > 0 ? { space: space.map(onPage) } : {}),
       ...(gap ? { gap: onPage(gap) } : {}),

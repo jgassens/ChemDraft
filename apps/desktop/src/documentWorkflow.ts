@@ -1,7 +1,7 @@
 import { bondDrawingToolCommandId } from "./bondToolCommands";
 import { mergeMoleculeLabelBackgroundStyle } from "@chemdraft/chem-core";
 import { canvasFontFallback } from "./canvasHandwritingFont";
-import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
+import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, atomLabelInkDistance, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
   assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput,
@@ -912,6 +912,7 @@ export type NativeMoleculeDeleteHit =
       kind: "atom";
       atomId: string;
       distanceToPointer: number;
+      labelInk?: boolean;
       source?: NativeHitProvenance;
     }
   | {
@@ -11781,10 +11782,12 @@ export function findNativeMoleculeDeleteHit(
   });
   if (labelPolicy === "all-runs") {
     const painted = nativeMoleculeAsPainted(molecule);
-    const labelHit = atomLabelAtPoint(nativeAtomLabelPressBoxes(painted), point);
-    if (labelHit && (!bondHit?.bondId || labelHit.drawn &&
-      !nativeBondHasSignBlank(molecule, bondHit.bondId, point, painted, labelHit.atomId, point))) {
-      return { kind: "atom", atomId: labelHit.atomId, distanceToPointer: labelHit.distance };
+    const boxes = nativeAtomLabelPressBoxes(painted);
+    const labelHit = atomLabelAtPoint(boxes, point);
+    const toInk = labelHit ? atomLabelInkDistance(boxes, labelHit.atomId, point) : Number.POSITIVE_INFINITY;
+    if (labelHit && (!bondHit?.bondId || toInk <= nativeBondLineDistance(painted, bondHit.bondId, point))) {
+      return { kind: "atom", atomId: labelHit.atomId, distanceToPointer: labelHit.distance,
+        ...(toInk === 0 ? { labelInk: true } : {}) };
     }
   } else {
     const labelChargeHit = nativeAtomLabelChargeHit(molecule, point);

@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatches, type ChemDraftDocument, type MoleculeObject, type Point } from "@chemdraft/chem-core";
-import { nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
+import { nativeAtomLabelPressBoxes, planPageSvgRender, type PageSvgFragment } from "@chemdraft/layout-engine";
 import { MainWindow } from "../MainWindow";
 import {
   createPhase4Document,
@@ -156,18 +156,19 @@ describe("Select presses on the visible bond beside a label", () => {
     return target;
   }
 
-  function pageRoutedBondPoint(): Point {
-    const object = molecule();
-    const bond = object.bonds[0]!;
-    const from = object.atoms.find((atom) => atom.id === bond.fromAtomId)!;
-    const to = object.atoms.find((atom) => atom.id === bond.toAtomId)!;
-    for (let index = 0; index <= 1000; index += 1) {
-      const fraction = 0.5 + (index % 2 === 0 ? 1 : -1) * Math.ceil(index / 2) / 1000;
-      const point = { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction };
-      const target = nativeMoleculeCanvasHoverTarget(current(), point, elementAt(point), hitToleranceForScale(scale), "all-runs");
-      if (target?.kind === "bond" && target.bondId === bond.id && elementAt(point) === page()) return point;
+  function visibleBondPoint(fraction = 0.5): Point {
+    const bondId = molecule().bonds[0]!.id;
+    const pending: PageSvgFragment[] = [...planPageSvgRender(current().pages[0]!).fragments];
+    for (let fragment; (fragment = pending.pop());) {
+      if (fragment.kind !== "element") continue;
+      pending.push(...fragment.children);
+      if (fragment.attrs["data-bond-id"] !== bondId || fragment.attrs["data-bond-segment"] !== "primary" ||
+          !String(fragment.attrs.class).split(" ").includes("native-bond-line")) continue;
+      const from = { x: Number(fragment.attrs.x1), y: Number(fragment.attrs.y1) };
+      const to = { x: Number(fragment.attrs.x2), y: Number(fragment.attrs.y2) };
+      return { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction };
     }
-    throw new Error("Expected a visible-bond point routed to the page");
+    throw new Error("Expected the bond's drawn primary segment");
   }
 
   it.each([
@@ -175,17 +176,20 @@ describe("Select presses on the visible bond beside a label", () => {
     ["O", 300],
     ["N", 100],
     ["N", 300]
-  ] as const)("selects the C-%s bond at %i%% when its visible stretch targets the page", async (element, percent) => {
+  ] as const)("selects the atom whose round target covers the drawn C-%s segment at %i%%", async (element, percent) => {
     await mount(element, percent);
     const before = molecule();
-    const point = pageRoutedBondPoint();
+    const point = visibleBondPoint();
+    expect(nativeMoleculeCanvasHoverTarget(current(), point, elementAt(point), hitToleranceForScale(scale), "all-runs")).toMatchObject({
+      kind: "atom", atomId: before.atoms[0]!.id
+    });
     await pointer("pointermove", point);
-    expect(container.querySelector(".native-bond-hover")).not.toBeNull();
-    expect(await click(point)).toBe(page());
+    expect(container.querySelector(".native-atom-hover")).not.toBeNull();
+    await click(point);
     expect(snapshot().selectedNativeMoleculePart).toMatchObject({
       objectId: before.id,
-      kind: "bond",
-      bondId: before.bonds[0]!.id
+      kind: "atom",
+      atomId: before.atoms[0]!.id
     });
     expect(molecule().atoms).toEqual(before.atoms);
     expect(molecule().bonds).toEqual(before.bonds);
@@ -208,7 +212,7 @@ describe("Select presses on the visible bond beside a label", () => {
     expect(container.querySelector("[data-status-message]")?.textContent).toBe("No selection");
   });
 
-  it("starts a selection box just outside the bond and clears a selected bond with a click there", async () => {
+  it("starts a selection box just outside the bond and clears the selected part with a click there", async () => {
     await mount("N", 100);
     const object = molecule();
     const bond = object.bonds[0]!;
@@ -224,8 +228,8 @@ describe("Select presses on the visible bond beside a label", () => {
     expect(container.querySelector(".selection-marquee")).not.toBeNull();
     await pointer("pointerup", { x: outside.x + 20, y: outside.y + 20 });
 
-    await click(pageRoutedBondPoint());
-    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "bond", bondId: bond.id });
+    await click(visibleBondPoint());
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: object.atoms[0]!.id });
     await click(outside);
     expect(snapshot().selectedNativeMoleculePart).toBeUndefined();
     expect(current().selection.objectIds).toEqual([]);
@@ -234,15 +238,17 @@ describe("Select presses on the visible bond beside a label", () => {
   it("selects the whole molecule when the two presses land on opposite halves of its bond", async () => {
     await mount("N", 100);
     const object = molecule();
-    const bond = object.bonds[0]!;
-    const from = object.atoms.find((atom) => atom.id === bond.fromAtomId)!;
-    const to = object.atoms.find((atom) => atom.id === bond.toAtomId)!;
-    const at = (fraction: number) => ({
-      x: from.x + (to.x - from.x) * fraction,
-      y: from.y + (to.y - from.y) * fraction
+    const first = visibleBondPoint(0.45);
+    const second = visibleBondPoint(0.55);
+    expect(nativeMoleculeCanvasHoverTarget(current(), first, elementAt(first), hitToleranceForScale(scale), "all-runs")).toMatchObject({
+      kind: "atom", atomId: object.atoms[0]!.id
     });
-    await click(at(0.45));
-    await click(at(0.55), 2);
+    await click(first);
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: object.atoms[0]!.id });
+    expect(nativeMoleculeCanvasHoverTarget(current(), second, elementAt(second), hitToleranceForScale(scale), "all-runs")).toMatchObject({
+      kind: "atom", atomId: object.atoms[0]!.id
+    });
+    await click(second, 2);
     expect(current().selection.objectIds).toEqual([object.id]);
     expect(snapshot().selectedNativeMoleculePart).toBeUndefined();
     expect(container.querySelector("[data-status-message]")?.textContent).toBe("Selected molecule");

@@ -3903,6 +3903,23 @@ export function MainWindow({
    */
   const hoveredNativeKeyTarget = useCallback((kind: "atom" | "bond" = "atom") =>
     (kind === "atom" ? hoveredLabelPressRef.current : undefined) ?? hoveredNativeDeleteTargetRef.current, []);
+  const nativeMoleculeTargetAtPoint = useCallback((
+    sourceDocument: ChemDraftDocument,
+    point: ClientPoint,
+    eventTarget?: EventTarget | null,
+    objectId?: string
+  ) => {
+    const tolerance = hitToleranceForScale(viewportRef.current.scale);
+    const policy = activeToolCommandIdRef.current === "tool.select" ? "all-runs" : "special";
+    if (objectId) {
+      const object = findDocumentObject(sourceDocument, objectId);
+      const hit = object?.type === "molecule"
+        ? nativeMoleculeHitFromPointerTarget(object, point, eventTarget, tolerance, policy)
+        : undefined;
+      return hit ? { objectId, ...hit } : undefined;
+    }
+    return nativeMoleculeCanvasHoverTarget(sourceDocument, point, eventTarget, tolerance, policy);
+  }, []);
   const flashArtPaintTargetControls = useCallback(() => {
     if (artPaintTargetCueTimerRef.current !== undefined) {
       window.clearTimeout(artPaintTargetCueTimerRef.current);
@@ -5189,12 +5206,6 @@ export function MainWindow({
     colorContextKey,
     chooserDocumentKey
   ]);
-
-  useEffect(() => {
-    if (drawsFromAtomToolActive) return;
-    hoveredLabelPressRef.current = undefined;
-    setHoveredLabelPress(undefined);
-  }, [drawsFromAtomToolActive]);
 
   useEffect(() => {
     if (!bondToolActive) {
@@ -19375,14 +19386,10 @@ export function MainWindow({
           point,
           hitToleranceForScale(viewportRef.current.scale)
         )
-      : nativeMoleculeCanvasHoverTarget(
-          sourceDocument,
-          point,
-          eventTarget,
-          hitToleranceForScale(viewportRef.current.scale),
-          activeToolState.activeCommandId === "tool.select" ? "all-runs" : "special"
-        );
-    const target = overNonMolecule ? undefined : targetAtPoint();
+      : nativeMoleculeTargetAtPoint(sourceDocument, point, eventTarget);
+    const selectReachesThroughMark = activeToolState.activeCommandId === "tool.select" &&
+      pointerIsOnElectronMarkGrabArea(eventTarget, owner);
+    const target = overNonMolecule && !selectReachesThroughMark ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
@@ -19463,8 +19470,13 @@ export function MainWindow({
     activeToolState.activeCommandId,
     assignHoveredNativeDeleteTarget,
     drawsFromAtomToolActive,
+    nativeMoleculeTargetAtPoint,
     updateBondGrowthPreview
   ]);
+
+  useEffect(() => {
+    updateNativeCanvasHover(documentRef.current, hoverPagePointRef.current);
+  }, [updateNativeCanvasHover]);
 
   // Hover-key edits, keyboard history navigation and label continuation all reuse pointermove's
   // hover derivation at the last canvas pointer position, against the updated document.
@@ -21566,14 +21578,8 @@ export function MainWindow({
 
       // A label clips the bond's transparent catcher, but the geometric hover still sees the
       // visible line. Give a page-routed press the same target instead of starting a marquee.
-      const target = nativeMoleculeCanvasHoverTarget(
-        document,
-        point,
-        event.target,
-        hitToleranceForScale(viewportRef.current.scale),
-        "all-runs"
-      );
-      if (target && !event.altKey) {
+      const target = nativeMoleculeTargetAtPoint(document, point, event.target);
+      if (target) {
         handleObjectPointerDownRef.current(target.objectId, event);
         return;
       }
@@ -21709,7 +21715,7 @@ export function MainWindow({
       // A drawn label takes no pointer events, so a press on its letters beyond the atom's circle reaches the
       // page: it is a press on that atom, handled where the presses on the circle are. So is a press on a bond the
       // hover lights: beside a label the bond's catcher is as short as the line that shows, and the press misses it.
-      const target = nativeMoleculeCanvasHoverTarget(document, point, event.target, hitToleranceForScale(viewportRef.current.scale));
+      const target = nativeMoleculeTargetAtPoint(document, point, event.target);
       const pressTarget = nativeLabelPressTarget(document.pages[0], point, target) ??
         (target?.kind === "bond" ? target : undefined);
       if (pressTarget) {
@@ -21769,9 +21775,7 @@ export function MainWindow({
     if (activeToolState.activeCommandId === "tool.text") {
       event.preventDefault();
       event.stopPropagation();
-      const target = nativeMoleculeCanvasHoverTarget(
-        documentRef.current, point, event.target, hitToleranceForScale(viewportRef.current.scale)
-      );
+      const target = nativeMoleculeTargetAtPoint(documentRef.current, point, event.target);
       if (target?.kind === "atom" && startAtomLabelEdit(target)) {
         return;
       }
@@ -21811,6 +21815,7 @@ export function MainWindow({
     commitDocumentChange,
     commitDocumentChangeWithPageFit,
     document,
+    nativeMoleculeTargetAtPoint,
     pagePointFromPointerEvent,
     startAtomLabelEdit,
     startTapeMeasureDrag,
@@ -22983,13 +22988,7 @@ export function MainWindow({
     // What a drawing tool pressed on a label's letters acts on.
     let labelPress: NativeMoleculeDeleteTarget | undefined;
     if (point && pressReachesLabels) {
-      const resolved = nativeMoleculeCanvasHoverTarget(
-        document,
-        point,
-        event.target,
-        hitToleranceForScale(viewportRef.current.scale),
-        activeToolState.activeCommandId === "tool.select" ? "all-runs" : "special"
-      );
+      const resolved = nativeMoleculeTargetAtPoint(document, point, event.target);
       const markDistance = pressedObject?.type === "electron-mark"
         ? Math.hypot(point.x - (pressedObject.x + pressedObject.width / 2),
           point.y - (pressedObject.y + pressedObject.height / 2))
@@ -23015,15 +23014,14 @@ export function MainWindow({
       ? groupedDragObjectIdsForPointer(currentDocument, objectId)
       : undefined;
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
-    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point
-      ? nativeMoleculeHitFromPointerTarget(
-          object,
-          point,
-          event.target,
-          hitToleranceForScale(viewportRef.current.scale),
-          activeToolState.activeCommandId === "tool.select" ? "all-runs" : "special"
-        )
-      : undefined);
+    const pointerTarget = object?.type === "molecule" && point
+      ? nativeMoleculeTargetAtPoint(currentDocument, point, event.target, object.id)
+      : undefined;
+    const nativeMoleculeHit = labelPress ?? (() => {
+      if (!pointerTarget) return undefined;
+      const { objectId: _, ...hit } = pointerTarget;
+      return hit;
+    })();
     const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit
       ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
       : undefined;
@@ -23912,6 +23910,7 @@ export function MainWindow({
     effectiveArtPaintTarget,
     flashArtPaintTargetControls,
     eraseDocumentObjectTarget,
+    nativeMoleculeTargetAtPoint,
     ringInspectorOpen,
     pagePointFromPointerEvent,
     replacePresentDocument,
@@ -23970,12 +23969,7 @@ export function MainWindow({
       return false;
     }
     const point = pagePointFromPointerEvent(event);
-    const hit = point ? nativeMoleculeCanvasHoverTarget(
-      documentRef.current,
-      point,
-      undefined,
-      hitToleranceForScale(viewportRef.current.scale)
-    ) : undefined;
+    const hit = point ? nativeMoleculeTargetAtPoint(documentRef.current, point) : undefined;
     if (!hit) {
       return false;
     }
@@ -23983,7 +23977,7 @@ export function MainWindow({
     // belongs to the ordinary selection policy; empty-space handles still start transforms.
     handleObjectPointerDown(hit.objectId, event);
     return true;
-  }, [activeToolState.activeKind, handleObjectPointerDown, pagePointFromPointerEvent]);
+  }, [activeToolState.activeKind, handleObjectPointerDown, nativeMoleculeTargetAtPoint, pagePointFromPointerEvent]);
 
   const handleObjectRotatePointerDown = useCallback((objectId: string, event: PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -24931,6 +24925,7 @@ export function MainWindow({
         : targetKind === "object" ? "Layer options for selected object" : "Layer options for selected molecule part");
   }, [
     assignHoveredNativeDeleteTarget,
+    nativeMoleculeTargetAtPoint,
     pageSvgRenderPlan.crossings,
     replacePresentDocument,
     selectedNativeMoleculeParts
@@ -24974,14 +24969,13 @@ export function MainWindow({
     const position = { x: event.clientX, y: event.clientY };
     const point = pagePointFromPointerEvent(event);
     const scale = viewportRef.current.scale;
-    const tolerance = hitToleranceForScale(scale);
     let normalHit: { object: DocumentObject; layer: number; part?: NativeMoleculeDeleteHit } | undefined;
     // Check the drawing front to back. Atom and bond geometry also works when a transparent
     // control or an empty molecule wrapper receives the event.
     for (let layer = objects.length - 1; layer >= 0; layer--) {
       const object = objects[layer]!;
       if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
-        const part = point && nativeMoleculeHitFromPointerTarget(object, point, event.target, tolerance);
+        const part = point && nativeMoleculeTargetAtPoint(currentDocument, point, event.target, object.id);
         if (!part) continue;
         normalHit = { object, layer, part };
       } else {
@@ -25873,14 +25867,9 @@ export function MainWindow({
     const point = resolveAgentPoint(target);
     return {
       point,
-      target: nativeMoleculeCanvasHoverTarget(
-        documentRef.current,
-        point.page,
-        undefined,
-        hitToleranceForScale(viewportRef.current.scale)
-      )
+      target: nativeMoleculeTargetAtPoint(documentRef.current, point.page)
     };
-  }, [resolveAgentPoint]);
+  }, [nativeMoleculeTargetAtPoint, resolveAgentPoint]);
 
   const dispatchAgentPointer = useCallback((
     type: AgentPointerEventType,

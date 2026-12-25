@@ -162,6 +162,40 @@ describe("Select label targets beside bonds and other labels", () => {
     expect(hitTestDocument(document, outside)).toBeUndefined();
   });
 
+  it("keeps the visible upper stroke of 13CH2=NH clickable beside the isotope", () => {
+    const molecule: MoleculeObject = {
+      ...labeledMolecule("C"),
+      atoms: [
+        { id: "carbon", element: "C", formalCharge: 0, isotope: 13, x: 300, y: 300 },
+        { id: "nitrogen", element: "N", formalCharge: 0, x: 322, y: 300 }
+      ],
+      bonds: [{ id: "double", fromAtomId: "carbon", toAtomId: "nitrogen", order: "double" }]
+    };
+    expect(hitTestDocument(documentWith([molecule]), { x: 311.3, y: 297.6 })).toMatchObject({
+      kind: "bond", objectId: molecule.id, bondId: "double"
+    });
+  });
+
+  it("puts NH2 ink ahead of another molecule's empty bond tolerance, but not its drawn line", () => {
+    const labeled = labeledMolecule("NH2");
+    const upright = (id: string, x: number): MoleculeObject => ({
+      ...labeledMolecule("C"),
+      id,
+      atoms: [
+        { id: `${id}-top`, element: "C", formalCharge: 0, x, y: 280 },
+        { id: `${id}-bottom`, element: "C", formalCharge: 0, x, y: 320 }
+      ],
+      bonds: [{ id: `${id}-bond`, fromAtomId: `${id}-top`, toAtomId: `${id}-bottom`, order: "single" }]
+    });
+    const point = { x: 313, y: 305 };
+    expect(hitTestDocument(documentWith([labeled, upright("nearby", 320)]), point, undefined, hitToleranceForScale(1))).toMatchObject({
+      kind: "atom", objectId: labeled.id, atomId: "label"
+    });
+    expect(hitTestDocument(documentWith([labeled, upright("through", 313)]), point, undefined, hitToleranceForScale(1))).toMatchObject({
+      kind: "bond", objectId: "through", bondId: "through-bond"
+    });
+  });
+
   it("keeps a neighboring atom's round target ahead of a wide label", () => {
     const wide = labeledMolecule("NMe3");
     const glyph = glyphInk(wide).filter((candidate) => candidate.atomId === "label").at(-1)!;

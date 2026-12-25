@@ -9,6 +9,8 @@ export interface AtomLabelPressBox {
   atom: LayoutPoint;
   /** The box of each drawn run, the charge sign's among them, down to the bottom of its capitals. */
   letters: readonly LayoutBounds[];
+  /** Each glyph's own ink where the font metrics provide it; otherwise `letters` is the distance fallback. */
+  ink?: readonly LayoutBounds[];
   /** Of each line that has one, from its first run to its last at the height of its letters: what lies between two runs is the label's too. */
   space?: readonly LayoutBounds[];
   /**
@@ -77,6 +79,16 @@ export function atomLabelAtPoint(
     if (!best || isBetterAtomLabelHit(hit, best)) best = hit;
   }
   return best;
+}
+
+/** Distance from `point` to the nearest glyph ink of one atom's label, or infinity when that atom has no label. */
+export function atomLabelInkDistance({ labels }: AtomLabelPressBoxes, atomId: string, point: LayoutPoint): number {
+  const label = labels.find((candidate) => candidate.atomId === atomId);
+  if (!label) return Number.POSITIVE_INFINITY;
+  return Math.min(...(label.ink ?? label.letters).map((box) => Math.hypot(
+    Math.max(box.x - point.x, 0, point.x - box.x - box.width),
+    Math.max(box.y - point.y, 0, point.y - box.y - box.height)
+  )));
 }
 
 /**

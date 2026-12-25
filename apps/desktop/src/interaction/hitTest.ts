@@ -224,6 +224,8 @@ export function nativeMoleculeCanvasHoverTarget(
       entry !== undefined
     )
     .sort((left, right) => {
+      if (left.hit.kind === "atom" && left.hit.labelInk && right.hit.kind === "bond" && right.hit.distanceToPointer > 0) return -1;
+      if (right.hit.kind === "atom" && right.hit.labelInk && left.hit.kind === "bond" && left.hit.distanceToPointer > 0) return 1;
       const byDistance = left.hit.distanceToPointer - right.hit.distanceToPointer;
       if (Math.abs(byDistance) > LAYER_TIE_EPSILON_PX) {
         // A clearly-nearer part wins regardless of stacking order.
