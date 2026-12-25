@@ -592,6 +592,12 @@ function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
     });
 }
 
+/** WebKitGTK reports Shift+Tab as an unidentified key with the Tab code. */
+function isWrapTabKey(event: KeyboardEvent, platform: ShortcutPlatform): boolean {
+  return event.key === "Tab" ||
+    (platform === "linux" && event.shiftKey && event.key === "Unidentified" && event.code === "Tab");
+}
+
 /** A trusted click keeps the panel key until native deactivation, independently of DOM editing. */
 export function installPluginPanelInputFocus(
   shell: HTMLElement,
@@ -715,7 +721,7 @@ export function installPluginPanelInputFocus(
       return;
     }
     const control = panelEditableControl(event.target);
-    if (event.key === "Tab" && wrapTab() && !event.ctrlKey && !event.metaKey && !event.altKey &&
+    if (isWrapTabKey(event, platform) && wrapTab() && !event.ctrlKey && !event.metaKey && !event.altKey &&
       !(event.target instanceof Element && event.target.closest('[aria-modal="true"]'))) {
       const stops = panelTabStops(shell);
       const here = stops.indexOf(event.target as HTMLElement | SVGElement);

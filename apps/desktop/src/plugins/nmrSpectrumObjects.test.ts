@@ -435,7 +435,7 @@ describe("the area under a pasted spectrum's curve, restyled", () => {
   const drawnOpacity = (document: ReturnType<typeof documentOf>) => {
     const object = document.pages[0]!.objects.find((entry) => entry.id === area.id) as GraphicObject;
     const paint = planNativeArtVisual(object).fill.paint;
-    expect(paint.kind).toBe("solid");
+    if (paint.kind !== "solid") throw new Error(`Expected a solid fill, got ${paint.kind}`);
     return paint.opacity;
   };
   const recolored = () => applyGraphicObjectColorToSelection(documentOf(selection!.objects), "fill", "#cc0000", partIds);

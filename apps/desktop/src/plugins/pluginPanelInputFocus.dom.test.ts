@@ -718,6 +718,51 @@ it.each(["Unidentified", "ISO_Left_Tab"])("leaves Linux WebKit %s Shift+Tab to t
   expect(document.activeElement).not.toBe(select);
 });
 
+// The Shift+Tab that WebKitGTK sends.
+const linuxShiftTab = { code: "Tab", shiftKey: true };
+
+function mountWrapping(platform: ShortcutPlatform) {
+  const shell = document.createElement("aside");
+  shell.innerHTML = '<input id="first"><input id="middle"><button id="last">Close panel</button>';
+  document.body.append(shell);
+  cleanup = installPluginPanelInputFocus(shell, async (editing) => editing, platform,
+    async () => () => undefined, { resolve: () => undefined, forward: () => undefined }, () => true);
+  const [first, middle, last] = ["first", "middle", "last"].map((id) => shell.querySelector<HTMLElement>(`#${id}`)!);
+  const key = (target: HTMLElement, value: string, modifiers: KeyboardEventInit = {}) => {
+    target.focus();
+    const event = new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, ...modifiers });
+    target.dispatchEvent(event);
+    return event;
+  };
+  return { first: first!, middle: middle!, last: last!, key };
+}
+
+it("goes from the first stop to the last on the Linux WebKit Shift+Tab", () => {
+  const { first, last, key } = mountWrapping("linux");
+  expect(key(first, "Unidentified", linuxShiftTab).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+});
+
+it.each(["macos", "windows"] as const)("leaves an unidentified Tab-code key alone on %s", (platform) => {
+  const { first, key } = mountWrapping(platform);
+  expect(key(first, "Unidentified", linuxShiftTab).defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(first);
+});
+
+it("leaves the Linux WebKit Shift+Tab on a middle stop to the browser", () => {
+  const { middle, key } = mountWrapping("linux");
+  expect(key(middle, "Unidentified", linuxShiftTab).defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(middle);
+});
+
+it.each(["macos", "windows", "linux"] as const)("still wraps plain Tab and Shift+Tab on %s", (platform) => {
+  const { first, last, key } = mountWrapping(platform);
+  expect(key(last, "Tab", { code: "Tab" }).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(first);
+  expect(key(first, "Tab", { code: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+});
+
 it("keeps Tab in a portalled modal while retaining native panel focus at either end", async () => {
   const { shell, press, request } = mount('<input id="inline"><div aria-modal="true"><input id="first"><input id="last"></div>');
   const first = shell.querySelector<HTMLInputElement>("#first")!;
