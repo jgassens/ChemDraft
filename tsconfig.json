@@ -6,6 +6,7 @@
     "examples/plugins/*/src",
     "packages/*/src",
     "tools/plugin-extract",
+    "tools/chemistry-agreement",
     "tools/agent-skill",
     "tools/architecture",
     "tools/plugin-package",
