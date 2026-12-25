@@ -375,6 +375,15 @@ describe("an oval turned or tilted so that its axes lean cannot be kept, and is 
   it("with only a tilt that leans it keeps the tilt warning it always had", () => {
     for (const written of allWrites(documentOf(oval({ rotation: 30 }, { tiltXDegrees: 0 }), oval({ id: "oval_u", rotation: 0 }, { tiltXDegrees: 40, tiltYDegrees: 20 })))) {
       expect(written.warnings.filter(w => w.sourceObjectId === "oval_t" && /rotation|tilt/.test(w.code)).map(w => w.code)).toEqual(["cdxml.oval_rotation_payload_only"]);
+      const own = written.warnings.filter(w => w.sourceObjectId === "oval_u" && /rotation|tilt|transform/.test(w.code));
+      expect(own.map(w => w.code)).toEqual(["cdxml.graphic_tilt_payload_only"]);
+    }
+    // Written alone, the leaning oval gets the numbers of its unleaned self: the tilt stays in the payload.
+    const leaning = oval({ id: "oval_u", rotation: 0 }, { tiltXDegrees: 40, tiltYDegrees: 20 });
+    for (const written of allWrites(documentOf(leaning))) {
+      const { BoundingBox, Center3D, MajorAxisEnd3D, MinorAxisEnd3D } = written.shape;
+      expect({ BoundingBox, Center3D, MajorAxisEnd3D, MinorAxisEnd3D }).toEqual(ovalAsStored(leaning));
+      expect(written.warnings.filter(w => w.sourceObjectId === "oval_u" && /rotation|tilt|transform/.test(w.code)).map(w => w.code)).toEqual(["cdxml.graphic_tilt_payload_only"]);
     }
   });
 
