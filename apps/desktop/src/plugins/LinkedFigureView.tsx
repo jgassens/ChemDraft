@@ -95,6 +95,8 @@ export interface LinkedFigureViewProps {
    * atom whose letters are drawn shows its count. Without it the figure uses what its own peaks state, on O, N, S and
    * P only (`certainHydrogenCounts`). */
   hydrogenCounts?: ReadonlyMap<number, number>;
+  /** The text of the atoms the user typed as a label, by atom index, written as typed (`StructureLayoutOptions.typedLabels`). */
+  typedLabels?: ReadonlyMap<number, string>;
   /** Display stereo proven against the drawing this report was predicted from (the NMR look only). */
   bondStyles?: readonly DocumentBondStyle[];
   /** The splitting each peak's label says, by peak id, as the report's Shifts table names it (the NMR look only). */
@@ -137,6 +139,7 @@ export function LinkedFigureView({
   onComparisonChange,
   look,
   hydrogenCounts,
+  typedLabels,
   bondStyles,
   splitNames,
   figureKey,
@@ -284,8 +287,8 @@ export function LinkedFigureView({
     [nmr, hydrogenCounts, spectrum, structure]
   );
   const layoutOptions = useMemo((): StructureLayoutOptions => (nmr
-    ? { fontSize: NMR_STRUCTURE_ATOM_SIZE_PX, shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX, allowUpright: true, besideAtoms: true, ...(hydrogens ? { hydrogens } : {}) }
-    : {}), [nmr, hydrogens]);
+    ? { fontSize: NMR_STRUCTURE_ATOM_SIZE_PX, shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX, allowUpright: true, besideAtoms: true, ...(hydrogens ? { hydrogens } : {}), ...(typedLabels ? { typedLabels } : {}) }
+    : {}), [nmr, hydrogens, typedLabels]);
   const wantedLayoutWidth = useMemo(
     () => (structure && structureWidth !== undefined ? structureLayoutWidth(structure, atomShift, structureWidth, layoutOptions) : undefined),
     [structure, atomShift, structureWidth, layoutOptions]

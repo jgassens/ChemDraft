@@ -54,7 +54,10 @@ export function useNmrReportBoxes({
   }, [plan, figures, names]);
   // By value: every message of the document window brings an equal list anew, which must not lay the structure out again.
   const hydrogenKey = sole && hydrogens ? JSON.stringify(hydrogens) : undefined;
-  const hydrogenCounts = useMemo(() => (hydrogenKey === undefined ? undefined : new Map(JSON.parse(hydrogenKey) as [number, number][])), [hydrogenKey]);
+  const entries = useMemo(() => (hydrogenKey === undefined ? undefined : JSON.parse(hydrogenKey) as [number, number, string?][]), [hydrogenKey]);
+  const hydrogenCounts = useMemo(() => entries && new Map(entries.map(([index, count]) => [index, count] as const)), [entries]);
+  // The text of each label the user typed, which the window writes as typed.
+  const typedLabels = useMemo(() => entries && new Map(entries.flatMap(([index, , text]) => (text === undefined ? [] : [[index, text] as const]))), [entries]);
   if (!plan) return undefined;
   const fallbackNucleus = sole ? plan.figures[0]!.section.spectrum.nucleus : undefined;
   const renderBlock = (block: NmrBlock, index: number): ReactNode => {
@@ -87,6 +90,7 @@ export function useNmrReportBoxes({
           {...(comparisonChoice !== undefined ? { defaultComparisonMode: comparisonChoice } : {})}
           onComparisonChange={onComparisonChange}
           {...(hydrogenCounts ? { hydrogenCounts } : {})}
+          {...(typedLabels && typedLabels.size > 0 ? { typedLabels } : {})}
           {...(bondStyles ? { bondStyles } : {})}
           splitNames={splitNames.get(key)}
           figureKey={key} figureHover={figureHover} onFigureHover={setFigureHover}

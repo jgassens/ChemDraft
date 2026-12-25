@@ -839,7 +839,7 @@ describe("the hydrogens of the figure's letters", () => {
 
   it("are the ones a typed label spells: one for OH, none for a typed O", () => {
     const typed = (label: string) => drawn((atoms) => atoms.map((entry) => (entry.id === "a3" ? { ...entry, element: label, labelLiteral: true } : entry)));
-    expect(hydrogens(typed("OH"))).toEqual([[2, 1]]);
+    expect(hydrogens(typed("OH"))).toEqual([[2, 1, "OH"]]);
     expect(hydrogens(typed("O"))).toBeUndefined();
   });
 
@@ -895,6 +895,12 @@ describe("the hydrogens of the figure's letters", () => {
     for (const wrong of [[], [[2]], [[2, 0]], [[2, "1"]], [[-1, 1]], [[2, 1], [2, 1]], "2:1", { 2: 1 }]) {
       expect(parseNucleusSwitchView({ ...menu, hydrogens: wrong }), JSON.stringify(wrong)).toEqual(menu);
     }
+    // The text of a typed label travels as a third entry; anything else in its place drops the list.
+    expect(parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1, "OH"], [5, 2]] })).toEqual({ ...menu, hydrogens: [[2, 1, "OH"], [5, 2]] });
+    for (const wrong of [[[2, 1, 1]], [[2, 1, ""]], [[2, 1, "O H"]], [[2, 1, "<b>"]], [[2, 1, "OH", 1]], [[2, 1, "A".repeat(13)]], [[2, 1, null]]]) {
+      expect(parseNucleusSwitchView({ ...menu, hydrogens: wrong }), JSON.stringify(wrong)).toEqual(menu);
+    }
+    expect(sameNucleusSwitchView(parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1, "OH"]] }), parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1, "HO"]] }))).toBe(false);
     const one = parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1]] });
     expect(sameNucleusSwitchView(one, parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1]] }))).toBe(true);
     expect(sameNucleusSwitchView(one, parseNucleusSwitchView(menu))).toBe(false);

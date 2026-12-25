@@ -9,6 +9,7 @@ import {
   fixedTextAnnotationWidth,
   layoutAnnotationSkeleton,
   layoutAtomAnnotationLabels,
+  nativeSingleHeavyElementLabelValence,
   nativeFigureDrawingStyle,
   orientAnnotationAtoms,
   placeAnnotationsBesideAtoms,
@@ -76,6 +77,9 @@ export interface StructureLayoutOptions {
   /** The hydrogens each atom carries, by atom index, where the caller is certain of them. Every atom whose letters are
    * drawn shows its count; a bare carbon vertex draws no letters, so none. */
   hydrogens?: ReadonlyMap<number, number>;
+  /** The text of an atom the user typed as a label ("OH"), by atom index: written as typed, as the page writes it, where
+   * it spells the stated hydrogens. Atoms not listed turn their hydrogens to the free side. */
+  typedLabels?: ReadonlyMap<number, string>;
   /** A molecule that would have to shrink to fit the width stands upright instead, if that keeps its bonds longer. */
   allowUpright?: boolean;
   /** Each label stands right beside its atom, without a line, wherever there is room (`placeAnnotationsBesideAtoms`). */
@@ -147,12 +151,14 @@ function nativeFigureMolecule(atoms: readonly LaidOutAtom[], bonds: readonly Hos
     const hydrogens = drawnHydrogens(atom, options);
     // A D or T is the atom the page names by that symbol, not hydrogen with a mass number.
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
+    const typed = options.typedLabels?.get(atom.index);
+    const asTyped = typed !== undefined && hydrogens !== undefined && nativeSingleHeavyElementLabelValence(typed)?.hydrogens === hydrogens;
     return {
-      id: `a${atom.index}`, element: heavyHydrogen ? atom.element : identity?.element ?? atom.element, x: atom.sx, y: atom.sy,
+      id: `a${atom.index}`, element: asTyped ? typed : heavyHydrogen ? atom.element : identity?.element ?? atom.element, x: atom.sx, y: atom.sy,
       formalCharge: identity?.charge ?? 0, ...(identity?.mass !== undefined && !heavyHydrogen ? { isotope: identity.mass } : {}),
       ...(identity?.radical ? { markRadicals: identity.radical } : {}),
       labelVisible: atom.element !== "C",
-      ...(hydrogens !== undefined ? { hydrogenCount: hydrogens } : { labelLiteral: true })
+      ...(hydrogens !== undefined && !asTyped ? { hydrogenCount: hydrogens } : { labelLiteral: true })
     };
   });
   const nativeBonds: MoleculeBond[] = bonds.map((bond, index) => ({

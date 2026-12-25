@@ -32,7 +32,7 @@ export interface NucleusSwitchView {
   readonly errorNumber?: number;
   /** The hydrogens on the atoms of the report's figure whose letters are drawn ([atom index, count]), as ChemDraft
    * counts them on the document's own molecule; only while that molecule is the one the report was predicted for. */
-  readonly hydrogens?: readonly (readonly [number, number])[];
+  readonly hydrogens?: readonly (readonly [number, number] | readonly [number, number, string])[];
   /** Bond display stereo proven against the molecule the report was predicted from. */
   readonly bondStyles?: readonly DocumentBondStyle[];
 }
@@ -50,12 +50,14 @@ export function limitSwitchError(text: string): string {
 /** The hydrogen counts out of a message; undefined for anything that is not exactly a list of counts. */
 function parseHydrogens(value: unknown): NucleusSwitchView["hydrogens"] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MOST_HYDROGEN_ENTRIES) return undefined;
-  const pairs: [number, number][] = [];
+  const pairs: ([number, number] | [number, number, string])[] = [];
   for (const entry of value as unknown[]) {
-    if (!Array.isArray(entry) || entry.length !== 2) return undefined;
-    const [index, count] = entry as [unknown, unknown];
+    if (!Array.isArray(entry) || entry.length < 2 || entry.length > 3) return undefined;
+    const [index, count, text] = entry as [unknown, unknown, unknown];
     if (!Number.isSafeInteger(index) || (index as number) < 0 || !Number.isSafeInteger(count) || (count as number) < 1 || (count as number) > 9) return undefined;
-    pairs.push([index as number, count as number]);
+    // The text of a typed label: letters and digits only, as short as any label.
+    if (entry.length === 3 && !(typeof text === "string" && /^[A-Za-z][A-Za-z0-9]{0,11}$/.test(text))) return undefined;
+    pairs.push(entry.length === 3 ? [index as number, count as number, text as string] : [index as number, count as number]);
   }
   return new Set(pairs.map(([index]) => index)).size === pairs.length ? pairs : undefined;
 }
