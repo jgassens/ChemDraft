@@ -59,6 +59,26 @@ describe("the document window taking a spectrum copy from the NMR window", () =>
     expect(dependencies.respondCopy).toHaveBeenCalledWith("copy-1", true);
   });
 
+  it("writes the checked objects written again, not the text it was sent", async () => {
+    const dependencies = fakes();
+    const sent = JSON.parse(copyOf(butanolSpectrum()).selectionText!) as Record<string, unknown>;
+    await handleSpectrumWindowAction(request(JSON.stringify({ ...sent, warnings: ["not checked"], formatVersion: "1.0.0", extra: { more: true } })), dependencies);
+    const written = dependencies.writeClipboard.mock.calls[0]![0].find((item) => item.type === SELECTION_TYPE) as { text: string };
+    const back = JSON.parse(written.text) as Record<string, unknown>;
+    expect(Object.keys(back).sort()).toEqual(["bounds", "kind", "objects", "selectionIds", "version"]);
+    expect(back.objects).toEqual(sent.objects);
+    expect(back.selectionIds).toEqual(sent.selectionIds);
+    expect(back.bounds).toEqual(sent.bounds);
+  });
+
+  it("copies the picture alone when an object is not one of the group's parts", async () => {
+    const dependencies = fakes();
+    const sent = JSON.parse(copyOf(butanolSpectrum()).selectionText!) as { objects: { type: string; childObjectIds?: string[] }[] };
+    sent.objects.find((object) => object.type === "group")!.childObjectIds!.pop();
+    await handleSpectrumWindowAction(request(JSON.stringify(sent)), dependencies);
+    expect(typesOf(dependencies)).toEqual(["image/png", "public.svg-image", "image/svg+xml"]);
+  });
+
   const good = copyOf(butanolSpectrum()).selectionText!;
   const withKind = (change: (payload: Record<string, unknown>) => void) => {
     const payload = JSON.parse(good) as Record<string, unknown>;

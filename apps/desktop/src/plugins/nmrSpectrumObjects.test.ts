@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 
 import { DocumentObjectSchema as Released111ObjectSchema } from "../../../../packages/chem-core/src/__fixtures__/v1.1.1/schemas";
-import { planTextObjectPlacement } from "@chemdraft/layout-engine";
-import type { DocumentObject, GraphicObject, GroupObject, TextObject } from "@chemdraft/chem-core";
+import { planNativeArtVisual, planTextObjectPlacement } from "@chemdraft/layout-engine";
+import { createEmptyDocument, type DocumentObject, type GraphicObject, type GroupObject, type TextObject } from "@chemdraft/chem-core";
+import { exportDocumentToSvg } from "@chemdraft/export-engine";
 import { describe, expect, it } from "vitest";
 
-import { simplifyCurve } from "./nmrCurveSimplify";
-import { NMR_SPECTRUM_GROUP_ID, scaleNmrSpectrumSelection } from "./nmrSpectrumObjects";
-import { butanolSpectrum, copyOf, manySignalsSpectrum } from "./nmrSpectrumCopy.testUtils";
+import { joinCurvePieces, simplifyCurve } from "./nmrCurveSimplify";
+import { buildNmrSpectrumSelection, CURVE_TOLERANCE } from "./nmrSpectrumObjects";
+import { NMR_SPECTRUM_GROUP_ID, scaleNmrSpectrumSelection } from "./nmrSpectrumSelection";
+import { copyNmrSpectrum } from "./nmrSpectrumCopy";
+import { butanolSpectrum, copyOf, drawingProps, manySignalsSpectrum } from "./nmrSpectrumCopy.testUtils";
 import { NMR_AXIS_TICK_COLOR } from "./nmrLook";
 import { STANDALONE_NMR_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
 
@@ -70,6 +73,38 @@ function pointsOfPath(d: string): Point[] {
     const [x, y] = part.slice(1).trim().split(/[ ,]+/).map(Number);
     return { x: x!, y: y! };
   });
+}
+
+/** How far `point` stands from the segment `a`-`b`. */
+function distanceToSegment(point: Point, a: Point, b: Point): number {
+  const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * (b.x - a.x) + (point.y - a.y) * (b.y - a.y)) / length ** 2));
+  return Math.hypot(point.x - (a.x + t * (b.x - a.x)), point.y - (a.y + t * (b.y - a.y)));
+}
+
+/** The curve objects (not the ticks' path, not the leaders), in drawing order, and the leaders after them. */
+const openPaths = (objects: readonly DocumentObject[]) => graphics(objects).filter((object) => object.data.artPathKind === "polyline"
+  && object.data.pathClosed !== true && object.style.strokeColor !== NMR_AXIS_TICK_COLOR);
+
+/** The points with each one that repeats the one before it left out. */
+const withoutRepeats = (points: readonly Point[]): Point[] => points.filter((point, index) => index === 0 || point.x !== points[index - 1]!.x || point.y !== points[index - 1]!.y);
+
+/** The curves the picture draws as the objects should have them: consecutive pieces of one color that meet, as one. */
+function curvesOfSvg(svg: Element, origin: Point): { alternative: boolean; points: Point[]; pieces: Point[][] }[] {
+  const pieces = [...svg.querySelectorAll("path.lf-curve")].map((piece) => ({
+    alternative: piece.classList.contains("is-alternative"),
+    points: pointsOfPath(piece.getAttribute("d")!).map((point) => ({ x: point.x - origin.x, y: point.y - origin.y }))
+  }));
+  const curves: { alternative: boolean; points: Point[]; pieces: Point[][] }[] = [];
+  for (const piece of pieces) {
+    const last = curves.at(-1);
+    const end = last?.points.at(-1);
+    if (last && end && last.alternative === piece.alternative && end.x === piece.points[0]!.x && end.y === piece.points[0]!.y) {
+      last.points.push(...piece.points.slice(1));
+      last.pieces.push(piece.points);
+    } else curves.push({ alternative: piece.alternative, points: [...piece.points], pieces: [piece.points] });
+  }
+  return curves.map((curve) => ({ ...curve, points: withoutRepeats(curve.points) }));
 }
 
 const figures = [
@@ -146,39 +181,65 @@ describe.each(figures)("the objects of a copied spectrum: %s", (_name, make) => 
     expect(order.indexOf(axis[0]!.id)).toBeGreaterThan(order.indexOf(comb[0]!.id));
   });
 
-  it("has each colored piece of the curve with the same ends, the line only, and the fill apart", () => {
-    const pieces = [...svg.querySelectorAll("path.lf-curve")];
-    const lines = graphics(objects).filter((object) => object.data.artPathKind === "polyline" && object.data.pathClosed !== true
-      && object.style.strokeColor !== NMR_AXIS_TICK_COLOR);
+  it("has each curve as one object with the same ends, the line only, and the fill apart", () => {
+    const curves = curvesOfSvg(svg, origin);
     const leaders = [...svg.querySelectorAll("polyline.nmr-leader")];
-    // The pieces come first in the drawing, then the leaders.
-    const curve = lines.slice(0, pieces.length);
-    expect(lines).toHaveLength(pieces.length + leaders.length);
-    curve.forEach((object, index) => {
-      const original = pointsOfPath(pieces[index]!.getAttribute("d")!).map((point) => ({ x: point.x - origin.x, y: point.y - origin.y }));
+    const lines = openPaths(objects);
+    // The curves come first in the drawing, then the leaders.
+    expect(lines).toHaveLength(curves.length + leaders.length);
+    expect(curves.length).toBeLessThan(svg.querySelectorAll("path.lf-curve").length + 1);
+    lines.slice(0, curves.length).forEach((object, index) => {
+      const original = curves[index]!.points;
       const kept = nodesOf(object);
       expect(kept[0]).toEqual(original[0]);
       expect(kept.at(-1)).toEqual(original.at(-1));
       expect(kept.length).toBeLessThanOrEqual(original.length);
       expect(object.style.fillColor).toBe("none");
-      const alternative = pieces[index]!.classList.contains("is-alternative");
+      const alternative = curves[index]!.alternative;
       expect(object.style.strokeColor).toBe(alternative ? "#b5651d" : "#1d7f68");
       expect(object.style.strokeWidth).toBe(1.25);
       expect(object.style.strokeDasharray).toBe(alternative ? "5 3" : undefined);
+      // No point of the joined curve is doubled, every point kept is one of the drawn points, and every dip and top stays.
+      expect(kept.some((point, at) => at > 0 && point.x === kept[at - 1]!.x && point.y === kept[at - 1]!.y)).toBe(false);
+      const drawn = new Set(original.map((point) => `${point.x},${point.y}`));
+      expect(kept.every((point) => drawn.has(`${point.x},${point.y}`))).toBe(true);
+      const keptSet = new Set(kept.map((point) => `${point.x},${point.y}`));
+      for (let at = 1; at < original.length - 1; at += 1) {
+        const [before, here, after] = [original[at - 1]!, original[at]!, original[at + 1]!];
+        if ((here.y - before.y) * (after.y - here.y) < 0) expect(keptSet.has(`${here.x},${here.y}`), `extremum at ${here.x}`).toBe(true);
+      }
+      for (const point of original) {
+        const nearest = Math.min(...kept.slice(1).map((end, at) => distanceToSegment(point, kept[at]!, end)));
+        expect(nearest).toBeLessThanOrEqual(CURVE_TOLERANCE + 1e-9);
+      }
     });
     const fills = graphics(objects).filter((object) => object.data.pathClosed === true);
     expect(fills).toHaveLength(svg.querySelector(".nmr-curve-fill") ? 1 : 0);
     for (const fill of fills) {
       expect(fill.style.strokeColor).toBe("none");
+      expect(fill.style.strokePaint).toEqual({ kind: "none" });
       expect(fill.style.fillColor).toBe("#1d7f68");
       expect(fill.style.fillOpacity).toBe(0.07);
     }
   });
 
+  it("draws no outline around the area under the curve, and square-cut ends on every line and path", () => {
+    for (const object of graphics(objects)) {
+      const plan = planNativeArtVisual(object);
+      expect(object.style.strokeLineCap, object.id).toBe("butt");
+      expect(plan.stroke.lineCap, object.id).toBe("butt");
+      if (object.data.pathClosed === true) {
+        // What is drawn, not only what the style says: the art plan has no stroke paint for the area.
+        expect(plan.stroke.paint.kind, object.id).toBe("none");
+      } else {
+        expect(plan.stroke.paint.kind, object.id).toBe("solid");
+      }
+    }
+  });
+
   it("has a line to every peak", () => {
     const leaders = [...svg.querySelectorAll("polyline.nmr-leader")];
-    const lines = graphics(objects).filter((object) => object.data.artPathKind === "polyline" && object.data.pathClosed !== true
-      && object.style.strokeColor !== NMR_AXIS_TICK_COLOR);
+    const lines = openPaths(objects);
     const drawn = lines.slice(-leaders.length || lines.length).map((object) => nodesOf(object));
     leaders.forEach((leader, index) => {
       const want = leader.getAttribute("points")!.split(" ").map((pair) => pair.split(",").map(Number));
@@ -212,7 +273,8 @@ describe("a copied spectrum scaled to a narrower page", () => {
 });
 
 describe("the curve of a copied spectrum", () => {
-  const original = pointsOfPath(textsOfSvg(copyOf(butanolSpectrum())!.svg).svg.querySelector("path.lf-curve")!.getAttribute("d")!);
+  const { svg: primarySvg, origin: primaryOrigin } = textsOfSvg(copyOf(butanolSpectrum())!.svg);
+  const original = curvesOfSvg(primarySvg, primaryOrigin)[0]!.points;
 
   it("keeps every local maximum and minimum and moves nowhere more than 0.05 from the drawn line", () => {
     const kept = simplifyCurve(original, 0.05);
@@ -222,13 +284,8 @@ describe("the curve of a copied spectrum", () => {
       const [before, here, after] = [original[index - 1]!, original[index]!, original[index + 1]!];
       if ((here.y - before.y) * (after.y - here.y) < 0) expect(keptSet.has(`${here.x},${here.y}`), `extremum at ${here.x}`).toBe(true);
     }
-    const distance = (point: Point, a: Point, b: Point) => {
-      const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-      const t = Math.max(0, Math.min(1, ((point.x - a.x) * (b.x - a.x) + (point.y - a.y) * (b.y - a.y)) / length ** 2));
-      return Math.hypot(point.x - (a.x + t * (b.x - a.x)), point.y - (a.y + t * (b.y - a.y)));
-    };
     for (const point of original) {
-      const nearest = Math.min(...kept.slice(1).map((end, index) => distance(point, kept[index]!, end)));
+      const nearest = Math.min(...kept.slice(1).map((end, index) => distanceToSegment(point, kept[index]!, end)));
       expect(nearest).toBeLessThanOrEqual(0.05 + 1e-9);
     }
   });
@@ -237,5 +294,81 @@ describe("the curve of a copied spectrum", () => {
     const flat = [{ x: 0, y: 5 }, { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 3, y: 5 }];
     expect(simplifyCurve(flat, 5)).toEqual(flat);
     expect(simplifyCurve([{ x: 0, y: 0 }, { x: 4, y: 4 }], 1)).toEqual([{ x: 0, y: 0 }, { x: 4, y: 4 }]);
+  });
+});
+
+describe("a copied spectrum's curve as objects", () => {
+  const drawnPieces = (markup: string) => {
+    const { svg, origin } = textsOfSvg(markup);
+    return [...svg.querySelectorAll("path.lf-curve")].map((piece) => ({
+      alternative: piece.classList.contains("is-alternative"),
+      points: pointsOfPath(piece.getAttribute("d")!).map((point) => ({ x: point.x - origin.x, y: point.y - origin.y }))
+    }));
+  };
+  const curveObjects = (copy: ReturnType<typeof copyOf>) => openPaths(copy.selection!.objects).filter((object) => object.style.strokeColor !== "#9aa2a8");
+
+  it("is one curve and one fill for 2-butanol, though the window draws it in several pieces", () => {
+    const copy = copyOf(butanolSpectrum());
+    expect(drawnPieces(copy.svg).length).toBeGreaterThan(1);
+    expect(curveObjects(copy)).toHaveLength(1);
+    expect(graphics(copy.selection!.objects).filter((object) => object.data.pathClosed === true)).toHaveLength(1);
+  });
+
+  it("has one object for each run of one color when both values show, and the other color's pieces between them keep them apart", () => {
+    const copy = copyOf(butanolSpectrum(true), { mode: "both" });
+    const pieces = drawnPieces(copy.svg);
+    const runs = pieces.filter((piece, index) => index === 0 || piece.alternative !== pieces[index - 1]!.alternative);
+    const curves = curveObjects(copy);
+    expect(curves).toHaveLength(runs.length);
+    expect(curves.filter((object) => object.style.strokeDasharray === "5 3")).toHaveLength(runs.filter((run) => run.alternative).length);
+    // Joined curves never cross into the other color: the objects' ends are the pieces' ends.
+    expect(curves.length).toBeGreaterThan(2);
+  });
+
+  it("joins the points of the pieces with the shared point once", () => {
+    const pieces = drawnPieces(copyOf(butanolSpectrum()).svg).map((piece) => ({ ...piece, alternative: false }));
+    const [joined, ...rest] = joinCurvePieces(pieces);
+    expect(rest).toEqual([]);
+    // The pieces' points in order, the point where one ends and the next begins once, and a repeated sample once.
+    expect(joined!.points).toEqual(withoutRepeats(pieces.flatMap((piece, index) => index === 0 ? piece.points : piece.points.slice(1))));
+    expect(joined!.points.some((point, index) => index > 0 && point.x === joined!.points[index - 1]!.x && point.y === joined!.points[index - 1]!.y)).toBe(false);
+  });
+
+  it("keeps separate objects where a curve has a real gap or changes color", () => {
+    const a = [{ x: 0, y: 0 }, { x: 1, y: 2 }];
+    const b = [{ x: 1, y: 2 }, { x: 2, y: 0 }];
+    const apart = [{ x: 3, y: 0 }, { x: 4, y: 1 }];
+    expect(joinCurvePieces([{ alternative: false, points: a }, { alternative: false, points: b }, { alternative: false, points: apart }]).map((curve) => curve.points.length))
+      .toEqual([3, 2]);
+    expect(joinCurvePieces([{ alternative: false, points: a }, { alternative: true, points: b }]).map((curve) => curve.alternative)).toEqual([false, true]);
+    expect(joinCurvePieces([{ alternative: false, points: [] }, { alternative: false, points: a }])).toHaveLength(1);
+    expect(joinCurvePieces([{ alternative: false, points: [a[0]!, a[1]!, a[1]!] }])[0]!.points).toEqual(a);
+  });
+
+  it("keeps a real gap in the curve as two objects", () => {
+    const spectrum = butanolSpectrum();
+    const props = drawingProps(spectrum);
+    const copy = copyNmrSpectrum(props, { alternativeLabel: "HOSE lookup", primaryLabel: "GNN", peaks: spectrum.peaks, wrapNote: true }, (body, note) => {
+      const first = body.curvePaths[0]!.points!;
+      const shifted = body.curvePaths.slice(1).map((piece) => ({ ...piece, points: piece.points!.map((point) => ({ x: point.x + 1000, y: point.y })) }));
+      // The second piece no longer begins where the first ends, so the curve has a gap there.
+      return buildNmrSpectrumSelection({ ...body, curvePaths: [{ ...body.curvePaths[0]!, points: first }, ...shifted] }, note);
+    });
+    expect(curveObjects(copy)).toHaveLength(2);
+  });
+
+  it("is drawn as exported: no line around the area, and square line ends", () => {
+    const { selection } = copyOf(butanolSpectrum(true), { mode: "both" });
+    const document = createEmptyDocument();
+    const exported = exportDocumentToSvg({ ...document, pages: [{ ...document.pages[0]!, objects: selection!.objects }] }, { background: "transparent" }).contents;
+    const markup = new DOMParser().parseFromString(exported, "image/svg+xml");
+    const paths = [...markup.querySelectorAll("path[data-object-id]")];
+    const fills = paths.filter((path) => path.getAttribute("fill") === "#1d7f68");
+    expect(fills).toHaveLength(1);
+    expect(fills[0]!.getAttribute("stroke")).toBe("none");
+    expect(paths.length).toBeGreaterThan(2);
+    for (const path of paths) expect(path.getAttribute("stroke-linecap"), path.getAttribute("data-object-id")!).toBe("butt");
+    // The picture's dash survives as it is.
+    expect(paths.some((path) => path.getAttribute("stroke-dasharray") === "5 3")).toBe(true);
   });
 });

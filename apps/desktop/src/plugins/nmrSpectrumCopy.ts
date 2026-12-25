@@ -21,23 +21,17 @@ export interface NmrSpectrumCopyOptions {
   alternativeLabel: string;
   primaryLabel?: string;
   /** The source peaks, which keep the note's disclosure of estimates whatever the view shows. */
-  peaks?: readonly PluginLinkedFigurePeak[];
+  peaks: readonly PluginLinkedFigurePeak[];
   wrapNote: boolean;
 }
 
 /** The note's inputs, worked out from the plan as `standaloneSpectrumSvg` works them out from the drawing. */
 function noteOf(plan: NmrSpectrumBodyProps, options: NmrSpectrumCopyOptions): SpectrumNoteLayout {
-  const classes = plan.curvePaths.map((piece) => piece.className.split(/\s+/));
-  const hasVisibleAlternative = classes.some((names) => names.includes("is-alternative"));
-  const hasEstimated = options.peaks
-    ? options.peaks.some((peak) => peak.estimated)
-    : classes.some((names) => names.includes("is-estimated")) || plan.peaks.some((peak) => peak.inPlot && peak.estimated);
-  const hasOtherPrimary = options.peaks
-    ? options.peaks.some((peak) => !peak.estimated)
-    : classes.some((names) => !names.includes("is-estimated") && !names.includes("is-alternative") && !names.includes("is-active"));
+  const hasVisibleAlternative = plan.curvePaths.some((piece) => piece.className.split(/\s+/).includes("is-alternative"));
   return spectrumNoteLayout({
     viewBox: [0, 0, plan.geometry.width, plan.plan.height], alternativeLabel: options.alternativeLabel, primaryLabel: options.primaryLabel,
-    hasVisibleAlternative, hasEstimated, hasOtherPrimary, wrapNote: options.wrapNote, inNmrLook: true
+    hasVisibleAlternative, hasEstimated: options.peaks.some((peak) => peak.estimated), hasOtherPrimary: options.peaks.some((peak) => !peak.estimated),
+    wrapNote: options.wrapNote, inNmrLook: true
   });
 }
 

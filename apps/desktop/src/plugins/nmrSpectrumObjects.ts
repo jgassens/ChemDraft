@@ -3,14 +3,12 @@ import { textStyleToObjectStyle } from "@chemdraft/chem-core";
 import { nativeTextObjectSizeForText } from "@chemdraft/document-workflow-core";
 
 import { nmrLabelBaselineOffset, nmrWrittenNumber, type NmrSpectrumBodyProps, type SpectrumPoint } from "./NmrSpectrumBody";
-import { simplifyCurve } from "./nmrCurveSimplify";
+import { joinCurvePieces, simplifyCurve } from "./nmrCurveSimplify";
 import { NMR_EXPORT_LOOK } from "./nmrExportLook";
 import { NMR_AXIS_TICK_COLOR, NMR_CONFIDENCE_COLORS, NMR_TEXT_SIZE_PX } from "./nmrLook";
 import { omittedPeaksNote } from "./nmrSpectrumPlan";
 import { NMR_SPECTRUM_GROUP_ID, type NmrSpectrumSelection } from "./nmrSpectrumSelection";
 import type { SpectrumNoteLayout } from "./spectrumExport";
-
-export { isNmrSpectrumSelection, NMR_SPECTRUM_GROUP_ID, scaleNmrSpectrumSelection, type NmrSpectrumSelection } from "./nmrSpectrumSelection";
 
 /**
  * A copied spectrum as ordinary ChemDraft objects: what the picture draws, made of lines, paths and texts in one
@@ -43,14 +41,15 @@ function frameOf(points: readonly SpectrumPoint[], pad: number): { x: number; y:
   return { x: short(x), y: short(y), width: short(Math.max(...xs) + pad - x), height: short(Math.max(...ys) + pad - y) };
 }
 
+/** Lines end square-cut, as the picture's do; the art engine would otherwise round them. */
 const strokeStyle = (look: LineLook) => ({
-  strokeColor: look.color, strokeWidth: look.width, fillColor: "none",
+  strokeColor: look.color, strokeWidth: look.width, fillColor: "none", strokeLineCap: "butt" as const,
   ...(look.dash ? { strokeDasharray: look.dash } : {}),
   ...(look.opacity !== undefined ? { opacity: look.opacity } : {}),
   ...(look.join ? { strokeLineJoin: look.join } : {})
 });
 
-export class SpectrumObjectBuilder {
+class SpectrumObjectBuilder {
   readonly objects: DocumentObject[] = [];
   private count = 0;
 
@@ -75,7 +74,11 @@ export class SpectrumObjectBuilder {
       style: {
         source: SOURCE, artToolCommandId: "tool.art.polyline",
         ...(fill
-          ? { strokeColor: "none", strokeWidth: look.width, fillColor: fill.color, fillOpacity: fill.opacity, fillMode: "solid" }
+          // "none" as a color alone falls back to a dark line in the art engine, so the paint says it too.
+          ? {
+            strokeColor: "none", strokePaint: { kind: "none" as const }, strokeWidth: look.width, strokeLineCap: "butt" as const,
+            fillColor: fill.color, fillOpacity: fill.opacity, fillMode: "solid"
+          }
           : strokeStyle(look))
       },
       compatibility: nativeCompatibility(), graphicKind: "path",
@@ -165,9 +168,10 @@ export function buildNmrSpectrumSelection(body: NmrSpectrumBodyProps, note: Spec
   make.comb(body.axisTicks.map(({ x, length }) => ({ x: nmrWrittenNumber(x), from: plan.baseY, to: plan.baseY + length })),
     { color: NMR_AXIS_TICK_COLOR, width: look.tickWidth });
   make.line({ x: geometry.margin.left, y: plan.baseY }, { x: plotRight, y: plan.baseY }, look.axis);
-  for (const piece of body.curvePaths) {
-    const alternative = /(^|\s)is-alternative(\s|$)/.test(piece.className);
-    make.polyline(simplifyCurve(piece.points ?? [], CURVE_TOLERANCE), alternative
+  // The window draws the curve in pieces so that a signal can be pointed at; on the page it is one curve per color.
+  const pieces = body.curvePaths.map((piece) => ({ alternative: /(^|\s)is-alternative(\s|$)/.test(piece.className), points: piece.points ?? [] }));
+  for (const curve of joinCurvePieces(pieces)) {
+    make.polyline(simplifyCurve(curve.points, CURVE_TOLERANCE), curve.alternative
       ? { color: look.alternativeCurve.color, width: look.curve.width, dash: look.alternativeCurve.dash, opacity: look.alternativeCurve.opacity, join: look.curve.join }
       : { color: look.curve.color, width: look.curve.width, join: look.curve.join });
   }

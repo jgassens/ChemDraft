@@ -69,3 +69,34 @@ export function simplifyCurve(points: readonly CurvePoint[], tolerance: number):
   for (let at = 1; at < turns.length; at += 1) markFarPoints(points, turns[at - 1]!, turns[at]!, tolerance, keep);
   return points.filter((_point, index) => keep[index] === 1);
 }
+
+/**
+ * The pieces of one drawn curve as whole curves. The window draws a curve in pieces, one for each stretch of one color,
+ * each starting where the one before it ends. Consecutive pieces of the same kind whose end and start are the same point
+ * become one curve, and a point that repeats the one before it is left out (the sampling can write a line's top twice),
+ * so no point is doubled. A piece that does not begin where the one before it ends, or is of another kind, starts a new
+ * curve, so a real gap is never drawn across.
+ */
+export function joinCurvePieces<T extends { alternative: boolean; points: readonly CurvePoint[] }>(pieces: readonly T[]): { alternative: boolean; points: CurvePoint[] }[] {
+  const curves: { alternative: boolean; points: CurvePoint[] }[] = [];
+  const append = (points: CurvePoint[], more: readonly CurvePoint[]): void => {
+    for (const point of more) {
+      const end = points.at(-1);
+      if (!end || end.x !== point.x || end.y !== point.y) points.push(point);
+    }
+  };
+  for (const piece of pieces) {
+    if (piece.points.length === 0) continue;
+    const last = curves.at(-1);
+    const end = last?.points.at(-1);
+    const start = piece.points[0]!;
+    if (last && end && last.alternative === piece.alternative && end.x === start.x && end.y === start.y) {
+      append(last.points, piece.points);
+    } else {
+      const points: CurvePoint[] = [];
+      append(points, piece.points);
+      curves.push({ alternative: piece.alternative, points });
+    }
+  }
+  return curves;
+}

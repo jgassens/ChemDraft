@@ -25,8 +25,8 @@ export function isNmrSpectrumSelection(selection: { objects: readonly DocumentOb
 
 const scaled = (value: number, factor: number): number => Math.round(value * factor * 1000) / 1000;
 
-function scaledPath(pathD: string, factor: number): string {
-  return pathD.replace(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi, (number) => String(scaled(Number(number), factor)));
+function scaledDashes(dasharray: string, factor: number): string {
+  return dasharray.replace(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi, (number) => String(scaled(Number(number), factor)));
 }
 
 /**
@@ -49,11 +49,10 @@ export function scaleNmrSpectrumSelection<T extends NmrSpectrumSelection>(select
     } else if (object.type === "graphic") {
       const style = object.style as Record<string, unknown>;
       if (typeof style.strokeWidth === "number") style.strokeWidth = scaled(style.strokeWidth, factor);
-      if (typeof style.strokeDasharray === "string") style.strokeDasharray = scaledPath(style.strokeDasharray, factor);
+      if (typeof style.strokeDasharray === "string") style.strokeDasharray = scaledDashes(style.strokeDasharray, factor);
       const data = object.data;
       if (data.lineStart) data.lineStart = point(data.lineStart);
       if (data.lineEnd) data.lineEnd = point(data.lineEnd);
-      if (data.pathD) data.pathD = scaledPath(data.pathD, factor);
       if (data.pathNodes) data.pathNodes = data.pathNodes.map((node) => ({ point: point(node.point) }));
     }
     return object;
