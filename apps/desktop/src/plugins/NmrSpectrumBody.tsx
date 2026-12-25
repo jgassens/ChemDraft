@@ -112,7 +112,8 @@ export function NmrSpectrumBody({
                   data-strip-x={label.x} data-strip-bottom={label.bottom} data-strip-length={label.length} data-strip-row={label.row}
                   style={{ fontSize: extras.labelSize }} textAnchor="start"
                 >
-                  <tspan className="nmr-strip-number">{label.parts.number}</tspan>
+                  {/* The weight is also an attribute: the PDF writer's font preparation reads the attribute, not the class. */}
+                  <tspan className="nmr-strip-number" fontWeight={700}>{label.parts.number}</tspan>
                   {label.parts.estimated ? <tspan className="nmr-strip-est"> est.</tspan> : null}
                   {label.parts.rest ? <tspan className="nmr-strip-rest">{label.parts.rest}</tspan> : null}
                 </text>
@@ -133,6 +134,9 @@ export function NmrSpectrumBody({
           {omittedPeaksNote(plan.omitted, plan.omittedEstimated)}
         </text>
       ) : null}
+      {(plan.estimateLines ?? []).map(({ y, text }, index) => (
+        <text key={`e${index}`} className="nmr-estimated-list" x={geometry.width / 2} y={y} style={{ fontSize: NMR_TEXT_SIZE_PX }} textAnchor="middle">{text}</text>
+      ))}
     </svg>
   );
 }

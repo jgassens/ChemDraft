@@ -36,7 +36,7 @@ export const STANDALONE_NMR_SPECTRUM_STYLE = [
   ".nmr-strip-label.is-alternative{fill:#b5651d}",
   ".nmr-strip-number{font-weight:700}",
   ".nmr-strip-est{fill:#687179}",
-  ".nmr-omitted-note{fill:#687179}",
+  ".nmr-omitted-note,.nmr-estimated-list{fill:#687179}",
   ".lf-spectrum-note{fill:#5b6068;font-size:9.5px}",
   ".lf-hit{fill:transparent;stroke:none}"
 ].join("");
@@ -49,7 +49,7 @@ const attributes: Readonly<Record<string, readonly string[]>> = {
   line: ["class", "x1", "y1", "x2", "y2", "stroke", "stroke-width", "pointer-events"],
   polyline: ["class", "points", "fill", "stroke", "stroke-width", "pointer-events"],
   text: ["class", "x", "y", "style", "text-anchor", "transform"],
-  tspan: ["class"],
+  tspan: ["class", "font-weight"],
   g: ["class", "data-peak-id", "data-variant", "data-line-count", "tabindex", "aria-label"],
   path: ["class", "d"],
   title: []
@@ -59,7 +59,7 @@ const classes = new Set([
   "lf-peak-label", "lf-spectrum-note", "lf-hit", "lf-label-leader", "lf-label-background",
   "is-active", "is-estimated", "is-alternative",
   "nmr-spectrum", "nmr-spectrum-page", "nmr-grid", "nmr-curve-fill", "nmr-leader", "nmr-strip-label", "nmr-strip-number",
-  "nmr-strip-est", "nmr-strip-rest", "nmr-tick-label", "nmr-ppm", "nmr-omitted-note"
+  "nmr-strip-est", "nmr-strip-rest", "nmr-tick-label", "nmr-ppm", "nmr-omitted-note", "nmr-estimated-list"
 ]);
 const numberPattern = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
 const numeric = new RegExp(`^${numberPattern}$`);
@@ -137,6 +137,8 @@ export function sanitizeSpectrumSvg(markup: string): string {
         if (name === "xmlns" && value !== SVG_NAMESPACE) invalid();
         if (name === "class" && value.split(/\s+/).some((token) => !classes.has(token))) invalid();
         if (name === "style" && !/^font-size:\s*(?:11|13|15|15\.5)px;?$/.test(value)) invalid();
+        // Only the bold of a shift number, and only on a tspan: the PDF writer reads the attribute, not the class.
+        if (name === "font-weight" && !(element.tagName === "tspan" && value === "700")) invalid();
         if (name === "fill" && !["#ffffff", "#fff"].includes(value) && !(element.tagName === "polyline" && value === "none")) invalid();
         if (name === "stroke" && value !== "#8a8f98" && !(element.tagName === "polyline" && value === "#9aa2a8")) invalid();
         if (name === "transform") {

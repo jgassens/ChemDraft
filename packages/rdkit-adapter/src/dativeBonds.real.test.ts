@@ -23,7 +23,7 @@ import { RdkitAnalysisIncompleteError, createRdkitAdapter } from "./adapter";
 import { analyzeStructureDetailed, rdkitAnalysisContracts, type AnalyzeStructureRequest } from "./analysis";
 import { compositionFromRdkitJson, type RdkitJson } from "./composition";
 import { ensureRdkit, resetRdkitForTesting, type RdkitJsMol } from "./conformer";
-import { DATIVE_BOND_LEFT_OUT_CODE, DATIVE_BOND_UNSUPPORTED_CODE, MISCOUNTED_DATIVE_BOND_MESSAGE, engineInput, isRadicalWithLeftOutBond } from "./dativeBonds";
+import { DATIVE_BOND_LEFT_OUT_CODE, DATIVE_BOND_UNSUPPORTED_CODE, MISCOUNTED_DATIVE_BOND_MESSAGE, acceptorElementIsMiscounted, engineInput, isRadicalWithLeftOutBond } from "./dativeBonds";
 import { rdkitEngineInstanceKey } from "./engineGuard";
 import { installRealRdkitModuleLoader } from "./testing";
 
@@ -940,5 +940,16 @@ describe("an aromatic bond at an acceptor", () => {
   it("does not take an aromatic donor for one", async () => {
     expect(composition(await analyze("O=S(=O)(=O)<-n1ccccc1"))).toMatchObject({ status: "ok", formula: "C5H5NO3S" });
     expect(composition(await analyze("[nH]1(->B)cccc1"))).toMatchObject({ status: "ok", formula: "C4H8BN" });
+  });
+});
+
+describe("the exported acceptor element rule", () => {
+  it("names nonmetals and only the metals whose dative bonds RDKit miscounts", () => {
+    for (const element of ["B", "C", "N", "O", "P", "S", "Cl", "Be", "Al", "Ga", "In", "Sn"]) {
+      expect(acceptorElementIsMiscounted(element), element).toBe(true);
+    }
+    for (const element of ["Mg", "Zn", "Pt", "Pb", "Bi", "Fe", "Au", "Tl", ""]) {
+      expect(acceptorElementIsMiscounted(element), element).toBe(false);
+    }
   });
 });

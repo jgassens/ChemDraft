@@ -133,6 +133,7 @@ fn only_panels_can_control_their_native_window_state() {
             "plugin:dialog|message",
             "read_clipboard_payload",
             "write_clipboard_items",
+            "replace_clipboard_copy",
             "write_clipboard_text_items",
             "write_clipboard_image",
             "open_plugin_panel_window",

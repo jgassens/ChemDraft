@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LinkedFigureView } from "./LinkedFigureView";
 import { copySpectrumToClipboard, exportSpectrumFigure } from "./spectrumExport";
+import * as spectrumExport from "./spectrumExport";
 import { sanitizeSpectrumSvg } from "./spectrumSvgSanitizer";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -86,7 +87,6 @@ const cases: { name: string; spectrum: PluginLinkedFigureSpectrum; both?: boolea
 const expected = JSON.parse(readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "LinkedFigureView.export.expected.json"), "utf8"
 )) as Record<string, string>;
-
 /** The whole markup, with each long trace replaced by its length and SHA-256. */
 function condensed(markup: string): string {
   return markup.replace(/ d="([^"]*)"/g, (_, path: string) =>
@@ -188,7 +188,7 @@ describe("the copied and exported spectrum", () => {
     };
     const { notes, svg } = exportNotes(butanol);
     expect(notes.map((note) => note.textContent)).toEqual([
-      "Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", "· GNN = non-estimated primary peaks only"
+      "Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", "GNN = non-estimated primary peaks only"
     ]);
     for (const note of notes) expect(Number(note.getAttribute("x")) + estimateAnnotationTextWidth(note.textContent!, 9.5)).toBeLessThanOrEqual(680 - 18);
     const root = svg.documentElement;
@@ -206,13 +206,88 @@ describe("the copied and exported spectrum", () => {
     const { notes } = exportNotes({ ...crowded([1.311, 1.512]), comparison: { primaryLabel: "GNN", alternativeLabel: "HOSE lookup" } });
     expect(notes.map((note) => [note.textContent, Number(note.getAttribute("y"))])).toEqual([
       ["Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", 0],
-      ["· GNN = non-estimated primary peaks only", 11], ["· estimated, not labeled: 1.31, 1.51 ppm", 22]
+      ["GNN = non-estimated primary peaks only", 11], ["· estimated, not labeled: 1.31, 1.51 ppm", 22]
     ]);
   });
 
   it("adds no second line when every estimated peak has its label", () => {
     const { notes } = exportNotes(crowded([5.5]));
     expect(notes).toHaveLength(1);
+  });
+
+  it("announces copy and export failures and a canceled save", async () => {
+    show(cases[0]);
+    await act(async () => { copied(); });
+    expect(container!.querySelector('[aria-live="polite"]')?.textContent).toBe("Copy failed");
+    expect(container!.querySelector('[aria-live="polite"]')?.closest("button")).toBeNull();
+    vi.mocked(exportSpectrumFigure).mockResolvedValueOnce("failed").mockResolvedValueOnce("cancelled");
+    const exportPng = async () => {
+      click(container!.querySelector('[aria-haspopup="menu"]')!);
+      await act(async () => container!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1].click());
+    };
+    await exportPng();
+    expect(container!.textContent).toContain("Spectrum export failed.");
+    await exportPng();
+    expect(container!.textContent).toContain("Export canceled.");
+    expect(container!.textContent).not.toContain("Spectrum export failed.");
+  });
+
+  it("keeps the newest copy result when an earlier copy finishes late", async () => {
+    let finishFirst!: (result: "image" | "none") => void;
+    let finishSecond!: (result: "image" | "none") => void;
+    vi.mocked(copySpectrumToClipboard)
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { finishSecond = resolve; }));
+    show(cases[0]);
+    const button = [...container!.querySelectorAll("button")].find((item) => item.textContent === "Copy")!;
+    click(button);
+    click(button);
+    await act(async () => finishSecond("image"));
+    expect(button.textContent).toBe("Copied");
+    await act(async () => finishFirst("none"));
+    expect(button.textContent).toBe("Copied");
+  });
+
+  it("announces repeated failures and catches SVG errors after a successful copy", async () => {
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("image");
+    show(cases[0]);
+    const button = [...container!.querySelectorAll("button")].find((item) => item.textContent === "Copy")!;
+    const live = container!.querySelector('[aria-live="polite"]')!;
+    await act(async () => button.click());
+    expect(button.textContent).toBe("Copied");
+    vi.spyOn(spectrumExport, "standaloneSpectrumSvg").mockImplementation(() => { throw new Error("SVG error"); });
+    await act(async () => button.click());
+    expect(button.textContent).toBe("Copy failed");
+    const firstAnnouncement = live.firstChild;
+    await act(async () => button.click());
+    expect(live.textContent).toBe("Copy failed");
+    expect(live.firstChild).not.toBe(firstAnnouncement);
+  });
+
+  it("announces two failures that land in one render as two announcements", () => {
+    show(cases[0]);
+    // The drawing fails before it renders anything, so a click's reset and its failure land in one render.
+    const createElement = vi.spyOn(document, "createElement");
+    const failDrawing = (): void => { createElement.mockImplementationOnce(() => { throw new Error("drawing error"); }); };
+    const button = [...container!.querySelectorAll("button")].find((item) => item.textContent === "Copy")!;
+    const live = container!.querySelector('[aria-live="polite"]')!;
+    failDrawing();
+    act(() => button.click());
+    expect(button.textContent).toBe("Copy failed");
+    const first = live.firstChild;
+    expect(live.textContent).toBe("Copy failed");
+    failDrawing();
+    act(() => button.click());
+    expect(live.textContent).toBe("Copy failed");
+    const second = live.firstChild;
+    expect(second).not.toBe(first);
+    failDrawing();
+    failDrawing();
+    act(() => { button.click(); button.click(); });
+    expect(live.textContent).toBe("Copy failed");
+    expect(live.firstChild).not.toBe(second);
+    expect(button.textContent).toBe("Copy failed");
+    expect(copySpectrumToClipboard).not.toHaveBeenCalled();
   });
 
   it("is made inside the click, and leaves nothing behind", () => {

@@ -4,6 +4,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashMap;
 
 #[cfg(any(target_os = "linux", test))]
+pub(crate) mod linux_replace;
+#[cfg(any(target_os = "linux", test))]
 pub(crate) mod linux_retake;
 
 // Preserve main's existing UTF-8/binary input envelope for copy. Paste has extra headroom
@@ -62,6 +64,14 @@ pub(crate) struct ClipboardWriteResult {
     pub written: Vec<String>,
     pub failed: Vec<ClipboardWriteFailure>,
     pub warnings: Vec<String>,
+    /// A write that may only replace the same copy found the clipboard changed and left it alone.
+    /// Sent only when true, so every other result keeps its shape.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skipped: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ClipboardWriteResult {
@@ -71,6 +81,21 @@ impl ClipboardWriteResult {
             written: Vec::new(),
             failed: Vec::new(),
             warnings: Vec::new(),
+            skipped: false,
+        }
+    }
+
+    /// Nothing was written and nothing failed: the clipboard was not the copy this write replaces.
+    /// `ok` is false so a caller that knows nothing of `skipped` never takes it for a copy.
+    #[cfg_attr(
+        not(any(target_os = "macos", windows, target_os = "linux")),
+        allow(dead_code)
+    )]
+    pub fn skipped() -> Self {
+        Self {
+            ok: false,
+            skipped: true,
+            ..Self::new()
         }
     }
 
@@ -219,6 +244,46 @@ fn validate_clipboard_items_for_platform(
         return Err("Clipboard write requires at least one non-empty item.".to_string());
     }
     Ok((validated, warnings))
+}
+
+/// ChemDraft's own clipboard flavor: the selection as JSON. Its bytes say which copy a write replaces.
+pub(crate) const SELECTION_TYPE: &str = "application/x-chemdraft-selection+json";
+
+/// The bytes of the private selection item in a write, or `None` when it has none or one that
+/// cannot be compared reliably (empty, or holding a NUL, which a reader cannot tell from the
+/// terminator the system adds).
+#[cfg_attr(
+    not(any(target_os = "macos", windows, target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) fn private_item_bytes(items: &[ValidatedClipboardItem]) -> Option<&[u8]> {
+    items
+        .iter()
+        .find(|item| item.r#type == SELECTION_TYPE)
+        .map(|item| item.data.bytes())
+        .filter(|bytes| !bytes.is_empty() && !bytes.contains(&0))
+}
+
+/// Whether the private item read back from the clipboard (`found`) is the item `wanted`, byte for
+/// byte. Each system keeps the bytes it was given, then may add a NUL terminator and padding
+/// (Windows: a terminator and the rest of the allocation; GTK: a terminator), so what follows the
+/// first byte after `wanted` is ignored, but only when that byte is the terminator.
+fn private_item_matches(wanted: &[u8], found: &[u8]) -> bool {
+    !wanted.is_empty()
+        && !wanted.contains(&0)
+        && found.starts_with(wanted)
+        && matches!(found.get(wanted.len()), None | Some(0))
+}
+
+/// The one rule of a write that may only replace the same copy: it goes ahead only when the item
+/// this write carries and the item on the clipboard are both known and equal. Every doubt (the item
+/// is missing, cannot be read, cannot be compared, or differs) is "not the same copy".
+#[cfg_attr(
+    not(any(target_os = "macos", windows, target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) fn same_copy(wanted: Option<&[u8]>, found: Option<&[u8]>) -> bool {
+    matches!((wanted, found), (Some(wanted), Some(found)) if private_item_matches(wanted, found))
 }
 
 /// Charge the retained UTF-8 bytes, exactly as both native text readers and the TS guard do.
@@ -794,5 +859,91 @@ mod tests {
         assert_eq!(result.failed[0].r#type, "optional");
         result.record(&items[0], Err("clipboard full".to_string()));
         assert!(!result.ok);
+    }
+
+    #[test]
+    fn a_skipped_result_is_sent_marked_and_every_other_result_keeps_its_shape() {
+        let skipped = serde_json::to_value(ClipboardWriteResult::skipped()).unwrap();
+        assert_eq!(
+            skipped,
+            serde_json::json!({
+                "ok": false, "written": [], "failed": [], "warnings": [], "skipped": true
+            })
+        );
+        let written = serde_json::to_value(ClipboardWriteResult::new()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({ "ok": true, "written": [], "failed": [], "warnings": [] })
+        );
+    }
+
+    #[test]
+    fn the_private_item_of_a_write_is_its_selection_bytes_or_nothing() {
+        let write = |text: &str| {
+            validate_clipboard_items(vec![
+                item(serde_json::json!({"type": "text/plain", "text": "shown"})),
+                item(serde_json::json!({"type": SELECTION_TYPE, "text": text})),
+            ])
+            .unwrap()
+        };
+        assert_eq!(private_item_bytes(&write("{}")), Some(b"{}".as_slice()));
+        // No private item, nothing to compare.
+        let plain = validate_clipboard_items(vec![item(
+            serde_json::json!({"type": "text/plain", "text": "shown"}),
+        )])
+        .unwrap();
+        assert_eq!(private_item_bytes(&plain), None);
+        // A NUL cannot be told from the terminator a system adds, so it is never compared.
+        assert_eq!(private_item_bytes(&write("{\u{0}}")), None);
+    }
+
+    #[test]
+    fn only_the_same_private_item_is_the_same_copy() {
+        let wanted = r#"{"kind":"chemdraft-selection","label":"Δ °C é"}"#.as_bytes();
+        let same = |found: &[u8]| same_copy(Some(wanted), Some(found));
+        assert!(same(wanted));
+
+        // What each system adds after the bytes: a terminator, then any padding.
+        let mut terminated = wanted.to_vec();
+        terminated.push(0);
+        assert!(same(&terminated));
+        terminated.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
+        assert!(same(&terminated));
+        terminated.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        assert!(same(&terminated));
+
+        // Anything else is another copy.
+        let mut longer = wanted.to_vec();
+        longer.push(b'x');
+        assert!(!same(&longer));
+        longer.push(0);
+        assert!(!same(&longer));
+        assert!(!same(&wanted[..wanted.len() - 1]));
+        assert!(!same(b""));
+        assert!(!same(b"{}"));
+        let mut other = wanted.to_vec();
+        other[10] ^= 1;
+        assert!(!same(&other));
+        // The same text in another encoding is not the same bytes.
+        let utf16: Vec<u8> = String::from_utf8_lossy(wanted)
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(!same(&utf16));
+    }
+
+    #[test]
+    fn every_doubt_is_not_the_same_copy() {
+        let json = b"{}".as_slice();
+        // The clipboard has no private item, or it could not be read.
+        assert!(!same_copy(Some(json), None));
+        // This write has none, or none that can be compared.
+        assert!(!same_copy(None, Some(json)));
+        assert!(!same_copy(None, None));
+        assert!(!same_copy(Some(b""), Some(b"")));
+        assert!(!same_copy(Some(b""), Some(&[0])));
+        assert!(!same_copy(Some(&[b'{', 0, b'}']), Some(&[b'{', 0, b'}'])));
+        assert!(!same_copy(Some(&[b'{', 0, b'}']), Some(b"{")));
+        assert!(same_copy(Some(json), Some(json)));
     }
 }
