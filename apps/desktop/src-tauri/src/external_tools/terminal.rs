@@ -108,7 +108,7 @@ pub fn launch_sign_in(
     super::private_dir(temp).map_err(|e| e.to_string())?;
     // Deliberately use the original parent, never the run's isolated CODEX_HOME: sign-in writes
     // the user's real auth.json. The next probe/run refreshes its link (also after atomic saves).
-    let environment = env::child_env(platform, parent, &spec.program, temp, managed);
+    let environment = env::sign_in_env(platform, parent, &spec.program, temp, managed);
     let (command, method) = match platform {
         ProbePlatform::MacOS => {
             sweep_stale_scripts(temp).map_err(|e| e.to_string())?;

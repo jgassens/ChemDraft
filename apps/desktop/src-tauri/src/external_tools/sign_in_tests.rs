@@ -25,7 +25,8 @@ fn start(
     timeout: Duration,
     verify: sign_in::Verify,
 ) -> Result<terminal::SignInLaunch, String> {
-    let _starting = state.sign_ins.begin(tool)?;
+    let ticket = state.sign_ins.ticket(tool, plugin);
+    let _starting = state.sign_ins.begin(&ticket)?;
     let environment = env::child_env(
         ProbePlatform::current(),
         &ParentEnv::new(),
@@ -34,8 +35,8 @@ fn start(
         false,
     );
     state.sign_ins.launch(
-        tool,
-        plugin,
+        &ticket,
+        &state.probes,
         |extras| {
             ToolRun::spawn_bound(
                 rendered(args, None),
@@ -349,12 +350,13 @@ fn a_program_that_ends_at_once_fails_with_a_plain_reason() {
     assert_eq!(poll.state, SignInState::Failed);
     assert_eq!(poll.detail.as_deref(), Some(sign_in::NOT_CONFIRMED));
     // A program that cannot be started names nothing of the system's error.
-    let _starting = state.sign_ins.begin(ToolId::Claude).unwrap();
+    let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN);
+    let _starting = state.sign_ins.begin(&ticket).unwrap();
     let error = state
         .sign_ins
         .launch(
-            ToolId::Claude,
-            PLUGIN,
+            &ticket,
+            &state.probes,
             |_| Err(format!("Could not start external tool: {SECRET}")),
             never_verified(),
         )
@@ -533,7 +535,6 @@ fn the_terminal_fallback_replaces_a_browser_sign_in_and_has_no_id() {
     }
     let temp = TempDir::new();
     let state = ExternalToolsState::for_tests();
-    super::tests::cached_stub(&state, ToolId::Claude);
     let dir = signin_dir(&temp);
     let browser = id_of(start(
         &state,
@@ -543,6 +544,8 @@ fn the_terminal_fallback_replaces_a_browser_sign_in_and_has_no_id() {
         HANG_GUARD * 10,
         never_verified(),
     ));
+    // After the start, which makes every earlier status old.
+    super::tests::cached_stub(&state, ToolId::Claude);
     let parent = map_comspec();
     let mut opened = false;
     let launch = sign_in_start_impl(
@@ -608,6 +611,16 @@ fn sign_in_requests_and_replies_keep_their_wire_shape() {
             ..
         }
     ));
+    // A plugin that is going away cancels without an id, whatever it has running or starting.
+    let withdraw: sign_in::SignInRequest =
+        serde_json::from_value(serde_json::json!({"action":"cancel","pluginId":PLUGIN})).unwrap();
+    assert!(matches!(
+        withdraw,
+        sign_in::SignInRequest::Cancel {
+            sign_in_id: None,
+            ..
+        }
+    ));
     for action in ["poll", "cancel"] {
         let request: sign_in::SignInRequest = serde_json::from_value(
             serde_json::json!({"action":action,"pluginId":PLUGIN,"signInId":"abc"}),
@@ -627,4 +640,358 @@ fn sign_in_requests_and_replies_keep_their_wire_shape() {
         .unwrap(),
         serde_json::json!({"state":"timedOut"})
     );
+}
+
+/// Waits until a stub that ignores the polite stop has said it is running.
+fn wait_for(path: &Path) {
+    let guard = Instant::now() + HANG_GUARD;
+    while !path.exists() {
+        assert!(Instant::now() < guard, "{} never appeared", path.display());
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A sign-in whose program ignores the polite stop, so only a kill ends it.
+fn start_stubborn(state: &ExternalToolsState, dir: &Path, tool: ToolId) -> String {
+    let file = |name: &str| dir.join(format!("{}-{name}", tool.as_str()));
+    let (ready, survived, release) = (file("ready"), file("survived"), file("release"));
+    let id = id_of(start(
+        state,
+        dir,
+        (tool, PLUGIN),
+        &[
+            "descendant",
+            &ready.to_string_lossy(),
+            &survived.to_string_lossy(),
+            &release.to_string_lossy(),
+        ],
+        HANG_GUARD * 10,
+        never_verified(),
+    ));
+    wait_for(&ready);
+    id
+}
+
+#[test]
+fn a_process_that_keeps_the_output_open_does_not_hold_up_the_end_of_a_sign_in() {
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let dir = signin_dir(&temp);
+    let pid_file = dir.join("held-pid");
+    let id = id_of(start(
+        &state,
+        &dir,
+        (ToolId::Codex, PLUGIN),
+        &["signin-held", &pid_file.to_string_lossy()],
+        HANG_GUARD * 10,
+        Box::new(|| Ok(true)),
+    ));
+    let run = state.sign_ins.run_of(&id);
+    let ended = run.wait_finished(HANG_GUARD);
+    // Nothing is locked: the next sign-in for the same program starts, runs and ends.
+    let next = ended.then(|| {
+        let next = id_of(start(
+            &state,
+            &dir,
+            (ToolId::Codex, PLUGIN),
+            &["exit-at-once"],
+            HANG_GUARD,
+            Box::new(|| Ok(true)),
+        ));
+        settled(&state, ToolId::Codex, &next).state
+    });
+    let pid = fs::read_to_string(&pid_file).unwrap();
+    #[cfg(unix)]
+    let survivor_lived = {
+        // SAFETY: plain signals to the stub process this test started.
+        unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) == 0 }
+    };
+    #[cfg(windows)]
+    let survivor_lived = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", pid.trim()])
+        .status()
+        .unwrap()
+        .success();
+    assert!(ended, "the held output kept the sign-in waiting");
+    assert!(survivor_lived, "what a sign-in opened must outlive it");
+    assert_eq!(next, Some(SignInState::Done));
+    assert_eq!(settled(&state, ToolId::Codex, &id).state, SignInState::Done);
+}
+
+#[test]
+fn quitting_kills_every_sign_in_at_once_and_waits_about_a_second_at_most() {
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let dir = signin_dir(&temp);
+    let ids = [ToolId::Claude, ToolId::Codex].map(|tool| start_stubborn(&state, &dir, tool));
+    // One of them is already being stopped politely, which it ignores.
+    state
+        .sign_ins
+        .cancel_plugin(PLUGIN, Some(ToolId::Claude), KillReason::Cancelled);
+    let quit = Instant::now();
+    state.shutdown();
+    for id in &ids {
+        assert_gone(&state, id);
+    }
+    // The polite stop alone would take two seconds, the wait for each in turn longer.
+    assert!(quit.elapsed() < Duration::from_secs(2), "{quit:?}");
+    for (tool, id) in [ToolId::Claude, ToolId::Codex].into_iter().zip(&ids) {
+        assert_eq!(settled(&state, tool, id).state, SignInState::Cancelled);
+    }
+}
+
+#[test]
+fn quitting_does_not_wait_for_a_program_the_system_is_slow_to_start_and_it_is_ended() {
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let dir = signin_dir(&temp);
+    let (entered, starting) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let environment = env::child_env(
+        ProbePlatform::current(),
+        &ParentEnv::new(),
+        stub(),
+        &dir,
+        false,
+    );
+    thread::scope(|scope| {
+        let (state, dir, environment) = (&state, &dir, &environment);
+        let launch = scope.spawn(move || {
+            let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN);
+            state
+                .sign_ins
+                .launch(
+                    &ticket,
+                    &state.probes,
+                    |extras| {
+                        entered.send(()).unwrap();
+                        released.recv().unwrap();
+                        ToolRun::spawn_bound(
+                            rendered(&["sleep"], None),
+                            dir,
+                            environment,
+                            HANG_GUARD * 10,
+                            None,
+                            None,
+                            extras,
+                        )
+                    },
+                    never_verified(),
+                )
+                .unwrap()
+        });
+        starting.recv().unwrap();
+        let quit = Instant::now();
+        // One quit reaches the shutdown several times; together they wait once.
+        for _ in 0..3 {
+            state.shutdown();
+        }
+        let waited = quit.elapsed();
+        release.send(()).unwrap();
+        let id = id(&launch.join().unwrap());
+        assert_gone(state, &id);
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
+    });
+}
+
+/// What makes a start worthless while it is still finding its program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Meanwhile {
+    ConsentWithdrawn,
+    PluginCleared,
+    PluginUnloaded,
+    Quit,
+}
+
+#[test]
+fn a_sign_in_never_starts_once_consent_is_withdrawn_the_plugin_is_gone_or_quitting_has_begun() {
+    if current_platform().is_none() {
+        return;
+    }
+    use Meanwhile::*;
+    for meanwhile in [ConsentWithdrawn, PluginCleared, PluginUnloaded, Quit] {
+        for in_terminal in [false, true] {
+            let temp = TempDir::new();
+            let state = ExternalToolsState::for_tests();
+            super::tests::cached_stub(&state, ToolId::Claude);
+            let parent = test_support::fake_parent(&temp.0);
+            // The start stops here, after its status check and before it launches anything.
+            let held = state.mutation.lock().unwrap();
+            let result = thread::scope(|scope| {
+                let start = scope.spawn(|| {
+                    sign_in_start_impl(
+                        &temp.0,
+                        &state,
+                        ToolId::Claude,
+                        PLUGIN,
+                        (in_terminal, SignInAccount::Subscription),
+                        &parent,
+                        never_verified(),
+                        |_| panic!("a terminal opened"),
+                    )
+                });
+                let guard = Instant::now() + HANG_GUARD;
+                while !state.sign_ins.is_starting() {
+                    assert!(Instant::now() < guard, "the sign-in never began");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                match meanwhile {
+                    ConsentWithdrawn => {
+                        let install = state.install_identity(PLUGIN).unwrap();
+                        consent_set_impl(&temp.0, &state, ToolId::Claude, PLUGIN, &install, false)
+                            .unwrap();
+                    }
+                    PluginCleared => {
+                        state
+                            .sign_ins
+                            .cancel_plugin(PLUGIN, None, KillReason::PluginUnregistered)
+                    }
+                    PluginUnloaded => {
+                        let reply = state.sign_ins.withdraw(ToolId::Claude, PLUGIN);
+                        assert_eq!(reply.state, SignInState::Cancelled);
+                    }
+                    Quit => state.shutdown(),
+                }
+                drop(held);
+                start.join().expect("nothing is launched")
+            });
+            let expected = if meanwhile == Quit {
+                sign_in::SHUTTING_DOWN
+            } else {
+                sign_in::WITHDRAWN
+            };
+            assert_eq!(result.unwrap_err(), expected, "{meanwhile:?}");
+        }
+    }
+}
+
+#[test]
+fn a_withdrawal_stops_only_what_it_names_and_the_plugin_may_sign_in_again_later() {
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let dir = signin_dir(&temp);
+    let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN);
+    state
+        .sign_ins
+        .cancel_plugin(PLUGIN, Some(ToolId::Codex), KillReason::Cancelled);
+    state
+        .sign_ins
+        .cancel_plugin("org.other", None, KillReason::Cancelled);
+    drop(state.sign_ins.begin(&ticket).unwrap());
+    let running = id_of(start(
+        &state,
+        &dir,
+        (ToolId::Claude, PLUGIN),
+        &["sleep"],
+        HANG_GUARD * 10,
+        never_verified(),
+    ));
+    state.sign_ins.withdraw(ToolId::Claude, PLUGIN);
+    // The one asked for before the withdrawal may not start; one asked for afterwards may.
+    assert_eq!(
+        state.sign_ins.begin(&ticket).unwrap_err(),
+        sign_in::WITHDRAWN
+    );
+    assert_gone(&state, &running);
+    let again = id_of(start(
+        &state,
+        &dir,
+        (ToolId::Claude, PLUGIN),
+        &["sleep"],
+        HANG_GUARD * 10,
+        never_verified(),
+    ));
+    assert!(state.sign_ins.run_of(&again).status().is_running());
+    state.shutdown();
+}
+
+#[test]
+fn a_status_check_that_began_before_a_sign_in_ended_never_hides_its_result() {
+    let signed = |signed_in: bool| {
+        Ok(probe::ProbeResult {
+            path: stub().to_owned(),
+            version: "2.1.355".into(),
+            auth: catalog::AuthStatus {
+                signed_in,
+                auth_method: None,
+                detail: None,
+            },
+            probed_at: "2026-12-24T00:00:00Z".into(),
+        })
+    };
+    let temp = TempDir::new();
+    let state = Arc::new(ExternalToolsState::for_tests());
+    let dir = signin_dir(&temp);
+    // The old check reads the signed-out credentials, then a whole sign-in passes before it answers.
+    let old = state
+        .probes
+        .get_or_probe(ToolId::Claude, true, || {
+            let probes = state.probes.clone();
+            let id = id_of(start(
+                &state,
+                &dir,
+                (ToolId::Claude, PLUGIN),
+                &["exit-at-once"],
+                HANG_GUARD,
+                Box::new(move || {
+                    probes
+                        .get_or_probe(ToolId::Claude, true, || signed(true))
+                        .map(|result| result.auth.signed_in)
+                }),
+            ));
+            assert_eq!(
+                settled(&state, ToolId::Claude, &id).state,
+                SignInState::Done
+            );
+            signed(false)
+        })
+        .unwrap();
+    assert!(old.auth.signed_in);
+    let cached = state
+        .probes
+        .get_or_probe(ToolId::Claude, false, || panic!("the check after it"))
+        .unwrap();
+    assert!(cached.auth.signed_in);
+    // The start alone, and an end without a check of its own, make earlier checks old too.
+    let mut running = String::new();
+    state
+        .probes
+        .get_or_probe(ToolId::Codex, true, || {
+            running = id_of(start(
+                &state,
+                &dir,
+                (ToolId::Codex, PLUGIN),
+                &["sleep"],
+                HANG_GUARD * 10,
+                never_verified(),
+            ));
+            signed(false)
+        })
+        .unwrap();
+    let mut asked = false;
+    state
+        .probes
+        .get_or_probe(ToolId::Codex, false, || {
+            asked = true;
+            state
+                .sign_ins
+                .cancel(ToolId::Codex, PLUGIN, &running)
+                .unwrap();
+            assert_eq!(
+                settled(&state, ToolId::Codex, &running).state,
+                SignInState::Cancelled
+            );
+            signed(false)
+        })
+        .unwrap();
+    assert!(asked, "a check from before the start was cached");
+    asked = false;
+    state
+        .probes
+        .get_or_probe(ToolId::Codex, false, || {
+            asked = true;
+            signed(true)
+        })
+        .unwrap();
+    assert!(asked, "a check from before the end was cached");
 }

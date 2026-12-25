@@ -224,7 +224,7 @@ pub struct ExternalToolsInner {
 #[derive(Default)]
 pub struct ExternalToolsState {
     pub inner: Mutex<ExternalToolsInner>,
-    pub probes: probe::ProbeCache,
+    pub probes: Arc<probe::ProbeCache>,
     /// Tests opt into specific temporary candidates; default discovery can never see host installs.
     #[cfg(test)]
     test_candidates: Mutex<Vec<PathBuf>>,
@@ -385,6 +385,8 @@ impl ExternalToolsState {
     }
     pub fn shutdown(&self) {
         self.cancel_install.store(true, Ordering::SeqCst);
+        // First and at once: they have nothing to save, and the quit waits only briefly for them.
+        let sign_ins = self.sign_ins.quit();
         let (runs, dirs) = {
             let mut state = self.inner.lock().unwrap();
             state.shutting_down = true;
@@ -400,8 +402,8 @@ impl ExternalToolsState {
         for run in &runs {
             run.cancel(KillReason::AppExit);
         }
-        self.sign_ins.shutdown();
         self.codex_processes.shutdown();
+        sign_ins.wait();
         for run in &runs {
             run.wait_finished(run::supervision_limit(Duration::from_secs(5)));
         }
@@ -860,10 +862,11 @@ pub async fn external_tool_sign_in<R: Runtime>(
             SignInRequest::Cancel {
                 plugin_id,
                 sign_in_id,
-            } => state
-                .sign_ins
-                .cancel(tool, &plugin_id, &sign_in_id)
-                .map(SignInReply::State),
+            } => match sign_in_id {
+                Some(id) => state.sign_ins.cancel(tool, &plugin_id, &id),
+                None => Ok(state.sign_ins.withdraw(tool, &plugin_id)),
+            }
+            .map(SignInReply::State),
         }
     })
     .await
@@ -886,6 +889,8 @@ fn sign_in_start_impl(
     if !valid_plugin_id(plugin_id) {
         return Err("Invalid plugin id.".into());
     }
+    // Before anything slow: a withdrawal from here on stops this start.
+    let ticket = state.sign_ins.ticket(tool, plugin_id);
     let mut spec = tool.spec();
     spec.login_args = spec.sign_in_args(account)?;
     let status = status_impl(base, state, tool, false, None, parent)?;
@@ -893,7 +898,7 @@ fn sign_in_start_impl(
     if state.installing.load(Ordering::SeqCst) {
         return Err("External tool is not installed or is busy.".into());
     }
-    let _starting = state.sign_ins.begin(tool)?;
+    let _starting = state.sign_ins.begin(&ticket)?;
     let _mutation = state.mutation.lock().unwrap();
     if !matches!(status.state, ToolState::Installed)
         || !status.path.as_ref().is_some_and(|p| p.is_file())
@@ -905,14 +910,13 @@ fn sign_in_start_impl(
     let managed = matches!(status.source, Some(ToolSource::Managed));
     let dir = base.join("signin");
     let platform = probe::ProbePlatform::current();
-    // Before the start, so a sign-in that ends at once keeps the fresh status its check cached.
-    state.probes.invalidate(tool);
     if terminal {
-        terminal::launch_sign_in(platform, &spec, &dir, parent, managed, open_terminal)
+        state.sign_ins.launch_terminal(&ticket, &state.probes, || {
+            terminal::launch_sign_in(platform, &spec, &dir, parent, managed, open_terminal)
+        })
     } else {
         private_dir(&dir).map_err(|_| sign_in::COULD_NOT_START.to_owned())?;
-        // The user's real home and login, never the isolated Codex home a run uses.
-        let environment = env::child_env(platform, parent, &spec.program, &dir, managed);
+        let environment = env::sign_in_env(platform, parent, &spec.program, &dir, managed);
         let rendered = RenderedRun {
             program: spec.program.clone(),
             args: spec.login_args.iter().map(|s| (*s).to_owned()).collect(),
@@ -920,8 +924,8 @@ fn sign_in_start_impl(
             stdin: None,
         };
         state.sign_ins.launch(
-            tool,
-            plugin_id,
+            &ticket,
+            &state.probes,
             |extras| {
                 ToolRun::spawn_bound(
                     rendered,

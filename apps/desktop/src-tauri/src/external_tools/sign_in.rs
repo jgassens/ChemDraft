@@ -3,20 +3,25 @@
 //! stops it, and never sees a credential, code or sign-in address.
 use super::{
     catalog::{SignInAccount, ToolId},
+    probe::ProbeCache,
     run::{self, KillReason, OutputSink, RunExtras, RunStatus, ToolRun},
     terminal::{SignInLaunch, SignInMethod},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, TryLockError,
     },
     thread,
     time::{Duration, Instant},
 };
 
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long quitting waits for sign-ins, all of them together. They are killed outright, so this
+/// is only the time the system needs.
+const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,9 +68,11 @@ pub enum SignInRequest {
         plugin_id: String,
         sign_in_id: String,
     },
+    /// Without an id: every sign-in the plugin has for the program, one still starting included.
     Cancel {
         plugin_id: String,
-        sign_in_id: String,
+        #[serde(default)]
+        sign_in_id: Option<String>,
     },
 }
 #[derive(Debug, Clone, Serialize)]
@@ -81,12 +88,14 @@ pub const PORT_IN_USE: &str =
 pub const ENDED_SIGNED_OUT: &str = "The sign-in ended without signing in.";
 pub const TIMED_OUT: &str = "The sign-in was stopped after 10 minutes.";
 pub const NOT_CONFIRMED: &str =
-    "The sign-in ended, but ChemDraft could not confirm it. Check the status again.";
+    "The sign-in ended, but ChemDraft could not confirm it. Choose \"Check again\".";
 pub const REPLACED: &str = "A newer sign-in replaced this one.";
 pub const NOT_STOPPED: &str = "The earlier sign-in did not stop. Try again.";
 pub const UNKNOWN: &str = "Unknown sign-in.";
 pub const NOT_OWNER: &str = "This sign-in belongs to another plugin.";
-const SHUTTING_DOWN: &str = "External tools are shutting down.";
+pub const WITHDRAWN: &str =
+    "The sign-in was not started: its plugin was closed or lost its permission.";
+pub const SHUTTING_DOWN: &str = "External tools are shutting down.";
 
 /// Decides "done" once the program has ended well: a fresh status check, which also refreshes the
 /// cached status. `Ok(true)` means signed in.
@@ -137,21 +146,58 @@ struct Entry {
 #[derive(Default)]
 struct Table {
     entries: Vec<Entry>,
-    shutting_down: bool,
+    /// How often a plugin lost its sign-ins for a program: unloaded, cleared or refused the tool.
+    withdrawals: HashMap<(String, ToolId), u64>,
 }
 
-/// At most one live sign-in per program. Nothing here is held while a status check or a run starts.
+/// Taken when a sign-in is asked for and shown again when its program is started. In between, a
+/// withdrawal makes it worthless.
+pub(super) struct Ticket {
+    pub(super) tool: ToolId,
+    plugin_id: String,
+    withdrawals: u64,
+}
+
+/// At most one live sign-in per program. A sign-in is admitted, started and entered in the table
+/// under one hold of `table`, so a withdrawal or a quit either stops it from starting or finds it
+/// to end. Nothing here is held while a status check runs.
 #[derive(Default)]
 pub struct SignIns {
     table: Mutex<Table>,
     starting: Mutex<()>,
     closing: Arc<AtomicBool>,
+    /// Set by the first of the several shutdown calls one quit makes, which share it.
+    quit_deadline: Mutex<Option<Instant>>,
 }
 impl SignIns {
+    pub(super) fn ticket(&self, tool: ToolId, plugin_id: &str) -> Ticket {
+        let table = self.table.lock().unwrap();
+        Ticket {
+            tool,
+            plugin_id: plugin_id.to_owned(),
+            withdrawals: withdrawals(&table, tool, plugin_id),
+        }
+    }
+
+    /// The table, held, if the ticket is still good and ChemDraft is not quitting.
+    fn admit(&self, ticket: &Ticket) -> Result<MutexGuard<'_, Table>, String> {
+        let table = self.table.lock().unwrap();
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(SHUTTING_DOWN.into());
+        }
+        if withdrawals(&table, ticket.tool, &ticket.plugin_id) != ticket.withdrawals {
+            return Err(WITHDRAWN.into());
+        }
+        Ok(table)
+    }
+
     /// Ends `tool`'s live sign-in and waits until its process is gone (Codex listens on a fixed
     /// local port), then holds other starts until the guard drops.
-    pub(super) fn begin(&self, tool: ToolId) -> Result<MutexGuard<'_, ()>, String> {
+    pub(super) fn begin(&self, ticket: &Ticket) -> Result<MutexGuard<'_, ()>, String> {
         let guard = self.starting.lock().unwrap();
+        // A sign-in that may not start does not end the one before it either.
+        drop(self.admit(ticket)?);
+        let tool = ticket.tool;
         if !self.stop(|e| e.tool == tool, KillReason::Cancelled, true) {
             return Err(NOT_STOPPED.into());
         }
@@ -159,17 +205,16 @@ impl SignIns {
     }
 
     /// Starts a sign-in after [`Self::begin`]. `spawn` starts the program with the extras given,
-    /// which keep its output out of every buffer and log.
+    /// which keep its output out of every buffer and log. Its start and its end both make every
+    /// earlier status check in `probes` old.
     pub(super) fn launch(
         &self,
-        tool: ToolId,
-        plugin_id: &str,
+        ticket: &Ticket,
+        probes: &Arc<ProbeCache>,
         spawn: impl FnOnce(RunExtras) -> Result<Arc<ToolRun>, String>,
         verify: Verify,
     ) -> Result<SignInLaunch, String> {
-        if self.closing.load(Ordering::SeqCst) {
-            return Err(SHUTTING_DOWN.into());
-        }
+        let tool = ticket.tool;
         let port_in_use = Arc::new(AtomicBool::new(false));
         let sink: OutputSink = {
             let port_in_use = port_in_use.clone();
@@ -179,36 +224,37 @@ impl SignIns {
                 }
             })
         };
-        let run = spawn(RunExtras {
+        let extras = RunExtras {
             output_sink: Some(sink),
-            release_descendants: true,
+            sign_in: true,
             ..RunExtras::default()
-        })
-        .map_err(|_| COULD_NOT_START.to_owned())?;
+        };
         let id = super::nonce();
         let outcome = Arc::new(Outcome::default());
         let replaced = Arc::new(AtomicBool::new(false));
-        {
-            let mut table = self.table.lock().unwrap();
-            if table.shutting_down {
-                drop(table);
-                run.cancel(KillReason::AppExit);
-                run.wait_finished(run::supervision_limit(Duration::from_secs(5)));
-                return Err(SHUTTING_DOWN.into());
-            }
-            prune(&mut table.entries);
-            table.entries.push(Entry {
-                id: id.clone(),
-                tool,
-                plugin_id: plugin_id.to_owned(),
-                run: run.clone(),
-                outcome: outcome.clone(),
-                replaced: replaced.clone(),
-            });
+        let mut table = self.admit(ticket)?;
+        let run = spawn(extras).map_err(|_| COULD_NOT_START.to_owned())?;
+        prune(&mut table.entries);
+        table.entries.push(Entry {
+            id: id.clone(),
+            tool,
+            plugin_id: ticket.plugin_id.clone(),
+            run: run.clone(),
+            outcome: outcome.clone(),
+            replaced: replaced.clone(),
+        });
+        // Quitting began while the system was starting the program, and did not wait for that.
+        if self.closing.load(Ordering::SeqCst) {
+            run.kill_now(KillReason::AppExit);
         }
+        drop(table);
+        probes.invalidate(tool);
         let closing = self.closing.clone();
+        let probes = probes.clone();
         thread::spawn(move || {
             while !run.wait_finished(Duration::from_secs(60)) {}
+            // Before `verify`, whose own check is then the first that counts.
+            probes.invalidate(tool);
             outcome.set(settle(
                 run.status(),
                 &replaced,
@@ -223,6 +269,21 @@ impl SignIns {
             sign_in_id: Some(id),
             detail: None,
         })
+    }
+
+    /// Opens the terminal fallback after [`Self::begin`], under the same conditions as
+    /// [`Self::launch`]. The window is the user's from then on.
+    pub(super) fn launch_terminal(
+        &self,
+        ticket: &Ticket,
+        probes: &ProbeCache,
+        open: impl FnOnce() -> Result<SignInLaunch, String>,
+    ) -> Result<SignInLaunch, String> {
+        let table = self.admit(ticket)?;
+        let launch = open()?;
+        drop(table);
+        probes.invalidate(ticket.tool);
+        Ok(launch)
     }
 
     /// Answers at once; never waits for the program.
@@ -241,9 +302,19 @@ impl SignIns {
         Ok(outcome.current())
     }
 
-    /// For a plugin unloaded, cleared or refused the tool; does not wait.
+    /// For a plugin unloaded, cleared or refused the tool: ends its sign-ins, and one still
+    /// starting never starts. Does not wait.
     pub(super) fn cancel_plugin(&self, plugin_id: &str, tool: Option<ToolId>, reason: KillReason) {
-        for e in &self.table.lock().unwrap().entries {
+        let mut table = self.table.lock().unwrap();
+        for refused in [ToolId::Claude, ToolId::Codex] {
+            if tool.is_none_or(|tool| tool == refused) {
+                *table
+                    .withdrawals
+                    .entry((plugin_id.to_owned(), refused))
+                    .or_default() += 1;
+            }
+        }
+        for e in &table.entries {
             if e.plugin_id == plugin_id && tool.is_none_or(|tool| e.tool == tool) {
                 e.run.cancel(reason);
             }
@@ -259,10 +330,41 @@ impl SignIns {
         }
     }
 
-    pub(super) fn shutdown(&self) {
+    /// The plugin is going away: [`Self::cancel_plugin`] as an answer to its cancel request.
+    pub(super) fn withdraw(&self, tool: ToolId, plugin_id: &str) -> SignInPoll {
+        self.cancel_plugin(plugin_id, Some(tool), KillReason::PluginUnregistered);
+        SignInPoll::new(SignInState::Cancelled, None)
+    }
+
+    /// Quitting: refuses every new sign-in and kills all live ones at once; they have nothing to
+    /// save. [`Quitting::wait`] then waits for them.
+    pub(super) fn quit(&self) -> Quitting {
         self.closing.store(true, Ordering::SeqCst);
-        self.table.lock().unwrap().shutting_down = true;
-        self.stop(|_| true, KillReason::AppExit, false);
+        let deadline = *self
+            .quit_deadline
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| Instant::now() + QUIT_WAIT);
+        // The table is held while the system starts a program, which can take long. Past the
+        // deadline that start is on its own: `launch` kills what it started.
+        let table = loop {
+            match self.table.try_lock() {
+                Ok(table) => break Some(table),
+                Err(TryLockError::Poisoned(error)) => break Some(error.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => break None,
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        let live: Vec<_> = table
+            .iter()
+            .flat_map(|table| &table.entries)
+            .filter(|e| e.run.status().is_running())
+            .map(|e| e.run.clone())
+            .collect();
+        for run in &live {
+            run.kill_now(KillReason::AppExit);
+        }
+        Quitting { live, deadline }
     }
 
     fn owned(
@@ -306,6 +408,12 @@ impl SignIns {
             .all(|run| run.wait_finished(run::supervision_limit(Duration::from_secs(5))))
     }
 
+    /// Whether a start is between [`Self::begin`] and its end.
+    #[cfg(test)]
+    pub(super) fn is_starting(&self) -> bool {
+        self.starting.try_lock().is_err()
+    }
+
     #[cfg(test)]
     pub(super) fn run_of(&self, id: &str) -> Arc<ToolRun> {
         let table = self.table.lock().unwrap();
@@ -317,6 +425,28 @@ impl SignIns {
             .run
             .clone()
     }
+}
+
+/// The sign-ins a quit ended.
+pub(super) struct Quitting {
+    live: Vec<Arc<ToolRun>>,
+    deadline: Instant,
+}
+impl Quitting {
+    /// Waits for all of them together, until `QUIT_WAIT` after the quit began.
+    pub(super) fn wait(self) {
+        for run in self.live {
+            run.wait_finished(self.deadline.saturating_duration_since(Instant::now()));
+        }
+    }
+}
+
+fn withdrawals(table: &Table, tool: ToolId, plugin_id: &str) -> u64 {
+    table
+        .withdrawals
+        .get(&(plugin_id.to_owned(), tool))
+        .copied()
+        .unwrap_or_default()
 }
 
 /// Keeps finished sign-ins for ten minutes, and at most sixteen in all.

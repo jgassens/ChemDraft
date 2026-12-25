@@ -159,6 +159,37 @@ describe("chips", () => {
     expect(document.activeElement).toBe(textarea());
   });
 
+  describe("removed with the pointer", () => {
+    // What a web view does with focus on a press nobody prevents: focus the button, or leave it on nothing.
+    const press = (name: string, webView: "focuses" | "blurs" | "leaves") => act(async () => {
+      const button = query<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!;
+      const focusMoves = button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      if (focusMoves && webView === "focuses") button.focus();
+      if (focusMoves && webView === "blurs") (document.activeElement as HTMLElement).blur();
+      button.click();
+    });
+    it.each(["focuses", "blurs", "leaves"] as const)("keep focus in the text box while the user types (the web view %s)", async webView => {
+      await add("a.txt", "b.txt", "c.txt");
+      await act(async () => textarea().focus());
+      await type("Draw");
+      const left = vi.fn();
+      textarea().addEventListener("blur", left);
+      for (const name of ["b.txt", "a.txt", "c.txt"]) {
+        await press(name, webView);
+        expect(document.activeElement).toBe(textarea());
+      }
+      expect(chips()).toHaveLength(0);
+      expect(left).not.toHaveBeenCalled();
+      expect(textarea().value).toBe("Draw");
+    });
+    it.each(["focuses", "leaves"] as const)("pass focus on as before when the user was not typing (the web view %s)", async webView => {
+      await add("a.txt", "b.txt");
+      await act(async () => (document.activeElement as HTMLElement).blur());
+      await press("a.txt", webView);
+      expect(document.activeElement!.getAttribute("aria-label")).toBe("Remove b.txt");
+    });
+  });
+
   describe("when a file being read is refused", () => {
     // Each file is read when the test says, and refused or accepted then.
     let settle: Map<string, (ok: boolean) => void>;

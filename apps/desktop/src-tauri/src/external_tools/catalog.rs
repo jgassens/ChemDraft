@@ -102,6 +102,9 @@ pub struct ToolSpec {
     pub binary_windows: &'static str,
     pub version_args: &'static [&'static str],
     pub auth_status_args: &'static [&'static str],
+    /// The same question under the settings a run loads (none), asked when the ordinary answer
+    /// shows no usable login. A version that refuses the flag simply gives no answer.
+    pub run_auth_status_args: Option<&'static [&'static str]>,
     pub login_args: &'static [&'static str],
     pub minimum_version: &'static str,
     /// Resolved native executable, replaced by the probe result before spawning.
@@ -143,6 +146,10 @@ impl ToolId {
             binary_windows: windows,
             version_args: &["--version"],
             auth_status_args: auth,
+            run_auth_status_args: match self {
+                Self::Claude => Some(&["--setting-sources=", "auth", "status"]),
+                Self::Codex => None,
+            },
             login_args: login,
             minimum_version: minimum,
             program: PathBuf::from(if cfg!(windows) {
@@ -179,7 +186,8 @@ impl ToolSpec {
     }
     /// Signed in only with a login a ChemDraft run can use. The status probe already runs with the
     /// run's cleaned environment, so a key or token it still reports came from the user's settings
-    /// file, which runs never load (`--setting-sources ""`); those stay signed out with a `detail`.
+    /// file, which runs never load (`--setting-sources ""`); those stay signed out with a `detail`,
+    /// unless `run_auth_status_args` finds a login behind them.
     pub fn parse_auth(&self, code: Option<i32>, stdout: &str, stderr: &str) -> AuthStatus {
         match self.tool {
             ToolId::Claude => {
@@ -230,8 +238,8 @@ impl ToolSpec {
         }
     }
 }
-const CLAUDE_KEY_UNUSABLE: &str = "Claude Code is using an API key from your settings or environment, which ChemDraft does not pass to it. Sign in from Setup; to use an API key, choose the API key sign-in so Claude Code keeps the key itself.";
-const CLAUDE_HELPER_UNUSABLE: &str = "Claude Code gets its API key from an apiKeyHelper in your settings, which ChemDraft does not load. Sign in from Setup; to use an API key, choose the API key sign-in so Claude Code keeps the key itself.";
+const CLAUDE_KEY_UNUSABLE: &str = "Claude Code is using an API key from your settings or environment, which ChemDraft does not pass to it. Sign in from Setup; to use an API key, choose \"Use an API account instead\" so Claude Code keeps the key itself.";
+const CLAUDE_HELPER_UNUSABLE: &str = "Claude Code gets its API key from an apiKeyHelper in your settings, which ChemDraft does not load. Sign in from Setup; to use an API key, choose \"Use an API account instead\" so Claude Code keeps the key itself.";
 const CLAUDE_TOKEN_UNUSABLE: &str = "Claude Code is using a token from CLAUDE_CODE_OAUTH_TOKEN, which ChemDraft does not pass to it. Sign in from Setup so Claude Code keeps the login itself.";
 const CLAUDE_PROVIDER_UNUSABLE: &str = "Claude Code is set up for a cloud provider in your settings or environment, which ChemDraft does not load. Sign in from Setup with a Claude account or an Anthropic Console API key.";
 pub const CODEX_API_KEY_REFUSED: &str = "ChemDraft cannot give Codex an API key. To use one, run \"codex login --with-api-key\" yourself in a terminal; ChemDraft will see the sign-in.";

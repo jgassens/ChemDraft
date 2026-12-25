@@ -904,10 +904,16 @@ Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting si
   does not report its local port in use. Leave one waiting 10 minutes: it ends as timed out.
 - The Terminal fallback (Setup's code option, `terminal: true`): Terminal opens on macOS and a titled
   console on Windows, running the program's own login; paste the code there. ChemDraft never asks for it.
-- Claude Code with an API key: the API key sign-in opens the Anthropic Console in the browser, and Setup
-  then reports signed in with `api_key`. With only `ANTHROPIC_API_KEY` in the shell or an `apiKeyHelper`
-  in `~/.claude/settings.json`, Setup stays signed out and says what to do. Codex's API key option says
-  to run `codex login --with-api-key` in a terminal; after doing so, Setup reports signed in.
+- Claude Code with an API key: "Use an API account instead" opens the Anthropic Console in the browser, and
+  Setup then reports signed in with `api_key`. With only an `apiKeyHelper` in `~/.claude/settings.json`,
+  Setup stays signed out and says what to do; with a stored login as well, it reports signed in. With only
+  `ANTHROPIC_API_KEY` in the environment, which ChemDraft does not pass on, Setup simply shows "not signed
+  in". Codex's API key option says to run `codex login --with-api-key` in a terminal; after doing so,
+  "Check again" reports signed in.
+- A crash of ChemDraft during a sign-in, on macOS: start a Codex sign-in, end ChemDraft with
+  `kill -9`, and note that its `codex login` is left behind. Start ChemDraft and a new Codex sign-in: it
+  either finishes, or says that its local port is in use and never waits without a word. End the process
+  left behind (or finish its browser page), try again, and the sign-in finishes.
 - An older Assistant (plugin API 0.1.26): Sign in opens the browser with no Terminal, and its status
   flips to signed in once the browser page is finished.
 - Nowhere (Setup, plugin panels, the log, `~/Library/Logs` or `%LOCALAPPDATA%` logs) shows a sign-in
