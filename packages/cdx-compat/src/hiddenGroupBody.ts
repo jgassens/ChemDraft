@@ -7,8 +7,8 @@ import { sha256Hex, utf8Bytes } from "./sha256";
 
 /**
  * Where the hidden atoms of a closed group are written. The page shows the group as one atom. Another program drops that atom, takes
- * the hidden atoms where the file puts them and joins the k-th bond of BondOrdering to the k-th connection point, so their places
- * decide each hand (R/S or E/Z) it reads inside the label and beside it.
+ * the hidden atoms where the file puts them and joins the k-th bond of BondOrdering to the k-th connection point of ConnectionOrder,
+ * so their places decide each hand (R/S or E/Z) it reads inside the label and beside it.
  * - An unchanged or only moved drawing: they keep their places around the label.
  * - A changed flat drawing: they are placed anew as one small stiff piece, each connecting atom on the line of its drawn bond. A hand
  *   stated at a connecting atom is kept only by giving them the turn, flip or even scale that everything around the group had.
@@ -40,7 +40,7 @@ interface Place extends Point {
   z?: number;
   /** The bond that leads to it, and its element. */
   look: string;
-  /** The connection point its bond meets, counted in file order. */
+  /** The connection point its bond meets, counted as ConnectionOrder counts them. */
   end?: number;
 }
 
@@ -117,8 +117,8 @@ export function drawingOf(atoms: readonly MoleculeAtom[], bonds: readonly Molecu
 /** The neighbor at each connection point of `source`, by the names a BondOrdering gives the bonds; undefined where a bond isn't told. */
 export function neighborsAtEnds(source: CdxElement, neighbors: readonly Neighbor[], order: readonly (string | undefined)[] | undefined,
   nameOf: (bond: MoleculeBond) => string | undefined): ClosedGroup["ends"] {
-  const points = readBody(source).points.length;
-  const named = order?.includes(undefined) ? undefined : order?.slice(0, points).map(name => neighbors.find(({ bond }) => nameOf(bond) === name));
+  const { points: { length: points }, isOrderTold } = readBody(source);
+  const named = !isOrderTold || order?.includes(undefined) ? undefined : order?.slice(0, points).map(name => neighbors.find(({ bond }) => nameOf(bond) === name));
   const ends = named ?? (points === 1 && neighbors.length === 1 ? neighbors : []);
   return neighbors.every(neighbor => ends.filter(end => end === neighbor).length === 1) ? [...ends] : undefined;
 }
@@ -137,7 +137,31 @@ const inside = (node: CdxElement): CdxElement[] => node.kids.flatMap(kid => [kid
 const isPoint = (node: CdxElement) => isCdxmlConnectionPoint(node.attrs);
 type Body = ReturnType<typeof readBody>;
 
-/** What a group hides, in file order. `flat` has the names that `flatParts` gives, which begin with `name`. */
+/**
+ * The connection points of one nested fragment, in the order of its ConnectionOrder, or in file order where it has none. The order isn't
+ * told where the list doesn't name each of several points exactly once.
+ */
+function pointsOf({ attrs, kids }: CdxElement) {
+  const points = kids.filter(kid => kid.name === "n" && isPoint(kid));
+  const ids = attrs.ConnectionOrder?.split(/\s+/).filter(Boolean) ?? [];
+  const listed = ids.flatMap(id => points.find(point => point.attrs.id === id) ?? []);
+  const isListed = ids.length === points.length && points.every(point => listed.includes(point));
+  return { points: isListed ? listed : points, isOrderTold: isListed || !ids.length || points.length < 2 };
+}
+
+/** RDKit ignores ConnectionOrder and pairs BondOrdering with the points as they are written, so they are written in its order. */
+function writeInOrder(fragment: CdxElement): void {
+  const { points } = pointsOf(fragment);
+  let next = 0;
+  fragment.kids = fragment.kids.map(kid => kid.name === "n" && isPoint(kid) ? points[next++]! : kid);
+}
+
+const isGroupNode = (node: CdxElement) => node.kids.some(kid => kid.name === "fragment");
+
+/**
+ * What a group hides, in file order, but the connection points as `pointsOf` orders them. `flat` has the names that `flatParts` gives,
+ * which begin with `name`.
+ */
 function readBody(group: CdxElement, name = "", flat?: ReadonlySet<string>) {
   const all = inside(group);
   const nodes = all.filter(node => node.name === "n");
@@ -145,16 +169,22 @@ function readBody(group: CdxElement, name = "", flat?: ReadonlySet<string>) {
   const bondsAt = new Map<string | undefined, CdxElement[]>(nodes.map(node => [node.attrs.id, []]));
   for (const bond of bonds) for (const id of [bond.attrs.B, bond.attrs.E]) bondsAt.get(id)?.push(bond);
   // Without the connection points and the groups inside the group.
-  const real = nodes.filter(node => !isPoint(node) && !node.kids.some(kid => kid.name === "fragment"));
+  const real = nodes.filter(node => !isPoint(node) && !isGroupNode(node));
   const atoms = new Map<string | undefined, CdxElement>(real.map(node => [node.attrs.id, node]));
-  const points = group.kids.filter(kid => kid.name === "fragment").flatMap(({ kids }) => kids.filter(kid => kid.name === "n" && isPoint(kid)));
+  const fragments = group.kids.filter(kid => kid.name === "fragment").map(pointsOf);
+  const points = fragments.flatMap(fragment => fragment.points);
   // The hidden atom at each connection point; undefined where it can't be told, as at a group inside.
   const connecting = points.map(point => {
     const bond = bondsAt.get(point.attrs.id)?.[0];
     const atom = atoms.get(bond?.attrs.B) ?? atoms.get(bond?.attrs.E);
     return atom && isPlace(pointOf(atom)) ? atom : undefined;
   });
-  return { nodes, bonds, bondsAt, atoms, points, connecting, flat: new Set([...atoms.keys()].filter((_, index) => flat?.has(`${name} ${index}`))) };
+  return {
+    nodes, bonds, bondsAt, atoms, points, connecting, isOrderTold: fragments.every(fragment => fragment.isOrderTold),
+    groups: new Set(nodes.filter(isGroupNode).map(node => node.attrs.id)),
+    flat: new Set([...atoms.keys()].filter((_, index) => flat?.has(`${name} ${index}`))),
+    flatBonds: new Set(bonds.filter((_, index) => flat?.has(`bond ${name} b${index}`)))
+  };
 }
 
 const numbersOf = (text: string | undefined) => (text ?? "").trim().split(/\s+/).map(Number);
@@ -217,9 +247,9 @@ function flatParts(groups: readonly ClosedGroup[], drawing: Drawing): Set<string
     const body = readBody(source);
     const nameOf = (id: string | undefined) => `${atom.id} ${[...body.atoms.keys()].indexOf(id)}`;
     for (const [id, { attrs }] of body.atoms) atoms.push({ ...atom, id: nameOf(id), element: elementFromCdxmlAtom(attrs.Element) ?? "" });
-    for (const { attrs } of body.bonds) {
+    for (const [index, { attrs }] of body.bonds.entries()) {
       const order = attrs.Order === "2" || attrs.Order === "1.5" ? "double" : "single";
-      bonds.push({ id: `${atom.id} ${bonds.length}`, fromAtomId: nameOf(attrs.B), toAtomId: nameOf(attrs.E), order });
+      bonds.push({ id: `${atom.id} b${index}`, fromAtomId: nameOf(attrs.B), toAtomId: nameOf(attrs.E), order });
     }
     // A ring through two ends has the same size whichever bond meets which.
     const met = ends ?? (body.points.length < 3 ? drawing.neighbors(atom) : []);
@@ -276,16 +306,24 @@ const hasWedge = (body: Body, node: CdxElement) => (body.bondsAt.get(node.attrs.
 const statesHand = (body: Body, node: CdxElement) => hasLetter(node) || hasWedge(body, node);
 const isCOrN = (element: string | undefined) => element === "C" || element === "N";
 
-/** A hidden double bond that can have E/Z. A C=O can't, because its O has no other bond. */
+/**
+ * A hidden double bond that can have E/Z: each end has one or two other bonds, so a C=O can't. Nor can it where those of an atom that
+ * is no C or N are all double, as in N=S=O; a bond to a connection point never counts as double, as the bond on the page may have
+ * been made single since the file was opened. A group inside may at any count: its label's bonds say nothing about the atom in it.
+ */
 function mayHaveEZ(body: Body, bond: CdxElement): boolean {
-  const ends = [bond.attrs.B, bond.attrs.E];
-  if (bond.attrs.Order !== "2" || displayOf(bond) === "Wavy" || ends.every(id => body.flat.has(id))) return false;
-  return ends.every(id => (body.bondsAt.get(id) ?? []).length > 1 && isCOrN(elementFromCdxmlAtom(body.atoms.get(id)?.attrs.Element)));
+  if (bond.attrs.Order !== "2" || displayOf(bond) === "Wavy" || body.flatBonds.has(bond)) return false;
+  return [bond.attrs.B, bond.attrs.E].every(id => {
+    if (body.groups.has(id)) return true;
+    const others = body.bondsAt.get(id)?.filter(other => other !== bond) ?? [];
+    return (others.length === 1 || others.length === 2) &&
+      (isCOrN(elementFromCdxmlAtom(body.atoms.get(id)?.attrs.Element)) || others.some(other => other.attrs.Order !== "2" || body.nodes.some(node => isPoint(node) && [other.attrs.B, other.attrs.E].includes(node.attrs.id))));
+  });
 }
 
 /** Whether only words, not places, state the E/Z of a hidden double bond. */
 const hasOnlyWords = (body: Body, bond: CdxElement) => bond.attrs.Order === "2" && !mayHaveEZ(body, bond) &&
-  ![bond.attrs.B, bond.attrs.E].every(id => body.flat.has(id)) && [bond.attrs.BS ?? "", ...tagTexts(bond)].some(text => /^\s*\(?[EZ]\)?\s*$/i.test(text));
+  !body.flatBonds.has(bond) && [bond.attrs.BS ?? "", ...tagTexts(bond)].some(text => /^\s*\(?[EZ]\)?\s*$/i.test(text));
 const doubleBondsAtEnd = (body: Body) =>
   body.connecting.flatMap(atom => atom ? body.bondsAt.get(atom.attrs.id)! : []).filter(bond => mayHaveEZ(body, bond));
 const statesHandAtEnd = (body: Body) =>
@@ -429,6 +467,8 @@ export function placeHiddenBody(copy: CdxElement, group: ClosedGroup, plan: Hidd
   shift: (node: CdxElement, by: Point) => void): boolean {
   const { way, deep, turn = NO_TURN, flat } = plan;
   const body = readBody(copy, group.atom.id, flat);
+  // After `body` is read, whose lists pair with those of the source by index.
+  inside(copy).filter(node => node.name === "fragment").forEach(writeInOrder);
   const isLetterLost = !plan.unchanged && updateLetters(body, group.mirrored, plan.edited);
   // What was done to an older document before it was saved can't be told.
   const unsure = isLetterLost || (!group.opened && statesAnyHand(body));

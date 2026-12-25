@@ -131,3 +131,39 @@ export const longAcrylamide = page(`<n id="3" p="124 115" Isotope="30"/><n id="5
    <b id="30" B="21" E="22" Order="2"/><b id="31" B="21" E="23"/>${point(26, "124 115", "21")}${point(28, "176 115", "23")}</fragment></n>
   <n id="8" p="72 175" Isotope="42"/><n id="9" p="72 205" Isotope="43"/>
   <b id="60" B="3" E="10"/><b id="61" B="10" E="4"/><b id="62" B="3" E="5" Order="2"/><b id="63" B="5" E="6"/><b id="64" B="5" E="7"/><b id="65" B="6" E="8"/><b id="66" B="8" E="9"/>`);
+/** X-[A=Q(Cl)-B]-Y, the double bond at a connecting atom: E/Z by the sides of X and of B. `more` is one more atom on Q. */
+export const doubleAtEnd = (a: number, q: number, more = "") => page(`<n id="3" p="140 160" Element="9" Isotope="30"/><n id="4" p="115 115" Element="35" Isotope="36"/>
+  <n id="10" p="140 130" NodeType="Fragment" BondOrdering="60 61"><t p="136 133.6"><s ${font}>GRP</s></t><fragment id="12" ConnectionOrder="26 28">
+   <n id="21" p="140 130" Element="${a}" Isotope="31"/><n id="23" p="160 130" Element="${q}" Isotope="33"/><n id="24" p="180 150" Isotope="34"/>
+   <n id="25" p="180 110" Element="17" Isotope="35"/><b id="30" B="21" E="23" Order="2"/><b id="31" B="23" E="24"/><b id="32" B="23" E="25"/>${more}
+   ${point(26, "140 160", "21")}${point(28, "115 115", "24")}</fragment></n><b id="60" B="10" E="3"/><b id="61" B="10" E="4"/>`);
+/** X-[A(B)=G]-Y: at the connecting atom A, a double bond to a group inside, which has `others` more bonds. */
+export const doubleToGroup = (others: number) => {
+  const more = ["180 150", "180 110", "185 130"].slice(0, others);
+  const points = ["130 130", ...more].map((at, index) => point(74 + 2 * index, at, "71")).join("");
+  return page(`<n id="3" p="100 160" Element="9" Isotope="30"/><n id="4" p="100 100" Element="17" Isotope="36"/>
+    <n id="10" p="140 130" NodeType="Fragment" BondOrdering="60 61"><t p="136 133.6"><s ${font}>GRP</s></t><fragment id="12" ConnectionOrder="26 28">
+     <n id="21" p="130 130" Isotope="31"/><n id="25" p="120 115" Isotope="35"/><b id="30" B="21" E="23" Order="2"/><b id="31" B="21" E="25"/>
+     <n id="23" p="160 130" NodeType="Nickname"><t p="156 133"><s ${font}>Q</s></t><fragment id="70"><n id="71" p="160 130" Element="15" Isotope="33"/>${points}</fragment></n>
+     ${more.map((at, index) => `<n id="${41 + index}" p="${at}" Element="9" Isotope="${41 + index}"/><b id="${50 + index}" B="23" E="${41 + index}"/>`).join("")}
+     ${point(26, "100 160", "21")}${point(28, "100 100", "25")}</fragment></n><b id="60" B="10" E="3"/><b id="61" B="10" E="4"/>`);
+};
+/** X-[A(=S...)]-Y, both bonds of the label to the connecting atom A. `others` are the element and bond order of each further atom on S. */
+export const toSulfur = (a: number, ...others: [element: number, order: 1 | 2][]) => page(`<n id="3" p="100 160" Element="9" Isotope="30"/>
+  <n id="4" p="100 100" Element="17" Isotope="36"/><n id="10" p="140 130" NodeType="Fragment" BondOrdering="60 61"><t p="136 133.6"><s ${font}>GRP</s></t>
+  <fragment id="12" ConnectionOrder="26 28"><n id="21" p="130 130" Element="${a}" Isotope="31"/><n id="23" p="160 130" Element="16" Isotope="33"/><b id="30" B="21" E="23" Order="2"/>
+   ${others.map(([element, order], index) => `<n id="${41 + index}" p="180 ${150 - 40 * index}" Element="${element}" Isotope="${41 + index}"/><b id="${50 + index}" B="23" E="${41 + index}" Order="${order}"/>`).join("")}
+   ${point(26, "100 160", "21")}${point(28, "100 100", "21")}</fragment></n><b id="60" B="10" E="3"/><b id="61" B="10" E="4"/>`);
+/** X-[C(B=Q-F)-C]-Y, the double bond between two atoms that meet no end. */
+export const doubleDeeper = (b: number, q: number) => page(`<n id="3" p="60 100" Element="9" Isotope="30"/><n id="4" p="220 160" Element="17" Isotope="36"/>
+  <n id="10" p="140 130" NodeType="Fragment" BondOrdering="60 61"><t p="136 133.6"><s ${font}>GRP</s></t><fragment id="12" ConnectionOrder="26 28">
+   <n id="21" p="110 130" Isotope="31"/><n id="22" p="125 150" Element="${b}" Isotope="32"/><n id="23" p="150 150" Element="${q}" Isotope="33"/>
+   <n id="24" p="165 170" Element="9" Isotope="34"/><n id="25" p="160 120" Isotope="35"/>
+   <b id="30" B="22" E="23" Order="2"/><b id="31" B="21" E="22"/><b id="32" B="23" E="24"/><b id="33" B="21" E="25"/>
+   ${point(26, "60 100", "21")}${point(28, "220 160", "25")}</fragment></n><b id="60" B="3" E="10"/><b id="61" B="10" E="4"/>`);
+/** A group with three ends, two at A (31) and one at B (33). ConnectionOrder is the element order of the points (26, 28, 40) rotated. */
+export const rotatedEnds = page(`<n id="3" p="90 100" Element="9" Isotope="30"/><n id="4" p="190 100" Element="17" Isotope="36"/><n id="5" p="140 185" Element="35" Isotope="37"/>
+  <n id="10" p="140 130" NodeType="Fragment" BondOrdering="60 61 62"><t p="136 133.6"><s ${font}>X3</s></t><fragment id="12" ConnectionOrder="28 40 26">
+   <n id="21" p="130 130" Isotope="31"/><n id="23" p="150 140" Element="7" Isotope="33"/><b id="30" B="21" E="23"/>
+   ${point(26, "140 185", "21")}${point(28, "90 100", "21")}${point(40, "190 100", "23")}</fragment></n>
+  <b id="60" B="10" E="3"/><b id="61" B="10" E="4"/><b id="62" B="10" E="5"/>`);
