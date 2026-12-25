@@ -49,7 +49,6 @@ describe("the strip of shift labels", () => {
       expect(layout.omitted).toEqual([]);
       expect(layout.placed).toHaveLength(60);
       expect(stripProblems(layout.placed, peaksOf(labels), geometry(width, 680), layout.height)).toEqual([]);
-      console.log(`sixty at ${width}: rows ${layout.rows}, height ${layout.height.toFixed(0)}`);
     });
 
     it(`labels ten peaks within 0.5 ppm at ${width} px`, () => {
@@ -58,7 +57,6 @@ describe("the strip of shift labels", () => {
       const layout = layoutShiftStrip(labels, geometry(width));
       expect(layout.omitted).toEqual([]);
       expect(stripProblems(layout.placed, peaksOf(labels), geometry(width), layout.height)).toEqual([]);
-      console.log(`ten at ${width}: rows ${layout.rows}, height ${layout.height.toFixed(0)}`);
     });
 
     it(`labels forty peaks within 20 ppm of 13C at ${width} px`, () => {
@@ -68,9 +66,18 @@ describe("the strip of shift labels", () => {
       const layout = layoutShiftStrip(labels, geometry(width, 680));
       expect(layout.omitted).toEqual([]);
       expect(stripProblems(layout.placed, peaksOf(labels), geometry(width, 680), layout.height)).toEqual([]);
-      console.log(`forty at ${width}: rows ${layout.rows}, height ${layout.height.toFixed(0)}`);
     });
   }
+
+  it("counts the height limit from the sixty-first label on", () => {
+    const even = (count: number) => requests(Array.from({ length: count }, (_, index) => 10 + index * 50 / (count - 1)), 262, [0, 70]);
+    const low = geometry(262, 300);
+    expect(layoutShiftStrip(even(60), low).omitted).toEqual([]);
+    expect(layoutShiftStrip(even(60), low).height).toBeGreaterThan(300);
+    const more = layoutShiftStrip(even(61), low);
+    expect(more.omitted.length).toBeGreaterThan(0);
+    expect(more.height).toBeLessThanOrEqual(300);
+  });
 
   it("leaves labels out by the rule when a hundred peaks cannot fit the tallest strip", () => {
     const random = seeded(3);

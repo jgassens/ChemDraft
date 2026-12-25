@@ -81,7 +81,8 @@ const cases: { name: string; spectrum: PluginLinkedFigureSpectrum; both?: boolea
   { name: "not reversed", spectrum: { ...proton, reversed: false } }
 ];
 
-/** Recorded when the export still was a copy of the figure on the screen, at 680 x 240. */
+/** Recorded when the export still was a copy of the figure on the screen, at 680 x 240. The one whose note is wider than
+ * the picture has it on two lines since, and is taller by that line. */
 const expected = JSON.parse(readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "LinkedFigureView.export.expected.json"), "utf8"
 )) as Record<string, string>;
@@ -175,6 +176,38 @@ describe("the copied and exported spectrum", () => {
     const left = 8 - [...svg.querySelectorAll(".lf-peak-label.is-estimated")].length;
     expect(left).toBeGreaterThan(6);
     expect(notes[1].textContent).toBe(`· ${left} estimated peaks not labeled`);
+  });
+
+  it("sets a note wider than the picture on a second line, with every word, and makes the picture taller by it", () => {
+    // 2-butanol's proton spectrum: estimates beside GNN values.
+    const butanol: PluginLinkedFigureSpectrum = {
+      nucleus: "1H", domain: { min: 0, max: 5 }, reversed: true, comparison: { primaryLabel: "GNN", alternativeLabel: "HOSE lookup" },
+      peaks: [0.95, 1.15, 1.32, 1.52, 3.64, 4.2].map((ppm, index) => ({
+        id: `p${index}`, ppm, intensity: 1, label: ppm.toFixed(2), atomIndices: [index], ...(index % 3 === 2 ? { estimated: true as const } : {})
+      }))
+    };
+    const { notes, svg } = exportNotes(butanol);
+    expect(notes.map((note) => note.textContent)).toEqual([
+      "Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", "· GNN = non-estimated primary peaks only"
+    ]);
+    for (const note of notes) expect(Number(note.getAttribute("x")) + estimateAnnotationTextWidth(note.textContent!, 9.5)).toBeLessThanOrEqual(680 - 18);
+    const root = svg.documentElement;
+    expect(root.getAttribute("viewBox")).toBe("0 -11 680 251");
+    expect(root.getAttribute("height")).toBe("251");
+    // White behind all of it.
+    const page = root.querySelector("rect")!;
+    expect(["x", "y", "width", "height"].map((name) => page.getAttribute(name))).toEqual(["0", "-11", "100%", "100%"]);
+    // Both lines are inside the picture and above everything else.
+    expect(notes.map((note) => Number(note.getAttribute("y")))).toEqual([0, 11]);
+    for (const box of svg.querySelectorAll(".lf-label-background")) expect(Number(box.getAttribute("y"))).toBeGreaterThan(11 + 2);
+  });
+
+  it("keeps the line about estimates without a label below a note of two lines", () => {
+    const { notes } = exportNotes({ ...crowded([1.311, 1.512]), comparison: { primaryLabel: "GNN", alternativeLabel: "HOSE lookup" } });
+    expect(notes.map((note) => [note.textContent, Number(note.getAttribute("y"))])).toEqual([
+      ["Height = predicted equivalent nuclei (not experimental integration) · peaks labeled est. are estimates", 0],
+      ["· GNN = non-estimated primary peaks only", 11], ["· estimated, not labeled: 1.31, 1.51 ppm", 22]
+    ]);
   });
 
   it("adds no second line when every estimated peak has its label", () => {

@@ -50,8 +50,12 @@ export const BAR_ONE_LINE_MIN_WIDTH_PX = 340;
 export const NMR_FRAME_GAP_PX = 6;
 export const NMR_FRAME_RADIUS_PX = 8;
 
-/** The tallest strip of shift labels, including the zone where its lines bend, before labels are left out. */
+/** The tallest strip of shift labels, including the zone where its lines bend, before labels are left out. It counts
+ * only for more labels than are always shown (`MOST_ALWAYS_LABELED`). */
 export const NMR_MOST_STRIP_HEIGHT_PX = 600;
+
+/** Beside a taller structure the spectrum's drawing grows with it, up to this many times its usual height. */
+export const MOST_GROWTH_BESIDE_STRUCTURE = 1.5;
 
 /** The report is drawn in this window's look: the NMR plugin's own report, with a figure in it. */
 export function usesNmrLook(pluginId: string | undefined, report: PluginPanelReport): boolean {
@@ -73,6 +77,11 @@ export function predictedLine(solvent: string | undefined, nucleus: string, obse
   return predictedLineParts(solvent, nucleus, observeMHz).join(" ");
 }
 
+/** What stands in that line's place while another nucleus is being predicted: which one is on the screen, and which is coming. */
+export function switchingLine(shownNucleusName: string, comingNucleusName: string): string {
+  return `Showing ${shownNucleusName} · predicting ${comingNucleusName}…`;
+}
+
 /** The parts of that line. Where it does not fit on one line it breaks between them, after the "·", and nowhere else. */
 export function predictedLineParts(solvent: string | undefined, nucleus: string, observeMHz: string | undefined): string[] {
   const name = shortSolventName(solvent);
@@ -89,7 +98,7 @@ export interface StripLabelParts {
   rest: string;
 }
 
-const ESTIMATE_WITH_RANGE = /^est\.\s+(\S+)\s*\([^()]*? to [^()]*?\)(.*)$/;
+const ESTIMATE_WITH_RANGE = /^est\.\s+(\S+)\s*\(([^()]*?) to ([^()]*?)\)(.*)$/;
 const ESTIMATE_BEFORE = /^est\.\s+(\S+)(.*)$/;
 const ESTIMATE_AFTER = /^(\S+)\s+est\.(.*)$/;
 
@@ -101,12 +110,24 @@ const ESTIMATE_AFTER = /^(\S+)\s+est\.(.*)$/;
 export function stripLabelParts(text: string, estimated: boolean): StripLabelParts {
   const trimmed = text.trim();
   const withRange = ESTIMATE_WITH_RANGE.exec(trimmed);
-  if (withRange) return { number: withRange[1]!, estimated: true, rest: withRange[2]! };
+  if (withRange) return { number: withRange[1]!, estimated: true, rest: withRange[4]! };
   const before = ESTIMATE_BEFORE.exec(trimmed);
   if (before) return { number: before[1]!, estimated: true, rest: before[2]! };
   const after = ESTIMATE_AFTER.exec(trimmed);
   if (after) return { number: after[1]!, estimated: true, rest: after[2]! };
   return { number: trimmed, estimated, rest: "" };
+}
+
+/** The range an estimate's label states, which the short text of the strip leaves out ("est. 4.2 (1.8 to 10.4)"). */
+export function estimateRange(text: string | undefined): { number: string; low: string; high: string } | undefined {
+  const match = ESTIMATE_WITH_RANGE.exec((text ?? "").trim());
+  return match ? { number: match[1]!, low: match[2]!, high: match[3]! } : undefined;
+}
+
+/** The plugin gave this peak no label text of its own: one line of an H–D multiplet, whose label stands on another
+ * of its lines. An "est." alone, which marks the peak as an estimate, is no text either. */
+export function isUnlabeledPeak(label: string): boolean {
+  return label.replace(/^\s*est\.?\s*$/i, "").trim() === "";
 }
 
 /** The label as one string, as it is read. */

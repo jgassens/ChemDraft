@@ -313,7 +313,7 @@ function shelveAnnotations<T extends { atom: AnnotationAtom; width: number; heig
 }
 
 /** Bond length, in text sizes, at which a skeleton looks right beside its labels. */
-const NATURAL_BOND_LENGTH_EM = 4;
+export const NATURAL_BOND_LENGTH_EM = 4;
 /** Shortest bond, in text sizes, accepted to leave room for labels at the sides. */
 const SHORT_BOND_LENGTH_EM = 2.4;
 
@@ -429,13 +429,17 @@ export function fixedTextAnnotationWidth(input: {
   return Math.max(least, ample <= input.width ? ample : Math.floor(input.width / 16) * 16);
 }
 
-function layoutFixedTextAnnotations(input: Omit<AnnotationLayoutInput, "height"> & { fixedFontSize: number }): FixedTextAnnotationLayout {
+type FixedTextInput = Omit<AnnotationLayoutInput, "height"> & { fixedFontSize: number };
+
+/** The scaled skeleton of a drawing with a fixed text size, and how each label is set in lines. */
+function fixedTextSkeleton(input: FixedTextInput) {
   const fontSize = input.fixedFontSize;
   const padding = Number.isFinite(input.padding) ? input.padding! : 8;
   const plan = fixedTextPlan(input);
   const { textScale } = plan;
   const emptyRange = { left: padding, right: input.width - padding };
-  const empty = { atoms: [], labels: [], labelFontSize: fontSize, atomFontSize: fontSize, fitScale: textScale, range: emptyRange };
+  const sizes = new Map<number, ReturnType<typeof wrapAnnotation>>();
+  const empty = { atoms: [] as AnnotationAtom[], sizes, fitScale: textScale, range: emptyRange, textScale, frameWidth: input.width, height: 0, vertexWidth: (): number => 0 };
   if (!plan.drawable || !Number.isFinite(input.width)) return empty;
   const vertexWidth = (atom: AnnotationAtom, scale: number): number =>
     Math.max(26 * scale, atom.element === "C" ? 0 : estimateAnnotationTextWidth(atom.element, fontSize) + 4 * textScale);
@@ -456,16 +460,16 @@ function layoutFixedTextAnnotations(input: Omit<AnnotationLayoutInput, "height">
   const fitTo = (width: number) => {
     const range = { left: padding, right: width - padding };
     const inner = range.right - range.left;
-    const sizes = new Map(plan.atoms.map((atom) => [atom.index, wrapAnnotation(atom, fontSize, inner)]));
-    const widths = [...sizes.values()].flatMap((size) => size ? [size.width] : []).sort((a, b) => a - b);
+    const wrapped = new Map(plan.atoms.map((atom) => [atom.index, wrapAnnotation(atom, fontSize, inner)]));
+    const widths = [...wrapped.values()].flatMap((size) => size ? [size.width] : []).sort((a, b) => a - b);
     const besideLabels = across(inner - 2 * ((widths[Math.floor(widths.length / 2)] ?? 0) + 16 * textScale));
     const scale = Math.min(plan.natural, across(inner - widestVertex), Math.max(short, Math.min(besideLabels, upright(width))));
-    return { width, range, sizes, scale };
+    return { width, range, sizes: wrapped, scale };
   };
   let fit = fitTo(input.width);
   // Letters that would touch are kept apart by a wider drawing, which the box scrolls sideways.
   if (fit.scale < legible) fit = fitTo(Math.max(input.width, Math.ceil(plan.spanX * legible + widestVertex + 2 * padding)));
-  const { range, sizes } = fit;
+  const { range } = fit;
   const frameWidth = fit.width;
   const scale = Math.min(Math.max(fit.scale, legible), tallest);
   const atoms = plan.atoms.map((atom) => ({
@@ -476,6 +480,36 @@ function layoutFixedTextAnnotations(input: Omit<AnnotationLayoutInput, "height">
   if (atoms.length === 0) return { ...empty, range };
   // Bond gaps, halos and hover areas shrink with bonds too short for them; the text does not.
   const fitScale = Math.max(0.05, Math.min(textScale, plan.unit * scale / 45));
+  return { atoms, sizes: fit.sizes, fitScale, range, textScale, frameWidth, height: plan.spanY * scale, vertexWidth };
+}
+
+/** A drawing with a fixed text size before its labels have places: for a caller that places them itself. */
+export interface AnnotationSkeleton {
+  atoms: AnnotationAtom[];
+  /** Each label's text, its size, and the line each of its parts is set in, counted from 0. */
+  labels: { index: number; text: string; width: number; height: number; partLines: number[] }[];
+  labelFontSize: number;
+  atomFontSize: number;
+  fitScale: number;
+  range: AnnotationRange;
+}
+
+/** The atoms and label sizes `layoutAtomAnnotationLabels` works with for a fixed text size, without placing a label. */
+export function layoutAnnotationSkeleton(input: FixedTextInput): AnnotationSkeleton {
+  const { atoms, sizes, fitScale, range } = fixedTextSkeleton(input);
+  return {
+    atoms, fitScale, range, labelFontSize: input.fixedFontSize, atomFontSize: input.fixedFontSize,
+    labels: atoms.flatMap((atom) => {
+      const size = sizes.get(atom.index);
+      return size ? [{ index: atom.index, text: atom.annotation ?? "", ...size }] : [];
+    })
+  };
+}
+
+function layoutFixedTextAnnotations(input: FixedTextInput): FixedTextAnnotationLayout {
+  const fontSize = input.fixedFontSize;
+  const { atoms, sizes, fitScale, range, textScale, frameWidth, height: skeletonHeight, vertexWidth } = fixedTextSkeleton(input);
+  if (atoms.length === 0) return { atoms: [], labels: [], labelFontSize: fontSize, atomFontSize: fontSize, fitScale, range };
   const byIndex = new Map(atoms.map((atom) => [atom.index, atom]));
   const placed = placeAnnotations({
     atoms, scale: textScale, range,
@@ -489,7 +523,7 @@ function layoutFixedTextAnnotations(input: Omit<AnnotationLayoutInput, "height">
       const height = atom.element === "C" ? 26 * fitScale : Math.max(26 * fitScale, fontSize * 1.25);
       return { x: atom.x - width / 2, y: atom.y - height / 2, width, height };
     }),
-    center: { x: frameWidth / 2, y: plan.spanY * scale / 2 },
+    center: { x: frameWidth / 2, y: skeletonHeight / 2 },
     sizeOf: (atom) => sizes.get(atom.index)
   });
   return {

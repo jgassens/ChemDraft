@@ -61,11 +61,39 @@ describe("PluginPanelSurface nucleus menu", () => {
     expect(figure.contains(menu)).toBe(true);
     expect(menu.closest(".nmr-top-row")).not.toBeNull();
     expect(container!.querySelector(".nmr-nucleus-name")).toBeNull();
-    // Before there is a figure (a report of text only) it stands above the report, as before.
-    render({ openPanel: panel({ title: "NMR Prediction", sections: [{ kind: "text", body: "Predicting ¹H shifts…" }] } as unknown as PluginPanelReport), nucleusSwitch: view() });
-    expect(container!.querySelector(".nmr-figure")).toBeNull();
-    expect(container!.querySelector(".plugin-panel .nucleus-menu, [data-testid=plugin-panel] > .nucleus-menu")).not.toBeNull();
-    expect(menu.querySelector("select")!.value).toBe("1H");
+  });
+
+  it("drops a choice still waiting for the arrow keys to rest when the panel shows another report", async () => {
+    vi.useFakeTimers();
+    const requests: unknown[] = [];
+    const onAction = (event: Event) => { requests.push((event as CustomEvent<{ request: unknown }>).detail.request); };
+    window.addEventListener("chemdraft://plugin-panel-action", onAction);
+    try {
+      const report = figureReport("1H");
+      const step = (value: string) => act(() => {
+        const select = container!.querySelector("select")!;
+        select.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, value);
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      render({ openPanel: panel(report), nucleusSwitch: view() });
+      step("13C");
+      // The prediction of another molecule arrives before the keys have rested.
+      render({ openPanel: panel(figureReport("1H")), nucleusSwitch: view() });
+      expect(container!.querySelector("select")!.value).toBe("1H");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(requests).toEqual([]);
+      // News about the menu alone drops nothing.
+      const same = panel(figureReport("1H"));
+      render({ openPanel: same, nucleusSwitch: view() });
+      step("13C");
+      render({ openPanel: same, nucleusSwitch: view({ hydrogens: [[2, 1]] }) });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(requests).toHaveLength(1);
+    } finally {
+      window.removeEventListener("chemdraft://plugin-panel-action", onAction);
+      vi.useRealTimers();
+    }
   });
 
   it("sends only the panel and the nucleus over the panel bridge, never a command id", async () => {

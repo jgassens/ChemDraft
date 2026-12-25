@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
+import type { PluginLinkedFigureSpectrum, PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
 import { estimateAnnotationTextWidth, annotationLabelBoxesOverlap, measureTextRun, type AnnotationLabelBox } from "@chemdraft/layout-engine";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -20,7 +20,6 @@ import { stripProblems } from "./nmrStripChecks";
 import { STRIP_LANE_GAP, type PlacedStripLabel } from "./nmrShiftStrip";
 import { butanolFigure, butanolReport, carbonFigure, SHIFT_ROWS, structureOf, wordsOfReport } from "./nmrLookFixtures";
 import { copySpectrumToClipboard } from "./spectrumExport";
-import { NucleusMenu } from "./NucleusMenu";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../window-manager/tauriEvents", () => ({ listenCurrentWindowEvent: vi.fn(async () => () => undefined) }));
@@ -47,6 +46,7 @@ class FakeResizeObserver {
 
 let boxWidth = 0;
 let container: HTMLElement;
+let mounted: PluginPanelReport;
 let root: Root | undefined;
 
 beforeEach(() => {
@@ -68,6 +68,7 @@ afterEach(async () => {
 
 function mount(report: PluginPanelReport, width: number, props: Record<string, unknown> = { pluginId: NMR_PREDICTOR_PLUGIN_ID }): void {
   boxWidth = width;
+  mounted = report;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -103,11 +104,21 @@ function placedOf(svg: Element): { placed: PlacedStripLabel[]; geometry: { left:
   return { placed, geometry: { left: 12, right: width - 12, labelWidth: NMR_STRIP_LABEL_SIZE_PX * 1.2, pitch: 22, topPad: 6, maxHeight: 600 }, height };
 }
 
+/** Where each peak stands on the page: its shift from the report, put on the axis the grid lines and their numbers draw. */
+function peakPlaces(svg: Element): Map<string, number> {
+  const xs = [...svg.querySelectorAll(".nmr-grid")].map((line) => Number(line.getAttribute("x1")));
+  const ppms = [...svg.querySelectorAll(".nmr-tick-label")].map((label) => Number(label.textContent));
+  expect(xs.length).toBeGreaterThan(1);
+  const perPpm = (xs.at(-1)! - xs[0]!) / (ppms.at(-1)! - ppms[0]!);
+  const peaks = mounted.sections.flatMap((section) => (section.kind === "linkedFigure" ? (section.spectrum as PluginLinkedFigureSpectrum).peaks : []));
+  const place = (ppm: number) => xs[0]! + (ppm - ppms[0]!) * perPpm;
+  return new Map(peaks.flatMap((peak) => [[peak.id, place(peak.ppm)] as const, ...(peak.alternativePpm === undefined ? [] : [[`${peak.id}~alternative`, place(peak.alternativePpm)] as const])]));
+}
+
 /** No label, no line of another label and no curve touch another label or line, and none of the peaks lacks a label. */
 function expectCleanStrip(svg: Element, expectedLabels?: number): ReturnType<typeof placedOf> {
   const drawn = placedOf(svg);
-  const peaks = new Map(drawn.placed.map((label) => [label.key, label.endX]));
-  expect(stripProblems(drawn.placed, peaks, drawn.geometry, drawn.height)).toEqual([]);
+  expect(stripProblems(drawn.placed, peakPlaces(svg), drawn.geometry, drawn.height)).toEqual([]);
   // The last piece of a line ends above the curve at its place.
   const paths = [...svg.querySelectorAll<SVGPathElement>("path.lf-curve")].map((path) => [...(path.getAttribute("d") ?? "").matchAll(/[ML]([\d.]+)\s+([\d.]+)/g)].map((match) => ({ x: Number(match[1]), y: Number(match[2]) })));
   for (const label of drawn.placed) {
@@ -147,8 +158,8 @@ describe("the figure of the NMR Prediction window", () => {
   });
 
   it("puts the nucleus menu in the top row, and keeps its accessible name", () => {
-    const menu = createElement(NucleusMenu, { variant: "title", view: { options: ["1H", "13C", "19F", "31P"], selected: "1H", busy: false }, onSelect: vi.fn() });
-    mount(butanolReport(), 380, { pluginId: NMR_PREDICTOR_PLUGIN_ID, nucleusMenu: menu });
+    const nucleusSwitch = { view: { options: ["1H", "13C", "19F", "31P"], selected: "1H", busy: false }, onSelect: vi.fn() };
+    mount(butanolReport(), 380, { pluginId: NMR_PREDICTOR_PLUGIN_ID, nucleusSwitch });
     const select = one<HTMLSelectElement>(".nmr-menu-slot select");
     expect(select.closest(".nmr-top-row")).not.toBeNull();
     expect(container.querySelector(".nmr-nucleus-name")).toBeNull();
@@ -230,7 +241,7 @@ describe("the bar under the spectrum", () => {
   it.each(WIDTHS)("has the field menu, Values, and minus and plus, with the right names, at %s px", (width) => {
     mount(butanolReport(), width);
     const bar = one(".nmr-bar");
-    expect(bar.previousElementSibling === one(".nmr-spectrum-box") || bar.parentElement === one(".nmr-plot")).toBe(true);
+    expect(one(".nmr-spectrum-box").nextElementSibling).toBe(bar.parentElement);
     const field = one<HTMLSelectElement>('select[aria-label="Field strength"]');
     expect([...field.options].map((option) => option.textContent)).toEqual(["300 MHz", "400 MHz", "500 MHz", "600 MHz", "700 MHz", "800 MHz", "900 MHz", "1000 MHz"]);
     expect(field.title).toContain("proton frequency");
@@ -303,7 +314,8 @@ describe("the bar under the spectrum", () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(values, "both");
       values.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(one(".nmr-compare-note").textContent).toContain("marked ₕ: HOSE lookup");
+    // Solid values can be of more than one method, so the line does not name one for them all.
+    expect(one(".nmr-compare-note").textContent).toBe("Solid: the values shown (method of each in Shifts) · dashed orange, marked ₕ: HOSE lookup");
     // Both traces are drawn, and the alternative values have their own labels, which follow the same rules.
     expect(all("g.lf-peak[data-variant=alternative]").length).toBe(6);
     const labels = texts(".nmr-strip-label");
@@ -678,7 +690,8 @@ describe("Copy and Export", () => {
     expect(plain.querySelector(".nmr-strip-label")).toBeNull();
     expect(plain.getAttribute("viewBox")).toBe("0 0 680 240");
     const drawn = placedOf(nmr);
-    expect(stripProblems(drawn.placed, new Map(drawn.placed.map((label) => [label.key, label.endX])), drawn.geometry, drawn.height)).toEqual([]);
+    const places = new Map(peaks.map((peak) => [peak.key, 12 + (5 - peak.ppm) / 5 * (680 - 24)]));
+    expect(stripProblems(drawn.placed, places, drawn.geometry, drawn.height)).toEqual([]);
   });
 });
 

@@ -1,6 +1,7 @@
 import type { PluginPanelSection } from "@chemdraft/plugin-api";
 
 import { formatNucleus } from "./LinkedFigureSpectrum";
+import { estimateRange } from "./nmrLook";
 import { reviseReportWording } from "./pluginReportWording";
 
 /**
@@ -16,6 +17,8 @@ import { reviseReportWording } from "./pluginReportWording";
 
 export type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
 
+type TableSection = Extract<PluginPanelSection, { kind: "table" }>;
+
 export interface NmrFigureEntry {
   /** Its place among the figures, not among the sections: a report of another nucleus has other sections before
    * its figure, and the figure must stay the same element, with the focus, the field and the zoom it holds. */
@@ -23,6 +26,10 @@ export interface NmrFigureEntry {
   section: FigureSection;
   /** The sentence "Structure drawing omitted: ...", which must not hide in a closed section. */
   omitted: string | undefined;
+  /** The title says more than which nucleus is predicted ("Predicted ¹⁹F NMR (CF3 only)"), so it must be seen. */
+  titleSaysMore: boolean;
+  /** Ranges of estimates that no Shifts table states, as a line ("Estimated ranges: 4.2 est. (1.8 to 10.4)"). */
+  ranges: string | undefined;
 }
 
 /** One block inside a section: a small heading of its own over the plugin's section, word for word. */
@@ -45,6 +52,8 @@ export interface NmrReportPlan {
   /** Prompt, actions and chemical-name sections, in the plugin's order. */
   controls: PluginPanelSection[];
   folds: NmrFold[];
+  /** A Shifts table names the method of each shift. */
+  shiftsNameMethods: boolean;
 }
 
 const SHIFTS_TITLE = "Predicted shifts";
@@ -78,6 +87,28 @@ export function bulletCount(body: string): number | undefined {
   return count > 0 ? count : undefined;
 }
 
+/** Whether a figure's title holds a word beside "Predicted", the nucleus, "NMR" and "spectrum". */
+export function titleSaysMore(title: string | undefined, nucleus: string): boolean {
+  if (!title) return false;
+  const known = new Set(["predicted", "nmr", "spectrum", nucleus.toLowerCase(), formatNucleus(nucleus).toLowerCase()]);
+  return title.toLowerCase().split(/\s+/).some((word) => word !== "" && !known.has(word));
+}
+
+/** The ranges in the labels of a figure's estimates that no row of a Shifts table states for that shift. The short
+ * labels leave a range out because the table has it; where it does not, the range needs a line of its own. */
+export function unstatedRanges(peaks: FigureSection["spectrum"]["peaks"], tables: readonly TableSection[]): string | undefined {
+  const lines = peaks.flatMap((peak) => {
+    const range = estimateRange(peak.label);
+    if (!range) return [];
+    const words = `${range.low} to ${range.high}`;
+    const stated = tables.some(({ rows }) => rows.some((row) =>
+      row.some((cell) => cell.replace(/^≈/, "").trim() === range.number) &&
+      row.some((cell) => ` ${cell} `.replace(/[(),;·]/g, " ").includes(` ${words} `))));
+    return stated ? [] : [`${range.number} est. (${words})`];
+  });
+  return lines.length === 0 ? undefined : `Estimated ${lines.length === 1 ? "range" : "ranges"} in ppm: ${[...new Set(lines)].join(", ")}`;
+}
+
 function headingOf(title: string | undefined): string | undefined {
   const trimmed = title?.trim();
   return trimmed ? trimmed : undefined;
@@ -102,6 +133,7 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
   const solvents: NmrBlock[] = [];
   const seenTitles = new Map<string, number>();
   const bulletsOutside = { how: 0, data: 0 };
+  const shiftTables = sections.filter((section): section is TableSection => section.kind === "table" && headingOf(section.title) === SHIFTS_TITLE);
 
   sections.forEach((section, index) => {
     if (section.kind === "prompt" || section.kind === "actions" || section.kind === "chemicalName") {
@@ -110,7 +142,8 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     }
     if (section.kind === "linkedFigure") {
       const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
-      figures.push({ key: `fig:${figures.length}`, section, omitted: findOmittedStructureNote(caption) });
+      figures.push({ key: `fig:${figures.length}`, section, omitted: findOmittedStructureNote(caption),
+        titleSaysMore: titleSaysMore(section.title, section.spectrum.nucleus), ranges: unstatedRanges(section.spectrum.peaks, shiftTables) });
       const nucleus = formatNucleus(section.spectrum.nucleus);
       if (caption) {
         const count = bulletCount(caption);
@@ -191,5 +224,5 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     });
   }
   folds.push(...others);
-  return { figures, controls, folds };
+  return { figures, controls, folds, shiftsNameMethods: shiftTables.some(({ columns }) => columns.includes("Method")) };
 }

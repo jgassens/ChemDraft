@@ -1,4 +1,9 @@
 import { annotationHeteroLabelElement } from "@chemdraft/layout-engine";
+import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
+
+import { formatNucleus } from "./LinkedFigureSpectrum";
+import { certainHydrogenCounts } from "./nmrHydrogens";
+import type { HostLinkedFigureStructure } from "./types";
 
 /**
  * The compact Shifts table of the NMR Prediction window, derived from the plugin's own table: δ, the
@@ -29,11 +34,42 @@ export interface CompactShifts {
 
 const HEADERS = { nucleus: "Nucleus", shift: "δ (ppm)", count: "Equiv.", split: "Mult. (est.)", confidence: "Confidence", atoms: "Atoms" } as const;
 
-/** What an atom of the structure is, for the Atoms column. */
+/** What an atom is, for the Atoms column, in the figure of the row's nucleus: each figure numbers its own atoms. */
 export interface AtomNames {
-  elementOf: (index: number) => string | undefined;
+  /** `nucleus` is written as the figure or as the table writes it: "13C" or "¹³C". */
+  elementOf: (nucleus: string | undefined, index: number) => string | undefined;
   /** Hydrogens a ¹H report is certain of on an atom (O, N, S, P). */
-  hydrogensOf: (index: number) => number | undefined;
+  hydrogensOf: (nucleus: string | undefined, index: number) => number | undefined;
+}
+
+interface NamedFigure {
+  spectrum: Pick<PluginLinkedFigureSpectrum, "nucleus" | "peaks">;
+  structure?: HostLinkedFigureStructure;
+}
+
+/** The names the figures of a report give their atoms. An atom that two figures of one nucleus name differently, or
+ * that the row's own figure does not have, has no name: the table then shows its number alone. */
+export function atomNamesOf(figures: readonly NamedFigure[]): AtomNames {
+  const byNucleus = new Map<string, { elements: Map<number, string | undefined>; hydrogens: Map<number, number | undefined> }>();
+  const merge = <T,>(into: Map<number, T | undefined>, index: number, value: T | undefined): void => {
+    into.set(index, into.has(index) && into.get(index) !== value ? undefined : value);
+  };
+  for (const { spectrum, structure } of figures) {
+    if (!structure) continue;
+    const nucleus = formatNucleus(spectrum.nucleus);
+    const names = byNucleus.get(nucleus) ?? { elements: new Map(), hydrogens: new Map() };
+    byNucleus.set(nucleus, names);
+    const counts = certainHydrogenCounts(spectrum, structure);
+    for (const { index, element } of structure.atoms) {
+      merge(names.elements, index, element);
+      merge(names.hydrogens, index, counts.get(index));
+    }
+  }
+  const namesOf = (nucleus: string | undefined) => (nucleus === undefined ? undefined : byNucleus.get(formatNucleus(nucleus)));
+  return {
+    elementOf: (nucleus, index) => namesOf(nucleus)?.elements.get(index),
+    hydrogensOf: (nucleus, index) => namesOf(nucleus)?.hydrogens.get(index)
+  };
 }
 
 const SUBSCRIPT = "₀₁₂₃₄₅₆₇₈₉";
@@ -68,9 +104,9 @@ export function compactShifts(columns: readonly string[], rows: readonly (readon
     const proton = own === "¹H" || own === "1H";
     const names_ = indices.length > 0 && indices.length === written.split(",").length
       ? indices.map((index) => {
-        const element = names.elementOf(index);
+        const element = names.elementOf(own, index);
         if (element === undefined) return String(index);
-        const hydrogens = proton && annotationHeteroLabelElement(element) ? names.hydrogensOf(index) : undefined;
+        const hydrogens = proton && annotationHeteroLabelElement(element) ? names.hydrogensOf(own, index) : undefined;
         return hydrogens !== undefined ? formula(element, hydrogens) : `${element}${index}`;
       }).join(", ")
       : written === "" ? "—" : written;

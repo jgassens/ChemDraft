@@ -8,14 +8,20 @@
  *  - the labels stand left to right in the order of their peaks, and so do their lines, which
  *    therefore never cross each other;
  *  - two labels in one row are at least `pitch` apart, center to center;
- *  - a line never touches a label of another row, and two lines keep `laneGap` between them;
+ *  - a line never touches a label of another row, and two lines keep `STRIP_LANE_GAP` between them while they
+ *    pass the rows;
  *  - a line bends only inside a channel between rows (or in the zone under the lowest row), where there
- *    is no label, and it ends above the spectrum, where the caller puts the last, vertical piece.
+ *    is no label, and it ends above the spectrum at the x of its own peak, where the caller puts the last,
+ *    vertical piece. The lines of close peaks come together there, as close as the peaks are.
  *
- * A label is left out only when even the tallest strip allowed cannot hold them all. Which one goes
+ * Up to `MOST_ALWAYS_LABELED` labels, every one is placed and the strip is as tall as that takes. With more,
+ * a label is left out when the tallest strip allowed cannot hold them all. Which one goes
  * first is one rule (`omissionOrder`): a label that repeats the text of another one, then the one
  * nearest to another label, and an estimate never before a predicted value.
  */
+
+/** Up to this many labels none is left out, however tall the strip gets. */
+export const MOST_ALWAYS_LABELED = 60;
 
 export interface StripLabelRequest {
   key: string;
@@ -38,7 +44,8 @@ export interface StripGeometry {
   pitch: number;
   /** Space above the highest row. */
   topPad: number;
-  /** Tallest strip, including the zone where the lines bend above the spectrum. */
+  /** Tallest strip, including the zone where the lines bend above the spectrum. It counts only for more than
+   * `MOST_ALWAYS_LABELED` labels. */
   maxHeight: number;
 }
 
@@ -53,7 +60,7 @@ export interface PlacedStripLabel {
   row: number;
   /** The line from just under the label down to the bottom of the strip. */
   leader: { x: number; y: number }[];
-  /** Where the line reaches the bottom of the strip, which is above the spectrum. */
+  /** Where the line reaches the bottom of the strip: the x of the label's own peak. */
   endX: number;
 }
 
@@ -66,7 +73,7 @@ export interface StripLayout {
   omitted: string[];
 }
 
-/** Least distance between two lines, and between a line and a label of another row. */
+/** Least distance between two lines where they pass the rows, and between a line and a label of another row. */
 export const STRIP_LANE_GAP = 2.2;
 const LABEL_CLEARANCE = 2.2;
 /** Greatest sideways run of a bending line per pixel of height, so that two bends stay apart. */
@@ -236,12 +243,9 @@ function attempt(
   const lx = labels.map((_, index) => positions[2 * index]!);
   const lane = labels.map((_, index) => (rowOf[index] === 0 ? positions[2 * index]! : positions[2 * index + 1]!));
 
-  // Where each line ends, above the spectrum: in the order of the peaks, a lane apart.
-  const endTarget = labels.map((label) => Math.min(geometry.right - 1, Math.max(geometry.left + 1, label.x)));
-  const endEdges: Edge[] = [];
-  for (let index = 1; index < count; index += 1) endEdges.push({ from: index - 1, to: index, gap: STRIP_LANE_GAP });
-  const end = solve(count, endTarget, endTarget.map(() => geometry.left + 1), endTarget.map(() => geometry.right - 1), endEdges);
-  if (!end) return undefined;
+  // Each line ends at its own peak. The lanes above and the peaks below have the same order, so the bending
+  // pieces between them never cross; those of close peaks meet as closely as the peaks stand.
+  const end = labels.map((label) => label.x);
 
   const rowLength = new Array<number>(rows).fill(0);
   labels.forEach((label, index) => { rowLength[rowOf[index]!] = Math.max(rowLength[rowOf[index]!]!, label.length); });
@@ -294,16 +298,21 @@ function build(labels: readonly StripLabelRequest[], candidate: Candidate, geome
   return { height, rows, placed, omitted: [] };
 }
 
-/** The lowest layout of exactly these labels within the geometry's height, or undefined when none fits. The
- * height already holds what a sideways run costs (a bending line needs room to bend), so the lowest is also
+/** The lowest layout of exactly these labels, or undefined when none fits: within the geometry's height, or, with
+ * `always`, as tall as they need. The height already holds what a sideways run costs (a bending line needs room to bend), so the lowest is also
  * the one with the least slant for its height. */
-function layoutAll(labels: readonly StripLabelRequest[], geometry: StripGeometry): StripLayout | undefined {
+function layoutAll(labels: readonly StripLabelRequest[], geometry: StripGeometry, always: boolean): StripLayout | undefined {
   if (labels.length === 0) return { height: 0, rows: 0, placed: [], omitted: [] };
+  const limit = always ? Infinity : geometry.maxHeight;
+  const leastRow = Math.min(...labels.map((label) => label.length)) + LEADER_GAP + LEAST_CHANNEL;
   let best: Candidate | undefined;
-  for (let rows = 1; rows <= MOST_ROWS; rows += 1) {
+  // In a very narrow plot the labels take more rows than usual, down to one label in each: that fits wherever their
+  // lines fit side by side.
+  for (let rows = 1; rows <= (always && !best ? Math.max(MOST_ROWS, labels.length) : MOST_ROWS); rows += 1) {
+    if (rows * leastRow > Math.min(limit, best?.height ?? Infinity)) break;
     for (const scheme of rows === 1 ? (["even"] as const) : (["lowest", "even", "rising", "capacity"] as const)) {
       const candidate = attempt(labels, rows, scheme, geometry);
-      if (!candidate || candidate.height > geometry.maxHeight) continue;
+      if (!candidate || candidate.height > limit) continue;
       if (!best || candidate.height < best.height - 1e-6 ||
         (Math.abs(candidate.height - best.height) <= 1e-6 && candidate.maxShift < best.maxShift)) best = candidate;
     }
@@ -356,10 +365,11 @@ export function omissionOrder(labels: readonly StripLabelRequest[]): string[] {
   return order;
 }
 
-/** The layout of the strip for these labels, leaving labels out only when the tallest strip cannot hold them. */
+/** The layout of the strip for these labels, leaving labels out only when there are more than `MOST_ALWAYS_LABELED`
+ * and the tallest strip cannot hold them. */
 export function layoutShiftStrip(labels: readonly StripLabelRequest[], geometry: StripGeometry): StripLayout {
   const sorted = byPeak(labels);
-  const all = layoutAll(sorted, geometry);
+  const all = layoutAll(sorted, geometry, sorted.length <= MOST_ALWAYS_LABELED);
   if (all) return all;
   const order = omissionOrder(sorted);
   const without = (count: number): StripLabelRequest[] => {
@@ -372,9 +382,9 @@ export function layoutShiftStrip(labels: readonly StripLabelRequest[], geometry:
   let best: StripLayout | undefined;
   while (high - low > 1) {
     const middle = Math.floor((low + high) / 2);
-    const layout = layoutAll(without(middle), geometry);
+    const layout = layoutAll(without(middle), geometry, false);
     if (layout) { high = middle; best = layout; } else low = middle;
   }
-  const layout = best ?? layoutAll(without(high), geometry) ?? { height: 0, rows: 0, placed: [], omitted: [] };
+  const layout = best ?? layoutAll(without(high), geometry, false) ?? { height: 0, rows: 0, placed: [], omitted: [] };
   return { ...layout, omitted: order.slice(0, high) };
 }

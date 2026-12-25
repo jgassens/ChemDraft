@@ -23,8 +23,6 @@ import {
   type PluginProposalReviewItem
 } from "./panelBridge";
 import { PluginReportRenderer } from "./PluginReportRenderer";
-import { NucleusMenu } from "./NucleusMenu";
-import { usesNmrLook } from "./nmrLook";
 import { chooseNucleus } from "./nucleusChoice";
 import { restoreLinkedFigureWindowFrame } from "./LinkedFigureView";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
@@ -275,16 +273,13 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
                 refresh.
               </div>
             ) : null}
-            {/* In the NMR look the menu is the title of the figure's top row; before there is a figure it stands above. */}
-            {payload.nucleusSwitch && identity && !usesNmrLook(payload.pluginId, payload.report) ? (
-              <NucleusMenu view={payload.nucleusSwitch} onSelect={(nucleus) => chooseNucleus(identity.panelId, nucleus)} />
-            ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
               copyText={requestCopyAnalysisText} onAction={onAction} figureHydrogens={payload.nucleusSwitch?.hydrogens}
-              {...(payload.nucleusSwitch && identity && usesNmrLook(payload.pluginId, payload.report) ? {
-                nucleusMenu: <NucleusMenu variant="title" view={payload.nucleusSwitch}
-                  onSelect={(nucleus) => chooseNucleus(identity.panelId, nucleus)} />
-              } : {})} />
+              {...(payload.nucleusSwitch && identity ? { nucleusSwitch: {
+                // A message that changes only the menu is still about the same report.
+                view: payload.nucleusSwitch, reportKey: payload.reportRevision ?? payload.revision,
+                onSelect: (nucleus) => chooseNucleus(identity.panelId, nucleus)
+              } } : {})} />
           </>
         ) : (
           <p className="plugin-panel-waiting">Waiting for plugin content…</p>

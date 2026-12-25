@@ -6,8 +6,9 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
-import { reviseReportWording } from "./pluginReportWording";
-import { NmrFigureReport } from "./NmrFigureReport";
+import { NMR_PREDICTOR_PLUGIN_ID, reviseReportWording } from "./pluginReportWording";
+import { controlBox, useNmrReportBoxes } from "./NmrFigureReport";
+import type { NucleusSwitchProps } from "./nmr/useNucleusChoice";
 import type { HydrogenCounts } from "./nmrDocumentHydrogens";
 import { usesNmrLook } from "./nmrLook";
 import { bulletCount, findOmittedStructureNote, planNmrReport } from "./nmrReportPlan";
@@ -29,11 +30,11 @@ export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelAct
  *
  * `pluginId` names the plugin the report came from. It decides whether the plugin's outdated
  * wording is corrected in a figure report (see `pluginReportWording.ts`), and whether the figure report is
- * drawn in the NMR Prediction window's look (`usesNmrLook`, `NmrFigureReport`): only the NMR prediction
+ * drawn in the NMR Prediction window's look (`usesNmrLook`, `useNmrReportBoxes`): only the NMR prediction
  * plugin's own figure reports are; every other report, a figure report of another plugin included, is
  * drawn as it always was.
  */
-export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusMenu, figureHydrogens }: {
+export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusSwitch, figureHydrogens }: {
   report: PluginPanelReport;
   copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
@@ -41,7 +42,7 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   /** A change of this value closes every opened section, as when a window is closed and opened again. */
   closeAllKey?: unknown;
   /** The nucleus menu, which the NMR look puts in the top row of its figure (a report of one spectrum). */
-  nucleusMenu?: ReactNode;
+  nucleusSwitch?: NucleusSwitchProps;
   /** The hydrogens on O, N, S and P atoms of its figure, where the document's own molecule says them (the NMR look). */
   figureHydrogens?: HydrogenCounts;
 }) {
@@ -60,54 +61,39 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   }), []);
   const hasFigure = report.sections.some((section) => section.kind === "linkedFigure");
   const nmrLook = usesNmrLook(pluginId, report);
-  // The shift-comparison choice the reader made on the one spectrum of a report. A new spectrum of
-  // the same panel (another nucleus) starts from it, where the new report has a comparison at all;
-  // the figure itself falls back to its default where it has none.
+  // The shift-comparison choice the reader made on the one spectrum of a report of the NMR predictor. A new
+  // spectrum of the same panel (another nucleus) starts from it, where the new report has a comparison at all;
+  // the figure itself falls back to its default where it has none. Every other plugin's figure starts from the
+  // primary method again, and its caption has its own open state.
   const [comparisonChoice, setComparisonChoice] = useState<SpectrumComparisonMode>("primary");
   const rememberComparison = useCallback((mode: SpectrumComparisonMode) => setComparisonChoice(mode), []);
-  // A report of one spectrum, replaced by one of another nucleus (the nucleus menu), is the same
-  // spectrum of the same molecule: its caption keeps the state it had, which is keyed by nucleus.
-  const soleNucleus = soleFigureNucleus(report.sections);
-  const [seenNucleus, setSeenNucleus] = useState(soleNucleus);
-  if (seenNucleus !== soleNucleus) {
-    setSeenNucleus(soleNucleus);
-    if (seenNucleus !== undefined && soleNucleus !== undefined) {
-      const from = `cap:1:${seenNucleus}`;
-      const to = `cap:1:${soleNucleus}`;
-      setOpenHeadings((current) => current.has(from) ? new Set([...current].map((key) => (key === from ? to : key))) : current);
-    }
-  }
+  const soleFigure = report.sections.filter((section) => section.kind === "linkedFigure").length === 1;
   // Planned once per report, so opening or closing a block does not plan (and search captions) again.
   const items = useMemo(
     () => (hasFigure && !nmrLook ? planFigureReport(report.sections, pluginId) : undefined),
     [hasFigure, nmrLook, report.sections, pluginId]
   );
   const nmrPlan = useMemo(() => (nmrLook ? planNmrReport(report.sections, pluginId) : undefined), [nmrLook, report.sections, pluginId]);
-  if (nmrPlan) {
-    return (
-      <NmrFigureReport
-        plan={nmrPlan} openKeys={openHeadings} onToggle={toggleHeading} nucleusMenu={nucleusMenu} hydrogens={figureHydrogens}
-        comparisonChoice={soleNucleus !== undefined ? comparisonChoice : undefined} onComparisonChange={rememberComparison}
-        renderSection={(section, hideTitle) => (
-          <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} hideTitle={hideTitle} />
-        )}
-      />
-    );
-  }
+  const nmrBoxes = useNmrReportBoxes({
+    plan: nmrPlan, openKeys: openHeadings, onToggle: toggleHeading, nucleusSwitch, hydrogens: figureHydrogens,
+    comparisonChoice: soleFigure ? comparisonChoice : undefined, onComparisonChange: rememberComparison,
+    renderSection: (section, hideTitle) => <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} hideTitle={hideTitle} />
+  });
+  if (nmrBoxes) return <div className="plugin-report nmr-window">{nmrBoxes}</div>;
   // One parent element, and the same element type and key for a prompt or actions section on both
   // paths, so such a section keeps its typed text, focus and pending state when a plugin's report
   // goes from one layout to the other.
   if (!items) {
     return (
       <div className="plugin-report">
-        {report.sections.map((section, index) => (
-          <PluginReportSectionView
-            key={controlKey(section) ?? `idx:${index}`}
-            section={section}
-            copyText={copyText}
-            onAction={onAction}
-          />
-        ))}
+        {report.sections.map((section, index) => {
+          const key = controlKey(section) ?? `idx:${index}`;
+          const view = <PluginReportSectionView key={key} section={section} copyText={copyText} onAction={onAction} />;
+          // The NMR look puts such a section in a box; the same element stands around it here, without a look of its own.
+          return pluginId === NMR_PREDICTOR_PLUGIN_ID && controlKey(section) !== undefined
+            ? controlBox(section, key, "nmr-control-plain", <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} />)
+            : view;
+        })}
       </div>
     );
   }
@@ -120,8 +106,7 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
             return (
               <section key={item.key} className="plugin-report-section plugin-report-figure">
                 {section.title ? <h4>{section.title}</h4> : null}
-                <LinkedFigureView spectrum={section.spectrum} structure={section.structure}
-                  {...(soleNucleus !== undefined ? { defaultComparisonMode: comparisonChoice, onComparisonChange: rememberComparison } : {})} />
+                <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
                 {item.omitted ? <p className="plugin-report-caption plugin-report-figure-note">{item.omitted}</p> : null}
               </section>
             );
@@ -149,12 +134,6 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
 }
 
 type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
-
-/** The nucleus of the figure of a report that has exactly one, else undefined. */
-function soleFigureNucleus(sections: readonly PluginPanelSection[]): string | undefined {
-  const figures = sections.filter((section): section is FigureSection => section.kind === "linkedFigure");
-  return figures.length === 1 ? figures[0]!.spectrum.nucleus : undefined;
-}
 
 /** One row of a figure report, in the order it is drawn. */
 type FigureReportItem =

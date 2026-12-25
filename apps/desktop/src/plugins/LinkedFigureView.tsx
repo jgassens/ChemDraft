@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
@@ -25,15 +25,20 @@ import {
 } from "./linkedFigureStructure";
 import { NmrFigureLayout } from "./NmrFigureLayout";
 import { NmrSelect } from "./NmrSelect";
+import { spectrumRoom, useFigureParts } from "./nmr/useFigureParts";
+import { useNucleusChoice, type NucleusSwitchProps } from "./nmr/useNucleusChoice";
+import { NucleusMenu, NucleusProblem } from "./NucleusMenu";
 import { useNmrFigureShape } from "./nmrFigureWidth";
 import { certainHydrogenCounts } from "./nmrHydrogens";
 import {
+  isUnlabeledPeak,
   NMR_STRUCTURE_ATOM_SIZE_PX,
   NMR_STRUCTURE_SHIFT_SIZE_PX,
   predictedLineParts,
   SHOW_BAR_WORDS_WHEN_WIDE,
   stripLabelParts,
-  stripLabelText
+  stripLabelText,
+  switchingLine
 } from "./nmrLook";
 import { nmrSpectrumGeometry } from "./nmrSpectrumGeometry";
 
@@ -79,14 +84,24 @@ export interface LinkedFigureViewProps {
   defaultComparisonMode?: SpectrumComparisonMode;
   /** Called with the comparison mode the reader chooses. */
   onComparisonChange?: (mode: SpectrumComparisonMode) => void;
-  /**
-   * Draws the figure in the NMR Prediction window's look (`NmrFigureLayout`). `menu` is the nucleus menu that
-   * stands in the top row; without one the nucleus name stands there as text.
-   */
-  look?: { menu?: ReactNode; title?: string };
+  /** Draws the figure in the NMR Prediction window's look (`NmrFigureLayout`). */
+  look?: NmrFigureLook;
   /** The hydrogens each atom carries, by atom index, where the caller is certain of them (the NMR look only).
    * Without it the figure uses what its own peaks state (`certainHydrogenCounts`). */
   hydrogenCounts?: ReadonlyMap<number, number>;
+}
+
+/** What the NMR Prediction window's look says about one figure beside its data. */
+export interface NmrFigureLook {
+  /** The nucleus menu of the top row; without one the nucleus name stands there as text. */
+  nucleusSwitch?: NucleusSwitchProps;
+  title?: string;
+  /** The title says more than the nucleus, so it is a visible line. */
+  titleSaysMore?: boolean;
+  /** A line with the ranges of estimates that the report states nowhere else. */
+  ranges?: string;
+  /** The Shifts section names the method of each shift. */
+  shiftsNameMethods?: boolean;
 }
 
 /** Figure sizes from which Full size computes the window it asks for. */
@@ -108,6 +123,8 @@ export function LinkedFigureView({
   const nmr = look !== undefined;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [showFull, setShowFull] = useState(false);
+  const nucleusChoice = useNucleusChoice(look?.nucleusSwitch);
+  const nucleusSelectRef = useRef<HTMLSelectElement | null>(null);
   const shape = useNmrFigureShape(rootRef, nmr, showFull ? "full" : "panel");
   const reversed = spectrum.reversed ?? true;
   const [protonFrequencyMHz, setProtonFrequencyMHz] = useState(
@@ -147,13 +164,9 @@ export function LinkedFigureView({
   const spectrumBoxRef = useRef<HTMLDivElement | null>(null);
   const structureBoxRef = useRef<HTMLDivElement | null>(null);
   // Full size draws the figure again in its portal, in other boxes, and the wide layout divides its box in two.
-  const widths = useFigureWidths(spectrumBoxRef, structureBoxRef, `${showFull} ${structure !== undefined} ${nmr} ${shape.wide}`);
+  const figurePlace = `${showFull} ${structure !== undefined} ${nmr} ${shape.wide}`;
+  const widths = useFigureWidths(spectrumBoxRef, structureBoxRef, figurePlace);
   const spectrumWidth = widths?.spectrum;
-  const geometry = useMemo(
-    () => (nmr ? nmrSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH) : screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH)),
-    [nmr, spectrumWidth]
-  );
-  const plotWidth = plotWidthOf(geometry);
 
   // Reset for a genuinely different spectrum even when it happens to use the same domain. An
   // identical re-run has the same value fingerprint and intentionally preserves the user's zoom.
@@ -181,6 +194,8 @@ export function LinkedFigureView({
   const atomShift = useMemo(() => {
     const map = new Map<number, AtomShiftLabelPart[]>();
     for (const peak of renderPeaks) {
+      // A line of a multiplet that carries no label of its own says nothing beside the atom either.
+      if (nmr && isUnlabeledPeak(peak.label)) continue;
       const text = peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label;
       // The NMR look writes "4.2 est." for "est. 4.2 (1.8 to 10.4)"; the range stands in the Shifts table.
       const label = nmr ? stripLabelText(text, peak.estimated === true) : text;
@@ -219,6 +234,63 @@ export function LinkedFigureView({
     }
     return set;
   }, [hoverPeakId, hoverAtomIndex, spectrum.peaks]);
+
+  const layoutCostRef = useRef(0);
+  const structureWidth = widths?.structure;
+  const hydrogens = useMemo(
+    () => (nmr ? (hydrogenCounts ?? certainHydrogenCounts(spectrum, structure)) : undefined),
+    [nmr, hydrogenCounts, spectrum, structure]
+  );
+  const layoutOptions = useMemo((): StructureLayoutOptions => (nmr
+    ? { fontSize: NMR_STRUCTURE_ATOM_SIZE_PX, shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX, allowUpright: true, besideAtoms: true, ...(hydrogens ? { hydrogens } : {}) }
+    : {}), [nmr, hydrogens]);
+  const wantedLayoutWidth = useMemo(
+    () => (structure && structureWidth !== undefined ? structureLayoutWidth(structure, atomShift, structureWidth, layoutOptions) : undefined),
+    [structure, atomShift, structureWidth, layoutOptions]
+  );
+  // Few structures are slow to lay out. Those keep their drawing while the window's edge moves.
+  const layoutWidth = useRestedValue(wantedLayoutWidth, widths?.resizing === true && layoutCostRef.current > SLOW_LAYOUT_MS);
+  const layout = useMemo(() => {
+    if (!structure || layoutWidth === undefined) return undefined;
+    const start = performance.now();
+    const result = layoutStructure(structure, atomShift, spectrum.nucleus === "13C", layoutWidth, layoutOptions);
+    layoutCostRef.current = performance.now() - start;
+    return result;
+  }, [structure, atomShift, spectrum.nucleus, layoutWidth, layoutOptions]);
+  const frame = useMemo(
+    () => (layout ? structureFrame(layout, structureWidth ?? layoutWidth ?? 0) : undefined),
+    [layout, structureWidth, layoutWidth]
+  );
+
+  // Per-atom estimation quality uses the same tiers as the table (high→good, low/est→rough).
+  const atomQuality = useMemo(() => {
+    const map = new Map<number, "good" | "medium" | "rough">();
+    for (const peak of spectrum.peaks) {
+      const quality = peak.estimated
+        ? "rough"
+        : peak.confidence === "high"
+          ? "good"
+          : peak.confidence === "medium"
+            ? "medium"
+            : peak.confidence === "low"
+              ? "rough"
+              : undefined;
+      if (!quality) continue;
+      for (const atom of peak.atomIndices) map.set(atom, quality);
+    }
+    return map;
+  }, [spectrum.peaks]);
+  const hasQuality = atomQuality.size > 0;
+
+  // In the NMR look the spectrum may grow beside a taller structure and to fill the screen in Full size. The room comes
+  // from the structure's drawing and the parts around it, whose heights no spectrum changes.
+  const parts = useFigureParts(rootRef, nmr, `${figurePlace} ${hasQuality}`);
+  const room = useMemo(() => spectrumRoom(parts, shape.wide, structure ? (frame?.height ?? 0) : undefined), [parts, shape.wide, structure, frame?.height]);
+  const geometry = useMemo(
+    () => (nmr ? nmrSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH, true, room) : screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH)),
+    [nmr, spectrumWidth, room]
+  );
+  const plotWidth = plotWidthOf(geometry);
 
   // ---- zoom / pan (viewport is a ppm window; a resize leaves it alone) ------------------------
   const zoomAround = (svgX: number, deltaY: number): void => {
@@ -545,53 +617,6 @@ export function LinkedFigureView({
 
   const zoomed = view.max - view.min < domainSpan - 1e-6;
 
-  const layoutCostRef = useRef(0);
-  const structureWidth = widths?.structure;
-  const hydrogens = useMemo(
-    () => (nmr ? (hydrogenCounts ?? certainHydrogenCounts(spectrum, structure)) : undefined),
-    [nmr, hydrogenCounts, spectrum, structure]
-  );
-  const layoutOptions = useMemo((): StructureLayoutOptions => (nmr
-    ? { fontSize: NMR_STRUCTURE_ATOM_SIZE_PX, shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX, allowUpright: true, besideAtoms: true, ...(hydrogens ? { hydrogens } : {}) }
-    : {}), [nmr, hydrogens]);
-  const wantedLayoutWidth = useMemo(
-    () => (structure && structureWidth !== undefined ? structureLayoutWidth(structure, atomShift, structureWidth, layoutOptions) : undefined),
-    [structure, atomShift, structureWidth, layoutOptions]
-  );
-  // Few structures are slow to lay out. Those keep their drawing while the window's edge moves.
-  const layoutWidth = useRestedValue(wantedLayoutWidth, widths?.resizing === true && layoutCostRef.current > SLOW_LAYOUT_MS);
-  const layout = useMemo(() => {
-    if (!structure || layoutWidth === undefined) return undefined;
-    const start = performance.now();
-    const result = layoutStructure(structure, atomShift, spectrum.nucleus === "13C", layoutWidth, layoutOptions);
-    layoutCostRef.current = performance.now() - start;
-    return result;
-  }, [structure, atomShift, spectrum.nucleus, layoutWidth, layoutOptions]);
-  const frame = useMemo(
-    () => (layout ? structureFrame(layout, structureWidth ?? layoutWidth ?? 0) : undefined),
-    [layout, structureWidth, layoutWidth]
-  );
-
-  // Per-atom estimation quality uses the same tiers as the table (high→good, low/est→rough).
-  const atomQuality = useMemo(() => {
-    const map = new Map<number, "good" | "medium" | "rough">();
-    for (const peak of spectrum.peaks) {
-      const quality = peak.estimated
-        ? "rough"
-        : peak.confidence === "high"
-          ? "good"
-          : peak.confidence === "medium"
-            ? "medium"
-            : peak.confidence === "low"
-              ? "rough"
-              : undefined;
-      if (!quality) continue;
-      for (const atom of peak.atomIndices) map.set(atom, quality);
-    }
-    return map;
-  }, [spectrum.peaks]);
-  const hasQuality = atomQuality.size > 0;
-
   const copyButton = (className: string) => (
     <button
       type="button"
@@ -675,13 +700,9 @@ export function LinkedFigureView({
       ))}
     </div>
   ) : null;
-  const statusLines = (
-    <>
-      {exportStatus ? <span className="lf-status" role="status">{exportStatus === "saved" ? "Spectrum saved."
-        : exportStatus === "cancelled" ? "Export canceled." : "Spectrum export failed."}</span> : null}
-      {fullSizeNotice ? <span className="lf-status" role="status">{fullSizeNotice}</span> : null}
-    </>
-  );
+  const exportStatusLine = exportStatus ? <span className="lf-status" role="status">{exportStatus === "saved" ? "Spectrum saved."
+    : exportStatus === "cancelled" ? "Export canceled." : "Spectrum export failed."}</span> : null;
+  const fullSizeLine = fullSizeNotice ? <span className="lf-status" role="status">{fullSizeNotice}</span> : null;
   const fieldOptions = SPECTROMETER_FIELDS_MHZ;
   const comparisonOptions = hasAlternative ? (
     <>
@@ -728,21 +749,41 @@ export function LinkedFigureView({
       shape={shape}
       fullscreen={showFull}
       label={look.title}
-      menu={look.menu ?? <span className="nmr-nucleus-name">{formatNucleus(spectrum.nucleus)} NMR</span>}
+      showLabel={look.titleSaysMore === true}
+      menu={nucleusChoice ? <NucleusMenu choice={nucleusChoice} selectRef={nucleusSelectRef} /> : <span className="nmr-nucleus-name">{formatNucleus(spectrum.nucleus)} NMR</span>}
       actions={<>{copyButton("nmr-btn")}{exportButton("nmr-btn")}{fullSizeButton("nmr-btn")}</>}
-      floating={<>{exportMenu}{statusLines}</>}
+      floating={<>{exportMenu}{exportStatus === "failed" ? null : exportStatusLine}</>}
+      problems={(
+        <>
+          {nucleusChoice?.problem ? (
+            <NucleusProblem text={nucleusChoice.problem} onClose={() => {
+              nucleusChoice.dismissProblem();
+              nucleusSelectRef.current?.focus();
+            }} />
+          ) : null}
+          {exportStatus === "failed" ? exportStatusLine : null}
+          {fullSizeLine}
+        </>
+      )}
+      switching={nucleusChoice && nucleusChoice.shown !== spectrum.nucleus
+        ? switchingLine(formatNucleus(spectrum.nucleus), formatNucleus(nucleusChoice.shown)) : undefined}
       predicted={predictedLineParts(spectrum.solvent, spectrum.nucleus, observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz))}
       reset={zoomed ? (
         <button type="button" className="nmr-btn nmr-reset" title="Show the whole spectrum" onClick={() => setView(effectiveDomain)}>Reset</button>
       ) : null}
       spectrumBoxRef={spectrumBoxRef}
       spectrum={spectrumSvg}
-      compareNote={effectiveComparisonMode === "both" && hasAlternative ? (
-        <p className="nmr-compare-note">
-          Solid line and plain values: {comparison.primaryLabel} · dashed orange line and orange values
-          {comparison.alternativeMarker ? ` marked ${comparison.alternativeMarker}` : ""}: {comparison.alternativeLabel}
-        </p>
-      ) : null}
+      notes={(
+        <>
+          {effectiveComparisonMode === "both" && hasAlternative ? (
+            <p className="nmr-compare-note">
+              Solid: the values shown{look.shiftsNameMethods ? " (method of each in Shifts)" : ""} · dashed orange
+              {comparison.alternativeMarker ? `, marked ${comparison.alternativeMarker}` : ""}: {comparison.alternativeLabel}
+            </p>
+          ) : null}
+          {look.ranges ? <p className="nmr-compare-note nmr-ranges">{look.ranges}</p> : null}
+        </>
+      )}
       bar={(
         <div className="nmr-bar" role="group" aria-label="Spectrum settings">
           <span className="nmr-bar-field">
@@ -778,7 +819,6 @@ export function LinkedFigureView({
           <span className="nmr-key-item is-rough"><i className="nmr-key-dot" />rough</span>
         </div>
       ) : null}
-      note={null}
     />
   ) : (
     <div className={`lf-root${showFull ? " is-fullscreen" : ""}`}>
@@ -808,7 +848,8 @@ export function LinkedFigureView({
       </div>
 
       {exportMenu}
-      {statusLines}
+      {exportStatusLine}
+      {fullSizeLine}
 
       <div className="lf-meta">
         {spectrum.solvent ? <span>Solvent: {spectrum.solvent}</span> : null}

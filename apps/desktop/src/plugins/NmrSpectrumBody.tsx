@@ -1,7 +1,7 @@
 import type { PointerEventHandler, Ref } from "react";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
-import { NMR_TEXT_SIZE_PX } from "./nmrLook";
+import { estimateRange, isUnlabeledPeak, NMR_TEXT_SIZE_PX } from "./nmrLook";
 import { omittedPeaksNote, type NmrPlan } from "./nmrSpectrumPlan";
 
 /**
@@ -43,6 +43,10 @@ export interface NmrSpectrumBodyProps {
   onPointerEnd: PointerEventHandler<SVGSVGElement> | undefined;
 }
 
+/** From the baseline to the middle of a line of text, in text sizes. A number, not a baseline keyword, which not every
+ * program that opens the saved picture follows. */
+const CENTER_OF_DIGITS_EM = 0.35;
+
 const round = (value: number): number => Math.round(value * 10) / 10;
 
 export function NmrSpectrumBody({
@@ -79,6 +83,8 @@ export function NmrSpectrumBody({
         if (!peak.inPlot) return null;
         const label = plan.labels.get(peak.key);
         const active = activePeakIds.has(peak.sourceId);
+        // A line of a multiplet whose label stands on another of its lines: drawn and pointed at, but no stop of its own.
+        const unlabeled = isUnlabeledPeak(peak.text);
         const peakClass = `lf-peak${active ? " is-active" : ""}${peak.estimated ? " is-estimated" : ""}`;
         const labelClass = `lf-peak-label nmr-strip-label${peak.estimated ? " is-estimated" : ""}${peak.variant === "alternative" ? " is-alternative" : ""}`;
         return (
@@ -87,13 +93,14 @@ export function NmrSpectrumBody({
             className={peakClass}
             data-peak-id={peak.key}
             data-variant={peak.variant}
-            tabIndex={0}
-            aria-label={`${peak.text} ppm`}
+            {...(unlabeled ? {} : { tabIndex: 0, "aria-label": `${peak.text} ppm` })}
             onFocus={() => onHoverPeak?.(peak.sourceId)}
             onBlur={() => onHoverPeak?.(null)}
             onMouseEnter={() => onHoverPeak?.(peak.sourceId)}
             onMouseLeave={() => onHoverPeak?.(null)}
           >
+            {/* The range an estimate's label leaves out is its tooltip. */}
+            {estimateRange(peak.text) ? <title>{peak.text}</title> : null}
             {label ? (
               <>
                 <polyline className="nmr-leader" fill="none" stroke="#9aa2a8" strokeWidth={1} pointerEvents="none"
@@ -101,9 +108,9 @@ export function NmrSpectrumBody({
                 <text
                   className={labelClass}
                   transform={`translate(${label.x} ${label.bottom}) rotate(-90)`}
-                  x={0} y={0}
+                  x={0} y={round(extras.labelSize * CENTER_OF_DIGITS_EM)}
                   data-strip-x={label.x} data-strip-bottom={label.bottom} data-strip-length={label.length} data-strip-row={label.row}
-                  style={{ fontSize: extras.labelSize }} textAnchor="start" dominantBaseline="central"
+                  style={{ fontSize: extras.labelSize }} textAnchor="start"
                 >
                   <tspan className="nmr-strip-number">{label.parts.number}</tspan>
                   {label.parts.estimated ? <tspan className="nmr-strip-est"> est.</tspan> : null}

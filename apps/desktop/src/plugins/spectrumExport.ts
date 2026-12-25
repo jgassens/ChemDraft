@@ -1,10 +1,11 @@
 import type { PluginLinkedFigurePeak, PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 
+import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 import { pngWithPhysicalDensity, writeClipboardItems } from "../clipboard";
 import type { ClipboardWriteItem, ClipboardWriteResult } from "../clipboard";
 import { isDesktopRuntime } from "../window-manager";
 import { saveInExportDirectory } from "../exportDirectory";
-import { sanitizeSpectrumSvg, STANDALONE_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
+import { sanitizeSpectrumSvg, STANDALONE_NMR_SPECTRUM_STYLE, STANDALONE_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
 import {
   isPluginPanelWindowRoute,
   requestCopySpectrumFromMain,
@@ -233,6 +234,42 @@ function spectrumNote(
   }`;
 }
 
+/** The note of the exported picture: its text size, the step between its lines, and the room kept at both sides. */
+const NOTE_TEXT_SIZE = 9.5;
+const NOTE_LINE_PITCH = 11;
+const NOTE_SIDE = 18;
+/** Room between the note and the labels of a drawing that keeps no place for one. */
+const NOTE_GAP = 6;
+
+/** The note in lines that fit `width`: broken before a "·" where one fits, else between words. Every word stays, in its
+ * order. The measure is that of a bold face, so the lines also fit in a system font that runs a little wide. */
+function noteLines(text: string, width: number): string[] {
+  const fits = (line: string): boolean => estimateAnnotationTextWidth(line, NOTE_TEXT_SIZE) <= width;
+  const lines: string[] = [];
+  for (const part of text.split(/ (?=· )/)) {
+    const joined = lines.length > 0 ? `${lines.at(-1)!} ${part}` : part;
+    if (fits(joined)) {
+      lines.splice(-1, 1, joined);
+      continue;
+    }
+    if (fits(part)) {
+      lines.push(part);
+      continue;
+    }
+    let line = lines.pop();
+    for (const word of part.split(" ")) {
+      const longer = line === undefined ? word : `${line} ${word}`;
+      if (line === undefined || fits(longer)) line = longer;
+      else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    if (line !== undefined) lines.push(line);
+  }
+  return lines;
+}
+
 /**
  * Turn the live spectrum `<svg>` into a standalone, paste-ready SVG document string: clone it, inject
  * an inline `<style>` with fixed colors (the app's CSS variables don't travel), and add the XML/xmlns
@@ -253,12 +290,18 @@ export function standaloneSpectrumSvg(
   const viewBox = clone.getAttribute("viewBox")?.split(/\s+/) ?? ["0", "0", "680", "240"];
   clone.setAttribute("width", viewBox[2] ?? "680");
   clone.setAttribute("height", viewBox[3] ?? "240");
+  const inNmrLook = clone.classList.contains("nmr-spectrum");
+  // What only the page and its tests read.
+  for (const label of clone.querySelectorAll("[data-strip-x]")) {
+    for (const name of ["x", "bottom", "length", "row"]) label.removeAttribute(`data-strip-${name}`);
+  }
+  clone.removeAttribute("data-strip-rows");
   const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
   rect.setAttribute("width", "100%");
   rect.setAttribute("height", "100%");
   rect.setAttribute("fill", "#ffffff");
   const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
-  style.textContent = STANDALONE_SPECTRUM_STYLE;
+  style.textContent = inNmrLook ? STANDALONE_NMR_SPECTRUM_STYLE : STANDALONE_SPECTRUM_STYLE;
   const hasVisibleAlternative = clone.querySelector(".lf-curve.is-alternative") !== null;
   const hasEstimated = peaks
     ? peaks.some((peak) => peak.estimated)
@@ -281,7 +324,30 @@ export function standaloneSpectrumSvg(
     note.setAttribute("y", "11");
     clone.appendChild(note);
   }
-  note.textContent = spectrumNote(alternativeLabel, hasVisibleAlternative, primaryLabel, hasEstimated, hasOtherPrimary);
+  const [left, top, width, height] = viewBox.map(Number) as [number, number, number, number];
+  const lines = noteLines(
+    spectrumNote(alternativeLabel, hasVisibleAlternative, primaryLabel, hasEstimated, hasOtherPrimary),
+    width - NOTE_SIDE - Number(note.getAttribute("x"))
+  );
+  // The picture gets taller at its top by what the note needs beyond the place the drawing keeps for it, which is one
+  // line, or none in the NMR look. Everything drawn stays where it is.
+  const added = (lines.length - 1) * NOTE_LINE_PITCH + (inNmrLook ? NOTE_LINE_PITCH + NOTE_GAP : 0);
+  if (added > 0) {
+    clone.setAttribute("viewBox", `${left} ${top - added} ${width} ${height + added}`);
+    clone.setAttribute("height", String(height + added));
+    const first = top - added + NOTE_LINE_PITCH;
+    note.setAttribute("y", String(first));
+    lines.slice(1).reduce((above, line, index) => {
+      const next = note.cloneNode(false) as SVGTextElement;
+      next.setAttribute("y", String(first + (index + 1) * NOTE_LINE_PITCH));
+      next.textContent = line;
+      above.after(next);
+      return next;
+    }, note);
+    rect.setAttribute("x", String(left));
+    rect.setAttribute("y", String(top - added));
+  }
+  note.textContent = lines[0]!;
   clone.insertBefore(rect, clone.firstChild);
   clone.insertBefore(style, clone.firstChild);
   return `<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(clone)}`;

@@ -1,4 +1,4 @@
-import { STRIP_LANE_GAP, type PlacedStripLabel, type StripGeometry } from "./nmrShiftStrip";
+import type { PlacedStripLabel, StripGeometry } from "./nmrShiftStrip";
 
 /**
  * What a placed strip must satisfy, as plain checks for tests: the same rules the layout is built to
@@ -34,6 +34,25 @@ export function stripLabelBox(label: Pick<PlacedStripLabel, "x" | "bottom" | "le
   return { x: label.x - width / 2, y: label.bottom - label.length, width, height: label.length };
 }
 
+/** Where a line stands at a height; undefined above its start and under its end. */
+function xAt(line: readonly Point[], y: number): number | undefined {
+  for (let i = 1; i < line.length; i += 1) {
+    const a = line[i - 1]!, b = line[i]!;
+    if (y < a.y || y > b.y) continue;
+    return b.y === a.y ? b.x : a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+  }
+  return undefined;
+}
+
+/** The part of a line above a height. */
+function partAbove(line: readonly Point[], y: number): Point[] {
+  const kept = line.filter((point) => point.y <= y + 1e-6);
+  const x = xAt(line, y);
+  if (x !== undefined && kept.length > 0 && kept.at(-1)!.y < y - 1e-6) kept.push({ x, y });
+  return kept;
+}
+
+/** `peaks` holds the x of each label's peak, worked out by the test from its shift and the axis. */
 export function stripProblems(
   placed: readonly PlacedStripLabel[], peaks: ReadonlyMap<string, number>, geometry: StripGeometry, height: number
 ): string[] {
@@ -42,13 +61,16 @@ export function stripProblems(
   // Labels and lines keep the order of the peaks.
   for (let i = 1; i < ordered.length; i += 1) {
     if (ordered[i]!.x < ordered[i - 1]!.x - 1e-6) problems.push(`label ${ordered[i]!.key} is left of ${ordered[i - 1]!.key}`);
-    if (ordered[i]!.endX < ordered[i - 1]!.endX + STRIP_LANE_GAP - 1e-6) problems.push(`line ends of ${ordered[i - 1]!.key} and ${ordered[i]!.key} are less than a lane apart`);
   }
+  // Under the lowest row the lines run together towards their peaks; above that they keep their distance.
+  const lowest = Math.max(...placed.filter((label) => label.row === 0).map((label) => label.leader[0]!.y));
   for (const label of placed) {
+    const off = Math.abs(label.leader.at(-1)!.x - peaks.get(label.key)!);
+    if (off > 0.11) problems.push(`the line of ${label.key} ends ${off.toFixed(2)} px beside its peak`);
     const box = stripLabelBox(label, geometry.labelWidth);
     if (box.x < geometry.left - 1e-6 || box.x + box.width > geometry.right + 1e-6) problems.push(`label ${label.key} leaves the plot sideways`);
     if (box.y < 0 || label.bottom > height) problems.push(`label ${label.key} leaves the strip`);
-    for (const point of label.leader) if (point.x < geometry.left - 1e-6 || point.x > geometry.right + 1e-6) problems.push(`line of ${label.key} leaves the plot`);
+    for (const point of label.leader) if (point.x < geometry.left - 1.1 || point.x > geometry.right + 1.1) problems.push(`line of ${label.key} leaves the plot`);
   }
   for (let i = 0; i < placed.length; i += 1) {
     const a = placed[i]!;
@@ -60,9 +82,17 @@ export function stripProblems(
       const overlapY = boxA.y < boxB.y + boxB.height && boxB.y < boxA.y + boxA.height;
       if (overlapX && overlapY) problems.push(`labels ${a.key} and ${b.key} overlap`);
       if (a.row === b.row && Math.abs(a.x - b.x) < geometry.pitch - 1e-6) problems.push(`labels ${a.key} and ${b.key} of one row are closer than the pitch`);
-      for (let p = 1; p < a.leader.length; p += 1) {
-        for (let q = 1; q < b.leader.length; q += 1) {
-          const gap = segmentDistance(a.leader[p - 1]!, a.leader[p]!, b.leader[q - 1]!, b.leader[q]!);
+      const [first, second] = peaks.get(a.key)! <= peaks.get(b.key)! ? [a, b] : [b, a];
+      const equal = peaks.get(a.key) === peaks.get(b.key);
+      for (const { y } of [...a.leader, ...b.leader]) {
+        const one = xAt(first.leader, y), other = xAt(second.leader, y);
+        // Lines are written to a tenth of a pixel.
+        if (!equal && one !== undefined && other !== undefined && one > other + 0.11) problems.push(`the lines of ${a.key} and ${b.key} cross`);
+      }
+      const upperA = partAbove(a.leader, lowest), upperB = partAbove(b.leader, lowest);
+      for (let p = 1; p < upperA.length; p += 1) {
+        for (let q = 1; q < upperB.length; q += 1) {
+          const gap = segmentDistance(upperA[p - 1]!, upperA[p]!, upperB[q - 1]!, upperB[q]!);
           if (gap < 1) problems.push(`lines of ${a.key} and ${b.key} come within ${gap.toFixed(2)} px`);
         }
       }

@@ -265,7 +265,7 @@ export function SpectrumDrawing({
       };
     });
     const total = sampled.xs.length > 0 ? spectrumPathFrom(sampled.xs, sampled.totals, heightScale, baseY) : "";
-    const fillPath = total ? `${total}L${round(sampled.xs[sampled.xs.length - 1]!)} ${round(baseY)}L${round(sampled.xs[0]!)} ${round(baseY)}Z` : "";
+    const fillPath = total ? `${total}L${round(sampled.xs[sampled.xs.length - 1]!)} ${round(baseY)}L${round(sampled.xs[0]!)} ${round(baseY)}` : "";
     return (
       <NmrSpectrumBody
         geometry={drawn} plan={nmrPlan} peaks={peaks} activePeakIds={activePeakIds}

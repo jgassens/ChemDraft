@@ -1,9 +1,9 @@
 import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
-import { stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
+import { isUnlabeledPeak, MOST_GROWTH_BESIDE_STRUCTURE, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
 import { layoutShiftStrip, type StripLabelRequest } from "./nmrShiftStrip";
-import { NMR_PLOT_HEADROOM } from "./nmrSpectrumGeometry";
+import { NMR_PLOT_HEADROOM, type SpectrumRoom } from "./nmrSpectrumGeometry";
 
 /**
  * Where everything of the NMR look's spectrum stands, computed from numbers alone: the strip of shift
@@ -15,7 +15,8 @@ export interface NmrPlanPeak {
   key: string;
   /** Where the peak is on the page. */
   x: number;
-  /** The label as the plugin wrote it, with the alternative's suffix where it has one. */
+  /** The label as the plugin wrote it, with the alternative's suffix where it has one. A peak without a label of its
+   * own takes no place in the strip and is not counted as left out. */
   text: string;
   estimated: boolean;
 }
@@ -29,7 +30,7 @@ export interface NmrPlacedLabel {
   bottom: number;
   length: number;
   row: number;
-  /** From just under the label to just above the peak. */
+  /** From just under the label to just above the curve at the peak's own x. */
   leader: { x: number; y: number }[];
 }
 
@@ -78,6 +79,12 @@ export function curveHeightNear(xs: readonly number[], totals: readonly number[]
   return top;
 }
 
+/** The height of the drawing: its usual one, or the room it may grow into. */
+function grownHeight(usual: number, room: SpectrumRoom | undefined): number {
+  const beside = Math.min(room?.beside ?? 0, usual * MOST_GROWTH_BESIDE_STRUCTURE);
+  return Math.max(usual, Math.floor(Math.max(beside, room?.screen ?? 0)));
+}
+
 export function planNmrSpectrum(input: {
   geometry: SpectrumGeometry;
   peaks: readonly NmrPlanPeak[];
@@ -90,7 +97,7 @@ export function planNmrSpectrum(input: {
   const extras = geometry.nmr!;
   const { margin } = geometry;
   const size = extras.labelSize;
-  const requests: StripLabelRequest[] = peaks.map((peak) => {
+  const requests: StripLabelRequest[] = peaks.filter((peak) => !isUnlabeledPeak(peak.text)).map((peak) => {
     const text = stripLabelText(peak.text, peak.estimated);
     return { key: peak.key, x: peak.x, text, length: Math.ceil(estimateAnnotationTextWidth(text, size)) + 2, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
   });
@@ -99,8 +106,12 @@ export function planNmrSpectrum(input: {
   });
   const stripHeight = layout.placed.length === 0 ? LEAST_TOP : Math.ceil(layout.height);
   const plotTop = stripHeight;
-  const baseY = plotTop + extras.plotHeight;
-  const heightScale = (extras.plotHeight - NMR_PLOT_HEADROOM) / (input.normalizationMax || 1);
+  const omitted = layout.omitted.length;
+  const under = margin.bottom + (omitted > 0 ? NOTE_BAND : 0);
+  const height = grownHeight(plotTop + extras.plotHeight + under, extras.room);
+  const plotHeight = height - plotTop - under;
+  const baseY = plotTop + plotHeight;
+  const heightScale = (plotHeight - NMR_PLOT_HEADROOM) / (input.normalizationMax || 1);
   const byKey = new Map(peaks.map((peak) => [peak.key, peak]));
   const labels = new Map<string, NmrPlacedLabel>();
   for (const placed of layout.placed) {
@@ -122,9 +133,8 @@ export function planNmrSpectrum(input: {
   const ppmLeft = ppmRight - ppmWidth;
   const ticks = input.ticks.filter(({ tick, labelX }) => labelX + estimateAnnotationTextWidth(String(tick), extras.ppmSize) / 2 + 8 <= ppmLeft);
   const axisBottom = baseY + margin.bottom;
-  const omitted = layout.omitted.length;
   return {
-    height: axisBottom + (omitted > 0 ? NOTE_BAND : 0), stripHeight, plotTop, baseY, heightScale, rows: layout.rows, labels,
+    height, stripHeight, plotTop, baseY, heightScale, rows: layout.rows, labels,
     omitted, omittedEstimated, ticks, ppm: { x: ppmRight, y: baseY + geometry.tickText.y },
     ...(omitted > 0 ? { noteY: axisBottom + 14 } : {})
   };

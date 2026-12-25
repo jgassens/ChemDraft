@@ -18,13 +18,38 @@ export const STANDALONE_SPECTRUM_STYLE = [
   ".lf-hit{fill:transparent;stroke:none}"
 ].join("");
 
+// The same for the spectrum in the NMR Prediction window's look (`NmrSpectrumBody`), whose rules on the screen are in
+// App.css. Its labels stand where the drawing puts them, so no rule here aligns text.
+export const STANDALONE_NMR_SPECTRUM_STYLE = [
+  "text{font-family:system-ui,sans-serif}",
+  ".lf-axis{stroke:#7f8c86;stroke-width:1;fill:none}",
+  ".nmr-grid{stroke:#d2d8dc;stroke-width:1;opacity:.8}",
+  ".nmr-tick-label,.nmr-ppm{fill:#4d5860}",
+  ".nmr-curve-fill{fill:#1d7f68;fill-opacity:.07;stroke:none}",
+  ".lf-curve{fill:none;stroke:#1d7f68;stroke-width:1.25;stroke-linejoin:round}",
+  ".lf-curve.is-active{stroke:#0f6e5a}",
+  ".lf-curve.is-alternative{stroke:#b5651d;opacity:.72;stroke-dasharray:5 3}",
+  ".nmr-leader{fill:none;stroke:#9aa2a8;stroke-width:1}",
+  ".lf-peak.is-active .nmr-leader{stroke:#0f6e5a;stroke-width:1.6}",
+  ".nmr-strip-label{fill:#0b5c49}",
+  ".lf-peak.is-active .nmr-strip-label{fill:#0f6e5a}",
+  ".nmr-strip-label.is-alternative{fill:#b5651d}",
+  ".nmr-strip-number{font-weight:700}",
+  ".nmr-strip-est{fill:#687179}",
+  ".nmr-omitted-note{fill:#687179}",
+  ".lf-spectrum-note{fill:#5b6068;font-size:9.5px}",
+  ".lf-hit{fill:transparent;stroke:none}"
+].join("");
+
 const attributes: Readonly<Record<string, readonly string[]>> = {
   svg: ["xmlns", "class", "viewBox", "width", "height", "aria-label", "data-observe-frequency-mhz",
     "data-comparison-mode", "data-primary-method", "data-alternative-method"],
   style: [],
   rect: ["class", "x", "y", "width", "height", "fill", "pointer-events"],
   line: ["class", "x1", "y1", "x2", "y2", "stroke", "stroke-width", "pointer-events"],
-  text: ["class", "x", "y", "style", "text-anchor"],
+  polyline: ["class", "points", "fill", "stroke", "stroke-width", "pointer-events"],
+  text: ["class", "x", "y", "style", "text-anchor", "transform"],
+  tspan: ["class"],
   g: ["class", "data-peak-id", "data-variant", "data-line-count", "tabindex", "aria-label"],
   path: ["class", "d"],
   title: []
@@ -32,10 +57,14 @@ const attributes: Readonly<Record<string, readonly string[]>> = {
 const classes = new Set([
   "lf-spectrum", "lf-axis", "lf-tick", "lf-tick-label", "lf-axis-caption", "lf-curve", "lf-peak",
   "lf-peak-label", "lf-spectrum-note", "lf-hit", "lf-label-leader", "lf-label-background",
-  "is-active", "is-estimated", "is-alternative"
+  "is-active", "is-estimated", "is-alternative",
+  "nmr-spectrum", "nmr-spectrum-page", "nmr-grid", "nmr-curve-fill", "nmr-leader", "nmr-strip-label", "nmr-strip-number",
+  "nmr-strip-est", "nmr-strip-rest", "nmr-tick-label", "nmr-ppm", "nmr-omitted-note"
 ]);
 const numberPattern = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
 const numeric = new RegExp(`^${numberPattern}$`);
+/** An upright label: moved to its place and turned a quarter, nothing else. */
+const uprightAt = new RegExp(`^translate\\((${numberPattern}) (${numberPattern})\\) rotate\\(-90\\)$`);
 const pathPart = new RegExp("[ML]\\s*(" + numberPattern + ")[ ,]+(" + numberPattern + ")\\s*", "y");
 function validPath(value: string): boolean {
   let offset = 0;
@@ -107,11 +136,16 @@ export function sanitizeSpectrumSvg(markup: string): string {
         if (!allowed.includes(name)) invalid();
         if (name === "xmlns" && value !== SVG_NAMESPACE) invalid();
         if (name === "class" && value.split(/\s+/).some((token) => !classes.has(token))) invalid();
-        if (name === "style" && !/^font-size:\s*(?:11|13)px;?$/.test(value)) invalid();
-        if (name === "fill" && !["#ffffff", "#fff"].includes(value)) invalid();
-        if (name === "stroke" && value !== "#8a8f98") invalid();
+        if (name === "style" && !/^font-size:\s*(?:11|13|15|15\.5)px;?$/.test(value)) invalid();
+        if (name === "fill" && !["#ffffff", "#fff"].includes(value) && !(element.tagName === "polyline" && value === "none")) invalid();
+        if (name === "stroke" && value !== "#8a8f98" && !(element.tagName === "polyline" && value === "#9aa2a8")) invalid();
+        if (name === "transform") {
+          const place = uprightAt.exec(value);
+          if (!place || !finiteNumber(place[1]) || !finiteNumber(place[2])) invalid();
+        }
+        if (name === "points" && value.trim().split(/[\s,]+/).some((part) => !finiteNumber(part))) invalid();
         if (name === "pointer-events" && value !== "none") invalid();
-        if (name === "text-anchor" && value !== "middle") invalid();
+        if (name === "text-anchor" && !["middle", "start", "end"].includes(value)) invalid();
         if (name === "tabindex" && value !== "0") invalid();
         if (name === "viewBox") {
           const values = value.trim().split(/[\s,]+/);
@@ -124,9 +158,10 @@ export function sanitizeSpectrumSvg(markup: string): string {
           if (value.length > 16 * 1024 * 1024 || pathBytes > 32 * 1024 * 1024 || !validPath(value)) invalid();
         }
       }
-      if (element.tagName === "style" && element.textContent !== STANDALONE_SPECTRUM_STYLE) invalid();
+      if (element.tagName === "style" && element.textContent !== STANDALONE_SPECTRUM_STYLE &&
+          element.textContent !== STANDALONE_NMR_SPECTRUM_STYLE) invalid();
     } else if (node.nodeType === 3) {
-      if (!["text", "title", "style"].includes(node.parentNode?.nodeName ?? "") && node.textContent?.trim()) invalid();
+      if (!["text", "tspan", "title", "style"].includes(node.parentNode?.nodeName ?? "") && node.textContent?.trim()) invalid();
     } else if (node.nodeType !== 9) invalid();
     for (let child = node.lastChild; child; child = child.previousSibling) pending.push(child);
   }

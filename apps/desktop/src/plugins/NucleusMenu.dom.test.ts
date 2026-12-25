@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { NucleusMenu, nucleusName, type NucleusMenuProps } from "./NucleusMenu";
+import { NucleusMenu, NucleusProblem } from "./NucleusMenu";
+import { useNucleusChoice, type NucleusChoiceResult, type NucleusSwitchProps } from "./nmr/useNucleusChoice";
 import type { NucleusSwitchView } from "./nucleusSwitchView";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,11 +24,27 @@ afterEach(() => {
 const view = (patch: Partial<NucleusSwitchView> = {}): NucleusSwitchView =>
   ({ options: ["1H", "13C", "19F", "31P"], selected: "1H", busy: false, ...patch });
 
-function render(props: NucleusMenuProps): void {
+/** The menu and its failure line, as the figure puts them on the page. */
+function Menu(props: NucleusSwitchProps) {
+  const choice = useNucleusChoice(props)!;
+  return createElement(Fragment, null, createElement(NucleusMenu, { choice }),
+    choice.problem ? createElement(NucleusProblem, { text: choice.problem, onClose: choice.dismissProblem }) : null);
+}
+
+function render(props: NucleusSwitchProps): void {
   container ??= document.body.appendChild(document.createElement("div"));
   root ??= createRoot(container);
-  act(() => root!.render(createElement(NucleusMenu, props)));
+  act(() => root!.render(createElement(Menu, props)));
 }
+
+/** Answers the choices of a menu one by one, in any order. */
+function answers() {
+  const waiting: ((result: NucleusChoiceResult) => void)[] = [];
+  const onSelect = vi.fn(() => new Promise<NucleusChoiceResult>((resolve) => { waiting.push(resolve); }));
+  return { onSelect, answer: (index: number, result: NucleusChoiceResult) => act(async () => { waiting[index]!(result); await Promise.resolve(); await Promise.resolve(); }) };
+}
+const alert = () => container!.querySelector('[role="alert"]')?.textContent;
+const refused = (message: string): NucleusChoiceResult => ({ ok: false, message });
 
 const select = () => container!.querySelector<HTMLSelectElement>("select")!;
 
@@ -44,9 +61,8 @@ function key(name: string): void {
 
 describe("NucleusMenu", () => {
   it("names the nuclei with raised mass numbers", () => {
-    expect(["1H", "13C", "19F", "31P"].map(nucleusName)).toEqual(["¹H", "¹³C", "¹⁹F", "³¹P"]);
     render({ view: view(), onSelect: vi.fn() });
-    expect([...select().options].map((option) => option.textContent)).toEqual(["¹H", "¹³C", "¹⁹F", "³¹P"]);
+    expect([...select().options].map((option) => option.textContent)).toEqual(["¹H NMR", "¹³C NMR", "¹⁹F NMR", "³¹P NMR"]);
   });
 
   it("is a native list box with the label Nucleus", () => {
@@ -153,5 +169,87 @@ describe("NucleusMenu", () => {
     root = undefined;
     act(() => { vi.advanceTimersByTime(1000); });
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("ignores a late refusal of an earlier choice", async () => {
+    const { onSelect, answer } = answers();
+    render({ view: view(), onSelect });
+    change("13C");
+    change("19F");
+    await answer(0, refused("ChemDraft did not answer; try again."));
+    expect(select().value).toBe("19F");
+    expect(alert()).toBeUndefined();
+    render({ view: view({ selected: "19F", busy: true }), onSelect });
+    await answer(1, { ok: true });
+    render({ view: view({ selected: "19F" }), onSelect });
+    expect(select().value).toBe("19F");
+    expect(alert()).toBeUndefined();
+  });
+
+  it("keeps a newer choice in place while news of the earlier one still comes in", () => {
+    const { onSelect } = answers();
+    render({ view: view(), onSelect });
+    change("13C");
+    render({ view: view({ selected: "13C", busy: true }), onSelect });
+    change("19F");
+    render({ view: view({ selected: "13C", busy: false }), onSelect });
+    expect(select().value).toBe("19F");
+    render({ view: view({ selected: "19F", busy: true }), onSelect });
+    expect(select().value).toBe("19F");
+  });
+
+  it("does not show a late timeout of a choice that was taken after all", async () => {
+    const { onSelect, answer } = answers();
+    render({ view: view(), onSelect });
+    change("13C");
+    render({ view: view({ selected: "13C", busy: true }), onSelect });
+    render({ view: view({ selected: "13C" }), onSelect });
+    await answer(0, refused("ChemDraft did not answer; try again."));
+    expect(alert()).toBeUndefined();
+    expect(select().value).toBe("13C");
+  });
+
+  it("clears a refusal once a later choice goes through", async () => {
+    const { onSelect, answer } = answers();
+    render({ view: view(), onSelect });
+    change("13C");
+    await answer(0, refused("This panel is busy."));
+    expect(alert()).toBe("This panel is busy.");
+    // The document window took it all the same, or another window chose.
+    render({ view: view({ selected: "13C", busy: true }), onSelect });
+    expect(alert()).toBeUndefined();
+    render({ view: view({ selected: "13C" }), onSelect });
+    expect(alert()).toBeUndefined();
+  });
+
+  it("drops a waiting arrow-key choice when another report is shown, and keeps it when only the menu is news", () => {
+    vi.useFakeTimers();
+    const onSelect = vi.fn(async () => ({ ok: true as const }));
+    render({ view: view(), onSelect, reportKey: 1, keyboardDelayMs: 300 });
+    key("ArrowDown");
+    change("13C");
+    render({ view: view(), onSelect, reportKey: 2, keyboardDelayMs: 300 });
+    expect(select().value).toBe("1H");
+    act(() => { vi.advanceTimersByTime(1000); });
+    act(() => { select().focus(); select().blur(); });
+    expect(onSelect).not.toHaveBeenCalled();
+    key("ArrowDown");
+    change("13C");
+    render({ view: view({ error: "Something else." }), onSelect, reportKey: 2, keyboardDelayMs: 300 });
+    expect(select().value).toBe("13C");
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("13C");
+  });
+
+  it("closes a failure for good, and shows the next one", () => {
+    render({ view: view({ error: "No fluorine model." }), onSelect: vi.fn() });
+    expect(alert()).toBe("No fluorine model.");
+    act(() => container!.querySelector<HTMLButtonElement>(".nmr-problem-close")!.click());
+    expect(alert()).toBeUndefined();
+    render({ view: view({ error: "No fluorine model." }), onSelect: vi.fn() });
+    expect(alert()).toBeUndefined();
+    render({ view: view({ selected: "19F", busy: true }), onSelect: vi.fn() });
+    render({ view: view({ error: "No fluorine model." }), onSelect: vi.fn() });
+    expect(alert()).toBe("No fluorine model.");
   });
 });

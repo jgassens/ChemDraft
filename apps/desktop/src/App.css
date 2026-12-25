@@ -7083,31 +7083,7 @@ body.file-warnings-window {
   color: var(--cd-accent-text);
 }
 
-/* The nucleus menu above a prediction's figure (NucleusMenu.tsx). */
-.nucleus-menu {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--cd-space-3) var(--cd-space-4);
-  padding: var(--cd-space-3) var(--cd-space-5);
-  font-size: var(--plugin-report-text-size);
-}
-
-.nucleus-menu-label {
-  color: var(--cd-text-muted);
-}
-
-.nucleus-menu-select {
-  font-size: var(--plugin-report-text-size);
-}
-
-.nucleus-menu-busy {
-  display: inline-flex;
-  align-items: center;
-  min-width: 14px;
-  min-height: 14px;
-}
-
+/* The busy sign of the nucleus menu (NucleusMenu.tsx); the menu itself is with the NMR look below. */
 .nucleus-menu-spinner {
   width: 12px;
   height: 12px;
@@ -7124,14 +7100,6 @@ body.file-warnings-window {
 
 @media (prefers-reduced-motion: reduce) {
   .nucleus-menu-spinner { animation-duration: 3s; }
-}
-
-.nucleus-menu-error {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--cd-danger-strong);
-  line-height: 1.4;
-  white-space: pre-line;
 }
 
 .plugin-panel-stale {
@@ -8890,17 +8858,39 @@ body.file-warnings-window {
   background: var(--cd-bg-hover);
 }
 
+/* In the page the report itself scrolls, inside its panel of limited height, as every report does there
+   (`.plugin-report`). In its own window the window's content scrolls (`.plugin-panel-content`) and the report does
+   not, so there is one scroll bar in both. */
 .plugin-report.nmr-window {
   display: flex;
   flex-direction: column;
   gap: var(--nmr-frame-gap);
-  min-height: 100%;
   padding: var(--nmr-frame-gap);
-  overflow: visible;
   background: var(--cd-bg-hover);
 }
 
+.plugin-panel-content > .plugin-report.nmr-window {
+  min-height: 100%;
+}
+
+/* The bar's place is kept there too, so that the drawings' width never depends on their height. */
+.plugin-panel > .plugin-report.nmr-window {
+  scrollbar-gutter: stable;
+}
+
+@supports not (scrollbar-gutter: stable) {
+  .plugin-panel > .plugin-report.nmr-window {
+    overflow-y: scroll;
+  }
+}
+
+/* A prompt or actions section of the predictor's report without a figure: the box it has in the NMR look, unseen. */
+.nmr-control-plain {
+  display: contents;
+}
+
 .nmr-box {
+  flex: none;
   min-width: 0;
   border: 1px solid var(--cd-border-subtle);
   border-radius: var(--nmr-radius);
@@ -8929,7 +8919,12 @@ body.file-warnings-window {
   color: var(--cd-text-secondary);
 }
 
+/* Full size: the figure is as tall as the screen. The spectrum's drawing takes the height the other parts leave, with the
+   bar directly below it, and the structure stands in the middle of its side. */
 .lf-modal .nmr-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   border: 1px solid var(--cd-border-subtle);
   border-radius: var(--nmr-radius);
   background: var(--cd-bg-page);
@@ -8944,10 +8939,11 @@ body.file-warnings-window {
 }
 
 /* Top: the nucleus menu and the three actions on one line, the "Predicted" line under them. Floating
-   parts (the export list, the status lines, the failure of a switch) are positioned against this block
-   and never move the spectrum. */
+   parts (the export list, the short confirmations) are positioned against this block and never move the
+   spectrum; what failed stands in the flow under the line, so that it covers no shift label. */
 .nmr-top {
   position: relative;
+  flex: none;
   padding: var(--cd-space-6) var(--cd-space-6) var(--cd-space-3);
 }
 
@@ -9020,6 +9016,7 @@ body.file-warnings-window {
    400px window also where a scroll bar takes some of its width. */
 .nmr-predicted-row {
   --nmr-reset-room: 48px;
+  position: relative;
   display: grid;
   grid-template-columns: minmax(var(--nmr-reset-room), 1fr) minmax(0, max-content) minmax(var(--nmr-reset-room), 1fr);
   align-items: center;
@@ -9048,6 +9045,82 @@ body.file-warnings-window {
 .nmr-reset-slot {
   grid-column: 3;
   justify-self: end;
+}
+
+/* "Showing ¹H · predicting ¹³C…" stands over the place of the "Predicted" line, which keeps its room, so the
+   change moves nothing. */
+.nmr-predicted.is-switching .nmr-predicted-line {
+  visibility: hidden;
+}
+
+.nmr-switching {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  transform: translateY(-50%);
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Too narrow for the middle and Reset beside each other: it stands left of Reset. */
+.nmr-figure[data-tight="true"] .nmr-switching {
+  right: calc(var(--nmr-reset-room) + var(--cd-space-2));
+}
+
+.nmr-figure[data-wide="true"] .nmr-switching {
+  text-align: left;
+}
+
+/* The figure's own title, where it says more than the menu does. */
+.nmr-figure-title {
+  margin: var(--cd-space-2) 0 0;
+  color: var(--cd-text-secondary);
+  font-size: var(--nmr-text-size);
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+  text-align: center;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.nmr-figure[data-wide="true"] .nmr-figure-title {
+  text-align: left;
+}
+
+.nmr-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cd-space-4);
+  margin-top: var(--cd-space-3);
+  padding: var(--cd-space-3) var(--cd-space-3) var(--cd-space-3) var(--cd-space-5);
+  border: 1px solid var(--cd-danger);
+  border-radius: 6px;
+}
+
+.nmr-problem-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 110px;
+  margin: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: var(--cd-danger-strong);
+  font-size: var(--nmr-text-size);
+  line-height: 1.4;
+  white-space: pre-line;
+}
+
+.nmr-problem-text:focus-visible {
+  outline: none;
+  box-shadow: var(--cd-focus-ring);
+}
+
+.nmr-problem-close {
+  height: 22px;
+  min-width: 0;
+  padding: 0 var(--cd-space-3);
 }
 
 .nmr-figure[data-wide="true"] .nmr-predicted-row {
@@ -9083,7 +9156,13 @@ body.file-warnings-window {
   box-shadow: 0 6px 18px rgb(0 0 0 / 16%);
 }
 
-.nmr-top .lf-status {
+.nmr-top > .lf-status {
+  display: block;
+  margin-top: var(--cd-space-3);
+  text-align: center;
+}
+
+.nmr-floating .lf-status {
   position: absolute;
   z-index: 3;
   top: calc(100% - 4px);
@@ -9097,48 +9176,28 @@ body.file-warnings-window {
 }
 
 /* The nucleus menu in the top row. */
-.nucleus-menu.is-title {
-  display: block;
-  padding: 0;
+.nucleus-menu {
   font-size: var(--nmr-menu-size);
 }
 
-.nucleus-menu.is-title .nucleus-menu-box {
+.nucleus-menu .nucleus-menu-box {
   position: relative;
   display: inline-block;
   max-width: 100%;
 }
 
-.nucleus-menu.is-title .nucleus-menu-busy {
+.nucleus-menu .nucleus-menu-busy {
   position: absolute;
   top: 50%;
   right: 13px;
-  min-width: 0;
-  min-height: 0;
+  display: inline-flex;
   margin-top: -6px;
   pointer-events: none;
 }
 
 /* While a switch runs, the busy sign stands in the arrow's place: it never covers the name. */
-.nucleus-menu.is-title .nucleus-menu-box.is-busy .nmr-select-arrow {
+.nucleus-menu .nucleus-menu-box.is-busy .nmr-select-arrow {
   visibility: hidden;
-}
-
-.nucleus-menu.is-title .nucleus-menu-error {
-  position: absolute;
-  z-index: 5;
-  top: calc(100% - 4px);
-  left: var(--cd-space-6);
-  right: var(--cd-space-6);
-  max-height: 110px;
-  margin: 0;
-  padding: var(--cd-space-3) var(--cd-space-5);
-  overflow: auto;
-  border: 1px solid var(--cd-danger);
-  border-radius: 6px;
-  background: var(--cd-bg-page);
-  box-shadow: 0 6px 18px rgb(0 0 0 / 16%);
-  font-size: var(--nmr-text-size);
 }
 
 /* The list boxes: a real select, the system's arrow turned off, an arrow of our own beside it. The arrow
@@ -9226,6 +9285,7 @@ body.file-warnings-window {
 
 /* Body: spectrum, bar, structure, key. Narrow, one column; wide, the structure beside the spectrum. */
 .nmr-plot {
+  align-self: start;
   min-width: 0;
   padding: 0 var(--cd-space-6);
 }
@@ -9237,6 +9297,11 @@ body.file-warnings-window {
 
 .nmr-spectrum-box .lf-spectrum {
   margin: 0 auto;
+}
+
+/* What stands directly below the spectrum. It holds its own margins, so its measured height is all of it. */
+.nmr-under {
+  display: flow-root;
 }
 
 .nmr-compare-note {
@@ -9301,6 +9366,10 @@ body.file-warnings-window {
   flex: none;
   gap: var(--cd-space-2);
   margin-left: auto;
+}
+
+.nmr-body {
+  flex: 1 0 auto;
 }
 
 .nmr-body.has-structure {
