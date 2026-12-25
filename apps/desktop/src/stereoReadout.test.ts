@@ -94,7 +94,7 @@ const relabel = (source: MoleculeObject, index: number, label: string): Molecule
 // (S)-1-phenylethylamine: atom 1 is the centre (N > Ph > CH3 > H); atom 3 is the ipso carbon.
 const S_PHENYLETHYLAMINE = "N[C@@H](C)c1ccccc1";
 
-describe("molecules with placeholder atoms show no row (AGENTS.md §8)", () => {
+describe("typed labels are read through their expansion, or decline (AGENTS.md §8)", () => {
   it.each([
     ["C/C=C/OC", "C/C=C\\OC", 3, 4, "OMe"],
     ["Cl/C=C(/C)CC", "Cl/C=C(\\C)CC", 4, 5, "Et"]
@@ -266,7 +266,7 @@ describe("molecules with placeholder atoms show no row (AGENTS.md §8)", () => {
     expect(stereoReadoutLabel({ molecule: two, atomId: two.atoms[STEREOCENTRE_INDEX]!.id }, engine)).toBe("Stereocenter: S");
     expect(stereoReadoutLabel({ molecule: two, atomId: two.atoms[15 + STEREOCENTRE_INDEX]!.id }, engine)).toBe("Stereocenter: R");
     expect(stereoReadoutLabel({ molecule: two, atomId: two.atoms[15]!.id }, engine)).toBeUndefined();
-    // A labelled atom in either component declines the whole molecule object.
+    // An unreadable label in either component declines the whole molecule object.
     const labelled = relabel(two, 15, "R");
     expect(stereoReadoutLabel({ molecule: labelled, atomId: labelled.atoms[STEREOCENTRE_INDEX]!.id }, engine)).toBeUndefined();
     // A Ph in a different molecule object leaves this one alone.
