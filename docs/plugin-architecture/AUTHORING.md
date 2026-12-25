@@ -869,10 +869,11 @@ persist it in `app_data_dir/plugins/<pluginId>/storage.json`; the web build keep
 could not be read or parsed, so `get` answers `undefined` for keys that may have been saved: do not treat
 that as a first run. After a corrupt file it lasts until something you save has reached disk (saves are
 written shortly after `set` or `delete`, and replace the old file). After an unreadable file it lasts for
-the session, because nothing is saved then. No file yet is `"ok"`, as is the web build. The method is
-offered to commands, assistant tool calls (`onAssistantToolCall`) and the setup hook of plugins declaring
-`^0.1.32`. It is absent inside `onToolCall`, where only request capabilities are available, and on older
-hosts, so call it optionally and treat `undefined` as unknown.
+the session, because nothing is saved then. No file yet is `"ok"`, as is the web build. In a Worker (the
+usual case) the method is offered to commands, assistant tool calls (`onAssistantToolCall`) and the setup
+hook of plugins declaring `^0.1.32`, and is absent inside `onToolCall`, where only request capabilities are
+available. A plugin the host runs outside a Worker gets the host's storage, which has the method whatever
+API it declares. Older hosts have none, so call it optionally and treat `undefined` as unknown.
 
 Explicit **Uninstall clears the plugin's stored settings**, including cached values in the current
 session. **Updates keep storage**, as does handing an installed plugin's id back to its bundled copy.
@@ -939,7 +940,8 @@ an overlay request go by id (see [Files in an overlay request](#files-in-an-over
 the fixed command line and owns installation, sign-in, process lifecycle, and output limits. A
 long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
-try to cancel by ending the submitting command.
+try to cancel by ending the submitting command. Refusals from `tools.run`, `tools.poll`, `tools.cancel` and
+`tools.clearConversation` arrive as Errors: read `message`, and `code` where the refusal has one.
 
 ### Signing in (0.1.32)
 
@@ -947,7 +949,9 @@ try to cancel by ending the submitting command.
 kind: `claude.ai` or `api_key` (a key Claude Code created and keeps itself) for Claude Code, `chatgpt` or
 `api_key` for Codex. Runs get a cleaned environment and, for Claude Code, no settings files, so a key or
 token Claude Code reads from the user's settings file or environment stays signed out, with a `detail` that
-says what to do. Show that `detail` as it is.
+says what to do. Show that `detail` as it is. When a sign-in starts or ends during every one of the host's
+checks for an answer, `tools.status` is refused with code `busy` and "The sign-in changed while ChemDraft was
+checking it. Check again.": ask again rather than show an old answer.
 
 `tools.signIn({ tool, terminal?, account? })` starts the program's own login. ChemDraft only starts, watches
 and stops it: the program opens the default browser, finishes through its publisher's own sign-in page, and
@@ -980,6 +984,9 @@ if (started.method === "browser") {
 - `account: "api"` starts Claude Code's own API key sign-in (`claude auth login --console`), which creates
   the key and keeps it itself. Codex refuses it with a plain message: Codex takes a key only from the user
   typing it into Codex (`codex login --with-api-key`), which ChemDraft never collects.
+- A Codex sign-in is refused when `CODEX_HOME` is ChemDraft's own Codex folder, by any name, since a login
+  there would never be the user's: "CODEX_HOME points at ChemDraft's own Codex folder. Point it at yours, or
+  remove it, then try again."
 - A plugin declaring an API before 0.1.32 gets the same background browser sign-in, answered in the older
   shape (`method: "terminal.command"` on macOS, `"newConsole"` on Windows, with a `detail` saying to continue
   in the browser, and no `signInId`). Its `tools.status` notices when the sign-in ends, without a refresh.

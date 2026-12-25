@@ -16,15 +16,26 @@ export interface ExternalToolsPresenter {
   consent(plugin: ExternalToolPlugin, status: ExternalToolStatus, signal: AbortSignal): Promise<"granted" | "declined">;
   install(plugin: ExternalToolPlugin, status: ExternalToolStatus, signal: AbortSignal): Promise<ExternalToolStatus>;
 }
-const fail = (message: string): Error => Object.assign(new Error(message), { code: message });
-/** Native sign-in refusals arrive as plain sentences; a plugin receives them as Errors. */
-const signInError = (error: unknown): never => { throw typeof error === "string" ? new Error(error) : error; };
+const fail = (message: string, code = message): Error => Object.assign(new Error(message), { code });
+/**
+ * Native refusals arrive as plain sentences, or for runs as plain `{ code, message }` objects, but only an Error's
+ * message and code cross to a plugin. Any other failure passes as it is.
+ */
+const nativeError = (error: unknown): never => {
+  if (typeof error === "string") throw new Error(error);
+  if (!(error instanceof Error) && typeof error === "object" && error !== null && "code" in error && "message" in error) {
+    throw fail(String(error.message), String(error.code));
+  }
+  throw error;
+};
 /** The one refusal that means a sign-in is over; any other failure may pass. */
 const isUnknownSignIn = (error: unknown): boolean => (error instanceof Error ? error.message : error) === UNKNOWN_SIGN_IN_MESSAGE;
 /** How long a sign-in in a terminal window, whose end nobody reports, keeps `status` from answering from the cache. */
 export const TERMINAL_SIGN_IN_WAIT_MS = 10 * 60_000;
 /** A status asked again because something made its answer old is asked at most this often. */
 const STATUS_ATTEMPTS = 3;
+/** The refusal, with the retryable code `busy`, when every one of those answers was made old. */
+export const STATUS_CHANGED = "The sign-in changed while ChemDraft was checking it. Check again.";
 /** What a plugin declaring an API before 0.1.32 is told about a browser sign-in. */
 export const BROWSER_SIGN_IN_DETAIL = "Continue in your web browser to finish signing in.";
 /** The older result shape for the same sign-in: that plugin knows only the Terminal and console methods. */
@@ -54,8 +65,11 @@ export class ExternalToolsController implements PluginHostExternalTools {
   private readonly consents = new Map<string, Promise<ExternalToolStatus>>();
   /** Browser sign-ins by id, kept until they end so an unload can stop them and `status` can notice the end. */
   private readonly signIns = new Map<string, { pluginId: string; tool: PluginExternalToolId }>();
-  /** Sign-ins whose native start has not answered yet; `withdrawn` once the plugin was unloaded or lost its consent. */
-  private readonly startingSignIns = new Set<{ pluginId: string; tool: PluginExternalToolId; withdrawn: boolean }>();
+  /**
+   * Sign-ins whose native start has not answered yet, each with the token it was sent with; `withdrawn` once the
+   * plugin was unloaded or lost its consent.
+   */
+  private readonly startingSignIns = new Set<{ pluginId: string; tool: PluginExternalToolId; requestToken: string; withdrawn: boolean }>();
   /** By program: until when a sign-in in a terminal window may still be under way. */
   private readonly terminalSignIns = new Map<PluginExternalToolId, number>();
   private presenter: ExternalToolsPresenter | undefined;
@@ -82,7 +96,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
       // A sign-in started or ended, or a later check answered, while this one ran: never answer with the old one.
       const newer = this.statuses.get(key);
       if (newer) return newer.status;
-      if (attempt === STATUS_ATTEMPTS) return read.status;
+      if (attempt === STATUS_ATTEMPTS) throw fail(STATUS_CHANGED, "busy");
     }
   }
   async install(plugin: ExternalToolPlugin, request: PluginExternalToolInstallRequest, signal: AbortSignal): Promise<PluginExternalToolStatus> {
@@ -110,27 +124,26 @@ export class ExternalToolsController implements PluginHostExternalTools {
   signIn(plugin: ExternalToolPlugin, request: PluginExternalToolSignInRequest, { legacy = false }: { legacy?: boolean } = {}): Promise<PluginExternalToolSignInResult> {
     return this.withPlugin(plugin.id, async check => {
       const { tool, terminal, account } = request;
-      const starting = { pluginId: plugin.id, tool, withdrawn: false };
+      // Chosen before the native start: a withdrawal names it, and Rust stops the start whichever of the two arrives first.
+      const starting = { pluginId: plugin.id, tool, requestToken: crypto.randomUUID(), withdrawn: false };
       this.startingSignIns.add(starting);
       let result: PluginExternalToolSignInResult;
-      // Taken off this list only as it goes on the other: a withdrawal finds it on one of them at any moment.
-      try { result = await this.engine.signIn(tool, { pluginId: plugin.id, terminal, account }).catch(signInError); }
+      try { result = await this.engine.signIn(tool, { pluginId: plugin.id, terminal, account, requestToken: starting.requestToken }).catch(nativeError); }
       finally { this.startingSignIns.delete(starting); }
       const signInId = result.signInId;
-      if (signInId) this.signIns.set(signInId, { pluginId: plugin.id, tool });
-      else this.terminalSignIns.set(tool, Date.now() + TERMINAL_SIGN_IN_WAIT_MS);
+      if (!signInId) this.terminalSignIns.set(tool, Date.now() + TERMINAL_SIGN_IN_WAIT_MS);
       this.forgetStatuses(tool);
-      try {
-        check();
-        if (starting.withdrawn) throw fail("The permission for this sign-in was withdrawn.");
-      } catch (error) { if (signInId) this.stopSignIn(signInId); throw error; }
+      check();
+      if (starting.withdrawn) throw fail("The permission for this sign-in was withdrawn.");
+      // Kept only now: a withdrawn sign-in was ended by the withdrawal's own cancel.
+      if (signInId) this.signIns.set(signInId, { pluginId: plugin.id, tool });
       return legacy ? legacySignInResult(result, this.platform) : result;
     });
   }
   async signInPoll(plugin: ExternalToolPlugin, { tool, signInId }: PluginExternalToolSignInPollRequest): Promise<PluginExternalToolSignInState> {
     const state = await this.engine.signInPoll(tool, plugin.id, signInId).catch((error: unknown) => {
       this.dropIfUnknown(error, plugin.id, tool, signInId);
-      return signInError(error);
+      return nativeError(error);
     });
     if (state.state !== "waiting") this.ended(signInId, tool);
     return state;
@@ -138,7 +151,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
   async signInCancel(plugin: ExternalToolPlugin, { tool, signInId }: PluginExternalToolSignInCancelRequest): Promise<void> {
     const state = await this.engine.signInCancel(tool, plugin.id, signInId).catch((error: unknown) => {
       this.dropIfUnknown(error, plugin.id, tool, signInId);
-      return signInError(error);
+      return nativeError(error);
     });
     if (state.state !== "waiting") this.ended(signInId, tool);
   }
@@ -160,10 +173,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
         if (typeof error === "object" && error !== null && "code" in error && error.code === "notOwner") {
           throw fail("notOwner");
         }
-        // Rust refuses with a plain object, but only an Error's message and code cross to a plugin.
-        if (!(error instanceof Error) && typeof error === "object" && error !== null
-          && "code" in error && "message" in error) throw Object.assign(new Error(String(error.message)), { code: error.code });
-        throw error;
+        return nativeError(error);
       });
       try { check(); }
       catch (error) { await this.engine.runCancel(run.runId).catch(() => undefined); throw error; }
@@ -171,9 +181,9 @@ export class ExternalToolsController implements PluginHostExternalTools {
       return run;
     });
   }
-  async poll(plugin: ExternalToolPlugin, request: PluginExternalToolPollRequest): Promise<PluginExternalToolRunPoll> { this.assertOwner(plugin.id, request.runId); return this.engine.runPoll(request); }
-  async cancel(plugin: ExternalToolPlugin, request: PluginExternalToolCancelRequest): Promise<void> { this.assertOwner(plugin.id, request.runId); await this.engine.runCancel(request.runId); }
-  async clearConversation(plugin: ExternalToolPlugin, request: PluginExternalToolClearConversationRequest): Promise<void> { await this.engine.conversationClear({ ...request, pluginId: plugin.id }); }
+  async poll(plugin: ExternalToolPlugin, request: PluginExternalToolPollRequest): Promise<PluginExternalToolRunPoll> { this.assertOwner(plugin.id, request.runId); return this.engine.runPoll(request).catch(nativeError); }
+  async cancel(plugin: ExternalToolPlugin, request: PluginExternalToolCancelRequest): Promise<void> { this.assertOwner(plugin.id, request.runId); await this.engine.runCancel(request.runId).catch(nativeError); }
+  async clearConversation(plugin: ExternalToolPlugin, request: PluginExternalToolClearConversationRequest): Promise<void> { await this.engine.conversationClear({ ...request, pluginId: plugin.id }).catch(nativeError); }
   async consentList(): Promise<ExternalToolConsent[]> { return PluginExternalToolConsentListSchema.parse(await this.engine.consentList()); }
   async consentRevoke(tool: "claude" | "codex", pluginId: string): Promise<void> {
     this.withdrawSignIns(pluginId, tool);
@@ -221,10 +231,11 @@ export class ExternalToolsController implements PluginHostExternalTools {
   /** The plugin was unloaded or lost its consent: ends its sign-ins for `tool`, and one still starting never starts. */
   private withdrawSignIns(pluginId: string, tool: PluginExternalToolId): void {
     for (const [signInId, owner] of [...this.signIns]) if (owner.pluginId === pluginId && owner.tool === tool) this.stopSignIn(signInId);
-    const starting = [...this.startingSignIns].filter(start => start.pluginId === pluginId && start.tool === tool);
-    for (const start of starting) start.withdrawn = true;
-    // It has no id yet. What it may still answer with is stopped by `signIn`.
-    if (starting.length) void this.engine.signInCancel(tool, pluginId).catch(() => undefined);
+    for (const start of this.startingSignIns) if (start.pluginId === pluginId && start.tool === tool) {
+      start.withdrawn = true;
+      // It has no id yet: this cancel names its token, and ends it whether it reaches Rust before the start or after.
+      void this.engine.signInCancel(tool, pluginId, undefined, start.requestToken).catch(() => undefined);
+    }
   }
   private ended(signInId: string, tool: PluginExternalToolId): void { this.signIns.delete(signInId); this.forgetStatuses(tool); }
   private stopSignIn(signInId: string): void {

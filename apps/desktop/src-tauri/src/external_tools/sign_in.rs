@@ -9,7 +9,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex, MutexGuard, TryLockError,
@@ -22,6 +22,8 @@ pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long quitting waits for sign-ins, all of them together. They are killed outright, so this
 /// is only the time the system needs.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
+/// How many withdrawn request tokens are remembered for starts that have not arrived yet.
+const WITHDRAWN_TOKENS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,16 +65,22 @@ pub enum SignInRequest {
         terminal: bool,
         #[serde(default)]
         account: SignInAccount,
+        /// Chosen by the caller before it asks, and named again by its cancel without an id.
+        #[serde(default)]
+        request_token: Option<String>,
     },
     Poll {
         plugin_id: String,
         sign_in_id: String,
     },
-    /// Without an id: every sign-in the plugin has for the program, one still starting included.
+    /// Without an id: every sign-in the plugin has for the program, and the start `request_token`
+    /// names never starts, even one that reaches ChemDraft after this cancel.
     Cancel {
         plugin_id: String,
         #[serde(default)]
         sign_in_id: Option<String>,
+        #[serde(default)]
+        request_token: Option<String>,
     },
 }
 #[derive(Debug, Clone, Serialize)]
@@ -146,16 +154,21 @@ struct Entry {
 #[derive(Default)]
 struct Table {
     entries: Vec<Entry>,
-    /// How often a plugin lost its sign-ins for a program: unloaded, cleared or refused the tool.
+    /// How often ChemDraft itself took a plugin's sign-ins for a program: consent cleared or
+    /// refused, or the plugin gone.
     withdrawals: HashMap<(String, ToolId), u64>,
+    /// Starts the caller withdrew by token, by plugin and program; one is forgotten once the start
+    /// it names has been refused.
+    withdrawn_tokens: VecDeque<(String, ToolId, String)>,
 }
 
 /// Taken when a sign-in is asked for and shown again when its program is started. In between, a
-/// withdrawal makes it worthless.
+/// withdrawal makes it worthless, and a withdrawal of its token does so at any time.
 pub(super) struct Ticket {
     pub(super) tool: ToolId,
     plugin_id: String,
     withdrawals: u64,
+    token: Option<String>,
 }
 
 /// At most one live sign-in per program. A sign-in is admitted, started and entered in the table
@@ -170,20 +183,33 @@ pub struct SignIns {
     quit_deadline: Mutex<Option<Instant>>,
 }
 impl SignIns {
-    pub(super) fn ticket(&self, tool: ToolId, plugin_id: &str) -> Ticket {
+    pub(super) fn ticket(&self, tool: ToolId, plugin_id: &str, token: Option<&str>) -> Ticket {
         let table = self.table.lock().unwrap();
         Ticket {
             tool,
             plugin_id: plugin_id.to_owned(),
             withdrawals: withdrawals(&table, tool, plugin_id),
+            token: token.map(str::to_owned),
         }
     }
 
     /// The table, held, if the ticket is still good and ChemDraft is not quitting.
     fn admit(&self, ticket: &Ticket) -> Result<MutexGuard<'_, Table>, String> {
-        let table = self.table.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         if self.closing.load(Ordering::SeqCst) {
             return Err(SHUTTING_DOWN.into());
+        }
+        let named = ticket.token.as_ref().and_then(|token| {
+            table
+                .withdrawn_tokens
+                .iter()
+                .position(|(plugin_id, tool, t)| {
+                    *plugin_id == ticket.plugin_id && *tool == ticket.tool && t == token
+                })
+        });
+        if let Some(index) = named {
+            table.withdrawn_tokens.remove(index);
+            return Err(WITHDRAWN.into());
         }
         if withdrawals(&table, ticket.tool, &ticket.plugin_id) != ticket.withdrawals {
             return Err(WITHDRAWN.into());
@@ -272,7 +298,8 @@ impl SignIns {
     }
 
     /// Opens the terminal fallback after [`Self::begin`], under the same conditions as
-    /// [`Self::launch`]. The window is the user's from then on.
+    /// [`Self::launch`]. The window is the user's from then on: one the system opens only after
+    /// ChemDraft has quit stays open, as there is nothing left to close it.
     pub(super) fn launch_terminal(
         &self,
         ticket: &Ticket,
@@ -302,8 +329,8 @@ impl SignIns {
         Ok(outcome.current())
     }
 
-    /// For a plugin unloaded, cleared or refused the tool: ends its sign-ins, and one still
-    /// starting never starts. Does not wait.
+    /// For a plugin cleared or refused the tool: ends its sign-ins, and one still starting never
+    /// starts. Does not wait.
     pub(super) fn cancel_plugin(&self, plugin_id: &str, tool: Option<ToolId>, reason: KillReason) {
         let mut table = self.table.lock().unwrap();
         for refused in [ToolId::Claude, ToolId::Codex] {
@@ -314,11 +341,7 @@ impl SignIns {
                     .or_default() += 1;
             }
         }
-        for e in &table.entries {
-            if e.plugin_id == plugin_id && tool.is_none_or(|tool| e.tool == tool) {
-                e.run.cancel(reason);
-            }
-        }
+        end_plugin(&table, plugin_id, tool, reason);
     }
 
     /// Before the program is installed, updated or removed.
@@ -330,9 +353,28 @@ impl SignIns {
         }
     }
 
-    /// The plugin is going away: [`Self::cancel_plugin`] as an answer to its cancel request.
-    pub(super) fn withdraw(&self, tool: ToolId, plugin_id: &str) -> SignInPoll {
-        self.cancel_plugin(plugin_id, Some(tool), KillReason::PluginUnregistered);
+    /// The plugin is going away, as its cancel without an id: ends its sign-ins for `tool`, and
+    /// the start `token` names never starts, whether it arrives before this or after.
+    pub(super) fn withdraw(
+        &self,
+        tool: ToolId,
+        plugin_id: &str,
+        token: Option<&str>,
+    ) -> SignInPoll {
+        let mut table = self.table.lock().unwrap();
+        if let Some(token) = token {
+            if table.withdrawn_tokens.len() >= WITHDRAWN_TOKENS {
+                table.withdrawn_tokens.pop_front();
+            }
+            let named = (plugin_id.to_owned(), tool, token.to_owned());
+            table.withdrawn_tokens.push_back(named);
+        }
+        end_plugin(
+            &table,
+            plugin_id,
+            Some(tool),
+            KillReason::PluginUnregistered,
+        );
         SignInPoll::new(SignInState::Cancelled, None)
     }
 
@@ -437,6 +479,14 @@ impl Quitting {
     pub(super) fn wait(self) {
         for run in self.live {
             run.wait_finished(self.deadline.saturating_duration_since(Instant::now()));
+        }
+    }
+}
+
+fn end_plugin(table: &Table, plugin_id: &str, tool: Option<ToolId>, reason: KillReason) {
+    for e in &table.entries {
+        if e.plugin_id == plugin_id && tool.is_none_or(|tool| e.tool == tool) {
+            e.run.cancel(reason);
         }
     }
 }
