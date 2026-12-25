@@ -20249,7 +20249,21 @@ function flipNativeMoleculeObjectAroundPointPatches(
     { flipAxis: axis }
   );
 
-  return [{ op: "updateObject", objectId, changes: withoutReversedStereoRecords(flipped) }, ...markPatches];
+  return [{ op: "updateObject", objectId, changes: withFlippedHiddenGroups(withoutReversedStereoRecords(flipped)) }, ...markPatches];
+}
+
+/** One atom on the page can't show that a closed group was flipped, so its import record says so for CDXML export (hiddenGroupBody.ts). */
+function withFlippedHiddenGroups(flipped: MoleculeObject): MoleculeObject {
+  const records = flipped.compatibility?.unknown.cdxmlAbbreviations;
+  const isClosed = (record: { expanded?: unknown; source?: Partial<StoredCdxmlNode> } | null) =>
+    record?.expanded === false && Array.isArray(record.source?.kids) && record.source.kids.some((kid) => kid?.name === "fragment");
+  if (!Array.isArray(records) || !records.some(isClosed)) return flipped;
+  const cdxmlAbbreviations = records.map((record) => {
+    if (!isClosed(record)) return record;
+    const { mirrored, ...rest } = record;
+    return mirrored ? rest : { ...rest, mirrored: true };
+  });
+  return { ...flipped, compatibility: { ...flipped.compatibility!, unknown: { ...flipped.compatibility!.unknown, cdxmlAbbreviations } } };
 }
 
 const isStoredRS = (value: unknown): boolean => typeof value === "string" && /^\s*\(?[RS]\)?\s*$/i.test(value);
@@ -20316,15 +20330,16 @@ function withoutReversedAbbreviationStereo(records: readonly unknown[], reversed
   const atomRecords = records.filter(readable).filter((record) => !record.expanded);
   const keptNodeIds = new Set(atomRecords.filter((record) => !isReversed(record)).map((record) => record.source.attrs.id));
   for (const id of [undefined, ...atomRecords.filter(isReversed).map((record) => record.source.attrs.id)]) keptNodeIds.delete(id);
-  const strip = (node: StoredCdxmlNode): StoredCdxmlNode => {
-    if (node.name !== "n" || keptNodeIds.has(node.attrs.id)) return { ...node, kids: node.kids.map(strip) };
+  // What a closed group hides keeps its letters: `mirrored` says that export swaps them.
+  const strip = (node: StoredCdxmlNode, isClosed = false): StoredCdxmlNode => {
+    if (node.name !== "n" || keptNodeIds.has(node.attrs.id)) return { ...node, kids: node.kids.map((kid) => strip(kid)) };
     const { AS, ...attrs } = node.attrs;
     return { ...node, attrs: AS === undefined || isStoredRS(AS) ? attrs : node.attrs,
       kids: node.kids.filter((kid) => kid.name !== "objecttag" ||
-        !["stereo", "cip"].includes((kid.attrs.Name ?? "").trim().toLowerCase())).map(strip) };
+        !["stereo", "cip"].includes((kid.attrs.Name ?? "").trim().toLowerCase())).map((kid) => isClosed ? kid : strip(kid)) };
   };
   return records.map((record) => !readable(record) || !isReversed(record) ? record : {
-    ...record, source: strip(record.source),
+    ...record, source: strip(record.source, record.expanded === false),
     ...(record.nativeState ? { nativeState: { ...record.nativeState, stereo: [] } } : {})
   });
 }

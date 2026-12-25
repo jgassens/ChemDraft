@@ -216,7 +216,7 @@ export const PROPS: [tag: number, name: string, kind: string, enumValues?: strin
   [0x0A2B, "GraphicID", "i32", undefined, true],
   [0x0A2C, "BondID", "i32", undefined, true],
   [0x0A2D, "InnerAtomID", "i32", undefined, true],
-  [0x0A2E, "CurvePoints3D", "raw"],
+  [0x0A2E, "CurvePoints3D", "curve3d"],
   [0x0A2F, "ArrowheadType", "e16", "0=Unspecified,1=Solid,2=Hollow,3=Angle"],
   [0x0A30, "ArrowheadCenterSize", "i16"],
   [0x0A31, "ArrowheadWidth", "i16"],
