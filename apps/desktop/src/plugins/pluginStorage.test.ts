@@ -284,6 +284,17 @@ describe("createPersistentPluginStorage", () => {
       expect(await open().loadState!()).toBe("ok");
     });
 
+    it.each(["", "null", "5", "true", '"text"', '["a"]', "{not json"])(
+      "reports the unusable file %j and loads nothing from it", async contents => {
+        read(async () => contents);
+        const onDiagnostic = vi.fn();
+        const storage = createPersistentPluginStorage("org.test.state", onDiagnostic);
+        expect(await storage.listKeys()).toEqual([]);
+        expect(await storage.get("0")).toBeUndefined();
+        expect(await storage.loadState!()).toBe("failed");
+        expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("could not be parsed"));
+      });
+
     it.each(["{not json", "", "null", "5", "[1]"])("is failed for the unusable file %j until a save succeeds", async contents => {
       let failWrite = true;
       invoke.mockImplementation((command: string) => {

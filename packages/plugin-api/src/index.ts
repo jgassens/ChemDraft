@@ -1425,7 +1425,8 @@ export interface PluginStorage {
    * API 0.1.32. `"failed"`: the plugin's saved file exists but could not be read or parsed, so `get` answers
    * undefined for keys that may have been saved. After a corrupt file it lasts until something is saved
    * successfully; after an unreadable one, for the session (nothing is saved then). No file yet is `"ok"`.
-   * Absent on older hosts, for a plugin declaring an API before 0.1.32 in a Worker, and in setup hooks.
+   * Offered to commands, assistant tool calls and setup hooks. Absent on older hosts, and in a Worker inside
+   * `onToolCall` and for a plugin declaring an API before 0.1.32.
    */
   loadState?(): Promise<PluginStorageLoadState>;
 }

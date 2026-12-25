@@ -870,8 +870,9 @@ could not be read or parsed, so `get` answers `undefined` for keys that may have
 that as a first run. After a corrupt file it lasts until something you save has reached disk (saves are
 written shortly after `set` or `delete`, and replace the old file). After an unreadable file it lasts for
 the session, because nothing is saved then. No file yet is `"ok"`, as is the web build. The method is
-offered to commands and tool calls of plugins declaring `^0.1.32`, not to the setup hook, and is absent on
-older hosts, so call it optionally and treat `undefined` as unknown.
+offered to commands, assistant tool calls (`onAssistantToolCall`) and the setup hook of plugins declaring
+`^0.1.32`. It is absent inside `onToolCall`, where only request capabilities are available, and on older
+hosts, so call it optionally and treat `undefined` as unknown.
 
 Explicit **Uninstall clears the plugin's stored settings**, including cached values in the current
 session. **Updates keep storage**, as does handing an installed plugin's id back to its bundled copy.

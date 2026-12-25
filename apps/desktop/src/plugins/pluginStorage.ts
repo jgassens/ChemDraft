@@ -102,16 +102,14 @@ export function createPersistentPluginStorage(
           const { invoke } = await import("@tauri-apps/api/core");
           const contents = await invoke<string | null>("plugin_storage_read", { pluginId });
           if (generation !== storageGeneration(pluginId)) return;
-          if (!contents) {
-            // `null` is no file yet. An empty file exists, and holds nothing that parses.
-            loadFailed = contents === "";
-            return;
-          }
+          // `null` is no file yet. An empty file exists, and is as unusable as any other that does not parse.
+          if (contents == null) return;
           try {
-            const parsed = JSON.parse(contents) as Record<string, unknown>;
+            const parsed: unknown = JSON.parse(contents);
+            if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+              throw new Error("it does not hold a JSON object");
+            }
             Object.entries(parsed).forEach(([key, value]) => values.set(key, value));
-            // Valid JSON that is not an object is not a settings file either.
-            loadFailed = typeof parsed !== "object" || Array.isArray(parsed);
           } catch (error) {
             loadFailed = true;
             // Corrupt file: start fresh rather than failing every plugin call, and keep writing

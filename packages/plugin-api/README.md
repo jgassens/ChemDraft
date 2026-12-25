@@ -59,7 +59,8 @@ declaring an older API (`supportsPluginBrowserSignIn` is false) gets the older r
 
 API 0.1.32 also adds `changed` to `assistant.endRequest`'s answer (true when the request wrote anything,
 deletions included; absent on older hosts) and `storage.loadState()`, which answers `"failed"` when the plugin's
-saved file exists but could not be read or parsed, and `"ok"` otherwise (optional; not offered to setup hooks).
+saved file exists but could not be read or parsed, and `"ok"` otherwise (optional; offered to commands, assistant
+tool calls and setup hooks, not inside `onToolCall`).
 
 API 0.1.14 adds optional `prompt.restoreDraft` to `overlays.setContent`. The host restores it once
 per call into an empty draft only, never overwrites typed text, and never sends it. The string must

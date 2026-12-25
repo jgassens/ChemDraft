@@ -2412,7 +2412,7 @@ export class PluginHost {
       createToolSession: async r => assistantCall("createToolSession", [r]),
       closeToolSession: async r => assistantCall("closeToolSession", [r])
     } : undefined;
-    const storage = this.hasPermission(pluginId, "plugin.storage") ? this.getStorage(pluginId) : undefined;
+    const storage = this.hasPermission(pluginId, "plugin.storage") ? withLoadState(this.getStorage(pluginId)) : undefined;
     const selection: PluginSelectionAPI | undefined = this.hasPermission(pluginId, "selection.read")
       ? {
           getSelection: () => withCapabilitySlot(async () => {
@@ -4535,6 +4535,19 @@ function dataUriBytes(uri: string): Uint8Array | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** A host's own storage may omit loadState. It then has no load to report, so the answer is "ok": a plugin
+ * that is offered the method is never refused. */
+function withLoadState(storage: PluginStorage): PluginStorage {
+  if (storage.loadState) return storage;
+  return {
+    get: <T>(key: string) => storage.get<T>(key),
+    set: (key, value) => storage.set(key, value),
+    delete: key => storage.delete(key),
+    listKeys: () => storage.listKeys(),
+    loadState: async () => "ok"
+  };
 }
 
 class ScopedPluginStorage implements PluginStorage {
