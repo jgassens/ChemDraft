@@ -242,7 +242,8 @@ export async function pullPast(
 export function recordingTransport(
   inner: Engine3dTransport,
   change?: (message: {
-    type?: string; requestId?: string; requestType?: string; coords3dByAtomId?: Record<string, { x: number; y: number; z: number }>
+    type?: string; requestId?: string; requestType?: string; ok?: boolean; error?: string; result?: unknown;
+    coords3dByAtomId?: Record<string, { x: number; y: number; z: number }>
   }) => void
 ) {
   const frames: Record<string, { x: number; y: number; z: number }>[] = [];

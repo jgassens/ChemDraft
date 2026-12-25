@@ -259,6 +259,42 @@ the shape comes from the OpenChemLib fallback, it takes **about 40 s**; the mole
 It can't be had sooner: stopping a running refinement terminates the worker that also places the pull's
 hydrogens.
 
+## Optimization for the 3D Workshop
+
+`AtomPullSession.optimize()` runs the same engine session as a pull. Nothing is requested and no atom moves
+until it is called; Spin 3D does not call it. One `optimizeStep` goes out per display frame, starting at 10
+iterations and adapting within the engine's 1 to 50 range toward a 14 ms engine chunk. Every shown chunk
+passes the pull's stereo and held-center checks and has finite coordinates and energy. A bad chunk is not
+shown, the last good shape is restored in the engine, and the run ends with `optimizationReason`. A step the
+engine undoes (an answer without coordinates that is not `settled`) is not the end: the shape shown stays, and
+the next chunk asks for a quarter of the iterations, as the engine itself allows. The engine ends a run once a
+single iteration is undone, so from 50 iterations at most four come in a row; six in a row end the run with a
+plain reason. Bicyclo[1.1.0]butane, whose first steps would flatten a ring junction, goes on that way to the
+engine's own end. When the engine ends a run by going back to its last acceptable shape (`refused` with
+coordinates, as when a hydrogen was left on another atom), that shape is shown and kept with the engine's
+reason if it passes the same checks and its energy is finite. A grab ends the run without resuming it after
+release; cancel and close end it too.
+
+Run with `ATOM_PULL_OPTIMIZE_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
+apps/desktop/src/atomPull/atomPullOptimize.benchmark.real.test.ts --maxWorkers=4 --configLoader runner`.
+Measured 2026-12-25 on macOS, Intel Core i7-10700K, Node 24, on a busy machine. RDKit supplied its embedded
+shape with no force-field refinement; the module and hydrogen placement ran in this process. The default
+session pacer waited 16 ms between requests. Wall time includes that pacing and message overhead; engine
+time is the sum of the request times. Frames include the last, settled request. Windows, Linux and the app's
+webviews were not measured.
+
+| Molecule | Atoms with H | Frames | Iterations | Frame ms median / p95 | Engine time (ms) | Time to settle, wall (ms) | End |
+|---|---|---|---|---|---|---|---|
+| (S)-ibuprofen | 33 | 11 | 470 | 2.69 / 4.61 | 32 | 224 | converged |
+| caffeine | 24 | 9 | 370 | 1.97 / 3.33 | 19 | 168 | converged |
+| testosterone | 49 | 9 | 370 | 5.21 / 6.47 | 41 | 201 | converged |
+| cyclosporin A | 199 | 93 | 2,894 | 13.97 / 15.83 | 1,294 | 3,021 | converged |
+| peptide, 41 glycines and one alanine | 300 | 181 | 3,020 | 14.00 / 15.97 | 2,534 | 6,133 | converged |
+
+The peptide had 170 drawn atoms, 130 added hydrogens and 299 bonds. The 300-atom and cyclosporin runs show
+that a large molecule makes visible progress at near-display-frame cost rather than waiting for one long
+optimization.
+
 ## Spin 3D
 
 `apps/desktop/src/atomPull/spinAtomPull.ts` connects the session to Spin 3D, and `SpinAtomPullView.tsx`
@@ -279,8 +315,8 @@ draws its marks; MainWindow only forwards press, move, release, Esc and the over
   the turning cursor inside the rotate area, and a press turns or flattens exactly as without pulling; a
   turn begun before the end stays a turn. `conformerClient` says the end once per request (`onEnded`) and
   the window clears its mark there. So a pull never stops a refinement, and no refined or fallback shape
-  replaces one a pull has shown. When the refinement ends under a resting pointer, the atom may light only
-  at the next pointer event.
+  replaces one a pull has shown. When the refinement ends under a resting pointer, the controller looks again
+  and the atom lights without another pointer event.
 - The engine starts at the first press on an atom, never when Spin 3D opens. A press during that start
   keeps its newest pointer position; a release before it is done pulls nothing, and the start goes on, so
   the next press is immediate.
@@ -306,7 +342,8 @@ draws its marks; MainWindow only forwards press, move, release, Esc and the over
   molecule turn without trying again, until the overlay closes.
   What the session refuses before starting (no worker to place hydrogens, too large, a metal or an
   unparameterized element) is checked at the press itself, so that press turns with all of its drag; a
-  refusal found later turns from the pointer's newest position.
+  refusal found later turns from the pointer's newest position. Hydrogen placement that failed only because
+  another request replaced the conformer worker is tried once more immediately.
 - Esc during a pull (held, starting or settling) puts it back and keeps the view; a second Esc closes it.
   Esc while a flatten waits for the settle drops the flatten too, and the view stays.
   A lost capture is the release; a second pointer during a pull is ignored. A held pull counts as a held
