@@ -17186,7 +17186,7 @@ export function atomLabelHaloWidthPx(drawingStyle: NativeDrawingStyle): number {
   return drawingStyle.atomLabelFontSizePx * 0.3;
 }
 
-function parseCssRgbColor(value: string): { r: number; g: number; b: number } | undefined {
+export function parseCssRgbColor(value: string): { r: number; g: number; b: number } | undefined {
   const trimmed = value.trim();
   const shortHex = trimmed.match(/^#([0-9a-f]{3})$/i);
   if (shortHex?.[1]) {
