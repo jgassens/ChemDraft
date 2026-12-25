@@ -249,28 +249,74 @@ describe("a ring nitrogen that turns over freely", () => {
 
 // Turning a bowl over makes the same compound, so none of its carbons may be held.
 describe("a bowl-shaped aromatic", () => {
-  it.each([
-    ["corannulene", "c1cc2ccc3ccc4ccc5ccc1c1c2c3c4c51", 20],
-    ["sumanene", "C1C2=CC=C3CC4=CC=C5CC6=CC=C1C1=C6C5=C4C3=C21", 21]
-  ])("has no held center in relaxed %s", LIMIT, async (_name, smiles, carbons) => {
-    const molecule = drawSmiles(rdkit, smiles);
-    expect(molecule.atoms).toHaveLength(carbons);
-    // Spin 3D's conformer can be flat, and UFF leaves a flat one flat: bend it, then let a release relax it.
+  const cross = (u: number[], v: number[]) => [0, 1, 2].map(i => u[(i + 1) % 3]! * v[(i + 2) % 3]! - u[(i + 2) % 3]! * v[(i + 1) % 3]!);
+
+  /**
+   * A pull session on the bowl, bent out of plane: Spin 3D's conformer can be flat, and UFF leaves a flat one
+   * flat, so it is bent here and then relaxed by a release. `normal` is the direction it was bent in.
+   */
+  async function openBent(molecule: MoleculeObject) {
+    const count = molecule.atoms.length;
     const flat = await spin3dShape(molecule);
-    const points = Array.from({ length: carbons }, (_, i) => Array.from(flat.slice(3 * i, 3 * i + 3)));
-    const center = [0, 1, 2].map(axis => points.reduce((sum, p) => sum + p[axis]!, 0) / carbons);
+    const points = Array.from({ length: count }, (_, i) => Array.from(flat.slice(3 * i, 3 * i + 3)));
+    const center = [0, 1, 2].map(axis => points.reduce((sum, p) => sum + p[axis]!, 0) / count);
     const spokes = points.map(p => p.map((x, axis) => x - center[axis]!));
-    const cross = (u: number[], v: number[]) => [0, 1, 2].map(i => u[(i + 1) % 3]! * v[(i + 2) % 3]! - u[(i + 2) % 3]! * v[(i + 1) % 3]!);
-    const normal = spokes.map(v => cross(spokes[0]!, v)).sort((a, b) => Math.hypot(...b) - Math.hypot(...a))[0]!;
-    const unit = normal.map(x => x / Math.hypot(...normal));
-    const coords = Float64Array.from(points.flatMap((p, i) => p.map((x, axis) => x + 0.08 * Math.hypot(...spokes[i]!) ** 2 * unit[axis]!)));
+    const widest = spokes.map(v => cross(spokes[0]!, v)).sort((a, b) => Math.hypot(...b) - Math.hypot(...a))[0]!;
+    const normal = widest.map(x => x / Math.hypot(...widest));
+    const coords = Float64Array.from(points.flatMap((p, i) => p.map((x, axis) => x + 0.08 * Math.hypot(...spokes[i]!) ** 2 * normal[axis]!)));
     const frames = manualFrames();
     const opening = await openAtomPull({
       molecule, coords, checkStereo: await strictStereoCheck(molecule), placeHydrogens, transport: moduleTransport(),
       engineStatus: async () => undefined, scheduleFrame: frames.schedule
     });
     if (opening.status !== "ready") throw new Error(`not available: ${opening.reason}`);
-    const { session } = opening;
+    return { session: opening.session, frames, normal: normal as [number, number, number] };
+  }
+
+  it("keeps relaxed corannulene turned through to its other side", LIMIT, async () => {
+    const molecule = drawSmiles(rdkit, "c1cc2ccc3ccc4ccc5ccc1c1c2c3c4c51");
+    const { session, frames, normal } = await openBent(molecule);
+    session.grab(session.atomCount - 1);
+    await pullAlong(session, frames, straightPath(session.state.heldPosition!, [1, 0, 0], 1), 30);
+    session.release();
+    await session.whenIdle();
+    // The five-membered ring's carbons are those nearest the middle; the other fifteen make up the rim.
+    const middle = (shape: ArrayLike<number>, atoms: number[]) =>
+      [0, 1, 2].map(axis => atoms.reduce((sum, i) => sum + shape[3 * i + axis]!, 0) / atoms.length);
+    const all = molecule.atoms.map((_, i) => i);
+    const center = middle(session.state.drawn, all);
+    const radius = (i: number) => Math.hypot(...center.map((x, axis) => session.state.drawn[3 * i + axis]! - x));
+    const byRadius = [...all].sort((a, b) => radius(a) - radius(b));
+    const hub = byRadius.slice(0, 5);
+    const rim = byRadius.slice(5);
+    /** How far the hub sits above the rim, along the hub's own face, so turning the molecule changes nothing. */
+    const depth = (shape: ArrayLike<number>) => {
+      const from = (i: number) => [0, 1, 2].map(axis => shape[3 * i + axis]! - shape[3 * hub[0]! + axis]!);
+      const face = cross(from(hub[1]!), from(hub[3]!));
+      return middle(shape, hub).reduce((sum, x, axis) => sum + (x - middle(shape, rim)[axis]!) * face[axis]!, 0) / Math.hypot(...face);
+    };
+    const before = depth(session.state.drawn);
+    expect(Math.abs(before), "a bowl").toBeGreaterThan(0.5);
+    // One carbon of the five-membered ring taken 4 A toward where the bowl was bent.
+    session.grab(hub[0]!);
+    await pullAlong(session, frames, straightPath(session.state.heldPosition!, normal, 4), 30);
+    session.release();
+    const through = await session.whenIdle();
+    expect(through.putBack).toBeUndefined();
+    expect(Math.sign(depth(through.drawn))).toBe(-Math.sign(before));
+    // Let go, it is as deep as before, and stays so.
+    expect(Math.abs(depth(through.drawn))).toBeGreaterThan(0.5);
+    expect(Array.from((await session.whenIdle()).drawn)).toEqual(Array.from(through.drawn));
+    session.close();
+  });
+
+  it.each([
+    ["corannulene", "c1cc2ccc3ccc4ccc5ccc1c1c2c3c4c51", 20],
+    ["sumanene", "C1C2=CC=C3CC4=CC=C5CC6=CC=C1C1=C6C5=C4C3=C21", 21]
+  ])("has no held center in relaxed %s", LIMIT, async (_name, smiles, carbons) => {
+    const molecule = drawSmiles(rdkit, smiles);
+    expect(molecule.atoms).toHaveLength(carbons);
+    const { session, frames } = await openBent(molecule);
     session.grab(session.atomCount - 1);
     await pullAlong(session, frames, straightPath(session.state.heldPosition!, [1, 0, 0], 1), 30);
     session.release();

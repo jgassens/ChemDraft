@@ -8,7 +8,8 @@
  * too), and signed volumes for every center with all its ligands different, and for the allene and
  * hindered biaryl axes CIP does not read. A nitrogen's pyramid inverts, so it is an element only where
  * RDKit's own rings say it cannot: three ring bonds, and a ring of three or four atoms or two rings
- * that share two bonds or more, along a path that ends at the nitrogen. The pull's own rule is not asked.
+ * that share two bonds or more, along a path that ends at the nitrogen. Only rings of up to 12 atoms cage it,
+ * as the pull's rule has it: a larger cage turns inside out. The pull's own rule is not asked.
  */
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { RdkitJsMol, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
@@ -131,13 +132,17 @@ function geometricElements({ symbols, links, classes, inSmallRing }: Graph): Geo
   return found;
 }
 
+/** A larger ring leaves a nitrogen room to turn over (`lockedCenters.ts`, `LONGEST_WAY`). */
+const LARGEST_CAGING_RING = 12;
+
 /** The nitrogens of `links` that cannot turn over, by the rings given, with a clear side in `opening`. */
 function cagedNitrogens({ symbols, links }: Graph, rings: readonly number[][], opening: ArrayLike<number>, more: readonly number[]): Geometric[] {
-  const ringBonds = rings.map(ring => new Set(ring.map((atom, i) => [atom, ring[(i + 1) % ring.length]!].sort((a, b) => a - b).join("-"))));
+  const small = rings.filter(ring => ring.length <= LARGEST_CAGING_RING);
+  const ringBonds = small.map(ring => new Set(ring.map((atom, i) => [atom, ring[(i + 1) % ring.length]!].sort((a, b) => a - b).join("-"))));
   return symbols.flatMap((symbol, n): Geometric[] => {
     const near = links[n]!.map(link => link.atom);
     if (symbol !== "N" || near.length !== 3) return [];
-    const own = ringBonds.filter((_, i) => rings[i]!.includes(n));
+    const own = ringBonds.filter((_, i) => small[i]!.includes(n));
     const toNear = near.map(atom => [n, atom].sort((a, b) => a - b).join("-"));
     const inRing = toNear.every(bond => own.some(bonds => bonds.has(bond)));
     // A bridgehead is where a shared path ends: of its bonds the two rings share one. A path running

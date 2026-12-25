@@ -743,8 +743,9 @@ describe("the engine's own word", () => {
 });
 
 describe("an energy the engine sends as null", () => {
-  // The engine's own reports (`energyReport` in engine3d_session.cpp) for a shape with no number: the
-  // event has `energy: null`, its report no `energy` at all.
+  // The engine's own reports for a shape with no number (`energyReport` in engine3d_session.cpp; the third
+  // comes from `reportCurrentShape`, not from `energyReport`): the event has `energy: null`, its report no
+  // `energy` at all.
   const reports = {
     "a drag step with no finite energy": { status: "optimized" },
     "a drag step past the display range": {
