@@ -177,6 +177,8 @@ import {
   type ChemicalMetadata,
   type CompatibilityWarning,
   remapImportedRepeatUnitAfterMoleculeMerge,
+  MODEL3D_KEY,
+  renameModel3dAtoms,
   type DocumentPatch,
   type DocumentObject,
   type DocumentPage,
@@ -23017,67 +23019,9 @@ export interface Spin3dDocumentModelV1 {
   updatedAt: string;
 }
 
-/** Exact pre-stereo signature (373f5111), used only to recognize saved legacy models. */
-export function legacyConformerGraphSignature(drawn: MoleculeObject): string {
-  const molecule = chemicalMolecule(drawn);
-  const atoms = molecule.atoms.map((atom) => `${atom.id}:${atom.element}:${atom.formalCharge}`).join(",");
-  const bonds = molecule.bonds.map((bond) => `${bond.fromAtomId}>${bond.toAtomId}:${bond.order}`).join(",");
-  return `${atoms}|${bonds}`;
-}
-
-// Fingerprint drawing stereo intent without an engine or conformer geometry. Double-bond
-// relative sides and wedged-centre neighbour turns are conservative drawing checks, not perception.
-// A conformer is built without hydrogen bonds, so drawing or erasing one keeps it valid.
-export function conformerGraphSignature(drawn: MoleculeObject): string {
-  const molecule = chemicalMolecule(drawn);
-  const atoms = molecule.atoms.map((atom) => `${atom.id}:${atom.element}:${atom.formalCharge}`).join(",");
-  const doubleStereo = doubleBondStereoState(molecule);
-  const bonds = molecule.bonds.map((bond) => `${bond.fromAtomId}>${bond.toAtomId}:${bond.order}` +
-    (doubleStereo.has(bond.id) ? `:${doubleStereo.get(bond.id)}` : "") +
-    (["wedge", "hashed"].includes(bond.display?.bondStyle ?? "") ? `:${bond.display!.bondStyle}` : "")).join(",");
-  const atomsById = new Map(molecule.atoms.map(atom => [atom.id, atom]));
-  const neighbors = new Map<string, string[]>();
-  const wedgedCenters = new Set<string>();
-  for (const bond of molecule.bonds) {
-    for (const [a, b] of [[bond.fromAtomId, bond.toAtomId], [bond.toAtomId, bond.fromAtomId]]) {
-      const adjacent = neighbors.get(a) ?? [];
-      adjacent.push(b);
-      neighbors.set(a, adjacent);
-    }
-    if (["wedge", "hashed"].includes(bond.display?.bondStyle ?? "")) wedgedCenters.add(bond.fromAtomId);
-  }
-  // Bond styles above record which ligands point towards/away. Signed turns of every
-  // id-ordered neighbour pair record ligand-order changes. Neighbour-triangle turns
-  // also catch inversion with four explicit ligands when one moves across the other
-  // ligands' line without changing its direction from the centre.
-  // Translation and in-plane rotation preserve them; reflection reverses them. This may
-  // invalidate a harmless geometry edit too, which is safer than reusing the wrong enantiomer.
-  const parity = [...wedgedCenters].sort().map(id => {
-    const center = atomsById.get(id);
-    const adjacent = [...new Set(neighbors.get(id))].sort();
-    const turns: number[] = [];
-    for (let i = 0; i < adjacent.length; i++) {
-      for (let j = i + 1; j < adjacent.length; j++) {
-        const a = atomsById.get(adjacent[i]), b = atomsById.get(adjacent[j]);
-        if (!center || !a || !b) { turns.push(0); continue; }
-        const ax = a.x - center.x, ay = a.y - center.y;
-        const bx = b.x - center.x, by = b.y - center.y;
-        const cross = (ax * by - ay * bx) / (Math.hypot(ax, ay) * Math.hypot(bx, by));
-        turns.push(!Number.isFinite(cross) || Math.abs(cross) < 1e-8 ? 0 : Math.sign(cross));
-        for (let k = j + 1; k < adjacent.length; k++) {
-          const c = atomsById.get(adjacent[k]);
-          if (!c) { turns.push(0); continue; }
-          const abx = b.x - a.x, aby = b.y - a.y;
-          const acx = c.x - a.x, acy = c.y - a.y;
-          const triangle = (abx * acy - aby * acx) / (Math.hypot(abx, aby) * Math.hypot(acx, acy));
-          turns.push(!Number.isFinite(triangle) || Math.abs(triangle) < 1e-8 ? 0 : Math.sign(triangle));
-        }
-      }
-    }
-    return `${id}:${adjacent.join(",")}:${turns.join(",")}`;
-  });
-  return `${atoms}|${bonds}${parity.length ? `|wedge-turns:${parity.join(";")}` : ""}`;
-}
+// Moved unchanged to chem-core (conformerSignature.ts); saved files hold its output.
+import { conformerGraphSignature, legacyConformerGraphSignature } from "@chemdraft/chem-core";
+export { conformerGraphSignature, legacyConformerGraphSignature };
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -27144,10 +27088,18 @@ function mergeNativeMoleculeObjects(
   }
 
   const { atoms, bonds, atomIdMap, bondIdMap } = mergedNativeGraph(host, absorbed);
+  const merged = { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
+    ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) };
+  // A stored 3D model must not vanish in a join: with none of its own the host takes the absorbed
+  // one, which reads outdated, so it can be offered for an update. Its atom ids follow the atoms, or
+  // the drawing's turn would be fitted to the host's.
+  // A damaged record comes through untouched: it must not stop a join.
+  const model = renameModel3dAtoms(absorbed.compatibility?.unknown[MODEL3D_KEY], id => atomIdMap.get(id));
+  const unknown = merged.compatibility?.unknown;
   return {
     molecule: refreshNativeSingleBondGraph(
-      { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
-        ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) },
+      model === undefined || unknown?.[MODEL3D_KEY] !== undefined ? merged : { ...merged,
+        compatibility: { warnings: [], ...merged.compatibility, unknown: { ...unknown, [MODEL3D_KEY]: model } } },
       atoms,
       bonds
     ),

@@ -1,0 +1,597 @@
+import { readFileSync } from "node:fs";
+import { JSDOM } from "jsdom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  MODEL3D_KEY, applyPatches, attachModel3d, buildModel3dRecord, createDocumentHistory, applyPatchWithHistory,
+  model3dDrawingCenter, model3dDrawingTurn, readModel3d, redo, removeModel3d, serializeDocument, snapshotChemicalIdentity,
+  undo, withoutModel3d,
+  type ChemDraftDocument, type Model3dAtom, type Model3dBond, type Model3dDrawingTurn, type Model3dQuaternion,
+  type Model3dRecordV1, type MoleculeObject
+} from "@chemdraft/chem-core";
+import { storedModelDocuments, storedModelFor, storedModelMolecule } from "../../../packages/chem-core/src/__fixtures__/model3d/storedModelDocument";
+import { canonicalVisibleCdxml, exportDocumentToCdx } from "@chemdraft/cdx-compat";
+import { alkene, enamide, phenylene } from "../../../packages/cdx-compat/src/testSupport/hiddenGroupDrawings";
+
+import {
+  applyFreeformSingleBondToolAtPoint, applyMoleculeBaseStylePatch, applyNativeAtomElementTarget,
+  applyNativeMoleculePartDeleteTarget, applyToolbarColorToSelection, cleanUpNativeMolecules2d,
+  conformerGraphSignature, copyAsMolfile, copyAsSmiles, createNativeSavePayload, createPhase4Document, createSelectionClipboardPayload,
+  deleteClipboardSelection, duplicateSelectedDocumentObjects, exportPhase4Cdxml, exportPhase4Pdf, exportPhase4Svg,
+  flipDocumentObjectsAroundPoint, groupSelectedDocumentObjects, moveDocumentObjects, normalizeCommittedDocument, openNativeDocument,
+  parseSelectionClipboardPayload, pasteSelectionClipboardPayload, rotateDocumentObjectsAroundPoint,
+  rotateNativeMoleculeObjectAroundPoint, rotateSelectedDocumentObjects90,
+  scaleDocumentObjectsAroundPoint, serializeSelectionClipboardPayload, ungroupSelectedDocumentObjects
+} from "./documentWorkflow";
+import { createDocumentSessionSource } from "./documentSession";
+import { doubleBondStereoState as desktopDoubleBondStereoState } from "./interaction/doubleBondStereo";
+import * as chemCore from "@chemdraft/chem-core";
+import { exportStructureListSdf } from "./structureListExport";
+
+// The shared fixture: a wedged stereocenter, a drawn double bond and a group label, so every part
+// of the signature is in use.
+const { atoms, bonds } = storedModelMolecule;
+
+function plainMolecule(id = "mol", dx = 0): MoleculeObject {
+  return { ...storedModelMolecule, id, x: storedModelMolecule.x + dx,
+    atoms: atoms.map(atom => ({ ...atom, x: atom.x + dx })), bonds: bonds.map(bond => ({ ...bond })) };
+}
+
+const modelFor = (molecule: MoleculeObject): Model3dRecordV1 => storedModelFor(molecule);
+
+function withSelection(document: ChemDraftDocument, ids: string[]): ChemDraftDocument {
+  return applyPatches(document, [{ op: "setSelection", pageId: document.pages[0]!.id, objectIds: ids }]);
+}
+
+function documentWithModel(extra: MoleculeObject[] = []): { plain: ChemDraftDocument; document: ChemDraftDocument; model: Model3dRecordV1 } {
+  const base = createPhase4Document("Model fixture");
+  const molecule = plainMolecule();
+  const plain = withSelection(applyPatches(base, [molecule, ...extra].map(object =>
+    ({ op: "addObject" as const, pageId: base.pages[0]!.id, object }))), [molecule.id]);
+  const model = modelFor(molecule);
+  return { plain, document: attachModel3d(plain, molecule.id, model), model };
+}
+
+const molecules = (document: ChemDraftDocument) => document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+const moleculeOf = (document: ChemDraftDocument, id = "mol") => molecules(document).find(object => object.id === id)!;
+const recordOf = (molecule: MoleculeObject) => molecule.compatibility?.unknown[MODEL3D_KEY];
+const statusOf = (molecule: MoleculeObject) => readModel3d(molecule).status;
+
+describe("the moved signature code", () => {
+  it("is the same function under its old names", () => {
+    expect(conformerGraphSignature).toBe(chemCore.conformerGraphSignature);
+    expect(desktopDoubleBondStereoState).toBe(chemCore.doubleBondStereoState);
+  });
+});
+
+describe("the record is saved and opened in every form the app writes", () => {
+  it("is returned equal by the envelope save, JSON and the session autosave", () => {
+    const { document, model } = documentWithModel();
+    const forms = {
+      envelope: createNativeSavePayload(document).contents,
+      json: serializeDocument(document),
+      session: createDocumentSessionSource(document).contents
+    };
+    for (const [form, contents] of Object.entries(forms)) {
+      const opened = openNativeDocument(contents);
+      expect(opened.warnings, form).toEqual([]);
+      expect(opened.conflict, form).toBeUndefined();
+      const molecule = moleculeOf(opened.document!);
+      expect(recordOf(molecule), form).toEqual(model);
+      expect(readModel3d(molecule), form).toEqual({ status: "current", model });
+      // Saving again writes the same bytes: nothing is rewritten on open.
+      if (form === "json") expect(serializeDocument(opened.document!)).toBe(contents);
+    }
+  });
+
+  it("passes the app's commit normalization unchanged, as opened and as edited", () => {
+    const { document, model } = documentWithModel();
+    const opened = openNativeDocument(createNativeSavePayload(document).contents).document!;
+    for (const committed of [normalizeCommittedDocument(document), normalizeCommittedDocument(opened, { preserveElectronMarks: true })]) {
+      expect(readModel3d(moleculeOf(committed))).toEqual({ status: "current", model });
+    }
+  });
+
+  it("writes no version header: the record is no new feature", () => {
+    const { document } = documentWithModel();
+    const saved = JSON.parse(serializeDocument(document));
+    expect(saved).not.toHaveProperty("formatVersion");
+    expect(saved).not.toHaveProperty("minAppVersion");
+  });
+});
+
+describe("copies have their own, current model", () => {
+  it("copy and paste, into this and another document, keeps a current model on the copy", () => {
+    const { document, model } = documentWithModel();
+    const payload = createSelectionClipboardPayload(document)!;
+    const text = serializeSelectionClipboardPayload(payload);
+    const parsed = parseSelectionClipboardPayload(text)!;
+    for (const target of [document, createPhase4Document("Other")]) {
+      const pasted = pasteSelectionClipboardPayload(target, parsed, { x: 300, y: 300 });
+      const copy = molecules(pasted).find(object => object.id !== "mol")!;
+      expect(copy.id).not.toBe("mol");
+      expect(recordOf(copy)).toEqual(model);
+      expect(statusOf(copy)).toBe("current");
+      // Atom ids stay molecule-local on the way, so the record's ids need no rewriting.
+      expect(copy.atoms.map(atom => atom.id)).toEqual(atoms.map(atom => atom.id));
+    }
+  });
+
+  it("cut removes the original and the paste brings the model back", () => {
+    const { document, model } = documentWithModel();
+    const payload = createSelectionClipboardPayload(document)!;
+    const cut = deleteClipboardSelection(document, payload, ["mol"]);
+    expect(molecules(cut)).toHaveLength(0);
+    const pasted = pasteSelectionClipboardPayload(cut, parseSelectionClipboardPayload(serializeSelectionClipboardPayload(payload))!, { x: 150, y: 90 });
+    expect(readModel3d(molecules(pasted)[0]!)).toEqual({ status: "current", model });
+  });
+
+  it("Duplicate gives the copy the model, current, and leaves the original's alone", () => {
+    const { document, model } = documentWithModel();
+    const duplicated = duplicateSelectedDocumentObjects(document);
+    expect(molecules(duplicated)).toHaveLength(2);
+    for (const molecule of molecules(duplicated)) expect(readModel3d(molecule)).toEqual({ status: "current", model });
+  });
+
+  it("a copied part of the molecule is no longer the molecule the model was made for", () => {
+    const { document } = documentWithModel();
+    const payload = createSelectionClipboardPayload(withSelection(document, []), [
+      { objectId: "mol", atomIds: ["c1", "f", "cl", "c2"], bondIds: ["b1", "b2", "b3"] }
+    ]);
+    expect(payload).toBeDefined();
+    const pasted = pasteSelectionClipboardPayload(createPhase4Document("Other"), payload!, { x: 100, y: 100 });
+    expect(molecules(pasted)).toHaveLength(1);
+    for (const molecule of molecules(pasted)) {
+      expect(molecule.atoms).toHaveLength(4);
+      expect(statusOf(molecule)).not.toBe("current");
+    }
+  });
+});
+
+describe("moving and styling never rewrite or lose the record", () => {
+  const center = { x: 140, y: 100 };
+  const cases: [string, (document: ChemDraftDocument) => ChemDraftDocument, "current" | "outdated"][] = [
+    ["move", document => moveDocumentObjects(document, ["mol"], 37, -12), "current"],
+    ["scale", document => scaleDocumentObjectsAroundPoint(document, ["mol"], center, 1.6, 1.6), "current"],
+    ["stretch", document => scaleDocumentObjectsAroundPoint(document, ["mol"], center, 1.8, 0.7), "current"],
+    ["turn", document => rotateDocumentObjectsAroundPoint(document, ["mol"], center, 73), "current"],
+    ["turn half way", document => rotateDocumentObjectsAroundPoint(document, ["mol"], center, 180), "current"],
+    // A flip draws the mirror image: the wedged center is the other enantiomer.
+    ["flip horizontal", document => flipDocumentObjectsAroundPoint(document, ["mol"], center, "horizontal"), "outdated"],
+    ["flip vertical", document => flipDocumentObjectsAroundPoint(document, ["mol"], center, "vertical"), "outdated"],
+    // Two flips are a half turn: the same molecule again.
+    ["flip both ways", document => flipDocumentObjectsAroundPoint(flipDocumentObjectsAroundPoint(document, ["mol"], center, "horizontal"),
+      ["mol"], center, "vertical"), "current"],
+    ["flip twice", document => flipDocumentObjectsAroundPoint(flipDocumentObjectsAroundPoint(document, ["mol"], center, "horizontal"),
+      ["mol"], center, "horizontal"), "current"],
+    ["base style", document => applyMoleculeBaseStylePatch(document, ["mol"], { bondStrokeWidthPx: 2.5, bondColor: "#123456" }), "current"],
+    ["color", document => applyToolbarColorToSelection(document, "#cc0000", { objectIds: ["mol"] }).document, "current"],
+    ["group and ungroup", document => {
+      const grouped = groupSelectedDocumentObjects(withSelection(document, ["mol", "other"]));
+      const group = grouped.pages[0]!.objects.find(object => object.type === "group")!;
+      expect(statusOf(moleculeOf(grouped))).toBe("current");
+      return ungroupSelectedDocumentObjects(withSelection(grouped, [group.id]));
+    }, "current"]
+  ];
+  it.each(cases)("%s", (_name, edit, expected) => {
+    const other = plainMolecule("other", 300);
+    const { document, model } = documentWithModel([other]);
+    const edited = edit(document);
+    const molecule = moleculeOf(edited);
+    expect(recordOf(molecule)).toEqual(model);
+    expect(statusOf(molecule)).toBe(expected);
+    if (expected === "outdated") expect(conformerGraphSignature(molecule)).not.toBe(model.graphSignature.split("|model3d:")[0]);
+  });
+
+  it("flipping a drawing without wedges keeps the same molecule", () => {
+    const { plain } = documentWithModel();
+    const unwedged = { ...moleculeOf(plain), bonds: bonds.map(bond => ({ ...bond, display: undefined })) };
+    const document = attachModel3d(applyPatches(plain, [{ op: "updateObject", objectId: "mol", changes: { bonds: unwedged.bonds } }]),
+      "mol", modelFor(unwedged));
+    for (const axis of ["horizontal", "vertical"] as const) {
+      expect(statusOf(moleculeOf(flipDocumentObjectsAroundPoint(document, ["mol"], { x: 140, y: 100 }, axis)))).toBe("current");
+    }
+  });
+
+  it("Clean Up that keeps the molecule never rewrites the record and keeps it current", () => {
+    const { document, model } = documentWithModel();
+    const cleaned = cleanUpNativeMolecules2d(document, ["mol"]);
+    expect(cleaned).not.toBe(document);
+    const molecule = moleculeOf(cleaned);
+    expect(molecule.atoms.map(atom => [atom.x, atom.y])).not.toEqual(atoms.map(atom => [atom.x, atom.y]));
+    expect(recordOf(molecule)).toEqual(model);
+    expect(statusOf(molecule)).toBe("current");
+  });
+});
+
+describe("never current on a molecule it was not made for", () => {
+  // Two different models: the second is stored with another style.
+  const join = (hostHas: boolean, absorbedHas: boolean) => {
+    const other = plainMolecule("other", 300);
+    const { plain, model } = documentWithModel([other]);
+    const second = { ...modelFor(other), show: "3d" as const };
+    let document = hostHas ? attachModel3d(plain, "mol", model) : plain;
+    if (absorbedHas) document = attachModel3d(document, "other", second);
+    const joined = applyFreeformSingleBondToolAtPoint(document, "mol", "c1", { x: 400, y: 100 });
+    expect(molecules(joined)).toHaveLength(1);
+    expect(moleculeOf(joined).atoms).toHaveLength(atoms.length * 2);
+    return { document, joined, model, second };
+  };
+
+  it.each([
+    ["only the host has", true, false],
+    ["only the absorbed molecule has", false, true],
+    ["both have", true, true]
+  ])("joining keeps a model that %s, outdated, and undo brings both molecules' back", (_name, hostHas, absorbedHas) => {
+    const { document, joined, model, second } = join(hostHas, absorbedHas);
+    // The absorbed molecule's atoms follow the host's, on new ids.
+    const newIds = new Map(atoms.map((atom, index) => [atom.id, moleculeOf(joined).atoms[atoms.length + index]!.id]));
+    const carried = { ...second, graphSignature: `${second.graphSignature}|renamed`,
+      atoms: second.atoms.map(atom => atom.id === undefined ? atom : { ...atom, id: newIds.get(atom.id)! }) };
+    // The host's own wins when both have one.
+    expect(recordOf(moleculeOf(joined))).toEqual(hostHas ? model : carried);
+    expect(statusOf(moleculeOf(joined))).toBe("outdated");
+    let history = undo({ past: [document], present: joined, future: [] });
+    for (const [id, has, stored] of [["mol", hostHas, model], ["other", absorbedHas, second]] as const) {
+      expect(recordOf(moleculeOf(history.present, id))).toEqual(has ? stored : undefined);
+      expect(statusOf(moleculeOf(history.present, id))).toBe(has ? "current" : "none");
+    }
+    history = redo(history);
+    expect(recordOf(moleculeOf(history.present))).toEqual(hostHas ? model : carried);
+  });
+
+  // Both molecules start with the same atom ids, so ids left as they were would name the host's atoms.
+  const joinToTurnedHost = (hostId: "mol" | "other", change: (document: ChemDraftDocument, absorbedId: string) => ChemDraftDocument) => {
+    const absorbedId = hostId === "mol" ? "other" : "mol";
+    const { plain } = documentWithModel([plainMolecule("other", 300)]);
+    const [from, to] = [hostId, absorbedId].map(id => moleculeOf(plain, id).atoms[0]!);
+    // Turned about the atom the bond is drawn from, so the two ends of the bond stay put.
+    const document = change(rotateDocumentObjectsAroundPoint(plain, [hostId], from!, 180 / Math.PI), absorbedId);
+    const joined = applyFreeformSingleBondToolAtPoint(document, hostId, from!.id, to!);
+    expect(molecules(joined)).toHaveLength(1);
+    return { absorbedId, document, joined };
+  };
+  const unturned = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
+  const drawnIds = (model: Model3dRecordV1) => model.atoms.flatMap(atom => atom.id === undefined ? [] : [atom.id]);
+
+  it.each(["mol", "other"] as const)("a model kept in a join follows its own atoms, into host %s drawn turned", hostId => {
+    const { absorbedId, document, joined } = joinToTurnedHost(hostId, (turned, id) =>
+      attachModel3d(turned, id, modelFor(moleculeOf(turned, id))));
+    const before = moleculeOf(document, absorbedId), stored = recordOf(before) as Model3dRecordV1;
+    const molecule = moleculeOf(joined, hostId), kept = recordOf(molecule) as Model3dRecordV1;
+    const places = (from: MoleculeObject, model: Model3dRecordV1) => drawnIds(model).map(id => {
+      const atom = from.atoms.find(candidate => candidate.id === id)!;
+      return [atom.element, atom.x, atom.y];
+    });
+    expect(places(molecule, kept)).toEqual(places(before, stored));
+    expect(kept.graphSignature).toBe(`${stored.graphSignature}|renamed`);
+    expect(statusOf(molecule)).toBe("outdated");
+    expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
+
+    let history = undo({ past: [document], present: joined, future: [] });
+    expect(readModel3d(moleculeOf(history.present, absorbedId))).toEqual({ status: "current", model: stored });
+    history = redo(history);
+    expect(recordOf(moleculeOf(history.present, hostId))).toEqual(kept);
+  });
+
+  it("a record atom the absorbed molecule no longer has does not name a host atom", () => {
+    const { joined } = joinToTurnedHost("mol", (turned, id) => applyNativeMoleculePartDeleteTarget(
+      attachModel3d(turned, id, modelFor(moleculeOf(turned, id))), { objectId: id, kind: "atom", atomId: "o" }));
+    const molecule = moleculeOf(joined), kept = recordOf(molecule) as Model3dRecordV1;
+    const present = new Set(molecule.atoms.map(atom => atom.id));
+    expect(drawnIds(kept).filter(id => !present.has(id))).toEqual([expect.stringMatching(/^\u0000lost\d+$/)]);
+    expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
+  });
+
+  const reason = "The molecule was joined with another since the 3D model was made.";
+  const deleteAtoms = (document: ChemDraftDocument, ids: string[]) => ids.reduce((next, atomId) =>
+    applyNativeMoleculePartDeleteTarget(next, { objectId: "mol", kind: "atom", atomId }), document);
+  const expectOutdated = (document: ChemDraftDocument) => {
+    for (const read of [document, openNativeDocument(createNativeSavePayload(document).contents).document!]) {
+      expect(readModel3d(moleculeOf(read))).toMatchObject({ status: "outdated", reason });
+    }
+  };
+
+  it("a model kept in a join stays outdated after the host's atoms return to what it was made from", () => {
+    // Both have the same atom ids, so what is left spells the absorbed molecule's old signature.
+    const { document, joined } = join(false, true);
+    const hostIds = new Set(atoms.map(atom => atom.id));
+    const added = moleculeOf(joined).atoms.filter(atom => !hostIds.has(atom.id)).map(atom => atom.id);
+    const left = deleteAtoms(joined, added);
+    expect(moleculeOf(left).atoms.map(atom => atom.id)).toEqual(moleculeOf(document).atoms.map(atom => atom.id));
+    expect(conformerGraphSignature(moleculeOf(left))).toBe(conformerGraphSignature(moleculeOf(document, "other")));
+    expectOutdated(left);
+    const history = undo({ past: [joined], present: left, future: [] });
+    expectOutdated(history.present);
+    expectOutdated(redo(history).present);
+  });
+
+  it("a second join of the same record keeps it outdated and on its own atoms", () => {
+    const { joined } = join(false, true);
+    const third = plainMolecule("third", 700);
+    const wider = applyPatches(joined, [{ op: "addObject", pageId: joined.pages[0]!.id, object: third }]);
+    const again = applyFreeformSingleBondToolAtPoint(wider, "third", "c1", { x: atoms[0]!.x, y: atoms[0]!.y });
+    expect(molecules(again)).toHaveLength(1);
+    const molecule = molecules(again)[0]!, kept = recordOf(molecule) as Model3dRecordV1;
+    const before = recordOf(moleculeOf(joined)) as Model3dRecordV1;
+    expect(molecule.id).toBe("third");
+    expect(kept.graphSignature).toBe(before.graphSignature);
+    const places = (from: MoleculeObject, model: Model3dRecordV1) => drawnIds(model).map(id => {
+      const atom = from.atoms.find(candidate => candidate.id === id)!;
+      return [atom.element, atom.x, atom.y];
+    });
+    expect(places(molecule, kept)).toEqual(places(moleculeOf(joined), before));
+    expect(readModel3d(molecule)).toMatchObject({ status: "outdated", reason });
+  });
+
+  it.each([
+    ["text", "not a record"],
+    ["null", null],
+    ["atoms that are not objects", { kind: MODEL3D_KEY, atoms: [null], bonds: "none" }],
+    ["a later setting", { ...storedModelFor(), settings: { style: "ribbon" } }]
+  ])("a damaged record (%s) is carried over untouched and does not stop a join", (_name, damaged) => {
+    const { document, joined } = joinToTurnedHost("mol", (turned, id) => applyPatches(turned,
+      [{ op: "updateObject", objectId: id, changes: { compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: damaged } } } }]));
+    expect(recordOf(moleculeOf(joined))).toEqual(damaged);
+    expect(statusOf(moleculeOf(joined))).toBe("unreadable");
+    expect(recordOf(moleculeOf(undo({ past: [document], present: joined, future: [] }).present, "other"))).toEqual(damaged);
+  });
+
+  it("deleting atoms so that the molecule splits leaves no current model on any piece", () => {
+    const { document } = documentWithModel();
+    const split = applyNativeMoleculePartDeleteTarget(document, { objectId: "mol", kind: "atom", atomId: "c3" });
+    // The two pieces stay in one object; the record is kept and says outdated.
+    expect(molecules(split)).toHaveLength(1);
+    expect(moleculeOf(split).atoms).toHaveLength(6);
+    for (const molecule of molecules(split)) expect(statusOf(molecule)).toBe("outdated");
+  });
+
+  it("relabeling a group (what OMe stands for) outdates it", () => {
+    const { document } = documentWithModel();
+    for (const label of ["O", "OEt", "OH"]) {
+      const relabeled = applyNativeAtomElementTarget(document, { objectId: "mol", kind: "atom", atomId: "o" } as never, label);
+      expect(statusOf(moleculeOf(relabeled)), label).toBe("outdated");
+    }
+  });
+});
+
+describe("undo and redo", () => {
+  it("restore the record and its status exactly", () => {
+    const { document, model } = documentWithModel();
+    let history = createDocumentHistory(document);
+    history = applyPatchWithHistory(history, { op: "updateObject", objectId: "mol",
+      changes: { atoms: moleculeOf(document).atoms.map(atom => atom.id === "cl" ? { ...atom, element: "Br" } : atom) } });
+    expect(statusOf(moleculeOf(history.present))).toBe("outdated");
+    history = undo(history);
+    expect(readModel3d(moleculeOf(history.present))).toEqual({ status: "current", model });
+    history = redo(history);
+    expect(statusOf(moleculeOf(history.present))).toBe("outdated");
+    expect(recordOf(moleculeOf(history.present))).toEqual(model);
+  });
+
+  it("of attaching and removing a model", () => {
+    const { plain, document, model } = documentWithModel();
+    const removed = removeModel3d(document, "mol");
+    let history = { past: [plain, document], present: removed, future: [] as ChemDraftDocument[] };
+    expect(statusOf(moleculeOf(history.present))).toBe("none");
+    history = undo(history);
+    expect(readModel3d(moleculeOf(history.present))).toEqual({ status: "current", model });
+    history = undo(history);
+    expect(statusOf(moleculeOf(history.present))).toBe("none");
+    expect(moleculeOf(history.present)).toEqual(moleculeOf(plain));
+    history = redo(history);
+    expect(readModel3d(moleculeOf(history.present))).toEqual({ status: "current", model });
+    history = redo(history);
+    expect(statusOf(moleculeOf(history.present))).toBe("none");
+  });
+});
+
+describe("exports for other programs are byte for byte the same with and without the record", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  it("CDXML, CDX, MOL and SVG/PDF", async () => {
+    const { plain, document } = documentWithModel();
+    // CDXML always carries ChemDraft's own embedded copy and its hash; everything else is the same bytes.
+    const ownCopy = (contents: string) => contents.replace(/<objecttag Name="org\.chemdraft\/native-(?:payload-hash|document)"[^>]*\/>/g, "");
+    const cdxml = [exportPhase4Cdxml(document).contents, exportPhase4Cdxml(plain).contents];
+    expect(cdxml[0]).not.toBe(cdxml[1]);
+    expect(ownCopy(cdxml[0]!)).toBe(ownCopy(cdxml[1]!));
+    expect(canonicalVisibleCdxml(cdxml[0]!)).toBe(canonicalVisibleCdxml(cdxml[1]!));
+    expect(Buffer.from(exportDocumentToCdx(document).bytes).equals(Buffer.from(exportDocumentToCdx(plain).bytes))).toBe(true);
+    for (const version of ["v2000", "v3000"] as const) {
+      const molfile = copyAsMolfile(plain, version);
+      expect(molfile).toContain(version.toUpperCase());
+      expect(copyAsMolfile(document, version)).toBe(molfile);
+    }
+    const sdf = (await exportStructureListSdf(plain)).contents;
+    expect(sdf).toContain("$$$$");
+    expect((await exportStructureListSdf(document)).contents).toBe(sdf);
+    const smiles = [await copyAsSmiles(document), await copyAsSmiles(plain)];
+    expect(smiles[0]).toBeTruthy();
+    expect(smiles[0]).toBe(smiles[1]);
+    expect((await exportPhase4Svg(document)).contents).toBe((await exportPhase4Svg(plain)).contents);
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+    for (const key of ["window", "document", "Node", "Element", "SVGElement", "HTMLElement", "XMLSerializer", "DOMParser", "navigator"] as const) {
+      vi.stubGlobal(key, key === "window" ? dom.window : dom.window[key]);
+    }
+    vi.stubGlobal("getComputedStyle", dom.window.getComputedStyle.bind(dom.window));
+    Object.defineProperty(dom.window.SVGElement.prototype, "getBBox", { configurable: true, value: () => ({ x: 0, y: 0, width: 80, height: 16 }) });
+    Object.defineProperty(dom.window.HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => null });
+    const pdf = async (value: ChemDraftDocument) => Buffer.from((await exportPhase4Pdf(value, { compress: false })).bytes).toString("latin1")
+      .replace(/\/CreationDate \([^)]*\)/g, "").replace(/\/ModDate \([^)]*\)/g, "").replace(/\/ID \[[^\]]*\]/g, "");
+    expect(await pdf(document)).toBe(await pdf(plain));
+  }, 30_000);
+
+  it("the saved .chemdraft envelope differs only in ChemDraft's own embedded copy", () => {
+    const { plain, document } = documentWithModel();
+    const ownCopy = (contents: string) => contents.replace(/<objecttag Name="org\.chemdraft\/native-(?:payload-hash|document)"[^>]*\/>/g, "");
+    const saved = [createNativeSavePayload(document), createNativeSavePayload(plain)];
+    expect(ownCopy(saved[0]!.contents)).toBe(ownCopy(saved[1]!.contents));
+    expect(saved[0]!.warnings).toEqual(saved[1]!.warnings);
+  });
+});
+
+describe("chemistry is unchanged by the record", () => {
+  it("formula, identity and stereo snapshots match", () => {
+    const { plain, document } = documentWithModel();
+    const identity = (value: ChemDraftDocument) => snapshotChemicalIdentity(moleculeOf(value));
+    expect(identity(document)).toEqual(identity(plain));
+    const { compatibility, ...rest } = withoutModel3d(moleculeOf(document));
+    expect(compatibility).toEqual({ warnings: [], unknown: {} });
+    expect(rest).toEqual(moleculeOf(plain));
+  });
+});
+
+describe("the committed files of released versions are what the app's writer makes today", () => {
+  const released = (path: string) => readFileSync(
+    new URL(`../../../packages/chem-core/src/__fixtures__/model3d/released/${path}`, import.meta.url), "utf8");
+
+  it("this branch's envelope and JSON", () => {
+    const { withModel } = storedModelDocuments();
+    expect(released("branch/with.chemdraft")).toBe(createNativeSavePayload(withModel).contents);
+    expect(released("branch/with.json")).toBe(serializeDocument(withModel));
+  });
+
+  it.each(["v1.2.5", "v1.2.0", "v1.1.1"])("%s's saves, saved again here", tag => {
+    for (const form of ["json", "chemdraft"] as const) {
+      const write = (contents: string) => {
+        const document = openNativeDocument(contents).document!;
+        return form === "json" ? serializeDocument(document) : createNativeSavePayload(document).contents;
+      };
+      expect(write(released(`${tag}/resaved.${form}`)), form).toBe(write(released(`branch/with.${form}`)));
+    }
+  });
+});
+
+describe("a flip of a drawing with a closed CDXML group outdates the model", () => {
+  // Every atom and bond of the drawing, a label standing as a carbon.
+  const describing = (molecule: MoleculeObject) => {
+    const ids = molecule.atoms.map(atom => atom.id);
+    return buildModel3dRecord({
+      molecule,
+      atoms: molecule.atoms.map(atom => ({ element: /^(C|F|Cl|Br)$/.test(atom.element) ? atom.element : "C", id: atom.id,
+        ...(atom.formalCharge ? { formalCharge: atom.formalCharge } : {}) })),
+      bonds: molecule.bonds.map(bond => [ids.indexOf(bond.fromAtomId), ids.indexOf(bond.toAtomId), bond.order] as Model3dBond),
+      coords3d: new Array(ids.length * 3).fill(0),
+      view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 15, offset: { x: 0, y: 0 } }
+    });
+  };
+
+  it.each([["alkene", alkene], ["phenylene", phenylene], ["two groups", enamide]])("%s", (_name, source) => {
+    const opened = openNativeDocument(source).document!;
+    const id = molecules(opened)[0]!.id;
+    const document = attachModel3d(opened, id, describing(molecules(opened)[0]!));
+    const flip = (from: ChemDraftDocument) => flipDocumentObjectsAroundPoint(from, [id], { x: 200, y: 180 }, "horizontal");
+    const flipped = molecules(flip(document))[0]!;
+    // Nothing else in the drawing says the group was mirrored.
+    expect(conformerGraphSignature(flipped)).toBe(conformerGraphSignature(molecules(document)[0]!));
+    expect(statusOf(flipped)).toBe("outdated");
+    expect(statusOf(molecules(flip(flip(document)))[0]!)).toBe("current");
+  });
+});
+
+// Seen as the page shows a model: its stored view, then the drawing's turn since.
+describe("the model turns with the drawing, however it is turned", () => {
+  type Vector = [number, number, number];
+  const multiply = (a: Model3dQuaternion, b: Model3dQuaternion): Model3dQuaternion => ({
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+  });
+  const rotate = (q: Model3dQuaternion, [x, y, z]: Vector): Vector => {
+    const length = Math.hypot(q.w, q.x, q.y, q.z);
+    const unit = { w: q.w / length, x: q.x / length, y: q.y / length, z: q.z / length };
+    const turned = multiply(multiply(unit, { w: 0, x, y, z }), { w: unit.w, x: -unit.x, y: -unit.y, z: -unit.z });
+    return [turned.x, turned.y, turned.z];
+  };
+  /** Page places of the model's drawn atoms. */
+  const places = (model: Model3dRecordV1, molecule: MoleculeObject, turn: Model3dDrawingTurn) => {
+    const middle = model3dDrawingCenter(molecule);
+    const { view } = model;
+    const offset = rotate(turn.rotation, [view.offset.x, -view.offset.y, 0]);
+    const units = view.unitsPerAngstrom * turn.scale;
+    return model.atoms.flatMap((atom, index) => {
+      if (atom.id === undefined) return [];
+      const at = rotate(multiply(turn.rotation, view.rotation), model.coords3d.slice(index * 3, index * 3 + 3) as Vector);
+      return [{ x: middle.x + turn.scale * offset[0] + units * at[0], y: middle.y - (turn.scale * offset[1] + units * at[1]) }];
+    });
+  };
+  /** The affine map of the page that the edit gave the drawn atoms, found from three of them. */
+  const editMap = (before: MoleculeObject, after: MoleculeObject) => {
+    const [a, b, c] = [before.atoms[0]!, before.atoms[1]!, before.atoms[4]!];
+    const [d, e, f] = [after.atoms[0]!, after.atoms[1]!, after.atoms[4]!];
+    const det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    const map = (point: { x: number; y: number }) => {
+      const s = ((point.x - a.x) * (c.y - a.y) - (c.x - a.x) * (point.y - a.y)) / det;
+      const t = ((b.x - a.x) * (point.y - a.y) - (point.x - a.x) * (b.y - a.y)) / det;
+      return { x: d.x + s * (e.x - d.x) + t * (f.x - d.x), y: d.y + s * (e.y - d.y) + t * (f.y - d.y) };
+    };
+    before.atoms.forEach((atom, index) => {
+      expect(Math.hypot(map(atom).x - after.atoms[index]!.x, map(atom).y - after.atoms[index]!.y)).toBeLessThan(0.01);
+    });
+    return map;
+  };
+
+  const center = { x: 190, y: 40 };
+  const select = (document: ChemDraftDocument, ids: string[]) => groupSelectedDocumentObjects(withSelection(document, ids));
+  const groupId = (document: ChemDraftDocument) => document.pages[0]!.objects.filter(object => object.type === "group").at(-1)!.id;
+  const turnBy = (document: ChemDraftDocument, ids: string[], degrees: number) => rotateDocumentObjectsAroundPoint(document, ids, center, degrees);
+  const flip = (document: ChemDraftDocument, axis: "horizontal" | "vertical") => flipDocumentObjectsAroundPoint(document, ["mol"], center, axis);
+  const edits: [string, (document: ChemDraftDocument) => ChemDraftDocument][] = [
+    ["nothing", document => document],
+    ["a move", document => moveDocumentObjects(document, ["mol"], 37, -12)],
+    ["a single molecule's turn", document => rotateNativeMoleculeObjectAroundPoint(document, "mol", center, 37)],
+    ["a quarter turn", document => rotateSelectedDocumentObjects90(withSelection(document, ["mol"]))],
+    ["a selection's turn", document => turnBy(document, ["mol", "other"], 111)],
+    ["a group's turn", document => { const grouped = select(document, ["mol", "other"]); return turnBy(grouped, [groupId(grouped)], -64); }],
+    ["a nested group's turn", document => {
+      const inner = select(document, ["mol", "other"]);
+      const outer = select(inner, [groupId(inner), "third"]);
+      expect(groupId(outer)).not.toBe(groupId(inner));
+      return turnBy(outer, [groupId(outer)], 155);
+    }],
+    ["two turns in a row", document => turnBy(turnBy(document, ["mol"], 50), ["mol"], 70)],
+    ["a single molecule's turn, then a selection's", document =>
+      turnBy(rotateNativeMoleculeObjectAroundPoint(document, "mol", center, 37), ["mol", "other"], 80)],
+    ["a half turn", document => turnBy(document, ["mol"], 180)],
+    ["a flip", document => flip(document, "horizontal")],
+    ["a flip upside down", document => flip(document, "vertical")],
+    ["a flip and a turn", document => turnBy(flip(document, "horizontal"), ["mol"], 33)],
+    ["a turn and a flip", document => flip(turnBy(document, ["mol"], 33), "vertical")],
+    ["two flips", document => flip(flip(document, "horizontal"), "vertical")],
+    ["an even scale", document => scaleDocumentObjectsAroundPoint(document, ["mol"], center, 1.6, 1.6)],
+    ["a scale, a turn, a flip and a move", document => moveDocumentObjects(
+      flip(turnBy(scaleDocumentObjectsAroundPoint(document, ["mol"], center, 0.7, 0.7), ["mol"], 12), "horizontal"), ["mol"], -30, 45)]
+  ];
+
+  it.each(edits)("after %s", (_name, edit) => {
+    const { plain } = documentWithModel([plainMolecule("other", 130), plainMolecule("third", 260)]);
+    const model = buildModel3dRecord({
+      ...storedInput(), view: { rotation: { w: 0.8, x: 0.3, y: -0.4, z: 0.2 }, unitsPerAngstrom: 17, offset: { x: 25, y: 70 } }
+    });
+    const document = attachModel3d(plain, "mol", model);
+    const before = moleculeOf(document), after = moleculeOf(edit(document));
+    expect(recordOf(after)).toEqual(model);
+    const turn = model3dDrawingTurn(model, after);
+    const map = editMap(before, after);
+    const stood = places(model, before, model3dDrawingTurn(model, before)).map(map);
+    places(model, after, turn).forEach((place, index) => {
+      expect(place.x).toBeCloseTo(stood[index]!.x, 1);
+      expect(place.y).toBeCloseTo(stood[index]!.y, 1);
+    });
+  });
+
+  /** The fixture's atoms and bonds with coordinates that are not flat, so a flip shows. */
+  function storedInput() {
+    const stored = modelFor(plainMolecule());
+    return { molecule: plainMolecule(), atoms: stored.atoms as Model3dAtom[], bonds: stored.bonds, coords3d: stored.coords3d };
+  }
+
+  it("is exactly nothing for an unmoved drawing, also as opened from a file", () => {
+    const { document, model } = documentWithModel();
+    const opened = openNativeDocument(createNativeSavePayload(document).contents).document!;
+    for (const molecule of [moleculeOf(document), moleculeOf(opened)]) {
+      expect(model3dDrawingTurn(model, molecule)).toEqual({ rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 });
+    }
+  });
+});

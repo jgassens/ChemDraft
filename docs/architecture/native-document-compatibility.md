@@ -74,6 +74,10 @@ preset IDs, object branches, multiple simultaneous features and numeric version 
 Ordinary saves inspect the registered feature paths rather than re-validating every atom just to
 compute the minimum. Already validated patch-engine documents retain their fast save path.
 
+The 3D Workshop's model is open metadata that needs no newer app, so it has no entry: it lives in a molecule's
+`compatibility.unknown` under `chemdraft.model3d.v1`, so every released version opens and keeps it
+([3D Workshop model storage](model3d-storage.md)).
+
 ## Ignorable field pattern syntax
 
 Header patterns use the schema inventory's field paths without the `field:` prefix. For example:

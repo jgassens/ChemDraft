@@ -1,0 +1,362 @@
+{
+  "schema": "chemdraft.document.v1",
+  "id": "doc_001",
+  "title": "Untitled",
+  "createdAt": "2026-12-25T08:00:00.000Z",
+  "updatedAt": "2026-12-25T08:00:00.000Z",
+  "pages": [
+    {
+      "id": "page_1",
+      "width": 816,
+      "height": 1056,
+      "margin": {
+        "top": 72,
+        "right": 72,
+        "bottom": 72,
+        "left": 72
+      },
+      "layout": {
+        "presetId": "letter",
+        "orientation": "portrait",
+        "widthPx": 816,
+        "heightPx": 1056,
+        "marginTopPx": 72,
+        "marginRightPx": 72,
+        "marginBottomPx": 72,
+        "marginLeftPx": 72,
+        "sourceUnit": "inch",
+        "sourceWidth": 8.5,
+        "sourceHeight": 11
+      },
+      "objects": [
+        {
+          "id": "mol",
+          "x": 70,
+          "y": 60,
+          "width": 140,
+          "height": 60,
+          "rotation": 0,
+          "style": {},
+          "compatibility": {
+            "warnings": [],
+            "unknown": {
+              "chemdraft.model3d.v1": {
+                "kind": "chemdraft.model3d.v1",
+                "graphSignature": "c1:C:0,f:F:0,cl:Cl:0,c2:C:0,c3:C:0,c4:C:0,o:OMe:0|c1>f:single:wedge,c1>cl:single,c1>c2:single,c2>c3:double:-1,c3>c4:single,c4>o:single|wedge-turns:c1:c2,cl,f:1,1,-1,1|model3d:\n[[[\"c1\",\"C\",0,false,null,false,null,0,null],[\"f\",\"F\",0,false,null,false,null,0,null],[\"cl\",\"Cl\",0,false,null,false,null,0,null],[\"c2\",\"C\",0,false,null,false,null,0,null],[\"c3\",\"C\",0,false,null,false,null,0,null],[\"c4\",\"C\",0,false,null,false,null,0,null],[\"o\",\"OMe\",0,false,null,false,null,0,null]],[[\"b1\",\"c1\",\"f\",\"single\",false,false],[\"b2\",\"c1\",\"cl\",\"single\",false,false],[\"b3\",\"c1\",\"c2\",\"single\",false,false],[\"b4\",\"c2\",\"c3\",\"double\",false,false],[\"b5\",\"c3\",\"c4\",\"single\",false,false],[\"b6\",\"c4\",\"o\",\"single\",false,false]],[],[]]",
+                "atoms": [
+                  {
+                    "element": "C",
+                    "id": "c1"
+                  },
+                  {
+                    "element": "F",
+                    "id": "f"
+                  },
+                  {
+                    "element": "Cl",
+                    "id": "cl"
+                  },
+                  {
+                    "element": "C",
+                    "id": "c2"
+                  },
+                  {
+                    "element": "C",
+                    "id": "c3"
+                  },
+                  {
+                    "element": "C",
+                    "id": "c4"
+                  },
+                  {
+                    "element": "O",
+                    "id": "o"
+                  },
+                  {
+                    "element": "C",
+                    "parent": 6
+                  },
+                  {
+                    "element": "H",
+                    "parent": 0
+                  },
+                  {
+                    "element": "H",
+                    "parent": 7
+                  },
+                  {
+                    "element": "H",
+                    "parent": 7
+                  },
+                  {
+                    "element": "H",
+                    "parent": 7
+                  }
+                ],
+                "bonds": [
+                  [
+                    0,
+                    1,
+                    "single"
+                  ],
+                  [
+                    0,
+                    2,
+                    "single"
+                  ],
+                  [
+                    0,
+                    3,
+                    "single"
+                  ],
+                  [
+                    3,
+                    4,
+                    "double"
+                  ],
+                  [
+                    4,
+                    5,
+                    "single"
+                  ],
+                  [
+                    5,
+                    6,
+                    "single"
+                  ],
+                  [
+                    6,
+                    7,
+                    "single"
+                  ],
+                  [
+                    0,
+                    8,
+                    "single"
+                  ],
+                  [
+                    7,
+                    9,
+                    "single"
+                  ],
+                  [
+                    7,
+                    10,
+                    "single"
+                  ],
+                  [
+                    7,
+                    11,
+                    "single"
+                  ]
+                ],
+                "coords3d": [
+                  1.5,
+                  0,
+                  0,
+                  0.8105,
+                  1.2622,
+                  0.4123,
+                  -0.6242,
+                  1.3639,
+                  0.8247,
+                  -1.485,
+                  0.2117,
+                  0,
+                  -0.9805,
+                  -1.1352,
+                  0.4123,
+                  0.4255,
+                  -1.4384,
+                  0.8247,
+                  1.4403,
+                  -0.4191,
+                  0,
+                  1.1309,
+                  0.9855,
+                  0.4123,
+                  -0.2183,
+                  1.484,
+                  0.8247,
+                  -1.3667,
+                  0.6182,
+                  0,
+                  -1.2586,
+                  -0.816,
+                  0.4123,
+                  0.0066,
+                  -1.5,
+                  0.8247
+                ],
+                "show": "both",
+                "settings": {
+                  "style": "stick",
+                  "look": "flat",
+                  "hydrogens": "polar",
+                  "atomLabels": "heteroatoms",
+                  "depthFade": 0.3,
+                  "perspective": 0.2,
+                  "background": "none"
+                },
+                "view": {
+                  "rotation": {
+                    "w": 0.9,
+                    "x": 0.1,
+                    "y": 0.4,
+                    "z": 0
+                  },
+                  "unitsPerAngstrom": 20,
+                  "offset": {
+                    "x": 0,
+                    "y": 90
+                  },
+                  "drawnAt": [
+                    -33.43,
+                    -2.14,
+                    -33.43,
+                    -32.14,
+                    -59.43,
+                    12.86,
+                    -7.43,
+                    12.86,
+                    18.57,
+                    -2.14,
+                    44.57,
+                    12.86,
+                    70.57,
+                    -2.14
+                  ]
+                },
+                "engine": {
+                  "name": "test",
+                  "version": "0",
+                  "forceField": "MMFF94"
+                },
+                "updatedAt": "2026-12-25T08:00:00.000Z"
+              }
+            }
+          },
+          "type": "molecule",
+          "structureFormat": "molfile-v2000",
+          "structure": "",
+          "atoms": [
+            {
+              "id": "c1",
+              "element": "C",
+              "x": 100,
+              "y": 100,
+              "formalCharge": 0
+            },
+            {
+              "id": "f",
+              "element": "F",
+              "x": 100,
+              "y": 70,
+              "formalCharge": 0
+            },
+            {
+              "id": "cl",
+              "element": "Cl",
+              "x": 74,
+              "y": 115,
+              "formalCharge": 0
+            },
+            {
+              "id": "c2",
+              "element": "C",
+              "x": 126,
+              "y": 115,
+              "formalCharge": 0
+            },
+            {
+              "id": "c3",
+              "element": "C",
+              "x": 152,
+              "y": 100,
+              "formalCharge": 0
+            },
+            {
+              "id": "c4",
+              "element": "C",
+              "x": 178,
+              "y": 115,
+              "formalCharge": 0
+            },
+            {
+              "id": "o",
+              "element": "OMe",
+              "x": 204,
+              "y": 100,
+              "formalCharge": 0
+            },
+            {
+              "id": "added",
+              "element": "C",
+              "x": 178,
+              "y": 145,
+              "formalCharge": 0
+            }
+          ],
+          "bonds": [
+            {
+              "id": "b1",
+              "fromAtomId": "c1",
+              "toAtomId": "f",
+              "order": "single",
+              "display": {
+                "bondStyle": "wedge"
+              }
+            },
+            {
+              "id": "b2",
+              "fromAtomId": "c1",
+              "toAtomId": "cl",
+              "order": "single"
+            },
+            {
+              "id": "b3",
+              "fromAtomId": "c1",
+              "toAtomId": "c2",
+              "order": "single"
+            },
+            {
+              "id": "b4",
+              "fromAtomId": "c2",
+              "toAtomId": "c3",
+              "order": "double"
+            },
+            {
+              "id": "b5",
+              "fromAtomId": "c3",
+              "toAtomId": "c4",
+              "order": "single"
+            },
+            {
+              "id": "b6",
+              "fromAtomId": "c4",
+              "toAtomId": "o",
+              "order": "single"
+            },
+            {
+              "id": "badded",
+              "fromAtomId": "c4",
+              "toAtomId": "added",
+              "order": "single"
+            }
+          ],
+          "superatoms": [],
+          "rGroups": []
+        }
+      ],
+      "crossings": []
+    }
+  ],
+  "selection": {
+    "objectIds": []
+  },
+  "styles": {},
+  "plugins": {},
+  "compatibility": {
+    "warnings": []
+  }
+}
