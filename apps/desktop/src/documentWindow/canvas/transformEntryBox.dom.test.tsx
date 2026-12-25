@@ -246,9 +246,12 @@ describe("the rotate and stretch boxes in the page", () => {
       expect(element.hasAttribute("data-entry-placement")).toBe(false);
     });
 
-    it("follows a zoom and a resize of the window", async () => {
-      await mount(createElement(Box, { kind: "stretch", input: resizeInput() }));
+    it("follows a zoom and a shorter then taller canvas without remounting the typed input", async () => {
+      await mount(createElement(Box, { kind: "stretch", input: resizeInput(startDocument(), "150") }));
       const element = form();
+      const input = element.querySelector<HTMLInputElement>("input")!;
+      input.focus();
+      input.setSelectionRange(1, 3);
       expect(element.hasAttribute("data-entry-placement")).toBe(false);
       // Zoomed in: the object is larger and the stretch box under it would end past the canvas (650).
       geo.layer = { left: 400, top: 300, width: 100, height: 330 };
@@ -261,6 +264,16 @@ describe("the rotate and stretch boxes in the page", () => {
       await frames();
       expectInside();
       expect(form()).toBe(element);
+      expect(input.value).toBe("150");
+      expect(document.activeElement).toBe(input);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3]);
+      geo.canvas = { ...geo.canvas, height: 400 };
+      await frames();
+      expectInside();
+      expect(form()).toBe(element);
+      expect(input.value).toBe("150");
+      expect(document.activeElement).toBe(input);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3]);
     });
 
     it("follows the object while a preview moves it", async () => {
