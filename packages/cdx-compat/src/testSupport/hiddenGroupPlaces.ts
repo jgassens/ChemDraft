@@ -22,9 +22,19 @@ export interface WrittenGroup {
   atoms: CdxElement[];
   places: Vec[];
   bonds: CdxElement[];
+  /** In the order of ConnectionOrder, or in file order where there is none or it is wrong. */
   points: CdxElement[];
-  /** Each connection point whose bond BondOrdering names: its hidden atom, and the drawn atom at the other end of that bond. */
+  /** Each connection point whose bond BondOrdering names: its hidden atom, and the drawn atom at the other end of that bond. None where the order is wrong. */
   ends: { atom: CdxElement; at: Vec; outside: Vec }[];
+}
+
+/** The connection points of one nested fragment as BondOrdering counts them; `isWrong` where its ConnectionOrder doesn't tell. */
+function orderedPoints({ attrs, kids }: CdxElement): { points: CdxElement[]; isWrong: boolean } {
+  const points = kids.filter(kid => kid.name === "n" && isPoint(kid));
+  const ids = (attrs.ConnectionOrder ?? "").split(/\s+/).filter(id => id !== "");
+  if (!ids.length) return { points, isWrong: false };
+  const isListed = ids.length === points.length && new Set(ids).size === ids.length && points.every(point => ids.includes(point.attrs.id!));
+  return isListed ? { points: ids.map(id => points.find(point => point.attrs.id === id)!), isWrong: false } : { points, isWrong: points.length > 1 };
 }
 
 export function writtenGroups(root: CdxElement): WrittenGroup[] {
@@ -32,11 +42,12 @@ export function writtenGroups(root: CdxElement): WrittenGroup[] {
   const across = (bond: CdxElement | undefined, id: string | undefined) =>
     bond && nodes.find(node => node.attrs.id === (bond.attrs.B === id ? bond.attrs.E : bond.attrs.B));
   return nodes.filter(node => node.kids.some(kid => kid.name === "fragment")).map(node => {
-    const kids = node.kids.filter(kid => kid.name === "fragment").flatMap(body => body.kids);
-    const points = kids.filter(kid => kid.name === "n" && isPoint(kid)), atoms = kids.filter(kid => kid.name === "n" && !isPoint(kid));
+    const fragments = node.kids.filter(kid => kid.name === "fragment");
+    const kids = fragments.flatMap(body => body.kids), ordered = fragments.map(orderedPoints);
+    const points = ordered.flatMap(fragment => fragment.points), atoms = kids.filter(kid => kid.name === "n" && !isPoint(kid));
     const fromLabel = (other: CdxElement) => minus(placeOf(other), placeOf(node));
     const order = node.attrs.BondOrdering?.split(" ") ?? [];
-    const ends = points.flatMap((point, place) => {
+    const ends = ordered.some(fragment => fragment.isWrong) ? [] : points.flatMap((point, place) => {
       const atom = across(kids.find(kid => kid.name === "b" && [kid.attrs.B, kid.attrs.E].includes(point.attrs.id)), point.attrs.id);
       const outside = across(bonds.find(bond => bond.attrs.id === order[place]), node.attrs.id);
       return atom && outside ? [{ atom, at: fromLabel(atom), outside: fromLabel(outside) }] : [];

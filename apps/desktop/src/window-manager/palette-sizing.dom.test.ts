@@ -1271,16 +1271,15 @@ describe("palette work-area sizing", () => {
 
     it("converges from the shipped Main startup frame and holds its fit when zoom settles at 100%", async () => {
       const initial = initialToolsetWindowSize(main, getToolsetItemGroups(main.id));
-      // One counted column (24px + 2px) fewer than 1254 now that Document Zoom spans four cells, and
-      // one more (1228 -> 1202) now that the style widget spans eleven, not twelve.
-      expect(initial).toEqual({ width: 1202, height: 58 });
+      // The horizontal tool grid's higher-specificity CSS uses 4px cell gaps, as does its style widget.
+      expect(initial).toEqual({ width: 1292, height: 60 });
       const { container, live, settle, unmount } = await mountMain({ initial, shouldApply: attempt => attempt > 1 });
       try {
         const select = container.querySelector<HTMLSelectElement>(".document-zoom-controls select")!;
         expect(select.value).toBe("current");
         expect(container.querySelector(".palette-title-label")?.textContent).toBe("Main");
         expect(container.querySelector('[data-toolbar-item-id="structure.spin3d"]')).not.toBeNull();
-        expect(live()).toEqual({ width: 2404, height: 116 });
+        expect(live()).toEqual({ width: 2584, height: 120 });
         await settle();
         // Twice MAIN_FIT at devicePixelRatio 2 (was 2846x170 with the title row).
         expect(live()).toEqual({ width: 2600, height: 120 });
