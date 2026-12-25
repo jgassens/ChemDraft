@@ -9,6 +9,7 @@
  */
 import type { Generate3DConformerOptions, Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
 import type { ConformerWorkRequest, ConformerWorkResponse } from "./conformerWorker";
+import type { HydrogenPlacement } from "./chemistry3d/hydrogens";
 import type { Spin3dEnginePreference } from "./spin3dSettings";
 import {
   broadcastSpin3dTraceEvent,
@@ -30,6 +31,11 @@ export interface ConformerTraceContext {
 type WorkspaceSeedRefinement =
   | { status: "refined"; coords: Float64Array }
   | { status: "skipped" | "failed" };
+
+export type HydrogenPlacementOutcome =
+  | { status: "placed"; placement: HydrogenPlacement }
+  | { status: "failed"; message: string }
+  | { status: "cancelled" };
 
 export interface ConformerWorkerClient {
   /** Stream a generation; returns a cancel. The client stops the worker's engine work only
@@ -57,6 +63,12 @@ export interface ConformerWorkerClient {
   ): () => void;
   /** Use the worker's cached refinement only for the original embedded coordinates. */
   refineWorkspaceSeed(molfile: string, seed: Float64Array): Promise<WorkspaceSeedRefinement>;
+  /**
+   * RDKit's hydrogens on the given atoms of `shape` (x, y, z per atom of `molfile`), which never move
+   * (`placeHydrogensOnShape`). It waits behind any generate, never ahead of one. `signal` drops it
+   * (`cancelled`); after HYDROGENS_TIMEOUT_MS it is dropped as `failed`. Neither stops the worker.
+   */
+  placeHydrogens(molfile: string, shape: Float64Array, signal?: AbortSignal): Promise<HydrogenPlacementOutcome>;
   /** Fire-and-forget: compute + cache so a subsequent generate is instant. */
   prefetch(
     molfile: string,
@@ -77,6 +89,9 @@ type PendingRequest = ({
 } | {
   onWorkspaceSeed: (outcome: WorkspaceSeedRefinement) => void;
   traceContext?: never;
+} | {
+  onHydrogens: (outcome: HydrogenPlacementOutcome) => void;
+  traceContext?: never;
 }) & {
   /** The worker posted "started": its engine work for this request (a generate's embed and
    *  refinement, or a Workspace seed refinement) is running and can only be stopped by
@@ -90,6 +105,8 @@ const MAX_WORKER_RESTARTS = 3;
 // A cached embed needs only minimization. Give it a short budget for queueing and
 // refinement so the optional step adds at most 3 s before sidecar startup.
 const WORKSPACE_SEED_TIMEOUT_MS = 3_000;
+/** Placing hydrogens takes milliseconds; the rest of this is waiting behind a refinement. */
+export const HYDROGENS_TIMEOUT_MS = 8_000;
 /** How long a cancelled request whose engine work is running may take to reach its terminal
  *  stage before the client terminates the worker. A small job about to finish keeps the warm
  *  worker and its cache; a long one costs at most this much extra CPU. */
@@ -177,6 +194,11 @@ export function createConformerWorkerClient(
     if (!request) return;
     if (stage === "started") {
       request.started = true;
+      return;
+    }
+    if ("onHydrogens" in request) {
+      if (stage === "hydrogens" && event.data.hydrogens) request.onHydrogens({ status: "placed", placement: event.data.hydrogens });
+      else if (stage === "error" || stage === "complete") request.onHydrogens({ status: "failed", message: message ?? "hydrogens were not placed" });
       return;
     }
     if ("onWorkspaceSeed" in request) {
@@ -289,6 +311,7 @@ export function createConformerWorkerClient(
         error
       }));
       if ("onWorkspaceSeed" in request) request.onWorkspaceSeed({ status: "failed" });
+      else if ("onHydrogens" in request) request.onHydrogens({ status: "failed", message: error });
       else request.handlers.onError(error, { workerCrashed: true });
     }
   };
@@ -440,7 +463,7 @@ export function createConformerWorkerClient(
       return () => {
         const request = pending.get(id);
         // Already finished, already cancelled, or failed over by a crash: nothing to stop.
-        if (!request || "onWorkspaceSeed" in request) return;
+        if (!request || !("handlers" in request)) return;
         pending.delete(id); // detach the handlers
         stopRequest(id, request.started === true, traceContext);
       };
@@ -468,6 +491,41 @@ export function createConformerWorkerClient(
           // A worker that can no longer accept requests cannot refine this seed.
         }
         finish({ status: "failed" });
+      });
+    },
+    placeHydrogens(molfile, shape, signal) {
+      return new Promise((resolve) => {
+        const id = nextId++;
+        const drop = (outcome: HydrogenPlacementOutcome) => {
+          if (!pending.has(id)) return;
+          finish(outcome);
+          // A queued job is dropped; one already placing is a few milliseconds, and its answer is ignored.
+          try {
+            send({ kind: "cancel", id });
+          } catch {
+            // The worker is no longer accepting messages.
+          }
+        };
+        const onAbort = () => drop({ status: "cancelled" });
+        const finish = (outcome: HydrogenPlacementOutcome) => {
+          clearTimeout(timeout);
+          signal?.removeEventListener("abort", onAbort);
+          pending.delete(id);
+          resolve(outcome);
+        };
+        const timeout = setTimeout(() => drop({ status: "failed", message: "placing hydrogens took too long" }), HYDROGENS_TIMEOUT_MS);
+        pending.set(id, { onHydrogens: finish });
+        if (signal?.aborted) {
+          finish({ status: "cancelled" });
+          return;
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          if (send({ kind: "place-hydrogens", id, molfile, shape })) return;
+        } catch {
+          // A worker that can no longer accept requests cannot place them.
+        }
+        finish({ status: "failed", message: "conformer worker unavailable" });
       });
     },
     prefetch(molfile, originalAtomCount, options, enginePreference, traceContext) {

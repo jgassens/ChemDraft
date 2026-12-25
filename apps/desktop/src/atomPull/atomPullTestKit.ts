@@ -1,0 +1,290 @@
+/**
+ * Test support for atom pulls, Node only: drawings from SMILES, Spin 3D's own conformer for them, the
+ * real conformer worker runtime run in this process, and the real engine module.
+ *
+ * A test file that uses `inProcessConformerWorkerFactory` must mock "../rdkitWasmLoader" (the browser
+ * loader would replace the Node one) and install the Node RDKit loader itself.
+ */
+import type { MoleculeObject } from "@chemdraft/chem-core";
+import { createFakeEngine3DSession } from "@chemdraft/engine3d-api";
+import { ensureRdkit, generate3DConformerProgressive, type RdkitJsMol, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import { createConformerWorkerClient } from "../conformerClient";
+import type { ConformerWorkRequest, ConformerWorkResponse } from "../conformerWorkerShared";
+import { createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "../documentWorkflow";
+import { createEngine3dModuleTransport } from "../engine3dWasm/engine3dModuleHost";
+import { createEngine3dNodeWorkerFactory } from "../engine3dWasm/engine3dNodeWorker";
+import { serializeEngine3dMolfile, type Engine3dTransport } from "../engine3dSidecar";
+import { Spin3dStereoReference } from "../interaction/spin3dStereo";
+import { placeHydrogensOnShape } from "../chemistry3d/hydrogens";
+import type { AtomPullHydrogenPlacer } from "./atomPullController";
+
+/** A drawing of `smiles`, with RDKit's 2D layout and wedges, as a paste would give it. */
+export function drawSmiles(rdkit: RdkitMinimalModule, smiles: string): MoleculeObject {
+  const mol = rdkit.get_mol(smiles) as (RdkitJsMol & { get_molblock(): string; set_new_coords(useCoordGen?: boolean): boolean }) | null;
+  if (!mol) throw new Error(`RDKit can't read ${smiles}`);
+  let molfile: string;
+  try {
+    mol.set_new_coords(true);
+    molfile = mol.get_molblock();
+  } finally {
+    mol.delete();
+  }
+  const document = insertNativeMolfileMolecule(createPhase4Document(), { x: 400, y: 400 }, molfile, "molfile-v2000");
+  const molecule = getSelectedMolecule(document);
+  if (!molecule) throw new Error(`no molecule for ${smiles}`);
+  return molecule;
+}
+
+/** The drawing with some atoms relabeled, as typed labels ("OH", "OMe", "Me"). */
+export function relabel(molecule: MoleculeObject, labels: Readonly<Record<number, string>>): MoleculeObject {
+  return { ...molecule, atoms: molecule.atoms.map((atom, i) => labels[i] === undefined ? atom
+    : { ...atom, element: labels[i]!, labelLiteral: true, hydrogenCount: undefined }) };
+}
+
+/** Spin 3D's first shape for a drawing: its conformer request, embedded and refined, drawn atoms only. */
+export async function spin3dShape(molecule: MoleculeObject, seed = 42): Promise<Float64Array> {
+  const molfile = serializeEngine3dMolfile(molecule, []);
+  const { embedded, refineFromEmbedded } = await generate3DConformerProgressive(
+    { molfile, originalAtomCount: molecule.atoms.length }, { optimize: "auto", seed, embedCandidates: 4 });
+  if (embedded.embed.status !== "ok") throw new Error(`no conformer: ${embedded.warnings.map(w => w.message).join("; ")}`);
+  const refined = refineFromEmbedded?.(undefined, { forceField: "mmff94" });
+  const coords = refined?.mapping.coords3dByOriginalAtom ?? embedded.mapping.coords3dByOriginalAtom;
+  return Float64Array.from(coords);
+}
+
+/** Spin 3D's stereo check for a drawing, with its strict option. */
+export async function strictStereoCheck(molecule: MoleculeObject): Promise<(drawn: Float64Array) => string | undefined> {
+  const reference = new Spin3dStereoReference(await ensureRdkit(), molecule);
+  return drawn => reference.checkGeometry(drawn, true);
+}
+
+/** The real engine module, a worker per session run in this process. */
+export function moduleTransport(): Engine3dTransport {
+  return createEngine3dModuleTransport({ workerFactory: createEngine3dNodeWorkerFactory(), log: () => {} });
+}
+
+let runtime: Promise<(request: ConformerWorkRequest) => void> | undefined;
+const replies = new Set<(response: ConformerWorkResponse) => void>();
+
+/**
+ * A worker factory for the conformer client that runs the app's conformer worker runtime in this
+ * process: its messages are passed as a worker's are, asynchronously and as structured clones.
+ */
+export function inProcessConformerWorkerFactory(): () => Worker {
+  runtime ??= (async () => {
+    const scope = globalThis as unknown as Record<string, unknown>;
+    let listener: ((event: { data: unknown }) => void) | undefined;
+    scope.addEventListener = (type: string, handler: typeof listener) => {
+      if (type === "message") listener = handler;
+    };
+    scope.removeEventListener = () => undefined;
+    scope.postMessage = (message: ConformerWorkResponse) => {
+      const data = structuredClone(message);
+      queueMicrotask(() => replies.forEach(reply => reply(data)));
+    };
+    const { startConformerWorker } = await import("../conformerWorkerRuntime");
+    startConformerWorker();
+    return (request: ConformerWorkRequest) => {
+      const data = structuredClone(request);
+      queueMicrotask(() => listener?.({ data }));
+    };
+  })();
+  return () => {
+    const events = new EventTarget();
+    const reply = (data: ConformerWorkResponse) => events.dispatchEvent(new MessageEvent("message", { data }));
+    replies.add(reply);
+    const worker = {
+      postMessage(request: ConformerWorkRequest) {
+        void runtime!.then(send => send(request));
+      },
+      terminate() {
+        replies.delete(reply);
+      },
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events)
+    };
+    return worker as unknown as Worker;
+  };
+}
+
+/** The conformer client's hydrogens, on the in-process worker runtime. */
+export function inProcessHydrogenPlacer(): AtomPullHydrogenPlacer {
+  const client = createConformerWorkerClient(inProcessConformerWorkerFactory());
+  if (!client) throw new Error("no conformer client");
+  return (molfile, shape, signal) => client.placeHydrogens(molfile, shape, signal);
+}
+
+/** A display pacer for Node: the next macrotask. */
+export const nextTick = (callback: () => void) => {
+  const id = setTimeout(callback, 0);
+  return () => clearTimeout(id);
+};
+
+/** A display pacer the test runs by hand, so the requests a pull makes do not depend on timing. */
+export function manualFrames() {
+  let due: (() => void)[] = [];
+  return {
+    schedule(callback: () => void) {
+      due.push(callback);
+      return () => { due = due.filter(entry => entry !== callback); };
+    },
+    /** Runs every frame callback waiting; false when there was none. */
+    flush(): boolean {
+      const now = due;
+      due = [];
+      now.forEach(callback => callback());
+      return now.length > 0;
+    }
+  };
+}
+
+type Vec3 = readonly [number, number, number];
+
+/**
+ * A pull along `path` (points the pointer visits, each answered before the next), then up to
+ * `restFrames` asks at the last point while the engine says the atom is on its way or held.
+ */
+export async function pullAlong(
+  session: import("./atomPullController").AtomPullSession, frames: ReturnType<typeof manualFrames>,
+  path: readonly Vec3[], restFrames: number
+) {
+  for (const point of path) {
+    session.aim(point);
+    await session.whenQuiet();
+  }
+  for (let frame = 0; frame < restFrames && frames.flush(); frame++) await session.whenQuiet();
+  return session.state;
+}
+
+/** Points from `from` to `from + direction * distance`, `step` apart. */
+export function straightPath(from: Vec3, direction: Vec3, distance: number, step = 0.5): Vec3[] {
+  const length = Math.hypot(...direction);
+  const count = Math.max(1, Math.ceil(distance / step));
+  return Array.from({ length: count }, (_, i) => {
+    const t = (distance * (i + 1)) / count / length;
+    return [from[0] + direction[0] * t, from[1] + direction[1] * t, from[2] + direction[2] * t] as const;
+  });
+}
+
+/** A transport that keeps every coordinate frame the engine returns, by atom id, and can change them. */
+export function recordingTransport(
+  inner: Engine3dTransport,
+  change?: (message: {
+    type?: string; requestId?: string; requestType?: string; coords3dByAtomId?: Record<string, { x: number; y: number; z: number }>
+  }) => void
+) {
+  const frames: Record<string, { x: number; y: number; z: number }>[] = [];
+  /** Each frame with the type of the request it answers. */
+  const answers: { type: string; coords: Record<string, { x: number; y: number; z: number }> }[] = [];
+  const requests: { type: string; requestId: string }[] = [];
+  const typeOf = (requestId = "") => requests.find(request => request.requestId === requestId.split(".")[0])?.type ?? "";
+  const received = <T extends { stdoutLines: string[] }>(output: T): T => {
+    output.stdoutLines = output.stdoutLines.map(line => {
+      const message = JSON.parse(line) as Parameters<NonNullable<typeof change>>[0] & { requestType?: string };
+      Object.defineProperty(message, "requestType", { value: typeOf(message.requestId), enumerable: false });
+      change?.(message);
+      if (message.coords3dByAtomId) {
+        frames.push(message.coords3dByAtomId);
+        answers.push({ type: message.requestType!, coords: message.coords3dByAtomId });
+      }
+      return JSON.stringify(message);
+    });
+    return output;
+  };
+  const sent = (lines: readonly string[]) => requests.push(...lines.map(line => JSON.parse(line) as (typeof requests)[number]));
+  const transport: Engine3dTransport = {
+    async start(lines, options) {
+      sent(lines);
+      const started = await inner.start(lines, options);
+      received(started.output);
+      return started;
+    },
+    send: async (handle, lines) => { sent(lines); return received(await inner.send(handle, lines)); },
+    poll: async handle => received(await inner.poll(handle)),
+    stop: async handle => received(await inner.stop(handle)),
+    busy: handle => inner.busy(handle)
+  };
+  return { transport, frames, answers, requests };
+}
+
+type FakeMessage = import("@chemdraft/engine3d-api").Engine3DMessage & Record<string, unknown>;
+
+/**
+ * The engine-api's fake session behind a transport whose answers a test can hold and change. Each
+ * createSession, in a session or not, opens a fake session on that request's own input.
+ */
+export function fakeEngineTransport(options: {
+  change?: (request: import("@chemdraft/engine3d-api").Engine3DRequest, messages: FakeMessage[]) => void;
+  startThrows?: boolean;
+  startNeverAnswers?: boolean;
+} = {}) {
+  const requests: import("@chemdraft/engine3d-api").Engine3DRequest[] = [];
+  let session: import("@chemdraft/engine3d-api").FakeEngine3DSession | undefined;
+  let held = false;
+  let waiting: string[] = [];
+  let ready: string[] = [];
+  let stopped = false;
+  let seq = 0;
+  const answer = (line: string): string[] => {
+    const request = JSON.parse(line) as import("@chemdraft/engine3d-api").Engine3DRequest;
+    requests.push(request);
+    if (request.type === "createSession") session = createFakeEngine3DSession(request.input, "fake-session");
+    const messages = (session?.send(request) ?? []) as FakeMessage[];
+    options.change?.(request, messages);
+    return messages.map(message => JSON.stringify(message));
+  };
+  const output = (lines: string[]) => ({ processSessionId: "fake", stdoutLines: lines, stderr: "", exited: stopped, seq: ++seq });
+  const deliver = (lines: string[]) => {
+    if (held) {
+      waiting.push(...lines);
+      return output([]);
+    }
+    return output(lines);
+  };
+  const transport: Engine3dTransport = {
+    async start(lines) {
+      if (options.startThrows) throw new Error("the worker could not be created");
+      const handle = { processSessionId: "fake" };
+      if (options.startNeverAnswers) {
+        lines.forEach(line => requests.push(JSON.parse(line)));
+        return { handle, output: output([]) };
+      }
+      return { handle, output: deliver(lines.flatMap(answer)) };
+    },
+    async send(_handle, lines) {
+      if (stopped) return output([]);
+      return deliver(lines.flatMap(answer));
+    },
+    async poll() {
+      const lines = ready;
+      ready = [];
+      return output(lines);
+    },
+    async stop() {
+      stopped = true;
+      return output([]);
+    },
+    busy: () => held && waiting.length > 0
+  };
+  return {
+    transport,
+    requests,
+    /** Answers from now on wait until `releaseHeld`. */
+    hold() { held = true; },
+    /** Hands over every answer held so far, and stops holding. */
+    releaseHeld() {
+      held = false;
+      ready.push(...waiting);
+      waiting = [];
+    },
+    get stopped() { return stopped; },
+    types: () => requests.map(request => request.type)
+  };
+}
+
+/** RDKit's hydrogens in this thread: the function the worker runs, without the worker. */
+export async function directHydrogenPlacer(): Promise<AtomPullHydrogenPlacer> {
+  const rdkit = await ensureRdkit();
+  return async (molfile, shape) => ({ status: "placed", placement: placeHydrogensOnShape(rdkit, molfile, shape) });
+}
