@@ -1994,13 +1994,14 @@ describe("a press on a label's letters", () => {
       expect(grown[0]).toEqual(grown[1]);
     });
 
-    it("taking up Select re-resolves the letters under its all-runs policy", async () => {
+    it("taking up Select clears the hover until the pointer moves", async () => {
       const { document, atom, onH } = setUp();
       await mount("tool.bond", document);
       await hover(onH);
       expect(highlight().atomId).toBe(atom.id);
       await command("tool.select");
-      // The pointer has not moved, but Select owns this H too, so its hover and hover keys keep the same atom.
+      expect(highlight()).toEqual({ atomId: undefined, bond: false });
+      await hover(onH);
       expect(highlight()).toEqual({ atomId: atom.id, bond: false });
     });
   });

@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatches, type ChemDraftDocument, type MoleculeObject, type Point } from "@chemdraft/chem-core";
-import { nativeAtomLabelPressBoxes, planPageSvgRender, type PageSvgFragment } from "@chemdraft/layout-engine";
+import { nativeAtomHitRadiusPx, nativeAtomLabelPressBoxes, planPageSvgRender, type PageSvgFragment } from "@chemdraft/layout-engine";
 import { MainWindow } from "../MainWindow";
 import {
   createPhase4Document,
@@ -31,6 +31,20 @@ function labeledBondDocument(element: "O" | "N"): ChemDraftDocument {
     changes: labeled
   }]));
   return selectDocumentObjects(changed, changed.pages[0].id, []);
+}
+
+function isotopeDoubleBondDocument(): ChemDraftDocument {
+  const document = labeledBondDocument("N");
+  const molecule = document.pages[0].objects[0]!;
+  if (molecule.type !== "molecule") throw new Error("Expected the C-N molecule");
+  const changed: MoleculeObject = {
+    ...molecule,
+    atoms: molecule.atoms.map((atom, index) => index === 0 ? { ...atom, isotope: 13 } : atom),
+    bonds: molecule.bonds.map((bond) => ({ ...bond, order: "double" }))
+  };
+  return normalizeCommittedDocument(applyPatches(document, [{
+    op: "updateObject", objectId: molecule.id, changes: changed
+  }]));
 }
 
 const distance = (left: Point, right: Point) => Math.hypot(left.x - right.x, left.y - right.y);
@@ -86,10 +100,10 @@ describe("Select presses on the visible bond beside a label", () => {
     return object;
   };
 
-  async function mount(element: "O" | "N", percent: number) {
+  async function mountDocument(initialDocument: ChemDraftDocument, percent = 100) {
     scale = 1;
     await act(async () => root.render(createElement(MainWindow, {
-      initialDocument: labeledBondDocument(element),
+      initialDocument,
       initialActiveToolCommandId: "tool.select",
       initialCrosshairsVisible: false,
       initialRulersVisible: false,
@@ -109,6 +123,8 @@ describe("Select presses on the visible bond beside a label", () => {
       expect(snapshot().viewport).toMatchObject({ scale });
     }
   }
+
+  const mount = (element: "O" | "N", percent: number) => mountDocument(labeledBondDocument(element), percent);
 
   function elementAt(point: Point): Element {
     const number = (element: Element, name: string) => Number(element.getAttribute(name));
@@ -156,20 +172,48 @@ describe("Select presses on the visible bond beside a label", () => {
     return target;
   }
 
-  function visibleBondPoint(fraction = 0.5): Point {
+  function visibleBondPoint(fraction = 0.5, segment = "primary"): Point {
     const bondId = molecule().bonds[0]!.id;
     const pending: PageSvgFragment[] = [...planPageSvgRender(current().pages[0]!).fragments];
     for (let fragment; (fragment = pending.pop());) {
       if (fragment.kind !== "element") continue;
       pending.push(...fragment.children);
-      if (fragment.attrs["data-bond-id"] !== bondId || fragment.attrs["data-bond-segment"] !== "primary" ||
+      if (fragment.attrs["data-bond-id"] !== bondId || fragment.attrs["data-bond-segment"] !== segment ||
           !String(fragment.attrs.class).split(" ").includes("native-bond-line")) continue;
       const from = { x: Number(fragment.attrs.x1), y: Number(fragment.attrs.y1) };
       const to = { x: Number(fragment.attrs.x2), y: Number(fragment.attrs.y2) };
       return { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction };
     }
-    throw new Error("Expected the bond's drawn primary segment");
+    throw new Error(`Expected the bond's drawn ${segment} segment`);
   }
+
+  function visibleBondPointClearOfAtoms(segment = "primary"): Point {
+    for (let index = 0; index <= 1000; index += 1) {
+      const point = visibleBondPoint(index / 1000, segment);
+      if (molecule().atoms.every((atom) => distance(atom, point) > nativeAtomHitRadiusPx)) return point;
+    }
+    throw new Error(`Expected a point clear of atom circles on the drawn ${segment} segment`);
+  }
+
+  it.each([
+    ["C-OH", () => labeledBondDocument("O"), "primary"],
+    ["C-NH2", () => labeledBondDocument("N"), "primary"],
+    ["13CH2=NH", isotopeDoubleBondDocument, "secondary"]
+  ] as const)("a page press on the visible %s bond selects the bond", async (_name, make, segment) => {
+    await mountDocument(make());
+    const before = molecule();
+    const point = visibleBondPointClearOfAtoms(segment);
+    await pointer("pointermove", point);
+    expect(container.querySelector(".native-bond-hover")).not.toBeNull();
+    await click(point);
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({
+      objectId: before.id,
+      kind: "bond",
+      bondId: before.bonds[0]!.id
+    });
+    expect(molecule().atoms).toEqual(before.atoms);
+    expect(molecule().bonds).toEqual(before.bonds);
+  });
 
   it.each([
     ["O", 100],

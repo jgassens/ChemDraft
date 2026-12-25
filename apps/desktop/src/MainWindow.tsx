@@ -1600,6 +1600,12 @@ function pointerIsOnElectronMarkGrabArea(eventTarget: EventTarget | null | undef
     eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === object.id;
 }
 
+function electronMarkGrabAreaPressTarget(mark: ElectronMarkObject, point: ClientPoint,
+  target: NativeMoleculeDeleteTarget | undefined, handedOn = false): NativeMoleculeDeleteTarget | undefined {
+  const markDistance = target ? Math.hypot(point.x - (mark.x + mark.width / 2), point.y - (mark.y + mark.height / 2)) : Infinity;
+  return target && target.distanceToPointer < markDistance && (handedOn || target.objectId !== mark.id) ? target : undefined;
+}
+
 const FREEFORM_BOND_DRAG_THRESHOLD = 6;
 const DOUBLE_BOND_SIDE_DRAG_THRESHOLD = 4;
 const OBJECT_DRAG_THRESHOLD = 4;
@@ -3232,9 +3238,6 @@ export function MainWindow({
   const toolBeforeEyedropperRef = useRef<ActiveToolState | undefined>(undefined);
   const artPaintTargetCueTimerRef = useRef<number | undefined>(undefined);
   const hoveredNativeDeleteTargetRef = useRef<NativeMoleculeDeleteTarget | undefined>(undefined);
-  // The page point the canvas hover was last resolved at: picks a hovered bond's nearer atom
-  // when an element key is typed with the pointer resting on the bond.
-  const hoverPagePointRef = useRef<ClientPoint | undefined>(undefined);
   // Latest binding of the pointermove hover derivation, re-invoked by hover keys after a
   // commit. The hotkeys are declared far above `updateNativeCanvasHover`, so a direct reference
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
@@ -4189,7 +4192,6 @@ export function MainWindow({
       setShiftHoveredArrowId(undefined);
       shiftHoveredArrowIdRef.current = undefined;
       hoveredArrowIdRef.current = undefined;
-      hoverPagePointRef.current = undefined;
       setArrowEditTargetId(undefined);
     }
     // Every other snapshot drag previews from its start document and records from it on release. A
@@ -11833,7 +11835,6 @@ export function MainWindow({
     setShiftHoveredArrowId(undefined);
     shiftHoveredArrowIdRef.current = undefined;
     hoveredArrowIdRef.current = undefined;
-    hoverPagePointRef.current = undefined;
     resetFreehandArtPreviewPath(freehandArtPreviewPathRef.current);
     selectionClipboardPasteStateRef.current = undefined;
   }, [cancelMoleculeInspectorPreview, cancelObjectStylePreview, cancelSpin3dSession, clearObjectTransformPreview,
@@ -17562,7 +17563,6 @@ export function MainWindow({
       setShiftHoveredArrowId(undefined);
       shiftHoveredArrowIdRef.current = undefined;
       hoveredArrowIdRef.current = undefined;
-      hoverPagePointRef.current = undefined;
       setArrowEditTargetId(undefined);
       return `${label} canceled`;
     }
@@ -19357,7 +19357,6 @@ export function MainWindow({
     eventTarget?: EventTarget | null,
     aimed?: LitNativeHover
   ) => {
-    hoverPagePointRef.current = point;
     if (!point) {
       setHoveredNativeAtom(undefined);
       setNativeDoubleBondSidePreview(undefined);
@@ -19389,7 +19388,9 @@ export function MainWindow({
       : nativeMoleculeTargetAtPoint(sourceDocument, point, eventTarget);
     const selectReachesThroughMark = activeToolState.activeCommandId === "tool.select" &&
       pointerIsOnElectronMarkGrabArea(eventTarget, owner);
-    const target = overNonMolecule && !selectReachesThroughMark ? undefined : targetAtPoint();
+    const target = selectReachesThroughMark && owner?.type === "electron-mark"
+      ? electronMarkGrabAreaPressTarget(owner, point, targetAtPoint())
+      : overNonMolecule ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
@@ -19475,7 +19476,7 @@ export function MainWindow({
   ]);
 
   useEffect(() => {
-    updateNativeCanvasHover(documentRef.current, hoverPagePointRef.current);
+    updateNativeCanvasHover(documentRef.current, undefined);
   }, [updateNativeCanvasHover]);
 
   // Hover-key edits, keyboard history navigation and label continuation all reuse pointermove's
@@ -22989,15 +22990,13 @@ export function MainWindow({
     let labelPress: NativeMoleculeDeleteTarget | undefined;
     if (point && pressReachesLabels) {
       const resolved = nativeMoleculeTargetAtPoint(document, point, event.target);
-      const markDistance = pressedObject?.type === "electron-mark"
-        ? Math.hypot(point.x - (pressedObject.x + pressedObject.width / 2),
-          point.y - (pressedObject.y + pressedObject.height / 2))
-        : Infinity;
       labelPress = drawsFromAtomToolActive ? nativeLabelPressTarget(document.pages[0], point, resolved) : undefined;
       // A press the page handed on is captured by its molecule too: the page finishes no bond edit.
       const handedOn = event.currentTarget === pageRef.current;
-      if (labelPress || (resolved && resolved.distanceToPointer < markDistance && (handedOn || resolved.objectId !== objectId))) {
-        objectId = (labelPress ?? resolved)!.objectId;
+      const pressTarget = pressedObject?.type === "electron-mark"
+        ? electronMarkGrabAreaPressTarget(pressedObject, point, resolved, handedOn) : resolved;
+      if (labelPress || (pressTarget && (handedOn || pressTarget.objectId !== objectId))) {
+        objectId = (labelPress ?? pressTarget)!.objectId;
         const resolvedWrapper = pageRef.current?.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`);
         if (resolvedWrapper) {
           captureElement = resolvedWrapper;

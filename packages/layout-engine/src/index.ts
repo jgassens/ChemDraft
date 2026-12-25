@@ -2889,11 +2889,19 @@ export function importedRingDoubleBondPlacements(object: MoleculeRingGraph): {
   return { ringBondIds, interiorSides };
 }
 
+const ringInteriorBondSidesCache = new WeakMap<MoleculeRingGraph, Map<string, DoubleBondSide>>();
+
 /** Ring singles need the same interior direction for their asymmetric bold band. */
-function ringInteriorBondSides(
-  object: MoleculeRingGraph,
-  rings = smallestRingAtomIdsByBondId(object)
-): Map<string, DoubleBondSide> {
+function ringInteriorBondSides(object: MoleculeRingGraph, rings?: Map<string, readonly string[]>): Map<string, DoubleBondSide> {
+  if (rings) return planRingInteriorBondSides(object, rings);
+  const cached = ringInteriorBondSidesCache.get(object);
+  if (cached) return cached;
+  const result = planRingInteriorBondSides(object, smallestRingAtomIdsByBondId(object));
+  ringInteriorBondSidesCache.set(object, result);
+  return result;
+}
+
+function planRingInteriorBondSides(object: MoleculeRingGraph, rings: Map<string, readonly string[]>): Map<string, DoubleBondSide> {
   const result = new Map<string, DoubleBondSide>();
   if (rings.size === 0) {
     return result;
