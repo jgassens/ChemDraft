@@ -17,13 +17,22 @@ function pageOf(width: number, left: number, right: number): ChemDraftDocument {
 const picture = (width: number, height: number) =>
   bytesToBase64(testPng({ width, height, colourType: 0, bitDepth: 1 }));
 
-function paste(document: ChemDraftDocument, data: string): GraphicObject {
+/** `ownCopy` marks the picture as the one ChemDraft itself copied. */
+function paste(document: ChemDraftDocument, data: string, ownCopy = true): GraphicObject {
   const result = applyClipboardPastePayload(document,
-    { kind: "image", image: { type: "image/png", bytesBase64: data }, warnings: [] }, point);
+    { kind: "image", image: { type: "image/png", bytesBase64: data, ...(ownCopy ? { ownCopy } : {}) }, warnings: [] }, point);
   return result.document.pages[0]!.objects.find(object => object.id === result.selectedObjectId) as GraphicObject;
 }
 
 describe("the width of a pasted picture", () => {
+  it("leaves a wide picture from elsewhere at its size and place", () => {
+    const data = picture(3000, 1000);
+    const object = paste(pageOf(816, 72, 72), data, false);
+    expect(object).toEqual(createImageGraphicObject(
+      { id: object.id, mimeType: "image/png", dataBase64: data, center: point }));
+    expect(object.width).toBe(3000);
+  });
+
   it("makes a wider one exactly the printable width, in its proportions, and keeps its data", () => {
     const data = picture(3000, 1000);
     const object = paste(pageOf(816, 72, 72), data);

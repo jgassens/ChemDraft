@@ -6959,8 +6959,9 @@ export type ClipboardMolReader = "release" | "strict";
 const outsideMolPasteKit: OutsideMolPasteKit = { createNativeMolfileMolecule, createVerified3dMolPaste, insertCreatedMolfileMolecule, getSelectedMolecule, molfileRadicalAndValenceStatus };
 
 /**
- * A pasted picture wider than the page between its left and right margins (the whole page when they leave
- * nothing) is drawn exactly that wide, between them, in its proportions. Its data stays as it is.
+ * A picture ChemDraft itself copied that is wider than the page between its left and right margins (the whole
+ * page when they leave nothing) is drawn exactly that wide, between them, in its proportions. Its data stays
+ * as it is.
  */
 function withinPrintableWidth(picture: GraphicObject, page: DocumentPage): GraphicObject {
   const between = page.width - page.margin.left - page.margin.right;
@@ -6984,11 +6985,12 @@ export function applyClipboardPastePayload(
   if (payload.kind === "image") {
     try {
       const page = firstPage(document);
-      const { type, bytesBase64, ...metadata } = payload.image;
-      const object = withinPrintableWidth(createImageGraphicObject({
+      const { type, bytesBase64, ownCopy, ...metadata } = payload.image;
+      const picture = createImageGraphicObject({
         ...metadata, id: nextObjectId(document, "image"), mimeType: type,
         dataBase64: bytesBase64, center: point
-      }), page);
+      });
+      const object = ownCopy ? withinPrintableWidth(picture, page) : picture;
       return {
         document: applyPatches(document, [
           { op: "addObject", pageId: page.id, object },

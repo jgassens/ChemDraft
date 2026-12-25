@@ -15,6 +15,7 @@ import {
   type ClipboardWriteResult
 } from "./clipboard";
 import { ownPictureCopyFor, rememberOwnPictureCopy } from "./ownPictureCopy";
+import { inspectClipboardPayload } from "@chemdraft/clipboard-adapter";
 import { bytesToBase64 } from "./imageDrop/prepareDroppedImage";
 import { damagedDropFixture, testPng } from "./imageDrop/pngTestImages";
 
@@ -625,7 +626,7 @@ describe("the browser's own picture copy", () => {
     await expect(ownPictureCopyFor(written, decode)).resolves.toBeUndefined();
   });
 
-  it("gets its density back on a browser read, and not on the desktop", async () => {
+  it("gets its density and its mark back on a browser read, and neither on the desktop", async () => {
     vi.stubGlobal("createImageBitmap", async () => ({ ...pixels, close() {} }));
     vi.stubGlobal("OffscreenCanvas", class {
       getContext() { return { drawImage() {}, getImageData: () => pixels }; }
@@ -639,11 +640,15 @@ describe("the browser's own picture copy", () => {
       readAsDataURL() { this.onload!(); }
     });
     const payload = await readClipboardPayload("macos", async () => {});
-    expect(payload.imageItems).toEqual([{ type: "image/png", bytesBase64: bytesToBase64(pngWithPhysicalDensity(written, 288)) }]);
+    expect(payload.imageItems).toEqual([
+      { type: "image/png", bytesBase64: bytesToBase64(pngWithPhysicalDensity(written, 288)), ownCopy: true }]);
+    // The mark is still there after the inspection that decides what to paste.
+    expect(inspectClipboardPayload(payload)).toMatchObject({ kind: "image", image: { ownCopy: true } });
 
     native.desktop = true;
     native.invoke.mockResolvedValue({ types: ["image/png"], textItems: [],
       imageItems: [{ type: "image/png", bytesBase64: bytesToBase64(written) }] });
-    expect((await readClipboardPayload("macos")).imageItems![0]!.bytesBase64).toBe(bytesToBase64(written));
+    expect((await readClipboardPayload("macos")).imageItems).toEqual(
+      [{ type: "image/png", bytesBase64: bytesToBase64(written) }]);
   });
 });

@@ -8,6 +8,7 @@ import { pngWithPhysicalDensity } from "./clipboard";
 import { createPhase4Document, insertNativeSingleBondMolecule } from "./documentWorkflow";
 import { testPng } from "./imageDrop/pngTestImages";
 import { MainWindow } from "./MainWindow";
+import { setNativePromptProvider } from "./nativePrompt";
 import { copySpectrumToClipboard } from "./plugins/spectrumExport";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -128,6 +129,23 @@ describe("pasting a picture ChemDraft copied, in the browser", () => {
     expect([pictures()[0]!.width, pictures()[0]!.height].map(Math.round)).toEqual([680, 374]);
   });
 
+  it.each(["Edit > Paste", "keyboard"])("%s keeps a wide picture from elsewhere at its size and asks about the page", async way => {
+    const ask = vi.fn(async () => "keep");
+    const restorePrompt = setNativePromptProvider(ask);
+    try {
+      const foreign = testPng({ width: 3000, height: 1000, colourType: 0, bitDepth: 1 });
+      read.mockResolvedValue([{ types: ["image/png"],
+        getType: async () => new Blob([new Uint8Array(foreign)], { type: "image/png" }) }]);
+      await mount(createPhase4Document("Foreign"));
+      await copySpectrum();
+      if (way === "keyboard") await keyboardPaste([new File([new Uint8Array(foreign)], "image.png", { type: "image/png" })]);
+      else await menuPaste();
+      await settled(() => expect(pictures()).toHaveLength(1));
+      expect([pictures()[0]!.width, pictures()[0]!.height]).toEqual([3000, 1000]);
+      expect(ask).toHaveBeenCalledOnce();
+    } finally { restorePrompt(); }
+  });
+
   it("puts a picture narrowed to the printable width between the margins", async () => {
     await mount(createPhase4Document("Narrow"));
     await copySpectrum();
@@ -136,6 +154,25 @@ describe("pasting a picture ChemDraft copied, in the browser", () => {
     const page = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!;
     expect(pictures()[0]!.width).toBe(page.width - page.margin.left - page.margin.right);
     expect(pictures()[0]!.x).toBe(page.margin.left);
+    expect(pictures()[0]!.width / pictures()[0]!.height).toBeCloseTo(2040 / 1122, 6);
+  });
+
+  it("keeps a narrowed picture on the page when it steps aside in a scrolled view", async () => {
+    const empty = createPhase4Document("Scrolled");
+    const { width } = empty.pages[0]!;
+    await mount(insertNativeSingleBondMolecule(empty, { x: width / 2, y: 400 }));
+    // A 400 by 300 view with the page point (100, 400) in its middle.
+    const rect = (left: number, top: number, w: number, h: number) =>
+      () => ({ x: left, y: top, left, top, right: left + w, bottom: top + h, width: w, height: h, toJSON: () => ({}) }) as DOMRect;
+    const canvas = container.querySelector<HTMLElement>(".canvas-region")!;
+    canvas.getBoundingClientRect = rect(0, 0, 400, 300);
+    Object.defineProperties(canvas, { clientWidth: { value: 400 }, clientHeight: { value: 300 } });
+    container.querySelector<HTMLElement>(".page")!.getBoundingClientRect = rect(100, -250, width, empty.pages[0]!.height);
+    await copySpectrum();
+    await menuPaste();
+    await settled(() => expect(pictures()).toHaveLength(1));
+    expect(pictures()[0]!.x).toBeGreaterThanOrEqual(0);
+    expect(pictures()[0]!.x + pictures()[0]!.width).toBeLessThanOrEqual(width);
   });
 
   it("shows the refusal, not an older selection, when reading is refused after a spectrum copy", async () => {

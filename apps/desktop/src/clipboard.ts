@@ -67,7 +67,7 @@ export async function readClipboardPayload(
 
 /**
  * In a browser, a pasted picture that is the tab's own last copy gets back the density stamp the browser
- * dropped when it wrote the picture, so it lands at the size it was copied at.
+ * dropped when it wrote the picture, so it lands at the size it was copied at, and is marked `ownCopy`.
  */
 async function withOwnPictureDensity(payload: ClipboardReadPayload): Promise<ClipboardReadPayload> {
   if (!payload.imageItems?.some(item => item.type === "image/png")) return payload;
@@ -76,7 +76,7 @@ async function withOwnPictureDensity(payload: ClipboardReadPayload): Promise<Cli
     const bytes = Uint8Array.from(atob(item.bytesBase64), char => char.charCodeAt(0));
     const own = await ownPictureCopyFor(bytes);
     return own
-      ? { ...item, bytesBase64: clipboardBytesBase64(pngWithPhysicalDensity(bytes, own.pixelsPerInch)) }
+      ? { ...item, bytesBase64: clipboardBytesBase64(pngWithPhysicalDensity(bytes, own.pixelsPerInch)), ownCopy: true as const }
       : item;
   }));
   return { ...payload, imageItems };
