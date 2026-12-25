@@ -1,5 +1,13 @@
 import { VisualEffectSchema, type VisualEffect } from "./schemas";
 
+export function mergeMoleculeLabelBackgroundStyle<T extends Record<string, unknown>>(style: T, patch: Record<string, unknown>): T {
+  const result = { ...style, ...patch };
+  if (patch.atomLabelBackgroundColor !== undefined && patch.atomLabelBackgroundExplicit !== true) {
+    delete result.atomLabelBackgroundExplicit;
+  }
+  return result;
+}
+
 export type NativeBondLineCap = "butt" | "round" | "square";
 export type NativeBondSpacingMode = "absolute" | "percent";
 export type NativeTextAlignment = "left" | "center" | "right" | "justify";

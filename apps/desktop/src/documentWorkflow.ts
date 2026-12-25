@@ -1,4 +1,5 @@
 import { bondDrawingToolCommandId } from "./bondToolCommands";
+import { mergeMoleculeLabelBackgroundStyle } from "@chemdraft/chem-core";
 import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
@@ -7794,6 +7795,7 @@ export type MoleculeBaseStylePatch = Partial<
     | "atomLabelFontStyle"
     | "atomLabelColor"
     | "atomLabelBackgroundColor"
+    | "atomLabelBackgroundExplicit"
     | "atomLabelPaddingPx"
     | "atomLabelBondClearancePx"
     | "atomLabelAlignment"
@@ -7820,10 +7822,6 @@ export function applyMoleculeBaseStylePatch(
 ): ChemDraftDocument {
   const targetIds = new Set(moleculeObjectIds);
   const patchEntries = Object.entries(patch).filter(([, value]) => value !== undefined);
-  // Distinguish an explicitly selected white background from the legacy white default.
-  if (patch.atomLabelBackgroundColor !== undefined) {
-    patchEntries.push(["atomLabelBackgroundExplicit", true]);
-  }
   if (targetIds.size === 0 || patchEntries.length === 0) {
     return document;
   }
@@ -7836,14 +7834,13 @@ export function applyMoleculeBaseStylePatch(
       // Patch values are top-level primitives, so a shallow compare against the
       // current values is equivalent to the old whole-style JSON.stringify diff and
       // skips building nextStyle (and serializing twice) on a no-op.
-      const changed = patchEntries.some(
-        ([key, value]) => (object.style as Record<string, unknown>)[key] !== value
-      );
+      const nextStyle = mergeMoleculeLabelBackgroundStyle(object.style, Object.fromEntries(patchEntries));
+      const changed = JSON.stringify(object.style) !== JSON.stringify(nextStyle);
       return changed
         ? [{
             op: "updateObject" as const,
             objectId: object.id,
-            changes: { style: { ...object.style, ...Object.fromEntries(patchEntries) } }
+            changes: { style: nextStyle }
           }]
         : [];
     })
