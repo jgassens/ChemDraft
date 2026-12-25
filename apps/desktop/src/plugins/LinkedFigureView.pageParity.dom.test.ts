@@ -421,6 +421,7 @@ describe("charged and radical labels", () => {
     const { layout } = layOutAtScreenLength(label, "hashed", 32, 0);
     const withShift = layoutStructure(structureOf(label, "hashed", 32, 0), shifts, false, 400, { fontSize: FONT, besideAtoms: true });
     const annotation = withShift.labelByIndex.get(4)!;
+    expect(withShift.atoms[4]!.radicalDots).toHaveLength(2);
     for (const dot of withShift.atoms[4]!.radicalDots ?? []) {
       const overlaps = annotation.x < dot.x + dot.r && annotation.x + annotation.width > dot.x - dot.r &&
         annotation.y < dot.y + dot.r && annotation.y + annotation.height > dot.y - dot.r;

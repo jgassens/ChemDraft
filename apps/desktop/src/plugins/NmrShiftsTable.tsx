@@ -42,7 +42,7 @@ export function NmrShiftsTable({ section, names, fallbackNucleus, figures, hover
         </thead>
         <tbody>
           {compact.rows.map((row, index) => {
-            const peak = peakIdForShiftRow(figures, row.nucleus, row.atomIndices);
+            const peak = peakIdForShiftRow(figures, row.nucleus, row.atomIndices, row.shift);
             const active = peak !== undefined && hover.figureKey === peak.figureKey && (hover.peakId === peak.peakId ||
               (hover.atomIndex !== null && row.atomIndices.includes(hover.atomIndex)));
             return (

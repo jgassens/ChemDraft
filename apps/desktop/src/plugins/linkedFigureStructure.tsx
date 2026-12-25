@@ -3,6 +3,8 @@ import {
   annotationBondLines,
   annotationFrame,
   annotationLetterInk,
+  atomLabelBackgrounds,
+  backgroundReach,
   estimateAnnotationTextWidth,
   fixedTextAnnotationWidth,
   layoutAnnotationSkeleton,
@@ -12,7 +14,10 @@ import {
   placeAnnotationsBesideAtoms,
   planNativeFigureMolecule,
   routeAtomAnnotationLeaders,
+  vertexScale,
+  visibleIntervals,
   type AnnotationLabelBox,
+  type AtomLabelBackground,
   type AnnotationHeteroLabel,
   type NativeFigureAtomLabel,
   type NativeFigureBond
@@ -28,14 +33,13 @@ import type { HostLinkedFigureBond, HostLinkedFigureStructure } from "./types";
  * S and P that its report is certain of, and may turn a long molecule upright to fit the width.
  */
 
+/** Tests read the background shapes through here. */
+export type { AtomLabelBackground };
+
 export interface AtomShiftLabelPart {
   label: string;
   variant: "primary" | "alternative";
 }
-
-export type AtomLabelBackground =
-  | { kind: "circle"; cx: number; cy: number; r: number }
-  | { kind: "rect"; x: number; y: number; width: number; height: number };
 
 export interface LaidOutAtom {
   index: number;
@@ -77,18 +81,9 @@ export interface StructureLayoutOptions {
   besideAtoms?: boolean;
 }
 
-/** Radius at full scale of the opaque disc behind a heteroatom label; it covers the bond's end. */
-export const ATOM_BACKGROUND_RADIUS = 8;
-
 /** Radius at full scale of the area around an atom that answers to the pointer. */
 export const HOVER_RADIUS = 13;
 export const LEAST_STRUCTURE_HEIGHT = 120;
-
-/** Scale of the halo, background and hover area of an atom: an atom letter keeps its size, and what
- * lies around it too, while those of a bare vertex shrink with short bonds. */
-export function vertexScale(atom: { element: string }, layout: { atomFontSize: number; fitScale: number }): number {
-  return atom.element === "C" ? layout.fitScale : layout.atomFontSize / 15;
-}
 
 /** The hydrogens that are drawn: a count on an O, N, S or P atom. */
 function drawnHydrogens(atom: { index: number; element: string }, options: StructureLayoutOptions): number | undefined {
@@ -193,24 +188,6 @@ function laidOutBondFromPlan(
       ...(polygons.length > 0 ? { polygons } : {})
     }
   };
-}
-
-function atomLabelBackgrounds(
-  atom: LaidOutAtom, layout: { atomFontSize: number; fitScale: number }
-): AtomLabelBackground[] {
-  if (atom.element === "C" && !atom.hetero) return [];
-  const ink = annotationLetterInk({ x: atom.sx, y: atom.sy, element: atom.element }, atom.hetero, layout.atomFontSize);
-  if (atom.hetero && labelIsWide(atom.hetero, atom.element)) {
-    return ink.map((box) => ({
-      kind: "rect", x: box.x - 2, y: box.y - 1, width: box.width + 4, height: box.height + 2
-    }));
-  }
-  const radius = (atom.hetero?.label ?? atom.element).length === 1 ? ATOM_BACKGROUND_RADIUS * vertexScale(atom, layout)
-    : ink.reduce((widest, box) => Math.max(widest,
-      ...[[box.x, box.y], [box.x + box.width, box.y], [box.x, box.y + box.height], [box.x + box.width, box.y + box.height]]
-        .map(([x, y]) => Math.hypot(x! - atom.sx, y! - atom.sy))
-    ), ATOM_BACKGROUND_RADIUS * vertexScale(atom, layout));
-  return [{ kind: "circle", cx: atom.sx, cy: atom.sy, r: radius }];
 }
 
 /** Lay out declarative structure geometry with the shared annotation layout, its text at one size. */
@@ -356,59 +333,6 @@ export function structureFrame(layout: StructureLayout, width: number): ReturnTy
   return annotationFrame({ ...layout.extents, width, minHeight: LEAST_STRUCTURE_HEIGHT });
 }
 
-type BondLine = { x1: number; y1: number; x2: number; y2: number };
-
-function backgroundInterval(line: BondLine, background: AtomLabelBackground): [number, number] | undefined {
-  const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
-  if (!(length > 0)) return undefined;
-  const ux = (line.x2 - line.x1) / length, uy = (line.y2 - line.y1) / length;
-  if (background.kind === "circle") {
-    const dx = background.cx - line.x1, dy = background.cy - line.y1;
-    const along = dx * ux + dy * uy, across = dx * uy - dy * ux;
-    if (Math.abs(across) >= background.r) return undefined;
-    const half = Math.sqrt(background.r * background.r - across * across);
-    return [along - half, along + half];
-  }
-  let near = -Infinity, far = Infinity;
-  for (const [at, min, max, step] of [
-    [line.x1, background.x, background.x + background.width, ux],
-    [line.y1, background.y, background.y + background.height, uy]
-  ] as const) {
-    if (Math.abs(step) < 1e-12) {
-      if (at < min || at > max) return undefined;
-      continue;
-    }
-    const first = (min - at) / step, second = (max - at) / step;
-    near = Math.max(near, Math.min(first, second));
-    far = Math.min(far, Math.max(first, second));
-  }
-  return far >= near ? [near, far] : undefined;
-}
-
-function backgroundReach(
-  line: BondLine | undefined, backgrounds: readonly AtomLabelBackground[], fromStart: boolean
-): number {
-  if (!line) return 0;
-  const directed = fromStart ? line : { x1: line.x2, y1: line.y2, x2: line.x1, y2: line.y1 };
-  const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
-  return backgrounds.reduce((reach, background) => {
-    const interval = backgroundInterval(directed, background);
-    return interval && interval[1] > 0 ? Math.max(reach, Math.min(length, interval[1])) : reach;
-  }, 0);
-}
-
-function visibleIntervals(line: BondLine, backgrounds: readonly AtomLabelBackground[]): [number, number][] {
-  const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
-  let pieces: [number, number][] = [[0, length]];
-  for (const background of backgrounds) {
-    const interval = backgroundInterval(line, background);
-    if (!interval) continue;
-    const [a, b] = interval;
-    pieces = pieces.flatMap(([p, q]): [number, number][] => [[p, Math.min(q, a)], [Math.max(p, b), q]]);
-  }
-  return pieces.filter(([p, q]) => q - p > 0.05);
-}
-
 /**
  * A dative bond's dash pattern: scaled with the figure like the bond gaps (3 units at full scale),
  * and fitted to the part of the line left visible between the label backgrounds at its ends
@@ -430,14 +354,6 @@ function dativeDash(line: { x1: number; y1: number; x2: number; y2: number } | u
   const gap = round(dash * 0.8);
   const period = dash + gap;
   return { dash: `${dash} ${gap}`, ...(start > 0 && { dashOffset: round((period - start % period) % period) }) };
-}
-
-/**
- * A label that is more than its element symbol (hydrogens, a mass number, a charge, a group): its background follows
- * its runs. A bare symbol, even of two letters (Cl, Pd), keeps its disc.
- */
-function labelIsWide(label: AnnotationHeteroLabel, element: string): boolean {
-  return label.runs.length > 1 || label.label !== element;
 }
 
 export interface StructureDrawingProps {

@@ -17,6 +17,10 @@ export { routeAtomAnnotationLeaders, type AnnotationLeader } from "./annotationL
 export { BESIDE_GAP, placeAnnotationsBesideAtoms, type BesideAnnotationInput, type BesideAnnotationLabel } from "./besideAnnotationLabels";
 export { orientAnnotationAtoms } from "./annotationOrientation";
 export { annotationHeteroLabelElement, annotationLetterInk, type AnnotationHeteroLabel } from "./annotationHeteroLabels";
+export {
+  atomLabelBackgrounds, backgroundInterval, backgroundReach, vertexScale, visibleIntervals,
+  type AtomLabelBackground, type AtomLabelBackgroundScale, type AtomLabelBackgroundSource, type BackgroundLine
+} from "./labelBackgrounds";
 export { DocumentStyleScale, documentStylePointBounds, FigureStyles, type FigureStyle } from "./documentStyle";
 export {
   planTableLayout, planTableObjectSvg, tableCellElementId, tableVisualBoundsForArrangement, type TableLayout

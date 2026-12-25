@@ -58,15 +58,22 @@ export interface ShiftRowPeak {
   peakId: string;
 }
 
-/** The one peak a table row names by nucleus and atom ids; equal shift values play no part. */
-export function peakIdForShiftRow(figures: readonly NamedFigure[], nucleus: string | undefined, atoms: readonly number[]): ShiftRowPeak | undefined {
+/**
+ * The one peak a table row is about. Nucleus and atoms come first. With one peak left on those atoms, that is the
+ * row's peak, whatever its shift. With several left (a CH2 with two shifts), the row's own shift decides, as in
+ * `isRowsPeak`; `shift` is the row's δ written without its mark. Still several, or none: no link.
+ */
+export function peakIdForShiftRow(figures: readonly NamedFigure[], nucleus: string | undefined, atoms: readonly number[], shift: string): ShiftRowPeak | undefined {
   if (!nucleus || atoms.length === 0) return undefined;
   const matches = figures.filter((figure) => formatNucleus(figure.spectrum.nucleus) === formatNucleus(nucleus))
     .flatMap((figure) => figure.spectrum.peaks.filter((peak) =>
       peak.atomIndices.length === atoms.length && peak.atomIndices.every((index) => atoms.includes(index)))
-      .map((peak) => ({ figureKey: figure.key, peakId: peak.id })));
-  const unique = new Set(matches.map((match) => JSON.stringify(match)));
-  return unique.size === 1 ? matches[0] : undefined;
+      .map((peak) => ({ figureKey: figure.key, peakId: peak.id, peak })));
+  const single = (candidates: typeof matches): ShiftRowPeak | undefined => {
+    const first = candidates[0];
+    return first && candidates.length === 1 ? { figureKey: first.figureKey, peakId: first.peakId } : undefined;
+  };
+  return matches.length <= 1 ? single(matches) : single(matches.filter((match) => isRowsPeak(match.peak, shift, atoms)));
 }
 
 /** Whether a peak is the one a row is about: the same shift, to the row's decimals, on the same atoms. */
