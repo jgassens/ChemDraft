@@ -3640,8 +3640,7 @@ function exportGraphicAsCdxmlGraphic(
   const drawn = turnedGraphicOnPage(graphic, type, format, warnings);
   const boundingBox = drawn ? drawn.boundingBox : arcFrame ? formatXyBoundingBox(objectCornerPoints(arcFrame))
     : cdxmlBoundingBoxForGraphic(graphic, objectCornerPoints(graphic));
-  if (type === "Arc" && turnDegrees(graphic) !== 0) warnings.push({ code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
-    message: `${format} export: arc ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation.` });
+  if (type === "Arc" && turnDegrees(graphic) !== 0) warnings.push(arcRotationPayloadOnlyWarning(graphic, format, "arc"));
   const attrs = [
     `id="${graphicId}"`,
     ...(rectangle ? cdxmlColorAttribute(rectangle.color, colors) : cdxmlGraphicColorAttribute(graphic, warnings, colors)),
@@ -3658,6 +3657,13 @@ function exportGraphicAsCdxmlGraphic(
     attrs.push(...cdxmlGraphicLineAttributes(graphic, drawn?.line));
     if (type === "Line" && format === "CDX" && drawn?.line) {
       attrs.push(`Tail3D="${formatXyPoint(drawn.line.start)}"`, `Head3D="${formatXyPoint(drawn.line.end)}"`);
+    }
+    // A binary CDX has no Start and End, and its Graphic Arc holds only the ellipse's box and a sweep: a reader puts the
+    // start at the top, less half the sweep. An arc whose own start is elsewhere (a flipped one) says where in the
+    // standard Tail3D and Head3D, which the reader here takes as the ends. An arc never moved keeps its bytes.
+    if (type === "Arc" && format === "CDX" && arcStartsAwayFromDefault(graphic)) {
+      const ends = circularGraphicArcEndpoints(graphic);
+      attrs.push(`Tail3D="${formatXyPoint(ends.start)}"`, `Head3D="${formatXyPoint(ends.end)}"`);
     }
   }
   const arrowType = graphic.compatibility?.unknown.cdxmlArrowType;
@@ -3853,9 +3859,14 @@ function exportGraphicAsCdxmlArrow(
   return `<arrow ${attrs.join(" ")}/>`;
 }
 
-const arcRotationPayloadOnlyWarning = (graphic: GraphicObject, format: string): CompatibilityConversionWarning => ({
-  code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
-  message: `${format} export: arc arrow ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation.` });
+// One warning for the arc: a turn that is not written is a tilt that is not written either, and the warning says both.
+const arcRotationPayloadOnlyWarning = (graphic: GraphicObject, format: string, what = "arc arrow"): CompatibilityConversionWarning => {
+  const tilted = Math.abs(Number(graphic.style.tiltXDegrees ?? 0)) >= 0.001 || Math.abs(Number(graphic.style.tiltYDegrees ?? 0)) >= 0.001;
+  return { code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
+    message: tilted
+      ? `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees and tilted and cannot be written as drawn; it is written unturned and untilted.`
+      : `${format} export: ${what} ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation.` };
+};
 
 // An arc that carries its own ellipse is written as drawn (the renderer's fallbacks for a missing
 // field included); axes from the chord or endpoints from the padded frame would move it.
@@ -4598,6 +4609,15 @@ function cdxmlGraphicArcFrame(graphic: GraphicObject): { x: number; y: number; w
 function finiteArcSweepRadians(graphic: GraphicObject): number | undefined {
   const sweep = graphic.data.arcSweepRadians;
   return typeof sweep === "number" && Number.isFinite(sweep) ? sweep : undefined;
+}
+
+/** True when the arc's stored start is not the one a reader gives an arc that states none (the top, less half the sweep). */
+function arcStartsAwayFromDefault(graphic: GraphicObject): boolean {
+  const stored = graphic.data.arcStartRadians;
+  if (typeof stored !== "number" || !Number.isFinite(stored)) return false;
+  const { sweepRadians } = nativeGraphicArcAngles(graphic);
+  const turn = 2 * Math.PI, difference = (stored - (-Math.PI / 2 - sweepRadians / 2)) % turn;
+  return Math.min(Math.abs(difference), turn - Math.abs(difference)) > 1e-6;
 }
 
 function nativeGraphicArcAngles(graphic: GraphicObject): { startRadians: number; sweepRadians: number; endRadians: number } {
