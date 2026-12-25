@@ -42,6 +42,11 @@ the Spin 3D overlay applies the same rule each frame to its projected bonds
 (`nonElementAtomLabelPlacement`). Display only; under an explicit label alignment the old centred
 layout stays.
 
+A label the program does not read as a group ("N(CH3)2", "CONH2"), centred on an atom with one bond in regular upright
+Arial or Helvetica, lies over that bond, so its end runs on toward the letters until 45% of the bond is drawn, the whole
+line, edges too, staying a quarter line width clear of the program's rounded letter shapes (real letters can come a little
+closer). Level bonds, bold and italic letters, other typefaces and every other label are cut as usual.
+
 An element label's implicit hydrogens on an atom with two or more bonds go where no bond ends at them
 (`hydrogenSideAnchor`, read from the letters' ink): the centered "NH" where it is clear, else the element
 on its atom with the H to its right or to its left (of those that clear the bonds, the farther from them, right where they

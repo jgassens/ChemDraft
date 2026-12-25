@@ -9142,6 +9142,12 @@ export function bondLineSegments(
     from: atomLabelSetBondClearancePx(object, fromAtom.id),
     to: atomLabelSetBondClearancePx(object, toAtom.id)
   };
+  // A level bond is cut as any other: it lies along the letters, with nothing to run on to.
+  const level = Math.abs(unit.y) < 1e-3;
+  const centredUnread = level ? undefined : {
+    from: !!fromLabel && isCentredUnreadLabel(fromAtom, object, fromLabelStyle ?? drawingStyle, fromLabelLayout),
+    to: !!toLabel && isCentredUnreadLabel(toAtom, object, toLabelStyle ?? drawingStyle, toLabelLayout)
+  };
   const clearanceFor = (ends: { from: BondLineBand; to: BondLineBand }) => labelEndpointClearance(
     fromAtom,
     toAtom,
@@ -9154,7 +9160,7 @@ export function bondLineSegments(
     toLabelStyle,
     fromLabelLayout,
     toLabelLayout,
-    { bands: ends, explicitClearance }
+    { bands: ends, explicitClearance, centredUnread }
   );
   const clearance = clearanceFor(bands);
   const drawn = lines(clearance);
@@ -9279,6 +9285,31 @@ function atomLabelSetBondClearancePx(object: MoleculeObject, atomId: string): nu
   const molecule = typeof stored === "number" && Number.isFinite(stored) && stored >= 0 ? stored : undefined;
   if (perAtom === undefined) return molecule;
   return molecule === undefined ? perAtom : Math.max(perAtom, molecule);
+}
+
+/**
+ * A label the program does not read as a group ("N(CH3)2", "CONH2"), centred on an atom with one bond in regular upright
+ * Arial or Helvetica: a bond runs on toward its letters, which lie over it (`labelEndpointClearance`,
+ * `options.centredUnread`). Not in bold or italic or another typeface: the letter shapes read here do not fit them.
+ */
+function isCentredUnreadLabel(
+  atom: MoleculeAtom,
+  object: MoleculeObject,
+  labelStyle: NativeDrawingStyle,
+  layout: AtomLabelLayout | undefined
+): boolean {
+  if (!layout?.runs.some((run) => run.script === "normal" && run.textAnchor === "middle" && run.x === 0)) return false;
+  // An element symbol is never such a label; most labels end here.
+  if (nativeElementFromAtomLabel(atom.element) || labelStyle.atomLabelFontStyle === "italic" || labelStyle.atomLabelFontWeight >= 600
+    || atomLabelFontClass(labelStyle.atomLabelFontFamily) !== "sans-serif") return false;
+  let bonds = 0;
+  for (const bond of object.bonds) {
+    if ((bond.fromAtomId === atom.id || bond.toAtomId === atom.id) && ++bonds > 1) return false;
+  }
+  const { kind } = readAtomLabel(nonElementAtomLabelText(atom).letters, {
+    bonded: true, typed: atom.labelLiteral === true, labelAsGroup: atom.labelAsGroup === true, schemeAbbreviation: atom.schemeAbbreviation
+  });
+  return kind === "formula" || kind === "unrecognized";
 }
 
 /** `bondLineSegments`' lines for a bond whose ends are clipped `clearance.from` and `clearance.to`
@@ -9584,6 +9615,10 @@ function joinCenteredDoubleBondSegments(
  * out, a single line at the bond's stroke. `options.explicitClearance` is each label's bond clearance as the
  * style stores it (`atomLabelSetBondClearancePx`): a minimum gap between the label's ink and the bond end,
  * under the same 0.2 em cap as the margin (`atomLabelBondGapPx`), which gives way like the margin does.
+ * `options.centredUnread` marks an end at a label centred on its atom unread (`isCentredUnreadLabel`): where the bond would draw less than
+ * `CENTRED_UNREAD_LABEL_BOND_FRACTION` of itself, that end runs on toward the letters as far as that length takes, the
+ * whole line, edges too, never nearer the program's rounded letter shapes than a quarter line width (real letters can
+ * come a little closer). The other end stays where it is.
  */
 export function labelEndpointClearance(
   fromAtom: MoleculeAtom,
@@ -9602,6 +9637,7 @@ export function labelEndpointClearance(
   options: {
     bands?: { from: BondLineBand; to: BondLineBand };
     explicitClearance?: { from?: number; to?: number };
+    centredUnread?: { from?: boolean; to?: boolean };
   } = {}
 ): { from: number; to: number } {
   const halfStroke = drawingStyle.bondStrokeWidthPx / 2;
@@ -9609,11 +9645,36 @@ export function labelEndpointClearance(
   const toBand = options.bands?.to ?? fromBand;
   const fromGap = atomLabelBondGapPx(drawingStyle, fromLabelStyle, options.explicitClearance?.from);
   const toGap = atomLabelBondGapPx(drawingStyle, toLabelStyle, options.explicitClearance?.to);
-  const from = atomLabelBondEndClearance(fromAtom, fromLabel, fromLabelStyle, unit, fromLabelLayout, fromBand, fromGap);
+  const { from: fromRunsOn = false, to: toRunsOn = false } = options.centredUnread ?? {};
+  const from = atomLabelBondEndClearance(fromAtom, fromLabel, fromLabelStyle, unit, fromLabelLayout, fromBand, fromGap, fromRunsOn);
   // At the far end the bond runs the other way, so its left normal, and the band's sides, turn over.
   const to = atomLabelBondEndClearance(toAtom, toLabel, toLabelStyle, { x: -unit.x, y: -unit.y }, toLabelLayout,
     { low: -toBand.high, high: -toBand.low, capPx: toBand.capPx,
-      ...(toBand.lines ? { lines: toBand.lines.map((line) => ({ low: -line.high, high: -line.low })) } : {}) }, toGap);
+      ...(toBand.lines ? { lines: toBand.lines.map((line) => ({ low: -line.high, high: -line.low })) } : {}) }, toGap, toRunsOn);
+  const cut = labelEndpointClearanceAtFloor(from, to, fromGap, toGap, drawingStyle, bondLength);
+  const excess = cut.from + cut.to - bondLength * (1 - CENTRED_UNREAD_LABEL_BOND_FRACTION);
+  if (!(fromRunsOn || toRunsOn) || excess <= 0) return cut;
+  // What each end at such a label can still give back, shared between two of them.
+  const clear = drawingStyle.bondStrokeWidthPx / 4;
+  const fromFree = fromRunsOn ? Math.max(0, cut.from - from.at(clear)) : 0;
+  const toFree = toRunsOn ? Math.max(0, cut.to - to.at(clear)) : 0;
+  const share = Math.min(1, excess / Math.max(fromFree + toFree, 1e-9));
+  return { from: cut.from - fromFree * share, to: cut.to - toFree * share };
+}
+
+/** The share of its length a bond at a label centred on its atom unread draws where the letter shapes leave room for it:
+ * what every bond to such a label drew through 1.2.5. */
+const CENTRED_UNREAD_LABEL_BOND_FRACTION = 0.45;
+
+/** `labelEndpointClearance` from each end's reach into its label (`atomLabelBondEndClearance`) and gap. */
+function labelEndpointClearanceAtFloor(
+  from: { full: number; at: (marginPx: number) => number },
+  to: { full: number; at: (marginPx: number) => number },
+  fromGap: number,
+  toGap: number,
+  drawingStyle: NativeDrawingStyle,
+  bondLength: number
+): { from: number; to: number } {
   // Clear of the floor with both gaps whole: as drawn before the floor.
   const floorBudget = bondLength - atomLabelBondMinimumDrawnLength(bondLength);
   if (from.full + to.full <= floorBudget) {
@@ -9702,7 +9763,9 @@ export const ATOM_LABEL_BOND_FLOOR_FRACTION = 0.2;
 
 /**
  * The least gap a bond end keeps from a label's letter ink where its margin gives way to the bond's floor
- * (`atomLabelBondMinimumDrawnLength`): half the bond's line width, so the line never touches the ink.
+ * (`atomLabelBondMinimumDrawnLength`): half the bond's line width, so the line never touches the ink. Only the end at a
+ * label centred on its atom unread may run on closer, to a quarter of a width from the program's rounded letter shapes
+ * (`isCentredUnreadLabel`).
  */
 export function atomLabelBondMinimumGapPx(bondStyle: NativeDrawingStyle): number {
   return bondStyle.bondStrokeWidthPx / 2;
@@ -9859,7 +9922,8 @@ function atomLabelBondEndClearance(
   direction: LayoutPoint,
   layout: AtomLabelLayout | undefined,
   band: BondLineBand,
-  marginPx: number
+  marginPx: number,
+  centredUnread = false
 ): { full: number; at: (marginPx: number) => number } {
   if (!label) {
     return { full: 0, at: () => 0 };
@@ -9867,7 +9931,7 @@ function atomLabelBondEndClearance(
 
   let ink = 0;
   let full = 0;
-  const shapes = atomLabelBondClipShapesRelativeToAtom(atom, label, drawingStyle, layout);
+  const shapes = atomLabelBondClipShapesRelativeToAtom(atom, label, drawingStyle, layout, centredUnread);
   // The shapes the band comes within the margin of: at a smaller margin it reaches no others.
   const reached: AtomLabelClipShape[] = [];
   for (const shape of shapes) {
@@ -9886,7 +9950,8 @@ function atomLabelBondEndClearance(
   // both lines short of the floor (nitrobenzene's N=O at 5.53 pt of its 5.76 pt floor, each line 0.4 pt from the ink).
   // Each line is held only by its own nearest ink (#655 b r19): r18 still kept the whole band clear of the ink, so a
   // glyph corner between methyl azide's N=N lines held both short of the floor at ACS 1996 (7.12 pt of 7.68 pt at 75
-  // degrees). A line's reach at any margin is at least its reach into the ink, so it never runs into a letter.
+  // degrees). A line's reach at any margin is at least its reach into the ink, so it never runs into a letter. The end at
+  // a centred unread label runs on no nearer than this at its own margin (`labelEndpointClearance`).
   const at = (margin: number) => {
     if (margin >= marginPx && margin > 0) return Math.max(inkClearance, cap(full));
     let reach = 0;
@@ -9912,19 +9977,21 @@ function atomLabelBondClipShapesRelativeToAtom(
   atom: MoleculeAtom,
   label: string,
   drawingStyle: NativeDrawingStyle,
-  layout: AtomLabelLayout = atomLabelLayout(label, drawingStyle)
+  layout: AtomLabelLayout = atomLabelLayout(label, drawingStyle),
+  /** A label centred on its atom unread: its brackets are clipped at their own ink (`bracketGlyphInk`). */
+  centredUnread = false
 ): (AtomLabelClipShape & { sign?: boolean })[] {
   const anchorOffset = atomLabelAnchorOffset(atom, label, drawingStyle, layout);
   const runs = layout.chargeBounds ? layout.runs.slice(0, -1) : layout.runs;
   const padding = drawingStyle.atomLabelPaddingPx;
   const unknown = layout.bodyBounds ?? layout.bounds;
   const signRun = runs.length > 1 && atomLabelRunIsChargeSign(runs[runs.length - 1]!) ? runs[runs.length - 1] : undefined;
-  const letterShapes = signRun ? atomLabelRunClipShapes(runs.slice(0, -1), drawingStyle) : undefined;
+  const letterShapes = signRun ? atomLabelRunClipShapes(runs.slice(0, -1), drawingStyle, centredUnread) : undefined;
   const signShapes = signRun && letterShapes ? atomLabelRunClipShapes([signRun], drawingStyle) : undefined;
   const marked: (AtomLabelClipShape & { sign?: boolean })[] | undefined = letterShapes && signShapes
     ? [...letterShapes, ...signShapes.map((shape) => ({ ...shape, sign: true }))]
     : undefined;
-  const shapes = marked ?? atomLabelRunClipShapes(runs, drawingStyle) ?? [{ round: false, box: {
+  const shapes = marked ?? atomLabelRunClipShapes(runs, drawingStyle, centredUnread) ?? [{ round: false, box: {
     x: unknown.x + padding,
     y: unknown.y + padding,
     width: Math.max(0, unknown.width - 2 * padding),
@@ -9975,11 +10042,13 @@ const roundLabelGlyphs: ReadonlySet<string> = new Set([..."OCSoces03689"]);
  * run's ascent and descent, so a bond meeting an O or an S obliquely stops a margin from the letter's
  * rounded side rather than from the corner of its box; the other glyphs of such a run keep their boxes, joined
  * where they stand together. Only metrics this module has are read, so every renderer and platform clips alike.
- * Undefined where the ink is unknown (`atomLabelRunInkBoxes`).
+ * Undefined where the ink is unknown (`atomLabelRunInkBoxes`). With `bracketInk`, only for cutting a bond, a regular
+ * upright label's brackets are their own ink boxes too (`bracketGlyphInk`); without it their run keeps its box.
  */
 export function atomLabelRunClipShapes(
   runs: readonly AtomLabelLayoutRun[],
-  drawingStyle: NativeDrawingStyle
+  drawingStyle: NativeDrawingStyle,
+  bracketInk = false
 ): AtomLabelClipShape[] | undefined {
   const boxes = atomLabelRunInkBoxes(runs, drawingStyle);
   if (!boxes) return undefined;
@@ -9990,7 +10059,7 @@ export function atomLabelRunClipShapes(
   const glyphInk = rounded && drawingStyle.atomLabelFontWeight < 600;
   return runs.flatMap((run, index) => {
     const box = boxes[index]!;
-    const glyphs = glyphInk ? atomLabelGlyphInkShapes(run, drawingStyle) : undefined;
+    const glyphs = glyphInk ? atomLabelGlyphInkShapes(run, drawingStyle, bracketInk) : undefined;
     if (glyphs) return glyphs;
     // A run with a slash overhangs its advance (`atomLabelRunInkBoxes`): its glyphs' shares are not known.
     if (!rounded || run.text.includes("/") || ![...run.text].some((character) => roundLabelGlyphs.has(character))) {
@@ -10024,6 +10093,19 @@ export function atomLabelRunClipShapes(
 }
 
 /**
+ * The ink of Helvetica's brackets, laid out as `sansSerifLabelGlyphInk`: Adobe's Core14 AFM boxes (its notice is in
+ * `labelGlyphInk.generated.ts`), a parenthesis' bowed side rounded by half its box. Kept out of that table, and their
+ * widths (`textAdvanceEm`) out of `sansSerifAdvanceEm`, because those also place letters, signs, marks and clicks;
+ * only cutting a bond reads these (`atomLabelRunClipShapes`, `bracketInk`).
+ */
+const bracketGlyphInk: typeof sansSerifLabelGlyphInk = {
+  "(": [0.068, -0.207, 0.299, 0.733, 0.115, 0, 0, 0.115],
+  ")": [0.034, -0.207, 0.265, 0.733, 0, 0.115, 0.115, 0],
+  "[": [0.063, -0.196, 0.25, 0.722, 0, 0, 0, 0],
+  "]": [0.028, -0.196, 0.215, 0.722, 0, 0, 0, 0]
+};
+
+/**
  * A run's glyphs in a regular upright Arial/Helvetica label as the shapes a bond is clipped against: each glyph's
  * own ink box, its corners rounded as far as its outline allows (`sansSerifLabelGlyphInk`, the union of Liberation
  * Sans Regular's ink and the Core14 Helvetica AFM box), placed at the renderer's pen positions (`sansSerifAdvanceEm`) and baseline (0.35 em below the
@@ -10031,13 +10113,14 @@ export function atomLabelRunClipShapes(
  * its advance box, from an O's or S's curve rather than the corner of its box. Undefined where a character is not
  * in the table, or a slash overhangs its advance; such a run keeps its ink box.
  */
-function atomLabelGlyphInkShapes(run: AtomLabelLayoutRun, drawingStyle: NativeDrawingStyle): AtomLabelClipShape[] | undefined {
+function atomLabelGlyphInkShapes(run: AtomLabelLayoutRun, drawingStyle: NativeDrawingStyle, bracketInk = false): AtomLabelClipShape[] | undefined {
   if (run.text.includes("/")) return undefined;
   const size = atomLabelRunFontSize(run, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
+  const inkOf = (character: string) => sansSerifLabelGlyphInk[character] ?? (bracketInk ? bracketGlyphInk[character] : undefined);
   let advanceEm = 0;
   for (const character of run.text) {
-    if (!(character in sansSerifLabelGlyphInk)) return undefined;
-    advanceEm += atomLabelCharacterMetrics(character).advanceEm;
+    if (!inkOf(character)) return undefined;
+    advanceEm += textAdvanceEm(character);
   }
   const width = sansSerifRunAdvancePx(advanceEm, size, drawingStyle);
   const left = run.x - (run.textAnchor === "middle" ? width / 2 : run.textAnchor === "end" ? width : 0);
@@ -10045,9 +10128,9 @@ function atomLabelGlyphInkShapes(run: AtomLabelLayoutRun, drawingStyle: NativeDr
   const shapes: AtomLabelClipShape[] = [];
   let em = 0;
   for (const character of run.text) {
-    const [inkLeft, inkBottom, inkRight, inkTop, topLeft, topRight, bottomRight, bottomLeft] = sansSerifLabelGlyphInk[character]!;
+    const [inkLeft, inkBottom, inkRight, inkTop, topLeft, topRight, bottomRight, bottomLeft] = inkOf(character)!;
     const pen = left + sansSerifRunAdvancePx(em, size, drawingStyle);
-    em += atomLabelCharacterMetrics(character).advanceEm;
+    em += textAdvanceEm(character);
     const box = { x: pen + inkLeft * size, y: baseline - inkTop * size, width: (inkRight - inkLeft) * size, height: (inkTop - inkBottom) * size };
     shapes.push(topLeft + topRight + bottomRight + bottomLeft > 0
       ? { box, round: false, radii: [topLeft * size, topRight * size, bottomRight * size, bottomLeft * size] }
