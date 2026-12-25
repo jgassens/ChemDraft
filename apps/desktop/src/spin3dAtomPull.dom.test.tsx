@@ -29,7 +29,7 @@ import { engine3dCoordsInAtomOrder, setEngine3dTransportForTesting, type Engine3
   type Engine3dTransport } from "./engine3dSidecar";
 import { interactive3dPhaseLabel } from "./interactive3dStatus";
 import { quatFromAxisAngle, quatToViewMatrix, rotateVectorByQuat, type Quaternion } from "./interaction/rotation3d";
-import { medianBondLength3d, orientedOverlayScale, projectSpin } from "./interaction/spinOverlay";
+import { medianBondLength3d, orientedOverlayScale, projectSpin, spinJoinedBondFragments } from "./interaction/spinOverlay";
 import { serializeSpin3dMolfile } from "./interaction/spin3dStereo";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -40,7 +40,8 @@ vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof im
 // What the overlay draws: every projection it makes, with the coordinates and orientation it drew.
 vi.mock("./interaction/spinOverlay", async original => {
   const actual = await original<typeof import("./interaction/spinOverlay")>();
-  return { ...actual, projectSpin: vi.fn(actual.projectSpin) };
+  // `spinJoinedBondFragments` is called by the overlay's own render only: its count shows the window rendered.
+  return { ...actual, projectSpin: vi.fn(actual.projectSpin), spinJoinedBondFragments: vi.fn(actual.spinJoinedBondFragments) };
 });
 // As MainWindow.interactive3dFlatten.dom.test.tsx: jsdom rewrites import.meta.url, so load the same
 // vendored glue and wasm bytes by filesystem path.
@@ -368,6 +369,14 @@ describe("pulling an atom in Spin 3D", () => {
     return { atoms: projectSpin(coords, pairs, orientation, placement).atoms, placement, pairs, molecule };
   }
 
+  /** Each atom where the overlay drew it last (page units). */
+  const shownAtoms = () => {
+    const [coords, pairs, quat, placement] = vi.mocked(projectSpin).mock.calls.at(-1)!;
+    return projectSpin(coords, pairs, quat, placement).atoms;
+  };
+  const lit = () => container.querySelector("[data-spin3d-lit-atom]")?.getAttribute("data-spin3d-lit-atom");
+  const hover = (svg: Element, x: number, y: number) => act(async () => pointer(svg, "pointermove", x * zoom, y * zoom));
+
   /** A fake engine for the pull (the atom goes where it is sent), and what it was asked. */
   async function fakePullEngine() {
     const fake = fakeEngineTransport();
@@ -448,6 +457,40 @@ describe("pulling an atom in Spin 3D", () => {
     expect(snapshot()).toEqual(before);
   }, 120_000);
 
+  it("never flattens by a press on an atom that is not a pull: another button, or while the overlay turns", async () => {
+    const { fake } = await fakePullEngine();
+    const document = modeled(PENTANE, PENTANE_SEED, identity, molecule => ({
+      ...molecule, atoms: molecule.atoms.map(atom => ({ ...atom, x: 300 + (atom.x - 300) * 3, y: 300 + (atom.y - 300) * 3 }))
+    }));
+    zoom = 4;
+    await mount(document);
+    const svg = await openSpin();
+    const before = snapshot();
+    const { atoms, molecule } = onPage(document, PENTANE_SEED);
+    const rightmost = atoms.reduce((best, atom) => atom.sx > best.sx ? atom : best);
+    // In the atom's grab area and past the rotate area's margin, as above.
+    const press = { x: Math.max(molecule.x + molecule.width, ...atoms.map(atom => atom.sx)) + 17, y: rightmost.sy };
+    await act(async () => {
+      pointer(svg, "pointerdown", press.x * zoom, press.y * zoom, { button: 2 });
+      pointer(svg, "pointerup", press.x * zoom, press.y * zoom, { button: 2 });
+    });
+    await settle(200);
+    expect(overlay()).toBeTruthy();
+    // One pointer turns the molecule from empty space; another presses on an atom meanwhile.
+    // Under an upper atom of the zigzag, clear of every grab area and inside the rotate area.
+    const below = { x: atoms[1]!.sx, y: molecule.y + molecule.height + 10 };
+    await act(async () => pointer(svg, "pointerdown", below.x * zoom, below.y * zoom));
+    await act(async () => {
+      pointer(svg, "pointerdown", press.x * zoom, press.y * zoom, { pointerId: 2 });
+      pointer(svg, "pointerup", press.x * zoom, press.y * zoom, { pointerId: 2 });
+      pointer(svg, "pointerup", below.x * zoom, below.y * zoom);
+    });
+    await settle(200);
+    expect(overlay()).toBeTruthy();
+    expect(snapshot()).toEqual(before);
+    expect(fake.requests).toHaveLength(0);
+  }, 120_000);
+
   it("turns the molecule on empty space inside the rotate area and starts no engine", async () => {
     const { fake } = await fakePullEngine();
     const document = modeled(PENTANE, PENTANE_SEED);
@@ -482,6 +525,10 @@ describe("pulling an atom in Spin 3D", () => {
     await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
     await eventually(() => expect(status()).toContain("Pulling atoms isn't available for this molecule"));
     expect(status()).toContain("metal (Mg)");
+    // Nothing lights up, and the cursor is the one for turning.
+    await hover(svg, grab.sx, grab.sy);
+    expect(lit()).toBeUndefined();
+    expect(svg.style.cursor).toContain("move");
     // That press now turns the molecule.
     await act(async () => {
       for (let step = 1; step <= 5; step += 1) pointer(svg, "pointermove", grab.sx + 20 * step, grab.sy);
@@ -581,6 +628,24 @@ describe("pulling an atom in Spin 3D", () => {
     // Still settling: nothing flattened yet.
     expect(overlay()).toBeTruthy();
     const settled = drawn().coords;
+    // The view is about to close: a press on an atom pulls nothing, and one on empty space turns nothing.
+    const turned = drawn().quat;
+    const other = shownAtoms()[4]!;
+    await act(async () => {
+      pointer(svg, "pointerdown", other.sx, other.sy);
+      pointer(svg, "pointermove", other.sx, other.sy - 30);
+      pointer(svg, "pointerup", other.sx, other.sy - 30);
+    });
+    const molecule = getSelectedMolecule(document)!;
+    const below = { x: shownAtoms()[2]!.sx, y: molecule.y + molecule.height + 30 };
+    await act(async () => {
+      pointer(svg, "pointerdown", below.x, below.y);
+      pointer(svg, "pointermove", below.x + 60, below.y);
+      pointer(svg, "pointerup", below.x + 60, below.y);
+    });
+    await settle(100);
+    expect(drawn().quat).toEqual(turned);
+    expect(overlay()).toBeTruthy();
     fake.releaseHeld();
     await eventually(() => expect(overlay()).toBeNull());
     const flattened = getSelectedMolecule(snapshot())!;
@@ -588,6 +653,107 @@ describe("pulling an atom in Spin 3D", () => {
     const stored = spin3dModelCoordsForMolecule(model, flattened)!;
     expect(stored[1] - PENTANE_SEED[1]).toBeGreaterThan(0.5);
     expect(Array.from(stored)).toEqual(Array.from(settled));
+    expect(fake.types().filter(type => type === "beginDrag")).toHaveLength(1);
+  }, 120_000);
+
+  it("never flattens another session with a flatten that was waiting for a settle", async () => {
+    const { fake } = await fakePullEngine();
+    const document = modeled(PENTANE, PENTANE_SEED);
+    await mount(document);
+    const svg = await openSpin();
+    const before = snapshot();
+    const grab = onPage(document, PENTANE_SEED).atoms[0]!;
+    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("createSession"));
+    await act(async () => pointer(svg, "pointermove", grab.sx, grab.sy - 30));
+    await eventually(() => expect(fake.types()).toContain("updateDrag"));
+    fake.hold("endDrag");
+    await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy - 30));
+    await eventually(() => expect(fake.types()).toContain("endDrag"));
+    await act(async () => {
+      pointer(svg, "pointerdown", 20, 20);
+      pointer(svg, "pointerup", 20, 20);
+    });
+    // Esc puts the pull back, Esc again closes the view; then Spin 3D is opened anew.
+    await escape();
+    await escape();
+    expect(overlay()).toBeNull();
+    const next = await openSpin();
+    fake.releaseHeld();
+    await settle(500);
+    expect(overlay()).toBeTruthy();
+    expect(snapshot()).toEqual(before);
+    // The new session takes presses: its own flatten works.
+    await act(async () => {
+      pointer(next, "pointerdown", 20, 20);
+      pointer(next, "pointerup", 20, 20);
+    });
+    await eventually(() => expect(overlay()).toBeNull());
+  }, 120_000);
+
+  it("ends the pull's session as soon as Interactive 3D opens for the molecule", async () => {
+    const { fake } = await fakePullEngine();
+    const document = modeled(PENTANE, PENTANE_SEED);
+    await mount(document);
+    const svg = await openSpin();
+    const grab = onPage(document, PENTANE_SEED).atoms[0]!;
+    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("createSession"));
+    await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy));
+    await settle(100);
+    expect(fake.stopped).toBe(false);
+    setEngine3dTransportForTesting(recordingTransport().transport);
+    await command("structure.openInteractive3d");
+    await eventually(() => expect(fake.stopped).toBe(true));
+    await eventually(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `));
+    // Its overlay is as it was: no light, the same cursor.
+    await hover(overlay()!, grab.sx, grab.sy);
+    expect(lit()).toBeUndefined();
+    expect(overlay()!.style.cursor).toBe("grab");
+  }, 120_000);
+
+  it.each([1, 0.25])("lights the atom a press would pull, with the cursor for it, at zoom %s, rendering the window for neither", async scale => {
+    const { fake } = await fakePullEngine();
+    const document = modeled(PENTANE, PENTANE_SEED);
+    zoom = scale;
+    await mount(document);
+    const svg = await openSpin();
+    const atoms = shownAtoms();
+    const molecule = getSelectedMolecule(document)!;
+    await settle(1000); // past what opening still loads and reports
+    const renders = vi.mocked(spinJoinedBondFragments).mock.calls.length;
+    await hover(svg, atoms[1]!.sx, atoms[1]!.sy);
+    expect(lit()).toBe("1");
+    expect(svg.style.cursor).toBe("grab");
+    // Between two atoms, off the bond: half way at full size; zoomed out the grab areas meet, and the nearer wins.
+    const between = { x: (atoms[0]!.sx + atoms[1]!.sx) / 2, y: (atoms[0]!.sy + atoms[1]!.sy) / 2 };
+    const length = Math.hypot(atoms[1]!.sx - atoms[0]!.sx, atoms[1]!.sy - atoms[0]!.sy);
+    const out = Math.max(14, length / 2) + 2; // past both grab areas at full size, away from the third atom
+    const off = { x: between.x + out * (atoms[1]!.sy - atoms[0]!.sy) / length, y: between.y - out * (atoms[1]!.sx - atoms[0]!.sx) / length };
+    await hover(svg, off.x, off.y);
+    if (scale === 1) expect(lit()).toBeUndefined();
+    else expect(["0", "1"]).toContain(lit());
+    // Beside the molecule, inside the rotate area: the cursor for turning. Far off: neither.
+    const beside = { x: atoms[2]!.sx, y: molecule.y + molecule.height + (scale === 1 ? 30 : 80) };
+    await hover(svg, beside.x, beside.y);
+    expect(lit()).toBeUndefined();
+    expect(svg.style.cursor).toContain("move");
+    await hover(svg, 20, 20);
+    expect(svg.style.cursor).toBe("default");
+    expect(vi.mocked(spinJoinedBondFragments).mock.calls.length).toBe(renders);
+    // 12 screen pixels off the last atom: lit at either zoom, and what the press takes.
+    const near = { x: atoms[4]!.sx + 12 / scale, y: atoms[4]!.sy };
+    await hover(svg, near.x, near.y);
+    expect(lit()).toBe("4");
+    await act(async () => pointer(svg, "pointerdown", near.x * scale, near.y * scale));
+    expect(svg.style.cursor).toBe("grabbing");
+    expect(lit()).toBe("4");
+    await eventually(() => expect(fake.types()).toContain("createSession"));
+    await act(async () => pointer(svg, "pointermove", near.x * scale, near.y * scale - 30));
+    await eventually(() => expect(fake.types()).toContain("beginDrag"));
+    const begun = fake.requests.find(request => request.type === "beginDrag") as unknown as { atomId: string };
+    expect(begun.atomId).toBe(molecule.atoms[4]!.id);
+    await act(async () => pointer(svg, "pointerup", near.x * scale, near.y * scale - 30));
   }, 120_000);
 
   it("flattens without a pull exactly as before pulling existed, the engine started or not", async () => {

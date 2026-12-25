@@ -179,8 +179,9 @@ home, and no pull of an ordinary fused amine was put back.
 - **An aziridine nitrogen beside a double bond in a fused ring can't be pulled at all**
   (azirino-indoline, 1-azabicyclo[3.1.0]hex-2-ene). UFF puts even the opening shape beyond the display
   range, and such a shape is not one to keep.
-- **A nitrogen in a four-membered ring fused to a ring of seven or more is held although it could turn**
-  (1-azabicyclo[5.2.0]nonane): the rule holds every nitrogen in a ring of three or four.
+- **A nitrogen in a three- or four-membered ring fused to a larger ring may be held although it could turn**
+  (1-azabicyclo[5.2.0]nonane, a four-membered ring fused to a seven-membered one): the rule holds every
+  nitrogen in any ring of three or four.
 
 The shapes shown **during** a pull are not clean, and that is the engine's drag, not the controller. The
 engine moves the pulled atom straight to the pointer (bonds may stretch up to 2.05–2.55 times their rest
@@ -234,34 +235,67 @@ has opened. Loading the module ahead would save at most the difference between a
 start, about 40 ms here, at a press that is kept and caught up anyway; so nothing is loaded ahead.
 Creating the engine's Web Worker and fetching and compiling its 0.9 MB module in the webview add to the
 first start and were not measured: if that is a wait one can feel, loading ahead is the place to look.
+A press made while the view's shape is still being refined waits for that too; see below.
+
+## The longest wait before a pull
+
+Spin 3D shows the embedded shape first and refines it in the conformer worker afterwards. A pull takes its
+shape only once that refinement has ended, so a press made right after opening waits at most for the whole
+refinement. The same command as under "Size" measures it (the test "refinement by size"): peptides of
+glycine and L-alanine, Spin 3D's default settings (quality, MMFF94s), the providers called in the test's
+own thread. Measured 2026-12-25 on macOS, Intel Core i7-10700K, Node 24, busy with other work, three runs.
+Windows, Linux, Apple silicon and the app's webviews were not measured.
+
+| Heavy atoms | Engine | Embed ms (shape on screen) | Refinement ms (longest wait) | Iteration cap | Result |
+|---|---|---|---|---|---|
+| 22 | RDKit | 171-260 | 22-30 | 800 | converged |
+| 46 | RDKit | 854-888 | 189-206 | 400 | cap reached |
+| 94 | RDKit | 3,612-4,355 | 500-594 | 240 | cap reached |
+| 202 | OpenChemLib (RDKit's embed failed) | 1,455-1,996 | 37,900-39,500 | 240 | cap reached |
+
+Up to about 100 heavy atoms the wait is under 0.6 s, and after half a second the status line says that the
+shape is still being refined. At about 200 heavy atoms, where the shape comes from the OpenChemLib
+fallback, it is **about 40 s**. The wait can't be cut short: stopping a running refinement terminates the
+worker that also places the pull's hydrogens.
 
 ## Spin 3D
 
 `apps/desktop/src/atomPull/spinAtomPull.ts` connects the session to Spin 3D, and `SpinAtomPullView.tsx`
 draws its marks; MainWindow only forwards press, move, release, Esc and the overlay's end to them.
 
-- A press on an atom (Interactive 3D's hit rule: half a median bond, the atom nearest the viewer) pulls
-  it, tested before the rotate area, so an atom drawn outside the area pulls instead of flattening. Empty
-  space turns the molecule as before. Only the primary button; Shift on an atom still pulls.
-- The engine starts at the first press on an atom, never when Spin 3D opens; a refinement still running
-  for the overlay is stopped then and can no longer replace the shape. A press during the start keeps
-  its newest pointer position; a release before the start is done ends it without a pull.
+- **What lights up is what a press takes.** Under the pointer, a quiet ring marks the atom a press there
+  would pull, and the cursor is `grab` (`grabbing` while pulling, the turning cursor elsewhere in the rotate
+  area). One function answers for both (`spinOverlayAtomAt` in `interaction/spinOverlayPick.ts`): within half
+  a median bond of an atom, at least 14 screen pixels around its center for mouse and pen and 22 for touch at
+  every zoom; where areas overlap, the atom whose center is nearest, then the one nearer the viewer. Touch
+  has no hover: the ring appears with the press. Hovering renders only the small view of the marks.
+- A press on an atom pulls it, tested before the rotate area, so an atom drawn outside the area pulls instead
+  of flattening. A press on an atom that is not a pull (another button, the view already turning, pulling not
+  available) turns and never flattens. Empty space turns the molecule as before. Shift on an atom still pulls.
+- The engine starts at the first press on an atom, never when Spin 3D opens. **A pull never stops the
+  refinement:** the stereo reference starts at once, the session opens when the view's refinement has ended
+  (refined, failed or none), with the coordinates the view then shows. A wait over half a second is said once
+  on the status line. A press keeps its newest pointer position; a release before the opening is done pulls
+  nothing, and the opening goes on, so the next press is immediate. A click therefore changes nothing, and a
+  refinement never replaces a shape that a pull has shown. A refinement that fails or is skipped tells the
+  window nothing, so the wait also queues a tiny job behind it in the conformer worker (`refinementWait.ts`).
 - The atom follows the pointer in the view plane at any orientation (the tug's un-projection). The
   overlay draws about the drawn atoms' centroid, which a pull moves, so that drift (in the view plane) is
   added to the target at each move: the atom stays under the pointer on screen.
 - What the session reports as `drawn` is the overlay's shape, kept for turning and flattening. A flatten
-  while a pull runs or settles waits for it and flattens the settled shape. A flatten without a pull is
-  the flatten before this change, byte for byte (`spin3dAtomPull.dom.test.tsx` compares it with the one
-  recorded from the window before the change).
+  while a pull runs or settles waits for it and flattens the settled shape, only for the same Spin 3D
+  session and molecule; presses on the overlay start nothing meanwhile, and work again if the flatten is
+  refused. A flatten without a pull is the flatten before pulling, byte for byte
+  (`spin3dAtomPull.dom.test.tsx` compares it with the one recorded from the window before that change).
 - The stereo check is the overlay's own reference, strict (`checkGeometry(coords, true)`). A drawing with
   nothing for that reference to hold (no wedge, no stereo double bond) has none on the overlay; it gets the
   one the flatten builds for it, so a saturated drawing can be pulled too, its undrawn centers held by
   `lockedCenters`.
-- Where the atom can't follow (`gap.heldBy`), a thin dashed line runs from it to the pointer and a quiet
-  ring marks it, in the molecule's bond color over a halo of the opposite lightness. Nothing else is
-  drawn; the status line says only why a pull was put back or why pulling is not available.
+- Where the atom can't follow (`gap.heldBy`), a thin dashed line runs from it to the pointer and a ring
+  marks it, in the molecule's bond color over a halo of the opposite lightness. The status line says only
+  that the shape is still being refined, why a pull was put back, or why pulling is not available.
 - Not available (a metal, an element UFF has no parameters for, too large, the engine did not start or
-  stopped): that press turns the molecule instead, the reason is said once, and later presses on the
+  stopped): nothing lights up, a press turns the molecule, the reason is said once, and later presses on the
   molecule turn without trying again, until the overlay closes.
   What the session refuses before starting (no worker to place hydrogens, too large, a metal or an
   unparameterized element) is checked at the press itself, so that press turns with all of its drag; a
@@ -269,5 +303,6 @@ draws its marks; MainWindow only forwards press, move, release, Esc and the over
 - Esc during a pull (held, starting or settling) puts it back and keeps the view; a second Esc closes it.
   A lost capture is the release; a second pointer during a pull is ignored. A held pull counts as a held
   gesture, as a held rotation does, so edits and Undo wait for its release.
-- While Interactive 3D is open or opening for the molecule none of this runs: its tug, its queue of
-  deferred presses and its messages are as before.
+- Opening Interactive 3D for the molecule ends the pull session at once. While it is open or opening none of
+  this runs: its tug, hit radius, queue of deferred presses and messages are as before.
+- Outside Interactive 3D, the page under the overlay is not hovered: its atoms are hidden there.

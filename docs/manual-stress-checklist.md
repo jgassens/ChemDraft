@@ -2969,3 +2969,28 @@ closing the window saves the session as before and the relaunch restores it.
   file warnings window opened for the first time is in front of the toolbars too. With several
   toolbars saved as open, start the app twice: they stack the same way both times, the one opened
   last in front.
+
+## Pulling atoms in Spin 3D (macOS, Windows and Linux)
+
+- Open Spin 3D and move the mouse slowly over the molecule without pressing: the atom under the pointer
+  gets a quiet ring and the cursor is an open hand; beside the molecule the cursor is the turning arrows;
+  far outside it, the plain arrow. Zoom far out and far in: the grab area stays about the same size on
+  screen (about 14 pixels around an atom, more when the atom is drawn large), and between two close atoms
+  the nearer one lights.
+- Press the lit atom and drag: exactly that atom comes, the cursor is a closed hand, and no text or page
+  object gets selected while dragging, also when the pointer leaves the window. Let go: the molecule
+  settles and keeps the shape.
+- Pull with a mouse, a trackpad (click-drag and tap-drag), a pen (hover shows the ring) and touch (the
+  ring appears with the finger and goes when it lifts; the page does not scroll or zoom under the finger).
+- Click an atom without dragging, then click outside the molecule: the result is the same as flattening
+  without the first click.
+- Open Spin 3D on a large molecule (about 100 and about 200 heavy atoms) and press an atom at once. If the
+  wait is longer than half a second the status line says the shape is still being refined; the refined
+  shape appears, and the held atom then follows. Repeat and let go during the wait (nothing moves; the next
+  press pulls at once), press Esc during the wait, and click outside the molecule during the wait.
+- Esc while pulling and while settling puts the pull back and keeps the view; a second Esc closes it.
+- Let go and click outside the molecule before it has settled: it flattens the settled shape once. Press
+  atoms and empty space in that moment: nothing starts.
+- On a dark page, and with light bond colors, the ring, the dashed line and the pointer's hand are readable.
+- A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
+- Open Interactive 3D while an atom is lit: the ring goes at once, and Interactive 3D behaves as before.

@@ -7,10 +7,11 @@ import type { Spin3dState } from "../documentWindow/canvas/Spin3dOverlayView";
 import type { Spin3dStereoReference } from "../interaction/spin3dStereo";
 import { quatFromAxisAngle, quatIdentity, type Quaternion } from "../interaction/rotation3d";
 import { projectSpin } from "../interaction/spinOverlay";
+import { spinOverlayAtomAt, spinOverlayPagePointOf, spinPullTarget } from "../interaction/spinOverlayPick";
 import type { AtomPullOpening, AtomPullOptions, AtomPullSession, AtomPullState, AtomPullVec3 } from "./atomPullController";
 import { haloFor } from "./SpinAtomPullView";
 import {
-  setSpinAtomPullOptionsForTesting, SpinAtomPull, spinOverlayAtomAt, spinOverlayPagePointOf, spinPullPointer, spinPullPreflight, spinPullTarget,
+  setSpinAtomPullOptionsForTesting, SPIN_PULL_WAIT_STATUS, SpinAtomPull, spinPullPointer, spinPullPreflight,
   type SpinAtomPullHost, type SpinPullPointer
 } from "./spinAtomPull";
 
@@ -106,7 +107,7 @@ function setUp(options: {
     show: coords3d => { shown.push(coords3d); view = { ...view!, coords3d }; },
     status: message => statuses.push(message),
     turn: pointer => turns.push(pointer),
-    stopRefinement: vi.fn(),
+    refining: () => false,
     stereoReference: async () => reference
   };
   const pull = new SpinAtomPull(open, options.preflight);
@@ -141,20 +142,22 @@ function atomOnPage(view: Spin3dState, index: number) {
 }
 
 function pointer(page: { x: number; y: number }, extra: Partial<SpinPullPointer> = {}): SpinPullPointer {
-  return { pointerId: 1, button: 0, pageX: page.x, pageY: page.y, clientX: page.x, clientY: page.y, ...extra };
+  return {
+    pointerId: 1, button: 0, pageX: page.x, pageY: page.y, clientX: page.x, clientY: page.y,
+    pointerType: "mouse", pxPerUnit: 1, ...extra
+  };
 }
 
 describe("a press", () => {
   it("on an atom pulls and starts the engine; on empty space, with another button or with Interactive 3D it does nothing new", async () => {
     const t = setUp();
     expect(t.pull.press(pointer({ x: 10, y: 10 }))).toBeUndefined();
-    expect(t.pull.press(pointer(atomOnPage(t.view, 1), { button: 2 }))).toBeUndefined();
+    // Another button on an atom turns (as inside the rotate area), so it never flattens.
+    expect(t.pull.press(pointer(atomOnPage(t.view, 1), { button: 2 }))).toBe("turn");
     expect(t.open).not.toHaveBeenCalled();
     expect(t.pull.press(pointer(atomOnPage(t.view, 1)))).toBe("pull");
     await flush();
     expect(t.open).toHaveBeenCalledOnce();
-    expect(t.host.stopRefinement).toHaveBeenCalledOnce();
-    expect(t.pull.holdsShape(t.view)).toBe(true);
     // The session opens on what the overlay shows, checked by the overlay's reference, strictly.
     const options = t.opens[0]!.options;
     expect(options.coords).toBe(COORDS);
@@ -164,14 +167,15 @@ describe("a press", () => {
 
     const interactive = setUp({ interactive3d: true });
     expect(interactive.pull.press(pointer(atomOnPage(interactive.view, 1)))).toBeUndefined();
-    expect(interactive.pull.holdsShape(interactive.view)).toBe(false);
     await flush();
     expect(interactive.open).not.toHaveBeenCalled();
   });
 
-  it("on a turning overlay does nothing new", () => {
+  it("on a turning overlay turns on an atom, never flattens, and leaves empty space to the window", () => {
     const t = setUp({ view: { ...viewOf(), dragging: true } });
-    expect(t.pull.press(pointer(atomOnPage(t.view, 1)))).toBeUndefined();
+    expect(t.pull.press(pointer(atomOnPage(t.view, 1)))).toBe("turn");
+    expect(t.pull.press(pointer({ x: 10, y: 10 }))).toBeUndefined();
+    expect(t.open).not.toHaveBeenCalled();
   });
 
   it("hits as Interactive 3D's tug does: within half a median bond, the atom nearest the viewer on a tie", () => {
@@ -385,6 +389,24 @@ describe("a pull", () => {
     await expect(done).resolves.toBe(settled);
   });
 
+  it("lets presses start nothing while a flatten waits, and takes them again if the flatten is refused", async () => {
+    const t = await pulling();
+    const { pull, session, statuses, at } = t;
+    pull.release(1);
+    // A flatten that asks just before it commits, while the pull is still settling, says why it does nothing.
+    expect(pull.refusesFlatten()).toBe(true);
+    expect(statuses.at(-1)).toContain("Not flattened: an atom is still being pulled.");
+    const flatten = vi.fn(async () => {}); // returns with the view still open: the window refused it
+    const done = pull.flattenAfterSettle(() => 1, flatten);
+    expect(pull.press(pointer(at))).toBe("ignored");
+    expect(flatten).not.toHaveBeenCalled();
+    session.report({ phase: "ready" });
+    await done;
+    expect(flatten).toHaveBeenCalledOnce();
+    expect(pull.refusesFlatten()).toBe(false);
+    expect(pull.press(pointer(atomOnPage(t.view, 1)))).toBe("pull");
+  });
+
   it("is closed by end, and nothing it reports later reaches the window", async () => {
     const { pull, session, shown, statuses } = await pulling();
     pull.end();
@@ -413,7 +435,6 @@ describe("a pull", () => {
     pull.release(1);
     const other = viewOf({ ...moleculeOf(), id: "m2" } as MoleculeObject);
     t.setView(other);
-    expect(pull.holdsShape(other)).toBe(false);
     expect(pull.press(pointer(atomOnPage(other, 0)))).toBe("pull");
     expect(session.closed).toBe(true);
     await flush();
@@ -463,7 +484,6 @@ describe("not available", () => {
     expect(t.pull.press(pointer(at))).toBe("turn");
     await flush();
     expect(t.open).not.toHaveBeenCalled();
-    expect(t.host.stopRefinement).not.toHaveBeenCalled();
     expect(preflight).toHaveBeenCalledOnce();
     expect(t.statuses).toEqual([
       "Pulling atoms isn't available for this molecule: pulling a molecule with a metal (Mg) isn't supported. Dragging it turns it."
@@ -535,10 +555,13 @@ describe("the geometry", () => {
     expect(depth(target).depth).toBeCloseTo(depth([2.2, 1.3, 0]).depth);
   });
 
-  it("reads a pointer event's button, and a replayed snapshot as the primary button", () => {
-    expect(spinPullPointer({ pointerId: 4, clientX: 1, clientY: 2, button: 2 }, { x: 3, y: 4 }))
-      .toEqual({ pointerId: 4, button: 2, pageX: 3, pageY: 4, clientX: 1, clientY: 2 });
-    expect(spinPullPointer({ pointerId: 4, clientX: 1, clientY: 2 }, { x: 3, y: 4 }).button).toBe(0);
+  it("reads a pointer event and the screen scale, and a replayed snapshot as the primary button of a mouse", () => {
+    const currentTarget = { getBoundingClientRect: () => ({ width: 1200 }) };
+    const at = { x: 3, y: 4 };
+    expect(spinPullPointer({ pointerId: 4, clientX: 1, clientY: 2, button: 2, pointerType: "pen", currentTarget }, { width: 600 }, at))
+      .toEqual({ pointerId: 4, button: 2, pageX: 3, pageY: 4, clientX: 1, clientY: 2, pointerType: "pen", pxPerUnit: 2 });
+    expect(spinPullPointer({ pointerId: 4, clientX: 1, clientY: 2, currentTarget }, { width: 0 }, at))
+      .toMatchObject({ button: 0, pointerType: "mouse", pxPerUnit: 1 });
   });
 
   it("puts the line on a halo of the opposite lightness", () => {
@@ -547,5 +570,213 @@ describe("the geometry", () => {
     expect(haloFor("#f0f0f0")).toBe("#111111");
     expect(haloFor("rgb(250, 250, 250)")).toBe("#111111");
     expect(haloFor("currentColor")).toBe("#ffffff");
+  });
+});
+
+describe("what lights up", () => {
+  /** The overlay with its view box and the pointer at a page point, `zoom` screen pixels to the unit. */
+  const PAGE = { width: 600, height: 600 };
+  function hoverAt(t: ReturnType<typeof setUp>, page: { x: number; y: number }, extra: Partial<SpinPullPointer> = {}) {
+    t.pull.point(pointer(page, extra), PAGE);
+    return t.pull.look(t.view);
+  }
+
+  it("is the atom under the pointer, nothing between two atoms or beside the molecule, at two zooms", () => {
+    const t = setUp();
+    const [first, second] = [atomOnPage(t.view, 0), atomOnPage(t.view, 1)];
+    for (const pxPerUnit of [1, 4]) {
+      expect(hoverAt(t, second, { pxPerUnit })).toEqual({ lit: 1, cursor: "grab" });
+      // Half way along a 45 px bond: within half a bond (22.5 px) of neither end by a hair.
+      const between = { x: (first.x + second.x) / 2, y: first.y - 2 };
+      expect(hoverAt(t, between, { pxPerUnit })).toEqual({ cursor: "turn" });
+      // Inside the rotate area but clear of the atoms, then outside it.
+      expect(hoverAt(t, { x: second.x, y: second.y + 40 }, { pxPerUnit })).toEqual({ cursor: "turn" });
+      expect(hoverAt(t, { x: 20, y: 20 }, { pxPerUnit })).toEqual({ cursor: "default" });
+    }
+    t.pull.point();
+    expect(t.pull.look(t.view)).toEqual({});
+  });
+
+  it("keeps a grab area of 14 screen pixels (22 for touch) when zoomed out, or half a bond if larger", () => {
+    const t = setUp();
+    const at = atomOnPage(t.view, 0);
+    const left = (px: number) => ({ x: at.x - px, y: at.y });
+    // At a quarter zoom 14 screen pixels are 56 page units, far more than half a bond.
+    expect(hoverAt(t, left(55), { pxPerUnit: 0.25 }).lit).toBe(0);
+    expect(hoverAt(t, left(57), { pxPerUnit: 0.25 }).lit).toBeUndefined();
+    expect(hoverAt(t, left(87), { pxPerUnit: 0.25, pointerType: "touch" }).lit).toBe(0);
+    expect(hoverAt(t, left(89), { pxPerUnit: 0.25, pointerType: "touch" }).lit).toBeUndefined();
+    expect(hoverAt(t, left(55), { pxPerUnit: 0.25, pointerType: "pen" }).lit).toBe(0);
+    // Zoomed in, half a bond (22.5 page units) is the larger.
+    expect(hoverAt(t, left(22), { pxPerUnit: 4 }).lit).toBe(0);
+    expect(hoverAt(t, left(23), { pxPerUnit: 4 }).lit).toBeUndefined();
+  });
+
+  it.each([[0.25, "mouse"], [1, "mouse"], [4, "mouse"], [1, "touch"]] as const)(
+    "is exactly the atom a press pulls, on a grid of pointer positions at zoom %s with a %s", (pxPerUnit, pointerType) => {
+      const view = viewOf(moleculeOf(), COORDS, quatFromAxisAngle([1, 1, 0.3], 0.9));
+      let lit = 0;
+      for (let x = 220; x <= 380; x += 7) {
+        for (let y = 220; y <= 380; y += 7) {
+          const t = setUp({ view });
+          const extra = { pxPerUnit, pointerType };
+          const look = hoverAt(t, { x, y }, extra);
+          const press = t.pull.press(pointer({ x, y }, extra));
+          // While it is held the light is on the atom taken.
+          expect(t.pull.look(t.view).lit).toBe(look.lit);
+          expect(press === "pull").toBe(look.lit !== undefined);
+          if (look.lit !== undefined) lit += 1;
+          t.pull.end();
+        }
+      }
+      expect(lit).toBeGreaterThan(5);
+    });
+
+  it("gives the atom nearest the pointer where grab areas overlap", () => {
+    const t = setUp();
+    const [first, second] = [atomOnPage(t.view, 0), atomOnPage(t.view, 1)];
+    const nearer = { x: first.x + 0.4 * (second.x - first.x), y: first.y };
+    expect(hoverAt(t, nearer, { pxPerUnit: 0.25 }).lit).toBe(0);
+    expect(hoverAt(t, { x: first.x + 0.6 * (second.x - first.x), y: first.y }, { pxPerUnit: 0.25 }).lit).toBe(1);
+  });
+
+  it("is nothing, with the cursor for turning, where pulling isn't available: known ahead or after a refusal", async () => {
+    const metal = setUp({ preflight: () => "pulling a molecule with a metal (Mg) isn't supported" });
+    expect(hoverAt(metal, atomOnPage(metal.view, 1))).toEqual({ cursor: "turn" });
+    // Hovering says nothing; only a press does.
+    expect(metal.statuses).toEqual([]);
+
+    const t = setUp();
+    const at = atomOnPage(t.view, 1);
+    expect(hoverAt(t, at).lit).toBe(1);
+    t.pull.press(pointer(at));
+    await t.unavailable("the 3D engine didn't start", "start-failed");
+    t.pull.release(1);
+    expect(hoverAt(t, at)).toEqual({ cursor: "turn" });
+  });
+
+  it("is nothing while the overlay turns or Interactive 3D has the molecule; grabbing while held", () => {
+    const turning = setUp({ view: { ...viewOf(), dragging: true } });
+    expect(hoverAt(turning, atomOnPage(turning.view, 1))).toEqual({ cursor: "turn" });
+    const interactive = setUp({ interactive3d: true });
+    expect(hoverAt(interactive, atomOnPage(interactive.view, 1))).toEqual({ cursor: "grab" });
+    const t = setUp();
+    t.pull.press(pointer(atomOnPage(t.view, 1)));
+    expect(hoverAt(t, { x: 20, y: 20 })).toEqual({ lit: 1, cursor: "grabbing" });
+  });
+});
+
+describe("the wait for a refinement", () => {
+  function waiting(passed: (signal: AbortSignal) => Promise<boolean> = () => new Promise(() => {})) {
+    let view = viewOf();
+    let refining = true;
+    const opens: AtomPullOptions[] = [];
+    const statuses: string[] = [];
+    let session: FakeSession | undefined;
+    const open = async (options: AtomPullOptions): Promise<AtomPullOpening> => {
+      opens.push(options);
+      session = new FakeSession(options.coords as Float64Array);
+      return { status: "ready", session };
+    };
+    const pull = new SpinAtomPull(open, undefined, passed);
+    pull.connect({
+      view: () => view, interactive3d: () => false, show: () => {}, turn: () => {}, status: message => statuses.push(message),
+      refining: () => refining,
+      stereoReference: async () => ({ checkGeometry: () => undefined }) as unknown as Spin3dStereoReference
+    });
+    return {
+      pull, opens, statuses,
+      get view() { return view; },
+      get session() { return session; },
+      refined(coords3d: Float64Array) {
+        view = { ...view, coords3d };
+        refining = false;
+        pull.refinementEnded();
+      }
+    };
+  }
+  /** The shape after refinement: the third atom moved. */
+  const REFINED = Float64Array.from([0, 0, 0, 1.5, 0, 0, 2.0, 1.4, 0.2]);
+
+  it("opens on the refined shape, and pulls from there by the pointer's motion", async () => {
+    const t = waiting();
+    const at = atomOnPage(t.view, 2);
+    t.pull.press(pointer(at));
+    await flush();
+    expect(t.opens).toHaveLength(0);
+    t.pull.move(pointer({ x: at.x + 30, y: at.y }));
+    t.refined(REFINED);
+    await flush();
+    expect(t.opens).toHaveLength(1);
+    expect(t.opens[0]!.coords).toBe(REFINED);
+    expect(t.session!.calls).toEqual(["grab 2", "aim"]);
+    // 30 px at 30 px per A, from where the refined atom is.
+    expect(t.session!.aims[0]![0]).toBeCloseTo(3.0);
+    expect(t.session!.aims[0]![1]).toBeCloseTo(1.4);
+    expect(t.session!.aims[0]![2]).toBeCloseTo(0.2);
+  });
+
+  it("goes on after an early release, without a pull", async () => {
+    const t = waiting();
+    t.pull.press(pointer(atomOnPage(t.view, 2)));
+    t.pull.release(1);
+    expect(t.pull.busy()).toBe(false);
+    t.refined(REFINED);
+    await flush();
+    expect(t.session!.calls).toEqual([]);
+    expect(t.pull.press(pointer(atomOnPage(t.view, 1)))).toBe("pull");
+    expect(t.session!.calls).toEqual(["grab 1"]);
+  });
+
+  it("ends without an answer to the window when the worker gets past the refinement", async () => {
+    let done!: (value: boolean) => void;
+    const t = waiting(() => new Promise(resolve => { done = resolve; }));
+    t.pull.press(pointer(atomOnPage(t.view, 2)));
+    await flush();
+    done(true);
+    await flush();
+    expect(t.opens).toHaveLength(1);
+  });
+
+  it("says once, after half a second, that the shape is still being refined", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = waiting();
+      t.pull.press(pointer(atomOnPage(t.view, 2)));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(t.statuses).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(t.statuses).toEqual([SPIN_PULL_WAIT_STATUS]);
+      t.pull.release(1);
+      t.pull.press(pointer(atomOnPage(t.view, 1)));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(t.statuses).toHaveLength(1);
+      t.pull.end();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves nothing behind when the view ends: no opening, no timer, the queued job dropped", async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      const t = waiting(signal => {
+        signals.push(signal);
+        return new Promise(resolve => signal.addEventListener("abort", () => resolve(false)));
+      });
+      t.pull.press(pointer(atomOnPage(t.view, 2)));
+      await vi.advanceTimersByTimeAsync(10);
+      t.pull.end();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(t.opens).toHaveLength(0);
+      expect(t.statuses).toEqual([]);
+      expect(signals.every(signal => signal.aborted)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

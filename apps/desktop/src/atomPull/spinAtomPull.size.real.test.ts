@@ -3,10 +3,15 @@
 // (RDKit's embed times out on one chain much past 300 atoms with hydrogens on a busy machine), on the real
 // engine module, hydrogens from the app's conformer worker runtime, an alpha carbon of the middle chain
 // pulled 2 A out in 0.5 A steps and let go. Opt-in, minutes long: ATOM_PULL_SIZES=1.
+import { ensureOclResources, generate3DConformerProgressive as oclGenerate3DConformerProgressive } from "@chemdraft/ocl-adapter";
 import { generate3DConformerProgressive, ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { pegTtf } from "../chemistry3d/perfFixtures";
+import { SPIN3D_EMBED_CANDIDATES } from "../chemistry3d/settings";
+import { effectiveRefineForceField } from "../conformerWorkerShared";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
+import { conformerOptionsForSpin3d, DEFAULT_SPIN3D_SETTINGS } from "../spin3dSettings";
 import { openAtomPull, type AtomPullTrace } from "./atomPullController";
 import { drawSmiles, inProcessHydrogenPlacer, manualFrames, moduleTransport, pullAlong, straightPath, strictStereoCheck } from "./atomPullTestKit";
 
@@ -86,5 +91,40 @@ describe.runIf(RUN)("pull frames and settles by size", () => {
       settleMs: settleMs.map(ms => Math.round(ms))
     };
     console.log(`ATOM_PULL_SIZE ${JSON.stringify(row)}`);
+  }, 600_000);
+});
+
+// The longest wait before a pull: Spin 3D's refinement, timed as the conformer worker runs it (default
+// settings), on the PEG-armed tetrathiafulvalenes of the conformer performance fixtures. Refinement starts as
+// the overlay opens, so a press right then waits this long.
+describe.runIf(RUN)("refinement by size", () => {
+  it.each([0, 2, 6, 15])("a tetrathiafulvalene with %i ethylene glycol units per arm", async repeats => {
+    const molecule = drawSmiles(await ensureRdkit(), pegTtf(repeats));
+    const options = conformerOptionsForSpin3d(DEFAULT_SPIN3D_SETTINGS, molecule.atoms.length);
+    const input = { molfile: serializeEngine3dMolfile(molecule, []), originalAtomCount: molecule.atoms.length };
+    const embedOptions = { optimize: "auto" as const, seed: options.seed, embedCandidates: SPIN3D_EMBED_CANDIDATES };
+    let embedStarted = performance.now();
+    let engine: "rdkit-wasm" | "openchemlib" = "rdkit-wasm";
+    let progressive = await generate3DConformerProgressive(input, embedOptions);
+    if (progressive.embedded.embed.status !== "ok") {
+      // As the worker does: a structure RDKit can't embed goes to OpenChemLib, and is refined by it.
+      engine = "openchemlib";
+      await ensureOclResources();
+      embedStarted = performance.now();
+      progressive = await oclGenerate3DConformerProgressive(input, embedOptions);
+    }
+    const embedMs = performance.now() - embedStarted;
+    expect(progressive.embedded.embed.status).toBe("ok");
+    // A minimization blocks this thread for up to a minute: let the runner's own messages through first.
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const started = performance.now();
+    const refined = progressive.refineFromEmbedded!(options.maxMinimiseIterations, {
+      forceField: effectiveRefineForceField(options, engine)
+    });
+    console.log(`ATOM_PULL_REFINE ${JSON.stringify({
+      heavy: molecule.atoms.length, engine, embedMs: Math.round(embedMs), refineMs: Math.round(performance.now() - started),
+      cap: options.maxMinimiseIterations, status: refined.forceField?.status, iterations: refined.forceField?.iterations
+    })}`);
+    await new Promise(resolve => setTimeout(resolve, 1000));
   }, 600_000);
 });

@@ -9,7 +9,8 @@
  * ring rule. A nitrogen turns over by itself, which makes another conformer of the same compound, so it
  * is held only where its rings forbid that (`ringsForbidTurning`), however the drawing spells its double
  * bonds. A carbon is never held by its rings: a curved aromatic (corannulene) turns its bowl over, which
- * is the same compound too.
+ * is the same compound too. So a pyramidal carbon with three ligands that is not aromatic (a bridgehead
+ * radical or carbanion) is not held by its rings either.
  *
  * With four ligands the side is the orientation of the four, which changes only when one passes through
  * the plane of the other three, wherever the center sits (a bicyclo[2.1.0]pentane bridgehead has all

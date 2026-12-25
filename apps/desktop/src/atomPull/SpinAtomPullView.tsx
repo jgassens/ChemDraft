@@ -1,11 +1,22 @@
 /**
- * What a pull adds to the Spin 3D overlay, and nothing more: where the held atom can't follow, a thin line
- * from it to the pointer and a quiet ring on it. Drawn in the molecule's bond color over a halo of the
- * opposite lightness, so it reads on light and dark pages alike.
+ * What a pull adds to the Spin 3D overlay, and nothing more: under the pointer, a quiet ring on the atom a
+ * press there would pull (and the cursor that says so); where the held atom can't follow, a thin line from it
+ * to the pointer and a ring on it. Drawn in the molecule's bond color over a halo of the opposite lightness,
+ * so it reads on light and dark pages alike.
+ *
+ * It hears the pointer itself, so that hovering renders this view alone and never the window.
  */
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Spin3dState } from "../documentWindow/canvas/Spin3dOverlayView";
-import { SpinAtomPull, spinOverlayPagePointOf } from "./spinAtomPull";
+import { spinOverlayPagePointAt, spinOverlayPagePointOf } from "../interaction/spinOverlayPick";
+import { SpinAtomPull, spinPullPointer, type SpinPullLook } from "./spinAtomPull";
+
+/** The cursor the app shows on its rotate handle (App.css), for turning. */
+const TURN_CURSOR = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M8 10.5a8 8 0 0 1 12-1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M20.3 5.4l.5 5-5-.4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M20 17.5a8 8 0 0 1-12 1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M7.7 22.6l-.5-5 5 .4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\") 14 14, move";
+
+export const SPIN_PULL_CURSORS: Record<NonNullable<SpinPullLook["cursor"]>, string> = {
+  grab: "grab", grabbing: "grabbing", turn: TURN_CURSOR, default: "default"
+};
 
 /** One controller per window, closed when the window goes. */
 export function useSpinAtomPull(): SpinAtomPull {
@@ -15,23 +26,72 @@ export function useSpinAtomPull(): SpinAtomPull {
 }
 
 export function SpinAtomPullView({ pull, state, color }: { pull: SpinAtomPull; state: Spin3dState; color: string }) {
-  const marks = useSyncExternalStore(
-    listener => pull.subscribe(listener), () => pull.snapshot(), () => undefined);
-  if (!marks?.held) return null;
-  const from = spinOverlayPagePointOf(state, state.coords3d, marks.heldPosition);
-  const to = spinOverlayPagePointOf(state, state.coords3d, marks.target);
-  // Under a pixel or two there is no gap to show.
-  if (Math.hypot(to.x - from.x, to.y - from.y) < 2) return null;
+  const group = useRef<SVGGElement>(null);
+  const subscribe = useCallback((listener: () => void) => pull.subscribe(listener), [pull]);
+  useSyncExternalStore(subscribe, () => pull.version(), () => 0);
+  const marks = pull.snapshot();
+  const look = pull.look(state);
+
+  useLayoutEffect(() => {
+    const overlay = group.current?.ownerSVGElement;
+    if (!overlay) return;
+    const point = (event: PointerEvent) => {
+      // Touch has no hover: its mark appears with the press and goes with the finger.
+      if (event.type === "pointerleave" || event.type === "pointercancel" ||
+          (event.type === "pointerup" && event.pointerType === "touch")) return pull.point();
+      const [, , width = 0, height = 0] = (overlay.getAttribute("viewBox") ?? "").split(/\s+/).map(Number);
+      const at = spinOverlayPagePointAt(overlay.getBoundingClientRect(), { width, height }, event.clientX, event.clientY);
+      pull.point(spinPullPointer({
+        pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, button: 0,
+        pointerType: event.pointerType, currentTarget: overlay
+      }, { width }, at), { width, height });
+    };
+    const types = ["pointermove", "pointerdown", "pointerup", "pointerleave", "pointercancel"] as const;
+    for (const type of types) overlay.addEventListener(type, point);
+    return () => {
+      for (const type of types) overlay.removeEventListener(type, point);
+      pull.point();
+    };
+  }, [pull]);
+
+  // The overlay is the pointer's capture target, so its own cursor is the one shown while it is held.
+  useLayoutEffect(() => {
+    const overlay = group.current?.ownerSVGElement;
+    if (overlay) overlay.style.cursor = SPIN_PULL_CURSORS[look.cursor ?? "grab"];
+  });
+
   const halo = haloFor(color);
+  const lit = look.lit !== undefined && !marks?.held && 3 * look.lit + 2 < state.coords3d.length
+    ? spinOverlayPagePointOf(state, state.coords3d,
+        [state.coords3d[3 * look.lit]!, state.coords3d[3 * look.lit + 1]!, state.coords3d[3 * look.lit + 2]!])
+    : undefined;
+  let gap: { from: { x: number; y: number }; to: { x: number; y: number } } | undefined;
+  if (marks?.held) {
+    const from = spinOverlayPagePointOf(state, state.coords3d, marks.heldPosition);
+    const to = spinOverlayPagePointOf(state, state.coords3d, marks.target);
+    // Under a pixel or two there is no gap to show.
+    if (Math.hypot(to.x - from.x, to.y - from.y) >= 2) gap = { from, to };
+  }
   return (
-    <g data-spin3d-pull-gap="true" style={{ pointerEvents: "none" }} fill="none" strokeLinecap="round">
-      <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke={halo} strokeOpacity={0.7} strokeWidth={3}
-        vectorEffect="non-scaling-stroke" />
-      <line data-spin3d-pull-line="true" x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke={color} strokeWidth={1}
-        strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
-      <circle cx={from.x} cy={from.y} r={7} stroke={halo} strokeOpacity={0.7} strokeWidth={3} vectorEffect="non-scaling-stroke" />
-      <circle data-spin3d-pull-mark="true" cx={from.x} cy={from.y} r={7} stroke={color} strokeOpacity={0.8} strokeWidth={1}
-        vectorEffect="non-scaling-stroke" />
+    <g ref={group} style={{ pointerEvents: "none" }} fill="none" strokeLinecap="round">
+      {lit ? (
+        <g data-spin3d-lit-atom={look.lit} opacity={0.55}>
+          <circle cx={lit.x} cy={lit.y} r={7} stroke={halo} strokeOpacity={0.7} strokeWidth={3} vectorEffect="non-scaling-stroke" />
+          <circle cx={lit.x} cy={lit.y} r={7} stroke={color} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        </g>
+      ) : null}
+      {gap ? (
+        <g data-spin3d-pull-gap="true">
+          <line x1={gap.from.x} y1={gap.from.y} x2={gap.to.x} y2={gap.to.y} stroke={halo} strokeOpacity={0.7} strokeWidth={3}
+            vectorEffect="non-scaling-stroke" />
+          <line data-spin3d-pull-line="true" x1={gap.from.x} y1={gap.from.y} x2={gap.to.x} y2={gap.to.y} stroke={color}
+            strokeWidth={1} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+          <circle cx={gap.from.x} cy={gap.from.y} r={7} stroke={halo} strokeOpacity={0.7} strokeWidth={3}
+            vectorEffect="non-scaling-stroke" />
+          <circle data-spin3d-pull-mark="true" cx={gap.from.x} cy={gap.from.y} r={7} stroke={color} strokeOpacity={0.8}
+            strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        </g>
+      ) : null}
     </g>
   );
 }

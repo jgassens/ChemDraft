@@ -31,7 +31,9 @@ describe("the judge's caged nitrogens", () => {
     ["julolidine", "c1cc2c3c(c1)CCCN3CCC2", 0],
     ["a cyclazine", "C1=CC2=CC=CC3=CC=CC(=C1)N23", 0],
     ["perhydro-9b-azaphenalene", "C1CC2CCCC3CCCC(C1)N23", 0],
-    ["sparteine", "C1CCN2C[C@@H]3C[C@H]([C@H]2C1)CN1CCCC[C@@H]13", 0]
+    ["sparteine", "C1CCN2C[C@@H]3C[C@H]([C@H]2C1)CN1CCCC[C@@H]13", 0],
+    // Its smallest rings have 18 atoms, past what either looks at: the cage turns inside out.
+    ["the [2.2.2] cryptand", "C1COCCOCCN2CCOCCOCCN1CCOCCOCC2", 0]
   ])("agrees with the pull's rule on %s", async (_name, smiles, count) => {
     const molecule = drawSmiles(rdkit, smiles);
     const molfile = serializeEngine3dMolfile(molecule, []);
