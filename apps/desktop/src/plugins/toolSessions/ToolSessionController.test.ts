@@ -137,7 +137,7 @@ describe("request tool sessions", () => {
       expect(confirm).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(300_000);
       const reason = "declined: no answer to the enlarge-page question within 5 minutes";
-      const result = { objectIds: [], summary: `Inserted 0 fitting objects; ${reason}: This content.`,
+      const result = { objectIds: [], summary: `Inserted nothing; ${reason}: This content.`,
         warnings: [], declined: ["This content"], reason };
       expect(await pending).toEqual({ result: { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] } });
       late.resolve("enlarge");
