@@ -51,7 +51,7 @@ import {
   type UnknownCompatibilityObject,
   statedHydrogenCountNotCountedText
 } from "@chemdraft/chem-core";
-import { importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planTableLayout,
+import { importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planNativeArtVisual, planTableLayout,
   textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning, isGenericAtomLabel } from "@chemdraft/template-library";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
@@ -3567,7 +3567,8 @@ function warnForGraphicCdxmlLimitations(
 
   const tiltX = typeof graphic.style.tiltXDegrees === "number" ? graphic.style.tiltXDegrees : 0;
   const tiltY = typeof graphic.style.tiltYDegrees === "number" ? graphic.style.tiltYDegrees : 0;
-  if (Math.abs(tiltX) >= 0.001 || Math.abs(tiltY) >= 0.001) {
+  // A curve's tilt is written into its points (see `curveNodesAsDrawn`), which has its own warning.
+  if (!exportsCurve && (Math.abs(tiltX) >= 0.001 || Math.abs(tiltY) >= 0.001)) {
     warnings.push({
       code: "cdxml.graphic_tilt_payload_only",
       message: "Native X/Y tilt is preserved exactly only in the embedded ChemDraft payload.",
@@ -3838,7 +3839,9 @@ function exportGraphicAsCdxmlCurve(
     warnForGenericGraphicMarkerLoss({ ...graphic, data: { ...graphic.data, markerStart: undefined, markerEnd: undefined } }, warnings);
   }
   const sourceNodes = curveNodesFromCdxml(attributes.CurvePoints);
-  const nodes = graphic.data.pathNodes;
+  // A turned or tilted curve is stored unturned, with its rotation and tilt as values; standard CDXML holds the page's points.
+  const drawn = graphic.data.pathNodes?.length && graphic.data.artPathKind === "bezier" ? curveNodesAsDrawn(graphic) : undefined;
+  const nodes = drawn?.nodes ?? graphic.data.pathNodes;
   if (!nodes?.length || graphic.data.artPathKind !== "bezier") {
     warnings.push({
       code: "cdxml.curve_geometry_payload_only",
@@ -3873,7 +3876,9 @@ function exportGraphicAsCdxmlCurve(
           message: `Curve ${graphic.id}: its 3D points (CurvePoints3D) no longer match its edited shape and were left out; the curve itself is written.` });
       }
     }
-    delete attributes.BoundingBox;
+    // A box the file had is kept around the points as drawn; no other edit writes one.
+    if (drawn && attributes.BoundingBox !== undefined) attributes.BoundingBox = formatXyBoundingBox(points);
+    else delete attributes.BoundingBox;
   }
   const sourceMarkers = cdxmlArrowMarkers({ name: "curve", attributes, children: [] });
   if (graphic.data.markerStart?.kind !== sourceMarkers.markerStart?.kind ||
@@ -3923,12 +3928,38 @@ function exportGraphicAsCdxmlCurve(
   if (Boolean(graphic.data.pathClosed) !== cdxmlCurveIsClosed(attributes)) {
     attributes.Closed = graphic.data.pathClosed ? "yes" : "no";
   }
-  if (graphic.rotation || graphic.style.tiltXDegrees || graphic.style.tiltYDegrees) {
-    warnings.push({ code: "cdxml.curve_transform_payload_only",
-      message: "Curve rotation and tilt remain only in the native payload; standard CDXML retains the untransformed Bezier points.", sourceObjectId: graphic.id });
+  if (drawn?.mirrored) {
+    // The renderer draws a half head on one side of the curve's direction, and a mirroring tilt mirrors the head with it.
+    const otherSide: Record<string, string> = { HalfLeft: "HalfRight", HalfRight: "HalfLeft" };
+    for (const name of ["ArrowheadHead", "ArrowheadTail"]) if (attributes[name] in otherSide) attributes[name] = otherSide[attributes[name]];
+  }
+  if (drawn?.tilted) {
+    warnings.push({ code: "cdxml.curve_tilt_not_drawn_tilted", sourceObjectId: graphic.id,
+      message: `Curve ${graphic.id} is tilted: its points are written where the tilt puts them, but standard CDXML cannot tilt line width or arrowheads, so other programs draw those upright.` });
   }
   attributes.id = graphicId;
   return curveXml(attributes);
+}
+
+/**
+ * A Bezier curve's nodes where the page shows them, or undefined when it is drawn as stored. The tilt is the
+ * projection the canvas and the SVG export draw (`planNativeArtVisual`) and the turn is the object's own turn
+ * about its centre (`transformPointForObject`); an affine map keeps a Bezier curve a Bezier curve, so moving
+ * the nodes and handles is exact. `mirrored`: the tilt reverses handedness, which also mirrors a half head.
+ */
+function curveNodesAsDrawn(graphic: GraphicObject): { nodes: GraphicPathNode[]; tilted: boolean; mirrored: boolean } | undefined {
+  if (!graphic.rotation && !graphic.style.tiltXDegrees && !graphic.style.tiltYDegrees) return undefined;
+  const projection = planNativeArtVisual(graphic, { coordinateSpace: "page" }).projectionMatrix;
+  if (!graphic.rotation && !projection) return undefined;
+  const centre = { x: graphic.x + Math.max(graphic.width, 1) / 2, y: graphic.y + Math.max(graphic.height, 1) / 2 };
+  const place = (point: Point): Point => {
+    const tilted = projection ? { x: centre.x + projection.a * (point.x - centre.x) + projection.c * (point.y - centre.y),
+      y: centre.y + projection.b * (point.x - centre.x) + projection.d * (point.y - centre.y) } : point;
+    return transformPointForObject(graphic, tilted);
+  };
+  const nodes = graphic.data.pathNodes!.map((node): GraphicPathNode => ({ point: place(node.point),
+    ...(node.inControl ? { inControl: place(node.inControl) } : {}), ...(node.outControl ? { outControl: place(node.outControl) } : {}) }));
+  return { nodes, tilted: projection !== undefined, mirrored: projection !== undefined && projection.a * projection.d - projection.b * projection.c < 0 };
 }
 
 /** The one translation, in points, that takes every source node and handle to its current place; undefined for any other edit. */
