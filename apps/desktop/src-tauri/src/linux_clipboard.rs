@@ -17,7 +17,13 @@
 //! After a copy, ChemDraft watches the clipboard owner for a moment and publishes its offer again,
 //! once, when a picture-only offer replaced it. The decision is `clipboard_formats::linux_retake`;
 //! this file only records writes, watches `owner-change`, and re-publishes. Qt-based managers
-//! (Klipper) keep every format of a copy and are out of scope.
+//! (Klipper) keep every format of a copy only while the program that owns it runs, and are out of
+//! scope.
+//!
+//! A copy is gone when ChemDraft quits, because the clipboard holds no data, only its owner. GTK's
+//! own store at exit cannot help: it needs a clipboard manager that most desktops lack, and Tao
+//! leaves through `process::exit`. So the last step of quitting hands the copy to a small helper
+//! process (`linux_clipboard_keeper`), which owns it until something else is copied.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr};
@@ -70,6 +76,9 @@ const PLAIN_TEXT_ALIASES: [&str; 5] = [
 
 /// X11 bookkeeping targets; never pasteable content.
 const META_TARGETS: [&str; 6] = linux_retake::BOOKKEEPING_TARGETS;
+
+#[path = "linux_clipboard_keeper.rs"]
+pub(crate) mod keeper;
 
 fn clipboard() -> gtk::Clipboard {
     gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD)
@@ -222,11 +231,6 @@ fn write_offer(items: &[ValidatedClipboardItem], offer: Rc<PreparedOffer>) -> Cl
                 ))
             },
         );
-    }
-    if owned {
-        // Hand the data to the clipboard manager, so a copy survives ChemDraft quitting. The copy
-        // is recorded first: this may spin a main loop in which a manager replaces it.
-        clipboard().store();
     }
     result
 }

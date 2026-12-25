@@ -457,6 +457,18 @@ them, as the Windows job does after Authenticode: `node apps/desktop/node_module
   `text/plain;charset=utf-16` ahead of its UTF-8 copy; read first, that copy left no `text/plain`
   item and Writer text pasted as RTF source (#304). The repeat is still read when the UTF-8 copy
   cannot be.
+  On Linux the clipboard holds no data, only which program owns it, so a copy would be gone when
+  ChemDraft quits. As the last step of quitting, ChemDraft starts itself again with the hidden flag
+  `--chemdraft-keep-clipboard` (the clipboard keeper) and hands it the copy with all its formats.
+  The keeper has no window and opens no app data; it owns the clipboard until another program
+  copies, then leaves after two seconds, or when the X11 connection closes. The hand-over takes two
+  seconds at most and, if it fails, the quit goes on as before and the copy is gone. It never
+  replaces a newer copy. It needs an X11 display, which ChemDraft asks for by default, also in a
+  Wayland session (through XWayland). **Native Wayland (`GDK_BACKEND=wayland`) is not supported:**
+  a copy does not survive quitting there. The AppImage's keeper runs from the same mount, so it
+  must start before ChemDraft ends. GTK's own store at exit is not used: it needs a clipboard
+  manager that most desktops do not run, and Tao leaves through `process::exit`. A manager such as
+  Klipper keeps every format of a copy only while the program that owns it runs.
 - Local tools (OCSR engine installer) report themselves unsupported on Linux for now.
 - Building locally: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
   libayatana-appindicator3-dev libsoup-3.0-dev libssl-dev libxdo-dev patchelf`, then

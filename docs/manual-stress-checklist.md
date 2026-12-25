@@ -2292,6 +2292,27 @@ Run under KDE Plasma (Wayland session) with GPaste 51 installed and its picture 
 - With GPaste stopped, or with Klipper as the only manager, a copy and paste works as before and
   stderr shows no retake line.
 
+## Linux: a copy survives quitting
+
+Run the .deb and the AppImage on an X11 session and on KDE Plasma in a Wayland session (the app uses
+XWayland). Start from a terminal so stderr is visible.
+
+- Copy a molecule, quit with Ctrl+Q, then paste it into ChemDraft started again, into a text editor
+  (SMILES or text) and into LibreOffice Draw (picture). The quit looks as quick as before, and the
+  window disappears at once. `pgrep -af chemdraft-keep-clipboard` shows one process.
+- Copy something else in any app: within about three seconds the process is gone, and your newer
+  copy pastes, never the molecule.
+- Copy a molecule in ChemDraft, copy text in another app, then quit ChemDraft: no keeper starts,
+  and the text still pastes.
+- Quit twice in a row with a different molecule each time: at most one keeper remains, and it holds
+  the newest copy.
+- Copy a large picture (a page of structures), quit, and paste it: it pastes whole. While a paste
+  is running, copy something else: the paste finishes.
+- Close the X session or `kill -TERM` ChemDraft right after a copy: the quit is bounded, and no
+  window or tray icon appears from the keeper.
+- Start ChemDraft with `GDK_BACKEND=wayland` on a native Wayland session: a copy does not survive
+  the quit, and no keeper process starts. Quitting still works.
+
 ## Image drag and drop (macOS and Windows, 1.2.3)
 
 Run on macOS (Retina and a 1x external display) and on Windows at 100%, 150% and 200% display
