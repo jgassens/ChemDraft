@@ -4464,12 +4464,13 @@ const tiltNotDrawnTiltedWarning = (graphic: GraphicObject, what: string): Compat
 const turnDegrees = (graphic: GraphicObject) => Number.isFinite(graphic.rotation) ? graphic.rotation % 360 : 0;
 
 interface OvalOnPage { center: Point; major: Point; minor: Point; halfWidth: number; halfHeight: number; tilted: boolean }
-type ShapeRefusal = "not_finite" | "invalid_axes" | "shadow" | "not_square_to_page";
+type ShapeRefusal = "not_finite" | "shadow" | "not_square_to_page";
 
 /**
- * An oval's centre and the two axis points CDXML gives it, where the page shows them. The axes are the stored
- * ones carried by the turn and the tilt; a tilt can make them lean on each other, and the ellipse they span is
- * then written by its own (perpendicular) axes. Undefined when the oval is drawn as stored.
+ * An oval's centre and the two axis points CDXML gives it, where the page shows them, when the turn and the tilt
+ * leave its axes level and upright (a half turn, a quarter turn, a flip, or a tilt that only squashes it). Our own
+ * reader takes an oval's size from the axis points' x and y reach and cannot read a leaning axis, so any other oval
+ * is refused and written as before, unturned. Undefined when the oval is drawn as stored.
  */
 function ovalAsDrawn(graphic: GraphicObject): OvalOnPage | ShapeRefusal | undefined {
   const placement = graphicPagePlacement(graphic);
@@ -4478,31 +4479,12 @@ function ovalAsDrawn(graphic: GraphicObject): OvalOnPage | ShapeRefusal | undefi
   const [c, p, q] = [centre, { x: centre.x + graphic.width / 2, y: centre.y }, { x: centre.x, y: centre.y + graphic.height / 2 }].map(placement.place);
   if (![c, p, q].every(isFinitePoint)) return "not_finite";
   if (graphic.style.effect === "shadow" && turnDegrees(graphic) !== 0) return "shadow";
-  let major = { x: p.x - c.x, y: p.y - c.y }, minor = { x: q.x - c.x, y: q.y - c.y };
-  if (Math.abs(major.x * minor.x + major.y * minor.y) > 1e-9 * (Math.hypot(major.x, major.y) * Math.hypot(minor.x, minor.y) + 1)) {
-    // The principal axes of the ellipse c + major*cos(t) + minor*sin(t): the eigenvectors of its Gram matrix.
-    const sxx = major.x ** 2 + minor.x ** 2, syy = major.y ** 2 + minor.y ** 2, sxy = major.x * major.y + minor.x * minor.y;
-    const angle = Math.atan2(2 * sxy, sxx - syy) / 2, mean = (sxx + syy) / 2, spread = Math.hypot((sxx - syy) / 2, sxy);
-    const longer = Math.sqrt(mean + spread), shorter = Math.sqrt(Math.max(mean - spread, 0));
-    major = { x: longer * Math.cos(angle), y: longer * Math.sin(angle) };
-    minor = { x: -shorter * Math.sin(angle), y: shorter * Math.cos(angle) };
-  }
-  const result = { center: c, major: { x: c.x + major.x, y: c.y + major.y }, minor: { x: c.x + minor.x, y: c.y + minor.y },
-    halfWidth: Math.hypot(major.x, minor.x), halfHeight: Math.hypot(major.y, minor.y), tilted: placement.tilted };
-  return Number.isFinite(result.halfWidth) && Number.isFinite(result.halfHeight) && roundedOvalAxesArePerpendicular(result) ? result : "invalid_axes";
-}
-
-function roundedOvalAxesArePerpendicular(oval: OvalOnPage): boolean {
-  const rounded = [oval.center, oval.major, oval.minor].map(point => ({
-    x: Number(formatNumber(cssPxToCdxml(point.x))), y: Number(formatNumber(cssPxToCdxml(point.y)))
-  }));
-  if (!rounded.every(isFinitePoint)) return false;
-  const [center, major, minor] = rounded;
-  const u = { x: major.x - center.x, y: major.y - center.y }, v = { x: minor.x - center.x, y: minor.y - center.y };
-  const a = Math.hypot(u.x, u.y), b = Math.hypot(v.x, v.y);
-  if (!(a > 0) || !(b > 0) || !Number.isFinite(a) || !Number.isFinite(b)) return false;
-  const cosine = (u.x / a) * (v.x / b) + (u.y / a) * (v.y / b);
-  return Number.isFinite(cosine) && Math.abs(cosine) <= 1e-3;
+  const major = { x: p.x - c.x, y: p.y - c.y }, minor = { x: q.x - c.x, y: q.y - c.y };
+  // Level and upright to the rounding of the written numbers (four decimals of a point).
+  const level = (value: number) => Math.abs(cssPxToCdxml(value)) < 1e-4;
+  if (!((level(major.y) && level(minor.x)) || (level(major.x) && level(minor.y)))) return "not_square_to_page";
+  return { center: c, major: p, minor: q, halfWidth: Math.max(Math.abs(major.x), Math.abs(minor.x)),
+    halfHeight: Math.max(Math.abs(major.y), Math.abs(minor.y)), tilted: placement.tilted };
 }
 
 /**

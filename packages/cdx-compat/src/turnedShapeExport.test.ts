@@ -296,45 +296,100 @@ const oval = (overrides: Partial<GraphicObject> = {}, style: Partial<GraphicObje
   return { ...made, ...overrides, style: { ...made.style, ...style } };
 };
 
-describe("a turned oval is written with its centre and its axis points as drawn", () => {
-  it.each(angles)("turned by %s degrees", angle => {
+/** What the oval is written as when it is not turned: the numbers a reader of this file takes it to be. */
+const ovalAsStored = (graphic: GraphicObject) => {
+  const { BoundingBox, Center3D, MajorAxisEnd3D, MinorAxisEnd3D } = writtenCdxml(documentOf({ ...graphic, rotation: 0, style: { ...graphic.style, tiltXDegrees: 0, tiltYDegrees: 0 } })).shape;
+  return { BoundingBox, Center3D, MajorAxisEnd3D, MinorAxisEnd3D };
+};
+const ovalCodes = (written: Written) => written.warnings.filter(w => w.sourceObjectId === "oval_t" && /rotation|tilt|transform/.test(w.code));
+
+describe("an oval turned to a level, upright position is written with its centre and its axis points as drawn", () => {
+  it.each([90, 180, 270])("turned by %s degrees", angle => {
     const document = documentOf(oval({ rotation: angle }));
     for (const written of allWrites(document)) {
       expectOvalOnPage(written, document, "oval_t");
-      expect(written.warnings.filter(w => w.sourceObjectId === "oval_t" && /rotation|tilt/.test(w.code))).toEqual([]);
+      expect(ovalCodes(written)).toEqual([]);
     }
   });
 
-  it("holds after a flip and a select-all turn made by the app's own functions", () => {
+  it("holds after a flip and a quarter turn made by the app's own functions", () => {
     const base = documentOf(oval());
     const centre = { x: 300, y: 260 };
-    for (const document of [rotateDocumentObjectsAroundPoint(base, ["oval_t"], centre, 90), rotateDocumentObjectsAroundPoint(base, ["oval_t"], centre, 217),
-      flipDocumentObjectsAroundPoint(rotateDocumentObjectsAroundPoint(base, ["oval_t"], centre, 37), ["oval_t"], centre, "horizontal"),
-      rotateDocumentObject(base, "oval_t", 30)]) {
-      for (const written of allWrites(document)) expectOvalOnPage(written, document, "oval_t");
+    for (const document of [rotateDocumentObjectsAroundPoint(base, ["oval_t"], centre, 90), rotateDocumentObjectsAroundPoint(base, ["oval_t"], centre, 270),
+      flipDocumentObjectsAroundPoint(base, ["oval_t"], centre, "horizontal"),
+      flipDocumentObjectsAroundPoint(rotateDocumentObjectsAroundPoint(base, ["oval_t"], centre, 90), ["oval_t"], centre, "vertical"),
+      rotateDocumentObject(base, "oval_t", 90)]) {
+      for (const written of allWrites(document)) {
+        expectOvalOnPage(written, document, "oval_t");
+        expect(ovalCodes(written)).toEqual([]);
+      }
     }
   });
 
-  it("holds for a tilt, which is written as the oval the tilt makes, with a plain warning", () => {
-    const document = documentOf(oval({ rotation: 30 }, { tiltXDegrees: 40, tiltYDegrees: 20, strokeWidth: 0.1 }));
-    for (const written of allWrites(document)) {
-      expectOvalOnPage(written, document, "oval_t");
-      const tilt = written.warnings.filter(w => w.code === "cdxml.graphic_tilt_not_drawn_tilted");
-      expect(tilt.map(w => w.sourceObjectId)).toEqual(["oval_t"]);
-      expect(tilt[0].message).toContain("cannot tilt line width");
+  it("holds for a tilt that only squashes it, which is written as the oval the tilt makes, with a plain warning", () => {
+    for (const rotation of [0, 90]) {
+      const document = documentOf(oval({ rotation }, { tiltXDegrees: 40, strokeWidth: 0.1 }));
+      for (const written of allWrites(document)) {
+        expectOvalOnPage(written, document, "oval_t");
+        expect(ovalCodes(written).map(w => w.code)).toEqual(["cdxml.graphic_tilt_not_drawn_tilted"]);
+        expect(ovalCodes(written)[0].message).toContain("cannot tilt line width");
+      }
     }
   });
 
   it("keeps the style attributes of a filled oval", () => {
-    const plain = writtenCdxml(documentOf(oval({}, { fillColor: "#336699" }))).shape, turned = writtenCdxml(documentOf(oval({ rotation: 217 }, { fillColor: "#336699" }))).shape;
+    const plain = writtenCdxml(documentOf(oval({}, { fillColor: "#336699" }))).shape, turned = writtenCdxml(documentOf(oval({ rotation: 180 }, { fillColor: "#336699" }))).shape;
     expect(turned.OvalType).toBe(plain.OvalType);
     expect(turned.color).toBe(plain.color);
   });
 });
 
+describe("an oval turned or tilted so that its axes lean cannot be kept, and is written unturned with one warning", () => {
+  it("has the numbers of the oval before it was turned (a 72 x 34 oval at 150 150, in points)", () => {
+    expect(ovalAsStored(oval())).toEqual({ BoundingBox: "123 137.25 177 162.75", Center3D: "150 150 0", MajorAxisEnd3D: "177 150 0", MinorAxisEnd3D: "150 162.75 0" });
+  });
+
+  it.each([30, 37, 45, 217])("turned by %s degrees", angle => {
+    const graphic = oval({ rotation: angle });
+    for (const written of allWrites(documentOf(graphic))) {
+      expect({ BoundingBox: written.shape.BoundingBox, Center3D: written.shape.Center3D, MajorAxisEnd3D: written.shape.MajorAxisEnd3D,
+        MinorAxisEnd3D: written.shape.MinorAxisEnd3D }).toEqual(ovalAsStored(graphic));
+      const warnings = ovalCodes(written);
+      expect(warnings.map(w => w.code)).toEqual(["cdxml.oval_rotation_payload_only"]);
+      expect(warnings[0].message).toContain(`turned ${angle} degrees and cannot be written as drawn; it is written unturned`);
+      expect(warnings[0].message).not.toMatch(/payload|native/);
+    }
+  });
+
+  it("is one warning for a turn that comes with a tilt, and for a flip after a turn", () => {
+    const tilted = oval({ rotation: 30 }, { tiltXDegrees: 40, tiltYDegrees: 20, strokeWidth: 0.1 });
+    for (const written of allWrites(documentOf(tilted))) {
+      expect(ovalAsStored(tilted)).toEqual({ BoundingBox: written.shape.BoundingBox, Center3D: written.shape.Center3D, MajorAxisEnd3D: written.shape.MajorAxisEnd3D, MinorAxisEnd3D: written.shape.MinorAxisEnd3D });
+      expect(ovalCodes(written).map(w => w.code)).toEqual(["cdxml.oval_rotation_payload_only"]);
+    }
+    const base = documentOf(oval()), centre = { x: 300, y: 260 };
+    const flipped = flipDocumentObjectsAroundPoint(rotateDocumentObjectsAroundPoint(base, ["oval_t"], centre, 37), ["oval_t"], centre, "horizontal");
+    for (const written of allWrites(flipped)) expect(ovalCodes(written).map(w => w.code)).toEqual(["cdxml.oval_rotation_payload_only"]);
+  });
+
+  it("with only a tilt that leans it keeps the tilt warning it always had", () => {
+    for (const written of allWrites(documentOf(oval({ rotation: 30 }, { tiltXDegrees: 0 }), oval({ id: "oval_u", rotation: 0 }, { tiltXDegrees: 40, tiltYDegrees: 20 })))) {
+      expect(written.warnings.filter(w => w.sourceObjectId === "oval_t" && /rotation|tilt/.test(w.code)).map(w => w.code)).toEqual(["cdxml.oval_rotation_payload_only"]);
+    }
+  });
+
+  it("does not warn when the turn is a whole number of turns", () => {
+    for (const written of allWrites(documentOf(oval({ rotation: 360 })))) expect(ovalCodes(written)).toEqual([]);
+  });
+});
+
 describe("reopening a turned oval", () => {
-  const turned = oval({ rotation: 217 });
-  const document = documentOf(turned);
+  const document = documentOf(oval({ rotation: 217 }));
+  const reopenedOval = (opened: { document?: ChemDraftDocument }) => opened.document!.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic" && object.graphicKind === "ellipse")!;
+  const bare = (graphic: GraphicObject) => {
+    const made = documentOf(graphic);
+    return [openChemDraftPayload(canonicalVisibleCdxml(writtenCdxml(made).xml)), importCdx(exportDocumentToCdx(made, { embedNativePayload: false }).bytes)];
+  };
 
   it("with its embedded data gives the identical object, with its rotation as a value, and no conflict", () => {
     const fromXml = openChemDraftPayload(writtenCdxml(document, true).xml);
@@ -345,19 +400,29 @@ describe("reopening a turned oval", () => {
     }
   });
 
-  it("without its embedded data keeps the version 1.2.5 axis-frame import rule", () => {
-    const written = writtenCdxml(document);
-    for (const opened of [openChemDraftPayload(canonicalVisibleCdxml(written.xml)), importCdx(exportDocumentToCdx(document, { embedNativePayload: false }).bytes)]) {
-      const reopened = opened.document!.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic" && object.graphicKind === "ellipse")!;
+  it("without it, an oval that leans reopens upright at its own size (72 x 34)", () => {
+    for (const angle of [30, 45, 217]) {
+      for (const opened of bare(oval({ rotation: angle }))) {
+        const reopened = reopenedOval(opened);
+        expect(reopened.rotation).toBe(0);
+        expect(reopened.width).toBeCloseTo(72, 1);
+        expect(reopened.height).toBeCloseTo(34, 1);
+      }
+    }
+  });
+
+  it("without it, an oval turned a quarter reopens as the oval the page shows (34 x 72)", () => {
+    for (const opened of bare(oval({ rotation: 90 }))) {
+      const reopened = reopenedOval(opened);
       expect(reopened.rotation).toBe(0);
-      expect(reopened.width).toBeGreaterThan(0);
-      expect(reopened.height).toBeGreaterThan(0);
+      expect(reopened.width).toBeCloseTo(34, 1);
+      expect(reopened.height).toBeCloseTo(72, 1);
     }
   });
 });
 
 describe("an oval from a file", () => {
-  const source = (axes: string) => `<CDXML><page id="p1"><graphic id="7" GraphicType="Oval" BoundingBox="150 100 190 120" ${axes}/></page></CDXML>`;
+  const source = (axes: string, box = "150 100 190 120") => `<CDXML><page id="p1"><graphic id="7" GraphicType="Oval" BoundingBox="${box}" ${axes}/></page></CDXML>`;
   const turnedAxes = 'Center3D="170 110 0" MajorAxisEnd3D="187.32 120 0" MinorAxisEnd3D="165 118.66 0"';
   const ovalOf = (opened: { document?: ChemDraftDocument }) => opened.document!.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic")!;
 
@@ -373,13 +438,42 @@ describe("an oval from a file", () => {
     expect(tagsOf(writtenCdxml(embedded).xml)[0]).toMatchObject({ Center3D: "170 110 0", MajorAxisEnd3D: "187.32 120 0", MinorAxisEnd3D: "165 118.66 0", BoundingBox: "150 100 190 120" });
   });
 
-  it("is written as drawn after the app turns it by 60 degrees", () => {
+  it("keeps its source numbers, with one warning, after the app turns it by 60 degrees", () => {
     const opened = openChemDraftPayload(source(turnedAxes)).document!;
     const graphic = ovalOf({ document: opened });
     const turned = rotateDocumentObject(opened, graphic.id, 60);
     const document = applyPatches(turned, [{ op: "addObject", pageId: turned.pages[0].id, object: referenceLine }]);
-    const written = writtenCdxml(document);
-    expectOvalOnPage(written, document, graphic.id);
+    expect(writtenCdxml(document).shape).toMatchObject({ Center3D: "170 110 0", MajorAxisEnd3D: "187.32 120 0", MinorAxisEnd3D: "165 118.66 0" });
+    for (const written of [writtenCdxml(document), writtenCdx(document)]) {
+      // Binary CDX holds a coordinate to a fraction of a point.
+      const numbers = (text: string) => text.split(" ").map(Number);
+      expect(numbers(written.shape.MajorAxisEnd3D)).toEqual([expect.closeTo(187.32, 3), 120, 0]);
+      expect(numbers(written.shape.MinorAxisEnd3D)).toEqual([165, expect.closeTo(118.66, 3), 0]);
+      expect(written.warnings.filter(w => w.sourceObjectId === graphic.id && /rotation|tilt/.test(w.code)).map(w => w.code)).toEqual(["cdxml.oval_rotation_payload_only"]);
+    }
+  });
+
+  it("is written as drawn after the app turns it by 90 degrees, with the depth of each of its three points", () => {
+    const opened = openChemDraftPayload(source('Center3D="150 125 5" MajorAxisEnd3D="175 125 5" MinorAxisEnd3D="150 135 5"', "125 115 175 135")).document!;
+    const graphic = ovalOf({ document: opened });
+    const centre = { x: graphic.x + graphic.width / 2, y: graphic.y + graphic.height / 2 };
+    for (const turned of [rotateDocumentObject(opened, graphic.id, 90), rotateDocumentObjectsAroundPoint(opened, [graphic.id], centre, 90)]) {
+      const document = applyPatches(turned, [{ op: "addObject", pageId: turned.pages[0].id, object: referenceLine }]);
+      for (const written of allWrites(document)) {
+        const [cx, cy, cz] = written.shape.Center3D.split(" "), [mx, my, mz] = written.shape.MajorAxisEnd3D.split(" "), [nx, ny, nz] = written.shape.MinorAxisEnd3D.split(" ");
+        expect([cz, mz, nz]).toEqual(["5", "5", "5"]);
+        // The 50 x 20 oval of the file now stands 20 wide and 50 tall: its major axis points down, its minor axis to the left.
+        expect([Number(cx), Number(cy)]).toEqual([150, 125]);
+        expect([Number(mx), Number(my), Number(nx), Number(ny)]).toEqual([150, 150, 140, 125]);
+        expect(ovalCodes(written)).toEqual([]);
+      }
+    }
+  });
+
+  it("with a turn of 60 degrees and a depth of 5 keeps the depth in what it writes", () => {
+    const opened = openChemDraftPayload(source('Center3D="150 125 5" MajorAxisEnd3D="175 125 5" MinorAxisEnd3D="150 135 5"', "125 115 175 135")).document!;
+    const turned = rotateDocumentObject(opened, ovalOf({ document: opened }).id, 60);
+    expect(writtenCdxml(turned).shape).toMatchObject({ Center3D: "150 125 5", MajorAxisEnd3D: "175 125 5", MinorAxisEnd3D: "150 135 5" });
   });
 
   it("with axes along the page is read as before", () => {
@@ -632,7 +726,7 @@ describe("turned shape export review regressions", () => {
     }
   });
 
-  it("keeps the old fixed oval geometry when rounded axes are not perpendicular", () => {
+  it("keeps the old fixed oval geometry when the turn and tilt leave the axes leaning", () => {
     const graphic = oval({ x: 100, y: 100, width: 54, height: 72, rotation: 30 }, { tiltXDegrees: 89.9, tiltYDegrees: 89.9 });
     const written = writtenCdxml(documentOf(graphic));
     expect(written.shape).toMatchObject({
@@ -649,5 +743,100 @@ describe("turned shape export review regressions", () => {
       BoundingBox: "75 75 7.5e+154 129", Center3D: "3.75e+154 102 0",
       MajorAxisEnd3D: "7.5e+154 102 0", MinorAxisEnd3D: "3.75e+154 129 0"
     });
+  });
+});
+
+// ---- a native line drawn backwards ---------------------------------------------------------------------------------
+describe("a native line drawn from right to left or from bottom to top", () => {
+  const drawn = (id: string, start: Point, end: Point): GraphicObject => {
+    const made = straight("line", { id });
+    const x = Math.min(start.x, end.x), y = Math.min(start.y, end.y);
+    return { ...made, x, y, width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y), data: { ...made.data, lineStart: start, lineEnd: end } };
+  };
+  const cases: [string, Point, Point][] = [
+    ["up and to the left", { x: 250, y: 225 }, { x: 150, y: 175 }],
+    ["down and to the left", { x: 250, y: 175 }, { x: 150, y: 225 }]
+  ];
+
+  it.each(cases)("%s, saved bare in CDXML and in CDX, reopens with the same two ends in the same order", (_name, start, end) => {
+    const graphic = drawn("back_t", start, end), document = documentOf(graphic);
+    const bare = [openChemDraftPayload(canonicalVisibleCdxml(writtenCdxml(document).xml)), importCdx(exportDocumentToCdx(document, { embedNativePayload: false }).bytes)];
+    for (const opened of bare) {
+      expect(opened.document, JSON.stringify(opened.warnings)).toBeDefined();
+      const [shape, reference] = opened.document!.pages[0].objects.filter((object): object is GraphicObject => object.type === "graphic");
+      const offset = { x: reference.data.lineStart!.x - referenceLine.data.lineStart!.x, y: reference.data.lineStart!.y - referenceLine.data.lineStart!.y };
+      expect(shape.data.lineStart, "the reopened line has its own ends").toBeDefined();
+      near(shape.data.lineStart!, start, offset, "start");
+      near(shape.data.lineEnd!, end, offset, "end");
+    }
+  });
+
+  it.each(cases)("%s is written with the tight box of its two ends, and in CDX with Tail3D and Head3D", (_name, start, end) => {
+    const document = documentOf(drawn("back_t", start, end));
+    for (const written of [writtenCdxml(document), writtenCdx(document)]) {
+      const { x1, y1, x2, y2 } = box(written.shape.BoundingBox);
+      expect(Math.abs(x2 - x1)).toBeCloseTo(100, 1);
+      expect(Math.abs(y2 - y1)).toBeCloseTo(50, 1);
+    }
+    const written = writtenCdx(document).shape;
+    const offset = offsetOf(writtenCdx(document), document), place = svgPlace(document, "back_t");
+    near(point2(written.Tail3D), place(start), offset, "Tail3D");
+    near(point2(written.Head3D), place(end), offset, "Head3D");
+  });
+});
+
+// ---- a native reaction arrow ---------------------------------------------------------------------------------------
+/** The ends of a native reaction arrow's shaft as the SVG export draws them: the shaft's first point and the head's tip, with each element's own transform. */
+function svgArrowEnds(document: ChemDraftDocument, id: string): { start: Point; end: Point } {
+  const { contents } = exportDocumentToSvg(document);
+  const tag = (name: string) => new RegExp(`<${name}\\b[^>]*data-object-id="${id}"[^>]*>`).exec(contents)![0];
+  const [line, polygon] = [tag("line"), tag("polygon")];
+  const tip = attributeOf(polygon, "points")!.split(" ")[0].split(",").map(Number);
+  return { start: apply(parseTransform(attributeOf(line, "transform")), { x: Number(attributeOf(line, "x1")), y: Number(attributeOf(line, "y1")) }),
+    end: apply(parseTransform(attributeOf(polygon, "transform")), { x: tip[0], y: tip[1] }) };
+}
+const reactionArrow = (overrides: Partial<ArrowObject> = {}, style: ArrowObject["style"] = {}): ArrowObject => ({
+  id: "native_arrow", type: "reaction-arrow", x: 150, y: 192, width: 100, height: 16, rotation: 0, style: { ...style, strokeWidth: 2 }, arrowKind: "forward",
+  start: { kind: "point", point: { x: 150, y: 200 } }, end: { kind: "point", point: { x: 250, y: 200 } }, labels: [], ...overrides
+} as ArrowObject);
+const arrowDocument = (arrow: ArrowObject): ChemDraftDocument => {
+  const document = createEmptyDocument();
+  return applyPatches(document, [arrow, referenceLine].map(object => ({ op: "addObject" as const, pageId: document.pages[0].id, object })));
+};
+
+describe("a native reaction arrow that was turned, tilted or flipped is written with the ends the SVG export draws", () => {
+  const base = arrowDocument(reactionArrow());
+  const centre = { x: 300, y: 260 };
+  const cases: [string, ChemDraftDocument][] = [
+    ["a turn only (30 degrees)", arrowDocument(reactionArrow({ rotation: 30 }))],
+    ["a turn only (217 degrees)", arrowDocument(reactionArrow({ rotation: 217 }))],
+    ["a tilt only", arrowDocument(reactionArrow({}, { tiltXDegrees: 40, tiltYDegrees: 20 }))],
+    ["a turn and a tilt", arrowDocument(reactionArrow({ rotation: 30 }, { tiltXDegrees: 40, tiltYDegrees: 20 }))],
+    ["a flip and a turn", flipDocumentObjectsAroundPoint(rotateDocumentObjectsAroundPoint(base, ["native_arrow"], centre, 37), ["native_arrow"], centre, "horizontal")],
+    ["a turn and a flip", rotateDocumentObjectsAroundPoint(flipDocumentObjectsAroundPoint(base, ["native_arrow"], centre, "vertical"), ["native_arrow"], centre, 110)]
+  ];
+
+  it.each(cases)("%s", (name, document) => {
+    const arrow = document.pages[0].objects.find(object => object.id === "native_arrow")!;
+    // The arrow really is turned, tilted or flipped, so that the points below are not just its stored ones.
+    expect(arrow.rotation !== 0 || arrow.style.tiltXDegrees !== undefined, name).toBe(true);
+    const drawn = svgArrowEnds(document, "native_arrow");
+    expect(Math.hypot(drawn.start.x - 150, drawn.start.y - 200) + Math.hypot(drawn.end.x - 250, drawn.end.y - 200), name).toBeGreaterThan(1);
+    for (const write of [writtenCdxml, writtenCdx]) {
+      for (const embed of [false, true]) {
+        const written = write(document, embed), ends = endsOf(written.shape), offset = offsetOf(written, document);
+        near(ends.start, drawn.start, offset, `${name} start`);
+        near(ends.end, drawn.end, offset, `${name} end`);
+      }
+    }
+  });
+
+  it("warns about a tilt, which a standard arrow cannot draw", () => {
+    for (const written of allWrites(arrowDocument(reactionArrow({ rotation: 30 }, { tiltXDegrees: 40, tiltYDegrees: 20 })))) {
+      expect(written.warnings.filter(w => w.sourceObjectId === "native_arrow").map(w => w.code)).toEqual(["cdxml.graphic_tilt_not_drawn_tilted"]);
+    }
+    for (const written of allWrites(arrowDocument(reactionArrow({ rotation: 30 })))) {
+      expect(written.warnings.filter(w => w.sourceObjectId === "native_arrow")).toEqual([]);
+    }
   });
 });
