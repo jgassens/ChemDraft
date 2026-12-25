@@ -22,6 +22,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { labelInkShapesOnPage, pointShapeGap } from "../../../../packages/layout-engine/src/chargeSignBondInk.fixture";
 
 import { pageInk, toPoints, type Ink } from "./nativePageInk.testUtils";
+import { LETTER_CASES, pageLabelTexts, reportOfMolecule } from "./nmrDocumentFigure.testUtils";
+import { moleculeHydrogenCounts } from "./nmrDocumentHydrogens";
 import { layoutStructure, StructureDrawing, structureFrame, type StructureLayout } from "./linkedFigureStructure";
 import { parseReportedAtomLabel } from "./reportStructureGeometry";
 import type { HostLinkedFigureBond, HostLinkedFigureStructure } from "./types";
@@ -501,5 +503,55 @@ describe("the painted letters", () => {
     }
     const stated = layOutAtScreenLength({ name: "O", element: "O", hydrogens: 0 }, "hashed", 25, 0).layout;
     expect(stated.atoms[4]!.hetero!.label).toBe("O");
+  });
+});
+
+describe("the letters at charged, labelled and isotope atoms, as the NMR window gets them from the document", () => {
+  /** The window's figure for a drawn molecule: the report as the plugin writes it, the hydrogens read from the molecule. */
+  function windowFigure(molecule: MoleculeObject): { layout: StructureLayout; report: ReturnType<typeof reportOfMolecule> } {
+    const report = reportOfMolecule(molecule);
+    const structure = (report.sections[0] as unknown as { structure: HostLinkedFigureStructure }).structure;
+    const counts = moleculeHydrogenCounts(molecule, report);
+    const layout = layoutStructure(structure, new Map(), false, 400, {
+      fontSize: FONT, besideAtoms: true, ...(counts ? { hydrogens: new Map(counts) } : {})
+    });
+    return { layout, report };
+  }
+
+  async function draw(layout: StructureLayout): Promise<SVGSVGElement> {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(createElement(StructureDrawing, {
+      layout, frame: structureFrame(layout, 400), atomShift: new Map(), atomQuality: new Map(), activeAtoms: new Set<number>(), onHoverAtom: () => undefined
+    })));
+    return container.querySelector<SVGSVGElement>("svg.lf-structure")!;
+  }
+
+  it.each(LETTER_CASES)("writes $name as the page writes it", async ({ molecule }) => {
+    const { layout } = windowFigure(molecule);
+    const svg = await draw(layout);
+    const page = pageLabelTexts(molecule, FONT);
+    molecule.atoms.forEach((atom, index) => {
+      const painted = [...svg.querySelectorAll<SVGTextElement>(`g.lf-atom[data-atom-index="${index}"] > text.lf-atom-label`)].map((text) => text.textContent);
+      expect(painted.length === 0 ? undefined : painted.join(""), `atom ${index} (${atom.element})`).toBe(page[index]);
+    });
+  });
+
+  it("draws the dot of a radical once, beside the label and never in its letters", async () => {
+    const { molecule } = LETTER_CASES.find((candidate) => candidate.name === "a methyl radical")!;
+    const { layout } = windowFigure(molecule);
+    const svg = await draw(layout);
+    expect(svg.querySelectorAll("circle.lf-radical-dot")).toHaveLength(1);
+    expect(svg.querySelector("g.lf-atom")!.textContent).toBe("CH3");
+  });
+
+  it("writes the hydrogens of a charged atom by the side its bond comes from, as the page does", () => {
+    const right = LETTER_CASES.find((candidate) => candidate.name === "an ammonium N+ to the right of one carbon")!;
+    const left = LETTER_CASES.find((candidate) => candidate.name === "an ammonium N+ to the left of one carbon")!;
+    const written = (molecule: MoleculeObject) => windowFigure(molecule).layout.atoms[1]!.hetero!.runs.map((run) => run.text).join("");
+    expect(written(right.molecule)).toBe(pageLabelTexts(right.molecule, FONT)[1]);
+    expect(written(left.molecule)).toBe(pageLabelTexts(left.molecule, FONT)[1]);
+    expect([written(right.molecule), written(left.molecule)].sort()).toEqual(["H3N+", "NH3+"]);
   });
 });

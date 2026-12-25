@@ -28,8 +28,8 @@ export interface NucleusSwitchView {
   readonly error?: string;
   /** Tells one Run again failure from the next with the same words, so a closed line opens again. */
   readonly errorNumber?: number;
-  /** The hydrogens on O, N, S and P atoms of the report's figure ([atom index, count]), as ChemDraft counts them on
-   * the document's own molecule; only while that molecule is the one the report was predicted for. */
+  /** The hydrogens on the atoms of the report's figure whose letters are drawn ([atom index, count]), as ChemDraft
+   * counts them on the document's own molecule; only while that molecule is the one the report was predicted for. */
   readonly hydrogens?: readonly (readonly [number, number])[];
   /** Bond display stereo proven against the molecule the report was predicted from. */
   readonly bondStyles?: readonly DocumentBondStyle[];

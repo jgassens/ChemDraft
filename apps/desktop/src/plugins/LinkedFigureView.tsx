@@ -90,8 +90,9 @@ export interface LinkedFigureViewProps {
   onComparisonChange?: (mode: SpectrumComparisonMode) => void;
   /** Draws the figure in the NMR Prediction window's look (`NmrFigureLayout`). */
   look?: NmrFigureLook;
-  /** The hydrogens each atom carries, by atom index, where the caller is certain of them (the NMR look only).
-   * Without it the figure uses what its own peaks state (`certainHydrogenCounts`). */
+  /** The hydrogens each atom carries, by atom index, where the caller is certain of them (the NMR look only); every
+   * atom whose letters are drawn shows its count. Without it the figure uses what its own peaks state, on O, N, S and
+   * P only (`certainHydrogenCounts`). */
   hydrogenCounts?: ReadonlyMap<number, number>;
   /** Display stereo proven against the drawing this report was predicted from (the NMR look only). */
   bondStyles?: readonly DocumentBondStyle[];

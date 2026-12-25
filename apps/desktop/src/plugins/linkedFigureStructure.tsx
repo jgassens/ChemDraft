@@ -29,8 +29,8 @@ import type { HostLinkedFigureBond, HostLinkedFigureStructure } from "./types";
 
 /**
  * The annotated structure of a linked figure: its layout (pure) and its drawing. The layout keeps one
- * text size, the report's by default; the NMR Prediction window gives its own sizes, hydrogens on O, N,
- * S and P that its report is certain of, and may turn a long molecule upright to fit the width.
+ * text size, the report's by default; the NMR Prediction window gives its own sizes, the hydrogens its caller is
+ * certain of at any atom whose letters are drawn, and may turn a long molecule upright to fit the width.
  */
 
 /** Tests read the background shapes through here. */
@@ -73,7 +73,8 @@ export interface StructureLayoutOptions {
   fontSize?: number;
   /** Size the shift labels are drawn at, where it is a little under `fontSize`. */
   shiftFontSize?: number;
-  /** The hydrogens each atom carries, by atom index, where the report is certain of them. Only O, N, S and P show them. */
+  /** The hydrogens each atom carries, by atom index, where the caller is certain of them. Every atom whose letters are
+   * drawn shows its count; a bare carbon vertex draws no letters, so none. */
   hydrogens?: ReadonlyMap<number, number>;
   /** A molecule that would have to shrink to fit the width stands upright instead, if that keeps its bonds longer. */
   allowUpright?: boolean;
@@ -85,11 +86,10 @@ export interface StructureLayoutOptions {
 export const HOVER_RADIUS = 13;
 export const LEAST_STRUCTURE_HEIGHT = 120;
 
-/** The hydrogens that are drawn: a count on an O, N, S or P atom. */
+/** The hydrogens that are drawn: the count stated for an atom whose letters are drawn (not a bare carbon vertex). */
 function drawnHydrogens(atom: { index: number; element: string }, options: StructureLayoutOptions): number | undefined {
   const count = options.hydrogens?.get(atom.index);
-  return count !== undefined && count >= 1 && (atom.element === "O" || atom.element === "N" || atom.element === "S" || atom.element === "P")
-    ? count : undefined;
+  return count !== undefined && count >= 1 && atom.element !== "C" ? count : undefined;
 }
 
 /** What stands in the layout for an atom letter with hydrogens, only to estimate the skeleton's width: as wide as the letter and its hydrogens will be. */
@@ -138,16 +138,18 @@ function orientedStructure(
 
 /**
  * The figure as a native molecule at the positions it is drawn: what `planNativeFigureMolecule` plans. A letter
- * with hydrogens the report states carries that count, every other letter is a literal one (no hydrogen is drawn
- * that the report does not state), and a bare carbon draws no label.
+ * with hydrogens the caller states carries that count, every other letter is a literal one (no hydrogen is drawn
+ * that nothing states), and a bare carbon draws no label.
  */
 function nativeFigureMolecule(atoms: readonly LaidOutAtom[], bonds: readonly HostLinkedFigureBond[], options: StructureLayoutOptions) {
   const nativeAtoms = atoms.map((atom) => {
     const identity = parseReportedAtomLabel(atom.element);
     const hydrogens = drawnHydrogens(atom, options);
+    // A D or T is the atom the page names by that symbol, not hydrogen with a mass number.
+    const heavyHydrogen = atom.element === "D" || atom.element === "T";
     return {
-      id: `a${atom.index}`, element: identity?.element ?? atom.element, x: atom.sx, y: atom.sy,
-      formalCharge: identity?.charge ?? 0, ...(identity?.mass !== undefined ? { isotope: identity.mass } : {}),
+      id: `a${atom.index}`, element: heavyHydrogen ? atom.element : identity?.element ?? atom.element, x: atom.sx, y: atom.sy,
+      formalCharge: identity?.charge ?? 0, ...(identity?.mass !== undefined && !heavyHydrogen ? { isotope: identity.mass } : {}),
       ...(identity?.radical ? { markRadicals: identity.radical } : {}),
       labelVisible: atom.element !== "C",
       ...(hydrogens !== undefined ? { hydrogenCount: hydrogens } : { labelLiteral: true })

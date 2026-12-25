@@ -38,7 +38,7 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   closeAllKey?: unknown;
   /** The nucleus menu, which the NMR look puts in the top row of its figure (a report of one spectrum). */
   nucleusSwitch?: NucleusSwitchProps;
-  /** The hydrogens on O, N, S and P atoms of its figure, where the document's own molecule says them (the NMR look). */
+  /** The hydrogens on the atoms of its figure whose letters are drawn, where the document's own molecule says them (the NMR look). */
   figureHydrogens?: HydrogenCounts;
   /** Display stereo proven against the molecule this report was predicted from. */
   figureBondStyles?: readonly DocumentBondStyle[];
