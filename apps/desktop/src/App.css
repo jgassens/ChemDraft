@@ -7083,6 +7083,57 @@ body.file-warnings-window {
   color: var(--cd-accent-text);
 }
 
+/* The nucleus menu above a prediction's figure (NucleusMenu.tsx). */
+.nucleus-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cd-space-3) var(--cd-space-4);
+  padding: var(--cd-space-3) var(--cd-space-5);
+  font-size: var(--plugin-report-text-size);
+}
+
+.nucleus-menu-label {
+  color: var(--cd-text-muted);
+}
+
+.nucleus-menu-select {
+  font-size: var(--plugin-report-text-size);
+}
+
+.nucleus-menu-busy {
+  display: inline-flex;
+  align-items: center;
+  min-width: 14px;
+  min-height: 14px;
+}
+
+.nucleus-menu-spinner {
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid var(--cd-border-subtle);
+  border-top-color: var(--cd-text-muted);
+  border-radius: 50%;
+  animation: nucleus-menu-spin 0.9s linear infinite;
+}
+
+@keyframes nucleus-menu-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nucleus-menu-spinner { animation-duration: 3s; }
+}
+
+.nucleus-menu-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--cd-danger-strong);
+  line-height: 1.4;
+  white-space: pre-line;
+}
+
 .plugin-panel-stale {
   padding: var(--cd-space-3) var(--cd-space-5);
   border-bottom: 1px solid var(--cd-border-subtle);

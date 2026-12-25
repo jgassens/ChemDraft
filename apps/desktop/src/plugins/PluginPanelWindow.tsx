@@ -23,6 +23,8 @@ import {
   type PluginProposalReviewItem
 } from "./panelBridge";
 import { PluginReportRenderer } from "./PluginReportRenderer";
+import { NucleusMenu } from "./NucleusMenu";
+import { chooseNucleus } from "./nucleusChoice";
 import { restoreLinkedFigureWindowFrame } from "./LinkedFigureView";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { isScrolledToBottom, shouldAutoscroll } from "./pluginPanelAutoscroll";
@@ -58,6 +60,8 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
   // composite window id produced by panelBridge. Decode it before filtering any messages.
   const identity = parsePluginPanelWindowId(panelId);
   const [payload, setPayload] = useState<PluginPanelReportPayload | undefined>();
+  const payloadRef = useRef<PluginPanelReportPayload | undefined>(undefined);
+  payloadRef.current = payload;
   const [analysisPayload, setAnalysisPayload] = useState<AnalysisWindowSnapshotPayload | undefined>();
   const [staleness, setStaleness] = useState<{ revision: number; stale: boolean } | undefined>();
   const [closeError, setCloseError] = useState<string | undefined>();
@@ -109,6 +113,13 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
         return;
       }
       if (next.revision <= clearedRevisionRef.current) return;
+      // A new revision that only changes the nucleus menu keeps the verdict on the report's age.
+      const previous = payloadRef.current;
+      if (previous && previous.revision < next.revision && next.reportRevision !== undefined &&
+          (previous.reportRevision ?? previous.revision) === next.reportRevision) {
+        setStaleness((current) => current && current.revision === previous.revision
+          ? { revision: next.revision, stale: current.stale } : current);
+      }
       setPayload((current) => {
         if (current && current.revision >= next.revision) {
           // Reopening a retained webview replays the same revision rather than mounting it anew.
@@ -167,7 +178,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
       content.scrollTop = content.scrollHeight;
     }
     scrollAfterReportRef.current = false;
-  }, [payload?.revision]);
+  }, [payload?.reportRevision ?? payload?.revision]);
 
   const isCoreAnalysisWindow = identity?.pluginId === ANALYSIS_WINDOW_OWNER_ID;
   const stale = payload !== undefined && staleness?.revision === payload.revision && staleness.stale;
@@ -262,6 +273,9 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
                 This result may be out of date — the structure changed since it was computed. Run again to
                 refresh.
               </div>
+            ) : null}
+            {payload.nucleusSwitch && identity ? (
+              <NucleusMenu view={payload.nucleusSwitch} onSelect={(nucleus) => chooseNucleus(identity.panelId, nucleus)} />
             ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
               copyText={requestCopyAnalysisText} onAction={onAction} />

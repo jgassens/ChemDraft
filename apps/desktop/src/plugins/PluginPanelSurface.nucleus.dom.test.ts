@@ -1,0 +1,174 @@
+// @vitest-environment jsdom
+
+import type { PluginPanelReport } from "@chemdraft/plugin-api";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { PluginPanelSurface, type PluginPanelSurfaceProps } from "./PluginPanelSurface";
+import type { NucleusSwitchView } from "./nucleusSwitchView";
+import type { OpenPluginPanel } from "./types";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLElement | undefined;
+let root: Root | undefined;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  root = undefined;
+  container = undefined;
+});
+
+const figureReport = (nucleus: string, title = `Predicted ${nucleus} NMR`): PluginPanelReport => ({
+  title: "NMR Prediction",
+  sections: [
+    { kind: "linkedFigure", title, spectrum: { nucleus, domain: { min: 0, max: 10 }, reversed: true, peaks: [] } },
+    { kind: "text", title: "Notices", body: "• One notice." }
+  ]
+} as unknown as PluginPanelReport);
+
+const panel = (report: PluginPanelReport): OpenPluginPanel => ({
+  pluginId: "org.chemdraft.nmr.predictor",
+  panelId: "panel.nmrPredictor.review",
+  title: "NMR Prediction",
+  commandId: "plugin.nmrPredictor.predictSelectedStructure",
+  openedAt: "2026-12-24T00:00:00.000Z",
+  report
+});
+
+const view = (patch: Partial<NucleusSwitchView> = {}): NucleusSwitchView =>
+  ({ options: ["1H", "13C", "19F"], selected: "1H", busy: false, ...patch });
+
+function render(props: Partial<PluginPanelSurfaceProps>): void {
+  container ??= document.body.appendChild(document.createElement("div"));
+  root ??= createRoot(container);
+  act(() => root!.render(createElement(PluginPanelSurface, {
+    openPanel: undefined, diagnosticsOpen: false, plugins: [], diagnostics: [],
+    onClose: vi.fn(), onCloseDiagnostics: vi.fn(), onRunAgain: vi.fn(), ...props
+  })));
+}
+
+describe("PluginPanelSurface nucleus menu", () => {
+  it("shows the menu above the figure, and none without a view", () => {
+    render({ openPanel: panel(figureReport("1H")) });
+    expect(container!.querySelector(".nucleus-menu")).toBeNull();
+    render({ openPanel: panel(figureReport("1H")), nucleusSwitch: view() });
+    const menu = container!.querySelector(".nucleus-menu")!;
+    const figure = container!.querySelector(".plugin-report-figure")!;
+    expect(menu.compareDocumentPosition(figure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(menu.querySelector("select")!.value).toBe("1H");
+  });
+
+  it("sends only the panel and the nucleus over the panel bridge, never a command id", async () => {
+    const requests: unknown[] = [];
+    const onAction = (event: Event) => {
+      const { id, request } = (event as CustomEvent<{ id: string; request: unknown }>).detail;
+      requests.push(request);
+      window.dispatchEvent(new CustomEvent("chemdraft://plugin-panel-action-result", { detail: { id, result: { ok: true } } }));
+    };
+    window.addEventListener("chemdraft://plugin-panel-action", onAction);
+    try {
+      render({ openPanel: panel(figureReport("1H")), nucleusSwitch: view() });
+      const select = container!.querySelector("select")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "19F");
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(requests).toEqual([
+        { panelId: "panel.nmrPredictor.review", sectionId: "nucleus-switch", control: "select", controlId: "nucleus", selected: "19F" }
+      ]);
+    } finally {
+      window.removeEventListener("chemdraft://plugin-panel-action", onAction);
+    }
+  });
+
+  it("shows a refusal from the document window, then goes back to the shown nucleus", async () => {
+    const onAction = (event: Event) => {
+      const { id } = (event as CustomEvent<{ id: string }>).detail;
+      window.dispatchEvent(new CustomEvent("chemdraft://plugin-panel-action-result", { detail: { id, result: { ok: false, reason: "This panel is no longer open." } } }));
+    };
+    window.addEventListener("chemdraft://plugin-panel-action", onAction);
+    try {
+      render({ openPanel: panel(figureReport("1H")), nucleusSwitch: view() });
+      const select = container!.querySelector("select")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "13C");
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(container!.querySelector('[role="alert"]')!.textContent).toBe("This panel is no longer open.");
+      expect(select.value).toBe("1H");
+    } finally {
+      window.removeEventListener("chemdraft://plugin-panel-action", onAction);
+    }
+  });
+
+  it("keeps the old spectrum, the menu and its focus while busy, then takes the new spectrum with its open section", () => {
+    render({ openPanel: panel(figureReport("1H")), nucleusSwitch: view() });
+    const select = container!.querySelector("select")!;
+    select.focus();
+    const opened = () => container!.querySelector<HTMLButtonElement>(".plugin-report-figure-report button[aria-expanded]");
+    expect(opened()?.getAttribute("aria-expanded")).toBe("false");
+    act(() => opened()!.click());
+    expect(opened()!.getAttribute("aria-expanded")).toBe("true");
+    select.focus();
+    render({ openPanel: panel(figureReport("1H")), nucleusSwitch: view({ selected: "19F", busy: true }) });
+    expect(container!.querySelector(".plugin-report-figure h4")!.textContent).toBe("Predicted 1H NMR");
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toContain("Predicting");
+    render({ openPanel: panel(figureReport("19F")), nucleusSwitch: view({ selected: "19F" }) });
+    expect(container!.querySelector(".plugin-report-figure h4")!.textContent).toBe("Predicted 19F NMR");
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
+    expect(document.activeElement).toBe(container!.querySelector("select"));
+    expect(opened()!.getAttribute("aria-expanded")).toBe("true");
+    expect(container!.querySelector("select")).toBe(select);
+  });
+
+  it("keeps the spectrum's caption open when the same panel switches nucleus", () => {
+    const withCaption = (nucleus: string): PluginPanelReport => ({
+      title: "NMR Prediction",
+      sections: [{ kind: "linkedFigure", title: `Predicted ${nucleus} NMR`, caption: `Caption of ${nucleus}.`,
+        spectrum: { nucleus, domain: { min: 0, max: 10 }, reversed: true, peaks: [] } }]
+    } as unknown as PluginPanelReport);
+    render({ openPanel: panel(withCaption("1H")), nucleusSwitch: view() });
+    const toggle = () => [...container!.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
+      .find((button) => button.textContent?.includes("About this spectrum"))!;
+    act(() => toggle().click());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    render({ openPanel: panel(withCaption("19F")), nucleusSwitch: view({ selected: "19F" }) });
+    expect(container!.textContent).toContain("Caption of 19F.");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps the field and the shift comparison the reader chose when the nucleus changes, where the new spectrum has a comparison", () => {
+    const peaks = (alternative: boolean) => [{ id: "p1", ppm: 3, intensity: 1, atomIndices: [], ...(alternative ? { alternativePpm: 3.2 } : {}) }];
+    const report = (nucleus: string, alternative: boolean): PluginPanelReport => ({
+      title: "NMR Prediction",
+      sections: [{ kind: "linkedFigure", title: `Predicted ${nucleus} NMR`,
+        spectrum: { nucleus, domain: { min: 0, max: 10 }, reversed: true, peaks: peaks(alternative),
+          comparison: { primaryLabel: "GNN", alternativeLabel: "HOSE lookup" } } }]
+    } as unknown as PluginPanelReport);
+    const selects = () => [...container!.querySelectorAll<HTMLSelectElement>(".lf-select")];
+    const comparison = () => selects().find((candidate) => [...candidate.options].some((option) => option.value === "both"))
+      ?? selects().find((candidate) => candidate.disabled)!;
+    const field = () => selects().find((candidate) => candidate.closest("label")?.textContent?.includes("Proton-rated field"))!;
+    const set = (element: HTMLSelectElement, value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(element, value);
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    render({ openPanel: panel(report("1H", true)), nucleusSwitch: view() });
+    set(comparison(), "both");
+    set(field(), field().options[field().options.length - 1]!.value);
+    const chosenField = field().value;
+    expect(comparison().value).toBe("both");
+    render({ openPanel: panel(report("13C", true)), nucleusSwitch: view({ selected: "13C" }) });
+    expect(comparison().value).toBe("both");
+    expect(field().value).toBe(chosenField);
+    // A spectrum with nothing to compare shows the primary alone, as it always did.
+    render({ openPanel: panel(report("19F", false)), nucleusSwitch: view({ selected: "19F" }) });
+    expect(comparison().value).toBe("primary");
+    expect(comparison().disabled).toBe(true);
+  });
+});

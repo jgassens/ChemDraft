@@ -3,6 +3,13 @@ import type { PluginManifest, PluginPanelReport, RecognitionProposalReview } fro
 import { isDesktopRuntime } from "../window-manager";
 import { listenTauriEvent } from "../window-manager/tauriEvents";
 import type { PluginPanelActionRequest } from "./pluginPanelActionTypes";
+import {
+  NUCLEUS_SWITCH_CONTROL_ID,
+  NUCLEUS_SWITCH_SECTION_ID,
+  parseNucleusSwitchView,
+  type NucleusSwitchView,
+  type SwitchNucleus
+} from "./nucleusSwitchView";
 import type { SpectrumSaveFormat, SaveTextFileResult } from "./spectrumExport";
 import type { PluginDiagnostic } from "./types";
 
@@ -65,6 +72,17 @@ export interface PluginPanelReportPayload extends PluginPanelIdentity {
   /** The command "Run again" re-invokes (report.rerunCommandId ?? the panel's default command).
    *  Display-only in the window: the main window re-resolves it before dispatching. */
   commandId?: string;
+  /**
+   * The nucleus menu of the window, with the report: the nuclei to choose from, the one shown, and
+   * whether a switch runs or failed. Absent for any other panel and from an older document window.
+   */
+  nucleusSwitch?: NucleusSwitchView;
+  /**
+   * The revision at which this report's content first appeared. A new `revision` that carries the
+   * same report with only the menu's state changed keeps this value, so the window does not scroll
+   * back to the top for it.
+   */
+  reportRevision?: number;
 }
 
 /** A revision tombstone also invalidates late reports already in transit to a hidden webview. */
@@ -579,17 +597,46 @@ export function listenForAnalysisWindowActions(
   });
 }
 
+/** The payload with its menu fields checked: a malformed menu is dropped, the report is still shown. */
+function withCheckedMenuFields(payload: PluginPanelReportPayload): PluginPanelReportPayload {
+  const { nucleusSwitch, reportRevision, ...rest } = payload as PluginPanelReportPayload & { nucleusSwitch?: unknown; reportRevision?: unknown };
+  const view = parseNucleusSwitchView(nucleusSwitch);
+  return {
+    ...rest,
+    ...(view ? { nucleusSwitch: view } : {}),
+    ...(typeof reportRevision === "number" ? { reportRevision } : {})
+  };
+}
+
 export function listenForPluginPanelReports(
   handler: (payload: PluginPanelReportPayload) => void
 ): PanelBridgeListener {
+  const deliver = (payload: PluginPanelReportPayload) => handler(withCheckedMenuFields(payload));
   const domListener = (event: Event) => {
     const payload = (event as CustomEvent<unknown>).detail;
     if (isPanelReportPayload(payload)) {
-      handler(payload);
+      deliver(payload);
     }
   };
   window.addEventListener(PLUGIN_PANEL_REPORT_EVENT, domListener);
-  return attachTauriListener(PLUGIN_PANEL_REPORT_EVENT, domListener, isPanelReportPayload, handler);
+  return attachTauriListener(PLUGIN_PANEL_REPORT_EVENT, domListener, isPanelReportPayload, deliver);
+}
+
+/**
+ * Ask the document window to predict another nucleus for the panel's molecule. The message names the
+ * panel and the nucleus only: the document window resolves the plugin's command itself, so a message
+ * can never carry a command id. It travels the authenticated panel-action channel, whose answer says
+ * whether the switch started.
+ */
+export function requestPluginPanelNucleusSwitch(
+  panelId: string,
+  nucleus: SwitchNucleus,
+  timeoutMs?: number
+): Promise<PluginPanelActionResult> {
+  return requestPluginPanelAction(
+    { panelId, sectionId: NUCLEUS_SWITCH_SECTION_ID, control: "select", controlId: NUCLEUS_SWITCH_CONTROL_ID, selected: nucleus },
+    timeoutMs
+  );
 }
 
 export async function requestPluginPanelReport(identity: PluginPanelIdentity): Promise<void> {

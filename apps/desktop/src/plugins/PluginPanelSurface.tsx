@@ -3,6 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { PluginDiagnosticsPanel } from "./PluginDiagnosticsPanel";
 import { PluginReportRenderer } from "./PluginReportRenderer";
+import { NucleusMenu } from "./NucleusMenu";
+import { chooseNucleus } from "./nucleusChoice";
+import type { NucleusSwitchView } from "./nucleusSwitchView";
 import { requestPluginPanelAction } from "./panelBridge";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import type { OpenPluginPanel, PluginDiagnostic } from "./types";
@@ -14,6 +17,8 @@ export interface PluginPanelSurfaceProps {
   diagnostics: readonly PluginDiagnostic[];
   /** True when the open panel's report.source no longer matches the live document (D-09). */
   stale?: boolean;
+  /** The open panel's nucleus menu (see nucleusSwitch.ts); absent for any other panel. */
+  nucleusSwitch?: NucleusSwitchView;
   onClose: () => void;
   onCloseDiagnostics: () => void;
   onRunAgain: (commandId: string) => void;
@@ -107,6 +112,7 @@ export function PluginPanelSurface(props: PluginPanelSurfaceProps) {
         <OpenPanelView
           panel={openPanel}
           stale={props.stale ?? false}
+          nucleusSwitch={props.nucleusSwitch}
           canExpand={canExpand}
           expanded={expanded}
           onToggleExpand={() => setExpanded((value) => !value)}
@@ -134,6 +140,7 @@ export function PluginPanelSurface(props: PluginPanelSurfaceProps) {
 function OpenPanelView({
   panel,
   stale,
+  nucleusSwitch,
   canExpand,
   expanded,
   onToggleExpand,
@@ -142,6 +149,7 @@ function OpenPanelView({
 }: {
   panel: OpenPluginPanel;
   stale: boolean;
+  nucleusSwitch: NucleusSwitchView | undefined;
   canExpand: boolean;
   expanded: boolean;
   onToggleExpand: () => void;
@@ -296,6 +304,9 @@ function OpenPanelView({
         <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
           This result may be out of date — the structure changed since it was computed. Run again to refresh.
         </div>
+      ) : null}
+      {nucleusSwitch ? (
+        <NucleusMenu view={nucleusSwitch} onSelect={(nucleus) => chooseNucleus(panel.panelId, nucleus)} />
       ) : null}
       {/* The open state of a report belongs to one plugin's panel; another panel starts closed, the same one run again keeps it. */}
       <PluginReportRenderer

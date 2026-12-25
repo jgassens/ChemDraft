@@ -309,6 +309,10 @@ import {
   type ProposalDecisionOutcome
 } from "./plugins/panelBridge";
 import { isAnalysisWindowActionAuthorized, resolvePluginPanelAction } from "./plugins/pluginPanelActions";
+import {
+  NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_SWITCH_SECTION_ID, answerNucleusSwitchRequest, sameNucleusSwitchView
+} from "./plugins/nucleusSwitch";
+import { useNucleusSwitchVersion } from "./plugins/useNucleusSwitchVersion";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
 import { assistantOverlayStopCommand, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
@@ -15507,6 +15511,19 @@ export function MainWindow({
   const pluginPanelStale = pluginPanelSource
     ? computeObjectFingerprint(document, pluginPanelSource.objectId) !== pluginPanelSource.sourceFingerprint
     : false;
+  // The nucleus menu of the NMR Prediction panel, for the in-page surface and the native window alike.
+  const nucleusSwitchVersion = useNucleusSwitchVersion(pluginRuntime.runtime.nucleusSwitch);
+  const openPanelNucleusSwitch = useMemo(() => {
+    const open = pluginRuntime.openPanel;
+    return open ? pluginRuntime.runtime.nucleusSwitch.viewFor(open.pluginId, open.panelId, open.report, document) : undefined;
+    // `nucleusSwitchVersion` stands for the controller's state, which `viewFor` reads.
+  }, [pluginRuntime.openPanel, pluginRuntime.runtime, document, nucleusSwitchVersion]);
+  useEffect(() => {
+    const runtime = pluginRuntime.runtime;
+    // Warnings a switch's selection could not carry faithfully go to the status line, as for any command.
+    runtime.nucleusSwitch.setStatusSink(setStatus);
+    return () => runtime.nucleusSwitch.setStatusSink(undefined);
+  }, [pluginRuntime.runtime]);
 
   // Keep the catalog's plugin toolsets in sync with the runtime, and register the dev-only
   // fixture plugin so the whole contribute-a-toolset pipeline is exercised in development. Also
@@ -15602,13 +15619,18 @@ export function MainWindow({
     for (const panel of pluginRuntime.detachedPanels) {
       const key = pluginPanelIdentityKey(panel.pluginId, panel.panelId);
       let payload = pluginPanelReportsRef.current.get(key);
-      if (!payload || payload.report !== panel.report) {
+      const nucleusSwitch = pluginRuntime.runtime.nucleusSwitch.viewFor(panel.pluginId, panel.panelId, panel.report, document);
+      if (!payload || payload.report !== panel.report || !sameNucleusSwitchView(payload.nucleusSwitch, nucleusSwitch)) {
+        const revision = ++pluginPanelRevisionRef.current;
         payload = {
           pluginId: panel.pluginId,
           panelId: panel.panelId,
           report: panel.report,
           commandId: panel.commandId,
-          revision: ++pluginPanelRevisionRef.current
+          revision,
+          // Only the menu changed: the window keeps its scroll position and its verdict on the report's age.
+          reportRevision: payload && payload.report === panel.report ? payload.reportRevision ?? payload.revision : revision,
+          ...(nucleusSwitch ? { nucleusSwitch } : {})
         };
         pluginPanelReportsRef.current.set(key, payload);
         void broadcastPluginPanelReport(payload).catch(() => undefined);
@@ -15653,7 +15675,7 @@ export function MainWindow({
           .catch(() => undefined);
       }
     }
-  }, [document, pluginRuntime.detachedPanels, pluginRuntime.runtime]);
+  }, [document, nucleusSwitchVersion, pluginRuntime.detachedPanels, pluginRuntime.runtime]);
 
   // A dismissed window is a real panel close (ADR-0012): the plugin gets its cancellation signal.
   // Closing also drops the replay payload; a later showReport supplies fresh content.
@@ -16489,6 +16511,22 @@ export function MainWindow({
         candidate.pluginId === identity.pluginId && candidate.panelId === identity.panelId);
     if (!panel) {
       refuse("This panel is no longer open.");
+      return;
+    }
+    if (panel.pluginId === NMR_PREDICTOR_PLUGIN_ID && request.sectionId === NUCLEUS_SWITCH_SECTION_ID) {
+      // The window names the panel and a nucleus; the command is the controller's own.
+      if (keptDrawingsPromptRef.current || quitInteractionRef.current) {
+        refuse("Finish the pending document confirmation before running this command.");
+        return;
+      }
+      const started = answerNucleusSwitchRequest(runtime.nucleusSwitch, panel, request);
+      if (!started.ok) {
+        refuse(started.reason);
+        return;
+      }
+      // The molecule is gone or in another tab: the command runs as Run again runs it.
+      if ("runAgain" in started) void Promise.resolve(invokeCommandRef.current(started.runAgain)).catch(() => undefined);
+      void respondToPluginPanelAction(id, { ok: true }, sourceLabel).catch(() => undefined);
       return;
     }
     const ownsCommand = (commandId: string) => {
@@ -26139,6 +26177,7 @@ export function MainWindow({
           plugins={pluginRuntime.plugins}
           diagnostics={pluginRuntime.diagnostics}
           stale={pluginPanelStale}
+          nucleusSwitch={openPanelNucleusSwitch}
           onClose={pluginRuntime.closePanel}
           onCloseDiagnostics={() => setPluginDiagnosticsOpen(false)}
           onRunAgain={(commandId) => invoke(commandId)}

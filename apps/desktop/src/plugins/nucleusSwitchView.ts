@@ -1,0 +1,77 @@
+import type { PluginPanelReport } from "@chemdraft/plugin-api";
+
+/**
+ * What the windows and the document window exchange about the nucleus menu. Light on purpose: the
+ * native panel window imports it, and it pulls in no chemistry.
+ */
+
+/** The nuclei the predictor has a command for, in the order the menu lists them. */
+export const SWITCH_NUCLEI = ["1H", "13C", "19F", "31P"] as const;
+export type SwitchNucleus = (typeof SWITCH_NUCLEI)[number];
+
+/** Names a panel's window message uses for the choice; the document window never reads a command id from it. */
+export const NUCLEUS_SWITCH_SECTION_ID = "nucleus-switch";
+export const NUCLEUS_SWITCH_CONTROL_ID = "nucleus";
+
+export function isSwitchNucleus(value: unknown): value is SwitchNucleus {
+  return typeof value === "string" && (SWITCH_NUCLEI as readonly string[]).includes(value);
+}
+
+/** What the menu needs, with the report: the list, the choice shown, whether it runs, and why a run failed. */
+export interface NucleusSwitchView {
+  readonly options: readonly SwitchNucleus[];
+  /** The nucleus the menu shows: the figure's, or the one being predicted. */
+  readonly selected: SwitchNucleus;
+  readonly busy: boolean;
+  readonly error?: string;
+}
+
+/** The view out of a message from another window; anything that is not exactly a view is dropped. */
+export function parseNucleusSwitchView(value: unknown): NucleusSwitchView | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const candidate = value as { options?: unknown; selected?: unknown; busy?: unknown; error?: unknown };
+  if (!Array.isArray(candidate.options) || candidate.options.length === 0 || candidate.options.length > SWITCH_NUCLEI.length) return undefined;
+  if (!candidate.options.every(isSwitchNucleus) || new Set(candidate.options).size !== candidate.options.length) return undefined;
+  if (!isSwitchNucleus(candidate.selected) || !candidate.options.includes(candidate.selected)) return undefined;
+  if (typeof candidate.busy !== "boolean") return undefined;
+  if (candidate.error !== undefined && typeof candidate.error !== "string") return undefined;
+  return {
+    options: candidate.options,
+    selected: candidate.selected,
+    busy: candidate.busy,
+    ...(candidate.error !== undefined && candidate.error !== "" ? { error: candidate.error.slice(0, 1000) } : {})
+  };
+}
+
+export function sameNucleusSwitchView(left: NucleusSwitchView | undefined, right: NucleusSwitchView | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.selected === right.selected && left.busy === right.busy && left.error === right.error &&
+    left.options.length === right.options.length && left.options.every((option, index) => option === right.options[index]);
+}
+
+/**
+ * The nucleus a window message asks for, or undefined for anything else: another section or control, a
+ * missing or unknown nucleus, or fields of the wrong type. The message carries no command id.
+ */
+export function nucleusFromPanelAction(request: unknown): SwitchNucleus | undefined {
+  if (request === null || typeof request !== "object") return undefined;
+  const candidate = request as { sectionId?: unknown; control?: unknown; controlId?: unknown; selected?: unknown; text?: unknown };
+  if (candidate.sectionId !== NUCLEUS_SWITCH_SECTION_ID || candidate.control !== "select" ||
+      candidate.controlId !== NUCLEUS_SWITCH_CONTROL_ID || candidate.text !== undefined) return undefined;
+  return isSwitchNucleus(candidate.selected) ? candidate.selected : undefined;
+}
+
+/** Whether the report draws a spectrum. */
+export function reportHasFigure(report: PluginPanelReport): boolean {
+  return report.sections.some((section) => section.kind === "linkedFigure");
+}
+
+/** The nucleus of a report that draws exactly one spectrum; undefined for none, several, or one the predictor has no command for. */
+export function shownNucleus(report: PluginPanelReport): SwitchNucleus | undefined {
+  const figures = report.sections.filter((section) => section.kind === "linkedFigure");
+  if (figures.length !== 1) return undefined;
+  const nucleus = (figures[0] as Extract<typeof figures[number], { kind: "linkedFigure" }>).spectrum.nucleus;
+  return isSwitchNucleus(nucleus) ? nucleus : undefined;
+}
+

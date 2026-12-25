@@ -2,11 +2,12 @@ import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-ap
 
 import { LinkedFigureView } from "./LinkedFigureView";
 import { formatNucleus } from "./LinkedFigureSpectrum";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import { reviseReportWording } from "./pluginReportWording";
+import type { SpectrumComparisonMode } from "./spectrumExport";
 
 export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelActionResult } from "./pluginPanelActionTypes";
 
@@ -45,6 +46,26 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
     return next;
   }), []);
   const hasFigure = report.sections.some((section) => section.kind === "linkedFigure");
+  // The shift-comparison choice the reader made on the one spectrum of a report. A new spectrum of
+  // the same panel (another nucleus) starts from it, where the new report has a comparison at all;
+  // the figure itself falls back to its default where it has none.
+  const [comparisonChoice, setComparisonChoice] = useState<SpectrumComparisonMode>("primary");
+  const rememberComparison = useCallback((event: ChangeEvent<HTMLElement>) => {
+    const target = event.target;
+    if (target instanceof HTMLSelectElement && (target.value === "primary" || target.value === "both")) setComparisonChoice(target.value);
+  }, []);
+  // A report of one spectrum, replaced by one of another nucleus (the nucleus menu), is the same
+  // spectrum of the same molecule: its caption keeps the state it had, which is keyed by nucleus.
+  const soleNucleus = soleFigureNucleus(report.sections);
+  const [seenNucleus, setSeenNucleus] = useState(soleNucleus);
+  if (seenNucleus !== soleNucleus) {
+    setSeenNucleus(soleNucleus);
+    if (seenNucleus !== undefined && soleNucleus !== undefined) {
+      const from = `cap:1:${seenNucleus}`;
+      const to = `cap:1:${soleNucleus}`;
+      setOpenHeadings((current) => current.has(from) ? new Set([...current].map((key) => (key === from ? to : key))) : current);
+    }
+  }
   // Planned once per report, so opening or closing a block does not plan (and search captions) again.
   const items = useMemo(
     () => (hasFigure ? planFigureReport(report.sections, pluginId) : undefined),
@@ -74,9 +95,11 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
           case "figure": {
             const { section } = item;
             return (
-              <section key={item.key} className="plugin-report-section plugin-report-figure">
+              <section key={item.key} className="plugin-report-section plugin-report-figure"
+                onChange={soleNucleus !== undefined ? rememberComparison : undefined}>
                 {section.title ? <h4>{section.title}</h4> : null}
-                <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
+                <LinkedFigureView spectrum={section.spectrum} structure={section.structure}
+                  {...(soleNucleus !== undefined ? { defaultComparisonMode: comparisonChoice } : {})} />
                 {item.omitted ? <p className="plugin-report-caption plugin-report-figure-note">{item.omitted}</p> : null}
               </section>
             );
@@ -104,6 +127,12 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
 }
 
 type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
+
+/** The nucleus of the figure of a report that has exactly one, else undefined. */
+function soleFigureNucleus(sections: readonly PluginPanelSection[]): string | undefined {
+  const figures = sections.filter((section): section is FigureSection => section.kind === "linkedFigure");
+  return figures.length === 1 ? figures[0]!.spectrum.nucleus : undefined;
+}
 
 /** One row of a figure report, in the order it is drawn. */
 type FigureReportItem =

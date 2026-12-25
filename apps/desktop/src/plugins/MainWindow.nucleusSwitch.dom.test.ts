@@ -1,0 +1,254 @@
+// @vitest-environment jsdom
+
+import { applyPatch, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import type { PluginCommandContext, PluginPanelReport } from "@chemdraft/plugin-api";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createPhase4Document } from "../documentWorkflow";
+import { MainWindow } from "../MainWindow";
+import type { DesktopPluginRuntime } from "./createPluginRuntime";
+import { PLUGIN_PANEL_REPORT_EVENT, type PluginPanelReportPayload } from "./panelBridge";
+import { NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS } from "./nucleusSwitch";
+
+const captured = vi.hoisted(() => ({ runtime: undefined as DesktopPluginRuntime | undefined }));
+vi.mock("./createPluginRuntime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./createPluginRuntime")>();
+  return { ...actual, createPluginRuntime: (options: import("./createPluginRuntime").DesktopPluginRuntimeOptions) => {
+    const runtime = actual.createPluginRuntime(options);
+    captured.runtime = runtime;
+    return runtime;
+  } };
+});
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PANEL = "panel.nmrPredictor.review";
+let root: Root | undefined;
+let container: HTMLElement | undefined;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  root = undefined;
+  container = undefined;
+  captured.runtime = undefined;
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+function installDomMocks(): void {
+  const frame = (callback: FrameRequestCallback) => window.setTimeout(() => callback(Date.now()), 0);
+  window.requestAnimationFrame ??= frame;
+  window.cancelAnimationFrame ??= (handle: number) => window.clearTimeout(handle);
+  class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
+  window.ResizeObserver ??= TestResizeObserver as typeof ResizeObserver;
+  globalThis.ResizeObserver ??= TestResizeObserver as typeof ResizeObserver;
+  const prototype = window.HTMLElement.prototype as HTMLElement & { setPointerCapture?: () => void; releasePointerCapture?: () => void; hasPointerCapture?: () => boolean };
+  prototype.setPointerCapture ??= vi.fn();
+  prototype.releasePointerCapture ??= vi.fn();
+  prototype.hasPointerCapture ??= vi.fn(() => true);
+}
+
+function molecule(id: string, label?: string): MoleculeObject {
+  const atoms = [
+    { id: "a1", element: "C", x: 0, y: 0, formalCharge: 0 },
+    { id: "a2", element: "C", x: 20, y: 0, formalCharge: 0 },
+    { id: "a3", element: label ?? "C", x: 40, y: 0, formalCharge: 0, ...(label ? { labelLiteral: true } : {}) }
+  ] as MoleculeAtom[];
+  const bonds = [
+    { id: "b1", fromAtomId: "a1", toAtomId: "a2", order: "single" },
+    { id: "b2", fromAtomId: "a2", toAtomId: "a3", order: "single" }
+  ] as MoleculeBond[];
+  return { id, type: "molecule", structureFormat: "smiles", structure: "", atoms, bonds, x: 200, y: 200, width: 40, height: 1 } as unknown as MoleculeObject;
+}
+
+async function renderWith(initial: ChemDraftDocument): Promise<void> {
+  installDomMocks();
+  container = document.body.appendChild(document.createElement("div"));
+  await act(async () => {
+    root = createRoot(container!);
+    root.render(createElement(MainWindow, { initialDocument: initial, initialPaletteMode: "hidden", initialRulersVisible: false, nativePalette: false }));
+    await Promise.resolve();
+  });
+}
+
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+function figure(nucleus: string, selected: { objectId: string; sourceFingerprint: string }): PluginPanelReport {
+  return {
+    title: "NMR Prediction",
+    source: { objectId: selected.objectId, sourceFingerprint: selected.sourceFingerprint },
+    sections: [{ kind: "linkedFigure", title: `Predicted ${nucleus} NMR`, spectrum: { nucleus, domain: { min: 0, max: 10 }, reversed: true, peaks: [] } }]
+  } as unknown as PluginPanelReport;
+}
+
+function registerPredictor(gates: { release?: Promise<void>; fail?: boolean } = {}): { reads: string[][] } {
+  const reads: string[][] = [];
+  const predict = (nucleus: string, options: { wait?: () => Promise<void>; failWith?: () => string | undefined } = {}) =>
+    async (context: PluginCommandContext) => {
+      await options.wait?.();
+      const selection = await context.selection!.getSelection();
+      reads.push([...selection.molecules.map((entry) => entry.objectId)]);
+      const [selected] = selection.molecules;
+      if (!selected) return { ok: false, error: { code: "NO_SELECTION", message: "Select one molecule before predicting an NMR spectrum." } };
+      await context.panels!.showReport(PANEL, { title: "NMR Prediction", sections: [{ kind: "text", body: `Predicting ${nucleus}…` }] } as PluginPanelReport);
+      const failure = options.failWith?.();
+      if (failure) {
+        await context.panels!.showReport(PANEL, { title: "NMR Prediction", sections: [{ kind: "text", title: "Prediction failed", body: failure }] } as PluginPanelReport);
+        return { ok: false, error: { code: "PROVIDER_FAILURE", message: failure } };
+      }
+      await context.panels!.showReport(PANEL, figure(nucleus, selected));
+      return { ok: true };
+    };
+  act(() => {
+    captured.runtime!.registerPlugin({
+      id: NMR_PREDICTOR_PLUGIN_ID, name: "NMR predictor", version: "0.5.0", apiVersion: "^0.1.25", entry: "index.js",
+      permissions: ["selection.read", "ui.panel"],
+      contributes: {
+        commands: Object.values(NUCLEUS_COMMANDS).map((id) => ({ id, title: id })),
+        panels: [{ id: PANEL, title: "NMR Prediction" }]
+      }
+    } as never, { commandHandlers: {
+      [NUCLEUS_COMMANDS["1H"]]: predict("1H"),
+      [NUCLEUS_COMMANDS["13C"]]: predict("13C"),
+      [NUCLEUS_COMMANDS["19F"]]: predict("19F", { wait: () => gates.release ?? Promise.resolve(), failWith: () => (gates.fail ? "No fluorine model. (X)" : undefined) }),
+      [NUCLEUS_COMMANDS["31P"]]: predict("31P")
+    } });
+  });
+  return { reads };
+}
+
+const select = () => container!.querySelector<HTMLSelectElement>(".nucleus-menu select");
+const figureTitle = () => container!.querySelector(".plugin-report-figure h4")?.textContent;
+
+async function choose(value: string): Promise<void> {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select()!, value);
+    select()!.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+}
+
+function documentWith(selection: string[]): ChemDraftDocument {
+  const base = createPhase4Document("Nucleus switch");
+  const pageId = base.pages[0]!.id;
+  return applyPatch(base, {
+    op: "batch",
+    patches: [
+      { op: "addObject", pageId, object: molecule("m1", "CF3") },
+      { op: "addObject", pageId, object: { ...molecule("m2"), x: 320 } },
+      { op: "setSelection", objectIds: selection }
+    ]
+  });
+}
+
+describe("MainWindow nucleus switch (in-page panel)", () => {
+  it("switches the nucleus of the shown molecule in the same panel while the selection is something else", async () => {
+    await renderWith(documentWith(["m1"]));
+    let release!: () => void;
+    const { reads } = registerPredictor({ release: new Promise<void>((resolve) => { release = resolve; }) });
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    expect(figureTitle()).toBe("Predicted 1H NMR");
+    // 19F is offered because the molecule carries a drawn CF3; 31P is not, nothing there has P.
+    expect([...select()!.options].map((option) => option.value)).toEqual(["1H", "13C", "19F"]);
+    select()!.focus();
+    await choose("19F");
+    await flush();
+    // The old spectrum stays, the menu shows the new choice, and a status says it is running.
+    expect(figureTitle()).toBe("Predicted 1H NMR");
+    expect(select()!.value).toBe("19F");
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toContain("Predicting");
+    await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await flush();
+    expect(figureTitle()).toBe("Predicted 19F NMR");
+    expect(select()!.value).toBe("19F");
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
+    expect(document.activeElement).toBe(select());
+    // The plugin read the one molecule, and the app's own selection never changed.
+    expect(reads.at(-1)).toEqual(["m1"]);
+    expect(captured.runtime!.panels.getOpenPanel()!.report.source!.objectId).toBe("m1");
+  });
+
+  it("says why in the panel when the plugin fails, and the old spectrum and nucleus stay", async () => {
+    await renderWith(documentWith(["m1"]));
+    registerPredictor({ fail: true });
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    await choose("19F");
+    await flush();
+    await flush();
+    expect(figureTitle()).toBe("Predicted 1H NMR");
+    expect(select()!.value).toBe("1H");
+    expect(container!.querySelector('[role="alert"]')!.textContent).toBe("No fluorine model. (X)");
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
+    // The next choice dismisses the line.
+    await choose("13C");
+    await flush();
+    await flush();
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(figureTitle()).toBe("Predicted 13C NMR");
+  });
+
+  it("runs the command as Run again does when the molecule is no longer in the document", async () => {
+    await renderWith(documentWith(["m2"]));
+    const { reads } = registerPredictor();
+    // A figure of a molecule that is gone: there is no formula to read, so the menu offers the two nuclei every molecule has.
+    act(() => { captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, figure("1H", { objectId: "gone", sourceFingerprint: "x" })); });
+    await flush();
+    expect([...select()!.options].map((option) => option.value)).toEqual(["1H", "13C"]);
+    await choose("13C");
+    await flush();
+    await flush();
+    // As Run again: the plugin's command reads whatever is selected now, and its report says which molecule it is for.
+    expect(reads).toEqual([["m2"]]);
+    expect(figureTitle()).toBe("Predicted 13C NMR");
+    expect(captured.runtime!.panels.getOpenPanel()!.report.source!.objectId).toBe("m2");
+  });
+
+  it("sends a native window the options and the state with the report, and a new revision for a menu-only change", async () => {
+    await renderWith(documentWith(["m1"]));
+    let release!: () => void;
+    registerPredictor({ release: new Promise<void>((resolve) => { release = resolve; }) });
+    const sent: PluginPanelReportPayload[] = [];
+    const record = (event: Event) => sent.push((event as CustomEvent<PluginPanelReportPayload>).detail);
+    window.addEventListener(PLUGIN_PANEL_REPORT_EVENT, record);
+    try {
+      await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+      await flush();
+      act(() => captured.runtime!.panels.detachPanel(NMR_PREDICTOR_PLUGIN_ID, PANEL));
+      await flush();
+      const first = sent.at(-1)!;
+      expect(first.nucleusSwitch).toEqual({ options: ["1H", "13C", "19F"], selected: "1H", busy: false });
+      expect(first.reportRevision).toBe(first.revision);
+
+      const started = captured.runtime!.nucleusSwitch.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F");
+      expect(started).toEqual({ ok: true });
+      await flush();
+      const busy = sent.at(-1)!;
+      expect(busy.revision).toBeGreaterThan(first.revision);
+      expect(busy.report).toBe(first.report);
+      expect(busy.reportRevision).toBe(first.reportRevision);
+      expect(busy.nucleusSwitch).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: true });
+
+      await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+      await flush();
+      const done = sent.at(-1)!;
+      expect(done.report).not.toBe(first.report);
+      expect(done.reportRevision).toBe(done.revision);
+      expect(done.nucleusSwitch).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: false });
+    } finally {
+      window.removeEventListener(PLUGIN_PANEL_REPORT_EVENT, record);
+    }
+  });
+
+  it("shows no menu for a report without a figure", async () => {
+    await renderWith(documentWith(["m1"]));
+    registerPredictor();
+    act(() => { captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { title: "Other", sections: [{ kind: "text", body: "No figure." }] } as PluginPanelReport); });
+    await flush();
+    expect(select()).toBeNull();
+  });
+});
