@@ -13,6 +13,7 @@ import {
   recordingTransport, relabel, sameSide, spin3dShape, straightPath, strictStereoCheck
 } from "./atomPullTestKit";
 import { drawnHydrogenCounts } from "./engineInput";
+import { lockedCenters } from "./lockedCenters";
 
 // The browser loader would replace the Node one inside the worker runtime.
 vi.mock("../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
@@ -242,6 +243,53 @@ describe("a ring nitrogen that turns over freely", () => {
       }
     }
     expect(putBack, `of ${releases} releases`).toBeLessThanOrEqual(releases / 10);
+    session.close();
+  });
+});
+
+// Turning a bowl over makes the same compound, so none of its carbons may be held.
+describe("a bowl-shaped aromatic", () => {
+  it.each([
+    ["corannulene", "c1cc2ccc3ccc4ccc5ccc1c1c2c3c4c51", 20],
+    ["sumanene", "C1C2=CC=C3CC4=CC=C5CC6=CC=C1C1=C6C5=C4C3=C21", 21]
+  ])("has no held center in relaxed %s", LIMIT, async (_name, smiles, carbons) => {
+    const molecule = drawSmiles(rdkit, smiles);
+    expect(molecule.atoms).toHaveLength(carbons);
+    // Spin 3D's conformer can be flat, and UFF leaves a flat one flat: bend it, then let a release relax it.
+    const flat = await spin3dShape(molecule);
+    const points = Array.from({ length: carbons }, (_, i) => Array.from(flat.slice(3 * i, 3 * i + 3)));
+    const center = [0, 1, 2].map(axis => points.reduce((sum, p) => sum + p[axis]!, 0) / carbons);
+    const spokes = points.map(p => p.map((x, axis) => x - center[axis]!));
+    const cross = (u: number[], v: number[]) => [0, 1, 2].map(i => u[(i + 1) % 3]! * v[(i + 2) % 3]! - u[(i + 2) % 3]! * v[(i + 1) % 3]!);
+    const normal = spokes.map(v => cross(spokes[0]!, v)).sort((a, b) => Math.hypot(...b) - Math.hypot(...a))[0]!;
+    const unit = normal.map(x => x / Math.hypot(...normal));
+    const coords = Float64Array.from(points.flatMap((p, i) => p.map((x, axis) => x + 0.08 * Math.hypot(...spokes[i]!) ** 2 * unit[axis]!)));
+    const frames = manualFrames();
+    const opening = await openAtomPull({
+      molecule, coords, checkStereo: await strictStereoCheck(molecule), placeHydrogens, transport: moduleTransport(),
+      engineStatus: async () => undefined, scheduleFrame: frames.schedule
+    });
+    if (opening.status !== "ready") throw new Error(`not available: ${opening.reason}`);
+    const { session } = opening;
+    session.grab(session.atomCount - 1);
+    await pullAlong(session, frames, straightPath(session.state.heldPosition!, [1, 0, 0], 1), 30);
+    session.release();
+    const relaxed = await session.whenIdle();
+    expect(relaxed.putBack).toBeUndefined();
+    const shape = whole(relaxed);
+    // Curved past the limit that would hold a carbon with three ring bonds.
+    const volumes = molecule.atoms.flatMap((atom, i) => {
+      const near = molecule.bonds.flatMap(bond => bond.fromAtomId === atom.id ? [bond.toAtomId]
+        : bond.toAtomId === atom.id ? [bond.fromAtomId] : []).map(id => molecule.atoms.findIndex(a => a.id === id));
+      if (near.length !== 3 || relaxed.hydrogenParents.includes(i)) return [];
+      const [u, v, w] = near.map(n => {
+        const d = [0, 1, 2].map(axis => shape[3 * n + axis]! - shape[3 * i + axis]!);
+        return d.map(x => x / Math.hypot(...d));
+      }) as [number[], number[], number[]];
+      return [Math.abs([0, 1, 2].reduce((sum, k) => sum + u[k]! * cross(v, w)[k]!, 0))];
+    });
+    expect(Math.max(...volumes)).toBeGreaterThan(0.35);
+    expect(lockedCenters(molecule, relaxed.hydrogenParents, shape, session.unheldStereo)).toEqual([]);
     session.close();
   });
 });

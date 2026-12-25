@@ -5,9 +5,11 @@
  * too: Spin 3D showed one side, and a pull must not quietly make the other compound.
  *
  * Held, where they show a clear side at the start: atoms with three ring bonds, and the centers the
- * engine says it does not hold (`unheldStereo`). A nitrogen with three ligands is the exception: it
- * turns over by itself, which makes another conformer of the same compound, so it is held only where
- * its rings forbid that (`ringsForbidTurning`), however the drawing spells its double bonds.
+ * engine says it does not hold (`unheldStereo`). Two elements with three ligands are exceptions to the
+ * ring rule. A nitrogen turns over by itself, which makes another conformer of the same compound, so it
+ * is held only where its rings forbid that (`ringsForbidTurning`), however the drawing spells its double
+ * bonds. A carbon is never held by its rings: a curved aromatic (corannulene) turns its bowl over, which
+ * is the same compound too.
  *
  * With four ligands the side is the orientation of the four, which changes only when one passes through
  * the plane of the other three, wherever the center sits (a bicyclo[2.1.0]pentane bridgehead has all
@@ -72,7 +74,8 @@ export function lockedCenters(
     const junction = ringBonds[atom] === 3;
     if ((!junction && !named.has(atom)) || (ligands.length !== 3 && ligands.length !== 4)) return [];
     const byRings = ligands.length === 3 && !named.has(atom);
-    if (byRings && molecule.atoms[atom]!.element.trim() === "N" && !ringsForbidTurning(ligandsOf, atom)) return [];
+    const element = molecule.atoms[atom]!.element.trim();
+    if (byRings && (element === "C" || (element === "N" && !ringsForbidTurning(ligandsOf, atom)))) return [];
     ligands.sort((a, b) => a - b);
     const volume = side(shape, atom, ligands);
     return Math.abs(volume) < (byRings ? PYRAMIDAL_VOLUME : CLEAR_VOLUME)

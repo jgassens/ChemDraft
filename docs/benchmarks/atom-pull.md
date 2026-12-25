@@ -32,8 +32,8 @@ opening. A shape reported again (a state change that moved nothing) is not count
   center that turns over.
 - **Ring nitrogens:** the judge finds those that cannot turn over itself, from the ring list RDKit puts
   in the molecule's JSON (three ring bonds, and a ring of three or four atoms or two rings that share two
-  bonds or more), not from the rule the pull uses. Each with a clear side at opening must stay on it in
-  every shape. Strychnine's is named to it by hand, since RDKit's rings don't show that cage. (With the
+  bonds or more along a path that ends at the nitrogen), not from the rule the pull uses. Each with a
+  clear side at opening must stay on it in every shape. Strychnine's is named to it by hand, since RDKit's rings don't show that cage. (With the
   pull's nitrogen rule switched off, the judge reported 7 to 90 turned-over shapes in each of
   strychnine, DABCO, the ethano-bridged Tröger's base, the cephem core and the [4.3.1] lactam.)
 - **H pressed together on one atom:** two hydrogens of the same atom closer than 0.7 Å.
@@ -148,7 +148,9 @@ with three ligands, all by ring bonds, is held only where its rings forbid the t
 
 Every other ring nitrogen is free, whatever its double bonds, aromatic neighbors or shape:
 quinolizidine, indolizidine, julolidine, lilolidine, fused enamines, indolines, lactams, sparteine.
-Atoms of other elements with three ring bonds (P, As, S+) don't turn over by themselves and are held.
+A carbon with three ligands is never held by its rings: a curved aromatic turns its bowl over
+(corannulene, sumanene), which makes the same compound. Atoms of other elements with three ring bonds
+(P, As, S+) are held where their side is clear.
 Four ligands, and the centers the engine says it doesn't hold, are held as the drawing's check reads
 them. A three-ligand atom is held only with a clear side at opening (the volume of its three unit bond
 vectors at least 0.35; about 0.77 for a tetrahedral amine): a flatter one has no side to lose.
@@ -158,8 +160,8 @@ not pass the third neighbor, counted if it is no larger than the other two rings
 reading, the two smallest rings only, is wrong for **strychnine**: its amine's 5- and 6-rings share one
 bond, yet they are bridged to each other and it cannot turn over (60 embeddings all gave one form, and
 the other, settled with UFF, was about 560 kJ/mol higher). The test in `lockedCenters.test.ts` lists
-the cages and fused systems the rule is checked on. Rings beyond 12 atoms are not looked at: a cryptand's
-nitrogens turn inside out, and the search stays near each atom.
+the cages and fused systems the rule is checked on. Rings beyond 12 atoms are not looked at: larger cryptands
+turn inside out, and the search stays near each atom.
 
 ## Verdict
 
@@ -174,8 +176,11 @@ home, and no pull of an ordinary fused amine was put back.
 - **Cages, when a pull asks them to turn a nitrogen over.** Put back: hexamethylenetetramine 17 of 68
   (16 of 32 aimed through a nitrogen, 1 of 36 others), DABCO 8 of 52 (8 of 16 aimed), the ethano-bridged
   Tröger's base 7 of 52 (6 of 16 aimed, 1 of 36 others). These ask for what the cage forbids.
-- **Azirino-indoline and 1-azabicyclo[3.1.0]hex-2-ene can't be pulled.** UFF puts even their opening
-  shape beyond the display range, and such a shape is not one to keep.
+- **An aziridine nitrogen beside a double bond in a fused ring can't be pulled at all**
+  (azirino-indoline, 1-azabicyclo[3.1.0]hex-2-ene). UFF puts even the opening shape beyond the display
+  range, and such a shape is not one to keep.
+- **A nitrogen in a four-membered ring fused to a ring of seven or more is held although it could turn**
+  (1-azabicyclo[5.2.0]nonane): the rule holds every nitrogen in a ring of three or four.
 
 The shapes shown **during** a pull are not clean, and that is the engine's drag, not the controller. The
 engine moves the pulled atom straight to the pointer (bonds may stretch up to 2.05–2.55 times their rest

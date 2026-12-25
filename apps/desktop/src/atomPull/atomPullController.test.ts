@@ -743,14 +743,21 @@ describe("the engine's own word", () => {
 });
 
 describe("an energy the engine sends as null", () => {
-  // The engine's own reports (`energyReport`, `reportCurrentShape` in engine3d_session.cpp) for a shape
-  // with no number: the event has `energy: null`, its report no `energy` at all.
+  // The engine's own reports (`energyReport` in engine3d_session.cpp) for a shape with no number: the
+  // event has `energy: null`, its report no `energy` at all.
   const reports = {
     "a drag step with no finite energy": { status: "optimized" },
     "a drag step past the display range": {
       status: "running", warning: "UFF energy exceeded the display range during constrained local relaxation."
     },
     "a step back along the trail, which loses that warning": { status: "running" }
+  };
+  // A session's first answer moves nothing (`evaluate`), so it says "not-run".
+  const seedReports = {
+    "not run, with no finite energy": { status: "not-run" },
+    "not run, past the display range": {
+      status: "not-run", warning: "UFF energy exceeded the display range during constrained local relaxation."
+    }
   };
   const nullEnergy = (from: (request: Engine3DRequest) => boolean, report: object = { status: "running" }) => fakeEngineTransport({
     change: (request, messages) => {
@@ -774,7 +781,7 @@ describe("an energy the engine sends as null", () => {
   });
 
   it("keeps no such shape at opening, whatever the report says", async () => {
-    for (const report of Object.values(reports)) {
+    for (const report of Object.values(seedReports)) {
       const opening = await openAtomPull({
         molecule: alanine, coords: alanineShape, checkStereo: check, placeHydrogens, engineStatus: async () => undefined,
         transport: nullEnergy(() => true, report).transport
@@ -795,9 +802,9 @@ describe("an energy the engine sends as null", () => {
     session.close();
   });
 
-  it("keeps no such seed at a reseed", async () => {
+  it.each(Object.entries(seedReports))("keeps no such seed at a reseed: %s", async (_name, report) => {
     let opened = false;
-    const { session } = await open(nullEnergy(request => request.type === "createSession" && opened));
+    const { session } = await open(nullEnergy(request => request.type === "createSession" && opened, report));
     opened = true;
     session.grab(0);
     session.aim(plus(position(session, 0), [0.5, 0, 0]));

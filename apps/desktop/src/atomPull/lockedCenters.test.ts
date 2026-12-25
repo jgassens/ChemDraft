@@ -7,7 +7,7 @@ import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { Engine3DUnheldStereo } from "@chemdraft/engine3d-api";
 import { placeHydrogensOnShape } from "../chemistry3d/hydrogens";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
-import { drawSmiles, otherKekule, spin3dShape } from "./atomPullTestKit";
+import { drawSmiles, otherKekule, raised, spin3dShape } from "./atomPullTestKit";
 import { lockedCenterChange, lockedCenters } from "./lockedCenters";
 
 let rdkit: RdkitMinimalModule;
@@ -29,22 +29,6 @@ async function held(smiles: string | MoleculeObject, unheld: readonly number[] =
   const named: Engine3DUnheldStereo[] = unheld.map(atom => ({ kind: "stereocenter", atomIds: [molecule.atoms[atom]!.id] }));
   const centers = lockedCenters(molecule, placed.parents, shape, named);
   return { molecule, shape, centers, labels: centers.map(center => `${molecule.atoms[center.atom]!.element}${center.atom + 1}`) };
-}
-
-/** The shape with each three-bonded nitrogen well clear of its neighbors' plane, so only its rings decide. */
-function raised(molecule: MoleculeObject, shape: Float64Array): Float64Array {
-  const out = shape.slice();
-  molecule.atoms.forEach((atom, n) => {
-    const near = molecule.bonds.flatMap(bond => [bond.fromAtomId, bond.toAtomId].includes(atom.id)
-      ? [molecule.atoms.findIndex(a => a.id === (bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId))] : []);
-    if (atom.element !== "N" || near.length !== 3) return;
-    const [a, b, c] = near.map(i => [0, 1, 2].map(axis => shape[3 * i + axis]!));
-    const [u, v] = [b!, c!].map(p => p.map((x, axis) => x - a![axis]!));
-    const normal = [0, 1, 2].map(i => u![(i + 1) % 3]! * v![(i + 2) % 3]! - u![(i + 2) % 3]! * v![(i + 1) % 3]!);
-    const length = Math.hypot(...normal);
-    normal.forEach((x, axis) => { out[3 * n + axis] = (a![axis]! + b![axis]! + c![axis]!) / 3 + x / length; });
-  });
-  return out;
 }
 
 describe("lockedCenters", () => {

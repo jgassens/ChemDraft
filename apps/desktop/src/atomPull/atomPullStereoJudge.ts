@@ -8,7 +8,7 @@
  * too), and signed volumes for every center with all its ligands different, and for the allene and
  * hindered biaryl axes CIP does not read. A nitrogen's pyramid inverts, so it is an element only where
  * RDKit's own rings say it cannot: three ring bonds, and a ring of three or four atoms or two rings
- * that share two bonds or more. The pull's own rule is not asked.
+ * that share two bonds or more, along a path that ends at the nitrogen. The pull's own rule is not asked.
  */
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { RdkitJsMol, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
@@ -138,8 +138,13 @@ function cagedNitrogens({ symbols, links }: Graph, rings: readonly number[][], o
     const near = links[n]!.map(link => link.atom);
     if (symbol !== "N" || near.length !== 3) return [];
     const own = ringBonds.filter((_, i) => rings[i]!.includes(n));
-    const inRing = near.every(atom => own.some(bonds => bonds.has([n, atom].sort((a, b) => a - b).join("-"))));
-    const caged = own.some((bonds, i) => bonds.size <= 4 || own.slice(i + 1).some(other => [...bonds].filter(bond => other.has(bond)).length >= 2));
+    const toNear = near.map(atom => [n, atom].sort((a, b) => a - b).join("-"));
+    const inRing = toNear.every(bond => own.some(bonds => bonds.has(bond)));
+    // A bridgehead is where a shared path ends: of its bonds the two rings share one. A path running
+    // through the nitrogen shares two, and leaves it free to turn.
+    const bridged = (a: Set<string>, b: Set<string>) =>
+      [...a].filter(bond => b.has(bond)).length >= 2 && toNear.filter(bond => a.has(bond) && b.has(bond)).length === 1;
+    const caged = own.some((bonds, i) => bonds.size <= 4 || own.slice(i + 1).some(other => bridged(bonds, other)));
     const [u, v, w] = near.map(atom => {
       const d = [0, 1, 2].map(axis => opening[3 * atom + axis]! - opening[3 * n + axis]!);
       return d.map(x => x / Math.hypot(...d));
