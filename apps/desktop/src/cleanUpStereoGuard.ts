@@ -500,16 +500,17 @@ function drawnSideIsStereoFree(molecule: MoleculeObject, adjacent: DrawnAdjacenc
   const side = new Set([endId]);
   const queue = [endId];
   for (let index = 0; index < queue.length; index++) {
-    for (const edge of drawnOrdinaryEdges(adjacent, queue[index]!)) {
+    for (const edge of adjacent.get(queue[index]!) ?? []) {
       if (edge.bond.id === bond.id || side.has(edge.atomId)) continue;
       side.add(edge.atomId);
       queue.push(edge.atomId);
     }
   }
-  const furtherGroups = (id: string, otherId: string, omitted: string) => drawnOrdinaryEdges(adjacent, id)
+  const furtherGroups = (id: string, otherId: string, omitted: string) => (adjacent.get(id) ?? [])
     .filter(edge => edge.atomId !== otherId && edge.bond.id !== omitted);
   for (const candidate of molecule.bonds) {
     if (!side.has(candidate.fromAtomId) && !side.has(candidate.toAtomId)) continue;
+    if (isDativeBond(candidate)) return false;
     if (["wedge", "hashed", "wavy"].includes(candidate.display?.bondStyle ?? "")) return false;
     if (candidate.id === bond.id || candidate.order !== "double" || candidate.stereo === "either" ||
       drawnDoubleInSmallRing(smallRingAdjacent, candidate)) continue;
@@ -523,8 +524,9 @@ function drawnSideIsStereoFree(molecule: MoleculeObject, adjacent: DrawnAdjacenc
     }));
 }
 
-/** Skip equal groups only when their whole side, reached without crossing the double bond, has no
- *  stereo marks, no other double bond that can carry E/Z, and no engine-defined handed center. */
+/** Skip equal groups only when their whole side, reached over every chemical bond without crossing
+ *  the double bond, has no arrow, no stereo marks, no other double bond that can carry E/Z, and no
+ *  engine-defined handed center. */
 function drawnHasEqualSubstituents(molecule: MoleculeObject, adjacent: DrawnAdjacency, smallRingAdjacent: DrawnAdjacency,
   bond: MoleculeBond, endId: string, substituents: readonly string[], classes: ReadonlyMap<string, number>,
   beforeReadings: readonly CleanUpStereoReading[]): boolean {
