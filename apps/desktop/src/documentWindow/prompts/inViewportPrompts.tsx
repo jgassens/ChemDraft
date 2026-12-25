@@ -143,18 +143,24 @@ export function pageFitRecommendedLabel(recommendation: ImportedPageFitRecommend
     : pageFitPromptLayoutLabel(recommendation.recommendedPageTitle, recommendation.recommendedOrientation);
 }
 
+export const exportDialogCenteredContentStyle: CSSProperties = {
+  marginBlock: "auto"
+};
+
 export const exportDialogBackdropStyle: CSSProperties = {
-  alignItems: "center",
+  alignItems: "flex-start",
   background: "rgba(12, 18, 24, 0.22)",
   display: "flex",
   inset: 0,
   justifyContent: "center",
-  padding: 24,
+  overflow: "auto",
+  padding: "16px 24px",
   position: "absolute",
   zIndex: 1200
 };
 
 export const exportDialogPanelStyle: CSSProperties = {
+  ...exportDialogCenteredContentStyle,
   background: "#f7f9fb",
   border: "1px solid #b7c1ca",
   borderRadius: 8,

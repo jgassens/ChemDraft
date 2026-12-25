@@ -401,6 +401,36 @@ describe("PluginPanelSurface", () => {
     expect(container!.textContent).toContain("out of date");
   });
 
+  it("starts a different panel or plugin with every block closed, and keeps the state of the same panel run again", () => {
+    const figureReport = (): OpenPluginPanel["report"] => ({
+      title: "Analysis Result",
+      sections: [...linkedFigurePanel.report.sections, { kind: "text", title: "Notes", body: "n" }]
+    });
+    const blocks = (): HTMLButtonElement[] => [...container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")];
+    const show = (panel: OpenPluginPanel): void => {
+      act(() => { root!.render(createElement(PluginPanelSurface, surfaceProps({ openPanel: panel }))); });
+    };
+    const nmrPanel: OpenPluginPanel = { ...linkedFigurePanel, pluginId: "org.chemdraft.nmr.predictor", panelId: "panel.nmrPredictor.review" };
+    const expanded = (): (string | null)[] => blocks().map((block) => block.getAttribute("aria-expanded"));
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: { ...nmrPanel, report: figureReport() } })));
+    act(() => { blocks()[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
+
+    show({ ...nmrPanel, report: figureReport(), openedAt: "2026-07-08T00:00:00.000Z" });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
+
+    show({ ...nmrPanel, panelId: "panel.other", report: figureReport() });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("false");
+
+    show({ ...nmrPanel, report: figureReport() });
+    act(() => { blocks()[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
+    show({ ...nmrPanel, pluginId: "org.example.other", report: figureReport() });
+    expect(blocks()).toHaveLength(0);
+    show({ ...nmrPanel, report: figureReport() });
+    expect(expanded()).toEqual(["false", "false"]);
+  });
+
   it("renders nothing when neither a panel nor diagnostics is open", () => {
     mount(createElement(PluginPanelSurface, surfaceProps({ plugins: [recognitionFixtureManifest] })));
     expect(container!.querySelector('[data-testid="plugin-surface"]')).toBeNull();
@@ -431,5 +461,33 @@ describe("usePluginRuntime host persistence", () => {
     expect(hosts.length).toBeGreaterThanOrEqual(2);
     expect(new Set(hosts).size).toBe(1);
     expect(plugins.at(-1)?.map((manifest) => manifest.id)).toContain(massFragmentManifest.id);
+  });
+});
+
+describe("PluginPanelSurface Run again and the out-of-date line", () => {
+  const NMR = "org.chemdraft.nmr.predictor";
+  const nmrPanel: OpenPluginPanel = { ...linkedFigurePanel, pluginId: NMR };
+  const banner = () => container!.querySelector('[data-testid="plugin-panel-stale"]')!.textContent;
+  const click = () => act(() => { container!.querySelector<HTMLButtonElement>(".plugin-panel-run-again")!.click(); });
+
+  it("leaves another plugin's line and click as they were", () => {
+    const onRunAgain = vi.fn();
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel, stale: true, reportRevision: 7, onRunAgain })));
+    expect(banner()).toBe("This result may be out of date — the structure changed since it was computed. Run again to refresh.");
+    click();
+    expect(onRunAgain.mock.calls).toEqual([[RECOGNITION_FIXTURE_COMMAND_ID]]);
+  });
+
+  it("gives the NMR window the one advice, and sends the number of the report that was clicked", () => {
+    const onRunAgain = vi.fn();
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: nmrPanel, stale: true, reportRevision: 7, onRunAgain })));
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed. Select the molecule and click Run again.");
+    click();
+    expect(onRunAgain.mock.calls).toEqual([[RECOGNITION_FIXTURE_COMMAND_ID, 7]]);
+  });
+
+  it("does not name a button the NMR window does not have", () => {
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: { ...nmrPanel, commandId: undefined }, stale: true })));
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed.");
   });
 });
