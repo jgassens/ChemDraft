@@ -443,8 +443,10 @@ it("draws the drawing instead of a model that would stall the page or could not 
   const cases: [MoleculeObject, RegExp][] = [
     [crowdOf(lattice(1001 - base.atoms.length, 2)), /more than 1,000 atoms/],
     [crowdOf(lattice(500, 0.3)), /packed more tightly/],
-    [crowdOf(far, Array.from({ length: 299 }, (_, i) => [i, i + 1] as const)), /bonds are longer/],
-    [withRecord(hydrogens, { atoms: record(hydrogens).atoms.map((atom, i) => i < base.atoms.length ? atom : { element: "H", parent: 0 }) }), /bonds are longer/],
+    [crowdOf(far, Array.from({ length: 299 }, (_, i) => [i, i + 1] as const)), /bonds reach too far/],
+    // Short bonds, but more than any molecule has.
+    [crowdOf(lattice(965, 2), Array.from({ length: 3500 }, (_, i) => [i % 900, i % 900 + 1 + Math.floor(i / 900)] as const)), /too many bonds/],
+    [withRecord(hydrogens, { atoms: record(hydrogens).atoms.map((atom, i) => i < base.atoms.length ? atom : { element: "H", parent: 0 }) }), /bonds reach too far/],
     [withRecord(stored("caffeine"), { view: { ...base.view, unitsPerAngstrom: 0.05 } }), /too small to be seen/],
     [withRecord(stored("caffeine"), { view: { ...base.view, offset: { x: 100_001, y: 0 } } }), /too far from the drawing/]
   ];
@@ -463,6 +465,91 @@ it("draws the drawing instead of a model that would stall the page or could not 
   }
   const seen = withRecord(stored("caffeine"), { view: { ...base.view, offset: { x: 99_999, y: 0 }, unitsPerAngstrom: 1 } });
   expect(planPageSvgRender(pageOf([seen])).warnings).toEqual([]);
+});
+
+type Position = [number, number, number];
+const bases = {
+  rocksalt: [[0, 0, 0]],
+  bcc: [[0, 0, 0], [0.5, 0.5, 0.5]],
+  fcc: [[0, 0, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]],
+  // Two face-centered lattices a quarter of the cell apart: Si, ZnS, CdSe and CdTe.
+  diamond: [[0, 0, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]].flatMap(p => [p, p.map(v => v + 0.25)])
+};
+/** The `count` sites of a lattice nearest a point, and the bonds between nearest neighbors. */
+function cluster(basis: number[][], cell: number, nearest: number, count: number) {
+  const sites: Position[] = [];
+  for (let i = -7; i <= 7; i++) for (let j = -7; j <= 7; j++) for (let k = -7; k <= 7; k++) {
+    for (const [x, y, z] of basis) sites.push([(i + x!) * cell, (j + y!) * cell, (k + z!) * cell]);
+  }
+  // Off-center, so that sites seldom tie; the widest coordinate first, which cuts a cube.
+  const far = (p: Position) => Math.max(...p.map(v => Math.abs(v - 0.01))) + 1e-6 * Math.hypot(...p);
+  const positions = sites.sort((p, q) => far(p) - far(q)).slice(0, count);
+  const bonds = positions.flatMap((p, a) => positions.slice(a + 1).flatMap((q, i) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < nearest * 1.01 ? [[a, a + 1 + i, "single"] as const] : []));
+  return { positions, bonds };
+}
+
+it.each([
+  ["ZnS", "Zn", bases.diamond, 5.41, Math.sqrt(3) / 4, 998, 4000],
+  ["Si", "Si", bases.diamond, 5.43, Math.sqrt(3) / 4, 998, 4000],
+  ["CdSe", "Cd", bases.diamond, 6.05, Math.sqrt(3) / 4, 998, 4000],
+  ["CdTe", "Cd", bases.diamond, 6.48, Math.sqrt(3) / 4, 998, 4000],
+  ["NaCl", "Na", bases.rocksalt, 2.82, 1, 729, 5000],
+  // Bonds past 3.5 Å, and the most bonds: what comes nearest to the two limits on bonds.
+  ["Cs", "Cs", bases.bcc, 6.14, Math.sqrt(3) / 2, 999, 15_000],
+  ["Sr", "Sr", bases.fcc, 6.08, Math.SQRT1_2, 999, 20_000]
+] as const)("draws a cluster cut from a %s crystal", (_, symbol, basis, cell, nearest, count, length) => {
+  const { positions, bonds } = cluster(basis, cell, cell * nearest, count);
+  expect(positions).toHaveLength(count);
+  expect(bonds.length * cell * nearest).toBeGreaterThan(length);
+  const plan = planPageSvgRender(pageOf([modelOnly(positions.map(() => symbol), positions, bonds)]));
+  expect(plan.warnings).toEqual([]);
+  expect(modelOf(plan, "only")).toHaveLength(1);
+});
+
+it("draws small molecules with their hydrogens pressed together", () => {
+  const cases: [string[], Position[], [number, number][]][] = [
+    // The last H but one lies between two others.
+    [["C", "H", "H", "H", "H"], [[0, 0, 0], [1.09, 0, 0], [0.77, 0.77, 0], [0, 1.09, 0], [-0.6, -0.6, -0.7]],
+      [[0, 1], [0, 2], [0, 3], [0, 4]]],
+    [["N", "H", "H", "H"], [[0, 0, 0], [1, 0, 0], [0.7, 0.7, 0], [0.7, 0, 0.7]], [[0, 1], [0, 2], [0, 3]]],
+    [["C", "C", "H", "H", "H", "H", "H", "H"], [[0, 0, 0], [1.53, 0, 0], [-0.4, 1, 0], [-0.4, 0.8, 0.6], [-0.4, 0.4, 0.95],
+      [1.93, 1, 0], [1.93, 0.8, 0.6], [1.93, 0.4, 0.95]], [[0, 1], [0, 2], [0, 3], [0, 4], [1, 5], [1, 6], [1, 7]]]
+  ];
+  for (const [elements, positions, bonds] of cases) {
+    // More close pairs than atoms, which no larger molecule has.
+    const close = positions.flatMap((p, i) => positions.slice(i + 1).filter(q => Math.hypot(...p.map((v, k) => v - q[k]!)) < 1.2));
+    expect(close.length).toBeGreaterThan(elements.length);
+    const molecule = modelOnly(elements, positions, bonds.map(([a, b]) => [a, b, "single"] as const), { settings: { hydrogens: "all" } });
+    expect(planPageSvgRender(pageOf([molecule])).warnings).toEqual([]);
+  }
+});
+
+it("plans the slowest record that passes in seconds", () => {
+  // Atoms packed just outside the crowding limit, nearly as many dashed bonds as may be, long ones up to their limit.
+  const base = record(stored("caffeine"));
+  const positions = lattice(999 - base.atoms.length, 1.21);
+  const span = (a: number, b: number) => Math.hypot(...positions[a]!.map((v, i) => v - positions[b]![i]!));
+  const bonds: [number, number][] = [];
+  for (let i = 0, excess = 0; excess < 1650; i++) {
+    const a = i % positions.length, b = (a + 400) % positions.length;
+    if (span(a, b) <= 3.5) continue;
+    excess += span(a, b) - 3.5;
+    bonds.push([a, b]);
+  }
+  const short = positions.flatMap((_, a) => positions.flatMap((__, b): [number, number][] =>
+    b > a && span(a, b) > 3.3 && span(a, b) <= 3.5 ? [[a, b]] : []));
+  bonds.push(...short.slice(0, 3450 - bonds.length));
+  const molecule = crowdOf(positions);
+  const slow = withRecord(molecule, {
+    atoms: record(molecule).atoms,
+    bonds: [...base.bonds, ...bonds.map(([a, b]) => [base.atoms.length + a, base.atoms.length + b, "aromatic"])],
+    settings: { ...base.settings, style: "wireframe", perspective: 1, depthFade: 1 }
+  });
+  const start = performance.now();
+  const plan = planPageSvgRender(pageOf([slow]));
+  expect(performance.now() - start).toBeLessThan(15_000);
+  expect(plan.warnings).toEqual([]);
 });
 
 it("draws a 1,000-atom tube end-on and tilted", () => {

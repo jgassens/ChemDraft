@@ -145,18 +145,18 @@ paper, so a model does not vanish while it is turned or restyled. The drawing is
 | Limit | Why |
 | --- | --- |
 | more than 1,000 atoms | the 3D engine refuses more than 999, so the app makes none larger |
-| more than 1 pair of atoms per atom closer than 1.2 Å | no molecule is that crowded: its close pairs are nearly all bonds to hydrogen, under one per atom |
-| bonds longer than 4,000 Å end to end, counting each added hydrogen's distance to its parent | long and numerous bonds cost time; a 1,000-atom nanotube has 2,100 Å |
+| closer pairs of atoms than 1.2 Å numbering more than the atoms plus 10 | a molecule's close pairs are nearly all bonds to hydrogen, about one per atom at most; the 10 spare pairs are for a very small one, whose pressed hydrogens would pass that |
+| more than 7,000 bonds, a single bond counting once and any other twice | numerous bonds cost time, double, triple and dashed ones most; 999 close-packed atoms have under 6,000 nearest-neighbor bonds |
+| more than 7,000 Å of bond beyond 3.5 Å per bond, summed, a single bond counting once and any other four times; an added hydrogen's distance to its parent counts too, once if it is also a bond | long bonds cost time, long dashed ones most; only the excess is summed, so a large cluster's many ordinary bonds do not add up. A 999-atom cesium cluster, at 5.3 Å a bond, has about 6,300 Å |
 | under 2 page units across, taken as the widest side of the box around the atoms' van der Waals spheres in 3D, times the scale | it could not be seen |
 | its middle more than 100,000 page units from the drawing | it could not be seen |
 | a position beyond 1,000,000 Å, a size outside 1e-6 to 1e12 units per Å, or a middle beyond 1e12 | the drawing code would replace or drop the number |
 
 Measured on 2026-12-25 in Node (no webview) on an 8-core Intel Mac busy with other work (load average
-5 to 30 on 16 threads), over all four styles, four turns, full perspective, depth fade and labels. A
-1,000-atom nanotube and a graphite stack took under 0.25 s, and records at the bond limit under
-0.7 s. The slowest passing record found, 333 spots of three cesium atoms each packed just inside the
-crowding limit and drawn space-filling, took 0.7 to 1.4 s at a load of 5 to 10, and 2 s once at a
-load near 12.
+5 to 12 on 16 threads). The slowest passing record found, atoms 1.21 Å apart with aromatic bonds up to
+both bond limits, drawn as wireframe, took 1.3 s at a load of 5 to 7. A 1,000-atom nanotube and a graphite stack took under 0.25 s. 333 spots
+of three cesium atoms each, packed just inside the crowding limit and drawn space-filling, took 0.7 to
+1.4 s at a load of 5 to 10, and 2 s once at a load near 12.
 
 ## When a model is outdated
 

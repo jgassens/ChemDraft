@@ -24,11 +24,19 @@ export const whiteModel3dPaper: Readonly<Model3dPaper> = Object.freeze({ color: 
 // (atoms, bonds, scale and place), never on the turn, the style or the paper, so none vanishes while turned or restyled.
 /** The 3D engine refuses more than 999. */
 const MAX_DRAWN_ATOMS = 1000;
-/** Pairs of atoms closer than this, in Å: under one per atom in a molecule, nearly all of them bonds to H. */
+/** Pairs of atoms closer than this, in Å: about one per atom at most in a molecule, nearly all of them bonds to H. */
 const CROWDED_ANGSTROM = 1.2;
 const CROWDED_PAIRS_PER_ATOM = 1;
-/** All bonds end to end, in Å, with each added H's way to its parent: a 1,000-atom nanotube has 2,100. */
-const MAX_BOND_ANGSTROM = 4000;
+/** More of them, for a molecule so small that a few H pressed together pass one per atom. */
+const CROWDED_SPARE_PAIRS = 10;
+/** A bond other than a single one is drawn as two or three rails or many dashes, so it counts twice below. */
+const bondCost = (order: string) => order === "single" ? 1 : 2;
+/** Bonds, so counted: 999 close-packed atoms have under 6,000 nearest-neighbor bonds. */
+const MAX_BOND_COST = 7000;
+/** Time also grows with length. Only what passes this (Å) is summed, or a cluster's many ordinary bonds would add up. */
+const LONG_BOND_ANGSTROM = 3.5;
+/** That sum, with each bond's cost squared, as long dashes are slowest: cesium, at 5.3 Å, has about 6,300 in 999 atoms. */
+const MAX_EXCESS_ANGSTROM = 7000;
 /** In page units: a model narrower than this, or farther from its drawing, cannot be seen. */
 const SMALLEST_SEEN = 2;
 const FARTHEST_SEEN = 100_000;
@@ -73,16 +81,22 @@ function whyNotDrawn(molecule: MoleculeObject, record: StoredModel3dRecord): str
     return "It lies too far from the drawing to be seen.";
   }
   if (crowded(record.coords3d)) return "Its atoms are packed more tightly than in any molecule.";
-  if (bondAngstroms(record) > MAX_BOND_ANGSTROM) return "Its bonds are longer than in any molecule of this size.";
+  if (record.bonds.reduce((sum, [, , order]) => sum + bondCost(order), 0) > MAX_BOND_COST) return "It has too many bonds to draw quickly.";
+  if (excessAngstroms(record) > MAX_EXCESS_ANGSTROM) return "Its bonds reach too far past the length of chemical bonds, taken together.";
   if (across(record) * placement.unitsPerAngstrom < SMALLEST_SEEN) return "It is too small to be seen.";
   return undefined;
 }
 
-function bondAngstroms({ atoms, bonds, coords3d }: StoredModel3dRecord): number {
-  const between = (a: number, b: number) => Math.hypot(coords3d[a * 3]! - coords3d[b * 3]!,
-    coords3d[a * 3 + 1]! - coords3d[b * 3 + 1]!, coords3d[a * 3 + 2]! - coords3d[b * 3 + 2]!);
-  return bonds.reduce((sum, [a, b]) => sum + between(a, b), 0) + atoms.reduce((sum, { element, parent }, index) =>
-    sum + (parent !== undefined && isHydrogen(element) ? between(index, parent) : 0), 0);
+/** How much longer than `LONG_BOND_ANGSTROM` the bonds are in all, with each added H's way to its parent. */
+function excessAngstroms({ atoms, bonds, coords3d }: StoredModel3dRecord): number {
+  const excess = (a: number, b: number) => Math.max(0, Math.hypot(coords3d[a * 3]! - coords3d[b * 3]!,
+    coords3d[a * 3 + 1]! - coords3d[b * 3 + 1]!, coords3d[a * 3 + 2]! - coords3d[b * 3 + 2]!) - LONG_BOND_ANGSTROM);
+  const pair = (a: number, b: number) => `${Math.min(a, b)} ${Math.max(a, b)}`;
+  // An H's way to its parent that is also a listed bond is one stick, not two.
+  const listed = new Set(bonds.map(([a, b]) => pair(a, b)));
+  return bonds.reduce((sum, [a, b, order]) => sum + bondCost(order) ** 2 * excess(a, b), 0)
+    + atoms.reduce((sum, { element, parent }, index) => sum +
+      (parent !== undefined && isHydrogen(element) && !listed.has(pair(index, parent)) ? excess(index, parent) : 0), 0);
 }
 
 /** The widest side, in Å, of the box around the atoms' van der Waals spheres. */
@@ -100,7 +114,7 @@ function across({ atoms, coords3d }: StoredModel3dRecord): number {
 
 /** Whether more pairs of atoms are close than any molecule has, counted over a grid and only that far. */
 function crowded(coords: readonly number[]): boolean {
-  const count = coords.length / 3;
+  const most = CROWDED_PAIRS_PER_ATOM * coords.length / 3 + CROWDED_SPARE_PAIRS;
   const cells = new Map<string, number[]>();
   let pairs = 0;
   for (let at = 0; at < coords.length; at += 3) {
@@ -109,7 +123,7 @@ function crowded(coords: readonly number[]): boolean {
     for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
       for (const other of cells.get(`${i + di},${j + dj},${k + dk}`) ?? []) {
         const near = Math.hypot(x - coords[other]!, y - coords[other + 1]!, z - coords[other + 2]!) < CROWDED_ANGSTROM;
-        if (near && ++pairs > CROWDED_PAIRS_PER_ATOM * count) return true;
+        if (near && ++pairs > most) return true;
       }
     }
     const key = `${i},${j},${k}`;
