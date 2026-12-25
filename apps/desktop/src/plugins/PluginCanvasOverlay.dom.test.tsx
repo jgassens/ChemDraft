@@ -2223,6 +2223,38 @@ describe("PluginCanvasOverlay", () => {
       expect(alert()).toBeNull();
     });
 
+    it("keeps showing the pick through a collapse and expand, until its command ends", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      const pick = hold();
+      await choose(effort(), "max");
+      await act(async () => effort().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      expect(widget().dataset.expanded).toBe("false");
+      await expand();
+      expect(widget().dataset.expanded).toBe("true");
+      expect(effort().value).toBe("max");
+      await pick.finish();
+      expect(effort().value).toBe("high");
+    });
+
+    it("shows a replacing plugin's own value when the earlier pick's command is then rejected", async () => {
+      await expand();
+      await show({ select: first, secondSelect });
+      const pick = hold();
+      await choose(effort(), "max");
+      await act(async () => {
+        contentRuntime.unregisterPlugin("widget");
+        contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "1", apiVersion: "^0.1.32", entry: "test.js",
+          permissions: ["ui.canvas"], contributes: { canvasOverlays: [overlay],
+            commands: [{ id: overlay.commandId, title: "Open" }, { id: effortCommandId, title: "Effort" }] }
+        }, { commandHandlers: { [overlay.commandId]: () => undefined, [effortCommandId]: () => undefined } });
+      });
+      // The new plugin's list has the same id and offers the earlier pick.
+      await show({ select: first, secondSelect: { ...secondSelect, value: "medium" } });
+      await pick.fail();
+      expect(effort().value).toBe("medium");
+    });
+
     it("moves no focus when the pick's command ends", async () => {
       await expand();
       await show({ select: first, secondSelect });
