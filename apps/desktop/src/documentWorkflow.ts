@@ -4,7 +4,7 @@ import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
-  assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput,
+  assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput, nativeAnalysisMolfile,
   atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
@@ -26521,20 +26521,9 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
 
 /** The molfile of a drawn graph for the engine, and the atoms it holds, in its order. */
 function analysisMolfile(molecule: MoleculeObject): { structure: string; expanded: MoleculeObject } {
-  // A valid group label ("OMe", "Ph") is analyzed as the atoms it stands for, appended after the
-  // drawn atoms so every drawn atom keeps its index in the engine's input.
-  const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
-  return {
-    expanded,
-    structure: moleculeToMolfileV3000(expanded, {
-      unknownBondOrders: "refuse",
-      fromDocFrame: true,
-      abbreviations: "rgroup",
-      kekuleBondOrders: nativeBondOrderResolution(expanded.atoms, expanded.bonds).kekuleOrders,
-      spellLabel: nativeSingleHeavyElementLabelValence,
-      placeholderAtoms
-    }).contents
-  };
+  // The writing step that also decides which labels are unread (`nativeUncountedGroupLabels`), so the two cannot differ.
+  const { contents, expanded } = nativeAnalysisMolfile(molecule);
+  return { structure: contents, expanded };
 }
 
 /**

@@ -7,11 +7,11 @@ apps/desktop/src/documentWorkflow.ts findNativeMoleculeDeleteHit 1
 apps/desktop/src/documentWorkflow.ts findNearestAtomAtPoint 5
 apps/desktop/src/documentWorkflow.ts findNearestBondHit 2
 apps/desktop/src/documentWorkflow.ts moleculeToMolfileV2000 4
-apps/desktop/src/documentWorkflow.ts moleculeToMolfileV3000 2
+apps/desktop/src/documentWorkflow.ts moleculeToMolfileV3000 1
 apps/desktop/src/documentWorkflow.ts nativeAtomLabelReading 6
 apps/desktop/src/documentWorkflow.ts nativeAtomValenceForCharge 2
 apps/desktop/src/documentWorkflow.ts nativeElementFromAtomLabel 11
-apps/desktop/src/documentWorkflow.ts nativeSingleHeavyElementLabelValence 4
+apps/desktop/src/documentWorkflow.ts nativeSingleHeavyElementLabelValence 3
 apps/desktop/src/electronMarkDrop.ts nativeElementFromAtomLabel 1
 apps/desktop/src/interaction/hitTest.ts findNativeMoleculeDeleteHit 1
 apps/desktop/src/interaction/hitTest.ts findNativeMoleculeTemplateHit 1
@@ -70,8 +70,8 @@ packages/document-workflow-core/src/moleculeSmiles.ts nativeAtomOpenValenceCount
 packages/document-workflow-core/src/moleculeSmiles.ts nativeElementFromAtomLabel 2
 packages/document-workflow-core/src/moleculeSmiles.ts nativeSingleHeavyElementLabelValence 4
 packages/document-workflow-core/src/molfileInterop.ts moleculeToMolfileV2000 1
-packages/document-workflow-core/src/molfileInterop.ts moleculeToMolfileV3000 1
-packages/document-workflow-core/src/molfileInterop.ts nativeSingleHeavyElementLabelValence 1
+packages/document-workflow-core/src/molfileInterop.ts moleculeToMolfileV3000 2
+packages/document-workflow-core/src/molfileInterop.ts nativeSingleHeavyElementLabelValence 2
 packages/document-workflow-core/src/reactionScheme.ts moleculeToMolfileV2000 1
 packages/document-workflow-core/src/smiles.ts nativeAtomOpenValenceCount 1
 packages/document-workflow-core/src/smiles.ts nativeElementFromAtomLabel 2
