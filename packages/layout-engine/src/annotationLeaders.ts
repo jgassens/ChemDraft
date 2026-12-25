@@ -1,4 +1,4 @@
-import { annotationLabelBoxesOverlap, annotationRingInteriorIndex, estimateAnnotationTextWidth, obstacleIndex, segmentIntersectsBox, type AnnotationAtom, type AnnotationLabelBox } from "./atomAnnotationLabels";
+import { annotationLabelBoxesOverlap, annotationRingInteriorIndex, estimateAnnotationTextWidth, obstacleIndex, segmentIntersectsBox, type AnnotationAtom, type AnnotationLabelBox, type AnnotationRange } from "./atomAnnotationLabels";
 
 interface Point { x: number; y: number }
 interface Segment { a: Point; b: Point }
@@ -10,6 +10,19 @@ export interface AnnotationLeader {
   crossesBonds: boolean;
   /** Final slot; relocation preserves the label's atom assignment. */
   label: AnnotationLabelBox;
+}
+
+/** Smallest and largest coordinates of a list of any length. `Math.min(...list)` throws a RangeError
+ * once a list is longer than the engine's argument limit. */
+function extremes(points: readonly Point[]): { left: number; right: number; top: number; bottom: number } {
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const { x, y } of points) {
+    if (x < left) left = x;
+    if (x > right) right = x;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
+  }
+  return { left, right, top, bottom };
 }
 
 const cross = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -80,6 +93,8 @@ interface AnnotationLeaderInput {
   labels: readonly (AnnotationLabelBox & { index: number })[];
   fitScale: number;
   atomFontSize: number;
+  /** Keep labels and bends of leaders between these limits, and look for room above and below. */
+  range?: AnnotationRange;
 }
 
 /** Internal to this file's exports (not the package index): routes like
@@ -113,7 +128,8 @@ export function routeAtomAnnotationLeadersMeasured(
   };
   const atomBoxes = atoms.map(atom => {
     const width = atom.element === "C" ? 6 * scale : estimateAnnotationTextWidth(atom.element, input.atomFontSize) + 4 * scale;
-    const height = atom.element === "C" ? 6 * scale : 26 * scale;
+    // Text of a fixed size (a caller with a range) can be tall beside a small skeleton.
+    const height = atom.element === "C" ? 6 * scale : input.range ? Math.max(26 * scale, input.atomFontSize * 1.25) : 26 * scale;
     return { index: atom.index, x: atom.x - width / 2, y: atom.y - height / 2, width, height };
   });
   const padded = (label: AnnotationLabelBox): AnnotationLabelBox => ({
@@ -128,6 +144,9 @@ export function routeAtomAnnotationLeadersMeasured(
       y: Math.max(box.y - gap, Math.min(box.y + box.height + gap, atom.y))
     }] as const] : [];
   }));
+  const { range } = input;
+  const keepsToRange = (box: AnnotationLabelBox) => !range || (box.x >= range.left - 1e-9 && box.x + box.width <= range.right + 1e-9);
+  const withinRange = (x: number, width: number) => range ? Math.max(range.left, Math.min(range.right - width, x)) : x;
   const strokes = input.bondLines.map(line => ({ a: { x: line.x1, y: line.y1 }, b: { x: line.x2, y: line.y2 } }));
   const bondAxes = input.bonds.flatMap(bond => {
     const a = byIndex.get(bond.from);
@@ -192,7 +211,7 @@ export function routeAtomAnnotationLeadersMeasured(
       const own = labels.indexOf(label);
       if (labels.every((other, i) => i === own || !annotationLabelBoxesOverlap(slot, other))) return;
       const extent = [...atoms, ...strokes.flatMap(s => [s.a, s.b]), ...labels.flatMap(box => corners(box))];
-      const right = Math.max(...extent.map(p => p.x));
+      const { right, bottom: lowest } = extremes(extent);
       const step = Math.max(slot.height + gap * 4, 12 * scale);
       const candidates: AnnotationLabelBox[] = [];
       for (let ring = 1; ring <= 6; ring++) {
@@ -204,11 +223,12 @@ export function routeAtomAnnotationLeadersMeasured(
       const clearOfLabels = (box: AnnotationLabelBox) => labelBoxes.every((other, i) => i === own || !annotationLabelBoxesOverlap(box, other));
       const chosen = candidates.find(candidate => {
         const box = padded(candidate);
-        return clearOfLabels(box) && !insideRing(box) && !atomBoxes.some(other => annotationLabelBoxesOverlap(box, other)) &&
+        return keepsToRange(candidate) && clearOfLabels(box) && !insideRing(box) && !atomBoxes.some(other => annotationLabelBoxesOverlap(box, other)) &&
           !strokes.some(s => segmentIntersectsBox(s.a, s.b, box));
-      }) ?? candidates.find(candidate => clearOfLabels(padded(candidate))) ??
+      }) ?? candidates.find(candidate => keepsToRange(candidate) && clearOfLabels(padded(candidate))) ??
         // Beyond every label, atom and stroke: always clear.
-        { ...slot, x: right + gap * 4, y: atom.y - slot.height / 2 };
+        (range ? { ...slot, x: withinRange(slot.x, slot.width), y: lowest + gap * 4 }
+          : { ...slot, x: right + gap * 4, y: atom.y - slot.height / 2 });
       Object.assign(slot, { x: chosen.x, y: chosen.y });
     };
     const search = (slot: AnnotationLabelBox, avoidLeaders = true, geometryOnly = false): Point[] => {
@@ -240,7 +260,7 @@ export function routeAtomAnnotationLeadersMeasured(
         8 * (strokes.length + bondAxes.length);
       charge(boxes.length + detourCount + reserved.length + previous.length);
       // Corners lie just outside the hard obstacles. Earlier bends also supply detour vertices.
-      const detours = boxes.flatMap(box => corners(box, gap));
+      let detours = boxes.flatMap(box => corners(box, gap));
       const boxIndex = obstacleIndex(boxes, box => box);
       const reservedIndex = obstacleIndex(reserved, segmentBounds);
       const previousIndex = obstacleIndex(previous, segmentBounds);
@@ -251,6 +271,11 @@ export function routeAtomAnnotationLeadersMeasured(
       // Include bond tips in the visibility graph; label corners alone can miss an escape.
       for (const segment of [...strokes, ...bondAxes]) {
         for (const p of [segment.a, segment.b]) detours.push(...corners({ ...p, width: 0, height: 0 }, gap));
+      }
+      if (range) {
+        const reachable = (p: Point) => p.x >= range.left - gap * 3 && p.x <= range.right + gap * 3;
+        detours = detours.filter(reachable);
+        ports = ports.filter(reachable);
       }
       let unique: Point[] | undefined;
       const endpoint = (port: Point): Point => ({
@@ -379,16 +404,10 @@ export function routeAtomAnnotationLeadersMeasured(
       points = validSlot(label) ? search(label) : [];
       if (!points.length && validSlot(label)) points = search(label, false);
       if (!points.length) {
-        const molecularBounds = {
-          left: Math.min(...atoms.map(a => a.x)), right: Math.max(...atoms.map(a => a.x)),
-          top: Math.min(...atoms.map(a => a.y)), bottom: Math.max(...atoms.map(a => a.y))
-        };
+        const molecularBounds = extremes(atoms);
         const extent = [...atoms, ...strokes.flatMap(s => [s.a, s.b]), ...labels.flatMap(box => corners(box))];
-        const left = Math.min(...extent.map(p => p.x));
-        const right = Math.max(...extent.map(p => p.x));
-        const top = Math.min(...extent.map(p => p.y));
-        const bottom = Math.max(...extent.map(p => p.y));
-        const exterior = { ...label, x: right + gap * 8, y: bottom + gap * 8 };
+        const { left, right, top, bottom } = extremes(extent);
+        const exterior = { ...label, x: range ? withinRange(atom.x - label.width / 2, label.width) : right + gap * 8, y: bottom + gap * 8 };
         const escape = search(exterior, false, true);
         const step = Math.max(label.height + gap * 4, 12 * scale);
         const candidates: AnnotationLabelBox[] = [exterior];
@@ -409,6 +428,7 @@ export function routeAtomAnnotationLeadersMeasured(
         }
         const clearSlots = candidates.filter(slot => {
           charge(1 + labels.length + atomBoxes.length + strokes.length);
+          if (!keepsToRange(slot)) return false;
           const box = padded(slot);
           // An enclosed atom cannot reach an exterior slot. Still try slots inside the
           // molecule before deciding that a crossing is necessary.

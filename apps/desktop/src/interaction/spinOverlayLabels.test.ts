@@ -21,6 +21,7 @@ import {
 import { boxStrokeGap, bondEndsFastPathWorkForTesting, plannedBondStrokes } from "@chemdraft/layout-engine/testing";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { flattenNativeMolecule3d } from "../documentWorkflow";
+import { inChainGroupFiles } from "../../../../packages/cdx-compat/src/labelEnds.testkit";
 import { hydrogenBondPairsCdxml } from "../hydrogenBondPairs.fixture";
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import { type Quaternion, quatFromAxisAngle, quatMultiply, quatNormalize, quatToViewMatrix, type Vec3 } from "./rotation3d";
@@ -359,6 +360,20 @@ describe("Spin 3D overlay labels", () => {
   });
 
   it.each([
+    ["NMe3", 1, "3", "+"], ["CO2", -1, "2", "-"]
+  ] as const)("lays out charged %s with the same lowered count and raised sign as the page", (element, formalCharge, count, sign) => {
+    const state = session(relabelled({ element, formalCharge, labelLiteral: true }));
+    for (const quat of frames(6)) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+      expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+      const group = labels.find((entry) => entry.atom.index === 1)!;
+      expect(group.layout.runs.at(-1)).toMatchObject({ text: sign, script: "superscript" });
+      expect(group.layout.runs.filter((run) => run.text === count).every((run) => run.script === "subscript")).toBe(true);
+    }
+  });
+
+  it.each([
     { name: "pyrrole", smiles: "c1cc[nH]c1", label: "NH" }, { name: "piperidinium", smiles: "C1CC[NH2+]CC1", label: "NH2+" }
   ])("writes a turning $name's hydrogens on the side the page writes them, on a line of their own too", ({ smiles, label }) => {
     // Turned in the page the ring points each way, so the hydrogens take every place in turn (`hydrogenSideAnchor`);
@@ -375,6 +390,40 @@ describe("Spin 3D overlay labels", () => {
       }
       if (axis[2] === 1) expect([...places].sort()).toEqual(["above", "below", "left", "right"]);
     }
+  });
+
+  it.each([["as its file has it", 0, "172.1"], ["with a charge", 1, "172.1"], ["with a charge, its text off its atom", 1, "162"]])("turns and stacks an opened in-chain CONH as the page does, %s", (_name, formalCharge, textX) => {
+    const opened = structuredClone(openChemDraftPayload(inChainGroupFiles.CONH!.replace('p="172.1 ', `p="${textX} `)).document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!);
+    opened.atoms.find((atom) => atom.labelLiteral)!.formalCharge = formalCharge;
+    const charge = formalCharge ? "+" : "";
+    const state = session(opened);
+    const seen = new Set<string>();
+    for (const quat of fullTurn([0, 0, 1])) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+      expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+      const group = labels.find(({ labelAnchor, label }) => labelAnchor?.stacked || label.length === 4 + charge.length)!;
+      seen.add(group.labelAnchor?.stacked ? `${group.label.slice(0, 2)}/${group.label.slice(2)}` : group.label);
+    }
+    expect([...seen].sort()).toEqual(["CO/NH", "CONH", "HN/OC", "HNOC"].map((text) => `${text}${charge}`));
+  });
+
+  it("writes a turning pyrrole's typed NH and HN as its keyed NH, on the side the page writes them", () => {
+    const keyed = pasted("c1cc[nH]c1"), typedOf = (element: string): MoleculeObject => ({ ...keyed, atoms: keyed.atoms.map((atom) =>
+      atom.element === "N" ? { id: atom.id, element, x: atom.x, y: atom.y, formalCharge: 0, labelLiteral: true } : atom) });
+    const own = session(keyed), places = new Set<string>();
+    for (const text of ["NH", "HN"]) {
+      const state = session(typedOf(text));
+      for (const quat of [...fullTurn([0, 0, 1]), ...fullTurn([0.3, 1, 0.2])]) {
+        const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+        const labels = painted(spinOverlayLabelLayouts(state, projection, state.drawingStyle));
+        expect(labels).toEqual(drawn(projectedMolecule(state, projection)));
+        expect(labels).toEqual(painted(spinOverlayLabelLayouts(own, projection, own.drawingStyle)));
+        places.add(labels[0]!.labelAnchor?.hydrogens ?? "right");
+      }
+    }
+    expect([...places].sort()).toEqual(["above", "below", "left", "right"]);
   });
 
   it.each([

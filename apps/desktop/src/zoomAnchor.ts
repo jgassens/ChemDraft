@@ -219,17 +219,21 @@ export function useDocumentZoomFitReset<V extends { translateX: number; translat
  * Lay out documentZoomAnchorLayout's result: the new translate goes on the stage first (React sets
  * the same values when it renders the viewport), so the stage takes its new reach shift and the
  * scroll range grows before the scroll is set. The browser would otherwise clamp a scroll past the
- * old range and the anchor would slip.
+ * old range and the anchor would slip. Returns the scroll position it assigned, not the one the
+ * element reports back (which the browser may have snapped).
  */
 export function applyDocumentZoomAnchorLayout(
   canvas: { scrollLeft: number; scrollTop: number },
   stage: (DocumentZoomStage & { style: { setProperty(name: string, value: string): void } }) | null | undefined,
   next: { scrollLeft: number; scrollTop: number; translateX: number; translateY: number }
-): void {
+): { left: number; top: number } {
   stage?.style.setProperty("--page-translate-x", `${next.translateX}px`);
   stage?.style.setProperty("--page-translate-y", `${next.translateY}px`);
-  canvas.scrollLeft = next.scrollLeft + (stage?.offsetLeft ?? 0);
-  canvas.scrollTop = next.scrollTop + (stage?.offsetTop ?? 0);
+  const left = next.scrollLeft + (stage?.offsetLeft ?? 0);
+  const top = next.scrollTop + (stage?.offsetTop ?? 0);
+  canvas.scrollLeft = left;
+  canvas.scrollTop = top;
+  return { left, top };
 }
 
 /** No laid-out size at all (no layout engine, as in jsdom): leave the scroll unbounded, as it always was. */

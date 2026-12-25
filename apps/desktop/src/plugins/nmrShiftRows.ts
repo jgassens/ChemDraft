@@ -1,0 +1,139 @@
+import { annotationHeteroLabelElement } from "@chemdraft/layout-engine";
+import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
+
+import { formatNucleus } from "./LinkedFigureSpectrum";
+import { certainHydrogenCounts } from "./nmrHydrogens";
+import type { HostLinkedFigureStructure } from "./types";
+
+/**
+ * The compact Shifts table of the NMR Prediction window, derived from the plugin's own table: δ, the
+ * atoms, the count, the split and the confidence of each signal. It only reads the plugin's table and
+ * rewords nothing in it; the plugin's table stays whole beside it (the "More columns" switch), so no
+ * column and no value is lost. A table without the columns this expects is shown as it is.
+ */
+
+export interface CompactShiftRow {
+  /** The shift, without the plugin's ≈ mark. */
+  shift: string;
+  estimated: boolean;
+  atoms: string;
+  count: string;
+  split: string;
+  /** The word shown, in the tier's color: good, medium or rough; the plugin's own word for another one. */
+  confidence: string;
+  tier: "good" | "medium" | "rough" | "none";
+  /** The nucleus of the row, as the plugin wrote it ("¹H"), when the table has such a column. */
+  nucleus: string | undefined;
+}
+
+export interface CompactShifts {
+  rows: CompactShiftRow[];
+  /** The table spans more than one nucleus, so the nucleus is shown. */
+  showNucleus: boolean;
+}
+
+const HEADERS = { nucleus: "Nucleus", shift: "δ (ppm)", count: "Equiv.", split: "Mult. (est.)", confidence: "Confidence", atoms: "Atoms" } as const;
+
+/** What the atoms of one row of the table are called. */
+export interface RowAtomNames {
+  elementOf: (index: number) => string | undefined;
+  /** Hydrogens a ¹H report is certain of on an atom (O, N, S, P). */
+  hydrogensOf: (index: number) => number | undefined;
+}
+
+/** The names of a row's atoms, for the Atoms column: each figure numbers its own atoms. `nucleus` is written as the
+ * figure or as the table writes it ("13C" or "¹³C"); `shift` is the row's δ without its mark. */
+export type AtomNames = (nucleus: string | undefined, shift: string, atoms: readonly number[]) => RowAtomNames;
+
+interface NamedFigure {
+  spectrum: Pick<PluginLinkedFigureSpectrum, "nucleus" | "peaks">;
+  structure?: HostLinkedFigureStructure;
+}
+
+/** Whether a peak is the one a row is about: the same shift, to the row's decimals, on the same atoms. */
+function isRowsPeak(peak: PluginLinkedFigureSpectrum["peaks"][number], shift: string, atoms: readonly number[]): boolean {
+  const decimals = shift.split(".")[1]?.length ?? 0;
+  return shift.trim() !== "" && Math.abs(peak.ppm - Number(shift)) <= 0.5 * 10 ** -decimals + 1e-9 &&
+    peak.atomIndices.length === atoms.length && peak.atomIndices.every((index) => atoms.includes(index));
+}
+
+/**
+ * The names the figures of a report give their atoms. With one figure of the row's nucleus, that figure names them.
+ * With several, a row takes a name only from the figure whose peak it is about. Where it fits more than one, all of
+ * them must give the atom the same name, a figure without a drawing giving none; where it fits none, it has no name,
+ * and the table shows its number alone.
+ */
+export function atomNamesOf(figures: readonly NamedFigure[]): AtomNames {
+  const named = figures.map(({ spectrum, structure }) => ({
+    nucleus: formatNucleus(spectrum.nucleus),
+    peaks: spectrum.peaks,
+    elements: new Map(structure?.atoms.map(({ index, element }) => [index, element]) ?? []),
+    hydrogens: structure ? certainHydrogenCounts(spectrum, structure) : new Map<number, number>()
+  }));
+  return (nucleus, shift, atoms) => {
+    const ofNucleus = nucleus === undefined ? [] : named.filter((figure) => figure.nucleus === formatNucleus(nucleus));
+    const own = ofNucleus.length === 1 ? ofNucleus : ofNucleus.filter((figure) => figure.peaks.some((peak) => isRowsPeak(peak, shift, atoms)));
+    const agreed = <T,>(value: (figure: (typeof named)[number]) => T | undefined): T | undefined => {
+      const values = new Set(own.map(value));
+      return values.size === 1 ? [...values][0] : undefined;
+    };
+    return {
+      elementOf: (index) => agreed((figure) => figure.elements.get(index)),
+      hydrogensOf: (index) => agreed((figure) => figure.hydrogens.get(index))
+    };
+  };
+}
+
+const SUBSCRIPT = "₀₁₂₃₄₅₆₇₈₉";
+
+function formula(element: string, hydrogens: number): string {
+  const count = hydrogens > 1 ? [...String(hydrogens)].map((digit) => SUBSCRIPT[Number(digit)]).join("") : "";
+  return `${element}H${count}`;
+}
+
+function tierOf(cell: string): Pick<CompactShiftRow, "confidence" | "tier"> {
+  const word = cell.trim().split(/[\s·]/)[0] ?? "";
+  if (word === "high") return { confidence: "good", tier: "good" };
+  if (word === "medium") return { confidence: "medium", tier: "medium" };
+  if (word === "low" || word === "est." || word === "estimated") return { confidence: "rough", tier: "rough" };
+  return { confidence: word === "" ? "—" : word, tier: "none" };
+}
+
+/** The compact rows of the plugin's table, or undefined when its columns are not the expected ones. */
+export function compactShifts(columns: readonly string[], rows: readonly (readonly string[])[], names: AtomNames, fallbackNucleus: string | undefined): CompactShifts | undefined {
+  const at = (header: string): number => columns.indexOf(header);
+  const shift = at(HEADERS.shift), count = at(HEADERS.count), split = at(HEADERS.split), confidence = at(HEADERS.confidence), atoms = at(HEADERS.atoms);
+  const nucleus = at(HEADERS.nucleus);
+  if ([shift, count, split, confidence, atoms].some((column) => column < 0)) return undefined;
+  const compact = rows.map((row): CompactShiftRow => {
+    const raw = row[shift] ?? "";
+    const estimated = raw.startsWith("≈");
+    const cell = row[confidence] ?? "";
+    const range = /range (\S+) to (\S+) ppm/.exec(cell);
+    const own = nucleus >= 0 ? row[nucleus] : fallbackNucleus;
+    const indices = (row[atoms] ?? "").split(",").map((part) => part.trim()).filter((part) => /^\d+$/.test(part)).map(Number);
+    const written = (row[atoms] ?? "").trim();
+    const proton = own === "¹H" || own === "1H";
+    const ofRow = names(own, estimated ? raw.slice(1) : raw, indices);
+    const names_ = indices.length > 0 && indices.length === written.split(",").length
+      ? indices.map((index) => {
+        const element = ofRow.elementOf(index);
+        if (element === undefined) return String(index);
+        const hydrogens = proton && annotationHeteroLabelElement(element) ? ofRow.hydrogensOf(index) : undefined;
+        return hydrogens !== undefined ? formula(element, hydrogens) : `${element}${index}`;
+      }).join(", ")
+      : written === "" ? "—" : written;
+    const counted = row[count] ?? "";
+    return {
+      shift: estimated ? raw.slice(1) : raw,
+      estimated,
+      atoms: `${names_}${range ? ` (${range[1]} to ${range[2]})` : ""}`,
+      count: proton && /^\d+$/.test(counted) ? `${counted} H` : counted,
+      split: row[split] ?? "",
+      ...tierOf(cell),
+      nucleus: own
+    };
+  });
+  const distinct = new Set(compact.map((row) => row.nucleus));
+  return { rows: compact, showNucleus: nucleus >= 0 && distinct.size > 1 };
+}

@@ -1,4 +1,4 @@
-import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { XMLParser, XMLValidator, type X2jOptions } from "fast-xml-parser";
 
 export type OrderedXmlNode = Record<string, unknown>;
 export type OrderedXmlTree = OrderedXmlNode[];
@@ -9,11 +9,12 @@ export interface XmlElementView {
   attributes: Record<string, string>;
 }
 
-const xmlParser = new XMLParser({
+const xmlParserOptions: X2jOptions = {
   preserveOrder: true,
   ignoreAttributes: false,
   attributeNamePrefix: "",
   parseAttributeValue: false,
+  parseTagValue: false,
   trimValues: false,
   // Decode references once in text and attributes, without enabling named HTML entities.
   // The custom decoder also leaves document-defined entities unexpanded.
@@ -26,7 +27,12 @@ const xmlParser = new XMLParser({
   },
   commentPropName: "#comment",
   cdataPropName: "#cdata"
-});
+};
+const xmlParser = new XMLParser(xmlParserOptions);
+
+/** Frozen released behavior for visible-layer hashes only. Existing envelopes hashed number-like
+ * text after coercion, so raw-text parsing everywhere else must not make unchanged files conflict. */
+export const visibleHashXmlParser = new XMLParser({ ...xmlParserOptions, parseTagValue: true });
 
 export function parseCdxml(contents: string, parser = xmlParser, sourceFormat: "CDXML" | "CDX" = "CDXML"): OrderedXmlTree {
   const xml = stripByteOrderMark(contents);

@@ -6,13 +6,17 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LinkedFigureView } from "./LinkedFigureView";
-import { spectrumToPdf, standaloneSpectrumSvg } from "./spectrumExport";
+import { copySpectrumToClipboard, spectrumToPdf } from "./spectrumExport";
 import {
   MAX_SPECTRUM_SVG_BYTES,
   MAX_SPECTRUM_SVG_DEPTH,
   MAX_SPECTRUM_SVG_NODES,
   sanitizeSpectrumSvg
 } from "./spectrumSvgSanitizer";
+
+vi.mock("./spectrumExport", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./spectrumExport")>(), copySpectrumToClipboard: vi.fn(async () => "none")
+}));
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg">${body}</svg>`;
@@ -37,14 +41,18 @@ describe("spectrum SVG sanitizer", () => {
     const root = createRoot(container);
     try {
       act(() => root.render(createElement(LinkedFigureView, { spectrum })));
-      const figure = container.querySelector<SVGSVGElement>(".lf-spectrum")!;
-      const primary = standaloneSpectrumSvg(figure, "increment", "HOSE");
+      // The copied figure is a drawing of its own, not the one on the screen.
+      const copied = (): string => {
+        act(() => [...container.querySelectorAll("button")].find((button) => button.textContent === "Copy")!.click());
+        return vi.mocked(copySpectrumToClipboard).mock.calls.at(-1)![0];
+      };
+      const primary = copied();
       expect(new DOMParser().parseFromString(primary, "image/svg+xml").querySelector("parsererror")?.textContent).toBeUndefined();
       expect(sanitizeSpectrumSvg(primary)).toBe(primary);
       const comparison = [...container.querySelectorAll("select")].find((select) => [...select.options].some((option) => option.value === "both"))!;
       act(() => { comparison.value = "both"; comparison.dispatchEvent(new Event("change", { bubbles: true })); });
       act(() => container.querySelector("[data-peak-id]")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
-      const both = standaloneSpectrumSvg(figure, "increment", "HOSE");
+      const both = copied();
       expect(both).toContain("is-alternative");
       expect(both).toContain('class="lf-curve is-active"');
       expect(both).toContain("lf-label-leader");
@@ -176,7 +184,8 @@ describe("shared SVG-to-PDF boundary", () => {
     const root = createRoot(container);
     try {
       act(() => root.render(createElement(LinkedFigureView, { spectrum })));
-      const markup = standaloneSpectrumSvg(container.querySelector<SVGSVGElement>(".lf-spectrum")!);
+      act(() => [...container.querySelectorAll("button")].find((button) => button.textContent === "Copy")!.click());
+      const markup = vi.mocked(copySpectrumToClipboard).mock.calls.at(-1)![0];
       const pdf = new TextDecoder("latin1").decode(await spectrumToPdf(markup));
       expect(pdf.startsWith("%PDF-")).toBe(true);
       expect(pdf).not.toContain("/URI");

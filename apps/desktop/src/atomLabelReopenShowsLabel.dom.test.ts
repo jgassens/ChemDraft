@@ -8,7 +8,7 @@ import { act } from "react";
 import { describe, expect, it } from "vitest";
 import { nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelEditorWidth } from "./atomLabelEditorWidth";
-import { applyNativeAtomElementTarget, createPhase4Document, insertNativeSingleBondMolecule, selectDocumentObjects } from "./documentWorkflow";
+import { applyNativeAtomElementTarget, createPhase4Document, insertNativeSingleBondMolecule, insertNativeTemplateMolecule, selectDocumentObjects } from "./documentWorkflow";
 import { mountSessionHost, SESSION_PLATFORMS, type SessionHost } from "./testSupport/sessionDrivers";
 
 const MOUSE = 1;
@@ -164,6 +164,30 @@ describe.each(SESSION_PLATFORMS)("the label editor reopens showing the current l
       await host.key("Enter");
       expect(atom(host, target.atomId)).toMatchObject({ element: "N", labelLiteral: true });
       await host.historyStacks({ past: 1, future: 0 });
+    } finally { await host.dispose(); }
+  });
+
+  it("a typed HN in a ring, drawn NH, reopens showing HN; closed with nothing typed it is as it was, and Undo removes it", async () => {
+    const ring = insertNativeTemplateMolecule(createPhase4Document("Ring HN"), { x: 300, y: 300 }, "cyclopentane");
+    const host = await mountSessionHost({ document: selectDocumentObjects(ring, ring.pages[0].id, []), platform, tool: "tool.select" });
+    try {
+      const start = host.document().pages, atomId = molecule(host).atoms[0]!.id;
+      await openEditor(host, atomId);
+      await typeLabel(host, "HN");
+      await host.key("Enter");
+      expect(atom(host, atomId)).toMatchObject({ element: "HN", labelLiteral: true });
+      expect(molecule(host).chemistry?.formula).toBe("C4H9N");
+      expect(host.container.querySelector("[data-atom-label]")?.getAttribute("data-atom-label")).toBe("NH");
+      const labelled = host.document().pages;
+      for (const close of ["Enter", "Escape"]) {
+        expectShowsSelected(host, await openEditor(host, atomId), "HN");
+        await host.key(close);
+        expect(editor(host)).toBeNull();
+        expect(host.document().pages).toEqual(labelled);
+        await host.historyStacks({ past: 1, future: 0 });
+      }
+      await host.commandKey("z");
+      expect(host.document().pages).toEqual(start);
     } finally { await host.dispose(); }
   });
 

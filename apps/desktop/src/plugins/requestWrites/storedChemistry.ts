@@ -18,7 +18,7 @@ const attachmentIdentity = <T extends { attachmentPoints: Anchor[] }>({ attachme
   ({ ...group, attachmentPoints: attachmentPoints.map(({ point, ...anchor }) => anchor) });
 export const withoutGeometry = ({ x, y, width, height, style, rotation, transform, atoms, bonds, superatoms, rGroups,
   ...record }: MoleculeObject) => ({
-  ...record, atoms: atoms.map(({ x, y, labelOffset, labelVisible, warningSuppressed, ...atom }) => atom),
+  ...record, atoms: atoms.map(({ x, y, labelOffset, labelEnds, labelVisible, warningSuppressed, ...atom }) => atom),
   // Bold, one dashed line of a double bond and a dashed single bond are line styles without chemical
   // meaning, and a hydrogen bond is no chemical bond.
   bonds: chemicalBonds(bonds).map(({ display, ...bond }) => ({ ...bond, bondStyle: display?.bondStyle === "bold" ||
