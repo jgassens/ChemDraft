@@ -122,16 +122,9 @@ describe("making the objects of a copy", () => {
     expect(JSON.stringify(hovered)).toBe(JSON.stringify(plain));
   });
 
-  it("measures: objects, size and time for 2-butanol and for 100 signals", () => {
-    const rows = [["2-butanol", butanolSpectrum()], ["100 signals", manySignalsSpectrum(100)]] as const;
-    for (const [name, spectrum] of rows) {
-      const started = performance.now();
-      const copy = copyOf(spectrum);
-      const total = performance.now() - started;
-      const bytes = new TextEncoder().encode(copy.selectionText!).length;
-      const built = copy.selection!.objects;
-      const points = built.flatMap((object) => object.type === "graphic" ? [object.data.pathNodes?.length ?? 0] : []);
-      console.info(`PROBE ${name}: ${built.length} objects, ${(bytes / 1024).toFixed(1)} KB, copy ${total.toFixed(1)} ms, polyline points ${points.join(",")}`);
+  it("stays under 2 MB for 2-butanol and for 100 signals", () => {
+    for (const spectrum of [butanolSpectrum(), manySignalsSpectrum(100)]) {
+      const bytes = new TextEncoder().encode(copyOf(spectrum).selectionText!).length;
       expect(bytes).toBeLessThan(2 * 1024 * 1024);
     }
   });

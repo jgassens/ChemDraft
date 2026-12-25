@@ -23485,7 +23485,10 @@ export function MainWindow({
         return;
       }
 
-      const selectedGraphicIds = selectedGraphicObjectIds(currentDocument);
+      // The art parts the style controls act on: the selected graphics and the graphics inside a
+      // selected group. A click always lands on a part (a group draws nothing of its own), so a
+      // clicked graphic inside the selected group is one of several selected parts.
+      const selectedGraphicIds = graphicObjectIdsUnderSelection(currentDocument);
       if (selectedGraphicIds.length === 0) {
         replacePresentDocument((current) => selectDocumentObject(current, objectId));
         clearTransientInteractionChrome();

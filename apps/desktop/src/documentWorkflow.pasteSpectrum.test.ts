@@ -76,16 +76,11 @@ describe("a clipboard that holds a spectrum copy and its picture", () => {
   });
 });
 
-describe("the cost of a spectrum paste", () => {
-  it("is measured for 100 signals: reading the copy and putting it on the page", () => {
-    const { copy } = { copy: copyOf(manySignalsSpectrum(100)) };
-    const page = pageOf(1200);
-    const started = performance.now();
+describe("a spectrum of 100 signals", () => {
+  it("is read from the copy and put on the page object for object", () => {
+    const copy = copyOf(manySignalsSpectrum(100));
     const payload = parseSelectionClipboardPayload(copy.selectionText!)!;
-    const read = performance.now();
-    const next = pasteSelectionClipboardPayload(page, payload, { x: 600, y: 450 });
-    const done = performance.now();
-    console.info(`PROBE paste, 100 signals: ${payload.objects.length} objects, read ${(read - started).toFixed(1)} ms, paste ${(done - read).toFixed(1)} ms`);
+    const next = pasteSelectionClipboardPayload(pageOf(1200), payload, { x: 600, y: 450 });
     expect(objectsOf(next)).toHaveLength(payload.objects.length);
   });
 });

@@ -3,7 +3,8 @@ import type { PluginLinkedFigurePeak } from "@chemdraft/plugin-api";
 
 import { drawNmrSpectrumForCopy, type SpectrumDrawingProps } from "./LinkedFigureSpectrum";
 import type { NmrSpectrumBodyProps } from "./NmrSpectrumBody";
-import { buildNmrSpectrumSelection, type NmrSpectrumSelection } from "./nmrSpectrumObjects";
+import { buildNmrSpectrumSelection } from "./nmrSpectrumObjects";
+import type { NmrSpectrumSelection } from "./nmrSpectrumSelection";
 import { spectrumNoteLayout, standaloneSpectrumSvg, type SpectrumNoteLayout } from "./spectrumExport";
 import { MAX_SPECTRUM_SELECTION_CHARACTERS } from "./spectrumSelectionCheck";
 
