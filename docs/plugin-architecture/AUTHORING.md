@@ -189,6 +189,8 @@ list-layout actions (see [Overlay header actions, cards and live prompt](#overla
 files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132)),
 and browser sign-in (see [Signing in](#signing-in-0132)). It also adds `changed` to `assistant.endRequest`'s answer
 (see the assistant request lifecycle above) and `storage.loadState()` (see [Plugin storage](#plugin-storage)).
+It adds a second list in the overlay's text box, `prompt.secondSelect` in `overlays.setContent` (see the live prompt
+below), and the `xhigh` and `max` effort levels in `tools.run`.
 Plugins using any of them should declare `^0.1.32`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
@@ -220,6 +222,8 @@ it declares.
 | 0.1.32 | Files in an overlay request: `attachments` on the overlay contribution, on prompt input and in `setContent`'s `prompt`; `attachmentIds` in `tools.run`; `files` on user transcript entries | `assistant.run` and `native.execute`, which `tools.run` needs already |
 | 0.1.32 | Browser sign-in: `tools.signIn` takes `terminal` and `account` and returns `method: "browser"` with a `signInId`; `tools.signInPoll` and `tools.signInCancel` (see [Signing in](#signing-in-0132)). A plugin declaring an older API gets the older result for the same sign-in | `assistant.run` and `native.execute`, as `tools.signIn` |
 | 0.1.32 | `changed` in `assistant.endRequest`'s answer; `storage.loadState()` | As `assistant` and `storage` need already |
+| 0.1.32 | `secondSelect` in `overlays.setContent`'s `prompt`, a second list with its own command | `ui.canvas`, as before |
+| 0.1.32 | `effort: "xhigh"` and `"max"` in `tools.run`, beside `"low"`, `"medium"` and `"high"` | `assistant.run` and `native.execute`, as `tools.run` |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -1466,6 +1470,26 @@ id `header`.
 `null` to remove it), `hint` and `placeholder`. Like `disabled`, they last until the next `setContent`; an
 omitted field uses the declaration. The host accepts only values the live `select` offers.
 
+**Second list.** `prompt.secondSelect` draws a second list right after the first, in the same text box row, for a
+choice that goes with it, such as how hard the chosen AI thinks. It has the shape of `select`, but its `commandId`
+is required and must be your plugin's own. Its `label` is its accessible name. Only `setContent` has it (not the
+manifest, not panels), and every call decides it anew: omitted or `null` means no second list, so send it with each
+update that should keep it. It is drawn with or without a first list. Choosing an option runs its command at once
+with `{ source: "overlay", overlayId, sectionId, control: "select", controlId, selected }`, where `sectionId` is the
+prompt's id and `controlId` the list's, and the list shows the choice until your content's `value` says otherwise,
+so answer with the new `value`. Send's input does not carry it: keep the choice yourself. Its `id` shares the
+namespace below and may never be `header`.
+
+```ts
+await context.overlays?.setContent({
+  overlayId: "overlay.prompt.main",
+  sections: [],
+  prompt: { secondSelect: { id: "effort", label: "Effort", value: "high", commandId: "plugin.prompt.chooseEffort",
+    options: [{ value: "medium", label: "Medium effort" }, { value: "high", label: "High effort" },
+      { value: "max", label: "Max effort" }] } }
+});
+```
+
 **Cards.** `{ kind: "card", id, title, body?, tone?, status?, toggle?, buttons? }` draws a bordered card.
 `tone` is `"default"` or `"error"`; an error card is announced as an alert, so do not repeat its text in
 the transcript or status. `status` is `{ text, tone: "ok" | "warning" | "neutral" }`. `toggle` is
@@ -1476,7 +1500,7 @@ content says, so answer with new content. `buttons` holds at most three buttons 
 **List actions.** An overlay `actions` section accepts `layout: "row" | "list"` (default `"row"`). `"list"`
 draws full-width, left-aligned buttons, for starting suggestions. Panel `actions` do not accept it.
 
-Section, toggle, button, header action, prompt and select ids share one namespace. The limits of 20
+Section, toggle, button, header action, prompt and both lists' ids share one namespace. The limits of 20
 sections and 64 KiB still apply.
 
 ```ts

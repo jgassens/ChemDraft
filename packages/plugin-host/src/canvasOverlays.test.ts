@@ -323,6 +323,44 @@ describe("PluginHost canvas overlays (API 0.1.32)", () => {
     expect(setContent).toHaveBeenCalledWith(manifest.id, overlayId, [], prompt);
   });
 
+  describe("the second list", () => {
+    const secondSelect = { id: "effort", label: "Effort", value: "high", commandId: settingsId,
+      options: [{ value: "high", label: "High" }, { value: "max", label: "Max" }] };
+
+    it("forwards it to the host's overlay sink, with or without a first list", async () => {
+      const { api, setContent } = setUp();
+      await api.setContent({ overlayId, sections: [], prompt: { secondSelect } });
+      expect(setContent).toHaveBeenLastCalledWith(manifest.id, overlayId, [], { secondSelect });
+      await api.setContent({ overlayId, sections: [], prompt: { select: null, secondSelect } });
+      expect(setContent).toHaveBeenLastCalledWith(manifest.id, overlayId, [], { select: null, secondSelect });
+    });
+
+    it.each([
+      ["a foreign command", { commandId: "plugin.other.run" }, /own commands/],
+      ["no command", { commandId: undefined }, /commandId/],
+      ["the declared select id", { id: "ai" }, /Duplicate overlay control id "ai"/],
+      ["the prompt id", { id: "composer" }, /Duplicate overlay control id "composer"/],
+      ["a header action id", { id: "setup" }, /Duplicate overlay control id "setup"/],
+      ["the header id", { id: "header" }, /cannot use the id/]
+    ])("refuses one with %s", async (_name, change, message) => {
+      const { api, setContent } = setUp();
+      await expect(api.setContent({ overlayId, sections: [], prompt: { secondSelect: { ...secondSelect, ...change } } } as never))
+        .rejects.toThrow(message);
+      expect(setContent).not.toHaveBeenCalled();
+    });
+
+    it("refuses the prompt id and the header id without header actions, and content reusing its id", async () => {
+      const { api, setContent } = setUp([]);
+      for (const id of ["composer", "header"]) {
+        await expect(api.setContent({ overlayId, sections: [], prompt: { secondSelect: { ...secondSelect, id } } }))
+          .rejects.toThrow();
+      }
+      await expect(api.setContent({ overlayId, sections: [{ kind: "card", id: "effort", title: "Card" }],
+        prompt: { secondSelect } } as never)).rejects.toThrow(/Duplicate/);
+      expect(setContent).not.toHaveBeenCalled();
+    });
+  });
+
   it("refuses a header action that shares the overlay's Send command at registration", () => {
     const host = new PluginHost();
     expect(() => host.registerPlugin(declared([{ id: "x", label: "X", icon: "new", commandId }]))).toThrow(/needs a command of its own/);

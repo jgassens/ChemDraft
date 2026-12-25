@@ -12,7 +12,7 @@ import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import type { OverlayAttachments } from "../assistantFiles/overlayAttachments";
 import { AttachmentDropLayer, AttachmentNotesView, attachmentNotes, TranscriptFiles, useOverlayAttachments,
   type AttachmentNotes, type PickAttachments } from "./PluginCanvasOverlayAttachments";
-import { canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
+import { canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore, type CanvasOverlayPrompt } from "./pluginCanvasOverlayControls";
 
 type Position = { x: number; y: number };
 type Size = { width: number; height: number };
@@ -216,7 +216,7 @@ function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasO
 
 function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
   onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, startRef, fitKey, conversationEmptiedKey }: {
-  section: Extract<PluginPanelSection, { kind: "prompt" }>;
+  section: CanvasOverlayPrompt;
   onAction: PluginPanelActionHandler;
   requestPending: boolean;
   onStop?: () => void;
@@ -265,7 +265,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
       if (conversation.scrollTop !== next) conversation.scrollTop = next;
     }
   }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef, startRef]);
-  const select = section.select;
+  const { select, secondSelect } = section;
   const errorId = `plugin-prompt-${section.id}-error`;
   const blockedId = `plugin-prompt-${section.id}-blocked`;
   // A sentence already standing in the notes is not said twice.
@@ -291,6 +291,11 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
             value={composer.selectValue} disabled={composer.busy}
             onChange={event => composer.changeSelect(event.target.value)}>
             {select.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select> : null}
+          {secondSelect ? <select className="plugin-canvas-overlay-select" aria-label={secondSelect.label} title={secondSelect.label}
+            value={composer.secondSelectValue} disabled={composer.busy}
+            onChange={event => composer.changeSecondSelect(event.target.value)}>
+            {secondSelect.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select> : null}
         </div>
         {/* Distinct keys: Stop and Send are different controls, never one element relabelled. */}

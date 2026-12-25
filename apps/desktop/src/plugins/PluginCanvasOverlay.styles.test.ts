@@ -99,6 +99,16 @@ it("uses theme tokens, keeps text at 12 px or more and targets at 28 px or more,
   expect(css).toContain("@media print { .plugin-canvas-overlay-layer, .plugin-canvas-overlay { display: none !important; } }");
 });
 
+it("lets the lists in the text box's row shrink with an ellipsis, never Send", () => {
+  // The + button and Send keep their size; every list between them gives way.
+  expect(rule(".plugin-canvas-overlay-composer-start")).toContain("min-width: 0");
+  expect(rule(".plugin-canvas-overlay-select")).toMatch(/min-width: 0; max-width: 100%;/);
+  expect(rule(".plugin-canvas-overlay-select")).toContain("text-overflow: ellipsis");
+  expect(rule(".plugin-canvas-overlay-select")).not.toContain("flex-shrink");
+  expect(rule(".plugin-canvas-overlay-composer-row > .plugin-report-action")).toContain("flex-shrink: 0");
+  expect(rule(".plugin-canvas-overlay-add-files")).toContain("flex-shrink: 0");
+});
+
 it("keeps the panel composer's counter small, muted and right-aligned, apart from the window's own", () => {
   expect(rule(".plugin-report-composer-counter")).toContain(
     "margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: var(--plugin-report-text-size); text-align: right;");

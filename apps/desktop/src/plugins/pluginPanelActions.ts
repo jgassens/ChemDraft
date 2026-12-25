@@ -4,6 +4,7 @@ import {
   type PluginPanelReport
 } from "@chemdraft/plugin-api";
 
+import type { CanvasOverlayPrompt } from "./pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest } from "./pluginPanelActionTypes";
 import {
   ANALYSIS_WINDOW_OWNER_ID,
@@ -90,19 +91,22 @@ export function resolvePluginPanelAction(
         ...(request.selected === undefined ? {} : { selected: request.selected })
       };
     } else if (request.control === "select") {
-      if (!section.select) return refused("This section has no select control.");
+      // An overlay prompt can carry a second list; a request names it by id and never gets it by default.
+      const second = (section as CanvasOverlayPrompt).secondSelect;
+      const select = second && request.controlId === second.id ? second : section.select;
+      if (!select) return refused("This section has no select control.");
       if (section.disabled) return refused("This prompt is disabled.");
-      if (request.controlId !== undefined && request.controlId !== section.select.id) return refused("Unknown select control.");
-      if (typeof request.selected !== "string" || !section.select.options.some((option) => option.value === request.selected)) {
+      if (request.controlId !== undefined && request.controlId !== select.id) return refused("Unknown select control.");
+      if (typeof request.selected !== "string" || !select.options.some((option) => option.value === request.selected)) {
         return refused("The selected value is not an available option.");
       }
-      commandId = section.select.commandId ?? section.commandId;
+      commandId = select.commandId ?? section.commandId;
       rawInput = {
         source: "panel",
         panelId: request.panelId,
         sectionId: section.id,
         control: "select",
-        controlId: section.select.id,
+        controlId: select.id,
         selected: request.selected
       };
     } else {

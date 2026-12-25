@@ -27,7 +27,9 @@ const schemas = {
   // Before "sign-in", whose prefix it shares.
   "sign-in-state": PluginExternalToolSignInStateSchema,
   "sign-in": PluginExternalToolSignInResultSchema,
-  "consent-list": PluginExternalToolConsentListSchema
+  "consent-list": PluginExternalToolConsentListSchema,
+  // Sent by TypeScript and read by Rust: the levels a run request may name.
+  "effort-levels": PluginExternalToolRunRequestSchema.shape.effort.unwrap().array()
 };
 
 describe("external tools serde/Zod wire parity", () => {
@@ -64,6 +66,17 @@ describe("external tools serde/Zod wire parity", () => {
     }
     expect(PluginExternalToolSignInPollRequestSchema.safeParse({ tool: "codex", signInId: "../x" }).success).toBe(false);
     expect(PluginExternalToolSignInStateSchema.safeParse({ state: "running" }).success).toBe(false);
+  });
+
+  it("accepts exactly the effort levels Rust reads, and refuses any other", () => {
+    const rust = JSON.parse(readFileSync(join(fixtureDir, "effort-levels.json"), "utf8")) as string[];
+    expect(rust).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(PluginExternalToolRunRequestSchema.shape.effort.unwrap().options).toEqual(rust);
+    const request = { tool: "claude", conversationId: "conversation_1", prompt: "draw water", systemPrompt: "help" };
+    for (const effort of rust) expect(PluginExternalToolRunRequestSchema.parse({ ...request, effort })).toEqual({ ...request, effort });
+    for (const effort of ["none", "minimal", "XHigh", "x-high", "ultra", "", null]) {
+      expect(PluginExternalToolRunRequestSchema.safeParse({ ...request, effort }).success, String(effort)).toBe(false);
+    }
   });
 
   it("allows a run with no MCP session in PR A", () => {

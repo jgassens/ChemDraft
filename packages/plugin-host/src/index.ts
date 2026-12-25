@@ -2492,8 +2492,9 @@ export class PluginHost {
             const parsed = PluginOverlayContentRequestSchema.parse(snapshot.data);
             const overlay = requireOwnOverlay(parsed.overlayId);
             // Content control ids must also be distinct from the permanent composer, the live
-            // select and the header actions.
+            // selects and the header actions.
             const select = parsed.prompt?.select === undefined ? overlay.prompt.select : parsed.prompt.select ?? undefined;
+            const secondSelect = parsed.prompt?.secondSelect ?? undefined;
             const ids = new Set<string>();
             const addId = (id: string) => {
               if (ids.has(id)) throw new PluginHostError(`Duplicate overlay control id "${id}".`);
@@ -2501,6 +2502,7 @@ export class PluginHost {
             };
             addId(overlay.prompt.id);
             if (select) addId(select.id);
+            if (secondSelect) addId(secondSelect.id);
             if (overlay.headerActions?.length) {
               addId(PluginCanvasOverlayHeaderSectionId);
               overlay.headerActions.forEach(action => addId(action.id));
@@ -2519,6 +2521,7 @@ export class PluginHost {
                     disabled: false, tone: "default" as const }] : []),
                   ...(section.buttons ?? [])] }]
                 : [section])] });
+            if (secondSelect) requireOwnCommand(secondSelect.commandId);
             for (const action of overlay.headerActions ?? []) requireOwnCommand(action.commandId);
             if (!this.overlays?.setContent) throw new PluginHostError("This host provides no canvas content.");
             await this.overlays.setContent(pluginId, parsed.overlayId, parsed.sections, parsed.prompt);

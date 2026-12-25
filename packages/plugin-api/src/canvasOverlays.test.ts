@@ -186,6 +186,53 @@ describe("canvas overlay schemas (API 0.1.32)", () => {
     }
   });
 
+  describe("the second list", () => {
+    const options = [{ value: "high", label: "High" }, { value: "xhigh", label: "Extra high effort" }];
+    const first = { id: "ai", label: "AI", value: "a", options: [{ value: "a", label: "A" }] };
+    const secondSelect = { id: "effort", label: "Effort", value: "high", options, commandId: otherId };
+    const parse = (prompt: object, sections: unknown[] = []) =>
+      PluginOverlayContentRequestSchema.safeParse({ overlayId: overlay.id, sections, prompt });
+
+    it("accepts it with or without a first list, and null to have none", () => {
+      for (const live of [{ secondSelect }, { select: first, secondSelect }, { select: null, secondSelect },
+        { secondSelect: null }, { select: first, secondSelect: null }]) {
+        expect(parse(live).data?.prompt).toEqual(live);
+      }
+    });
+
+    it("requires its command", () => {
+      const { commandId: _commandId, ...missing } = secondSelect;
+      expect(parse({ secondSelect: missing }).error?.issues).toEqual([expect.objectContaining({
+        path: ["prompt", "secondSelect", "commandId"] })]);
+      // The first list's command stays optional.
+      expect(parse({ select: first }).success).toBe(true);
+    });
+
+    it("checks its options as for the first list", () => {
+      for (const change of [{ options: [] }, { options: Array(21).fill(options[0]) }, { options: [{ value: "a", label: "" }] },
+        { options: [{ value: "x".repeat(101), label: "A" }] }, { value: "x".repeat(101) }, { label: "" }, { id: "-bad" },
+        { commandId: "not a command" }, { extra: 1 }]) {
+        expect(parse({ secondSelect: { ...secondSelect, ...change } }).success, JSON.stringify(change).slice(0, 80)).toBe(false);
+      }
+    });
+
+    it("shares the one namespace of control ids and never takes the header id", () => {
+      expect(parse({ select: first, secondSelect: { ...secondSelect, id: "ai" } }).success).toBe(false);
+      expect(parse({ secondSelect }, [{ kind: "card", id: "effort", title: "T" }]).success).toBe(false);
+      expect(parse({ secondSelect }, [{ kind: "actions", id: "a", buttons: [{ id: "effort", label: "x", commandId }] }]).success)
+        .toBe(false);
+      expect(parse({ secondSelect: { ...secondSelect, id: "header" } }).error?.issues).toEqual([expect.objectContaining({
+        path: ["prompt", "secondSelect", "id"], message: 'The second select cannot use the id "header".' })]);
+    });
+
+    it("cannot be declared by a manifest or a panel", () => {
+      expect(PluginManifestSchema.safeParse({ ...withCommands, contributes: { ...withCommands.contributes,
+        canvasOverlays: [{ ...overlay, prompt: { ...prompt, secondSelect } }] } }).success).toBe(false);
+      expect(PluginPanelSectionSchema.safeParse({ ...prompt, secondSelect }).success).toBe(false);
+      expect(PluginPanelSectionSchema.safeParse(prompt).success).toBe(true);
+    });
+  });
+
   it("accepts cards with a toggle, status, tone and up to three buttons", () => {
     const card = { kind: "card", id: "claude", title: "Claude Code", body: "Made by Anthropic.", tone: "default",
       status: { text: "Ready", tone: "ok" },

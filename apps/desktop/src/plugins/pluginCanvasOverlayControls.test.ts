@@ -49,3 +49,40 @@ describe("canvasOverlayActionReport", () => {
       .toEqual({ ok: false, reason: "Unknown panel section \"header\"." });
   });
 });
+
+describe("the overlay prompt's two lists", () => {
+  const list = (id: string, commandId: string, value: string) => ({ id, label: id, value, commandId,
+    options: [{ value, label: value }, { value: `${value}-2`, label: "Other" }] });
+  const live = (extra: object): CanvasOverlayContentSection[] => [{ ...overlay.prompt, ...extra }];
+  const both = live({ select: list("ai", "plugin.assist.choose", "a"),
+    secondSelect: list("effort", "plugin.assist.signIn", "high") });
+  const choose = (sections: CanvasOverlayContentSection[], controlId: string | undefined, selected: string) =>
+    resolvePluginPanelAction(canvasOverlayActionReport(overlay, sections),
+      { sectionId: "message", control: "select", controlId, selected, panelId: "panel.overlay.input" }, owned);
+  const input = (controlId: string, selected: string) => ({ source: "panel", panelId: "panel.overlay.input",
+    sectionId: "message", control: "select", controlId, selected });
+
+  it("resolves each list to its own command with the same input", () => {
+    expect(choose(both, "ai", "a-2")).toEqual({ ok: true, commandId: "plugin.assist.choose", input: input("ai", "a-2") });
+    expect(choose(both, "effort", "high-2"))
+      .toEqual({ ok: true, commandId: "plugin.assist.signIn", input: input("effort", "high-2") });
+    // A request without a control id means the first list, as before.
+    expect(choose(both, undefined, "a-2")).toMatchObject({ ok: true, commandId: "plugin.assist.choose" });
+  });
+
+  it("works without a first list", () => {
+    const only = live({ secondSelect: list("effort", "plugin.assist.signIn", "high") });
+    expect(choose(only, "effort", "high")).toMatchObject({ ok: true, commandId: "plugin.assist.signIn" });
+    expect(choose(only, undefined, "high")).toEqual({ ok: false, reason: "This section has no select control." });
+  });
+
+  it("refuses values, lists and commands the live content does not offer", () => {
+    expect(choose(both, "effort", "a")).toMatchObject({ ok: false });
+    expect(choose(both, "ai", "high")).toMatchObject({ ok: false });
+    expect(choose(live({}), "effort", "high")).toMatchObject({ ok: false });
+    expect(choose(live({ disabled: true, secondSelect: list("effort", "plugin.assist.signIn", "high") }), "effort", "high"))
+      .toEqual({ ok: false, reason: "This prompt is disabled." });
+    expect(choose(live({ secondSelect: list("effort", "plugin.other.run", "high") }), "effort", "high"))
+      .toEqual({ ok: false, reason: "This command is not owned by the panel's plugin." });
+  });
+});

@@ -981,6 +981,13 @@ On both platforms, stress the assistant's one-box controls:
   it. Edit > Undo with the focus on the page during a request behaves as before. Stop a request, or let a
   refusal put the draft back: Undo acts on that text, not the drawing. Compose with a Japanese IME in
   the box: Undo keys pressed while composing do not reach the drawing.
+- The two lists in the text box's row (with an Assistant that offers an effort list beside the AI list;
+  macOS, Windows and Linux): shrink the window to 320 px wide, choose Claude Code and "Extra high effort",
+  in light and dark appearance and again with larger text. +, both lists and Send (and Stop, while a
+  request runs) stay inside the box without overlapping; long names end in an ellipsis and the open lists
+  show them in full. Tab goes +, AI, effort, Send. Choosing an effort takes effect at once, is still shown
+  after reopening the window, cannot be changed while a request runs, and the next request uses it for
+  Claude Code and for Codex, up to "max". The empty text box still hands Cmd+Z (Ctrl+Z) to the drawing.
 - The collapsed icon is half opaque until hovered or focused. Drag it, relaunch, and check that
   its position remains remembered and its hover/focus feedback still works.
 

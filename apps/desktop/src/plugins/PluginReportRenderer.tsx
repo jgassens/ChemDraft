@@ -3,6 +3,7 @@ import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-ap
 import { LinkedFigureView } from "./LinkedFigureView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { writeClipboardText } from "../clipboard";
+import type { CanvasOverlayPrompt } from "./pluginCanvasOverlayControls";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
@@ -220,6 +221,15 @@ export type PromptComposerOptions = {
   conversationEmptiedKey?: unknown;
 };
 
+/** One list's choice: the plugin's value, or the user's newer one while an overlay keeps it. */
+function useSelectChoice(select: PromptSection["select"], keepChoice: boolean) {
+  const [selected, setSelected] = useState(select?.value);
+  useEffect(() => setSelected(select?.value), [select?.value]);
+  // A live select can drop the option chosen earlier; never show or send a value it does not offer.
+  const chosen = select?.options.some(option => option.value === selected) ? selected : select?.value;
+  return { select, chosen, shown: keepChoice ? chosen : select?.value, setSelected };
+}
+
 /** Draft, submission and select state shared by the panel prompt and the overlay composer. */
 export function usePromptComposer(section: PromptSection, { onAction, includeSelected = false, busyMessage, disabledMessage,
   messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason,
@@ -252,8 +262,10 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
     setDraft(current => current.length === 0 ? draftRestore.text : current);
     onDraftRestored?.(draft.length === 0);
   }, [draftRestore, pending, onConsumeDraftRestore]);
-  const [selected, setSelected] = useState(section.select?.value);
-  useEffect(() => setSelected(section.select?.value), [section.select?.value]);
+  const first = useSelectChoice(section.select, includeSelected);
+  // Only an overlay's prompt can have one; its choice never travels with Send.
+  const second = useSelectChoice((section as CanvasOverlayPrompt).secondSelect, includeSelected);
+  const chosen = first.chosen;
   const busy = section.disabled || pending || requestPending;
   const overLimit = draft.length > section.maxLength;
   const lengthMessage = overLimit
@@ -302,10 +314,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
     userEdits.current += 1;
     onDraftChange?.(); setDraft(value); setEdited(true); setMessage(undefined);
   };
-  const select = section.select;
-  // A live select can drop the option chosen earlier; never show or send a value it does not offer.
-  const chosen = select?.options.some(option => option.value === selected) ? selected : select?.value;
-  const changeSelect = (value: string) => {
+  const changeChoice = ({ select, setSelected }: ReturnType<typeof useSelectChoice>, value: string) => {
     if (!onAction || !select) return;
     if (includeSelected) setSelected(value);
     void onAction({ sectionId: section.id, control: "select", controlId: select.id, selected: value })
@@ -327,7 +336,8 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
      * Undo there must not step back past the request's start (its later writes would then fail).
      */
     clean: draft.length === 0 && !edited && !pending && !requestPending,
-    selectValue: includeSelected ? chosen : select?.value, changeSelect,
+    selectValue: first.shown, changeSelect: (value: string) => changeChoice(first, value),
+    secondSelectValue: second.shown, changeSecondSelect: (value: string) => changeChoice(second, value),
     /** The visible inline message: the length limit first, then a refusal. */
     alert: lengthMessage ?? refusal,
     showCounter: draft.length > section.maxLength * 0.9,
