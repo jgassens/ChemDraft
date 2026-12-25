@@ -1,18 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
   ChemDraftSyntheticStylePreset,
+  createEmptyDocument,
   SketchStylePreset,
   stylePresetToObjectStyle,
   type MoleculeAtom,
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
+  atomLabelBondDirections,
+  atomLabelInkBoxes,
+  atomLabelLayout,
+  atomLabelLayoutsClearOfNeighbourLabels,
   atomLabelRunIsChargeSign,
   nativeRelabelElementAndCharge,
   nativeStatedLabelCharge,
   planMoleculeAtomLabels,
+  planPageSvgRender,
   type AtomLabelPlan
 } from "./index";
+import { elementFragments } from "./testing";
 
 const style = stylePresetToObjectStyle(ChemDraftSyntheticStylePreset);
 const center = { x: 300, y: 300 };
@@ -197,10 +204,32 @@ describe("5. a charge drawn by its mark leaves no sign in the label", () => {
 });
 
 describe("6. the neighbor pass and subset planning preserve the runs", () => {
-  it("gives the full and subset plans the same charged group beside another label", () => {
-    const object = molecule("NMe3", 1, [{ x: -22, y: 0 }]);
-    object.atoms.push({ id: "near", element: "N", x: 322, y: 300, formalCharge: 1, hydrogenCount: 0 });
-    expect(scriptsOf(planOf(object, new Set(["g"])))).toEqual(scriptsOf(planOf(object)));
+  it("re-lays a centered CO2 sign beside another label without raising its count", () => {
+    const object = molecule("CO2", -1, [{ x: -22, y: 0 }]);
+    object.atoms.push({ id: "near", element: "N", x: 310, y: 300, formalCharge: 1, hydrogenCount: 0 });
+    const full = planOf(object), subset = planOf(object, new Set(["g"]));
+    const expectedRuns = [
+      { text: "CO", script: "normal" },
+      { text: "2", script: "subscript" },
+      { text: "-", script: "superscript" }
+    ];
+    expect(scriptsOf(full)).toEqual(expectedRuns);
+    expect(scriptsOf(subset)).toEqual(expectedRuns);
+
+    const near = planMoleculeAtomLabels(object).find((plan) => plan.atom.id === "near")!;
+    const bonds = atomLabelBondDirections(full.atom, object.bonds, new Map(object.atoms.map((atom) => [atom.id, atom])), full.drawingStyle);
+    const initial = atomLabelLayout(full.label, full.drawingStyle, full.labelAnchor, bonds, undefined, full.charge);
+    const neighbourInk = atomLabelInkBoxes(near).map((box) => ({
+      ...box, x: box.x + near.anchor.x - full.anchor.x, y: box.y + near.anchor.y - full.anchor.y
+    }));
+    const expected = atomLabelLayout(full.label, full.drawingStyle, full.labelAnchor, bonds, neighbourInk, full.charge);
+    const second = atomLabelLayoutsClearOfNeighbourLabels([
+      { anchor: full.anchor, label: full.label, charge: full.charge, drawingStyle: full.drawingStyle, layout: initial, bondDirections: bonds },
+      { anchor: near.anchor, label: near.label, charge: near.charge, drawingStyle: near.drawingStyle, layout: near.layout }
+    ])[0]!;
+    expect(second).toEqual(expected);
+    expect(second.runs.at(-1)).toEqual(full.layout.runs.at(-1));
+    expect(second.runs.map(({ text, script }) => ({ text, script }))).toEqual(expectedRuns);
   });
 });
 
@@ -216,31 +245,58 @@ describe("7. display styles keep the count low", () => {
 });
 
 describe("8. an in-chain count and charge share the same split", () => {
+  it("keeps NO2 centered between its recorded ends and leaves its right bond drawn", () => {
+    const object = molecule("NO2", 1, [{ x: -30, y: 0 }, { x: 30, y: 0 }], {
+      labelEnds: [{ text: "NO", atomId: "c0" }, { text: "O", atomId: "c1" }]
+    });
+    const plan = planOf(object);
+    expect(plan.labelAnchor).toEqual({ side: "start", length: 3, inChain: { body: 3, redrawn: false } });
+    expect(scriptsOf(plan)).toEqual([
+      { text: "NO", script: "normal" },
+      { text: "2", script: "subscript" },
+      { text: "+", script: "superscript" }
+    ]);
+    const page = createEmptyDocument({ now: "2026-12-24T00:00:00.000Z" }).pages[0]!;
+    const bond = planPageSvgRender({ ...page, objects: [object] }).fragments.flatMap(elementFragments)
+      .find((fragment) => fragment.attrs["data-bond-id"] === "b1");
+    expect(bond?.attrs).toMatchObject({ x1: 324, y1: 300, x2: 330, y2: 300 });
+  });
+
   it.each([
-    ["one line", [{ x: -26, y: 15 }, { x: 26, y: 15 }], false],
-    ["turned", [{ x: 26, y: 15 }, { x: -26, y: 15 }], false],
-    ["stacked", [at(120), at(-120)], true]
-  ] as const)("CO2 with labelEnds and charge -1, %s", (_name, offsets, stacked) => {
+    ["one line", [{ x: -26, y: 15 }, { x: 26, y: 15 }], false, [
+      { text: "CO", script: "normal" }, { text: "2", script: "subscript" }, { text: "-", script: "superscript" }
+    ]],
+    ["turned", [{ x: 26, y: 15 }, { x: -26, y: 15 }], false, [
+      { text: "O", script: "normal" }, { text: "2", script: "subscript" },
+      { text: "C", script: "normal" }, { text: "-", script: "superscript" }
+    ]],
+    ["stacked", [at(120), at(-120)], true, [
+      { text: "O", script: "normal" }, { text: "CO", script: "normal" }, { text: "-", script: "superscript" }
+    ]]
+  ] as const)("CO2 with labelEnds and charge -1, %s", (_name, offsets, stacked, runs) => {
     const plan = planOf(molecule("CO2", -1, offsets, {
       labelEnds: [{ text: "CO", atomId: "c0" }, { text: "O", atomId: "c1" }]
     }));
     expect(Boolean(plan.labelAnchor?.stacked)).toBe(stacked);
-    expect(plan.layout.runs.filter((run) => run.text === "2").every((run) => run.script === "subscript")).toBe(true);
-    expect(plan.layout.runs.at(-1)).toMatchObject({ text: "-", script: "superscript" });
+    expect(scriptsOf(plan)).toEqual(runs);
     expect(plan.layout.chargeHitBounds).toBeDefined();
   });
 
   it.each([
-    ["one line", [{ x: -26, y: 15 }, { x: 26, y: 15 }], false],
-    ["turned", [{ x: 26, y: 15 }, { x: -26, y: 15 }], false],
-    ["stacked", [at(120), at(-120)], true]
-  ] as const)("CO2- with labelEnds and the same charge draws one sign, %s", (_name, offsets, stacked) => {
+    ["one line", [{ x: -26, y: 15 }, { x: 26, y: 15 }]],
+    ["turned", [{ x: 26, y: 15 }, { x: -26, y: 15 }]],
+    ["stacked", [at(120), at(-120)]]
+  ] as const)("CO2- with labelEnds that no longer match its stored-text split uses ordinary placement, %s", (_name, offsets) => {
     const plan = planOf(molecule("CO2-", -1, offsets, {
       labelEnds: [{ text: "CO", atomId: "c0" }, { text: "O", atomId: "c1" }]
     }));
-    expect(Boolean(plan.labelAnchor?.stacked)).toBe(stacked);
+    expect(plan.labelAnchor).toBeUndefined();
     expectOneSign(plan, "-");
-    expect(plan.layout.runs.filter((run) => run.text === "2").every((run) => run.script === "subscript")).toBe(true);
+    expect(scriptsOf(plan)).toEqual([
+      { text: "CO", script: "normal" },
+      { text: "2", script: "subscript" },
+      { text: "-", script: "superscript" }
+    ]);
   });
 });
 

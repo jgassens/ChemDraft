@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import { exportDocumentToCdxml, openChemDraftPayload } from "./index";
+import { inChainGroupFiles } from "./labelEnds.testkit";
 
 const source = (nodeType: "Nickname" | "GenericNickname", label: string, charge: number) => `<CDXML><page id="1"><fragment id="2">
   <n id="3" p="40 60"/><b id="4" B="3" E="5"/>
@@ -10,6 +11,11 @@ const source = (nodeType: "Nickname" | "GenericNickname", label: string, charge:
 
 const moleculeOf = (document: ChemDraftDocument) =>
   document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+const endsOf = (document: ChemDraftDocument) => {
+  const molecule = moleculeOf(document);
+  return molecule.atoms.find((atom) => atom.labelLiteral)?.labelEnds
+    ?.map(({ text, atomId }) => [text, molecule.atoms.find((atom) => atom.id === atomId)?.element]);
+};
 
 describe.each(["Nickname", "GenericNickname"] as const)("a kept %s whose text and charge agree", (nodeType) => {
   it.each([
@@ -39,5 +45,22 @@ describe.each(["Nickname", "GenericNickname"] as const)("a kept %s whose text an
 
     expect(exportDocumentToCdxml(document, { embedNativePayload: false }).contents).toBe(before);
     expect(document).toEqual(beforeDrawing);
+  });
+});
+
+describe("charged text and the stored record of a group's ends", () => {
+  it("records exactly what the stored-text grammar recorded before drawing kept counts low", () => {
+    const amide = inChainGroupFiles.CONMe!.replace(">CONMe<", ">CONMe2+<");
+    expect(endsOf(openChemDraftPayload(amide).document!)).toEqual([["CO", "F"], ["NMe", "Cl"]]);
+
+    const ester = inChainGroupFiles.CO2!.replace(">CO2<", ">CO2-<");
+    expect(endsOf(openChemDraftPayload(ester).document!)).toBeUndefined();
+  });
+
+  it("keeps an older native document's record when its charged text is opened again", () => {
+    const older = openChemDraftPayload(inChainGroupFiles.CONMe!).document!;
+    moleculeOf(older).atoms.find((atom) => atom.labelLiteral)!.element = "CONMe2+";
+    const reopened = openChemDraftPayload(exportDocumentToCdxml(older).contents).document!;
+    expect(endsOf(reopened)).toEqual([["CO", "F"], ["NMe", "Cl"]]);
   });
 });
