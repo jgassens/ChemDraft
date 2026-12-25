@@ -28,7 +28,7 @@
  * JSON, where every atom states its hydrogens, so nothing is left for it to infer. Inside the rule, what
  * cannot be settled is declined with a reason.
  */
-import { isMetalSymbol, molfileWithoutHydrogenBonds } from "@chemdraft/chem-core";
+import { elementSymbols, isMetalSymbol, molfileWithoutHydrogenBonds } from "@chemdraft/chem-core";
 
 import {
   NO_BONDS_LEFT_OUT, elementSymbol, rdkitAtoms, rdkitHasIndeterminateBonds, type LeftOutBonds, type RdkitBondJson, type RdkitJson
@@ -51,10 +51,14 @@ const RDKIT_JSON_DATIVE = 17;
  */
 export const MISCOUNTED_METALS: ReadonlySet<string> = new Set(["Be", "Al", "Ga", "In", "Sn"]);
 
+/** Whether the engine miscounts a dative bond to this element symbol. */
+export function acceptorElementIsMiscounted(symbol: string): boolean {
+  return MISCOUNTED_METALS.has(symbol) || ((elementSymbols as readonly string[]).includes(symbol) && !isMetalSymbol(symbol));
+}
+
 /** Whether the engine miscounts a dative bond to this element. A placeholder (0) has no valence to spend. */
 function acceptorIsMiscounted(atomicNumber: number): boolean {
-  const symbol = elementSymbol(atomicNumber);
-  return atomicNumber > 0 && (MISCOUNTED_METALS.has(symbol) || !isMetalSymbol(symbol));
+  return atomicNumber > 0 && acceptorElementIsMiscounted(elementSymbol(atomicNumber));
 }
 
 /**

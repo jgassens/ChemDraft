@@ -672,4 +672,68 @@ describe("Clean Up Selection command", () => {
     expect(status()).toBe("Nothing to undo");
     expect(current()).toEqual(before);
   });
+
+  it.each(["whole", "boxed ring"] as const)("cleans pyridine to BH3 through the real command (%s) with one undo step", async scope => {
+    const document = fixture(1, "c1ccncc1.B"), page = document.pages[0]!;
+    const drawing = page.objects[0] as MoleculeObject;
+    const nitrogen = drawing.atoms.find(atom => atom.element === "N")!, boron = drawing.atoms.find(atom => atom.element === "B")!;
+    const dative: MoleculeBond = { id: "pyridine-borane", fromAtomId: nitrogen.id, toAtomId: boron.id,
+      order: "single", display: { bondStyle: "dashed", dativeArrow: true } };
+    drawing.structure = "";
+    drawing.bonds.push(dative);
+    drawing.atoms = drawing.atoms.map((atom, index) => ({ ...atom,
+      x: atom.x + (index % 3) * 7, y: atom.y + (index % 4) * 5 }));
+    if (scope === "whole") document.selection = { pageId: page.id, objectIds: [drawing.id] };
+    await render(document);
+
+    if (scope === "boxed ring") {
+      const ring = objects()[0]!.atoms.filter(atom => atom.element !== "B");
+      const xs = ring.map(atom => atom.x), ys = ring.map(atom => atom.y);
+      const corners = [{ x: Math.min(...xs) - 5, y: Math.min(...ys) - 5 }, { x: Math.max(...xs) + 5, y: Math.max(...ys) + 5 }];
+      await act(async () => {
+        for (const [type, corner] of [["pointerdown", 0], ["pointermove", 1], ["pointerup", 1]] as const) {
+          const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0,
+            buttons: type === "pointerup" ? 0 : 1, clientX: corners[corner]!.x, clientY: corners[corner]!.y });
+          Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 780 }, pointerType: { value: "mouse" } });
+          container.querySelector(".page")!.dispatchEvent(event);
+        }
+      });
+    }
+    const before = structuredClone(current());
+    await command("structure.cleanup2d");
+    await vi.waitFor(() => expect(status()).toMatch(/^Cleaned up selected structure/), { timeout: 10_000 });
+    const cleaned = objects()[0]!;
+    expect(cleaned.atoms).not.toEqual(before.pages[0]!.objects[0]!.type === "molecule" ? before.pages[0]!.objects[0]!.atoms : []);
+    expect(cleaned.bonds.find(bond => bond.id === dative.id)).toEqual(dative);
+    const after = structuredClone(current());
+    await command("edit.undo");
+    expect(current()).toEqual(before);
+    await command("edit.undo");
+    expect(status()).toBe("Nothing to undo");
+    expect(current()).toEqual(before);
+    await command("edit.redo");
+    expect(current()).toEqual(after);
+  }, 30_000);
+
+  // Joined rings go through the engine layout, which writes a temporary V2000 molfile; its note
+  // that V2000 cannot say a dative bond is no loss, since Clean Up keeps the arrow.
+  it.each(["B", "Pt"])("cleans quinoline to %s with a plain status and keeps the arrow", async metal => {
+    const document = fixture(1, `c1ccc2ncccc2c1.${metal === "B" ? "B" : "[Pt]"}`), page = document.pages[0]!;
+    const drawing = page.objects[0] as MoleculeObject;
+    const nitrogen = drawing.atoms.find(atom => atom.element === "N")!, acceptor = drawing.atoms.find(atom => atom.element === metal)!;
+    const dative: MoleculeBond = { id: "quinoline-arrow", fromAtomId: nitrogen.id, toAtomId: acceptor.id,
+      order: "single", display: { bondStyle: "dashed", dativeArrow: true } };
+    drawing.structure = "";
+    drawing.bonds.push(dative);
+    drawing.atoms = drawing.atoms.map((atom, index) => ({ ...atom, x: atom.x + (index % 3) * 7, y: atom.y + (index % 4) * 5 }));
+    document.selection = { pageId: page.id, objectIds: [drawing.id] };
+    await render(document);
+    const before = structuredClone(current());
+
+    await command("structure.cleanup2d");
+
+    expect(status()).toBe("Cleaned up selected structure");
+    expect(objects()[0]!.atoms).not.toEqual((before.pages[0]!.objects[0] as MoleculeObject).atoms);
+    expect(objects()[0]!.bonds.find(bond => bond.id === dative.id)).toEqual(dative);
+  }, 30_000);
 });

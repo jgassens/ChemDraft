@@ -292,7 +292,7 @@ export function sameChemistry(a: MoleculeObject, b: MoleculeObject): boolean {
   if (a === b) return true;
   // Without a drawn graph there is only the stored text, which the fingerprint compares already.
   if (!a.atoms?.length || !b.atoms?.length) return false;
-  return chemistryKey(a) === chemistryKey(b) && sameStereo(a, b);
+  return chemistryKey(a) === chemistryKey(b) && sameStereoGeometry(a, b);
 }
 
 /** JSON with every object's keys sorted, so an edit that only rebuilds a record compares equal. */
@@ -312,7 +312,7 @@ function chemistryKey(molecule: MoleculeObject): string {
   return sortedJson({
     atoms: molecule.atoms.map(atom => {
       const {
-        x: _x, y: _y, z: _z, labelOffset: _offset, labelVisible: _visible, warningSuppressed: _suppressed,
+        x: _x, y: _y, z: _z, labelOffset: _offset, labelEnds: _ends, labelVisible: _visible, warningSuppressed: _suppressed,
         cdxmlSourceId: _source, labelBondSide: _side, ...kept
       } = atom;
       // Only a label such as "SCN" or "CN" reads by the side its bond is on: the recorded side, else the drawn one.
@@ -338,7 +338,7 @@ function chemistryKey(molecule: MoleculeObject): string {
  * hash at an atom with fewer than three or more than four neighbors has no entry to compare, so a
  * changed object with one is never taken.
  */
-function sameStereo(a: MoleculeObject, b: MoleculeObject): boolean {
+export function sameStereoGeometry(a: MoleculeObject, b: MoleculeObject): boolean {
   const bonds = chemicalBonds(a.bonds);
   const uncovered = a.bonds.some(({ display, fromAtomId }) => {
     if (display?.bondStyle !== "wedge" && display?.bondStyle !== "hashed") return false;

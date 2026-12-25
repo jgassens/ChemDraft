@@ -11,7 +11,8 @@ import {
   MAX_SPECTRUM_SVG_BYTES,
   MAX_SPECTRUM_SVG_DEPTH,
   MAX_SPECTRUM_SVG_NODES,
-  sanitizeSpectrumSvg
+  sanitizeSpectrumSvg,
+  STANDALONE_NMR_SPECTRUM_STYLE
 } from "./spectrumSvgSanitizer";
 
 vi.mock("./spectrumExport", async (importOriginal) => ({
@@ -196,5 +197,43 @@ describe("shared SVG-to-PDF boundary", () => {
       if (originalBBox) Object.defineProperty(SVGElement.prototype, "getBBox", originalBBox);
       else Reflect.deleteProperty(SVGElement.prototype, "getBBox");
     }
+  });
+
+  describe("the bold of a shift number", () => {
+    // A comparison value ends in "ₕ", which a PDF draws with an embedded font; its bold comes from the attribute.
+    const label = (number: string) => svg(`<style>${STANDALONE_NMR_SPECTRUM_STYLE}</style><text class="lf-peak-label nmr-strip-label" transform="translate(40 60) rotate(-90)" x="0" y="4" style="font-size:11px" text-anchor="start">${number}<tspan class="nmr-strip-rest"> x</tspan></text>`);
+    const bold = '<tspan class="nmr-strip-number" font-weight="700">3.82ₕ</tspan>';
+    const classOnly = '<tspan class="nmr-strip-number">3.82ₕ</tspan>';
+
+    it("passes exactly 700 on a tspan and nothing wider", () => {
+      expect(sanitizeSpectrumSvg(label(bold))).toBe(label(bold));
+      for (const value of ["bold", "600", "800", "400", "700 ", ""]) {
+        expect(() => sanitizeSpectrumSvg(label(`<tspan class="nmr-strip-number" font-weight="${value}">3.82</tspan>`)), value).toThrow("Invalid spectrum SVG");
+      }
+      expect(() => sanitizeSpectrumSvg(svg('<text font-weight="700" x="0" y="0">3</text>'))).toThrow("Invalid spectrum SVG");
+      expect(() => sanitizeSpectrumSvg(svg('<g font-weight="700"/>'))).toThrow("Invalid spectrum SVG");
+    });
+
+    it("stays bold in the PDF, which the class alone does not do", async () => {
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+      const originalBBox = Object.getOwnPropertyDescriptor(SVGElement.prototype, "getBBox");
+      Object.defineProperty(SVGElement.prototype, "getBBox", { configurable: true, value: () => ({ x: 0, y: 0, width: 80, height: 16 }) });
+      try {
+        // The faces a PDF embeds, told apart by their bounding boxes: the regular face and the bold face differ in them.
+        const embeddedFaces = async (number: string) => {
+          const markup = label(number).replace("<svg ", '<svg viewBox="0 0 100 100" width="100" height="100" ');
+          const pdf = new TextDecoder("latin1").decode(await spectrumToPdf(markup));
+          return new Set([...pdf.matchAll(/\/FontName \/ChemDraftNotoSans\s+\/FontFile2 \d+ 0 R\s+\/FontBBox (\[[^\]]*\])/g)].map((match) => match[1]!));
+        };
+        const regular = await embeddedFaces(classOnly);
+        const withAttribute = await embeddedFaces(bold);
+        expect(regular.size).toBe(1);
+        expect(withAttribute.size).toBe(2);
+        expect(withAttribute).toContain([...regular][0]);
+      } finally {
+        if (originalBBox) Object.defineProperty(SVGElement.prototype, "getBBox", originalBBox);
+        else Reflect.deleteProperty(SVGElement.prototype, "getBBox");
+      }
+    });
   });
 });

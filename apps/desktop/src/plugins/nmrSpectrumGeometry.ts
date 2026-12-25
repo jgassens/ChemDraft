@@ -13,11 +13,14 @@ export interface NmrGeometryExtras {
   maxStripHeight: number;
   /** Room the whole drawing may grow into. It is never lower than its usual height. */
   room?: SpectrumRoom;
+  /** The drawing is a picture to copy or save, not the screen. A picture also names the estimated peaks it leaves
+   * without a label, which on the screen a hover shows, and grows at the bottom for those lines. */
+  forPicture?: boolean;
 }
 
 /** Heights the spectrum's drawing takes up where they are more than its usual one; only the plot grows. */
 export interface SpectrumRoom {
-  /** The height beside the structure: taken up to `MOST_GROWTH_BESIDE_STRUCTURE` times the usual height. */
+  /** The height beside the structure, less the bar and notes below the spectrum. */
   beside?: number;
   /** The height the screen leaves in Full size: taken whole. */
   screen?: number;
@@ -49,5 +52,8 @@ export function nmrSpectrumGeometry(width: number, actualSize = true, room?: Spe
   };
 }
 
-/** The same style at the size of the copied and exported picture, for the day the owner decides on it. */
-export const NMR_EXPORT_SPECTRUM_GEOMETRY: SpectrumGeometry = nmrSpectrumGeometry(680, false);
+/** The NMR look at the size of the copied and exported picture: what Copy, SVG, PNG and PDF draw for a figure in that look. */
+export const NMR_EXPORT_SPECTRUM_GEOMETRY: SpectrumGeometry = (() => {
+  const usual = nmrSpectrumGeometry(680, false);
+  return { ...usual, nmr: { ...usual.nmr!, forPicture: true } };
+})();

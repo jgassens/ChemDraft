@@ -785,6 +785,30 @@
   },
   {
     "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": false,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
     "name": "write_clipboard_text_items",
     "async": true,
     "generics": "",

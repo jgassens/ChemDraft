@@ -227,16 +227,26 @@ export function SpectrumDrawing({
   const { labels: peakLabels, apexes, geometry: drawn, leftOut } = labelPlan;
   const leftOutNote = leftOutEstimatesNote(leftOut);
   const ticks = placeTicks(view, xOf, drawn);
+  // The span of each signal, worked out once for the plan and for the drawing.
+  const spans = useMemo(
+    () => new Map(renderPeakLayouts.map(({ peak, lines }) => [peak.key, signalSpan(xOf(peak.ppm), lines.map((line) => xOf(line.ppm)))])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [renderPeakLayouts, view.min, view.max, reversed, geometry]
+  );
   const nmrPlan: NmrPlan | undefined = useMemo(() => {
     if (!nmrLook) return undefined;
     const peaks = renderPeakLayouts.flatMap(({ peak }) => {
       const x = xOf(peak.ppm);
       if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
-      return [{ key: peak.key, x, text: peakText(peak, alternativeSuffix, true), estimated: peak.estimated === true }];
+      const { minX, maxX } = spans.get(peak.key)!;
+      return [{
+        key: peak.key, x, minX, maxX, text: peakText(peak, alternativeSuffix, true), estimated: peak.estimated === true,
+        ppm: peak.ppm, marker: peak.variant === "alternative" ? alternativeSuffix : ""
+      }];
     });
     return planNmrSpectrum({ geometry, peaks, xs: sampled.xs, totals: sampled.totals, normalizationMax, ticks });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nmrLook, renderPeakLayouts, sampled, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
+  }, [nmrLook, renderPeakLayouts, spans, sampled, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
   const plotHeight = nmrPlan ? nmrPlan.baseY - nmrPlan.plotTop : drawn.height - margin.top - margin.bottom;
   const baseY = nmrPlan ? nmrPlan.baseY : margin.top + plotHeight;
   const heightScale = nmrPlan ? nmrPlan.heightScale : (plotHeight - LABEL_HEADROOM) / normalizationMax;
@@ -255,16 +265,9 @@ export function SpectrumDrawing({
   const curveWidth = drawn.actualSize ? curveWidths(drawn.width) : undefined;
 
   if (nmrPlan) {
-    const peaks = renderPeakLayouts.map(({ peak, lines }) => {
+    const peaks = renderPeakLayouts.map(({ peak }) => {
       const centerX = xOf(peak.ppm);
-      let minX = centerX;
-      let maxX = centerX;
-      for (const line of lines) {
-        const x = xOf(line.ppm);
-        if (!Number.isFinite(x)) continue;
-        minX = Math.min(minX, x);
-        maxX = Math.max(maxX, x);
-      }
+      const { minX, maxX } = spans.get(peak.key)!;
       return {
         key: peak.key, sourceId: peak.sourceId, variant: peak.variant, estimated: peak.estimated === true,
         text: peakText(peak, alternativeSuffix, true),
@@ -383,8 +386,8 @@ export function SpectrumDrawing({
   );
 }
 
-/** The spectrum in the NMR window's look at the size of the copied and exported picture. Nothing calls it
- * for a button: it is there so that the two styles can be compared, and drawn from the same numbers. */
+/** The spectrum in the NMR window's look at the size of the copied and exported picture: what Copy and Export
+ * (SVG, PNG, PDF) draw for a figure in that look, from the same numbers as the screen. */
 export function drawNmrSpectrumAtExportSize(props: SpectrumDrawingProps): SVGSVGElement {
   return drawSpectrumForExport(props, NMR_EXPORT_SPECTRUM_GEOMETRY);
 }
@@ -521,6 +524,19 @@ function curveClassName(style: CurveStyle): string {
   // Orange identifies the provider's alternative estimate and keeps it separate from the primary.
   if (style === "alternative") return "lf-curve is-alternative";
   return `lf-curve is-${style}`;
+}
+
+/** From the leftmost to the rightmost line of a signal on the page, the signal's own center included. The window, the
+ * picture, the pointer area and the label's line all take the signal's width from here. */
+export function signalSpan(centerX: number, lineXs: readonly number[]): { minX: number; maxX: number } {
+  let minX = centerX;
+  let maxX = centerX;
+  for (const x of lineXs) {
+    if (!Number.isFinite(x)) continue;
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+  }
+  return { minX, maxX };
 }
 
 /** First-order multiplet line positions (ppm) + relative heights for a peak. Sub-pixel at full view;

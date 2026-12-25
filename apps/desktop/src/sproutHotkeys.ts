@@ -1,9 +1,10 @@
 import { applyPatches, clearChangedAtomHydrogenHints, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  atomBondOrderUsageMap, nativeAtomChargeSupportsValence, nativeAtomExternalValence, nativeAtomLabelReading, nativeAtomValidationState, nativeImplicitHydrogenCount,
+  nativeAtomChargeSupportsValence, nativeAtomExternalValence, nativeAtomLabelReading, nativeAtomValidationState,
   nativeSingleBondGraphMetadata, normalizeNativeMoleculeGeometry, phase4Timestamp,
   tryNativeSingleBondGraphSmiles, withNativeLabelBondSides
 } from "@chemdraft/document-workflow-core";
+import { nativeAtomOpenValenceCount, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import {
   newNeighborMarkPatches, nativeAtomSproutHotkeyTarget, nativeCarbonylHotkeyAtAtomTarget, nativeRingHotkeyAttachAtAtomTarget,
   nativeRingHotkeyFuseAtBondTarget, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth,
@@ -191,10 +192,12 @@ export function nativeOxoHotkeyTarget(document: ChemDraftDocument, target: Nativ
   // Atoms without implicit H and literal, charged, isotopic or radical atoms keep their gates.
   if (reading?.kind === "element" && atom.labelLiteral !== true && atom.formalCharge === 0 &&
     atom.isotope === undefined && !(atom.markRadicals ?? 0)) {
-    const usage = atomBondOrderUsageMap(graph.atoms, graph.bonds).get(atom.id) ?? 0;
-    const hydrogens = nativeImplicitHydrogenCount(element, usage, atom.formalCharge);
-    const nextUsage = atomBondOrderUsageMap(next.atoms, next.bonds).get(atom.id) ?? 0;
-    if (hydrogens > 0 && hydrogens !== nativeImplicitHydrogenCount(element, nextUsage, atom.formalCharge)) {
+    const open = (of: { atoms: MoleculeAtom[]; bonds: MoleculeBond[] }) => {
+      const resolution = nativeBondOrderResolution(of.atoms, of.bonds);
+      return nativeAtomOpenValenceCount(atom, resolution, element, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge);
+    };
+    const hydrogens = open(graph);
+    if (hydrogens > 0 && hydrogens !== open(next)) {
       next.atoms = next.atoms.map(candidate => candidate.id === atom.id
         ? { ...candidate, element: `${element}H${hydrogens === 1 ? "" : hydrogens}`, labelLiteral: true }
         : candidate);

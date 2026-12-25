@@ -60,9 +60,6 @@ export const NMR_FRAME_RADIUS_PX = 8;
  * only for more labels than are always shown (`MOST_ALWAYS_LABELED`). */
 export const NMR_MOST_STRIP_HEIGHT_PX = 600;
 
-/** Beside a taller structure the spectrum's drawing grows with it, up to this many times its usual height. */
-export const MOST_GROWTH_BESIDE_STRUCTURE = 1.5;
-
 /** The report is drawn in this window's look: the NMR plugin's own report, with a figure in it. */
 export function usesNmrLook(pluginId: string | undefined, report: PluginPanelReport): boolean {
   return pluginId === NMR_PREDICTOR_PLUGIN_ID && report.sections.some((section) => section.kind === "linkedFigure");
@@ -79,8 +76,8 @@ export function shortSolventName(solvent: string | undefined): string | undefine
  * The line under the nucleus menu. It always says that the spectrum is predicted. For a nucleus other
  * than ¹H the observe frequency follows, when the nucleus has one.
  */
-export function predictedLine(solvent: string | undefined, nucleus: string, observeMHz: string | undefined): string {
-  return predictedLineParts(solvent, nucleus, observeMHz).join(" ");
+export function predictedLine(solvent: string | undefined, nucleus: string, observeMHz: string | undefined, note?: string): string {
+  return predictedLineParts(solvent, nucleus, observeMHz, note).join(" ");
 }
 
 /** What stands in that line's place while another nucleus is being predicted: which one is on the screen, and which is coming. */
@@ -89,9 +86,9 @@ export function switchingLine(shownNucleusName: string, comingNucleusName: strin
 }
 
 /** The parts of that line. Where it does not fit on one line it breaks between them, after the "·", and nowhere else. */
-export function predictedLineParts(solvent: string | undefined, nucleus: string, observeMHz: string | undefined): string[] {
+export function predictedLineParts(solvent: string | undefined, nucleus: string, observeMHz: string | undefined, note?: string): string[] {
   const name = shortSolventName(solvent);
-  const base = name ? `Predicted, in ${name}` : "Predicted";
+  const base = `Predicted${note ? `, ${note}` : ""}${name ? `, in ${name}` : ""}`;
   return nucleus !== "1H" && observeMHz !== undefined ? [`${base} ·`, `observe ${observeMHz} MHz`] : [base];
 }
 

@@ -1,0 +1,97 @@
+import { READER_IDS, type AtomState, type DrawingRow, type KnownGap, type ReaderAnswer, type ReaderId, type RowAnswers } from "./types";
+
+const TOKEN = /^(\d*)([A-Z][a-z]?|\*)(?:(H)(\d*))?(?:([+-])(\d*))?(•*)$/;
+
+export function atomToken(atom: AtomState): string {
+  const count = (value: number) => value === 1 ? "" : String(value);
+  const charge = atom.charge ? `${atom.charge > 0 ? "+" : "-"}${count(Math.abs(atom.charge))}` : "";
+  return `${atom.isotope || ""}${atom.element}${atom.hydrogens ? `H${count(atom.hydrogens)}` : ""}${charge}${"•".repeat(atom.radicals)}` +
+    `${atom.written ?? ""}${atom.notStated && atom.element !== "*" ? "?" : ""}`;
+}
+
+export function expectedAtoms(row: DrawingRow): AtomState[] {
+  return row.expected.slice(row.expected.indexOf(":") + 2).split(" ").map((token) => {
+    const match = TOKEN.exec(token);
+    if (!match) throw new Error(`Row "${row.id}" expects an unreadable atom "${token}".`);
+    const [, isotope, element, h, hydrogens, sign, charge, dots] = match;
+    return { element: element!, isotope: Number(isotope), hydrogens: h ? Number(hydrogens || 1) : 0,
+      charge: sign ? Number(`${sign}${charge || 1}`) : 0, radicals: dots!.length };
+  });
+}
+
+const recordText = (formula = "no formula", charge?: number, radicals?: number) =>
+  `${formula}; charge ${charge ?? "?"}; radicals ${radicals ?? "?"}`;
+
+export function answerText(answer: ReaderAnswer): string {
+  const notices = answer.notices.length ? `; ${[...new Set(answer.notices)].join(", ")}` : "";
+  if (answer.kind === "record") return `${recordText(answer.formula, answer.charge, answer.radicals)}${notices}`;
+  if (answer.kind !== "chemistry") return `${answer.kind}: ${answer.reason}${notices}`;
+  const total = (key: "charge" | "radicals") => answer.atoms.reduce((sum, atom) => sum + atom[key], 0) === answer[key]
+    ? "" : `; total ${key} ${answer[key]}`;
+  return `${answer.formula}: ${answer.atoms.map(atomToken).join(" ")}${answer.stereo ? `; ${answer.stereo}` : ""}` +
+    `${total("charge")}${total("radicals")}${answer.valuesHidden ? "; user sees no values" : ""}${notices}`;
+}
+
+/** What `reader` must answer. CDXML and CDX state a hydrogen count only where the drawing does; the canvas states no stereo name. */
+export function expectedText(row: DrawingRow, reader: ReaderId): string {
+  if (reader === "stored record") {
+    const total = (key: "charge" | "radicals") => expectedAtoms(row).reduce((sum, atom) => sum + atom[key], 0);
+    return recordText(row.expected.split(":")[0], total("charge"), total("radicals"));
+  }
+  const file = reader === "CDXML" || reader === "CDX";
+  const atoms = expectedAtoms(row).map((atom, index) => ({ ...atom, notStated: file && !row.statedHydrogens?.includes(index) }));
+  return `${row.expected.split(":")[0]}: ${atoms.map(atomToken).join(" ")}${row.stereo && reader !== "canvas" ? `; ${row.stereo}` : ""}` +
+    `${row.warnings?.[reader] ? `; ${row.warnings[reader]}` : ""}`;
+}
+
+export interface Disagreement { readonly row: string; readonly reader: ReaderId; readonly answer: string; readonly expected: string }
+
+export function disagreements(rows: readonly RowAnswers[]): Disagreement[] {
+  return rows.flatMap(({ row, answers }) => READER_IDS.flatMap((reader) => {
+    const answer = answerText(answers[reader]), expected = expectedText(row, reader);
+    return answer === expected ? [] : [{ row: row.id, reader, answer, expected }];
+  }));
+}
+
+function realDate(value: string): boolean {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly KnownGap[]): void {
+  const failures: string[] = [], rowIds = new Set<string>(), gaps = new Map<string, KnownGap>();
+  const key = (item: { row: string; reader: string }) => `${item.row} / ${item.reader}`;
+  for (const { row, badges, unreadable, labelProblems } of rows) {
+    if (rowIds.has(row.id)) failures.push(`Duplicate row: ${row.id}.`);
+    rowIds.add(row.id);
+    for (const [name, actual, expected] of [["valence badges", badges, row.badges ?? []],
+      ["unreadable labels", unreadable, row.unreadable ?? []], ["drawn label problems", labelProblems, []]] as const) {
+      if (actual.join("|") !== expected.join("|")) {
+        failures.push(`${row.id}: ${name} were ${JSON.stringify(actual)}; expected ${JSON.stringify(expected)}.`);
+      }
+    }
+  }
+  for (const gap of knownGaps) {
+    if (gaps.has(key(gap))) failures.push(`Duplicate known gap: ${key(gap)}.`);
+    gaps.set(key(gap), gap);
+    if (!rowIds.has(gap.row)) failures.push(`Known gap names unknown row: ${key(gap)}.`);
+    if (!READER_IDS.includes(gap.reader)) failures.push(`Known gap names unknown reader: ${key(gap)}.`);
+    if (!realDate(gap.date) || !gap.why.endsWith(".")) failures.push(`Known gap lacks a real date or a reason: ${key(gap)}.`);
+  }
+  const current = disagreements(rows);
+  for (const problem of current) {
+    const gap = gaps.get(key(problem));
+    if (gap?.answer === problem.answer) continue;
+    const { answers } = rows.find(({ row }) => row.id === problem.row)!;
+    failures.push([`${gap ? "Known gap changed" : "New chemistry disagreement"}: ${key(problem)}`,
+      `  answer today: ${problem.answer}`, `  expected:     ${problem.expected}`,
+      ...(gap ? [`  recorded gap: ${gap.answer}`, `  recorded why (${gap.date}): ${gap.why}`] : []),
+      ...READER_IDS.map((reader) => `    ${reader}: ${answerText(answers[reader])}`)].join("\n"));
+  }
+  for (const gap of knownGaps) {
+    if (rowIds.has(gap.row) && !current.some((problem) => key(problem) === key(gap))) {
+      failures.push(`Known gap no longer exists: ${key(gap)}; delete it.`);
+    }
+  }
+  if (failures.length > 0) throw new Error(failures.join("\n\n"));
+}

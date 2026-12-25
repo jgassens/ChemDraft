@@ -1,7 +1,7 @@
 import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
-import { isUnlabeledPeak, MOST_GROWTH_BESIDE_STRUCTURE, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
+import { isUnlabeledPeak, NMR_TEXT_SIZE_PX, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
 import { layoutShiftStrip, type StripLabelRequest } from "./nmrShiftStrip";
 import { NMR_PLOT_HEADROOM, type SpectrumRoom } from "./nmrSpectrumGeometry";
 
@@ -15,10 +15,17 @@ export interface NmrPlanPeak {
   key: string;
   /** Where the peak is on the page. */
   x: number;
+  /** From the leftmost to the rightmost line of the signal on the page. A peak without them is one line at `x`. */
+  minX?: number;
+  maxX?: number;
   /** The label as the plugin wrote it, with the alternative's suffix where it has one. A peak without a label of its
    * own takes no place in the strip and is not counted as left out. */
   text: string;
   estimated: boolean;
+  /** The shift in ppm, and the marker of the method on a comparison value. A picture names its unlabeled estimates by
+   * them; a peak without a shift is not named. */
+  ppm?: number;
+  marker?: string;
 }
 
 export interface NmrPlacedLabel {
@@ -30,7 +37,8 @@ export interface NmrPlacedLabel {
   bottom: number;
   length: number;
   row: number;
-  /** From just under the label to just above the curve at the peak's own x. */
+  /** From just under the label to just above the highest point of the curve within the signal's own width, at the
+   * peak's own x. */
   leader: { x: number; y: number }[];
 }
 
@@ -53,6 +61,8 @@ export interface NmrPlan {
   ppm: { x: number; y: number };
   /** Baseline of the line under the spectrum that counts the peaks left without a label. */
   noteY?: number;
+  /** For a picture: the lines naming the estimated peaks left without a label, each with its baseline, centered. */
+  estimateLines?: { y: number; text: string }[];
 }
 
 const NOTE_BAND = 24;
@@ -60,6 +70,57 @@ const NOTE_BAND = 24;
 const LEAST_TOP = 4;
 /** A leader ends this far above the curve. */
 const LEADER_END_GAP = 2.5;
+/** The most that writing a coordinate with one decimal moves it. */
+const WRITTEN_ROUNDING = 0.05;
+
+/** The step between the lines that name the unlabeled estimates, and the most such lines a picture takes. */
+export const ESTIMATE_LINE_PITCH = 16;
+export const MOST_ESTIMATE_LINES = 12;
+/** See `planNmrSpectrum`: the share of the plot's width a line of left-out estimates may measure. */
+export const ESTIMATE_LINE_MEASURE_SHARE = 0.88;
+const ESTIMATE_LINE_PREFIX = "Estimated, not labeled: ";
+
+/**
+ * The lines of "Estimated, not labeled: 1.23, 1.31 ppm": each value once (two decimals, with the method marker of a
+ * comparison value), ascending, broken between values into lines no wider than `maxWidth` by `measure`. More than
+ * `MOST_ESTIMATE_LINES` lines are cut: the last line then ends "and N more" with the number of values left out.
+ */
+export function estimateListLines(
+  shifts: readonly { ppm: number; marker?: string }[], maxWidth: number, measure: (text: string) => number
+): string[] {
+  const named = new Map<string, number>();
+  for (const { ppm, marker } of shifts) {
+    const text = `${ppm.toFixed(2)}${marker ?? ""}`;
+    if (!named.has(text)) named.set(text, ppm);
+  }
+  const values = [...named].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([text]) => text);
+  if (values.length === 0) return [];
+  const fits = (text: string): boolean => measure(text) <= maxWidth;
+  const lineOf = (row: number, part: readonly string[], end: string): string => `${row === 0 ? ESTIMATE_LINE_PREFIX : ""}${part.join(", ")}${end}`;
+  // A line takes values while it fits with the comma that follows them; it always takes one.
+  const rows: string[][] = [];
+  for (const value of values) {
+    const row = rows.at(-1);
+    if (row && fits(lineOf(rows.length - 1, [...row, value], ","))) row.push(value);
+    else rows.push([value]);
+  }
+  // The last line also carries the unit.
+  const last = rows.at(-1)!;
+  if (last.length > 1 && !fits(lineOf(rows.length - 1, last, " ppm"))) rows.push([last.pop()!]);
+  if (rows.length <= MOST_ESTIMATE_LINES) return rows.map((row, index) => lineOf(index, row, index === rows.length - 1 ? " ppm" : ","));
+  const shown = rows.slice(0, MOST_ESTIMATE_LINES - 1);
+  // The twelfth line starts from the row that already fits; values come off its end only to make room for "and N more".
+  const finalRow = [...rows[MOST_ESTIMATE_LINES - 1]!];
+  let left = values.length - shown.reduce((count, row) => count + row.length, 0) - finalRow.length;
+  while (finalRow.length > 1 && !fits(lineOf(MOST_ESTIMATE_LINES - 1, finalRow, ` ppm, and ${left} more`))) {
+    finalRow.pop();
+    left += 1;
+  }
+  return [
+    ...shown.map((row, index) => lineOf(index, row, ",")),
+    lineOf(MOST_ESTIMATE_LINES - 1, finalRow, ` ppm, and ${left} more`)
+  ];
+}
 
 export function omittedPeaksNote(omitted: number, estimated: number): string {
   return `${omitted} ${omitted === 1 ? "peak" : "peaks"} not labeled (${estimated} estimated)`;
@@ -81,10 +142,41 @@ export function curveHeightAt(xs: readonly number[], totals: readonly number[], 
   return totals[low - 1]! + (totals[low]! - totals[low - 1]!) * share;
 }
 
+/**
+ * The highest the drawn curve gets from `from` to `to` (either order), in the heights of the envelope: the interpolated
+ * curve at both ends and every sample between them. Only the part of the range inside the sampled curve counts. Found
+ * by a binary search to the first sample, then a walk over the samples inside the range alone, so a call costs the
+ * samples of the signal's width and not of the whole curve. A range that has no part inside the curve gives the height at
+ * `from`.
+ */
+export function highestCurveBetween(xs: readonly number[], totals: readonly number[], from: number, to: number): number {
+  if (xs.length === 0) return 0;
+  const first = xs[0]!;
+  const last = xs[xs.length - 1]!;
+  const low = Math.max(Math.min(from, to), first);
+  const high = Math.min(Math.max(from, to), last);
+  if (!(low <= high)) return curveHeightAt(xs, totals, from);
+  let top = Math.max(curveHeightAt(xs, totals, low), curveHeightAt(xs, totals, high));
+  let start = 0;
+  let end = xs.length;
+  while (start < end) {
+    const middle = (start + end) >> 1;
+    if (xs[middle]! < low) start = middle + 1;
+    else end = middle;
+  }
+  for (let index = start; index < xs.length && xs[index]! <= high; index += 1) top = Math.max(top, totals[index]!);
+  return top;
+}
+
 /** The height of the drawing: its usual one, or the room it may grow into. */
 function grownHeight(usual: number, room: SpectrumRoom | undefined): number {
-  const beside = Math.min(room?.beside ?? 0, usual * MOST_GROWTH_BESIDE_STRUCTURE);
-  return Math.max(usual, Math.floor(Math.max(beside, room?.screen ?? 0)));
+  return Math.max(usual, Math.floor(Math.max(room?.beside ?? 0, room?.screen ?? 0)));
+}
+
+function signalReach(peak: NmrPlanPeak): { from: number; to: number } {
+  const from = peak.minX !== undefined && Number.isFinite(peak.minX) ? Math.min(peak.minX, peak.x) : peak.x;
+  const to = peak.maxX !== undefined && Number.isFinite(peak.maxX) ? Math.max(peak.maxX, peak.x) : peak.x;
+  return { from, to };
 }
 
 export function planNmrSpectrum(input: {
@@ -99,6 +191,7 @@ export function planNmrSpectrum(input: {
   const extras = geometry.nmr!;
   const { margin } = geometry;
   const size = extras.labelSize;
+  const byKey = new Map(peaks.map((peak) => [peak.key, peak]));
   const requests: StripLabelRequest[] = peaks.filter((peak) => !isUnlabeledPeak(peak.text)).map((peak) => {
     const text = stripLabelText(peak.text, peak.estimated);
     return { key: peak.key, x: peak.x, text, length: Math.ceil(estimateAnnotationTextWidth(text, size)) + 2, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
@@ -109,27 +202,52 @@ export function planNmrSpectrum(input: {
   const stripHeight = layout.placed.length === 0 ? LEAST_TOP : Math.ceil(layout.height);
   const plotTop = stripHeight;
   const omitted = layout.omitted.length;
-  const under = margin.bottom + (omitted > 0 ? NOTE_BAND : 0);
+  const estimatedKeys = new Set(requests.filter((request) => request.estimated).map((request) => request.key));
+  const omittedEstimatedKeys = layout.omitted.filter((key) => estimatedKeys.has(key));
+  const omittedEstimated = omittedEstimatedKeys.length;
+  // A picture names the estimates it leaves out; the screen's pointer shows them. The lines are broken by the
+  // planner's own (Helvetica-based) widths, but the system font that draws them can be about a fifth wider, so they
+  // break at no more than this share of the plot's width and the wider text still stays inside the picture.
+  const named = extras.forPicture === true && omittedEstimated > 0
+    ? estimateListLines(
+      omittedEstimatedKeys.flatMap((key) => {
+        const peak = byKey.get(key)!;
+        return peak.ppm === undefined || !Number.isFinite(peak.ppm) ? [] : [{ ppm: peak.ppm, marker: peak.marker }];
+      }),
+      (geometry.width - margin.left - margin.right) * ESTIMATE_LINE_MEASURE_SHARE,
+      (text) => estimateAnnotationTextWidth(text, NMR_TEXT_SIZE_PX)
+    )
+    : [];
+  const under = margin.bottom + (omitted > 0 ? NOTE_BAND : 0) + named.length * ESTIMATE_LINE_PITCH;
   const height = grownHeight(plotTop + extras.plotHeight + under, extras.room);
   const plotHeight = height - plotTop - under;
   const baseY = plotTop + plotHeight;
   const heightScale = (plotHeight - NMR_PLOT_HEADROOM) / (input.normalizationMax || 1);
-  const byKey = new Map(peaks.map((peak) => [peak.key, peak]));
   const labels = new Map<string, NmrPlacedLabel>();
   for (const placed of layout.placed) {
     const peak = byKey.get(placed.key)!;
     const parts = stripLabelParts(peak.text, peak.estimated);
-    // The curve at the peak itself, not the highest near it: a weak peak beside a strong one keeps its own line.
-    const curveY = baseY - curveHeightAt(input.xs, input.totals, peak.x) * heightScale;
+    // The highest the curve gets within the signal's own width, from its leftmost to its rightmost line, so the line
+    // stops above a multiplet's lines and never ends in the valley between them. A strong peak that stands outside
+    // that width does not count: a weak peak beside a strong one keeps its own line. A single line has no width, and
+    // its end is the curve at the peak itself.
+    const reach = signalReach(peak);
+    // Only the plot counts, so a peak just out of view does not lift the line. The curve and the line are written with
+    // one decimal, so the search is wider by that rounding at each side and the curve may stand that much higher.
+    const plotLeft = margin.left;
+    const plotRight = geometry.width - margin.right;
+    // A single line has no width and stays at the curve at the peak itself.
+    const wide = reach.to > reach.from ? WRITTEN_ROUNDING : 0;
+    const from = Math.max(plotLeft, reach.from - wide);
+    const to = Math.min(plotRight, reach.to + wide);
+    const curveY = baseY - highestCurveBetween(input.xs, input.totals, from, to) * heightScale - wide;
     const leader = placed.leader.slice(0, -1);
     leader.push({ x: placed.endX, y: plotTop });
-    leader.push({ x: placed.endX, y: Math.max(plotTop, curveY - LEADER_END_GAP) });
+    leader.push({ x: placed.endX, y: Math.max(plotTop, Math.floor((curveY - LEADER_END_GAP) * 10) / 10) });
     labels.set(placed.key, {
       parts, text: stripLabelText(peak.text, peak.estimated), x: placed.x, bottom: placed.bottom, length: placed.length, row: placed.row, leader
     });
   }
-  const estimatedKeys = new Set(requests.filter((request) => request.estimated).map((request) => request.key));
-  const omittedEstimated = layout.omitted.filter((key) => estimatedKeys.has(key)).length;
   // The ppm numbers leave the word "ppm" at the end of the axis alone.
   const ppmWidth = estimateAnnotationTextWidth("ppm", extras.ppmSize);
   const ppmRight = geometry.width - margin.right;
@@ -139,6 +257,7 @@ export function planNmrSpectrum(input: {
   return {
     height, stripHeight, plotTop, baseY, heightScale, rows: layout.rows, labels,
     omitted, omittedEstimated, ticks, ppm: { x: ppmRight, y: baseY + geometry.tickText.y },
-    ...(omitted > 0 ? { noteY: axisBottom + 14 } : {})
+    ...(omitted > 0 ? { noteY: axisBottom + 14 } : {}),
+    ...(named.length > 0 ? { estimateLines: named.map((text, index) => ({ y: axisBottom + 14 + (index + 1) * ESTIMATE_LINE_PITCH, text })) } : {})
   };
 }

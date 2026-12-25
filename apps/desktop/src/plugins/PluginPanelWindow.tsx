@@ -282,6 +282,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
             ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
               copyText={requestCopyAnalysisText} onAction={onAction} figureHydrogens={payload.nucleusSwitch?.hydrogens}
+              figureBondStyles={payload.nucleusSwitch?.bondStyles}
               {...(payload.nucleusSwitch && identity ? { nucleusSwitch: {
                 // A message that changes only the menu is still about the same report.
                 view: payload.nucleusSwitch, reportKey: payload.reportRevision ?? payload.revision,

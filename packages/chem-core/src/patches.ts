@@ -22,6 +22,7 @@ import { cloneDocument, toIsoTimestamp } from "./document";
 import { engineDocuments } from "./engineDocuments";
 import { pageMarginFromLayout } from "./page-layout";
 import { clearChangedAtomHydrogenHints, dropOrphanedHydrogenHints } from "./hydrogenHints";
+import { withoutDeletedPartRecords, withoutRemovedPartRecords } from "./deletedPartRecords";
 import { nativeDrawingStyleFromObjectStyle, nativeTextStyleFromObjectStyle,
   type NativeDrawingStyle, type NativeTextStyle } from "./styles";
 import { bracketPairUsage } from "./bracketSemantics";
@@ -181,6 +182,14 @@ export function applyPatches(
       throw error;
     }
     index += 1;
+  }
+  // File records of deleted atoms are dropped from the molecules the batch added or changed, once it is all in: a
+  // colour may come in an earlier patch than its atom. In place, so each keeps the identity it was given.
+  const untouched = new Set(base.pages.flatMap(page => page.objects));
+  for (const page of draft.pages) {
+    for (const object of page.objects) {
+      if (object.type === "molecule" && !untouched.has(object)) Object.assign(object, withoutDeletedPartRecords(object));
+    }
   }
   const removesObjects = patches.some(patch => patch.op === "removeObject" || patch.op === "removeAnnotation");
   let orphaned: OrphanedRepeatUnit[] = [];
@@ -994,6 +1003,8 @@ function updateObject(
   const { atoms, bonds } = changes as Partial<MoleculeObject>;
   if ((atoms !== undefined || bonds !== undefined) && location.object.type === "molecule" && updated.type === "molecule") {
     updated.atoms = clearChangedAtomHydrogenHints(location.object, updated.atoms, updated.bonds);
+    // In place, so `updated` keeps the identity it was just given. Undo restores the molecule with its records.
+    Object.assign(updated, withoutRemovedPartRecords(location.object, updated));
   }
   location.page.objects[location.objectIndex] = updated;
   pruneObjectNativeExtensions(document, location.page.id, new Set([objectId]), true);

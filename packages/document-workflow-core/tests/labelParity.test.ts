@@ -138,9 +138,9 @@ describe("native chemistry equals RDKit's", () => {
     expectParity(between(label));
   });
 
-  it("for C–SHMe–C, the S(IV) composite whose stated H the octet count would drop", () => {
+  it("for C–SHMe–C, the S(IV) composite whose stated H the octet count alone would drop", () => {
     // The head states one H. Written out as an ordinary S with three carbon bonds, the valence model
-    // gives it none while a molfile reader gives it one; the expansion makes it explicit.
+    // and a molfile reader both fill it to four bonds, so both give it that one.
     const drawn = between("SHMe");
     expect(nativeSingleBondGraphMetadata(drawn.atoms, drawn.bonds).formula).toBe("C3H10S");
     expectParity(drawn);
