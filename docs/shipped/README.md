@@ -4,7 +4,8 @@
 
 PR #828 rebuilds what ChemDraft gives the Assistant plugin (plugin API 0.1.32). It ships in 1.2.6,
 which is not released yet. With an Assistant built for this API, users get a redesigned window whose
-text fits it and whose text box is clearly marked, with the AI list and hint in that box. Pictures
+text fits it and whose text box is clearly marked, with the AI list inside that box and a hint on a
+line below it. Pictures
 and documents can be added to a request by drop or with the + button. Claude Code and Codex install
 from one button and sign in through the browser; their own programs keep the login. Undo in the
 emptied text box undoes the answer on the page. Plugin authors get header buttons, cards, list-style
@@ -18,7 +19,8 @@ The code is in `apps/desktop/src/plugins/`, `apps/desktop/src/assistantFiles/`,
 `packages/plugin-api`. See the [authoring guide](../plugin-architecture/AUTHORING.md) and the
 [manual checklist](../manual-stress-checklist.md).
 
-Tests ran on macOS, and in CI on Windows. By hand it was checked only on an Intel Mac. Browser
+Tests ran on macOS, and in CI on Windows and Linux (where the Rust tests of `external_tools::` and
+`naming_engine::` are skipped). By hand it was checked only on an Intel Mac. Browser
 sign-in, Windows and Linux were not checked by hand. On Linux the AI programs are not supported yet.
 What is left is in `docs/plans/PLANS.md`.
 

@@ -283,16 +283,21 @@ focus, shortcuts and file handling (`docs/manual-stress-checklist.md`).
 
 # ChemDraft Assistant plugin (active, branches claude/assistant-*)
 
-What has been built is recorded in `docs/shipped/README.md`. This section holds only what is open.
+The Assistant window is recorded in `docs/shipped/README.md`; the runner came with pull request #186,
+and the assistant tools and local tool server with #192. This section holds only what is open.
 
 ## Still open
 
 - **Official catalog.** `org.chemdraft.assistant`, from its own repository, is not in the host's
   plugin catalog, and its release URLs are not in `capabilities/plugin-updates.json`.
+- **Plugin release.** An Assistant plugin built for API 0.1.32 is still to be released from its own
+  repository.
 - **Documentation and closeout.** The README and the agent skill do not describe the Assistant.
-- **Hand checks.** Browser sign-in; Windows (probe, install, sign-in and cancel, with no console
-  window or flash); Linux (the window and files in a request); and macOS on Apple silicon. The steps
-  are in `docs/manual-stress-checklist.md`.
+- **Hand checks.** Browser sign-in; Windows, all of it (the window; files in a request, also at 150%
+  scaling; Undo from the text box; the two lists; probe, install, sign-in and cancel, with no console
+  window or flash; quitting during a run leaves no child processes); Linux (the window, files in a
+  request, Undo from the text box, the two lists); and macOS on Apple silicon. The steps are in
+  `docs/manual-stress-checklist.md`.
 
 ## Next
 
@@ -301,7 +306,8 @@ No dates are promised.
 - Claude Code and Codex on Linux.
 - Pasting pictures into a request, and choosing the AI model.
 - A separate check of drawings, and a warning for unbalanced reactions.
-- Buying credits from Inat through OpenRouter. A button follows only once the server for it exists.
+- A card in Setup says that credits from Inat, a nonprofit, through OpenRouter are coming; a button
+  follows only once the server for it exists.
 
 ---
 
