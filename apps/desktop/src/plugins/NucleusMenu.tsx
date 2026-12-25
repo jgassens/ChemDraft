@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 
 import { formatNucleus } from "./LinkedFigureSpectrum";
+import { NmrSelect } from "./NmrSelect";
 import type { NucleusSwitchView, SwitchNucleus } from "./nucleusSwitchView";
 
 const RAISED_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
@@ -20,6 +21,13 @@ export interface NucleusMenuProps {
   onSelect: (nucleus: SwitchNucleus) => Promise<NucleusChoiceResult | void> | void;
   /** Wait before an arrow key's change is sent, so stepping through the list sends only where it stops. */
   keyboardDelayMs?: number;
+  /**
+   * "title" is the menu in the top row of the NMR Prediction window's figure: large and bold, with the word
+   * "Nucleus" kept for assistive technology, the busy sign inside the menu's own box and the failure of a
+   * switch floating over the figure, so that neither moves the spectrum. "plain" is the menu above a
+   * report that has no figure yet.
+   */
+  variant?: "plain" | "title";
 }
 
 /** How long the menu shows a choice the document window has not yet confirmed. */
@@ -37,7 +45,7 @@ const STEPPING_KEYS = /^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown|[A-Z
  * stays on it through a switch. A change made with the arrow keys of a closed list box is sent after
  * a short pause (or at once on Enter or when focus leaves), never at every step.
  */
-export function NucleusMenu({ view, onSelect, keyboardDelayMs = KEYBOARD_DELAY_MS }: NucleusMenuProps) {
+export function NucleusMenu({ view, onSelect, keyboardDelayMs = KEYBOARD_DELAY_MS, variant = "plain" }: NucleusMenuProps) {
   const id = useId();
   const [choice, setChoice] = useState<SwitchNucleus | undefined>();
   const [refusal, setRefusal] = useState<string | undefined>();
@@ -105,45 +113,60 @@ export function NucleusMenu({ view, onSelect, keyboardDelayMs = KEYBOARD_DELAY_M
   const busyName = nucleusName(view.selected);
   const problem = refusal ?? view.error;
 
+  const selectProps = {
+    id,
+    className: "nucleus-menu-select",
+    value: shown,
+    onPointerDown: () => { keyboardRef.current = false; },
+    onKeyDown: (event: KeyboardEvent<HTMLSelectElement>) => {
+      if (event.key === "Enter") flush();
+      else if (STEPPING_KEYS.test(event.key) && !event.altKey && !event.ctrlKey && !event.metaKey) keyboardRef.current = true;
+    },
+    onBlur: flush,
+    onChange: (event: ChangeEvent<HTMLSelectElement>) => {
+      const nucleus = event.target.value as SwitchNucleus;
+      setChoice(nucleus);
+      if (!keyboardRef.current) {
+        send(nucleus);
+        return;
+      }
+      wantedRef.current = nucleus;
+      if (delayRef.current !== undefined) clearTimeout(delayRef.current);
+      delayRef.current = setTimeout(() => {
+        delayRef.current = undefined;
+        flush();
+      }, keyboardDelayMs);
+    }
+  };
+  const options = view.options.map((option) => <option key={option} value={option}>{nucleusName(option)}</option>);
+  const busy = (
+    // The live region is always there, so its text is announced when it appears.
+    <span className="nucleus-menu-busy" role="status">
+      {view.busy ? (
+        <>
+          <span className="nucleus-menu-spinner" aria-hidden="true" />
+          <span className="visually-hidden">{`Predicting ${busyName} shifts…`}</span>
+        </>
+      ) : null}
+    </span>
+  );
+  if (variant === "title") {
+    return (
+      <div className="nucleus-menu is-title" data-testid="nucleus-menu">
+        <label className="nucleus-menu-label visually-hidden" htmlFor={id}>Nucleus</label>
+        <span className="nucleus-menu-box">
+          <NmrSelect variant="menu" {...selectProps}>{options}</NmrSelect>
+          {busy}
+        </span>
+        {problem ? <p className="nucleus-menu-error" role="alert">{problem}</p> : null}
+      </div>
+    );
+  }
   return (
     <div className="nucleus-menu" data-testid="nucleus-menu">
       <label className="nucleus-menu-label" htmlFor={id}>Nucleus</label>
-      <select
-        id={id}
-        className="nucleus-menu-select"
-        value={shown}
-        onPointerDown={() => { keyboardRef.current = false; }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") flush();
-          else if (STEPPING_KEYS.test(event.key) && !event.altKey && !event.ctrlKey && !event.metaKey) keyboardRef.current = true;
-        }}
-        onBlur={flush}
-        onChange={(event) => {
-          const nucleus = event.target.value as SwitchNucleus;
-          setChoice(nucleus);
-          if (!keyboardRef.current) {
-            send(nucleus);
-            return;
-          }
-          wantedRef.current = nucleus;
-          if (delayRef.current !== undefined) clearTimeout(delayRef.current);
-          delayRef.current = setTimeout(() => {
-            delayRef.current = undefined;
-            flush();
-          }, keyboardDelayMs);
-        }}
-      >
-        {view.options.map((option) => <option key={option} value={option}>{nucleusName(option)}</option>)}
-      </select>
-      {/* The live region is always there, so its text is announced when it appears. */}
-      <span className="nucleus-menu-busy" role="status">
-        {view.busy ? (
-          <>
-            <span className="nucleus-menu-spinner" aria-hidden="true" />
-            <span className="visually-hidden">{`Predicting ${busyName} shifts…`}</span>
-          </>
-        ) : null}
-      </span>
+      <select {...selectProps}>{options}</select>
+      {busy}
       {problem ? <p className="nucleus-menu-error" role="alert">{problem}</p> : null}
     </div>
   );

@@ -1,0 +1,193 @@
+import type { PluginPanelSection } from "@chemdraft/plugin-api";
+
+import { formatNucleus } from "./LinkedFigureSpectrum";
+import { reviseReportWording } from "./pluginReportWording";
+
+/**
+ * How a figure report of the NMR prediction plugin is arranged in its window: the figures, each with
+ * its own top, spectrum and structure, then four sections — Shifts, Notices, How it was predicted and
+ * Data and credits — all closed at first. Pure: no React here, so the placement of every section is
+ * tested on data.
+ *
+ * Every section of the plugin's report goes somewhere and none is reworded. A section whose title this
+ * code does not know becomes a section of its own, with its own heading, after the four. Prompts,
+ * actions and chemical names stay where the reader can reach them, never folded.
+ */
+
+export type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
+
+export interface NmrFigureEntry {
+  key: string;
+  section: FigureSection;
+  /** The sentence "Structure drawing omitted: ...", which must not hide in a closed section. */
+  omitted: string | undefined;
+}
+
+/** One block inside a section: a small heading of its own over the plugin's section, word for word. */
+export type NmrBlock =
+  | { kind: "section"; heading: string | undefined; section: PluginPanelSection }
+  | { kind: "text"; heading: string; text: string }
+  | { kind: "shifts"; section: Extract<PluginPanelSection, { kind: "table" }> };
+
+export interface NmrFold {
+  /** Names the section's open state. */
+  key: string;
+  title: string;
+  /** What stands at the right of the heading: "6 signals", the number of notices. */
+  aside: string | undefined;
+  blocks: NmrBlock[];
+}
+
+export interface NmrReportPlan {
+  figures: NmrFigureEntry[];
+  /** Prompt, actions and chemical-name sections, in the plugin's order. */
+  controls: PluginPanelSection[];
+  folds: NmrFold[];
+}
+
+const SHIFTS_TITLE = "Predicted shifts";
+const NOTICES_TITLE = "Notices";
+const HOW_TITLES: ReadonlySet<string> = new Set([
+  "Prediction", "Source", "Estimate provenance", "Estimate legend", "Typical-estimate legend", "Rule-estimate legend",
+  "H–D coupling legend", "GNN model", "GNN tiers", "¹⁹F GNN model (CF3 only)", "¹⁹F GNN tiers"
+]);
+const DATA_TITLES: ReadonlySet<string> = new Set(["Typical-value data", "Reference database"]);
+const UNTITLED_HEADING = "More information";
+const OMITTED_MARKER = "Structure drawing omitted:";
+/** Height is the number of equivalent nuclei, not integration; the line under the nucleus menu says "Predicted". */
+export const HEIGHT_NOTE = "Height = predicted equivalent nuclei (not experimental integration)";
+
+/** The sentence "Structure drawing omitted: ... ." of a caption, up to the first period that ends a word, or undefined. */
+export function findOmittedStructureNote(caption: string | undefined): string | undefined {
+  if (!caption) return undefined;
+  const start = caption.indexOf(OMITTED_MARKER);
+  if (start < 0) return undefined;
+  let dot = caption.indexOf(".", start + OMITTED_MARKER.length);
+  while (dot >= 0) {
+    if (dot + 1 === caption.length || /\s/.test(caption[dot + 1]!)) return caption.slice(start, dot + 1);
+    dot = caption.indexOf(".", dot + 1);
+  }
+  return undefined;
+}
+
+/** The number of bullet lines ("• ") of a text, or undefined when it has none. */
+export function bulletCount(body: string): number | undefined {
+  const count = body.split("\n").filter((line) => line.trim().startsWith("• ")).length;
+  return count > 0 ? count : undefined;
+}
+
+function headingOf(title: string | undefined): string | undefined {
+  const trimmed = title?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function noticeWord(count: number): string {
+  return `${count} ${count === 1 ? "notice" : "notices"}`;
+}
+
+export function planNmrReport(sections: readonly PluginPanelSection[], pluginId: string | undefined): NmrReportPlan {
+  const figures: NmrFigureEntry[] = [];
+  const controls: PluginPanelSection[] = [];
+  const shifts: NmrBlock[] = [];
+  let signals = 0;
+  const notices: NmrBlock[] = [];
+  let noticeLines = 0;
+  const how: NmrBlock[] = [];
+  let closing: NmrBlock | undefined;
+  const data: NmrBlock[] = [];
+  const others: NmrFold[] = [];
+  const figureCount = sections.filter((section) => section.kind === "linkedFigure").length;
+  const solvents: NmrBlock[] = [];
+  const seenTitles = new Map<string, number>();
+  const bulletsOutside = { how: 0, data: 0 };
+
+  sections.forEach((section, index) => {
+    if (section.kind === "prompt" || section.kind === "actions" || section.kind === "chemicalName") {
+      controls.push(section);
+      return;
+    }
+    if (section.kind === "linkedFigure") {
+      const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
+      figures.push({ key: `fig:${index}`, section, omitted: findOmittedStructureNote(caption) });
+      const nucleus = formatNucleus(section.spectrum.nucleus);
+      if (caption) {
+        const count = bulletCount(caption);
+        if (count !== undefined) bulletsOutside.how += count;
+        how.push({ kind: "text", heading: figureCount > 1 ? `About this spectrum (${nucleus})` : "About this spectrum", text: caption });
+      }
+      if (section.spectrum.solvent) {
+        solvents.push({ kind: "text", heading: figureCount > 1 ? `Solvent (${nucleus})` : "Solvent", text: section.spectrum.solvent });
+      }
+      return;
+    }
+    // A section kind this build does not know can still carry a title.
+    const rawTitle: unknown = (section as { title?: unknown }).title;
+    const title = typeof rawTitle === "string" ? headingOf(rawTitle) : undefined;
+    const shown = section.kind === "text" ? { ...section, body: reviseReportWording(pluginId, section.body) } : section;
+    const bullets = section.kind === "text" ? bulletCount(section.body) : undefined;
+    if (title === SHIFTS_TITLE && section.kind === "table") {
+      shifts.push({ kind: "shifts", section });
+      signals += section.rows.length;
+      return;
+    }
+    if (title === NOTICES_TITLE && section.kind === "text") {
+      notices.push({ kind: "section", heading: undefined, section: shown });
+      noticeLines += bullets ?? 0;
+      return;
+    }
+    if (title !== undefined && HOW_TITLES.has(title)) {
+      how.push({ kind: "section", heading: title, section: shown });
+      bulletsOutside.how += bullets ?? 0;
+      return;
+    }
+    if (title !== undefined && DATA_TITLES.has(title)) {
+      data.push({ kind: "section", heading: title, section: shown });
+      bulletsOutside.data += bullets ?? 0;
+      return;
+    }
+    if (title === undefined) {
+      const previous = sections[index - 1];
+      if (section.kind === "text" && previous?.kind === "keyValue" && headingOf(previous.title) === "Reference database") {
+        data.push({ kind: "section", heading: "Data credits", section: shown });
+        bulletsOutside.data += bullets ?? 0;
+        return;
+      }
+      if (section.kind === "text" && index === sections.length - 1) {
+        closing = { kind: "section", heading: "About these predictions", section: shown };
+        bulletsOutside.how += bullets ?? 0;
+        return;
+      }
+    }
+    // Its own section, with its own heading: never put into one of the four, never dropped.
+    const heading = title ?? UNTITLED_HEADING;
+    const occurrence = (seenTitles.get(heading) ?? 0) + 1;
+    seenTitles.set(heading, occurrence);
+    others.push({
+      key: `nmr:other:${occurrence}:${heading}`, title: heading, aside: bullets !== undefined ? noticeWord(bullets) : undefined,
+      blocks: [{ kind: "section", heading: undefined, section: shown }]
+    });
+  });
+
+  const folds: NmrFold[] = [];
+  if (shifts.length > 0) {
+    folds.push({ key: "nmr:shifts", title: "Shifts", aside: `${signals} ${signals === 1 ? "signal" : "signals"}`, blocks: shifts });
+  }
+  if (notices.length > 0) {
+    folds.push({ key: "nmr:notices", title: "Notices", aside: noticeLines > 0 ? String(noticeLines) : undefined, blocks: notices });
+  }
+  const howBlocks = [...how, ...solvents];
+  if (figures.length > 0) howBlocks.push({ kind: "text", heading: "Peak height", text: HEIGHT_NOTE });
+  if (closing) howBlocks.push(closing);
+  if (howBlocks.length > 0) {
+    folds.push({
+      key: "nmr:how", title: "How it was predicted", aside: bulletsOutside.how > 0 ? noticeWord(bulletsOutside.how) : undefined, blocks: howBlocks
+    });
+  }
+  if (data.length > 0) {
+    folds.push({
+      key: "nmr:data", title: "Data and credits", aside: bulletsOutside.data > 0 ? noticeWord(bulletsOutside.data) : undefined, blocks: data
+    });
+  }
+  folds.push(...others);
+  return { figures, controls, folds };
+}

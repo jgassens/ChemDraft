@@ -69,7 +69,7 @@ async function broadcast(next: PluginPanelReportPayload): Promise<void> {
 const select = () => container!.querySelector<HTMLSelectElement>(".nucleus-menu select");
 
 describe("PluginPanelWindow nucleus menu", () => {
-  it("shows the menu from the payload above the figure, and none for an older payload without one", async () => {
+  it("shows the menu from the payload in the top row of the figure, and none for an older payload without one", async () => {
     await mountWindow();
     await broadcast(payload());
     expect(select()).toBeNull();
@@ -116,11 +116,11 @@ describe("PluginPanelWindow nucleus menu", () => {
     await broadcast(payload({ nucleusSwitch: menuView() }));
     select()!.focus();
     await broadcast(payload({ revision: 2, reportRevision: 1, nucleusSwitch: menuView({ selected: "19F", busy: true }) }));
-    expect(container!.querySelector(".plugin-report-figure h4")!.textContent).toBe("Predicted 1H NMR");
+    expect(container!.querySelector(".nmr-figure h4")!.textContent).toBe("Predicted 1H NMR");
     expect(select()!.value).toBe("19F");
     expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toContain("Predicting");
     await broadcast(payload({ revision: 3, nucleusSwitch: menuView({ selected: "19F" }) }, "19F"));
-    expect(container!.querySelector(".plugin-report-figure h4")!.textContent).toBe("Predicted 19F NMR");
+    expect(container!.querySelector(".nmr-figure h4")!.textContent).toBe("Predicted 19F NMR");
     expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
     expect(document.activeElement).toBe(select());
   });

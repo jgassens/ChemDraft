@@ -8863,3 +8863,703 @@ body.file-warnings-window {
   outline-offset: -1px;
   border-radius: 4px;
 }
+
+/* ------------------------------------------------------------------------------------------------
+   The NMR Prediction window's look (plugins/nmrLook.ts, NmrFigureLayout.tsx, NmrFigureReport.tsx).
+   It applies only to the figure reports of the NMR prediction plugin; every other report keeps the
+   rules above. The text sizes are this window's own numbers, one variable each, set here and nowhere
+   else, so `--plugin-report-text-size` (12px) stays the size of every other plugin's report. The same
+   numbers are constants in plugins/nmrLook.ts; a test ties them together. Font sizes are not declared
+   on any `.lf-` or `.plugin-report` selector, whose one size a test guards.
+   ------------------------------------------------------------------------------------------------ */
+.nmr-window,
+.nmr-figure {
+  --nmr-text-size: 13px;
+  --nmr-ppm-size: 15px;
+  --nmr-strip-size: 15.5px;
+  --nmr-structure-shift-size: 15.5px;
+  --nmr-structure-atom-size: 16px;
+  --nmr-menu-size: 19px;
+  --nmr-frame-gap: 6px;
+  --nmr-radius: 8px;
+  font-size: var(--nmr-text-size);
+}
+
+.plugin-panel-content:has(.nmr-window) {
+  padding: 0;
+  background: var(--cd-bg-hover);
+}
+
+.plugin-report.nmr-window {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nmr-frame-gap);
+  min-height: 100%;
+  padding: var(--nmr-frame-gap);
+  overflow: visible;
+  background: var(--cd-bg-hover);
+}
+
+.nmr-box {
+  min-width: 0;
+  border: 1px solid var(--cd-border-subtle);
+  border-radius: var(--nmr-radius);
+}
+
+.nmr-figure-box,
+.nmr-controls {
+  background: var(--cd-bg-page);
+}
+
+.nmr-controls {
+  padding: var(--cd-space-5) var(--cd-space-6);
+}
+
+.nmr-sections {
+  background: var(--cd-bg-panel-raised);
+  padding: var(--cd-space-2) var(--cd-space-6);
+}
+
+/* One figure. Its root also carries `lf-root`, so Full size and the scroll bar rules still reach it. */
+.nmr-figure {
+  display: block;
+  position: relative;
+  min-width: 0;
+  font-size: var(--nmr-text-size);
+  color: var(--cd-text-secondary);
+}
+
+.lf-modal .nmr-figure {
+  border: 1px solid var(--cd-border-subtle);
+  border-radius: var(--nmr-radius);
+  background: var(--cd-bg-page);
+}
+
+.nmr-figure-note {
+  margin: 0;
+  padding: 0 var(--cd-space-6) var(--cd-space-5);
+  color: var(--cd-text-muted);
+  font-size: var(--nmr-text-size);
+  line-height: 1.4;
+}
+
+/* Top: the nucleus menu and the three actions on one line, the "Predicted" line under them. Floating
+   parts (the export list, the status lines, the failure of a switch) are positioned against this block
+   and never move the spectrum. */
+.nmr-top {
+  position: relative;
+  padding: var(--cd-space-6) var(--cd-space-6) var(--cd-space-3);
+}
+
+.nmr-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cd-space-3) var(--cd-space-5);
+}
+
+.nmr-figure[data-wide="true"] .nmr-top-row {
+  justify-content: space-between;
+}
+
+.nmr-menu-slot {
+  min-width: 0;
+}
+
+.nmr-nucleus-name {
+  font-size: var(--nmr-menu-size);
+  font-weight: 700;
+  color: var(--cd-text-primary);
+}
+
+.nmr-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--cd-space-4);
+}
+
+.nmr-btn {
+  flex: none;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 var(--cd-space-6);
+  border: 1px solid var(--cd-border-control);
+  border-radius: 6px;
+  background: var(--cd-bg-control);
+  color: var(--cd-text-primary);
+  font-size: var(--nmr-text-size);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.nmr-btn:hover:not(:disabled) {
+  background: var(--cd-bg-hover);
+}
+
+.nmr-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nmr-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--cd-focus-ring);
+}
+
+.nmr-reset {
+  height: 22px;
+  min-width: 0;
+  padding: 0 var(--cd-space-3);
+}
+
+/* The "Predicted" line is centered in the narrow layout, with Reset in the corner at its right end
+   (the text sits in the middle column, so it never moves when Reset appears or goes away). */
+.nmr-predicted-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--cd-space-3);
+  min-height: 24px;
+  margin-top: var(--cd-space-2);
+}
+
+.nmr-predicted {
+  grid-column: 2;
+  /* A longer line than Reset leaves room for wraps, centered, rather than touch it. */
+  max-width: calc(100% - 2 * var(--nmr-reset-room, 56px));
+  justify-self: center;
+  margin: 0;
+  color: var(--cd-text-muted);
+  font-size: var(--nmr-text-size);
+  text-align: center;
+  line-height: 1.3;
+}
+
+.nmr-reset-slot {
+  grid-column: 3;
+  justify-self: end;
+}
+
+.nmr-figure[data-wide="true"] .nmr-predicted-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.nmr-figure[data-wide="true"] .nmr-predicted {
+  grid-column: 1;
+  max-width: none;
+  justify-self: start;
+  text-align: left;
+}
+
+.nmr-figure[data-wide="true"] .nmr-reset-slot {
+  grid-column: 2;
+}
+
+.nmr-figure[data-wide="true"] .nmr-top {
+  border-bottom: 1px solid var(--cd-border-subtle);
+}
+
+.nmr-top .lf-export-menu {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% - 4px);
+  left: var(--cd-space-6);
+  right: var(--cd-space-6);
+  justify-content: center;
+  padding: var(--cd-space-3);
+  border: 1px solid var(--cd-border);
+  border-radius: var(--nmr-radius);
+  background: var(--cd-bg-page);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 16%);
+}
+
+.nmr-top .lf-status {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% - 4px);
+  left: var(--cd-space-6);
+  right: var(--cd-space-6);
+  padding: var(--cd-space-3) var(--cd-space-5);
+  border: 1px solid var(--cd-border-subtle);
+  border-radius: 6px;
+  background: var(--cd-bg-page);
+  text-align: center;
+}
+
+/* The nucleus menu in the top row. */
+.nucleus-menu.is-title {
+  display: block;
+  padding: 0;
+  font-size: var(--nmr-menu-size);
+}
+
+.nucleus-menu.is-title .nucleus-menu-box {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.nucleus-menu.is-title .nucleus-menu-busy {
+  position: absolute;
+  top: 50%;
+  right: 38px;
+  min-width: 0;
+  min-height: 0;
+  margin-top: -6px;
+  pointer-events: none;
+}
+
+.nucleus-menu.is-title .nucleus-menu-error {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% - 4px);
+  left: var(--cd-space-6);
+  right: var(--cd-space-6);
+  max-height: 110px;
+  margin: 0;
+  padding: var(--cd-space-3) var(--cd-space-5);
+  overflow: auto;
+  border: 1px solid var(--cd-danger);
+  border-radius: 6px;
+  background: var(--cd-bg-page);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 16%);
+  font-size: var(--nmr-text-size);
+}
+
+/* The list boxes: a real select, the system's arrow turned off, an arrow of our own beside it. The arrow
+   is made of borders in the text color, so a forced-colors mode keeps it visible. */
+.nmr-select-wrap {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nmr-window select.nmr-select,
+.nmr-figure select.nmr-select {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0 34px 0 var(--cd-space-5);
+  overflow: hidden;
+  border: 1px solid var(--cd-border-control);
+  border-radius: 6px;
+  background: var(--cd-bg-control);
+  color: var(--cd-text-primary);
+  font-size: var(--nmr-text-size);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nmr-window select.nmr-select:disabled,
+.nmr-figure select.nmr-select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.nmr-window select.nmr-select:focus-visible,
+.nmr-figure select.nmr-select:focus-visible {
+  outline: none;
+  box-shadow: var(--cd-focus-ring);
+}
+
+.nmr-select-arrow {
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  width: 6px;
+  height: 6px;
+  margin-top: -5px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  color: var(--cd-text-secondary);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.nmr-select-wrap.is-menu .nmr-select-arrow {
+  right: 14px;
+  width: 8px;
+  height: 8px;
+  margin-top: -7px;
+}
+
+.nmr-window .nmr-select-wrap.is-menu select.nmr-select,
+.nmr-figure .nmr-select-wrap.is-menu select.nmr-select {
+  height: 40px;
+  padding: 0 52px 0 var(--cd-space-7, 14px);
+  border-radius: var(--nmr-radius);
+  font-size: var(--nmr-menu-size);
+  font-weight: 700;
+}
+
+@media (forced-colors: active) {
+  .nmr-select-arrow {
+    border-color: ButtonText;
+  }
+
+  .nmr-select-wrap.is-disabled .nmr-select-arrow {
+    border-color: GrayText;
+  }
+}
+
+/* Body: spectrum, bar, structure, key. Narrow, one column; wide, the structure beside the spectrum. */
+.nmr-plot {
+  min-width: 0;
+  padding: 0 var(--cd-space-6);
+}
+
+.nmr-spectrum-box {
+  position: relative;
+  min-width: 0;
+}
+
+.nmr-spectrum-box .lf-spectrum {
+  margin: 0 auto;
+}
+
+.nmr-compare-note {
+  margin: var(--cd-space-2) 0 0;
+  color: var(--cd-text-muted);
+  font-size: var(--nmr-text-size);
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* The bar below the spectrum is one line from a window of 400px up; narrower, it may wrap. */
+.nmr-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--cd-space-4);
+  margin-top: var(--cd-space-3);
+  padding: var(--cd-space-4) 0 var(--cd-space-5);
+  border-top: 1px solid var(--cd-border-subtle);
+}
+
+.nmr-figure[data-tight="true"] .nmr-bar {
+  flex-wrap: wrap;
+}
+
+.nmr-figure[data-wide="true"] .nmr-bar {
+  border-top: 0;
+}
+
+.nmr-bar-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cd-space-4);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.nmr-bar-values {
+  flex: 1 1 0;
+}
+
+.nmr-bar-values .nmr-select-wrap {
+  flex: 1 1 auto;
+  max-width: 24em;
+}
+
+.nmr-bar-word {
+  flex: none;
+  color: var(--cd-text-muted);
+}
+
+.nmr-bar-zoom {
+  display: inline-flex;
+  flex: none;
+  gap: var(--cd-space-3);
+  margin-left: auto;
+}
+
+.nmr-body.has-structure {
+  display: block;
+}
+
+.nmr-figure[data-wide="true"] .nmr-body.has-structure {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.nmr-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nmr-figure[data-wide="true"] .nmr-side {
+  border-left: 1px solid var(--cd-border-subtle);
+}
+
+.nmr-structure-box {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: var(--cd-space-3) var(--cd-space-6) 0;
+}
+
+.nmr-structure-box .lf-structure {
+  margin: 0 auto;
+}
+
+.nmr-figure .lf-atom-label {
+  font-weight: 400;
+}
+
+.nmr-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cd-space-2) var(--cd-space-7, 14px);
+  padding: var(--cd-space-4) var(--cd-space-6) var(--cd-space-6);
+  color: var(--cd-text-muted);
+  font-size: var(--nmr-text-size);
+}
+
+.nmr-key-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cd-space-2);
+  font-weight: 600;
+}
+
+.nmr-key-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.nmr-key-item.is-good { color: #2f6fed; }
+.nmr-key-item.is-medium { color: #c026a8; }
+.nmr-key-item.is-rough { color: #d0421b; }
+
+/* The spectrum's drawing. The size of each text is set by the drawing, which measures it. */
+.nmr-grid {
+  stroke: var(--cd-border-subtle);
+  stroke-width: 1;
+  opacity: 0.8;
+}
+
+.nmr-curve-fill {
+  fill: var(--cd-accent);
+  fill-opacity: 0.07;
+  stroke: none;
+}
+
+.nmr-spectrum .lf-axis {
+  stroke: var(--cd-border-strong);
+  stroke-width: 1;
+}
+
+.nmr-tick-label,
+.nmr-ppm {
+  fill: var(--cd-text-secondary);
+}
+
+.nmr-leader {
+  stroke: #9aa2a8;
+}
+
+.lf-peak.is-active .nmr-leader {
+  stroke: var(--cd-accent-strong);
+  stroke-width: 1.6;
+}
+
+.nmr-strip-label {
+  fill: var(--cd-accent-text);
+}
+
+.nmr-strip-number {
+  font-weight: 700;
+}
+
+.nmr-strip-est,
+.nmr-strip-rest {
+  font-weight: 400;
+}
+
+.nmr-strip-est {
+  fill: var(--cd-text-muted);
+}
+
+.nmr-strip-label.is-alternative {
+  font-style: normal;
+}
+
+.nmr-omitted-note {
+  fill: var(--cd-text-muted);
+}
+
+/* The sections: a light gray box of four headings (and any section the plugin adds), all closed at first. */
+.nmr-fold + .nmr-fold {
+  border-top: 1px solid var(--cd-border-subtle);
+}
+
+.nmr-fold-heading {
+  margin: 0;
+  font-size: var(--nmr-text-size);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--cd-text-primary);
+}
+
+.nmr-fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--cd-space-5);
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: var(--cd-space-6) var(--cd-space-2);
+  border: 0;
+  border-radius: var(--cd-radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--nmr-text-size);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nmr-fold-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--cd-focus-ring);
+}
+
+.nmr-fold-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nmr-fold-aside {
+  margin-left: auto;
+  padding-left: var(--cd-space-4);
+  color: var(--cd-text-muted);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.nmr-fold-chevron {
+  flex: none;
+  width: 0.45em;
+  height: 0.45em;
+  margin: 0 0.2em 0 0.1em;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.nmr-fold.is-open .nmr-fold-chevron {
+  transform: rotate(45deg);
+}
+
+.nmr-fold-body {
+  min-width: 0;
+  padding: 0 var(--cd-space-2) var(--cd-space-6);
+  color: var(--cd-text-secondary);
+}
+
+.nmr-block + .nmr-block {
+  margin-top: var(--cd-space-6);
+}
+
+.nmr-block-title {
+  margin: 0 0 var(--cd-space-2);
+  color: var(--cd-text-primary);
+  font-size: var(--nmr-text-size);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.nmr-block-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  line-height: 1.5;
+}
+
+.nmr-fold-body .plugin-report-text p {
+  white-space: pre-line;
+}
+
+.nmr-shifts-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.nmr-shifts-table th,
+.nmr-shifts-table td {
+  padding: var(--cd-space-4) var(--cd-space-3) var(--cd-space-4) 0;
+  border-bottom: 1px solid var(--cd-border-subtle);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.nmr-shifts-table th {
+  color: var(--cd-text-muted);
+  font-weight: 400;
+}
+
+.nmr-shift-value {
+  white-space: nowrap;
+  color: var(--cd-text-primary);
+}
+
+.nmr-shift-est {
+  color: var(--cd-text-muted);
+}
+
+.nmr-tier {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.nmr-tier.is-good { color: #2f6fed; }
+.nmr-tier.is-medium { color: #c026a8; }
+.nmr-tier.is-rough { color: #d0421b; }
+
+.nmr-more {
+  margin-top: var(--cd-space-4);
+  height: 26px;
+  padding: 0 var(--cd-space-5);
+  border: 1px solid var(--cd-border-control);
+  border-radius: 6px;
+  background: var(--cd-bg-control);
+  color: var(--cd-text-secondary);
+  font-size: var(--nmr-text-size);
+  cursor: pointer;
+}
+
+.nmr-shifts-full {
+  max-width: 100%;
+  margin-top: var(--cd-space-4);
+  overflow-x: auto;
+}
+
+@media print {
+  /* Closed sections are still part of the report: print them. */
+  .nmr-fold-body[hidden],
+  .nmr-shifts-full[hidden] {
+    display: block;
+  }
+}

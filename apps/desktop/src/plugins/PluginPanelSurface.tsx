@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PluginDiagnosticsPanel } from "./PluginDiagnosticsPanel";
 import { PluginReportRenderer } from "./PluginReportRenderer";
 import { NucleusMenu } from "./NucleusMenu";
+import { usesNmrLook } from "./nmrLook";
 import { chooseNucleus } from "./nucleusChoice";
 import type { NucleusSwitchView } from "./nucleusSwitchView";
 import { requestPluginPanelAction } from "./panelBridge";
@@ -157,6 +158,8 @@ function OpenPanelView({
   onRunAgain: (commandId: string) => void;
 }) {
   const runCommandId = panel.commandId;
+  // The NMR look carries the nucleus menu in the top row of its figure.
+  const inFigure = usesNmrLook(panel.pluginId, panel.report);
   const onAction = async (request: Parameters<PluginPanelActionHandler>[0]) => {
     try {
       const result = await requestPluginPanelAction({ panelId: panel.panelId, ...request });
@@ -305,7 +308,7 @@ function OpenPanelView({
           This result may be out of date — the structure changed since it was computed. Run again to refresh.
         </div>
       ) : null}
-      {nucleusSwitch ? (
+      {nucleusSwitch && !inFigure ? (
         <NucleusMenu view={nucleusSwitch} onSelect={(nucleus) => chooseNucleus(panel.panelId, nucleus)} />
       ) : null}
       {/* The open state of a report belongs to one plugin's panel; another panel starts closed, the same one run again keeps it. */}
@@ -314,6 +317,7 @@ function OpenPanelView({
         report={panel.report}
         pluginId={panel.pluginId}
         onAction={onAction}
+        {...(nucleusSwitch && inFigure ? { nucleusMenu: <NucleusMenu variant="title" view={nucleusSwitch} onSelect={(nucleus) => chooseNucleus(panel.panelId, nucleus)} /> } : {})}
       />
     </section>
   );

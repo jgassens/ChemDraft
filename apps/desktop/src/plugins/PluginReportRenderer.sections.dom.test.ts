@@ -323,10 +323,10 @@ describe("the wording of the NMR plugin's figure report", () => {
   it("changes a whole phrase only, and leaves other text as it is", async () => {
     const near = "Peak shading follows the tier; muted peaks; linked peaks are muted/italic.";
     await show(prediction({ caption: near, legend: "Other text." }), { pluginId: NMR_PREDICTOR_PLUGIN_ID });
-    await click(toggle("About this spectrum (¹H)"));
-    await click(toggle("Rule-estimate legend"));
-    expect(bodyOf(toggle("About this spectrum (¹H)")).textContent).toBe(near);
-    expect(bodyOf(toggle("Rule-estimate legend")).textContent).toBe("Other text.");
+    const how = document.getElementById(container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")[2]!.getAttribute("aria-controls")!)!;
+    const block = (heading: string): HTMLElement => [...how.querySelectorAll<HTMLElement>(".nmr-block")].find((node) => node.querySelector(".nmr-block-title")?.textContent === heading)!;
+    expect(block("About this spectrum (¹H)").querySelector(".nmr-block-text")!.textContent).toBe(near);
+    expect(block("Rule-estimate legend").textContent).toBe("Rule-estimate legendOther text.");
   });
 });
 

@@ -5,6 +5,10 @@ import { annotationLabelBoxesOverlap, estimateAnnotationTextWidth, type Annotati
 import type { PluginLinkedFigurePeak } from "@chemdraft/plugin-api";
 
 import type { DisplaySpectrumPeak } from "./spectrumExport";
+import type { NmrGeometryExtras } from "./nmrSpectrumGeometry";
+import { NMR_EXPORT_SPECTRUM_GEOMETRY } from "./nmrSpectrumGeometry";
+import { NmrSpectrumBody } from "./NmrSpectrumBody";
+import { planNmrSpectrum, type NmrPlan } from "./nmrSpectrumPlan";
 
 /** The one text size of a plugin report on the screen, in CSS pixels, for the code that measures
  * text. App.css has the same number as `--plugin-report-text-size`; a test ties the two. */
@@ -30,6 +34,8 @@ export interface SpectrumGeometry {
   note?: { x: number; y: number };
   /** Set the width and height attributes too, so that one unit is one CSS pixel. */
   actualSize: boolean;
+  /** Present for the spectrum of the NMR Prediction window: drawn in that window's look (`NmrSpectrumBody`). */
+  nmr?: NmrGeometryExtras;
 }
 
 const LABEL_ROW_PITCH = 18;
@@ -187,7 +193,10 @@ export function SpectrumDrawing({
   for (const line of spectrumLines) offscreenScaleReference = Math.max(offscreenScaleReference, line.amp);
   const normalizationMax = hasVisibleLine ? sampled.max : offscreenScaleReference;
   // Label height comes from the true curve value at the peak's center ppm (independent of sampling).
+  const nmrLook = geometry.nmr !== undefined;
   const labelPlan = useMemo(() => {
+    // The NMR look places its labels in its own strip (`planNmrSpectrum`), after the curves are known.
+    if (nmrLook) return { labels: new Map<string, AnnotationLabelBox>(), apexes: new Map<string, number>(), geometry, leftOut: [] as number[] };
     const requests = renderPeakLayouts.flatMap(({ peak, lines }) => {
       const x = xOf(peak.ppm);
       if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
@@ -207,12 +216,23 @@ export function SpectrumDrawing({
     if (leftOutEstimates(requests, plan.labels).length === 0) return { ...plan, leftOut: [] as number[] };
     const lowered = fitPeakLabels(requests, withSecondNoteLine(geometry), normalizationMax);
     return { ...lowered, leftOut: leftOutEstimates(requests, lowered.labels) };
-  }, [renderPeakLayouts, envelope, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
+  }, [nmrLook, renderPeakLayouts, envelope, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
   const { labels: peakLabels, apexes, geometry: drawn, leftOut } = labelPlan;
   const leftOutNote = leftOutEstimatesNote(leftOut);
-  const plotHeight = drawn.height - margin.top - margin.bottom;
-  const baseY = margin.top + plotHeight;
-  const heightScale = (plotHeight - LABEL_HEADROOM) / normalizationMax;
+  const ticks = placeTicks(view, xOf, drawn);
+  const nmrPlan: NmrPlan | undefined = useMemo(() => {
+    if (!nmrLook) return undefined;
+    const peaks = renderPeakLayouts.flatMap(({ peak }) => {
+      const x = xOf(peak.ppm);
+      if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
+      return [{ key: peak.key, x, text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label, estimated: peak.estimated === true }];
+    });
+    return planNmrSpectrum({ geometry, peaks, xs: sampled.xs, totals: sampled.totals, normalizationMax, ticks });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nmrLook, renderPeakLayouts, sampled, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
+  const plotHeight = nmrPlan ? nmrPlan.baseY - nmrPlan.plotTop : drawn.height - margin.top - margin.bottom;
+  const baseY = nmrPlan ? nmrPlan.baseY : margin.top + plotHeight;
+  const heightScale = nmrPlan ? nmrPlan.heightScale : (plotHeight - LABEL_HEADROOM) / normalizationMax;
   const spectrumCurvePaths = useMemo(
     () => styledSpectrumPaths(sampled, heightScale, baseY),
     [sampled, heightScale, baseY]
@@ -223,11 +243,41 @@ export function SpectrumDrawing({
     const s = sampleEnvelope(lines, view, reversed, halfWidthPpm, sampleStep, geometry);
     return spectrumPathFrom(s.xs, s.totals, heightScale, baseY);
   }, [spectrumLines, activePeakIds, view.min, view.max, reversed, halfWidthPpm, sampleStep, heightScale, geometry, baseY]);
-  const ticks = placeTicks(view, xOf, drawn);
   // On the screen the width comes from here, as an attribute, and the sheet has none for the trace; the
   // export has no attribute and its own sheet draws 1.25.
   const curveWidth = drawn.actualSize ? curveWidths(drawn.width) : undefined;
 
+  if (nmrPlan) {
+    const peaks = renderPeakLayouts.map(({ peak, lines }) => {
+      const centerX = xOf(peak.ppm);
+      let minX = centerX;
+      let maxX = centerX;
+      for (const line of lines) {
+        const x = xOf(line.ppm);
+        if (!Number.isFinite(x)) continue;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+      }
+      return {
+        key: peak.key, sourceId: peak.sourceId, variant: peak.variant, estimated: peak.estimated === true,
+        text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label,
+        minX, maxX, inPlot: centerX >= margin.left - 1 && centerX <= margin.left + plotWidth + 1
+      };
+    });
+    const total = sampled.xs.length > 0 ? spectrumPathFrom(sampled.xs, sampled.totals, heightScale, baseY) : "";
+    const fillPath = total ? `${total}L${round(sampled.xs[sampled.xs.length - 1]!)} ${round(baseY)}L${round(sampled.xs[0]!)} ${round(baseY)}Z` : "";
+    return (
+      <NmrSpectrumBody
+        geometry={drawn} plan={nmrPlan} peaks={peaks} activePeakIds={activePeakIds}
+        curvePaths={spectrumCurvePaths.map(({ key, style, d }) => ({ key, className: curveClassName(style), d }))}
+        activeCurvePath={activeCurvePath} fillPath={fillPath} curveWidth={curveWidth}
+        svgLabel={`Predicted ${formatNucleus(nucleus)} spectrum; scroll to zoom, drag to pan`}
+        observeFrequency={observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz)}
+        svgRef={interaction?.svgRef} onHoverPeak={interaction?.onHoverPeak} onPointerDown={interaction?.onPointerDown}
+        onPointerMove={interaction?.onPointerMove} onPointerEnd={interaction?.onPointerEnd}
+      />
+    );
+  }
   return (
     <svg
       ref={interaction?.svgRef}
@@ -326,12 +376,18 @@ export function SpectrumDrawing({
   );
 }
 
+/** The spectrum in the NMR window's look at the size of the copied and exported picture. Nothing calls it
+ * for a button: it is there so that the two styles can be compared, and drawn from the same numbers. */
+export function drawNmrSpectrumAtExportSize(props: SpectrumDrawingProps): SVGSVGElement {
+  return drawSpectrumForExport(props, NMR_EXPORT_SPECTRUM_GEOMETRY);
+}
+
 /** The spectrum drawn for the clipboard or a file. It is made at once, inside the click: a browser
  * accepts a clipboard write only then. */
-export function drawSpectrumForExport(props: SpectrumDrawingProps): SVGSVGElement {
+export function drawSpectrumForExport(props: SpectrumDrawingProps, geometry: SpectrumGeometry = EXPORT_SPECTRUM_GEOMETRY): SVGSVGElement {
   const host = document.createElement("div");
   const root = createRoot(host);
-  flushSync(() => root.render(<SpectrumDrawing {...props} geometry={EXPORT_SPECTRUM_GEOMETRY} />));
+  flushSync(() => root.render(<SpectrumDrawing {...props} geometry={geometry} />));
   const svg = host.querySelector("svg")!.cloneNode(true) as SVGSVGElement;
   root.unmount();
   return svg;

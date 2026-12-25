@@ -2,12 +2,17 @@ import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-ap
 
 import { LinkedFigureView } from "./LinkedFigureView";
 import { formatNucleus } from "./LinkedFigureSpectrum";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import { reviseReportWording } from "./pluginReportWording";
+import { NmrFigureReport } from "./NmrFigureReport";
+import { usesNmrLook } from "./nmrLook";
+import { bulletCount, findOmittedStructureNote, planNmrReport } from "./nmrReportPlan";
 import type { SpectrumComparisonMode } from "./spectrumExport";
+
+export { bulletCount, findOmittedStructureNote } from "./nmrReportPlan";
 
 export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelActionResult } from "./pluginPanelActionTypes";
 
@@ -21,16 +26,21 @@ export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelAct
  * section below as a collapsed, headed block ({@link FigureReport}). Every other report is drawn
  * section by section, as it always was.
  *
- * `pluginId` names the plugin the report came from. It only decides whether the plugin's outdated
- * wording is corrected in a figure report (see `pluginReportWording.ts`).
+ * `pluginId` names the plugin the report came from. It decides whether the plugin's outdated
+ * wording is corrected in a figure report (see `pluginReportWording.ts`), and whether the figure report is
+ * drawn in the NMR Prediction window's look (`usesNmrLook`, `NmrFigureReport`): only the NMR prediction
+ * plugin's own figure reports are; every other report, a figure report of another plugin included, is
+ * drawn as it always was.
  */
-export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey }: {
+export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusMenu }: {
   report: PluginPanelReport;
   copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
   pluginId?: string;
   /** A change of this value closes every opened section, as when a window is closed and opened again. */
   closeAllKey?: unknown;
+  /** The nucleus menu, which the NMR look puts in the top row of its figure (a report of one spectrum). */
+  nucleusMenu?: ReactNode;
 }) {
   // Which collapsed sections the reader opened, keyed by heading. It lives here, not in a section,
   // so a "Predicting..." report drawn in between, a rerun, zooming or Full size do not close them.
@@ -46,14 +56,12 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
     return next;
   }), []);
   const hasFigure = report.sections.some((section) => section.kind === "linkedFigure");
+  const nmrLook = usesNmrLook(pluginId, report);
   // The shift-comparison choice the reader made on the one spectrum of a report. A new spectrum of
   // the same panel (another nucleus) starts from it, where the new report has a comparison at all;
   // the figure itself falls back to its default where it has none.
   const [comparisonChoice, setComparisonChoice] = useState<SpectrumComparisonMode>("primary");
-  const rememberComparison = useCallback((event: ChangeEvent<HTMLElement>) => {
-    const target = event.target;
-    if (target instanceof HTMLSelectElement && (target.value === "primary" || target.value === "both")) setComparisonChoice(target.value);
-  }, []);
+  const rememberComparison = useCallback((mode: SpectrumComparisonMode) => setComparisonChoice(mode), []);
   // A report of one spectrum, replaced by one of another nucleus (the nucleus menu), is the same
   // spectrum of the same molecule: its caption keeps the state it had, which is keyed by nucleus.
   const soleNucleus = soleFigureNucleus(report.sections);
@@ -68,9 +76,21 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   }
   // Planned once per report, so opening or closing a block does not plan (and search captions) again.
   const items = useMemo(
-    () => (hasFigure ? planFigureReport(report.sections, pluginId) : undefined),
-    [hasFigure, report.sections, pluginId]
+    () => (hasFigure && !nmrLook ? planFigureReport(report.sections, pluginId) : undefined),
+    [hasFigure, nmrLook, report.sections, pluginId]
   );
+  const nmrPlan = useMemo(() => (nmrLook ? planNmrReport(report.sections, pluginId) : undefined), [nmrLook, report.sections, pluginId]);
+  if (nmrPlan) {
+    return (
+      <NmrFigureReport
+        plan={nmrPlan} openKeys={openHeadings} onToggle={toggleHeading} nucleusMenu={nucleusMenu}
+        comparisonChoice={soleNucleus !== undefined ? comparisonChoice : undefined} onComparisonChange={rememberComparison}
+        renderSection={(section, hideTitle) => (
+          <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} hideTitle={hideTitle} />
+        )}
+      />
+    );
+  }
   // One parent element, and the same element type and key for a prompt or actions section on both
   // paths, so such a section keeps its typed text, focus and pending state when a plugin's report
   // goes from one layout to the other.
@@ -95,11 +115,10 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
           case "figure": {
             const { section } = item;
             return (
-              <section key={item.key} className="plugin-report-section plugin-report-figure"
-                onChange={soleNucleus !== undefined ? rememberComparison : undefined}>
+              <section key={item.key} className="plugin-report-section plugin-report-figure">
                 {section.title ? <h4>{section.title}</h4> : null}
                 <LinkedFigureView spectrum={section.spectrum} structure={section.structure}
-                  {...(soleNucleus !== undefined ? { defaultComparisonMode: comparisonChoice } : {})} />
+                  {...(soleNucleus !== undefined ? { defaultComparisonMode: comparisonChoice, onComparisonChange: rememberComparison } : {})} />
                 {item.omitted ? <p className="plugin-report-caption plugin-report-figure-note">{item.omitted}</p> : null}
               </section>
             );
@@ -142,38 +161,10 @@ type FigureReportItem =
   | { kind: "block"; key: string; heading: string; count?: number; section: PluginPanelSection; caption?: string };
 
 const UNTITLED_HEADING = "More information";
-const OMITTED_MARKER = "Structure drawing omitted:";
 
 /** The React key of a prompt or actions section, which is its id, or undefined for any other section. */
 function controlKey(section: PluginPanelSection): string | undefined {
   return section.kind === "prompt" || section.kind === "actions" ? `ctl:${section.id}` : undefined;
-}
-
-/**
- * The sentence "Structure drawing omitted: ... ." of a caption, up to the first period that ends a
- * word, or undefined. One pass: only the first marker can start it, because a later marker has no
- * period after it that the first one does not also have.
- */
-export function findOmittedStructureNote(caption: string | undefined): string | undefined {
-  if (!caption) return undefined;
-  const start = caption.indexOf(OMITTED_MARKER);
-  if (start < 0) return undefined;
-  let dot = caption.indexOf(".", start + OMITTED_MARKER.length);
-  while (dot >= 0) {
-    if (dot + 1 === caption.length || /\s/.test(caption[dot + 1])) return caption.slice(start, dot + 1);
-    dot = caption.indexOf(".", dot + 1);
-  }
-  return undefined;
-}
-
-/**
- * The number of bullet lines ("• ") of a text, or undefined when it has none. A text of other lines
- * as well still counts only its bullets: the heading then says how many notices there are, and
- * never counts a line that is not one.
- */
-export function bulletCount(body: string): number | undefined {
-  const count = body.split("\n").filter((line) => line.trim().startsWith("• ")).length;
-  return count > 0 ? count : undefined;
 }
 
 function headingOf(title: string | undefined): string | undefined {

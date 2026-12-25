@@ -14,6 +14,7 @@ import { bondsOverlap } from "./layoutQuality";
 export * from "./layoutRepair";
 export * from "./layoutBranchReflection";
 export { routeAtomAnnotationLeaders, type AnnotationLeader } from "./annotationLeaders";
+export { annotationHeteroLabels, annotationHeteroLabelElement, type AnnotationHeteroAtom, type AnnotationHeteroLabel, type AnnotationHeteroRun } from "./annotationHeteroLabels";
 export { DocumentStyleScale, documentStylePointBounds, FigureStyles, type FigureStyle } from "./documentStyle";
 export {
   planTableLayout, planTableObjectSvg, tableCellElementId, tableVisualBoundsForArrangement, type TableLayout

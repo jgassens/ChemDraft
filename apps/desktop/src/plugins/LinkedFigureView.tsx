@@ -1,13 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import {
-  annotationBondLines,
-  annotationFrame,
-  estimateAnnotationTextWidth,
-  fixedTextAnnotationWidth,
-  layoutAtomAnnotationLabels,
-  routeAtomAnnotationLeaders
-} from "@chemdraft/layout-engine";
 
 import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 
@@ -24,6 +16,28 @@ import {
   type SpectrumDrawingProps
 } from "./LinkedFigureSpectrum";
 import { FALLBACK_FIGURE_WIDTH, useFigureWidths, useRestedValue, WIDTH_PROBE_CLASS } from "./linkedFigureWidth";
+import {
+  layoutStructure,
+  structureFrame,
+  structureLayoutWidth,
+  StructureDrawing,
+  type AtomShiftLabelPart,
+  type StructureLayoutOptions
+} from "./linkedFigureStructure";
+import { NmrFigureLayout } from "./NmrFigureLayout";
+import { NmrSelect } from "./NmrSelect";
+import { useNmrFigureShape } from "./nmrFigureWidth";
+import { certainHydrogenCounts } from "./nmrHydrogens";
+import {
+  NMR_STRIP_LABEL_SIZE_PX,
+  NMR_STRUCTURE_ATOM_SIZE_PX,
+  NMR_STRUCTURE_SHIFT_SIZE_PX,
+  predictedLine,
+  SHOW_BAR_WORDS_WHEN_WIDE,
+  stripLabelParts,
+  stripLabelText
+} from "./nmrLook";
+import { nmrSpectrumGeometry } from "./nmrSpectrumGeometry";
 
 import {
   copySpectrumToClipboard,
@@ -65,6 +79,16 @@ export interface LinkedFigureViewProps {
   defaultSpectrometerMHz?: number;
   /** Initial comparison display mode. */
   defaultComparisonMode?: SpectrumComparisonMode;
+  /** Called with the comparison mode the reader chooses. */
+  onComparisonChange?: (mode: SpectrumComparisonMode) => void;
+  /**
+   * Draws the figure in the NMR Prediction window's look (`NmrFigureLayout`). `menu` is the nucleus menu that
+   * stands in the top row; without one the nucleus name stands there as text.
+   */
+  look?: { menu?: ReactNode; title?: string };
+  /** The hydrogens each atom carries, by atom index, where the caller is certain of them (the NMR look only).
+   * Without it the figure uses what its own peaks state (`certainHydrogenCounts`). */
+  hydrogenCounts?: ReadonlyMap<number, number>;
 }
 
 /** Figure sizes from which Full size computes the window it asks for. */
@@ -74,17 +98,18 @@ const FULL_SIZE_STRUCTURE = { width: 340, height: 260 };
 /** A structure layout slower than this waits for the end of a resize. */
 const SLOW_LAYOUT_MS = 12;
 
-interface AtomShiftLabelPart {
-  label: string;
-  variant: "primary" | "alternative";
-}
-
 export function LinkedFigureView({
   spectrum,
   structure,
   defaultSpectrometerMHz = DEFAULT_SPECTROMETER_MHZ,
-  defaultComparisonMode = "primary"
+  defaultComparisonMode = "primary",
+  onComparisonChange,
+  look,
+  hydrogenCounts
 }: LinkedFigureViewProps) {
+  const nmr = look !== undefined;
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const shape = useNmrFigureShape(rootRef, nmr);
   const reversed = spectrum.reversed ?? true;
   const [protonFrequencyMHz, setProtonFrequencyMHz] = useState(
     Number.isFinite(defaultSpectrometerMHz) && defaultSpectrometerMHz > 0 ? defaultSpectrometerMHz : DEFAULT_SPECTROMETER_MHZ
@@ -124,9 +149,12 @@ export function LinkedFigureView({
   const spectrumBoxRef = useRef<HTMLDivElement | null>(null);
   const structureBoxRef = useRef<HTMLDivElement | null>(null);
   // Full size draws the figure again in its portal, in other boxes.
-  const widths = useFigureWidths(spectrumBoxRef, structureBoxRef, `${showFull} ${structure !== undefined}`);
+  const widths = useFigureWidths(spectrumBoxRef, structureBoxRef, `${showFull} ${structure !== undefined} ${nmr}`);
   const spectrumWidth = widths?.spectrum;
-  const geometry = useMemo(() => screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH), [spectrumWidth]);
+  const geometry = useMemo(
+    () => (nmr ? nmrSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH) : screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH)),
+    [nmr, spectrumWidth]
+  );
   const plotWidth = plotWidthOf(geometry);
 
   // Reset for a genuinely different spectrum even when it happens to use the same domain. An
@@ -155,15 +183,25 @@ export function LinkedFigureView({
   const atomShift = useMemo(() => {
     const map = new Map<number, AtomShiftLabelPart[]>();
     for (const peak of renderPeaks) {
-      const label = peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label;
+      const text = peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label;
+      // The NMR look writes "4.2 est." for "est. 4.2 (1.8 to 10.4)"; the range stands in the Shifts table.
+      const label = nmr ? stripLabelText(text, peak.estimated === true) : text;
       for (const atom of peak.atomIndices) {
         const labels = map.get(atom) ?? [];
         labels.push({ label, variant: peak.variant });
         map.set(atom, labels);
       }
     }
+    if (nmr) {
+      // The parts of one label that are all estimates say "est." once, at the end: "1.52 / 1.32 est.".
+      for (const parts of map.values()) {
+        if (parts.length > 1 && parts.every((part) => stripLabelParts(part.label, false).estimated && /^\S+ est\.$/.test(part.label))) {
+          parts.forEach((part, index) => { if (index < parts.length - 1) part.label = part.label.replace(/ est\.$/, ""); });
+        }
+      }
+    }
     return map;
-  }, [alternativeSuffix, renderPeaks]);
+  }, [alternativeSuffix, renderPeaks, nmr]);
 
   const activePeakIds = useMemo(() => {
     const set = new Set<string>();
@@ -511,23 +549,28 @@ export function LinkedFigureView({
 
   const layoutCostRef = useRef(0);
   const structureWidth = widths?.structure;
+  const hydrogens = useMemo(
+    () => (nmr ? (hydrogenCounts ?? certainHydrogenCounts(spectrum, structure)) : undefined),
+    [nmr, hydrogenCounts, spectrum, structure]
+  );
+  const layoutOptions = useMemo((): StructureLayoutOptions => (nmr
+    ? { fontSize: NMR_STRUCTURE_ATOM_SIZE_PX, shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX, allowUpright: true, ...(hydrogens ? { hydrogens } : {}) }
+    : {}), [nmr, hydrogens]);
   const wantedLayoutWidth = useMemo(
-    () => (structure && structureWidth !== undefined
-      ? fixedTextAnnotationWidth({ ...annotatedStructure(structure, atomShift), width: structureWidth, fixedFontSize: REPORT_TEXT_SIZE_PX })
-      : undefined),
-    [structure, atomShift, structureWidth]
+    () => (structure && structureWidth !== undefined ? structureLayoutWidth(structure, atomShift, structureWidth, layoutOptions) : undefined),
+    [structure, atomShift, structureWidth, layoutOptions]
   );
   // Few structures are slow to lay out. Those keep their drawing while the window's edge moves.
   const layoutWidth = useRestedValue(wantedLayoutWidth, widths?.resizing === true && layoutCostRef.current > SLOW_LAYOUT_MS);
   const layout = useMemo(() => {
     if (!structure || layoutWidth === undefined) return undefined;
     const start = performance.now();
-    const result = layoutStructure(structure, atomShift, spectrum.nucleus === "13C", layoutWidth);
+    const result = layoutStructure(structure, atomShift, spectrum.nucleus === "13C", layoutWidth, layoutOptions);
     layoutCostRef.current = performance.now() - start;
     return result;
-  }, [structure, atomShift, spectrum.nucleus, layoutWidth]);
+  }, [structure, atomShift, spectrum.nucleus, layoutWidth, layoutOptions]);
   const frame = useMemo(
-    () => (layout ? annotationFrame({ ...layout.extents, width: structureWidth ?? layoutWidth ?? 0, minHeight: LEAST_STRUCTURE_HEIGHT }) : undefined),
+    () => (layout ? structureFrame(layout, structureWidth ?? layoutWidth ?? 0) : undefined),
     [layout, structureWidth, layoutWidth]
   );
 
@@ -551,7 +594,187 @@ export function LinkedFigureView({
   }, [spectrum.peaks]);
   const hasQuality = atomQuality.size > 0;
 
-  const figure = (
+  const copyButton = (className: string) => (
+    <button
+      type="button"
+      className={className}
+      onClick={onCopy}
+      title="Copy the spectrum (image for Word/docs, SVG for vector editors)"
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+  const exportButton = (className: string) => (
+    <button
+      type="button"
+      className={className}
+      ref={exportButtonRef}
+      aria-haspopup="menu"
+      aria-expanded={exportMenuOpen}
+      aria-controls={exportMenuOpen ? exportMenuId : undefined}
+      disabled={exportBusy}
+      onClick={() => {
+        setExportMenuIndex(0);
+        setExportMenuOpen((open) => !open);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          event.stopPropagation();
+          setExportMenuIndex(0);
+          setExportMenuOpen(true);
+        }
+      }}
+      title={exportBusy ? "Saving the spectrum" : "Export spectrum as JCAMP-DX, PNG, SVG or PDF"}
+    >
+      {exportBusy ? "Exporting…" : exportStatus === "saved" ? "Exported"
+        : exportStatus === "failed" ? "Export failed" : "Export"}
+    </button>
+  );
+  const fullSizeButton = (className: string) => (
+    <button
+      type="button"
+      ref={fullSizeButtonRef}
+      className={`${className}${showFull ? " lf-modal-close" : ""}`}
+      onClick={() => showFull ? void leaveFullSize() : enterFullSize()}
+      disabled={fullSizeBusy}
+      title={fullSizeBusy ? "Updating the panel's size and position"
+        : showFull ? "Restore the previous panel size and position" : "Open an enlarged spectrum"}
+      aria-label={showFull ? "Close full-size spectrum" : undefined}
+    >
+      {showFull ? "Exit full size" : "Full size"}
+    </button>
+  );
+  const exportMenu = exportMenuOpen ? (
+    <div
+      id={exportMenuId}
+      ref={exportMenuRef}
+      className="lf-export-menu"
+      role="menu"
+      data-plugin-panel-input-menu="true"
+      aria-label="Export spectrum"
+      aria-orientation="horizontal"
+    >
+      {([["jdx", "JCAMP-DX (.jdx)"], ["png", "PNG"], ["svg", "SVG"], ["pdf", "PDF"]] as const).map(([format, label], index) => (
+        <button
+          key={format}
+          type="button"
+          className={nmr ? "nmr-btn" : "lf-btn"}
+          role="menuitem"
+          tabIndex={exportMenuIndex === index ? 0 : -1}
+          onFocus={() => setExportMenuIndex(index)}
+          style={exportMenuIndex === index ? {
+            // Mouse-opened menus cannot rely on the webview's :focus-visible heuristic.
+            outline: "2px solid var(--cd-accent)",
+            outlineOffset: 2,
+            background: "var(--cd-accent-soft)",
+            color: "var(--cd-accent-text)"
+          } : undefined}
+          onClick={() => void onExport(format)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  ) : null;
+  const statusLines = (
+    <>
+      {exportStatus ? <span className="lf-status" role="status">{exportStatus === "saved" ? "Spectrum saved."
+        : exportStatus === "cancelled" ? "Export canceled." : "Spectrum export failed."}</span> : null}
+      {fullSizeNotice ? <span className="lf-status" role="status">{fullSizeNotice}</span> : null}
+    </>
+  );
+  const fieldOptions = SPECTROMETER_FIELDS_MHZ;
+  const comparisonOptions = hasAlternative ? (
+    <>
+      <option value="primary">Prefer {comparison.primaryLabel}</option>
+      <option value="both">
+        Show both
+        {comparison.alternativeMarker
+          ? ` (${comparison.alternativeMarker} = ${comparison.alternativeLabel})`
+          : ` (${comparison.alternativeLabel})`}
+      </option>
+    </>
+  ) : (
+    <option value="primary">
+      {comparison.primaryLabel} only — {comparison.alternativeLabel} not applicable
+    </option>
+  );
+  const fieldTitle = "Instrument field stated at the proton frequency; linewidth and J spacing use the actual observed-nucleus frequency";
+  const comparisonTitle = hasAlternative
+    ? `Selected peaks have an applicable ${comparison.alternativeLabel} comparison. Prefer the ${comparison.primaryLabel} prediction, or show both.`
+    : `No chemically applicable ${comparison.alternativeLabel} values are available for this spectrum.`;
+  const chooseComparison = (mode: SpectrumComparisonMode): void => {
+    setComparisonMode(mode);
+    onComparisonChange?.(mode);
+  };
+  const spectrumSvg = widths ? <SpectrumDrawing {...drawing} geometry={geometry} interaction={{
+    svgRef: spectrumRef, onHoverPeak: setHoverPeakId, onPointerDown, onPointerMove, onPointerEnd: endDrag
+  }} /> : null;
+  const structureSvg = layout && frame ? (
+    <StructureDrawing layout={layout} frame={frame} atomShift={atomShift} atomQuality={atomQuality} activeAtoms={activeAtoms}
+      onHoverAtom={setHoverAtomIndex} {...(nmr ? { shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX } : {})} />
+  ) : null;
+
+  const figure = look ? (
+    <NmrFigureLayout
+      rootRef={rootRef}
+      shape={shape}
+      fullscreen={showFull}
+      label={look.title}
+      menu={look.menu ?? <span className="nmr-nucleus-name">{formatNucleus(spectrum.nucleus)} NMR</span>}
+      actions={<>{copyButton("nmr-btn")}{exportButton("nmr-btn")}{fullSizeButton("nmr-btn")}</>}
+      floating={<>{exportMenu}{statusLines}</>}
+      predicted={predictedLine(spectrum.solvent, spectrum.nucleus, observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz))}
+      reset={zoomed ? (
+        <button type="button" className="nmr-btn nmr-reset" title="Show the whole spectrum" onClick={() => setView(effectiveDomain)}>Reset</button>
+      ) : null}
+      spectrumBoxRef={spectrumBoxRef}
+      spectrum={spectrumSvg}
+      compareNote={effectiveComparisonMode === "both" && hasAlternative ? (
+        <p className="nmr-compare-note">
+          Solid line and plain values: {comparison.primaryLabel} · dashed orange line and orange values
+          {comparison.alternativeMarker ? ` marked ${comparison.alternativeMarker}` : ""}: {comparison.alternativeLabel}
+        </p>
+      ) : null}
+      bar={(
+        <div className="nmr-bar" role="group" aria-label="Spectrum settings">
+          <span className="nmr-bar-field">
+            {shape.wide && SHOW_BAR_WORDS_WHEN_WIDE ? <span className="nmr-bar-word" aria-hidden="true">Field</span> : null}
+            <NmrSelect aria-label="Field strength" title={fieldTitle} value={protonFrequencyMHz}
+              onChange={(event) => setProtonFrequencyMHz(Number(event.target.value))}>
+              {fieldOptions.map((mhz) => <option key={mhz} value={mhz}>{mhz} MHz</option>)}
+            </NmrSelect>
+          </span>
+          {supportsComparison ? (
+            <span className="nmr-bar-field nmr-bar-values">
+              {shape.wide && SHOW_BAR_WORDS_WHEN_WIDE ? <span className="nmr-bar-word" aria-hidden="true">Values</span> : null}
+              <NmrSelect aria-label="Values" title={comparisonTitle} value={effectiveComparisonMode} disabled={!hasAlternative}
+                onChange={(event) => chooseComparison(event.target.value as SpectrumComparisonMode)}>
+                <optgroup label="Values">{comparisonOptions}</optgroup>
+              </NmrSelect>
+            </span>
+          ) : null}
+          <span className="nmr-bar-zoom">
+            <button type="button" className="nmr-btn" aria-label="Zoom out" onClick={() => zoomByButton("out")}>−</button>
+            <button type="button" className="nmr-btn" aria-label="Zoom in" onClick={() => zoomByButton("in")}>+</button>
+          </span>
+        </div>
+      )}
+      structureBoxRef={structureBoxRef}
+      structure={structureSvg}
+      hasStructure={structure !== undefined}
+      confidenceKey={hasQuality ? (
+        <div className="nmr-key" aria-hidden="true">
+          <span className="nmr-key-title">Confidence</span>
+          <span className="nmr-key-item is-good"><i className="nmr-key-dot" />good</span>
+          <span className="nmr-key-item is-medium"><i className="nmr-key-dot" />medium</span>
+          <span className="nmr-key-item is-rough"><i className="nmr-key-dot" />rough</span>
+        </div>
+      ) : null}
+      note={null}
+    />
+  ) : (
     <div className={`lf-root${showFull ? " is-fullscreen" : ""}`}>
       <div className="lf-toolbar">
         <span className="lf-axis-name">{formatNucleus(spectrum.nucleus)}</span>
@@ -572,89 +795,14 @@ export function LinkedFigureView({
             Reset
           </button>
           <span className="lf-toolbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="lf-btn"
-            onClick={onCopy}
-            title="Copy the spectrum (image for Word/docs, SVG for vector editors)"
-          >
-            {copied ? "Copied" : "Copy"}
-          </button>
-          <button
-            type="button"
-            className="lf-btn"
-            ref={exportButtonRef}
-            aria-haspopup="menu"
-            aria-expanded={exportMenuOpen}
-            aria-controls={exportMenuOpen ? exportMenuId : undefined}
-            disabled={exportBusy}
-            onClick={() => {
-              setExportMenuIndex(0);
-              setExportMenuOpen((open) => !open);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                event.stopPropagation();
-                setExportMenuIndex(0);
-                setExportMenuOpen(true);
-              }
-            }}
-            title={exportBusy ? "Saving the spectrum" : "Export spectrum as JCAMP-DX, PNG, SVG or PDF"}
-          >
-            {exportBusy ? "Exporting…" : exportStatus === "saved" ? "Exported"
-              : exportStatus === "failed" ? "Export failed" : "Export"}
-          </button>
-          <button
-            type="button"
-            ref={fullSizeButtonRef}
-            className={`lf-btn${showFull ? " lf-modal-close" : ""}`}
-            onClick={() => showFull ? void leaveFullSize() : enterFullSize()}
-            disabled={fullSizeBusy}
-            title={fullSizeBusy ? "Updating the panel's size and position"
-              : showFull ? "Restore the previous panel size and position" : "Open an enlarged spectrum"}
-            aria-label={showFull ? "Close full-size spectrum" : undefined}
-          >
-            {showFull ? "Exit full size" : "Full size"}
-          </button>
+          {copyButton("lf-btn")}
+          {exportButton("lf-btn")}
+          {fullSizeButton("lf-btn")}
         </div>
       </div>
 
-      {exportMenuOpen ? (
-        <div
-          id={exportMenuId}
-          ref={exportMenuRef}
-          className="lf-export-menu"
-          role="menu"
-          data-plugin-panel-input-menu="true"
-          aria-label="Export spectrum"
-          aria-orientation="horizontal"
-        >
-          {([["jdx", "JCAMP-DX (.jdx)"], ["png", "PNG"], ["svg", "SVG"], ["pdf", "PDF"]] as const).map(([format, label], index) => (
-            <button
-              key={format}
-              type="button"
-              className="lf-btn"
-              role="menuitem"
-              tabIndex={exportMenuIndex === index ? 0 : -1}
-              onFocus={() => setExportMenuIndex(index)}
-              style={exportMenuIndex === index ? {
-                // Mouse-opened menus cannot rely on the webview's :focus-visible heuristic.
-                outline: "2px solid var(--cd-accent)",
-                outlineOffset: 2,
-                background: "var(--cd-accent-soft)",
-                color: "var(--cd-accent-text)"
-              } : undefined}
-              onClick={() => void onExport(format)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {exportStatus ? <span className="lf-status" role="status">{exportStatus === "saved" ? "Spectrum saved."
-        : exportStatus === "cancelled" ? "Export canceled." : "Spectrum export failed."}</span> : null}
-      {fullSizeNotice ? <span className="lf-status" role="status">{fullSizeNotice}</span> : null}
+      {exportMenu}
+      {statusLines}
 
       <div className="lf-meta">
         {spectrum.solvent ? <span>Solvent: {spectrum.solvent}</span> : null}
@@ -664,9 +812,9 @@ export function LinkedFigureView({
             className="lf-select"
             value={protonFrequencyMHz}
             onChange={(event) => setProtonFrequencyMHz(Number(event.target.value))}
-            title="Instrument field stated at the proton frequency; linewidth and J spacing use the actual observed-nucleus frequency"
+            title={fieldTitle}
           >
-            {SPECTROMETER_FIELDS_MHZ.map((mhz) => (
+            {fieldOptions.map((mhz) => (
               <option key={mhz} value={mhz}>
                 {mhz} MHz ¹H
               </option>
@@ -685,28 +833,10 @@ export function LinkedFigureView({
               className="lf-select"
               value={effectiveComparisonMode}
               disabled={!hasAlternative}
-              onChange={(event) => setComparisonMode(event.target.value as SpectrumComparisonMode)}
-              title={
-                hasAlternative
-                  ? `Selected peaks have an applicable ${comparison.alternativeLabel} comparison. Prefer the ${comparison.primaryLabel} prediction, or show both.`
-                  : `No chemically applicable ${comparison.alternativeLabel} values are available for this spectrum.`
-              }
+              onChange={(event) => chooseComparison(event.target.value as SpectrumComparisonMode)}
+              title={comparisonTitle}
             >
-              {hasAlternative ? (
-                <>
-                  <option value="primary">Prefer {comparison.primaryLabel}</option>
-                  <option value="both">
-                    Show both
-                    {comparison.alternativeMarker
-                      ? ` (${comparison.alternativeMarker} = ${comparison.alternativeLabel})`
-                      : ` (${comparison.alternativeLabel})`}
-                  </option>
-                </>
-              ) : (
-                <option value="primary">
-                  {comparison.primaryLabel} only — {comparison.alternativeLabel} not applicable
-                </option>
-              )}
+              {comparisonOptions}
             </select>
           </label>
         ) : null}
@@ -716,87 +846,12 @@ export function LinkedFigureView({
         <div ref={spectrumBoxRef} className="lf-spectrum-box">
           <div className={WIDTH_PROBE_CLASS} aria-hidden="true" />
           <p className="lf-spectrum-note">{drawing.note}</p>
-          {widths ? <SpectrumDrawing {...drawing} geometry={geometry} interaction={{
-            svgRef: spectrumRef, onHoverPeak: setHoverPeakId, onPointerDown, onPointerMove, onPointerEnd: endDrag
-          }} /> : null}
+          {spectrumSvg}
         </div>
 
         {structure ? <div ref={structureBoxRef} className="lf-structure-box">
           <div className={WIDTH_PROBE_CLASS} aria-hidden="true" />
-          {layout && frame ? (
-          <svg className="lf-structure" width={frame.width} height={frame.height}
-            viewBox={`${frame.x} ${frame.y} ${frame.width} ${frame.height}`} role="img" aria-label="Predicted structure with shifts">
-            {layout.leaders.map((leader) => (
-              <polyline key={leader.index} className="lf-label-leader"
-                points={leader.points.map(point => `${point.x},${point.y}`).join(" ")}
-                fill="none" stroke="#8a8f98" strokeWidth={0.6} pointerEvents="none" />
-            ))}
-            {layout.bonds.map((bond, index) => (
-              <g className={bond.dash ? "lf-bond is-dative" : "lf-bond"} key={`b${index}`}>
-                {bond.lines.map((line, lineIndex) => (
-                  <line key={lineIndex} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} strokeDasharray={bond.dash}
-                    strokeDashoffset={bond.dashOffset} />
-                ))}
-              </g>
-            ))}
-            {layout.atoms.map((atom) => {
-              const active = activeAtoms.has(atom.index);
-              const shift = atomShift.get(atom.index);
-              const annotation = layout.labelByIndex.get(atom.index);
-              const isHetero = atom.element !== "C";
-              const scale = vertexScale(atom, layout);
-              return (
-                <g
-                  key={`a${atom.index}`}
-                  className={active ? "lf-atom is-active" : "lf-atom"}
-                  data-atom-index={atom.index}
-                  onMouseEnter={() => setHoverAtomIndex(atom.index)}
-                  onMouseLeave={() => setHoverAtomIndex(null)}
-                >
-                  {active ? <circle className="lf-atom-halo" cx={atom.sx} cy={atom.sy} r={12 * scale} /> : null}
-                  {isHetero ? (
-                    <>
-                      <circle className="lf-atom-bg" cx={atom.sx} cy={atom.sy} r={ATOM_BACKGROUND_RADIUS * scale} />
-                      <text className="lf-atom-label" x={atom.sx} y={atom.sy} style={{ fontSize: layout.atomFontSize }} textAnchor="middle" dominantBaseline="central">
-                        {atom.element}
-                      </text>
-                    </>
-                  ) : null}
-                  {shift && annotation ? (
-                    <>
-                      <rect className="lf-label-background" x={annotation.x} y={annotation.y}
-                        width={annotation.width} height={annotation.height} fill="#fff" pointerEvents="none" />
-                      {annotation.lines.map((line, lineIndex) => (
-                        <text
-                          key={lineIndex}
-                          className={`lf-shift-label${atomQuality.has(atom.index) ? ` is-${atomQuality.get(atom.index)}` : ""}`}
-                          x={annotation.x}
-                          y={annotation.y + layout.labelFontSize * (1 + lineIndex * 1.25)}
-                          style={{ fontSize: layout.labelFontSize, fontFamily: "Arial, Helvetica, sans-serif" }}
-                          textLength={line.width}
-                          lengthAdjust="spacingAndGlyphs"
-                          textAnchor="start"
-                        >
-                          {shift.slice(line.start, line.end).map((part, index) => (
-                            <tspan
-                              key={`${part.variant}-${part.label}-${index}`}
-                              className={part.variant === "alternative" ? "lf-shift-alternative" : undefined}
-                            >
-                              {index > 0 ? " / " : ""}
-                              {part.label}
-                            </tspan>
-                          ))}
-                        </text>
-                      ))}
-                    </>
-                  ) : null}
-                  {/* Transparent hover target covering the vertex. */}
-                  <circle className="lf-hit" cx={atom.sx} cy={atom.sy} r={HOVER_RADIUS * scale} />
-                </g>
-              );
-            })}
-          </svg>
-        ) : null}</div> : null}
+          {structureSvg}</div> : null}
       </div>
 
       {hasQuality ? (
@@ -823,128 +878,6 @@ export function LinkedFigureView({
     </div>,
     document.body
   );
-}
-
-interface LaidOutAtom {
-  index: number;
-  element: string;
-  sx: number;
-  sy: number;
-}
-interface LaidOutBond {
-  lines: { x1: number; y1: number; x2: number; y2: number }[];
-  /** SVG dash pattern of a dative bond, drawn as one dashed line; undefined for any other bond. */
-  dash?: string;
-  /** Moves the dash pattern to start where the first atom's label background ends. */
-  dashOffset?: number;
-}
-
-/** Radius at full scale of the opaque disc behind a heteroatom label; it covers the bond's end. */
-const ATOM_BACKGROUND_RADIUS = 8;
-
-/** Radius at full scale of the area around an atom that answers to the pointer. */
-const HOVER_RADIUS = 13;
-const LEAST_STRUCTURE_HEIGHT = 120;
-
-/** Scale of the halo, background and hover area of an atom: an atom letter keeps its size, and what
- * lies around it too, while those of a bare vertex shrink with short bonds. */
-function vertexScale(atom: { element: string }, layout: { atomFontSize: number; fitScale: number }): number {
-  return atom.element === "C" ? layout.fitScale : layout.atomFontSize / 15;
-}
-
-function annotatedStructure(structure: HostLinkedFigureStructure, shifts: ReadonlyMap<number, AtomShiftLabelPart[]>) {
-  return {
-    atoms: structure.atoms.map((atom) => {
-      const annotationParts = shifts.get(atom.index)?.map((part) => part.label);
-      return { ...atom, annotationParts, annotation: annotationParts?.join(" / ") };
-    }),
-    bonds: structure.bonds
-  };
-}
-
-/** Lay out declarative structure geometry with the shared annotation layout, its text at the one
- * size of the report. */
-function layoutStructure(
-  structure: HostLinkedFigureStructure,
-  shifts: ReadonlyMap<number, AtomShiftLabelPart[]>,
-  routeLeaders: boolean,
-  width: number
-) {
-  const placement = layoutAtomAnnotationLabels({
-    ...annotatedStructure(structure, shifts), width, fixedFontSize: REPORT_TEXT_SIZE_PX
-  });
-  const atoms: LaidOutAtom[] = placement.atoms.map((atom) => ({
-    index: atom.index, element: atom.element, sx: atom.x, sy: atom.y
-  }));
-  const byIndex = new Map(atoms.map((atom) => [atom.index, atom]));
-  const bonds: LaidOutBond[] = structure.bonds.flatMap((bond) => {
-    const a = byIndex.get(bond.from);
-    const b = byIndex.get(bond.to);
-    if (!a || !b) return [];
-    const lines = annotationBondLines({ x: a.sx, y: a.sy }, { x: b.sx, y: b.sy }, bond.dative ? 1 : bond.order, placement.fitScale);
-    if (!bond.dative) return [{ lines }];
-    const covered = (atom: LaidOutAtom) => atom.element === "C" ? 0 : ATOM_BACKGROUND_RADIUS * vertexScale(atom, placement);
-    return [{ lines, ...dativeDash(lines[0], placement.fitScale, covered(a), covered(b)) }];
-  });
-  const labelByIndex = new Map(placement.labels.map((label) => {
-    const parts = shifts.get(label.index) ?? [];
-    // The first and last part of each line, in one pass however many parts there are.
-    const runs = new Map<number, { start: number; end: number }>();
-    label.partLines.forEach((line, index) => {
-      const run = runs.get(line);
-      if (run) run.end = index + 1;
-      else runs.set(line, { start: index, end: index + 1 });
-    });
-    const lines = [...runs.values()].map(({ start, end }) => {
-      const text = parts.slice(start, end).map((part) => part.label).join(" / ");
-      return { start, end, width: estimateAnnotationTextWidth(text, placement.labelFontSize) };
-    });
-    return [label.index, { ...label, lines }] as const;
-  }));
-  const routedLeaders = routeLeaders ? routeAtomAnnotationLeaders({
-    ...placement, bonds: structure.bonds, bondLines: bonds.flatMap(bond => bond.lines)
-  }) : undefined;
-  for (const leader of routedLeaders ?? []) Object.assign(labelByIndex.get(leader.index)!, leader.label);
-  const leaders = routedLeaders ?? placement.labels.map(label => ({
-    index: label.index,
-    points: [
-      { x: byIndex.get(label.index)!.sx, y: byIndex.get(label.index)!.sy },
-      { x: label.leaderX, y: label.leaderY }
-    ]
-  }));
-  // Relocated labels and all detours belong to the frame, so a valid route is never clipped.
-  const extents = {
-    points: leaders.flatMap((leader) => leader.points),
-    boxes: [...labelByIndex.values(), ...placement.atoms.map((atom) => {
-      const half = Math.max(HOVER_RADIUS * vertexScale(atom, placement),
-        atom.element === "C" ? 0 : estimateAnnotationTextWidth(atom.element, placement.atomFontSize) / 2);
-      return { x: atom.x - half, y: atom.y - half, width: half * 2, height: half * 2 };
-    })]
-  };
-  return { ...placement, atoms, bonds, labelByIndex, leaders, extents };
-}
-
-/**
- * A dative bond's dash pattern: scaled with the figure like the bond gaps (3 units at full scale),
- * and fitted to the part of the line left visible between the label backgrounds at its ends
- * (`start` and `end` long), starting at the first one's edge. At most a sixth of that part, and
- * never so long that two dashes do not fit, so even a short bond shows at least two.
- */
-function dativeDash(line: { x1: number; y1: number; x2: number; y2: number } | undefined, fitScale: number,
-  start: number, end: number): { dash: string; dashOffset?: number } {
-  const length = line ? Math.hypot(line.x2 - line.x1, line.y2 - line.y1) : 0;
-  const round = (value: number) => Math.round(value * 100) / 100;
-  const visible = length - start - end;
-  if (!(visible >= 0.1)) {
-    // Nothing useful is visible: the whole line's pattern, as drawn without backgrounds.
-    const dash = Math.max(0.3, Math.min(3 * fitScale, length / 6));
-    return { dash: `${round(dash)} ${round(dash * 0.8)}` };
-  }
-  // Two dashes and the gap between them take 2.8 dashes.
-  const dash = round(Math.max(Math.min(0.3, visible / 2.8), Math.min(3 * fitScale, visible / 6)));
-  const gap = round(dash * 0.8);
-  const period = dash + gap;
-  return { dash: `${dash} ${gap}`, ...(start > 0 && { dashOffset: round((period - start % period) % period) }) };
 }
 
 /** Selectable rendering fields. J is field-independent in Hz; the field sets the ppm spacing (J/MHz). */
