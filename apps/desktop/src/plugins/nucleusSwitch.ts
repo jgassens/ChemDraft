@@ -4,25 +4,26 @@ import { nativeElementFromAtomLabel, parseCondensedLabelFormula } from "@chemdra
 import type { PluginPanelReport, PluginSelectionSnapshot } from "@chemdraft/plugin-api";
 
 import { documentHydrogenCounts } from "./nmrDocumentHydrogens";
-import { buildPluginSelectionSnapshot } from "./selectionSnapshot";
+import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
+import { buildPluginSelectionSnapshot, selectedMoleculeSource } from "./selectionSnapshot";
 import {
-  isSwitchNucleus, nucleusFromPanelAction, reportHasFigure, shownNucleus, SWITCH_NUCLEI,
+  isSwitchNucleus, limitSwitchError, MOST_ERROR_CHARACTERS, nucleusFromPanelAction, reportHasFigure, shownNucleus, SWITCH_NUCLEI,
   type NucleusSwitchView, type SwitchNucleus
 } from "./nucleusSwitchView";
 
 export * from "./nucleusSwitchView";
+export { NMR_PREDICTOR_PLUGIN_ID };
 
 /**
  * Switching the nucleus inside the NMR Prediction window.
  *
  * The released predictor has one command per nucleus. A choice in the window runs that command for
  * the molecule the window shows, on the app's side only: the invocation gets a selection snapshot
- * that holds just that molecule (`ScopedInvocation.selection`), and the reports it shows are
- * filtered by the invocation (`ScopedInvocation.admit`), so the old spectrum stays until the new
- * one arrives. Nothing here reaches the plugin API, the document's selection or its history.
+ * that holds just that molecule, taken when the choice is made (`ScopedInvocation.selection`), and
+ * the reports it shows are filtered by the invocation (`ScopedInvocation.admit`), so the old
+ * spectrum stays until the one asked for arrives. A molecule that cannot be found for certain is
+ * refused; another one is never predicted in its place. Nothing here reaches the plugin API, the document's selection or its history.
  */
-
-export const NMR_PREDICTOR_PLUGIN_ID = "org.chemdraft.nmr.predictor";
 
 /** The predictor's own command for each nucleus (its manifest, version 0.5.0). */
 export const NUCLEUS_COMMANDS: Readonly<Record<SwitchNucleus, string>> = {
@@ -40,17 +41,16 @@ const NUCLEUS_ELEMENT: Readonly<Record<SwitchNucleus, string | undefined>> = {
   "31P": "P"
 };
 
-/** The molecule an object id names, and its page. */
-export function findMoleculeById(
-  document: ChemDraftDocument | undefined,
-  objectId: string
-): { molecule: MoleculeObject; pageId: string } | undefined {
-  for (const page of document?.pages ?? []) {
-    for (const object of page.objects) {
-      if (object.type === "molecule" && object.id === objectId) return { molecule: object, pageId: page.id };
-    }
-  }
-  return undefined;
+interface LocatedMolecule {
+  readonly document: ChemDraftDocument;
+  readonly molecule: MoleculeObject;
+  readonly pageId: string;
+}
+
+/** Every molecule an object id names, page by page: two pages may hold the same id. */
+function moleculesById(document: ChemDraftDocument, objectId: string): LocatedMolecule[] {
+  return document.pages.flatMap((page) => page.objects.flatMap((object) =>
+    object.type === "molecule" && object.id === objectId ? [{ document, molecule: object, pageId: page.id }] : []));
 }
 
 const elementCache = new WeakMap<MoleculeObject, ReadonlySet<string>>();
@@ -117,21 +117,39 @@ export function nucleusOptions(
  * `DesktopPluginRuntime.invokeCommand`; it is scoped to that one invocation, as selection warnings are.
  */
 export interface ScopedInvocation {
-  /** The selection this invocation reads, in place of the document's. Called for each read, with the invocation's warning collector. */
+  /** The selection this invocation reads, in place of the document's: the same one for each read. Called with the invocation's warning collector. */
   selection(warnings: string[]): PluginSelectionSnapshot;
+  /** The document that selection was taken from, so the figure is drawn on the positions it had there. */
+  readonly document?: ChemDraftDocument;
   /** Whether a report this invocation shows for a panel may reach the window. */
   admit(pluginId: string, panelId: string, report: PluginPanelReport): boolean;
 }
 
-/** Where a panel report came from: a scoped switch, or any other command (with the tab it was started in). */
-export interface ReportOrigin {
-  readonly scope?: ScopedInvocation;
+/** Where the molecule of a spectrum is: its tab, that tab's document (the key changes when another file replaces it) and its page. */
+export interface SpectrumOrigin {
   readonly tabId?: string;
+  readonly documentKey?: string;
+  readonly pageId?: string;
+}
+
+/** Where a panel report came from: a scoped switch, or any other command, with the document it was started in and the molecules it read. */
+export interface ReportOrigin extends SpectrumOrigin {
+  readonly scope?: ScopedInvocation;
+  /** By {@link reportSourceKey}. */
+  readonly reads?: ReadonlyMap<string, SpectrumOrigin>;
+}
+
+/** Names the molecule a report says it is about, and the one a selection read gave out. */
+export function reportSourceKey(source: { readonly objectId: string; readonly sourceFingerprint: string }): string {
+  return JSON.stringify([source.objectId, source.sourceFingerprint]);
 }
 
 export interface NucleusSwitchDeps {
   getDocument(): ChemDraftDocument | undefined;
   getActiveTabId(): string | undefined;
+  getActiveDocumentKey?(): string | undefined;
+  /** The document of an open tab, active or not; undefined once the tab is closed. */
+  getDocumentForTab?(tabId: string): ChemDraftDocument | undefined;
   getCommand(commandId: string): NucleusCommandInfo | undefined;
   /** The panel as the user sees it, open in the page or in its own window. */
   getPanel(pluginId: string, panelId: string): { readonly report: PluginPanelReport } | undefined;
@@ -141,14 +159,24 @@ export interface NucleusSwitchDeps {
 
 export type NucleusSwitchStart =
   | { readonly ok: true }
-  /** The molecule is gone or in another tab: the caller does what Run again does with this command. */
-  | { readonly ok: true; readonly runAgain: string }
+  /** Nothing was started; the window shows the reason and the menu stays on the nucleus shown. */
   | { readonly ok: false; readonly reason: string };
+
+export const MOLECULE_GONE_REASON =
+  "The molecule of this spectrum is no longer in the open document. Select a molecule and choose Predict in the Analyze menu.";
+export const OTHER_TAB_REASON = "Open the document tab this spectrum came from, then choose again.";
+export const MOLECULE_UNCLEAR_REASON =
+  "The document has more than one molecule this spectrum could belong to. Select the molecule and choose Predict in the Analyze menu.";
+export const WRONG_FIGURE_REASON =
+  "The predictor answered with a spectrum of another nucleus or another molecule, so it is not shown.";
+export const DOCUMENT_CLOSED_REASON = "The document of this spectrum was closed, so the prediction was stopped.";
 
 interface Run {
   readonly id: number;
   readonly nucleus: SwitchNucleus;
-  readonly tabId: string | undefined;
+  readonly origin: SpectrumOrigin;
+  /** What the figure must say it is about. */
+  readonly source: { readonly objectId: string; readonly sourceFingerprint: string | undefined };
   readonly held: PluginPanelReport[];
   /** Set once the run's spectrum has been shown. */
   shown: boolean;
@@ -157,39 +185,125 @@ interface Run {
 interface PanelState {
   running?: Run;
   error?: string;
-  /** The tab whose document the shown report was computed in. */
-  tabId?: string;
+  /** Where the shown report's molecule is; absent when no command of the plugin is known to have shown it. */
+  origin?: SpectrumOrigin;
+  /** The document of the shown report was closed or replaced. */
+  documentClosed?: boolean;
 }
-
-const EMPTY_SELECTION: PluginSelectionSnapshot = Object.freeze({ objectIds: [], molecules: [] });
 
 function panelKey(pluginId: string, panelId: string): string {
   return `${pluginId.length}:${pluginId}${panelId}`;
 }
 
+/** What a failed result says for itself: its message, else its code. */
 function failureMessage(result: unknown): string | undefined {
-  if (result !== null && typeof result === "object" && (result as { ok?: unknown }).ok === false) {
-    const error = (result as { error?: { message?: unknown; code?: unknown } }).error;
-    if (typeof error?.message === "string" && error.message) return error.message;
-    if (typeof error?.code === "string" && error.code) return error.code;
-    return "The prediction did not finish.";
-  }
-  return undefined;
+  const error = (result as { error?: { message?: unknown; code?: unknown } }).error;
+  if (typeof error?.message === "string" && error.message.trim()) return error.message.trim();
+  return typeof error?.code === "string" && error.code.trim() ? error.code.trim() : undefined;
 }
 
-/** The plugin's own words in a report that ended without a figure: its titled text sections, else its text. */
-export function reportExplanation(report: PluginPanelReport | undefined): string | undefined {
-  if (!report) return undefined;
-  const texts = report.sections.flatMap((section) => section.kind === "text" && section.body.trim() ? [section] : []);
-  const titled = texts.filter((section) => section.title?.trim());
-  const chosen = titled.length > 0 ? titled : texts;
-  if (chosen.length === 0) return undefined;
-  const lines = chosen.map((section) => {
-    const body = section.body.trim();
-    const title = section.title?.trim();
-    return title && !body.startsWith(title) ? `${title}: ${body}` : body;
+function isFailedResult(result: unknown): boolean {
+  return result !== null && typeof result === "object" && (result as { ok?: unknown }).ok === false;
+}
+
+/** One titled part of what the plugin wrote. A `list` has its title on a line of its own. */
+interface Passage {
+  readonly title: string | undefined;
+  readonly body: string;
+  readonly list?: boolean;
+}
+
+/** The predictor's untitled "Predicting ¹⁹F shifts…": a sign of work under way, which explains nothing once the run has ended. */
+function isProgress(section: PluginPanelReport["sections"][number]): boolean {
+  return section.kind === "text" && !section.title?.trim() && /^Predicting\b[^\n]*(…|\.{3})$/.test(section.body.trim());
+}
+
+const WARNING_TITLE = /warn|notice|caution/i;
+
+function passage(title: string | undefined, lines: readonly (string | undefined)[], list = false): Passage[] {
+  const body = lines.flatMap((line) => (line?.trim() ? [line.trim()] : [])).join("\n");
+  return body ? [{ title: title?.trim() || undefined, body, list }] : [];
+}
+
+/** The words of one section, in its order. Controls and pictures have none but their captions. */
+function sectionPassages(section: PluginPanelReport["sections"][number]): Passage[] {
+  switch (section.kind) {
+    case "text": return isProgress(section) ? [] : passage(section.title, [section.body]);
+    case "keyValue": return passage(section.title, section.rows.map((row) => `${row.label}: ${row.value}`), true);
+    case "table": return section.rows.length === 0 ? []
+      : passage(section.title, [section.columns, ...section.rows].map((cells) => cells.join(" | ")), true);
+    case "chemicalName": return passage(section.title, [`${section.label}: ${section.name}`, ...section.warnings.map((warning) => warning.message)], true);
+    case "image":
+    case "svg": return passage(section.title, [section.caption]);
+    default: return [];
+  }
+}
+
+/** What an earlier message of the run warned about: its texts, and any other section that calls itself a warning. */
+function warningPassages(report: PluginPanelReport): Passage[] {
+  return report.sections.flatMap((section) => {
+    if (section.kind === "text" || WARNING_TITLE.test((section as { title?: string }).title ?? "")) return sectionPassages(section);
+    if (section.kind === "chemicalName") return passage(section.title, section.warnings.map((warning) => warning.message));
+    if (section.kind === "keyValue") {
+      return passage(section.title, section.rows.flatMap((row) => (WARNING_TITLE.test(row.label) ? [`${row.label}: ${row.value}`] : [])), true);
+    }
+    return [];
   });
-  return lines.join("\n").slice(0, 1000);
+}
+
+function onOneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Whether `whole` (see {@link onOneLine}) says `part` already, as whole words and whatever the line breaks. */
+function says(whole: string, part: string): boolean {
+  const wanted = onOneLine(part);
+  const word = /[\p{L}\p{N}]/u;
+  for (let at = whole.indexOf(wanted); at >= 0; at = whole.indexOf(wanted, at + 1)) {
+    const joinsBefore = at > 0 && word.test(whole[at - 1]!) && word.test(wanted[0] ?? "");
+    const end = at + wanted.length;
+    const joinsAfter = end < whole.length && word.test(whole[end]!) && word.test(wanted[wanted.length - 1] ?? "");
+    if (!joinsBefore && !joinsAfter) return true;
+  }
+  return false;
+}
+
+function writePassages(passages: readonly Passage[]): string {
+  return passages.map(({ title, body, list }) =>
+    title && !body.startsWith(title) ? `${title}${list ? "\n" : ": "}${body}` : body).join("\n");
+}
+
+function explanationPassages(report: PluginPanelReport | undefined, earlier: readonly PluginPanelReport[]): Passage[] {
+  // A message that only says the work is under way describes no failure with its other lines either.
+  const working = report?.sections.some(isProgress) &&
+    report.sections.every((section) => section.kind === "keyValue" || isProgress(section));
+  const passages = !report ? [] : working ? warningPassages(report) : report.sections.flatMap(sectionPassages);
+  for (const warning of earlier.flatMap(warningPassages)) {
+    const said = onOneLine(writePassages(passages));
+    if (said.length > MOST_ERROR_CHARACTERS) break;
+    const lines = warning.body.split("\n").filter((line) => !says(said, line));
+    passages.push(...passage(warning.title, lines, warning.list));
+  }
+  return passages;
+}
+
+/**
+ * The plugin's own words in a report that ended without a figure: every text, notice and key-value
+ * line in its order, then the warnings of the run's `earlier` messages that it does not repeat.
+ */
+export function reportExplanation(report: PluginPanelReport | undefined, earlier: readonly PluginPanelReport[] = []): string | undefined {
+  return writePassages(explanationPassages(report, earlier)) || undefined;
+}
+
+/** The reports a run held back and the error it ended with, as one text that says nothing twice. */
+function failureText(held: readonly PluginPanelReport[], message: string | undefined): string | undefined {
+  const passages = explanationPassages(held[held.length - 1], held.slice(0, -1));
+  const explanation = writePassages(passages);
+  if (!message) return explanation || undefined;
+  if (says(onOneLine(explanation), message)) return explanation;
+  const said = onOneLine(message);
+  const rest = writePassages(passages.filter(({ body }) => !says(said, body)));
+  return rest ? `${rest}\n${message}` : message;
 }
 
 /**
@@ -228,11 +342,16 @@ export class NucleusSwitchController {
     if (pluginId !== NMR_PREDICTOR_PLUGIN_ID) return undefined;
     const shown = shownNucleus(report);
     if (!shown) return undefined;
-    const molecule = report.source ? findMoleculeById(document, report.source.objectId)?.molecule : undefined;
-    const options = nucleusOptions(molecule, (commandId) => this.deps.getCommand(commandId));
-    if (options.length < 2 || !options.includes(shown)) return undefined;
     const state = this.states.get(panelKey(pluginId, panelId));
-    const hydrogens = documentHydrogenCounts(document, report);
+    const located = this.locate(state, report, document);
+    const getCommand = (commandId: string) => this.deps.getCommand(commandId);
+    const molecule = typeof located === "string" ? undefined : located.molecule;
+    const offered = nucleusOptions(molecule, getCommand);
+    // With no molecule to read, the figure still shows its own nucleus: the menu stays, and says why a choice is refused.
+    const options = molecule ? offered : SWITCH_NUCLEI.filter((nucleus) =>
+      offered.includes(nucleus) || (nucleus === shown && offeredByPredictor(getCommand, NUCLEUS_COMMANDS[nucleus])));
+    if (options.length < 2 || !options.includes(shown)) return undefined;
+    const hydrogens = typeof located === "string" ? undefined : documentHydrogenCounts(located.document, report);
     return {
       options,
       selected: state?.running?.nucleus ?? shown,
@@ -244,8 +363,9 @@ export class NucleusSwitchController {
 
   /**
    * A choice from the menu of the panel `pluginId`/`panelId`. Starts the plugin's command for that
-   * nucleus on the molecule the shown report is about. Where that molecule is gone, or belongs to
-   * another tab than the active one, nothing is scoped and the caller runs the command as Run again does.
+   * nucleus on the molecule the shown report is about, as it is drawn now. Where that molecule is
+   * gone, cannot be told from another, or is in another tab than the active one, nothing runs and
+   * the reason is for the window to show.
    */
   start(pluginId: string, panelId: string, nucleus: unknown): NucleusSwitchStart {
     if (pluginId !== NMR_PREDICTOR_PLUGIN_ID) return { ok: false, reason: "This panel has no nucleus menu." };
@@ -254,7 +374,6 @@ export class NucleusSwitchController {
     if (!panel) return { ok: false, reason: "This panel is no longer open." };
     const view = this.viewFor(pluginId, panelId, panel.report);
     if (!view) return { ok: false, reason: "This panel has no nucleus menu." };
-    if (!view.options.includes(nucleus)) return { ok: false, reason: "That nucleus is not offered for this molecule." };
     const key = panelKey(pluginId, panelId);
     const state = this.states.get(key) ?? {};
     // Choosing what already runs changes nothing. Choosing what is shown while another nucleus runs
@@ -274,26 +393,46 @@ export class NucleusSwitchController {
       if (changed) this.notify();
       return { ok: true };
     }
+    const document = this.deps.getDocument();
+    const located = this.locate(state, panel.report, document);
+    const refusal = this.inAnotherTab(state) ? OTHER_TAB_REASON : typeof located === "string" ? located : undefined;
+    if (!refusal && !view.options.includes(nucleus)) return { ok: false, reason: "That nucleus is not offered for this molecule." };
     const commandId = NUCLEUS_COMMANDS[nucleus];
     // The last choice wins: whatever was running no longer matters, and its reports are held back.
     delete state.running;
     delete state.error;
     this.states.set(key, state);
 
-    const source = panel.report.source;
-    const located = source ? findMoleculeById(this.deps.getDocument(), source.objectId) : undefined;
-    const activeTab = this.deps.getActiveTabId();
-    const sameTab = state.tabId === undefined || activeTab === undefined || state.tabId === activeTab;
-    if (!source || !located || !sameTab) {
+    if (refusal || typeof located === "string") {
       this.notify();
-      return { ok: true, runAgain: commandId };
+      return { ok: false, reason: refusal ?? MOLECULE_GONE_REASON };
     }
 
-    const run: Run = { id: ++this.nextRun, nucleus, tabId: activeTab, held: [], shown: false };
+    // The molecule is fixed here: whatever the user opens, edits or selects before the plugin reads, it reads this.
+    const objectId = located.molecule.id;
+    const lost: string[] = [];
+    let snapshot: PluginSelectionSnapshot;
+    try {
+      snapshot = buildPluginSelectionSnapshot(
+        { ...located.document, selection: { ...located.document.selection, objectIds: [objectId], pageId: located.pageId } }, lost
+      );
+    } catch (error) {
+      this.notify();
+      return { ok: false, reason: error instanceof Error && error.message ? error.message : "The prediction could not run." };
+    }
+    const run: Run = {
+      id: ++this.nextRun, nucleus, held: [], shown: false,
+      origin: { tabId: this.deps.getActiveTabId(), documentKey: this.deps.getActiveDocumentKey?.(), pageId: located.pageId },
+      source: { objectId, sourceFingerprint: snapshot.molecules[0]?.sourceFingerprint }
+    };
     state.running = run;
     const warnings: string[] = [];
     const scope: ScopedInvocation = {
-      selection: (collector) => this.moleculeSnapshot(source.objectId, collector),
+      document: located.document,
+      selection: (collector) => {
+        collector.push(...lost.filter((warning) => !collector.includes(warning)));
+        return snapshot;
+      },
       admit: (reportPluginId, reportPanelId, report) => this.admitScoped(key, run, reportPluginId, reportPanelId, report)
     };
     this.notify();
@@ -314,10 +453,10 @@ export class NucleusSwitchController {
    * A report a command that was not a switch shows for a panel (the Analyze menu, Run again): it
    * behaves as it always did, and it ends a switch and clears a failure line.
    */
-  noteForeignReport(pluginId: string, panelId: string, tabId: string | undefined): void {
+  noteForeignReport(pluginId: string, panelId: string, origin: SpectrumOrigin): void {
     const key = panelKey(pluginId, panelId);
     const state = this.states.get(key);
-    if (pluginId === NMR_PREDICTOR_PLUGIN_ID) this.states.set(key, { tabId });
+    if (pluginId === NMR_PREDICTOR_PLUGIN_ID) this.states.set(key, { origin });
     if (state?.running || state?.error) this.notify();
   }
 
@@ -333,6 +472,23 @@ export class NucleusSwitchController {
       delete state.running;
       delete state.error;
       changed = true;
+    }
+    if (changed) this.notify();
+  }
+
+  /** A document was closed, or another file replaced it in its tab: a switch for one of its molecules ends. */
+  documentClosed(documentKey: string): void {
+    let changed = false;
+    for (const state of this.states.values()) {
+      if (state.running?.origin.documentKey === documentKey) {
+        delete state.running;
+        state.error = DOCUMENT_CLOSED_REASON;
+        changed = true;
+      }
+      if (state.origin?.documentKey === documentKey && !state.documentClosed) {
+        state.documentClosed = true;
+        changed = true;
+      }
     }
     if (changed) this.notify();
   }
@@ -353,16 +509,38 @@ export class NucleusSwitchController {
     if (changed) this.notify();
   }
 
-  private moleculeSnapshot(objectId: string, warnings: string[]): PluginSelectionSnapshot {
-    const document = this.deps.getDocument();
-    const located = findMoleculeById(document, objectId);
-    // A molecule that is gone is an empty selection, which the plugin refuses in its own words;
-    // another molecule is never put in its place.
-    if (!document || !located) return EMPTY_SELECTION;
-    return buildPluginSelectionSnapshot(
-      { ...document, selection: { ...document.selection, objectIds: [objectId], pageId: located.pageId } },
-      warnings
-    );
+  /** Whether the shown report's document is open in a tab that is not the active one. */
+  private inAnotherTab(state: PanelState | undefined): boolean {
+    const tabId = state?.origin?.tabId;
+    const active = this.deps.getActiveTabId();
+    if (state?.documentClosed || tabId === undefined || active === undefined || tabId === active) return false;
+    return !this.deps.getDocumentForTab || this.deps.getDocumentForTab(tabId) !== undefined;
+  }
+
+  /**
+   * The molecule the report is about, in the document it was read from, or why it cannot be named.
+   * Its page is the one the command read it on. Where that is not known, the report's fingerprint
+   * decides, which names document and page; without either, a lone molecule of that id is taken only
+   * when the report is known to be of this document (the molecule was changed since).
+   */
+  private locate(state: PanelState | undefined, report: PluginPanelReport, active: ChemDraftDocument | undefined): LocatedMolecule | string {
+    const source = report.source;
+    const origin = state?.origin;
+    if (!source || state?.documentClosed) return MOLECULE_GONE_REASON;
+    let document = active;
+    const activeTab = this.deps.getActiveTabId();
+    if (origin?.tabId !== undefined && activeTab !== undefined && origin.tabId !== activeTab) {
+      document = this.deps.getDocumentForTab?.(origin.tabId);
+    } else if (origin?.documentKey !== undefined && origin.documentKey !== this.deps.getActiveDocumentKey?.()) {
+      return MOLECULE_GONE_REASON;
+    }
+    if (!document) return MOLECULE_GONE_REASON;
+    const found = moleculesById(document, source.objectId);
+    if (origin?.pageId !== undefined) return found.find(({ pageId }) => pageId === origin.pageId) ?? MOLECULE_GONE_REASON;
+    if (origin && found.length === 1) return found[0]!;
+    const same = found.filter(({ pageId }) => selectedMoleculeSource(document, { documentId: document.id, pageId, ...source }));
+    if (same.length === 1) return same[0]!;
+    return found.length > 1 ? MOLECULE_UNCLEAR_REASON : MOLECULE_GONE_REASON;
   }
 
   private isCurrent(key: string, run: Run): boolean {
@@ -378,10 +556,18 @@ export class NucleusSwitchController {
     const state = this.states.get(key)!;
     delete state.running;
     delete state.error;
-    state.tabId = run.tabId;
-    run.shown = true;
+    // Only the figure that was asked for: this nucleus, of the molecule as the run was given it.
+    const taken = shownNucleus(report) === run.nucleus && report.source?.objectId === run.source.objectId &&
+      report.source.sourceFingerprint === run.source.sourceFingerprint;
+    if (taken) {
+      state.origin = run.origin;
+      delete state.documentClosed;
+      run.shown = true;
+    } else {
+      state.error = WRONG_FIGURE_REASON;
+    }
     this.notify();
-    return true;
+    return taken;
   }
 
   private finish(
@@ -396,13 +582,12 @@ export class NucleusSwitchController {
     if (!current) return;
     const state = this.states.get(key)!;
     delete state.running;
-    if ("error" in outcome) {
-      state.error = outcome.error instanceof Error && outcome.error.message ? outcome.error.message : "The prediction could not run.";
-    } else {
-      state.error = failureMessage(outcome.result) ??
-        reportExplanation(run.held[run.held.length - 1]) ??
-        "The prediction finished without a spectrum.";
-    }
+    const threw = "error" in outcome;
+    const failed = threw || isFailedResult(outcome.result);
+    const message = !threw ? (failed ? failureMessage(outcome.result) : undefined)
+      : outcome.error instanceof Error && outcome.error.message.trim() ? outcome.error.message.trim() : undefined;
+    state.error = limitSwitchError(failureText(run.held, message) ??
+      (threw ? "The prediction could not run." : failed ? "The prediction did not finish." : "The prediction finished without a spectrum."));
     this.notify();
   }
 

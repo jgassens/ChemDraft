@@ -6,13 +6,14 @@ import {
 import type { PluginPanelReport } from "@chemdraft/plugin-api";
 
 import { mapReportedStructure } from "./reportStructureGeometry";
-import { computeObjectFingerprint, pluginFacingStructure, pluginHandedDrawing } from "./selectionSnapshot";
+import { pluginFacingStructure, pluginHandedDrawing, selectedMoleculeSource } from "./selectionSnapshot";
 
 /**
  * The hydrogens on the O, N, S and P atoms of a report's figure, read off the document's own molecule, so that a
  * ¹³C, ¹⁹F or ³¹P figure writes OH and NH₂ as the drawing does. It decides no chemistry:
  *
- * - the molecule must be the one the prediction was made for: its fingerprint is the report's own;
+ * - the molecule must be the one the prediction was made for: its fingerprint, which names its page, is the
+ *   report's own;
  * - which drawn atom each atom of the figure is comes from `mapReportedStructure`, which proves it by every
  *   element, charge, isotope and bond or gives nothing;
  * - the count is the one ChemDraft's own atom labels draw (`atomDrawnHydrogenCount`), or the one a typed label
@@ -29,12 +30,14 @@ export function documentHydrogenCounts(document: ChemDraftDocument | undefined, 
   const source = report.source;
   if (!document || !source?.sourceFingerprint) return undefined;
   try {
-    if (computeObjectFingerprint(document, source.objectId) !== source.sourceFingerprint) return undefined;
+    let molecule: MoleculeObject | undefined;
+    for (const page of document.pages) {
+      molecule ??= selectedMoleculeSource(document, { documentId: document.id, pageId: page.id, ...source });
+    }
+    if (!molecule) return undefined;
     const known = counted.get(report);
     if (known !== undefined) return known ?? undefined;
-    const molecule = document.pages.flatMap((page) => page.objects)
-      .find((object): object is MoleculeObject => object.type === "molecule" && object.id === source.objectId);
-    const counts = molecule ? countHydrogens(molecule, report) : undefined;
+    const counts = countHydrogens(molecule, report);
     counted.set(report, counts ?? null);
     return counts;
   } catch {

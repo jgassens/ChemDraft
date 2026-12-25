@@ -10,7 +10,7 @@ import { createPhase4Document } from "../documentWorkflow";
 import { MainWindow } from "../MainWindow";
 import type { DesktopPluginRuntime } from "./createPluginRuntime";
 import { PLUGIN_PANEL_REPORT_EVENT, type PluginPanelReportPayload } from "./panelBridge";
-import { NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS } from "./nucleusSwitch";
+import { DOCUMENT_CLOSED_REASON, MOLECULE_GONE_REASON, NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS, OTHER_TAB_REASON } from "./nucleusSwitch";
 
 const captured = vi.hoisted(() => ({ runtime: undefined as DesktopPluginRuntime | undefined }));
 vi.mock("./createPluginRuntime", async (importOriginal) => {
@@ -182,7 +182,7 @@ describe("MainWindow nucleus switch (in-page panel)", () => {
     await flush();
     expect(figureTitle()).toBe("Predicted 1H NMR");
     expect(select()!.value).toBe("1H");
-    expect(container!.querySelector('[role="alert"]')!.textContent).toBe("No fluorine model. (X)");
+    expect(container!.querySelector('[role="alert"]')!.textContent).toBe("Prediction failed: No fluorine model. (X)");
     expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
     // The next choice dismisses the line.
     await choose("13C");
@@ -192,20 +192,49 @@ describe("MainWindow nucleus switch (in-page panel)", () => {
     expect(figureTitle()).toBe("Predicted 13C NMR");
   });
 
-  it("runs the command as Run again does when the molecule is no longer in the document", async () => {
+  it("refuses with a line in the window when the molecule is no longer in the document", async () => {
     await renderWith(documentWith(["m2"]));
     const { reads } = registerPredictor();
-    // A figure of a molecule that is gone: there is no formula to read, so the menu offers the two nuclei every molecule has.
     act(() => { captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, figure("1H", { objectId: "gone", sourceFingerprint: "x" })); });
     await flush();
     expect([...select()!.options].map((option) => option.value)).toEqual(["1H", "13C"]);
     await choose("13C");
     await flush();
     await flush();
-    // As Run again: the plugin's command reads whatever is selected now, and its report says which molecule it is for.
-    expect(reads).toEqual([["m2"]]);
-    expect(figureTitle()).toBe("Predicted 13C NMR");
-    expect(captured.runtime!.panels.getOpenPanel()!.report.source!.objectId).toBe("m2");
+    // The molecule that is selected now is not predicted in its place.
+    expect(reads).toEqual([]);
+    expect(figureTitle()).toBe("Predicted 1H NMR");
+    expect(select()!.value).toBe("1H");
+    expect(container!.querySelector('[role="alert"]')!.textContent).toBe(MOLECULE_GONE_REASON);
+  });
+
+  it("refuses from another tab, and ends the switch when the molecule's tab closes", async () => {
+    await renderWith(documentWith(["m1"]));
+    let release!: () => void;
+    const { reads } = registerPredictor({ release: new Promise<void>((resolve) => { release = resolve; }) });
+    const invoke = (commandId: string) => act(async () => { await captured.runtime!.invokeCommand(commandId); });
+    const line = () => container!.querySelector('[role="alert"]')?.textContent;
+    await invoke(NUCLEUS_COMMANDS["1H"]);
+    await flush();
+    await invoke("document.new");
+    await flush();
+    await choose("13C");
+    await flush();
+    expect(line()).toBe(OTHER_TAB_REASON);
+    expect(reads).toEqual([["m1"]]);
+    await invoke("document.previousTab");
+    await flush();
+    await choose("19F");
+    await flush();
+    expect(line()).toBeUndefined();
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toContain("Predicting");
+    await invoke("document.closeTab");
+    await flush();
+    expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
+    expect(line()).toBe(DOCUMENT_CLOSED_REASON);
+    await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await flush();
+    expect(figureTitle()).toBe("Predicted 1H NMR");
   });
 
   it("sends a native window the options and the state with the report, and a new revision for a menu-only change", async () => {

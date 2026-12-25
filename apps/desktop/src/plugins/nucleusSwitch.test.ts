@@ -3,8 +3,14 @@ import type { PluginPanelReport } from "@chemdraft/plugin-api";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  DOCUMENT_CLOSED_REASON,
+  MOLECULE_GONE_REASON,
+  MOLECULE_UNCLEAR_REASON,
+  MOST_ERROR_CHARACTERS,
   NMR_PREDICTOR_PLUGIN_ID,
   NUCLEUS_COMMANDS,
+  OTHER_TAB_REASON,
+  WRONG_FIGURE_REASON,
   NucleusSwitchController,
   answerNucleusSwitchRequest,
   moleculeElements,
@@ -18,7 +24,7 @@ import {
   type NucleusSwitchDeps,
   type ScopedInvocation
 } from "./nucleusSwitch";
-import { computeObjectFingerprint } from "./selectionSnapshot";
+import { buildPluginSelectionSnapshot, computeObjectFingerprint } from "./selectionSnapshot";
 
 const PANEL = "panel.nmrPredictor.review";
 
@@ -73,22 +79,26 @@ const allCommands = (): Map<string, NucleusCommandInfo> =>
 interface Harness {
   controller: NucleusSwitchController;
   commands: Map<string, NucleusCommandInfo>;
-  state: { document: ChemDraftDocument | undefined; tab: string | undefined; report: PluginPanelReport };
+  state: { document: ChemDraftDocument | undefined; tab: string | undefined; key: string; report: PluginPanelReport; tabs: Map<string, ChemDraftDocument> };
   invocations: { commandId: string; scope: ScopedInvocation; warnings: string[]; result: ReturnType<typeof deferred<unknown>> }[];
   /** A report from the plugin's invocation number `index`, as the runtime would route it. */
   show(index: number, report: PluginPanelReport): boolean;
+  /** The figure invocation number `index` answers with: of the molecule it was given. */
+  answer(index: number, nucleus: string): PluginPanelReport;
   /** The runtime's answer for a report of the panel: shown on the panel, or held back. */
   shown: PluginPanelReport[];
 }
 
 function harness(molecules: MoleculeObject[] = [labelled("m1", undefined)], report = figureReport("1H")): Harness {
   const commands = allCommands();
-  const state = { document: documentOf(...molecules) as ChemDraftDocument | undefined, tab: "tab-1" as string | undefined, report };
+  const state = { document: documentOf(...molecules) as ChemDraftDocument | undefined, tab: "tab-1" as string | undefined, key: "key-1", report, tabs: new Map<string, ChemDraftDocument>() };
   const invocations: Harness["invocations"] = [];
   const shown: PluginPanelReport[] = [];
   const deps: NucleusSwitchDeps = {
     getDocument: () => state.document,
     getActiveTabId: () => state.tab,
+    getActiveDocumentKey: () => state.key,
+    getDocumentForTab: (tabId) => (tabId === state.tab ? state.document : state.tabs.get(tabId)),
     getCommand: (id) => commands.get(id),
     getPanel: (pluginId, panelId) => (pluginId === NMR_PREDICTOR_PLUGIN_ID && panelId === PANEL ? { report: state.report } : undefined),
     invoke: (commandId, scope, warnings) => {
@@ -98,9 +108,13 @@ function harness(molecules: MoleculeObject[] = [labelled("m1", undefined)], repo
     }
   };
   const controller = new NucleusSwitchController(deps);
-  controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, "tab-1");
+  controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
   return {
     controller, commands, state, invocations, shown,
+    answer(index, nucleus) {
+      const [given] = invocations[index]!.scope.selection([]).molecules;
+      return figureReport(nucleus, given!.objectId, given!.sourceFingerprint);
+    },
     show(index, next) {
       const admitted = invocations[index]!.scope.admit(NMR_PREDICTOR_PLUGIN_ID, PANEL, next);
       if (admitted) {
@@ -230,7 +244,7 @@ describe("one switch", () => {
     expect(h.show(0, pendingReport)).toBe(false);
     expect(h.shown).toEqual([]);
     expect(view(h)).toMatchObject({ selected: "19F", busy: true });
-    const next = figureReport("19F", "m1", "fp2");
+    const next = h.answer(0, "19F");
     expect(h.show(0, next)).toBe(true);
     h.invocations[0]!.result.resolve({ ok: true });
     await flush();
@@ -253,21 +267,27 @@ describe("one switch", () => {
     expect(h.state.document!.selection.objectIds).toEqual(["m2"]);
   });
 
-  it("predicts the molecule's present state, and the stale source is replaced by the new report's", () => {
+  it("predicts the molecule as it is drawn when the choice is made, whatever was changed since the shown report", () => {
     const h = harness([labelled("m1", undefined)]);
+    h.state.document = documentOf(labelled("m1", "CF3"));
+    const drawn = computeObjectFingerprint(h.state.document, "m1");
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
-    const edited = labelled("m1", "CF3");
-    h.state.document = documentOf(edited);
-    const snapshot = h.invocations[0]!.scope.selection([]);
-    expect(snapshot.molecules).toHaveLength(1);
-    expect(snapshot.molecules[0]!.sourceFingerprint).not.toBe("fp");
+    // Edited again, and then deleted, before the plugin reads: the run keeps what was chosen.
+    h.state.document = documentOf(labelled("m1", "OTf"));
+    expect(h.invocations[0]!.scope.selection([]).molecules.map((entry) => entry.sourceFingerprint)).toEqual([drawn]);
+    h.state.document = documentOf(labelled("m2", undefined));
+    expect(h.invocations[0]!.scope.selection([]).molecules.map((entry) => [entry.objectId, entry.sourceFingerprint])).toEqual([["m1", drawn]]);
   });
 
-  it("hands the plugin no molecule when it was deleted while the run started, never another one", () => {
-    const h = harness([labelled("m1", undefined), labelled("m2", undefined)]);
+  it("reads the molecule of the document it was started in after another tab opened", () => {
+    const h = harness([labelled("m1", undefined)]);
+    const drawn = computeObjectFingerprint(h.state.document!, "m1");
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
-    h.state.document = documentOf(labelled("m2", undefined));
-    expect(h.invocations[0]!.scope.selection([])).toEqual({ objectIds: [], molecules: [] });
+    h.state.tab = "tab-2";
+    h.state.key = "key-2";
+    h.state.document = { ...documentOf(labelled("m1", "CF3")), id: "doc2" } as ChemDraftDocument;
+    const [given] = h.invocations[0]!.scope.selection([]).molecules;
+    expect([given!.documentId, given!.sourceFingerprint]).toEqual(["doc1", drawn]);
   });
 
   it("clears a failure line when the same nucleus is chosen again, without a run", () => {
@@ -292,7 +312,7 @@ describe("a switch that does not end in a spectrum", () => {
     h.invocations[0]!.result.resolve({ ok: false, error: { code: "PROVIDER_FAILURE", message: "Fluorine is not predicted here." } });
     await flush();
     expect(h.shown).toEqual([]);
-    expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "1H", busy: false, error: "Fluorine is not predicted here." });
+    expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "1H", busy: false, error: "Prediction failed: Fluorine is not predicted here. (PROVIDER_FAILURE)" });
     expect(h.state.report).toEqual(figureReport("1H"));
   });
 
@@ -318,11 +338,11 @@ describe("a switch that does not end in a spectrum", () => {
     const commands = allCommands();
     const document = documentOf(labelled("m1", "CF3"));
     const controller = new NucleusSwitchController({
-      getDocument: () => document, getActiveTabId: () => "tab-1", getCommand: (id) => commands.get(id),
+      getDocument: () => document, getActiveTabId: () => "tab-1", getActiveDocumentKey: () => "key-1", getCommand: (id) => commands.get(id),
       getPanel: () => ({ report: figureReport("1H") }),
       invoke: () => { throw new Error("Permission denied."); }
     });
-    controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, "tab-1");
+    controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F")).toEqual({ ok: true });
     await flush();
     expect(controller.viewFor(NMR_PREDICTOR_PLUGIN_ID, PANEL, figureReport("1H"), document)).toMatchObject({ busy: false, error: "Permission denied." });
@@ -344,11 +364,11 @@ describe("a switch that does not end in a spectrum", () => {
     h.invocations[0]!.result.reject(new Error("Nope."));
     await flush();
     expect(view(h)?.error).toBe("Nope.");
-    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, "tab-1");
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(view(h)?.error).toBeUndefined();
 
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
-    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, "tab-1");
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(view(h)).toMatchObject({ selected: "1H", busy: false });
     // What the ended switch's command shows afterwards is held back; the foreign run's reports are not this one's to hold.
     expect(h.show(0, figureReport("13C"))).toBe(false);
@@ -382,7 +402,7 @@ describe("two quick choices", () => {
     await flush();
     expect(view(h)).toMatchObject({ selected: "13C", busy: true });
     expect(view(h)?.error).toBeUndefined();
-    const second = figureReport("13C");
+    const second = h.answer(1, "13C");
     expect(h.show(1, second)).toBe(true);
     expect(h.shown).toEqual([second]);
     expect(view(h)).toMatchObject({ selected: "13C", busy: false });
@@ -399,34 +419,132 @@ describe("two quick choices", () => {
 });
 
 describe("when the molecule is not there to predict", () => {
-  it("answers with Run again's command when it was deleted, scoping nothing", () => {
+  const start = (h: Harness, nucleus: string) => h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, nucleus);
+  const twoPages = (first: MoleculeObject, second: MoleculeObject) =>
+    ({ id: "doc1", selection: { objectIds: [] }, pages: [{ id: "p1", objects: [first] }, { id: "p2", objects: [second] }] }) as unknown as ChemDraftDocument;
+
+  it("refuses when it was deleted, and runs nothing on what is selected now", () => {
     const h = harness([labelled("m1", "CF3")]);
-    h.state.document = documentOf();
-    // The menu is still offered for the shown figure from the plugin's commands alone.
-    expect(h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C")).toEqual({ ok: true, runAgain: NUCLEUS_COMMANDS["13C"] });
+    h.state.document = { ...documentOf(labelled("m2", undefined)), selection: { objectIds: ["m2"] } } as ChemDraftDocument;
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
     expect(h.invocations).toHaveLength(0);
-    expect(view(h)).toMatchObject({ busy: false });
+    expect(view(h)).toEqual({ options: ["1H", "13C"], selected: "1H", busy: false });
   });
 
-  it("answers with Run again's command when the report belongs to another tab than the active one", () => {
+  it("keeps the menu of a fluorine figure whose molecule is gone, so the refusal has a place", () => {
+    const h = harness([labelled("m2", undefined)], figureReport("19F"));
+    expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: false });
+    expect(start(h, "1H")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
+  });
+
+  it("refuses in another tab, even for a molecule of the same id there, and works again in its own", () => {
+    const h = harness([labelled("m1", "CF3")]);
+    const own = h.state.document!;
+    h.state.tabs.set("tab-1", own);
+    h.state.tab = "tab-2";
+    h.state.key = "key-2";
+    h.state.document = documentOf(labelled("m1", undefined));
+    // The menu lists what the spectrum's own molecule has, not the other document's.
+    expect(view(h)?.options).toEqual(["1H", "13C", "19F"]);
+    expect(start(h, "19F")).toEqual({ ok: false, reason: OTHER_TAB_REASON });
+    expect(h.invocations).toHaveLength(0);
+    h.state.tab = "tab-1";
+    h.state.key = "key-1";
+    h.state.document = own;
+    expect(start(h, "19F")).toEqual({ ok: true });
+  });
+
+  it("says the molecule is gone, not to open its tab, once that tab is closed", () => {
     const h = harness([labelled("m1", undefined)]);
     h.state.tab = "tab-2";
-    expect(h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C")).toEqual({ ok: true, runAgain: NUCLEUS_COMMANDS["13C"] });
+    h.state.key = "key-2";
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
+  });
+
+  it("refuses when another file replaced the document in the same tab", () => {
+    const h = harness([labelled("m1", undefined)]);
+    h.state.key = "key-of-the-new-file";
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
     expect(h.invocations).toHaveLength(0);
   });
 
-  it("answers with Run again's command when the report names no molecule", () => {
-    const report = { ...figureReport("1H"), source: undefined } as PluginPanelReport;
-    const h = harness([labelled("m1", undefined)], report);
-    expect(h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C")).toEqual({ ok: true, runAgain: NUCLEUS_COMMANDS["13C"] });
+  it("refuses when the report names no molecule", () => {
+    const h = harness([labelled("m1", undefined)], { ...figureReport("1H"), source: undefined } as PluginPanelReport);
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
+    expect(h.invocations).toHaveLength(0);
   });
 
-  it("ends a running switch when the same choice falls back to Run again", () => {
+  it("ends a running switch when the next choice is refused", () => {
     const h = harness([labelled("m1", "CF3")]);
-    h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F");
+    start(h, "19F");
+    const late = h.answer(0, "19F");
     h.state.document = documentOf();
+    expect(start(h, "13C")).toMatchObject({ ok: false });
+    expect(view(h)).toMatchObject({ selected: "1H", busy: false });
+    expect(h.show(0, late)).toBe(false);
+  });
+
+  it("takes the report's page when two pages hold the same object id", () => {
+    const document = twoPages(labelled("m1", undefined), labelled("m1", "CF3"));
+    const h = harness();
+    h.state.document = document;
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p2" });
+    expect(view(h)?.options).toEqual(["1H", "13C", "19F"]);
+    expect(start(h, "13C")).toEqual({ ok: true });
+    expect(h.invocations[0]!.scope.selection([]).molecules.map((entry) => entry.pageId)).toEqual(["p2"]);
+    // Gone from its own page, the one on the other page is not taken for it.
+    h.state.document = documentOf(labelled("m1", undefined));
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p2" });
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
+  });
+
+  it("tells two pages apart by the report's fingerprint, and refuses when nothing does", () => {
+    const document = twoPages(labelled("m1", undefined), labelled("m1", undefined));
+    const second = buildPluginSelectionSnapshot({ ...document, selection: { objectIds: ["m1"], pageId: "p2" } } as ChemDraftDocument).molecules[0]!;
+    const known = harness([], figureReport("1H", "m1", second.sourceFingerprint));
+    known.state.document = document;
+    expect(start(known, "13C")).toEqual({ ok: true });
+    expect(known.invocations[0]!.scope.selection([]).molecules.map((entry) => entry.pageId)).toEqual(["p2"]);
+    const unknown = harness();
+    unknown.state.document = document;
+    expect(start(unknown, "13C")).toEqual({ ok: false, reason: MOLECULE_UNCLEAR_REASON });
+    expect(unknown.invocations).toHaveLength(0);
+  });
+});
+
+describe("the figure a run may show", () => {
+  it.each([
+    ["another nucleus", (right: PluginPanelReport) => figureReport("1H", right.source!.objectId, right.source!.sourceFingerprint)],
+    ["another molecule", (right: PluginPanelReport) => figureReport("13C", "m2", right.source!.sourceFingerprint)],
+    ["the same id with another structure", () => figureReport("13C", "m1", "other")],
+    ["no molecule", () => ({ ...figureReport("13C"), source: undefined }) as PluginPanelReport]
+  ])("is not one of %s: the run ends with a line", async (_name, wrong) => {
+    const h = harness([labelled("m1", undefined), labelled("m2", undefined)]);
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
-    expect(h.show(0, figureReport("19F"))).toBe(false);
+    const right = h.answer(0, "13C");
+    expect(h.show(0, wrong(right))).toBe(false);
+    expect(view(h)).toEqual({ options: ["1H", "13C"], selected: "1H", busy: false, error: WRONG_FIGURE_REASON });
+    h.invocations[0]!.result.resolve({ ok: true });
+    await flush();
+    expect(view(h)?.error).toBe(WRONG_FIGURE_REASON);
+    expect(h.shown).toEqual([]);
+  });
+
+  it("does not come any more once the molecule's document was closed", async () => {
+    const h = harness([labelled("m1", undefined)]);
+    h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
+    const late = h.answer(0, "13C");
+    h.controller.documentClosed("key-of-another-tab");
+    expect(view(h)).toMatchObject({ busy: true });
+    h.state.tab = "tab-2";
+    h.state.key = "key-2";
+    h.controller.documentClosed("key-1");
+    expect(view(h)).toMatchObject({ selected: "1H", busy: false, error: DOCUMENT_CLOSED_REASON });
+    expect(h.show(0, late)).toBe(false);
+    h.invocations[0]!.result.resolve({ ok: true });
+    await flush();
+    expect(view(h)?.error).toBe(DOCUMENT_CLOSED_REASON);
+    expect(h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
   });
 });
 
@@ -437,19 +555,73 @@ describe("selection warnings and the end of a run", () => {
     h.controller.setStatusSink(status);
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
     h.invocations[0]!.warnings.push("A bond was flattened.", "A bond was flattened.");
-    h.show(0, figureReport("13C"));
+    h.show(0, h.answer(0, "13C"));
     h.invocations[0]!.result.resolve({ ok: true });
     await flush();
     expect(status).toHaveBeenCalledWith("A bond was flattened.");
   });
 
-  it("explains an empty report with its titled text first", () => {
+  const message = (...sections: unknown[]) => ({ title: "NMR Prediction", sections }) as unknown as PluginPanelReport;
+
+  it("explains an empty report with every text, notice and key-value line, in order", () => {
     expect(reportExplanation(undefined)).toBeUndefined();
-    expect(reportExplanation({ title: "t", sections: [{ kind: "keyValue", rows: [] }] } as unknown as PluginPanelReport)).toBeUndefined();
-    expect(reportExplanation({ title: "t", sections: [
-      { kind: "text", body: "Generic." }, { kind: "text", title: "Notices", body: "• Specific." }
-    ] } as unknown as PluginPanelReport)).toBe("Notices: • Specific.");
+    expect(reportExplanation(message({ kind: "keyValue", rows: [] }))).toBeUndefined();
+    expect(reportExplanation(message(
+      { kind: "keyValue", title: "Prediction", rows: [{ label: "Method", value: "HOSE" }, { label: "Resonances", value: "0" }] },
+      { kind: "text", body: "No ¹⁹F shift is shown." },
+      { kind: "text", title: "Notices", body: "• First.\n• Second." },
+      { kind: "text", body: "See the notices." }
+    ))).toBe("Prediction\nMethod: HOSE\nResonances: 0\nNo ¹⁹F shift is shown.\nNotices: • First.\n• Second.\nSee the notices.");
     expect(shownNucleus(figureReport("99Z"))).toBeUndefined();
+  });
+
+  it("does not take the sign of work under way for an explanation", () => {
+    const working = message(
+      { kind: "text", body: "Predicting ¹⁹F shifts for the selected structure…" }, { kind: "keyValue", title: "Source", rows: [{ label: "Object", value: "m1" }] }
+    );
+    expect(reportExplanation(working)).toBeUndefined();
+    expect(reportExplanation(message({ kind: "text", body: "Done." }), [working])).toBe("Done.");
+  });
+
+  const endedWith = async (reports: PluginPanelReport[], result: unknown) => {
+    const h = harness([labelled("m1", "CF3")]);
+    h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F");
+    for (const report of reports) h.show(0, report);
+    if (result instanceof Error) h.invocations[0]!.result.reject(result);
+    else h.invocations[0]!.result.resolve(result);
+    await flush();
+    return view(h)?.error;
+  };
+
+  it("adds the warnings of earlier messages that the last one does not repeat", async () => {
+    expect(await endedWith([
+      message({ kind: "text", body: "Predicting ¹⁹F shifts…" }, { kind: "text", title: "Notices", body: "• Label R1 was ignored.\n• The model is missing." }),
+      message({ kind: "text", title: "Prediction failed", body: "The model is missing." }, { kind: "keyValue", rows: [{ label: "Object", value: "m1" }] })
+    ], { ok: true })).toBe("Prediction failed: The model is missing.\nObject: m1\nNotices: • Label R1 was ignored.\n• The model is missing.");
+  });
+
+  it("keeps the explanation and the error message, and neither twice", async () => {
+    const failed = failedReport("The model is missing. (NO_MODEL)");
+    expect(await endedWith([failed], { ok: false, error: { code: "NO_MODEL", message: "Reinstall the plugin." } }))
+      .toBe("Prediction failed: The model is missing. (NO_MODEL)\nReinstall the plugin.");
+    expect(await endedWith([failed], { ok: false, error: { code: "NO_MODEL", message: "The model is missing." } }))
+      .toBe("Prediction failed: The model is missing. (NO_MODEL)");
+    expect(await endedWith([failedReport("The model is missing.")], { ok: false, error: { message: "The model is missing. Reinstall the plugin." } }))
+      .toBe("The model is missing. Reinstall the plugin.");
+    expect(await endedWith([failed], new Error("The worker stopped."))).toBe("Prediction failed: The model is missing. (NO_MODEL)\nThe worker stopped.");
+    expect(await endedWith([pendingReport], { ok: false })).toBe("The prediction did not finish.");
+    expect(await endedWith([pendingReport], { ok: true })).toBe("The prediction finished without a spectrum.");
+  });
+
+  it("passes a long explanation whole to the window, and marks one beyond any real length as cut", async () => {
+    const long = Array.from({ length: 200 }, (_, index) => `• Atom ${index + 1} has no reference environment within the database.`).join("\n");
+    const error = (await endedWith([message({ kind: "text", title: "Notices", body: long })], { ok: true }))!;
+    expect(error).toBe(`Notices: ${long}`);
+    expect(parseNucleusSwitchView({ options: ["1H", "13C"], selected: "1H", busy: false, error })?.error).toBe(error);
+    const cutOff = (await endedWith([message({ kind: "text", body: "x".repeat(MOST_ERROR_CHARACTERS + 1) })], { ok: true }))!;
+    expect(cutOff).toHaveLength(MOST_ERROR_CHARACTERS);
+    expect(cutOff.endsWith("x…")).toBe(true);
+    expect(parseNucleusSwitchView({ options: ["1H", "13C"], selected: "1H", busy: false, error: cutOff })?.error).toBe(cutOff);
   });
 });
 
@@ -499,6 +671,15 @@ describe("the hydrogens of the figure's letters", () => {
   it("are not given where the figure cannot be proven to be the drawing", () => {
     expect(hydrogens(drawn(), report(drawn(), ["C", "C", "S", "C", "C"]))).toBeUndefined();
     expect(hydrogens(drawn(), { ...report(drawn()), source: undefined } as PluginPanelReport)).toBeUndefined();
+  });
+
+  it("are read on the report's own page when another page holds the same object id", () => {
+    const molecule = drawn();
+    const document = { ...documentOf(), pages: [{ id: "p1", objects: [labelled("m1", undefined)] }, { id: "p2", objects: [molecule] }] } as unknown as ChemDraftDocument;
+    const [entry] = buildPluginSelectionSnapshot({ ...document, selection: { objectIds: ["m1"], pageId: "p2" } } as ChemDraftDocument).molecules;
+    const h = harness([], { ...report(molecule), source: { objectId: "m1", sourceFingerprint: entry!.sourceFingerprint } });
+    h.state.document = document;
+    expect(view(h)?.hydrogens).toEqual([[2, 1]]);
   });
 
   it("travel with the menu, and a malformed list is dropped without the menu", () => {

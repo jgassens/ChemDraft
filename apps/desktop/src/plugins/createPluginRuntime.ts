@@ -87,7 +87,7 @@ import { chemistry3dReplyLogRequestedFromWindow } from "../chemistry3d/client";
 import { handoffGraphForPlugin, suggestConnectionPointsForPlugin } from "./handoffGraph";
 import { configureChemistry3dReplyLogger } from "./PluginWorkerBridge";
 import { createPluginSetupStore, createTauriSetupAppChooser, pluginSetupCommandId } from "./pluginSetup";
-import { NucleusSwitchController, type ReportOrigin, type ScopedInvocation } from "./nucleusSwitch";
+import { NucleusSwitchController, reportSourceKey, type ReportOrigin, type ScopedInvocation, type SpectrumOrigin } from "./nucleusSwitch";
 
 /** Serves an isotope envelope to a plugin holding `chemistry.compute`. */
 export type DesktopIsotopeEnvelopeProvider = (
@@ -465,6 +465,9 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   // reader for exactly this invocation, so no other command's read can see the scope.
   let armedScope: ScopedInvocation | undefined;
   const scopedSelections = new WeakMap<string[], ScopedInvocation>();
+  // The scope of the command whose context was captured last: the host captures its selection in the
+  // same synchronous step, so `captureSelection` below knows whether it is asked for a scoped command.
+  let capturedScope: ScopedInvocation | undefined;
   // Set for the synchronous span of one `panels.showReport` call, so the report handler knows which
   // invocation (and which tab) the report belongs to.
   let reportOrigin: ReportOrigin | undefined;
@@ -636,6 +639,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       armedSelectionWarnings = undefined;
       const scope = armedScope;
       armedScope = undefined;
+      capturedScope = scope;
       const frame = commandFrame;
       const document = commandDocument();
       return (pluginId: string, token: symbol, input?: PluginCommandInput) => {
@@ -680,6 +684,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
           return naming.name(manifest, molecule, invocation.stop.signal);
         };
       }
+      // Where each molecule this command read was read from: its tab, document and page.
+      const reads = new Map<string, SpectrumOrigin>();
       if (context.selection) {
         const getSelection = context.selection.getSelection;
         context.selection.getSelection = async () => {
@@ -687,6 +693,14 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
           try {
             const bound = this.commandRequestDocument(pluginId, invocationToken);
             const activeTabId = options.getActiveDocumentTab?.().id;
+            const from = bound ? { tabId: bound.tabId, key: bound.key } : commandDocument();
+            for (const entry of snapshot.molecules) {
+              reads.set(reportSourceKey(entry), { tabId: from.tabId, documentKey: from.key, pageId: entry.pageId });
+            }
+            if (scope?.document) {
+              rememberSelectionDrawings(pluginId, snapshot, [{ document: scope.document, tabId: document.tabId }]);
+              return snapshot;
+            }
             // A request-bound read is of the bound document instance, in its own tab.
             rememberSelectionDrawings(pluginId, snapshot, bound ? [{ document: bound.read(), tabId: bound.tabId }] : [
               { document: options.getActiveDocument(), tabId: activeTabId },
@@ -704,7 +718,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         // The host calls its report handler synchronously from here, so the origin is exact.
         context.panels.showReport = (panelId, report) => {
           const previous = reportOrigin;
-          reportOrigin = { scope, tabId: document.tabId };
+          reportOrigin = { scope, tabId: document.tabId, documentKey: document.key, reads };
           try { return showReport(panelId, report); } finally { reportOrigin = previous; }
         };
       }
@@ -854,6 +868,9 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     getRequestSelection: (document, budget, warnings) => buildPluginSelectionSnapshot(document, warnings, budget),
     getSelection: readSelection,
     captureSelection: options.captureSelection && (() => {
+      // A scoped command has no captured selection: the host then asks `getSelection` for every read, whatever
+      // API version the plugin declares, and that answers with the scope's own.
+      if (capturedScope) return undefined as unknown as ReturnType<NonNullable<PluginHostOptions["captureSelection"]>>;
       const document = options.getActiveDocument();
       if (!document) return { objectIds: [], read: () => ({ objectIds: [], molecules: [] }) };
       return options.captureSelection!(document);
@@ -888,7 +905,10 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         // A report of a nucleus switch reaches the window only as its spectrum; the rest is held back.
         if (!origin.scope.admit(pluginId, panelId, report)) return;
       } else {
-        switches?.noteForeignReport(pluginId, panelId, origin?.tabId ?? options.getActiveDocumentTab?.().id);
+        const started = origin ? { tabId: origin.tabId, documentKey: origin.documentKey }
+          : { tabId: commandDocument().tabId, documentKey: commandDocument().key };
+        switches?.noteForeignReport(pluginId, panelId,
+          (report.source && origin?.reads?.get(reportSourceKey(report.source))) ?? started);
       }
       controller?.showReport(pluginId, panelId, withDrawnGeometry(pluginId, panelId, report));
     },
@@ -910,6 +930,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   switches = new NucleusSwitchController({
     getDocument: () => options.getActiveDocument(),
     getActiveTabId: () => options.getActiveDocumentTab?.().id,
+    getActiveDocumentKey: () => commandDocument().key,
+    ...(options.getDocumentForTab ? { getDocumentForTab: options.getDocumentForTab } : {}),
     getCommand: (commandId) => {
       const command = host.commands.get(commandId);
       return command ? { pluginId: command.pluginId, enabled: command.enabled === true } : undefined;
@@ -1153,6 +1175,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         // Unclaimed when the command is not a plugin's or failed before its context was built.
         armedSelectionWarnings = undefined;
         armedScope = undefined;
+        capturedScope = undefined;
       }
     },
     invokeAppHandoffMenuCommand(invocation, selectionWarnings, feedback) {

@@ -31,6 +31,14 @@ export interface NucleusSwitchView {
 
 const MOST_HYDROGEN_ENTRIES = 1000;
 
+/** Far above any real failure text; it only keeps a runaway report out of the window. */
+export const MOST_ERROR_CHARACTERS = 50_000;
+
+/** The failure text, whole; one beyond the limit is cut and ends in a visible "…". */
+export function limitSwitchError(text: string): string {
+  return text.length <= MOST_ERROR_CHARACTERS ? text : `${text.slice(0, MOST_ERROR_CHARACTERS - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
 /** The hydrogen counts out of a message; undefined for anything that is not exactly a list of counts. */
 function parseHydrogens(value: unknown): NucleusSwitchView["hydrogens"] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MOST_HYDROGEN_ENTRIES) return undefined;
@@ -58,7 +66,7 @@ export function parseNucleusSwitchView(value: unknown): NucleusSwitchView | unde
     options: candidate.options,
     selected: candidate.selected,
     busy: candidate.busy,
-    ...(candidate.error !== undefined && candidate.error !== "" ? { error: candidate.error.slice(0, 1000) } : {}),
+    ...(candidate.error !== undefined && candidate.error !== "" ? { error: limitSwitchError(candidate.error) } : {}),
     ...(hydrogens ? { hydrogens } : {})
   };
 }
@@ -95,4 +103,3 @@ export function shownNucleus(report: PluginPanelReport): SwitchNucleus | undefin
   const nucleus = (figures[0] as Extract<typeof figures[number], { kind: "linkedFigure" }>).spectrum.nucleus;
   return isSwitchNucleus(nucleus) ? nucleus : undefined;
 }
-

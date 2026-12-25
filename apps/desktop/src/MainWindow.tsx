@@ -2955,6 +2955,8 @@ export function MainWindow({
     if (key) pluginRuntimeRef.current?.host.closeRequestsForDocument(key);
     // The tab closed or its document was replaced: a plugin text prompt asked from it ends as cancelled.
     if (key) pluginRuntimeRef.current?.prompts.cancelDocument(key);
+    // So does a nucleus switch for a molecule of that document.
+    if (key) pluginRuntimeRef.current?.nucleusSwitch.documentClosed(key);
   }, []);
   // A palette value set for one document never lands on another (palette-value-applies-to-other-tab): a command
   // or commit that names a document (`ToolsetCommandPayload.documentKey`) is dropped once another one is active.
@@ -16524,8 +16526,6 @@ export function MainWindow({
         refuse(started.reason);
         return;
       }
-      // The molecule is gone or in another tab: the command runs as Run again runs it.
-      if ("runAgain" in started) void Promise.resolve(invokeCommandRef.current(started.runAgain)).catch(() => undefined);
       void respondToPluginPanelAction(id, { ok: true }, sourceLabel).catch(() => undefined);
       return;
     }
