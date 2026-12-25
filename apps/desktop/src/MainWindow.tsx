@@ -11340,7 +11340,10 @@ export function MainWindow({
 
     const labelBackground = moleculeAtomLabelBackgroundColorForCommand(commandId);
     if (labelBackground) {
-      return atomLabelStyleResult({ atomLabelBackgroundColor: labelBackground.color }, "atom label background");
+      if (atomLabelTargetCount > 0) {
+        return atomLabelStyleResult({ atomLabelBackgroundColor: labelBackground.color }, "atom label background");
+      }
+      return baseStyleResult({ atomLabelBackgroundColor: labelBackground.color, atomLabelBackgroundExplicit: labelBackground.color !== "transparent" }, "atom label background");
     }
 
     const labelPadding = moleculeAtomLabelPaddingForCommand(commandId);

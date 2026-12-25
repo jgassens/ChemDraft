@@ -15898,7 +15898,7 @@ describe("PR #7 review regression fixes", () => {
     const base = createPhase4Document("Label background");
     const molecule = benzeneRingMolecule({ style: { atomLabelBackgroundColor: "#ffffff" } });
     const document = applyPatches(base, [{ op: "addObject", pageId: base.pages[0].id, object: molecule }]);
-    const solid = applyMoleculeBaseStylePatch(document, [molecule.id], { atomLabelBackgroundColor: "#ffffff" });
+    const solid = applyMoleculeBaseStylePatch(document, [molecule.id], { atomLabelBackgroundColor: "#ffffff", atomLabelBackgroundExplicit: true });
     expect(solid).not.toBe(document);
     expect(moleculeById(deserializeDocument(serializeDocument(solid)), molecule.id).style).toMatchObject({
       atomLabelBackgroundColor: "#ffffff", atomLabelBackgroundExplicit: true

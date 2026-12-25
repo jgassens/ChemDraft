@@ -268,6 +268,7 @@ export {
   nativeDrawingStyleFromObjectStyle,
   nativeTextStyleFromObjectStyle,
   stylePresetToObjectStyle,
+  mergeMoleculeLabelBackgroundStyle,
   textStyleToObjectStyle,
   type ChemDraftStylePreset,
   type NativeAtomLabelAlignment,
