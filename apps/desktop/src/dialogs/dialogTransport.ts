@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { endTransformEntriesBeforeWindowOpens } from "../transformEntryHold";
 import { DIALOG_PREVIEW_MAX_BYTES, parseDialogMessage, type DialogMessage, type DialogRegistration, type DialogCloseReason } from "./dialogProtocol";
 
 /** Only the per-invoke IPC channel supplies these deliveries; never subscribe to the event bus. */
@@ -18,11 +19,14 @@ export const nativeDialogTransport: DialogTransport = {
     ownerHandler = handler;
     return () => { if (ownerHandler === handler) ownerHandler = undefined; };
   },
-  open: snapshot => {
+  open: async snapshot => {
     const handler = ownerHandler;
-    if (!handler) return Promise.reject(new Error("Dialog owner is not subscribed"));
+    if (!handler) throw new Error("Dialog owner is not subscribed");
     const channel = new Channel<DialogDelivery>();
     channel.onmessage = delivery => { if (ownerHandler === handler) handler(delivery); };
+    // A number box open in the page ends first, and the floating windows it hid are back: a dialog
+    // opened under that suspension would be held back with them and stay invisible.
+    await endTransformEntriesBeforeWindowOpens();
     return invoke("dialog_open", { message: snapshot, channel });
   },
   publish: (hostId, message) => invoke("dialog_publish", { hostId, message }),

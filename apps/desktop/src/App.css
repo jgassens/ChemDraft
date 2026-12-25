@@ -552,15 +552,6 @@ textarea:focus-visible,
   clip: rect(0 0 0 0);
 }
 
-.native-file-input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
-
 .app-shell {
   display: grid;
   grid-template-rows: minmax(0, 1fr);
@@ -5492,7 +5483,9 @@ textarea:focus-visible,
   font-weight: 700;
   line-height: 1;
   pointer-events: all;
-  transform: translateX(-50%);
+  /* Centered on the object. The two variables are set only when the box would be cut off at an
+     edge of the visible drawing area (transformEntryBox.ts); without them the box is where it was. */
+  transform: translate(calc(-50% + var(--cd-entry-shift-x, 0px)), var(--cd-entry-shift-y, 0px));
   white-space: nowrap;
 }
 

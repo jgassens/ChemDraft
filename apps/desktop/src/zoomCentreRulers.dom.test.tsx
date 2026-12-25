@@ -220,8 +220,14 @@ describe("centre zoom with the rulers on", () => {
     return { canvas, page, rules, visibleCentre, clientCentre, pagePointAt, clientAt };
   }
 
-  const command = (commandId: string) =>
-    act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })); });
+  /** Four chained frames: the repaint pass after a center zoom (tabScrollRestore.ts) has then written the scroll back. */
+  const zoomRepaintDone = () => act(async () => {
+    for (let frame = 0; frame < 4; frame += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  });
+  const command = async (commandId: string) => {
+    await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })); });
+    await zoomRepaintDone();
+  };
 
   /** Where `point` sits now, in CSS px from the visible centre. */
   function offsetFromCentre(geometry: ReturnType<typeof rulersOnGeometry>, point: { x: number; y: number }) {

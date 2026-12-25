@@ -575,8 +575,13 @@ property is skipped with a warning; unsupported binary properties retain their r
 Point3D bytes are x/y/z, matching independent CDX/CDXML twins and the Octet Draw codec. This applies
 to atom `xyz` and every object's `Head3D`, `Tail3D`, `Center3D`, `MajorAxisEnd3D` and `MinorAxisEnd3D`.
 Point2D and rectangle bytes retain their separate y/x convention. Page fitting and origin restoration
-translate only the x/y components of 3D attributes, preserving z. `extent3D` and `CurvePoints3D`
-remain opaque binary properties; this codec does not decode their components.
+translate only the x/y components of 3D attributes, preserving z. `extent3D` stays opaque.
+
+The CDX reader keeps `CurvePoints3D` as raw bytes, because the hashes in saved files depend on it. Export
+writes it to CDXML as x y z numbers and moves its x and y with `CurvePoints`. Points that no longer match the
+curve are left out with a warning (`cdxml.curve_points_3d_not_written`). Points that cannot be read are left out
+of CDXML with the same warning, and CDX keeps their bytes. Other named properties held only as raw bytes are left
+out of CDXML with a warning (`cdxml.raw_property_not_written`) and kept in CDX.
 
 Older ChemDraft development builds wrote Point3D in z/y/x order. Only root property `0x4347` with
 the exact UTF-8 value `xyz` (`attrib4347="|x|78797A"`) selects corrected x/y/z order by marker.

@@ -14,6 +14,7 @@ import { createPhase4Document } from "./documentWorkflow";
 import { createDesktopShortcutRegistry } from "./keyboardShortcuts";
 import {
   DOM_COMMAND_EVENT, broadcastToolsetCommandSpecs, broadcastToolsetCustomizeMode, broadcastToolsetTextStyle, createToolsetTextStylePayload,
+  PALETTE_COMMAND_COMMIT_EVENT, PALETTE_SETTLED_EVENT, PALETTE_SETTLE_REQUEST_EVENT,
   sendPaletteCommand, sendPaletteCommandCancel, sendPaletteCommandCommit, sendPaletteCommandPreview, startPaletteWindowDrag, type ToolsetPopoverContentPayload
 } from "./window-manager";
 import type { NativePanelFocusEvent } from "./plugins/pluginPanelInputFocus";
@@ -27,6 +28,8 @@ import { MemoryStorage } from "./testSupport/memoryStorage";
 
 const native = vi.hoisted(() => ({
   invoke: vi.fn(),
+  emit: vi.fn(),
+  settle: undefined as ((event: { payload: string }) => void) | undefined,
   resolved: vi.fn(),
   failPointerSubscription: false,
   popoverContent: undefined as ((payload: ToolsetPopoverContentPayload) => void) | undefined,
@@ -36,6 +39,14 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", async original => ({
   ...await original<typeof import("@tauri-apps/api/core")>(), invoke: native.invoke }));
+vi.mock("@tauri-apps/api/event", async original => ({
+  ...await original<typeof import("@tauri-apps/api/event")>(),
+  emit: native.emit,
+  listen: async (name: string, listener: (event: { payload: string }) => void) => {
+    if (name === PALETTE_SETTLE_REQUEST_EVENT) native.settle = listener;
+    return () => { if (native.settle === listener) native.settle = undefined; };
+  }
+}));
 vi.mock("./window-manager", async (original) => ({
   ...await original<typeof import("./window-manager")>(),
   isDesktopRuntime: () => true,
@@ -82,7 +93,8 @@ vi.mock("./keyboardShortcuts", async (original) => {
 async function flush() {
   await act(async () => {
     for (let i = 0; i < 50; i++) await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0)); // Settled control-focus check.
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+    else await new Promise((resolve) => setTimeout(resolve, 0)); // Settled control-focus check.
   });
 }
 
@@ -168,6 +180,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     await act(async () => root.unmount());
     container.remove();
     await flush();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -534,6 +547,56 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     expect(input.value).toBe("20");
     return input;
   }
+
+  describe("a request from the document to settle a number", () => {
+    let input: HTMLInputElement;
+    const ask = () => act(async () => { native.settle!({ payload: "question" }); });
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      input = await mountTabA(1);
+      await clickControl(input);
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      native.emit.mockReset();
+    });
+
+    it("sends the draft with its document and targets, then answers, and blur sends nothing", async () => {
+      await type(input, "31");
+      // Hold the real commit's event send. The reply must wait for the document to have it queued.
+      const transport = await vi.importActual<typeof import("./window-manager")>("./window-manager");
+      vi.mocked(sendPaletteCommandCommit).mockImplementationOnce(transport.sendPaletteCommandCommit);
+      vi.stubGlobal("__TAURI__", {});
+      let release!: () => void;
+      native.emit.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+      await ask();
+      await flush();
+      expect(native.emit).toHaveBeenCalledExactlyOnceWith(PALETTE_COMMAND_COMMIT_EVENT, {
+        commandId: moleculeStructureBondLengthCommandId(31), documentKey: "tab-a", moleculeTargets: moleculeTargets()
+      });
+      expect(input.dataset.paletteNumberDraft).toBe("false");
+      release();
+      await flush();
+      expect(native.emit).toHaveBeenLastCalledWith(PALETTE_SETTLED_EVENT, "question");
+      await act(async () => input.blur());
+      expect(sendPaletteCommandCommit).toHaveBeenCalledTimes(1);
+      expect(native.emit).toHaveBeenCalledTimes(2);
+    });
+
+    it("answers immediately without a draft", async () => {
+      await ask();
+      expect(sendPaletteCommandCommit).not.toHaveBeenCalled();
+      expect(native.emit).toHaveBeenCalledExactlyOnceWith(PALETTE_SETTLED_EVENT, "question");
+    });
+
+    it("leaves the draft and the request alone without the keyboard", async () => {
+      await type(input, "31");
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      await ask();
+      expect(input.dataset.paletteNumberDraft).toBe("true");
+      expect(sendPaletteCommandCommit).not.toHaveBeenCalled();
+      expect(native.emit).not.toHaveBeenCalled();
+    });
+  });
+
   const appChord = { ctrlKey: platform === "windows", metaKey: platform === "macos" };
   const tabChanges = [
     ["document.nextTab", "Tab", { ctrlKey: true }],
