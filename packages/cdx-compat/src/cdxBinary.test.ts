@@ -362,6 +362,7 @@ const samples: Record<string, { bytes: number[]; expected?: string; extra?: numb
   labelstyle: { bytes: [3, 0, 1, 0, 200, 0, 3, 0] }, captionstyle: { bytes: [3, 0, 1, 0, 200, 0, 3, 0] },
   style: { bytes: u16(3), expected: "3" }, b8: { bytes: [3], expected: "HOH NH2COOH" }, b16: { bytes: u16(3), expected: "Dashed Bold" },
   deg10: { bytes: u16(450), expected: "45" }, curve: { bytes: [...u16(1), ...coord(20), ...coord(10)], expected: "10 20" },
+  curve3d: { bytes: [...u16(1), ...coord(10), ...coord(20), ...coord(-5)], expected: "|x|010000000A00000014000000FBFF" },
   f64: { bytes: float(2.5), expected: "2.5" }, spectrum: { bytes: [...float(2), ...float(3)] },
   tagvalue: { bytes: float(2.5), expected: "2.5", extra: [property(0x0d00, u16(1))] },
   sgvalue: { bytes: float(2.5), expected: "2.5" }

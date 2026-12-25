@@ -23,6 +23,8 @@ import {
   type PluginProposalReviewItem
 } from "./panelBridge";
 import { PluginReportRenderer } from "./PluginReportRenderer";
+import { chooseNucleus } from "./nucleusChoice";
+import { NMR_PREDICTOR_PLUGIN_ID, staleReportText } from "./pluginReportWording";
 import { restoreLinkedFigureWindowFrame } from "./LinkedFigureView";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { isScrolledToBottom, shouldAutoscroll } from "./pluginPanelAutoscroll";
@@ -58,9 +60,13 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
   // composite window id produced by panelBridge. Decode it before filtering any messages.
   const identity = parsePluginPanelWindowId(panelId);
   const [payload, setPayload] = useState<PluginPanelReportPayload | undefined>();
+  const payloadRef = useRef<PluginPanelReportPayload | undefined>(undefined);
+  payloadRef.current = payload;
   const [analysisPayload, setAnalysisPayload] = useState<AnalysisWindowSnapshotPayload | undefined>();
   const [staleness, setStaleness] = useState<{ revision: number; stale: boolean } | undefined>();
   const [closeError, setCloseError] = useState<string | undefined>();
+  // Closing the window ends its reading: the next time it opens, every collapsed section starts closed.
+  const [openGeneration, setOpenGeneration] = useState(0);
   const clearedRevisionRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const scrollAfterReportRef = useRef(false);
@@ -107,6 +113,13 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
         return;
       }
       if (next.revision <= clearedRevisionRef.current) return;
+      // A new revision that only changes the nucleus menu keeps the verdict on the report's age.
+      const previous = payloadRef.current;
+      if (previous && previous.revision < next.revision && next.reportRevision !== undefined &&
+          (previous.reportRevision ?? previous.revision) === next.reportRevision) {
+        setStaleness((current) => current && current.revision === previous.revision
+          ? { revision: next.revision, stale: current.stale } : current);
+      }
       setPayload((current) => {
         if (current && current.revision >= next.revision) {
           // Reopening a retained webview replays the same revision rather than mounting it anew.
@@ -165,19 +178,22 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
       content.scrollTop = content.scrollHeight;
     }
     scrollAfterReportRef.current = false;
-  }, [payload?.revision]);
+  }, [payload?.reportRevision ?? payload?.revision]);
 
   const isCoreAnalysisWindow = identity?.pluginId === ANALYSIS_WINDOW_OWNER_ID;
   const stale = payload !== undefined && staleness?.revision === payload.revision && staleness.stale;
   const title = isCoreAnalysisWindow
     ? analysisWindowTitle(analysisPayload)
     : payload?.report.title ?? "Plugin panel";
+  const showsRunAgain = !isCoreAnalysisWindow && Boolean(payload?.commandId) &&
+    !payload?.report.sections.some((section) => section.kind === "prompt");
 
   const closeWindow = useCallback((): void => {
     // Await pending enlargement and the native restore so a failure stays visible and retryable.
     void restoreLinkedFigureWindowFrame().then(() => {
       if (contentRef.current) contentRef.current.scrollTop = 0;
       setCloseError(undefined);
+      setOpenGeneration((generation) => generation + 1);
       if (identity) {
         if (isCoreAnalysisWindow) {
           void requestAnalysisWindowAction({ kind: "close", windowId: identity.panelId }).catch(() => undefined);
@@ -234,11 +250,16 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
           onClick={closeWindow}
         />
         <span className="palette-title-label">{title}</span>
-        {!isCoreAnalysisWindow && payload?.commandId && !payload.report.sections.some((section) => section.kind === "prompt") ? (
+        {showsRunAgain ? (
           <button
             type="button"
             className="plugin-panel-run-again"
-            onClick={() => identity && void requestPluginPanelRerun(identity).catch(() => undefined)}
+            onClick={() => identity && void requestPluginPanelRerun(
+              // The NMR window says which report was clicked, as its nucleus menu does.
+              identity.pluginId === NMR_PREDICTOR_PLUGIN_ID
+                ? { ...identity, reportRevision: payload?.reportRevision ?? payload?.revision }
+                : identity
+            ).catch(() => undefined)}
           >
             Run again
           </button>
@@ -256,11 +277,16 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
           <>
             {stale ? (
               <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-                This result may be out of date — the structure changed since it was computed. Run again to
-                refresh.
+                {staleReportText(payload.pluginId, showsRunAgain)}
               </div>
             ) : null}
-            <PluginReportRenderer report={payload.report} copyText={requestCopyAnalysisText} onAction={onAction} />
+            <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
+              copyText={requestCopyAnalysisText} onAction={onAction} figureHydrogens={payload.nucleusSwitch?.hydrogens}
+              {...(payload.nucleusSwitch && identity ? { nucleusSwitch: {
+                // A message that changes only the menu is still about the same report.
+                view: payload.nucleusSwitch, reportKey: payload.reportRevision ?? payload.revision,
+                onSelect: (nucleus) => chooseNucleus(identity.panelId, nucleus, payload.reportRevision ?? payload.revision)
+              } } : {})} />
           </>
         ) : (
           <p className="plugin-panel-waiting">Waiting for plugin content…</p>

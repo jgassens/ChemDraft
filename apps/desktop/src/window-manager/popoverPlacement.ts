@@ -455,3 +455,44 @@ export async function placePopoverForOpening(input: {
   });
   return { x, y };
 }
+
+/** Where a box ends up against an object, with which side of the object it took. */
+export interface ObjectBoxPlacement {
+  x: number;
+  y: number;
+  /** The side of the object the box is on now (`flipped` when it left the side it started on). */
+  side: "above" | "below";
+  flipped: boolean;
+  horizontal: AxisPlacement;
+  vertical: AxisPlacement;
+}
+
+/**
+ * Where a box drawn in the page goes so that it lies completely inside the visible drawing area
+ * (`area`, the same space as `box` and `object`: the page's client pixels). The box sits against
+ * the `above` or `below` edge of `object` at `at` (its top-left now, with no earlier shift). The
+ * normal place wins whenever it fits, so a box with room never moves; else the other side of the
+ * object; else the normal side moved in as far as needed. Every axis step is
+ * {@link placePopoverInWorkArea}: a box larger than the area pins to its top-left corner.
+ */
+export function placeBoxAgainstObject(input: {
+  box: PlacementSize;
+  at: { x: number; y: number };
+  object: PlacementBounds;
+  side: "above" | "below";
+  area: PlacementBounds;
+}): ObjectBoxPlacement {
+  const { box, at, object, side, area } = input;
+  const normal = placePopoverInWorkArea({ anchor: at, size: box, workArea: area });
+  const result = (placement: PopoverPlacement, onSide: "above" | "below"): ObjectBoxPlacement => ({
+    x: placement.x, y: placement.y, side: onSide, flipped: onSide !== side,
+    horizontal: placement.horizontal, vertical: placement.vertical
+  });
+  if (normal.vertical === "preferred") return result(normal, side);
+  // The same distance from the object, on its other edge.
+  const gap = side === "above" ? object.top - (at.y + box.height) : at.y - object.bottom;
+  const otherY = side === "above" ? object.bottom + gap : object.top - gap - box.height;
+  const other = placePopoverInWorkArea({ anchor: { x: at.x, y: otherY }, size: box, workArea: area });
+  if (Number.isFinite(otherY) && other.vertical === "preferred") return result(other, side === "above" ? "below" : "above");
+  return result(normal, side);
+}

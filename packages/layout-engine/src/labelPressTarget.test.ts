@@ -285,6 +285,27 @@ describe("a label with its hydrogens on a line of its own", () => {
     expect(hit(middle(element).x, Math.max(element.bottom, hydrogen.bottom) + 2)).toBeUndefined();
   });
 
+  it("a label typed with the same letters is pressed on the same boxes, its H below, above, or on either side", () => {
+    const places = new Set<string>();
+    for (const [text, charge, keyedCharge] of [["NH", 0, 0], ["HN", 0, 0], ["NH2", 1, 1], ["NH2+", 0, 1]] as const) {
+      for (let turn = 0; turn < 360; turn += 15) {
+        const neighbors = [turn, turn + 120].map((degrees) => ({ element: "C",
+          x: 300 + 22 * Math.cos(degrees * Math.PI / 180), y: 300 - 22 * Math.sin(degrees * Math.PI / 180) }));
+        const keyed = molecule([{ element: "N", x: 300, y: 300, formalCharge: keyedCharge }, ...neighbors]);
+        const typed = molecule([{ element: text, x: 300, y: 300, formalCharge: charge, labelLiteral: true }, ...neighbors]);
+        expect(nativeAtomLabelPressBoxes(typed), `${text} at ${turn}`).toEqual(nativeAtomLabelPressBoxes(keyed));
+        expect(nativeAtomLabelChargeHitBoxes(typed), `${text} at ${turn}`).toEqual(nativeAtomLabelChargeHitBoxes(keyed));
+        const anchor = planMoleculeAtomLabels(typed)[0]!.labelAnchor;
+        places.add(anchor ? anchor.hydrogens ?? "right" : "centered");
+        // Two lines have the gap between them, and a sign beside moved hydrogens is pressed on its ink.
+        const [box] = nativeAtomLabelPressBoxes(typed).labels;
+        expect(box!.gap !== undefined).toBe(anchor?.hydrogens === "below" || anchor?.hydrogens === "above");
+        expect(box!.signInk !== undefined).toBe(anchor !== undefined && keyedCharge === 1);
+      }
+    }
+    expect([...places].sort()).toEqual(["above", "below", "centered", "left", "right"]);
+  });
+
   const fixtures: Array<[string, Atom[], "below" | "above", MoleculeObject["style"]?]> = [
     ["NH below", nitrogen("below"), "below"], ["NH above", nitrogen("above"), "above"],
     ["NH2+ below", nitrogen("below", { formalCharge: 1 }), "below"], ["NH2+ above", nitrogen("above", { formalCharge: 1 }), "above"],

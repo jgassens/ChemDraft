@@ -27,6 +27,7 @@ export const MAGIC = "VjCD0100";
 // The magic, 04 03 02 01 and ten reserved bytes; the document object's tag and ID follow.
 const HEADER = [0x56, 0x6a, 0x43, 0x44, 0x30, 0x31, 0x30, 0x30, 4, 3, 2, 1, ...new Array(10).fill(0)];
 const MAX_BYTES = 64 * 1024 * 1024, MAX_DEPTH = 64, MAX_OBJECTS = 1_000_000, MAX_POINTS = 8191, MAX_SPECTRUM = 1 << 21;
+const MAX_CURVE_POINTS_3D = 65535;
 const MAX_PROPERTIES = 1_000_000, MAX_WARNINGS = 1000;
 
 function warningSink(warnings: CdxWarning[]): (warning: CdxWarning) => void {
@@ -469,7 +470,7 @@ export function hex(b: Uint8Array): string {
   return parts.join("");
 }
 const nibble = (c: number) => (c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1);
-function unhex(s: string): Uint8Array | undefined {
+export function unhex(s: string): Uint8Array | undefined {
   if (s.length % 2) return undefined;
   const b = new Uint8Array(s.length / 2);
   for (let i = 0; i < b.length; i++) {
@@ -711,6 +712,9 @@ export function readCdx(bytes: Uint8Array, exact = true, warnings: CdxWarning[] 
         if (n % 6) return;
         for (let k = 0; k < n / 6; k++) el.kids.push(kid("represent", { attribute: byTag.get(d.getUint16(6 * k + 4, little))?.name || "", object: String(d.getUint32(6 * k, little)) }));
         return;
+      // CurvePoints3D ("curve3d") stays raw here on purpose: an embedded save's visible-layer hash is
+      // taken over this output, so decoding it would make files saved by earlier versions reopen as
+      // modified. Export decodes it (curvePoints3D.ts).
       default: raw();
     }
   };
@@ -872,7 +876,7 @@ export function writeCdx(root: CdxElement, warnings: CdxWarning[] = []): Uint8Ar
     const widths: Record<string, [number, number]> = { i8: [-128, 127], i16: [-32768, 32767], u16: [0, 65535], i32: [-2147483648, 4294967295] };
     const range = widths[p.kind];
     if (range && (!isInteger || i < range[0] || i > range[1])) return undefined;
-    if (["coord", "p2", "p3", "rect", "angle", "curve"].includes(p.kind) && list.some((x) => x !== undefined && (fixed(x) < -2147483648 || fixed(x) > 2147483647))) return undefined;
+    if (["coord", "p2", "p3", "rect", "angle", "curve", "curve3d"].includes(p.kind) && list.some((x) => x !== undefined && (fixed(x) < -2147483648 || fixed(x) > 2147483647))) return undefined;
     if (p.kind === "charge" && r !== undefined && (r < -128 || r >= 128)) return undefined;
     switch (p.kind) {
       case "flag": return /^(yes|true)$/.test(v) ? new Uint8Array(0) : undefined;
@@ -924,6 +928,14 @@ export function writeCdx(root: CdxElement, warnings: CdxWarning[] = []): Uint8Ar
         const pts: number[] = [];
         for (let k = 0; k < list.length; k += 2) pts.push(fixed(list[k + 1]!), fixed(list[k]!));
         return new Uint8Array([...le(2, list.length / 2), ...le(4, ...pts)]);
+      }
+      case "curve3d": {
+        const count = list.length / 3;
+        if (!Number.isInteger(count) || count > MAX_CURVE_POINTS_3D || list.some((x) => x === undefined)) return undefined;
+        const bytes = new Uint8Array(2 + 12 * count), d = new DataView(bytes.buffer);
+        d.setUint16(0, count, true);
+        list.forEach((x, k) => d.setInt32(2 + 4 * k, fixed(x!), true));
+        return bytes;
       }
       case "tagvalue": {
         const t = el.attrs.TagType;
@@ -978,7 +990,7 @@ export function writeCdx(root: CdxElement, warnings: CdxWarning[] = []): Uint8Ar
       const p = plainName(x, byName.get(k));
       if (!p) { warn(x, "unknown attribute " + k); continue; }
       if (p.kind === "style") { style[k] = v; continue; }
-      if (p.kind === "raw" || p.kind === "glist" || (p.kind === "sgvalue" || p.kind === "tagvalue" && x.attrs.TagType !== "Long") && v.startsWith("|x|")) {
+      if (p.kind === "raw" || p.kind === "glist" || (p.kind === "curve3d" || p.kind === "sgvalue" || p.kind === "tagvalue" && x.attrs.TagType !== "Long") && v.startsWith("|x|")) {
         const b = rawValue(v);
         if (b) put(p.tag, b); else warn(x, `unencodable attribute ${k}`);
         continue;

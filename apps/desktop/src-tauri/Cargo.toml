@@ -73,6 +73,7 @@ tauri-plugin-single-instance = "2"
 windows = { version = "0.61.3", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Globalization",
   "Win32_Security",
@@ -142,7 +143,7 @@ block2 = "0.6"
 dirs = "6"
 objc2 = { version = "0.6", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
-  "NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSGraphics",
+  "NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSEvent", "NSGraphics",
   "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSResponder", "NSRunningApplication",
   "NSSavePanel", "NSScrollView", "NSText",
   "NSTextContainer", "NSTextView", "NSView", "NSWindow", "block2",

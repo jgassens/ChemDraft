@@ -85,6 +85,10 @@ export const NativeDocumentFeatureVersions: Readonly<Record<string, NativeDocume
   // A dative bond drawn as an arrow; ignoring it leaves the same dative bond drawn dashed.
   "field:pages.*.objects.*[type=molecule].bonds.*.display.dativeArrow": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
   "value:pages.*.objects.*[type=molecule].bonds.*.display.dativeArrow=true": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
+  // Which end of an in-chain group label meets which bond; without it the label is drawn as stored.
+  "field:pages.*.objects.*[type=molecule].atoms.*.labelEnds": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
+  "field:pages.*.objects.*[type=molecule].atoms.*.labelEnds.*.text": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
+  "field:pages.*.objects.*[type=molecule].atoms.*.labelEnds.*.atomId": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
   // The file form of a hydrogen bond: a dative bond carrying this note. It is chemistry, and the only
   // chemistry ever declared ignorable, for this note only: without the note the bond reads as dative,
   // which is what every released version already does with it, and no hydrogen count changes.

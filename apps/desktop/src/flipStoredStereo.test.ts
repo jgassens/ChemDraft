@@ -115,6 +115,35 @@ describe("what a flip leaves stored", () => {
     ]);
   });
 
+  it("marks each closed group as mirrored by a flip, and a second flip takes the mark away", () => {
+    const body = { name: "fragment", attrs: {}, kids: [], text: "" };
+    const group = (expanded: boolean, kids: unknown[]) => ({ atomIds: ["a"], expanded, source: { name: "n", attrs: { id: "9" }, kids, text: "" } });
+    const [closed, opened, bare] = [group(false, [body]), group(true, [body]), group(false, [])];
+    const records = (object: MoleculeObject) => object.compatibility?.unknown.cdxmlAbbreviations;
+    const flat = molecule({ bonds: molecule().bonds.map(({ display: _display, ...rest }) => rest), compatibility: compatibility({ cdxmlAbbreviations: [closed, opened, bare] }) });
+    for (const [first, second] of [["horizontal", "horizontal"], ["vertical", "horizontal"]] as const) {
+      const once = flip(flat, first);
+      // Only a group that is closed and has hidden atoms is marked.
+      expect(records(once)).toEqual([{ ...closed, mirrored: true }, opened, bare]);
+      expect(records(flip(once, second))).toEqual([closed, opened, bare]);
+    }
+  });
+
+  it("keeps the letters of what a closed group hides at a reversed center, and the mark says to swap them", () => {
+    const hidden = { name: "fragment", attrs: {}, kids: [{ name: "n", attrs: { id: "10", AS: "R" }, kids: [], text: "" }], text: "" };
+    const closed = { atomIds: ["a"], expanded: false, source: { name: "n", attrs: { id: "9", AS: "S" }, kids: [hidden], text: "" } };
+    const once = flip(molecule({ compatibility: compatibility({ cdxmlAbbreviations: [closed] }) }));
+    expect(once.compatibility?.unknown.cdxmlAbbreviations).toEqual([{ ...closed, mirrored: true, source: { ...closed.source, attrs: { id: "9" } } }]);
+  });
+
+  it("keeps the mark of a closed group through a rotation, a move and a scale", () => {
+    const marked = { atomIds: ["a"], expanded: false, mirrored: true, source: { name: "n", attrs: {}, kids: [{ name: "fragment", attrs: {}, kids: [], text: "" }], text: "" } };
+    const drawn = withMolecule(molecule({ compatibility: compatibility({ cdxmlAbbreviations: [marked] }) }));
+    for (const after of [rotateDocumentObjectsAroundPoint(drawn, [M], CENTER, 30), moveDocumentObjects(drawn, [M], 20, 10), scaleDocumentObjectsAroundPoint(drawn, [M], CENTER, 1.5, 1.5)]) {
+      expect(read(after).compatibility?.unknown.cdxmlAbbreviations).toEqual([marked]);
+    }
+  });
+
   it("changes nothing stored without a wedge or hash, or when the molecule is rotated, moved or scaled", () => {
     const stored = { chemistry: chemistry("a:R"), structureFormat: "smiles" as const, structure: "Cl[C@H](F)C(F)/C=C/F",
       compatibility: compatibility({ cdxmlAtomStereochemistryByAtomId: { a: { assignment: "R", cdxmlAtomId: "4" } } }) };

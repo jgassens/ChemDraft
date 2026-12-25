@@ -1,7 +1,7 @@
 import { applyPatch, createEmptyDocument, type BracketObject, type DocumentObject, type DocumentPatch, type MoleculeObject } from "@chemdraft/chem-core";
 import { PluginApiVersion, ProposedDocumentPatchSchema } from "@chemdraft/plugin-api";
 import { describe, expect, it } from "vitest";
-import { PluginHost } from "./index";
+import { assertPluginPatchWriteScope, PluginHost } from "./index";
 import { keepDashedSecondLineStylesInPatch, rebasePluginPatch } from "./rebasePluginPatch";
 
 const bracket = (id: string, pairId: string, side: "open" | "close"): BracketObject => ({
@@ -144,6 +144,87 @@ describe("shared plugin insertion rebasing", () => {
     it("returns the same proposal when there is no style to keep", () => {
       const insertion = ProposedDocumentPatchSchema.parse({ reason: "Insert", patch: { op: "addObject", pageId, object: molecule } });
       expect(keepDashedSecondLineStylesInPatch(empty, insertion)).toBe(insertion);
+    });
+  });
+
+  describe("the record of which end of an in-chain group meets which bond", () => {
+    const labelEnds = [{ text: "CO", atomId: "a" }, { text: "NH", atomId: "b" }];
+    const group = { id: "g", element: "CONH", x: 111, y: 90, formalCharge: 0, labelLiteral: true };
+    const amide: MoleculeObject = { ...molecule, structure: "", atoms: [...molecule.atoms, { ...group, labelEnds }],
+      bonds: ["a", "b"].map(id => ({ id: `g${id}`, fromAtomId: "g", toAtomId: id, order: "single" })) };
+    const empty = createEmptyDocument();
+    const pageId = empty.pages[0]!.id;
+    const document = applyPatch(empty, { op: "addObject", pageId, object: amide });
+    const swapped = labelEnds.map(({ text }, index) => ({ text, atomId: labelEnds[1 - index]!.atomId }));
+    const written = (patch: DocumentPatch) =>
+      (applyPatch(document, rebasePluginPatch(document, ProposedDocumentPatchSchema.parse({ reason: "Write", patch })).patch).pages[0]!.objects as MoleculeObject[]);
+    const update = (atoms: MoleculeObject["atoms"]): DocumentPatch => ({ op: "updateObject", objectId: molecule.id, changes: { atoms } });
+
+    it.each([["states it the other way around", { labelEnds: swapped }], ["leaves it out", {}]])("stays as it was when a write %s", (_name, stated) => {
+      expect(written(update([...molecule.atoms, { ...group, ...stated }]))[0]!.atoms[2]).toEqual({ ...group, labelEnds });
+      expect(written({ op: "batch", patches: [update([...molecule.atoms, group]), update([...molecule.atoms, { ...group, ...stated }])] })[0]!.atoms[2])
+        .toEqual({ ...group, labelEnds });
+    });
+
+    const plainAtoms = [...molecule.atoms, group];
+    const change = (changes: Partial<MoleculeObject>): DocumentPatch => ({ op: "updateObject", objectId: molecule.id, changes });
+    const batch = (...patches: DocumentPatch[]): DocumentPatch => ({ op: "batch", patches: patches as never });
+    const freed = [{ text: "CO" }, labelEnds[1]];
+    const newBond = { ...amide.bonds[0]!, id: "again" };
+
+    it("frees an end whose neighbor's bond a step that states atoms replaces", () => {
+      expect(written(change({ atoms: plainAtoms, bonds: [amide.bonds[1]!, newBond] }))[0]!.atoms[2]!.labelEnds).toEqual(freed);
+      // Both neighbors taken out and other atoms written under their ids, on bonds with the old ids.
+      const again = written(batch(change({ atoms: [group], bonds: [] }), change({ atoms: plainAtoms, bonds: amide.bonds })));
+      expect(again[0]!.atoms[2]!.labelEnds).toEqual([{ text: "CO" }, { text: "NH" }]);
+    });
+
+    it("is kept by a move, and by a bond written back the other way round", () => {
+      const moved = plainAtoms.map(atom => ({ ...atom, x: atom.x + 10 }));
+      expect(written(update(moved))[0]!.atoms).toEqual([moved[0], moved[1], { ...moved[2], labelEnds }]);
+      const turned = amide.bonds.map(bond => ({ ...bond, fromAtomId: bond.toAtomId, toAtomId: bond.fromAtomId }));
+      expect(written(change({ atoms: plainAtoms, bonds: turned }))[0]!.atoms[2]!.labelEnds).toEqual(labelEnds);
+    });
+
+    it("leaves a step that states no atoms as it is, so no imported hydrogen count becomes a request of the plugin", () => {
+      const counted: MoleculeObject = { ...amide, atoms: amide.atoms.map(atom => atom.id === "a" ? { ...atom, hydrogenCount: 2 } : atom) };
+      const start = applyPatch(empty, { op: "addObject", pageId, object: counted });
+      const patch = change({ bonds: [amide.bonds[1]!, newBond] });
+      const proposed = ProposedDocumentPatchSchema.parse({ reason: "Redraw a bond", patch });
+      const host = new PluginHost();
+      const pluginId = "org.chemdraft.test.bonds-only";
+      host.registerPlugin({ id: pluginId, name: "Test", version: "1.0.0", apiVersion: PluginApiVersion,
+        entry: "index.js", permissions: ["document.proposePatch"] });
+      const queued = host.proposePatch(pluginId, { reason: "Redraw a bond", patch });
+      for (const write of [() => assertPluginPatchWriteScope(start, proposed, [molecule.id]), () => host.previewProposedPatch(queued.id, start)]) {
+        const result = write().pages[0]!.objects[0] as MoleculeObject;
+        expect(result.bonds.map(bond => bond.id)).toEqual(["gb", "again"]);
+        expect(result.atoms[0]).not.toHaveProperty("hydrogenCount");
+      }
+      expect(rebasePluginPatch(start, proposed).patch).toEqual(proposed.patch);
+    });
+
+    describe("in a document where two molecules share an id", () => {
+      const other: MoleculeObject = { ...amide, y: 300, atoms: [...molecule.atoms, { ...group, labelEnds: swapped }].map(atom => ({ ...atom, y: atom.y + 200 })) };
+      const twice = { ...document, pages: [{ ...document.pages[0]!, objects: [amide, other] }] };
+      const result = (patch: DocumentPatch) =>
+        applyPatch(twice, rebasePluginPatch(twice, ProposedDocumentPatchSchema.parse({ reason: "Write", patch })).patch).pages[0]!.objects as MoleculeObject[];
+
+      it("writes no atoms of one over the other's after a reorder", () => {
+        const bonds = [amide.bonds[1]!, newBond];
+        expect(result(batch({ op: "reorderObject", objectId: molecule.id, placement: "front" }, change({ bonds })))).toEqual([{ ...other, bonds }, amide]);
+      });
+
+      it("leaves the second as it was when the first is moved, and gives no record back", () => {
+        const moved = plainAtoms.map(atom => ({ ...atom, x: atom.x + 10 }));
+        expect(result(change({ x: amide.x + 10, atoms: moved }))).toEqual([{ ...amide, x: amide.x + 10, atoms: moved }, other]);
+      });
+    });
+
+    it("is not taken from a write that adds the group", () => {
+      expect(written({ op: "addObject", pageId, object: { ...amide, id: "second", atoms: [...molecule.atoms, { ...group, labelEnds: swapped }] } })[1]!.atoms[2]).toEqual(group);
+      const other = { ...group, id: "other" };
+      expect(written(update([...amide.atoms, { ...other, labelEnds }]))[0]!.atoms.slice(2)).toEqual([{ ...group, labelEnds }, other]);
     });
   });
 

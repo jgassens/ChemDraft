@@ -1,19 +1,30 @@
 //! Document-targeted, unattached popup menus. Tauri 2.11.2 delegates tracking to NSMenu on
-//! macOS, the document HWND's native popup on Windows and a GTK popup on Linux; no utility window
-//! gets a menu. The document window's canvas menus are built from the item tree it sends
-//! (`popup_canvas_context_menu`, document window only). A floating toolbar's right-click menu is a
-//! separate command (`popup_toolbar_context_menu`): the toolbar sends only its toolset id, and Rust
-//! itself builds the fixed items and labels for the toolset its window was created for, so a plugin
-//! toolbar cannot put any other text in a native menu. It is still presented by the document
-//! window, at the pointer, so the palette never owns a menu.
+//! macOS and the document HWND's native popup on Windows; on Linux `linux::open` builds and tracks
+//! the GTK popup itself. No utility window gets a menu. The document window's canvas menus are
+//! built from the item tree it sends (`popup_canvas_context_menu`, document window only). A
+//! floating toolbar's right-click menu is a separate command (`popup_toolbar_context_menu`): the
+//! toolbar sends only its toolset id, and Rust itself builds the fixed items and labels for the
+//! toolset its window was created for, so a plugin toolbar cannot put any other text in a native
+//! menu. It is still presented by the document window, at the pointer, so the palette never owns a
+//! menu.
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Mutex;
+#[cfg(not(target_os = "linux"))]
 use tauri::menu::{
     CheckMenuItem, ContextMenu, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu,
 };
-use tauri::{AppHandle, LogicalPosition, Manager, Runtime, WebviewWindow};
+#[cfg(not(target_os = "linux"))]
+use tauri::LogicalPosition;
+use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use tokio::sync::oneshot;
+
+#[cfg(target_os = "linux")]
+#[path = "canvas_context_menu_linux.rs"]
+mod linux;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[path = "canvas_context_menu_release.rs"]
+mod release;
 
 const ID_PREFIX: &str = "canvas-context:";
 
@@ -332,6 +343,7 @@ fn convert_spec(items: Vec<NativeItem>) -> Result<ConvertedMenu, String> {
     Ok(ConvertedMenu { items, selectable })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn build_items<R: Runtime>(
     app: &AppHandle<R>,
     items: Vec<PopupItem>,
@@ -418,7 +430,8 @@ pub(crate) fn menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
 }
 
 /// Menu events are queued by Tauri's native tracking loop. Settle after the loop has drained,
-/// not immediately when popup_at returns, or a click can be mistaken for cancellation.
+/// not immediately when popup_at returns, or a click can be mistaken for cancellation. A Linux
+/// menu is never marked finished: it is still open here, and `present` settles it when it ends.
 pub(crate) fn events_cleared<R: Runtime>(app: &AppHandle<R>) {
     let popup = {
         let state = app.state::<PopupState>();
@@ -439,7 +452,7 @@ pub(crate) async fn popup_canvas_context_menu<R: Runtime>(
 ) -> Result<Option<String>, String> {
     let anchor = popup_anchor(window.label(), &position)?;
     let converted = convert_spec(items)?;
-    present(app, converted, anchor, false).await
+    present(app, converted, anchor, false, window).await
 }
 
 /// A floating toolbar's right-click menu. The toolbar sends only its toolset id; Rust checks it
@@ -459,6 +472,7 @@ pub(crate) async fn popup_toolbar_context_menu<R: Runtime>(
         toolbar_popup_items(&choices),
         PopupAnchor::Pointer,
         true,
+        window,
     )
     .await?;
     Ok(selected
@@ -467,14 +481,33 @@ pub(crate) async fn popup_toolbar_context_menu<R: Runtime>(
         .filter(|choice| choices.contains(choice)))
 }
 
+/// The window's GTK web view. UI thread only: there `with_webview` runs its closure before it
+/// returns, and the guard is only for its `Send` bound.
+#[cfg(target_os = "linux")]
+fn platform_webview<R: Runtime>(window: &WebviewWindow<R>) -> Result<webkit2gtk::WebView, String> {
+    use gtk::glib::thread_guard::ThreadGuard;
+    let (send, receive) = std::sync::mpsc::channel();
+    window
+        .with_webview(move |platform| {
+            let _ = send.send(ThreadGuard::new(platform.inner()));
+        })
+        .map_err(|error| error.to_string())?;
+    receive
+        .try_recv()
+        .map(ThreadGuard::into_inner)
+        .map_err(|_| "The window's web view is unavailable".to_string())
+}
+
 /// Presents `converted` from the document window and waits for the user's choice. With
 /// `keep_other_apps_in_front`, a menu that would have to activate ChemDraft (Windows) is skipped
-/// unless ChemDraft already owns the foreground, and resolves as a dismissal.
+/// unless ChemDraft already owns the foreground, and resolves as a dismissal. `asker` is the window
+/// the right-click was in; on Linux its page is handed the button release the menu takes.
 async fn present<R: Runtime>(
     app: AppHandle<R>,
     converted: ConvertedMenu,
     anchor: PopupAnchor,
     keep_other_apps_in_front: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] asker: WebviewWindow<R>,
 ) -> Result<Option<String>, String> {
     let (reply, receive) = oneshot::channel();
     {
@@ -504,6 +537,33 @@ async fn present<R: Runtime>(
             }
             return;
         }
+        #[cfg(target_os = "linux")]
+        let result = (|| {
+            let document = handle
+                .get_webview_window(crate::MAIN_WINDOW_LABEL)
+                .ok_or_else(|| "Document window is unavailable".to_string())?;
+            let at = match anchor {
+                PopupAnchor::Document { x, y } => Some((x, y)),
+                PopupAnchor::Pointer => None,
+            };
+            let (chooser, settler) = (handle.clone(), handle.clone());
+            linux::open(
+                &platform_webview(&document)?,
+                &platform_webview(&asker)?,
+                at,
+                &converted.items,
+                move |id| {
+                    menu_event(&chooser, id);
+                },
+                move || {
+                    let popup = settler.state::<PopupState>().0.lock().unwrap().take();
+                    if let Some(popup) = popup {
+                        let _ = popup.reply.send(Ok(popup.selected));
+                    }
+                },
+            )
+        })();
+        #[cfg(not(target_os = "linux"))]
         let result = (|| {
             let document = handle
                 .get_webview_window(crate::MAIN_WINDOW_LABEL)
@@ -528,6 +588,10 @@ async fn present<R: Runtime>(
         let state = handle.state::<PopupState>();
         let mut pending = state.0.lock().unwrap();
         match result {
+            // The menu is open and keeps the slot until it ends.
+            #[cfg(target_os = "linux")]
+            Ok(()) => {}
+            #[cfg(not(target_os = "linux"))]
             Ok(()) => {
                 if let Some(popup) = pending.as_mut() {
                     popup.finished = true;
@@ -764,6 +828,34 @@ mod tests {
         assert!(!popup.contains(".set_menu("));
     }
 
+    /// Linux tracks its own menu. Muda's popup and its `finished` mark are compiled out there, so
+    /// `events_cleared` cannot settle a menu that is still open.
+    #[test]
+    fn linux_popups_never_go_through_muda() {
+        let popup = include_str!("canvas_context_menu.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let compact: String = popup.split_whitespace().collect();
+        let (off, on) = (
+            "#[cfg(not(target_os=\"linux\"))]",
+            "#[cfg(target_os=\"linux\")]",
+        );
+        for guarded in [
+            "usetauri::menu::{",
+            "fnbuild_items<R:Runtime>(",
+            "Ok(())=>{ifletSome(popup)=pending.as_mut(){popup.finished=true;}}",
+        ] {
+            assert!(compact.contains(&format!("{off}{guarded}")), "{guarded}");
+        }
+        assert!(compact.contains(&format!("{on}letresult=(||{{")));
+        assert!(compact.contains(&format!("{off}letresult=(||{{")));
+        assert_eq!(compact.matches("popup.finished=true").count(), 1);
+        assert_eq!(compact.matches("linux::open(").count(), 1);
+        let linux = include_str!("canvas_context_menu_linux.rs");
+        assert!(!linux.contains("muda::") && !linux.contains("main_iteration"));
+    }
+
     fn at(x: f64, y: f64) -> PopupPosition {
         PopupPosition { x, y }
     }
@@ -970,9 +1062,10 @@ mod tests {
             .next()
             .unwrap();
         let compact: String = popup.split_whitespace().collect();
-        assert!(compact
-            .contains("present(app,toolbar_popup_items(&choices),PopupAnchor::Pointer,true,)"));
-        assert!(compact.contains("present(app,converted,anchor,false)"));
+        assert!(compact.contains(
+            "present(app,toolbar_popup_items(&choices),PopupAnchor::Pointer,true,window,)"
+        ));
+        assert!(compact.contains("present(app,converted,anchor,false,window)"));
         let gate = popup.find("foreground_process(),").unwrap();
         assert!(
             gate < popup
