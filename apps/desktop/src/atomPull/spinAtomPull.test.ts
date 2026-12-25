@@ -80,6 +80,9 @@ class FakeSession implements AtomPullSession {
     this.calls.push("cancel");
     this.report({ phase: "settling", heldAtom: undefined, heldPosition: undefined, target: undefined, gap: undefined });
   }
+  optimize() {
+    this.calls.push("optimize");
+  }
   close() {
     this.closed = true;
     this.calls.push("close");
@@ -690,6 +693,20 @@ describe("before the shape's refinement has ended, and without the 3D engine", (
     expect(t.statuses).toEqual([]);
     refining = false;
     expect(at(t, atom)).toEqual({ look: { lit: 1, cursor: "grab" }, press: "pull" });
+  });
+
+  it("looks again under a resting pointer when the refinement ends", async () => {
+    let refining = true;
+    const t = setUp({ refining: () => refining });
+    const atom = atomOnPage(t.view, 1);
+    t.pull.point(pointer(atom), PAGE);
+    expect(t.pull.look(t.view)).toEqual({ cursor: "turn" });
+    const before = t.pull.version();
+    refining = false;
+    t.pull.connect(t.host);
+    await flush();
+    expect(t.pull.version()).toBeGreaterThan(before);
+    expect(t.pull.look(t.view)).toEqual({ lit: 1, cursor: "grab" });
   });
 
   it("lights and pulls nothing in a build without the 3D engine, asked without starting it", async () => {

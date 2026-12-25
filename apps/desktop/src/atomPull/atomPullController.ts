@@ -11,8 +11,9 @@
  * atom at the drawn atom's place (`standInAtoms`, `standInHydrogens`).
  *
  * What it guarantees:
- * - Nothing changes without a pull: after opening, after a grab released before the pointer moved past
- *   the engine's start distance, and after cancel(), the coordinates are those before, digit for digit.
+ * - Nothing changes without a pull or an explicit optimize(): after opening, after a grab released before
+ *   the pointer moved past the engine's start distance, and after cancel(), the coordinates are those before,
+ *   digit for digit.
  * - Every reported shape passes the caller's stereo check. A frame that fails it is not shown; the engine
  *   starts over from the shape before the pull and is asked for that point once more. A release while
  *   the newest answer is such a one puts the pull back, and so do a settled shape that fails, that the
@@ -22,14 +23,20 @@
  *   that shape.
  * - Each gesture (grab to release or cancel) is its own: a call reaches only the newest, and a later
  *   one begins from what the one before leaves.
+ * - An optimization reports only checked chunks. A bad one leaves the last good shape and ends the run;
+ *   a grab, cancel or close ends it too, and a release never resumes it.
  * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
  *   something outside ends at the deadline or at close, and nothing late is applied.
  */
 import {
   Engine3DProtocolVersion,
+  Engine3DOptimizeStepDefaultIterations,
+  Engine3DOptimizeStepMaxIterations,
   Engine3DPullStartAngstroms,
   parseEngine3DCreateSessionResult,
+  parseEngine3DOptimizeStepResult,
   parseEngine3DUpdateDragResult,
+  type Engine3DOptimizeStopReason,
   type Engine3DPullHold,
   type Engine3DRequest,
   type Engine3DSessionInput,
@@ -37,6 +44,7 @@ import {
 } from "@chemdraft/engine3d-api";
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { HydrogenPlacementOutcome } from "../conformerClient";
+import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
 import {
   createDefaultEngine3dTransport,
   engine3dCoordsInAtomOrder,
@@ -54,13 +62,14 @@ import {
   atomPullEngineInput,
   atomPullStandIns,
   coordsByAtomId,
+  drawnHydrogenCounts,
   type AtomPullUnavailableCode
 } from "./engineInput";
 import { bounded, DeadlinePassed, EngineLink, type EngineAnswer } from "./engineLink";
 import { lockedCenterChange, lockedCenters } from "./lockedCenters";
 
 export type AtomPullVec3 = readonly [number, number, number];
-export type AtomPullPhase = "ready" | "pulling" | "settling" | "closed";
+export type AtomPullPhase = "ready" | "pulling" | "settling" | "optimizing" | "closed";
 
 /** How far the held atom is behind the pointer, and why. */
 export interface AtomPullGap {
@@ -93,6 +102,10 @@ export interface AtomPullState {
   readonly gap?: AtomPullGap;
   /** Why the last pull was put back, until the next grab. */
   readonly putBack?: string;
+  /** The engine's own end for the last optimization. */
+  readonly optimizationStopReason?: Engine3DOptimizeStopReason;
+  /** Why an optimization ended early, or why it could not start. Undefined after convergence. */
+  readonly optimizationReason?: string;
   /** Why the session closed. */
   readonly closedReason?: string;
 }
@@ -116,8 +129,10 @@ export interface AtomPullSession {
   aim(point: AtomPullVec3): void;
   /** Lets go: the molecule settles, and is checked. */
   release(): void;
-  /** Lets go and puts back the shape from before the grab. */
+  /** Lets go and puts back the shape from before the grab; also ends an optimization. */
   cancel(): void;
+  /** Optimizes one checked chunk per display frame until the engine settles. A grab ends the run. */
+  optimize(): void;
   close(): void;
   /** Resolves when nothing is held, sent or waiting, or the session closed. */
   whenIdle(): Promise<AtomPullState>;
@@ -136,6 +151,7 @@ export type AtomPullTrace =
   | { kind: "open"; hydrogensMs: number; engineMs: number; atoms: number }
   | { kind: "frame"; ms: number; shown: boolean; atomToTarget?: number; heldBy?: Engine3DPullHold; refusal?: string }
   | { kind: "settle"; ms: number; outcome: "kept" | "cancelled" | "put-back"; reason?: string }
+  | { kind: "optimize"; ms: number; iterations: number; shown: boolean; settled: boolean; reason?: string }
   | { kind: "reseed"; ms: number; restarted: boolean };
 
 export interface AtomPullOptions {
@@ -147,6 +163,8 @@ export interface AtomPullOptions {
   signal?: AbortSignal;
   /** RDKit's hydrogens, in the conformer worker; the shared worker client unless a test passes its own. */
   placeHydrogens?: AtomPullHydrogenPlacer;
+  /** Stored positions for ordinary added hydrogens. Stand-in hydrogens are always placed fresh. */
+  givenHydrogens?: HydrogenPlacement;
   /** The engine's transport; a module transport of its own unless a test passes one. */
   transport?: Engine3dTransport;
   /** Whether this build has the engine; the shell's status unless a test passes its own. */
@@ -233,13 +251,22 @@ async function openSession(options: AtomPullOptions, lifetime: AbortController):
   if (disabled) throw new AtomPullUnavailable("no-engine", disabled.replace("Interactive 3D", "Pulling atoms"));
 
   const hydrogensStarted = performance.now();
-  const outcome = await within((options.placeHydrogens ?? defaultHydrogenPlacer)(standIn.molfile, given.slice(), signal),
-    timeouts.hydrogensMs, "hydrogens", "hydrogens could not be placed");
-  if (outcome.status !== "placed") {
-    throw new AtomPullUnavailable("hydrogens",
-      `hydrogens could not be placed: ${outcome.status === "failed" ? outcome.message : "the job was dropped"}`);
-  }
-  const placement = outcome.placement;
+  const place = async () => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const outcome = await within((options.placeHydrogens ?? defaultHydrogenPlacer)(standIn.molfile, given.slice(), signal),
+        timeouts.hydrogensMs, "hydrogens", "hydrogens could not be placed");
+      if (outcome.status === "placed") return outcome.placement;
+      // A replacement worker can take the same job at once; other refusals would only repeat.
+      if (attempt === 0 && outcome.status === "failed" && outcome.message.includes(WORKER_RESTARTED)) continue;
+      throw new AtomPullUnavailable("hydrogens",
+        `hydrogens could not be placed: ${outcome.status === "failed" ? outcome.message : "the job was dropped"}`);
+    }
+    throw new AtomPullUnavailable("hydrogens", "hydrogens could not be placed");
+  };
+  const stored = options.givenHydrogens;
+  if (stored) assertGivenHydrogens(molecule, stored, standIn.atoms);
+  const placed = stored && standIn.atoms.length === 0 ? stored : await place();
+  const placement = stored ? mergeGivenHydrogens(stored, placed, standIn.atoms) : placed;
   assertDrawnHydrogenCounts(molecule, placement, standIn.atoms);
   const { atomIds, input } = atomPullEngineInput(standIn.molecule, standIn.molfile, placement);
   const hydrogensMs = performance.now() - hydrogensStarted;
@@ -274,6 +301,42 @@ const defaultHydrogenPlacer: AtomPullHydrogenPlacer = async (molfile, shape, sig
   if (!client) throw new AtomPullUnavailable("no-worker", "this window has no worker for hydrogens");
   return client.placeHydrogens(molfile, shape, signal);
 };
+
+const WORKER_RESTARTED = "conformer worker restarted to cancel another request";
+
+function assertGivenHydrogens(molecule: MoleculeObject, given: HydrogenPlacement, standIns: readonly number[]): void {
+  if (given.coords.length !== given.parents.length * 3 || !given.coords.every(Number.isFinite)) {
+    throw new AtomPullUnavailable("hydrogens", "the stored hydrogens don't have three finite coordinates each");
+  }
+  const counts = new Array<number>(molecule.atoms.length).fill(0);
+  for (const parent of given.parents) {
+    if (!Number.isInteger(parent) || parent < 0 || parent >= counts.length) {
+      throw new AtomPullUnavailable("hydrogens", "a stored hydrogen is on no drawn atom");
+    }
+    counts[parent]! += 1;
+  }
+  for (const [parent, expected] of drawnHydrogenCounts(molecule).entries()) {
+    if (standIns.includes(parent) || expected === counts[parent]) continue;
+    throw new AtomPullUnavailable("hydrogens", `the stored hydrogens don't match ${molecule.atoms[parent]!.element.trim()}${parent + 1}`);
+  }
+}
+
+// Kept behind the opening option so the ordinary worker path is byte-for-byte unchanged.
+function mergeGivenHydrogens(given: HydrogenPlacement, fresh: HydrogenPlacement, standIns: readonly number[]): HydrogenPlacement {
+  const coords: number[] = [];
+  const parents: number[] = [];
+  given.parents.forEach((parent, h) => {
+    if (standIns.includes(parent)) return;
+    parents.push(parent);
+    coords.push(given.coords[3 * h]!, given.coords[3 * h + 1]!, given.coords[3 * h + 2]!);
+  });
+  fresh.parents.forEach((parent, h) => {
+    if (!standIns.includes(parent)) return;
+    parents.push(parent);
+    coords.push(fresh.coords[3 * h]!, fresh.coords[3 * h + 1]!, fresh.coords[3 * h + 2]!);
+  });
+  return { coords: Float64Array.from(coords), parents };
+}
 
 type AtomPullEngineInputValue = ReturnType<typeof atomPullEngineInput>["input"];
 
@@ -370,6 +433,12 @@ class Controller implements AtomPullSession {
   private closed = false;
   private reaskDue = false;
   private cancelReask?: () => void;
+  private optimizing = false;
+  private optimizeDue = false;
+  private optimizeIterations = Engine3DOptimizeStepDefaultIterations;
+  private cancelOptimizeFrame?: () => void;
+  private optimizationStopReason?: Engine3DOptimizeStopReason;
+  private optimizationReason?: string;
   private putBack?: string;
   private closedReason?: string;
 
@@ -394,6 +463,7 @@ class Controller implements AtomPullSession {
 
   grab(atom: number): boolean {
     if (this.closed || !Number.isInteger(atom) || atom < 0 || atom >= this.atomCount) return false;
+    this.stopOptimization("optimization interrupted by a pull");
     const last = this.gestures.at(-1);
     if (last) last.ending ??= "release";
     this.gestures.push({ atom, targetSerial: 0, sentSerial: 0, answeredSerial: 0 });
@@ -419,8 +489,30 @@ class Controller implements AtomPullSession {
 
   cancel(): void {
     const gesture = this.gestures.at(-1);
-    if (!gesture || gesture.ending === "cancel") return;
+    if (!gesture) {
+      if (!this.optimizing) return;
+      this.stopOptimization("optimization cancelled");
+      this.changed();
+      return;
+    }
+    if (gesture.ending === "cancel") return;
     gesture.ending = "cancel";
+    this.changed();
+  }
+
+  optimize(): void {
+    if (this.closed || this.optimizing) return;
+    this.optimizationStopReason = undefined;
+    this.optimizationReason = undefined;
+    if (this.gestures.length > 0) {
+      this.optimizationReason = "an atom is being pulled";
+      this.report();
+      return;
+    }
+    this.optimizing = true;
+    this.optimizeDue = false;
+    this.optimizeIterations = Engine3DOptimizeStepDefaultIterations;
+    this.scheduleOptimization();
     this.changed();
   }
 
@@ -451,6 +543,7 @@ class Controller implements AtomPullSession {
     this.closedReason = reason;
     this.gestures.length = 0;
     this.stopReasking();
+    this.stopOptimization();
     this.link.stop();
     this.init.lifetime.abort();
     this.report();
@@ -458,7 +551,7 @@ class Controller implements AtomPullSession {
   }
 
   private idle(): boolean {
-    return this.closed || (!this.busy && this.gestures.length === 0 && this.engineHoldsShown);
+    return this.closed || (!this.busy && !this.optimizing && this.gestures.length === 0 && this.engineHoldsShown);
   }
 
   private notifyIdle(): void {
@@ -486,7 +579,7 @@ class Controller implements AtomPullSession {
   private nextStep(): (() => void | Promise<void>) | undefined {
     const gesture = this.gestures[0];
     if (!this.engineHoldsShown && !gesture?.prePull) return () => this.reseed();
-    if (!gesture) return undefined;
+    if (!gesture) return this.optimizing && this.optimizeDue ? () => this.optimizeChunk() : undefined;
     if (!gesture.prePull) {
       const { atom, target, ending } = gesture;
       if (ending !== "cancel" && target && distance(target, point(this.shown, atom)) > Engine3DPullStartAngstroms) {
@@ -600,6 +693,97 @@ class Controller implements AtomPullSession {
       outcome: !keep ? "cancelled" : reason ? "put-back" : "kept", ...(reason ? { reason } : {}) });
   }
 
+  private async optimizeChunk(): Promise<void> {
+    if (!this.optimizing || !this.optimizeDue || this.closed) return;
+    this.optimizeDue = false;
+    const iterations = this.optimizeIterations;
+    const started = performance.now();
+    let result: ReturnType<typeof parseEngine3DOptimizeStepResult>;
+    let answer: EngineAnswer;
+    try {
+      answer = await this.link.request((requestId, sessionId) => ({
+        protocolVersion: Engine3DProtocolVersion, type: "optimizeStep", requestId, sessionId, iterations
+      }), this.init.lifetime.signal, this.init.timeouts.frameMs);
+      if (this.closed) return;
+      if (!answer.ok) throw new Error(answer.error ?? "the 3D engine refused optimizeStep");
+      result = parseEngine3DOptimizeStepResult(answer.result);
+      if (!result) throw new Error("the 3D engine's answer had no optimization result");
+      if (!Number.isFinite(answer.energy) && answer.coords) throw new Error(NO_ENERGY);
+    } catch (error) {
+      this.failOptimization(messageOf(error), true, started, iterations);
+      return;
+    }
+    const ms = performance.now() - started;
+    // A pull called while the request was out owns the session now; never show this chunk.
+    if (!this.optimizing) {
+      if (answer.coords) this.engineHoldsShown = false;
+      void this.pump();
+      return;
+    }
+    const reason = result.stopReason ? optimizationEndReason(result.stopReason, result.warning) : result.warning;
+    if (!answer.coords) {
+      this.optimizing = false;
+      this.optimizationStopReason = result.stopReason;
+      this.optimizationReason = reason ?? "the 3D engine returned no coordinates";
+      // An undone step never left the last good shape; any other missing answer is recovered below.
+      this.engineHoldsShown = result.warning !== undefined || result.stopReason === "atom-held" || result.stopReason === "unavailable";
+      tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: false, settled: true,
+        ...(this.optimizationReason ? { reason: this.optimizationReason } : {}) });
+      if (!this.engineHoldsShown) void this.pump();
+      return;
+    }
+    try {
+      const coords = this.answeredShape(answer);
+      if (!Number.isFinite(answer.energy)) throw new Error(NO_ENERGY);
+      const refusal = this.init.check(coords) ?? (result.stopReason === "failed" || result.stopReason === "refused"
+        ? reason : undefined);
+      if (refusal) throw new Error(refusal);
+      this.shown = coords;
+      this.engineHoldsShown = true;
+      this.optimizationStopReason = result.stopReason;
+      this.optimizationReason = result.settled ? reason : undefined;
+      this.optimizing = !result.settled;
+      this.optimizeIterations = adaptedIterations(iterations, ms);
+      tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: true, settled: result.settled,
+        ...(this.optimizationReason ? { reason: this.optimizationReason } : {}) });
+      if (this.optimizing) this.scheduleOptimization();
+    } catch (error) {
+      this.failOptimization(messageOf(error), true, started, iterations);
+    }
+  }
+
+  private failOptimization(reason: string, reseed: boolean, started: number, iterations: number): void {
+    if (this.closed) return;
+    // A grab that arrived while the request was out handles the engine's recovery itself.
+    if (!this.optimizing) {
+      if (reseed) this.engineHoldsShown = false;
+      void this.pump();
+      return;
+    }
+    this.stopOptimization();
+    this.optimizationReason = reason;
+    this.engineHoldsShown = !reseed;
+    tell(this.init.options, { kind: "optimize", ms: performance.now() - started, iterations, shown: false, settled: true, reason });
+  }
+
+  private scheduleOptimization(): void {
+    this.cancelOptimizeFrame?.();
+    if (!this.optimizing || !this.engineHoldsShown || this.closed) return;
+    this.cancelOptimizeFrame = this.scheduleFrame(() => {
+      this.cancelOptimizeFrame = undefined;
+      this.optimizeDue = true;
+      void this.pump();
+    });
+  }
+
+  private stopOptimization(reason?: string): void {
+    this.cancelOptimizeFrame?.();
+    this.cancelOptimizeFrame = undefined;
+    this.optimizeDue = false;
+    if (reason && this.optimizing) this.optimizationReason = reason;
+    this.optimizing = false;
+  }
+
   /** Puts the engine on `shape`: a new seed in this session, else a new session. */
   private async reseed(shape = this.shown): Promise<void> {
     const started = performance.now();
@@ -615,6 +799,7 @@ class Controller implements AtomPullSession {
       this.link = link;
     }
     this.engineHoldsShown = true;
+    if (this.optimizing) this.scheduleOptimization();
     tell(this.init.options, { kind: "reseed", ms: performance.now() - started, restarted });
   }
 
@@ -642,7 +827,8 @@ class Controller implements AtomPullSession {
   private phase(): AtomPullPhase {
     if (this.closed) return "closed";
     if (this.gestures.length === 1 && this.held()) return "pulling";
-    return this.gestures.length || !this.engineHoldsShown ? "settling" : "ready";
+    if (this.gestures.length || !this.engineHoldsShown) return "settling";
+    return this.optimizing ? "optimizing" : "ready";
   }
 
   private snapshot(phase: AtomPullPhase, revision: number): AtomPullState {
@@ -663,6 +849,8 @@ class Controller implements AtomPullSession {
       ...(held?.target ? { target: held.target } : {}),
       ...(gap ? { gap } : {}),
       ...(this.putBack ? { putBack: this.putBack } : {}),
+      ...(this.optimizationStopReason ? { optimizationStopReason: this.optimizationStopReason } : {}),
+      ...(this.optimizationReason ? { optimizationReason: this.optimizationReason } : {}),
       ...(this.closedReason ? { closedReason: this.closedReason } : {})
     };
   }
@@ -696,6 +884,25 @@ function tell(options: AtomPullOptions, event: AtomPullTrace): void {
   } catch {
     // Its own failure.
   }
+}
+
+function adaptedIterations(previous: number, ms: number): number {
+  // Leave a little of a 16 ms display frame for painting; double or halve at most to avoid oscillation.
+  const wanted = Math.round(previous * 14 / Math.max(1, ms));
+  return Math.max(1, Math.min(Engine3DOptimizeStepMaxIterations, previous * 2, Math.max(Math.ceil(previous / 2), wanted)));
+}
+
+function optimizationEndReason(reason: Engine3DOptimizeStopReason, warning?: string): string | undefined {
+  if (reason === "converged") return undefined;
+  if (warning) return warning;
+  return {
+    "no-progress": "UFF stopped before the forces reached convergence",
+    "iteration-limit": "UFF reached its iteration limit",
+    refused: "UFF could not keep the shape's geometry",
+    "atom-held": "an atom is being pulled",
+    unavailable: "UFF cannot optimize this molecule",
+    failed: "UFF's optimizer failed"
+  }[reason];
 }
 
 /** A shape to be kept needs a number: the engine sends null for an energy that is huge or not finite. */
