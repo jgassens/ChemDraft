@@ -112,7 +112,8 @@ host that offers attachments makes the ids (random, new for each submission), ke
 `externalTools.run` also takes an optional third argument, `signal`, which counts until the program has started.
 A `tools.run` or `tools.install` still waiting when its command ends, or when the embedder calls
 `stopExternalToolRequests(commandId)` for the user's Stop, is refused with code `cancelled`; a plugin should treat
-that as stopped, not as a failure.
+that as stopped, not as a failure. A Stop that finds the program already started does not refuse `tools.run`: it
+answers with its handle and the run ends as cancelled.
 
 For sign-in, the host validates `tools.signIn`'s `{ tool, terminal?, account? }` and adds `tools.signInPoll`
 and `tools.signInCancel`, each behind the same `assistant.run` and `native.execute` checks, forwarded to the

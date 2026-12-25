@@ -944,6 +944,7 @@ try to cancel by ending the submitting command. Refusals from `tools.run`, `tool
 `tools.clearConversation` arrive as Errors: read `message`, and `code` where the refusal has one.
 A `tools.run` or `tools.install` still waiting (on the user's permission, for one) is refused with code `cancelled`
 when its command ends or the user presses Stop, and so is one sent after that Stop. Treat it as stopped, not as a failure.
+A `tools.run` whose program had already started at the Stop instead answers with its handle, and the run ends as cancelled.
 
 ### Signing in (0.1.32)
 

@@ -269,19 +269,23 @@ describe("ExternalToolsController", () => {
     await refused;
     expect(e.runStart).not.toHaveBeenCalled();
   });
-  it("cancels a process whose command stopped while it was starting", async () => {
+  it.each(["succeeds", "fails"])("answers with the handle of a run whose command stopped while it was starting, when the cancel %s", async cancel => {
     const e = engine(); vi.mocked(e.status).mockResolvedValue(status(true));
+    if (cancel === "fails") vi.mocked(e.runCancel).mockRejectedValue(new Error("No such process."));
     const starting = deferred<Awaited<ReturnType<ExternalToolsEngine["runStart"]>>>();
     vi.mocked(e.runStart).mockReturnValue(starting.promise);
     const controller = new ExternalToolsController(e);
     const command = new AbortController();
-    const refused = expect(controller.run(plugin, request, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    const run = controller.run(plugin, request, command.signal);
     await vi.waitFor(() => expect(e.runStart).toHaveBeenCalled());
     command.abort();
-    starting.resolve({ runId: "late", pid: 1, cwd: "/tmp", startedAt: "now" });
-    await refused;
-    expect(e.runCancel).toHaveBeenCalledWith("late");
-    await expect(controller.poll(plugin, { runId: "late", cursor: 0 })).rejects.toThrow("notOwner");
+    const handle = { runId: "late", pid: 1, cwd: "/tmp", startedAt: "now" };
+    starting.resolve(handle);
+    await expect(run).resolves.toEqual(handle);
+    expect(e.runCancel).toHaveBeenCalledExactlyOnceWith("late");
+    // The run is the plugin's, so it can read how the run ended.
+    await controller.poll(plugin, { runId: "late", cursor: 0 });
+    expect(e.runPoll).toHaveBeenCalledWith({ runId: "late", cursor: 0 });
   });
   it("withdraws the question an install asks when its command ends", async () => {
     const e = engine(); const answer = deferred<"granted">();
