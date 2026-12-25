@@ -3,7 +3,7 @@ import type { PluginCommandContext, PluginManifest, PluginPanelReport } from "@c
 import { describe, expect, it } from "vitest";
 
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
-import { MOLECULE_GONE_REASON, NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS, OTHER_TAB_REASON, WRONG_FIGURE_REASON, type ScopedInvocation } from "./nucleusSwitch";
+import { MOLECULE_CHANGED_REASON, MOLECULE_GONE_REASON, NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS, OTHER_TAB_REASON, WRONG_FIGURE_REASON, type ScopedInvocation } from "./nucleusSwitch";
 import { buildPluginSelectionSnapshot } from "./selectionSnapshot";
 
 const PANEL = "panel.nmrPredictor.review";
@@ -338,12 +338,15 @@ describe("a nucleus switch through the runtime", () => {
       const h = setup(document, predictors(), undefined, [], apiVersion);
       await h.runtime.invokeCommand(NUCLEUS_COMMANDS["1H"]);
       expect(viewOf(h)?.options).toEqual(["1H", "13C", "19F"]);
-      // Changed since, so only the remembered page tells the two apart.
+      // Changed since: the molecule of that id on the other page is not taken for it.
       const edited = { ...document, pages: [page, { ...page, id: "p2", objects: [molecule("m1", "OTf")] }], selection: { ...first.selection, pageId: "p1" } } as ChemDraftDocument;
       h.state.document = edited;
+      expect(choose(h, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+      // Undone, with the other page active: the molecule is read on its own page.
+      h.state.document = { ...document, selection: { ...first.selection, pageId: "p1" } };
       expect(choose(h, "13C")).toEqual({ ok: true });
       await flush();
-      const wanted = buildPluginSelectionSnapshot({ ...edited, selection: { ...edited.selection, pageId: "p2" } } as ChemDraftDocument).molecules[0]!;
+      const wanted = buildPluginSelectionSnapshot(document).molecules[0]!;
       expect(shownNucleusOf(h.runtime)).toBe("13C");
       expect(shownReport(h.runtime)!.source!.sourceFingerprint).toBe(wanted.sourceFingerprint);
     });
@@ -410,6 +413,22 @@ describe("a nucleus switch through the runtime", () => {
     // The fluorine sits below the middle carbon, as it did when 13C was chosen.
     expect(atoms[2]!.x).toBeCloseTo(atoms[1]!.x, 3);
     expect(Math.abs(atoms[2]!.y - atoms[1]!.y)).toBeGreaterThan(1);
+  });
+
+  it("never predicts a molecule that was given the id of the deleted one, and works again after Undo", async () => {
+    const own = documentOf(["m1"], molecule("m1", "CF3"));
+    const h = setup(own, predictors());
+    await h.runtime.invokeCommand(NUCLEUS_COMMANDS["1H"]);
+    const before = shownReport(h.runtime);
+    h.state.document = documentOf([], molecule("m1"));
+    expect(choose(h, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+    await flush();
+    expect(shownReport(h.runtime)).toBe(before);
+    h.state.document = own;
+    expect(choose(h, "13C")).toEqual({ ok: true });
+    await flush();
+    expect(shownNucleusOf(h.runtime)).toBe("13C");
+    expect(shownReport(h.runtime)!.source).toEqual(before!.source);
   });
 
   it("leaves the old spectrum when its molecule is gone or the predictor answers with another figure", async () => {

@@ -94,7 +94,7 @@ function PluginReportSectionView({ section, copyText, onAction, hideTitle = fals
   section: PluginPanelSection;
   copyText: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
-  /** The heading is drawn by the collapsible block around this section. */
+  /** The NMR window draws the heading itself (`NmrFigureReport`): the fold's, or the block's inside the fold. */
   hideTitle?: boolean;
 }) {
   switch (section.kind) {

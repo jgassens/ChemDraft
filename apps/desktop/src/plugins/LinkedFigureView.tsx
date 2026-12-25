@@ -200,9 +200,9 @@ export function LinkedFigureView({
   const atomShift = useMemo(() => {
     const map = new Map<number, AtomShiftLabelPart[]>();
     for (const peak of renderPeaks) {
-      // A line of a multiplet that carries no label of its own says nothing beside the atom either.
-      if ((nmr || peak.variant === "alternative") && isUnlabeledPeak(peak.label)) continue;
-      const text = peakText(peak, alternativeSuffix);
+      const text = peakText(peak, alternativeSuffix, nmr);
+      // In the NMR look, a line of a multiplet that carries no label of its own says nothing beside the atom either.
+      if (nmr && isUnlabeledPeak(text)) continue;
       // The NMR look writes "4.2 est." for "est. 4.2 (1.8 to 10.4)"; the range stands in the Shifts table.
       const label = nmr ? stripLabelText(text, peak.estimated === true) : text;
       for (const atom of peak.atomIndices) {

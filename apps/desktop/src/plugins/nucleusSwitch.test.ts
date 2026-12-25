@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   DOCUMENT_CLOSED_REASON,
+  MOLECULE_CHANGED_REASON,
   MOLECULE_GONE_REASON,
   MOLECULE_UNCLEAR_REASON,
   MOST_ERROR_CHARACTERS,
@@ -68,6 +69,11 @@ function figureReport(nucleus: string, objectId = "m1", fingerprint = "fp"): Plu
   } as unknown as PluginPanelReport;
 }
 
+/** A spectrum of molecule `m1` as `molecules` draw it on the first page. */
+function spectrumOf(molecules: MoleculeObject[], nucleus = "1H"): PluginPanelReport {
+  return figureReport(nucleus, "m1", computeObjectFingerprint(documentOf(...molecules), "m1") ?? "fp");
+}
+
 const pendingReport = { title: "NMR Prediction", sections: [{ kind: "text", body: "Predicting ¹⁹F shifts for the selected structure…" }] } as unknown as PluginPanelReport;
 const failedReport = (message: string) => ({
   title: "NMR Prediction", sections: [{ kind: "text", title: "Prediction failed", body: message }]
@@ -89,7 +95,7 @@ interface Harness {
   shown: PluginPanelReport[];
 }
 
-function harness(molecules: MoleculeObject[] = [labelled("m1", undefined)], report = figureReport("1H")): Harness {
+function harness(molecules: MoleculeObject[] = [labelled("m1", undefined)], report = spectrumOf(molecules)): Harness {
   const commands = allCommands();
   const state = { document: documentOf(...molecules) as ChemDraftDocument | undefined, tab: "tab-1" as string | undefined, key: "key-1", report, tabs: new Map<string, ChemDraftDocument>() };
   const invocations: Harness["invocations"] = [];
@@ -192,7 +198,7 @@ describe("the nuclei the menu lists", () => {
   });
 
   it("shows the nucleus of the figure as the chosen one", () => {
-    const h = harness([labelled("m1", "CF3")], figureReport("19F"));
+    const h = harness([labelled("m1", "CF3")], spectrumOf([labelled("m1", "CF3")], "19F"));
     expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: false });
   });
 });
@@ -292,9 +298,8 @@ describe("one switch", () => {
     expect(h.state.document!.selection.objectIds).toEqual(["m2"]);
   });
 
-  it("predicts the molecule as it is drawn when the choice is made, whatever was changed since the shown report", () => {
-    const h = harness([labelled("m1", undefined)]);
-    h.state.document = documentOf(labelled("m1", "CF3"));
+  it("reads the molecule as it was when the choice was made, whatever is changed before the plugin reads", () => {
+    const h = harness([labelled("m1", "CF3")]);
     const drawn = computeObjectFingerprint(h.state.document, "m1");
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "13C");
     // Edited again, and then deleted, before the plugin reads: the run keeps what was chosen.
@@ -338,7 +343,7 @@ describe("a switch that does not end in a spectrum", () => {
     await flush();
     expect(h.shown).toEqual([]);
     expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "1H", busy: false, error: "Prediction failed: Fluorine is not predicted here. (PROVIDER_FAILURE)" });
-    expect(h.state.report).toEqual(figureReport("1H"));
+    expect(h.state.report).toEqual(spectrumOf([labelled("m1", "CF3")]));
   });
 
   it("says why when the command ends without a figure, from the last report it showed", async () => {
@@ -362,15 +367,16 @@ describe("a switch that does not end in a spectrum", () => {
   it("is not left busy when the host refuses the command before it runs", async () => {
     const commands = allCommands();
     const document = documentOf(labelled("m1", "CF3"));
+    const report = spectrumOf([labelled("m1", "CF3")]);
     const controller = new NucleusSwitchController({
       getDocument: () => document, getActiveTabId: () => "tab-1", getActiveDocumentKey: () => "key-1", getCommand: (id) => commands.get(id),
-      getPanel: () => ({ report: figureReport("1H") }),
+      getPanel: () => ({ report }),
       invoke: () => { throw new Error("Permission denied."); }
     });
     controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p1" });
     expect(controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F")).toEqual({ ok: true });
     await flush();
-    expect(controller.viewFor(NMR_PREDICTOR_PLUGIN_ID, PANEL, figureReport("1H"), document)).toMatchObject({ busy: false, error: "Permission denied." });
+    expect(controller.viewFor(NMR_PREDICTOR_PLUGIN_ID, PANEL, report, document)).toMatchObject({ busy: false, error: "Permission denied." });
   });
 
   it("dismisses the line by the next choice", async () => {
@@ -511,7 +517,8 @@ describe("when the molecule is not there to predict", () => {
 
   it("takes the report's page when two pages hold the same object id", () => {
     const document = twoPages(labelled("m1", undefined), labelled("m1", "CF3"));
-    const h = harness();
+    const [entry] = buildPluginSelectionSnapshot({ ...document, selection: { objectIds: ["m1"], pageId: "p2" } } as ChemDraftDocument).molecules;
+    const h = harness([], figureReport("1H", "m1", entry!.sourceFingerprint));
     h.state.document = document;
     h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p2" });
     expect(view(h)?.options).toEqual(["1H", "13C", "19F"]);
@@ -533,22 +540,46 @@ describe("when the molecule is not there to predict", () => {
     expect(h.invocations).toHaveLength(0);
   });
 
-  it("takes the molecule without a known page only as the report names it; an edited one needs the page", () => {
-    const own = documentOf(labelled("m1", undefined));
-    const h = harness([], figureReport("1H", "m1", computeObjectFingerprint(own, "m1")!));
-    h.state.document = own;
-    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
-    expect(start(h, "13C")).toEqual({ ok: true });
-    h.state.document = documentOf(labelled("m1", "CF3"));
-    expect(start(h, "19F")).toMatchObject({ ok: false });
+  it("does not predict another molecule that was given the id of a deleted one", () => {
+    const h = harness([labelled("m1", undefined)]);
+    const own = h.state.document!;
+    h.state.document = documentOf();
     expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
-    expect(h.invocations).toHaveLength(1);
-    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p1" });
-    expect(start(h, "19F")).toEqual({ ok: true });
+    // A molecule placed afterwards gets the id that is free again.
+    h.state.document = documentOf(labelled("m1", "CF3"));
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+    expect(view(h)?.options).toEqual(["1H", "13C"]);
+    expect(h.invocations).toHaveLength(0);
+    h.state.document = own;
+    expect(start(h, "13C")).toEqual({ ok: true });
+  });
+
+  it.each([["known", "p1", MOLECULE_CHANGED_REASON], ["not known", undefined, MOLECULE_GONE_REASON]])(
+    "refuses an edited molecule with its page %s, and takes it again after Undo", (_name, pageId, reason) => {
+      const h = harness([labelled("m1", undefined)]);
+      const own = h.state.document!;
+      h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId });
+      h.state.document = documentOf(labelled("m1", "OH"));
+      expect(start(h, "13C")).toEqual({ ok: false, reason });
+      expect(h.invocations).toHaveLength(0);
+      h.state.document = own;
+      expect(start(h, "13C")).toEqual({ ok: true });
+    });
+
+  it("still takes a molecule that was moved, turned or recolored", () => {
+    const h = harness([labelled("m1", undefined)]);
+    const before = labelled("m1", undefined);
+    // A quarter turn and a shift, with the object's own box and colors.
+    h.state.document = documentOf({
+      ...before, x: 300, y: 80, rotation: 90, style: { bondColor: "#ff0000", atomLabelColor: "#ff0000" },
+      atoms: before.atoms.map((entry) => ({ ...entry, x: 300 - entry.y, y: 80 + entry.x }))
+    } as unknown as MoleculeObject);
+    expect(start(h, "13C")).toEqual({ ok: true });
   });
 
   it("keeps the running and the shown nucleus in the menu when the element they need is removed", async () => {
     const h = harness([labelled("m1", "CF3")]);
+    const own = h.state.document!;
     start(h, "19F");
     const next = h.answer(0, "19F");
     h.state.document = documentOf(labelled("m1", undefined));
@@ -558,7 +589,9 @@ describe("when the molecule is not there to predict", () => {
     h.invocations[0]!.result.resolve({ ok: true });
     await flush();
     expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: false });
-    // The nucleus that is neither shown nor running is listed only for a molecule that has its element.
+    // The molecule is no longer the one of that spectrum until the edit is undone.
+    expect(start(h, "1H")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+    h.state.document = own;
     start(h, "1H");
     expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "1H", busy: true });
   });
@@ -571,7 +604,7 @@ describe("when the molecule is not there to predict", () => {
     known.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(start(known, "13C")).toEqual({ ok: true });
     expect(known.invocations[0]!.scope.selection([]).molecules.map((entry) => entry.pageId)).toEqual(["p2"]);
-    const unknown = harness();
+    const unknown = harness([], figureReport("1H"));
     unknown.state.document = document;
     unknown.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(start(unknown, "13C")).toEqual({ ok: false, reason: MOLECULE_UNCLEAR_REASON });

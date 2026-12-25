@@ -142,6 +142,15 @@ describe("a peak whose label is empty", () => {
     }
   });
 
+  it("still prints the comparison value in the copied and exported figure", () => {
+    const peaks = lines(false).map((peak) => ({ intensity: 1, atomIndices: [0], ...peak, alternativePpm: 3.7 }));
+    const svg = drawSpectrumForExport({
+      nucleus: "1H", peaks: spectrumPeaksForMode(peaks.slice(0, 1), "both"), view: { min: 0, max: 5 }, reversed: true,
+      observeMHz: 300, alternativeSuffix: "ₕ", note: "", activePeakIds: new Set()
+    });
+    expect([...svg.querySelectorAll(".lf-peak-label")].map((label) => label.textContent)).toContain("3.70ₕ");
+  });
+
   it("does not count towards the sixty that are always labeled", () => {
     const peaks = [...Array.from({ length: 30 }, (_, index) => ({ id: `e${index}`, ppm: 20 + index, label: "" })), ...carbons(Array.from({ length: 60 }, (_, index) => 10 + index * 50 / 59))];
     const { placed, svg } = draw(peaks, { min: 0, max: 70 }, 262);

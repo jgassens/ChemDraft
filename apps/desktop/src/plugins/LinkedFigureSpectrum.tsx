@@ -5,7 +5,6 @@ import { annotationLabelBoxesOverlap, estimateAnnotationTextWidth, type Annotati
 import type { PluginLinkedFigurePeak } from "@chemdraft/plugin-api";
 
 import type { DisplaySpectrumPeak } from "./spectrumExport";
-import { isUnlabeledPeak } from "./nmrLook";
 import type { NmrGeometryExtras } from "./nmrSpectrumGeometry";
 import { NMR_EXPORT_SPECTRUM_GEOMETRY } from "./nmrSpectrumGeometry";
 import { NmrSpectrumBody } from "./NmrSpectrumBody";
@@ -141,9 +140,11 @@ interface SpectrumInteraction {
   onPointerEnd: PointerEventHandler<SVGSVGElement>;
 }
 
-/** What a peak's label says. A comparison value carries the marker of its method, except where it has no label. */
-export function peakText(peak: Pick<DisplaySpectrumPeak, "variant" | "label">, alternativeSuffix: string): string {
-  return peak.variant === "alternative" && !isUnlabeledPeak(peak.label) ? `${peak.label}${alternativeSuffix}` : peak.label;
+/** What a peak's label says. A comparison value carries the marker of its method. In the NMR window's look a line
+ * without a label of its own gets none from its comparison value either; every other figure prints the value. */
+export function peakText(peak: Pick<DisplaySpectrumPeak, "variant" | "label" | "ofUnlabeledLine">, alternativeSuffix: string, nmrLook = false): string {
+  if (nmrLook && peak.ofUnlabeledLine) return "";
+  return peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label;
 }
 
 /** The spectrum, for the screen and for the export: only `geometry` differs between them. */
@@ -231,7 +232,7 @@ export function SpectrumDrawing({
     const peaks = renderPeakLayouts.flatMap(({ peak }) => {
       const x = xOf(peak.ppm);
       if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
-      return [{ key: peak.key, x, text: peakText(peak, alternativeSuffix), estimated: peak.estimated === true }];
+      return [{ key: peak.key, x, text: peakText(peak, alternativeSuffix, true), estimated: peak.estimated === true }];
     });
     return planNmrSpectrum({ geometry, peaks, xs: sampled.xs, totals: sampled.totals, normalizationMax, ticks });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -266,7 +267,7 @@ export function SpectrumDrawing({
       }
       return {
         key: peak.key, sourceId: peak.sourceId, variant: peak.variant, estimated: peak.estimated === true,
-        text: peakText(peak, alternativeSuffix),
+        text: peakText(peak, alternativeSuffix, true),
         minX, maxX, inPlot: centerX >= margin.left - 1 && centerX <= margin.left + plotWidth + 1
       };
     });

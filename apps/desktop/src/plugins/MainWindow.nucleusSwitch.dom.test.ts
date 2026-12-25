@@ -228,6 +228,26 @@ describe("MainWindow nucleus switch (in-page panel)", () => {
     expect(container!.querySelector('[role="alert"]')!.textContent).toBe(MOLECULE_GONE_REASON);
   });
 
+  it("refuses after the molecule is deleted, and predicts it again after Undo", async () => {
+    await renderWith(documentWith(["m1"]));
+    const { reads } = registerPredictor();
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })); });
+    await flush();
+    await choose("13C");
+    await flush();
+    expect(container!.querySelector('[role="alert"]')!.textContent).toBe(MOLECULE_GONE_REASON);
+    expect(reads).toEqual([["m1"]]);
+    await act(async () => { await captured.runtime!.invokeCommand("edit.undo"); });
+    await flush();
+    await choose("13C");
+    await flush();
+    await flush();
+    expect(figureTitle()).toBe("Predicted 13C NMR");
+    expect(reads).toEqual([["m1"], ["m1"]]);
+  });
+
   it("refuses from another tab, and ends the switch when the molecule's tab closes", async () => {
     await renderWith(documentWith(["m1"]));
     let release!: () => void;

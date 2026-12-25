@@ -21,8 +21,9 @@ export { NMR_PREDICTOR_PLUGIN_ID };
  * the molecule the window shows, on the app's side only: the invocation gets a selection snapshot
  * that holds just that molecule, taken when the choice is made (`ScopedInvocation.selection`), and
  * the reports it shows are filtered by the invocation (`ScopedInvocation.admit`), so the old
- * spectrum stays until the one asked for arrives. A molecule that cannot be found for certain is
- * refused; another one is never predicted in its place. Nothing here reaches the plugin API, the document's selection or its history.
+ * spectrum stays until the one asked for arrives. A molecule that cannot be found for certain, or
+ * no longer has the report's fingerprint, is refused; another one is never predicted in its place.
+ * Nothing here reaches the plugin API, the document's selection or its history.
  */
 
 /** The predictor's own command for each nucleus (its manifest, version 0.5.0). */
@@ -166,6 +167,8 @@ export type NucleusSwitchStart =
 
 export const MOLECULE_GONE_REASON =
   "The molecule of this spectrum is no longer in the open document. Select a molecule and choose Predict in the Analyze menu.";
+export const MOLECULE_CHANGED_REASON =
+  "This molecule has changed since the spectrum was predicted. Select it and choose Predict in the Analyze menu.";
 export const OTHER_TAB_REASON = "Open the document tab this spectrum came from, then choose again.";
 export const MOLECULE_UNCLEAR_REASON =
   "The document has more than one molecule this spectrum could belong to. Select the molecule and choose Predict in the Analyze menu.";
@@ -369,9 +372,9 @@ export class NucleusSwitchController {
 
   /**
    * A choice from the menu of the panel `pluginId`/`panelId`. Starts the plugin's command for that
-   * nucleus on the molecule the shown report is about, as it is drawn now. Where that molecule is
-   * gone, cannot be told from another, or is in another tab than the active one, nothing runs and
-   * the reason is for the window to show.
+   * nucleus on the molecule the shown report is about. Where that molecule is gone, has changed,
+   * cannot be told from another, or is in another tab than the active one, nothing runs and the
+   * reason is for the window to show.
    */
   start(pluginId: string, panelId: string, nucleus: unknown): NucleusSwitchStart {
     if (pluginId !== NMR_PREDICTOR_PLUGIN_ID) return { ok: false, reason: "This panel has no nucleus menu." };
@@ -525,10 +528,9 @@ export class NucleusSwitchController {
   }
 
   /**
-   * The molecule the report is about, in the document it was read from, or why it cannot be named.
-   * Its page is the one the command read it on, and the molecule there is taken even if it was changed
-   * since. Where the page is not known, only the report's fingerprint, which names document and page,
-   * can tell that a molecule of that id is the reported one.
+   * The molecule the report is about, in the document it was read from, or why it cannot be had.
+   * Object ids are used again, so only a molecule that still has the report's fingerprint is taken.
+   * Where the page the command read it on is known, only that page is looked at.
    */
   private locate(state: PanelState | undefined, report: PluginPanelReport, active: ChemDraftDocument | undefined): LocatedMolecule | string {
     const source = report.source;
@@ -542,10 +544,12 @@ export class NucleusSwitchController {
       return MOLECULE_GONE_REASON;
     }
     if (!document) return MOLECULE_GONE_REASON;
-    const found = moleculesById(document, source.objectId);
-    if (origin?.pageId !== undefined) return found.find(({ pageId }) => pageId === origin.pageId) ?? MOLECULE_GONE_REASON;
-    const same = found.filter(({ pageId }) => selectedMoleculeSource(document, { documentId: document.id, pageId, ...source }));
-    if (same.length === 1) return same[0]!;
+    const found = moleculesById(document, source.objectId)
+      .filter(({ pageId }) => origin?.pageId === undefined || pageId === origin.pageId);
+    // The fingerprint names the page, so no two pages can both match it.
+    const same = found.find(({ pageId }) => selectedMoleculeSource(document, { documentId: document.id, pageId, ...source }));
+    if (same) return same;
+    if (origin?.pageId !== undefined) return found.length > 0 ? MOLECULE_CHANGED_REASON : MOLECULE_GONE_REASON;
     return found.length > 1 ? MOLECULE_UNCLEAR_REASON : MOLECULE_GONE_REASON;
   }
 

@@ -55,6 +55,8 @@ export interface DisplaySpectrumPeak {
   confidence?: PluginLinkedFigurePeak["confidence"];
   estimated?: boolean;
   variant: "primary" | "alternative";
+  /** A comparison value of a line the plugin left without a label (a part of a multiplet). */
+  ofUnlabeledLine?: boolean;
 }
 
 /** The label of a peak, with "est." on it where the peak is an estimate and the label does not say
@@ -109,9 +111,9 @@ export function spectrumPeaksForMode(
         ...shared,
         key: `${peak.id}~alternative`,
         ppm: peak.alternativePpm,
-        // A line the plugin left without a label (a part of a multiplet) gets none from its comparison value either.
-        label: peak.label !== undefined && isUnlabeledPeak(peak.label) ? "" : estimatedPeakLabel(peak.alternativePpm.toFixed(2), peak.estimated),
-        variant: "alternative"
+        label: estimatedPeakLabel(peak.alternativePpm.toFixed(2), peak.estimated),
+        variant: "alternative",
+        ofUnlabeledLine: peak.label !== undefined && isUnlabeledPeak(peak.label)
       });
     }
   }

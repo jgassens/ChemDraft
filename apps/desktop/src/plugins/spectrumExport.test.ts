@@ -125,6 +125,13 @@ describe("estimatedPeakLabel", () => {
     expect(spectrumPeaksForMode(peaks, "both").map((peak) => peak.label)).toEqual(["7.18 est.", "7.40 est.", "2.50"]);
     expect(spectrumPeaksForMode(peaks, "primary").map((peak) => peak.label)).toEqual(["7.18 est.", "2.50"]);
   });
+
+  it("keeps the comparison number of a line without a label, and only marks it", () => {
+    const peaks = [{ id: "a", ppm: 3.3, alternativePpm: 3.7, intensity: 1, label: "", atomIndices: [0] },
+      { id: "b", ppm: 2.5, alternativePpm: 2.9, intensity: 1, label: "2.50", atomIndices: [1] }];
+    expect(spectrumPeaksForMode(peaks, "both").map((peak) => [peak.label, peak.ofUnlabeledLine === true]))
+      .toEqual([["", false], ["3.70", true], ["2.50", false], ["2.90", false]]);
+  });
 });
 
 describe("spectrumToJcampDx", () => {
