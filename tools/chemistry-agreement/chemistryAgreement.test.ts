@@ -1,0 +1,144 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
+import type { MoleculeObject } from "@chemdraft/chem-core";
+import { nativeAtomOpenValenceCount, nativeBondOrderResolution, nativeOpenValenceCount } from "@chemdraft/layout-engine";
+import { answerText, assertAgreement } from "./compare";
+import { KNOWN_GAPS, METAL_MEASUREMENT_GAPS } from "./knownGaps";
+import { readRow } from "./readers";
+import { buildRows } from "./rows";
+import type { ChemicalAnswer, ReaderAnswer, ReaderId, RowAnswers } from "./types";
+import { computeStructureIdentifiers } from "../../packages/rdkit-adapter/src/identifiers";
+import { ensureRdkit, resetRdkitForTesting, type RdkitMinimalModule } from "../../packages/rdkit-adapter/src/conformer";
+import { installRealRdkitModuleLoader } from "../../packages/rdkit-adapter/src/testing";
+
+// The app's commands fetch the engine as a browser does; here the same vendored engine is read from disk (below).
+vi.mock("../../apps/desktop/src/rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
+
+/** Every row by name, so that none can leave the table unnoticed. */
+const ROW_NAMES = `methane | ethane | ethanol | dimethyl ether | acetone | acetic acid | methylamine | ammonia | water | hydrogen sulfide | chloromethane
+bromoethane | iodoethane | carbonyl sulfide | nitromethane | benzene | pyridine | ammonium [NH4+] | hydroxide [OH-]
+oxygen anion radical [O-] | tetramethylammonium | acetate | sodium chloride | methyl radical | ethyl radical | propyl radical
+nitrogen radical | oxygen radical | ethoxy radical | deuterated methane | carbon-13 methane | carbon-13 ethane | heavy water | indole
+pyridinium | phenyl anion | imidazolium | phosphine PH3 | P bond sum 1 | P bond sum 2 | trimethylphosphine | P bond sum 4
+phosphaalkene C=PC | C=PC beside CP(C)C | trimethylphosphine oxide | dimethylphosphine oxide | diethyl phosphite | phosphate | phosphate ion
+methanethiol | dimethyl sulfide | DMSO bond sum 4 | sulfinyl with one carbon | S bond sum 5 | S bond sum 6 | sulfone | sulfonamide
+sulfur hexafluoride | trimethylarsine | arsine | trimethylarsine oxide | dimethyl selenide | methyl selenol | dimethyl selenoxide
+boric acid | methylboronic acid | boron trifluoride | borohydride | acetonitrile triple bond | two hydrogen-bearing parts
+typed OH on one bond | typed OH in a chain | typed HO on one bond | typed HO in a chain | typed NH2 on one bond | typed NH2 in a chain
+typed SH on one bond | typed SH in a chain | typed CH3 on one bond | typed CH3 in a chain | typed NH on one bond | typed NH in a chain
+typed O- on one bond | typed O- in a chain | typed NH3+ on one bond | typed NH3+ in a chain | typed OMe on one bond | typed OMe in a chain
+typed Ph on one bond | typed Ph in a chain | typed Ar on one bond | typed Ar in a chain | typed R on one bond | typed R in a chain
+typed CONH2 on one bond | typed CONH2 in a chain | typed COCH3 on one bond | typed COCH3 in a chain | typed N(CH3)2 on one bond
+typed N(CH3)2 in a chain | typed B(OH)2 on one bond | typed B(OH)2 in a chain | typed Foo on one bond | typed Foo in a chain
+imported aromatic pyrrole N-H | imported aromatic imidazole N-0-H | imported OMe group still closed | ordinary O with stated zero H
+wedged stereocenter | hexafluorophosphate | chlorine trifluoride | bromine pentafluoride | iodine pentafluoride | iodine heptafluoride
+dative H3N to BH3 | dative Me3N to BF3 | dative pyridine to palladium | dative pyrrole N to zinc | dative thiolate to gold
+dative selenolate to gold | dimethylphosphine oxide without its H | dimethylphosphine oxide with its H
+dimethylphosphine oxide with stated H | sulfinyl with stated H | sulfinyl with explicit H | dimethylarsine oxide | seleninyl with one carbon
+P with 4 single bonds and no charge | S with 3 single bonds and no charge | charged P on one carbon | charged S on one carbon
+radical P on one carbon | radical S on one carbon
+typed bare P with an oxo and two carbons | typed bare S with an oxo and one carbon | Ph3P bonded to palladium
+Me2S bonded to palladium | thiolate C-S(-) bonded to palladium | dative Me3P to palladium | dative Me2P(=O) to palladium`.split(/ \| |\n/);
+
+let engine: RdkitMinimalModule;
+let answers: RowAnswers[];
+const row = (id: string) => {
+  const found = answers.find((candidate) => candidate.row.id === id);
+  if (!found) throw new Error(`Missing test row ${id}`);
+  return found;
+};
+beforeAll(async () => {
+  installRealRdkitModuleLoader();
+  engine = await ensureRdkit();
+  const rows = await buildRows();
+  answers = [];
+  for (const item of rows) answers.push(await readRow(item, engine));
+}, 60_000);
+
+afterAll(() => resetRdkitForTesting());
+
+describe("chemistry agreement", () => {
+  it("asks about exactly the listed drawings", () => {
+    expect(answers.map((answer) => answer.row.id)).toEqual(ROW_NAMES);
+  });
+
+  it("agrees atom by atom with what each row expects, except for recorded gaps", () => {
+    assertAgreement(answers, KNOWN_GAPS);
+  });
+
+  it("fills P and S to the valence the engine fills them to, at every charge, bond sum and radical count", async () => {
+    const pad = (value: number) => String(value).padStart(3), at = (value: number) => value.toFixed(4).padStart(10);
+    // Once with carbon on every bond, once with palladium on the first: the drawing's own count for that atom.
+    const measure = async (first: "C" | "Pd", sums: readonly number[]) => {
+      const differs: string[] = [];
+      let answered = 0;
+      for (const element of ["P", "S"] as const) for (const charge of [-2, -1, 0, 1, 2]) {
+        const onMetal = first === "Pd" ? nativeBondOrderResolution(
+          [element, first].map((symbol, index) => ({ id: index ? "m" : "x", element: symbol, formalCharge: 0, x: index, y: 0 })),
+          [{ id: "b", fromAtomId: "x", toAtomId: "m", order: "single" }]) : undefined;
+        for (const radicals of [0, 1, 2]) for (const sum of sums) {
+          const text = ["", "", "", `${pad(sum + 1)}${pad(sum)}  0  0  0  0  0  0  0  0999 V2000`,
+            ...Array.from({ length: sum + 1 }, (_unused, index) => `${at(index && Math.cos(index))}${at(index && Math.sin(index))}${at(0)} ${
+              (index === 0 ? element : index === 1 ? first : "C").padEnd(3)} 0  0`),
+            ...Array.from({ length: sum }, (_unused, index) => `  1${pad(index + 2)}  1  0`),
+            ...(charge ? [`M  CHG  1   1 ${pad(charge)}`] : []), ...(radicals ? [`M  RAD  1   1 ${pad(radicals + 1)}`] : []),
+            "M  END", ""].join("\n");
+          const read = await computeStructureIdentifiers(text, { includeAtomStates: true });
+          const state = read?.smilesAtomStates?.[read.smilesAtomOrder?.indexOf(0) ?? -1];
+          if (state) answered += 1;
+          // The engine refuses a bond sum above the largest allowed valence; the drawing counts no H there.
+          const expected = state?.hydrogenCount ?? 0;
+          const counted = onMetal ? nativeAtomOpenValenceCount({ id: "x" }, onMetal, element, sum, charge, radicals)
+            : nativeOpenValenceCount(element, sum, charge, radicals);
+          if (counted !== expected) differs.push(`${element} ${charge} sum ${sum} radicals ${radicals}: ${counted}, engine ${expected}`);
+        }
+      }
+      return { differs, answered };
+    };
+    expect(await measure("C", [0, 1, 2, 3, 4, 5, 6])).toEqual({ differs: [], answered: 135 });
+    expect(await measure("Pd", [1, 2, 3, 4, 5, 6])).toEqual({ differs: METAL_MEASUREMENT_GAPS.counts, answered: 116 });
+  });
+
+  it("keeps an imported closed group's members and attachment through visible export", () => {
+    const source = row("imported OMe group still closed").row;
+    const opened = openChemDraftPayload(exportDocumentToCdxml(source.document, { embedNativePayload: false }).contents);
+    const molecule = opened.document?.pages[0]?.objects.find((object): object is MoleculeObject => object.type === "molecule");
+    const group = molecule?.superatoms[0];
+    const atomIds = group?.atomIds ?? [];
+    expect(atomIds.map((id) => molecule?.atoms.find((atom) => atom.id === id)?.element)).toEqual(["O", "C"]);
+    expect(group?.attachmentPoints[0]).toMatchObject({ kind: "atom", atomId: atomIds[0] });
+  });
+
+  const changed = (id: string, reader: ReaderId, change: (answer: ChemicalAnswer) => ReaderAnswer): RowAnswers => {
+    const original = row(id), answer = original.answers[reader];
+    if (answer.kind !== "chemistry") throw new Error("The self-check needs a chemical answer.");
+    return { ...original, answers: { ...original.answers, [reader]: change(answer) } };
+  };
+  const gapsOf = (id: string) => KNOWN_GAPS.filter((gap) => gap.row === id);
+
+  it("self-check: a reader that answered before cannot become refused silently", () => {
+    const refused = changed("methane", "native SMILES", () => ({ kind: "refused", reason: "new refusal", notices: [] }));
+    expect(() => assertAgreement([refused], [])).toThrow(/New chemistry disagreement: methane \/ native SMILES/);
+  });
+
+  it("self-check: moving one H between atoms with the same formula fails", () => {
+    const moved = changed("two hydrogen-bearing parts", "native SMILES", (answer) => ({ ...answer, atoms: answer.atoms.map((atom, index) =>
+      index === 1 ? { ...atom, hydrogens: 2 } : index === 3 ? { ...atom, hydrogens: 1 } : atom) }));
+    expect(answerText(moved.answers["native SMILES"])).toBe("C2H9NO: CH3 OH2 CH3 NH");
+    expect(() => assertAgreement([moved], [])).toThrow(/New chemistry disagreement/);
+  });
+
+  it("self-check: a change beside a recorded gap, in an atom or a warning, fails", () => {
+    const id = "typed Foo on one bond";
+    expect(() => assertAgreement([row(id)], gapsOf(id))).not.toThrow();
+    const atom = changed(id, "native SMILES", (answer) => ({ ...answer, atoms: answer.atoms.map((state) => ({ ...state, charge: 1 })) }));
+    expect(() => assertAgreement([atom], gapsOf(id))).toThrow(/Known gap changed/);
+    const silent = changed(id, "Copy As SMILES", (answer) => ({ ...answer, notices: [] }));
+    expect(() => assertAgreement([silent], gapsOf(id))).toThrow(/Known gap changed/);
+  });
+
+  it("self-check: a gap for an unknown row fails", () => {
+    expect(() => assertAgreement(answers.slice(0, 1), [{ row: "a row that does not exist", reader: "canvas", answer: "anything",
+      why: "This self-check requires an unknown row to be rejected.", date: "2026-12-25" }])).toThrow(/Known gap names unknown row/);
+  });
+});

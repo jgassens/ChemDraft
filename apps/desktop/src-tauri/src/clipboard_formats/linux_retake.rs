@@ -21,7 +21,7 @@
 use std::time::{Duration, Instant};
 
 /// ChemDraft's own clipboard type: its presence means the editable structure is on offer.
-pub(crate) const CHEMDRAFT_SELECTION_TYPE: &str = "application/x-chemdraft-selection+json";
+pub(crate) const CHEMDRAFT_SELECTION_TYPE: &str = super::SELECTION_TYPE;
 
 /// X11 bookkeeping targets; never content, so they never make an offer "not only pictures".
 pub(crate) const BOOKKEEPING_TARGETS: [&str; 6] = [
@@ -105,8 +105,8 @@ impl<T> RetakeWatch<T> {
     }
 
     /// ChemDraft wrote a copy at `at` advertising `written_types`. Replaces any earlier copy,
-    /// dropping its offer. Returns the copy to watch, or `None` when the write did not carry
-    /// [`CHEMDRAFT_SELECTION_TYPE`] (a picture-only copy of ours is nothing to defend).
+    /// dropping its offer. Returns the copy to watch, or `None` when there is nothing to defend
+    /// ([`worth_watching`]).
     pub(crate) fn record_copy<'a>(
         &mut self,
         at: Instant,
@@ -114,10 +114,7 @@ impl<T> RetakeWatch<T> {
         offer: T,
     ) -> Option<CopyId> {
         self.copy = None;
-        if !written_types
-            .into_iter()
-            .any(|kind| kind.eq_ignore_ascii_case(CHEMDRAFT_SELECTION_TYPE))
-        {
+        if !worth_watching(written_types) {
             return None;
         }
         self.next_id += 1;
@@ -197,6 +194,17 @@ impl<T> RetakeWatch<T> {
             replaced_after,
         })
     }
+}
+
+/// A copy to defend holds [`CHEMDRAFT_SELECTION_TYPE`], which a picture manager would lose, and a
+/// picture, without which it takes nothing over. The quick write of a picture copy has no picture yet.
+fn worth_watching<'a>(written_types: impl IntoIterator<Item = &'a str>) -> bool {
+    let (mut editable, mut picture) = (false, false);
+    for kind in written_types {
+        editable |= kind.eq_ignore_ascii_case(CHEMDRAFT_SELECTION_TYPE);
+        picture |= is_image_type(kind);
+    }
+    editable && picture
 }
 
 /// The offer is pictures only: ChemDraft's type is not there, there is at least one `image/*`
@@ -485,6 +493,35 @@ mod tests {
             watch.offer_replaced(earlier, t0 + ms(110), false, &GPASTE_51_TARGETS),
             None
         );
+    }
+
+    #[test]
+    fn linux_retake_a_copy_without_a_picture_forgets_the_older_one_and_watches_nothing() {
+        assert!(worth_watching(CHEMDRAFT_WRITE));
+        assert!(!worth_watching([CHEMDRAFT_SELECTION_TYPE, "text/plain"]));
+        assert!(!worth_watching([]));
+        // The quick write of a picture copy, soon after an older copy that is still watched.
+        let t0 = Instant::now();
+        let offer = Rc::new(());
+        let mut watch = RetakeWatch::new();
+        watch
+            .record_copy(t0, CHEMDRAFT_WRITE, Rc::clone(&offer))
+            .unwrap();
+        let older = watch.owner_changed(t0 + ms(5)).unwrap();
+        assert_eq!(
+            watch.record_copy(t0 + ms(10), [CHEMDRAFT_SELECTION_TYPE], Rc::new(())),
+            None
+        );
+        assert_eq!(Rc::strong_count(&offer), 1);
+        assert_eq!(watch.owner_changed(t0 + ms(25)), None);
+        assert_eq!(
+            watch.offer_replaced(older, t0 + ms(25), false, &GPASTE_51_TARGETS),
+            None
+        );
+        // Its full write is watched as every copy with a picture is.
+        assert!(watch
+            .record_copy(t0 + ms(400), CHEMDRAFT_WRITE, Rc::clone(&offer))
+            .is_some());
     }
 
     #[test]

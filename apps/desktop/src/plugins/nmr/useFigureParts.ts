@@ -54,10 +54,10 @@ export function useFigureParts(root: RefObject<HTMLElement | null>, enabled: boo
 }
 
 /** The heights the spectrum may grow to: with a taller structure beside it, and to fill the screen in Full size. */
-export function spectrumRoom(parts: FigureParts | undefined, wide: boolean, structureHeight: number | undefined): SpectrumRoom | undefined {
+export function spectrumRoom(parts: FigureParts | undefined, wide: boolean, structureHeight: number | undefined, growBeside = true): SpectrumRoom | undefined {
   if (!parts) return undefined;
   const side = structureHeight === undefined ? 0 : structureHeight + STRUCTURE_BOX_PADDING_PX + parts.key;
-  const beside = wide && side > 0 ? side - parts.under : undefined;
+  const beside = growBeside && wide && side > 0 ? side - parts.under : undefined;
   const screen = parts.screen === undefined ? undefined : parts.screen - parts.top - parts.under - (wide ? 0 : side);
   return beside === undefined && screen === undefined ? undefined
     : { ...(beside !== undefined ? { beside } : {}), ...(screen !== undefined ? { screen } : {}) };

@@ -183,6 +183,11 @@ export { isDativeBond };
 export interface MolfileWriteResult {
   contents: string;
   warnings: string[];
+  /**
+   * The atoms this file holds as a placeholder (`*` or `R#`) for a group it does not represent, by id with their drawn label,
+   * in atom order. Decided by the writing step itself, so a reader never has to guess it from the label again.
+   */
+  placeholders: { atomId: string; label: string }[];
 }
 
 function resolvedMolfileBondCode(bond: MoleculeBond, options: MolfileWriteOptions): number {
@@ -416,7 +421,10 @@ function molfileAtomSymbols(
    * (`atomStatedHydrogenCount`), keyed by atom id. Each is carried by the explicit valence.
    */
   spelledHydrogens: Map<string, number>;
+  /** The atoms written as a placeholder, `*` or `R#`, for a group the file does not hold. */
+  placeholders: { atomId: string; label: string }[];
 } {
+  const placeholders: { atomId: string; label: string }[] = [];
   const rgroupByLabel = new Map<string, number>();
   const usedRgroups = new Set(atoms.flatMap((atom) => {
     const number = rGroupNumberFromLabel(atom.element);
@@ -474,7 +482,10 @@ function molfileAtomSymbols(
     const drawnRgroup = rGroupNumberFromLabel(atom.element);
     // A numbered R-group is a dummy atom with its drawn number as the atom map. Never send a
     // display label to an engine's atom-symbol parser, where it may acquire an internal number.
-    if (drawnRgroup !== undefined && options.abbreviations !== "rgroup") return "*";
+    if (drawnRgroup !== undefined && options.abbreviations !== "rgroup") {
+      placeholders.push({ atomId: atom.id, label: atom.element });
+      return "*";
+    }
     const placeholderReason = options.placeholderAtoms?.get(atom.id);
     // A literal "*" label (a pasted dummy atom) is a valid molfile symbol, but in rgroup mode it
     // must not pass through: OpenChemLib reads "*" as a carbon, which is exactly the misranking
@@ -558,9 +569,10 @@ function molfileAtomSymbols(
         : `Atom label "${atom.element}" stands for a group here (${placeholderReason})`;
       options.warnings?.push(`${what}; written as ${placeholder} — the label's group is not represented in ${target}.`);
     }
+    placeholders.push({ atomId: atom.id, label: atom.element });
     return symbol;
   });
-  return { symbols, rgroups, spelledHydrogens };
+  return { symbols, rgroups, spelledHydrogens, placeholders };
 }
 
 /** Scaled interchange must be finite and representable; raw internal mode retains its contract. */
@@ -655,6 +667,45 @@ function warnV2000HydrogenBonds(mol: Pick<MoleculeObject, "atoms" | "bonds">, op
   );
 }
 
+type DativeBondName = "dative" | "dative (dashed)";
+
+/** The one V2000 writer warning for dative bonds (an arrow is "dative", else "dative (dashed)"). */
+export function v2000DativeBondWarning(count: number, name: DativeBondName): string {
+  return `V2000 has no coordination bond type: ${count} ${name} bond${count === 1 ? "" : "s"} written as plain single. Export V3000 to preserve ${count === 1 ? "it" : "them"}.`;
+}
+
+let v2000DativeWarnings: ReadonlySet<string> | undefined;
+
+/** Whether a warning is the V2000 dative bond warning, for any count (V2000 holds up to 999 bonds). */
+export function isV2000DativeBondWarning(warning: string): boolean {
+  if (!v2000DativeWarnings) {
+    const names: DativeBondName[] = ["dative", "dative (dashed)"];
+    v2000DativeWarnings = new Set(names.flatMap(name =>
+      Array.from({ length: 999 }, (_, index) => v2000DativeBondWarning(index + 1, name))));
+  }
+  return v2000DativeWarnings.has(warning);
+}
+
+/** Whether every dative bond of `before` is in `after` as it was: same id, same ends in the same direction, same arrow. */
+export function dativeBondsUnchanged(before: readonly MoleculeBond[], after: readonly MoleculeBond[]): boolean {
+  const dativeBefore = before.filter(isDativeBond), dativeAfter = after.filter(isDativeBond);
+  return dativeBefore.length === dativeAfter.length && dativeBefore.every(bond => {
+    const same = after.find(candidate => candidate.id === bond.id);
+    return same !== undefined && isDativeBond(same) && same.fromAtomId === bond.fromAtomId &&
+      same.toAtomId === bond.toAtomId && (same.display?.dativeArrow === true) === (bond.display?.dativeArrow === true);
+  });
+}
+
+/**
+ * The writer warnings left once the V2000 dative bond warning is let through, which is right only
+ * when a Clean Up (atoms move, nothing else) kept every dative bond as drawn. Otherwise all stay.
+ */
+export function warningsBesideUnchangedDativeBonds(
+  warnings: readonly string[], before: readonly MoleculeBond[], after: readonly MoleculeBond[]
+): string[] {
+  return dativeBondsUnchanged(before, after) ? warnings.filter(warning => !isV2000DativeBondWarning(warning)) : [...warnings];
+}
+
 /**
  * Serialize `mol` to a V2000 molblock. Atoms are written in `mol.atoms` order with
  * 1-based bond indices; wedge/hash become bond stereo flags (1/6) at the narrow end
@@ -700,15 +751,13 @@ export function moleculeToMolfileV2000(mol: MoleculeObject, options: MolfileWrit
   warnUnresolvedAromaticBonds(atoms, writableBonds, options);
   // moleculeSmiles already reports this loss; retain the export warning only for MOL callers.
   if (dativeBondCount > 0 && options.messageFormat !== "SMILES") {
-    options.warnings?.push(
-      `V2000 has no coordination bond type: ${dativeBondCount} ${dativeName} bond${dativeBondCount === 1 ? "" : "s"} written as plain single. Export V3000 to preserve ${dativeBondCount === 1 ? "it" : "them"}.`
-    );
+    options.warnings?.push(v2000DativeBondWarning(dativeBondCount, dativeName));
   }
 
   const lines: string[] = ["", "  ChemDraft", ""];
   lines.push(`${i3(atoms.length)}${i3(writableBonds.length)}  0  0  ${chiralFlag}  0  0  0  0  0999 V2000`);
 
-  const { symbols, rgroups, spelledHydrogens } = molfileAtomSymbols(atoms, writableBonds, "V2000", options);
+  const { symbols, rgroups, spelledHydrogens, placeholders } = molfileAtomSymbols(atoms, writableBonds, "V2000", options);
   const literalValences = literalAtomValences(
     atoms, writableBonds, "V2000", options.warnings, options.kekuleBondOrders, spelledHydrogens, options.placeholderAtoms, options.messageFormat
   );
@@ -788,7 +837,7 @@ export function moleculeToMolfileV2000(mol: MoleculeObject, options: MolfileWrit
 
   lines.push("M  END");
   warningsOut?.push(...warnings);
-  return { contents: lines.join("\n") + "\n", warnings };
+  return { contents: lines.join("\n") + "\n", warnings, placeholders };
 }
 
 /**
@@ -826,7 +875,7 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
     "M  V30 BEGIN ATOM"
   ];
 
-  const { symbols, rgroups, spelledHydrogens } = molfileAtomSymbols(atoms, bonds, "V3000", options);
+  const { symbols, rgroups, spelledHydrogens, placeholders } = molfileAtomSymbols(atoms, bonds, "V3000", options);
   const metalAtomIds = writtenMetalAtomIds(atoms, symbols);
   const literalValences = literalAtomValences(
     atoms, bonds, "V3000", options.warnings, options.kekuleBondOrders,
@@ -873,7 +922,7 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
   }
   lines.push("M  V30 END CTAB", "M  END");
   warningsOut?.push(...warnings);
-  return { contents: lines.join("\n") + "\n", warnings };
+  return { contents: lines.join("\n") + "\n", warnings, placeholders };
 }
 
 /** One `superatomGroups` entry resolved to 1-based atom and crossing-bond numbers. */

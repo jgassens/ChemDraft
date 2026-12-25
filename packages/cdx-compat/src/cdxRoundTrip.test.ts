@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { cdxmlFixtures } from "@chemdraft/fixtures";
 import { createEmptyDocument, createPageLayout, createCustomPageLayout, pageMarginFromLayout, GraphicObjectSchema, GraphicObjectDataSchema, readSerializedDocument, serializeDocument, type ChemDraftDocument, type ElectronMarkObject, type GraphicObject, type MoleculeObject, type PageLayout } from "@chemdraft/chem-core";
-import { createNativeReactionArrow, nativeImplicitHydrogenCount, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "../../document-workflow-core/src/index";
+import { createNativeReactionArrow, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "../../document-workflow-core/src/index";
 import { applyChargeToolAtNativeAtom, normalizeCommittedDocument } from "../../../apps/desktop/src/documentWorkflow";
 import { graphicPathEditPoints } from "@chemdraft/art-engine";
+import { atomDerivedHydrogenCount } from "@chemdraft/layout-engine";
 import { XMLParser } from "fast-xml-parser";
 import { cdxElementFromOrderedTree, cdxElementToCdxml, CDX_NATIVE_ENVELOPE_ATTRIBUTE, CDX_POINT3D_ORDER_ATTRIBUTE, readCdx, writeCdx, type CdxElement } from "./cdxBinary";
 import { ChemDraftObjectTags, exportDocumentToCdxml, exportDocumentToCdx, importCdx, legacyVisibleCdxmlHash, openChemDraftPayload, visibleHashForCdxml } from "./index";
@@ -864,7 +865,7 @@ describe("chemical and drawing round trips", () => {
       const atom = molecule.atoms[0];
       expect(atom.markRadicals).toBe(1);
       expect(document.pages[0].objects.filter(object => object.type === "electron-mark" && object.markKind === "radical-dot")).toHaveLength(1);
-      expect(nativeImplicitHydrogenCount("C", 0, atom.formalCharge, atom.markRadicals)).toBe(3);
+      expect(atomDerivedHydrogenCount(atom, molecule.bonds, molecule.atoms)).toBe(3);
       expect(nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds).formula).toBe("CH3");
       // A one-atom graph has only one canonical SMILES ordering.
       expect(nativeSingleBondGraphSmiles(molecule.atoms, molecule.bonds)).toBe("[CH3]");

@@ -76,6 +76,42 @@ afterEach(() => {
 });
 
 describe("createAnalysisClient", () => {
+  it("sends the labels that are not read as atoms to the worker, and only when there are some", async () => {
+    const { client, current } = createClient();
+    let n = 0;
+    const asked = async (extra: Record<string, unknown>) => {
+      const before = current()?.posted.length ?? 0;
+      const value = "C".repeat(++n);
+      const pending = client.analyze("selection", { format: "smiles", value, ...extra });
+      await vi.advanceTimersByTimeAsync(200);
+      const message = current().posted.slice(before).find(entry => entry.kind === "analyze")!;
+      current().reply({ id: message.id, kind: "run", run: okRun("1", value) });
+      await pending;
+      return message.request!;
+    };
+    expect(await asked({ uncountedLabels: ["SO2NH", "CONH"] })).toMatchObject({ uncountedLabels: ["SO2NH", "CONH"] });
+    expect(await asked({ uncountedLabels: [] })).not.toHaveProperty("uncountedLabels");
+    expect(await asked({})).not.toHaveProperty("uncountedLabels");
+    client.dispose();
+  });
+  it("sends the atoms behind those labels to the worker too, when they are given", async () => {
+    const { client, current } = createClient();
+    let n = 100;
+    const asked = async (extra: Record<string, unknown>) => {
+      const before = current()?.posted.length ?? 0;
+      const value = "C".repeat(++n);
+      const pending = client.analyze("selection", { format: "smiles", value, ...extra });
+      await vi.advanceTimersByTimeAsync(200);
+      const message = current().posted.slice(before).find(entry => entry.kind === "analyze")!;
+      current().reply({ id: message.id, kind: "run", run: okRun("1", value) });
+      await pending;
+      return message.request!;
+    };
+    expect(await asked({ uncountedLabels: ["SO2NH"], uncountedAtomIndices: [1, 7] })).toMatchObject({ uncountedLabels: ["SO2NH"], uncountedAtomIndices: [1, 7] });
+    expect(await asked({ uncountedLabels: ["SO2NH"], uncountedAtomIndices: [] })).toMatchObject({ uncountedAtomIndices: [] });
+    expect(await asked({ uncountedLabels: ["SO2NH"] })).not.toHaveProperty("uncountedAtomIndices");
+    client.dispose();
+  });
   it("reports repeat-unit refusals with their own diagnostic code", async () => {
     const { client, workers } = createClient();
     const run = await client.analyze("selection", { format: "molfile-v3000", value: "", refusalReason: "Repeat unit cannot be analyzed", refusalCode: "structure.repeat_unit" });

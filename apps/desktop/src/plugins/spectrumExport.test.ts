@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 import { PluginPanelReportSchema, type PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 import { invoke } from "@tauri-apps/api/core";
 import { Blob as NodeBlob } from "node:buffer";
@@ -12,6 +13,7 @@ import {
   copySpectrumToClipboard,
   estimatedPeakLabel,
   exportSpectrumFigure,
+  noteLines,
   spectrumPeaksForMode,
   observeFrequencyMHz,
   saveTextFile,
@@ -625,6 +627,24 @@ describe("spectrum picture exports", () => {
     expect(dependencies.saveBinary).not.toHaveBeenCalled();
   });
 
+  it.each([2, 3])("rasterizes a picture whose viewBox starts above zero at its width and height, at %sx", async (scale) => {
+    vi.stubGlobal("Blob", NodeBlob);
+    vi.stubGlobal("Image", class {
+      onload?: () => void;
+      set src(_value: string) { this.onload?.(); }
+    });
+    vi.stubGlobal("URL", { createObjectURL: vi.fn(() => "blob:svg"), revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect: vi.fn(), drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    let rasterSize: number[] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(function (this: HTMLCanvasElement, callback) {
+      rasterSize = [this.width, this.height];
+      callback(new Blob([tinyPng], { type: "image/png" }));
+    });
+    // The NMR look's picture: 680 wide, taller than the old 240, with its note above the drawing.
+    await svgToPngBlob('<svg width="680" height="417" viewBox="0 -28 680 417"/>', scale);
+    expect(rasterSize).toEqual([680 * scale, 417 * scale]);
+  });
+
   it("passes the SVG dimensions to the shared PDF converter", async () => {
     const bytes = new Uint8Array([1, 2, 3]);
     convertSvg.mockResolvedValue({ bytes });
@@ -632,6 +652,18 @@ describe("spectrum picture exports", () => {
     await expect(spectrumToPdf(svg)).resolves.toBe(bytes);
     expect(loadPdf).toHaveBeenCalledOnce();
     expect(convertSvg).toHaveBeenCalledWith(svg, { outputWidth: 340, outputHeight: 120 });
+  });
+
+  it("passes the size of a picture whose viewBox starts above zero to the shared PDF converter, not the old 680 x 240", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    convertSvg.mockResolvedValue({ bytes });
+    const svg = '<svg width="680" height="417.5" viewBox="0 -28 680 417.5"/>';
+    await expect(spectrumToPdf(svg)).resolves.toBe(bytes);
+    expect(convertSvg).toHaveBeenCalledWith(svg, { outputWidth: 680, outputHeight: 417.5 });
+    // Without width and height it takes the box of the viewBox, never the usual size.
+    const bare = '<svg viewBox="0 -28 680 417"/>';
+    await spectrumToPdf(bare);
+    expect(convertSvg).toHaveBeenLastCalledWith(bare, { outputWidth: 680, outputHeight: 417 });
   });
 
   it("downloads SVG and binary files on the web with the requested MIME types", async () => {
@@ -835,5 +867,58 @@ describe("saveTextFile", () => {
     expect(nativeSave).not.toHaveBeenCalled();
     expect(bridgeEmit).toHaveBeenCalledWith(ANALYSIS_WINDOW_ACTION_EVENT,
       expect.objectContaining({ kind: "saveTextFile", format: "svg" }));
+  });
+});
+
+describe("the note above a copied or saved picture, in lines", () => {
+  const parts = ["Height = predicted equivalent nuclei (not experimental integration)", "peaks labeled est. are estimates", "GNN = non-estimated primary peaks only"];
+  const text = parts.join(" · ");
+  const measure = (line: string) => estimateAnnotationTextWidth(line, 9.5);
+  const words = (lines: readonly string[]) => lines.join(" ").split(" ").filter((word) => word !== "·");
+
+  it("keeps a dot inside a part, such as a method name, when the parts are handed over as a list", () => {
+    const named = [parts[0]!, "method = HOSE · v2 only"];
+    expect(noteLines(named, measure(named.join(" · ")) + 1)).toEqual([named.join(" · ")]);
+    const lines = noteLines(named, Math.max(...named.map(measure)) + 1);
+    expect(lines).toEqual(named);
+  });
+
+  it("keeps the dots between parts on one line", () => {
+    expect(noteLines(text, measure(text) + 1)).toEqual([text]);
+  });
+
+  it("drops the dot where it breaks the note in two", () => {
+    const first = `${parts[0]} · ${parts[1]}`;
+    const lines = noteLines(text, measure(first) + 1);
+    expect(lines).toEqual([first, parts[2]]);
+    expect(words(lines)).toEqual(words([text]));
+  });
+
+  it("drops the dot at each break of a note in three lines, and keeps every word in order", () => {
+    const lines = noteLines(text, Math.max(...parts.map(measure)) + 1);
+    expect(lines).toEqual(parts);
+    expect(words(lines)).toEqual(words([text]));
+  });
+
+  it("starts and ends no line with a dot, whatever the width", () => {
+    for (let width = 60; width < measure(text) + 20; width += 7) {
+      const lines = noteLines(text, width);
+      for (const line of lines) {
+        expect(line.startsWith("·"), `${width}: ${line}`).toBe(false);
+        expect(line.endsWith("·"), `${width}: ${line}`).toBe(false);
+        expect(line.length).toBeGreaterThan(0);
+      }
+      expect(words(lines), `${width}`).toEqual(words([text]));
+    }
+  });
+
+  it("breaks a part wider than a line between words, after a dot where the first words fit the line before it", () => {
+    const lines = noteLines(text, measure(parts[0]!) + 1);
+    expect(lines[0]).toBe(parts[0]);
+    expect(lines.every((line) => measure(line) <= measure(parts[0]!) + 1)).toBe(true);
+    expect(words(lines)).toEqual(words([text]));
+    const narrow = noteLines(`${parts[0]} · ${parts[2]}`, measure(parts[0]!) * 0.7);
+    expect(narrow.some((line) => line.includes(" · "))).toBe(false);
+    expect(narrow.join(" ")).toBe(words([`${parts[0]} · ${parts[2]}`]).join(" "));
   });
 });

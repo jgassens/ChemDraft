@@ -393,7 +393,7 @@ describe("repeat-unit export membership", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("declines deleted and redrawn atom and bond ids even though both import maps still contain them", () => {
+  it("declines deleted and redrawn atom and bond ids, with file records of deleted atoms dropped from the import maps", () => {
     const { document, molecule, close } = imported("11", source.replace(/<crossingbond[^>]*\/>/, ""));
     const [member, deleted] = molecule.atoms;
     const [deletedBond] = molecule.bonds;
@@ -406,13 +406,13 @@ describe("repeat-unit export membership", () => {
         bonds: [{ id: deletedBond.id, fromAtomId: member.id, toAtomId: deleted.id, order: "single" }] } });
     const reopened = deserializeDocument(serializeDocument(redrawn));
     const current = reopened.pages[0].objects.find((object): object is MoleculeObject => object.type === "molecule")!;
-    expect(current.compatibility!.unknown.cdxmlAtomIdsByAtomId).toEqual(molecule.compatibility!.unknown.cdxmlAtomIdsByAtomId);
-    expect(current.compatibility!.unknown.cdxmlBondIdsByBondId).toEqual(molecule.compatibility!.unknown.cdxmlBondIdsByBondId);
+    expect(current.compatibility!.unknown.cdxmlAtomIdsByAtomId).toEqual({ [member.id]: "11" });
+    expect(current.compatibility!.unknown.cdxmlBondIdsByBondId).toBeUndefined();
     const warnings: ExportWarning[] = [];
     const groups = repeatUnitMolfileGroups(reopened, [current], warnings);
     expect(groups).toEqual([]);
     expect(warnings).toEqual([expect.objectContaining({ code: "export.repeat_unit_not_represented", objectId: close.id,
-      message: expect.stringContaining(`edited atom "${deleted.id}" with a different element`) })]);
+      message: expect.stringContaining('new boundary bond "bond_001"') })]);
     for (const write of [moleculeToMolfileV2000, moleculeToMolfileV3000]) {
       expect(write(current, { kekuleBondOrders: new Map(), repeatUnitGroups: groups }).contents).not.toMatch(/SRU/);
     }

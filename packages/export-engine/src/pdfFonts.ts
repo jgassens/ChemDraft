@@ -116,6 +116,10 @@ export async function preparePdfFonts(svg: Element, pdf: jsPDF, warn: (face: str
   }
   const fontSet = globalThis.document?.fonts;
   const release = () => { for (const font of browserFonts) fontSet?.delete(font); };
+  // Reading each face's metadata makes it the PDF's current font. svg2pdf.js starts a
+  // text's style from the current font, so put the original one back afterwards.
+  const startFont = pdf.getFont();
+  const startSize = pdf.getFontSize();
   try {
     for (const { family, face } of fonts.values()) {
       const { default: data } = await loadFace[family][face]();
@@ -146,6 +150,9 @@ export async function preparePdfFonts(svg: Element, pdf: jsPDF, warn: (face: str
   } catch (error) {
     release();
     throw error;
+  } finally {
+    pdf.setFont(startFont.fontName, startFont.fontStyle);
+    pdf.setFontSize(startSize);
   }
 }
 

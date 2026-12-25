@@ -267,9 +267,24 @@ pub(crate) fn end_pointer_guard<R: tauri::Runtime>(
     key_guard::end(app, label, why, sequence, before);
 }
 
+/// A plugin panel's loss held back for its select's list (Linux) ends with the window's lease:
+/// a page load, hide, close or destroy. `deactivate` also ends the lease, for a hide that does not.
+pub(crate) fn end_held_loss<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    outcome: &str,
+    deactivate: bool,
+) {
+    #[cfg(target_os = "linux")]
+    linux::end_held_loss(app, label, outcome, deactivate);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, label, outcome, deactivate);
+}
+
 /// Hiding is terminal even when a select popup already resigned key status.
 /// Invalidate native acquisition and notify the still-mounted page before hiding.
 pub(crate) fn end_for_hide<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) {
+    end_held_loss(app, label, "deactivated", false);
     key_guard::end(app, label, PointerGuardEnd::Hide, None, 0);
     if let Some(window) = app.get_webview_window(label) {
         activation_with_reason(&window, false, "hide");
@@ -388,6 +403,7 @@ pub(crate) fn return_focus_after_interaction<R: tauri::Runtime>(
 }
 
 pub(crate) fn reset_for_webview<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    end_held_loss(window.app_handle(), window.label(), "superseded", false);
     key_guard::end(
         window.app_handle(),
         window.label(),
@@ -582,6 +598,7 @@ pub(super) fn end_select_interactions<R: tauri::Runtime>(
 }
 
 pub(crate) fn forget<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    end_held_loss(window.app_handle(), window.label(), "deactivated", false);
     key_guard::end(
         window.app_handle(),
         window.label(),

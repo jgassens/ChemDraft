@@ -657,8 +657,10 @@ ownership alone is insufficient if keyboard focus remains in the panel's WebView
 Click a panel text/number field, textarea, select or
 editable text, type/change its value, then press Escape: the panel stays open and a drawing-tool
 shortcut works again. Single-line Enter commits and returns focus; multiline Enter stays in the
-field. Tab between inputs, then Tab out of the last (and Shift+Tab out of the first), and click back
-on the document while editing: keyboard focus returns to the drawing. Move/resize and close a panel
+field. Tab and Shift+Tab through the fields, buttons, links, peaks and section headings, then Tab out
+of the last stop (and Shift+Tab out of the first), and click back on the document while editing:
+keyboard focus returns to the drawing. In Full size, Tab and Shift+Tab stay on what is visible; the
+covered report cannot take focus. Move/resize and close a panel
 (including the native close shortcut): ownership, shadow, no taskbar entry and plugin close notification
 remain intact. On Windows 10 and 11 at 100%, 150%, and 200%, resize from every edge and corner,
 also on a second monitor at a different scale. Measure the top target against
@@ -1639,6 +1641,9 @@ caption must use the atom-label size. Existing structures on the page must not c
 - Choose 13C in the nucleus menu, then repeat with the keyboard only (Tab, arrow keys, Enter). The
   menu says it is working, then shows the spectrum of the same molecule. Select a benzene drawn
   beside it and choose 1H: it must predict 2-butanol, never benzene.
+- Starting at the nucleus menu, Tab and Shift+Tab through the whole window: every button, peak and
+  section heading is reachable on Windows and Linux. On macOS, buttons join the order only when the
+  system's keyboard navigation setting is on.
 - Delete 2-butanol and choose a nucleus: a plain sentence says the molecule is gone, the old spectrum
   stays and nothing else is predicted, even with another ring drawn in its place. Undo until it is
   back: choosing works again.
@@ -1649,10 +1654,12 @@ caption must use the atom-label size. Existing structures on the page must not c
 - Run again, in the page and in the separate window: with 2-butanol shown, select a benzene beside it,
   then select nothing. Each time it must predict 2-butanol, also while another nucleus is still being
   predicted. From another document tab it says to open the spectrum's own tab and runs nothing.
-- Change or delete 2-butanol, select a benzene and click Run again: it predicts benzene. With nothing
-  selected, or two molecules, the reason is in the window's red box and the old spectrum stays; close
-  the box and click again, and it comes back. The red messages and the out-of-date line both end
-  "Select the molecule and click Run again." Another plugin's window keeps its own out-of-date line.
+- Change or delete 2-butanol, select a benzene and click Run again: it predicts benzene. Before each
+  of the following two checks, bring back the outdated 2-butanol spectrum, then change or delete
+  2-butanol again. With nothing selected, and then with two molecules selected, the reason is in the
+  window's red box and the old spectrum stays; close the box and click again, and it comes back. The
+  red messages and the out-of-date line both end "Select the molecule and click Run again." Another
+  plugin's window keeps its own out-of-date line.
 - Make the window as narrow as it goes: all labels are there, with one scroll bar that reaches the
   last line. Make it very wide: the structure is beside the spectrum and the buttons are directly
   below the spectrum.
@@ -1662,7 +1669,13 @@ caption must use the atom-label size. Existing structures on the page must not c
 - Open and close two sections with the mouse and with Enter/Space, then predict again: they stay as
   you left them.
 - Hover a peak, a shift on the structure and a row in Shifts: the partners light up, nothing moves and
-  no empty tooltip appears.
+  no empty tooltip appears. After an edit, a restyle or a deletion, OH stays OH and the wedges stay in
+  the molecule the report predicted.
+- Open the Shifts table at 267, 281 and 460 px: no word or number breaks inside itself ("medium", "quint",
+  "12.34 est.", "12 H"), only the Atoms column wraps between its entries (below 400 px a long shift or
+  splitting text may also wrap at its spaces), and no row runs over the panel's edge.
+- Predict a molecule with wedges, a wavy bond and a crossed double bond: the NMR window draws those
+  bonds and reads the same R/S as the molecule on the page.
 - Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.
   Reopen it, click a panel button, then use a drawing shortcut: it reaches the document.
 - Use Copy and paste into Word and another rich-text editor; check the size is sensible. Open Export

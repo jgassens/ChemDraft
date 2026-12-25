@@ -17,6 +17,30 @@ export interface ClipboardWriteResult {
   written: string[];
   failed: { type: string; reason: string }[];
   warnings: string[];
+  /**
+   * Set only by a write made with `onlyIfStillThisCopy` that found something other than this copy on the
+   * clipboard (or could not tell): nothing was written, nothing failed, and `ok` is false.
+   */
+  skipped?: boolean;
+  /** The one failure worth another try: another program held the clipboard, and nothing was cleared or written. */
+  inUse?: boolean;
+}
+
+/**
+ * How the Windows side refuses when another program holds the clipboard and it could not even be opened
+ * (`CLIPBOARD_IN_USE` in windows_clipboard.rs, which has tried for about 100 ms by then).
+ */
+export const CLIPBOARD_IN_USE_REASON = "The clipboard is in use by another application.";
+const CLIPBOARD_IN_USE_RETRY_MS = 100;
+const CLIPBOARD_IN_USE_LIMIT_MS = 800;
+
+export interface ClipboardWriteOptions {
+  /**
+   * Desktop only. Replace the clipboard only while it still holds the private ChemDraft selection item of
+   * these items, byte for byte (a late full write of a copy whose first write put the same selection there).
+   * Any doubt leaves the clipboard as it is and answers `skipped`. Absent: an ordinary write.
+   */
+  onlyIfStillThisCopy?: boolean;
 }
 
 export async function readClipboardPayload(): Promise<ClipboardReadPayload> {
@@ -57,7 +81,9 @@ export async function writeClipboardTextItems(items: readonly ClipboardWriteText
  * Native writes enforce required/optional items and validate before clearing the clipboard.
  * Browsers can write fewer formats; on every platform ok means all required items were written.
  */
-export async function writeClipboardItems(items: readonly ClipboardWriteItem[]): Promise<ClipboardWriteResult> {
+export async function writeClipboardItems(
+  items: readonly ClipboardWriteItem[], options: ClipboardWriteOptions = {}
+): Promise<ClipboardWriteResult> {
   const itemIndexes = new Map<string, number>();
   const normalizedItems: ClipboardWriteItem[] = [];
   for (const item of items) {
@@ -82,7 +108,7 @@ export async function writeClipboardItems(items: readonly ClipboardWriteItem[]):
   if (isDesktopRuntime()) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      return await invoke<ClipboardWriteResult>("write_clipboard_items", {
+      return await invoke<ClipboardWriteResult>(options.onlyIfStillThisCopy ? "replace_clipboard_copy" : "write_clipboard_items", {
         items: normalizedItems.map((item) => "text" in item
           ? item
           : { type: item.type, bytesBase64: clipboardBytesBase64(item.bytes), required: item.required })
@@ -94,12 +120,33 @@ export async function writeClipboardItems(items: readonly ClipboardWriteItem[]):
         ok: normalizedItems.every((item) => item.required === false),
         written: [],
         failed: normalizedItems.map((item) => ({ type: item.type, reason })),
-        warnings: []
+        warnings: [],
+        ...(reason === CLIPBOARD_IN_USE_REASON ? { inUse: true } : {})
       };
     }
   }
 
   return writeBrowserClipboardItems(normalizedItems);
+}
+
+/**
+ * Makes a clipboard write, and makes it again after a short wait while another program holds the
+ * clipboard, for about 0.8 s. `stillWanted` is asked before each try; undefined when it says no.
+ * A write that throws is a failed one.
+ */
+export async function writeWhileClipboardInUse(
+  write: () => Promise<ClipboardWriteResult>, stillWanted: () => boolean
+): Promise<ClipboardWriteResult | undefined> {
+  const giveUpAt = performance.now() + CLIPBOARD_IN_USE_LIMIT_MS;
+  while (stillWanted()) {
+    const result = await write().catch((error: unknown): ClipboardWriteResult => ({
+      ok: false, written: [], warnings: [],
+      failed: [{ type: "clipboard", reason: error instanceof Error ? error.message : String(error) }]
+    }));
+    if (!result.inUse || performance.now() + CLIPBOARD_IN_USE_RETRY_MS >= giveUpAt) return result;
+    await new Promise(resolve => setTimeout(resolve, CLIPBOARD_IN_USE_RETRY_MS));
+  }
+  return undefined;
 }
 
 function clipboardBytesBase64(bytes: Uint8Array): string {

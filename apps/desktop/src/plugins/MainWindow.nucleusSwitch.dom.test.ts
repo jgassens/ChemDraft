@@ -418,6 +418,7 @@ const OTHER_ID = "org.example.other";
 const OTHER_PANEL = "panel.other.report";
 const OTHER_COMMAND = "plugin.other.run";
 const NO_SELECTION = "Select one molecule before predicting an NMR spectrum.";
+const RUN_AGAIN_NO_SELECTION = "Select one molecule before predicting an NMR spectrum. The molecule of this spectrum is no longer in the open document. Select the molecule and click Run again.";
 
 const runAgainButton = () => container!.querySelector<HTMLButtonElement>(".plugin-panel-run-again");
 const problem = () => container!.querySelector('[role="alert"]')?.textContent;
@@ -497,7 +498,7 @@ describe("MainWindow Run again (in-page panel)", () => {
     for (let time = 1; time <= 2; time += 1) {
       await click(runAgainButton()!);
       expect(reads).toHaveLength(time);
-      expect(problem()).toBe(NO_SELECTION);
+      expect(problem()).toBe(RUN_AGAIN_NO_SELECTION);
       expect(statusLine()).toContain(`Plugin command failed: ${NO_SELECTION}`);
       expect(captured.runtime!.panels.getOpenPanel()!.report).toBe(report);
       await click(container!.querySelector<HTMLButtonElement>(".nmr-problem-close")!);
@@ -613,7 +614,7 @@ describe("MainWindow Run again (panel window)", () => {
     const revision = await detach();
     await rerun({ ...identity, reportRevision: revision });
     expect(nothing.reads).toEqual([[]]);
-    expect(sent.at(-1)!.nucleusSwitch!.error).toBe(NO_SELECTION);
+    expect(sent.at(-1)!.nucleusSwitch!.error).toBe(RUN_AGAIN_NO_SELECTION);
     expect(sent.at(-1)!.report).toBe(nothing.report);
     expect(sent.at(-1)!.reportRevision).toBe(revision);
   });
