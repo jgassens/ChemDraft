@@ -117,6 +117,10 @@ it.each(["macos", "windows", "linux"] as const)("asks its question as the headin
     const dialog = container.querySelector('[role="dialog"]')!;
     expect(dialog.getAttribute("aria-label")).toBe("Claude Code for ChemDraft Assistant");
     expect(dialog.classList.contains("cd-install-consent")).toBe(true);
+    // A screen reader reads the question as the dialog opens.
+    const question = dialog.querySelector("h2")!;
+    expect(question.id).not.toBe("");
+    expect(dialog.getAttribute("aria-describedby")).toBe(question.id);
     expect([...dialog.querySelectorAll("h2, p")].map(element => element.textContent)).toEqual([
       "Allow ChemDraft Assistant to use Claude Code?",
       "Requested by ChemDraft Assistant (org.chemdraft.assistant)",
@@ -134,6 +138,7 @@ it.each(["macos", "windows", "linux"] as const)("asks its question as the headin
     await act(async () => root.render(createElement(ToolInstallForm, { snapshot: { ...snapshot, state: { status: "installed" }, buttons: ["close"] }, onAction, platform })));
     expect(container.querySelector("h2")?.textContent).toBe("Claude Code");
     expect(container.querySelector("section")?.classList.contains("cd-install-consent")).toBe(false);
+    expect(container.querySelector("section")?.hasAttribute("aria-describedby")).toBe(false);
     expect([...container.querySelectorAll("p")].map(element => element.textContent)).toContain(snapshot.disclosure);
     expect(container.querySelector("button")?.textContent).toBe("Close");
   } finally { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); }

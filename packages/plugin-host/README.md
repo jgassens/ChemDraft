@@ -109,6 +109,11 @@ from the running command that received them, and otherwise throws with `code: "i
 host that offers attachments makes the ids (random, new for each submission), keeps the files, and in
 `externalTools.run` replaces `attachmentIds` with them. It must never return a file's contents to the plugin.
 
+`externalTools.run` also takes an optional third argument, `signal`, which counts until the program has started.
+A `tools.run` or `tools.install` still waiting when its command ends, or when the embedder calls
+`stopExternalToolRequests(commandId)` for the user's Stop, is refused with code `cancelled`; a plugin should treat
+that as stopped, not as a failure.
+
 For sign-in, the host validates `tools.signIn`'s `{ tool, terminal?, account? }` and adds `tools.signInPoll`
 and `tools.signInCancel`, each behind the same `assistant.run` and `native.execute` checks, forwarded to the
 embedder's `externalTools.signInPoll` and `signInCancel`. The embedder refuses an id that is unknown or that

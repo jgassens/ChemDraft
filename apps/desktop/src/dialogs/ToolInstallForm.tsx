@@ -1,5 +1,5 @@
 import { useDialogContentReady } from "./dialogContentFit";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { detectDialogPlatform, type DialogPlatform, type ToolInstallAction, type ToolInstallSnapshot } from "./dialogProtocol";
 
 const formatBytes = (bytes: number) => bytes >= 1_000_000_000 ? `${(bytes / 1_000_000_000).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
@@ -11,6 +11,7 @@ export function ToolInstallForm({ snapshot, onAction, onReady, busy = false, err
 }) {
   const root = useDialogContentReady<HTMLElement>(onReady);
   const close = useRef<HTMLButtonElement>(null);
+  const heading = useId();
   useEffect(() => { close.current?.focus(); }, []);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -26,9 +27,9 @@ export function ToolInstallForm({ snapshot, onAction, onReady, busy = false, err
   const needsDownload = snapshot.requiredDiskBytes > 0 && state.status !== "installed";
   const intent = snapshot.intent ?? (needsDownload ? "download" : "use");
   const consent = state.status === "consent";
-  return <section ref={root} className={`cd-dialog-fit cd-install-form${consent ? " cd-install-consent" : ""}`} role="dialog" aria-label={snapshot.title} style={{ padding: 20, boxSizing: "border-box" }}>
+  return <section ref={root} className={`cd-dialog-fit cd-install-form${consent ? " cd-install-consent" : ""}`} role="dialog" aria-label={snapshot.title} aria-describedby={consent ? heading : undefined} style={{ padding: 20, boxSizing: "border-box" }}>
     <div className="cd-dialog-fit-body">
-    <h2>{consent ? `Allow ${snapshot.pluginName} to ${intent === "update" ? "update and use" : intent === "download" ? "download and use" : "use"} ${snapshot.toolName}?`
+    <h2 id={consent ? heading : undefined}>{consent ? `Allow ${snapshot.pluginName} to ${intent === "update" ? "update and use" : intent === "download" ? "download and use" : "use"} ${snapshot.toolName}?`
       : intent === "update" ? `Update ${snapshot.toolName}` : snapshot.toolName}</h2>
     <p>Requested by {snapshot.pluginName} ({snapshot.pluginId})</p>
     {state.status === "notInstalled" ? <p>Download from {snapshot.publisher}: version {snapshot.version}, from {snapshot.downloadHost}, {formatBytes(snapshot.downloadBytes)}.</p> : null}

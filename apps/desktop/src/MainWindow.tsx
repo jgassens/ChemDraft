@@ -16688,6 +16688,9 @@ export function MainWindow({
       return;
     }
     pluginRuntime.runtime.attachments.get(overlayId)?.noteStop();
+    // Send may be waiting in tools.run on a question to the user, which closes now rather than when
+    // the plugin's Stop command or the fallback below ends the request.
+    pluginRuntime.runtime.host.stopExternalToolRequests(commandId);
     // The plugin's Stop command runs bound to the request it stops (this one), never to whichever
     // request is current when it settles: its signal expires with the fallback, and when the next
     // request for this overlay starts, so a late Stop can neither update that request's overlay nor

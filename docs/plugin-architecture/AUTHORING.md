@@ -942,6 +942,8 @@ long-running command can poll with `tools.poll` (up to one second of waiting) wh
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
 try to cancel by ending the submitting command. Refusals from `tools.run`, `tools.poll`, `tools.cancel` and
 `tools.clearConversation` arrive as Errors: read `message`, and `code` where the refusal has one.
+A `tools.run` or `tools.install` still waiting (on the user's permission, for one) is refused with code `cancelled`
+when its command ends or the user presses Stop, and so is one sent after that Stop. Treat it as stopped, not as a failure.
 
 ### Signing in (0.1.32)
 

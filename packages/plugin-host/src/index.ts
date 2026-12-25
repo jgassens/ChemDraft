@@ -3729,6 +3729,18 @@ export class PluginHost {
     return { id: plugin.manifest.id, name: plugin.manifest.name };
   }
 
+  /**
+   * The user pressed Stop on the request `commandId` is running: its open `tools.run` and `tools.install`
+   * requests abort at once, and one it sends after this is refused. The command itself goes on.
+   */
+  stopExternalToolRequests(commandId: string): void {
+    for (const [invocationToken, invocation] of this.#activeCommandInvocations) {
+      if (invocation.commandId !== commandId) continue;
+      invocation.externalToolsStopped = true;
+      for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) controller.abort(requestStopped());
+    }
+  }
+
   private async externalToolStatusForPlugin(
     pluginId: string,
     request: PluginExternalToolStatusRequest
@@ -3756,8 +3768,9 @@ export class PluginHost {
 
   /** Calls `call` with a signal that aborts when the command ends or is stopped, or at once if it already has. */
   private async whileCommandRuns<T>(invocationToken: symbol, call: (signal: AbortSignal) => T | Promise<T>): Promise<T> {
+    if (this.#activeCommandInvocations.get(invocationToken)?.externalToolsStopped) throw requestStopped();
     const abortController = new AbortController();
-    if (!this.#activeCommandInvocations.has(invocationToken)) abortController.abort();
+    if (!this.#activeCommandInvocations.has(invocationToken)) abortController.abort(requestStopped());
     const requests = this.openExternalToolRequests.get(invocationToken) ?? new Set<AbortController>();
     requests.add(abortController);
     this.openExternalToolRequests.set(invocationToken, requests);
@@ -4237,7 +4250,7 @@ export class PluginHost {
     }
     this.openRecognitionRequests.delete(invocationToken);
     for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) {
-      controller.abort();
+      controller.abort(requestStopped());
     }
     this.openExternalToolRequests.delete(invocationToken);
     if (pluginId && this.openTextPrompts.get(pluginId)?.invocationToken === invocationToken) {
@@ -4301,6 +4314,11 @@ export class PluginHost {
   }
 }
 
+/** The refusal of a `tools.run` or `tools.install` whose command ended or was stopped. */
+function requestStopped(): Error {
+  return Object.assign(new PluginHostError("The request was stopped."), { code: "cancelled" });
+}
+
 /** A `tools.run` refusal with the native runner's own code for bad arguments. */
 function invalidAttachments(message: string): Error {
   return Object.assign(new PluginHostError(message), { code: "invalidArgs" });
@@ -4318,6 +4336,8 @@ interface ActiveCommandInvocation {
   /** This command's latest write, refused because the user was typing an atom label (`noteWriteOutcome`). */
   labelEditRefusal?: LabelEditWriteRefusal;
   writeStop: AbortController;
+  /** The user stopped this command's request: no further `tools.run` or `tools.install` is taken. */
+  externalToolsStopped?: boolean;
   menuInvocation?: AppHandoffMenuInvocation;
   assistantHandoff?: AssistantAppHandoffInvocation;
   sharedAssistant?: SharedAssistantRequestBinding;

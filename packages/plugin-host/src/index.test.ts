@@ -241,6 +241,8 @@ describe("external tools", () => {
     // The command ends without waiting for its run.
     await host.invokeCommand("plugin.runs.send");
     expect(signals.map(signal => signal.aborted)).toEqual([true]);
+    // An embedder that rejects with the signal's reason refuses with the same code and sentence.
+    expect(signals[0]!.reason).toMatchObject({ code: "cancelled", message: "The request was stopped." });
 
     // Stop.
     wait = new Promise(() => undefined);
@@ -251,13 +253,81 @@ describe("external tools", () => {
     expect(signals[1]!.aborted).toBe(false);
     stop.abort(new Error("Stopped"));
     expect(signals[1]!.aborted).toBe(true);
+    expect(signals[1]!.reason).toMatchObject({ code: "cancelled" });
     await stopped;
 
     // A context kept after its command ended.
     calls.push(contexts[0]!.run(request));
     expect(signals[2]!.aborted).toBe(true);
+    expect(signals[2]!.reason).toMatchObject({ code: "cancelled" });
     finish();
     await Promise.allSettled(calls);
+  });
+
+  it("stops the open tool requests of the named command alone, and refuses its later ones", async () => {
+    const signals = new Map<string, AbortSignal>();
+    let finish!: () => void;
+    const waiting = new Promise<void>(resolve => { finish = resolve; });
+    const handle = { runId: "run", pid: 1, cwd: "/tmp", startedAt: timestamp };
+    const externalTools = {
+      run: vi.fn(async (_plugin: unknown, request: { conversationId: string }, signal?: AbortSignal) => {
+        signals.set(request.conversationId, signal!);
+        await waiting;
+        return handle;
+      }),
+      install: vi.fn(async (_plugin: unknown, _request: unknown, signal: AbortSignal) => {
+        signals.set("install", signal);
+        await waiting;
+        throw signal.reason;
+      }),
+      cancel: vi.fn(async () => undefined), cancelAllForPlugin: vi.fn()
+    };
+    const host = new PluginHost({ externalTools: externalTools as never });
+    const request = (conversationId: string) => ({ tool: "codex" as const, conversationId, prompt: "p", systemPrompt: "s" });
+    const refusal = { code: "cancelled", message: "The request was stopped." };
+    let sendTools!: NonNullable<PluginCommandContext["tools"]>;
+    let installRefused!: Promise<unknown>;
+    let end!: () => void;
+    const open = new Promise<void>(resolve => { end = resolve; });
+    host.registerPlugin({
+      id: "org.test.stop", name: "Stop", version: "0", apiVersion: "^0.1.8", entry: "x", permissions: ["assistant.run", "native.execute"],
+      contributes: { commands: [{ id: "plugin.stop.send", title: "Send" }, { id: "plugin.stop.other", title: "Other" }] }
+    }, { commandHandlers: {
+      "plugin.stop.send": async context => {
+        sendTools = context.tools!;
+        installRefused = expect(context.tools!.install({ tool: "codex" })).rejects.toMatchObject(refusal);
+        void context.tools!.run(request("conversation_send")).catch(() => undefined);
+        await open;
+      },
+      "plugin.stop.other": async context => {
+        void context.tools!.run(request("conversation_other")).catch(() => undefined);
+        await open;
+      }
+    } });
+    const commands = [host.invokeCommand("plugin.stop.send"), host.invokeCommand("plugin.stop.other")];
+    await vi.waitFor(() => expect(signals.size).toBe(3));
+
+    host.stopExternalToolRequests("plugin.stop.send");
+    expect(signals.get("conversation_send")!.aborted).toBe(true);
+    expect(signals.get("install")!.aborted).toBe(true);
+    expect(signals.get("conversation_other")!.aborted).toBe(false);
+
+    // The same invocation is still running: it can ask for nothing more.
+    await expect(sendTools.run(request("conversation_again"))).rejects.toMatchObject(refusal);
+    await expect(sendTools.install({ tool: "codex" })).rejects.toMatchObject(refusal);
+    expect(externalTools.run).toHaveBeenCalledTimes(2);
+    expect(externalTools.install).toHaveBeenCalledOnce();
+
+    finish();
+    await installRefused;
+    end();
+    await Promise.all(commands);
+
+    // The next request of the stopped command is taken.
+    await host.invokeCommand("plugin.stop.send");
+    expect(externalTools.run).toHaveBeenCalledTimes(3);
+    expect(externalTools.install).toHaveBeenCalledTimes(2);
+    await installRefused.catch(() => undefined);
   });
 
   it("answers a plugin declaring an API before 0.1.32 in the older sign-in shape, and a newer one with the browser id", async () => {
