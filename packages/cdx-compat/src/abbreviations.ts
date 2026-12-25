@@ -461,8 +461,8 @@ export function restoreCdxmlAbbreviations(
         ? { ...record, source: cdxElementFromOrderedTree([{ CDXML: [{ n: ordered.children, ":@": ordered.attributes }] }]).kids[0] }
         : record;
     });
-  const warn = (label: string, reason: string) => warnings.push({ code: "cdxml.superatom_not_collapsed",
-    message: `Abbreviation "${label}" is written as its live expanded atoms: ${reason} The label and source data remain in the native document.`,
+  const warn = (label: string, reason: string, remains = "label and source data remain") => warnings.push({ code: "cdxml.superatom_not_collapsed",
+    message: `Abbreviation "${label}" is written as its live expanded atoms: ${reason} The ${remains} in the native document.`,
     sourceObjectId: molecule.id });
 
   // The id this file gives what a source id named; none for a bond that is gone or was replaced.
@@ -655,7 +655,9 @@ export function restoreCdxmlAbbreviations(
     const crossingBonds = molecule.bonds.filter(bond => members.has(bond.fromAtomId) !== members.has(bond.toAtomId));
     const anchorId = anchors[0]?.atomId;
     if (!members.size || members.size !== group.atomIds?.length || [...members].some(id => !atomIds.has(id))) {
-      warn(group.label, "its expanded atom membership is missing or no longer valid."); continue;
+      // A group that lost atoms no longer has its source data (chem-core's deletedPartRecords.ts).
+      const lost = [...members].some(id => !atomIds.has(id));
+      warn(group.label, "its expanded atom membership is missing or no longer valid.", lost ? "label remains" : undefined); continue;
     }
     if (group.attachmentPoints.length > 1 || (crossingBonds.length > 0 && (anchors.length !== 1 ||
       crossingBonds.some(bond => (members.has(bond.fromAtomId) ? bond.fromAtomId : bond.toAtomId) !== anchorId)))) {

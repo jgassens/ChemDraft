@@ -302,7 +302,7 @@ describe("commitNativeAtomLabelTarget", () => {
   });
 
   it("inherits every per-atom label style without changing the source entries", () => {
-    const { document, m, target } = setup();
+    const { document, m, target } = setup(), other = m.atoms.find(({ id }) => id !== target.atomId)!.id;
     const values = {
       atomLabelFontFamilies: "Georgia", atomLabelFontSizes: 20, atomLabelFontWeights: 700,
       atomLabelFontStyles: "italic", atomLabelColors: "#123456", atomLabelBackgroundColors: "#abcdef",
@@ -311,13 +311,13 @@ describe("commitNativeAtomLabelTarget", () => {
       atomLabelHideImplicitHydrogensByAtomId: true
     };
     const style = { ...m.style, ...Object.fromEntries(Object.entries(values).map(([key, value]) =>
-      [key, { [target.atomId]: value, unrelated: value }])) };
+      [key, { [target.atomId]: value, [other]: value }])) };
     const styled = applyPatches(document, [{ op: "updateObject", objectId: m.id, changes: { style } }]);
     const result = commitNativeAtomLabelTarget(styled, target, "OMe", { literal: true });
     const after = molecule(result.document), added = after.atoms[6]!;
     for (const [key, value] of Object.entries(values)) {
-      expect(after.style[key]).toEqual({ [target.atomId]: value, unrelated: value, [added.id]: value });
-      expect(molecule(styled).style[key]).toEqual({ [target.atomId]: value, unrelated: value });
+      expect(after.style[key]).toEqual({ [target.atomId]: value, [other]: value, [added.id]: value });
+      expect(molecule(styled).style[key]).toEqual({ [target.atomId]: value, [other]: value });
     }
     expect(after.atoms[0]).toEqual(molecule(styled).atoms[0]);
   });

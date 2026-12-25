@@ -49,7 +49,8 @@ import {
   type TextObject,
   type TableObject,
   type UnknownCompatibilityObject,
-  statedHydrogenCountNotCountedText
+  statedHydrogenCountNotCountedText,
+  withoutDeletedPartRecords
 } from "@chemdraft/chem-core";
 import { graphicPagePlacement, importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planTableLayout,
   reactionArrowPagePlacement, textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
@@ -4861,6 +4862,10 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
         )
       ]
     };
+  }
+  // File records of deleted atoms are dropped: a record is noted before a bond that joins nothing is skipped.
+  for (const page of parsed.data.pages) {
+    page.objects = page.objects.map(object => object.type === "molecule" ? withoutDeletedPartRecords(object) : object);
   }
   return { document: withBracketChemistryWarnings(parsed.data), warnings };
 }

@@ -1,5 +1,5 @@
 import { bondDrawingToolCommandId } from "./bondToolCommands";
-import { mergeMoleculeLabelBackgroundStyle } from "@chemdraft/chem-core";
+import { mergeMoleculeLabelBackgroundStyle, withoutDeletedPartRecords } from "@chemdraft/chem-core";
 import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
@@ -19655,7 +19655,7 @@ function createNativeMoleculeFragmentClipboardPayload(
       keptAtomIds.has(bond.fromAtomId) && keptAtomIds.has(bond.toAtomId)
     );
     // The fragment keeps the molecule's id, so the shared rule keeps exactly the marks on its atoms.
-    const fragmentMolecule = moleculeWithPrunedRingStyles(refreshNativeSingleBondGraph(molecule, atoms, bonds));
+    const fragmentMolecule = withoutDeletedPartRecords(moleculeWithPrunedRingStyles(refreshNativeSingleBondGraph(molecule, atoms, bonds)));
     objects.push(fragmentMolecule,
       ...electronMarksCarriedWithMolecules(page, [fragmentMolecule]).map(({ copySource }) => copySource));
   }
@@ -27619,12 +27619,13 @@ function mergeMoleculeSourceIds(host: MoleculeObject, absorbed: MoleculeObject,
   atomIds: ReadonlyMap<string, string>, bondIds: ReadonlyMap<string, string>): MoleculeObject["compatibility"] {
   const unknown = { ...host.compatibility?.unknown };
   let changed = false;
-  for (const [key, ids] of [["cdxmlAtomIdsByAtomId", atomIds], ["cdxmlBondIdsByBondId", bondIds]] as const) {
+  for (const [key, ids] of [["cdxmlAtomIdsByAtomId", atomIds], ["cdxmlBondIdsByBondId", bondIds],
+    ["cdxmlAtomStereochemistryByAtomId", atomIds]] as const) {
     const oldIds = absorbed.compatibility?.unknown[key];
     if (!oldIds || typeof oldIds !== "object" || Array.isArray(oldIds)) continue;
     const mapped = [...ids].flatMap(([from, to]) => {
-      const sourceId = (oldIds as Record<string, unknown>)[from];
-      return typeof sourceId === "string" ? [[to, sourceId]] : [];
+      const record = (oldIds as Record<string, unknown>)[from];
+      return record === undefined ? [] : [[to, record]];
     });
     if (!mapped.length) continue;
     const existing = unknown[key];
