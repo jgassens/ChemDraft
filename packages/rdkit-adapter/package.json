@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@chemdraft/analysis-core": "workspace:*",
+    "@chemdraft/chem-core": "workspace:*",
     "@chemdraft/chemistry-adapter": "workspace:*",
     "@chemdraft/isospec-adapter": "workspace:*"
   },

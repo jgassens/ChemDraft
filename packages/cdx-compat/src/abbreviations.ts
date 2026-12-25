@@ -5,6 +5,7 @@ import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { abbreviationExpansionIssue } from "./abbreviationExpansion";
 import { cdxmlToCssPx, cssPxToCdxml, formatPoint } from "./coordinates";
+import { drawingOf, neighborsAtEnds, placeHiddenBody, planHiddenBodies, type ClosedGroup, type OpenedSurroundings } from "./hiddenGroupBody";
 import { cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlElementTextReading, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
 export { abbreviationExpansionIssue, cdxmlNodeIsIsotopicElement };
@@ -32,6 +33,9 @@ interface SourceAbbreviation {
   sourceNode?: { name: string; attributes: Record<string, string>; children: Record<string, unknown>[] };
   depth?: number;
   superatomIndex?: number;
+  /** For a closed group: the drawing around it as opened, and whether it was flipped an odd number of times since. */
+  outside?: OpenedSurroundings;
+  mirrored?: boolean;
   /** The atom as it was opened. Older snapshots have no `hydrogens` or `markCharge`: those edits then go unseen. */
   nativeState?: Omit<ReturnType<typeof cdxmlAtomNativeState>, "markCharge"> & { markCharge?: number; hydrogens?: number };
 }
@@ -442,7 +446,8 @@ export function restoreCdxmlAbbreviations(
   positionLabel: (source: CdxElement, atom: MoleculeAtom) => void,
   shiftPositions: (source: CdxElement, by: Point) => void,
   ownIds: ReadonlyMap<string, string>,
-  pageIds: ReadonlyMap<string, string>
+  pageIds: ReadonlyMap<string, string>,
+  bondLength: number
 ): Set<string> {
   const restoredAtoms = new Set<string>();
   const stored = molecule.compatibility?.unknown.cdxmlAbbreviations;
@@ -466,6 +471,7 @@ export function restoreCdxmlAbbreviations(
   const keys = new Map([...bondIds].map(([key, id]) => [id, key]));
   const openedBonds = (molecule.compatibility?.unknown.cdxmlAbbreviationBonds ??
     Object.fromEntries([...ownIds].flatMap(([id, now]) => keys.has(now) ? [[id, keys.get(now)]] : []))) as Record<string, string>;
+  const openedKeys = new Set(Object.values(openedBonds));
   const written = new Map<string, string | undefined>(ownIds);
   for (const [id, key] of Object.entries(openedBonds)) written.set(id, bondIds.get(key));
   for (const { source, atomIds: [atomId], expanded } of sources) written.set(source.attrs.id, expanded ? undefined : atomIds.get(atomId));
@@ -507,6 +513,24 @@ export function restoreCdxmlAbbreviations(
       `${kept ? "does not name a new bond whose end cannot be told" : "is not written, because the bonds it named cannot all be told"}.` });
   const hydrogensOf = sources.length ? cdxmlAtomHydrogens(molecule) : () => undefined;
 
+  const closed = sources.filter(({ expanded, atomIds: [id], source }) =>
+    !expanded && atomsById.has(id) && source.kids.some(child => child.name === "fragment"));
+  const drawing = drawingOf(molecule.atoms, chemicalBonds(molecule.bonds), new Set(closed.map(({ atomIds: [id] }) => id)));
+  const closedGroups = new Map(closed.map((record): [SourceAbbreviation, ClosedGroup & { order?: (string | undefined)[]; unplaced: boolean }] => {
+    const atom = atomsById.get(record.atomIds[0])!;
+    const neighbors = drawing.neighbors(atom);
+    const names = record.source.attrs.BondOrdering?.trim();
+    // One place for each end of the group, 0 where its bond is gone. One new bond can only meet the one free end; nothing else is guessed.
+    const order = names ? names.split(/\s+/).map(id => id === "0" ? id : openedBonds[id] ? bondIds.get(openedBonds[id]) ?? "0" : undefined) : undefined;
+    const drawnSince = order ? neighbors.map(({ bond }) => cdxmlBondKey(bond)).filter(key => !openedKeys.has(key)) : [];
+    const redrawn = drawnSince.length > 0;
+    if (drawnSince.length === 1 && order!.filter(id => id === "0").length === 1) order![order!.indexOf("0")] = bondIds.get(drawnSince.pop()!);
+    const ends = neighborsAtEnds(record.source, neighbors, order, bond => bondIds.get(cdxmlBondKey(bond)));
+    const opened = Array.isArray(record.outside?.atoms) && Array.isArray(record.outside.places) ? record.outside : undefined;
+    return [record, { atom, source: record.source, opened, mirrored: record.mirrored === true, redrawn, ends, order, unplaced: drawnSince.length > 0 }];
+  }));
+  const hiddenPlans = planHiddenBodies([...closedGroups.values()], drawing);
+
   for (const record of sources.filter(source => !source.expanded)) {
     const id = atomIds.get(record.atomIds[0]);
     const index = fragment.kids.findIndex(child => child.name === "n" && child.attrs.id === id);
@@ -521,6 +545,9 @@ export function restoreCdxmlAbbreviations(
     const meeting = () => chemicalBonds(molecule.bonds).filter(bond => [bond.fromAtomId, bond.toAtomId].includes(nativeAtom.id));
     // Text stays upright on the page, so all a node holds moves exactly as its own atom did, however the group moved.
     shiftPositions(copy, moves.get(nativeAtom.id)!);
+    // What the group hides is then placed by how the drawing around it changed.
+    const closedGroup = closedGroups.get(record);
+    const handUnsure = !!closedGroup && placeHiddenBody(copy, closedGroup, hiddenPlans.get(closedGroup)!, drawing, bondLength, shiftPositions);
     mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings);
     positionLabel(copy, nativeAtom);
     if (edit && !nativeAtom.labelLiteral && abbreviationLabel(copy) !== undefined) {
@@ -541,15 +568,10 @@ export function restoreCdxmlAbbreviations(
       if (count !== undefined && meeting().some(bond => bond.order === "aromatic")) copy.attrs.NumHydrogens = String(count);
     }
     const nested = copy.kids.filter(child => child.name === "fragment");
-    const order = record.source.attrs.BondOrdering?.trim().split(/\s+/);
-    if (nested.length && order?.[0]) {
-      // One place for each end of the group, 0 where its bond is gone. One new bond can only meet the one free end; nothing else is guessed.
-      const drawnSince = meeting().map(cdxmlBondKey).filter(key => !Object.values(openedBonds).includes(key));
-      const places = order.map(id => id === "0" ? id : openedBonds[id] ? bondIds.get(openedBonds[id]) ?? "0" : undefined);
-      if (drawnSince.length === 1 && places.filter(id => id === "0").length === 1) places[places.indexOf("0")] = bondIds.get(drawnSince.pop()!);
-      const kept = !places.includes(undefined);
-      if (kept) copy.attrs.BondOrdering = places.join(" "); else delete copy.attrs.BondOrdering;
-      if (!kept || drawnSince.length) warnOrder(record.source.attrs.id, nativeAtom.id, kept);
+    if (nested.length && closedGroup?.order) {
+      const kept = !closedGroup.order.includes(undefined);
+      if (kept) copy.attrs.BondOrdering = closedGroup.order.join(" "); else delete copy.attrs.BondOrdering;
+      if (!kept || closedGroup.unplaced) warnOrder(record.source.attrs.id, nativeAtom.id, kept);
     }
     // A new label may be the old group spelled another way, or the only atom the body draws. Otherwise the body is not this atom's any more.
     const drawn = nested.flatMap(body => body.kids.filter(child => child.name === "n" && !isCdxmlConnectionPoint(child.attrs)));
@@ -598,6 +620,10 @@ export function restoreCdxmlAbbreviations(
       }
       warnNestedFragmentNotWritten(record, nativeAtom, warnings);
     }
+    if (handUnsure && copy.kids.some(child => child.name === "fragment")) warnings.push({ code: "cdxml.hidden_group_hand_not_written",
+      sourceObjectId: record.source.attrs.id, atomIds: [nativeAtom.id],
+      message: `Label "${nativeAtom.element}": the R/S or E/Z inside this label or beside it was left out of the file, or may read ` +
+        "differently in another program. Check it there. The drawing in ChemDraft is unchanged." });
     fragment.kids[index] = copy;
     restoredAtoms.add(nativeAtom.id);
   }

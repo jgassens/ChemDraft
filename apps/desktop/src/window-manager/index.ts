@@ -83,6 +83,9 @@ export const PALETTE_COMMAND_EVENT = "chemdraft://palette-command";
 export const PALETTE_COMMAND_PREVIEW_EVENT = "chemdraft://palette-command-preview";
 export const PALETTE_COMMAND_COMMIT_EVENT = "chemdraft://palette-command-commit";
 export const PALETTE_COMMAND_CANCEL_EVENT = "chemdraft://palette-command-cancel";
+export const PALETTE_SETTLE_REQUEST_EVENT = "chemdraft://palette-settle-request";
+export const PALETTE_SETTLED_EVENT = "chemdraft://palette-settled";
+export const PALETTE_SETTLE_TIMEOUT_MS = 250;
 /**
  * The Molecular Inspector's two actions, travelling from a detached palette back to the main window.
  *
@@ -1090,6 +1093,43 @@ export async function sendPaletteCommandCommit(
 
 export async function sendPaletteCommandCancel(commandId: string, options?: PaletteCommandEventOptions): Promise<void> {
   return emitToolsetCommandEvent(PALETTE_COMMAND_CANCEL_EVENT, commandId, options?.documentKey);
+}
+
+/** Ask the toolbar with the keyboard to commit its number. The deadline includes attaching the listener. */
+export function requestPaletteSettle(): Promise<void> {
+  const id = crypto.randomUUID();
+  return new Promise(resolve => {
+    let done = false;
+    let stop: Unlisten | undefined;
+    const finish = () => {
+      done = true;
+      clearTimeout(timer);
+      stop?.();
+      resolve();
+    };
+    const timer = setTimeout(finish, PALETTE_SETTLE_TIMEOUT_MS);
+    void listenTauriEvent<string>(PALETTE_SETTLED_EVENT, ({ payload }) => {
+      if (payload === id) finish();
+    }).then(async unlisten => {
+      if (done) return unlisten();
+      stop = unlisten;
+      const { emit } = await import("@tauri-apps/api/event");
+      if (!done) await emit(PALETTE_SETTLE_REQUEST_EVENT, id);
+    }).catch(finish);
+  });
+}
+
+export function listenForPaletteSettleRequests(handler: (id: string) => void): Promise<Unlisten> {
+  return listenTauriEvent<string>(PALETTE_SETTLE_REQUEST_EVENT, ({ payload }) => handler(payload));
+}
+
+export async function answerPaletteSettle(id: string): Promise<void> {
+  // Wait behind the same command queue and event sends as routeToolsetCommand. A targeted number
+  // uses the event bus. Its emit resolves only after the document's commit is queued, so the
+  // answer lands behind it. A stuck send times out in the document without blocking later commands.
+  await Promise.all([paletteCommandQueue, ...pendingPaletteEvents]);
+  const { emit } = await import("@tauri-apps/api/event");
+  await emit(PALETTE_SETTLED_EVENT, id);
 }
 
 // Only shortcut-settle commits share this queue with app commands. Ordinary commits stay
