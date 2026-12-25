@@ -479,6 +479,39 @@ describe("a nucleus switch through the runtime", () => {
     expect(shownNucleusOf(h.runtime)).toBe("13C");
   });
 
+  it.each([
+    ["only looks different (a bold bond)", true, (document: ChemDraftDocument) =>
+      applyNativeBondDisplayStyleTarget(document, { objectId: "m1", kind: "bond", bondId: "b1" } as NativeBondOrderTarget, "bold")],
+    ["was really edited", false, (document: ChemDraftDocument) => applyPatch(document, {
+      op: "updateObject", objectId: "m1",
+      changes: { atoms: molecule("m1", "OH").atoms! }
+    })]
+  ])("Run again after a molecule that %s during the first prediction", async (_name, same, edit) => {
+    const gate = deferred();
+    const read = deferred();
+    const h = setup(documentOf(["m1"], molecule("m1"), molecule("m2")), {
+      "1H": predictor("1H", async (context, [selected]) => {
+        read.resolve();
+        await gate.promise;
+        await context.panels!.showReport(PANEL, figure("1H", selected!));
+        return { ok: true };
+      })
+    });
+    const first = h.runtime.invokeCommand(NUCLEUS_COMMANDS["1H"]);
+    await read.promise;
+    const edited = edit(h.state.document);
+    expect(edited).not.toBe(h.state.document);
+    h.state.document = applyPatch(edited, { op: "setSelection", objectIds: ["m2"] });
+    gate.resolve();
+    await first;
+    const before = shownReport(h.runtime)!;
+    // True: the window's molecule is predicted. False: the caller runs the command on the selection.
+    expect(h.runtime.nucleusSwitch.runAgain(NMR_PREDICTOR_PLUGIN_ID, PANEL)).toBe(same);
+    await flush();
+    if (same) expect(shownReport(h.runtime)!.source!.objectId).toBe("m1");
+    else expect(shownReport(h.runtime)).toBe(before);
+  });
+
   it("leaves the old spectrum when its molecule is gone or the predictor answers with another figure", async () => {
     const h = setup(documentOf(["m1"], molecule("m1", "CF3"), molecule("m2")), {
       ...predictors(),

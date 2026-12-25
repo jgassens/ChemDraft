@@ -56,7 +56,7 @@ interface LocatedMolecule {
  * The molecule object a shown report was predicted from. Document molecules are immutable, so the
  * reference keeps it as it was.
  */
-interface PredictedFrom {
+export interface PredictedFrom {
   readonly documentId: string;
   readonly sourceFingerprint: string;
   readonly molecule: MoleculeObject;
@@ -149,11 +149,16 @@ export interface SpectrumOrigin {
   readonly pageId?: string;
 }
 
+/** One molecule a command read: where it was, and the object it was then. */
+export interface MoleculeRead extends SpectrumOrigin {
+  readonly predictedFrom?: PredictedFrom;
+}
+
 /** Where a panel report came from: a scoped switch, or any other command, with the document it was started in and the molecules it read. */
 export interface ReportOrigin extends SpectrumOrigin {
   readonly scope?: ScopedInvocation;
   /** By {@link reportSourceKey}. */
-  readonly reads?: ReadonlyMap<string, SpectrumOrigin>;
+  readonly reads?: ReadonlyMap<string, MoleculeRead>;
 }
 
 /** Names the molecule a report says it is about, and the one a selection read gave out. */
@@ -541,11 +546,12 @@ export class NucleusSwitchController {
    * A report a command that was not a switch shows for a panel (the Analyze menu, Run again): it
    * behaves as it always did, and it ends a switch and clears a failure line.
    */
-  noteForeignReport(pluginId: string, panelId: string, origin: SpectrumOrigin, report?: PluginPanelReport): void {
+  noteForeignReport(pluginId: string, panelId: string, origin: MoleculeRead, report?: PluginPanelReport): void {
     const key = panelKey(pluginId, panelId);
     const state = this.states.get(key);
     if (pluginId === NMR_PREDICTOR_PLUGIN_ID) {
-      this.states.set(key, { origin, predictedFrom: this.predictedFrom(origin, report) });
+      // The molecule may have been restyled since the plugin read it, so the object of that read comes first.
+      this.states.set(key, { origin, predictedFrom: origin.predictedFrom ?? this.predictedFrom(origin, report) });
     }
     if (state?.running || state?.error) this.notify();
   }

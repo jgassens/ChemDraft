@@ -26332,7 +26332,8 @@ export function MainWindow({
           onCloseDiagnostics={() => setPluginDiagnosticsOpen(false)}
           onRunAgain={(commandId, reportRevision) => {
             const panel = pluginRuntime.runtime.panels.getOpenPanel();
-            if (panel) runPanelAgain(panel, commandId, reportRevision, inPageReportRevision(panel.report));
+            // Another plugin's report may have replaced the clicked panel: its command is not for that one.
+            if (panel?.commandId === commandId) runPanelAgain(panel, commandId, reportRevision, inPageReportRevision(panel.report));
           }}
         />
       ) : null}

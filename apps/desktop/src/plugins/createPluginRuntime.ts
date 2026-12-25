@@ -87,7 +87,7 @@ import { chemistry3dReplyLogRequestedFromWindow } from "../chemistry3d/client";
 import { handoffGraphForPlugin, suggestConnectionPointsForPlugin } from "./handoffGraph";
 import { configureChemistry3dReplyLogger } from "./PluginWorkerBridge";
 import { createPluginSetupStore, createTauriSetupAppChooser, pluginSetupCommandId } from "./pluginSetup";
-import { NucleusSwitchController, reportSourceKey, type ReportOrigin, type ScopedInvocation, type SpectrumOrigin } from "./nucleusSwitch";
+import { NMR_PREDICTOR_PLUGIN_ID, NucleusSwitchController, reportSourceKey, type MoleculeRead, type ReportOrigin, type ScopedInvocation } from "./nucleusSwitch";
 
 /** Serves an isotope envelope to a plugin holding `chemistry.compute`. */
 export type DesktopIsotopeEnvelopeProvider = (
@@ -684,8 +684,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
           return naming.name(manifest, molecule, invocation.stop.signal);
         };
       }
-      // Where each molecule this command read was read from: its tab, document and page.
-      const reads = new Map<string, SpectrumOrigin>();
+      // Where each molecule this command read was read from (its tab, document and page), and the object read.
+      const reads = new Map<string, MoleculeRead>();
       if (context.selection) {
         const getSelection = context.selection.getSelection;
         context.selection.getSelection = async () => {
@@ -695,7 +695,15 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
             const activeTabId = options.getActiveDocumentTab?.().id;
             const from = bound ? { tabId: bound.tabId, key: bound.key } : commandDocument();
             for (const entry of snapshot.molecules) {
-              reads.set(reportSourceKey(entry), { tabId: from.tabId, documentKey: from.key, pageId: entry.pageId });
+              // Taken now: the molecule may be restyled before the report arrives. Only the NMR window uses it.
+              let predictedFrom: MoleculeRead["predictedFrom"];
+              if (pluginId === NMR_PREDICTOR_PLUGIN_ID) {
+                const read = bound ? bound.read() : from.tabId !== undefined && from.tabId !== activeTabId
+                  ? options.getDocumentForTab?.(from.tabId) : options.getActiveDocument();
+                const molecule = read && selectedMoleculeSource(read, entry);
+                if (molecule) predictedFrom = { documentId: read.id, sourceFingerprint: entry.sourceFingerprint, molecule };
+              }
+              reads.set(reportSourceKey(entry), { tabId: from.tabId, documentKey: from.key, pageId: entry.pageId, predictedFrom });
             }
             // A run that a later choice or command has replaced reads an older drawing: it must not take
             // the place of the newer run's.

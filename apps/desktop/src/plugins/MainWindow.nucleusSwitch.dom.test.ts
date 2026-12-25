@@ -545,6 +545,19 @@ describe("MainWindow Run again (in-page panel)", () => {
     expect(reads).toEqual([]);
   });
 
+  it("runs nothing when another plugin's report replaced the clicked panel just before the click", async () => {
+    const { reads, shown } = await showSpectrumOf("m1", ["m2"]);
+    const other = registerOther();
+    const [entry] = buildPluginSelectionSnapshot({ ...shown, selection: { ...shown.selection, objectIds: ["m1"] } }).molecules;
+    await act(async () => {
+      captured.runtime!.panels.showReport(OTHER_ID, OTHER_PANEL, otherReport(entry!));
+      runAgainButton()!.click();
+    });
+    await flush();
+    expect(reads).toEqual([]);
+    expect(other.reads).toEqual([]);
+  });
+
   it("keeps another plugin's Run again the plain command on the selection, with no line in its window", async () => {
     const shown = documentWith(["m2"]);
     await renderWith(shown);
