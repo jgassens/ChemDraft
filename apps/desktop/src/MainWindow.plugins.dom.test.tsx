@@ -1406,6 +1406,16 @@ async function undoAtFocus(platform: "macos" | "windows"): Promise<void> {
   });
 }
 
+async function redoAtFocus(platform: "macos" | "windows"): Promise<void> {
+  await act(async () => {
+    const options = platform === "macos"
+      ? { key: "z", code: "KeyZ", bubbles: true, cancelable: true, metaKey: true, shiftKey: true }
+      : { key: "y", code: "KeyY", bubbles: true, cancelable: true, ctrlKey: true };
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", options));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keyup", options));
+  });
+}
+
 describe("MainWindow canvas overlays", () => {
   beforeEach(async () => {
     vi.spyOn(window, "addEventListener");
@@ -2152,7 +2162,16 @@ describe("MainWindow canvas overlays", () => {
       { method: "shortcut", draft: "Next draft" }, { method: "menu", draft: "Next draft" }
     ])("routes $method Undo to the document after a page press (draft: '$draft')", async ({ method, draft }) => {
       const port = getAssistantHistoryPort();
+      // An earlier history step, so one Undo too many would show.
+      const initial = port.read("initial")!;
+      await act(async () => {
+        port.push("initial", initial, applyPatch(initial, { op: "addObject", pageId: initial.pages[0]!.id,
+          object: { id: "earlier_caption", type: "text", x: 50, y: 100, width: 100, height: 20,
+            rotation: 0, style: {}, text: "Earlier", spans: [] } }), "Earlier",
+          guardWithWriteBase(port.writeBase!("initial")));
+      });
       const before = port.read("initial")!;
+      expect(before.pages[0]!.objects.some(object => object.id === "earlier_caption")).toBe(true);
       submit.mockImplementationOnce(async () => {
         // The assistant's write: based on the document as its call starts (it read nothing), as the tool route takes it.
         port.push("initial", before, applyPatch(before, { op: "addObject", pageId: before.pages[0]!.id,
@@ -2167,10 +2186,24 @@ describe("MainWindow canvas overlays", () => {
       const textarea = container.querySelector<HTMLTextAreaElement>(".plugin-canvas-overlay textarea")!;
       expect(document.activeElement).toBe(textarea);
       expect(textarea.value).toBe("");
-      // An empty composer still owns text undo until the user deliberately leaves it.
+      // The box Send emptied has no text history of its own: Undo and Redo there act on the page, one
+      // step per press, and the cursor stays in the box.
       await undoAtFocus(platform);
-      expect(port.read("initial")).toBe(after);
+      expect(port.read("initial")!.pages).toEqual(before.pages);
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.value).toBe("");
+      await redoAtFocus(platform);
+      expect(port.read("initial")!.pages).toEqual(after.pages);
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.value).toBe("");
       await typeAtFocus(draft);
+      if (draft) {
+        // Typed text has its own undo: the page is left alone.
+        const typed = port.read("initial")!;
+        await undoAtFocus(platform);
+        expect(port.read("initial")).toBe(typed);
+        expect(document.activeElement).toBe(textarea);
+      }
       const widget = container.querySelector<HTMLElement>(".plugin-canvas-overlay")!;
       const canvas = container.querySelector<HTMLElement>(".canvas-region")!;
       await canvasPointer(container.querySelector(".page")!, "pointerdown");
