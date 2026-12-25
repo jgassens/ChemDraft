@@ -258,6 +258,7 @@ export function adductContracts(engineVersion: string): MethodContract[] {
       "an RDKit release that adopts revised isotope masses",
       "any change to the charge, components, or proton count recorded in implementation.parameters"
     ],
-    tautomerSensitive: false
+    tautomerSensitive: false,
+    dependsOnConnections: false
   }));
 }

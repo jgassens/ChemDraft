@@ -35,6 +35,8 @@ export {
   resetStackOverflowMemoForTesting
 } from "./engineCallSkips";
 export * from "./composition";
+// Whether a structure read without a dative bond is a radical as written, which the composition's own count does not say.
+export { DATIVE_BOND_LEFT_OUT_CODE, isRadicalWithLeftOutBond } from "./dativeBonds";
 // The isotope envelope (docs/plans/PLANS.md §9 Release 2). Lives here rather than in `isospec-adapter` because it
 // needs RDKit's composition and IsoSpec's distribution, so neither engine owns the method.
 export * from "./envelope";

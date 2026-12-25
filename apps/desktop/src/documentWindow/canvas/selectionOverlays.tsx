@@ -158,6 +158,7 @@ export function GroupSelectionOverlay({
   bounds,
   canProjectedPlaneTilt,
   rotationHandlesVisible,
+  handlesHidden,
   onProjectedPlaneTiltStart,
   onRotateStart,
   onResizeStart
@@ -165,6 +166,7 @@ export function GroupSelectionOverlay({
   bounds: SelectionBounds;
   canProjectedPlaneTilt: boolean;
   rotationHandlesVisible: boolean;
+  handlesHidden: boolean;
   onProjectedPlaneTiltStart(event: PointerEvent<HTMLButtonElement>): void;
   onRotateStart(event: PointerEvent<HTMLButtonElement>): void;
   onResizeStart(corner: ObjectResizeCorner): (event: PointerEvent<HTMLButtonElement>) => void;
@@ -181,7 +183,7 @@ export function GroupSelectionOverlay({
         height: `calc(${bounds.height}px * var(--page-scale))`
       }}
     >
-      <ObjectResizeHandles
+      {!handlesHidden && <><ObjectResizeHandles
         targetLabel="selected group"
         onResizeDoubleClick={() => (event) => {
           event.preventDefault();
@@ -218,7 +220,7 @@ export function GroupSelectionOverlay({
         >
           <ProjectedPlaneTiltIcon />
         </button>
-      ) : null}
+      ) : null}</>}
     </div>
   );
 }

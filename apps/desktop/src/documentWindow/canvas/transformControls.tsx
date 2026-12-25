@@ -1,7 +1,8 @@
 import { isEditableTarget } from "../../editableTarget";
+import { useTransformEntryBox } from "./transformEntryBox";
 import {
   type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent,
-  useLayoutEffect, useRef
+  type RefObject, useLayoutEffect, useRef
 } from "react";
 import type {
   ObjectResizeCorner, ObjectResizeInputState, ObjectResizeReadoutState, ObjectRotateReadoutState, ProjectedPlaneTiltReadoutState,
@@ -165,6 +166,54 @@ export function ObjectResizeHandles({
   );
 }
 
+/** No opening has claimed its first field yet. */
+const NOT_OPENED = Symbol("not opened");
+
+/**
+ * After useTransformEntryBox places the box, each opening takes focus from any field and selects
+ * the first number. Focusing during mount could scroll the entire page to the box's old position.
+ * A closing menu or a handle press can take focus back. Later claims leave other text fields alone.
+ *
+ * The text is selected once per opening. After that the caret is the person's: typing, the linked
+ * second value, the Home button, a preview or a scroll never select or move it, and the second run
+ * of the effect under React StrictMode does not select again. A reclaim after the text was edited
+ * puts focus back without selecting. "Edited" is that the first field got an input event since the
+ * opening, not that its value differs: typing the opening value over itself (a 4 over a selected 4)
+ * or pasting it is an edit too, and selecting again would let the next key replace it.
+ */
+function useEntryFieldClaim(formRef: RefObject<HTMLFormElement | null>, entryKey: unknown): void {
+  const opened = useRef<unknown>(NOT_OPENED);
+  const edited = useRef(false);
+  useLayoutEffect(() => {
+    const form = formRef.current;
+    const firstField = () => form?.querySelector<HTMLInputElement>("input") ?? null;
+    const claim = (opening: boolean) => {
+      const field = firstField();
+      if (!form || !field) return;
+      const active = form.ownerDocument.activeElement;
+      if (!opening && active && (form.contains(active) ||
+          (active !== form.ownerDocument.body && isEditableTarget(active)))) return;
+      field.focus({ preventScroll: true });
+      if (opening || !edited.current) field.select();
+    };
+    const noteInput = (event: Event) => {
+      if (event.target === firstField()) edited.current = true;
+    };
+    // StrictMode runs this effect twice for one mount; the opening claim belongs to the first run.
+    if (opened.current !== entryKey) {
+      edited.current = false;
+      claim(true);
+    }
+    opened.current = entryKey;
+    form?.addEventListener("input", noteInput);
+    const timers = [0, 16, 80, 250].map(delay => window.setTimeout(() => claim(false), delay));
+    return () => {
+      form?.removeEventListener("input", noteInput);
+      timers.forEach(timer => window.clearTimeout(timer));
+    };
+  }, [formRef, entryKey]);
+}
+
 export function RotationInputPopover({
   input,
   onKeep,
@@ -179,28 +228,10 @@ export function RotationInputPopover({
   onChange(input: RotationInputState): void;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
-  // Each opening (a new start document) takes focus into its first field with the angle selected,
-  // so typing replaces it. A native context menu closing, or the rotate handle's own press, can
-  // move focus back to the canvas or the handle just after the entry mounts; reclaim it then, but
-  // never from another text field the user moved to.
-  useLayoutEffect(() => {
-    const claim = (opening: boolean) => {
-      const form = formRef.current;
-      const field = form?.querySelector<HTMLInputElement>("input");
-      if (!form || !field) return;
-      const active = form.ownerDocument.activeElement;
-      if (active && form.contains(active)) {
-        if (opening && active === field) field.select();
-        return;
-      }
-      if (active && active !== form.ownerDocument.body && isEditableTarget(active)) return;
-      field.focus({ preventScroll: true });
-      field.select();
-    };
-    claim(true);
-    const timers = [0, 16, 80, 250].map(delay => window.setTimeout(() => claim(false), delay));
-    return () => timers.forEach(timer => window.clearTimeout(timer));
-  }, [input.startDocument]);
+  // The box is drawn in the page: kept inside the visible drawing area, and a floating window over
+  // it hides until the entry ends. Neither touches the typing below.
+  useTransformEntryBox(formRef, input.startDocument, "above");
+  useEntryFieldClaim(formRef, input.startDocument);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -239,7 +270,6 @@ export function RotationInputPopover({
           <span>Z</span>
           <input
             aria-label="Z rotation degrees"
-            autoFocus
             inputMode="decimal"
             type="text"
             value={input.draftZDegrees}
@@ -252,7 +282,6 @@ export function RotationInputPopover({
             <span>X</span>
             <input
               aria-label="X rotation degrees"
-              autoFocus
               inputMode="decimal"
               type="text"
               value={input.draftXDegrees}
@@ -318,6 +347,10 @@ export function ObjectResizeInputPopover({
   onCancel(input: ObjectResizeInputState): void;
   onChange(input: ObjectResizeInputState): void;
 }) {
+  const formRef = useRef<HTMLFormElement>(null);
+  // As for the rotation box: placed inside the visible drawing area, and floating windows over it hide.
+  useTransformEntryBox(formRef, input.startDocument, "below");
+  useEntryFieldClaim(formRef, input.startDocument);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -341,6 +374,7 @@ export function ObjectResizeInputPopover({
 
   return (
     <form
+      ref={formRef}
       aria-label={`${input.targetLabel} stretch entry`}
       className="object-scale-input-popover"
       data-scale-input-popover="true"
@@ -354,7 +388,6 @@ export function ObjectResizeInputPopover({
         <span>X</span>
         <input
           aria-label="X stretch percent"
-          autoFocus
           inputMode="decimal"
           type="text"
           value={input.draftXPercent}
