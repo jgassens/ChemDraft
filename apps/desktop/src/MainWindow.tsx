@@ -27099,7 +27099,7 @@ export function MainWindow({
         ) : null}
         {customPageSizeDialog && !isDesktopRuntime() ? (
           <div className="cd-page-size-web-fallback" style={exportDialogBackdropStyle}>
-          <div style={exportDialogCenteredContentStyle}>
+          <div style={{ ...exportDialogCenteredContentStyle, width: 420, maxWidth: "100%", minWidth: 0 }}>
           <PageSizeForm
             title={documentTabs.find(tab => tab.id === activeDocumentTabId)?.title ?? "Untitled"}
             state={customPageSizeDialog}

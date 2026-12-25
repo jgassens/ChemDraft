@@ -154,7 +154,7 @@ export const exportDialogBackdropStyle: CSSProperties = {
   inset: 0,
   justifyContent: "center",
   overflow: "auto",
-  padding: 24,
+  padding: "16px 24px",
   position: "absolute",
   zIndex: 1200
 };
