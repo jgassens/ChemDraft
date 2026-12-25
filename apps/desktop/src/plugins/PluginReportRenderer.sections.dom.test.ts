@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
+import { measureTextRun } from "@chemdraft/layout-engine";
 
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
 import { PluginReportRenderer, bulletCount, findOmittedStructureNote } from "./PluginReportRenderer";
+import { compactShifts } from "./nmrShiftRows";
 
 const figureMounts = vi.hoisted(() => ({ count: 0 }));
 
@@ -273,5 +278,70 @@ describe("the count of bullet lines", () => {
     expect(bulletCount("  • indented\n\n• b")).toBe(2);
     expect(bulletCount("Just words. • not at the start of a line")).toBeUndefined();
     expect(bulletCount("")).toBeUndefined();
+  });
+});
+
+describe("the compact shifts table", () => {
+  it("keeps six pixels between columns at 267 px with a Nucleus column", async () => {
+    const columns = ["Nucleus", "δ (ppm)", "Method", "Equiv.", "Mult. (est.)", "J est. (Hz)", "± σ (ppm)", "Confidence", "Atoms", "Environment"];
+    const rows = [
+      ["¹H", "-220.50", "Rule", "100", "dd", "—", "—", "medium", "0, 1", "long atom names wrap"],
+      ["¹³C", "128.00", "GNN", "1", "s", "—", "—", "high", "2", ""]
+    ];
+    await show({ title: "NMR Prediction", sections: [figure("1H"), figure("13C"), { kind: "table", title: "Predicted shifts", columns, rows }] } as PluginPanelReport, nmr);
+    const widths = [...container!.querySelectorAll<HTMLTableColElement>(".nmr-shifts-table col")].map((col) => col.style.width);
+    expect(widths).toEqual(["46px", "65px", "", "36px", "28px", "49px"]);
+    const fixed = widths.reduce((sum, width) => sum + (parseFloat(width) || 0), 0);
+    const text = (value: string, fontWeight = 400) => measureTextRun(value, { fontSizePx: 11, fontWeight });
+    expect(text("Nucleus") + 6).toBeLessThanOrEqual(46);
+    expect(text("-220.50", 600) + text(" est.") + 6).toBeLessThanOrEqual(65);
+    expect(text("100 H") + 6).toBeLessThanOrEqual(36);
+    expect(text("Split") + 6).toBeLessThanOrEqual(28);
+    expect(text("medium", 600) + 6).toBeLessThanOrEqual(49);
+    expect(fixed + text("Atoms") + 6).toBeLessThanOrEqual(267);
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
+    const tableRule = css.slice(css.indexOf(".nmr-shifts-table {")).split("}")[0]!;
+    const cellRule = css.slice(css.indexOf(".nmr-shifts-table th,\n.nmr-shifts-table td {")).split("}")[0]!;
+    expect(tableRule).toContain("width: 100%");
+    expect(tableRule).toContain("table-layout: fixed");
+    expect(tableRule).toContain("font-size: 11px");
+    expect(cellRule).toContain("var(--cd-space-4) var(--cd-space-3) var(--cd-space-4) 0");
+  });
+
+  const names = () => ({ elementOf: () => undefined, hydrogensOf: () => undefined });
+  const columns = ["Nucleus", "δ (ppm)", "Method", "Equiv.", "Mult. (est.)", "J est. (Hz)", "± σ (ppm)", "Confidence", "Atoms", "Environment"];
+  const row = (shift: string, confidence: string) => ["¹H", shift, "Rule", "1", "s", "—", "—", confidence, "0", ""];
+
+  it("marks a row as an estimate when its shift starts with the estimate sign", () => {
+    const compact = compactShifts(columns, [row("≈7.20", "high")], names, "1H");
+    expect(compact!.rows[0]).toMatchObject({ shift: "7.20", estimated: true });
+  });
+
+  it.each(["est. · low", "estimated · low", " est. · low", "  estimated · low"])("marks a row as an estimate when its confidence starts with %j", (confidence) => {
+    const compact = compactShifts(columns, [row("7.20", confidence)], names, "1H");
+    expect(compact!.rows[0]).toMatchObject({ shift: "7.20", estimated: true });
+  });
+
+  it("reads the tier of a confidence with a leading space as it does without one", () => {
+    expect(compactShifts(columns, [row("7.20", " est. · low")], names, "1H")!.rows[0]).toMatchObject({ tier: "rough", confidence: "rough" });
+  });
+
+  it("lets a shift break between its number and est., a confidence between words or inside a long one, and keeps headings whole", async () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
+    const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0]!;
+    expect(rule(".nmr-shift-value")).toContain("white-space: normal");
+    expect(rule(".nmr-shift-value")).not.toContain("nowrap");
+    expect(rule(".nmr-shift-value strong")).toContain("white-space: nowrap");
+    expect(rule(".nmr-tier")).toContain("white-space: normal");
+    expect(rule(".nmr-tier")).toContain("overflow-wrap: anywhere");
+    expect(rule(".nmr-shifts-table th")).toContain("white-space: nowrap");
+    const rows = [["¹H", "-162.76", "Rule", "1", "s", "—", "—", "est. · low", "0", ""], ["¹H", "7.20", "Rule", "1", "s", "—", "—", "unrecognizedtier", "1", ""]];
+    await show({ title: "NMR Prediction", sections: [figure("1H"), { kind: "table", title: "Predicted shifts", columns, rows }] } as PluginPanelReport, nmr);
+    const cells = [...container!.querySelectorAll(".nmr-shifts-table tbody td")];
+    // The number is one unbreakable piece; "est." follows after a space, where the cell may break.
+    const value = container!.querySelector(".nmr-shift-value")!;
+    expect(value.querySelector("strong")!.textContent).toBe("-162.76");
+    expect(value.querySelector(".nmr-shift-est")!.textContent).toBe(" est.");
+    expect(cells.some((cell) => cell.textContent === "unrecognizedtier")).toBe(true);
   });
 });

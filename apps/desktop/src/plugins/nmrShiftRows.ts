@@ -24,6 +24,8 @@ export interface CompactShiftRow {
   tier: "good" | "medium" | "rough" | "none";
   /** The nucleus of the row, as the plugin wrote it ("¹H"), when the table has such a column. */
   nucleus: string | undefined;
+  /** The report's own atom indices, used for hover identity. */
+  atomIndices: readonly number[];
 }
 
 export interface CompactShifts {
@@ -45,9 +47,26 @@ export interface RowAtomNames {
  * figure or as the table writes it ("13C" or "¹³C"); `shift` is the row's δ without its mark. */
 export type AtomNames = (nucleus: string | undefined, shift: string, atoms: readonly number[]) => RowAtomNames;
 
-interface NamedFigure {
+export interface NamedFigure {
+  key: string;
   spectrum: Pick<PluginLinkedFigureSpectrum, "nucleus" | "peaks">;
   structure?: HostLinkedFigureStructure;
+}
+
+export interface ShiftRowPeak {
+  figureKey: string;
+  peakId: string;
+}
+
+/** The one peak a table row names by nucleus and atom ids; equal shift values play no part. */
+export function peakIdForShiftRow(figures: readonly NamedFigure[], nucleus: string | undefined, atoms: readonly number[]): ShiftRowPeak | undefined {
+  if (!nucleus || atoms.length === 0) return undefined;
+  const matches = figures.filter((figure) => formatNucleus(figure.spectrum.nucleus) === formatNucleus(nucleus))
+    .flatMap((figure) => figure.spectrum.peaks.filter((peak) =>
+      peak.atomIndices.length === atoms.length && peak.atomIndices.every((index) => atoms.includes(index)))
+      .map((peak) => ({ figureKey: figure.key, peakId: peak.id })));
+  const unique = new Set(matches.map((match) => JSON.stringify(match)));
+  return unique.size === 1 ? matches[0] : undefined;
 }
 
 /** Whether a peak is the one a row is about: the same shift, to the row's decimals, on the same atoms. */
@@ -107,14 +126,15 @@ export function compactShifts(columns: readonly string[], rows: readonly (readon
   if ([shift, count, split, confidence, atoms].some((column) => column < 0)) return undefined;
   const compact = rows.map((row): CompactShiftRow => {
     const raw = row[shift] ?? "";
-    const estimated = raw.startsWith("≈");
     const cell = row[confidence] ?? "";
+    const marked = raw.startsWith("≈");
+    const estimated = marked || cell.trim().startsWith("est.") || cell.trim().startsWith("estimated");
     const range = /range (\S+) to (\S+) ppm/.exec(cell);
     const own = nucleus >= 0 ? row[nucleus] : fallbackNucleus;
     const indices = (row[atoms] ?? "").split(",").map((part) => part.trim()).filter((part) => /^\d+$/.test(part)).map(Number);
     const written = (row[atoms] ?? "").trim();
     const proton = own === "¹H" || own === "1H";
-    const ofRow = names(own, estimated ? raw.slice(1) : raw, indices);
+    const ofRow = names(own, marked ? raw.slice(1) : raw, indices);
     const names_ = indices.length > 0 && indices.length === written.split(",").length
       ? indices.map((index) => {
         const element = ofRow.elementOf(index);
@@ -125,13 +145,14 @@ export function compactShifts(columns: readonly string[], rows: readonly (readon
       : written === "" ? "—" : written;
     const counted = row[count] ?? "";
     return {
-      shift: estimated ? raw.slice(1) : raw,
+      shift: marked ? raw.slice(1) : raw,
       estimated,
       atoms: `${names_}${range ? ` (${range[1]} to ${range[2]})` : ""}`,
       count: proton && /^\d+$/.test(counted) ? `${counted} H` : counted,
       split: row[split] ?? "",
       ...tierOf(cell),
-      nucleus: own
+      nucleus: own,
+      atomIndices: written !== "" && indices.length === written.split(",").length ? indices : []
     };
   });
   const distinct = new Set(compact.map((row) => row.nucleus));

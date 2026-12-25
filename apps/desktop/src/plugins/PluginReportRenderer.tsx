@@ -12,6 +12,7 @@ import type { HydrogenCounts } from "./nmrDocumentHydrogens";
 import { usesNmrLook } from "./nmrLook";
 import { planNmrReport } from "./nmrReportPlan";
 import type { SpectrumComparisonMode } from "./spectrumExport";
+import type { DocumentBondStyle } from "./types";
 
 export { bulletCount, findOmittedStructureNote } from "./nmrReportPlan";
 
@@ -28,7 +29,7 @@ export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelAct
  * corrected (see `pluginReportWording.ts`): only the NMR prediction plugin's own figure reports are. Every
  * other report, a figure report of another plugin included, is drawn section by section, as it always was.
  */
-export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusSwitch, figureHydrogens }: {
+export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusSwitch, figureHydrogens, figureBondStyles }: {
   report: PluginPanelReport;
   copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
@@ -39,6 +40,8 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   nucleusSwitch?: NucleusSwitchProps;
   /** The hydrogens on O, N, S and P atoms of its figure, where the document's own molecule says them (the NMR look). */
   figureHydrogens?: HydrogenCounts;
+  /** Display stereo proven against the molecule this report was predicted from. */
+  figureBondStyles?: readonly DocumentBondStyle[];
 }) {
   // Which closed sections of the NMR look the reader opened, keyed by heading. It lives here, not in a section,
   // so a "Predicting..." report drawn in between, a rerun, zooming or Full size do not close them.
@@ -64,7 +67,7 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   const nmrPlan = useMemo(() => (nmrLook ? planNmrReport(report.sections, pluginId) : undefined), [nmrLook, report.sections, pluginId]);
   const nmrBoxes = useNmrReportBoxes({
     plan: nmrPlan, openKeys: openHeadings, onToggle: toggleHeading, nucleusSwitch, hydrogens: figureHydrogens,
-    comparisonChoice: soleFigure ? comparisonChoice : undefined, onComparisonChange: rememberComparison,
+    bondStyles: figureBondStyles, comparisonChoice: soleFigure ? comparisonChoice : undefined, onComparisonChange: rememberComparison,
     renderSection: (section, hideTitle) => <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} hideTitle={hideTitle} />
   });
   if (nmrBoxes) return <div className="plugin-report nmr-window">{nmrBoxes}</div>;

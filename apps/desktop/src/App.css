@@ -8297,7 +8297,8 @@ body.file-warnings-window {
 }
 
 .lf-peak,
-.lf-atom {
+.lf-atom,
+.lf-atom-back {
   cursor: pointer;
 }
 
@@ -9526,7 +9527,9 @@ body.file-warnings-window {
 
 .nmr-shifts-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -9542,19 +9545,30 @@ body.file-warnings-window {
 .nmr-shifts-table th {
   color: var(--cd-text-muted);
   font-weight: 400;
+  overflow-wrap: normal;
+  white-space: nowrap;
+  word-break: keep-all;
 }
 
+/* The shift may break between its number and "est.", never inside the number. */
 .nmr-shift-value {
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: normal;
   color: var(--cd-text-primary);
+}
+
+.nmr-shift-value strong {
+  white-space: nowrap;
 }
 
 .nmr-shift-est {
   color: var(--cd-text-muted);
 }
 
+/* The confidence word breaks between words and, if one word is too long for its column, inside it. */
 .nmr-tier {
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-weight: 600;
 }
 

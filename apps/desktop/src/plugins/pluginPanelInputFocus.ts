@@ -559,6 +559,39 @@ export interface PanelShortcutHandler {
   forward(commandId: string, event?: KeyboardEvent): void;
 }
 
+const PANEL_TAB_STOP_SELECTOR =
+  "a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]";
+
+function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
+  return [...shell.querySelectorAll<HTMLElement | SVGElement>(PANEL_TAB_STOP_SELECTOR)]
+    .filter((candidate) => {
+      if (candidate.closest('[aria-modal="true"]')) return false;
+      if (candidate.matches(":disabled") || candidate.closest("[hidden], [inert]")) return false;
+      for (let ancestor = candidate.parentElement; ancestor && ancestor !== shell.parentElement; ancestor = ancestor.parentElement) {
+        if (ancestor instanceof HTMLDetailsElement && !ancestor.open) {
+          const firstSummary = [...ancestor.children].find((child) => child.localName === "summary");
+          if (!firstSummary?.contains(candidate)) return false;
+        }
+      }
+      if (candidate.localName === "summary" && !candidate.hasAttribute("tabindex")) {
+        const details = candidate.parentElement?.closest("details");
+        const firstSummary = details && [...details.children].find((child) => child.localName === "summary");
+        if (candidate !== firstSummary) return false;
+      }
+      for (let ancestor: Element | null = candidate; ancestor && ancestor !== shell.parentElement; ancestor = ancestor.parentElement) {
+        if (getComputedStyle(ancestor).display === "none") return false;
+      }
+      const visibility = getComputedStyle(candidate).visibility;
+      if (visibility === "hidden" || visibility === "collapse") return false;
+      if (candidate.hasAttribute("tabindex")) return candidate.tabIndex >= 0;
+      return !candidate.hasAttribute("contenteditable") || panelEditableControl(candidate) === candidate;
+    })
+    .sort((a, b) => {
+      if (a.tabIndex <= 0 && b.tabIndex <= 0) return 0;
+      return (a.tabIndex > 0 ? a.tabIndex : Infinity) - (b.tabIndex > 0 ? b.tabIndex : Infinity);
+    });
+}
+
 /** A trusted click keeps the panel key until native deactivation, independently of DOM editing. */
 export function installPluginPanelInputFocus(
   shell: HTMLElement,
@@ -701,17 +734,25 @@ export function installPluginPanelInputFocus(
         blurControl();
       } else if (event.key === "Tab") {
         const modal = control.closest('[aria-modal="true"]');
-        const controls = [...shell.querySelectorAll<HTMLElement>("input, textarea, select, [contenteditable]")]
-          .filter((candidate) => panelEditableControl(candidate) === candidate &&
-            (modal ? modal.contains(candidate) : !candidate.closest('[aria-modal="true"]')) &&
-            (candidate.tabIndex >= 0 || (candidate.hasAttribute("contenteditable") && !candidate.hasAttribute("tabindex"))) &&
-            !candidate.closest("[hidden], [inert]") && getComputedStyle(candidate).display !== "none" &&
-            getComputedStyle(candidate).visibility !== "hidden")
-          .sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+        if (modal) {
+          const controls = [...shell.querySelectorAll<HTMLElement>("input, textarea, select, [contenteditable]")]
+            .filter((candidate) => panelEditableControl(candidate) === candidate &&
+              modal.contains(candidate) &&
+              (candidate.tabIndex >= 0 || (candidate.hasAttribute("contenteditable") && !candidate.hasAttribute("tabindex"))) &&
+              !candidate.closest("[hidden], [inert]") && getComputedStyle(candidate).display !== "none" &&
+              getComputedStyle(candidate).visibility !== "hidden")
+            .sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+          event.preventDefault();
+          const next = controls[controls.indexOf(control) + (event.shiftKey ? -1 : 1)];
+          if (next) next.focus();
+          else blurControl();
+          return;
+        }
+        const stops = panelTabStops(shell);
+        const next = stops[stops.indexOf(control) + (event.shiftKey ? -1 : 1)];
+        if (next) return;
         event.preventDefault();
-        const next = controls[controls.indexOf(control) + (event.shiftKey ? -1 : 1)];
-        if (next) next.focus();
-        else blurControl();
+        blurControl();
       }
       return;
     }

@@ -1065,6 +1065,25 @@ describe("sameChemistry", () => {
     [["a1", "a2", "b1", double], ["a2", "a3", "b2"], ["a3", "a4", "b3", double], ["a4", "a5", "b4"],
       ["a5", "a6", "b5", double], ["a6", "a1", "b6"], ["a1", "g1", "b7"]]
   );
+  it("takes a label's recorded ends as looks, but refuses a charge or bond-order change", () => {
+    const before = substituted("CONH");
+    const ends = {
+      ...before,
+      atoms: before.atoms.map(atom => atom.id === "g1"
+        ? { ...atom, labelEnds: [{ text: "CO", atomId: "a1" }, { text: "NH" }] }
+        : atom)
+    } as MoleculeObject;
+    expect(compare(before, ends)).toBe(true);
+    const charged = {
+      ...ends, atoms: ends.atoms.map(atom => atom.id === "a1" ? { ...atom, formalCharge: 1 } : atom)
+    };
+    const reordered = {
+      ...ends, bonds: ends.bonds.map(bond => bond.id === "b2" ? { ...bond, order: "double" as const } : bond)
+    };
+    expect(compare(ends, charged)).toBe(false);
+    expect(compare(ends, reordered)).toBe(false);
+  });
+
   const xOf = (molecule: MoleculeObject, id: string) => molecule.atoms.find(atom => atom.id === id)!.x;
 
   it.each(["OMe", "OH", "CF3", "NO2", "CO2H"])("takes a ring with a typed %s flipped or turned to the other side", label => {
