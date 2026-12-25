@@ -289,10 +289,10 @@ formatted lines using layout-engine metrics; no chemistry is changed.
   or a CDXML file whose document style states another bond length than the molecule's, can read a picture close to
   edge-on differently without a mark. In 17,941 tilts of 4,000 random drawings RDKit misread 4,371 of the exported
   pictures; every one had a mark, and one mark was on a picture whose file read the same. A center with a wedge on
-  one bond and a hash on its drawn hydrogen is read through ChemDraft's own rule first, so another program can read
-  such an exported tilted picture differently without a (!). A molecule with a dative bond is read by OpenChemLib only
-  (RDKit cannot parse its molfile), and a mark can be worded more strongly than RDKit's reading of the CDXML bears out
-  (one in 13,126 tilts).
+  one bond and a hash on its drawn hydrogen, or the reverse, is read through ChemDraft's own rule first, so another
+  program can read such an exported tilted picture differently without a (!). A molecule with a dative bond is read by
+  OpenChemLib only (RDKit cannot parse its molfile), and a mark can be worded more strongly than RDKit's reading of the
+  CDXML bears out (one in 13,126 tilts).
 
 Desktop single SMILES paste (depicted with `radicals: "verified"`) is the only place a pasted radical is drawn: a verified radical on H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br, Te, I or a noble gas becomes an editable dot. A metal is never drawn with a dot there, and is never refused for a radical. The metal rule is opt-in (`closedShellMetals`, `radicalAtomCountsFromEngineGraph`, `besideLabels`); every other caller (the CLI, MCP, list and grid paste, plugins, render-document, MOL, SDF and SMILES export) keeps release 1.2.5's behaviour.
 

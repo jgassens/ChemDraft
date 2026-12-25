@@ -2807,6 +2807,7 @@ describe("ChemDraft desktop shell", () => {
     // from before the tilt. The plain export writer turns "Ph" into "*", which OpenChemLib reads
     // as carbon. Covered functionally in ocl-adapter; this guards the wiring. Both sites also collect
     // the spelling's warnings (a guessed tautomer, say) instead of dropping them.
+    expect(mainWindowSource).toContain("const meant = moleculeBeforeTilt(flattenTarget);");
     expect(mainWindowSource).toContain("stereoPerceptionMolfile(meant, warnings)");
     expect(mainWindowSource).toContain("stereoPerceptionMolfile(molecule, warnings)");
   });

@@ -79,6 +79,16 @@ const badges = () => [...container.querySelectorAll<SVGGElement>("[data-tilt-mar
 const command = (commandId: string) => act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })); });
 const sleep = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
 const eventually = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); }, { timeout: 15_000, interval: 25 });
+/** RDKit is asked about one drawing after another: it is done when the answers so far have brought no further question. */
+async function rdkitDone() {
+  for (let asked = -1; asked < inspect.mock.results.length;) {
+    asked = inspect.mock.results.length;
+    await act(async () => {
+      await Promise.allSettled(inspect.mock.results.map(({ value }) => value));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
 const selected = (document: ChemDraftDocument, ...ids: string[]): ChemDraftDocument =>
   ({ ...document, selection: { ...document.selection, pageId: document.pages[0]!.id, objectIds: ids.length ? ids : [moleculeOf(document).id] } });
 
@@ -136,8 +146,14 @@ describe("the (!) after a tilt", () => {
     await command("edit.redo");
     // Known since the tilt: no wait after redo.
     expect(badges()).toHaveLength(1);
+    // RDKit may still be at the earlier tilt. After this, the calls counted are those for the next one.
+    await rdkitDone();
+    inspect.mockClear();
     await type("30");
     await keep();
+    // The status says "Rotation applied" before the readers start: wait for their reading to be over first.
+    await eventually(() => expect(inspect).toHaveBeenCalled());
+    await rdkitDone();
     await eventually(() => expect(status()).toBe("Rotation applied"));
     expect(isTilted(molecule())).toBe(true);
     expect(badges()).toHaveLength(0);
@@ -331,9 +347,12 @@ describe("the readers", () => {
     await mount(selected(drawing("no stereo")));
     await type("90");
     await keep();
-    await eventually(() => expect(status()).toBe("Rotation applied"));
+    // A deliberate wait that nothing happens: the readers would start TILT_MARKS_DELAY_MS after the tilt.
+    await sleep(700);
+    expect(status()).toBe("Rotation applied");
     expect(isTilted(molecule())).toBe(true);
     expect(badges()).toHaveLength(0);
+    expect(inspect).not.toHaveBeenCalled();
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount(drawing("wedge"));
