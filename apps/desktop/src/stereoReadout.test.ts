@@ -84,7 +84,7 @@ function abbreviate(source: MoleculeObject, keepIndex: number, removeFrom: numbe
   const removed = new Set(source.atoms.slice(removeFrom).map(atom => atom.id));
   return {
     ...source,
-    atoms: source.atoms.filter(atom => !removed.has(atom.id)).map(atom => atom.id === kept ? { ...atom, element: label } : atom),
+    atoms: source.atoms.filter(atom => !removed.has(atom.id)).map(atom => atom.id === kept ? { ...atom, element: label, labelLiteral: true } : atom),
     bonds: source.bonds.filter(bond => !removed.has(bond.fromAtomId) && !removed.has(bond.toAtomId))
   };
 }
@@ -95,7 +95,132 @@ const relabel = (source: MoleculeObject, index: number, label: string): Molecule
 const S_PHENYLETHYLAMINE = "N[C@@H](C)c1ccccc1";
 
 describe("molecules with placeholder atoms show no row (AGENTS.md §8)", () => {
-  it("declines a centre next to Ph, where the engine's placeholder reading is wrong", () => {
+  it.each([
+    ["C/C=C/OC", "C/C=C\\OC", 3, 4, "OMe"],
+    ["Cl/C=C(/C)CC", "Cl/C=C(\\C)CC", 4, 5, "Et"]
+  ])("matches expanded double bond groups in both geometries", (first, second, keep, remove, label) => {
+    const results = [first, second].map(smiles => {
+      const expanded = molecule(smiles);
+      const typed = abbreviate(expanded, keep, remove, label);
+      const expected = stereoReadoutLabel({ molecule: expanded, bondId: doubleBond(expanded).id }, engine);
+      expect(expected).toMatch(/^Double bond: [EZ]$/);
+      expect(stereoReadoutLabel({ molecule: typed, bondId: doubleBond(typed).id }, engine)).toBe(expected);
+      return expected;
+    });
+    expect(results[0]).not.toBe(results[1]);
+  });
+
+  it.each([
+    ["Pr", "O[C@H](C)CCC"],
+    ["Ac", "Cl[C@H](C)C(=O)C"],
+    ["Ts", "Br[C@H](C)S(=O)(=O)c1ccc(C)cc1"]
+  ])("uses the expanded priority for %s instead of the old element reading", (label, smiles) => {
+    let expanded = molecule(smiles);
+    const keep = 3;
+    if (label === "Ts") {
+      const centre = expanded.atoms[1]!.id, sulfur = expanded.atoms[keep]!.id;
+      expanded = { ...expanded, bonds: expanded.bonds.map(bond => ({ ...bond, display:
+        bond.fromAtomId === centre && bond.toAtomId === sulfur ? { bondStyle: "wedge" as const } : undefined })) };
+    }
+    const typed = abbreviate(expanded, keep, keep + 1, label);
+    const atomId = expanded.atoms[1]!.id;
+    const expected = stereoReadoutLabel({ molecule: expanded, atomId }, engine);
+    expect(expected).toMatch(/^Stereocenter: [RS]$/);
+    expect(stereoReadoutLabel({ molecule: typed, atomId }, engine)).toBe(expected);
+    const old = engine.perceiveStereoCentersFromMolfile(stereoPerceptionMolfile(typed))[1];
+    expect(old?.descriptor).toBe(expected === "Stereocenter: R" ? "S" : "R");
+  });
+
+  it("keeps a decided centre beside an unrelated group with an undecided centre", () => {
+    const expanded = molecule("N[C@@H](C)CCC(C)CC");
+    const typed = abbreviate(expanded, 5, 6, "CHMeEt");
+    const atomId = expanded.atoms[1]!.id;
+    const expected = stereoReadoutLabel({ molecule: expanded, atomId }, engine);
+    expect(expected).toMatch(/^Stereocenter: [RS]$/);
+    expect(stereoReadoutLabel({ molecule: typed, atomId }, engine)).toBe(expected);
+  });
+  /** `source` with a wedge starting at atom `from`, pointing to atom `to`, and no other on that bond. */
+  const wedged = (source: MoleculeObject, from: number, to: number): MoleculeObject => {
+    const fromAtomId = source.atoms[from]!.id, toAtomId = source.atoms[to]!.id;
+    return { ...source, bonds: source.bonds.map(bond =>
+      [bond.fromAtomId, bond.toAtomId].includes(fromAtomId) && [bond.fromAtomId, bond.toAtomId].includes(toAtomId)
+        ? { ...bond, fromAtomId, toAtomId, display: { bondStyle: "wedge" as const } } : bond) };
+  };
+  /** The raw engine's letter for drawn atom `index`, read from the molfile the readout uses. */
+  const rawCentre = (source: MoleculeObject, index: number) =>
+    engine.perceiveStereoCentersFromMolfile(stereoReadoutMolfile(source)!)[index]?.descriptor;
+  const rawDoubles = (source: MoleculeObject) =>
+    engine.perceiveDoubleBondStereoFromMolfile(stereoReadoutMolfile(source)!).map(entry => entry.descriptor);
+
+  it.each(["CMeEt", "CEtMe"])("declines generated geometry on a double bond end labelled %s", label => {
+    const drawn = abbreviate(molecule("F/C=C(/C)CC"), 2, 3, label);
+    expect(stereoReadoutMolfile(drawn)).toBeDefined();
+    expect(rawDoubles(drawn)).toEqual([expect.stringMatching(/^[EZ]$/)]);
+    expect(stereoReadoutLabel({ molecule: drawn, bondId: doubleBond(drawn).id }, engine)).toBeUndefined();
+  });
+
+  it.each(["CHMeEt", "CHEtMe"])("declines generated geometry on a centre labelled %s", label => {
+    const drawn = wedged(abbreviate(molecule("F[C@H](C)CC"), 1, 2, label), 1, 0);
+    expect(stereoReadoutMolfile(drawn)).toBeDefined();
+    expect(rawCentre(drawn, 1)).toMatch(/^[RS]$/);
+    expect(stereoReadoutLabel({ molecule: drawn, atomId: drawn.atoms[1]!.id }, engine)).toBeUndefined();
+  });
+
+  // Two arms that differ only in E/Z, one of them drawn and one made up by the label's expansion.
+  const TWO_ARMS = "F[C@H](/C=C(/C)CC)C=C(C)CC";
+
+  it("shows no letter for a centre or double bond ranked against a label's made-up double bond", () => {
+    const drawn = ["CMeEt", "CEtMe"].map(label => abbreviate(molecule(TWO_ARMS), 8, 9, label));
+    // The raw engine letters the remote centre for at least one spelling of the same group.
+    expect(drawn.map(source => rawCentre(source, 1))).toContainEqual(expect.stringMatching(/^[RS]$/));
+    for (const source of drawn) {
+      expect(stereoReadoutLabel({ molecule: source, atomId: source.atoms[1]!.id }, engine)).toBeUndefined();
+      for (const bond of source.bonds.filter(candidate => candidate.order === "double")) {
+        expect(stereoReadoutLabel({ molecule: source, bondId: bond.id }, engine)).toBeUndefined();
+      }
+    }
+  });
+
+  it("declines a remote centre when a label with a stereocentre of its own is wedged", () => {
+    const drawn = wedged(abbreviate(molecule("N[C@@H](C)CCC(C)CC"), 5, 6, "CHMeEt"), 5, 4);
+    expect(rawCentre(drawn, 1)).toMatch(/^[RS]$/);
+    expect(rawCentre(drawn, 5)).toMatch(/^[RS]$/);
+    expect(stereoReadoutLabel({ molecule: drawn, atomId: drawn.atoms[1]!.id }, engine)).toBeUndefined();
+  });
+
+  it("keeps the letters of a separate piece beside a declined one", () => {
+    // Atoms 0-5 are their own piece; the two-arm molecule starts at atom 6.
+    const drawn = abbreviate(molecule(`C/C=C/[C@H](N)O.${TWO_ARMS}`), 14, 15, "CMeEt");
+    const piece = molecule("C/C=C/[C@H](N)O");
+    const centre = stereoReadoutLabel({ molecule: piece, atomId: piece.atoms[3]!.id }, engine);
+    expect(centre).toMatch(/^Stereocenter: [RS]$/);
+    expect(stereoReadoutLabel({ molecule: drawn, atomId: drawn.atoms[7]!.id }, engine)).toBeUndefined();
+    expect(stereoReadoutLabel({ molecule: drawn, atomId: drawn.atoms[3]!.id }, engine)).toBe(centre);
+    expect(stereoReadoutLabel({ molecule: drawn, bondId: doubleBond(drawn).id }, engine)).toBe("Double bond: E");
+  });
+
+  it("rejects oversized drawn molecules before expanding labels", () => {
+    const source = molecule("CC");
+    const oversized = { ...source, atoms: Array.from({ length: 1000 }, (_, i) => ({ ...source.atoms[0]!, id: `a${i}`, element: "Pr" })) };
+    expect(stereoReadoutMolfile(oversized)).toBeUndefined();
+    const tooManyBonds = { ...source, bonds: Array.from({ length: 1000 }, (_, i) => ({ ...source.bonds[0]!, id: `b${i}` })) };
+    expect(stereoReadoutMolfile(tooManyBonds)).toBeUndefined();
+  });
+  it.each([
+    ["Pr", "CCC"], ["Ac", "C(=O)C"], ["Ts", "S(=O)(=O)c1ccc(C)cc1"],
+    ["OMe", "OC"], ["CO2Et", "C(=O)OCC"], ["NHBoc", "NC(=O)OC(C)(C)C"]
+  ])("matches drawn-out %s in both directions", (label, group) => {
+    for (const chirality of ["@", "@@"]) {
+      const expanded = molecule(`N[C${chirality}H](C)${group}`);
+      const abbreviated = abbreviate(expanded, 3, 4, label);
+      const atomId = expanded.atoms[1]!.id;
+      const expected = stereoReadoutLabel({ molecule: expanded, atomId }, engine);
+      expect(expected).toMatch(/^Stereocenter: [RS]$/);
+      expect(stereoReadoutLabel({ molecule: abbreviated, atomId }, engine)).toBe(expected);
+    }
+  });
+
+  it("reads a centre next to Ph using its expanded structure", () => {
     const expanded = molecule(S_PHENYLETHYLAMINE);
     const centreId = expanded.atoms[1]!.id;
     expect(stereoReadoutLabel({ molecule: expanded, atomId: centreId }, engine)).toBe("Stereocenter: S");
@@ -103,11 +228,10 @@ describe("molecules with placeholder atoms show no row (AGENTS.md §8)", () => {
     expect(ph.atoms.map(atom => atom.element)).toEqual(["N", "C", "C", "Ph"]);
     // The perceiver alone would answer R here: the "Ph" placeholder does not rank as phenyl.
     expect(engine.perceiveStereoCentersFromMolfile(stereoPerceptionMolfile(ph))[1]).toEqual({ isStereoCenter: true, descriptor: "R" });
-    expect(stereoReadoutMolfile(ph)).toBeUndefined();
-    expect(stereoReadoutLabel({ molecule: ph, atomId: centreId }, engine)).toBeUndefined();
+    expect(stereoReadoutLabel({ molecule: ph, atomId: centreId }, engine)).toBe("Stereocenter: S");
   });
 
-  it.each(["Ph", "CH3", "OMe", "R1", "R", "*", "Et"])("declines every atom and bond in a molecule holding a %s label", label => {
+  it.each(["R1", "R", "*", "unknownword"])("declines every atom and bond in a molecule holding a %s label", label => {
     // The label sits on a methyl far from the centre, and still nothing is shown for the molecule.
     const s = relabel(molecule(S_IBUPROFEN), 0, label);
     expect(stereoReadoutMolfile(s)).toBeUndefined();
@@ -128,6 +252,13 @@ describe("molecules with placeholder atoms show no row (AGENTS.md §8)", () => {
     }
   });
 
+  it("keeps an unbonded typed Pr as an element", () => {
+    const source = molecule("[Pr]");
+    const lone = { ...source, atoms: source.atoms.map(atom => ({ ...atom, labelLiteral: true })) };
+    expect(stereoReadoutMolfile(lone)?.split("\n")[4]?.slice(31, 34).trim()).toBe("Pr");
+    expect(stereoReadoutLabel({ molecule: lone, atomId: lone.atoms[0]!.id }, engine)).toBeUndefined();
+  });
+
   it("keeps the index mapping across a disconnected second component", () => {
     // Two ibuprofen components in one molecule object, S then R; the second centre is atom 15 + 10.
     const two = molecule(`${S_IBUPROFEN}.${R_IBUPROFEN}`);
@@ -136,11 +267,11 @@ describe("molecules with placeholder atoms show no row (AGENTS.md §8)", () => {
     expect(stereoReadoutLabel({ molecule: two, atomId: two.atoms[15 + STEREOCENTRE_INDEX]!.id }, engine)).toBe("Stereocenter: R");
     expect(stereoReadoutLabel({ molecule: two, atomId: two.atoms[15]!.id }, engine)).toBeUndefined();
     // A labelled atom in either component declines the whole molecule object.
-    const labelled = relabel(two, 15, "Ph");
+    const labelled = relabel(two, 15, "R");
     expect(stereoReadoutLabel({ molecule: labelled, atomId: labelled.atoms[STEREOCENTRE_INDEX]!.id }, engine)).toBeUndefined();
     // A Ph in a different molecule object leaves this one alone.
     const other = abbreviate(molecule(S_PHENYLETHYLAMINE), 3, 4, "Ph");
-    expect(stereoReadoutLabel({ molecule: other, atomId: other.atoms[1]!.id }, engine)).toBeUndefined();
+    expect(stereoReadoutLabel({ molecule: other, atomId: other.atoms[1]!.id }, engine)).toBe("Stereocenter: S");
     expect(stereoReadoutLabel({ molecule: two, atomId: two.atoms[15 + STEREOCENTRE_INDEX]!.id }, engine)).toBe("Stereocenter: R");
   });
 
