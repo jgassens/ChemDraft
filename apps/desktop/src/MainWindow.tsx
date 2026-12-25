@@ -1105,7 +1105,7 @@ import {
   type Quaternion,
   type Vec3
 } from "./interaction/rotation3d";
-import { bondDepthWeights, drawingFittedViewQuaternion, medianBondLength3d, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, type ScreenPlacement } from "./interaction/spinOverlay";
+import { bondDepthWeights, drawingFittedViewQuaternion, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, type ScreenPlacement } from "./interaction/spinOverlay";
 import { applySpinFragmentArrangement, computeSpinFragmentArrangement, spinBondPairs, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
@@ -1194,6 +1194,8 @@ import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtT
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
 import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
 import { type Spin3dState, type SpinCarriedMark, SpinOverlay } from "./documentWindow/canvas/Spin3dOverlayView";
+import { SpinAtomPullView, useSpinAtomPull } from "./atomPull/SpinAtomPullView";
+import { spinOverlayAtomAt, spinPullPointer } from "./atomPull/spinAtomPull";
 import {
   graphicCornerRadiusReadoutValue, graphicGradientHandleStatusName, graphicObjectHasDirectEditChrome, graphicPathEditStatus,
   graphicPathNodeIndexFromEditHandle, isLinearGradientHandleId, isNativeArtLineFamilyGraphic, isSemanticCircularGraphicArc,
@@ -2300,6 +2302,8 @@ export function MainWindow({
   const spinRotateMovesRef = useRef(0);
   // The pointer that pressed the current rotate grab; only its release ends the rotation.
   const spinRotatePointerIdRef = useRef<number | undefined>(undefined);
+  // Atom pulling in Spin 3D (atomPull/spinAtomPull.ts), connected to the window below; never replaced, so no hook lists it.
+  const spinAtomPull = useSpinAtomPull();
   const groupTransformMachineRef = useRef<InteractionState>(initialInteractionState());
   const gestureStartScaleRef = useRef(1);
   const lastCanvasPointerClientPointRef = useRef<ClientPoint | undefined>(undefined);
@@ -3129,7 +3133,7 @@ export function MainWindow({
   const pointerStillCaptured = useCallback((pointerId: number): boolean => Boolean(
     pointerCaptureOwnersRef.current.get(pointerId)?.hasPointerCapture?.(pointerId) ||
     pageRef.current?.hasPointerCapture?.(pointerId) || canvasRegionRef.current?.hasPointerCapture?.(pointerId)), []);
-  const spin3dRotationHeld = useCallback((): boolean => spin3dStateRef.current?.dragging === true, []);
+  const spin3dRotationHeld = useCallback((): boolean => spin3dStateRef.current?.dragging === true || spinAtomPull.held(), []);
   // Owner decision 2 (2026-12-04): while a gesture is held (#553's Undo guard: a held drag, or a marquee or
   // lasso that drags) or a table column edge is being dragged, a key or menu command that changes the
   // drawing or the selection is refused with HELD_GESTURE_EDIT_STATUS and changes nothing: the command
@@ -6452,6 +6456,7 @@ export function MainWindow({
       spin3dSessionGenerationRef.current += 1;
       deferredSpinGesturesRef.current = [];
       spin3dTugDragRef.current = undefined;
+      spinAtomPull.end();
     }
     if (!next || next.sourceMolecule !== spin3dStateRef.current?.sourceMolecule) setSpin3dErrorMessage(undefined);
     spin3dStateRef.current = next;
@@ -6540,6 +6545,7 @@ export function MainWindow({
   // a plugin write): no orientation of the stale overlay can ever flatten then, so the
   // session ends and the user reopens Spin 3D on the molecule as it is drawn now.
   const commitSpinFlatten = useCallback(async () => {
+    if (spinAtomPull.busy()) await spinAtomPull.whenIdle();
     let state = spin3dStateRef.current;
     if (!state) return;
     const objectId = state.objectId;
@@ -6624,7 +6630,7 @@ export function MainWindow({
       return;
     }
     if (spin3dSessionGenerationRef.current !== sessionGeneration || documentRef.current !== sourceDocument ||
-        spin3dTugDragRef.current || interactive3dReleaseRef.current) return;
+        spin3dTugDragRef.current || interactive3dReleaseRef.current || spinAtomPull.busy()) return;
     state = spin3dStateRef.current!;
     const viewMatrix = quatToViewMatrix(state.quat);
     let outcome: ReturnType<typeof flattenSpunMolecule>;
@@ -7151,7 +7157,8 @@ export function MainWindow({
     const handleRefined = (conformer: Generate3DConformerResult): void => {
       if (spin3dRequestRef.current !== requestToken) return;
       const state = spin3dStateRef.current;
-      if (!state || state.objectId !== objectId || interactive3dArmRef.current?.objectId === objectId) return;
+      if (!state || state.objectId !== objectId || interactive3dArmRef.current?.objectId === objectId ||
+        spinAtomPull.holdsShape(state)) return;
       traceInfo("spin.refined-callback", {
         atomCount: conformer.originalAtomCount,
         warningCount: conformer.warnings.length,
@@ -7381,20 +7388,7 @@ export function MainWindow({
   const spinOverlayTugHit = useCallback((state: Spin3dState, pageX: number, pageY: number, coords = state.coords3d) => {
     const tugWorkspace = interactive3dWorkspaceRef.current;
     if (!tugWorkspace?.session || tugWorkspace.objectId !== state.objectId) return undefined;
-    const projection = projectSpin(coords, state.bondPairs, state.quat, state.placement);
-    const hitRadius = Math.max(6, 0.5 * state.placement.scale * medianBondLength3d(coords, state.bondPairs));
-    let bestIndex = -1;
-    let bestScore = Infinity;
-    for (const atom of projection.atoms) {
-      const dist = Math.hypot(atom.sx - pageX, atom.sy - pageY);
-      // Break ties toward the nearer-the-viewer atom (larger depth) so overlapping atoms
-      // grab the one on top.
-      const score = dist - atom.depth * 1e-3;
-      if (dist <= hitRadius && score < bestScore) {
-        bestScore = score;
-        bestIndex = atom.index;
-      }
-    }
+    const bestIndex = spinOverlayAtomAt(state, pageX, pageY, coords) ?? -1;
     const atomId = interactive3dAtomIdByIndexRef.current[bestIndex];
     return atomId ? { index: bestIndex, atomId, openId: tugWorkspace.openId } : undefined;
   }, []);
@@ -7423,9 +7417,13 @@ export function MainWindow({
       sendInteractive3dDragCommandRef.current("beginDrag", hit.atomId);
       return;
     }
+    // An atom is tested before the rotate area: one drawn outside it pulls (or turns), never flattens.
+    const pull = spinAtomPull.press(spinPullPointer(event, { x: pageX, y: pageY }));
+    if (pull === "pull") try { captureGesturePointer(event.currentTarget, event.pointerId); } catch { /* best-effort */ }
+    if (pull === "pull" || pull === "ignored") return;
     const projection = projectSpin(state.previewCoords3d ?? state.coords3d, state.bondPairs, state.quat, state.placement);
     const rotateBox = spinOverlayRotateBox(state.selectionBox, projection.atoms.map(atom => ({ x: atom.sx, y: atom.sy })));
-    const insideBox = spinOverlayInsideRotateArea(event, documentRef.current.pages[0], rotateBox, pageX, pageY);
+    const insideBox = pull === "turn" || spinOverlayInsideRotateArea(event, documentRef.current.pages[0], rotateBox, pageX, pageY);
     if (!insideBox) {
       // Click outside the rotate area commits the current orientation. A queued
       // click waits for this asynchronous flatten before replaying another gesture.
@@ -7527,7 +7525,7 @@ export function MainWindow({
     }
     // Releasing a tug ends the drag on the sidecar (which runs its release settle); the overlay
     // keeps the settled geometry and stays in spin mode for the next tug/rotate.
-    if (settleSpin3dTug(event.pointerId, "release")) return;
+    if (settleSpin3dTug(event.pointerId, "release") || spinAtomPull.release(event.pointerId)) return;
     // Releasing ends the rotation but STAYS in spin mode — grab inside the box again
     // to keep rotating, or click outside to flatten (handled in pointer-down). Esc cancels.
     // Another pointer's release (a tug held beside the rotation) does not end it.
@@ -7602,6 +7600,8 @@ export function MainWindow({
     if (deferred?.down.pointerId === event.pointerId) {
       event.preventDefault();
       if (!deferred.up) deferred.move = snapshotSpinOverlayPointer(event);
+    } else if (spinAtomPull.held() && spinAtomPull.move(spinPullPointer(event, spinOverlayPagePoint(event, documentRef.current.pages[0])))) {
+      event.preventDefault();
     } else if (spin3dTugDragRef.current?.pointerId === event.pointerId || spin3dStateRef.current?.dragging) {
       event.preventDefault();
       moveSpinOverlayPointer(event);
@@ -7614,6 +7614,28 @@ export function MainWindow({
     if (deferred?.down.pointerId === event.pointerId) deferred.up ??= snapshotSpinOverlayPointer(event);
     else finishSpinOverlayPointer(event);
   }, [finishSpinOverlayPointer]);
+
+  // What atom pulling (atomPull/spinAtomPull.ts) may do in this window; renewed each render.
+  spinAtomPull.connect({
+    view: () => spin3dStateRef.current,
+    interactive3d: objectId =>
+      interactive3dArmRef.current?.objectId === objectId || interactive3dWorkspaceRef.current?.objectId === objectId,
+    show: coords3d => { if (spin3dStateRef.current) applySpin({ ...spin3dStateRef.current, coords3d }); },
+    status: setStatus,
+    turn: ({ pointerId, clientX, clientY }) => {
+      if (!spin3dStateRef.current) return;
+      spinRotateMovesRef.current = 0;
+      spinRotatePointerIdRef.current = pointerId;
+      applySpin({ ...spin3dStateRef.current, dragging: true, lastClient: { x: clientX, y: clientY } });
+    },
+    stopRefinement: () => {
+      const cancel = spin3dRefineCancelRef.current;
+      spin3dRefineCancelRef.current = undefined;
+      cancel?.();
+    },
+    // The reference the flatten checks with: the overlay's own, else the one flatten builds for it.
+    stereoReference: async view => view.stereoReference ?? spin3dStereoReference(view.sourceMolecule, spin3dRdkit ?? await loadSpin3dRdkit())
+  });
 
   const cleanUpSelectedStructure3d = useCallback(() => {
     const currentDocument = documentRef.current;
@@ -17842,7 +17864,7 @@ export function MainWindow({
 
       // A held Spin 3D tug settles as its release does; a queued press that loses its capture is
       // recorded as released at its last recorded position, and the ordinary replay decides what it does.
-      if (settleSpin3dTug(pointerId, "lost capture")) return;
+      if (settleSpin3dTug(pointerId, "lost capture") || spinAtomPull.release(pointerId)) return;
       const queuedPress = deferredSpinGesturesRef.current.at(-1);
       if (queuedPress && queuedPress.down.pointerId === pointerId && !queuedPress.up) {
         queuedPress.up = queuedPress.move ?? queuedPress.down;
@@ -18401,7 +18423,7 @@ export function MainWindow({
     if (spin3dStateRef.current) {
       event.preventDefault();
       event.stopPropagation();
-      cancelSpin3dSession(openSpin3dViewCanceledStatus());
+      if (!spinAtomPull.cancel()) cancelSpin3dSession(openSpin3dViewCanceledStatus());
       return;
     }
     const pendingSpin = spin3dPendingRef.current;
@@ -27079,7 +27101,9 @@ export function MainWindow({
                       onPointerMove={handleSpinOverlayPointerMove}
                       onPointerUp={handleSpinOverlayPointerUp}
                       onPointerCancel={handleSpinOverlayPointerUp}
-                    />
+                    >
+                      <SpinAtomPullView pull={spinAtomPull} state={activeSpin3dState} color={spinStyle.bondColor} />
+                    </SpinOverlay>
                   );
                 })() : null}
                 {spin3dGenerating && !activeSpin3dState &&

@@ -196,3 +196,78 @@ pulls:
 
 Every settle parted them again. Interactive 3D stretches the same way, Spin 3D does not show added
 hydrogens, and a view that shows them has to deal with it.
+
+## Size
+
+Run with `ATOM_PULL_SIZES=1 node node_modules/vitest/vitest.mjs run apps/desktop/src/atomPull/spinAtomPull.size.real.test.ts --maxWorkers=1 --configLoader runner`
+(about a minute). The same stand-ins as above (Node, the engine module and the conformer worker runtime
+in one process). The molecule is a peptide of 13 residues, glycine with an L-alanine every fifth (103
+atoms with hydrogens), as one chain, as a 26-residue chain, and as 3 to 9 copies side by side in one
+drawing: RDKit's embed timed out (10 s) on one chain much past 300 atoms with hydrogens on this busy
+machine, and the engine's cost follows the atoms it has, joined or not. An alpha carbon of the middle
+chain goes 2 Å out in 0.5 Å steps, rests up to 10 frames, and is let go. Measured 2026-12-25 on macOS,
+Intel Core i7-10700K, Node 24, while the machine was busy with other work.
+
+| Chains x residues | Drawn atoms | Atoms with H | Open ms (H / engine) | Frames | Frame ms median / p95 | Settle ms |
+|---|---|---|---|---|---|---|
+| 1 x 13 | 56 | 103 | 108 / 61 (first open) | 14 | 6.7 / 9.5 | 19 |
+| 1 x 26 | 110 | 200 | 5 / 19 | 4 | 8.2 / 14 | 39 |
+| 3 x 13 | 168 | 309 | 7 / 21 | 14 | 14 / 20 | 53 |
+| 4 x 13 | 224 | 412 | 7 / 28 | 14 | 16 / 18 | 67 |
+| 5 x 13 | 280 | 515 | 6 / 26 | 14 | 23 / 27 | 81 |
+| 6 x 13 | 336 | 618 | 7 / 35 | 14 | 30 / 74 | 120 |
+| 7 x 13 | 392 | 721 | 8 / 52 | 14 | 46 / 67 | 132 |
+| 8 x 13 | 448 | 824 | 10 / 47 | 14 | 39 / 69 | 177 |
+| 9 x 13 | 504 | 927 | 10 / 63 | 14 | 54 / 63 | 188 |
+
+**Verdict.** No size up to the engine's own limit makes a pull unusable: at 927 atoms with hydrogens a
+frame takes 54 ms at the median, well under 150 ms, and a settle under 0.2 s. So Spin 3D adds no size
+limit of its own; a molecule over 999 atoms or bonds with its hydrogens is refused as too large by the
+session (`atomPullEngineInput`), and with it any drawing of more than about 500 heavy atoms. 600 drawn
+atoms are past that limit for any ordinary organic molecule. The webview runs the same WASM in another
+engine; that was not measured, and a frame there may be slower.
+
+**The first press.** The engine starts at the first press on an atom. Its first start in this process
+took 61 ms, later ones 19 to 63 ms (they grow with the molecule); the first hydrogens 108 ms, which is
+RDKit's own start in the conformer worker runtime, and that worker has RDKit loaded by the time Spin 3D
+has opened. Loading the module ahead would save at most the difference between a first and a later
+start, about 40 ms here, at a press that is kept and caught up anyway; so nothing is loaded ahead.
+Creating the engine's Web Worker and fetching and compiling its 0.9 MB module in the webview add to the
+first start and were not measured: if that is a wait one can feel, loading ahead is the place to look.
+
+## Spin 3D
+
+`apps/desktop/src/atomPull/spinAtomPull.ts` connects the session to Spin 3D, and `SpinAtomPullView.tsx`
+draws its marks; MainWindow only forwards press, move, release, Esc and the overlay's end to them.
+
+- A press on an atom (Interactive 3D's hit rule: half a median bond, the atom nearest the viewer) pulls
+  it, tested before the rotate area, so an atom drawn outside the area pulls instead of flattening. Empty
+  space turns the molecule as before. Only the primary button; Shift on an atom still pulls.
+- The engine starts at the first press on an atom, never when Spin 3D opens; a refinement still running
+  for the overlay is stopped then and can no longer replace the shape. A press during the start keeps
+  its newest pointer position; a release before the start is done ends it without a pull.
+- The atom follows the pointer in the view plane at any orientation (the tug's un-projection). The
+  overlay draws about the drawn atoms' centroid, which a pull moves, so that drift (in the view plane) is
+  added to the target at each move: the atom stays under the pointer on screen.
+- What the session reports as `drawn` is the overlay's shape, kept for turning and flattening. A flatten
+  while a pull runs or settles waits for it and flattens the settled shape. A flatten without a pull is
+  the flatten before this change, byte for byte (`spin3dAtomPull.dom.test.tsx` compares it with the one
+  recorded from the window before the change).
+- The stereo check is the overlay's own reference, strict (`checkGeometry(coords, true)`). A drawing with
+  nothing for that reference to hold (no wedge, no stereo double bond) has none on the overlay; it gets the
+  one the flatten builds for it, so a saturated drawing can be pulled too, its undrawn centers held by
+  `lockedCenters`.
+- Where the atom can't follow (`gap.heldBy`), a thin dashed line runs from it to the pointer and a quiet
+  ring marks it, in the molecule's bond color over a halo of the opposite lightness. Nothing else is
+  drawn; the status line says only why a pull was put back or why pulling is not available.
+- Not available (a metal, an element UFF has no parameters for, too large, the engine did not start or
+  stopped): that press turns the molecule instead, the reason is said once, and later presses on the
+  molecule turn without trying again, until the overlay closes.
+  What the session refuses before starting (no worker to place hydrogens, too large, a metal or an
+  unparameterized element) is checked at the press itself, so that press turns with all of its drag; a
+  refusal found later turns from the pointer's newest position.
+- Esc during a pull (held, starting or settling) puts it back and keeps the view; a second Esc closes it.
+  A lost capture is the release; a second pointer during a pull is ignored. A held pull counts as a held
+  gesture, as a held rotation does, so edits and Undo wait for its release.
+- While Interactive 3D is open or opening for the molecule none of this runs: its tug, its queue of
+  deferred presses and its messages are as before.
