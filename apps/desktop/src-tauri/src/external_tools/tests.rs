@@ -1192,6 +1192,63 @@ fn a_relative_codex_home_is_the_same_directory_for_a_sign_in_as_for_status_and_r
     }
 }
 
+#[test]
+fn a_windows_sign_in_keeps_the_users_temp_folders_and_program_files() {
+    let binary = Path::new(r"C:\tools\claude.exe");
+    let dir = Path::new("signin");
+    let sign_in =
+        |platform, parent: &ParentEnv| env::sign_in_env(platform, parent, binary, dir, false);
+    let windows = |pairs: &[(&str, &str)]| sign_in(ProbePlatform::Windows, &map(pairs));
+    let temps = |environment: &ParentEnv| {
+        ["TEMP", "TMP", "TMPDIR"].map(|key| env::get(environment, key).unwrap().to_owned())
+    };
+    let both = windows(&[("Temp", "user-temp"), ("tMp", "user-tmp")]);
+    assert_eq!(temps(&both), ["user-temp", "user-tmp", "signin"]);
+    let temp_only = windows(&[("temp", "user-temp")]);
+    assert_eq!(temps(&temp_only), ["user-temp", "user-temp", "signin"]);
+    let tmp_only = windows(&[("Tmp", "user-tmp"), ("TEMP", "")]);
+    assert_eq!(temps(&tmp_only), ["user-tmp", "user-tmp", "signin"]);
+    for neither in [windows(&[]), windows(&[("TEMP", ""), ("TMP", "")])] {
+        assert_eq!(temps(&neither), ["signin", "signin", "signin"]);
+    }
+
+    let names = [
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "CommonProgramFiles",
+        "CommonProgramFiles(x86)",
+        "CommonProgramW6432",
+    ];
+    let mut parent: ParentEnv = names
+        .iter()
+        .map(|name| (name.to_ascii_uppercase(), format!("value of {name}")))
+        .collect();
+    parent.extend(map(&[("Temp", "user-temp"), ("UNKNOWN_VARIABLE", "no")]));
+    let environment = sign_in(ProbePlatform::Windows, &parent);
+    for name in names {
+        assert_eq!(
+            env::get(&environment, name),
+            Some(format!("value of {name}").as_str())
+        );
+    }
+    assert_eq!(env::get(&environment, "UNKNOWN_VARIABLE"), None);
+    let mut keys: Vec<_> = environment.keys().map(|k| k.to_ascii_uppercase()).collect();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), environment.len());
+
+    // An ordinary run keeps its private folder, and macOS is unchanged.
+    let run = env::child_env(ProbePlatform::Windows, &parent, binary, dir, false);
+    assert_eq!(temps(&run), ["signin", "signin", "signin"]);
+    for name in names {
+        assert_eq!(env::get(&run, name), None);
+    }
+    assert_eq!(
+        sign_in(ProbePlatform::MacOS, &parent),
+        env::child_env(ProbePlatform::MacOS, &parent, binary, dir, false)
+    );
+}
+
 // Deliberately opt-in: release checks must use the pins, not whichever CLI happens to be on PATH.
 // Release binaries are copied into the test root; neither vendor receives the user's home.
 fn pinned_cli(tool: ToolId, variable: &str, dir: &Path) -> Option<(catalog::ToolSpec, ParentEnv)> {
