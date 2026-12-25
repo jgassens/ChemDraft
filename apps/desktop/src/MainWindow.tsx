@@ -20,7 +20,9 @@ import { createBracketCommands, setBracketRepeatLabel, prepareCleanupRepeatUnits
 import { bracketLabelPlan, bracketLabelContainsPoint, carriedElectronMarkSvgTransform, inverseTransformPointForObject, lonePairDragDirection, nativeElementWithChargeLabel, nativeRelabelElementAndCharge, transformPointForObject } from "@chemdraft/layout-engine";
 import { useCanvasHandwritingFont } from "./canvasHandwritingFont";
 import { nativeTemplateForToolCommand } from "./ringTemplates";
-import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
+import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmiles, readDativeClipboardSmiles,
+  stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
+import { dativeClipboardEngines } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
 import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
@@ -9089,7 +9091,10 @@ export function MainWindow({
 
   // SMILES → editable 2D structure with stereochemistry. The depiction engines are loaded
   // on demand. Parser/chemistry refusals retain text fallback; worker failures reach status.
-  const renderPastedSmiles = useCallback(async (smilesText: string, signal: AbortSignal, anchor: ReturnType<typeof captureClipboardPasteAnchor>, pictureFallback = false): Promise<{
+  const renderPastedSmiles = useCallback(async (
+    smilesText: string, signal: AbortSignal, anchor: ReturnType<typeof captureClipboardPasteAnchor>,
+    mode: "single" | "picture" | "dative" = "single"
+  ): Promise<{
     outcome: "success" | "no-structure" | "terminal"; reason?: string; failed?: boolean
   }> => {
     const terminalResult = () => {
@@ -9106,19 +9111,22 @@ export function MainWindow({
     // identity check compares like with like and still refuses any other change.
     const { smiles: pasteSmiles, removed: removedAtomMaps } = stripSmilesAtomMaps(smilesText);
     try {
-      await verifySmilesPasteInput(pasteSmiles, signal);
-      let terminal = pictureFallback ? terminalResult() : undefined;
+      if (mode !== "dative") await verifySmilesPasteInput(pasteSmiles, signal);
+      let terminal = mode === "picture" ? terminalResult() : undefined;
       if (terminal) return terminal;
       const layoutDocument = documentRef.current;
       const point = anchor.point;
-      const parsed = await depictSmilesForPaste(pasteSmiles, { signal, radicals: "verified" }, {
-        document: layoutDocument, centre: point, reservedObjectIds: new Set<string>()
-      });
+      const parsed = mode === "dative"
+        ? await readDativeClipboardSmiles(layoutDocument, point, smilesText, dativeClipboardEngines(signal))
+          .catch(() => undefined) // As before, unverified arrow text belongs in a text box.
+        : await depictSmilesForPaste(pasteSmiles, { signal, radicals: "verified" }, {
+          document: layoutDocument, centre: point, reservedObjectIds: new Set<string>()
+        });
       terminal = terminalResult();
       if (terminal) return terminal;
       if (!parsed) return { outcome: "no-structure" };
-      const { depiction } = parsed;
-      await verifySmilesPaste(depiction, pasteSmiles);
+      const depiction = "depiction" in parsed ? parsed.depiction : undefined;
+      if (depiction) await verifySmilesPaste(depiction, pasteSmiles);
       terminal = terminalResult();
       if (terminal) return terminal;
       // Compare stereo whenever the text changed: a class 0 is not a map (no "removed" note), but
@@ -9129,7 +9137,7 @@ export function MainWindow({
       if (terminal) return terminal;
       const pasteDocument = documentRef.current;
       if (parsed.molecule && pasteDocument !== layoutDocument) throw new Error("The document changed while preparing SMILES paste; paste again.");
-      // Reuse the template built with this document's defaults, placement and object IDs.
+      // Reuse the verified molecule built with this document's defaults, placement and object IDs.
       const molecule = parsed.molecule;
       const inserted = molecule ? {
         document: applyPatches(pasteDocument, [
@@ -9140,7 +9148,7 @@ export function MainWindow({
       } : { document: insertSmilesMolecule(
         pasteDocument,
         point,
-        depiction,
+        depiction!,
         pasteSmiles,
         SMILES_PASTE_RADICAL_OPTIONS
       ), status: undefined };
@@ -9170,7 +9178,7 @@ export function MainWindow({
       if (!commitClipboardPaste(nextDocument, anchor, "Paste SMILES", undefined, { replaceRadicalDots: true })) return { outcome: "terminal" };
       resetPasteUiState();
       setPageFitPrompt(undefined);
-      const pasteStatus = `Pasted SMILES structure — ${depiction.atoms.length} atoms${stereoStatus}`;
+      const pasteStatus = `Pasted SMILES structure — ${(depiction ?? molecule!).atoms.length} atoms${stereoStatus}`;
       setStatus([pasteStatus, ...(inserted.status ? [inserted.status] : []), ...(parsed.warnings ?? []).map(withoutRawEngineWordingAfterChange), ...stereoWarnings, ...pastedRadicalWarnings(documentRef.current), ...atomMapNotes].join("; "));
       return { outcome: "success" };
     } catch (error) {
@@ -9359,7 +9367,7 @@ export function MainWindow({
             if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
             if (listAbort.signal.aborted) return;
             if (candidate.kind === "smiles") {
-              const result = await renderPastedSmiles(candidate.text.trim(), listAbort.signal, anchor, true);
+              const result = await renderPastedSmiles(candidate.text.trim(), listAbort.signal, anchor, "picture");
               if (result.outcome !== "no-structure") return;
               firstFallback ??= () => finishSingleFallback(result);
             } else {
@@ -9375,10 +9383,13 @@ export function MainWindow({
         return;
       }
       const trimmedText = detectedPayload.text.trim();
-      if ((detectedPayload.kind === "smiles" || looksLikeSmiles(trimmedText)) && !/\s/.test(trimmedText)) {
+      // Test the original flavor: trimming a tab or a line break would promote a list or table.
+      const dative = /->|<-/.test(trimmedText) && isDativeClipboardSmiles(
+        rawPayload?.textItems.find(item => item.type === detectedPayload.sourceType)?.text ?? detectedPayload.text);
+      if ((dative || detectedPayload.kind === "smiles" || looksLikeSmiles(trimmedText)) && !/\s/.test(trimmedText)) {
         // Keep ordinary single SMILES pastes independent of later pastes, as before.
         // Only lists and picture candidate loops register their cancellation controller.
-        void renderPastedSmiles(trimmedText, new AbortController().signal, anchor).then(result => {
+        void renderPastedSmiles(trimmedText, new AbortController().signal, anchor, dative ? "dative" : "single").then(result => {
           if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
           if (result.outcome !== "no-structure") return;
           if (!pasteFallbackImage()) finishSingleFallback(result);

@@ -273,6 +273,7 @@ async function writeMoleculeSmiles(
       code: "export.smiles_stereo_dropped",
       message: `Stereochemistry could not be written to SMILES for molecule ${index + 1}; ${needsNativeRadicals
         ? "the native writer required to preserve its radical count does not support stereochemistry"
+        : computeStructureIdentifiers ? "the structure engine could not write this molecule"
         : "the structure engine was unavailable"}.`,
       severity: "warning",
       objectId: molecule.id

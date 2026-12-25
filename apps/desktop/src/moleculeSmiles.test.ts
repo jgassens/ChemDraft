@@ -158,7 +158,9 @@ describe("Copy As SMILES messages", () => {
     mol.bonds[0].display = { bondStyle: "wedge" };
     const warnings: string[] = [];
     expect(await copyAsSmiles(documentWith(mol), warnings)).toBe("CC");
-    expect(warnings).toEqual(["Stereochemistry could not be written to SMILES for molecule 1; the structure engine was unavailable."]);
+    const reason = failure === "engine load" ? "the structure engine was unavailable"
+      : "the structure engine could not write this molecule";
+    expect(warnings).toEqual([`Stereochemistry could not be written to SMILES for molecule 1; ${reason}.`]);
     assertSmilesMessages(warnings);
   });
 

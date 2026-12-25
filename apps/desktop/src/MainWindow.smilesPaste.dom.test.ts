@@ -99,6 +99,28 @@ describe("MainWindow SMILES paste", () => {
     return container.querySelector('[role="status"]')?.textContent;
   }
 
+  it("pastes a single ammonia borane arrow as an editable molecule", async () => {
+    await paste("N->B", "text/plain", "Pasted SMILES structure", 4_000);
+    const doc = getAssistantHistoryPort().read("initial")!;
+    expect(doc.pages[0]!.objects).toMatchObject([{ type: "molecule", chemistry: { formula: "BH6N" },
+      bonds: [{ fromAtomId: "a0", toAtomId: "a1", display: { dativeArrow: true } }] }]);
+  });
+
+  it.each(["CS->[Au]Cl", "[nH]1(->[Pt])cccc1", "[CH3].N->B", "N->[BH+0]", "N->[B-]<-N",
+    "[NH3:1]->[Pt]", "C->N", "CO->CO2", "a->b", "N->B\nO->B", " N->B", "N->B\t"])(
+    "keeps refused arrows as text (%j)", async text => {
+      await act(async () => { dispatchPaste(text); });
+      await vi.waitFor(async () => {
+        await act(async () => { await Promise.resolve(); });
+        expect(getAssistantHistoryPort().read("initial")!.pages[0]!.objects).toMatchObject([{ type: "text" }]);
+      }, { timeout: 4_000 });
+    });
+
+  it("preserves two columns even when the first column contains arrows", async () => {
+    await paste("N->B\tC1\nO->B\tC2", "text/plain", "Pasted table", 4_000);
+    expect(getAssistantHistoryPort().read("initial")!.pages[0]!.objects).toMatchObject([{ type: "table" }]);
+  });
+
   it("pastes beta-cyclodextrin once with the active document's style and bond length without coordinate generation", async () => {
     const template = workflow.resolveStructureTemplateName("beta-cyclodextrin")!;
     const before = getAssistantHistoryPort().read("initial")!;

@@ -4,7 +4,7 @@ import { compositionFromRdkitJson, rdkitHasIndeterminateBonds, stereochemistryLa
   type RdkitMinimalModule, type RdkitJson } from "@chemdraft/rdkit-adapter";
 import { PluginRequestLimits } from "@chemdraft/plugin-api";
 import type { StereoTags, StructureInspection } from "../plugins/requestWrites/structureIdentity";
-import type { StructureInspectionDetails } from "./identityProtocol";
+import type { StructureInspectionDetails, WorkerInspection } from "./identityProtocol";
 
 type InspectionMolecule = RdkitJson["molecules"][number] & {
   stereoGroups?: { type: string }[];
@@ -58,7 +58,7 @@ function unassignedCentres(tags: StereoTags): number {
 /** Worker-only inspection. The comparison itself belongs to document-workflow-core. */
 export function inspectStructureInWorker(
   module: Pick<RdkitMinimalModule, "get_mol">, value: string, stereoReference?: string, details?: StructureInspectionDetails
-): StructureInspection {
+): WorkerInspection {
   if (typeof details === "object" && !detectMolfileFormat(value)) {
     return { valid: false, code: "unsupported", reason: "Connection-point verification requires a molfile." };
   }
@@ -104,6 +104,14 @@ export function inspectStructureInWorker(
       warnings: details === "stereochemistry" && composition.presentElements.includes("*")
         ? ["The formula contains a placeholder (*) with unspecified elemental composition."] : []
     };
+    if (details === "dativeClipboard") {
+      const atomOrder = JSON.parse(molecule.get_prop?.("_smilesAtomOutputOrder") ?? "null");
+      if (!Array.isArray(atomOrder) || atomOrder.length !== atomCount || new Set(atomOrder).size !== atomCount ||
+          atomOrder.some(i => !Number.isInteger(i) || i < 0 || i >= atomCount)) {
+        return { valid: false, reason: "RDKit could not verify the order of the SMILES atoms." };
+      }
+      return { ...result, dativeClipboard: { graph, atomOrder } };
+    }
     const withStereo = molecule as typeof molecule & { get_stereo_tags?: () => string };
     if (writeIdentity) {
       if (rdkitHasIndeterminateBonds(graph) || hasUnexpectedWriteQueries(graph, value,
