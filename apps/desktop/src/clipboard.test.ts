@@ -14,6 +14,7 @@ import {
   writeWhileClipboardInUse,
   type ClipboardWriteResult
 } from "./clipboard";
+import { CHEMDRAFT_PRIVATE_SELECTION_TYPE } from "./clipboardPngIntegrity";
 import { ownPictureCopyFor, rememberOwnPictureCopy } from "./ownPictureCopy";
 import { inspectClipboardPayload } from "@chemdraft/clipboard-adapter";
 import { bytesToBase64 } from "./imageDrop/prepareDroppedImage";
@@ -650,5 +651,53 @@ describe("the browser's own picture copy", () => {
       imageItems: [{ type: "image/png", bytesBase64: bytesToBase64(written) }] });
     expect((await readClipboardPayload("macos")).imageItems).toEqual(
       [{ type: "image/png", bytesBase64: bytesToBase64(written) }]);
+  });
+});
+
+describe("the browser's own spectrum copy", () => {
+  const written = testPng({ width: 6, height: 3 });
+  const other = testPng({ width: 6, height: 3, colourType: 0 });
+  const pixels = { width: 6, height: 3, data: Uint8Array.of(1, 2, 3) };
+  const decode = (png: Uint8Array) => png === other ? { ...pixels, data: Uint8Array.of(9, 9, 9) } : pixels;
+  const selection = JSON.stringify({ kind: "chemdraft-selection", version: 1, objects: [], selectionIds: [], bounds: {} });
+
+  function readOf(bytes: Uint8Array) {
+    vi.stubGlobal("createImageBitmap", async () => ({ ...decode(bytes), close() {} }));
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() { return { drawImage() {}, getImageData: () => decode(bytes) }; }
+    });
+    vi.stubGlobal("navigator", { clipboard: { read: async () => [{ types: ["image/png"],
+      getType: async () => new Blob([new Uint8Array(bytes)], { type: "image/png" }) }] } });
+    vi.stubGlobal("FileReader", class {
+      onload?: () => void;
+      result = `data:image/png;base64,${bytesToBase64(bytes)}`;
+      readAsDataURL() { this.onload!(); }
+    });
+    return readClipboardPayload("macos", async () => {});
+  }
+
+  beforeEach(() => {
+    native.desktop = false;
+    rememberOwnPictureCopy(written, { pixelsPerInch: 288, selection }, async png => decode(png));
+  });
+
+  it("hands paste ChemDraft's own selection with the very same picture, and the picture stays as it was", async () => {
+    const payload = await readOf(written);
+    expect(payload.textItems).toContainEqual({ type: CHEMDRAFT_PRIVATE_SELECTION_TYPE, text: selection });
+    expect(payload.types).toContain(CHEMDRAFT_PRIVATE_SELECTION_TYPE);
+    expect(payload.imageItems).toEqual([
+      { type: "image/png", bytesBase64: bytesToBase64(pngWithPhysicalDensity(written, 288)), ownCopy: true }]);
+  });
+
+  it("hands paste no selection for a picture of the same size with other pixels", async () => {
+    const payload = await readOf(other);
+    expect(payload.textItems.some(item => item.type === CHEMDRAFT_PRIVATE_SELECTION_TYPE)).toBe(false);
+    expect(payload.types).not.toContain(CHEMDRAFT_PRIVATE_SELECTION_TYPE);
+  });
+
+  it("hands the desktop's native read nothing added", async () => {
+    native.desktop = true;
+    native.invoke.mockResolvedValue({ types: ["image/png"], textItems: [], imageItems: [{ type: "image/png", bytesBase64: bytesToBase64(written) }] });
+    expect((await readClipboardPayload("macos")).textItems).toEqual([]);
   });
 });

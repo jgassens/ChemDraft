@@ -1,7 +1,7 @@
 import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { isDesktopRuntime } from "./window-manager";
-import { withDamagedPngsSkipped } from "./clipboardPngIntegrity";
+import { CHEMDRAFT_PRIVATE_SELECTION_TYPE, withDamagedPngsSkipped } from "./clipboardPngIntegrity";
 import {
   addClipboardImage,
   isClipboardImageType,
@@ -67,19 +67,29 @@ export async function readClipboardPayload(
 
 /**
  * In a browser, a pasted picture that is the tab's own last copy gets back the density stamp the browser
- * dropped when it wrote the picture, so it lands at the size it was copied at, and is marked `ownCopy`.
+ * dropped when it wrote the picture, so it lands at the size it was copied at, and is marked `ownCopy`. A copy made of
+ * objects (a spectrum) also gets them back, as ChemDraft's own selection, which paste takes before any picture: the
+ * clipboard holds the picture alone, and the objects are only what this tab remembers.
  */
 async function withOwnPictureDensity(payload: ClipboardReadPayload): Promise<ClipboardReadPayload> {
   if (!payload.imageItems?.some(item => item.type === "image/png")) return payload;
+  let selection: string | undefined;
   const imageItems = await Promise.all(payload.imageItems.map(async item => {
     if (item.type !== "image/png") return item;
     const bytes = Uint8Array.from(atob(item.bytesBase64), char => char.charCodeAt(0));
     const own = await ownPictureCopyFor(bytes);
-    return own
-      ? { ...item, bytesBase64: clipboardBytesBase64(pngWithPhysicalDensity(bytes, own.pixelsPerInch)), ownCopy: true as const }
-      : item;
+    if (!own) return item;
+    selection ??= own.selection;
+    return { ...item, bytesBase64: clipboardBytesBase64(pngWithPhysicalDensity(bytes, own.pixelsPerInch)), ownCopy: true as const };
   }));
-  return { ...payload, imageItems };
+  const objects = selection !== undefined && !payload.textItems.some(item => item.type === CHEMDRAFT_PRIVATE_SELECTION_TYPE);
+  return {
+    ...payload, imageItems,
+    ...(objects ? {
+      types: [...payload.types, CHEMDRAFT_PRIVATE_SELECTION_TYPE],
+      textItems: [...payload.textItems, { type: CHEMDRAFT_PRIVATE_SELECTION_TYPE, text: selection! }]
+    } : {})
+  };
 }
 
 /**

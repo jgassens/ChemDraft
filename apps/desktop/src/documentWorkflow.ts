@@ -1,3 +1,4 @@
+import { isNmrSpectrumSelection, scaleNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
 import { bondDrawingToolCommandId } from "./bondToolCommands";
 import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
@@ -6969,6 +6970,18 @@ function withinPrintableWidth(picture: GraphicObject, page: DocumentPage): Graph
   if (picture.width <= width) return picture;
   const height = picture.height * (width / picture.width);
   return { ...picture, x: between > 0 ? page.margin.left : 0, y: picture.y + (picture.height - height) / 2, width, height };
+}
+
+/**
+ * A copied spectrum (the objects ChemDraft's own Copy of the NMR window makes) lands at the size its picture would:
+ * 680 units wide, or, where the page between its margins is narrower, scaled down to exactly that width with its text
+ * sizes and line widths in proportion. Never enlarged. Any other selection is returned as it is.
+ */
+export function fitSpectrumSelectionToPage(payload: ChemDraftSelectionClipboardPayload, page: DocumentPage): ChemDraftSelectionClipboardPayload {
+  if (!isNmrSpectrumSelection(payload)) return payload;
+  const between = page.width - page.margin.left - page.margin.right;
+  const width = between > 0 ? between : page.width;
+  return payload.bounds.width <= width ? payload : scaleNmrSpectrumSelection(payload, width / payload.bounds.width);
 }
 
 export function applyClipboardPastePayload(

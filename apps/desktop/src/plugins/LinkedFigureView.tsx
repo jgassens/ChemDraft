@@ -60,6 +60,7 @@ import {
   type SpectrumFigureFormat,
   type SpectrumComparisonMode
 } from "./spectrumExport";
+import { copyNmrSpectrum } from "./nmrSpectrumCopy";
 import { isDesktopRuntime } from "../window-manager";
 import { listenCurrentWindowEvent } from "../window-manager/tauriEvents";
 import { listenPanelDeactivation } from "./pluginPanelInputFocus";
@@ -477,7 +478,12 @@ export function LinkedFigureView({
       }, 1400);
     };
     try {
-      void copySpectrumToClipboard(exportedSvg()).then(finish, () => finish("none"));
+      // A figure in the NMR look is also copied as ChemDraft objects, for a paste into ChemDraft; others as the picture alone.
+      const copy = nmr
+        ? copyNmrSpectrum(drawing, { alternativeLabel: comparison.alternativeLabel, primaryLabel: supportsComparison ? comparison.primaryLabel : undefined,
+          peaks: spectrum.peaks, wrapNote: !oneLineNote })
+        : { svg: exportedSvg(), selectionText: undefined };
+      void copySpectrumToClipboard(copy.svg, undefined, copy.selectionText).then(finish, () => finish("none"));
     } catch {
       finish("none");
     }

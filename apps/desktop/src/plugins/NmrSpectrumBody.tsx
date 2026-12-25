@@ -1,6 +1,7 @@
 import type { PointerEventHandler, Ref } from "react";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
+import { NMR_EXPORT_LOOK } from "./nmrExportLook";
 import { estimateRange, isUnlabeledPeak, NMR_TEXT_SIZE_PX, type ConfidenceTier } from "./nmrLook";
 import { omittedPeaksNote, pointerAreas, type NmrPlan, type RulerMark } from "./nmrSpectrumPlan";
 
@@ -31,15 +32,20 @@ export interface NmrSpectrumPeakDrawing {
   inPlot: boolean;
 }
 
+/** A point of a curve on the page, written with one decimal. */
+export interface SpectrumPoint { x: number; y: number }
+
 export interface NmrSpectrumBodyProps {
   geometry: SpectrumGeometry;
   plan: NmrPlan;
   axisTicks: readonly RulerMark[];
   peaks: readonly NmrSpectrumPeakDrawing[];
   activePeakIds: ReadonlySet<string>;
-  curvePaths: readonly { key: string; className: string; d: string }[];
+  /** `points` are the points `d` is written from; a copy as objects takes them, never `d`. */
+  curvePaths: readonly { key: string; className: string; d: string; points?: readonly SpectrumPoint[] }[];
   activeCurvePath: string;
   fillPath: string;
+  fillPoints?: readonly SpectrumPoint[];
   curveWidth: { normal: number; active: number } | undefined;
   svgLabel: string;
   observeFrequency: string | undefined;
@@ -55,6 +61,11 @@ export interface NmrSpectrumBodyProps {
 const CENTER_OF_DIGITS_EM = 0.35;
 
 const round = (value: number): number => Math.round(value * 10) / 10;
+/** A coordinate as the drawing writes it, with one decimal. A copy as objects writes the same numbers. */
+export const nmrWrittenNumber = round;
+
+/** Where the baseline of an upright label stands across it, from the label's own line: the one value the drawing and a copy as objects share. */
+export const nmrLabelBaselineOffset = (labelSize: number): number => round(labelSize * CENTER_OF_DIGITS_EM);
 
 export function NmrSpectrumBody({
   geometry, plan, axisTicks, peaks, activePeakIds, curvePaths, activeCurvePath, fillPath, curveWidth, svgLabel, observeFrequency,
@@ -111,17 +122,17 @@ export function NmrSpectrumBody({
             {estimateRange(peak.text) ? <title>{peak.text}</title> : null}
             {label ? (
               <>
-                <polyline className="nmr-leader" fill="none" stroke="#9aa2a8" strokeWidth={1} pointerEvents="none"
+                <polyline className="nmr-leader" fill="none" stroke={NMR_EXPORT_LOOK.leader.color} strokeWidth={NMR_EXPORT_LOOK.leader.width} pointerEvents="none"
                   points={label.leader.map((point) => `${round(point.x)},${round(point.y)}`).join(" ")} />
                 <text
                   className={labelClass}
                   transform={`translate(${label.x} ${label.bottom}) rotate(-90)`}
-                  x={0} y={round(extras.labelSize * CENTER_OF_DIGITS_EM)}
+                  x={0} y={nmrLabelBaselineOffset(extras.labelSize)}
                   data-strip-x={label.x} data-strip-bottom={label.bottom} data-strip-length={label.length} data-strip-row={label.row}
                   style={{ fontSize: extras.labelSize }} textAnchor="start"
                 >
                   {/* The weight is also an attribute: the PDF writer's font preparation reads the attribute, not the class. */}
-                  <tspan className="nmr-strip-number" fontWeight={700}>{label.parts.number}</tspan>
+                  <tspan className="nmr-strip-number" fontWeight={NMR_EXPORT_LOOK.weights.number}>{label.parts.number}</tspan>
                   {label.parts.split ? <tspan className="nmr-strip-split">{` (${label.parts.split})`}</tspan> : null}
                   {label.parts.estimated ? <tspan className="nmr-strip-est"> est.</tspan> : null}
                   {label.parts.rest ? <tspan className="nmr-strip-rest">{label.parts.rest}</tspan> : null}

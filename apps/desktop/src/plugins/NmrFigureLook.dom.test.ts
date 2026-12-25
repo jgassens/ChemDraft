@@ -859,6 +859,24 @@ describe("Copy and Export", () => {
     expect(hovered.outerHTML).toBe(plain.outerHTML);
   });
 
+  it("hand Copy the same figure as objects in one group, none of the pointer's highlight in them, and no objects for another plugin's figure", () => {
+    mount(butanolReport(), 380);
+    click(one<HTMLButtonElement>(".nmr-actions button"));
+    const plain = vi.mocked(copySpectrumToClipboard).mock.calls[0]![2];
+    act(() => { one('[data-peak-id="p4"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    click(one<HTMLButtonElement>(".nmr-actions button"));
+    expect(vi.mocked(copySpectrumToClipboard).mock.calls[1]![2]).toBe(plain);
+    const payload = JSON.parse(plain!) as { kind: string; objects: { type: string; text?: string }[]; selectionIds: string[] };
+    expect(payload.kind).toBe("chemdraft-selection");
+    expect(payload.objects.filter((object) => object.type === "group")).toHaveLength(1);
+    expect(payload.objects.map((object) => object.text)).toContain("4.2 est.");
+    expect(payload.objects.some((object) => object.type === "text" && /predicted equivalent nuclei/.test(object.text!))).toBe(true);
+    vi.mocked(copySpectrumToClipboard).mockClear();
+    mount(butanolReport(), 380, { pluginId: "org.example.other" });
+    click(all<HTMLButtonElement>(".lf-btn").find((button) => button.textContent === "Copy")!);
+    expect(vi.mocked(copySpectrumToClipboard).mock.calls[0]![2]).toBeUndefined();
+  });
+
   it("draw another plugin's figure as they always did, in the usual picture and note", async () => {
     mount(butanolReport(), 380, { pluginId: "org.example.other" });
     click(all<HTMLButtonElement>(".lf-btn").find((button) => button.textContent === "Copy")!);

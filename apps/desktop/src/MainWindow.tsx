@@ -814,6 +814,7 @@ import {
   selectedMoleculeObjectIds,
   selectedVisualEffectObjectIds,
   pasteSelectionClipboardPayload,
+  fitSpectrumSelectionToPage,
   rotateNativeMoleculeParts,
   rotateDocumentObject,
   rotateNativeMoleculeObjectAroundPoint,
@@ -9408,11 +9409,13 @@ export function MainWindow({
     applySyncClipboardPayload(detectedPayload, anchor);
   }, [applySyncClipboardPayload, applyTableClipboardResult, renderPastedSmiles, renderPastedSmilesList]);
 
-  const applySelectionClipboardPayload = useCallback((payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
+  const applySelectionClipboardPayload = useCallback((pasted: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     smilesListPasteAbortRef.current?.abort();
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
     if (refusePasteDuringHeldGesture()) return;
     const warnings: string[] = [];
+    // A copied spectrum is fitted to this page's width before anything is placed.
+    const payload = fitSpectrumSelectionToPage(pasted, documentRef.current.pages[0]!);
     const nextDocument = pasteSelectionClipboardPayload(
       documentRef.current,
       payload,

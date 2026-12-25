@@ -56,4 +56,33 @@ describe("the tab's own picture copy", () => {
     rememberOwnPictureCopy(file, density, decode);
     expect(listener).toHaveBeenCalledTimes(1);
   });
+
+  it("decodes a pasted picture only when it has the size of the copied one", async () => {
+    rememberOwnPictureCopy(file, density, decode);
+    await ownPictureCopyFor(file, decode);
+    decode.mockClear();
+    await expect(ownPictureCopyFor(otherSize, decode)).resolves.toBeUndefined();
+    expect(decode).not.toHaveBeenCalled();
+    await expect(ownPictureCopyFor(Uint8Array.of(1, 2, 3), decode)).resolves.toBeUndefined();
+    expect(decode).not.toHaveBeenCalled();
+    await expect(ownPictureCopyFor(sameSize, decode)).resolves.toBeUndefined();
+    expect(decode).toHaveBeenCalledTimes(1);
+  });
+
+  it("never unpacks a foreign picture of the largest size", async () => {
+    const huge = testPng({ width: 16384, height: 16384, colourType: 0, bitDepth: 1 });
+    rememberOwnPictureCopy(file, density, decode);
+    await ownPictureCopyFor(file, decode);
+    decode.mockClear();
+    await expect(ownPictureCopyFor(huge, decode)).resolves.toBeUndefined();
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("gives the objects of the copy with the picture, and forgets them with it", async () => {
+    const copy = { pixelsPerInch: 288, selection: '{"kind":"chemdraft-selection"}' };
+    rememberOwnPictureCopy(file, copy, decode);
+    await expect(ownPictureCopyFor(writtenAnew, decode)).resolves.toEqual(copy);
+    forgetOwnPictureCopy();
+    await expect(ownPictureCopyFor(writtenAnew, decode)).resolves.toBeUndefined();
+  });
 });
