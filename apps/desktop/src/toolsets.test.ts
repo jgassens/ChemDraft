@@ -7,6 +7,7 @@ import {
   desktopToolsets,
   getToolsetCommandGroups,
   getToolsetItemGroups,
+  initialToolsetWindowSize,
   migrateLegacyMainToolbarLayoutState,
   migrateRenamedCommandIdsInLayoutState,
   migrateBracketToolbarOrder,
@@ -282,7 +283,9 @@ describe("desktop toolset mapping", () => {
       "tool.hashedBond",
       "tool.dashedBond",
       "tool.boldBond",
-      "tool.wavyBond"
+      "tool.wavyBond",
+      "tool.dativeBond",
+      "tool.hydrogenBond"
     ]);
     const wedge = item?.submenu?.items.find((command) => command.id === "tool.wedgeBond");
     expect(wedge).toMatchObject({
@@ -352,6 +355,19 @@ describe("desktop toolset mapping", () => {
     );
 
     expect(size).toEqual({ width: 110, height: 32 });
+  });
+
+  it("sizes Main with the horizontal grid's 4px CSS gaps", () => {
+    const main = desktopToolsets.find(toolset => toolset.id === "core.main")!;
+    const itemGroups = getToolsetItemGroups(main.id);
+    const cells = itemGroups.flat().reduce((total, item) => total + item.layout.colSpan * item.layout.rowSpan, 0);
+    const columns = Math.ceil(cells / main.gridLayout!.rows!);
+
+    expect(columns).toBe(46);
+    expect(initialToolsetWindowSize(main, itemGroups)).toEqual({
+      width: 2 * 4 + columns * 24 + (columns - 1) * 4,
+      height: 2 * 4 + 2 * 24 + 4
+    });
   });
 
   it("maps a spacer item to a spacer palette model (primary none, no button)", () => {

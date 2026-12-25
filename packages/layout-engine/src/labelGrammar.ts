@@ -626,6 +626,113 @@ export function nativeLabelWords(text: string, counts: (index: number) => boolea
   return words;
 }
 
+/** One piece of a group label: an element symbol or a group's name, and the count after it ("O2" is O, twice). */
+interface NativeLabelToken {
+  text: string;
+  count: number;
+}
+
+/** The most atoms and groups a label may name and still be read piece by piece. */
+const maxLabelUnits = 64;
+
+let shortestGroupNames: readonly string[] | undefined;
+
+/** The table's names that are not themselves written from shorter pieces: "Me" and "Boc", not "OMe" (O, Me) or "CHO". */
+function labelTokenNames(): readonly string[] {
+  if (!shortestGroupNames) {
+    const names: string[] = [];
+    for (const spelling of [...compositeTokenSpellings].reverse()) if (!labelTokens(spelling, names)) names.unshift(spelling);
+    shortestGroupNames = names;
+  }
+  return shortestGroupNames;
+}
+
+function labelTokens(label: string, names: readonly string[]): NativeLabelToken[] | undefined {
+  const tokens: NativeLabelToken[] = [];
+  let units = 0;
+  for (let index = 0; index < label.length;) {
+    let text = names.find((name) => label.startsWith(name, index));
+    if (!text) {
+      text = /^[A-Z][a-z]?/.exec(label.slice(index))?.[0];
+      // "NiPr" is N and iPr, not nickel, by the rule composites are read with (`readCompositeLabel`).
+      if (text?.length === 2 && nativeAtomValence[text as NativeElementSymbol] === undefined && !splitHeadHalogens.has(text[0]!) &&
+        names.some((name) => /^[a-z]/.test(name) && label.startsWith(name, index + 1))) text = text[0]!;
+      if (!text || nativeElementFromAtomLabel(text) !== text) return undefined;
+    }
+    index += text.length;
+    const digits = /^\d*/.exec(label.slice(index))![0];
+    index += digits.length;
+    if (digits.startsWith("0") || digits === "1") return undefined;
+    const count = digits ? Number(digits) : 1;
+    units += count;
+    if (units > maxLabelUnits) return undefined;
+    tokens.push({ text, count });
+  }
+  return tokens.length > 0 ? tokens : undefined;
+}
+
+const labelOfTokens = (tokens: readonly NativeLabelToken[]) =>
+  tokens.map(({ text, count }) => `${text}${count > 1 ? count : ""}`).join("");
+const unitsOfTokens = (tokens: readonly NativeLabelToken[]) => tokens.flatMap(({ text, count }) => Array<string>(count).fill(text));
+
+/**
+ * What a group label names, one entry for each atom or group: "SO2NH" is S, O, O, N, H and "CONMe" is C, O, N, Me.
+ * Undefined for a label with anything else in it: a mass number, a bracket, a charge, an unknown name.
+ */
+export function nativeLabelUnits(label: string): string[] | undefined {
+  const tokens = labelTokens(label, labelTokenNames());
+  return tokens && unitsOfTokens(tokens);
+}
+
+/**
+ * A group label turned round piece by piece, each count staying with its letter: "CONH" is "HNOC", "CO2" is "O2C",
+ * "CONMe" is "MeNOC". Undefined where `nativeLabelUnits` is.
+ */
+export function nativeLabelTurned(label: string): string | undefined {
+  const tokens = labelTokens(label, labelTokenNames());
+  return tokens && labelOfTokens(tokens.reverse());
+}
+
+/**
+ * How many letters the first thing a group label names is written with, or with "end" the last, its count left out: 1 for
+ * the C of "C2" and for the N of "NiPr". Undefined where `nativeLabelUnits` is.
+ */
+export function nativeLabelEndLength(label: string, side: "start" | "end"): number | undefined {
+  return labelTokens(label, labelTokenNames())?.at(side === "start" ? 0 : -1)?.text.length;
+}
+
+/**
+ * A group label cut in two after the `units`-th thing it names, both parts as written: "CO2" after two is "CO" and "O".
+ * With `turned`, the label is read from its end. Undefined where the label cannot be read or either part is empty.
+ */
+export function nativeLabelSplit(label: string, units: number, turned = false): [string, string] | undefined {
+  const tokens = labelTokens(label, labelTokenNames());
+  if (!tokens) return undefined;
+  if (turned) tokens.reverse();
+  const parts: [NativeLabelToken[], NativeLabelToken[]] = [[], []];
+  let left = units;
+  for (const { text, count } of tokens) {
+    const first = Math.max(0, Math.min(left, count));
+    if (first > 0) parts[0].push({ text, count: first });
+    if (count > first) parts[1].push({ text, count: count - first });
+    left -= count;
+  }
+  return parts[0].length > 0 && parts[1].length > 0 ? [labelOfTokens(parts[0]), labelOfTokens(parts[1])] : undefined;
+}
+
+/**
+ * Which way round a label spells the two ends of its group (`MoleculeAtom.labelEnds`): "forward" when it is the first
+ * part and then the second ("CONH" for "CO" and "NH"), "turned" when it is that read from its end ("HNOC"), undefined
+ * when it is neither, which is a label the two parts no longer belong to.
+ */
+export function nativeLabelEndsReading(label: string, ends: readonly { text: string }[]): "forward" | "turned" | undefined {
+  const units = nativeLabelUnits(label)?.join(" ");
+  const parts = ends.map((end) => nativeLabelUnits(end.text));
+  if (!units || parts.length !== 2 || !parts[0] || !parts[1]) return undefined;
+  const spelled = [...parts[0], ...parts[1]];
+  return units === spelled.join(" ") ? "forward" : units === spelled.reverse().join(" ") ? "turned" : undefined;
+}
+
 /**
  * Read a condensed label as ONE heavy element plus its spelled hydrogens ("NH2" → N + 2,
  * "OH" → O + 1). Undefined for anything else — multiple heavy atoms, abbreviations, pure-H
@@ -652,7 +759,7 @@ export function nativeSingleHeavyElementLabelValence(
   return { element, hydrogens: counts.get("H") ?? 0 };
 }
 
-/** The characters of a drawn group label that sit on its atom: its first or last `length`. */
+/** The characters of a drawn label that sit on its atom: its first or last `length`. */
 export interface AtomLabelAnchor {
   side: "start" | "end";
   length: number;
@@ -673,6 +780,40 @@ export interface AtomLabelAnchor {
     y: number;
     strokes?: readonly { x1: number; y1: number; x2: number; y2: number; halfWidth: number }[];
   };
+  /**
+   * Set only on an element label (or one typed with the same letters, "NH" or "HN") whose
+   * hydrogens are drawn clear of its atom's two or more bonds
+   * (layout-engine's `hydrogenSideAnchor`), its element centered on the atom: before the element ("HN"), or on a line of
+   * their own below or above it. The label's text stays as on one line after the element ("NH", "NH2+"): only its
+   * layout changes. Display only.
+   */
+  hydrogens?: "left" | "below" | "above";
+  /**
+   * Set only with `hydrogens`' rule (`hydrogenSideAnchor`), on the element's own label with a mass number ("15NH"): the
+   * label's leading superscript is that mass number, which stands before the characters on the atom, as in the centered
+   * layout. Unset on every group label, so a group that begins with a mass number ("13CH3O") is laid out as it always was.
+   */
+  massNumber?: true;
+  /**
+   * Set only on a group inside a chain drawn by the record of its ends (`inChainLabel.ts`). The label's first `body`
+   * characters are its letters and counts and the rest its charge, which the text alone does not tell ("O2S" and "+" is not
+   * "OS" and "2+"). `redrawn` where the label is turned or on two lines: its runs are placed by the widths of their glyphs,
+   * and it is laid out relative to its atom, not to where the file wrote the text (`MoleculeAtom.labelOffset`). Without
+   * `stacked` and `redrawn` it is laid out as a label without an anchor.
+   *
+   * `room` is set only on a turned label on one line. Where the stored label's letters take their room, the turned one's take
+   * the mirror image of it (a charge sign stands at the end of the text and is left out of both). `x` is the middle of that
+   * room from the atom (the middle of the stored letters, offset included, with its sign reversed) and `y` the height the
+   * stored label stands at (its offset's `y`). The layout centers the turned runs in it, so a text a little wider or
+   * narrower than the stored one keeps both ends clear of the room's. Display only.
+   */
+  inChain?: { body: number; redrawn: boolean; room?: { x: number; y: number } };
+  /**
+   * Set only with `inChain`, in a chain that runs up and down: the label is drawn on two lines, one for each end, its first
+   * `upper` characters above the atom and the rest below it. The anchor's own `side` and `length` say which symbol of the
+   * upper line is centered on the atom's x, `lower` which of the lower line. Display only.
+   */
+  stacked?: { upper: number; lower: { side: "start" | "end"; length: number } };
 }
 
 /**

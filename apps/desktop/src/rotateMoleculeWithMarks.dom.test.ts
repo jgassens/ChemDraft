@@ -26,6 +26,7 @@ import {
 } from "@chemdraft/document-workflow-core";
 import { compositionFromRdkitJson, ensureRdkit, resetRdkitForTesting, type RdkitJson } from "@chemdraft/rdkit-adapter";
 import { MainWindow } from "./MainWindow";
+import { GroupSelectionOverlay } from "./documentWindow/canvas/selectionOverlays";
 import { createLayerActions, createQuickActions } from "./commands";
 import * as workflow from "./documentWorkflow";
 import { DOM_COMMAND_EVENT, isDesktopRuntime } from "./window-manager";
@@ -49,6 +50,7 @@ import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { farFromEveryAtom, nearBenzeneAtom, staleAnchorDrawing } from "./testSupport/staleAnchorDrawing";
 import { PRESERVE_CHEMISTRY, policyChemistryRefusals, preserveChemistry } from "./commitChemistryGuard";
 import { relayoutMolfile2D } from "@chemdraft/ocl-adapter";
+import { expectMarkGaveWayToLetter } from "./testSupport/markGivesWay";
 import {
   electronMarkDrawing, storedMarkView, type ElectronMarkAngle
 } from "../../../packages/document-workflow-core/test/electronMarkContractFixtures";
@@ -177,6 +179,32 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   }
 
+  it("hides group handles during rotation entry and restores them on Escape and Enter", async () => {
+    await mount(markedDrawing({ kind: "charge", charge: 1 }).document);
+    const frame = () => container.querySelector('[data-group-selection="true"]')!;
+    expect(frame().querySelectorAll("button").length).toBeGreaterThan(0);
+    for (const key of ["Escape", "Enter"]) {
+      await command("layout.rotateMolecule");
+      expect(angleInput()).not.toBeNull();
+      expect(frame()).not.toBeNull();
+      expect(frame().querySelectorAll("button")).toHaveLength(0);
+      await act(async () => angleInput()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+      expect(angleInput()).toBeNull();
+      expect(frame().querySelectorAll("button").length).toBeGreaterThan(0);
+    }
+  });
+
+  it("can hide every group handle including the 3D handle", async () => {
+    const props = { bounds: { x: 0, y: 0, width: 100, height: 100, centerX: 50, centerY: 50 }, canProjectedPlaneTilt: true,
+      rotationHandlesVisible: true, onProjectedPlaneTiltStart: () => {}, onRotateStart: () => {},
+      onResizeStart: () => () => {} };
+    await act(async () => root.render(createElement(GroupSelectionOverlay, { ...props, handlesHidden: false })));
+    expect(container.querySelectorAll('[data-group-selection] button')).toHaveLength(6);
+    await act(async () => root.render(createElement(GroupSelectionOverlay, { ...props, handlesHidden: true })));
+    expect(container.querySelector('[data-group-selection]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-group-selection] button')).toHaveLength(0);
+  });
+
   it.each(markCases)("right-click on a molecule carrying its own %s mark offers Rotate molecule", async (_name, spec) => {
     const { document, moleculeId, markId } = markedDrawing(spec);
     await mount(document);
@@ -200,7 +228,7 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     expect(status()).toBe("Z rotation entry");
   });
 
-  it.each(markCases)("rotates the %s mark rigidly with its atom, keeps the chemistry, and undoes in one step", async (_name, spec) => {
+  it.each(markCases)("rotates the %s mark rigidly with its atom, keeps the chemistry, and undoes in one step", async (name, spec) => {
     const { document, moleculeId, markId } = markedDrawing(spec);
     await mount(document);
     const before = snapshot();
@@ -231,9 +259,18 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     };
     const o0 = offset(moleculeBefore, markBefore), o1 = offset(moleculeAfter, markAfter);
     expect(Math.hypot(o0.x, o0.y)).toBeGreaterThan(1);
-    expect(o1.x).toBeCloseTo(o0.x * Math.cos(turn) - o0.y * Math.sin(turn), 4);
-    expect(o1.y).toBeCloseTo(o0.x * Math.sin(turn) + o0.y * Math.cos(turn), 4);
-    // The mark's own angle (a lone pair's orientation) turns with it; its size is unchanged.
+    const rigid = { x: o0.x * Math.cos(turn) - o0.y * Math.sin(turn), y: o0.x * Math.sin(turn) + o0.y * Math.cos(turn) };
+    // Owner decision 2026-12-23 (amends 2026-11-21): a mark gives way only where a letter would land on it.
+    // The quarter turn puts the N+ sign's rigid place on the 2 of the NH2 that N now writes east of it, so it
+    // turns off that place at the same distance; the radical dot and the lone pair stay exactly rigid.
+    if (name === "charge") {
+      expectMarkGaveWayToLetter(moleculeAfter, markAfter, atomId, rigid);
+    } else {
+      expect(o1.x).toBeCloseTo(rigid.x, 4);
+      expect(o1.y).toBeCloseTo(rigid.y, 4);
+    }
+    // The mark's own stored angle (a lone pair's orientation; a sign's, drawn upright, is kept) turns with the molecule by
+    // the quarter turn, wherever the mark sits: giving way to a letter slides it about its atom and does not turn it.
     expect(((markAfter.rotation - markBefore.rotation - 90) % 360 + 540) % 360 - 180).toBeCloseTo(0, 4);
     expect([markAfter.width, markAfter.height]).toEqual([markBefore.width, markBefore.height]);
 
@@ -591,7 +628,7 @@ describe("a stationary atom's carried mark under the commit funnel", () => {
 type Platform = Extract<ShortcutPlatform, "macos" | "windows">;
 type StereoTags = { CIP_atoms?: [number, string][]; CIP_bonds?: [number, number, string][] };
 interface GraphIdentity {
-  smiles: string; formula: string; charge: number; radicals: number; stereo: StereoTags; atoms: number; bonds: number;
+  smiles: string; formula: string; charge: number; radicals: number | null; stereo: StereoTags; atoms: number; bonds: number;
 }
 interface AtomChemistry { formalCharge: number; markCharge: number; hydrogens: number }
 

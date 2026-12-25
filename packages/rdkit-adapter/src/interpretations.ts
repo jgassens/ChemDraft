@@ -27,7 +27,9 @@ import {
   type Transformation
 } from "@chemdraft/analysis-core";
 
-import { connectedComponents, elementSymbol, hillFormula, type RdkitJson } from "./composition";
+import {
+  NO_BONDS_LEFT_OUT, connectedComponents, elementSymbol, hillFormula, joinedBy, rdkitAtoms, type LeftOutBonds, type RdkitJson
+} from "./composition";
 import type { ElementCount } from "@chemdraft/analysis-core";
 
 export type DerivedInterpretationId =
@@ -55,18 +57,12 @@ interface ComponentSummary {
   isOrganic: boolean;
 }
 
-function summariseComponents(json: RdkitJson): ComponentSummary[] {
+function summariseComponents(json: RdkitJson, leftOut: LeftOutBonds): ComponentSummary[] {
   const molecule = json.molecules[0];
   if (!molecule) return [];
-  const defaults = json.defaults?.atom ?? {};
-  const atoms = molecule.atoms.map((atom) => ({
-    z: atom.z ?? defaults.z ?? 6,
-    impHs: atom.impHs ?? defaults.impHs ?? 0,
-    chg: atom.chg ?? defaults.chg ?? 0,
-    isotope: atom.isotope ?? defaults.isotope ?? 0
-  }));
+  const atoms = rdkitAtoms(json);
 
-  return connectedComponents(atoms.length, molecule.bonds ?? []).map((group) => {
+  return connectedComponents(atoms.length, [...(molecule.bonds ?? []), ...joinedBy(leftOut)]).map((group) => {
     const tallies = new Map<string, ElementCount>();
     let charge = 0;
     let heavyAtomCount = 0;
@@ -119,9 +115,14 @@ export interface FragmentPlan {
  *
  * Ties break on heavy-atom count, then on the lowest source atom index, so the choice is deterministic
  * across representations rather than dependent on component discovery order.
+ *
+ * Atoms joined only by a `leftOut` bond are one component, as drawn.
  */
-export function largestOrganicFragmentPlan(json: RdkitJson): FragmentPlan | undefined {
-  const components = summariseComponents(json);
+export function largestOrganicFragmentPlan(
+  json: RdkitJson,
+  leftOut: LeftOutBonds = NO_BONDS_LEFT_OUT
+): FragmentPlan | undefined {
+  const components = summariseComponents(json, leftOut);
   if (components.length <= 1) return undefined;
 
   const organic = components.filter((component) => component.isOrganic);
@@ -428,6 +429,40 @@ function transformation(overrides: Partial<Transformation> & Pick<Transformation
   };
 }
 
+const LEFT_OUT_BONDS_STEP = "dative-bonds-left-out";
+
+/**
+ * The source interpretation of a structure the engine read without some dative bonds (./dativeBonds):
+ * the same atoms in the same order, and a ledger step naming each bond.
+ */
+export function interpretationLeavingOut(
+  source: MolecularInterpretation,
+  bonds: readonly string[],
+  atomCount: number
+): MolecularInterpretation {
+  const step = transformation({
+    name: LEFT_OUT_BONDS_STEP,
+    atomMapping: identityMapping(atomCount),
+    // Not a changed bond order: the drawing and its atoms are what they were, so the identity stands.
+    unrepresentableFeatures: bonds.map((bond) => `dative bond from ${bond} left out of the calculation`)
+  });
+  const { label: _label, interpretationHash: _hash, ...policy } = source;
+  const changed = { ...policy, transformations: [...source.transformations, step] };
+  return {
+    ...changed,
+    label: `as drawn, without ${bonds.length === 1 ? "the dative bond" : `${bonds.length} dative bonds`}`,
+    interpretationHash: hashInterpretation(changed)
+  };
+}
+
+/** The interpretation as it was before any bond was left out, for a component that holds none of them. */
+export function withoutLeftOutStep(interpretation: MolecularInterpretation): MolecularInterpretation {
+  return {
+    ...interpretation,
+    transformations: interpretation.transformations.filter((step) => step.name !== LEFT_OUT_BONDS_STEP)
+  };
+}
+
 /** The ledger entry for dropping every component but the largest organic one. */
 export function fragmentTransformation(plan: FragmentPlan): Transformation {
   return transformation({
@@ -529,6 +564,10 @@ export function describeInterpretation(interpretation: MolecularInterpretation):
       // A canonical tautomer usually leaves the formula untouched, so there is no count worth showing —
       // the useful disclosure is simply that the drawn tautomer was not the one scored.
       if (step.name === "reference-tautomer") return "canonical tautomer";
+      if (step.name === LEFT_OUT_BONDS_STEP) {
+        const count = step.unrepresentableFeatures.length;
+        return count === 1 ? "dative bond left out" : `${count} dative bonds left out`;
+      }
       if (step.name === "neutralize") {
         const magnitude = Math.abs(step.chargeChanges);
         return magnitude === 0

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ensureRdkit, resetRdkitForTesting } from "../../rdkit-adapter/src/conformer";
 import { installRealRdkitModuleLoader } from "../../rdkit-adapter/src/testing";
 import { isDativeBond, isMetalSymbol, UnknownBondOrderError } from "./index";
-import { molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000 } from "./molfile";
+import { dativeBondsUnchanged, isV2000DativeBondWarning, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, v2000DativeBondWarning, warningsBesideUnchangedDativeBonds } from "./molfile";
 import type { MoleculeAtom, MoleculeBond, MoleculeObject } from "./schemas";
 import { nativeBondOrderResolution } from "../../layout-engine/src/index";
 import { testMoleculeFromSmiles } from "../../layout-engine/src/testing";
@@ -1255,5 +1255,86 @@ describe("a stated hydrogen count rides the literal label's explicit valence", (
     } finally {
       resetRdkitForTesting();
     }
+  });
+});
+
+describe("the V2000 message about dative bonds names the kind", () => {
+  const donor = (arrow: boolean | undefined) => molecule(
+    [{ id: "n", element: "N", x: 0, y: 0 }, { id: "zn", element: "Zn", x: 1.5, y: 0 }],
+    [{ id: "x", from: "n", to: "zn", style: "dashed" }]
+  );
+  const withArrows = (object: MoleculeObject, arrowIds: string[]): MoleculeObject => ({
+    ...object, bonds: object.bonds.map(bond => arrowIds.includes(bond.id)
+      ? { ...bond, display: { ...bond.display, dativeArrow: true as const } } : bond)
+  });
+  const message = (object: MoleculeObject) => moleculeToMolfileV2000(object, { kekuleBondOrders: new Map() }).warnings;
+
+  it("calls an arrow a dative bond, not a dashed one", () => {
+    expect(message(withArrows(donor(true), ["x"]))).toEqual([
+      "V2000 has no coordination bond type: 1 dative bond written as plain single. Export V3000 to preserve it."
+    ]);
+  });
+
+  it("keeps the old text for a dashed dative bond, and for arrows and dashed bonds together", () => {
+    const old = "V2000 has no coordination bond type: 1 dative (dashed) bond written as plain single. Export V3000 to preserve it.";
+    expect(message(donor(undefined))).toEqual([old]);
+    const two = molecule(
+      [{ id: "n", element: "N", x: 0, y: 0 }, { id: "zn", element: "Zn", x: 1.5, y: 0 }, { id: "o", element: "O", x: 3, y: 0 }],
+      [{ id: "x", from: "n", to: "zn", style: "dashed" }, { id: "y", from: "o", to: "zn", style: "dashed" }]
+    );
+    expect(message(withArrows(two, ["x"]))).toEqual([
+      "V2000 has no coordination bond type: 2 dative (dashed) bonds written as plain single. Export V3000 to preserve them."
+    ]);
+    expect(message(withArrows(two, ["x", "y"]))).toEqual([
+      "V2000 has no coordination bond type: 2 dative bonds written as plain single. Export V3000 to preserve them."
+    ]);
+  });
+
+  it("builds the warning word for word, and the recognizer accepts it and nothing else", () => {
+    expect(v2000DativeBondWarning(1, "dative")).toBe(
+      "V2000 has no coordination bond type: 1 dative bond written as plain single. Export V3000 to preserve it.");
+    expect(v2000DativeBondWarning(3, "dative (dashed)")).toBe(
+      "V2000 has no coordination bond type: 3 dative (dashed) bonds written as plain single. Export V3000 to preserve them.");
+    for (const name of ["dative", "dative (dashed)"] as const) {
+      for (const count of [1, 2, 10, 999]) expect(isV2000DativeBondWarning(v2000DativeBondWarning(count, name))).toBe(true);
+    }
+    const written = [message(withArrows(donor(true), ["x"])), message(donor(undefined))].flat();
+    expect(written).toHaveLength(2);
+    expect(written.every(isV2000DativeBondWarning)).toBe(true);
+    for (const other of [
+      "", "V2000 has no coordination bond type", "A dashed single bond has no molfile form; written as bond type 1 (single), dashed style not preserved.",
+      v2000DativeBondWarning(0, "dative"), v2000DativeBondWarning(1000, "dative"), `${v2000DativeBondWarning(1, "dative")} More.`,
+      v2000DativeBondWarning(1, "dative").replace("dative", "hydrogen")
+    ]) expect(isV2000DativeBondWarning(other), other).toBe(false);
+  });
+
+  describe("when a Clean Up keeps every dative bond", () => {
+    const arrow = (id: string, from: string, to: string): MoleculeBond =>
+      ({ id, fromAtomId: from, toAtomId: to, order: "single", display: { bondStyle: "dashed", dativeArrow: true } });
+    const plain: MoleculeBond = { id: "p", fromAtomId: "a", toAtomId: "b", order: "single" };
+    const drawn = [plain, arrow("x", "n", "b")];
+    const dativeWarning = v2000DativeBondWarning(1, "dative");
+    const other = "Atom o (O) states 0 hydrogens, which cannot be carried by an explicit valence.";
+
+    it("drops only the dative warning, and passes every other one", () => {
+      expect(warningsBesideUnchangedDativeBonds([other, dativeWarning], drawn, drawn)).toEqual([other]);
+      expect(warningsBesideUnchangedDativeBonds([dativeWarning], drawn, [...drawn])).toEqual([]);
+    });
+
+    it("keeps the dative warning when a dative bond is missing or changed", () => {
+      const changes: [string, MoleculeBond[]][] = [
+        ["missing", [plain]],
+        ["another id", [plain, arrow("y", "n", "b")]],
+        ["ends turned round", [plain, arrow("x", "b", "n")]],
+        ["other end", [plain, arrow("x", "n", "c")]],
+        ["no longer an arrow", [plain, { ...arrow("x", "n", "b"), display: { bondStyle: "dashed" } }]],
+        ["no longer dative", [plain, { ...arrow("x", "n", "b"), display: {} }]],
+        ["a second one added", [...drawn, arrow("z", "m", "b")]]
+      ];
+      for (const [name, after] of changes) {
+        expect(dativeBondsUnchanged(drawn, after), name).toBe(false);
+        expect(warningsBesideUnchangedDativeBonds([other, dativeWarning], drawn, after), name).toEqual([other, dativeWarning]);
+      }
+    });
   });
 });

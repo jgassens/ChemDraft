@@ -58,6 +58,7 @@ export { tableRuleWidthCommandId, parseTableRuleWidthCommandId } from "./tableCo
 import { templateDialogAction, templateInsertActions } from "./templateCommands";
 import { atomProblemCommands } from "./atomProblemCommands";
 import { vibeCodeStarterCommand } from "./commands/vibeCodeStarter";
+import { dativeBondSearchTerms, hydrogenBondSearchTerms } from "./bondToolCommands";
 import { WEB_DEMO } from "./webDemo/flag";
 import { withWebDemoHiddenCommandIds } from "./webDemo/hiddenCommands";
 export { bondDrawingToolCommandId } from "./bondToolCommands";
@@ -96,6 +97,8 @@ export interface ShellCommandOptions {
 }
 
 export interface CommandSpec extends CommandDefinition {
+  /** Words besides the title that find the command in a search of the commands, such as a toolbar's Customize gallery. */
+  searchTerms?: readonly string[];
   icon: IconName;
   assetName?: ToolbarAssetName;
   shortcut?: string;
@@ -497,7 +500,25 @@ export const editActions: CommandSpec[] = [
     icon: "bond",
     source: "core",
     category: "edit",
-    description: "Display the hovered native bond as a dashed bond"
+    description: "Draw the hovered native bond as a dashed single bond, which counts as a real bond"
+  },
+  {
+    id: "bond.setHoveredBondDisplay.dative",
+    title: "Set Hovered Bond Display: Dative",
+    icon: "dativeBond",
+    source: "core",
+    category: "edit",
+    searchTerms: dativeBondSearchTerms,
+    description: "Draw the hovered native bond as a dative arrow from donor to acceptor, or turn the arrow round"
+  },
+  {
+    id: "bond.setHoveredBondDisplay.hydrogen",
+    title: "Set Hovered Bond Display: Hydrogen",
+    icon: "hydrogenBond",
+    source: "core",
+    category: "edit",
+    searchTerms: hydrogenBondSearchTerms,
+    description: "Make the hovered native bond a hydrogen bond, which is no chemical bond"
   },
   {
     id: "bond.setHoveredBondDisplay.bold",

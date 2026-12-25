@@ -2,7 +2,26 @@ import {
   moleculeToMolfileV2000, moleculeToMolfileV3000,
   type MoleculeObject, type MolfileWriteOptions, type MolfileWriteResult
 } from "@chemdraft/chem-core";
-import { molfileCoordinateScale } from "@chemdraft/layout-engine";
+import { molfileCoordinateScale, nativeSingleHeavyElementLabelValence } from "@chemdraft/layout-engine";
+import { expandNativeMoleculeLabelGroups } from "./atoms";
+
+/**
+ * A drawing as Copy As MOL hands it to the writer: each valid group label written out as its atoms
+ * (`expandNativeMoleculeLabelGroups`), and the labels the writer must leave as placeholders. A label
+ * that spells one element and its hydrogens ("NH3") stays a placeholder where the atom carries
+ * radical electrons, since its hydrogen count would then be wrong.
+ */
+export function molfileWriterInput(molecule: MoleculeObject): ReturnType<typeof expandNativeMoleculeLabelGroups> {
+  const input = expandNativeMoleculeLabelGroups(molecule);
+  for (const atom of input.molecule.atoms) {
+    if ((atom.markRadicals ?? 0) <= 0 || input.placeholderAtoms.has(atom.id)) continue;
+    const spelled = nativeSingleHeavyElementLabelValence(atom.element);
+    if (spelled && spelled.element !== atom.element) {
+      input.placeholderAtoms.set(atom.id, "it carries radical electrons, so its stated hydrogen count cannot be preserved");
+    }
+  }
+  return input;
+}
 
 /** External 2D MOL/SDF units. Call after label expansion, once per complete CTAB.
  * Supply the source nominal bond length for bondless/degenerate records.

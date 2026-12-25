@@ -180,11 +180,53 @@ describe("Clean Up Selection command", () => {
     expect(container.querySelector("main")?.getAttribute("data-can-undo")).toBe("false");
   });
 
+  it.each([false, true])("puts a ring picked with the selection box back on its side of the benzene ring (engine mirrored: %s)", async mirror => {
+    const smiles = "C1CCc2ccccc2CC1", document = createEmptyDocument();
+    const drawing = createSmilesMolecule(document, { x: 300, y: 250 }, ocl.depictSmiles2D(smiles), smiles);
+    const straight = structuredClone(drawing.atoms), ring = [0, 1, 2, 3, 8, 9, 10];
+    drawing.atoms[0] = { ...drawing.atoms[0]!, x: drawing.atoms[0]!.x + 9, y: drawing.atoms[0]!.y + 7 };
+    document.pages[0]!.objects = [drawing];
+    const relayout = ocl.relayoutMolfile2D;
+    if (mirror) vi.spyOn(ocl, "relayoutMolfile2D").mockImplementation((molfile, options) => {
+      const depiction = relayout(molfile, options);
+      return { ...depiction, atoms: depiction.atoms.map(atom => ({ ...atom, x: -atom.x })) };
+    });
+    await render(document);
+    const xs = ring.map(i => drawing.atoms[i]!.x), ys = ring.map(i => drawing.atoms[i]!.y);
+    const corners = [{ x: Math.min(...xs) - 3, y: Math.min(...ys) - 3 }, { x: Math.max(...xs) + 3, y: Math.max(...ys) + 3 }];
+    await act(async () => {
+      for (const [type, corner] of [["pointerdown", 0], ["pointermove", 1], ["pointerup", 1]] as const) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0,
+          buttons: type === "pointerup" ? 0 : 1, clientX: corners[corner]!.x, clientY: corners[corner]!.y });
+        Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 740 }, pointerType: { value: "mouse" } });
+        container.querySelector(".page")!.dispatchEvent(event);
+      }
+    });
+    await command("structure.cleanup2d");
+    await vi.waitFor(() => expect(status()).toBe("Cleaned up selected structure"));
+    const cleaned = objects()[0]!;
+    for (const i of [5, 6]) expect(cleaned.atoms[i]).toEqual(drawing.atoms[i]);
+    for (const [i, atom] of straight.entries()) {
+      expect(Math.hypot(cleaned.atoms[i]!.x - atom.x, cleaned.atoms[i]!.y - atom.y)).toBeLessThan(0.05);
+    }
+    expect(cleaned.bonds).toEqual(drawing.bonds);
+  }, 20_000);
+
   it("undoes and redoes reflected ring coordinates and double-bond sides together", async () => {
-    const smiles = "CC1=CC=CC=C1";
-    await render(fixture(1, smiles));
+    const smiles = "CC1=CC=CC2=CC=CC=C12.[He]";
+    const document = fixture(1, smiles), drawing = document.pages[0]!.objects[0] as MoleculeObject;
+    const straight = createSmilesMolecule(createEmptyDocument(), { x: 250, y: 250 }, ocl.depictSmiles2D(smiles), smiles).atoms;
+    // The drawing needs the reflection: a fixed helium atom sits where the ring atom 7 was drawn, which has been pulled
+    // away. The layout that puts atom 7 back would overlap the helium, so only the mirror image of the ring is free.
+    // (On a plain drawing the layout nearest the drawing wins, so the ring would stay and nothing would be reflected.)
+    drawing.atoms = drawing.atoms.map((atom, i) => {
+      const { x, y } = straight[i === 11 ? 7 : i]!;
+      return i === 7 ? { ...atom, x: x + 20, y: y - 30 } : { ...atom, x, y };
+    });
+    await render(document);
     const molecule = objects()[0]!;
     const doubles = molecule.bonds.filter(bond => bond.order === "double");
+    expect(doubles).toHaveLength(5);
     for (const [i, bond] of doubles.entries()) await selectBond(molecule, bond, 730 + i);
     const before = structuredClone(current());
     const depiction = ocl.depictSmiles2D(smiles);
@@ -630,4 +672,68 @@ describe("Clean Up Selection command", () => {
     expect(status()).toBe("Nothing to undo");
     expect(current()).toEqual(before);
   });
+
+  it.each(["whole", "boxed ring"] as const)("cleans pyridine to BH3 through the real command (%s) with one undo step", async scope => {
+    const document = fixture(1, "c1ccncc1.B"), page = document.pages[0]!;
+    const drawing = page.objects[0] as MoleculeObject;
+    const nitrogen = drawing.atoms.find(atom => atom.element === "N")!, boron = drawing.atoms.find(atom => atom.element === "B")!;
+    const dative: MoleculeBond = { id: "pyridine-borane", fromAtomId: nitrogen.id, toAtomId: boron.id,
+      order: "single", display: { bondStyle: "dashed", dativeArrow: true } };
+    drawing.structure = "";
+    drawing.bonds.push(dative);
+    drawing.atoms = drawing.atoms.map((atom, index) => ({ ...atom,
+      x: atom.x + (index % 3) * 7, y: atom.y + (index % 4) * 5 }));
+    if (scope === "whole") document.selection = { pageId: page.id, objectIds: [drawing.id] };
+    await render(document);
+
+    if (scope === "boxed ring") {
+      const ring = objects()[0]!.atoms.filter(atom => atom.element !== "B");
+      const xs = ring.map(atom => atom.x), ys = ring.map(atom => atom.y);
+      const corners = [{ x: Math.min(...xs) - 5, y: Math.min(...ys) - 5 }, { x: Math.max(...xs) + 5, y: Math.max(...ys) + 5 }];
+      await act(async () => {
+        for (const [type, corner] of [["pointerdown", 0], ["pointermove", 1], ["pointerup", 1]] as const) {
+          const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0,
+            buttons: type === "pointerup" ? 0 : 1, clientX: corners[corner]!.x, clientY: corners[corner]!.y });
+          Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 780 }, pointerType: { value: "mouse" } });
+          container.querySelector(".page")!.dispatchEvent(event);
+        }
+      });
+    }
+    const before = structuredClone(current());
+    await command("structure.cleanup2d");
+    await vi.waitFor(() => expect(status()).toMatch(/^Cleaned up selected structure/), { timeout: 10_000 });
+    const cleaned = objects()[0]!;
+    expect(cleaned.atoms).not.toEqual(before.pages[0]!.objects[0]!.type === "molecule" ? before.pages[0]!.objects[0]!.atoms : []);
+    expect(cleaned.bonds.find(bond => bond.id === dative.id)).toEqual(dative);
+    const after = structuredClone(current());
+    await command("edit.undo");
+    expect(current()).toEqual(before);
+    await command("edit.undo");
+    expect(status()).toBe("Nothing to undo");
+    expect(current()).toEqual(before);
+    await command("edit.redo");
+    expect(current()).toEqual(after);
+  }, 30_000);
+
+  // Joined rings go through the engine layout, which writes a temporary V2000 molfile; its note
+  // that V2000 cannot say a dative bond is no loss, since Clean Up keeps the arrow.
+  it.each(["B", "Pt"])("cleans quinoline to %s with a plain status and keeps the arrow", async metal => {
+    const document = fixture(1, `c1ccc2ncccc2c1.${metal === "B" ? "B" : "[Pt]"}`), page = document.pages[0]!;
+    const drawing = page.objects[0] as MoleculeObject;
+    const nitrogen = drawing.atoms.find(atom => atom.element === "N")!, acceptor = drawing.atoms.find(atom => atom.element === metal)!;
+    const dative: MoleculeBond = { id: "quinoline-arrow", fromAtomId: nitrogen.id, toAtomId: acceptor.id,
+      order: "single", display: { bondStyle: "dashed", dativeArrow: true } };
+    drawing.structure = "";
+    drawing.bonds.push(dative);
+    drawing.atoms = drawing.atoms.map((atom, index) => ({ ...atom, x: atom.x + (index % 3) * 7, y: atom.y + (index % 4) * 5 }));
+    document.selection = { pageId: page.id, objectIds: [drawing.id] };
+    await render(document);
+    const before = structuredClone(current());
+
+    await command("structure.cleanup2d");
+
+    expect(status()).toBe("Cleaned up selected structure");
+    expect(objects()[0]!.atoms).not.toEqual((before.pages[0]!.objects[0] as MoleculeObject).atoms);
+    expect(objects()[0]!.bonds.find(bond => bond.id === dative.id)).toEqual(dative);
+  }, 30_000);
 });

@@ -4,10 +4,13 @@
 // folding rule itself is tested in layout-engine.
 
 import { describe, expect, it } from "vitest";
-import type { ChemDraftDocument, MoleculeObject, TextObject } from "@chemdraft/chem-core";
+import { applyPatches, applyPatchWithHistory, createDocumentHistory, undo, type ChemDraftDocument, type MoleculeObject, type TextObject } from "@chemdraft/chem-core";
+import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 
+import { atomLabelEditOpeningText } from "./documentWindow/atomLabelEditSession";
 import {
   applyNativeAtomElementTarget,
+  commitNativeAtomLabelTarget,
   convertNativeTextObjectToAtom,
   createNativeSavePayload,
   createPhase4Document,
@@ -59,6 +62,49 @@ describe("relabel paths", () => {
     const typed = relabel(nitrogen, ringAtomId, "NH", { literal: true });
     const back = selectedMolecule(relabel(typed, ringAtomId, "N"));
     expect(back.chemistry).toEqual(selectedMolecule(nitrogen).chemistry);
+  });
+});
+
+describe("a typed NH in a ring, drawn as the ring N's own NH", () => {
+  it("is stored as typed, literal, with the formula and SMILES of before, wherever its H is drawn, and undo restores the carbon", () => {
+    const ring = insertNativeTemplateMolecule(createPhase4Document("Typed NH"), { x: 300, y: 300 }, "cyclopentane");
+    const moved: boolean[] = [];
+    for (const { id } of selectedMolecule(ring).atoms) {
+      const keyed = selectedMolecule(relabel(ring, id, "N"));
+      const planIn = (molecule: MoleculeObject) => planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === id)!;
+      for (const text of ["NH", "HN"]) {
+        const typed = selectedMolecule(relabel(ring, id, text, { literal: true }));
+        const atom = typed.atoms.find((candidate) => candidate.id === id)!;
+        expect(atom).toMatchObject({ element: text, labelLiteral: true, formalCharge: 0 });
+        expect(typed.chemistry?.formula).toBe("C4H9N");
+        // The same structure, with the hydrogen the label states written out as it always was.
+        expect(typed.structure).toBe(keyed.structure.replace("N", "[NH]"));
+        const [plan, own] = [planIn(typed), planIn(keyed)];
+        expect([plan.label, plan.labelAnchor, plan.layout]).toEqual([own.label, own.labelAnchor, own.layout]);
+        moved.push(plan.labelAnchor !== undefined);
+        // The editor opens on what was typed, not on what is drawn.
+        expect(atomLabelEditOpeningText(typed, atom)).toBe(text);
+        const history = applyPatchWithHistory(createDocumentHistory(ring), { op: "updateObject", objectId: typed.id, changes: typed });
+        expect(selectedMolecule(history.present).atoms.find((candidate) => candidate.id === id)).toEqual(atom);
+        expect(undo(history).present.pages).toEqual(ring.pages);
+      }
+    }
+    // At one of the five vertices at least the centered label was clear, and at others its H moved.
+    expect(new Set(moved)).toEqual(new Set([true, false]));
+  });
+
+  it("reads a retyped label against the stored text, not the drawn order", () => {
+    // An "HN" a file states one hydrogen for, drawn "NH": typed again as stored it is no edit, typed "NH" it is that label.
+    const ring = insertNativeTemplateMolecule(createPhase4Document("Stated HN"), { x: 300, y: 300 }, "cyclopentane");
+    const typed = selectedMolecule(relabel(ring, selectedMolecule(ring).atoms[0]!.id, "HN", { literal: true }));
+    const atomId = typed.atoms[0]!.id;
+    const stated = applyPatches(ring, [{ op: "updateObject", objectId: typed.id, changes: typed }]);
+    const document: ChemDraftDocument = { ...stated, pages: stated.pages.map((page) => ({ ...page, objects: page.objects.map((object) =>
+      object.id === typed.id ? { ...typed, atoms: typed.atoms.map((atom) => atom.id === atomId ? { ...atom, hydrogenCount: 1 } : atom) } : object) })) };
+    expect(planMoleculeAtomLabels(selectedMolecule(document)).find(({ atom }) => atom.id === atomId)!.label).toBe("NH");
+    const commit = (label: string) => commitNativeAtomLabelTarget(document, { objectId: typed.id, kind: "atom", atomId, distanceToPointer: 0 }, label, { literal: true });
+    expect(commit("HN").document).toBe(document);
+    expect(selectedMolecule(commit("NH").document).atoms[0]).toMatchObject({ element: "NH", labelLiteral: true });
   });
 });
 

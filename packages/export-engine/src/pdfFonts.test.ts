@@ -127,6 +127,28 @@ describe("PDF font loading", () => {
     dom.window.close();
   });
 
+  it.each([false, true])("puts the PDF's font and size back after loading embedded faces, failure=%s", async (fail) => {
+    // svg2pdf.js starts a text's style from the PDF's current font, so loading must not leave a bold face behind.
+    const dom = new JSDOM('<svg xmlns="http://www.w3.org/2000/svg"><text>\u2095<tspan font-weight="700">\u2095</tspan></text></svg>', { contentType: "image/svg+xml" });
+    const pdf = new jsPDF();
+    pdf.setFont("times", "italic");
+    pdf.setFontSize(9);
+    if (fail) {
+      const addFont = pdf.addFont.bind(pdf);
+      let calls = 0;
+      vi.spyOn(pdf, "addFont").mockImplementation((...args: Parameters<typeof pdf.addFont>) => {
+        if (++calls === 2) throw new Error("Synthetic font failure");
+        return addFont(...args);
+      });
+    }
+    const prepare = preparePdfFonts(dom.window.document.documentElement, pdf);
+    if (fail) await expect(prepare).rejects.toThrow("Synthetic font failure");
+    else (await prepare)();
+    expect(pdf.getFont()).toMatchObject({ fontName: "times", fontStyle: "italic" });
+    expect(pdf.getFontSize()).toBe(9);
+    dom.window.close();
+  });
+
   it.each([false, true])("releases temporary browser fonts when loading fails=%s", async (fail) => {
     const added = new Set<unknown>();
     const registrations: { family: string; byteLength: number; descriptors: FontFaceDescriptors }[] = [];

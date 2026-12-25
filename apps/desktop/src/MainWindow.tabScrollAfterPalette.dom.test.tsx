@@ -98,6 +98,10 @@ describe.each(["macos", "windows", "linux"] as const)("tab scroll after a palett
   const molecules = () => snapshot().document.pages[0].objects.filter((object): object is MoleculeObject => object.type === "molecule");
   const command = (id: string) => act(async () => { await window.__CHEMDRAFT_AGENT__!.command(id); });
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+  /** Four chained frames: the repaint pass after a center zoom (tabScrollRestore.ts) has then written the scroll back. */
+  const zoomRepaintDone = () => act(async () => {
+    for (let frame = 0; frame < 4; frame += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  });
   /** From here on animation frames run only when a test calls frame(), so writes between frames can be ordered. */
   function holdFrames() {
     let nextHandle = 1;
@@ -199,6 +203,7 @@ describe.each(["macos", "windows", "linux"] as const)("tab scroll after a palett
     await act(async () => { await window.__CHEMDRAFT_AGENT__!.click({ page: { x: 500, y: 400 } }); });
     await command("tool.select");
     for (let step = 0; step < 4; step += 1) await command("view.zoomIn");
+    await zoomRepaintDone();
     expect(viewport().scale).toBe(3);
     const savedB = { left: geometry.canvas.scrollLeft, top: geometry.canvas.scrollTop };
     expect(savedB.left, "the 300% zoom scrolled tab B").toBeGreaterThan(0);

@@ -53,6 +53,7 @@ mod panel_full_size;
 mod panel_window;
 mod panel_window_controls;
 mod panel_window_frame;
+mod panel_window_shape;
 mod perf_log;
 mod plugin_package;
 #[cfg(test)]
@@ -65,6 +66,8 @@ mod shortcut_recording_menu;
 mod structure_search;
 mod toolset_fit;
 mod toolset_off_screen;
+#[cfg(any(target_os = "linux", test))]
+mod utility_stacking;
 mod utility_suspension;
 #[cfg(test)]
 mod utility_suspension_tests;
@@ -2083,6 +2086,7 @@ pub fn run() {
             sync_plugin_menu_items,
             read_clipboard_payload,
             write_clipboard_items,
+            replace_clipboard_copy,
             write_clipboard_text_items,
             write_clipboard_image,
             toggle_spin3d_debugger_window,
@@ -3038,6 +3042,9 @@ fn utility_restore_priority(label: &str) -> u8 {
 /// Main-thread-only, inside suspend_toolset_windows' run_on_main_thread_blocking transaction.
 /// Read before hiding anything. A partial native list is a failure too: silently mixing it with
 /// registry order would scramble siblings. The caller logs and keeps the old fallback ordering.
+/// Linux is the exception: it never fails. It reads the window manager's list on X11 and, where it
+/// cannot (native Wayland, no list, a failed or partial reading), answers with a fixed order for
+/// the windows the list lacks (utility_stacking), so every window still comes back the same way.
 fn utility_windows_top_to_bottom<R: Runtime>(
     windows: &[tauri::WebviewWindow<R>],
 ) -> Result<Vec<String>, String> {
@@ -3123,7 +3130,14 @@ fn utility_windows_top_to_bottom<R: Runtime>(
         }
         Ok(snapshot.order)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        Ok(utility_stacking::linux_top_to_bottom(
+            windows,
+            utility_restore_priority,
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         Err("Native utility stacking order is unavailable on this platform.".to_string())
     }
@@ -3370,10 +3384,18 @@ fn restore_utility_labels<R: Runtime>(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .start_restore();
+    #[cfg(target_os = "linux")]
+    let pass = labels.clone();
     // Restore top-down so each next window can go directly below its restored sibling. Retried
     // windows also use the full cycle's order, including siblings restored in an earlier pass.
+    // Linux places nothing relative to a sibling: it shows bottom to top, so the last window mapped
+    // is the top one, and restacks the whole pass below, once Tao has mapped it.
+    #[cfg(not(target_os = "linux"))]
+    let labels = labels.into_iter().rev();
+    #[cfg(target_os = "linux")]
+    let labels = labels.into_iter();
     let mut result = Ok(());
-    for label in labels.into_iter().rev() {
+    for label in labels {
         if quit_in_progress() {
             result = Err(QUITTING_WINDOW_REFUSAL.to_string());
             break;
@@ -3494,11 +3516,41 @@ fn restore_utility_labels<R: Runtime>(
                 .restored(&label);
         }
     }
+    // Linux: read what to restack before finish_restore forgets the order, and queue it after it,
+    // so the suspension is never locked while windows are called.
+    #[cfg(target_os = "linux")]
+    let restack = UTILITY_SUSPENSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .restack_after(&pass);
     UTILITY_SUSPENSION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .finish_restore();
+    #[cfg(target_os = "linux")]
+    restack_restored_utilities(app, restack);
     result
+}
+
+/// Linux, main thread, once a restore pass has shown its windows (bottom to top), or a plugin panel
+/// asked for during the prompt has been built: raise them one after another in that order, so the
+/// stack ends as UtilitySuspension recorded it. Where a window manager puts a window it maps again
+/// is its own choice (KWin puts one it did not activate under all the windows of the active
+/// application), and Tao maps asynchronously, so the order of the shows alone cannot be relied on.
+/// `raise_after_queued_show` runs after the maps, in the order queued, and skips a window hidden
+/// meanwhile. A restack request only: no window is activated or focused, none moves, and native
+/// Wayland, which has no restack, ignores it (the order of the shows is all it has).
+#[cfg(target_os = "linux")]
+fn restack_restored_utilities<R: Runtime>(app: &tauri::AppHandle<R>, bottom_to_top: Vec<String>) {
+    for label in bottom_to_top {
+        let Some(window) = app.get_webview_window(&label) else {
+            continue;
+        };
+        if let Err(error) = utility_window::raise_after_queued_show(&window, || !quit_in_progress())
+        {
+            eprintln!("chemdraft: could not restack {label} after the prompt: {error}");
+        }
+    }
 }
 
 fn buffer_utility_recovery_position<R: Runtime>(window: &tauri::WebviewWindow<R>) {
@@ -6495,6 +6547,9 @@ fn build_or_show_plugin_panel<R: Runtime>(
             let native = unsafe { &*(pointer as *const NSWindow) };
             configure_analysis_window_traits(&target, native)?;
         }
+        // Rounded corners and a thin border, after the style is final and before the first reveal.
+        // A failure is logged inside and never keeps the panel from opening.
+        panel_window_shape::apply(&target);
         if let Some(placement) = placement.filter(|_| !target.is_visible().unwrap_or(true)) {
             let webview: &tauri::Webview<R> = target.as_ref();
             panel_full_size::apply(&webview.window(), placement, "initial panel placement")?;
@@ -6509,7 +6564,27 @@ fn build_or_show_plugin_panel<R: Runtime>(
     let target = window.clone();
     run_on_main_thread_blocking(&window, move || {
         if restoring {
-            restore_utility_in_document_group(&target)
+            // Linux: a panel asked for during a native prompt is built only after the restore pass
+            // has restacked the windows it showed, and a reveal asked for during a prompt joins at
+            // the top of the stack. Raise it as the pass raised them (queued later, so it ends
+            // above them). The suspension stays active until the last such panel is built, so the
+            // raise checks for a quit only; a prompt begun meanwhile hides the window, and the
+            // raise skips a window that is not shown.
+            #[cfg(target_os = "linux")]
+            {
+                let restored = restore_utility_in_document_group(&target);
+                if restored.is_ok() {
+                    restack_restored_utilities(
+                        target.app_handle(),
+                        vec![target.label().to_string()],
+                    );
+                }
+                restored
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                restore_utility_in_document_group(&target)
+            }
         } else {
             reveal_plugin_panel(&target)
         }
@@ -9109,12 +9184,58 @@ fn write_clipboard_items(
     write_clipboard_items_checked(&app, items)
 }
 
+// A picture copy's late full write, after its quick one: it writes only while the clipboard still
+// holds the private selection item of `items`. Otherwise the clipboard is left untouched and the
+// result says `skipped`. On Linux another program may hold the copy; asking it takes a moment, and
+// the main thread must not wait for the answer.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn replace_clipboard_copy(
+    app: tauri::AppHandle,
+    items: Vec<ClipboardWriteItem>,
+) -> Result<ClipboardWriteResult, String> {
+    let (items, warnings) = clipboard_formats::validate_clipboard_items_with_warnings(items)?;
+    let mut result = linux_clipboard::replace_same_copy(&app, items).await?;
+    result.warnings.extend(warnings);
+    Ok(result)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn replace_clipboard_copy(
+    app: tauri::AppHandle,
+    items: Vec<ClipboardWriteItem>,
+) -> Result<ClipboardWriteResult, String> {
+    replace_clipboard_copy_checked(&app, items)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[tauri::command]
+fn replace_clipboard_copy(
+    app: tauri::AppHandle,
+    items: Vec<ClipboardWriteItem>,
+) -> Result<ClipboardWriteResult, String> {
+    replace_clipboard_copy_checked(&app, items)
+}
+
 fn write_clipboard_items_checked(
     app: &tauri::AppHandle,
     items: Vec<ClipboardWriteItem>,
 ) -> Result<ClipboardWriteResult, String> {
     let (items, warnings) = clipboard_formats::validate_clipboard_items_with_warnings(items)?;
     let mut result = write_clipboard_items_impl(app, &items)?;
+    result.warnings.extend(warnings);
+    Ok(result)
+}
+
+/// All validation and encoding happen before the clipboard is looked at.
+#[cfg(not(target_os = "linux"))]
+fn replace_clipboard_copy_checked(
+    app: &tauri::AppHandle,
+    items: Vec<ClipboardWriteItem>,
+) -> Result<ClipboardWriteResult, String> {
+    let (items, warnings) = clipboard_formats::validate_clipboard_items_with_warnings(items)?;
+    let mut result = write_clipboard_items_if_same_copy_impl(app, &items)?;
     result.warnings.extend(warnings);
     Ok(result)
 }
@@ -9377,11 +9498,56 @@ fn write_clipboard_items_impl(
 }
 
 #[cfg(target_os = "macos")]
+fn write_clipboard_items_if_same_copy_impl(
+    _app: &tauri::AppHandle,
+    items: &[ValidatedClipboardItem],
+) -> Result<ClipboardWriteResult, String> {
+    Ok(write_native_clipboard_items_if_same_copy(items))
+}
+
+#[cfg(target_os = "macos")]
 fn write_native_clipboard_items(items: &[ValidatedClipboardItem]) -> ClipboardWriteResult {
+    write_native_clipboard_items_unless_changed(items, None)
+}
+
+/// Replace the pasteboard only while it still holds this copy's private item. The change count is
+/// read before the comparison and again right before `clearContents`, where
+/// `write_native_clipboard_items_unless_changed` skips if it moved. Everything is prepared before
+/// the first read. NSPasteboard has no compare-and-set, so what stays open is the time between that
+/// last read and `clearContents`.
+#[cfg(target_os = "macos")]
+fn write_native_clipboard_items_if_same_copy(
+    items: &[ValidatedClipboardItem],
+) -> ClipboardWriteResult {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    let count = pasteboard.changeCount();
+    let data = pasteboard.dataForType(&NSString::from_str(clipboard_formats::SELECTION_TYPE));
+    // SAFETY: immutable retained NSData, inspected only during this call.
+    let found = data
+        .as_ref()
+        .map(|data| unsafe { data.as_bytes_unchecked() });
+    if !clipboard_formats::same_copy(clipboard_formats::private_item_bytes(items), found) {
+        return ClipboardWriteResult::skipped();
+    }
+    write_native_clipboard_items_unless_changed(items, Some(count))
+}
+
+/// The one native transaction. With `unchanged_since` (a change count), it clears and writes only if
+/// the pasteboard is still at that count, and stops at the first required item that fails, so a
+/// failed write leaves this copy's private item (written first) or a cleared pasteboard, never a
+/// picture without it.
+#[cfg(target_os = "macos")]
+fn write_native_clipboard_items_unless_changed(
+    items: &[ValidatedClipboardItem],
+    unchanged_since: Option<objc2_foundation::NSInteger>,
+) -> ClipboardWriteResult {
     use clipboard_formats::{macos_type_for_payload_type, ClipboardWriteData};
     use objc2_foundation::NSData;
 
     let pasteboard = NSPasteboard::generalPasteboard();
+    if unchanged_since.is_some_and(|count| pasteboard.changeCount() != count) {
+        return ClipboardWriteResult::skipped();
+    }
     pasteboard.clearContents();
     let mut result = ClipboardWriteResult::new();
     for item in items {
@@ -9410,6 +9576,9 @@ fn write_native_clipboard_items(items: &[ValidatedClipboardItem]) -> ClipboardWr
                 ))
             },
         );
+        if unchanged_since.is_some() && !written && item.required {
+            break;
+        }
     }
     result
 }
@@ -9727,6 +9896,14 @@ fn write_clipboard_items_impl(
     windows_clipboard::native::write_items(clipboard_owner_window(app), items)
 }
 
+#[cfg(windows)]
+fn write_clipboard_items_if_same_copy_impl(
+    app: &tauri::AppHandle,
+    items: &[ValidatedClipboardItem],
+) -> Result<ClipboardWriteResult, String> {
+    windows_clipboard::native::write_items_if_same_copy(clipboard_owner_window(app), items)
+}
+
 #[cfg(target_os = "linux")]
 fn read_clipboard_payload_impl() -> Result<ClipboardReadPayload, String> {
     linux_clipboard::read_payload()
@@ -9753,6 +9930,14 @@ fn read_clipboard_payload_impl() -> Result<ClipboardReadPayload, String> {
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn write_clipboard_items_impl(
+    _app: &tauri::AppHandle,
+    _items: &[ValidatedClipboardItem],
+) -> Result<ClipboardWriteResult, String> {
+    Err("Native clipboard writes are only implemented for macOS, Windows and Linux.".to_string())
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+fn write_clipboard_items_if_same_copy_impl(
     _app: &tauri::AppHandle,
     _items: &[ValidatedClipboardItem],
 ) -> Result<ClipboardWriteResult, String> {
@@ -12827,6 +13012,14 @@ fn ensure_toolset_window<R: Runtime>(
         utility_window::set_visible(&window, true)?;
         // X11: the first map is judged like a re-show, and starts the creation pin's clock.
         correct_pinned_palette_after_map(&window, "creation");
+        // Where a window manager puts a window it maps is its own choice: KWin puts one it did not
+        // activate under all the windows of the active application. A toolbar opened for the first
+        // time therefore landed behind one raised since (the restack after a native prompt,
+        // restack_restored_utilities). Raise it as a reopened one is above: once mapped, with no
+        // activation, no focus and no move, and not while the floating windows are suspended or
+        // the app quits (raise_shown_window checks both when the raise runs). Several toolbars
+        // opened one after another stack in the order opened.
+        raise_shown_window(&window, RaiseMode::AboveSiblings);
         if palette_frame_log_enabled() {
             let webview: &tauri::Webview<R> = window.as_ref();
             palette_scale_log(
@@ -24128,6 +24321,36 @@ mod tests {
         clipboard_images::check_image_byte_length("public.png", data.length())
             .expect("PNG fits the clipboard image limit");
         assert_eq!(data.to_vec(), png);
+
+        // The late full write of a picture copy replaces this very copy, and nothing else.
+        let again = write_native_clipboard_items_if_same_copy(&items);
+        assert!(again.ok && !again.skipped, "{:?}", again.failed);
+        assert_eq!(again.written.len(), 5);
+        let other = validate_clipboard_items(vec![ClipboardWriteItem {
+            r#type: fixture::PRIVATE_TYPE.to_string(),
+            text: Some(r#"{"kind":"chemdraft-selection","label":"another copy"}"#.to_string()),
+            bytes_base64: None,
+            required: true,
+        }])
+        .expect("valid request");
+        let skipped = write_native_clipboard_items_if_same_copy(&other);
+        assert!(skipped.skipped && !skipped.ok);
+        assert!(skipped.written.is_empty() && skipped.failed.is_empty());
+        // A copy made after the comparison moves the change count, so the clear never happens.
+        let stale = NSPasteboard::generalPasteboard().changeCount();
+        assert!(write_native_clipboard_items(&other).ok);
+        let late = write_native_clipboard_items_unless_changed(&items, Some(stale));
+        assert!(late.skipped && late.written.is_empty());
+        let read = read_clipboard_payload_impl().expect("read native clipboard");
+        assert_eq!(
+            read.text_items
+                .iter()
+                .find(|item| item.r#type == fixture::PRIVATE_TYPE)
+                .map(|item| item.text.as_str()),
+            Some(r#"{"kind":"chemdraft-selection","label":"another copy"}"#)
+        );
+        // The copy now on the pasteboard is not the one `items` carries.
+        assert!(write_native_clipboard_items_if_same_copy(&items).skipped);
     }
 
     /// Round-trips the real NSPasteboard, so it stomps the user's clipboard — run explicitly

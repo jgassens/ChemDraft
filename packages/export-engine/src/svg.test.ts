@@ -9,7 +9,7 @@ import {
   type TextObject,
   type UnknownCompatibilityObject
 } from "@chemdraft/chem-core";
-import { nativeTextObjectLineMetrics, planNativeArtVisual } from "@chemdraft/layout-engine";
+import { nativeAtomLabelHydrogensHitBoxes, nativeTextObjectLineMetrics, planMoleculeAtomLabels, planNativeArtVisual } from "@chemdraft/layout-engine";
 import { describe, expect, it } from "vitest";
 import { exportDocumentToSvg, SvgByteLimitError } from "./svg";
 
@@ -260,6 +260,37 @@ describe("SVG export serialization", () => {
     expect(result.contents).not.toContain("native-bond-hover-decorator");
     expect(result.contents).not.toContain("native-atom-hit-target");
     expect(result.contents).not.toContain("native-crossing-hit-target");
+  });
+
+  it("omits the hit boxes of moved hydrogens and of a moved sign as it omits the atoms' circles, and writes the label as before", () => {
+    // A piperidinium with its N at the top: its H and count are drawn below the N (`AtomLabelAnchor.hydrogens`), out of the atom's
+    // circle, so the canvas gives them hit boxes of their own, as it gives the sign beside them; none of them is part of the file.
+    const radius = 22 / (2 * Math.sin(Math.PI / 6));
+    const ring: MoleculeObject = {
+      id: "mol_svg_moved_hydrogens", type: "molecule", x: 100, y: 100, width: 80, height: 80, rotation: 0, style: {},
+      structureFormat: "smiles", structure: "", superatoms: [], rGroups: [],
+      atoms: Array.from({ length: 6 }, (_, index) => ({
+        id: index === 0 ? "n" : `c${index}`, element: index === 0 ? "N" : "C", formalCharge: index === 0 ? 1 : 0,
+        x: 140 + radius * Math.sin(Math.PI + index * Math.PI / 3), y: 140 - radius * Math.cos(Math.PI + index * Math.PI / 3)
+      })),
+      bonds: Array.from({ length: 6 }, (_, index) => ({
+        id: `b${index}`, fromAtomId: index === 0 ? "n" : `c${index}`, toAtomId: index === 5 ? "n" : `c${index + 1}`, order: "single" as const
+      }))
+    };
+    const plan = planMoleculeAtomLabels(ring).find(({ atom }) => atom.id === "n")!;
+    expect(plan.label).toBe("NH2+");
+    expect(plan.labelAnchor?.hydrogens).toBeDefined();
+    expect(nativeAtomLabelHydrogensHitBoxes(ring).length).toBeGreaterThan(0);
+    const document = applyPatch(
+      createEmptyDocument({ title: "Moved hydrogens", now: timestamp }),
+      { op: "addObject", pageId: "page_001", object: ring },
+      { now: timestamp }
+    );
+    const { contents } = exportDocumentToSvg(document);
+
+    expect(contents).toContain('data-atom-label="NH2+"');
+    expect(contents).not.toContain("native-atom-hit-target");
+    expect(contents).not.toContain("data-hit-target");
   });
 
   it("exports molecule structure indicator overlays as visible SVG", () => {

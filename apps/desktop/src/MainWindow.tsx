@@ -20,7 +20,7 @@ import { createBracketCommands, setBracketRepeatLabel, prepareCleanupRepeatUnits
 import { bracketLabelPlan, bracketLabelContainsPoint, carriedElectronMarkSvgTransform, inverseTransformPointForObject, lonePairDragDirection, nativeElementWithChargeLabel, nativeRelabelElementAndCharge, transformPointForObject } from "@chemdraft/layout-engine";
 import { useCanvasHandwritingFont } from "./canvasHandwritingFont";
 import { nativeTemplateForToolCommand } from "./ringTemplates";
-import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps } from "@chemdraft/document-workflow-core";
+import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
 import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
@@ -61,6 +61,7 @@ import { commitWithPageFit, PageEnlargementConsent, planDocumentPageFit, planReq
 import { abbreviationBondedSpellings, abbreviationSpellings, structureTemplates } from "@chemdraft/template-library";
 import { templateInsertCommandId } from "./templateCommands";
 import { isEditableTarget } from "./editableTarget";
+import { pageMayTakeKeyboard } from "./pageKeyboardFocus";
 import { ORPHANED_COMPOSITION_IDLE_MS } from "./imeComposition";
 import { useExportPreviewEnabled } from "./dialogs/useExportPreviewEnabled";
 import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, nativeWindowOpening, nativeWindowShown } from "./perf/runtime";
@@ -309,6 +310,10 @@ import {
   type ProposalDecisionOutcome
 } from "./plugins/panelBridge";
 import { isAnalysisWindowActionAuthorized, resolvePluginPanelAction } from "./plugins/pluginPanelActions";
+import {
+  NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_SWITCH_SECTION_ID, answerNucleusSwitchRequest, sameNucleusSwitchView
+} from "./plugins/nucleusSwitch";
+import { useNucleusSwitchVersion } from "./plugins/useNucleusSwitchVersion";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
 import { assistantOverlayStopCommand, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
@@ -545,6 +550,7 @@ import {
   writeClipboardTextItems,
   writeClipboardImage,
   writeClipboardItems,
+  writeWhileClipboardInUse,
   rasterizeSvgInBrowser,
   type ClipboardWriteTextItem
 } from "./clipboard";
@@ -577,9 +583,15 @@ import {
   applyNativeAtomLabelClearTarget,
   applyNativeWarningSuppressionToScope,
   nativeAtomSproutHotkeyTarget,
-  applyNativeBondDisplayStyleTarget,
+  applyNativeBondToolStyleTarget,
   nativeBondDisplayStyleReverses,
-  nativeBondDisplayStyleRefusal,
+  nativeBondToolStyleOutcome,
+  nativeBondToolStyleRefusal,
+  nativeBondToolLabel,
+  nativeDeletedBondStatus,
+  nativeDativePlanPointsAtSource,
+  nativeDrawnBondStatus,
+  nativeHydrogenBondNeedsAtomsSentence,
   nativeRingHotkeyAttachAtAtomTarget,
   nativeRingHotkeyFuseAtBondTarget,
   applyNativeDoubleBondSideTarget,
@@ -602,6 +614,7 @@ import {
   editorSaveLabelWarningsStatus,
   applyAnalysisToSelectedMolecule,
   analysisFacingStructure,
+  dativeFormulaDisagreement,
   analysisSubjectKey,
   validationFacingStructure,
   nativeMoleculeUnspellableLabels,
@@ -660,7 +673,6 @@ import {
   cleanUpStructureStatus,
   type NativeMoleculeRelayoutEngine,
   carryElectronMarksWithMovedAtoms,
-  clearElectronMarksOfNewBonds,
   clearElectronMarksOfNewBondsForCommit,
   type AtomMotion,
   cleanUpNativeMolecules2dGuarded,
@@ -868,7 +880,7 @@ import {
   type NativeGraphicRadialGradientHandleId,
   type NativeTextSelectionRange,
   type ToolbarColorSelection,
-  type NativeBondDisplayStyle,
+  type NativeBondToolDisplayStyle,
   type NativeMoleculeTemplateId,
   type NativeMoleculeDeleteHit,
   type NativeMoleculeHitTolerance,
@@ -911,6 +923,7 @@ import {
   isDesktopRuntime,
   listToolsetWindowStates,
   listenForPaletteCommandCancels,
+  requestPaletteSettle,
   sendPaletteCommandCancel,
   listenForPaletteInspectorActions,
   listenForPaletteCommandCommits,
@@ -970,6 +983,7 @@ import {
   type DesktopToolsetRegistry,
   type ToolbarPaletteGroupModel
 } from "./toolsets";
+import { webFloatingPaletteStyle } from "./webFloatingPalette";
 import { MenuBar } from "./MenuBar";
 import { buildAppMenuModel, structureSearchMenuItems, PLUGIN_MANAGER_COMMAND_ID, PLUGIN_UPDATES_COMMAND_ID, TOOLSET_TOGGLE_COMMAND_PREFIX } from "./appMenu";
 import { registerVibeCodeStarter, VIBE_CODE_SAVE_COMMAND_ID } from "./commands/vibeCodeStarter";
@@ -1029,6 +1043,7 @@ import "./dialogs/exportPresentation";
 import { DialogCoordinator } from "./dialogs/DialogCoordinator";
 import type { StructureTemplatesSnapshot } from "./dialogs/dialogProtocol";
 import { nativeDialogTransport } from "./dialogs/dialogTransport";
+import { endTransformEntriesBeforeWindowOpens, registerTransformEntryEnder, transformEntriesHideWindows } from "./transformEntryHold";
 import { PageSizeForm, formatPageSizeFieldValue, pageSizeUnitShortLabel, type PageSizeDraft } from "./dialogs/PageSizeForm";
 import "./atomLabelEditorWidth";
 import {
@@ -1057,7 +1072,7 @@ import {
   tauriUpdateFlowDeps,
   writeLastAutoCheck
 } from "./appUpdates";
-import { applyKeybindingSchemeToCommands, createHoverShortcutTables, defaultHoverShortcuts, type HoverShortcutTables } from "./keybindingScheme";
+import { applyKeybindingSchemeToCommands, defaultHoverShortcuts, type HoverShortcutTables } from "./keybindingScheme";
 import { isCompoundLayoutCommandHidden, compoundLayoutCommandDisabledReason, isCompoundLayoutCommand } from "./compoundLayoutSettings";
 import { useStructureSearchEnabled } from "./structureSearchSettings";
 import { createStructureSearchController, structureSearchCommands, structureSearchDocument, structureSearchErrorStatus, structureSearchSite } from "./structureSearch";
@@ -1067,7 +1082,7 @@ import { ArrangementSpacingDialog, arrangementSpacingPreviewSvg, checkedArrangem
 import { arrangeSelectedDocumentObjects, arrangementSpacingRange, selectedArrangementObjectIds } from "./documentWorkflow";
 import { arrangementLayoutForCommand, arrangementGridAlignmentForCommand } from "./commands";
 import { KEYBINDING_SCHEME } from "./keybindingSettings";
-import { nativeMenuShortcutOverrides } from "./customKeyboardShortcuts";
+import { customHoverShortcutTables, nativeMenuShortcutOverrides } from "./customKeyboardShortcuts";
 import { useShortcutPreference } from "./useShortcutPreference";
 import { confirmShortcutSetNoticeShown, peekShortcutSetNotice } from "./shortcutDefaultMigration";
 import { aboutCommand, openAbout } from "./about/aboutCommand";
@@ -1097,7 +1112,7 @@ import { bondDepthWeights, drawingFittedViewQuaternion, medianBondLength3d, proj
 import { applySpinFragmentArrangement, computeSpinFragmentArrangement, spinBondPairs, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
-import { hasSpin3dStereoCandidates, omittedDativeContactStorageWarning, Spin3dStereoReference } from "./interaction/spin3dStereo";
+import { hasSpin3dStereoCandidates, omittedDativeContactStorageWarning, Spin3dStereoReference, dropKeptDashedSingleWarning } from "./interaction/spin3dStereo";
 import { outOfPageEntryRefusal, outOfPageTurnRefusal, pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import {
@@ -1283,7 +1298,7 @@ import {
 import { FileWarningsList } from "./documentWindow/prompts/FileWarningsList";
 import {
   ImportedPageFitPrompt, type ImportedPageFitPromptState, MoleculeStyleOverridePrompt, exportDialogBackdropStyle,
-  exportDialogFooterStyle, exportDialogHintStyle, exportDialogPanelStyle, exportDialogTitleStyle, exportDialogWarningStyle,
+  exportDialogCenteredContentStyle, exportDialogFooterStyle, exportDialogHintStyle, exportDialogPanelStyle, exportDialogTitleStyle, exportDialogWarningStyle,
   pageFitPromptLayoutLabel, pageFitRecommendedLabel
 } from "./documentWindow/prompts/inViewportPrompts";
 import { proposalReviewAfterOpen, proposalWindowLifecycle, settleAnalysisWindowOpen } from "./documentWindow/proposalWindowLifecycle";
@@ -1435,6 +1450,31 @@ const CUT_OBJECTS_CHANGED_STATUS = "Cut copied the selection but deleted nothing
 // A Cut whose delete commit was refused or changed nothing: the clipboard holds the copy, and nothing is deleted.
 const CUT_DELETED_NOTHING_STATUS = "Cut copied the selection but deleted nothing";
 const PASTE_TAB_CHANGED_STATUS = "Paste canceled: you changed tabs. Paste again.";
+// Something copied or cut later was on the clipboard first, so this cut never took its place and deletes nothing.
+const CUT_SUPERSEDED_STATUS = "Cut canceled: something newer was copied";
+// A copy or cut that holds a picture takes a while to render. The status line of its tab says so meanwhile, and
+// every way it can end puts something else there.
+const COPYING_PICTURE_STATUS = "Copying picture…";
+const CUTTING_PICTURE_STATUS = "Cutting picture…";
+const PICTURE_COPY_SUPERSEDED_STATUS = "Something newer was copied";
+const PICTURE_COPY_IN_USE_STATUS = "Copy failed: another program is using the clipboard. Try again.";
+// The late full write found something other than this copy on the clipboard (or no answer) and left it alone.
+const PICTURE_COPY_SKIPPED_STATUS =
+  "The picture could not be copied for other programs, because the clipboard changed or did not answer.";
+const pictureCopyFailedStatus = (reason: string) =>
+  `The picture could not be copied for other programs: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}`;
+/** Whether copied objects hold a picture, in a group too (a group lists its members by id). */
+function copyHoldsPicture(objects: readonly DocumentObject[], pageObjects: readonly DocumentObject[]): boolean {
+  const byId = new Map([...pageObjects, ...objects].map(object => [object.id, object] as const));
+  const seen = new Set<string>();
+  const holds = (list: readonly DocumentObject[]): boolean => list.some(object => {
+    if (object.type === "graphic") return object.graphicKind === "image";
+    if (object.type !== "group" || seen.has(object.id)) return false;
+    seen.add(object.id);
+    return holds(object.childObjectIds.flatMap(id => byId.get(id) ?? []));
+  });
+  return holds(objects);
+}
 interface ClipboardCutOrigin { tabId: string; documentIdentity: number; source: ChemDraftDocument }
 /** What the delete half of a Cut did. `reported`: the commit already put its refusal on the status line (and again in a microtask). */
 type ClipboardCutDeleteOutcome = { deleted: true } | { deleted: false; status: string; reported?: boolean };
@@ -1457,6 +1497,12 @@ function clonedPointerDown(source: globalThis.PointerEvent): globalThis.PointerE
 
 /** Owner decision 3 (2026-12-04): a write that still lands during a held drag keeps the drag as its own Undo step. */
 const DRAG_STOPPED_BY_EDIT_STATUS = "Drag stopped by another edit. Undo steps back through it";
+
+/** Animation frames for the scroll repaint pass (tabScrollRestore.ts). */
+const windowAnimationFrames = {
+  request: (callback: () => void) => window.requestAnimationFrame(callback),
+  cancel: (handle: number) => window.cancelAnimationFrame(handle)
+};
 
 /**
  * The commands that still run while a gesture is held (owner decision 2, 2026-12-04), by exact id: none
@@ -1656,14 +1702,25 @@ function commitChemistryRefusal(
   return messages.length > 0 ? chemistryRefusalStatus(messages) : undefined;
 }
 /**
+ * The commit policy of a placement drag by its kind (`commitNativePlacementDrag` records with it, and the frames shown
+ * before the release are judged by it): bonds, chains and templates are scoped chemistry edits, a lone pair is a mark tool.
+ */
+function nativePlacementChemistry(kind: string): CommitChemistryPolicy {
+  return kind === "single-bond" ? structureEditChemistry("draw this bond")
+    : kind === "chain" ? structureEditChemistry("draw this chain")
+    : kind === "template" ? structureEditChemistry("place this template")
+    : kind === "lone-pair" ? CHEMISTRY_EDIT : PRESERVE_CHEMISTRY;
+}
+/**
  * A bond, chain or template placement frame (the press and every drag move) as its commit will
- * record it: compared with the document at the start of the drag, the marks of every atom that
- * gained a bond already stand clear (`clearElectronMarksOfNewBonds`, as `prepareDocumentCommit`
- * applies it), so a sign is shown where it lands and does not jump on release. Every other
- * placement frame is shown as it is.
+ * record it: the marks go through the commit's own step (`committedMarksOfEdit`, as `prepareDocumentCommit`
+ * applies it) from the document at the start of the drag, so the marks of every atom that gained a bond stand
+ * clear, and a sign that the atom's new letters would cover has turned off them, where the release puts them: it
+ * does not jump on release. Every other placement frame is shown as it is.
  */
 function nativePlacementPreviewDocument(kind: string, startDocument: ChemDraftDocument, frame: ChemDraftDocument): ChemDraftDocument {
-  return kind === "single-bond" || kind === "chain" || kind === "template" ? clearElectronMarksOfNewBonds(startDocument, frame) : frame;
+  return kind === "single-bond" || kind === "chain" || kind === "template"
+    ? committedMarksOfEdit(startDocument, frame, nativePlacementChemistry(kind)) : frame;
 }
 /**
  * The marks of a commit as `prepareDocumentCommit` records them, before normalizing: carried with
@@ -1832,7 +1889,7 @@ function isCanvasDrawingPress(canvas: HTMLElement, event: { target: EventTarget 
 function molecularInspectorSubject(molecule: MoleculeObject, document: ChemDraftDocument): string {
   return analysisSubjectKey({
     ...molecule,
-    atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, warningSuppressed: _warning, ...atom }) => atom),
+    atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, labelEnds: _ends, warningSuppressed: _warning, ...atom }) => atom),
     // A hydrogen bond, or a dashed single bond's style, changes no chemistry, so not the subject either.
     bonds: chemicalBonds(molecule.bonds).map(({ display, ...bond }) => ({ ...bond,
       ...(display?.bondStyle && (isDativeBond({ ...bond, display }) || ["wedge", "hashed", "wavy"].includes(display.bondStyle))
@@ -1873,6 +1930,12 @@ function textEditTimelineWithCurrentFrame(
     ...timeline,
     states: timeline.states.map((state, index) => index === timeline.index ? current : { ...state, frame: undefined })
   };
+}
+
+/** What was lit at the pointer when a key was pressed: what the pointer hit, and the atom a drawing tool lit by its letters. */
+interface LitNativeHover {
+  target?: NativeMoleculeDeleteTarget;
+  press?: NativeMoleculeDeleteTarget;
 }
 
 export function MainWindow({
@@ -2233,6 +2296,12 @@ export function MainWindow({
   }>({ changeInterpretation: () => undefined });
   const selectionClipboardPayloadRef = useRef<ReturnType<typeof createSelectionClipboardPayload>>(undefined);
   const selectionClipboardPasteStateRef = useRef<SelectionClipboardPasteState | undefined>(undefined);
+  // Each copy or cut takes the next number. The newest one whose write succeeded has the clipboard: an older one
+  // that comes to its write later (it took longer to render) must not write. One that failed stops nobody.
+  const clipboardCopyCountRef = useRef(0);
+  const newestWrittenCopyRef = useRef(0);
+  // By tab, the picture copy whose progress status that tab shows.
+  const pictureProgressRef = useRef(new Map<string, number>());
   const lastNativeOpenPayloadKeyRef = useRef<{ key: string; at: number } | undefined>(undefined);
   const textEditorFocusTimeoutsRef = useRef<number[]>([]);
   const selectionMarqueeRef = useRef<SelectionMarqueeState | null>(null);
@@ -2275,6 +2344,8 @@ export function MainWindow({
   const lastCanvasPointerClientPointRef = useRef<ClientPoint | undefined>(undefined);
   const pointerInsideCanvasRef = useRef(false);
   const chemistryAdapter = useMemo(() => createRdkitAdapter(), []);
+  /** The newest Molecular Inspector run; an older one that finishes later must not show its answer. */
+  const analysisRunRef = useRef(0);
   /**
    * Run the property suite for the selected structure through the analysis worker and show the report.
    *
@@ -2307,11 +2378,14 @@ export function MainWindow({
         setStatus("Analysis is unavailable in this runtime");
         return;
       }
+      const thisRun = ++analysisRunRef.current;
       setAnalysisBusy(true);
       setStatus("Analyzing structure…");
       let superseded = false;
+      // Every await below can be overtaken, by a cancel or by a newer run.
+      const overtaken = (answer: AnalysisRun) => (superseded = answer.status === "cancelled" || thisRun !== analysisRunRef.current);
       try {
-        const run = await client.analyze(
+        let run = await client.analyze(
           "selection",
           {
             format,
@@ -2326,9 +2400,17 @@ export function MainWindow({
         // checked in the `finally` too: the busy flag is shared, and an older run clearing it while
         // the run that displaced it is still working took "Recomputing…" off the screen and
         // re-enabled the interpretation select over a stale report.
-        if (run.status === "cancelled") {
-          superseded = true;
-          return;
+        if (overtaken(run)) return;
+        // A run for an interpretation holds only that interpretation's composition: the drawing's own is asked for apart.
+        const holdsDative = !refusalReason && molecule.bonds.some(isDativeBond);
+        const asDrawn = holdsDative && interpretationOverride
+          ? await client.analyze("selection", { format, value: structure, methodIds: ["rdkit.composition"] }, { immediate: true }) : run;
+        if (asDrawn !== run && overtaken(asDrawn)) return;
+        const drawn = holdsDative ? asDrawn.results.find((result) => result.kind === "composition" && result.interpretationId === "source" && result.status === "ok") : undefined;
+        const disagreement = dativeFormulaDisagreement(molecule, drawn?.kind === "composition" ? drawn.formula : undefined);
+        if (disagreement) {
+          run = await client.analyze("selection", { format, value: structure, refusalReason: disagreement, refusalCode: "structure.dative_bond_unsupported" }, { immediate: true });
+          if (overtaken(run)) return;
         }
         const report = buildAnalysisReport(run);
         setAnalysisReport(report);
@@ -2445,7 +2527,7 @@ export function MainWindow({
   }>());
   // `resized`: the tab's zoom, pan or page size differs from the tab it replaced, so the scroll range changes with it.
   const pendingTabScrollRef = useRef<{ left: number; top: number; resized?: boolean } | undefined>(undefined);
-  /** Cancels the frames that re-apply the last tab switch's scroll (tabScrollRestore.ts). */
+  /** Cancels the frames that re-apply the last tab switch's or centre zoom's scroll (tabScrollRestore.ts). */
   const cancelTabScrollRepaintRef = useRef<() => void>(() => {});
   const [quitPromptOpen, setQuitPromptOpen] = useState<number>();
   const [quitPromptReady, setQuitPromptReady] = useState<number>();
@@ -2653,6 +2735,9 @@ export function MainWindow({
   const [customizeMainToolbarActive, setCustomizeMainToolbarActive] = useState(false);
   const customizeMainToolbarActiveRef = useRef(false);
   customizeMainToolbarActiveRef.current = customizeMainToolbarActive;
+  // Customize mode started from a closed Main toolbar: its window answers late, and until it has, "Main is
+  // not visible yet" must not read as "Main was closed under customize mode" (the effect that leaves it).
+  const customizeOpeningMainRef = useRef(false);
   const [webPaletteFallback, setWebPaletteFallback] = useState(false);
   const effectiveNativePalette = nativePalette && !webPaletteFallback;
   const [nativeToolsetLayoutReady, setNativeToolsetLayoutReady] = useState(false);
@@ -2696,8 +2781,11 @@ export function MainWindow({
   const hoveredNativeAtomStateRef = useRef<HoveredNativeAtom | undefined>(undefined);
   const [hoveredNativeDeleteTarget, setHoveredNativeDeleteTarget] = useState<NativeMoleculeDeleteTarget | undefined>();
   // What a press of the drawing tool in hand would act on where a label's letters change that. It is what the
-  // canvas highlights then; the hover keys go on acting on `hoveredNativeDeleteTarget`, which knows no letters.
+  // canvas highlights then, and what the element, Backspace and other atom keys act on (`hoveredNativeKeyTarget`),
+  // before `hoveredNativeDeleteTarget`, which is what the pointer hit and knows no letters of a drawn label.
   const [hoveredLabelPress, setHoveredLabelPress] = useState<NativeMoleculeDeleteTarget | undefined>();
+  // The same, for the keys, which read it without waiting for a render (`assignHoveredNativeDeleteTarget` sets both).
+  const hoveredLabelPressRef = useRef<NativeMoleculeDeleteTarget | undefined>(undefined);
   useEffect(() => {
     hoveredNativeAtomStateRef.current = hoveredLabelPress ? undefined : hoveredNativeAtom;
   }, [hoveredLabelPress, hoveredNativeAtom]);
@@ -2834,6 +2922,8 @@ export function MainWindow({
   const openWarnings: OpenWarningsReport | undefined = warningReports[0];
   const fileWarningCount = warningReports.reduce((count, report) => count + report.warnings.length, 0);
   const openWarningsListShown = openWarningsListOpen && openWarnings !== undefined;
+  const openWarningsListShownRef = useRef(openWarningsListShown);
+  openWarningsListShownRef.current = openWarningsListShown;
   const tabWarningsRef = useRef(openWarningsReport);
   tabWarningsRef.current = openWarningsReport;
   const tabSaveWarningsRef = useRef<OpenWarningsReport | undefined>(saveWarningsReport);
@@ -2872,7 +2962,7 @@ export function MainWindow({
   const [saveStatusOverWorkspace, setSaveStatusOverWorkspace] =
     useState<{ openId: number; workspaceText: string } | undefined>();
   const [, setLastAnalysis] = useState<StructureAnalysisResult | null>(null);
-  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => void | Promise<void>>(() => undefined);
+  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => void | Promise<void>>(() => undefined);
   const documentRef = useRef(document);
   /**
    * The document a Text tool drag-out of a new box (`startTextDragOut`) shows with its pointer at `point`, from the
@@ -2919,6 +3009,8 @@ export function MainWindow({
     if (key) pluginRuntimeRef.current?.host.closeRequestsForDocument(key);
     // The tab closed or its document was replaced: a plugin text prompt asked from it ends as cancelled.
     if (key) pluginRuntimeRef.current?.prompts.cancelDocument(key);
+    // So does a nucleus switch for a molecule of that document.
+    if (key) pluginRuntimeRef.current?.nucleusSwitch.documentClosed(key);
   }, []);
   // A palette value set for one document never lands on another (palette-value-applies-to-other-tab): a command
   // or commit that names a document (`ToolsetCommandPayload.documentKey`) is dropped once another one is active.
@@ -3186,7 +3278,7 @@ export function MainWindow({
   // commit. The hotkeys are declared far above `updateNativeCanvasHover`, so a direct reference
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
   // exists); the render-body assignment keeps the binding current without a stale closure.
-  const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument) => void>(() => undefined);
+  const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => void>(() => undefined);
   const selectedNativeMoleculePartRef = useRef<NativeMoleculeSelectionPart | undefined>(undefined);
   const displayedGroupSelectionBoundsRef = useRef<SelectionBounds | undefined>(undefined);
   const selectedNativeMoleculePartsRef = useRef<NativeMoleculeSelectionPart[]>([]);
@@ -3742,7 +3834,7 @@ export function MainWindow({
   }, [activeTool]);
   const shortcutSettings = useShortcutPreference();
   const shortcutOverrides = shortcutSettings.overrides?.[KEYBINDING_SCHEME];
-  const hoverShortcuts = useMemo(() => createHoverShortcutTables(shortcutOverrides), [shortcutOverrides]);
+  const hoverShortcuts = useMemo(() => customHoverShortcutTables(shortcutOverrides, shortcutPlatform), [shortcutOverrides, shortcutPlatform]);
   const hoverShortcutsRef = useRef(hoverShortcuts);
   hoverShortcutsRef.current = hoverShortcuts;
   useEffect(() => {
@@ -3842,9 +3934,16 @@ export function MainWindow({
     labelPress?: NativeMoleculeDeleteTarget
   ) => {
     hoveredNativeDeleteTargetRef.current = target;
+    hoveredLabelPressRef.current = labelPress;
     setHoveredNativeDeleteTarget(target);
     setHoveredLabelPress(labelPress);
   }, []);
+  /**
+   * What a hover key acts on: the atom the drawing tool in hand lights up by its letters (`hoveredLabelPress`, also where
+   * they lie beyond the atom's round target), else what the pointer hit. A bond's keys read the latter alone.
+   */
+  const hoveredNativeKeyTarget = useCallback((kind: "atom" | "bond" = "atom") =>
+    (kind === "atom" ? hoveredLabelPressRef.current : undefined) ?? hoveredNativeDeleteTargetRef.current, []);
   const flashArtPaintTargetControls = useCallback(() => {
     if (artPaintTargetCueTimerRef.current !== undefined) {
       window.clearTimeout(artPaintTargetCueTimerRef.current);
@@ -5133,7 +5232,9 @@ export function MainWindow({
   ]);
 
   useEffect(() => {
-    if (!drawsFromAtomToolActive) setHoveredLabelPress(undefined);
+    if (drawsFromAtomToolActive) return;
+    hoveredLabelPressRef.current = undefined;
+    setHoveredLabelPress(undefined);
   }, [drawsFromAtomToolActive]);
 
   useEffect(() => {
@@ -5262,13 +5363,23 @@ export function MainWindow({
     clientPoint: ClientPoint;
     centerRulerInset?: number;
     documentIdentity: number;
+    /** A centre zoom requested while the canvas was scrolled away from 0,0. */
+    scrolledBefore: boolean;
   } | undefined>(undefined);
 
   // The last pointer zoom's anchor: consecutive notches at the same pointer keep its page point, so
   // the scroll's whole-pixel snapping does not add up across notches (documentZoomPointerFocalPoint).
   const lastPointerZoomAnchorRef = useRef<DocumentZoomPointerAnchor | undefined>(undefined);
 
+  // Ends a pending repaint pass (tabScrollRestore.ts), which puts a canvas caught on its one-pixel neighbor
+  // back where the pass moved it from. A zoom calls this before it measures, or the pixel adds up over repeats.
+  const endTabScrollRepaint = useCallback(() => {
+    cancelTabScrollRepaintRef.current();
+    cancelTabScrollRepaintRef.current = () => {};
+  }, []);
+
   const zoomCanvasAtClientPoint = useCallback((nextScale: number, clientPoint: ClientPoint, centerRulerInset?: number) => {
+    endTabScrollRepaint();
     const page = pageRef.current;
     const documentIdentity = documentIdentityRef.current;
     const measured = canvasRegionRef.current && page
@@ -5282,18 +5393,22 @@ export function MainWindow({
     lastPointerZoomAnchorRef.current = focalPagePoint && pointerZoom
       ? { focalPagePoint, clientPoint: { x: clientPoint.x, y: clientPoint.y }, documentIdentity }
       : undefined;
+    // Read now: by the commit that lays out a smaller scale the browser has already clamped the scroll.
+    const canvas = canvasRegionRef.current;
+    const scrolledBefore = !pointerZoom && !!canvas && (canvas.scrollLeft !== 0 || canvas.scrollTop !== 0);
     pendingZoomAnchorRef.current = focalPagePoint ? {
       focalPagePoint,
       clientPoint,
       centerRulerInset,
-      documentIdentity
+      documentIdentity,
+      scrolledBefore
     } : undefined;
     setViewport((current) => {
       const next = setViewportScale(current, nextScale);
       viewportRef.current = next;
       return next;
     });
-  }, []);
+  }, [endTabScrollRepaint]);
 
   // Scroll for a zoom in the commit that lays out its scale, before paint. This used to run in a
   // requestAnimationFrame callback, which nothing orders after React's commit: a zoom arriving from
@@ -5307,6 +5422,9 @@ export function MainWindow({
     const canvas = canvasRegionRef.current;
     const page = pageRef.current;
     if (!anchor || !canvas || !page || documentIdentityRef.current !== anchor.documentIdentity) return;
+    // A repaint pass still pending from a tab switch must not fight this zoom. The content has already
+    // changed size, so ending a pass for another scale or tab writes nothing.
+    endTabScrollRepaint();
     const pageRect = page.getBoundingClientRect();
     const focal = pageToClient(anchor.focalPagePoint, { pageRect, scale: viewport.scale });
     // Wheel/pinch keeps the point under the pointer; toolbar, menu and key zoom bring it back to the
@@ -5315,19 +5433,32 @@ export function MainWindow({
     const next = documentZoomAnchorLayout(canvas, stage, pageRect, focal,
       anchor.centerRulerInset === undefined ? { point: anchor.clientPoint }
         : { visible: documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, anchor.centerRulerInset) }, viewport);
-    applyDocumentZoomAnchorLayout(canvas, stage, next);
+    const written = applyDocumentZoomAnchorLayout(canvas, stage, next);
     if (next.translateX !== viewport.translateX || next.translateY !== viewport.translateY) {
       setViewport((current) => { viewportRef.current = { ...current, translateX: next.translateX, translateY: next.translateY }; return viewportRef.current; });
+    }
+    // The scroll was set in the turn that resized the content, so WebKit can keep painting the old position
+    // (tabScrollRestore.ts): write it again once the new size is painted. Centre zooms only.
+    if (anchor.centerRulerInset !== undefined) {
+      const tabId = activeDocumentTabIdRef.current;
+      cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, written, windowAnimationFrames, {
+        includeOrigin: anchor.scrolledBefore,
+        isCurrent: () => activeDocumentTabIdRef.current === tabId && documentIdentityRef.current === anchor.documentIdentity
+          && canvasRegionRef.current === canvas && viewportRef.current.scale === viewport.scale
+          && viewportRef.current.translateX === next.translateX && viewportRef.current.translateY === next.translateY,
+        onRestored: updateRulerFrame
+      });
     }
   }, [viewport]);
 
   const zoomCanvasAtVisibleCenter = useCallback((nextScale: number) => {
+    endTabScrollRepaint();
     const canvas = canvasRegionRef.current;
     const center = canvas
       ? documentZoomCenterAnchor(documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0), pageRef.current?.getBoundingClientRect())
       : { x: 0, y: 0 };
     zoomCanvasAtClientPoint(nextScale, center, rulersVisible ? RULER_THICKNESS : 0);
-  }, [rulersVisible, zoomCanvasAtClientPoint]);
+  }, [endTabScrollRepaint, rulersVisible, zoomCanvasAtClientPoint]);
   useDocumentZoomFitReset(canvasRegionRef, pageRef, rulersVisible ? RULER_THICKNESS : 0, viewportRef, setViewport);
 
   const zoomCanvasFromWheelEvent = useCallback((event: Pick<globalThis.WheelEvent, "clientX" | "clientY" | "ctrlKey" | "deltaY" | "metaKey">) => {
@@ -5444,6 +5575,13 @@ export function MainWindow({
     // An explicit toggle makes this toolset's visibility authoritative (see resolvedToolsetIdsRef),
     // so a later-appearing plugin toolset the user opens is persisted normally from here on.
     resolvedToolsetIdsRef.current.add(toolsetId);
+    // A toolbar window shown while a number box hides the floating windows would be held back with
+    // them, and one closed then is ignored by the native side: the box ends first, and the windows are
+    // back before the toggle runs. A close with nothing hidden, and in-page palettes (no native
+    // windows), leave the box alone, as they always did.
+    if (effectiveNativePalette && (!visibleToolsetIdsRef.current.has(toolsetId) || transformEntriesHideWindows())) {
+      await endTransformEntriesBeforeWindowOpens();
+    }
     const perfWindow = perfHook(() => perfProbe?.expectSignal(visibleToolsetIdsRef.current.has(toolsetId) ? "command-finished" : "window-shown"));
 
     if (effectiveNativePalette) {
@@ -5498,9 +5636,21 @@ export function MainWindow({
     if (active && !visibleToolsetIdsRef.current.has(DEFAULT_TOOLSET_ID)) {
       if (effectiveNativePalette) {
         resolvedToolsetIdsRef.current.add(DEFAULT_TOOLSET_ID);
-        void openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID))
-          .then((nextState) => setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open)))
-          .catch(() => undefined);
+        // Main is opened first, and customize mode stays on only if it did open.
+        const leave = () => {
+          setCustomizeMainToolbarActive(false);
+          void broadcastToolsetCustomizeMode({ toolsetId: DEFAULT_TOOLSET_ID, active: false }).catch(() => undefined);
+        };
+        customizeOpeningMainRef.current = true;
+        // Shown from a menu command: a number box ends first, as for any window the person opens.
+        void Promise.resolve(endTransformEntriesBeforeWindowOpens())
+          .then(() => openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID)))
+          .then((nextState) => {
+            setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open));
+            if (!nextState.open) leave();
+          })
+          .catch(leave)
+          .finally(() => { customizeOpeningMainRef.current = false; });
       } else {
         setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, true));
       }
@@ -5580,7 +5730,7 @@ export function MainWindow({
       .filter((part): part is NativeMoleculeTransformableSelectionPart => part !== undefined);
     const selectionTakesPrecedence = selectedDeleteTargets.length > 1
       || selectedDeleteTargets.some((part) => part.kind === "parts");
-    const target = selectionTakesPrecedence ? undefined : hoveredNativeDeleteTargetRef.current;
+    const target = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget();
 
     // Deleting a LABELED atom strips the label first (O, N, CH3, an explicit C…) and reverts it
     // to a plain skeleton carbon — the atom itself only goes on the next Delete. Hover and
@@ -5623,11 +5773,13 @@ export function MainWindow({
       setFreeformNativeBond(undefined);
       setNativeDoubleBondSidePreview(undefined);
       setObjectContextMenu(undefined);
+      const only = selectedDeleteTargets[0]!;
       setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, selectedDeleteTargets.length > 1
         ? `Deleted ${selectedDeleteTargets.length} selected fragments`
-        : selectedDeleteTargets[0]!.kind === "parts"
+        : only.kind === "parts"
           ? "Deleted selected molecule fragment"
-          : selectedDeleteTargets[0]!.kind === "atom" ? "Deleted carbon atom" : "Deleted carbon bond"));
+          : only.kind === "atom" ? "Deleted carbon atom"
+          : nativeDeletedBondStatus(currentDocument, only.objectId, only.bondId)));
       return;
     }
 
@@ -5687,8 +5839,8 @@ export function MainWindow({
     setObjectContextMenu(undefined);
     setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, target.kind === "atom"
       ? `Deleted ${deletedAtomName} atom`
-      : target.terminalAtomId ? "Deleted terminal carbon" : "Deleted carbon bond"));
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, reportChemistryRefusal, scopedCommitRefusal, selectedNativeMoleculePart]);
+      : nativeDeletedBondStatus(currentDocument, target.objectId, target.bondId, target.terminalAtomId)));
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, reportChemistryRefusal, scopedCommitRefusal, selectedNativeMoleculePart]);
 
   const eraseDocumentObjectTarget = useCallback((
     object: DocumentObject | undefined,
@@ -5723,7 +5875,9 @@ export function MainWindow({
     setNativeDoubleBondSidePreview(undefined);
     setObjectContextMenu(undefined);
     setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, nativeTarget
-      ? nativeTarget.kind === "atom" ? "Erased atom" : "Erased bond"
+      ? nativeTarget.kind === "atom" ? "Erased atom"
+        : nativeDeletedBondStatus(currentDocument, nativeTarget.objectId, nativeTarget.bondId) === "Deleted hydrogen bond"
+          ? "Deleted hydrogen bond" : "Erased bond"
       : "Erased object"));
     return true;
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, reportChemistryRefusal, scopedCommitRefusal]);
@@ -5799,53 +5953,47 @@ export function MainWindow({
       : nativeBondOrderEditStatus(selectedDocument, target, order, undefined, "Set hovered bond")));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
 
-  const setHoveredNativeBondDisplayStyle = useCallback((bondStyle: NativeBondDisplayStyle) => {
+  const setHoveredNativeBondDisplayStyle = useCallback((bondStyle: NativeBondToolDisplayStyle) => {
     const currentDocument = documentRef.current;
     const target = hoveredNativeDeleteTargetRef.current
       ?? nativeDeleteTargetFromSelectionPart(currentDocument, selectedNativeMoleculePart);
     if (!target || target.kind !== "bond") {
-      setStatus(`No hovered bond for ${bondStyle} display`);
+      setStatus(`No hovered bond for ${nativeBondToolLabel(bondStyle)}`);
       return;
     }
 
     const targetBond = currentDocument.pages[0]?.objects
       .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
       ?.bonds.find((bond) => bond.id === target.bondId);
-    const styleRefusal = targetBond && nativeBondDisplayStyleRefusal(targetBond, bondStyle);
+    const styleRefusal = nativeBondToolStyleRefusal(currentDocument, target, bondStyle);
     if (styleRefusal) {
       setStatus(styleRefusal);
       return;
     }
-    if (bondStyle === "dashed" && targetBond && targetBond.order !== "single") {
-      setStatus("Dashed (dative) display needs a single bond");
-      return;
-    }
 
     const selectedDocument = selectDocumentObject(currentDocument, target.objectId);
-    const reverses = targetBond !== undefined && nativeBondDisplayStyleReverses(targetBond, bondStyle);
-    const nextDocument = applyNativeBondDisplayStyleTarget(selectedDocument, target, bondStyle);
+    const reverses = targetBond !== undefined && bondStyle !== "dative" && bondStyle !== "hydrogen" &&
+      nativeBondDisplayStyleReverses(targetBond, bondStyle);
+    const nextDocument = applyNativeBondToolStyleTarget(selectedDocument, target, bondStyle);
+    const outcome = nativeBondToolStyleOutcome(selectedDocument, nextDocument, target, bondStyle, { reverses, hovered: true });
     if (nextDocument === selectedDocument) {
-      setStatus(`Cannot set hovered bond to ${bondStyle}`);
+      setStatus(bondStyle === "dashed-single" || bondStyle === "dative" || bondStyle === "hydrogen"
+        ? outcome.status : `Cannot set hovered bond to ${bondStyle}`);
       return;
     }
 
-    commitDocumentChange(nextDocument, reverses ? `Reverse ${nativeBondToolStatusLabel(bondStyle)}` : bondStyle === "wavy" ? "Make bond wavy" : bondStyle === "wedge" ? "Make bond wedge" : undefined,
-      false, undefined, CHEMISTRY_EDIT);
+    commitDocumentChange(nextDocument, outcome.undoLabel, false, undefined, CHEMISTRY_EDIT);
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(nativeBondEditStatus(selectedDocument, nextDocument, reverses
-      ? `Reversed hovered ${bondStyle} bond: its narrow end moved to the other atom`
-      : bondStyle === "dashed"
-        ? "Set hovered bond to dashed (dative): no covalent valence on either atom"
-        : `Set hovered bond display to ${bondStyle}`));
+    setStatus(nativeBondEditStatus(selectedDocument, nextDocument, outcome.status, true));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
 
   const setHoveredNativeAtomElement = useCallback((element: NativeHotkeyElement) => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus(`No hovered atom for ${element}`);
@@ -5867,10 +6015,10 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
     setStatus(result.message ?? `Set hovered atom to ${element}`);
-  }, [commitDocumentChange, selectedNativeMoleculePart]);
+  }, [commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const setHoveredNativeAtomLabel = useCallback((label: string) => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus(`No hovered atom for ${label}`);
@@ -5895,7 +6043,7 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
     setStatus(result.message ?? `Labeled hovered atom ${label}`);
-  }, [commitDocumentChange, selectedNativeMoleculePart]);
+  }, [commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const hoveredGrowthArrowPlan = useCallback((target: NativeMoleculeDeleteTarget): NativeBondGrowthPlan | undefined => {
     const arrow = hoveredNativeAtomStateRef.current;
@@ -5910,7 +6058,7 @@ export function MainWindow({
     edit: (document: ChemDraftDocument, target: NativeMoleculeDeleteTarget) => ChemDraftDocument | NativeAtomSproutHotkeyResult,
     undoLabel?: string
   ) => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget(expectedKind)
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== expectedKind) {
       setStatus(`No hovered ${expectedKind} for ${statusNoun}`);
@@ -5938,7 +6086,7 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     // A benzene fusion whose ring is not a benzene says so once, instead of "Added …" (job pk-b-02).
     setStatus(fusionWarning ?? `Added ${statusNoun}`);
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const sproutAtHoveredNativeAtom = useCallback((kind: NativeAtomSproutKind, statusNoun: string) => {
     applyHoveredNativeTargetEdit("atom", statusNoun, (document, target) =>
@@ -5977,7 +6125,7 @@ export function MainWindow({
   }, [applyHoveredNativeTargetEdit]);
 
   const addCarbonylToHoveredNativeAtom = useCallback(() => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus("No hovered atom for carbonyl or oxo");
@@ -6004,10 +6152,10 @@ export function MainWindow({
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
     setStatus("Added carbonyl or oxo to hovered atom");
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const addSingleBondToHoveredNativeAtom = useCallback(() => {
-    const target = hoveredNativeDeleteTargetRef.current
+    const target = hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus("No hovered atom for single bond");
@@ -6034,7 +6182,7 @@ export function MainWindow({
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
     setStatus("Added single bond to hovered atom");
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   const addChargeToHoveredNativeAtom = useCallback((
     spec: NativeElectronMarkSpec | NativeChargeValue,
@@ -6046,7 +6194,7 @@ export function MainWindow({
     const markSpec: NativeElectronMarkSpec = typeof spec === "number" ? { kind: "charge", charge: spec } : spec;
     const noun = electronMarkSpecStatusNoun(markSpec);
     const target = explicitTarget
-      ?? hoveredNativeDeleteTargetRef.current
+      ?? hoveredNativeKeyTarget()
       ?? nativeDeleteTargetFromSelectionPart(documentRef.current, selectedNativeMoleculePart);
     if (!target || target.kind !== "atom") {
       setStatus(`No hovered atom for ${noun}`);
@@ -6144,7 +6292,7 @@ export function MainWindow({
     setStatus(atom && molecule?.type === "molecule" && !atomHasImplicitHydrogen(molecule, atom)
       ? `Warning — ${atom.element} has no implicit hydrogen to replace. ${placementStatus}`
       : placementStatus);
-  }, [commitDocumentChange, selectedNativeMoleculePart]);
+  }, [commitDocumentChange, hoveredNativeKeyTarget, selectedNativeMoleculePart]);
 
   // The newest Clean Up per document tab: a run a newer Clean Up superseded stops without a status.
   const cleanUpRunsRef = useRef(new Map<string, number>());
@@ -6472,6 +6620,7 @@ export function MainWindow({
         // centers the guard can hold to (abbreviated labels as R-groups, not dummy carbons).
         const warnings: string[] = [];
         const molfile = stereoPerceptionMolfile(flattenTarget, warnings);
+        dropKeptDashedSingleWarning(flattenTarget, warnings);
         if (warnings.length) setStatus(warnings.join(" "));
         const { perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo } = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
         perceiveStereo = perceiveStereoCentersFromMolfile;
@@ -6638,7 +6787,11 @@ export function MainWindow({
     if (molecule?.type !== "molecule" || !isNativeMoleculeGraph(molecule)) throw new Error("the rotated molecule is missing");
     // Perception spelling (abbreviated labels as R-groups): a "Ph" must not read as a carbon.
     const options = {
-      ...buildSpin3dFlattenStereoOptions(molecule, perceive, () => stereoPerceptionMolfile(molecule, warnings)),
+      ...buildSpin3dFlattenStereoOptions(molecule, perceive, () => {
+        const molfile = stereoPerceptionMolfile(molecule, warnings);
+        dropKeptDashedSingleWarning(molecule, warnings);
+        return molfile;
+      }),
       perceiveDoubleBondStereo: cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile
     };
     if (!spin3dRdkit) {
@@ -8278,6 +8431,9 @@ export function MainWindow({
       ...(continuing
         ? (continuing.initialLabelBondSide ? { initialLabelBondSide: continuing.initialLabelBondSide } : {})
         : (atom.labelBondSide ? { initialLabelBondSide: atom.labelBondSide } : {})),
+      ...(continuing
+        ? (continuing.initialLabelEnds ? { initialLabelEnds: continuing.initialLabelEnds } : {})
+        : (atom.labelEnds ? { initialLabelEnds: atom.labelEnds } : {})),
       documentIdentity: continuing?.documentIdentity ?? documentIdentityRef.current,
       historyNavigation: continuing?.historyNavigation ?? historyNavigationCountRef.current,
       // The editor opens showing the atom's current label, all of it selected (owner decision 2026-12-18), or empty on
@@ -8820,6 +8976,17 @@ export function MainWindow({
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot, status: message });
     return true;
   }, []);
+  /** As `setTabStatus`, for a status made of the tab's present one. `next` must be pure. */
+  const updateTabStatus = useCallback((tabId: string, next: (present: string) => string) => {
+    if (tabId === activeDocumentTabIdRef.current) {
+      statusRef.current = next(statusRef.current);
+      // From React's own present status: something may have set one that has not rendered yet.
+      setStatus(next);
+      return;
+    }
+    const snapshot = documentTabSnapshotsRef.current.get(tabId);
+    if (snapshot) setTabStatus(tabId, next(snapshot.status));
+  }, [setTabStatus]);
 
   const pasteTabIsCurrent = useCallback((anchor: ReturnType<typeof captureClipboardPasteAnchor>) =>
     activeDocumentTabIdRef.current === anchor.tabId &&
@@ -8884,8 +9051,10 @@ export function MainWindow({
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
     const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
-    const placed = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
+    const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
       placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
+    // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
+    const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
@@ -9342,15 +9511,73 @@ export function MainWindow({
     payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>,
     wholeObjectIds: readonly string[],
     origin: ClipboardCutOrigin,
-    notices: readonly string[]
+    notices: readonly string[],
+    report: (status: string) => void = setStatus
   ) => {
     const outcome = deleteSelectionAfterClipboardCut(payload, wholeObjectIds, origin);
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, outcome.deleted ? "cut" : "copy");
     const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status, ...notices].join("; ");
-    setStatus(status);
+    report(status);
     // After the refusal's own microtask, which would otherwise put back the refusal alone.
-    if (!outcome.deleted && outcome.reported) queueMicrotask(() => setStatus(status));
+    if (!outcome.deleted && outcome.reported) queueMicrotask(() => report(status));
   }, [deleteSelectionAfterClipboardCut]);
+
+  // A copy that holds a picture, in the desktop app. Its selection goes on the clipboard at once, so that a paste
+  // meanwhile pastes this copy and not the one before. The full set, for other programs, follows when the picture is
+  // rendered, and only while the clipboard still holds this very copy. It ends in the tab it began in, `tabId`.
+  const copyPictureSelection = useCallback(async (
+    source: ChemDraftDocument, payload: ChemDraftSelectionClipboardPayload, copyNumber: number, tabId: string
+  ) => {
+    pictureProgressRef.current.set(tabId, copyNumber);
+    setTabStatus(tabId, COPYING_PICTURE_STATUS);
+    const superseded = () => newestWrittenCopyRef.current > copyNumber;
+    // A committed quit, or a closed window, never waits for the picture; the selection stays on the clipboard.
+    // An open quit question is neither: the user may cancel it.
+    const closing = () => quitCommittedRef.current || !mountedRef.current;
+    const stillWanted = () => !superseded() && !closing();
+    // `status` takes the place of this copy's own progress. When something else has been said since, that stays
+    // and `notice` joins it; once something newer is on the clipboard there is nothing left to say.
+    const end = (status: string, notice = status) => {
+      const newer = superseded();
+      const owned = pictureProgressRef.current.get(tabId) === copyNumber;
+      if (owned) pictureProgressRef.current.delete(tabId);
+      updateTabStatus(tabId, present => owned && present.startsWith(COPYING_PICTURE_STATUS)
+        ? newer ? PICTURE_COPY_SUPERSEDED_STATUS : status
+        : newer || !notice ? present : `${present}; ${notice}`);
+    };
+
+    const quick = await writeWhileClipboardInUse(() => writeClipboardItems(selectionClipboardTextItems(payload)), stillWanted);
+    if (closing()) return;
+    if (!quick || superseded()) { end(PICTURE_COPY_SUPERSEDED_STATUS); return; }
+    if (!quick.ok) {
+      end(quick.inUse ? PICTURE_COPY_IN_USE_STATUS
+        : ["Copy failed: clipboard unavailable", ...clipboardWriteNotices(quick)].join("; "));
+      return;
+    }
+    newestWrittenCopyRef.current = copyNumber;
+    selectionClipboardPayloadRef.current = payload;
+    selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, "copy");
+
+    let copy: Awaited<ReturnType<typeof selectionClipboardImageItems>>;
+    try {
+      copy = await selectionClipboardImageItems(source, payload, shortcutPlatform);
+    } catch (error) {
+      if (!closing()) end(pictureCopyFailedStatus(error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    const full = await writeWhileClipboardInUse(() => writeClipboardItems(copy.items, { onlyIfStillThisCopy: true }), stillWanted);
+    if (closing()) return;
+    if (!full) end(PICTURE_COPY_SUPERSEDED_STATUS);
+    else if (full.skipped) end(PICTURE_COPY_SKIPPED_STATUS);
+    else if (full.inUse) end(pictureCopyFailedStatus("another program is using the clipboard"));
+    else if (!full.ok) {
+      end(pictureCopyFailedStatus(full.failed.map(failure => `${failure.type}: ${failure.reason}`).join("; ")
+        || "the clipboard is unavailable"));
+    } else {
+      const notices = [...(payload.warnings ?? []), ...copy.warnings, ...clipboardWriteNotices(full)];
+      end(["Copied ChemDraft selection", ...notices].join("; "), notices.join("; "));
+    }
+  }, [setTabStatus, shortcutPlatform, updateTabStatus]);
 
   const copySelectionToClipboard = useCallback(async (mode: "copy" | "cut") => {
     // The flush base, as Copy As and Save read it: a typed or hover preview is never copied (a held
@@ -9366,40 +9593,56 @@ export function MainWindow({
       setStatus(mode === "copy" ? "Select objects before copying" : "Select objects before cutting");
       return;
     }
+    const copyNumber = ++clipboardCopyCountRef.current;
 
     let copy: { items: Parameters<typeof writeClipboardItems>[0]; warnings: string[] } | undefined
       = tableSelectionClipboardItems(payload);
     const hasDrawing = payload.objects.some(object => !["text", "annotation", "group"].includes(object.type));
-    if (!copy && hasDrawing && isDesktopRuntime()) {
+    const rendersImage = !copy && hasDrawing && isDesktopRuntime();
+    const holdsPicture = rendersImage && copyHoldsPicture(payload.objects, source.pages[0]?.objects ?? []);
+    if (holdsPicture && mode === "copy") return copyPictureSelection(source, payload, copyNumber, cutOrigin.tabId);
+    // A picture cut says how it goes in the tab it began in. It is one write, and nothing is deleted before it.
+    const report = holdsPicture ? (status: string) => { setTabStatus(cutOrigin.tabId, status); } : setStatus;
+    if (holdsPicture) report(CUTTING_PICTURE_STATUS);
+    if (rendersImage) {
       try {
         copy = await selectionClipboardImageItems(source, payload, shortcutPlatform);
       } catch (error) {
-        setStatus(`${mode === "copy" ? "Copy failed" : "Cut canceled"}: ${error instanceof Error ? error.message : String(error)}`);
+        report(`${mode === "copy" ? "Copy failed" : "Cut canceled"}: ${error instanceof Error ? error.message : String(error)}`);
         return;
       }
     }
+    // Something copied or cut later has the clipboard already: this one does not replace it, and deletes nothing.
+    const givesWay = () => {
+      const superseded = newestWrittenCopyRef.current > copyNumber;
+      if (superseded && mode === "cut") setTabStatus(cutOrigin.tabId, CUT_SUPERSEDED_STATUS);
+      return superseded;
+    };
+    if (givesWay()) return;
     // Required PNG prevents an ordinary drawing copy from silently succeeding with only JSON.
     const result = await writeClipboardItems(copy?.items ?? selectionClipboardTextItems(payload));
     // As writeClipboardTextItems: a browser accepts a plain-text fallback when richer formats fail.
     const didWrite = result.ok || (!isDesktopRuntime() && result.written.includes("text/plain"));
     if (!didWrite) {
-      setStatus([mode === "copy" ? "Copy failed: clipboard unavailable" : "Cut canceled: clipboard unavailable",
+      report([mode === "copy" ? "Copy failed: clipboard unavailable" : "Cut canceled: clipboard unavailable",
         ...clipboardWriteNotices(result)].join("; "));
       return;
     }
+    if (givesWay()) return;
 
+    newestWrittenCopyRef.current = copyNumber;
     selectionClipboardPayloadRef.current = payload;
     const notices = [...(payload.warnings ?? []), ...(copy?.warnings ?? []), ...clipboardWriteNotices(result)];
 
     if (mode === "cut") {
-      finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices);
+      finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices, report);
       return;
     }
 
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
     // A table copy also holds plain cells other programs can paste, so it keeps the ordinary message.
     setStatus([WEB_DEMO && !copy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...notices].join("; "));
-  }, [captureClipboardCutOrigin, finishClipboardCut, interactionSessions, shortcutPlatform]);
+  }, [captureClipboardCutOrigin, copyPictureSelection, finishClipboardCut, interactionSessions, setTabStatus, shortcutPlatform]);
 
   // The working document as it would be if an open label edit closed now, ignoring any held gesture's
   // preview substitution: what the tab shows, which Save compares against to set the unsaved flag.
@@ -12010,8 +12253,7 @@ export function MainWindow({
     const scroll = pendingTabScrollRef.current;
     const canvas = canvasRegionRef.current;
     if (scroll && canvas) {
-      cancelTabScrollRepaintRef.current();
-      cancelTabScrollRepaintRef.current = () => {};
+      endTabScrollRepaint();
       canvas.scrollLeft = scroll.left;
       canvas.scrollTop = scroll.top;
       pendingTabScrollRef.current = undefined;
@@ -12021,10 +12263,7 @@ export function MainWindow({
       if (scroll.resized) {
         const tabId = activeDocumentTabIdRef.current;
         const view = viewportRef.current;
-        cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, scroll, {
-          request: callback => window.requestAnimationFrame(callback),
-          cancel: handle => window.cancelAnimationFrame(handle)
-        }, {
+        cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, scroll, windowAnimationFrames, {
           isCurrent: () => activeDocumentTabIdRef.current === tabId && canvasRegionRef.current === canvas
             && viewportRef.current.scale === view.scale && viewportRef.current.translateX === view.translateX
             && viewportRef.current.translateY === view.translateY,
@@ -12032,7 +12271,7 @@ export function MainWindow({
         });
       }
     }
-  }, [activeDocumentTabId, document, updateRulerFrame]);
+  }, [activeDocumentTabId, document, endTabScrollRepaint, updateRulerFrame]);
   useEffect(() => () => cancelTabScrollRepaintRef.current(), []);
 
   const openDocumentContentsNow = useCallback(async (
@@ -13901,6 +14140,59 @@ export function MainWindow({
     return true;
   }, [directElectronMarkEditing, activeToolState.activeKind, selectedNativeMoleculePart, snapshotDragRefs, updateRotationInput]);
 
+  const waitingForPaletteRef = useRef(false);
+  const rotationToFocusRef = useRef<RotationInputState | undefined>(undefined);
+  useLayoutEffect(() => {
+    // The box has placed and selected its field. Only raise the native window and webview.
+    if (rotationInput && rotationToFocusRef.current === rotationInput) {
+      void focusCurrentWindowAndWebview({ onlyIfAppActive: true }).catch(() => undefined);
+    }
+    rotationToFocusRef.current = undefined;
+  }, [rotationInput]);
+
+  const rotateSelectedMolecule = useCallback(async () => {
+    if (waitingForPaletteRef.current) return;
+    const target = () => {
+      const current = documentRef.current;
+      // The molecule's own marks may be selected with it when the rotation carries all of them.
+      const ids = singleMoleculeTransformSelection(current).objectIds;
+      const object = ids.length === 1 && ids[0] ? findDocumentObject(current, ids[0]) : undefined;
+      return object?.type === "molecule" && isNativeMoleculeGraph(object) && !selectedNativeMoleculePartRef.current
+        ? object.id : undefined;
+    };
+    const objectId = target();
+    if (!objectId) {
+      setStatus("Select one whole molecule to rotate");
+      return;
+    }
+    // Refuse before switching tools, which would leave the drag running.
+    const dragging = () => snapshotDragRefs.some(ref => ref.current);
+    if (dragging()) {
+      setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
+      return;
+    }
+    if (rotationInputRef.current) return;
+    const ask = effectiveNativePalette && isDesktopRuntime() && !window.document.hasFocus();
+    if (ask) {
+      // A system menu can leave the keyboard in Settings. Its write must precede the box's snapshot.
+      const identity = documentIdentityRef.current; // Changes on a tab switch or replacement, even a switch back.
+      const stretch = objectResizeInputRef.current;
+      waitingForPaletteRef.current = true;
+      try {
+        await requestPaletteSettle();
+      } finally {
+        waitingForPaletteRef.current = false;
+      }
+      // Right-click holds no commit. Leave a new primary press and its pending value to the release.
+      if (!mountedRef.current || quitInteractionRef.current || documentIdentityRef.current !== identity ||
+          rotationInputRef.current || (objectResizeInputRef.current && objectResizeInputRef.current !== stretch) || paletteCommitHold.isHolding() ||
+          dragging() || target() !== objectId) return;
+    }
+    // Only the selection tool draws the box.
+    if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
+    if (openObjectRotateInput(objectId, true) && ask) rotationToFocusRef.current = rotationInputRef.current;
+  }, [effectiveNativePalette, openObjectRotateInput, paletteCommitHold, snapshotDragRefs, switchToSelectTool]);
+
   const coreCommandBindingsRef = useRef<Map<string, { spec: CommandSpec; run: () => Promise<void> }>>(
     new Map()
   );
@@ -14379,6 +14671,11 @@ export function MainWindow({
             setStatus(VALIDATION_RESULT_DISCARDED_STATUS);
             return;
           }
+          const disagreement = dativeFormulaDisagreement(molecule, analysis.properties.formula);
+          if (disagreement) {
+            showNotChecked(disagreement, disagreement);
+            return;
+          }
           setLastAnalysis(analysis);
           publishValidationResult(validationResultReport(analysis));
 
@@ -14435,8 +14732,11 @@ export function MainWindow({
 
         if (action.id.startsWith("bond.setHoveredBondDisplay.")) {
           const bondStyle = action.id.replace("bond.setHoveredBondDisplay.", "");
-          if (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "dashed" || bondStyle === "bold") {
+          // The key named "dashed" draws the dashed single bond; the dative arrow has its own.
+          if (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "bold" || bondStyle === "dative" || bondStyle === "hydrogen") {
             setHoveredNativeBondDisplayStyle(bondStyle);
+          } else if (bondStyle === "dashed") {
+            setHoveredNativeBondDisplayStyle("dashed-single");
           }
           return;
         }
@@ -14596,28 +14896,7 @@ export function MainWindow({
           return;
         }
 
-        if (action.id === "layout.rotateMolecule") {
-          const current = documentRef.current;
-          // The molecule's own marks may be selected with it, when the rotation carries every one of them.
-          const rotationIds = singleMoleculeTransformSelection(current).objectIds;
-          const objectId = rotationIds[0];
-          const object = objectId ? findDocumentObject(current, objectId) : undefined;
-          if (rotationIds.length !== 1 || object?.type !== "molecule" ||
-            !isNativeMoleculeGraph(object) || selectedNativeMoleculePart) {
-            setStatus("Select one whole molecule to rotate");
-            return;
-          }
-          // Refused during a drag before the tool switch, which would leave the drag running.
-          if (snapshotDragRefs.some(ref => ref.current)) {
-            setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
-            return;
-          }
-          // The entry box renders only under a selection tool. Opened from a menu while a drawing
-          // tool is active, it would otherwise stay open but hidden.
-          if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
-          if (!rotationInputRef.current) openObjectRotateInput(object.id, true);
-          return;
-        }
+        if (action.id === "layout.rotateMolecule") return rotateSelectedMolecule();
 
         if (action.id === "layout.rotate90") {
           commitSelectionTransform(rotateSelectedDocumentObjects90, "No selected object", "turn");
@@ -14923,7 +15202,8 @@ export function MainWindow({
       openWarnings,
       openWarningsRef,
       setStatus,
-      setOpenWarningsListOpen
+      setOpenWarningsListOpen,
+      opensNativeWarningsList: () => !openWarningsListShownRef.current
     });
 
     // Structure > Clear Isotope: the same registry command the menu and the relabel refusal name.
@@ -14995,9 +15275,7 @@ export function MainWindow({
     document,
     flashArtPaintTargetControls,
     layerActions,
-    openObjectRotateInput,
-    switchToSelectTool,
-    snapshotDragRefs,
+    rotateSelectedMolecule,
     compoundLayoutsEnabled,
     nativePalette,
     openExportDialog,
@@ -15472,6 +15750,30 @@ export function MainWindow({
   const pluginPanelStale = pluginPanelSource
     ? computeObjectFingerprint(document, pluginPanelSource.objectId) !== pluginPanelSource.sourceFingerprint
     : false;
+  // The nucleus menu of the NMR Prediction panel, for the in-page surface and the native window alike.
+  const nucleusSwitchVersion = useNucleusSwitchVersion(pluginRuntime.runtime.nucleusSwitch);
+  const openPanelNucleusSwitch = useMemo(() => {
+    const open = pluginRuntime.openPanel;
+    return open ? pluginRuntime.runtime.nucleusSwitch.viewFor(open.pluginId, open.panelId, open.report, document) : undefined;
+    // `nucleusSwitchVersion` stands for the controller's state, which `viewFor` reads.
+  }, [pluginRuntime.openPanel, pluginRuntime.runtime, document, nucleusSwitchVersion]);
+  // The in-page panel's reports are numbered as a panel window's are (`reportRevision`), so that a nucleus
+  // chosen on a report that has since been replaced is refused. A report not yet drawn gets a number of its own.
+  const inPageReportRevisionsRef = useRef(new WeakMap<PluginPanelReport, number>());
+  const inPageReportRevision = (report: PluginPanelReport): number => {
+    let revision = inPageReportRevisionsRef.current.get(report);
+    if (revision === undefined) {
+      revision = ++pluginPanelRevisionRef.current;
+      inPageReportRevisionsRef.current.set(report, revision);
+    }
+    return revision;
+  };
+  useEffect(() => {
+    const runtime = pluginRuntime.runtime;
+    // Warnings a switch's selection could not carry faithfully go to the status line, as for any command.
+    runtime.nucleusSwitch.setStatusSink(setStatus);
+    return () => runtime.nucleusSwitch.setStatusSink(undefined);
+  }, [pluginRuntime.runtime]);
 
   // Keep the catalog's plugin toolsets in sync with the runtime, and register the dev-only
   // fixture plugin so the whole contribute-a-toolset pipeline is exercised in development. Also
@@ -15567,13 +15869,18 @@ export function MainWindow({
     for (const panel of pluginRuntime.detachedPanels) {
       const key = pluginPanelIdentityKey(panel.pluginId, panel.panelId);
       let payload = pluginPanelReportsRef.current.get(key);
-      if (!payload || payload.report !== panel.report) {
+      const nucleusSwitch = pluginRuntime.runtime.nucleusSwitch.viewFor(panel.pluginId, panel.panelId, panel.report, document);
+      if (!payload || payload.report !== panel.report || !sameNucleusSwitchView(payload.nucleusSwitch, nucleusSwitch)) {
+        const revision = ++pluginPanelRevisionRef.current;
         payload = {
           pluginId: panel.pluginId,
           panelId: panel.panelId,
           report: panel.report,
           commandId: panel.commandId,
-          revision: ++pluginPanelRevisionRef.current
+          revision,
+          // Only the menu changed: the window keeps its scroll position and its verdict on the report's age.
+          reportRevision: payload && payload.report === panel.report ? payload.reportRevision ?? payload.revision : revision,
+          ...(nucleusSwitch ? { nucleusSwitch } : {})
         };
         pluginPanelReportsRef.current.set(key, payload);
         void broadcastPluginPanelReport(payload).catch(() => undefined);
@@ -15618,7 +15925,7 @@ export function MainWindow({
           .catch(() => undefined);
       }
     }
-  }, [document, pluginRuntime.detachedPanels, pluginRuntime.runtime]);
+  }, [document, nucleusSwitchVersion, pluginRuntime.detachedPanels, pluginRuntime.runtime]);
 
   // A dismissed window is a real panel close (ADR-0012): the plugin gets its cancellation signal.
   // Closing also drops the replay payload; a later showReport supplies fresh content.
@@ -15646,19 +15953,47 @@ export function MainWindow({
     });
   }, [pluginRuntime.runtime]);
 
+  // "Run again", from the page and from a panel window: the panel's command on the selection. In the NMR
+  // window it means the molecule the window shows, while that molecule is unchanged.
+  // `clicked` and `current`: the number of the report the click was made on, and of the one the panel has now.
+  const runPanelAgain = useCallback((
+    panel: { pluginId: string; panelId: string; report: PluginPanelReport },
+    commandId: string,
+    clicked: number | undefined,
+    current: number | undefined
+  ) => {
+    if (panel.pluginId !== NMR_PREDICTOR_PLUGIN_ID) {
+      void invokeCommandRef.current(commandId);
+      return;
+    }
+    // As for a nucleus choice: a click on a report that has been replaced runs nothing.
+    if (current === undefined || clicked !== current) return;
+    const nucleusSwitch = pluginRuntime.runtime.nucleusSwitch;
+    const failed = (message: string) => nucleusSwitch.runAgainFailed(panel.pluginId, panel.panelId, panel.report, message);
+    if (keptDrawingsPromptRef.current || quitInteractionRef.current) {
+      failed("Finish the pending document confirmation before running this command.");
+      return;
+    }
+    if (nucleusSwitch.runAgain(panel.pluginId, panel.panelId)) return;
+    void invokeCommandRef.current(commandId, { onFailure: failed });
+  }, [pluginRuntime.runtime]);
+
   // Run again from a detached window executes in THIS window (the plugin runtime lives here). The
   // command id is resolved from the live detached entry, not trusted from the message.
   useEffect(() => {
     const runtime = pluginRuntime.runtime;
-    return listenForPluginPanelReruns(({ pluginId, panelId }) => {
+    return listenForPluginPanelReruns(({ pluginId, panelId, reportRevision }) => {
       const panel = runtime.panels
         .getDetachedPanels()
         .find((candidate) => candidate.pluginId === pluginId && candidate.panelId === panelId);
       if (panel?.commandId) {
-        void invokeCommandRef.current?.(panel.commandId);
+        // A panel window is compared with what it was sent, as for a nucleus choice.
+        const sent = pluginPanelReportsRef.current.get(pluginPanelIdentityKey(pluginId, panelId));
+        runPanelAgain(panel, panel.commandId, reportRevision,
+          sent?.report === panel.report ? sent.reportRevision ?? sent.revision : undefined);
       }
     });
-  }, [pluginRuntime.runtime]);
+  }, [pluginRuntime.runtime, runPanelAgain]);
 
   // When a detached panel leaves the set some other way than its own close button (plugin disabled,
   // uninstalled, or closed programmatically), hide its native window too.
@@ -16033,7 +16368,7 @@ export function MainWindow({
     []
   );
 
-  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
+  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => {
     if (!isSelectionNudgeCommand(commandId)) arrowNudgeBurstRef.current = undefined;
     if (commandId === "arrow.conditions" && !isDesktopRuntime()) { arrowCommandTargetRef.current = undefined; return; }
     const featureDisabled = compoundLayoutCommandDisabledReason(commandId, compoundLayoutSettingsRef.current);
@@ -16068,11 +16403,17 @@ export function MainWindow({
       }
     }
     if (commandId === "view.customizeToolbars") {
+      // The dialog changes which toolbar windows are shown, and a number box that has them hidden would hand
+      // them back when it closes: it ends first, and the windows are back before the dialog opens.
+      if (effectiveNativePalette) await endTransformEntriesBeforeWindowOpens();
       setCustomizeToolbarsOpen(true);
       return;
     }
 
     if (commandId === "view.customizeMainToolbar") {
+      // Customize mode works on the Main toolbar showing, so turning it on ends the box first and waits for the
+      // windows; turning it off needs nothing.
+      if (effectiveNativePalette && !customizeMainToolbarActiveRef.current) await endTransformEntriesBeforeWindowOpens();
       setCustomizeMode(!customizeMainToolbarActiveRef.current);
       return;
     }
@@ -16262,6 +16603,7 @@ export function MainWindow({
             setStatus(failedStatus(failure, isLabelEditWriteRefusal((result as { error?: unknown }).error) ||
               isHeldPressWriteRefusal((result as { error?: unknown }).error)));
             if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, failure);
+            options?.onFailure?.(failure);
           } else {
             // A run that went through supersedes whatever this analyzer refused earlier.
             if (analyzerOwned && owner) clearAnalyzerNoticeFor(owner.id);
@@ -16277,6 +16619,7 @@ export function MainWindow({
           const message = error instanceof Error ? error.message : String(error);
           setStatus(failedStatus(message, isLabelEditWriteRefusal(error) || isHeldPressWriteRefusal(error)));
           if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, message);
+          options?.onFailure?.(message);
         });
       let tracked: Promise<void>;
       tracked = run.finally(() => {
@@ -16311,6 +16654,7 @@ export function MainWindow({
     applyObjectStyleCommand,
     applyTextStyleCommand,
     clearAnalyzerNoticeFor,
+    effectiveNativePalette,
     heldGestureRefusesEdits,
     exportMoleculeInspectorTemplate,
     importMoleculeInspectorTemplate,
@@ -16326,7 +16670,7 @@ export function MainWindow({
 
   // Preserve the action's promise itself. Diagnostics never add an await or alter its outcome.
   const invoke = useMemo(() => {
-    return (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
+    return (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => {
       if (!perfProbe) return invokeUnmeasured(commandId, options);
       const span = perfHook(() => perfProbe?.command(isForcedDocumentHistoryCommandId(commandId) ? stripForcedDocumentHistorySuffix(commandId) : commandId));
       if (pluginCommandExists(commandId)) perfHook(() => perfProbe?.registryExpected(span));
@@ -16456,6 +16800,25 @@ export function MainWindow({
         candidate.pluginId === identity.pluginId && candidate.panelId === identity.panelId);
     if (!panel) {
       refuse("This panel is no longer open.");
+      return;
+    }
+    if (panel.pluginId === NMR_PREDICTOR_PLUGIN_ID && request.sectionId === NUCLEUS_SWITCH_SECTION_ID) {
+      // The window names the panel and a nucleus; the command is the controller's own.
+      if (keptDrawingsPromptRef.current || quitInteractionRef.current) {
+        refuse("Finish the pending document confirmation before running this command.");
+        return;
+      }
+      // A panel window is compared with what it was sent: nothing, for a report not yet broadcast.
+      const sent = pluginPanelReportsRef.current.get(pluginPanelIdentityKey(panel.pluginId, panel.panelId));
+      const started = answerNucleusSwitchRequest(runtime.nucleusSwitch, panel, request, {
+        reportRevision: sourceLabel === undefined ? inPageReportRevision(panel.report)
+          : sent?.report === panel.report ? sent.reportRevision ?? sent.revision : undefined
+      });
+      if (!started.ok) {
+        refuse(started.reason);
+        return;
+      }
+      void respondToPluginPanelAction(id, { ok: true }, sourceLabel).catch(() => undefined);
       return;
     }
     const ownsCommand = (commandId: string) => {
@@ -16849,6 +17212,7 @@ export function MainWindow({
       }
 
       event.preventDefault();
+      newestWrittenCopyRef.current = ++clipboardCopyCountRef.current;
       selectionClipboardPayloadRef.current = payload;
       if (mode === "cut") {
         finishClipboardCut(payload, wholeObjectIds, cutOrigin, tableCopy?.warnings ?? []);
@@ -17698,8 +18062,11 @@ export function MainWindow({
   }, [shortcutRegistry, shortcutPlatform]);
 
   useEffect(() => {
-    const invokeCanvasKeyCommand = (commandId: string, rehitAfterEdit: boolean) => {
+    // `keepsAim`: the key acts on the atom lit, which stays the target and stays lit after it, whatever the pointer
+    // hits then (`rederiveNativeCanvasHoverFromLastPointer`). A key that acted on a bond passes false.
+    const invokeCanvasKeyCommand = (commandId: string, rehitAfterEdit: boolean, keepsAim = false) => {
       const before = documentRef.current;
+      const aimed = keepsAim ? { press: hoveredLabelPressRef.current, target: hoveredNativeDeleteTargetRef.current } : undefined;
       // Check before dispatch too: a command may itself end an editor or cancel a gesture.
       const canRehit = () => !activeAtomLabelEditRef.current && !activeTextEditObjectIdRef.current &&
         !isSnapshotSessionActive() && disarmedGesturePointerIdsRef.current.size === 0 &&
@@ -17709,7 +18076,7 @@ export function MainWindow({
       // Native hover edits and document undo/redo commit synchronously. Re-hit after their
       // cleanup has cleared hover, using the updated document and pointermove's derivation.
       if (rehit && documentRef.current !== before && canRehit() && pointerInsideCanvasRef.current) {
-        rederiveNativeCanvasHoverRef.current(documentRef.current);
+        rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -17899,20 +18266,23 @@ export function MainWindow({
         // the hover route, and the first that does something wins, before the global registry
         // (which folds +/=) can claim it.
         const pointerTarget = hoveredNativeDeleteTargetRef.current;
+        // An atom lit by its letters is the target; a bond the pointer also hit keeps the keys only it has.
+        const litTarget = hoveredNativeKeyTarget();
         const routeFor = (candidate: string) => activeNativeTargetShortcutCommand(
           documentRef.current,
           selectedNativeMoleculePart,
-          pointerTarget,
+          pointerTarget ?? litTarget,
           candidate,
           tables
-        );
+        ) ?? hoveredNativeTargetShortcutCommand(litTarget, candidate, tables);
         const resolved = resolveHoverKey(event, routeFor);
         const key = resolved.key;
         const hoveredTargetCommandId = resolved.match ?? routeFor(key);
         if (hoveredTargetCommandId) {
           event.preventDefault();
-          // Hover edits re-hit the pointer as soon as their command returns.
-          invokeCanvasKeyCommand(hoveredTargetCommandId, true);
+          // Hover edits re-hit the pointer as soon as their command returns. A bond's key acted on a bond, which
+          // the pointer is looked up for again; every other hover key acted on an atom, which stays the target.
+          invokeCanvasKeyCommand(hoveredTargetCommandId, true, !hoveredTargetCommandId.startsWith("bond."));
           return;
         }
       }
@@ -17964,7 +18334,8 @@ export function MainWindow({
       const historyDirection = editHistoryDirection(commandId);
       invokeCanvasKeyCommand(
         historyDirection ? forceDocumentHistoryCommandId(commandId) : commandId,
-        Boolean(historyDirection) || hoveredNativeDeleteTargetRef.current !== undefined
+        Boolean(historyDirection) || hoveredNativeKeyTarget() !== undefined,
+        commandId === "edit.deleteHoveredNativeTarget" || commandId === "edit.forwardDeleteHoveredNativeTarget"
       );
     };
 
@@ -17992,6 +18363,7 @@ export function MainWindow({
     restoreToolAfterEyedropper,
     selectedNativeMoleculePart,
     assignHoveredNativeDeleteTarget,
+    hoveredNativeKeyTarget,
     shortcutRegistry,
     shortcutOverrides,
     shortcutPlatform,
@@ -18544,7 +18916,7 @@ export function MainWindow({
     if (!customizeMainToolbarActive) {
       return;
     }
-    if (customizeToolbarsOpen || !visibleToolsetIds.has(DEFAULT_TOOLSET_ID)) {
+    if (customizeToolbarsOpen || (!visibleToolsetIds.has(DEFAULT_TOOLSET_ID) && !customizeOpeningMainRef.current)) {
       setCustomizeMode(false);
     }
   }, [customizeMainToolbarActive, customizeToolbarsOpen, visibleToolsetIds, setCustomizeMode]);
@@ -18718,7 +19090,7 @@ export function MainWindow({
   const applySingleBondDocumentAtPoint = useCallback((
     sourceDocument: ChemDraftDocument,
     point: ClientPoint,
-    bondStyle?: NativeBondDisplayStyle,
+    bondStyle?: NativeBondToolDisplayStyle,
     bondOrder: NativeBondOrderValue = "single",
     bondStereo?: "either",
     /** The atom the click was pressed on, where there is one. */
@@ -18738,7 +19110,8 @@ export function MainWindow({
       return;
     }
     if (nextDocument === sourceDocument) {
-      setStatus(refusal ? `Bond not placed: ${refusal}` : "Bond not placed");
+      setStatus(refusal === nativeHydrogenBondNeedsAtomsSentence ? refusal
+        : refusal ? `Bond not placed: ${refusal}` : "Bond not placed");
       return;
     }
     const selected = getSelectedMolecule(nextDocument);
@@ -18750,9 +19123,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(atomCount > 2
+    setStatus(nativeDrawnBondStatus(sourceDocument, nextDocument, bondStyle) ?? (atomCount > 2
       ? `Extended carbon chain to ${atomCount} atoms`
-      : `Inserted ${bondOrder === "single" || bondStyle === "dashed-second-line" ? nativeBondToolStatusLabel(bondStyle) : `${bondOrder} bond`} molecule`);
+      : `Inserted ${bondOrder === "single" || bondStyle === "dashed-second-line" ? nativeBondToolStatusLabel(bondStyle) : `${bondOrder} bond`} molecule`));
   }, [commitDocumentChange]);
 
   const applyNativeTemplateDocumentAtPoint = useCallback((
@@ -18822,7 +19195,7 @@ export function MainWindow({
     event: ObjectPointerEvent,
     point: ClientPoint,
     placement:
-      | { kind: "single-bond"; bondStyle?: NativeBondDisplayStyle; bondOrder?: NativeBondOrderValue; bondStereo?: "either" }
+      | { kind: "single-bond"; bondStyle?: NativeBondToolDisplayStyle; bondOrder?: NativeBondOrderValue; bondStereo?: "either" }
       | { kind: "template"; templateId: NativeMoleculeTemplateId }
       | { kind: "arrow"; arrowKind: ArrowObject["arrowKind"] }
       | { kind: "bracket"; bracketKind: BracketObject["bracketKind"] }
@@ -18933,30 +19306,25 @@ export function MainWindow({
 
   const applyNativeBondDisplayStyleDocumentTarget = useCallback(async (
     target: NativeBondOrderTarget,
-    bondStyle: NativeBondDisplayStyle,
+    bondStyle: NativeBondToolDisplayStyle,
     narrowEndAtomId?: string
   ) => {
     const currentDocument = documentRef.current;
-    // Same rule and same words as the hover hotkey: dashed is the dative style, single bonds only,
-    // and applying it removes covalent valence from both atoms — say so rather than reporting the
-    // refusal as "already applied".
     const targetBond = currentDocument.pages[0]?.objects
       .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
       ?.bonds.find((bond) => bond.id === target.bondId);
-    const styleRefusal = targetBond && nativeBondDisplayStyleRefusal(targetBond, bondStyle);
+    // The same rules and the same words as the hover key: the sentence says which kind of bond the tool cannot take.
+    const styleRefusal = nativeBondToolStyleRefusal(currentDocument, target, bondStyle);
     if (styleRefusal) {
       setStatus(styleRefusal);
-      return;
-    }
-    if (bondStyle === "dashed" && targetBond && targetBond.order !== "single") {
-      setStatus("Dashed (dative) display needs a single bond");
       return;
     }
     if (bondStyle === "wavy" && targetBond && targetBond.order !== "single") {
       setStatus("Wavy bond requires a single bond");
       return;
     }
-    const reverses = targetBond !== undefined && nativeBondDisplayStyleReverses(targetBond, bondStyle, narrowEndAtomId);
+    const reverses = targetBond !== undefined && bondStyle !== "dative" && bondStyle !== "hydrogen" &&
+      nativeBondDisplayStyleReverses(targetBond, bondStyle, narrowEndAtomId);
     if (bondStyle === "wavy" && !reverses && !cachedOclAdapter) {
       try {
         cachedOclAdapter = await import("@chemdraft/ocl-adapter");
@@ -18969,11 +19337,11 @@ export function MainWindow({
         return;
       }
     }
-    const nextDocument = applyNativeBondDisplayStyleTarget(currentDocument, target, bondStyle,
+    const nextDocument = applyNativeBondToolStyleTarget(currentDocument, target, bondStyle,
       cachedOclAdapter?.perceiveStereoCentersFromMolfile, narrowEndAtomId);
+    const outcome = nativeBondToolStyleOutcome(currentDocument, nextDocument, target, bondStyle, { reverses });
     if (nextDocument !== currentDocument) {
-      commitDocumentChange(nextDocument, reverses ? `Reverse ${nativeBondToolStatusLabel(bondStyle)}` : bondStyle === "wavy" ? "Make bond wavy" : bondStyle === "wedge" ? "Make bond wedge" : undefined,
-      false, undefined, CHEMISTRY_EDIT);
+      commitDocumentChange(nextDocument, outcome.undoLabel, false, undefined, CHEMISTRY_EDIT);
     }
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
@@ -18981,20 +19349,14 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
-    setStatus(nativeBondEditStatus(currentDocument, nextDocument, nextDocument === currentDocument
-      ? `${nativeBondToolStatusLabel(bondStyle)} already applied`
-      : reverses
-        ? `Reversed ${nativeBondToolStatusLabel(bondStyle)}: its narrow end moved to the other atom`
-        : bondStyle === "dashed"
-        ? "Set bond to dashed (dative): no covalent valence on either atom"
-        : `Applied ${nativeBondToolStatusLabel(bondStyle)} style`));
+    setStatus(nativeBondEditStatus(currentDocument, nextDocument, outcome.status, true));
   }, [commitDocumentChange]);
 
   // What a click on a bond does with the active bond tool, shared by the click and by a drag that lands on
   // a bond its atom already has (`narrowEndAtomId`: the atom the drag left, the narrow end of a wedge or hash).
   const applyBondToolToBondTarget = useCallback((
     target: NativeBondOrderTarget,
-    tool: { bondStyle?: NativeBondDisplayStyle; bondOrder?: NativeBondOrderValue; bondStereo?: "either" },
+    tool: { bondStyle?: NativeBondToolDisplayStyle; bondOrder?: NativeBondOrderValue; bondStereo?: "either" },
     narrowEndAtomId?: string
   ) => {
     const bondOrder = tool.bondOrder ?? "single";
@@ -19056,7 +19418,7 @@ export function MainWindow({
     atomId: string,
     point: ClientPoint,
     forceCustomLength: boolean,
-    bondStyle?: NativeBondDisplayStyle,
+    bondStyle?: NativeBondToolDisplayStyle,
     placementAltKey = false,
     bondOrder: NativeBondOrderValue = "single",
     bondStereo?: "either"
@@ -19078,6 +19440,7 @@ export function MainWindow({
       selected !== undefined &&
       selected.atoms.length === previousMolecule.atoms.length &&
       chemicalBonds(selected.bonds).length > chemicalBonds(previousMolecule.bonds).length;
+    const drawnStatus = nativeDrawnBondStatus(sourceDocument, nextDocument, bondStyle);
     if (nextDocument !== sourceDocument) {
       commitDocumentChange(nextDocument, "Add Bond", false, undefined, structureEditChemistry("draw this bond"));
     }
@@ -19090,7 +19453,9 @@ export function MainWindow({
       nextDocument === sourceDocument
         ? sproutRefusal === "sprout-page-edge"
           ? `Freeform bond not placed: ${nativeBondPageEdgeRefusal}`
+          : refusal === nativeHydrogenBondNeedsAtomsSentence ? refusal
           : refusal ? `Freeform bond not placed: ${refusal}` : "Freeform bond not placed"
+        : drawnStatus ? drawnStatus
         : connectedExistingAtoms
           ? `Connected carbon atoms; molecule has ${atomCount} atoms`
           : `Placed freeform carbon bond; molecule has ${atomCount} atoms`
@@ -19101,23 +19466,28 @@ export function MainWindow({
   const updateBondGrowthPreview = useCallback((sourceDocument: ChemDraftDocument, source: NativeChainAnchor | undefined, point: ClientPoint) => {
     const page = sourceDocument.pages[0];
     const molecule = source && findDocumentObject(sourceDocument, source.objectId);
-    const preview = bondToolActive && source && molecule?.type === "molecule"
-      ? previewNativeMoleculeBondGrowth(molecule, point, page.width, page.height, source.atomId)
-      : undefined;
-    setHoveredNativeAtom(source && preview ? {
-      objectId: source.objectId,
+    // A hydrogen bond grows no new atom, so there are no suggested directions to show.
+    if (!source || molecule?.type !== "molecule" || !bondToolActive || activeNativeBondToolStyle === "hydrogen") {
+      setHoveredNativeAtom(undefined);
+      return;
+    }
+    const preview = previewNativeMoleculeBondGrowth(molecule, point, page.width, page.height, source.atomId);
+    setHoveredNativeAtom(preview ? {
+      objectId: molecule.id,
       atomId: preview.atomId,
       direction: preview.direction,
       candidateDirections: preview.candidateDirections,
       newAtomPoint: preview.newAtomPoint,
-      targetAtomId: preview.targetAtomId
+      targetAtomId: preview.targetAtomId,
+      arrowAtAtom: activeNativeBondToolStyle === "dative" && nativeDativePlanPointsAtSource(molecule, preview)
     } : undefined);
-  }, [bondToolActive]);
+  }, [activeNativeBondToolStyle, bondToolActive]);
 
   const updateNativeCanvasHover = useCallback((
     sourceDocument: ChemDraftDocument,
     point: ClientPoint | undefined,
-    eventTarget?: EventTarget | null
+    eventTarget?: EventTarget | null,
+    aimed?: LitNativeHover
   ) => {
     hoverPagePointRef.current = point;
     if (!point) {
@@ -19159,12 +19529,26 @@ export function MainWindow({
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
       : undefined;
+    // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
+    // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
+    // pointer. Whatever the pointer hits now, a bond or another atom, does not take its place; gone, nothing is the target.
+    // Where the pointer hits the same atom, its own result stands (the growth arrow, the distance).
+    const aimedHit = aimed?.press ?? aimed?.target;
+    const aimedAtom = aimedHit?.kind === "atom" ? aimedHit : undefined;
     // What the tool acts on here, highlighted and used by a click alike.
     const pressTarget = labelPress ?? target;
-    assignHoveredNativeDeleteTarget(target, labelPress === target ? undefined : labelPress);
+    const holdsAim = aimedAtom !== undefined &&
+      !(pressTarget?.kind === "atom" && pressTarget.objectId === aimedAtom.objectId && pressTarget.atomId === aimedAtom.atomId);
+    if (aimedAtom && holdsAim) {
+      const stays = nativeDeleteTargetFromSelectionPart(sourceDocument, aimedAtom) !== undefined;
+      assignHoveredNativeDeleteTarget(stays && !aimed?.press ? aimedAtom : undefined, stays ? aimed?.press : undefined);
+    } else {
+      assignHoveredNativeDeleteTarget(target, labelPress === target ? undefined : labelPress);
+    }
     // Capture the hover for a template click to reuse verbatim, so the committed placement
     // matches the painted highlight (no per-object recompute that can flip bond->atom).
-    templateHoverTargetRef.current = activeNativeTemplateId && pressTarget
+    // The previews below are drawn for what the pointer hits, so none of them is drawn for an aimed atom.
+    templateHoverTargetRef.current = activeNativeTemplateId && pressTarget && !holdsAim
       ? {
           pagePoint: point,
           toolCommandId: activeToolState.activeCommandId,
@@ -19176,7 +19560,7 @@ export function MainWindow({
     // Ghost preview: the exact ring a click would place. A fuse/spiro plan is determined by its
     // target (the shared edge/atom); standalone and rejected-target fallback rings follow the
     // pointer because their clear placement starts there.
-    if (activeNativeTemplateId) {
+    if (activeNativeTemplateId && !holdsAim) {
       const placement = { point: nativeTemplateAimPoint(sourceDocument.pages[0], pressTarget, point), target: pressTarget };
       const side = nativeTemplateBondSide(sourceDocument.pages[0], pressTarget, point);
       const targetKey = `${nativeTemplatePreviewTargetKey(activeNativeTemplateId, pressTarget, point)}|${side}`;
@@ -19197,7 +19581,7 @@ export function MainWindow({
       setTemplatePreview(undefined);
     }
 
-    if (activeToolState.activeCommandId === "tool.bond" && target) {
+    if (activeToolState.activeCommandId === "tool.bond" && target && !holdsAim) {
       const object = findDocumentObject(sourceDocument, target.objectId);
       const preview = object?.type === "molecule"
         ? nativeDoubleBondSidePreviewFromHit(target.objectId, object, target, point, hitToleranceForScale(viewportRef.current.scale))
@@ -19215,7 +19599,7 @@ export function MainWindow({
       setNativeDoubleBondSidePreview(undefined);
     }
 
-    updateBondGrowthPreview(sourceDocument, pressTarget?.kind === "atom" ? pressTarget : undefined, point);
+    updateBondGrowthPreview(sourceDocument, !holdsAim && pressTarget?.kind === "atom" ? pressTarget : undefined, point);
   }, [
     activeNativeTemplateId,
     activeToolState.activeCommandId,
@@ -19226,7 +19610,7 @@ export function MainWindow({
 
   // Hover-key edits, keyboard history navigation and label continuation all reuse pointermove's
   // hover derivation at the last canvas pointer position, against the updated document.
-  const rederiveNativeCanvasHoverFromLastPointer = useCallback((sourceDocument: ChemDraftDocument) => {
+  const rederiveNativeCanvasHoverFromLastPointer = useCallback((sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => {
     // Menu history navigation shares the keyboard path's editor and gesture guards.
     if (activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current ||
         isSnapshotSessionActive() || disarmedGesturePointerIdsRef.current.size > 0 ||
@@ -19245,7 +19629,11 @@ export function MainWindow({
     const eventTarget = clientPoint && typeof window.document.elementFromPoint === "function"
       ? window.document.elementFromPoint(clientPoint.x, clientPoint.y)
       : undefined;
-    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget);
+    // A key that acted on the atom `aimed` may have taken away the letters the pointer stands on (a bare S, a bare corner),
+    // or put a bond under it, and the pointer has not moved: that atom stays the target of the next key, and stays lit,
+    // until the pointer moves, the tool changes or the atom is gone, whatever the pointer hits now (`updateNativeCanvasHover`
+    // decides). If the atom is gone, nothing is the target and nothing is lit.
+    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
 
@@ -19316,17 +19704,26 @@ export function MainWindow({
     // molecule's atom merges the two objects and bonds across them, so the rubber band points there.
     const preview = previewNativeMoleculeFreeformBondGrowth(molecule, drag.atomId, point, page.width, page.height,
       { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey }, page.objects);
+    // A hydrogen bond joins two atoms already drawn: a drag that ends anywhere else draws nothing, so no band.
+    const joinsNothing = drag.bondStyle === "hydrogen" && preview !== undefined &&
+      !preview.existingBond && !preview.targetAtomId && !preview.otherMoleculeTarget;
     // The bond the release edits, resolved here once: the release plans again only if the document changed.
-    drag.existingBond = preview?.existingBond;
+    drag.existingBond = joinsNothing ? undefined : preview?.existingBond;
     if (preview?.customLength) drag.freeformUnlocked = true;
-    const next = preview ? {
+    // The tool's own look only where the release draws it: an edit the click would refuse has the plain band.
+    const toolLook = drag.bondStyle === "hydrogen" || drag.bondStyle === "dative" || drag.bondStyle === "dashed-single";
+    const refused = toolLook && preview?.existingBond !== undefined &&
+      nativeBondToolStyleRefusal(sourceDocument, preview.existingBond, drag.bondStyle!) !== undefined;
+    const next = preview && !joinsNothing ? {
       objectId: molecule.id,
       atomId: preview.atomId,
       targetAtomId: preview.targetAtomId,
       existingBond: preview.existingBond,
       newAtomPoint: preview.newAtomPoint,
       customLength: preview.customLength,
-      lengthAngstrom: preview.lengthAngstrom
+      lengthAngstrom: preview.lengthAngstrom,
+      bondStyle: toolLook && !refused ? drag.bondStyle : undefined,
+      arrowAtStart: drag.bondStyle === "dative" && !refused && nativeDativePlanPointsAtSource(molecule, preview, page.objects)
     } : undefined;
     // While the pointer stays on one atom or its letters, the bond and the marks shown are the ones planned already.
     const bond = next && JSON.stringify(next) === JSON.stringify(planned) ? planned : next;
@@ -19497,10 +19894,7 @@ export function MainWindow({
     // draw onto (fuse, extend, join), never another molecule (a standalone one placed beside B must
     // not take B's loose charge mark). A lone pair is a mark tool: a document-wide chemistry edit.
     // Arrows, art lines, orbitals and brackets must leave every molecule as it was.
-    const chemistry = drag.kind === "single-bond" ? structureEditChemistry("draw this bond")
-      : drag.kind === "chain" ? structureEditChemistry("draw this chain")
-      : drag.kind === "template" ? structureEditChemistry("place this template")
-      : drag.kind === "lone-pair" ? CHEMISTRY_EDIT : PRESERVE_CHEMISTRY;
+    const chemistry = nativePlacementChemistry(drag.kind);
     if (drag.kind === "template" || drag.kind === "orbital" || drag.kind === "bracket" ||
       (!drag.dragging && (drag.kind === "arrow" || drag.kind === "art-line"))) {
       commitInsertionHistoryWithPageFit(drag.startDocument, placed, drag.kind === "bracket" ? `Draw ${drag.bracketKind} bracket pair`
@@ -19581,8 +19975,10 @@ export function MainWindow({
         : "Cannot place a lone pair on this atom: there is no room inside the page."
       : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
       : changed
-      ? bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
-        : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`
+      ? (drag.kind === "single-bond"
+        ? nativeDrawnBondStatus(drag.startDocument, bond?.document ?? drag.placementDocument, drag.bondStyle) : undefined) ??
+        (bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
+        : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`)
       : drag.chainRefusal ?? `${capitalizeLabel(label)} not placed`);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);
@@ -20055,7 +20451,9 @@ export function MainWindow({
     if (drag.spin3dModel) {
       setGesturePagePreview({ pointerId: drag.pointerId, source: drag.startDocument, page: result.document.pages[0] });
     } else {
-      replacePresentDocument(result.document);
+      // The marks as the release commits them (`committedMarksOfEdit`, the funnel's own step), so a sign
+      // follows its atom and gives way to a letter in the frames, and does not jump on release.
+      replacePresentDocument(committedMarksOfEdit(drag.startDocument, result.document, preserveChemistry("tilt")));
     }
     setStatus(`3D rotate: ${projectedPlaneTiltReadoutLabel(result.tiltXRad, result.tiltYRad)}`);
   }, [projectedPlaneTiltFromDrag, replacePresentDocument, showProjectedPlaneTiltReadout]);
@@ -20063,7 +20461,10 @@ export function MainWindow({
   const previewNativeDoubleBondSideDrag = useCallback((drag: NativeBondEditDragState, point: ClientPoint) => {
     const selectedStartDocument = selectDocumentObject(drag.startDocument, drag.target.objectId);
     const nextDocument = applyNativeDoubleBondSideTarget(selectedStartDocument, drag.target, point, hitToleranceForScale(viewportRef.current.scale));
-    replacePresentDocument(nextDocument);
+    // The marks as the release commits them (`committedMarksOfEdit`): the side of a double bond changes where
+    // a label writes its H, and a sign gives way to a letter in the frames, not on release.
+    replacePresentDocument(nextDocument === selectedStartDocument ? nextDocument
+      : committedMarksOfEdit(drag.startDocument, nextDocument, PRESERVE_CHEMISTRY));
   }, [replacePresentDocument]);
 
   const commitNativeDoubleBondSideDrag = useCallback((drag: NativeBondEditDragState, point: ClientPoint): boolean => {
@@ -20602,6 +21003,12 @@ export function MainWindow({
     handleRotationInputKeep();
     handleObjectResizeInputKeep();
   };
+  // Opening a floating window (a dialog, Preferences, a plugin panel, a toolbar) first ends an open
+  // rotate or stretch box the way a click on the page does: the typed value is kept as one Undo
+  // step. The suspension that hides windows over a box would otherwise hold the new window back.
+  useEffect(() => registerTransformEntryEnder(() => {
+    if (rotationInputRef.current || objectResizeInputRef.current) keepNumericInputPreviewsRef.current();
+  }), []);
   rollBackPreviewsBeforeCutRef.current = () => {
     // As the tab cleanup: the chooser previews first, then the typed entries, each to its own start document.
     cancelObjectStylePreview();
@@ -23137,7 +23544,7 @@ export function MainWindow({
         nextDocument = applyNativeMoleculeDeleteTarget(document, { objectId, ...nativeMoleculeHit });
         status = nativeMoleculeHit.kind === "atom"
           ? "Deleted carbon atom"
-          : nativeMoleculeHit.terminalAtomId ? "Deleted terminal carbon" : "Deleted carbon bond";
+          : nativeDeletedBondStatus(document, objectId, nativeMoleculeHit.bondId, nativeMoleculeHit.terminalAtomId);
       } else {
         nextDocument = applyPatches(
           document,
@@ -25984,7 +26391,7 @@ export function MainWindow({
         ref={fileInputRef}
         type="file"
         accept=".chemdraft,.cdx,.cdxml,.xml,.json,chemical/x-cdx,chemical/x-cdxml,application/xml,text/xml,application/json,application/vnd.chemdraft+json"
-        className="native-file-input"
+        hidden
         aria-label="Open native ChemDraft document"
         onChange={handleOpenFile}
       />
@@ -25992,7 +26399,7 @@ export function MainWindow({
         ref={moleculeTemplateInputRef}
         type="file"
         accept=".template,.cds,application/json,application/octet-stream"
-        className="native-file-input"
+        hidden
         aria-label="Import Molecule Inspector template"
         onChange={handleMoleculeTemplateFile}
       />
@@ -26071,9 +26478,15 @@ export function MainWindow({
           plugins={pluginRuntime.plugins}
           diagnostics={pluginRuntime.diagnostics}
           stale={pluginPanelStale}
+          nucleusSwitch={openPanelNucleusSwitch}
+          reportRevision={pluginRuntime.openPanel ? inPageReportRevision(pluginRuntime.openPanel.report) : undefined}
           onClose={pluginRuntime.closePanel}
           onCloseDiagnostics={() => setPluginDiagnosticsOpen(false)}
-          onRunAgain={(commandId) => invoke(commandId)}
+          onRunAgain={(commandId, reportRevision) => {
+            const panel = pluginRuntime.runtime.panels.getOpenPanel();
+            // Another plugin's report may have replaced the clicked panel: its command is not for that one.
+            if (panel?.commandId === commandId) runPanelAgain(panel, commandId, reportRevision, inPageReportRevision(panel.report));
+          }}
         />
       ) : null}
 
@@ -26082,6 +26495,7 @@ export function MainWindow({
       {!effectiveNativePalette
         ? visibleFloatingToolsets.map((toolset) => {
             const position = webPalettePositions[toolset.id] ?? defaultToolsetPosition(toolset.id, toolsetRegistry);
+            const paletteTitle = toolset.title.replace(/ Toolbar$/, "");
             const customizingThis = customizeMainToolbarActive && toolset.id === DEFAULT_TOOLSET_ID;
             const paletteGroups = getToolsetPaletteGroups(toolset.id, toolsetRegistry, shellCommandsById, compoundLayoutsEnabled, compoundLayoutSettings);
             // Render from a given set of groups — the controller passes an optimistic overlay while a
@@ -26132,13 +26546,7 @@ export function MainWindow({
                 data-floating-palette="web-preview"
                 data-toolset-id={toolset.id}
                 key={toolset.id}
-                style={
-                  {
-                    "--palette-x": `${position.x}px`,
-                    "--palette-y": `${position.y}px`,
-                    "--palette-width": `${initialToolsetWindowSize(toolset, paletteGroups.map(group => group.items)).width}px`
-                  } as CSSProperties
-                }
+                style={webFloatingPaletteStyle(toolset, paletteGroups.map(group => group.items), position)}
                 onPointerDown={(event) => startWebPaletteDrag(toolset.id, event)}
                 onPointerMove={moveWebPalette}
                 onPointerUp={stopWebPaletteDrag}
@@ -26158,10 +26566,10 @@ export function MainWindow({
                 >
                   {WEB_DEMO
                     ? <DemoPaletteTitle
-                        label={toolset.title.replace(/ Toolbar$/, "")}
+                        label={paletteTitle}
                         onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => void toggleToolset(toolset.id)}
                       />
-                    : <span className="palette-title-label">{toolset.title.replace(/ Toolbar$/, "")}</span>}
+                    : <span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span>}
                 </div>
                 {customizingThis ? (
                   <ToolbarCustomizeController
@@ -26345,13 +26753,9 @@ export function MainWindow({
             // Its document pointer listener has already cancelled action-focus recovery.
             if (overlay) {
               canvas.focus({ preventScroll: true });
-            } else if (primaryPress
-              && (globalThis.document.activeElement === globalThis.document.body || globalThis.document.activeElement === globalThis.document.documentElement
-                // A tab-strip button (+, a tab, a close button) is not a control being edited, however it got focus.
-                || globalThis.document.activeElement?.closest(".document-tab-strip") != null)
+            } else if (primaryPress && pageMayTakeKeyboard(globalThis.document.activeElement, canvas)
               && !canvasFocusCompositionRef.current.active && !canvasFocusCompositionRef.current.recentKey
               && !isEditableTarget(event.target) && !isBlockedByModalDialog(event.target)) {
-              // Page tools cancel default focus. Restore it only when no control owns it.
               canvas.focus({ preventScroll: true });
             }
             if (macContextPress) {
@@ -26801,6 +27205,7 @@ export function MainWindow({
                     bounds={groupSelectionBounds}
                     canProjectedPlaneTilt={groupProjectedPlaneTiltObjectIds.length > 1}
                     rotationHandlesVisible={transformRotationHandlesVisible}
+                    handlesHidden={Boolean(rotationInput || objectResizeInput)}
                     onProjectedPlaneTiltStart={handleGroupProjectedPlaneTiltPointerDown}
                     onRotateStart={handleGroupRotatePointerDown}
                     onResizeStart={handleGroupResizePointerDown}
@@ -26920,7 +27325,7 @@ export function MainWindow({
         ) : null}
         {exportDialog && !isDesktopRuntime() ? (
           <div style={exportDialogBackdropStyle}>
-            <div style={{ width: 480, maxWidth: "100%" }}>
+            <div style={{ ...exportDialogCenteredContentStyle, width: 480, maxWidth: "100%" }}>
               <ExportForm state={exportDialog} frame={browserExportSource ? exportDialogFrame(browserExportSource) : undefined} renderPreview={browserExportSource ? (options, signal) => createDialogExportPreview(browserExportSource, options, () => !signal?.aborted) : undefined} onChange={setExportDialog} error={exportError} notice={exportNotice} completed={exportCompleted}
                 title={documentTabs.find(tab => tab.id === browserExportTabRef.current)?.title}
                 onCancel={cancelExportDialog} onChooseDestination={chooseExportDestination} onSubmit={submitExportDialog} />
@@ -26936,6 +27341,7 @@ export function MainWindow({
         ) : null}
         {customPageSizeDialog && !isDesktopRuntime() ? (
           <div className="cd-page-size-web-fallback" style={exportDialogBackdropStyle}>
+          <div style={{ ...exportDialogCenteredContentStyle, width: 420, maxWidth: "100%", minWidth: 0 }}>
           <PageSizeForm
             title={documentTabs.find(tab => tab.id === activeDocumentTabId)?.title ?? "Untitled"}
             state={customPageSizeDialog}
@@ -26943,6 +27349,7 @@ export function MainWindow({
             onCancel={() => setCustomPageSizeDialog(undefined)}
             onApply={applyCustomPageSize}
           />
+          </div>
           </div>
         ) : null}
         {moleculeStyleOverridePrompt ? (

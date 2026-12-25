@@ -350,7 +350,7 @@ describe("MainWindow wavy bond undo", () => {
     expect(molecule()!.bonds[0]).toMatchObject({ order: "single" });
     expect(molecule()!.bonds[0]!.display?.bondStyle).toBeUndefined();
     expect(container.querySelector('[role="status"]')?.textContent)
-      .toContain("The formula changed from BH6N to BH4N because a dashed bond doesn't count toward valence.");
+      .toContain("The formula changed from BH6N to BH4N because a dative bond doesn't count toward valence.");
     await command("edit.undo");
     expect(snapshot().document).toEqual(originalDocument);
   });
@@ -366,7 +366,7 @@ describe("MainWindow wavy bond undo", () => {
     });
     expect(container.querySelector('[role="status"]')?.textContent).toMatch(/^Applied /);
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      "The formula changed from BH6N to BH4N because a dashed bond doesn't count toward valence."
+      "The formula changed from BH6N to BH4N because a dative bond doesn't count toward valence."
     );
     await command("edit.undo");
     expect(snapshot().document).toEqual(originalDocument);

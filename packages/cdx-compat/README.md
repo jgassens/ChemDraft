@@ -103,12 +103,12 @@ for a spelling the import reads as no element (`+6`, `6.0`, `-6`), the unknown a
 `cdx.element_spelling_not_written` names, so CDX never reopens such a node as carbon. A textual
 `Element` the import reads as naming no element (`1x`) on a node that reads no label of its own (a
 plain node, or one holding a fragment) is written as `*` too, with the same warning, never as the
-label `1x`. When an edit makes an unexpanded group's kept fragment expandable, the fragment is not
+label `1x`. When an edit makes an unexpanded group's kept fragment expandable, or a new label names
+another group than the fragment draws (`NMe3+` to `Br`, but not to `Me3N`), the fragment is not
 written (`cdxml.abbreviation_expansion_not_written`) and the node keeps its typed kind (`Nickname`,
 `Fragment`, `Unspecified`) when its text still reads as the live label; otherwise the live node's kind,
-`Element` and label are written. After an isotope edit, a kept label's mass number (`13CH3`) is
-rewritten in its own run, or dropped when the isotope is cleared; text that cannot be read as the
-element's label is written unchanged and named (`cdxml.atom_snapshot_attribute_not_written`).
+`Element` and label are written. Label text is never rewritten to follow an edited element atom: it
+is left out, and the node's attributes state the atom.
 `cdx.acylium_label_not_preserved` names a node whose `Element="Ac"` with charge +1 ChemDraft reads as
 the acylium ion. CDX holds only an atomic number in `Element`, so the visible CDX layer holds the
 nickname `Ac` with charge +1: where the file embeds the ChemDraft document, ChemDraft reopens the
@@ -290,10 +290,20 @@ order or dative change at it); moves, rotations, alignment and edits of other at
 ### Merging source atom snapshots
 
 Visible CDXML and CDX export starts from the imported atom node. An unchanged snapshot keeps its
-attributes and children verbatim (object ids may be remapped); an edited atom overwrites only its
-changed charge, isotope, radical, hydrogen constraint, element or label text. Unchanged `AS`,
-`NodeType`, annotations, styled label runs and unexpanded fragments stay intact. Supported R/S edits
-update `AS` too. Each snapshot records the imported native values in `cdxmlAbbreviations.nativeState`,
+attributes and children verbatim (object ids may be remapped). All that a node holds moves by its own
+atom's shift, however the rest of the group moved. An edited atom overwrites only its changed charge,
+isotope, radical, hydrogen constraint or element. An edited element atom loses its label text and
+`GenericNickname`, and the labels of the groups around it; an edited typed label keeps its text or
+takes the new one. Unchanged `AS`, `NodeType` and annotations stay intact. Supported R/S edits update
+`AS` too, and leave out the shown `(R)` and the order of the center's bonds. `BondOrdering` and the
+other attributes that name objects by id get the ids of this file, never those of another molecule.
+One that names an object that is gone, or a bond that was replaced, is left out. For a group with its
+own fragment, `BondOrdering` has one place for each end instead: a bond that is gone leaves a 0 in its
+place, and one new bond takes the one free place. It is left out only when the document cannot tell which
+bond an id named, or when one connection bond of an opened group would stand for two of its bonds. A
+warning says when it is left out, or when it does not name a new bond because more than one end or bond
+is possible.
+Each snapshot records the imported native values in `cdxmlAbbreviations.nativeState`,
 so comparisons use the same native interpretation on import and export. Every snapshotted atom
 retains an explicit source `NumHydrogens` constraint, including nonliteral atoms and D/T labels;
 absent counts stay absent, leaving ordinary implicit hydrogens engine-derived. Older snapshots
@@ -565,8 +575,13 @@ property is skipped with a warning; unsupported binary properties retain their r
 Point3D bytes are x/y/z, matching independent CDX/CDXML twins and the Octet Draw codec. This applies
 to atom `xyz` and every object's `Head3D`, `Tail3D`, `Center3D`, `MajorAxisEnd3D` and `MinorAxisEnd3D`.
 Point2D and rectangle bytes retain their separate y/x convention. Page fitting and origin restoration
-translate only the x/y components of 3D attributes, preserving z. `extent3D` and `CurvePoints3D`
-remain opaque binary properties; this codec does not decode their components.
+translate only the x/y components of 3D attributes, preserving z. `extent3D` stays opaque.
+
+The CDX reader keeps `CurvePoints3D` as raw bytes, because the hashes in saved files depend on it. Export
+writes it to CDXML as x y z numbers and moves its x and y with `CurvePoints`. Points that no longer match the
+curve are left out with a warning (`cdxml.curve_points_3d_not_written`). Points that cannot be read are left out
+of CDXML with the same warning, and CDX keeps their bytes. Other named properties held only as raw bytes are left
+out of CDXML with a warning (`cdxml.raw_property_not_written`) and kept in CDX.
 
 Older ChemDraft development builds wrote Point3D in z/y/x order. Only root property `0x4347` with
 the exact UTF-8 value `xyz` (`attrib4347="|x|78797A"`) selects corrected x/y/z order by marker.

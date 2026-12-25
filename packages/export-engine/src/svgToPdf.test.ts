@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createImageGraphicObject } from "@chemdraft/chem-core";
 import { exportSvgToPdf } from "@chemdraft/export-engine/pdf";
 import { Resvg } from "@resvg/resvg-js";
-import { largePicturePng } from "./pdf.testUtils";
+import { largePicturePng, sfntName } from "./pdf.testUtils";
 
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -48,6 +48,49 @@ describe("exportSvgToPdf", () => {
       domParser: { parseFromString } as unknown as DOMParser })).rejects.toThrow("accepted at parser boundary");
     expect(parseFromString).toHaveBeenCalledWith(markup, "image/svg+xml");
   }, 10_000);
+
+  describe("face of text without its own weight or style", () => {
+    // The style of the face (embedded or standard) behind each text-showing font switch, in drawing order.
+    const facesInDrawingOrder = async (body: string) => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96">${body}</svg>`;
+      const { bytes } = await exportSvgToPdf(svg, { outputWidth: 192, outputHeight: 96, compress: false });
+      const pdf = Buffer.from(bytes).toString("latin1");
+      const objects = new Map([...pdf.matchAll(/(\d+) 0 obj\n([\s\S]*?)\nendobj/g)].map(match => [match[1]!, match[2]!]));
+      const reference = (object: string | undefined, key: string) => new RegExp(`/${key} \\[?(\\d+) 0 R`).exec(object ?? "")?.[1];
+      const subfamily = (resource: string) => {
+        const type0 = objects.get(resource);
+        const cid = objects.get(reference(type0, "DescendantFonts") ?? "");
+        const file = objects.get(reference(objects.get(reference(cid, "FontDescriptor") ?? ""), "FontFile2") ?? "");
+        if (!file) {
+          // A standard font names its style in the base font: Helvetica, Helvetica-Bold, Helvetica-Oblique.
+          const base = /\/BaseFont \/(\S+)/.exec(type0 ?? "")?.[1] ?? "";
+          return /Bold/.test(base) ? (/Oblique|Italic/.test(base) ? "Bold Italic" : "Bold") : /Oblique|Italic/.test(base) ? "Italic" : "Regular";
+        }
+        const start = file.indexOf("stream\n") + 7;
+        const length = Number(/\/Length (\d+)/.exec(file)![1]);
+        return sfntName(Buffer.from(file.slice(start, start + length), "latin1"), 2);
+      };
+      const resources = new Map([...pdf.matchAll(/\/(F\d+) (\d+) 0 R/g)].map(match => [match[1]!, match[2]!]));
+      return [...pdf.matchAll(/\/(F\d+) [\d.]+ Tf[^]*?\bTj\b/g)]
+        .map(match => subfamily(resources.get(match[1]!) ?? ""));
+    };
+    const bold = '<text x="10" y="30" font-size="12" font-weight="700">\u2095 bold</text>';
+    // Plain ASCII keeps a standard font, which svg2pdf picks for the family while the style stays
+    // whatever the PDF's current font has.
+    const plain = '<text x="10" y="60" font-size="12" font-family="Arial, sans-serif">est. 12.5</text>';
+
+    it.each([["bold first", bold + plain, ["Bold", "Regular"]], ["plain first", plain + bold, ["Regular", "Bold"]]])(
+      "draws text without a weight in a regular face, %s", async (_name, body, expected) => {
+        expect(await facesInDrawingOrder(body)).toEqual(expected);
+      });
+
+    it.each([
+      ["italic first", '<text x="10" y="30" font-size="12" font-style="italic">\u2095 slanted</text>' + plain, ["Italic", "Regular"]],
+      ["plain first", plain + '<text x="10" y="30" font-size="12" font-style="italic">\u2095 slanted</text>', ["Regular", "Italic"]]
+    ])("draws text without a style in an upright face, %s", async (_name, body, expected) => {
+      expect(await facesInDrawingOrder(body)).toEqual(expected);
+    });
+  });
 
   it("renders SVG text and paths as vectors at CSS pixel dimensions", async () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96"><path d="M10 20 L100 20" stroke="black"/><text x="10" y="50">Spectrum</text></svg>';

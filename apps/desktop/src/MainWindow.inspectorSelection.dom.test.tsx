@@ -102,7 +102,7 @@ describe.each(["MacIntel", "Win32"])("inspector selection (%s)", platform => {
       container.querySelector(".page")!.dispatchEvent(event);
     });
     expect(window.__CHEMDRAFT_AGENT__!.snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
-    await command("bond.setHoveredBondDisplay.dashed");
+    await command("bond.setHoveredBondDisplay.dative");
     const edited = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!.objects.find(object => object.type === "molecule");
     expect(edited?.type === "molecule" && edited.bonds[0]?.display?.bondStyle).toBe("dashed");
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });

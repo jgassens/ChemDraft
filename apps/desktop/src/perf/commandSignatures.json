@@ -164,7 +164,7 @@
     "name": "document_canvas_occlusion",
     "async": false,
     "generics": "",
-    "parameters": "window: tauri::WebviewWindow, app: tauri::AppHandle,",
+    "parameters": "window: tauri::WebviewWindow, app: tauri::AppHandle, include_toolbars: Option<bool>,",
     "returnType": "Result<CanvasOcclusion, String>"
   },
   {
@@ -778,6 +778,30 @@
   {
     "file": "lib.rs",
     "name": "write_clipboard_items",
+    "async": false,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "returnType": "Result<ClipboardWriteResult, String>"
+  },
+  {
+    "file": "lib.rs",
+    "name": "replace_clipboard_copy",
     "async": false,
     "generics": "",
     "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",

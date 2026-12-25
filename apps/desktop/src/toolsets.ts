@@ -713,7 +713,7 @@ export function getToolsetItemGroups(
 export const PALETTE_GRID_METRIC_DEFAULTS = {
   cellWidth: 28,
   cellHeight: 28,
-  gap: 2,
+  gap: 4,
   padding: 4
 } as const;
 

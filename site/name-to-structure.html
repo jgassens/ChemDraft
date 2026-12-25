@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Chemical name to structure, free and offline | ChemDraft</title>
+    <meta name="description" content="Type an IUPAC name, a common name or a CAS number and ChemDraft draws the structure on your own computer. Free for Mac, Windows and Linux.">
+    <link rel="canonical" href="https://chemdraft.ai/name-to-structure">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="ChemDraft">
+    <meta property="og:title" content="Chemical name to structure, free and offline | ChemDraft">
+    <meta property="og:description" content="Type an IUPAC name, a common name or a CAS number and ChemDraft draws the structure on your own computer. Free for Mac, Windows and Linux.">
+    <meta property="og:url" content="https://chemdraft.ai/name-to-structure">
+    <meta property="og:image" content="https://chemdraft.ai/assets/share-card.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="The ChemDraft window with a Suzuki coupling drawn on the page">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:image" content="https://chemdraft.ai/assets/share-card.png">
+    <meta name="twitter:image:alt" content="The ChemDraft window with a Suzuki coupling drawn on the page">
+    <meta name="twitter:title" content="Chemical name to structure, free and offline | ChemDraft">
+    <meta name="twitter:description" content="Type an IUPAC name, a common name or a CAS number and ChemDraft draws the structure on your own computer. Free for Mac, Windows and Linux.">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "url": "https://chemdraft.ai/name-to-structure",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Does the name leave my computer?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. You need a connection to install the plugin, and after that names are read offline."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does it understand R, S, E and Z?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. (2S)-2-amino-3-phenylpropanoic acid comes out as the S isomer, and (2E)-but-2-enedioic acid as fumaric acid."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can it name a structure I have drawn?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "A second free plugin, Name from Structure (Orthonym), does that. Installing it downloads a naming engine of about 100 MB."
+            }
+          }
+        ]
+      }
+    </script>
+    <link rel="icon" href="assets/chemdraft-icon.png" type="image/png">
+    <link rel="preconnect" href="https://use.typekit.net">
+    <link rel="preconnect" href="https://p.typekit.net">
+    <link rel="stylesheet" href="https://use.typekit.net/yrs0uxx.css">
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="ChemDraft home">
+        <img class="brand-icon" src="assets/chemdraft-icon.png" width="28" height="28" alt="">
+        <span class="brand-name">ChemDraft</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="./#features">Features</a>
+        <a href="./#assistants">AI assistants</a>
+        <a href="./#support">Support</a>
+        <a href="https://github.com/jgassens/ChemDraft">GitHub</a>
+      </nav>
+    </header>
+
+    <main class="project-page chemdraft-signal">
+      <section class="app-hero">
+        <p class="index-number">Guide</p>
+        <h1>Turn a chemical name into a structure</h1>
+        <p class="lead">Type a name in ChemDraft and get a structure you can edit. Systematic names, many common and trade names, and CAS numbers all work.</p>
+      </section>
+
+      <article class="features guide">
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Steps</p>
+          <div class="copy-stack">
+            <h2>Type a name</h2>
+            <ol class="guide-steps">
+              <li>Choose <strong>Plugins ▸ Add or Remove Plugins…</strong>, find <strong>Name to Structure (OPSIN)</strong> and choose <strong>Install</strong>. ChemDraft lists what the plugin may do; choose <strong>Install</strong> again. The plugin is free, and you do this once.</li>
+              <li>Choose <strong>Structure ▸ Convert Name to Structure…</strong></li>
+              <li>Type the name and press Enter. The structure appears on the page, already selected.</li>
+            </ol>
+            <div class="guide-example">
+              <pre class="code-block"><code>1,3,7-trimethylpurine-2,6-dione</code></pre>
+              <figure class="feature-shot structure-shot structure-shot-small">
+                <img src="assets/caffeine-from-name.png" width="438" height="459" alt="Skeletal structure of caffeine: a purine-2,6-dione with methyl groups on nitrogens 1, 3 and 7.">
+                <figcaption>The structure of 1,3,7-trimethylpurine-2,6-dione, better known as caffeine.</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">How it works</p>
+          <div class="copy-stack">
+            <h2>Two ways to read a name</h2>
+            <p>OPSIN, an open-source program, reads systematic names. It works through a name piece by piece, so it can draw a compound that is in no database.</p>
+            <p>If OPSIN cannot read the name, ChemDraft looks it up in a dictionary of about 29,000 compounds that comes with the app. There, <strong>diazepam</strong>, <strong>Valium</strong> and <strong>439-14-5</strong> all lead to the same molecule. The status line says where your structure came from.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Limits</p>
+          <div class="copy-stack">
+            <h2>What it will not do</h2>
+            <p>There is no guessing. A misspelled name, or one that the dictionary lists for two different compounds, gets a message and no structure. A drug name can give the parent compound where the medicine is sold as a salt.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Q&amp;A</p>
+          <div class="copy-stack">
+            <h2>Common questions</h2>
+            <h3>Does the name leave my computer?</h3>
+            <p>No. You need a connection to install the plugin, and after that names are read offline.</p>
+            <h3>Does it understand R, S, E and Z?</h3>
+            <p>Yes. (2S)-2-amino-3-phenylpropanoic acid comes out as the S isomer, and (2E)-but-2-enedioic acid as fumaric acid.</p>
+            <h3>Can it name a structure I have drawn?</h3>
+            <p>A second free plugin, <strong>Name from Structure (Orthonym)</strong>, does that. Installing it downloads a naming engine of about 100 MB.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Get it</p>
+          <div class="copy-stack">
+            <p>Free and open source, for Mac, Windows and Linux.</p>
+            <a class="download-box" href="./">Download ChemDraft</a>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">More guides</p>
+          <div class="copy-stack">
+            <ul class="feature-list feature-list-columns">
+              <li><a class="text-link" href="open-cdxml">Open a CDXML or CDX file</a></li>
+              <li><a class="text-link" href="smiles-to-structure">Turn a SMILES into a structure</a></li>
+              <li><a class="text-link" href="isotope-pattern">Get an exact mass and isotope pattern</a></li>
+              <li><a class="text-link" href="reaction-schemes">Draw a reaction scheme</a></li>
+            </ul>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <span>ChemDraft</span>
+      <nav aria-label="Footer navigation">
+        <a href="https://github.com/jgassens/ChemDraft/issues">Support</a>
+        <a href="https://github.com/jgassens/ChemDraft">GitHub</a>
+        <a href="privacy">Privacy</a>
+      </nav>
+    </footer>
+  </body>
+</html>

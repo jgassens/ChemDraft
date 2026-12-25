@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-replace-clipboard-copy"
+description = "Enables the replace_clipboard_copy command without any pre-configured scope."
+commands.allow = ["replace_clipboard_copy"]
+
+[[permission]]
+identifier = "deny-replace-clipboard-copy"
+description = "Denies the replace_clipboard_copy command without any pre-configured scope."
+commands.deny = ["replace_clipboard_copy"]
