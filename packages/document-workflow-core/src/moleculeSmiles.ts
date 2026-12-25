@@ -310,6 +310,26 @@ async function writeMoleculeSmiles(
   return smiles;
 }
 
+/** Engine counts already include bonded H. The native writer can only predict implicit H
+ * for a bare atom, so include its drawn H neighbors on both sides of that comparison. */
+export function smilesHydrogenWarning(
+  molecule: MoleculeObject, atom: MoleculeObject["atoms"][number], resolution: ReturnType<typeof nativeBondOrderResolution>,
+  drawn: number, output: { hydrogenCount: number } | { predictedImplicit: number }
+): ExportWarning | undefined {
+  const bonded = (resolution.bondsByAtom.get(atom.id) ?? []).filter(bond => {
+    const neighbor = resolution.atomById.get(bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId);
+    return neighbor && ["H", "D", "T"].includes(neighbor.element);
+  }).length;
+  const before = drawn + bonded;
+  const after = "hydrogenCount" in output ? output.hydrogenCount : output.predictedImplicit + bonded;
+  if (before === after) return;
+  const verb = "hydrogenCount" in output ? "reparses with" : "would imply";
+  return {
+    code: "export.smiles_hydrogen_loss", severity: "warning", objectId: molecule.id,
+    message: `Atom ${atom.id} (${atom.element}) is drawn with ${before} total hydrogen${before === 1 ? "" : "s"}; SMILES ${verb} ${after} total hydrogen${after === 1 ? "" : "s"}.`
+  };
+}
+
 /**
  * Compare the expanded drawing with the reparsed output using RDKit's exact output traversal.
  * Label expansion and the molfile writer retain drawn atom order; canonical SMILES does not.
@@ -345,25 +365,21 @@ export function engineSmilesAtomWarnings(
     // A lone hydrogen atom's implied radical (`atomImpliedRadicalCount`) is drawn, as a mark's is.
     const radicals = (atom.markRadicals ?? 0) + atomImpliedRadicalCount(atom, resolution.bondsByAtom.get(atom.id) ?? []);
     const isotope = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope ?? 0;
-    const bondedHydrogens = (resolution.bondsByAtom.get(atom.id) ?? []).filter((bond) => {
-      const neighbor = atomsById.get(bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId);
-      return neighbor && ["H", "D", "T"].includes(neighbor.element);
-    }).length;
     // An H, D or T atom has the hydrogens its label draws (`atomDrawnHydrogenCount`): none, stated or
     // not, as RDKit reads it from the molfile ([H], [2H]: a lone one is a radical, a bonded one spent).
-    const hydrogens = bondedHydrogens + (element === "H" ? (atom.labelLiteral ? 0 :
+    const hydrogens = element === "H" ? (atom.labelLiteral ? 0 :
       atomDrawnHydrogenCount(atom, expanded.bonds, expanded.atoms, resolution) ?? 0) :
       atom.labelLiteral ? spelled?.hydrogens ?? 0 :
       atom.hydrogenCount ?? spelled?.hydrogens ?? (direct
         ? nativeImplicitHydrogenCount(direct, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge, radicals)
-        : 0));
+        : 0);
     const prefix = `Atom ${atom.id} (${atom.element})`;
     const losses: ExportWarning[] = [];
     if (radicals !== actual.nRad) evidence?.inferredRadicals?.set(atom.id, actual.nRad);
     if (radicals !== actual.nRad) losses.push(warning("export.smiles_radical_loss",
       `${prefix} is drawn with ${radicals} radical electron${radicals === 1 ? "" : "s"}; SMILES reparses with ${actual.nRad} radical electron${actual.nRad === 1 ? "" : "s"}.`));
-    if (hydrogens !== actual.hydrogenCount) losses.push(warning("export.smiles_hydrogen_loss",
-      `${prefix} is drawn with ${hydrogens} total hydrogen${hydrogens === 1 ? "" : "s"}; SMILES reparses with ${actual.hydrogenCount} total hydrogen${actual.hydrogenCount === 1 ? "" : "s"}.`));
+    const hydrogenLoss = smilesHydrogenWarning(molecule, atom, resolution, hydrogens, actual);
+    if (hydrogenLoss) losses.push(hydrogenLoss);
     if (atom.formalCharge !== actual.formalCharge) losses.push(warning("export.smiles_charge_loss",
       `${prefix} is drawn with formal charge ${atom.formalCharge}; SMILES reparses with formal charge ${actual.formalCharge}.`));
     if (isotope !== actual.isotope) losses.push(warning("export.smiles_isotope_loss",
