@@ -27,7 +27,7 @@ let receive: (event: MessageEvent<ConformerWorkRequest>) => void;
 const postMessage = vi.fn<(response: ConformerWorkResponse) => void>();
 const send = (data: ConformerWorkRequest) => receive({ data } as MessageEvent<ConformerWorkRequest>);
 const answers = () => postMessage.mock.calls.map(([response]) => response).filter(response => response.stage !== "trace");
-const placement = { coords: new Float64Array(3), parents: [0], addedPerAtom: [1] };
+const placement = { coords: new Float64Array(3), parents: [0] };
 
 beforeEach(async () => {
   vi.resetModules();
@@ -83,5 +83,20 @@ describe("conformer worker hydrogens", () => {
       { id: 2, stage: "error", message: "RDKit could not read the structure" }
     ]);
     expect(engines.placeHydrogens).toHaveBeenCalledOnce();
+  });
+
+  it("lets a cancel free the queue while RDKit is still loading for one", async () => {
+    // The load for the hydrogens never ends; the next generate's own does.
+    engines.ensureRdkit.mockReturnValueOnce(new Promise(() => undefined));
+    engines.rdkitGenerate.mockResolvedValue({ embedded: { originalAtomCount: 1, embed: { status: "failed" }, mapping: { coords3dByOriginalAtom: new Float64Array(3) }, warnings: [] } });
+    send({ kind: "place-hydrogens", id: 1, molfile: "pulled", shape: new Float64Array(3) });
+    send({ kind: "generate", id: 2, molfile: "spun", originalAtomCount: 1, enginePreference: "rdkit", options: { optimize: "none" } });
+    await vi.runAllTimersAsync();
+    expect(engines.rdkitGenerate).not.toHaveBeenCalled();
+    send({ kind: "cancel", id: 1 });
+    await vi.runAllTimersAsync();
+    expect(engines.rdkitGenerate).toHaveBeenCalled();
+    expect(engines.placeHydrogens).not.toHaveBeenCalled();
+    expect(answers().find(answer => answer.id === 1)).toEqual({ id: 1, stage: "complete" });
   });
 });

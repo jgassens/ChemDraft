@@ -178,6 +178,8 @@ const pendingGenerates: ConformerWorkRequest[] = [];
 // Hydrogens for an atom pull: after every generate (a Spin 3D opening never waits on one), before any
 // speculative work. Each takes milliseconds.
 const pendingHydrogens: ConformerWorkRequest[] = [];
+/** Ends the running hydrogens job's wait for RDKit, so a cancelled one does not hold the queue. */
+let runningHydrogens: { id: number; drop: () => void } | undefined;
 let pendingPrefetch: ConformerWorkRequest | null = null;
 // molfile with a cached entry awaiting idle refinement, plus the mode to refine it in
 let pendingRefine: { molfile: string; options?: Generate3DConformerOptions } | null = null;
@@ -357,6 +359,8 @@ function submit(request: ConformerWorkRequest): void {
       if (hydrogensIndex >= 0) {
         pendingHydrogens.splice(hydrogensIndex, 1);
         post({ id: request.id, stage: "complete" });
+      } else if (runningHydrogens?.id === request.id) {
+        runningHydrogens.drop();
       }
     }
     return;
@@ -448,12 +452,22 @@ async function runRefineWorkspaceSeed(request: ConformerWorkRequest): Promise<vo
 
 /** RDKit's hydrogens on the given shape (`placeHydrogensOnShape`); it never falls back to another engine. */
 async function runPlaceHydrogens(request: ConformerWorkRequest): Promise<void> {
+  const dropped = new Promise<undefined>(resolve => {
+    runningHydrogens = { id: request.id, drop: () => resolve(undefined) };
+  });
   try {
-    const rdkit = await ensureRdkit();
+    // Only the load can be waited out: placing is synchronous and takes milliseconds.
+    const rdkit = await Promise.race([ensureRdkit(), dropped]);
+    if (!rdkit) {
+      post({ id: request.id, stage: "complete" });
+      return;
+    }
     if (!request.molfile || !request.shape) throw new Error("hydrogens need a molfile and its shape");
     post({ id: request.id, stage: "hydrogens", hydrogens: placeHydrogensOnShape(rdkit, request.molfile, request.shape) });
   } catch (error) {
     post({ id: request.id, stage: "error", message: error instanceof Error ? error.message : String(error) });
+  } finally {
+    runningHydrogens = undefined;
   }
 }
 

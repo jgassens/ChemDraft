@@ -35,6 +35,13 @@ export function drawSmiles(rdkit: RdkitMinimalModule, smiles: string): MoleculeO
   return molecule;
 }
 
+/** The drawing with the other Kekule structure in the ring made of `ringAtoms`. */
+export function otherKekule(molecule: MoleculeObject, ringAtoms: readonly number[]): MoleculeObject {
+  const ring = new Set(ringAtoms.map(atom => molecule.atoms[atom]!.id));
+  return { ...molecule, bonds: molecule.bonds.map(bond => !ring.has(bond.fromAtomId) || !ring.has(bond.toAtomId) ? bond
+    : { ...bond, order: bond.order === "double" ? "single" as const : "double" as const }) };
+}
+
 /** The drawing with some atoms relabeled, as typed labels ("OH", "OMe", "Me"). */
 export function relabel(molecule: MoleculeObject, labels: Readonly<Record<number, string>>): MoleculeObject {
   return { ...molecule, atoms: molecule.atoms.map((atom, i) => labels[i] === undefined ? atom
@@ -222,6 +229,7 @@ export function fakeEngineTransport(options: {
   const requests: import("@chemdraft/engine3d-api").Engine3DRequest[] = [];
   let session: import("@chemdraft/engine3d-api").FakeEngine3DSession | undefined;
   let held = false;
+  let holdFrom: string | undefined;
   let waiting: string[] = [];
   let ready: string[] = [];
   let stopped = false;
@@ -229,6 +237,7 @@ export function fakeEngineTransport(options: {
   const answer = (line: string): string[] => {
     const request = JSON.parse(line) as import("@chemdraft/engine3d-api").Engine3DRequest;
     requests.push(request);
+    if (request.type === holdFrom) held = true;
     if (request.type === "createSession") session = createFakeEngine3DSession(request.input, "fake-session");
     const messages = (session?.send(request) ?? []) as FakeMessage[];
     options.change?.(request, messages);
@@ -270,11 +279,15 @@ export function fakeEngineTransport(options: {
   return {
     transport,
     requests,
-    /** Answers from now on wait until `releaseHeld`. */
-    hold() { held = true; },
+    /** Answers from now on, or from the next request of `type` on, wait until `releaseHeld`. */
+    hold(type?: import("@chemdraft/engine3d-api").Engine3DRequest["type"]) {
+      if (type) holdFrom = type;
+      else held = true;
+    },
     /** Hands over every answer held so far, and stops holding. */
     releaseHeld() {
       held = false;
+      holdFrom = undefined;
       ready.push(...waiting);
       waiting = [];
     },

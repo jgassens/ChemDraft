@@ -33,7 +33,6 @@ describe("placeHydrogensOnShape", () => {
     const given = ethanolShape.slice();
     const placed = placeHydrogensOnShape(rdkit, ethanol, given);
     expect(Array.from(given)).toEqual(Array.from(ethanolShape));
-    expect(placed.addedPerAtom).toEqual([3, 2, 1]);
     expect(placed.parents).toEqual([0, 0, 0, 1, 1, 2]);
     expect(placed.coords).toHaveLength(18);
     placed.parents.forEach((parent, h) => {
@@ -64,7 +63,7 @@ describe("placeHydrogensOnShape", () => {
     const text = molfile([["N"], ["C"], ["O"], ["C"], ["O", " 0  0  0  0  0  2  0  0  0  0  0  0"]],
       [[1, 2, 1], [2, 3, 1], [2, 4, 1], [4, 5, 1]], ["M  CHG  1   1   1", "M  RAD  1   3   2"]);
     const shape = Float64Array.from([0, 0, 0, 1.5, 0, 0.1, 2.1, 1.3, 0, 2.1, -1.3, -0.2, 3.5, -1.4, 0.1]);
-    expect(placeHydrogensOnShape(rdkit, text, shape).addedPerAtom).toEqual([3, 1, 0, 2, 1]);
+    expect(placeHydrogensOnShape(rdkit, text, shape).parents).toEqual([0, 0, 0, 1, 3, 3, 4]);
   });
 
   it("refuses a shape that is not one point per atom, and a molfile that is not V2000", () => {

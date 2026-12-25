@@ -66,7 +66,8 @@ export interface ConformerWorkerClient {
   /**
    * RDKit's hydrogens on the given atoms of `shape` (x, y, z per atom of `molfile`), which never move
    * (`placeHydrogensOnShape`). It waits behind any generate, never ahead of one. `signal` drops it
-   * (`cancelled`); after HYDROGENS_TIMEOUT_MS it is dropped as `failed`. Neither stops the worker.
+   * (`cancelled`); after HYDROGENS_TIMEOUT_MS it is dropped as `failed`. Neither stops the worker,
+   * and either frees its queue, a job still waiting for RDKit to load included.
    */
   placeHydrogens(molfile: string, shape: Float64Array, signal?: AbortSignal): Promise<HydrogenPlacementOutcome>;
   /** Fire-and-forget: compute + cache so a subsequent generate is instant. */
@@ -499,7 +500,7 @@ export function createConformerWorkerClient(
         const drop = (outcome: HydrogenPlacementOutcome) => {
           if (!pending.has(id)) return;
           finish(outcome);
-          // A queued job is dropped; one already placing is a few milliseconds, and its answer is ignored.
+          // The worker drops it, queued or waiting for RDKit; one already placing ends in milliseconds.
           try {
             send({ kind: "cancel", id });
           } catch {

@@ -25,17 +25,26 @@ if (jsonAt > 0 && process.argv[jsonAt + 1]) writeFileSync(process.argv[jsonAt + 
 
 const ms = value => value === undefined ? "" : value < 10 ? value.toFixed(1) : Math.round(value).toString();
 const held = row => Object.entries(row.held).map(([why, count]) => `${count} ${why}`).join(", ") || "0";
-const contact = g => g.shapes ? `${g.overlaps} of ${g.shapes}, closest ${g.minContact.toFixed(2)} A (${g.closestPair})` : "";
-const stretch = g => g.shapes ? `${g.stretched}, worst ${g.maxStretch.toFixed(2)}x` : "";
-console.log("| Molecule | Atoms with H | Open ms (H / engine) | Frame ms (median / p95) | Pulls ended: at pointer / held | Back to start | Put back | Stereo breaks | Overlaps while pulling | Stretched while pulling | Settled: overlaps / worst stretch |");
-console.log("|---|---|---|---|---|---|---|---|---|---|---|");
+const contact = (g, c) => `${c.shapes}${c.shapes ? `, closest ${c.closest.toFixed(2)} A (${c.pair})` : ""}`;
+console.log("| Molecule | Atoms with H | Open ms (H / engine) | Frames: count, ms median / p95 | Pulls ended: at pointer / held | Back to start | Put back | Stereo breaks of different shapes | Pulling: different shapes | Pulling: H pressed together on one atom | Pulling: other contacts | Pulling: stretched | Settled: shapes, overlaps, worst stretch |");
+console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 for (const row of rows) {
   if (row.available !== "yes") {
-    console.log(`| ${row.name} | ${row.heavy} drawn | not available: ${row.available.replace(/^no \(/, "").replace(/\)$/, "")} | | | | | | | | |`);
+    console.log(`| ${row.name} | ${row.atoms} drawn | not available: ${row.available.replace(/^no \(/, "").replace(/\)$/, "")} | | | | | | | | | | |`);
     continue;
   }
-  console.log(`| ${row.name} | ${row.atoms} | ${ms(row.hydrogensMs)} / ${ms(row.engineMs)} | ${ms(row.medianMs)} / ${ms(row.p95Ms)} | ` +
+  const { pulling, settled } = row;
+  console.log(`| ${row.name} | ${row.atoms} | ${ms(row.hydrogensMs)} / ${ms(row.engineMs)} | ${row.frames}, ${ms(row.medianMs)} / ${ms(row.p95Ms)} | ` +
     `${row.atPointer} / ${held(row)} of ${row.pulls} | ${row.returned} of ${row.outAndBack} | ${row.putBack} | ${row.stereoBreaks} of ${row.shapes} | ` +
-    `${contact(row.pulling)} | ${stretch(row.pulling)} | ${row.settled.overlaps} of ${row.settled.shapes} / ${row.settled.maxStretch.toFixed(2)}x |`);
+    `${pulling.shapes} | ${contact(pulling, pulling.hydrogenPairs)} | ${contact(pulling, pulling.others)} | ${pulling.stretched}, worst ${pulling.maxStretch.toFixed(2)}x | ` +
+    `${settled.shapes}, ${settled.hydrogenPairs.shapes + settled.others.shapes}, ${settled.maxStretch.toFixed(2)}x |`);
 }
+const sum = pick => rows.reduce((total, row) => total + (row.available === "yes" ? pick(row) : 0), 0);
+console.log(`\nTotals: ${rows.length} molecules, ${sum(r => r.pulls)} pulls, ${sum(r => r.frames)} engine frames, ` +
+  `${sum(r => r.shapes)} different shapes, ${sum(r => r.stereoBreaks)} stereo breaks, ${sum(r => r.refusedFrames)} frames refused, ` +
+  `${sum(r => r.putBack)} pulls put back, ${sum(r => r.atPointer)} ended at the pointer, ` +
+  `${sum(r => r.returned)} of ${sum(r => r.outAndBack)} came home. While pulling, of ${sum(r => r.pulling.shapes)} shapes: ` +
+  `${sum(r => r.pulling.stretched)} stretched, ${sum(r => r.pulling.hydrogenPairs.shapes)} with hydrogens pressed together on one atom ` +
+  `(${rows.filter(r => r.pulling.hydrogenPairs.shapes).length} molecules), ${sum(r => r.pulling.others.shapes)} with another contact ` +
+  `(${rows.filter(r => r.pulling.others.shapes).length} molecules).`);
 process.exit(run.status ?? 1);

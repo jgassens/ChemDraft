@@ -17,7 +17,7 @@ class FakeWorker {
   emit(type: string, data?: ConformerWorkResponse) { (this.listeners.get(type) ?? []).forEach(listener => listener({ data })); }
 }
 
-const placement = { coords: Float64Array.from([0, 0, 1]), parents: [0], addedPerAtom: [1] };
+const placement = { coords: Float64Array.from([0, 0, 1]), parents: [0] };
 
 afterEach(() => vi.useRealTimers());
 

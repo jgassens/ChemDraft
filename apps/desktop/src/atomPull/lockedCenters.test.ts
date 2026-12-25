@@ -1,11 +1,13 @@
-// Which ring junctions a pull holds on their side: bridged ones (a nitrogen included) and fused carbons,
-// never a fused nitrogen that inverts by itself, and never a flat one.
+// Which atoms a pull holds on their side, from the shape and the ring bonds alone: three ring bonds and a
+// clear tetrahedron or a clear pyramid, and what the engine names as not held.
 import { ensureRdkit, resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { MoleculeObject } from "@chemdraft/chem-core";
+import type { Engine3DUnheldStereo } from "@chemdraft/engine3d-api";
 import { placeHydrogensOnShape } from "../chemistry3d/hydrogens";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
-import { drawSmiles, spin3dShape } from "./atomPullTestKit";
+import { drawSmiles, otherKekule, spin3dShape } from "./atomPullTestKit";
 import { lockedCenterChange, lockedCenters } from "./lockedCenters";
 
 let rdkit: RdkitMinimalModule;
@@ -15,12 +17,13 @@ beforeAll(async () => {
 }, 30_000);
 afterAll(() => resetRdkitForTesting());
 
-async function held(smiles: string) {
-  const molecule = drawSmiles(rdkit, smiles);
+async function held(smiles: string | MoleculeObject, unheld: readonly number[] = []) {
+  const molecule = typeof smiles === "string" ? drawSmiles(rdkit, smiles) : smiles;
   const drawn = await spin3dShape(molecule);
   const placed = placeHydrogensOnShape(rdkit, serializeEngine3dMolfile(molecule, []), drawn);
   const shape = Float64Array.from([...drawn, ...placed.coords]);
-  const centers = lockedCenters(molecule, placed.parents, shape);
+  const named: Engine3DUnheldStereo[] = unheld.map(atom => ({ kind: "stereocenter", atomIds: [molecule.atoms[atom]!.id] }));
+  const centers = lockedCenters(molecule, placed.parents, shape, named);
   return { molecule, shape, centers, labels: centers.map(center => `${molecule.atoms[center.atom]!.element}${center.atom + 1}`) };
 }
 
@@ -30,8 +33,18 @@ describe("lockedCenters", () => {
     expect((await held("C1CN2CCC1CC2")).labels).toEqual(["N3", "C6"]);
   });
 
-  it("leaves a fused nitrogen free to invert, and holds the fused carbon beside it", async () => {
-    expect((await held("C1CCN2CCCCC2C1")).labels).toEqual(["C9"]);
+  it("holds the same nitrogens whichever way the aromatic ring beside one is drawn", async () => {
+    const aza = drawSmiles(rdkit, "Cc1ccc2c(c1)CN3c4ncc(C)cc4CN2C3");
+    const spellings = [aza, otherKekule(aza, [9, 10, 11, 12, 14, 15])];
+    // One of the two draws the C=N on the carbon bonded to N9.
+    const beside = (molecule: MoleculeObject) => molecule.bonds.some(bond => bond.order === "double" &&
+      [bond.fromAtomId, bond.toAtomId].sort().join() === [molecule.atoms[9]!.id, molecule.atoms[10]!.id].sort().join());
+    expect(spellings.map(beside).sort()).toEqual([false, true]);
+    for (const spelling of spellings) expect((await held(spelling)).labels).toEqual(["N9", "N18"]);
+  });
+
+  it("holds a fused amine's nitrogen and carbon: a pull does not make the other form", async () => {
+    expect((await held("C1CCN2CCCCC2C1")).labels).toEqual(["N4", "C9"]);
   });
 
   it("holds both bridgeheads of bicyclo[2.1.0]pentane and the junctions of decalin, not a flat junction", async () => {
@@ -40,7 +53,7 @@ describe("lockedCenters", () => {
     expect((await held("c1ccc2ccccc2c1")).labels).toEqual([]);
   });
 
-  it("leaves sp2 junctions alone: aromatic and alkene carbons, a lactam nitrogen", async () => {
+  it("leaves flat junctions alone: aromatic and alkene carbons, a flat lactam nitrogen", async () => {
     // Strychnine: its lactam N13 is free, its cage amine N3 and sp3 junctions are held.
     const strychnine = (await held("C1CN2CC3=CCO[C@H]4CC(=O)N5[C@H]6[C@H]4[C@H]3C[C@H]2[C@@]61C7=CC=CC=C75")).labels;
     expect(strychnine).toContain("N3");
@@ -48,6 +61,26 @@ describe("lockedCenters", () => {
     // Morphine: its aromatic junctions C6, C7 and C12 are free, its sp3 junctions held.
     expect((await held("CN1CC[C@]23c4c5ccc(O)c4O[C@H]2[C@@H](O)C=C[C@H]3[C@H]1C5")).labels).toEqual(["C14", "C19", "C20"]);
     expect((await held("C1CC2=CCCCC2C1")).labels).toEqual(["C8"]);
+  });
+
+  it("holds a center the engine names as not held, if it shows a clear side", async () => {
+    expect((await held("C[C@H](N)C(=O)O")).labels).toEqual([]);
+    expect((await held("C[C@H](N)C(=O)O", [1])).labels).toEqual(["C2"]);
+    // Flat: no side to hold.
+    expect((await held("CC(=O)O", [1])).labels).toEqual([]);
+  });
+
+  it("is linear in the molecule: 34 quinolizidine units, 852 atoms, in well under a second", () => {
+    const chain = drawSmiles(rdkit, "C1CN2CCCCC2CC1".repeat(34));
+    // Atoms along a helix: only the bonds matter here, not a sensible shape.
+    const drawn = Float64Array.from(chain.atoms.flatMap((_, i) => [3 * Math.cos(i * 0.7), 3 * Math.sin(i * 0.7), i * 0.4]));
+    const placed = placeHydrogensOnShape(rdkit, serializeEngine3dMolfile(chain, []), drawn);
+    const shape = Float64Array.from([...drawn, ...placed.coords]);
+    expect(shape.length / 3).toBe(852);
+    const started = performance.now();
+    const centers = lockedCenters(chain, placed.parents, shape);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(centers.length).toBeGreaterThan(30);
   });
 
   it("says which junction a mirrored shape turns over, and nothing for the shape itself", async () => {

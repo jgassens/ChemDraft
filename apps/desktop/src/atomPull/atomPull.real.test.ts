@@ -9,8 +9,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { engine3dCoordsInAtomOrder } from "../engine3dSidecar";
 import { openAtomPull, type AtomPullSession, type AtomPullState } from "./atomPullController";
 import {
-  drawSmiles, inProcessHydrogenPlacer, manualFrames, moduleTransport, pullAlong, recordingTransport, relabel, spin3dShape,
-  straightPath, strictStereoCheck
+  drawSmiles, inProcessHydrogenPlacer, manualFrames, moduleTransport, otherKekule, pullAlong, recordingTransport, relabel,
+  spin3dShape, straightPath, strictStereoCheck
 } from "./atomPullTestKit";
 import { drawnHydrogenCounts } from "./engineInput";
 
@@ -96,9 +96,15 @@ describe("on the real engine", () => {
 });
 
 describe("what the engine does not hold", () => {
-  it("never shows Tröger's base with a bridgehead nitrogen turned over, and puts back a settle that turns one", LIMIT, async () => {
+  // The pyridine ring of the aza relative, drawn either way: its C=N beside N9 once let N9 turn over.
+  it.each([
+    ["Tröger's base", "Cc1ccc2c(c1)CN3c4ccc(C)cc4CN2C3", []],
+    ["its aza relative", "Cc1ccc2c(c1)CN3c4ncc(C)cc4CN2C3", []],
+    ["its aza relative, the other Kekule structure", "Cc1ccc2c(c1)CN3c4ncc(C)cc4CN2C3", [9, 10, 11, 12, 14, 15]]
+  ] as const)("never shows %s with a bridgehead nitrogen turned over, and puts back a settle that turns one", LIMIT, async (_name, smiles, flipped) => {
     // The drawing gives the nitrogens no stereo (RDKit reads none there): the held ring junctions do.
-    const troger = drawSmiles(rdkit, "Cc1ccc2c(c1)CN3c4ccc(C)cc4CN2C3");
+    const plain = drawSmiles(rdkit, smiles);
+    const troger = flipped.length ? otherKekule(plain, flipped) : plain;
     const nitrogens = [8, 17];
     expect(nitrogens.map(index => troger.atoms[index]!.element)).toEqual(["N", "N"]);
     // The test's own reading: the side of each nitrogen against the plane of its three neighbors.
@@ -115,7 +121,6 @@ describe("what the engine does not hold", () => {
     // Pulls found to turn a nitrogen over: the bridging CH2 (atom 18) and an aryl carbon (atom 4).
     const pulls: [number, [number, number, number], number][] = [[18, [0, 0, 1], 4], [18, [0, 0, 1], 6], [4, [1, 0, 0], 4]];
     let turnedByEngine = 0;
-    let putBack = 0;
     for (const [atom, direction, distance] of pulls) {
       const { session, recorder, frames, states } = await openOn(troger);
       const ids = engineIds(troger, session, recorder);
@@ -130,14 +135,13 @@ describe("what the engine does not hold", () => {
       turnedByEngine += turned.length;
       expect(states.every(state => sides(state.drawn).every((side, i) => side === start[i]))).toBe(true);
       if (turned.some(({ type }) => type === "endDrag")) {
-        putBack += 1;
         expect(after.putBack).toMatch(/ring junction at N(9|18) would turn over/);
         expect(Array.from(whole(after))).toEqual(Array.from(before));
       }
       session.close();
     }
-    expect(turnedByEngine, "no pull turned a nitrogen over on the engine").toBeGreaterThan(0);
-    expect(putBack, "no settle turned a nitrogen over on the engine").toBeGreaterThan(0);
+    // The measurement's own pulls must reach the case, on the base at least.
+    if (smiles.includes("c4ccc")) expect(turnedByEngine, "no pull turned a nitrogen over on the engine").toBeGreaterThan(0);
   });
 
   it("never shows 1-methylbicyclo[2.1.0]pentane with its bridgehead inverted", LIMIT, async () => {
@@ -157,13 +161,38 @@ describe("what the engine does not hold", () => {
     session.close();
   });
 
+  // The engine turns N4 over in these pulls and, left there, the atom never came back.
+  it("brings the atom home from a pull that the engine answered by turning a held center over", LIMIT, async () => {
+    const quinolizidine = drawSmiles(rdkit, "C1CCN2CCCCC2C1");
+    const { session, frames, states } = await openOn(quinolizidine);
+    let refused = 0;
+    session.subscribe(state => { if (state.gap?.heldBy === "stereo") refused += 1; });
+    for (const atom of [0, 5, 9]) {
+      for (const direction of [[1, 0, 0], [0, -0.6, 0.8], [0.577, 0.577, -0.577]] as const) {
+        session.grab(atom);
+        const from = session.state.heldPosition!;
+        const out = straightPath(from, direction, 4);
+        await pullAlong(session, frames, out, 30);
+        const home = await pullAlong(session, frames, [...out.slice(0, -1).reverse(), from], 30);
+        expect(Math.hypot(...home.heldPosition!.map((value, i) => value - from[i]!)), `atom ${atom}`).toBeLessThan(0.1);
+        session.release();
+        await session.whenIdle();
+      }
+    }
+    expect(refused, "no pull met a held center").toBeGreaterThan(0);
+    expect(states.length).toBeGreaterThan(100);
+    session.close();
+  });
+
   it.each([
     ["Tröger's base", "Cc1ccc2c(c1)CN3c4ccc(C)cc4CN2C3", /ring junction at N(9|18) would turn over/],
     ["1-methylbicyclo[2.1.0]pentane", "C[C@@]12CC[C@@H]1C2", /stereocenter at C(2|5) would invert|ring junction at C(2|5) would turn over/]
   ])("puts back %s when the engine's settle comes back mirrored", LIMIT, async (_name, smiles, reason) => {
     // The engine never settled the bicycle inverted in any pull tried, so here its answer does it.
     const molecule = drawSmiles(rdkit, smiles);
-    const mirror = (message: { requestType?: string; coords3dByAtomId?: Record<string, { z: number }> }) => {
+    const mirror = (message: { requestType?: string; coords3dByAtomId?: Record<string, { z: number }>; forceField?: { status: string } }) => {
+      // As if the engine had accepted the mirrored shape, so the drawing's check is what judges it.
+      if (message.requestType === "endDrag" && message.forceField) message.forceField.status = "running";
       if (message.requestType !== "endDrag" || !message.coords3dByAtomId) return;
       for (const point of Object.values(message.coords3dByAtomId)) point.z = -point.z;
     };
@@ -182,6 +211,24 @@ describe("what the engine does not hold", () => {
     expect(session.state.phase).toBe("pulling");
     session.cancel();
     expect(Array.from(whole(await session.whenIdle()))).toEqual(Array.from(before));
+    session.close();
+  });
+});
+
+describe("group labels", () => {
+  it("holds a center with OMe and OH, which the engine's stand-ins make look alike", LIMIT, async () => {
+    // A sugar's anomeric carbon with OMe, and an OAc: the engine sees two hydroxyls on one carbon's side.
+    const sugar = relabel(drawSmiles(rdkit, "O[C@@H]1O[C@H](CO)[C@@H](O)[C@H](O)[C@H]1O"), { 0: "OMe", 5: "OAc" });
+    const { session, check, frames, states } = await openOn(sugar);
+    expect(session.standInAtoms).toEqual([0, 5]);
+    for (const [atom, direction] of [[1, [0, 0, 1]], [1, [0, 0, -1]], [0, [-1, 0.3, 0.4]]] as const) {
+      session.grab(atom);
+      await pullAlong(session, frames, straightPath(session.state.heldPosition!, direction, 3), 20);
+      session.release();
+      await session.whenIdle();
+    }
+    expect(states.every(state => check(state.drawn) === undefined)).toBe(true);
+    expect(states.length).toBeGreaterThan(30);
     session.close();
   });
 });

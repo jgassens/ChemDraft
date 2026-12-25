@@ -1,19 +1,19 @@
 /**
- * What an atom pull sends the 3D engine: Spin 3D's molfile (`serializeEngine3dMolfile`, group labels
- * spelled the way its conformer reads them) with every hydrogen as an atom of its own, and the shape
- * to keep. Pure: no engine, worker or RDKit here.
+ * What an atom pull sends the 3D engine: Spin 3D's molfile (`serializeEngine3dMolfile`) with a stand-in
+ * atom for each label it could only send as a placeholder, every hydrogen as an atom of its own, and
+ * the shape to keep. Pure: no engine, worker or RDKit here.
  */
 import { atomStatedHydrogenCount, chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
-import { expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
+import { expandNativeMoleculeLabelGroups, nativeAtomChargeSupportsValence } from "@chemdraft/document-workflow-core";
 import {
   atomDerivedHydrogenCount, atomDrawnHydrogenCount, hydrogenCountElement, nativeBondOrderResolution,
-  nativeSingleHeavyElementLabelValence
+  nativeSingleHeavyElementLabelValence, type NativeElementSymbol
 } from "@chemdraft/layout-engine";
 import {
   createEngine3DBondSignature, createEngine3DGraphSignature, type Engine3DCoordinate, type Engine3DSessionInput
 } from "@chemdraft/engine3d-api";
 import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
-import { ENGINE3D_MOLFILE_MAX_COUNT } from "../engine3dSidecar";
+import { ENGINE3D_MOLFILE_MAX_COUNT, serializeEngine3dMolfile } from "../engine3dSidecar";
 
 /** Why pulling is not offered for a molecule; the caller keeps turning it. */
 export type AtomPullUnavailableCode =
@@ -41,15 +41,59 @@ export function molfileAtomSymbols(molfile: string): string[] {
   return Array.from({ length: Number.isInteger(count) ? count : 0 }, (_, i) => (lines[4 + i] ?? "").slice(31, 34).trim());
 }
 
+/**
+ * `molecule` and `molfile` (the engine's, written for it) with each atom the engine would get as the
+ * placeholder "*" replaced by a stand-in: the atom the group is attached through (O for OMe, C for Ph,
+ * N for NHBoc), or carbon for a label with no known expansion (R1, X, "*"). RDKit then puts hydrogens
+ * where the rest of the group was. It only has to give its neighbors a sensible bond and room; the
+ * drawing's stereochemistry is judged on the drawing, not on this. Refuses, as unavailable, drawn bonds
+ * the stand-in can't hold.
+ */
+export function atomPullStandIns(molecule: MoleculeObject, molfile: string): { molecule: MoleculeObject; molfile: string; atoms: number[] } {
+  const atoms = molfileAtomSymbols(molfile).flatMap((symbol, index) => symbol === "*" ? [index] : []);
+  if (atoms.length === 0) return { molecule, molfile, atoms };
+  const { molecule: expanded, expansions } = expandNativeMoleculeLabelGroups(molecule);
+  const written = new Set(expansions.map(expansion => expansion.atomId));
+  const replaced = molecule.atoms.map((atom, index) => {
+    if (!atoms.includes(index)) return atom;
+    const attached = written.has(atom.id) ? expanded.atoms[index] : undefined;
+    const {
+      labelLiteral: _literal, labelAsGroup: _group, schemeAbbreviation: _scheme, hydrogenCount: _count, isotope: _isotope, ...rest
+    } = atom;
+    return { ...rest, element: attached?.element ?? "C", formalCharge: attached?.formalCharge ?? atom.formalCharge };
+  });
+  const standing = { ...molecule, atoms: replaced };
+  const sent = serializeEngine3dMolfile(standing, []);
+  const orders = molfileBondOrderSums(sent);
+  for (const index of atoms) {
+    const atom = replaced[index]!;
+    const used = (orders[index] ?? 0) + (atom.markRadicals ?? 0);
+    if (!nativeAtomChargeSupportsValence(atom.element as NativeElementSymbol, used, atom.formalCharge)) {
+      throw new AtomPullUnavailable("placeholder",
+        `the label "${molecule.atoms[index]!.element.trim()}" has more bonds than pulling can stand an atom in for`);
+    }
+  }
+  return { molecule: standing, molfile: sent, atoms };
+}
+
+/** Per atom, the orders of its bond lines in a V2000 molfile added up. */
+function molfileBondOrderSums(molfile: string): number[] {
+  const lines = molfile.split(/\r?\n/);
+  const atomCount = Number(lines[3]?.slice(0, 3));
+  const sums = new Array<number>(atomCount).fill(0);
+  for (const line of lines.slice(4 + atomCount, 4 + atomCount + Number(lines[3]?.slice(3, 6)))) {
+    const order = Number(line.slice(6, 9));
+    for (const atom of [Number(line.slice(0, 3)) - 1, Number(line.slice(3, 6)) - 1]) sums[atom]! += order === 4 ? 1.5 : order;
+  }
+  return sums;
+}
+
 /** Refuses, as unavailable, a molecule whose engine molfile has an atom UFF cannot pull. */
 export function assertPullableAtoms(molecule: MoleculeObject, molfile: string): void {
   const symbols = molfileAtomSymbols(molfile);
   for (const [index, symbol] of symbols.entries()) {
     const label = molecule.atoms[index]?.element.trim() ?? symbol;
     if (PULLABLE_ELEMENTS.has(symbol)) continue;
-    if (symbol === "*") {
-      throw new AtomPullUnavailable("placeholder", `the label "${label}" is a placeholder in 3D, which UFF can't pull`);
-    }
     if (NOBLE_GASES.has(symbol) || !/^[A-Z][a-z]?$/.test(symbol)) {
       throw new AtomPullUnavailable("unsupported-element", `UFF can't pull ${symbol === label ? symbol : `"${label}"`}`);
     }
@@ -82,17 +126,27 @@ export function drawnHydrogenCounts(molecule: MoleculeObject): (number | undefin
   });
 }
 
-/** Refuses, as unavailable, hydrogens that are not the drawing's: one atom with more or fewer. */
-export function assertDrawnHydrogenCounts(molecule: MoleculeObject, placement: HydrogenPlacement): void {
-  const drawn = drawnHydrogenCounts(molecule);
-  for (const [index, expected] of drawn.entries()) {
-    const added = placement.addedPerAtom[index] ?? 0;
-    if (expected === added) continue;
-    const atom = molecule.atoms[index];
-    const name = `${atom?.element.trim() ?? "atom "}${index + 1}`;
+/**
+ * Refuses, as unavailable, hydrogens that are not the drawing's: a list that doesn't hold together, or
+ * one atom with more or fewer. A stand-in's hydrogens stand for the rest of its group, so they are free.
+ */
+export function assertDrawnHydrogenCounts(molecule: MoleculeObject, placement: HydrogenPlacement, standIns: readonly number[]): void {
+  const added = new Array<number>(molecule.atoms.length).fill(0);
+  if (placement.coords.length !== placement.parents.length * 3 || !placement.coords.every(Number.isFinite)) {
+    throw new AtomPullUnavailable("hydrogens", "hydrogens could not be placed: not every one has a place");
+  }
+  for (const parent of placement.parents) {
+    if (!Number.isInteger(parent) || parent < 0 || parent >= added.length) {
+      throw new AtomPullUnavailable("hydrogens", "hydrogens could not be placed: one is on no drawn atom");
+    }
+    added[parent]! += 1;
+  }
+  for (const [index, expected] of drawnHydrogenCounts(molecule).entries()) {
+    if (standIns.includes(index) || expected === added[index]) continue;
+    const name = `${molecule.atoms[index]!.element.trim()}${index + 1}`;
     throw new AtomPullUnavailable("hydrogens", expected === undefined
       ? `the drawing gives ${name} no hydrogen count`
-      : `${name} would have ${added} hydrogen${added === 1 ? "" : "s"} in 3D where the drawing has ${expected}`);
+      : `${name} would have ${added[index]} hydrogen${added[index] === 1 ? "" : "s"} in 3D where the drawing has ${expected}`);
   }
 }
 

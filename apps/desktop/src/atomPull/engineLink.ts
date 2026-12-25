@@ -1,6 +1,7 @@
 /**
  * One 3D engine session for an atom pull: a request goes out, and its answer comes back whole (the
  * engine prints all of a request's lines as one batch). One request at a time; the caller serializes.
+ * Every wait is bounded, and any failure ends the session: the caller opens a new one.
  */
 import {
   Engine3DProtocolVersion,
@@ -14,8 +15,42 @@ import {
 } from "@chemdraft/engine3d-api";
 import type { Engine3dSessionHandle, Engine3dSidecarSessionOutput, Engine3dTransport } from "../engine3dSidecar";
 
-/** The session can take no more requests: it stopped, crashed or did not answer in time. */
-export class EngineGone extends Error {}
+export class DeadlinePassed extends Error {}
+
+/**
+ * `work`, which is something outside this module (a worker, a shell command), ended by `signal` (the
+ * view closed, the session closed) or by the deadline, whichever is first. A value that arrives after
+ * that goes to `discard`, which closes what it opened.
+ */
+export function bounded<T>(work: Promise<T>, signal: AbortSignal, deadlineMs: number, discard?: (late: T) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let over = false;
+    const finish = () => {
+      over = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+    };
+    const stop = () => {
+      if (over) return;
+      finish();
+      reject(signal.aborted ? new Error("closed") : new DeadlinePassed("no answer in time"));
+    };
+    const timer = setTimeout(stop, Math.max(0, deadlineMs));
+    signal.addEventListener("abort", stop);
+    work.then(
+      value => {
+        if (over) return discard?.(value);
+        finish();
+        resolve(value);
+      },
+      error => {
+        if (over) return;
+        finish();
+        reject(error);
+      });
+    if (signal.aborted) stop();
+  });
+}
 
 export interface EngineAnswer {
   ok: boolean;
@@ -32,10 +67,10 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 export class EngineLink {
   private serial = 0;
   private stopped = false;
+  private sessionId = "";
   private constructor(
     private readonly transport: Engine3dTransport,
-    private readonly handle: Engine3dSessionHandle,
-    public sessionId: string
+    private readonly handle: Engine3dSessionHandle
   ) {}
 
   /**
@@ -48,18 +83,11 @@ export class EngineLink {
     const requestId = "atom-pull-1";
     const request: Engine3DCreateSessionRequest = { protocolVersion: Engine3DProtocolVersion, type: "createSession", requestId, input };
     const deadline = Date.now() + deadlineMs;
-    const { handle, output } = await transport.start([line(request)], { signal });
-    const link = new EngineLink(transport, handle, "");
+    const { handle, output } = await bounded(transport.start([line(request)], { signal }), signal, deadlineMs,
+      late => new EngineLink(transport, late.handle).stop());
+    const link = new EngineLink(transport, handle);
     link.serial = 1;
-    try {
-      const answer = await link.collect(requestId, output, deadline);
-      const sessionId = (answer.result as { sessionId?: unknown } | undefined)?.sessionId;
-      if (typeof sessionId === "string") link.sessionId = sessionId;
-      return { link, answer };
-    } catch (error) {
-      await link.stop();
-      throw error;
-    }
+    return { link, answer: await link.collect(requestId, output, signal, deadline) };
   }
 
   get alive(): boolean {
@@ -67,65 +95,63 @@ export class EngineLink {
   }
 
   /** Sends the request `build` makes for the next id and this session, and waits for its whole answer. */
-  async request(build: (requestId: string, sessionId: string) => Engine3DRequest, deadlineMs: number): Promise<EngineAnswer> {
-    if (this.stopped) throw new EngineGone("the 3D engine session has ended");
+  async request(build: (requestId: string, sessionId: string) => Engine3DRequest, signal: AbortSignal, deadlineMs: number): Promise<EngineAnswer> {
+    if (this.stopped) throw new Error("the 3D engine session has ended");
     this.serial += 1;
     const requestId = `atom-pull-${this.serial}`;
     const deadline = Date.now() + deadlineMs;
     let output: Engine3dSidecarSessionOutput;
     try {
-      output = await this.transport.send(this.handle, [line(build(requestId, this.sessionId))]);
+      output = await bounded(this.transport.send(this.handle, [line(build(requestId, this.sessionId))]), signal, deadlineMs);
     } catch (error) {
-      await this.stop();
-      throw new EngineGone(`the 3D engine refused a request: ${String(error)}`);
+      this.stop();
+      throw error;
     }
-    const answer = await this.collect(requestId, output, deadline);
+    return this.collect(requestId, output, signal, deadline);
+  }
+
+  /** Ends the session. Nothing waits for it: a stop may never answer either. */
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    void (async () => this.transport.stop(this.handle))().catch(() => undefined);
+  }
+
+  private async collect(
+    requestId: string, first: Engine3dSidecarSessionOutput, signal: AbortSignal, deadline: number
+  ): Promise<EngineAnswer> {
+    let output = first;
+    let answer: EngineAnswer | undefined;
+    try {
+      for (;;) {
+        for (const text of output.stdoutLines) {
+          const parsed = parseEngine3DMessageLine(text);
+          if (!parsed.ok) continue;
+          const message = parsed.message;
+          // An event of a request carries its id, or its id with a suffix ("<id>.event").
+          if (message.requestId !== requestId && !message.requestId.startsWith(`${requestId}.`)) continue;
+          if (message.type === "response") {
+            answer = { ...answer, ok: message.ok, ...(message.error === undefined ? {} : { error: message.error }),
+              ...(message.result === undefined ? {} : { result: message.result }) };
+          } else if (message.type === "event" && answer) {
+            if (message.coords3dByAtomId) answer.coords = message.coords3dByAtomId;
+            if (message.forceField) answer.forceField = message.forceField;
+          }
+        }
+        // The answer's lines all come in the output that has its response.
+        if (answer) break;
+        if (output.exited) throw new Error(output.stderr.trim() || "the 3D engine stopped");
+        if (Date.now() >= deadline) throw new DeadlinePassed("no answer in time");
+        await sleep(POLL_MS);
+        output = await bounded(this.transport.poll(this.handle), signal, deadline - Date.now());
+      }
+    } catch (error) {
+      this.stop();
+      throw error;
+    }
     const sessionId = (answer.result as { sessionId?: unknown } | undefined)?.sessionId;
     if (answer.ok && typeof sessionId === "string") this.sessionId = sessionId;
     return answer;
-  }
-
-  async stop(): Promise<void> {
-    if (this.stopped) return;
-    this.stopped = true;
-    try {
-      await this.transport.stop(this.handle);
-    } catch {
-      // Already gone.
-    }
-  }
-
-  private async collect(requestId: string, first: Engine3dSidecarSessionOutput, deadline: number): Promise<EngineAnswer> {
-    let output = first;
-    let answer: EngineAnswer | undefined;
-    for (;;) {
-      for (const text of output.stdoutLines) {
-        const parsed = parseEngine3DMessageLine(text);
-        if (!parsed.ok) continue;
-        const message = parsed.message;
-        // An event of a request carries its id, or its id with a suffix ("<id>.event").
-        if (message.requestId !== requestId && !message.requestId.startsWith(`${requestId}.`)) continue;
-        if (message.type === "response") {
-          answer = { ...answer, ok: message.ok, ...(message.error === undefined ? {} : { error: message.error }),
-            ...(message.result === undefined ? {} : { result: message.result }) };
-        } else if (message.type === "event" && answer) {
-          if (message.coords3dByAtomId) answer.coords = message.coords3dByAtomId;
-          if (message.forceField) answer.forceField = message.forceField;
-        }
-      }
-      // The answer's lines all come in the output that has its response.
-      if (answer) return answer;
-      if (output.exited) {
-        this.stopped = true;
-        throw new EngineGone(output.stderr.trim() || "the 3D engine stopped");
-      }
-      if (Date.now() > deadline) {
-        await this.stop();
-        throw new EngineGone("the 3D engine did not answer in time");
-      }
-      await sleep(POLL_MS);
-      output = await this.transport.poll(this.handle);
-    }
   }
 }
 

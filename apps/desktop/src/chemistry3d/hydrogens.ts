@@ -13,8 +13,6 @@ export interface HydrogenPlacement {
   coords: Float64Array;
   /** The given atom each added hydrogen is bonded to, by its index in the molfile. */
   parents: number[];
-  /** How many hydrogens were added to each given atom. */
-  addedPerAtom: number[];
 }
 
 type RdkitConformerJson = { conformers?: { dim?: number; coords?: number[][] }[] };
@@ -69,21 +67,19 @@ export function placeHydrogensOnShape(rdkit: RdkitMinimalModule, molfile: string
     }
     const hydrogenZ = (index: number) => molecule.atoms[index].z ?? json.defaults?.atom?.z ?? 6;
     const result = new Float64Array(added * 3);
-    const addedPerAtom = new Array<number>(atomCount).fill(0);
     for (let h = 0; h < added; h++) {
       const parent = parents[h];
       const point = placed[atomCount + h];
       if (parent < 0 || hydrogenZ(atomCount + h) !== 1 || point?.length !== 3) {
         throw new Error("RDKit added an atom that is not a hydrogen on a given atom");
       }
-      addedPerAtom[parent] += 1;
       for (let axis = 0; axis < 3; axis++) {
         const value = point[axis] + coords[3 * parent + axis] - rounded[3 * parent + axis];
         if (!Number.isFinite(value)) throw new Error("RDKit placed a hydrogen at a coordinate that is not finite");
         result[3 * h + axis] = value;
       }
     }
-    return { coords: result, parents, addedPerAtom };
+    return { coords: result, parents };
   } finally {
     mol.delete();
   }
