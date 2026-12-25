@@ -2743,7 +2743,7 @@ export function MainWindow({
   const [hoveredNativeDeleteTarget, setHoveredNativeDeleteTarget] = useState<NativeMoleculeDeleteTarget | undefined>();
   // What a press of the drawing tool in hand would act on where a label's letters change that. It is what the
   // canvas highlights then, and what the element, Backspace and other atom keys act on (`hoveredNativeKeyTarget`),
-  // before `hoveredNativeDeleteTarget`, which is what the pointer hit and knows no letters of a drawn label.
+  // before `hoveredNativeDeleteTarget`, the pointer target the active tool's own label policy resolves.
   const [hoveredLabelPress, setHoveredLabelPress] = useState<NativeMoleculeDeleteTarget | undefined>();
   // The same, for the keys, which read it without waiting for a render (`assignHoveredNativeDeleteTarget` sets both).
   const hoveredLabelPressRef = useRef<NativeMoleculeDeleteTarget | undefined>(undefined);
@@ -19379,7 +19379,8 @@ export function MainWindow({
           sourceDocument,
           point,
           eventTarget,
-          hitToleranceForScale(viewportRef.current.scale)
+          hitToleranceForScale(viewportRef.current.scale),
+          activeToolState.activeCommandId === "tool.select" ? "all-runs" : "special"
         );
     const target = overNonMolecule ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
@@ -21569,7 +21570,8 @@ export function MainWindow({
         document,
         point,
         event.target,
-        hitToleranceForScale(viewportRef.current.scale)
+        hitToleranceForScale(viewportRef.current.scale),
+        "all-runs"
       );
       if (target && !event.altKey) {
         handleObjectPointerDownRef.current(target.objectId, event);
@@ -22985,7 +22987,8 @@ export function MainWindow({
         document,
         point,
         event.target,
-        hitToleranceForScale(viewportRef.current.scale)
+        hitToleranceForScale(viewportRef.current.scale),
+        activeToolState.activeCommandId === "tool.select" ? "all-runs" : "special"
       );
       const markDistance = pressedObject?.type === "electron-mark"
         ? Math.hypot(point.x - (pressedObject.x + pressedObject.width / 2),
@@ -23017,7 +23020,8 @@ export function MainWindow({
           object,
           point,
           event.target,
-          hitToleranceForScale(viewportRef.current.scale)
+          hitToleranceForScale(viewportRef.current.scale),
+          activeToolState.activeCommandId === "tool.select" ? "all-runs" : "special"
         )
       : undefined);
     const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit

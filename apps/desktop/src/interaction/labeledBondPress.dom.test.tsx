@@ -48,6 +48,8 @@ describe("Select presses on the visible bond beside a label", () => {
     scale = 1;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     vi.stubGlobal("CSS", { escape: (value: string) => value });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now += 1000);
     descriptors = captureMethods.map((name) => Object.getOwnPropertyDescriptor(Element.prototype, name));
     const methods = {
       setPointerCapture(this: Element) { captured = this; },
@@ -131,12 +133,13 @@ describe("Select presses on the visible bond beside a label", () => {
     return targets.find(catches) ?? page();
   }
 
-  async function pointer(type: "pointerdown" | "pointermove" | "pointerup", point: Point, target = captured ?? elementAt(point)) {
+  async function pointer(type: "pointerdown" | "pointermove" | "pointerup", point: Point, target = captured ?? elementAt(point), detail = 1) {
     await act(async () => {
       const event = new MouseEvent(type, {
         bubbles: true,
         cancelable: true,
         button: 0,
+        detail,
         buttons: type === "pointermove" && !captured ? 0 : 1,
         clientX: point.x * scale,
         clientY: point.y * scale
@@ -147,9 +150,9 @@ describe("Select presses on the visible bond beside a label", () => {
     return target;
   }
 
-  async function click(point: Point) {
-    const target = await pointer("pointerdown", point);
-    await pointer("pointerup", point);
+  async function click(point: Point, detail = 1) {
+    const target = await pointer("pointerdown", point, undefined, detail);
+    await pointer("pointerup", point, undefined, detail);
     return target;
   }
 
@@ -159,9 +162,9 @@ describe("Select presses on the visible bond beside a label", () => {
     const from = object.atoms.find((atom) => atom.id === bond.fromAtomId)!;
     const to = object.atoms.find((atom) => atom.id === bond.toAtomId)!;
     for (let index = 0; index <= 1000; index += 1) {
-      const fraction = index / 1000;
+      const fraction = 0.5 + (index % 2 === 0 ? 1 : -1) * Math.ceil(index / 2) / 1000;
       const point = { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction };
-      const target = nativeMoleculeCanvasHoverTarget(current(), point, elementAt(point), hitToleranceForScale(scale));
+      const target = nativeMoleculeCanvasHoverTarget(current(), point, elementAt(point), hitToleranceForScale(scale), "all-runs");
       if (target?.kind === "bond" && target.bondId === bond.id && elementAt(point) === page()) return point;
     }
     throw new Error("Expected a visible-bond point routed to the page");
@@ -203,5 +206,45 @@ describe("Select presses on the visible bond beside a label", () => {
     expect(snapshot().selectedNativeMoleculePart).toBeUndefined();
     expect(current().selection.objectIds).toEqual([]);
     expect(container.querySelector("[data-status-message]")?.textContent).toBe("No selection");
+  });
+
+  it("starts a selection box just outside the bond and clears a selected bond with a click there", async () => {
+    await mount("N", 100);
+    const object = molecule();
+    const bond = object.bonds[0]!;
+    const from = object.atoms.find((atom) => atom.id === bond.fromAtomId)!;
+    const to = object.atoms.find((atom) => atom.id === bond.toAtomId)!;
+    const length = distance(from, to);
+    const middle = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    const outside = { x: middle.x - (to.y - from.y) / length * 12, y: middle.y + (to.x - from.x) / length * 12 };
+    expect(nativeMoleculeCanvasHoverTarget(current(), outside, elementAt(outside), hitToleranceForScale(scale), "all-runs")).toBeUndefined();
+
+    await pointer("pointerdown", outside);
+    await pointer("pointermove", { x: outside.x + 20, y: outside.y + 20 });
+    expect(container.querySelector(".selection-marquee")).not.toBeNull();
+    await pointer("pointerup", { x: outside.x + 20, y: outside.y + 20 });
+
+    await click(pageRoutedBondPoint());
+    expect(snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "bond", bondId: bond.id });
+    await click(outside);
+    expect(snapshot().selectedNativeMoleculePart).toBeUndefined();
+    expect(current().selection.objectIds).toEqual([]);
+  });
+
+  it("selects the whole molecule when the two presses land on opposite halves of its bond", async () => {
+    await mount("N", 100);
+    const object = molecule();
+    const bond = object.bonds[0]!;
+    const from = object.atoms.find((atom) => atom.id === bond.fromAtomId)!;
+    const to = object.atoms.find((atom) => atom.id === bond.toAtomId)!;
+    const at = (fraction: number) => ({
+      x: from.x + (to.x - from.x) * fraction,
+      y: from.y + (to.y - from.y) * fraction
+    });
+    await click(at(0.45));
+    await click(at(0.55), 2);
+    expect(current().selection.objectIds).toEqual([object.id]);
+    expect(snapshot().selectedNativeMoleculePart).toBeUndefined();
+    expect(container.querySelector("[data-status-message]")?.textContent).toBe("Selected molecule");
   });
 });

@@ -1884,7 +1884,7 @@ describe("a press on a label's letters", () => {
     }
   });
 
-  // The letters belong to the atom for the drawing tools only. Everything here is as it was before they did.
+  // Select and the drawing tools own every drawn label run. The other tools keep their former targets.
   describe("with the other tools and the hover keys", () => {
     /** The NH2 at the right end of its chain: a point on its H, clear of everything, and one on the N over the bond's end. */
     const setUp = () => {
@@ -1897,22 +1897,22 @@ describe("a press on a label's letters", () => {
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
     });
 
-    it("Select: no hover and no pick on the H; the bond where its catcher lies under a letter", async () => {
-      const { document, molecule, onH, overBond } = setUp();
-      await mount("tool.select", document);
+    it("Select: the H and a letter over a bond's catcher belong to their atom", async () => {
+      const { document, molecule, atom, onH, overBond } = setUp();
+      await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
       await hover(onH);
-      expect(highlight()).toEqual({ atomId: undefined, bond: false });
+      expect(highlight()).toEqual({ atomId: atom.id, bond: false });
       await click(onH);
-      expect(current().selection.objectIds).toEqual([]);
+      expect(window.__CHEMDRAFT_AGENT__!.snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: atom.id });
       await hover(overBond);
-      expect(highlight()).toEqual({ atomId: undefined, bond: true });
+      expect(highlight()).toEqual({ atomId: atom.id, bond: false });
       expect(molecules(current())).toEqual([molecule]);
       const covered = bondUnderLetters();
       await mount("tool.select", selectDocumentObjects(covered.document, covered.document.pages[0].id, []));
       await hover(covered.point);
-      expect(highlight()).toEqual({ atomId: undefined, bond: true });
+      expect(highlight()).toEqual({ atomId: covered.atom.id, bond: false });
       await click(covered.point);
-      expect(container.querySelector(`[data-selected-native-bond-id="${covered.bond.id}"]`)).not.toBeNull();
+      expect(window.__CHEMDRAFT_AGENT__!.snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "atom", atomId: covered.atom.id });
       expect(molecules(current())).toEqual([covered.molecule]);
     });
 
@@ -2231,7 +2231,7 @@ describe("a press on a label's letters", () => {
       expect(molecules(current())[0]!.atoms.find((candidate) => candidate.id === far.id), "m").toEqual(before.atoms.find((candidate) => candidate.id === far.id));
     });
 
-    describe("nothing lit: the selected atom, as before", () => {
+    describe("hover keys with nothing lit or with Select in hand", () => {
       it("the pointer on an empty spot", async () => {
         const document = turned("Oc1ccccc1", 180);
         const { atom, far } = await aim(document, "tool.bond", { where: { x: 650, y: 80 } });
@@ -2243,12 +2243,12 @@ describe("a press on a label's letters", () => {
         expect(atomNow(atom.id)).toBe("O");
       });
 
-      it("the select tool on the H of phenol at 180 degrees, which lights nothing", async () => {
+      it("the select tool on the H of phenol at 180 degrees lights its O for hover keys", async () => {
         const document = turned("Oc1ccccc1", 180);
         const { atom, far } = await aim(document, "tool.select");
-        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        expect(highlight()).toEqual({ atomId: atom.id, bond: false });
         await key("s");
-        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["O", "S"]);
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["S", "C"]);
       });
     });
 

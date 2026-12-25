@@ -11747,10 +11747,14 @@ export interface NativeMoleculeHitTolerance {
   bondHitRadius?: number;
 }
 
+/** Select uses every drawn run; other tools keep the charge-sign and moved-hydrogen targets unless they add their own label pass. */
+export type NativeMoleculeLabelHitPolicy = "special" | "all-runs";
+
 export function findNativeMoleculeDeleteHit(
   molecule: MoleculeObject,
   point: PagePoint,
-  tolerance?: NativeMoleculeHitTolerance
+  tolerance?: NativeMoleculeHitTolerance,
+  labelPolicy: NativeMoleculeLabelHitPolicy = "special"
 ): NativeMoleculeDeleteHit | undefined {
   if (!isEditableNativeMoleculeGraph(molecule)) {
     return undefined;
@@ -11769,19 +11773,28 @@ export function findNativeMoleculeDeleteHit(
     };
   }
 
-  const labelChargeHit = nativeAtomLabelChargeHit(molecule, point);
-  const labelHydrogensHit = nativeAtomLabelHydrogensHit(molecule, point);
   const bondHit = findNearestBondHit({
     atoms: molecule.atoms,
     bonds: molecule.bonds,
     point,
     hitRadius: tolerance?.bondHitRadius ?? bondHitRadius
   });
-  // A sign gives a bond its blank, a drawn H gives nothing: of the two parts of a label that stand, the nearer atom's.
-  const signHit = labelChargeHit && !(bondHit?.bondId && nativeBondHasSignBlank(molecule, bondHit.bondId, point, molecule, labelChargeHit.atomId, point))
-    ? labelChargeHit : undefined;
-  const labelHit = signHit && labelHydrogensHit && labelHydrogensHit.distanceToPointer < signHit.distanceToPointer ? labelHydrogensHit : signHit ?? labelHydrogensHit;
-  if (labelHit) return labelHit;
+  if (labelPolicy === "all-runs") {
+    const painted = nativeMoleculeAsPainted(molecule);
+    const labelHit = atomLabelAtPoint(nativeAtomLabelPressBoxes(painted), point);
+    if (labelHit && (!bondHit?.bondId || labelHit.drawn &&
+      !nativeBondHasSignBlank(molecule, bondHit.bondId, point, painted, labelHit.atomId, point))) {
+      return { kind: "atom", atomId: labelHit.atomId, distanceToPointer: labelHit.distance };
+    }
+  } else {
+    const labelChargeHit = nativeAtomLabelChargeHit(molecule, point);
+    const labelHydrogensHit = nativeAtomLabelHydrogensHit(molecule, point);
+    // A sign gives a bond its blank, a drawn H gives nothing: of the two parts of a label that stand, the nearer atom's.
+    const signHit = labelChargeHit && !(bondHit?.bondId && nativeBondHasSignBlank(molecule, bondHit.bondId, point, molecule, labelChargeHit.atomId, point))
+      ? labelChargeHit : undefined;
+    const labelHit = signHit && labelHydrogensHit && labelHydrogensHit.distanceToPointer < signHit.distanceToPointer ? labelHydrogensHit : signHit ?? labelHydrogensHit;
+    if (labelHit) return labelHit;
+  }
 
   if (!bondHit?.bondId) {
     return undefined;
@@ -11797,31 +11810,17 @@ export function findNativeMoleculeDeleteHit(
   };
 }
 
-/**
- * The sign of any charged atom label (H3N+, NH3+, O-, a ring N+ and the like), when drawn outside its atom's
- * hit circle, has no atom circle under it. It is still that atom's label, so a point on it picks the atom,
- * before any bond but one that has the blank of its box (`nativeBondHasSignBlank`): the same box the canvas draws as the
- * atom's hit target (layout-engine's `nativeAtomLabelChargeHitBoxes`). The distance is
- * the pointer's to the atom itself, so a nearer part of another molecule still wins the cross-molecule sort.
- * The boxes are measured in the label font the canvas paints (`nativeMoleculeAsPainted`).
- */
+/** The legacy special-case target: a charge sign drawn outside its atom's circle, measured in the painted label font. */
 function nativeAtomLabelChargeHit(molecule: MoleculeObject, point: PagePoint) {
-  // Cached per molecule and empty for nearly every one: a miss costs no walk over the atoms.
   return nativeAtomLabelBoxHit(molecule, nativeAtomLabelChargeHitBoxes(nativeMoleculeAsPainted(molecule)), point);
 }
 
-/**
- * The hydrogens a label draws beside, below or above their element (`AtomLabelAnchor.hydrogens`: a ring or chain NH) lie
- * outside the atom's hit circle, so they too have no atom circle under them, and are that atom's label as a sign is: a
- * point on them picks the atom, joined to the circle so that no strip between lies dead (layout-engine's
- * `nativeAtomLabelHydrogensHitBoxes`, the box the canvas draws as the atom's hit target). Unlike a sign's, the box gives
- * no blank to a bond: a point on a drawn H is its atom's. The distance and the font are as for the sign's.
- */
+/** The legacy special-case target for hydrogens moved beside, below or above their element. */
 function nativeAtomLabelHydrogensHit(molecule: MoleculeObject, point: PagePoint) {
   return nativeAtomLabelBoxHit(molecule, nativeAtomLabelHydrogensHitBoxes(nativeMoleculeAsPainted(molecule)), point);
 }
 
-/** The atom of the nearest of the `boxes` (the hit boxes of a label's parts) that hold `point`, at the pointer's distance to the atom itself. */
+/** The atom of the nearest label box holding `point`, at the pointer's distance to the atom itself. */
 function nativeAtomLabelBoxHit(
   molecule: MoleculeObject,
   boxes: readonly { atomId: string; x: number; y: number; width: number; height: number }[],
@@ -11937,8 +11936,8 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
  * except at the middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
  * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
  * Only the drawing tools read this, and the keys for an atom (an element, a label, Backspace) while one of them lights up the
- * atom it names: selection, the eraser, marks and text do not (a moved H and a sign have hit boxes of
- * their own in the shared lookup, `findNativeMoleculeDeleteHit`).
+ * atom it names. Select resolves every run through the shared lookup's `all-runs` policy; the eraser, marks and text keep
+ * the special-case policy.
  */
 export function nativeLabelPressTarget(
   page: NativePageObjects,

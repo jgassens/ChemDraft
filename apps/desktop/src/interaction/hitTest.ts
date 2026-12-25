@@ -20,7 +20,8 @@ import {
   nativeBondLengthPx,
   type NativeMoleculeDeleteHit,
   type NativeMoleculeDeleteTarget,
-  type NativeMoleculeHitTolerance
+  type NativeMoleculeHitTolerance,
+  type NativeMoleculeLabelHitPolicy
 } from "../documentWorkflow";
 
 export interface Point {
@@ -167,13 +168,14 @@ export function nativeMoleculeHitFromPointerTarget(
   molecule: MoleculeObject,
   point: Point,
   eventTarget?: EventTarget | null,
-  tolerance?: NativeMoleculeHitTolerance
+  tolerance?: NativeMoleculeHitTolerance,
+  labelPolicy: NativeMoleculeLabelHitPolicy = "special"
 ): NativeMoleculeDeleteHit | undefined {
   // The geometric model hit (nearest atom, else nearest bond, each gated by its hit
   // radius) is the source of truth and always reports real distances, so the
   // cross-object sort in nativeMoleculeCanvasHoverTarget stays correct.
   const localPoint = inverseTransformPointForObject(molecule, point);
-  const modelHit = findNativeMoleculeDeleteHit(molecule, localPoint, tolerance);
+  const modelHit = findNativeMoleculeDeleteHit(molecule, localPoint, tolerance, labelPolicy);
 
   // The DOM tells us which glyph the pointer is literally over — a strong intent
   // signal, but only used to break a near-tie in favour of that atom. It must never
@@ -205,7 +207,8 @@ export function nativeMoleculeCanvasHoverTarget(
   document: ChemDraftDocument,
   point: Point,
   eventTarget?: EventTarget | null,
-  tolerance?: NativeMoleculeHitTolerance
+  tolerance?: NativeMoleculeHitTolerance,
+  labelPolicy: NativeMoleculeLabelHitPolicy = "special"
 ): NativeMoleculeDeleteTarget | undefined {
   const page = document.pages[0];
   const candidates = page.objects
@@ -214,7 +217,7 @@ export function nativeMoleculeCanvasHoverTarget(
         return undefined;
       }
 
-      const hit = nativeMoleculeHitFromPointerTarget(object, point, eventTarget, tolerance);
+      const hit = nativeMoleculeHitFromPointerTarget(object, point, eventTarget, tolerance, labelPolicy);
       return hit ? { object, hit, layerIndex } : undefined;
     })
     .filter((entry): entry is { object: MoleculeObject; hit: NativeMoleculeDeleteHit; layerIndex: number } =>
@@ -345,7 +348,7 @@ export function hitTestDocument(
   eventTarget?: EventTarget | null,
   tolerance?: NativeMoleculeHitTolerance
 ): InteractionTarget | undefined {
-  return nativeMoleculeCanvasHoverTarget(document, point, eventTarget, tolerance);
+  return nativeMoleculeCanvasHoverTarget(document, point, eventTarget, tolerance, "all-runs");
 }
 
 /** A resolved ring interior pick. Carries atom/bond ids so selection re-encoding stays lossless. */
@@ -389,7 +392,7 @@ export function resolveSelectionHit(
     includeRings: boolean;
   }
 ): SelectionHit | undefined {
-  const partHit = nativeMoleculeCanvasHoverTarget(document, point, options.eventTarget, options.tolerance);
+  const partHit = nativeMoleculeCanvasHoverTarget(document, point, options.eventTarget, options.tolerance, "all-runs");
   if (partHit || !options.includeRings) {
     return partHit;
   }
