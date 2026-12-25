@@ -1,3 +1,4 @@
+import { readerMolfile } from "@chemdraft/chem-core";
 import { stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { requireDocument, type AssistantToolContext } from "../AssistantToolContext";
 import { documentSummary } from "../documentSummary";
@@ -17,7 +18,7 @@ export async function getStructure(context: AssistantToolContext, input: ToolInp
   if (object.type !== "molecule") throw new Error(`${object.id} is not a molecule.`);
   if (input.format === "molfile") {
     const warnings: string[] = [];
-    return { ...input, structure: stereoPerceptionMolfile(object, warnings), warnings };
+    return { ...input, structure: readerMolfile(stereoPerceptionMolfile(object, warnings)), warnings };
   }
   const result = await inspectMolecule(context, object);
   return { ...input, structure: result.canonicalSmiles, warnings: result.warnings };

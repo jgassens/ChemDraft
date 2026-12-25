@@ -1,5 +1,6 @@
 import {
-  chemicalBonds, isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000, storedSourceWithoutHydrogenBonds,
+  chemicalBonds, isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000, readerMolfile,
+  storedSourceWithoutHydrogenBonds,
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
@@ -148,7 +149,8 @@ export function pluginFacingStructure(
         // and would predict for a molecule the user did not draw, with nothing to tell it
         // otherwise. An R-group is honestly "a group this file does not spell" (AGENTS.md §12 UI:
         // no fake chemistry).
-        structure: contents,
+        // The plugin's reader gets the marks ChemDraft's own readers get (`readerMolfile`).
+        structure: readerMolfile(contents),
         connectionPoints: connectionPointsFor(molecule)
       };
     } catch (error) {
@@ -167,7 +169,7 @@ export function pluginFacingStructure(
   }
   // A stored molfile may still hold hydrogen bond records (type 10), which no plugin reads.
   const { structureFormat, structure } = storedSourceWithoutHydrogenBonds(molecule);
-  return { structureFormat, structure, connectionPoints: [] };
+  return { structureFormat, structure: readerMolfile(structure), connectionPoints: [] };
 }
 
 /**

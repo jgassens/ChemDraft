@@ -24,6 +24,7 @@
  * before use (`Resources.register*`); `init()` handles this for Node and browser.
  */
 
+import { readerMolfile } from "@chemdraft/chem-core";
 import * as OCL from "openchemlib";
 import type {
   ConformerGenerator3D,
@@ -336,9 +337,10 @@ function molfileWavyBonds(molfile: string): { from: number; to: number }[] {
 }
 
 /** OCL compacts explicit H and may move another atom into its slot. Keep the parser's map
- * whenever values cross the adapter boundary; explicit unknown configuration overrides wedges. */
+ * whenever values cross the adapter boundary; explicit unknown configuration overrides wedges.
+ * Of two contradicting marks at one center it reads the one `readerMolfile` keeps, as RDKit does. */
 function parseMolfileWithInputOrder(molfile: string): InputOrderedOclMolecule {
-  const parsed = OCL.Molecule.fromMolfileWithAtomMap(molfile);
+  const parsed = OCL.Molecule.fromMolfileWithAtomMap(readerMolfile(molfile));
   const molecule = parsed.molecule as OclMolecule;
   const originalToEngineAtom = [...parsed.map];
   const engineToOriginalAtom = new Array<number>(molecule.getAllAtoms()).fill(-1);

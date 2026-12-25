@@ -161,6 +161,12 @@ Key implementation notes:
   wedge bond.
 - **Wedge narrow-end convention:** `bondStyle:"wedge"` → stereocenter at `fromAtomId`
   (narrow tip). To place a wedge AT center C, bond must have `fromAtomId === C`.
+- **A wedge on one bond and a hash on the drawn H (or the reverse)** can contradict each other, so every
+  reader is given only one of the two: the other bond's mark where that bond is the middle one of three
+  that lie within a half circle (a bridge drawn inside its ring), the H's mark where the two lie opposite
+  each other. `readerMolfile` (`packages/chem-core/src/readerStereoMarks.ts`) holds the rule and its
+  limits. It is applied where a molfile enters RDKit or OpenChemLib or is handed to a plugin or an
+  assistant, never by the writers: a saved or copied file keeps both marks.
 - **`diffChemicalIdentity` role:** graph backstop only (atom/bond/charge/connectivity),
   NOT marker-level — flatten legitimately moves a wedge to a different bond.
 
