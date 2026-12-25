@@ -129,7 +129,7 @@ export function rebasePluginPatch(
 
 /**
  * All native object references in chem-core/schemas.ts, including structured warning references.
- * Atom/bond ids (anchors, bond endpoints, labelBondSide) are molecule-local and never rebased here;
+ * Atom/bond ids (anchors, bond endpoints, labelBondSide, labelEnds) are molecule-local and never rebased here;
  * their owning objectId changes. Provenance originalId, chemistry strings and opaque data stay intact.
  * Inspect fields rather than `type`: updateObject changes may omit the discriminant.
  */
@@ -236,13 +236,18 @@ function centredOnPage(object: DocumentObject, page: ChemDraftDocument["pages"][
  * plugin may not know to send back: a display-only style (one dashed line of a double bond, a dashed
  * single bond) on a bond that still carries it (`keepDisplayOnlyBondStyles`), the arrow of a dative
  * bond still dative (`keepDativeArrows`), and every hydrogen bond whose two atoms are still there and
- * still not otherwise bonded (`keepHydrogenBonds`).
+ * still not otherwise bonded (`keepHydrogenBonds`). Atoms it writes keep their own `labelEnds`
+ * (`withOwnLabelEnds`), except where several objects share the molecule's id: which one a step
+ * reaches is not tracked, so its labels are left without the record.
  */
 function keepDashedSecondLineStylesInBatch(document: ChemDraftDocument, ops: readonly DocumentPatch[]): DocumentPatch[] {
   const current = new Map<string, { atoms: readonly MoleculeAtom[]; bonds: readonly MoleculeBond[] }>(document.pages.flatMap(page =>
     page.objects.flatMap(object => object.type === "molecule" ? [[object.id, { atoms: object.atoms, bonds: object.bonds }] as const] : [])));
+  const seen = new Set<string>();
+  const sharedIds = new Set(document.pages.flatMap(page => page.objects.map(object => object.id)).filter(id => seen.size === seen.add(id).size));
   return ops.map(op => {
-    const kept = withDrawnBondsKept(op.op === "updateObject" ? current.get(op.objectId) : undefined, op);
+    const drawn = withDrawnBondsKept(op.op === "updateObject" ? current.get(op.objectId) : undefined, op);
+    const kept = withOwnLabelEnds(drawn.op === "updateObject" && !sharedIds.has(drawn.objectId) ? current.get(drawn.objectId) : undefined, drawn);
     if (kept.op === "addObject") {
       if (kept.object.type === "molecule") current.set(kept.object.id, { atoms: kept.object.atoms, bonds: kept.object.bonds });
       else current.delete(kept.object.id);
@@ -256,6 +261,32 @@ function keepDashedSecondLineStylesInBatch(document: ChemDraftDocument, ops: rea
     }
     return kept;
   });
+}
+
+/**
+ * The atoms a step states, each with the `labelEnds` the same atom of `before` had and never a stated one. An end keeps
+ * its neighbor only if one bond, by its id, leads there before and after the step. A step without atoms is returned as is.
+ */
+function withOwnLabelEnds(
+  before: { atoms: readonly MoleculeAtom[]; bonds: readonly MoleculeBond[] } | undefined, op: DocumentPatch
+): DocumentPatch {
+  const target: Partial<DocumentObject> | undefined = op.op === "addObject" ? op.object : op.op === "updateObject" ? op.changes : undefined;
+  if (!target || !("atoms" in target) || !Array.isArray(target.atoms)) return op;
+  const stated: readonly MoleculeAtom[] = target.atoms;
+  const recorded = before?.atoms?.filter(atom => atom.labelEnds) ?? [];
+  if (!recorded.length && !stated.some(atom => atom?.labelEnds)) return op;
+  const bonds = "bonds" in target && Array.isArray(target.bonds) ? target.bonds : before?.bonds ?? [];
+  const leadsTo = (bond: MoleculeBond, id: string, other: string) =>
+    (bond.fromAtomId === id && bond.toAtomId === other) || (bond.fromAtomId === other && bond.toAtomId === id);
+  const held = (id: string, other: string) => stated.some(atom => atom.id === other) && before!.bonds.some(bond =>
+    leadsTo(bond, id, other) && bonds.some(next => next.id === bond.id && leadsTo(next, id, other)));
+  const atoms = stated.map(atom => {
+    const { labelEnds: _stated, ...rest } = atom;
+    const labelEnds = recorded.find(own => own.id === atom.id)?.labelEnds
+      ?.map(end => end.atomId === undefined || held(atom.id, end.atomId) ? end : { text: end.text });
+    return labelEnds ? { ...rest, labelEnds } : rest;
+  });
+  return (op.op === "addObject" ? { ...op, object: { ...target, atoms } } : { ...op, changes: { ...target, atoms } }) as DocumentPatch;
 }
 
 function withDrawnBondsKept(

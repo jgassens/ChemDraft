@@ -90,6 +90,7 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
+import { recordLabelEnds } from "./labelEnds";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
 import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
@@ -5902,6 +5903,7 @@ function importFragment(
       if (id) cdxmlAbbreviationBonds.set(id, named.length === 1 && !cdxmlAbbreviationBonds.has(id) ? cdxmlBondKey(named[0]) : "");
     }
   }
+  recordLabelEnds(atoms, normalizedBonds, abbreviationRecords, cdxmlAbbreviationBonds);
   // Export places what a closed group hides by how the drawing around it changed since (hiddenGroupBody.ts).
   const closedGroups = abbreviationRecords.filter(({ expanded, source }) => !expanded && source.kids.some(kid => kid.name === "fragment"));
   const closedAtomIds = new Set(closedGroups.map(({ atomIds: [id] }) => id));

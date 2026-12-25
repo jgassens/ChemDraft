@@ -13124,6 +13124,8 @@ export function applyNativeAtomElementTarget(
      * still the label's one bonded atom (`withNativeLabelBondSides`).
      */
     labelBondSide?: MoleculeAtom["labelBondSide"];
+    /** Put this record of the label's two ends back with the label, as `labelBondSide` is. */
+    labelEnds?: MoleculeAtom["labelEnds"];
     /**
      * The charge a label with no charge of its own gives the atom: a label edit's starting charge,
      * so a draft that typed a charge and then deleted it ("Zn2+" back to "Zn") puts that charge
@@ -13169,14 +13171,15 @@ export function applyNativeAtomElementTarget(
   const labelAsGroup = literal && !atomBonded && nativeTypedLabelIsAcylium(normalizedElement, ownCharge);
   if (atomLabelIsotopeRefusal(atom, normalizedElement, molecule, literal, ownCharge)) return document;
 
-  const restoredSide = options.labelBondSide;
+  const { labelBondSide: restoredSide, labelEnds: restoredEnds } = options;
   if (
     atom.element === normalizedElement &&
     atom.formalCharge === formalCharge &&
     (atom.labelVisible === true) === labelVisible &&
     (atom.labelLiteral === true) === literal &&
     (atom.labelAsGroup === true) === labelAsGroup &&
-    (restoredSide === undefined || sameLabelBondSide(atom.labelBondSide, restoredSide))
+    (restoredSide === undefined || sameLabelBondSide(atom.labelBondSide, restoredSide)) &&
+    (restoredEnds === undefined || JSON.stringify(atom.labelEnds) === JSON.stringify(restoredEnds))
   ) {
     return document;
   }
@@ -13186,7 +13189,11 @@ export function applyNativeAtomElementTarget(
     const relabelled = {
       ...nativeAtomWithElement(candidate, normalizedElement, labelVisible, literal, labelAsGroup), formalCharge
     };
-    return restoredSide ? { ...relabelled, labelBondSide: restoredSide } : relabelled;
+    return {
+      ...relabelled,
+      ...(restoredSide ? { labelBondSide: restoredSide } : {}),
+      ...(restoredEnds ? { labelEnds: restoredEnds } : {})
+    };
   });
   const nextMolecule = refreshNativeSingleBondGraph(molecule, atoms, molecule.bonds);
 
@@ -13273,11 +13280,12 @@ function sameLabelBondSide(
   return first?.side === second?.side && first?.atomId === second?.atomId;
 }
 
-/** A label-edit session's starting label: its text, literal flag, recorded bond side and charge. */
+/** A label-edit session's starting label: its text, literal flag, recorded bond side and ends, and charge. */
 export interface NativeAtomLabelEditStart {
   element: string;
   literal: boolean;
   labelBondSide?: MoleculeAtom["labelBondSide"];
+  labelEnds?: MoleculeAtom["labelEnds"];
   /**
    * The charge a draft with no charge of its own writes: the atom's formal charge when the session
    * began, so typing a charge ("Zn2+") and deleting it again leaves the charge the atom started with.
@@ -13290,12 +13298,12 @@ export interface NativeAtomLabelEditStart {
 /**
  * Whether a label-edit session keeps its starting label when it comes back to that text: only a
  * label whose reading depends on its bond's side — one with a recorded side, or a cyano spelling
- * ("SCN", "CN") — whose chemistry retyping could change. Every other label keeps the editor's usual
+ * ("SCN", "CN") — whose chemistry retyping could change, or a group with a record of its two ends. Every other label keeps the editor's usual
  * behaviour exactly as before: typed text is written as a typed (literal) label, so a C typed on a
  * hidden carbon stays a typed C, and one session can make an element label literal.
  */
 export function atomLabelEditKeepsStartingLabel(start: NativeAtomLabelEditStart): boolean {
-  return start.labelBondSide !== undefined || nativeLabelReadingDependsOnBondSide(start.element);
+  return start.labelBondSide !== undefined || start.labelEnds !== undefined || nativeLabelReadingDependsOnBondSide(start.element);
 }
 
 /**
@@ -13315,6 +13323,7 @@ export function applyNativeAtomLabelDraft(
     return applyNativeAtomElementTarget(document, target, start.element, {
       literal: start.literal,
       ...(start.labelBondSide ? { labelBondSide: start.labelBondSide } : {}),
+      ...(start.labelEnds ? { labelEnds: start.labelEnds } : {}),
       ...startCharge
     });
   }
@@ -13345,6 +13354,7 @@ export function finishNativeAtomLabelEdit(
   return applyNativeAtomElementTarget(document, target, initial.element, {
     literal: initial.literal,
     ...(initial.labelBondSide ? { labelBondSide: initial.labelBondSide } : {}),
+    ...(initial.labelEnds ? { labelEnds: initial.labelEnds } : {}),
     ...(initial.formalCharge !== undefined ? { formalCharge: initial.formalCharge } : {})
   });
 }
@@ -13552,6 +13562,8 @@ function typedLabelRingRefusal(
  */
 function typedLabelIsDrawnLabel(normalized: string, atom: MoleculeAtom, molecule: MoleculeObject): boolean {
   if (normalized.length === 0 || atom.hydrogenCount === undefined) return false;
+  // One element typed with its own hydrogens says its stored text, whichever way round it is drawn ("HN" as "NH").
+  if (nativeSingleHeavyElementLabelValence(atom.element)?.hydrogens) return normalized === atom.element && atom.formalCharge === (atom.markCharge ?? 0);
   const drawn = atomDisplayLabel(atom, molecule.bonds, nativeDrawingStyleFromObjectStyle(molecule.style), molecule.atoms);
   return drawn !== undefined && drawn === normalized;
 }
@@ -26155,7 +26167,8 @@ export function copyAsMergedMolecule(
     atoms.push(...molecule.atoms.map((atom) => ({
       ...atom,
       id: `${prefix}${atom.id}`,
-      ...(atom.labelBondSide ? { labelBondSide: { ...atom.labelBondSide, atomId: `${prefix}${atom.labelBondSide.atomId}` } } : {})
+      ...(atom.labelBondSide ? { labelBondSide: { ...atom.labelBondSide, atomId: `${prefix}${atom.labelBondSide.atomId}` } } : {}),
+      ...(atom.labelEnds ? { labelEnds: labelEndsWithAtomIds(atom.labelEnds, (id) => `${prefix}${id}`) } : {})
     })));
     bonds.push(...molecule.bonds.map((bond) => ({
       ...bond,
@@ -27156,7 +27169,8 @@ function mergedNativeGraph(host: MoleculeObject, absorbed: MoleculeObject): {
       ...atom, id: atomIds[index]!,
       // Re-minted ids are not a new bond: a label's recorded side follows its neighbour's new id, so
       // merging never re-reads a side from the drawing (`withNativeLabelBondSides`).
-      ...(atom.labelBondSide ? { labelBondSide: labelBondSideAfterMerge(atom.labelBondSide, atomIdMap) } : {})
+      ...(atom.labelBondSide ? { labelBondSide: labelBondSideAfterMerge(atom.labelBondSide, atomIdMap) } : {}),
+      ...(atom.labelEnds ? { labelEnds: labelEndsWithAtomIds(atom.labelEnds, (id) => atomIdMap.get(id) ?? id) } : {})
     }))],
     bonds: [...host.bonds, ...absorbed.bonds.map((bond, index) => ({
       ...bond,
@@ -27167,6 +27181,11 @@ function mergedNativeGraph(host: MoleculeObject, absorbed: MoleculeObject): {
     atomIdMap,
     bondIdMap
   };
+}
+
+/** A label's record of its two ends with each neighbor's id written anew. */
+function labelEndsWithAtomIds(ends: NonNullable<MoleculeAtom["labelEnds"]>, newId: (id: string) => string): NonNullable<MoleculeAtom["labelEnds"]> {
+  return ends.map((end) => end.atomId === undefined ? end : { ...end, atomId: newId(end.atomId) });
 }
 
 function labelBondSideAfterMerge<T extends { atomId: string }>(record: T, atomIdMap: ReadonlyMap<string, string>): T {
@@ -27450,13 +27469,14 @@ function nativeAtomWithElement(
   labelLiteral = false,
   labelAsGroup = false
 ): MoleculeAtom {
-  // A new label is written afresh, so its recorded bond side goes too and is recorded again for it,
+  // A new label is written afresh, so its record of its ends goes, its recorded bond side goes too and is recorded again for it,
   // and its group marker is set only when the caller says the new label is the acylium ion.
   const {
     labelVisible: _labelVisible,
     labelLiteral: _labelLiteral,
     labelAsGroup: _labelAsGroup,
     labelBondSide: _labelBondSide,
+    labelEnds: _labelEnds,
     isotope: _isotope,
     warningSuppressed,
     ...baseAtom

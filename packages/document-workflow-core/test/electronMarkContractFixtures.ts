@@ -209,7 +209,7 @@ export function storedMarkView(document: ChemDraftDocument) {
             "structureFormat", "structure", "chemistry", "superatoms", "rGroups"]),
           atoms: object.atoms.map(atom => copyFields(atom, ["id", "cdxmlSourceId", "element", "isotope", "x", "y", "z",
             "formalCharge", "markCharge", "markRadicals", "schemeAbbreviation", "labelVisible", "labelLiteral",
-            "hydrogenCount", "warningSuppressed", "labelBondSide", "labelOffset"])),
+            "hydrogenCount", "warningSuppressed", "labelBondSide", "labelEnds", "labelOffset"])),
           bonds: object.bonds.map(bond => copyFields(bond, ["id", "cdxmlSourceId", "fromAtomId", "toAtomId", "order", "stereo", "display"]))
         }];
       }

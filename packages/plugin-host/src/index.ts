@@ -717,7 +717,7 @@ function pluginObjectChangeDescription(before: DocumentObject, after: DocumentOb
       const fields = Object.keys({ ...atom, ...next }).filter(key =>
         !sameDocumentValue(atom[key as keyof typeof atom], next[key as keyof typeof next]));
       const names: Record<string, string> = { formalCharge: "formal charge", markCharge: "mark charge",
-        markRadicals: "mark radicals", labelBondSide: "label bond side" };
+        markRadicals: "mark radicals", labelBondSide: "label bond side", labelEnds: "label ends" };
       return `changed at atom "${atom.id}" (${fields.map(key => names[key] ?? key).join(", ")})`;
     }
   }

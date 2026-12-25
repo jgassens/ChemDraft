@@ -163,6 +163,7 @@ function groupAttachmentAtom(atom: MoleculeAtom, attachment: NativeLabelGroupAtt
     hydrogenCount: _hydrogenCount,
     warningSuppressed: _warningSuppressed,
     labelBondSide: _labelBondSide,
+    labelEnds: _labelEnds,
     ...rest
   } = atom;
   return { ...rest, element: attachment.element, formalCharge: atom.formalCharge + attachment.charge };
