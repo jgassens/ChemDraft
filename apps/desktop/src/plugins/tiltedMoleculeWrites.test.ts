@@ -89,7 +89,7 @@ it.each([["a request"], ["a command"]])("%s that edits the chemistry edits what 
 
 // Every atom written back on a new id leaves nothing of the flat drawing to keep, and the picture would be what is meant.
 // The request path refuses it earlier, in words of its own.
-it.each([["a request", request, /there would change its atom count or charges/], ["a command", command, /abbreviation or R-group/]] as const)(
+it.each([["a request", request, /there would change its atom count or charges/], ["a command", command, /^Plugin write refused: the drawing from before the tilt would be lost\.$/]] as const)(
   "%s cannot write the same atoms on new ids", async (_name, write, message) => {
   const renamed = (atom: string) => `${atom}-again`, { bonds } = moleculeOf(start);
   await expect(write({ atoms: atoms.map((atom) => ({ ...atom, id: renamed(atom.id) })),

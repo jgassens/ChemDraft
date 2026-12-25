@@ -71,7 +71,9 @@ describe("the right-click letter and the copied SMILES", () => {
     }
   });
 
-  // The letters by hand: H behind, F, Cl and Br are seen as drawn (Br, Cl, F by rank).
+  // The letters by hand, Br, Cl, F by rank. Where the H's hash is kept (the 185.8 row and the H on a plain bond), the H
+  // is behind and the three turn left as drawn: S. Where the H's mark is left out (the 186.2 row and the plain bond on
+  // the marked one), F comes forward and the H lies in the page: seen from the side away from it, they turn right: R.
   it.each([
     ["a gap of 186.2 degrees around the marked bond", [270, 183.1, 356.9, 90], "R"],
     ["a gap of 185.8 degrees around it", [270, 182.9, 357.1, 90], "S"],

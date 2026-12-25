@@ -74,7 +74,10 @@ of the graph, and a key of the picture as last committed). Every caller follows 
   rigid piece, and a joined molecule brings its own flat drawing as that piece. Where the picture is turned over
   about the neighbor (a mirror image of the flat drawing there, or upside down), the offset is mirrored or turned
   back first, and so is a new piece; a piece that states a hand of its own, or has its own flat drawing, is only
-  turned. Within about 7 degrees of edge-on the picture shows no side, and the new bond takes the widest free gap.
+  turned. Within about 7 degrees of edge-on the picture cannot be carried over like this. A new bond on an atom with
+  one bond is then placed 120 degrees off it, on the side the picture shows (told against the atoms beyond that bond),
+  or on the chain's zigzag where it shows none; so a new ligand of a double bond keeps E or Z. A bond on a triple bond,
+  or between two double bonds, stays straight, and any other takes the widest free gap.
   No added atom lands within 2 px of another. What the drawing then says is the molecule; where the picture says
   something else, the (!) shows it: at most centers of a turned-over picture it does. The next commit writes the
   record anew.

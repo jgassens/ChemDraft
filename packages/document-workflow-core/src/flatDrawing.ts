@@ -238,6 +238,36 @@ function carriedPositions({ positions, joined }: StoredRecord, molecule: Molecul
     return [mirrored.x, mirrored.y];
   };
 
+  /**
+   * The direction of new atom `id` from `near` when `near` has one bond, to `other`: straight ahead would say neither E
+   * nor Z, so it is 120 degrees off that bond. Its side of the bond is the one the picture has it on, told against an
+   * atom beyond `other`, which holds also in a mirrored picture. Where the picture gives no side, the chain keeps its
+   * zigzag. Undefined where the bonds are not bent: `near` has no bond or several, the piece joins it by several, or it
+   * is a triple bond or between two double bonds.
+   */
+  const bentDirection = (id: string, near: string, piece: readonly string[]): number | undefined => {
+    const bondsAt = (atom: string) => chemical.flatMap(({ fromAtomId, toAtomId, order }) => {
+      const end = fromAtomId === atom ? toAtomId : toAtomId === atom ? fromAtomId : undefined;
+      return end !== undefined ? [{ end, order }] : [];
+    });
+    const old = bondsAt(near).filter(({ end }) => placed.has(end)), fresh = bondsAt(near).filter(({ end }) => piece.includes(end));
+    if (old.length !== 1 || fresh.length !== 1) return undefined;
+    const [{ end: other, order }] = old as [{ end: string; order: MoleculeBond["order"] }];
+    const orders = [order, fresh[0]!.order];
+    if (orders.includes("triple") || orders.every((value) => value === "double")) return undefined;
+    // +1 or -1 for the side of the bond on which `atom` stands, 0 on its line.
+    const sideOf = (points: Positions, atom: string): number => {
+      const [ax, ay] = minus(points.get(other)!, points.get(near)!), [x, y] = minus(points.get(atom)!, points.get(near)!);
+      const cross = ax * y - ay * x;
+      return Math.abs(cross) > 1e-3 * Math.hypot(ax, ay) * Math.hypot(x, y) ? Math.sign(cross) : 0;
+    };
+    const beyond = bondsAt(other).map(({ end }) => end).filter((end) => end !== near && placed.has(end) && sideOf(placed, end) !== 0);
+    const told = beyond.find((end) => sideOf(shown, end) !== 0), shownSide = sideOf(shown, id);
+    const side = beyond.length === 0 ? shownSide || 1
+      : told !== undefined && shownSide !== 0 ? shownSide * sideOf(shown, told) * sideOf(placed, told) : -sideOf(placed, beyond[0]!);
+    return angleOf(minus(placed.get(other)!, placed.get(near)!)) + side * 2 * Math.PI / 3;
+  };
+
   const place = (first: string, near?: string) => {
     const piece = joined.find((atoms) => atoms.has(first)), shape = piece ?? shown;
     const ids = piece ? [...added].filter((id) => piece.has(id)) : [first];
@@ -255,8 +285,9 @@ function carriedPositions({ positions, joined }: StoredRecord, molecule: Molecul
     } else {
       const at = placed.get(near)!, offset = minus(shown.get(first)!, shown.get(near)!);
       const host = pictureToFlat(placed, shown, new Set(placed.keys()), bonds, near);
-      // Edge-on, the picture shows no side, so the new bond takes the widest gap.
-      const toward = host ? host(offset) : towards(freeDirections(placed, bonds, near)[0] ?? angleOf(offset),
+      // Edge-on, the new bond bends off a single bond, and else takes the widest gap.
+      const bent = host ? undefined : bentDirection(first, near, ids);
+      const toward = host ? host(offset) : towards(bent ?? freeDirections(placed, bonds, near)[0] ?? angleOf(offset),
         lengthOf(offset) > SHARED_PLACE_PX ? lengthOf(offset) : nativeBondLengthPx);
       const statesHand = () => molecule.bonds.some(({ fromAtomId, display }) => isStereoMark(display?.bondStyle) && ids.includes(fromAtomId));
       const mirrors = host !== undefined && !piece && !statesHand();
@@ -265,7 +296,9 @@ function carriedPositions({ positions, joined }: StoredRecord, molecule: Molecul
       spots = around(besideNeighbor(first, near, plus(at, toward)), shape.get(first)!, mirrors ? host : rotationBy(angleOf(toward) - angleOf(own)));
       if (crowded(spots, placed)) {
         // The whole piece swings about its neighbor into a free gap.
-        const free = [...freeDirections(placed, bonds, near), ...Array.from({ length: 23 }, (_, step) => angleOf(toward) + (step + 1) * Math.PI / 12)];
+        // A bent bond first swings on its own side, so that it does not straighten out and lose E or Z.
+        const free = [...(bent === undefined ? [] : [1, -1, 2, -2, 3, -3].map((step) => bent + step * Math.PI / 12)),
+          ...freeDirections(placed, bonds, near), ...Array.from({ length: 23 }, (_, step) => angleOf(toward) + (step + 1) * Math.PI / 12)];
         for (const angle of free) {
           const turn = rotationBy(angle - angleOf(minus(spots.get(first)!, at)));
           const swung = new Map([...spots].map(([id, spot]) => [id, plus(at, turn(minus(spot, at)))]));

@@ -1,14 +1,17 @@
 // What a tilted picture reads as, with the real readers, against RDKit's own reading of the exported file. The rule: a
 // tilt is never refused, a picture that reads as another molecule is marked, and one that reads the same is not.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { ChemDraftDocument } from "@chemdraft/chem-core";
-import { isTilted, moleculeBeforeTilt, readTiltedPicture, smilesMolfile, type TiltedPictureReaders } from "@chemdraft/document-workflow-core";
+import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import { isTilted, liveStereoPerceptionMolfile, moleculeBeforeTilt, readTiltedPicture, smilesMolfile, stereoPerceptionMolfile, withoutFlatDrawing, type TiltedPictureReaders } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
+import * as ocl from "@chemdraft/ocl-adapter";
 import { computeDrawnStereoReading } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
 import { STEREO_ENGINE_LOADING, commitChemistryRefusals, loadCommitStereoEngine, type CommitStereoEngine } from "./commitChemistryGuard";
-import { committedElectronMarkAtoms, flipSelectedDocumentObjects, nativeMoleculeCenter, normalizeCommittedDocument, scaleDocumentObjectsAroundPoint } from "./documentWorkflow";
-import { DRAWINGS, HASH, SYMBOLS, WEDGE, cdxmlPage, drawing, line, moleculeOf, node, opened, pictureSmiles, tiltedPart, tiltedTo, type DrawingName } from "./testSupport/tiltDrawings";
+import { contradictingMarkDrawings, markMolecule, ringAlcohol, type MarkDrawing } from "../../../packages/chem-core/src/readerStereoMarks.fixture";
+import { applySingleBondToolAtNativeAtom, committedElectronMarkAtoms, copyAsSmiles, createPhase4Document, flipSelectedDocumentObjects, nativeMoleculeCenter, normalizeCommittedDocument, scaleDocumentObjectsAroundPoint } from "./documentWorkflow";
+import { DOUBLE, DRAWINGS, HASH, SYMBOLS, WEDGE, cdxmlPage, drawing, line, moleculeOf, node, opened, pictureSmiles, tiltedPart, tiltedTo, type DrawingName } from "./testSupport/tiltDrawings";
+import { stereoReadoutLabel } from "./stereoReadout";
 import { loadTiltedPictureReaders, readDrawnStereoOffThread } from "./tiltedPictureReaders";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -254,4 +257,66 @@ it("100 random drawings, tilted whole and in part: no misread picture without a 
 
 it("every drawing used here opens as one molecule", () => {
   for (const name of Object.keys(DRAWINGS) as DrawingName[]) expect(drawing(name).pages[0]!.objects.filter(({ type }) => type === "molecule"), name).toHaveLength(1);
+});
+
+// The flat drawing and the picture are read through the same rule for contradicting marks (chem-core/readerStereoMarks.ts),
+// which is inside the readers: what the molecule means stays the flat drawing's, and only a tilt can bring a (!).
+describe("a tilted center with a wedge and a hashed H", () => {
+  const named = (name: string): MarkDrawing => contradictingMarkDrawings.find((drawn) => drawn.name === name)!;
+  it.each([
+    ["a cyclohexanol", named("cyclohexanol, H opposite the OH")],
+    ["a cyclohexanol, the OH inward", ringAlcohol(6, true)],
+    ["a norbornane, both bridgeheads", named("norbornanone bridgeheads")]
+  ] as const)("%s keeps its letter and SMILES at every angle, unmarked at 10 degrees", async (_name, drawn) => {
+    const empty = createPhase4Document("Marks");
+    const flat = norm({ ...empty, pages: [{ ...empty.pages[0]!, objects: [markMolecule(drawn)] }] });
+    const centers = Object.keys(drawn.letters).map((atom) => `a${atom}`);
+    const reading = async (document: ChemDraftDocument) => ({
+      letters: centers.map((atomId) => stereoReadoutLabel({ molecule: moleculeOf(document), atomId }, ocl)),
+      smiles: await copyAsSmiles(document)
+    });
+    const meant = await reading(flat);
+    expect(meant.letters).toEqual(Object.values(drawn.letters).map((letter) => `Stereocenter: ${letter}`));
+    for (const angle of [10, 40, 80, 120]) for (const [x, y] of [[angle, 0], [0, angle], [angle, angle]] as const) {
+      const label = `X ${x} Y ${y}`;
+      const tilted = committed(flat, tiltedTo(flat, x, y), label);
+      expect(isTilted(moleculeOf(tilted)), label).toBe(true);
+      expect(await reading(tilted), label).toEqual(meant);
+      const marks = await marksOf(tilted);
+      if (angle === 10) expect(marks, label).toEqual([]);
+      // A center is marked exactly where its picture, read through the same rule, has another letter: only the tilt does that.
+      const picture = moleculeOf(tilted), atoms = picture.atoms.map((atom) => atom.id);
+      const shown = ocl.perceiveStereoCentersFromMolfile(liveStereoPerceptionMolfile(picture).molfile);
+      for (const [index, id] of centers.entries()) {
+        expect(marks.some((mark) => "atomId" in mark && mark.atomId === id), `${label} ${id}`)
+          .toBe(`Stereocenter: ${shown[atoms.indexOf(id)]!.descriptor}` !== meant.letters[index]);
+      }
+    }
+  }, 60_000);
+});
+
+// Within about 7 degrees of edge-on the flat drawing cannot take the picture's offset: a new bond on a =CH2 must still
+// not be drawn straight, or the double bond loses the E or Z the picture shows.
+describe("a ligand added to a =CH2 of a molecule tilted almost edge-on", () => {
+  const propene = () => opened(cdxmlPage(node(3, 86, 108) + node(4, 100, 100) + node(5, 114, 108) + line(10, 3, 4, DOUBLE) + line(11, 4, 5)));
+  const sides = async (molecule: MoleculeObject) => (await computeDrawnStereoReading(stereoPerceptionMolfile(molecule)))!.doubleBonds.map(([, , side]) => side);
+  const atomTarget = (document: ChemDraftDocument, index: number) =>
+    ({ objectId: moleculeOf(document).id, atomId: moleculeOf(document).atoms[index]!.id, kind: "atom", distanceToPointer: 0 }) as const;
+  it.each([84, 88, 96])("propene at Y %d plus the bond tool is the E the picture shows", async (angle) => {
+    const flat = propene(), tilted = norm(tiltedTo(flat, 0, angle));
+    const edited = norm(applySingleBondToolAtNativeAtom(tilted, atomTarget(tilted, 0)));
+    const e = await sides(moleculeOf(norm(applySingleBondToolAtNativeAtom(flat, atomTarget(flat, 0)))));
+    expect(e).toEqual(["trans"]);
+    const molecule = moleculeOf(edited), picture = withoutFlatDrawing(molecule);
+    expect(await sides({ ...picture, atoms: picture.atoms.map(({ z: _z, ...atom }) => atom) })).toEqual(e);
+    expect(await sides(moleculeBeforeTilt(molecule))).toEqual(e);
+  });
+
+  it.each([84, 88, 96])("a chain extended at Y %d keeps E or Z when the bond before it is made double", async (angle) => {
+    const tilted = norm(tiltedTo(propene(), 0, angle));
+    const longer = norm(applySingleBondToolAtNativeAtom(tilted, atomTarget(tilted, 2)));
+    const molecule = moleculeBeforeTilt(moleculeOf(longer)), middle = molecule.bonds[1]!;
+    const bonds = molecule.bonds.map((bond) => ({ ...bond, order: bond.id === middle.id ? "double" as const : "single" as const }));
+    expect(await sides({ ...molecule, bonds })).toHaveLength(1);
+  });
 });

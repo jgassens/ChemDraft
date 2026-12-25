@@ -168,10 +168,44 @@ describe("what an operation does to the flat drawing", () => {
     expect(side(me, f2)).toBeCloseTo((84 - 100) * (86 - 100) - 0 * (108 - 100), 0);
   });
 
-  it("an edge-on picture shows no side, so a new atom takes the widest gap of its neighbor", () => {
+  it("an edge-on picture shows no side: a new atom bends off a single bond, and from several takes the widest gap", () => {
     const edgeOn = withFlatDrawingOfTilt(chiral(), squeezed(chiral(), 0));
-    // me is bonded to c alone, on its right, so the gap is to its left, at the length the new bond has in the picture.
-    expect(at(extended(edgeOn, [atom("n", "C", 84, 80)], [bond("r", "me", "n")]), "n")).toEqual([64, 100]);
+    // me is bonded to c alone, on its right: 120 degrees off that bond, on the side away from f, at the length the new bond
+    // has in the picture.
+    expect(at(extended(edgeOn, [atom("n", "C", 84, 80)], [bond("r", "me", "n")]), "n")).toEqual([74, 117.321]);
+    // c has three bonds, the widest gap on its left of f and cl, where me stands: the new atom goes to the next one.
+    const [x, y] = at(extended(edgeOn, [atom("n", "C", 100, 80)], [bond("r", "c", "n")]), "n") as [number, number];
+    expect(Math.hypot(x - 100, y - 100)).toBeCloseTo(20, 2);
+    expect(Math.min(...[[108, 86], [108, 114], [84, 100]].map(([u, v]) => Math.hypot(x - u!, y - v!)))).toBeGreaterThan(5);
+  });
+
+  // a=b-c, the double bond level and c above and to the right of it.
+  const alkene = (order: MoleculeBond["order"] = "double") => moleculeOf([atom("a", "C", 84, 100), atom("b", "C", 100, 100), atom("c", "C", 108, 86)],
+    [bond("b1", "a", "b", undefined, order), bond("b2", "b", "c")]);
+  // The side of the line a-b: -1 above it (where c is), 1 below.
+  const sideAt = (point: readonly number[]) => Math.sign(point[1]! - 100);
+  it.each([
+    ["trans as the picture has it", 0.1, 106, -1, 1], ["cis as the picture has it", 0.1, 94, -1, -1],
+    ["trans in a mirrored picture", -0.1, 94, -1, 1], ["cis in a mirrored picture", -0.1, 106, -1, -1],
+    ["trans where the picture gives no side", 0, 100, -1, 1]
+  ])("near edge-on a new ligand of a double bond is %s", (_name, by, y, ofC, ofNew) => {
+    const tilted = withFlatDrawingOfTilt(alkene(), squeezed(alkene(), by));
+    const place = at(extended(tilted, [atom("n", "C", 70, y)], [bond("r", "a", "n")]), "n");
+    expect([sideAt([108, 86]), sideAt(place)]).toEqual([ofC, ofNew]);
+    expect((Math.atan2(place[1]! - 100, place[0]! - 84) * 180 / Math.PI) * ofNew).toBeCloseTo(120, 1);
+  });
+
+  it("a bond on a triple bond stays straight; a bent one that finds its place taken stays on its side", () => {
+    const straight = withFlatDrawingOfTilt(alkene("triple"), squeezed(alkene("triple"), 0));
+    expect(at(extended(straight, [atom("n", "C", 70, 100)], [bond("r", "a", "n")]), "n")).toEqual([70, 100]);
+    // An atom stands where the trans ligand would go.
+    const blocked = alkene(), length = 14;
+    const spot = [84 - length / 2, 100 + length * Math.sqrt(3) / 2] as const;
+    const whole = { ...blocked, atoms: [...blocked.atoms, atom("x", "O", spot[0], spot[1])] };
+    const tilted = withFlatDrawingOfTilt(whole, squeezed(whole, 0));
+    const place = at(extended(tilted, [atom("n", "C", 70, 100)], [bond("r", "a", "n")]), "n");
+    expect(sideAt(place)).toBe(1);
+    expect(Math.hypot(place[0]! - spot[0], place[1]! - spot[1])).toBeGreaterThanOrEqual(2);
   });
 
   it("no added atom shares a place with another, bonded to it or not", () => {

@@ -154,7 +154,12 @@ export function refreshPluginPatchChemistry(before: ChemDraftDocument, draft: Ch
             await verifyStoredSources(context, previous, { graph, reference: storedCtabReference(previous) });
           }
           const graph = await inspectMolecule(context, withoutBracketContext(object));
-          // Atoms written back on new ids leave no atom of the flat drawing to keep: refused like a change of the record.
+          // Atoms written back on new ids leave no atom of the flat drawing to keep, and the picture would be what is meant.
+          if (isTilted(previous) && !isTilted(object)) {
+            throw new ChemistryRefusal("the drawing from before the tilt would be lost",
+              `The write keeps no drawing from before the tilt of molecule "${object.id}".`);
+          }
+          // A change of where an atom stands in the flat drawing is refused like a change of the record.
           if (storedChanged || !keepsFlatDrawing(previous, object)) assertRetainedAnnotationsKept(previous, object);
           await verifyStoredSources(context, object, { graph, alreadyVerified: previous });
           const refreshed = refreshVerifiedMoleculeChemistry(object, graph, previous.structureFormat);
