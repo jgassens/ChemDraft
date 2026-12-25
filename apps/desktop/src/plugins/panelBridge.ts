@@ -624,17 +624,22 @@ export function listenForPluginPanelReports(
 
 /**
  * Ask the document window to predict another nucleus for the panel's molecule. The message names the
- * panel and the nucleus only: the document window resolves the plugin's command itself, so a message
- * can never carry a command id. It travels the authenticated panel-action channel, whose answer says
+ * panel, the nucleus and the report the choice was made on (`reportRevision`), so that the document
+ * window can refuse a choice made on a report it has replaced. It resolves the plugin's command itself,
+ * so a message can never carry a command id. It travels the authenticated panel-action channel, whose answer says
  * whether the switch started.
  */
 export function requestPluginPanelNucleusSwitch(
   panelId: string,
   nucleus: SwitchNucleus,
-  timeoutMs?: number
+  timeoutMs?: number,
+  reportRevision?: number
 ): Promise<PluginPanelActionResult> {
   return requestPluginPanelAction(
-    { panelId, sectionId: NUCLEUS_SWITCH_SECTION_ID, control: "select", controlId: NUCLEUS_SWITCH_CONTROL_ID, selected: nucleus },
+    {
+      panelId, sectionId: NUCLEUS_SWITCH_SECTION_ID, control: "select", controlId: NUCLEUS_SWITCH_CONTROL_ID, selected: nucleus,
+      ...(reportRevision === undefined ? {} : { reportRevision })
+    },
     timeoutMs
   );
 }
@@ -883,7 +888,8 @@ function isPluginPanelActionRequest(payload: unknown): payload is PluginPanelAct
     (candidate.control === "prompt" || candidate.control === "select" || candidate.control === "button") &&
     (candidate.controlId === undefined || typeof candidate.controlId === "string") &&
     (candidate.text === undefined || typeof candidate.text === "string") &&
-    (candidate.selected === undefined || typeof candidate.selected === "string")
+    (candidate.selected === undefined || typeof candidate.selected === "string") &&
+    (candidate.reportRevision === undefined || typeof candidate.reportRevision === "number")
   );
 }
 

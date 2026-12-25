@@ -697,6 +697,9 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
             for (const entry of snapshot.molecules) {
               reads.set(reportSourceKey(entry), { tabId: from.tabId, documentKey: from.key, pageId: entry.pageId });
             }
+            // A run that a later choice or command has replaced reads an older drawing: it must not take
+            // the place of the newer run's.
+            if (scope && !scope.current()) return snapshot;
             if (scope?.document) {
               rememberSelectionDrawings(pluginId, snapshot, [{ document: scope.document, tabId: document.tabId }]);
               return snapshot;

@@ -6,6 +6,7 @@ import {
   createSpectrumEnvelope, curveWidths, EXPORT_SPECTRUM_GEOMETRY, multipletLines, plotWidthOf, sampleStyledEnvelope,
   screenSpectrumGeometry, SpectrumDrawing, traceResolution, type SpectrumGeometry
 } from "./LinkedFigureSpectrum";
+import { nmrSpectrumGeometry } from "./nmrSpectrumGeometry";
 import type { DisplaySpectrumPeak } from "./spectrumExport";
 
 const MHZ = 300;
@@ -155,5 +156,32 @@ describe("the line of the trace", () => {
     const widths = [...screen.matchAll(/class="lf-hit"[^>]*width="([\d.]+)"/g)].map((m) => Number(m[1]));
     expect(widths).toHaveLength(3);
     for (const width of widths) expect(width).toBeGreaterThanOrEqual(12);
+  });
+});
+
+describe("the samples of the NMR look", () => {
+  const view = { min: 0, max: 10 };
+  const lines = [2.0137, 5.5551, 5.5551, 9.9999, 12].map((ppm) => ({ ppm, amp: 1, peakId: "p", style: "trusted" as const }));
+  const sample = (geometry: SpectrumGeometry, range = view) =>
+    sampleStyledEnvelope(lines, range, true, 0.01, 0.25, createSpectrumEnvelope(lines, 0.01), geometry);
+  const look = nmrSpectrumGeometry(524);
+  // The same page without the look: what the even steps alone give.
+  const steps: SpectrumGeometry = { ...look, nmr: undefined };
+  const xOf = (ppm: number) => 12 + (1 - ppm / 10) * 500;
+
+  it("include the exact place of every line inside the view, in order and each once", () => {
+    const { xs, totals } = sample(look);
+    const envelope = createSpectrumEnvelope(lines, 0.01);
+    for (const ppm of [2.0137, 5.5551, 9.9999]) {
+      const at = xs.indexOf(xOf(ppm));
+      expect(at, String(ppm)).toBeGreaterThanOrEqual(0);
+      expect(totals[at]).toBe(envelope(ppm).total);
+    }
+    expect(xs.every((x, index) => index === 0 || x > xs[index - 1]!)).toBe(true);
+    expect(xs).toHaveLength(sample(steps).xs.length + 3);
+  });
+
+  it("are the even steps alone where no line is in the view", () => {
+    for (const range of [{ min: 6, max: 7 }, { min: 3, max: 3 }]) expect(sample(look, range)).toEqual(sample(steps, range));
   });
 });

@@ -9,10 +9,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPhase4Document } from "../documentWorkflow";
 import { MainWindow } from "../MainWindow";
 import type { DesktopPluginRuntime } from "./createPluginRuntime";
-import { PLUGIN_PANEL_REPORT_EVENT, type PluginPanelReportPayload } from "./panelBridge";
-import { DOCUMENT_CLOSED_REASON, MOLECULE_GONE_REASON, NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS, OTHER_TAB_REASON } from "./nucleusSwitch";
+import {
+  PLUGIN_PANEL_ACTION_RESULT_EVENT,
+  PLUGIN_PANEL_REPORT_EVENT,
+  pluginPanelWindowLabel,
+  type PluginPanelReportPayload
+} from "./panelBridge";
+import {
+  DOCUMENT_CLOSED_REASON, MOLECULE_GONE_REASON, NEWER_SPECTRUM_REASON, NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS, OTHER_TAB_REASON
+} from "./nucleusSwitch";
+import { buildPluginSelectionSnapshot } from "./selectionSnapshot";
 
-const captured = vi.hoisted(() => ({ runtime: undefined as DesktopPluginRuntime | undefined }));
+const captured = vi.hoisted(() => ({
+  runtime: undefined as DesktopPluginRuntime | undefined,
+  /** The document window's listener for panel actions, to call as the native bridge would for a panel window. */
+  action: undefined as Parameters<typeof import("./panelBridge").listenForPluginPanelActions>[0] | undefined
+}));
+vi.mock("./panelBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./panelBridge")>();
+  return { ...actual, listenForPluginPanelActions: (handler: Parameters<typeof actual.listenForPluginPanelActions>[0]) => {
+    captured.action = handler;
+    return actual.listenForPluginPanelActions(handler);
+  } };
+});
 vi.mock("./createPluginRuntime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./createPluginRuntime")>();
   return { ...actual, createPluginRuntime: (options: import("./createPluginRuntime").DesktopPluginRuntimeOptions) => {
@@ -34,6 +53,7 @@ afterEach(() => {
   root = undefined;
   container = undefined;
   captured.runtime = undefined;
+  captured.action = undefined;
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -270,6 +290,79 @@ describe("MainWindow nucleus switch (in-page panel)", () => {
       expect(done.nucleusSwitch).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: false });
     } finally {
       window.removeEventListener(PLUGIN_PANEL_REPORT_EVENT, record);
+    }
+  });
+
+  /** The figure another Analyze run would answer with, for molecule `objectId` of `shown`. */
+  const figureFor = (shown: ChemDraftDocument, objectId: string) => {
+    const [entry] = buildPluginSelectionSnapshot({ ...shown, selection: { ...shown.selection, objectIds: [objectId] } }).molecules;
+    return figure("1H", entry!);
+  };
+
+  it("does not predict a newer report's molecule for a choice made on the one still on the screen", async () => {
+    const shown = documentWith(["m1"]);
+    await renderWith(shown);
+    const { reads } = registerPredictor();
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    // The next report is in place, and the panel has not drawn it yet.
+    await act(async () => {
+      captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, figureFor(shown, "m2"));
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select()!, "13C");
+      select()!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(reads).toEqual([["m1"]]);
+    // The new report is not blamed for the choice made on the old one.
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(select()!.value).toBe("1H");
+    await choose("13C");
+    await flush();
+    expect(reads).toEqual([["m1"], ["m2"]]);
+  });
+
+  it("refuses a panel window's choice unless it carries the number of the current report", async () => {
+    const shown = documentWith(["m1"]);
+    await renderWith(shown);
+    const { reads } = registerPredictor();
+    const sent: PluginPanelReportPayload[] = [];
+    const record = (event: Event) => sent.push((event as CustomEvent<PluginPanelReportPayload>).detail);
+    const results = new Map<string, unknown>();
+    const answered = (event: Event) => {
+      const { id, result } = (event as CustomEvent<{ id: string; result: unknown }>).detail;
+      results.set(id, result);
+    };
+    window.addEventListener(PLUGIN_PANEL_REPORT_EVENT, record);
+    window.addEventListener(PLUGIN_PANEL_ACTION_RESULT_EVENT, answered);
+    const send = (id: string, reportRevision?: number) => captured.action!(id, {
+      panelId: PANEL, sectionId: "nucleus-switch", control: "select", controlId: "nucleus", selected: "13C",
+      ...(reportRevision === undefined ? {} : { reportRevision })
+    }, pluginPanelWindowLabel({ pluginId: NMR_PREDICTOR_PLUGIN_ID, panelId: PANEL }));
+    const refused = { ok: false, reason: NEWER_SPECTRUM_REASON };
+    try {
+      await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+      await flush();
+      act(() => captured.runtime!.panels.detachPanel(NMR_PREDICTOR_PLUGIN_ID, PANEL));
+      await flush();
+      const first = sent.at(-1)!.reportRevision!;
+      await act(async () => {
+        captured.runtime!.panels.showReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, figureFor(shown, "m2"));
+        // The document window holds the new report and has not sent it to the window.
+        send("before-broadcast", first);
+      });
+      await flush();
+      const second = sent.at(-1)!.reportRevision!;
+      expect(second).toBeGreaterThan(first);
+      await act(async () => { send("old", first); send("none"); });
+      expect(results).toEqual(new Map([["before-broadcast", refused], ["old", refused], ["none", refused]]));
+      expect(reads).toEqual([["m1"]]);
+      await act(async () => { send("current", second); });
+      await flush();
+      expect(results.get("current")).toEqual({ ok: true });
+      expect(reads).toEqual([["m1"], ["m2"]]);
+    } finally {
+      window.removeEventListener(PLUGIN_PANEL_REPORT_EVENT, record);
+      window.removeEventListener(PLUGIN_PANEL_ACTION_RESULT_EVENT, answered);
     }
   });
 

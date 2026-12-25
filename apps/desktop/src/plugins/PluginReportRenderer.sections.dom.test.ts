@@ -74,192 +74,65 @@ function prediction(extra: { caption?: string; legend?: string } = {}): PluginPa
   } as PluginPanelReport;
 }
 
-const toggles = (): HTMLButtonElement[] => [...container!.querySelectorAll<HTMLButtonElement>(".plugin-report-collapsible-toggle")];
+const toggles = (): HTMLButtonElement[] => [...container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")];
+const titleOf = (button: HTMLButtonElement): string => button.querySelector(".nmr-fold-title")!.textContent!;
 const toggle = (name: string): HTMLButtonElement => {
-  const found = toggles().find((button) => button.textContent === name);
-  if (!found) throw new Error(`no heading "${name}" among ${toggles().map((button) => button.textContent).join(" | ")}`);
+  const found = toggles().find((button) => titleOf(button) === name);
+  if (!found) throw new Error(`no heading "${name}" among ${toggles().map(titleOf).join(" | ")}`);
   return found;
 };
-const bodyOf = (button: HTMLButtonElement): HTMLElement => document.getElementById(button.getAttribute("aria-controls")!)!;
 const click = async (element: Element): Promise<void> => act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+const nmr = { pluginId: NMR_PREDICTOR_PLUGIN_ID };
 
-describe("a report with a figure", () => {
-  it("draws the figures first, in their order, and everything else below in the plugin's order", async () => {
-    await show(prediction());
-    const children = [...container!.querySelector(".plugin-report")!.children];
-    expect(children.slice(0, 2).map((child) => child.querySelector("[data-testid=figure]")?.getAttribute("data-nucleus")))
-      .toEqual(["1H", "13C"]);
-    expect(toggles().map((button) => button.textContent)).toEqual([
-      "Prediction", "Source", "Estimate provenance", "Typical-value data",
-      "About this spectrum (¹H)", "About this spectrum (¹³C)",
-      "Predicted shifts", "Rule-estimate legend", "Notices (3)", "H–D coupling legend",
-      "GNN model", "GNN tiers", "Reference database", "Data credits", "About these predictions"
-    ]);
-    expect(children.slice(2).every((child) => child.classList.contains("plugin-report-collapsible"))).toBe(true);
-  });
-
-  it("starts with every block closed, and keeps all of the text in the page", async () => {
-    await show(prediction());
-    for (const button of toggles()) {
-      expect(button.getAttribute("aria-expanded")).toBe("false");
-      expect(bodyOf(button).hidden).toBe(true);
-    }
-    expect(container!.textContent).toContain("Data from nmrshiftdb2, licensed under the ODbL.");
-    expect(container!.textContent).toContain("These are predictions, not measurements.");
-    expect(container!.textContent).toContain("Predicted ¹³C spectrum.");
-  });
-
-  it("opens and closes by its heading, and announces it", async () => {
-    await show(prediction());
-    const source = toggle("Source");
-    await click(source);
-    expect(source.getAttribute("aria-expanded")).toBe("true");
-    expect(bodyOf(source).hidden).toBe(false);
-    expect(bodyOf(source).textContent).toContain("CCO");
-    expect(toggle("Prediction").getAttribute("aria-expanded")).toBe("false");
-    await click(source);
-    expect(source.getAttribute("aria-expanded")).toBe("false");
-    expect(bodyOf(source).hidden).toBe(true);
-  });
-
-  it("uses a real button inside a heading, so Enter and Space work by keyboard and it stays a heading", async () => {
-    await show(prediction());
-    for (const button of toggles()) {
-      expect(button.tagName).toBe("BUTTON");
-      expect(button.type).toBe("button");
-      expect(button.tabIndex).toBe(0);
-      expect(button.closest("h4")).not.toBeNull();
-    }
-    // A button's Enter and Space presses arrive as a click in the page, which is what opens it.
-    toggle("Notices (3)").focus();
-    expect(document.activeElement).toBe(toggle("Notices (3)"));
-  });
-
-  it("does not draw the heading text twice and draws the section's own title nowhere else", async () => {
-    await show(prediction());
-    await click(toggle("Predicted shifts"));
-    expect([...container!.querySelectorAll("h4")].filter((heading) => heading.textContent === "Predicted shifts")).toHaveLength(1);
-    expect(bodyOf(toggle("Predicted shifts")).querySelector("table")).not.toBeNull();
-    expect(bodyOf(toggle("Predicted shifts")).querySelector("h4")).toBeNull();
-  });
-
-  it("shows the number of warnings in the heading, open or closed", async () => {
-    await show(prediction());
-    expect(toggle("Notices (3)")).toBeTruthy();
-    await click(toggle("Notices (3)"));
-    expect(toggle("Notices (3)").getAttribute("aria-expanded")).toBe("true");
-    expect(bodyOf(toggle("Notices (3)")).textContent).toContain("• Second warning");
-    expect(toggles().filter((button) => /\(\d+\)$/.test(button.textContent!)).map((button) => button.textContent))
-      .toEqual(["Notices (3)"]);
-  });
-
-  it("counts one warning too", async () => {
-    const report = prediction();
-    (report.sections.find((section) => section.kind === "text" && section.title === "Notices") as { body: string }).body = "• Only one";
-    await show(report);
-    expect(toggle("Notices (1)")).toBeTruthy();
-  });
-
-  it("names untitled texts by their place", async () => {
+describe.each(["org.example.other", undefined])("another plugin's report with a figure (%s)", (pluginId) => {
+  it("is drawn section by section, in the plugin's order, with each caption under its figure", async () => {
     await show({ title: "T", sections: [
-      figure("1H"),
-      { kind: "text", body: "A stray text." },
-      { kind: "keyValue", title: "Reference database", rows: [{ label: "a", value: "b" }] },
-      { kind: "text", body: "Credits." },
-      { kind: "text", body: "General note." }
-    ] } as PluginPanelReport);
-    expect(toggles().map((button) => button.textContent)).toEqual(["More information", "Reference database", "Data credits", "About these predictions"]);
+      { kind: "text", title: "Before", body: "b" },
+      { ...figure("1H", "Only caption."), title: "Spectrum" } as PluginPanelSection
+    ] } as PluginPanelReport, { pluginId });
+    expect(container!.innerHTML).toBe(
+      '<div class="plugin-report"><section class="plugin-report-section plugin-report-text"><h4>Before</h4><p>b</p></section>' +
+      '<section class="plugin-report-section plugin-report-figure"><h4>Spectrum</h4><div data-testid="figure" data-nucleus="1H">figure</div>' +
+      '<p class="plugin-report-caption">Only caption.</p></section></div>'
+    );
   });
 
-  it("falls back to More information for untitled sections that are not texts", async () => {
-    await show({ title: "T", sections: [
-      figure("1H"),
-      { kind: "keyValue", rows: [{ label: "a", value: "b" }] },
-      { kind: "table", columns: ["a"], rows: [["1"]] }
-    ] } as PluginPanelReport);
-    expect(toggles().map((button) => button.textContent)).toEqual(["More information", "More information"]);
-    await click(toggles()[0]);
-    await click(toggles()[1]);
-    expect(toggles().map((button) => button.getAttribute("aria-expanded"))).toEqual(["true", "true"]);
+  it("folds nothing and hides nothing, so no caption stays open from one report to the next", async () => {
+    await show(prediction(), { pluginId });
+    expect(container!.querySelectorAll("button, [hidden], [aria-expanded]")).toHaveLength(0);
+    await show(prediction({ caption: "A newer caption." }), { pluginId });
+    expect(container!.querySelectorAll("button, [hidden], [aria-expanded]")).toHaveLength(0);
+    expect([...container!.querySelectorAll(".plugin-report-figure .plugin-report-caption")].map((node) => node.textContent))
+      .toEqual(["A newer caption.", "Predicted ¹³C spectrum."]);
+    expect(container!.querySelector(".plugin-report")!.children).toHaveLength(prediction().sections.length);
   });
 
-  it("puts the figure's caption in a block of its own and calls it About this spectrum", async () => {
-    await show({ title: "T", sections: [figure("1H", "Only caption.")] } as PluginPanelReport);
-    expect(toggles().map((button) => button.textContent)).toEqual(["About this spectrum"]);
-    expect(container!.querySelector(".plugin-report-figure .plugin-report-caption")).toBeNull();
-    await click(toggles()[0]);
-    expect(bodyOf(toggles()[0]).textContent).toBe("Only caption.");
-  });
-
-  it("shows why there is no structure outside the closed caption", async () => {
-    const reason = "Structure drawing omitted: an atom's charge, radical or isotope state cannot be drawn faithfully here.";
-    await show({ title: "T", sections: [figure("1H", `Predicted ¹H spectrum. ${reason}`)] } as PluginPanelReport);
-    const note = container!.querySelector(".plugin-report-figure .plugin-report-figure-note");
-    expect(note?.textContent).toBe(reason);
-    expect(toggles()[0].getAttribute("aria-expanded")).toBe("false");
-    expect(bodyOf(toggles()[0]).textContent).toContain(reason);
-  });
-
-  it("has no such note when the structure is drawn", async () => {
-    await show(prediction());
-    expect(container!.querySelector(".plugin-report-figure-note")).toBeNull();
-  });
-
-  it("leaves prompt and action sections visible and unfolded", async () => {
-    await show({ title: "T", sections: [
-      figure("1H"),
-      { kind: "prompt", id: "p", commandId: "plugin.x.send", submitLabel: "Send", maxLength: 100, rows: 2 },
-      { kind: "actions", id: "a", buttons: [{ id: "go", label: "Go", commandId: "plugin.x.go", tone: "primary" }] },
-      { kind: "text", title: "Notes", body: "n" }
-    ] } as PluginPanelReport, { onAction: async () => ({ ok: true }) });
-    expect(container!.querySelector("textarea")).not.toBeNull();
-    expect(container!.querySelector(".plugin-report-actions button")?.textContent).toBe("Go");
-    expect(toggles().map((button) => button.textContent)).toEqual(["Notes"]);
-    expect(container!.querySelector(".plugin-report-composer")!.closest(".plugin-report-collapsible-body")).toBeNull();
-  });
-
-  it("keeps the figure mounted while blocks open and close", async () => {
-    await show(prediction());
-    expect(figureMounts.count).toBe(2);
-    await click(toggle("Source"));
-    await click(toggle("Source"));
-    await show(prediction());
+  it("keeps a figure mounted when the report is sent again", async () => {
+    await show(prediction(), { pluginId });
+    await show(prediction(), { pluginId });
     expect(figureMounts.count).toBe(2);
   });
 });
 
-describe("what stays open", () => {
-  it("keeps an open block open when the prediction is run again, through a report without a figure", async () => {
-    await show(prediction());
-    await click(toggle("Source"));
-    await click(toggle("Notices (3)"));
-    await show({ title: "NMR Prediction", sections: [{ kind: "text", body: "Predicting..." }] } as PluginPanelReport);
-    expect(container!.querySelector(".plugin-report-collapsible")).toBeNull();
-    await show(prediction());
-    expect(toggle("Source").getAttribute("aria-expanded")).toBe("true");
-    expect(toggle("Notices (3)").getAttribute("aria-expanded")).toBe("true");
-    expect(toggle("Prediction").getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it("follows the heading, not the position, and not the count", async () => {
-    await show(prediction());
-    await click(toggle("Notices (3)"));
-    const next = prediction();
-    next.sections.reverse();
-    (next.sections.find((section) => section.kind === "text" && section.title === "Notices") as { body: string }).body = "• One\n• Two";
-    await show(next);
-    expect(toggle("Notices (2)").getAttribute("aria-expanded")).toBe("true");
-    expect(toggle("Source").getAttribute("aria-expanded")).toBe("false");
+describe("what stays open in the NMR predictor's report", () => {
+  it("keeps an open section open when the prediction is run again, through a report without a figure", async () => {
+    await show(prediction(), nmr);
+    await click(toggle("Notices"));
+    await show({ title: "NMR Prediction", sections: [{ kind: "text", body: "Predicting..." }] } as PluginPanelReport, nmr);
+    expect(toggles()).toHaveLength(0);
+    await show(prediction(), nmr);
+    expect(toggle("Notices").getAttribute("aria-expanded")).toBe("true");
+    expect(toggle("How it was predicted").getAttribute("aria-expanded")).toBe("false");
   });
 
   it("starts closed in a newly opened window", async () => {
-    await show(prediction());
-    await click(toggle("Source"));
+    await show(prediction(), nmr);
+    await click(toggle("Notices"));
     act(() => root!.unmount());
     root = undefined;
     container!.remove();
     container = undefined;
-    await show(prediction());
+    await show(prediction(), nmr);
     expect(toggles().every((button) => button.getAttribute("aria-expanded") === "false")).toBe(true);
   });
 });
@@ -297,7 +170,6 @@ describe("the wording of the NMR plugin's figure report", () => {
 
   async function texts(pluginId: string | undefined): Promise<string> {
     await show(prediction({ caption: phrases.caption, legend: phrases.legend }), { pluginId });
-    for (const button of toggles()) if (button.getAttribute("aria-expanded") === "false") await click(button);
     return container!.textContent!;
   }
 
@@ -365,69 +237,6 @@ describe("a prompt or actions section when the report gains or loses a figure", 
   });
 });
 
-describe("the keys and the open state of the blocks", () => {
-  it("keeps blocks whose titles would have made the same key apart", async () => {
-    await show({ title: "T", sections: [
-      figure("1H"),
-      { kind: "text", title: "A", body: "first" },
-      { kind: "text", title: "A", body: "second" },
-      { kind: "text", title: "A#2", body: "third" }
-    ] } as PluginPanelReport);
-    await click(toggles()[1]);
-    expect(toggles().map((button) => button.getAttribute("aria-expanded"))).toEqual(["false", "true", "false"]);
-    expect(toggles().map((button) => bodyOf(button).textContent)).toEqual(["first", "second", "third"]);
-  });
-
-  it("warns about no duplicate key when titles are A, A and A#2", async () => {
-    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await show({ title: "T", sections: [
-      figure("1H"),
-      { kind: "text", title: "A", body: "1" },
-      { kind: "text", title: "A", body: "2" },
-      { kind: "text", title: "A#2", body: "3" }
-    ] } as PluginPanelReport);
-    expect(errors.mock.calls.map((call) => String(call[0]) + String(call[1])).filter((text) => /same key/.test(text))).toEqual([]);
-    errors.mockRestore();
-  });
-
-  it("keeps a caption's state with its nucleus when a rerun has another set of nuclei", async () => {
-    const report = (...nuclei: string[]): PluginPanelReport => ({ title: "T", sections: nuclei.map((nucleus) => figure(nucleus, `About ${nucleus}.`)) } as PluginPanelReport);
-    await show(report("13C"));
-    await click(toggle("About this spectrum"));
-    await show(report("1H", "13C"));
-    expect(toggle("About this spectrum (¹H)").getAttribute("aria-expanded")).toBe("false");
-    expect(toggle("About this spectrum (¹³C)").getAttribute("aria-expanded")).toBe("true");
-    await show(report("1H"));
-    expect(toggle("About this spectrum").getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it("keeps an open caption open when the other nucleus is added", async () => {
-    const report = (...nuclei: string[]): PluginPanelReport => ({ title: "T", sections: nuclei.map((nucleus) => figure(nucleus, `About ${nucleus}.`)) } as PluginPanelReport);
-    await show(report("1H"));
-    await click(toggle("About this spectrum"));
-    await show(report("1H", "13C"));
-    expect(toggle("About this spectrum (¹H)").getAttribute("aria-expanded")).toBe("true");
-    expect(toggle("About this spectrum (¹³C)").getAttribute("aria-expanded")).toBe("false");
-  });
-});
-
-describe("a chemical name in a figure report", () => {
-  it("stays open and uncollapsed with its warning, in the plugin's order", async () => {
-    await show({ title: "T", sections: [
-      { kind: "text", title: "Before", body: "b" },
-      figure("1H"),
-      { kind: "chemicalName", label: "IUPAC name", name: "ethanol", kindLabel: "IUPAC", warnings: [{ code: "stereoLimitedEvidence", message: "Stereo evidence is limited." }] }
-    ] } as unknown as PluginPanelReport);
-    expect(toggles().map((button) => button.textContent)).toEqual(["Before"]);
-    expect(container!.textContent).toContain("IUPAC name");
-    expect(container!.textContent).toContain("ethanol");
-    const warning = [...container!.querySelectorAll("p")].find((p) => p.textContent === "Stereo evidence is limited.")!;
-    expect(warning).toBeTruthy();
-    expect(warning.closest(".plugin-report-collapsible")).toBeNull();
-    expect(warning.closest("[hidden]")).toBeNull();
-  });
-});
-
 describe("the sentence about an omitted structure", () => {
   it("finds the sentence up to the first period that ends a word", () => {
     expect(findOmittedStructureNote("A. Structure drawing omitted: no 3.5 Å fit. Then more.")).toBe("Structure drawing omitted: no 3.5 Å fit.");
@@ -448,30 +257,21 @@ describe("the sentence about an omitted structure", () => {
     let reads = 0;
     const withCaption = { kind: "linkedFigure", spectrum: { nucleus: "1H", domain: { min: 0, max: 12 }, peaks: [] } } as Record<string, unknown>;
     Object.defineProperty(withCaption, "caption", { enumerable: true, get: () => { reads += 1; return "Predicted. Structure drawing omitted: because."; } });
-    await show({ title: "T", sections: [withCaption, { kind: "text", title: "Notes", body: "n" }] } as unknown as PluginPanelReport);
+    await show({ title: "T", sections: [withCaption, { kind: "text", title: "Notices", body: "n" }] } as unknown as PluginPanelReport, nmr);
     const afterFirst = reads;
     expect(afterFirst).toBeGreaterThan(0);
-    await click(toggle("Notes"));
-    await click(toggle("Notes"));
+    await click(toggle("Notices"));
+    await click(toggle("Notices"));
     expect(reads).toBe(afterFirst);
   });
 });
 
-describe("the count in a heading", () => {
+describe("the count of bullet lines", () => {
   it("counts the bullet lines of a text, and says nothing when there are none", () => {
     expect(bulletCount("• a\n• b")).toBe(2);
     expect(bulletCount("Intro.\n• a\n• b\nclosing words")).toBe(2);
     expect(bulletCount("  • indented\n\n• b")).toBe(2);
     expect(bulletCount("Just words. • not at the start of a line")).toBeUndefined();
     expect(bulletCount("")).toBeUndefined();
-  });
-
-  it("is drawn for a text made of bullets, for a caption made of bullets, and for a text with bullets among other lines", async () => {
-    await show({ title: "T", sections: [
-      figure("1H", "• c1\n• c2"),
-      { kind: "text", title: "Mixed", body: "Read these:\n• one\n• two\n• three" },
-      { kind: "text", title: "Prose", body: "No bullets here." }
-    ] } as PluginPanelReport);
-    expect(toggles().map((button) => button.textContent)).toEqual(["About this spectrum (2)", "Mixed (3)", "Prose"]);
   });
 });

@@ -3,9 +3,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { PluginDiagnosticsPanel } from "./PluginDiagnosticsPanel";
 import { PluginReportRenderer } from "./PluginReportRenderer";
-import { chooseNucleus } from "./nucleusChoice";
-import type { NucleusSwitchView } from "./nucleusSwitchView";
-import { requestPluginPanelAction } from "./panelBridge";
+import type { NucleusChoiceResult } from "./NucleusMenu";
+import { chooseNucleus, nucleusRequestRefusal } from "./nucleusChoice";
+import type { NucleusSwitchView, SwitchNucleus } from "./nucleusSwitchView";
+import { requestPluginPanelAction, requestPluginPanelNucleusSwitch } from "./panelBridge";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import type { OpenPluginPanel, PluginDiagnostic } from "./types";
 
@@ -18,9 +19,29 @@ export interface PluginPanelSurfaceProps {
   stale?: boolean;
   /** The open panel's nucleus menu (see nucleusSwitch.ts); absent for any other panel. */
   nucleusSwitch?: NucleusSwitchView;
+  /** The number the document window gave the open panel's report; a choice in the menu carries it back. */
+  reportRevision?: number;
   onClose: () => void;
   onCloseDiagnostics: () => void;
   onRunAgain: (commandId: string) => void;
+}
+
+/**
+ * `chooseNucleus` for a view that knows the number of the report it draws: the choice carries it, so that
+ * the document window can refuse one made on a report it has replaced (answerNucleusSwitchRequest).
+ */
+export async function chooseNucleusForReport(
+  panelId: string,
+  nucleus: SwitchNucleus,
+  reportRevision: number | undefined
+): Promise<NucleusChoiceResult> {
+  if (reportRevision === undefined) return chooseNucleus(panelId, nucleus);
+  try {
+    const result = await requestPluginPanelNucleusSwitch(panelId, nucleus, undefined, reportRevision);
+    return result.ok ? { ok: true } : { ok: false, message: nucleusRequestRefusal(result) };
+  } catch {
+    return { ok: false, message: "ChemDraft could not receive this choice; try again." };
+  }
 }
 
 interface PanelOffset {
@@ -112,6 +133,7 @@ export function PluginPanelSurface(props: PluginPanelSurfaceProps) {
           panel={openPanel}
           stale={props.stale ?? false}
           nucleusSwitch={props.nucleusSwitch}
+          reportRevision={props.reportRevision}
           canExpand={canExpand}
           expanded={expanded}
           onToggleExpand={() => setExpanded((value) => !value)}
@@ -140,6 +162,7 @@ function OpenPanelView({
   panel,
   stale,
   nucleusSwitch,
+  reportRevision,
   canExpand,
   expanded,
   onToggleExpand,
@@ -149,6 +172,7 @@ function OpenPanelView({
   panel: OpenPluginPanel;
   stale: boolean;
   nucleusSwitch: NucleusSwitchView | undefined;
+  reportRevision: number | undefined;
   canExpand: boolean;
   expanded: boolean;
   onToggleExpand: () => void;
@@ -312,7 +336,8 @@ function OpenPanelView({
         onAction={onAction}
         figureHydrogens={nucleusSwitch?.hydrogens}
         {...(nucleusSwitch ? { nucleusSwitch: {
-          view: nucleusSwitch, reportKey: panel.report, onSelect: (nucleus) => chooseNucleus(panel.panelId, nucleus)
+          view: nucleusSwitch, reportKey: panel.report,
+          onSelect: (nucleus) => chooseNucleusForReport(panel.panelId, nucleus, reportRevision)
         } } : {})}
       />
     </section>

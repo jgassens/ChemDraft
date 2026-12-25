@@ -5,6 +5,7 @@ import { pngWithPhysicalDensity, writeClipboardItems } from "../clipboard";
 import type { ClipboardWriteItem, ClipboardWriteResult } from "../clipboard";
 import { isDesktopRuntime } from "../window-manager";
 import { saveInExportDirectory } from "../exportDirectory";
+import { isUnlabeledPeak } from "./nmrLook";
 import { sanitizeSpectrumSvg, STANDALONE_NMR_SPECTRUM_STYLE, STANDALONE_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
 import {
   isPluginPanelWindowRoute,
@@ -108,7 +109,8 @@ export function spectrumPeaksForMode(
         ...shared,
         key: `${peak.id}~alternative`,
         ppm: peak.alternativePpm,
-        label: estimatedPeakLabel(peak.alternativePpm.toFixed(2), peak.estimated),
+        // A line the plugin left without a label (a part of a multiplet) gets none from its comparison value either.
+        label: peak.label !== undefined && isUnlabeledPeak(peak.label) ? "" : estimatedPeakLabel(peak.alternativePpm.toFixed(2), peak.estimated),
         variant: "alternative"
       });
     }
@@ -280,7 +282,9 @@ export function standaloneSpectrumSvg(
   alternativeLabel = "alternative",
   primaryLabel?: string,
   /** Source data keeps disclosure even when zoom or overlapping curves hide estimated peaks. */
-  peaks?: readonly PluginLinkedFigurePeak[]
+  peaks?: readonly PluginLinkedFigurePeak[],
+  /** Break a note wider than the picture into lines. Without it the note stays one line. */
+  wrapNote = true
 ): string {
   const clone = svg.cloneNode(true) as SVGSVGElement;
   clone.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns", "http://www.w3.org/2000/svg");
@@ -316,19 +320,17 @@ export function standaloneSpectrumSvg(
       : primaryLabel);
     clone.setAttribute("data-alternative-method", alternativeLabel);
   }
+  const [left, top, width, height] = viewBox.map(Number) as [number, number, number, number];
   let note = clone.querySelector<SVGTextElement>(".lf-spectrum-note");
   if (!note) {
     note = document.createElementNS("http://www.w3.org/2000/svg", "text");
     note.setAttribute("class", "lf-spectrum-note");
-    note.setAttribute("x", "18");
-    note.setAttribute("y", "11");
+    note.setAttribute("x", String(left + NOTE_SIDE));
+    note.setAttribute("y", String(top + NOTE_LINE_PITCH));
     clone.appendChild(note);
   }
-  const [left, top, width, height] = viewBox.map(Number) as [number, number, number, number];
-  const lines = noteLines(
-    spectrumNote(alternativeLabel, hasVisibleAlternative, primaryLabel, hasEstimated, hasOtherPrimary),
-    width - NOTE_SIDE - Number(note.getAttribute("x"))
-  );
+  const text = spectrumNote(alternativeLabel, hasVisibleAlternative, primaryLabel, hasEstimated, hasOtherPrimary);
+  const lines = wrapNote ? noteLines(text, width - NOTE_SIDE - (Number(note.getAttribute("x")) - left)) : [text];
   // The picture gets taller at its top by what the note needs beyond the place the drawing keeps for it, which is one
   // line, or none in the NMR look. Everything drawn stays where it is.
   const added = (lines.length - 1) * NOTE_LINE_PITCH + (inNmrLook ? NOTE_LINE_PITCH + NOTE_GAP : 0);

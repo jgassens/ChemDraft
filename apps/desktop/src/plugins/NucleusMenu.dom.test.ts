@@ -241,6 +241,22 @@ describe("NucleusMenu", () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("13C");
   });
 
+  it("drops a sent choice altogether when another report replaces the shown one", async () => {
+    const { onSelect, answer } = answers();
+    render({ view: view(), onSelect, reportKey: 1 });
+    change("13C");
+    expect(select().value).toBe("13C");
+    render({ view: view(), onSelect, reportKey: 2 });
+    expect(select().value).toBe("1H");
+    await answer(0, refused("ChemDraft did not answer; try again."));
+    expect(alert()).toBeUndefined();
+    expect(select().value).toBe("1H");
+    // The next choice, made on the new report, is answered as usual.
+    change("19F");
+    await answer(1, refused("This panel is busy."));
+    expect(alert()).toBe("This panel is busy.");
+  });
+
   it("closes a failure for good, and shows the next one", () => {
     render({ view: view({ error: "No fluorine model." }), onSelect: vi.fn() });
     expect(alert()).toBe("No fluorine model.");

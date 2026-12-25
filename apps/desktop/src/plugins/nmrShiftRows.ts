@@ -34,41 +34,53 @@ export interface CompactShifts {
 
 const HEADERS = { nucleus: "Nucleus", shift: "δ (ppm)", count: "Equiv.", split: "Mult. (est.)", confidence: "Confidence", atoms: "Atoms" } as const;
 
-/** What an atom is, for the Atoms column, in the figure of the row's nucleus: each figure numbers its own atoms. */
-export interface AtomNames {
-  /** `nucleus` is written as the figure or as the table writes it: "13C" or "¹³C". */
-  elementOf: (nucleus: string | undefined, index: number) => string | undefined;
+/** What the atoms of one row of the table are called. */
+export interface RowAtomNames {
+  elementOf: (index: number) => string | undefined;
   /** Hydrogens a ¹H report is certain of on an atom (O, N, S, P). */
-  hydrogensOf: (nucleus: string | undefined, index: number) => number | undefined;
+  hydrogensOf: (index: number) => number | undefined;
 }
+
+/** The names of a row's atoms, for the Atoms column: each figure numbers its own atoms. `nucleus` is written as the
+ * figure or as the table writes it ("13C" or "¹³C"); `shift` is the row's δ without its mark. */
+export type AtomNames = (nucleus: string | undefined, shift: string, atoms: readonly number[]) => RowAtomNames;
 
 interface NamedFigure {
   spectrum: Pick<PluginLinkedFigureSpectrum, "nucleus" | "peaks">;
   structure?: HostLinkedFigureStructure;
 }
 
-/** The names the figures of a report give their atoms. An atom that two figures of one nucleus name differently, or
- * that the row's own figure does not have, has no name: the table then shows its number alone. */
+/** Whether a peak is the one a row is about: the same shift, to the row's decimals, on the same atoms. */
+function isRowsPeak(peak: PluginLinkedFigureSpectrum["peaks"][number], shift: string, atoms: readonly number[]): boolean {
+  const decimals = shift.split(".")[1]?.length ?? 0;
+  return shift.trim() !== "" && Math.abs(peak.ppm - Number(shift)) <= 0.5 * 10 ** -decimals + 1e-9 &&
+    peak.atomIndices.length === atoms.length && peak.atomIndices.every((index) => atoms.includes(index));
+}
+
+/**
+ * The names the figures of a report give their atoms. With one figure of the row's nucleus, that figure names them.
+ * With several, a row takes a name only from the figure whose peak it is about. Where it fits more than one, all of
+ * them must give the atom the same name, a figure without a drawing giving none; where it fits none, it has no name,
+ * and the table shows its number alone.
+ */
 export function atomNamesOf(figures: readonly NamedFigure[]): AtomNames {
-  const byNucleus = new Map<string, { elements: Map<number, string | undefined>; hydrogens: Map<number, number | undefined> }>();
-  const merge = <T,>(into: Map<number, T | undefined>, index: number, value: T | undefined): void => {
-    into.set(index, into.has(index) && into.get(index) !== value ? undefined : value);
-  };
-  for (const { spectrum, structure } of figures) {
-    if (!structure) continue;
-    const nucleus = formatNucleus(spectrum.nucleus);
-    const names = byNucleus.get(nucleus) ?? { elements: new Map(), hydrogens: new Map() };
-    byNucleus.set(nucleus, names);
-    const counts = certainHydrogenCounts(spectrum, structure);
-    for (const { index, element } of structure.atoms) {
-      merge(names.elements, index, element);
-      merge(names.hydrogens, index, counts.get(index));
-    }
-  }
-  const namesOf = (nucleus: string | undefined) => (nucleus === undefined ? undefined : byNucleus.get(formatNucleus(nucleus)));
-  return {
-    elementOf: (nucleus, index) => namesOf(nucleus)?.elements.get(index),
-    hydrogensOf: (nucleus, index) => namesOf(nucleus)?.hydrogens.get(index)
+  const named = figures.map(({ spectrum, structure }) => ({
+    nucleus: formatNucleus(spectrum.nucleus),
+    peaks: spectrum.peaks,
+    elements: new Map(structure?.atoms.map(({ index, element }) => [index, element]) ?? []),
+    hydrogens: structure ? certainHydrogenCounts(spectrum, structure) : new Map<number, number>()
+  }));
+  return (nucleus, shift, atoms) => {
+    const ofNucleus = nucleus === undefined ? [] : named.filter((figure) => figure.nucleus === formatNucleus(nucleus));
+    const own = ofNucleus.length === 1 ? ofNucleus : ofNucleus.filter((figure) => figure.peaks.some((peak) => isRowsPeak(peak, shift, atoms)));
+    const agreed = <T,>(value: (figure: (typeof named)[number]) => T | undefined): T | undefined => {
+      const values = new Set(own.map(value));
+      return values.size === 1 ? [...values][0] : undefined;
+    };
+    return {
+      elementOf: (index) => agreed((figure) => figure.elements.get(index)),
+      hydrogensOf: (index) => agreed((figure) => figure.hydrogens.get(index))
+    };
   };
 }
 
@@ -102,11 +114,12 @@ export function compactShifts(columns: readonly string[], rows: readonly (readon
     const indices = (row[atoms] ?? "").split(",").map((part) => part.trim()).filter((part) => /^\d+$/.test(part)).map(Number);
     const written = (row[atoms] ?? "").trim();
     const proton = own === "¹H" || own === "1H";
+    const ofRow = names(own, estimated ? raw.slice(1) : raw, indices);
     const names_ = indices.length > 0 && indices.length === written.split(",").length
       ? indices.map((index) => {
-        const element = names.elementOf(own, index);
+        const element = ofRow.elementOf(index);
         if (element === undefined) return String(index);
-        const hydrogens = proton && annotationHeteroLabelElement(element) ? names.hydrogensOf(own, index) : undefined;
+        const hydrogens = proton && annotationHeteroLabelElement(element) ? ofRow.hydrogensOf(index) : undefined;
         return hydrogens !== undefined ? formula(element, hydrogens) : `${element}${index}`;
       }).join(", ")
       : written === "" ? "—" : written;

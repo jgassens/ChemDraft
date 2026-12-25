@@ -31,7 +31,7 @@ export interface NmrFigureLayoutProps {
   reset: ReactNode;
   spectrumBoxRef: Ref<HTMLDivElement>;
   spectrum: ReactNode;
-  /** The light lines directly under the spectrum: which trace is which, ranges stated nowhere else. */
+  /** The light lines below the bar: which trace is which, ranges stated nowhere else. */
   notes: ReactNode;
   bar: ReactNode;
   structureBoxRef: Ref<HTMLDivElement>;
@@ -79,8 +79,8 @@ export function NmrFigureLayout(props: NmrFigureLayoutProps) {
             {props.spectrum}
           </div>
           <div className="nmr-under">
-            {props.notes}
             {props.bar}
+            {props.notes}
           </div>
         </div>
         {props.hasStructure ? (

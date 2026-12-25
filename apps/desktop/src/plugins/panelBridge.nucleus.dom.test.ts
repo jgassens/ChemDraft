@@ -61,6 +61,21 @@ describe("the panel bridge's nucleus messages", () => {
     await answer;
   });
 
+  it("sends the number of the report the choice was made on, and ignores one that is not a number", async () => {
+    const handler = vi.fn();
+    const stop = listenForPluginPanelActions(handler);
+    const answer = requestPluginPanelNucleusSwitch("panel.nmrPredictor.review", "19F", 5, 7);
+    expect(handler.mock.calls[0]![1]).toEqual({
+      panelId: "panel.nmrPredictor.review", sectionId: "nucleus-switch", control: "select", controlId: "nucleus", selected: "19F", reportRevision: 7
+    });
+    window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_ACTION_EVENT, {
+      detail: { id: "a", request: { ...handler.mock.calls[0]![1], reportRevision: "7" } }
+    }));
+    expect(handler).toHaveBeenCalledOnce();
+    stop();
+    await answer;
+  });
+
   it("ignores a malformed action envelope", () => {
     const handler = vi.fn();
     const stop = listenForPluginPanelActions(handler);

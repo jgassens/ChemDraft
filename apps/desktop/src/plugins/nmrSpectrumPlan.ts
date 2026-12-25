@@ -65,18 +65,20 @@ export function omittedPeaksNote(omitted: number, estimated: number): string {
   return `${omitted} ${omitted === 1 ? "peak" : "peaks"} not labeled (${estimated} estimated)`;
 }
 
-/** The highest the curve is within `reach` px of `x`, in the heights of the envelope. */
-export function curveHeightNear(xs: readonly number[], totals: readonly number[], x: number, reach = 1.5): number {
+/** The height of the drawn curve at `x`, in the heights of the envelope: its sample there, or the straight piece
+ * between the two samples around it. */
+export function curveHeightAt(xs: readonly number[], totals: readonly number[], x: number): number {
   let low = 0;
   let high = xs.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (xs[middle]! < x - reach) low = middle + 1;
+    if (xs[middle]! < x) low = middle + 1;
     else high = middle;
   }
-  let top = 0;
-  for (let index = Math.max(0, low - 1); index < xs.length && xs[index]! <= x + reach + 1; index += 1) top = Math.max(top, totals[index]!);
-  return top;
+  if (low >= xs.length) return totals.at(-1) ?? 0;
+  if (low === 0 || xs[low] === x) return totals[low]!;
+  const share = (x - xs[low - 1]!) / (xs[low]! - xs[low - 1]!);
+  return totals[low - 1]! + (totals[low]! - totals[low - 1]!) * share;
 }
 
 /** The height of the drawing: its usual one, or the room it may grow into. */
@@ -102,7 +104,7 @@ export function planNmrSpectrum(input: {
     return { key: peak.key, x: peak.x, text, length: Math.ceil(estimateAnnotationTextWidth(text, size)) + 2, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
   });
   const layout = layoutShiftStrip(requests, {
-    left: margin.left, right: geometry.width - margin.right, labelWidth: size * 1.2, pitch: 22, topPad: 6, maxHeight: extras.maxStripHeight
+    left: margin.left, right: geometry.width - margin.right, labelWidth: size * 1.2, pitch: 22, topPad: extras.topPad, maxHeight: extras.maxStripHeight
   });
   const stripHeight = layout.placed.length === 0 ? LEAST_TOP : Math.ceil(layout.height);
   const plotTop = stripHeight;
@@ -117,7 +119,8 @@ export function planNmrSpectrum(input: {
   for (const placed of layout.placed) {
     const peak = byKey.get(placed.key)!;
     const parts = stripLabelParts(peak.text, peak.estimated);
-    const curveY = baseY - curveHeightNear(input.xs, input.totals, placed.endX) * heightScale;
+    // The curve at the peak itself, not the highest near it: a weak peak beside a strong one keeps its own line.
+    const curveY = baseY - curveHeightAt(input.xs, input.totals, peak.x) * heightScale;
     const leader = placed.leader.slice(0, -1);
     leader.push({ x: placed.endX, y: plotTop });
     leader.push({ x: placed.endX, y: Math.max(plotTop, curveY - LEADER_END_GAP) });

@@ -1,17 +1,16 @@
 import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
 
 import { LinkedFigureView } from "./LinkedFigureView";
-import { formatNucleus } from "./LinkedFigureSpectrum";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
-import { NMR_PREDICTOR_PLUGIN_ID, reviseReportWording } from "./pluginReportWording";
+import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
 import { controlBox, useNmrReportBoxes } from "./NmrFigureReport";
 import type { NucleusSwitchProps } from "./nmr/useNucleusChoice";
 import type { HydrogenCounts } from "./nmrDocumentHydrogens";
 import { usesNmrLook } from "./nmrLook";
-import { bulletCount, findOmittedStructureNote, planNmrReport } from "./nmrReportPlan";
+import { planNmrReport } from "./nmrReportPlan";
 import type { SpectrumComparisonMode } from "./spectrumExport";
 
 export { bulletCount, findOmittedStructureNote } from "./nmrReportPlan";
@@ -24,15 +23,10 @@ export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelAct
  * drawn through an `<img>` data URL so any embedded script is inert (an `<img>` never executes
  * script), matching the security contract documented on the panel-report schema.
  *
- * A report with a `linkedFigure` is laid out as a figure report: the figures first, then every other
- * section below as a collapsed, headed block ({@link FigureReport}). Every other report is drawn
- * section by section, as it always was.
- *
- * `pluginId` names the plugin the report came from. It decides whether the plugin's outdated
- * wording is corrected in a figure report (see `pluginReportWording.ts`), and whether the figure report is
- * drawn in the NMR Prediction window's look (`usesNmrLook`, `useNmrReportBoxes`): only the NMR prediction
- * plugin's own figure reports are; every other report, a figure report of another plugin included, is
- * drawn as it always was.
+ * `pluginId` names the plugin the report came from. It decides whether the report is drawn in the NMR
+ * Prediction window's look (`usesNmrLook`, `useNmrReportBoxes`), with the plugin's outdated wording
+ * corrected (see `pluginReportWording.ts`): only the NMR prediction plugin's own figure reports are. Every
+ * other report, a figure report of another plugin included, is drawn section by section, as it always was.
  */
 export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusSwitch, figureHydrogens }: {
   report: PluginPanelReport;
@@ -46,7 +40,7 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   /** The hydrogens on O, N, S and P atoms of its figure, where the document's own molecule says them (the NMR look). */
   figureHydrogens?: HydrogenCounts;
 }) {
-  // Which collapsed sections the reader opened, keyed by heading. It lives here, not in a section,
+  // Which closed sections of the NMR look the reader opened, keyed by heading. It lives here, not in a section,
   // so a "Predicting..." report drawn in between, a rerun, zooming or Full size do not close them.
   const [openHeadings, setOpenHeadings] = useState<ReadonlySet<string>>(() => new Set());
   const [closeAllSeen, setCloseAllSeen] = useState(closeAllKey);
@@ -59,20 +53,14 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
     if (!next.delete(key)) next.add(key);
     return next;
   }), []);
-  const hasFigure = report.sections.some((section) => section.kind === "linkedFigure");
   const nmrLook = usesNmrLook(pluginId, report);
   // The shift-comparison choice the reader made on the one spectrum of a report of the NMR predictor. A new
   // spectrum of the same panel (another nucleus) starts from it, where the new report has a comparison at all;
-  // the figure itself falls back to its default where it has none. Every other plugin's figure starts from the
-  // primary method again, and its caption has its own open state.
+  // the figure itself falls back to its default where it has none.
   const [comparisonChoice, setComparisonChoice] = useState<SpectrumComparisonMode>("primary");
   const rememberComparison = useCallback((mode: SpectrumComparisonMode) => setComparisonChoice(mode), []);
   const soleFigure = report.sections.filter((section) => section.kind === "linkedFigure").length === 1;
-  // Planned once per report, so opening or closing a block does not plan (and search captions) again.
-  const items = useMemo(
-    () => (hasFigure && !nmrLook ? planFigureReport(report.sections, pluginId) : undefined),
-    [hasFigure, nmrLook, report.sections, pluginId]
-  );
+  // Planned once per report, so opening or closing a section does not plan (and search captions) again.
   const nmrPlan = useMemo(() => (nmrLook ? planNmrReport(report.sections, pluginId) : undefined), [nmrLook, report.sections, pluginId]);
   const nmrBoxes = useNmrReportBoxes({
     plan: nmrPlan, openKeys: openHeadings, onToggle: toggleHeading, nucleusSwitch, hydrogens: figureHydrogens,
@@ -80,164 +68,26 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
     renderSection: (section, hideTitle) => <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} hideTitle={hideTitle} />
   });
   if (nmrBoxes) return <div className="plugin-report nmr-window">{nmrBoxes}</div>;
-  // One parent element, and the same element type and key for a prompt or actions section on both
-  // paths, so such a section keeps its typed text, focus and pending state when a plugin's report
-  // goes from one layout to the other.
-  if (!items) {
-    return (
-      <div className="plugin-report">
-        {report.sections.map((section, index) => {
-          const key = controlKey(section) ?? `idx:${index}`;
-          const view = <PluginReportSectionView key={key} section={section} copyText={copyText} onAction={onAction} />;
-          // The NMR look puts such a section in a box; the same element stands around it here, without a look of its own.
-          return pluginId === NMR_PREDICTOR_PLUGIN_ID && controlKey(section) !== undefined
-            ? controlBox(section, key, "nmr-control-plain", <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} />)
-            : view;
-        })}
-      </div>
-    );
-  }
+  // The same parent element as the NMR look's, and the same element type and key for a prompt or actions section in
+  // both, so such a section keeps its typed text, focus and pending state when a plugin's report goes from one layout
+  // to the other.
   return (
-    <div className="plugin-report plugin-report-figure-report">
-      {items.map((item) => {
-        switch (item.kind) {
-          case "figure": {
-            const { section } = item;
-            return (
-              <section key={item.key} className="plugin-report-section plugin-report-figure">
-                {section.title ? <h4>{section.title}</h4> : null}
-                <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
-                {item.omitted ? <p className="plugin-report-caption plugin-report-figure-note">{item.omitted}</p> : null}
-              </section>
-            );
-          }
-          case "plain":
-            return <PluginReportSectionView key={item.key} section={item.section} copyText={copyText} onAction={onAction} />;
-          case "block":
-            return (
-              <CollapsibleBlock
-                key={item.key}
-                heading={item.heading}
-                count={item.count}
-                open={openHeadings.has(item.key)}
-                onToggle={() => toggleHeading(item.key)}
-              >
-                {item.caption !== undefined
-                  ? <p className="plugin-report-caption">{item.caption}</p>
-                  : <PluginReportSectionView section={item.section} copyText={copyText} onAction={onAction} hideTitle />}
-              </CollapsibleBlock>
-            );
-        }
+    <div className="plugin-report">
+      {report.sections.map((section, index) => {
+        const key = controlKey(section) ?? `idx:${index}`;
+        const view = <PluginReportSectionView key={key} section={section} copyText={copyText} onAction={onAction} />;
+        // The NMR look puts such a section in a box; the same element stands around it here, without a look of its own.
+        return pluginId === NMR_PREDICTOR_PLUGIN_ID && controlKey(section) !== undefined
+          ? controlBox(section, key, "nmr-control-plain", <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} />)
+          : view;
       })}
     </div>
   );
 }
 
-type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
-
-/** One row of a figure report, in the order it is drawn. */
-type FigureReportItem =
-  | { kind: "figure"; key: string; section: FigureSection; omitted: string | undefined }
-  /** Drawn as it is without a figure: prompts, actions and chemical names (which can carry a warning). */
-  | { kind: "plain"; key: string; section: PluginPanelSection }
-  | { kind: "block"; key: string; heading: string; count?: number; section: PluginPanelSection; caption?: string };
-
-const UNTITLED_HEADING = "More information";
-
 /** The React key of a prompt or actions section, which is its id, or undefined for any other section. */
 function controlKey(section: PluginPanelSection): string | undefined {
   return section.kind === "prompt" || section.kind === "actions" ? `ctl:${section.id}` : undefined;
-}
-
-function headingOf(title: string | undefined): string | undefined {
-  const trimmed = title?.trim();
-  return trimmed ? trimmed : undefined;
-}
-
-/**
- * Orders a figure report: the figures first, in their order, then everything else in the plugin's
- * order. A figure's caption becomes a block of its own at the figure's place in that order. Prompt,
- * action and chemical-name sections are never collapsed. The key of a block is the key of its open
- * state: a caption is named by its nucleus, any other block by its heading and how many blocks before
- * it have the same heading (an untitled one is named by where it sits). The occurrence number comes
- * first, so no heading, whatever it contains, can make two keys equal.
- */
-function planFigureReport(sections: readonly PluginPanelSection[], pluginId: string | undefined): FigureReportItem[] {
-  const figureCount = sections.filter((section) => section.kind === "linkedFigure").length;
-  const seen = new Map<string, number>();
-  const uniqueKey = (prefix: "sec" | "cap", name: string): string => {
-    const id = `${prefix}:${name}`;
-    const occurrence = (seen.get(id) ?? 0) + 1;
-    seen.set(id, occurrence);
-    return `${prefix}:${occurrence}:${name}`;
-  };
-  const figures: FigureReportItem[] = [];
-  const rest: FigureReportItem[] = [];
-  sections.forEach((section, index) => {
-    if (section.kind === "prompt" || section.kind === "actions") {
-      rest.push({ kind: "plain", key: controlKey(section) as string, section });
-      return;
-    }
-    if (section.kind === "chemicalName") {
-      rest.push({ kind: "plain", key: `idx:${index}`, section });
-      return;
-    }
-    if (section.kind === "linkedFigure") {
-      const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
-      // A figure without a structure says why, and that sentence must not hide in a closed block.
-      figures.push({ kind: "figure", key: `fig:${index}`, section, omitted: findOmittedStructureNote(caption) });
-      if (caption) {
-        const nucleus = formatNucleus(section.spectrum.nucleus);
-        const about = figureCount > 1 ? `About this spectrum (${nucleus})` : "About this spectrum";
-        const count = bulletCount(caption);
-        rest.push({ kind: "block", key: uniqueKey("cap", section.spectrum.nucleus), heading: about, ...(count !== undefined ? { count } : {}), section, caption });
-      }
-      return;
-    }
-    // A section kind this build does not know can still carry a title.
-    const rawTitle: unknown = (section as { title?: unknown }).title;
-    let heading = typeof rawTitle === "string" ? headingOf(rawTitle) : undefined;
-    if (!heading) {
-      const previous = sections[index - 1];
-      if (section.kind === "text" && previous?.kind === "keyValue" && headingOf(previous.title) === "Reference database") {
-        heading = "Data credits";
-      } else if (section.kind === "text" && index === sections.length - 1) {
-        heading = "About these predictions";
-      } else {
-        heading = UNTITLED_HEADING;
-      }
-    }
-    const shown = section.kind === "text" ? { ...section, body: reviseReportWording(pluginId, section.body) } : section;
-    const count = section.kind === "text" ? bulletCount(section.body) : undefined;
-    rest.push({ kind: "block", key: uniqueKey("sec", heading), heading, ...(count !== undefined ? { count } : {}), section: shown });
-  });
-  return [...figures, ...rest];
-}
-
-/**
- * A heading that opens and closes its content. The heading stays a heading; the button inside it is
- * what takes focus, so Enter and Space work as on any button and a screen reader hears open or closed.
- * Closed content stays in the page, hidden, so it is still there when printed.
- */
-function CollapsibleBlock({ heading, count, open, onToggle, children }: {
-  heading: string;
-  count?: number;
-  open: boolean;
-  onToggle: () => void;
-  children: ReactNode;
-}) {
-  const bodyId = useId();
-  return (
-    <section className={`plugin-report-section plugin-report-collapsible${open ? " is-open" : ""}`}>
-      <h4 className="plugin-report-collapsible-heading">
-        <button type="button" className="plugin-report-collapsible-toggle" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
-          <span className="plugin-report-collapsible-chevron" aria-hidden="true" />
-          <span>{count !== undefined ? `${heading} (${count})` : heading}</span>
-        </button>
-      </h4>
-      <div id={bodyId} className="plugin-report-collapsible-body" hidden={!open}>{children}</div>
-    </section>
-  );
 }
 
 function PluginReportSectionView({ section, copyText, onAction, hideTitle = false }: {
@@ -330,7 +180,8 @@ function PluginReportSectionView({ section, copyText, onAction, hideTitle = fals
       return (
         <section className="plugin-report-section plugin-report-figure">
           {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
-          <LinkedFigureView spectrum={section.spectrum} structure={section.structure} />
+          {/* Another plugin's picture has its note as it always was; the NMR predictor's figures are drawn elsewhere. */}
+          <LinkedFigureView spectrum={section.spectrum} structure={section.structure} oneLineNote />
           {section.caption ? <p className="plugin-report-caption">{section.caption}</p> : null}
         </section>
       );

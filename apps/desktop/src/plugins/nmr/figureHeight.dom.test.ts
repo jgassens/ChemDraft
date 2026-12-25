@@ -4,7 +4,7 @@ import type { PluginPanelReport } from "@chemdraft/plugin-api";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { carbonFigure, structureOf } from "../nmrLookFixtures";
+import { butanolFigure, carbonFigure, structureOf } from "../nmrLookFixtures";
 import { nmrSpectrumGeometry } from "../nmrSpectrumGeometry";
 import { cssRules, ReportPage } from "./reportPage";
 import { spectrumRoom } from "./useFigureParts";
@@ -71,6 +71,21 @@ describe("the spectrum beside its structure", () => {
     expect(page.find(".nmr-under")!.firstElementChild!.className).toBe("nmr-bar");
     // The column is as tall as what it holds, so the bar does not sink to the bottom beside a tall structure.
     expect(cssRules(".nmr-plot")[0]).toContain("align-self: start");
+  });
+});
+
+describe("the lines about the traces and the ranges", () => {
+  it("come after the bar, in the panel and in Full size", () => {
+    page.show({ title: "NMR Prediction", sections: [butanolFigure({ alternatives: true })] } as PluginPanelReport);
+    page.choose("Values", "both");
+    const under = () => [...page.find(".nmr-under")!.children].map((child) => child.className);
+    const expected = ["nmr-bar", "nmr-compare-note", "nmr-compare-note nmr-ranges"];
+    expect(under()).toEqual(expected);
+    Object.assign(page, { width: 1333, screen: 900, heights: PARTS });
+    page.press("Full size");
+    expect(under()).toEqual(expected);
+    // The last line keeps its own room above the box's edge.
+    expect(cssRules(".nmr-compare-note")[0]).toContain("margin: 0 0 var(--cd-space-4)");
   });
 });
 

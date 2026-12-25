@@ -1,5 +1,5 @@
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
-import { NMR_MOST_STRIP_HEIGHT_PX, NMR_PPM_TEXT_SIZE_PX, NMR_STRIP_LABEL_SIZE_PX } from "./nmrLook";
+import { NMR_MOST_STRIP_HEIGHT_PX, NMR_PPM_TEXT_SIZE_PX, NMR_STRIP_LABEL_SIZE_PX, NMR_STRIP_TOP_PAD_PX } from "./nmrLook";
 
 /** What the spectrum of the NMR look needs beyond the usual geometry; its presence selects the look. */
 export interface NmrGeometryExtras {
@@ -7,6 +7,8 @@ export interface NmrGeometryExtras {
   plotHeight: number;
   labelSize: number;
   ppmSize: number;
+  /** Room above the highest shift label. */
+  topPad: number;
   /** Tallest strip of shift labels, with the zone where its lines bend, for more labels than are always shown. */
   maxStripHeight: number;
   /** Room the whole drawing may grow into. It is never lower than its usual height. */
@@ -29,7 +31,7 @@ const AXIS_BAND = 34;
 
 /** The spectrum of the NMR look at `width`. The plot is one height, whatever the strip needs above it; the
  * drawing is as tall as strip, plot and numbers together. With `actualSize` one unit is one CSS pixel. */
-export function nmrSpectrumGeometry(width: number, actualSize = true, room?: SpectrumRoom): SpectrumGeometry {
+export function nmrSpectrumGeometry(width: number, actualSize = true, room?: SpectrumRoom, topPad = NMR_STRIP_TOP_PAD_PX): SpectrumGeometry {
   const plotHeight = Math.min(250, Math.max(150, Math.round(122 + width * 0.154)));
   return {
     width,
@@ -43,7 +45,7 @@ export function nmrSpectrumGeometry(width: number, actualSize = true, room?: Spe
     labelGap: 0,
     tickGap: 12,
     actualSize,
-    nmr: { plotHeight, labelSize: NMR_STRIP_LABEL_SIZE_PX, ppmSize: NMR_PPM_TEXT_SIZE_PX, maxStripHeight: NMR_MOST_STRIP_HEIGHT_PX, ...(room ? { room } : {}) }
+    nmr: { plotHeight, labelSize: NMR_STRIP_LABEL_SIZE_PX, ppmSize: NMR_PPM_TEXT_SIZE_PX, topPad, maxStripHeight: NMR_MOST_STRIP_HEIGHT_PX, ...(room ? { room } : {}) }
   };
 }
 

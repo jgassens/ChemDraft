@@ -5,6 +5,7 @@ import { annotationLabelBoxesOverlap, estimateAnnotationTextWidth, type Annotati
 import type { PluginLinkedFigurePeak } from "@chemdraft/plugin-api";
 
 import type { DisplaySpectrumPeak } from "./spectrumExport";
+import { isUnlabeledPeak } from "./nmrLook";
 import type { NmrGeometryExtras } from "./nmrSpectrumGeometry";
 import { NMR_EXPORT_SPECTRUM_GEOMETRY } from "./nmrSpectrumGeometry";
 import { NmrSpectrumBody } from "./NmrSpectrumBody";
@@ -140,6 +141,11 @@ interface SpectrumInteraction {
   onPointerEnd: PointerEventHandler<SVGSVGElement>;
 }
 
+/** What a peak's label says. A comparison value carries the marker of its method, except where it has no label. */
+export function peakText(peak: Pick<DisplaySpectrumPeak, "variant" | "label">, alternativeSuffix: string): string {
+  return peak.variant === "alternative" && !isUnlabeledPeak(peak.label) ? `${peak.label}${alternativeSuffix}` : peak.label;
+}
+
 /** The spectrum, for the screen and for the export: only `geometry` differs between them. */
 export function SpectrumDrawing({
   nucleus, peaks: renderPeaks, view, reversed, observeMHz, alternativeSuffix, note, activePeakIds, geometry: requested, interaction
@@ -204,7 +210,7 @@ export function SpectrumDrawing({
       for (const line of lines) apex = Math.max(apex, envelope(line.ppm).total);
       return [{
         key: peak.key,
-        text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label,
+        text: peakText(peak, alternativeSuffix),
         x, apex, intensity: peak.intensity, ppm: peak.ppm, estimated: peak.estimated === true
       }];
     });
@@ -225,7 +231,7 @@ export function SpectrumDrawing({
     const peaks = renderPeakLayouts.flatMap(({ peak }) => {
       const x = xOf(peak.ppm);
       if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
-      return [{ key: peak.key, x, text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label, estimated: peak.estimated === true }];
+      return [{ key: peak.key, x, text: peakText(peak, alternativeSuffix), estimated: peak.estimated === true }];
     });
     return planNmrSpectrum({ geometry, peaks, xs: sampled.xs, totals: sampled.totals, normalizationMax, ticks });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -260,7 +266,7 @@ export function SpectrumDrawing({
       }
       return {
         key: peak.key, sourceId: peak.sourceId, variant: peak.variant, estimated: peak.estimated === true,
-        text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label,
+        text: peakText(peak, alternativeSuffix),
         minX, maxX, inPlot: centerX >= margin.left - 1 && centerX <= margin.left + plotWidth + 1
       };
     });
@@ -336,7 +342,7 @@ export function SpectrumDrawing({
           maxX = Math.max(maxX, x);
         }
         const label = peakLabels.get(peak.key);
-        const text = peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label;
+        const text = peakText(peak, alternativeSuffix);
         return (
           <g
             key={peak.key}
@@ -707,7 +713,9 @@ interface StyledEnvelopeSample {
 }
 
 /** Sample all provenance styles in one traversal. This avoids repeating the line-profile work once
- * per curve layer while allowing estimated and alternative traces to retain distinct styling. */
+ * per curve layer while allowing estimated and alternative traces to retain distinct styling.
+ * The NMR look also samples at the exact place of every line in the view: the tip of a narrow peak would
+ * otherwise fall between two even steps, and equal peaks would not be drawn equally high. */
 export function sampleStyledEnvelope(
   lines: readonly SpectrumLine[],
   view: { min: number; max: number },
@@ -729,9 +737,12 @@ export function sampleStyledEnvelope(
   if (![view.min, view.max, step].every(Number.isFinite) || step <= 0) return { xs, totals, max: 1e-9, byStyle };
   let max = 1e-9;
   const span = view.max - view.min || 1;
+  const places: SamplePlace[] = [];
   for (let x = left; x <= left + plotWidth + step; x += step) {
     const frac = (x - left) / plotWidth;
-    const ppm = view.min + (reversed ? 1 - frac : frac) * span;
+    places.push({ x, ppm: view.min + (reversed ? 1 - frac : frac) * span });
+  }
+  for (const { x, ppm } of geometry.nmr ? withLinePlaces(places, lines, view, reversed, left, plotWidth) : places) {
     const { total, byStyle: styleTotals } = envelope(ppm);
     xs.push(x);
     totals.push(total);
@@ -739,6 +750,30 @@ export function sampleStyledEnvelope(
     if (total > max) max = total;
   }
   return { xs, totals, max, byStyle };
+}
+
+interface SamplePlace { x: number; ppm: number }
+
+/** `steps` with the place of every line inside the view added, in order across the page, no place twice. A
+ * line's own shift is kept where a step falls on it. A view without a line, or without a width, gives `steps`. */
+function withLinePlaces(
+  steps: SamplePlace[], lines: readonly { ppm: number }[], view: { min: number; max: number },
+  reversed: boolean, left: number, plotWidth: number
+): SamplePlace[] {
+  if (!(view.max > view.min)) return steps;
+  const exact = lines.filter((line) => line.ppm >= view.min && line.ppm <= view.max).map(({ ppm }) => {
+    const frac = (ppm - view.min) / (view.max - view.min);
+    return { x: left + (reversed ? 1 - frac : frac) * plotWidth, ppm };
+  });
+  if (exact.length === 0) return steps;
+  const lineSet = new Set<SamplePlace>(exact);
+  const merged: SamplePlace[] = [];
+  for (const place of [...steps, ...exact].sort((a, b) => a.x - b.x)) {
+    const last = merged.at(-1);
+    if (!last || place.x - last.x > 1e-6) merged.push(place);
+    else if (lineSet.has(place)) merged[merged.length - 1] = place;
+  }
+  return merged;
 }
 
 /** Keep the trace as the true summed envelope, but split it into contiguous provenance-styled

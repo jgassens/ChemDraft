@@ -87,7 +87,7 @@ describe("PluginPanelWindow nucleus menu", () => {
     expect(select()).toBeNull();
   });
 
-  it("asks the document window by panel and nucleus alone, and shows its refusal", async () => {
+  it("asks the document window by panel, nucleus and the report's number, and shows its refusal", async () => {
     await mountWindow();
     await broadcast(payload({ nucleusSwitch: menuView() }));
     const seen: unknown[] = [];
@@ -103,7 +103,9 @@ describe("PluginPanelWindow nucleus menu", () => {
         select()!.dispatchEvent(new Event("change", { bubbles: true }));
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      expect(seen).toEqual([{ panelId: PANEL_ID, sectionId: "nucleus-switch", control: "select", controlId: "nucleus", selected: "19F" }]);
+      expect(seen).toEqual([
+        { panelId: PANEL_ID, sectionId: "nucleus-switch", control: "select", controlId: "nucleus", selected: "19F", reportRevision: 1 }
+      ]);
       expect(container!.querySelector('[role="alert"]')!.textContent).toBe("This panel is no longer open.");
       expect(select()!.value).toBe("1H");
     } finally {
@@ -123,6 +125,29 @@ describe("PluginPanelWindow nucleus menu", () => {
     expect(container!.querySelector(".nmr-figure h4")!.textContent).toBe("Predicted 19F NMR");
     expect(container!.querySelector('.nucleus-menu [role="status"]')!.textContent).toBe("");
     expect(document.activeElement).toBe(select());
+  });
+
+  it("sends the number at which the shown report first appeared, not that of a later menu change", async () => {
+    await mountWindow();
+    await broadcast(payload({ revision: 4, reportRevision: 4, nucleusSwitch: menuView() }));
+    await broadcast(payload({ revision: 9, reportRevision: 4, nucleusSwitch: menuView({ hydrogens: [[2, 1]] }) }));
+    const seen: { reportRevision?: number }[] = [];
+    const onAction = (event: Event) => {
+      const { id, request } = (event as CustomEvent<{ id: string; request: { reportRevision?: number } }>).detail;
+      seen.push(request);
+      window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_ACTION_RESULT_EVENT, { detail: { id, result: { ok: true } } }));
+    };
+    window.addEventListener(PLUGIN_PANEL_ACTION_EVENT, onAction);
+    try {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select()!, "13C");
+        select()!.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(seen.map((request) => request.reportRevision)).toEqual([4]);
+    } finally {
+      window.removeEventListener(PLUGIN_PANEL_ACTION_EVENT, onAction);
+    }
   });
 
   it("shows a failure line from the payload and clears it with the next payload", async () => {

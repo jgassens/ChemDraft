@@ -43,6 +43,12 @@ export const SHOW_BAR_WORDS_WHEN_WIDE = true;
 
 /** From this width of the figure (the white box) the layout is the wide one. */
 export const WIDE_FIGURE_MIN_WIDTH_PX = 600;
+/** From this width of the white box the shift labels have more room above them: the box of a window 900 px wide, which
+ * is the window less the frame around the box, the box's border and, where there is one, a scroll bar. */
+export const ROOMY_FIGURE_MIN_WIDTH_PX = 860;
+/** Room above the highest shift label, and in such a wide box. */
+export const NMR_STRIP_TOP_PAD_PX = 6;
+export const NMR_ROOMY_STRIP_TOP_PAD_PX = 12;
 /** Under this width of the white box the bar under the spectrum may wrap onto a second line; at a window of
  * 400 px (less the frame, and a scroll bar) and more it stays on one. */
 export const BAR_ONE_LINE_MIN_WIDTH_PX = 340;

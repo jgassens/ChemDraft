@@ -94,19 +94,58 @@ export function titleSaysMore(title: string | undefined, nucleus: string): boole
   return title.toLowerCase().split(/\s+/).some((word) => word !== "" && !known.has(word));
 }
 
-/** The ranges in the labels of a figure's estimates that no row of a Shifts table states for that shift. The short
- * labels leave a range out because the table has it; where it does not, the range needs a line of its own. */
-export function unstatedRanges(peaks: FigureSection["spectrum"]["peaks"], tables: readonly TableSection[]): string | undefined {
-  const lines = peaks.flatMap((peak) => {
+type FigurePeak = FigureSection["spectrum"]["peaks"][number];
+
+/** Whether a row of a Shifts table states the range of a peak's estimate: its shift and its range, and its atoms where
+ * the table names them. */
+function rowStatesRange(columns: readonly string[], row: readonly string[], peak: FigurePeak): boolean {
+  const range = estimateRange(peak.label);
+  if (!range) return false;
+  const shift = columns.indexOf("δ (ppm)");
+  const atoms = columns.indexOf("Atoms");
+  if (atoms >= 0) {
+    const named = (row[atoms] ?? "").split(",").map((part) => part.trim());
+    if (named.length !== peak.atomIndices.length || !peak.atomIndices.every((index) => named.includes(String(index)))) return false;
+  }
+  return (shift >= 0 ? [row[shift] ?? ""] : row).some((cell) => cell.replace(/^≈/, "").trim() === range.number) &&
+    row.some((cell) => ` ${cell} `.replace(/[(),;·]/g, " ").includes(` ${range.low} to ${range.high} `));
+}
+
+/** The ranges in the labels of a figure's estimates that no row of a Shifts table states for that figure. The short
+ * labels leave a range out because the table has it; where it does not, the range needs a line of its own. A row
+ * counts only for its own nucleus, and not where it would fit another figure of that nucleus just as well. */
+export function unstatedRanges(
+  figure: FigureSection, tables: readonly TableSection[], figures: readonly FigureSection[] = [figure]
+): string | undefined {
+  const nucleus = formatNucleus(figure.spectrum.nucleus);
+  const others = figures.filter((other) => other !== figure && formatNucleus(other.spectrum.nucleus) === nucleus);
+  const oneNucleus = figures.every((other) => formatNucleus(other.spectrum.nucleus) === nucleus);
+  const lines = figure.spectrum.peaks.flatMap((peak) => {
     const range = estimateRange(peak.label);
     if (!range) return [];
-    const words = `${range.low} to ${range.high}`;
-    const stated = tables.some(({ rows }) => rows.some((row) =>
-      row.some((cell) => cell.replace(/^≈/, "").trim() === range.number) &&
-      row.some((cell) => ` ${cell} `.replace(/[(),;·]/g, " ").includes(` ${words} `))));
-    return stated ? [] : [`${range.number} est. (${words})`];
+    const stated = tables.some(({ columns, rows }) => {
+      const at = columns.indexOf("Nucleus");
+      return rows.some((row) => (at >= 0 ? formatNucleus(row[at] ?? "") === nucleus : oneNucleus) && rowStatesRange(columns, row, peak) &&
+        !others.some((other) => other.spectrum.peaks.some((theirs) => rowStatesRange(columns, row, theirs))));
+    });
+    return stated ? [] : [`${range.number} est. (${range.low} to ${range.high})`];
   });
   return lines.length === 0 ? undefined : `Estimated ${lines.length === 1 ? "range" : "ranges"} in ppm: ${[...new Set(lines)].join(", ")}`;
+}
+
+/** A sentence that calls itself a warning, or starts with the warning sign. */
+const SAYS_WARNING = /(?:^|[.!?;]\s+)(?:⚠|(?:warning|caution)\s*:)/i;
+const WARNING_LABEL = /warning|caution/i;
+
+/** How many warnings a section holds: its bullet lines and the plain ones that call themselves a warning; in a section
+ * of notices or warnings without bullets, every line is one. */
+function warningCount(section: PluginPanelSection, allLines = false): number {
+  if (section.kind === "keyValue") return section.rows.filter((row) => WARNING_LABEL.test(row.label)).length;
+  if (section.kind !== "text") return 0;
+  const lines = section.body.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const bullets = bulletCount(section.body) ?? 0;
+  if (allLines && bullets === 0) return lines.length;
+  return bullets + lines.filter((line) => !line.startsWith("• ") && SAYS_WARNING.test(line)).length;
 }
 
 function headingOf(title: string | undefined): string | undefined {
@@ -132,7 +171,8 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
   const figureCount = sections.filter((section) => section.kind === "linkedFigure").length;
   const solvents: NmrBlock[] = [];
   const seenTitles = new Map<string, number>();
-  const bulletsOutside = { how: 0, data: 0 };
+  const warningsOutside = { how: 0, data: 0 };
+  const figureSections = sections.filter((section): section is FigureSection => section.kind === "linkedFigure");
   const shiftTables = sections.filter((section): section is TableSection => section.kind === "table" && headingOf(section.title) === SHIFTS_TITLE);
 
   sections.forEach((section, index) => {
@@ -143,11 +183,10 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     if (section.kind === "linkedFigure") {
       const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
       figures.push({ key: `fig:${figures.length}`, section, omitted: findOmittedStructureNote(caption),
-        titleSaysMore: titleSaysMore(section.title, section.spectrum.nucleus), ranges: unstatedRanges(section.spectrum.peaks, shiftTables) });
+        titleSaysMore: titleSaysMore(section.title, section.spectrum.nucleus), ranges: unstatedRanges(section, shiftTables, figureSections) });
       const nucleus = formatNucleus(section.spectrum.nucleus);
       if (caption) {
-        const count = bulletCount(caption);
-        if (count !== undefined) bulletsOutside.how += count;
+        warningsOutside.how += warningCount({ kind: "text", body: caption });
         how.push({ kind: "text", heading: figureCount > 1 ? `About this spectrum (${nucleus})` : "About this spectrum", text: caption });
       }
       if (section.spectrum.solvent) {
@@ -159,7 +198,6 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     const rawTitle: unknown = (section as { title?: unknown }).title;
     const title = typeof rawTitle === "string" ? headingOf(rawTitle) : undefined;
     const shown = section.kind === "text" ? { ...section, body: reviseReportWording(pluginId, section.body) } : section;
-    const bullets = section.kind === "text" ? bulletCount(section.body) : undefined;
     if (title === SHIFTS_TITLE && section.kind === "table") {
       shifts.push({ kind: "shifts", section });
       signals += section.rows.length;
@@ -167,29 +205,29 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     }
     if (title === NOTICES_TITLE && section.kind === "text") {
       notices.push({ kind: "section", heading: undefined, section: shown });
-      noticeLines += bullets ?? 0;
+      noticeLines += warningCount(section, true);
       return;
     }
     if (title !== undefined && HOW_TITLES.has(title)) {
       how.push({ kind: "section", heading: title, section: shown });
-      bulletsOutside.how += bullets ?? 0;
+      warningsOutside.how += warningCount(section);
       return;
     }
     if (title !== undefined && DATA_TITLES.has(title)) {
       data.push({ kind: "section", heading: title, section: shown });
-      bulletsOutside.data += bullets ?? 0;
+      warningsOutside.data += warningCount(section);
       return;
     }
     if (title === undefined) {
       const previous = sections[index - 1];
       if (section.kind === "text" && previous?.kind === "keyValue" && headingOf(previous.title) === "Reference database") {
         data.push({ kind: "section", heading: "Data credits", section: shown });
-        bulletsOutside.data += bullets ?? 0;
+        warningsOutside.data += warningCount(section);
         return;
       }
       if (section.kind === "text" && index === sections.length - 1) {
         closing = { kind: "section", heading: "About these predictions", section: shown };
-        bulletsOutside.how += bullets ?? 0;
+        warningsOutside.how += warningCount(section);
         return;
       }
     }
@@ -197,8 +235,9 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     const heading = title ?? UNTITLED_HEADING;
     const occurrence = (seenTitles.get(heading) ?? 0) + 1;
     seenTitles.set(heading, occurrence);
+    const warnings = warningCount(section, WARNING_LABEL.test(heading));
     others.push({
-      key: `nmr:other:${occurrence}:${heading}`, title: heading, aside: bullets !== undefined ? noticeWord(bullets) : undefined,
+      key: `nmr:other:${occurrence}:${heading}`, title: heading, aside: warnings > 0 ? noticeWord(warnings) : undefined,
       blocks: [{ kind: "section", heading: undefined, section: shown }]
     });
   });
@@ -215,12 +254,12 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
   if (closing) howBlocks.push(closing);
   if (howBlocks.length > 0) {
     folds.push({
-      key: "nmr:how", title: "How it was predicted", aside: bulletsOutside.how > 0 ? noticeWord(bulletsOutside.how) : undefined, blocks: howBlocks
+      key: "nmr:how", title: "How it was predicted", aside: warningsOutside.how > 0 ? noticeWord(warningsOutside.how) : undefined, blocks: howBlocks
     });
   }
   if (data.length > 0) {
     folds.push({
-      key: "nmr:data", title: "Data and credits", aside: bulletsOutside.data > 0 ? noticeWord(bulletsOutside.data) : undefined, blocks: data
+      key: "nmr:data", title: "Data and credits", aside: warningsOutside.data > 0 ? noticeWord(warningsOutside.data) : undefined, blocks: data
     });
   }
   folds.push(...others);

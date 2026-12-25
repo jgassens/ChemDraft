@@ -134,7 +134,8 @@ describe("a nucleus switch through the runtime", () => {
     });
     const scope: ScopedInvocation = {
       selection: (warnings) => buildPluginSelectionSnapshot({ ...document, selection: { ...document.selection, objectIds: ["m1"], pageId: "p1" } }, warnings),
-      admit: () => true
+      admit: () => true,
+      current: () => true
     };
     const running = h.runtime.invokeCommand(NUCLEUS_COMMANDS["19F"], { scope });
     await flush();
@@ -362,6 +363,53 @@ describe("a nucleus switch through the runtime", () => {
     await flush();
     expect(shownNucleusOf(h.runtime)).toBe("19F");
     expect(shownReport(h.runtime)!.source).toEqual(source);
+  });
+
+  it("draws the newest run's figure on the positions it was chosen at, though an older run reads later", async () => {
+    /** C-C-F, with the fluorine where `end` says. */
+    const fluoride = (end: { x: number; y: number }): MoleculeObject => {
+      const object = molecule("m1", "F");
+      const atoms = object.atoms.map((entry) => (entry.id === "a3" ? { ...entry, element: "F", labelLiteral: undefined, ...end } : entry));
+      return { ...object, atoms: atoms as MoleculeAtom[] };
+    };
+    const drawn = (nucleus: string, selected: { objectId: string; sourceFingerprint: string }): PluginPanelReport => {
+      const report = figure(nucleus, selected);
+      return { ...report, sections: [{
+        ...report.sections[0]!,
+        structure: {
+          atoms: ["C", "C", "F"].map((element, index) => ({ index, element, x: index * 7, y: 0 })),
+          bonds: [{ from: 0, to: 1, order: 1 }, { from: 1, to: 2, order: 1 }]
+        }
+      }] } as PluginPanelReport;
+    };
+    const older = deferred();
+    const newer = deferred();
+    const h = setup(documentOf(["m1"], fluoride({ x: 40, y: 0 })), {
+      "1H": predictor("1H", async (context, [selected]) => {
+        await context.panels!.showReport(PANEL, drawn("1H", selected!)); return { ok: true };
+      }),
+      "19F": predictor("19F", async () => ({ ok: true }), older.promise),
+      "13C": predictor("13C", async (context, [selected]) => {
+        await newer.promise;
+        await context.panels!.showReport(PANEL, drawn("13C", selected!));
+        return { ok: true };
+      })
+    });
+    await h.runtime.invokeCommand(NUCLEUS_COMMANDS["1H"]);
+    expect(choose(h, "19F")).toEqual({ ok: true });
+    h.state.document = documentOf(["m1"], fluoride({ x: 20, y: 20 }));
+    expect(choose(h, "13C")).toEqual({ ok: true });
+    await flush();
+    older.resolve();
+    await flush();
+    newer.resolve();
+    await flush();
+    expect(shownNucleusOf(h.runtime)).toBe("13C");
+    const section = shownReport(h.runtime)!.sections[0]!;
+    const atoms = section.kind === "linkedFigure" ? section.structure!.atoms : [];
+    // The fluorine sits below the middle carbon, as it did when 13C was chosen.
+    expect(atoms[2]!.x).toBeCloseTo(atoms[1]!.x, 3);
+    expect(Math.abs(atoms[2]!.y - atoms[1]!.y)).toBeGreaterThan(1);
   });
 
   it("leaves the old spectrum when its molecule is gone or the predictor answers with another figure", async () => {

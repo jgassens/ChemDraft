@@ -15520,6 +15520,17 @@ export function MainWindow({
     return open ? pluginRuntime.runtime.nucleusSwitch.viewFor(open.pluginId, open.panelId, open.report, document) : undefined;
     // `nucleusSwitchVersion` stands for the controller's state, which `viewFor` reads.
   }, [pluginRuntime.openPanel, pluginRuntime.runtime, document, nucleusSwitchVersion]);
+  // The in-page panel's reports are numbered as a panel window's are (`reportRevision`), so that a nucleus
+  // chosen on a report that has since been replaced is refused. A report not yet drawn gets a number of its own.
+  const inPageReportRevisionsRef = useRef(new WeakMap<PluginPanelReport, number>());
+  const inPageReportRevision = (report: PluginPanelReport): number => {
+    let revision = inPageReportRevisionsRef.current.get(report);
+    if (revision === undefined) {
+      revision = ++pluginPanelRevisionRef.current;
+      inPageReportRevisionsRef.current.set(report, revision);
+    }
+    return revision;
+  };
   useEffect(() => {
     const runtime = pluginRuntime.runtime;
     // Warnings a switch's selection could not carry faithfully go to the status line, as for any command.
@@ -16521,7 +16532,12 @@ export function MainWindow({
         refuse("Finish the pending document confirmation before running this command.");
         return;
       }
-      const started = answerNucleusSwitchRequest(runtime.nucleusSwitch, panel, request);
+      // A panel window is compared with what it was sent: nothing, for a report not yet broadcast.
+      const sent = pluginPanelReportsRef.current.get(pluginPanelIdentityKey(panel.pluginId, panel.panelId));
+      const started = answerNucleusSwitchRequest(runtime.nucleusSwitch, panel, request, {
+        reportRevision: sourceLabel === undefined ? inPageReportRevision(panel.report)
+          : sent?.report === panel.report ? sent.reportRevision ?? sent.revision : undefined
+      });
       if (!started.ok) {
         refuse(started.reason);
         return;
@@ -26178,6 +26194,7 @@ export function MainWindow({
           diagnostics={pluginRuntime.diagnostics}
           stale={pluginPanelStale}
           nucleusSwitch={openPanelNucleusSwitch}
+          reportRevision={pluginRuntime.openPanel ? inPageReportRevision(pluginRuntime.openPanel.report) : undefined}
           onClose={pluginRuntime.closePanel}
           onCloseDiagnostics={() => setPluginDiagnosticsOpen(false)}
           onRunAgain={(commandId) => invoke(commandId)}

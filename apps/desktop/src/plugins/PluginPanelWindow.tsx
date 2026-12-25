@@ -23,7 +23,7 @@ import {
   type PluginProposalReviewItem
 } from "./panelBridge";
 import { PluginReportRenderer } from "./PluginReportRenderer";
-import { chooseNucleus } from "./nucleusChoice";
+import { chooseNucleusForReport } from "./PluginPanelSurface";
 import { restoreLinkedFigureWindowFrame } from "./LinkedFigureView";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { isScrolledToBottom, shouldAutoscroll } from "./pluginPanelAutoscroll";
@@ -278,7 +278,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
               {...(payload.nucleusSwitch && identity ? { nucleusSwitch: {
                 // A message that changes only the menu is still about the same report.
                 view: payload.nucleusSwitch, reportKey: payload.reportRevision ?? payload.revision,
-                onSelect: (nucleus) => chooseNucleus(identity.panelId, nucleus)
+                onSelect: (nucleus) => chooseNucleusForReport(identity.panelId, nucleus, payload.reportRevision ?? payload.revision)
               } } : {})} />
           </>
         ) : (

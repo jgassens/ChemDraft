@@ -9,8 +9,8 @@ export interface NucleusSwitchProps {
   view: NucleusSwitchView;
   /** Asks for the nucleus. May answer whether it started; a refusal is shown under the "Predicted" line. */
   onSelect: (nucleus: SwitchNucleus) => Promise<NucleusChoiceResult | void> | void;
-  /** Names the report on the screen, by value or identity. When it changes, a choice still waiting for the arrow keys to
-   * rest is dropped: it was made for the report before. */
+  /** Names the report on the screen, by value or identity. When it changes, a choice still waiting, for the arrow keys to
+   * rest or for its answer, is dropped: it was made for the report before. */
   reportKey?: unknown;
   /** Wait before an arrow key's change is sent, so stepping through the list sends only where it stops. */
   keyboardDelayMs?: number;
@@ -92,9 +92,11 @@ export function useNucleusChoice(props: NucleusSwitchProps | undefined): Nucleus
   const reportKey = props?.reportKey;
   useLayoutEffect(() => {
     dropWaiting();
+    // Nothing of a choice made on the report before is left: not its nucleus, and no late answer's error.
+    newestRef.current = undefined;
+    settle();
     setRefusal(undefined);
-    if (!sentRef.current) setChoice(undefined);
-  }, [reportKey, dropWaiting]);
+  }, [reportKey, dropWaiting, settle]);
 
   useEffect(() => () => {
     if (delayRef.current !== undefined) clearTimeout(delayRef.current);

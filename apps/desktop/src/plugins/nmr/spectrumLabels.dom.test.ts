@@ -2,22 +2,22 @@
 
 import { describe, expect, it } from "vitest";
 
-import { drawSpectrumForExport } from "../LinkedFigureSpectrum";
+import { createSpectrumEnvelope, drawSpectrumForExport, traceResolution } from "../LinkedFigureSpectrum";
 import { NMR_MOST_STRIP_HEIGHT_PX, NMR_STRIP_LABEL_SIZE_PX } from "../nmrLook";
 import type { PlacedStripLabel } from "../nmrShiftStrip";
 import { nmrSpectrumGeometry } from "../nmrSpectrumGeometry";
 import { stripProblems } from "../nmrStripChecks";
 import { spectrumPeaksForMode } from "../spectrumExport";
 
-interface Peak { id: string; ppm: number; label: string; estimated?: boolean; intensity?: number }
+interface Peak { id: string; ppm: number; label: string; estimated?: boolean; intensity?: number; alternativePpm?: number }
 
 /** The width of the spectrum in a window: less the frame, the box's border and its padding, and the scroll bar's place. */
 const plotWidths = { "300 px": 262, "300 px with a scroll bar": 245, "380 px": 342, "1200 px": 766 };
 
-function draw(peaks: readonly Peak[], view: { min: number; max: number }, width: number, nucleus = "13C") {
+function draw(peaks: readonly Peak[], view: { min: number; max: number }, width: number, nucleus = "13C", mode: "primary" | "both" = "primary") {
   const svg = drawSpectrumForExport({
-    nucleus, peaks: spectrumPeaksForMode(peaks.map((peak) => ({ intensity: 1, atomIndices: [0], ...peak })), "primary"), view, reversed: true,
-    observeMHz: nucleus === "1H" ? 300 : 75.43, alternativeSuffix: "", note: "", activePeakIds: new Set()
+    nucleus, peaks: spectrumPeaksForMode(peaks.map((peak) => ({ intensity: 1, atomIndices: [0], ...peak })), mode), view, reversed: true,
+    observeMHz: nucleus === "1H" ? 300 : 75.43, alternativeSuffix: mode === "both" ? "ₕ" : "", note: "", activePeakIds: new Set()
   }, nmrSpectrumGeometry(width));
   // The axis runs over the drawing less 12 px at each side, high ppm at the left.
   const placeOf = (ppm: number) => 12 + (view.max - ppm) / (view.max - view.min) * (width - 24);
@@ -36,6 +36,16 @@ function draw(peaks: readonly Peak[], view: { min: number; max: number }, width:
   const curve = [...svg.querySelectorAll("path.lf-curve")].flatMap((path) => [...path.getAttribute("d")!.matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map((match) => ({ x: Number(match[1]), y: Number(match[2]) })));
   return { svg, placed, places, problems, curve };
 }
+/** Height of the true curve at a shift, on the drawing `draw` made: the envelope of its single lines, scaled so that
+ * the top of the tallest one stands where the drawing has it. */
+function curveYAt(drawn: ReturnType<typeof draw>, peaks: readonly Peak[], view: { min: number; max: number }, width: number) {
+  const { halfWidthPpm } = traceResolution(width - 24, view.max - view.min, 75.43);
+  const envelope = createSpectrumEnvelope(peaks.map((peak) => ({ ppm: peak.ppm, amp: peak.intensity ?? 1, peakId: peak.id, style: "trusted" as const })), halfWidthPpm);
+  const baseY = Number(drawn.svg.querySelector(".lf-axis")!.getAttribute("y1"));
+  const tallest = Math.max(...peaks.map((peak) => envelope(peak.ppm).total));
+  const scale = (baseY - Math.min(...drawn.curve.map((point) => point.y))) / tallest;
+  return (ppm: number) => baseY - envelope(ppm).total * scale;
+}
 const carbons = (ppms: readonly number[], estimated = false): Peak[] =>
   ppms.map((ppm, index) => ({ id: `c${index}`, ppm, label: `${ppm.toFixed(2)}${estimated ? " est." : ""}`, estimated }));
 
@@ -44,16 +54,42 @@ describe("the line of a shift label", () => {
     // Ten peaks a fifth of a pixel apart.
     const view = { min: 0, max: 100 };
     const step = 0.2 * 100 / (width - 24);
-    const { placed, places, problems, curve } = draw(carbons(Array.from({ length: 10 }, (_, index) => 50 + index * step)), view, width);
+    const peaks = carbons(Array.from({ length: 10 }, (_, index) => 50 + index * step));
+    const drawn = draw(peaks, view, width);
+    const { placed, places, problems } = drawn;
+    const curveY = curveYAt(drawn, peaks, view, width);
     expect(placed).toHaveLength(10);
     expect(problems).toEqual([]);
     for (const label of placed) {
       const end = label.leader.at(-1)!;
       expect(Math.abs(end.x - places.get(label.key)!)).toBeLessThan(0.11);
-      const top = Math.min(...curve.filter((point) => Math.abs(point.x - end.x) <= 1.5).map((point) => point.y));
-      expect(top - end.y).toBeGreaterThan(0);
-      expect(top - end.y).toBeLessThan(5);
+      const gap = curveY(peaks.find((peak) => peak.id === label.key)!.ppm) - end.y;
+      expect(gap).toBeGreaterThan(2);
+      expect(gap).toBeLessThan(3);
     }
+  });
+
+  it("comes down to a weak peak beside a strong one", () => {
+    const view = { min: 0, max: 70 };
+    const peaks: Peak[] = [{ id: "weak", ppm: 50, label: "50.00", intensity: 1 }, { id: "strong", ppm: 50.5, label: "50.50", intensity: 10 }];
+    const drawn = draw(peaks, view, 262);
+    const curveY = curveYAt(drawn, peaks, view, 262);
+    for (const peak of peaks) {
+      const end = drawn.placed.find((label) => label.key === peak.id)!.leader.at(-1)!;
+      expect(curveY(peak.ppm) - end.y, peak.id).toBeGreaterThan(2);
+      expect(curveY(peak.ppm) - end.y, peak.id).toBeLessThan(3);
+    }
+  });
+});
+
+describe("peaks of equal count", () => {
+  it.each([262, 700, 1300, 1900])("are drawn equally high, at %s px", (width) => {
+    const view = { min: 0, max: 180 };
+    // Shifts that fall anywhere between the even steps of the trace, far enough apart not to add to each other.
+    const peaks = carbons([157.71, 147.52, 141.83, 131.44, 126.67, 121.19, 114.38, 101.41, 71.93, 60.07, 55.68, 43.21, 27.79, 21.46]);
+    const { curve, places } = draw(peaks, view, width);
+    const tops = peaks.map((peak) => Math.min(...curve.filter((point) => Math.abs(point.x - places.get(peak.id)!) <= 1.2).map((point) => point.y)));
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(width < 700 ? 1.2 : 0.3);
   });
 });
 
@@ -90,6 +126,20 @@ describe("a peak whose label is empty", () => {
     expect([...svg.querySelectorAll('g.lf-peak[tabindex="0"]')].map((group) => group.getAttribute("data-peak-id")).sort()).toEqual(["other", "r-line-2"]);
     for (const group of svg.querySelectorAll("g.lf-peak:not([tabindex])")) expect(group.getAttribute("aria-label")).toBeNull();
     expect(svg.querySelector(".nmr-omitted-note")).toBeNull();
+  });
+
+  it.each([false, true])("gets none from its comparison value either (estimated: %s)", (estimated) => {
+    const peaks = [...lines(estimated), { id: "other", ppm: 1.2, label: "1.20" }].map((peak) => ({ ...peak, alternativePpm: peak.ppm + 0.4 }));
+    const { svg, placed } = draw(peaks, { min: 0, max: 5 }, 342, "1H", "both");
+    const labeled = ["other", "other~alternative", "r-line-2", "r-line-2~alternative"];
+    expect(placed.map((label) => label.key).sort()).toEqual(labeled);
+    expect(svg.querySelectorAll("g.lf-peak")).toHaveLength(8);
+    expect([...svg.querySelectorAll('g.lf-peak[tabindex="0"]')].map((group) => group.getAttribute("data-peak-id")).sort()).toEqual(labeled);
+    expect(svg.querySelectorAll(".nmr-leader")).toHaveLength(4);
+    for (const group of svg.querySelectorAll("g.lf-peak:not([tabindex])")) {
+      expect(group.getAttribute("aria-label")).toBeNull();
+      expect(group.textContent).toBe("");
+    }
   });
 
   it("does not count towards the sixty that are always labeled", () => {

@@ -120,6 +120,28 @@ describe("PluginPanelSurface nucleus menu", () => {
     }
   });
 
+  it("sends the number the document window gave the report it draws", async () => {
+    const requests: { reportRevision?: number }[] = [];
+    const onAction = (event: Event) => {
+      const { id, request } = (event as CustomEvent<{ id: string; request: { reportRevision?: number } }>).detail;
+      requests.push(request);
+      window.dispatchEvent(new CustomEvent("chemdraft://plugin-panel-action-result", { detail: { id, result: { ok: true } } }));
+    };
+    window.addEventListener("chemdraft://plugin-panel-action", onAction);
+    try {
+      render({ openPanel: panel(figureReport("1H")), nucleusSwitch: view(), reportRevision: 12 });
+      const select = container!.querySelector("select")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "19F");
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(requests.map((request) => request.reportRevision)).toEqual([12]);
+    } finally {
+      window.removeEventListener("chemdraft://plugin-panel-action", onAction);
+    }
+  });
+
   it("shows a refusal from the document window, then goes back to the shown nucleus", async () => {
     const onAction = (event: Event) => {
       const { id } = (event as CustomEvent<{ id: string }>).detail;

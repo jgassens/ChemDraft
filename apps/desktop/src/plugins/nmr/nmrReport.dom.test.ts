@@ -116,8 +116,58 @@ describe("nothing is hidden without a sign", () => {
 
   it("names several such ranges once each", () => {
     const peak = (label: string) => ({ id: label, ppm: 1, intensity: 1, atomIndices: [], label });
-    expect(unstatedRanges([peak("est. 4.2 (1.8 to 10.4)"), peak("est. -5 (-9 to 2)"), peak("est. -5 (-9 to 2)"), peak("1.20")], []))
+    const figure = { kind: "linkedFigure", spectrum: { nucleus: "1H", domain: { min: 0, max: 12 },
+      peaks: [peak("est. 4.2 (1.8 to 10.4)"), peak("est. -5 (-9 to 2)"), peak("est. -5 (-9 to 2)"), peak("1.20")] } };
+    expect(unstatedRanges(figure as never, []))
       .toBe("Estimated ranges in ppm: 4.2 est. (1.8 to 10.4), -5 est. (-9 to 2)");
+  });
+
+  const estimate = (nucleus: string, atoms: number[]) => ({
+    kind: "linkedFigure", title: `Predicted ${nucleus} NMR`,
+    spectrum: { nucleus, domain: { min: 0, max: 12 }, peaks: [{ id: "p", ppm: 4.2, intensity: 1, atomIndices: atoms, label: "est. 4.2 (1.8 to 10.4)", estimated: true }] }
+  });
+  const rangeTable = (columns: string[], ...rows: string[][]) => ({ kind: "table", title: "Predicted shifts", columns, rows });
+  const rangeLines = () => [...page.container.querySelectorAll(".nmr-figure-box")].map((box) => box.querySelector(".nmr-ranges")?.textContent ?? null);
+  const RANGE = "est. · range 1.8 to 10.4 ppm";
+
+  it("hides the line only for the row's own nucleus", () => {
+    const columns = ["Nucleus", "δ (ppm)", "Confidence", "Atoms"];
+    page.show(reportOf(estimate("1H", [2]), estimate("13C", [2]), rangeTable(columns, ["¹³C", "≈4.2", RANGE, "2"])));
+    expect(rangeLines()).toEqual([ranges, null]);
+    // A table that names no nucleus cannot say which of two nuclei its row is about.
+    page.show(reportOf(estimate("1H", [2]), estimate("13C", [2]), rangeTable(["δ (ppm)", "Confidence"], ["≈4.2", RANGE])));
+    expect(rangeLines()).toEqual([ranges, ranges]);
+  });
+
+  it("hides the line only in the figure the row belongs to", () => {
+    const columns = ["Nucleus", "δ (ppm)", "Confidence", "Atoms"];
+    page.show(reportOf(estimate("1H", [2]), estimate("1H", [5]), rangeTable(columns, ["¹H", "≈4.2", RANGE, "2"])));
+    expect(rangeLines()).toEqual([null, ranges]);
+    // Where the row fits both figures, neither line goes.
+    page.show(reportOf(estimate("1H", [2]), estimate("1H", [2]), rangeTable(columns, ["¹H", "≈4.2", RANGE, "2"])));
+    expect(rangeLines()).toEqual([ranges, ranges]);
+  });
+
+  it("signs the closed heading for a warning in plain words too", () => {
+    const aside = (title: string) => [...page.container.querySelectorAll(".nmr-fold-toggle")]
+      .find((button) => button.querySelector(".nmr-fold-title")!.textContent === title)?.querySelector(".nmr-fold-aside")?.textContent;
+    const notes = (title: string | undefined, body: string) => ({ kind: "text", ...(title ? { title } : {}), body });
+    const show = (...sections: unknown[]) => page.show(reportOf(butanolFigure(), ...sections));
+    show(notes("Notices", "The solvent was assumed."));
+    expect(aside("Notices")).toBe("1");
+    show(notes("Notices", "The solvent was assumed.\n\nThe exchange is not modeled."));
+    expect(aside("Notices")).toBe("2");
+    show(notes("Notices", "Read these:\n• one\n• two\nWarning: three."));
+    expect(aside("Notices")).toBe("3");
+    show(notes("Source", "Warning: the reference data are sparse here."), notes("Typical-value data", "Coarse values. Caution: no conditions are given."));
+    expect([aside("How it was predicted"), aside("Data and credits")]).toEqual(["1 notice", "1 notice"]);
+    show({ kind: "keyValue", title: "Prediction", rows: [{ label: "Warning", value: "Model out of date" }, { label: "Engine", value: "x" }] });
+    expect(aside("How it was predicted")).toBe("1 notice");
+    show(notes("Future analysis", "⚠ Not validated."));
+    expect(aside("Future analysis")).toBe("1 notice");
+    // Words that only mention warnings are none.
+    show(notes("Source", "See the warnings in Notices; no warning applies to this text."), notes("Reference database", "Cautious values."));
+    expect([aside("How it was predicted"), aside("Data and credits")]).toEqual([undefined, undefined]);
   });
 
   it("shows the figure's own title where it says more than the nucleus", () => {
@@ -155,7 +205,7 @@ describe("Show both", () => {
   });
 });
 
-describe("the comparison choice and the open caption", () => {
+describe("the comparison choice and the caption", () => {
   const spectrum = (nucleus: string): PluginPanelReport => reportOf({
     kind: "linkedFigure", title: `Predicted ${nucleus} NMR`, caption: `Caption of ${nucleus}.`,
     spectrum: { nucleus, domain: { min: 0, max: 10 }, reversed: true, comparison: { primaryLabel: "GNN", alternativeLabel: "HOSE lookup" },
@@ -177,24 +227,23 @@ describe("the comparison choice and the open caption", () => {
   it.each(["org.example.other", undefined])("start anew for any other plugin (%s)", (pluginId) => {
     page.show(spectrum("1H"), { pluginId });
     both();
-    const caption = () => page.container.querySelector<HTMLButtonElement>(".plugin-report-collapsible-toggle")!;
-    act(() => caption().click());
-    expect(caption().getAttribute("aria-expanded")).toBe("true");
     page.show(spectrum("13C"), { pluginId });
     expect(comparison().value).toBe("primary");
-    expect(caption().getAttribute("aria-expanded")).toBe("false");
+    // Its caption stands under the figure, as it always has: nothing to open, so nothing stays open.
+    expect(text(".plugin-report-figure > .plugin-report-caption")).toBe("Caption of 13C.");
+    expect(page.container.querySelector("[aria-expanded]:not([aria-haspopup])")).toBeNull();
   });
 });
 
 describe("the atoms of the Shifts table", () => {
-  const figure = (nucleus: string, elements: string[], intensity = 1) => ({
+  const figure = (nucleus: string, elements: string[] | undefined, intensity = 1, shifts: [ppm: number, atom: number][] = [[4, 1]]) => ({
     kind: "linkedFigure", title: `Predicted ${nucleus} NMR`,
-    spectrum: { nucleus, domain: { min: 0, max: 10 }, peaks: [{ id: "p", ppm: 4, intensity, atomIndices: [1], label: "4.00" }] },
-    structure: { atoms: elements.map((element, index) => ({ index, element, x: index, y: 0 })), bonds: [{ from: 0, to: 1, order: 1 }] }
+    spectrum: { nucleus, domain: { min: 0, max: 10 }, peaks: shifts.map(([ppm, atom]) => ({ id: `p${ppm}`, ppm, intensity, atomIndices: [atom], label: ppm.toFixed(2) })) },
+    ...(elements ? { structure: { atoms: elements.map((element, index) => ({ index, element, x: index, y: 0 })), bonds: [{ from: 0, to: 1, order: 1 }] } } : {})
   });
-  const table = (rows: [string, string][]) => ({
+  const table = (rows: [nucleus: string, atoms: string, shift?: string][]) => ({
     kind: "table", title: "Predicted shifts", columns: ["Nucleus", "δ (ppm)", "Equiv.", "Mult. (est.)", "Confidence", "Atoms"],
-    rows: rows.map(([nucleus, atoms]) => [nucleus, "4.00", "1", "s", "high", atoms])
+    rows: rows.map(([nucleus, atoms, shift = "4.00"]) => [nucleus, shift, "1", "s", "high", atoms])
   });
   const atoms = () => {
     const column = [...page.container.querySelectorAll(".nmr-shifts-table th")].findIndex((cell) => cell.textContent === "Atoms");
@@ -208,8 +257,19 @@ describe("the atoms of the Shifts table", () => {
   });
 
   it("have their number alone where two figures of the nucleus disagree", () => {
-    page.show(reportOf(figure("1H", ["C", "O"]), figure("1H", ["C", "N"]), table([["¹H", "1"], ["¹H", "0"]])));
+    const shifts: [number, number][] = [[4, 1], [2, 0]];
+    page.show(reportOf(figure("1H", ["C", "O"], 1, shifts), figure("1H", ["C", "N"], 1, shifts), table([["¹H", "1"], ["¹H", "0", "2.00"]])));
     expect(atoms()).toEqual(["1", "C0"]);
+  });
+
+  it("are never borrowed from another figure of the same nucleus", () => {
+    const rows = table([["¹H", "1"], ["¹H", "1", "6.00"], ["¹H", "1", "9.00"]]);
+    // The second figure has no drawing: its row has the number alone, and so has a row of neither figure.
+    page.show(reportOf(figure("1H", ["C", "O"]), figure("1H", undefined, 1, [[6, 1]]), rows));
+    expect(atoms()).toEqual(["OH", "1", "1"]);
+    // Each row takes the names of its own figure where both have a drawing.
+    page.show(reportOf(figure("1H", ["C", "O"]), figure("1H", ["C", "N"], 1, [[6, 1]]), rows));
+    expect(atoms()).toEqual(["OH", "NH", "1"]);
   });
 });
 
@@ -238,6 +298,17 @@ describe("a prompt section of the predictor", () => {
   it("stands in no box of ours in another plugin's report", () => {
     page.show(reportOf(prompt), { pluginId: "org.example.other", onAction: vi.fn() });
     expect(page.container.querySelector(".plugin-report")!.firstElementChild!.className).toContain("plugin-report-composer");
+  });
+});
+
+describe("the room above the shift labels", () => {
+  const highest = () => Math.min(...[...page.container.querySelectorAll(".nmr-strip-label")]
+    .map((label) => Number(label.getAttribute("data-strip-bottom")) - Number(label.getAttribute("data-strip-length"))));
+
+  it.each([[380, 6], [700, 6], [870, 12], [900, 12], [1200, 12]])("in a box of %s px is %s px", (width, room) => {
+    page.width = width;
+    page.show(butanolReport());
+    expect(highest()).toBeCloseTo(room, 1);
   });
 });
 

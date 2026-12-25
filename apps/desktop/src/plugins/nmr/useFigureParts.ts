@@ -6,7 +6,7 @@ import type { SpectrumRoom } from "../nmrSpectrumGeometry";
 export interface FigureParts {
   /** The top block: menu, actions, "Predicted" line and what stands under it. */
   top: number;
-  /** What stands directly below the spectrum: its notes and the bar. */
+  /** What stands below the spectrum: the bar and its lines. */
   under: number;
   /** The confidence key below the structure. */
   key: number;

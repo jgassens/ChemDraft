@@ -333,6 +333,18 @@ describe("standaloneSpectrumSvg", () => {
     expect(svg.getAttribute("aria-label")).toBe(liveLabel);
   });
 
+  it.each(["0 0 680 240", "25 35 680 240"])("places the note it adds inside a picture whose viewBox is %s", (viewBox) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", viewBox);
+    const [left, top] = viewBox.split(" ").map(Number) as [number, number];
+    const exported = new DOMParser().parseFromString(standaloneSpectrumSvg(svg), "image/svg+xml").documentElement;
+    const note = exported.querySelector(".lf-spectrum-note")!;
+    expect([Number(note.getAttribute("x")), Number(note.getAttribute("y"))]).toEqual([left + 18, top + 11]);
+    // One line, so the picture keeps its size.
+    expect(exported.querySelectorAll(".lf-spectrum-note")).toHaveLength(1);
+    expect(exported.getAttribute("viewBox")).toBe(viewBox);
+  });
+
   it("supplies a static description when the source has no label", () => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     expect(standaloneSpectrumSvg(svg)).toContain('aria-label="Predicted NMR spectrum"');

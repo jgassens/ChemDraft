@@ -9,6 +9,7 @@ import {
   drawSpectrumForExport,
   formatNucleus,
   formatObserveFrequency,
+  peakText,
   plotWidthOf,
   screenSpectrumGeometry,
   SpectrumDrawing,
@@ -32,6 +33,8 @@ import { useNmrFigureShape } from "./nmrFigureWidth";
 import { certainHydrogenCounts } from "./nmrHydrogens";
 import {
   isUnlabeledPeak,
+  NMR_ROOMY_STRIP_TOP_PAD_PX,
+  NMR_STRIP_TOP_PAD_PX,
   NMR_STRUCTURE_ATOM_SIZE_PX,
   NMR_STRUCTURE_SHIFT_SIZE_PX,
   predictedLineParts,
@@ -89,6 +92,8 @@ export interface LinkedFigureViewProps {
   /** The hydrogens each atom carries, by atom index, where the caller is certain of them (the NMR look only).
    * Without it the figure uses what its own peaks state (`certainHydrogenCounts`). */
   hydrogenCounts?: ReadonlyMap<number, number>;
+  /** The note of the copied and exported picture stays on one line, however long it is. */
+  oneLineNote?: boolean;
 }
 
 /** What the NMR Prediction window's look says about one figure beside its data. */
@@ -118,7 +123,8 @@ export function LinkedFigureView({
   defaultComparisonMode = "primary",
   onComparisonChange,
   look,
-  hydrogenCounts
+  hydrogenCounts,
+  oneLineNote = false
 }: LinkedFigureViewProps) {
   const nmr = look !== undefined;
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -195,8 +201,8 @@ export function LinkedFigureView({
     const map = new Map<number, AtomShiftLabelPart[]>();
     for (const peak of renderPeaks) {
       // A line of a multiplet that carries no label of its own says nothing beside the atom either.
-      if (nmr && isUnlabeledPeak(peak.label)) continue;
-      const text = peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label;
+      if ((nmr || peak.variant === "alternative") && isUnlabeledPeak(peak.label)) continue;
+      const text = peakText(peak, alternativeSuffix);
       // The NMR look writes "4.2 est." for "est. 4.2 (1.8 to 10.4)"; the range stands in the Shifts table.
       const label = nmr ? stripLabelText(text, peak.estimated === true) : text;
       for (const atom of peak.atomIndices) {
@@ -287,8 +293,9 @@ export function LinkedFigureView({
   const parts = useFigureParts(rootRef, nmr, `${figurePlace} ${hasQuality}`);
   const room = useMemo(() => spectrumRoom(parts, shape.wide, structure ? (frame?.height ?? 0) : undefined), [parts, shape.wide, structure, frame?.height]);
   const geometry = useMemo(
-    () => (nmr ? nmrSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH, true, room) : screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH)),
-    [nmr, spectrumWidth, room]
+    () => (nmr ? nmrSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH, true, room, shape.roomy ? NMR_ROOMY_STRIP_TOP_PAD_PX : NMR_STRIP_TOP_PAD_PX)
+      : screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH)),
+    [nmr, spectrumWidth, room, shape.roomy]
   );
   const plotWidth = plotWidthOf(geometry);
 
@@ -386,7 +393,7 @@ export function LinkedFigureView({
   // The copied or saved figure has its own size, whatever the width of the figure on the screen.
   const exportedSvg = (): string => standaloneSpectrumSvg(
     drawSpectrumForExport(drawing), comparison.alternativeLabel,
-    supportsComparison ? comparison.primaryLabel : undefined, spectrum.peaks
+    supportsComparison ? comparison.primaryLabel : undefined, spectrum.peaks, !oneLineNote
   );
 
   const [copied, setCopied] = useState(false);

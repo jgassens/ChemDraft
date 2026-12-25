@@ -7,6 +7,7 @@ import {
   MOLECULE_GONE_REASON,
   MOLECULE_UNCLEAR_REASON,
   MOST_ERROR_CHARACTERS,
+  NEWER_SPECTRUM_REASON,
   NMR_PREDICTOR_PLUGIN_ID,
   NUCLEUS_COMMANDS,
   OTHER_TAB_REASON,
@@ -17,7 +18,6 @@ import {
   nucleusFromPanelAction,
   nucleusOptions,
   parseNucleusSwitchView,
-  reportExplanation,
   sameNucleusSwitchView,
   shownNucleus,
   type NucleusCommandInfo,
@@ -108,7 +108,8 @@ function harness(molecules: MoleculeObject[] = [labelled("m1", undefined)], repo
     }
   };
   const controller = new NucleusSwitchController(deps);
-  controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
+  // As after a command that read the molecule on the first page.
+  controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p1" });
   return {
     controller, commands, state, invocations, shown,
     answer(index, nucleus) {
@@ -211,6 +212,30 @@ describe("window messages", () => {
     const h = harness([labelled("m1", "CF3")]);
     expect(answerNucleusSwitchRequest(h.controller, { pluginId: NMR_PREDICTOR_PLUGIN_ID, panelId: PANEL }, withCommand)).toEqual({ ok: true });
     expect(h.invocations.map((call) => call.commandId)).toEqual([NUCLEUS_COMMANDS["19F"]]);
+  });
+
+  it("takes a report number that is a whole number, and nothing else in its place", () => {
+    const message = { sectionId: "nucleus-switch", control: "select", controlId: "nucleus", selected: "19F" };
+    expect(nucleusFromPanelAction({ ...message, reportRevision: 3 })).toBe("19F");
+    for (const reportRevision of ["3", 1.5, -1, Number.NaN, null, {}]) {
+      expect(nucleusFromPanelAction({ ...message, reportRevision }), String(reportRevision)).toBeUndefined();
+    }
+  });
+
+  it("refuses a choice whose number is not the current report's, or that has none", () => {
+    const message = { sectionId: "nucleus-switch", control: "select", controlId: "nucleus", selected: "13C" };
+    const h = harness();
+    const answer = (request: object, reportRevision: number | undefined) =>
+      answerNucleusSwitchRequest(h.controller, { pluginId: NMR_PREDICTOR_PLUGIN_ID, panelId: PANEL }, request, { reportRevision });
+    const refused = { ok: false, reason: NEWER_SPECTRUM_REASON };
+    expect(answer({ ...message, reportRevision: 3 }, 4)).toEqual(refused);
+    expect(answer(message, 4)).toEqual(refused);
+    // The current report has not been sent out yet, so no view can be showing it.
+    expect(answer({ ...message, reportRevision: 4 }, undefined)).toEqual(refused);
+    expect(answer(message, undefined)).toEqual(refused);
+    expect(h.invocations).toHaveLength(0);
+    expect(answer({ ...message, reportRevision: 4 }, 4)).toEqual({ ok: true });
+    expect(h.invocations.map((call) => call.commandId)).toEqual([NUCLEUS_COMMANDS["13C"]]);
   });
 
   it("drops a malformed menu from a message and keeps a good one", () => {
@@ -342,7 +367,7 @@ describe("a switch that does not end in a spectrum", () => {
       getPanel: () => ({ report: figureReport("1H") }),
       invoke: () => { throw new Error("Permission denied."); }
     });
-    controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
+    controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p1" });
     expect(controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F")).toEqual({ ok: true });
     await flush();
     expect(controller.viewFor(NMR_PREDICTOR_PLUGIN_ID, PANEL, figureReport("1H"), document)).toMatchObject({ busy: false, error: "Permission denied." });
@@ -498,15 +523,57 @@ describe("when the molecule is not there to predict", () => {
     expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
   });
 
+  it("does not take another page's molecule of that id for a deleted one when the page is not known", () => {
+    // The report's molecule was on the second page and has been deleted; the first holds another one with its id.
+    const reported = twoPages(labelled("m9", undefined), labelled("m1", "CF3"));
+    const [gone] = buildPluginSelectionSnapshot({ ...reported, selection: { objectIds: ["m1"], pageId: "p2" } } as ChemDraftDocument).molecules;
+    const h = harness([labelled("m1", undefined)], figureReport("1H", "m1", gone!.sourceFingerprint));
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
+    expect(h.invocations).toHaveLength(0);
+  });
+
+  it("takes the molecule without a known page only as the report names it; an edited one needs the page", () => {
+    const own = documentOf(labelled("m1", undefined));
+    const h = harness([], figureReport("1H", "m1", computeObjectFingerprint(own, "m1")!));
+    h.state.document = own;
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
+    expect(start(h, "13C")).toEqual({ ok: true });
+    h.state.document = documentOf(labelled("m1", "CF3"));
+    expect(start(h, "19F")).toMatchObject({ ok: false });
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
+    expect(h.invocations).toHaveLength(1);
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1", pageId: "p1" });
+    expect(start(h, "19F")).toEqual({ ok: true });
+  });
+
+  it("keeps the running and the shown nucleus in the menu when the element they need is removed", async () => {
+    const h = harness([labelled("m1", "CF3")]);
+    start(h, "19F");
+    const next = h.answer(0, "19F");
+    h.state.document = documentOf(labelled("m1", undefined));
+    expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: true });
+    expect(parseNucleusSwitchView(view(h))).toEqual(view(h));
+    expect(h.show(0, next)).toBe(true);
+    h.invocations[0]!.result.resolve({ ok: true });
+    await flush();
+    expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "19F", busy: false });
+    // The nucleus that is neither shown nor running is listed only for a molecule that has its element.
+    start(h, "1H");
+    expect(view(h)).toEqual({ options: ["1H", "13C", "19F"], selected: "1H", busy: true });
+  });
+
   it("tells two pages apart by the report's fingerprint, and refuses when nothing does", () => {
     const document = twoPages(labelled("m1", undefined), labelled("m1", undefined));
     const second = buildPluginSelectionSnapshot({ ...document, selection: { objectIds: ["m1"], pageId: "p2" } } as ChemDraftDocument).molecules[0]!;
     const known = harness([], figureReport("1H", "m1", second.sourceFingerprint));
     known.state.document = document;
+    known.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(start(known, "13C")).toEqual({ ok: true });
     expect(known.invocations[0]!.scope.selection([]).molecules.map((entry) => entry.pageId)).toEqual(["p2"]);
     const unknown = harness();
     unknown.state.document = document;
+    unknown.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(start(unknown, "13C")).toEqual({ ok: false, reason: MOLECULE_UNCLEAR_REASON });
     expect(unknown.invocations).toHaveLength(0);
   });
@@ -563,26 +630,6 @@ describe("selection warnings and the end of a run", () => {
 
   const message = (...sections: unknown[]) => ({ title: "NMR Prediction", sections }) as unknown as PluginPanelReport;
 
-  it("explains an empty report with every text, notice and key-value line, in order", () => {
-    expect(reportExplanation(undefined)).toBeUndefined();
-    expect(reportExplanation(message({ kind: "keyValue", rows: [] }))).toBeUndefined();
-    expect(reportExplanation(message(
-      { kind: "keyValue", title: "Prediction", rows: [{ label: "Method", value: "HOSE" }, { label: "Resonances", value: "0" }] },
-      { kind: "text", body: "No ¹⁹F shift is shown." },
-      { kind: "text", title: "Notices", body: "• First.\n• Second." },
-      { kind: "text", body: "See the notices." }
-    ))).toBe("Prediction\nMethod: HOSE\nResonances: 0\nNo ¹⁹F shift is shown.\nNotices: • First.\n• Second.\nSee the notices.");
-    expect(shownNucleus(figureReport("99Z"))).toBeUndefined();
-  });
-
-  it("does not take the sign of work under way for an explanation", () => {
-    const working = message(
-      { kind: "text", body: "Predicting ¹⁹F shifts for the selected structure…" }, { kind: "keyValue", title: "Source", rows: [{ label: "Object", value: "m1" }] }
-    );
-    expect(reportExplanation(working)).toBeUndefined();
-    expect(reportExplanation(message({ kind: "text", body: "Done." }), [working])).toBe("Done.");
-  });
-
   const endedWith = async (reports: PluginPanelReport[], result: unknown) => {
     const h = harness([labelled("m1", "CF3")]);
     h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F");
@@ -592,6 +639,49 @@ describe("selection warnings and the end of a run", () => {
     await flush();
     return view(h)?.error;
   };
+
+  const pendingWithSource = message(
+    { kind: "text", body: "Predicting ¹⁹F shifts for the selected structure…" }, { kind: "keyValue", title: "Source", rows: [{ label: "Object", value: "m1" }] }
+  );
+
+  it("explains an empty report with every text, notice and key-value line, in order", async () => {
+    expect(await endedWith([], { ok: true })).toBe("The prediction finished without a spectrum.");
+    expect(await endedWith([message({ kind: "keyValue", rows: [] })], { ok: true })).toBe("The prediction finished without a spectrum.");
+    expect(await endedWith([message(
+      { kind: "keyValue", title: "Prediction", rows: [{ label: "Method", value: "HOSE" }, { label: "Resonances", value: "0" }] },
+      { kind: "text", body: "No ¹⁹F shift is shown." },
+      { kind: "text", title: "Notices", body: "• First.\n• Second." },
+      { kind: "text", body: "See the notices." }
+    )], { ok: true })).toBe("Prediction\nMethod: HOSE\nResonances: 0\nNo ¹⁹F shift is shown.\nNotices: • First.\n• Second.\nSee the notices.");
+    expect(shownNucleus(figureReport("99Z"))).toBeUndefined();
+  });
+
+  it("does not take the sign of work under way for an explanation", async () => {
+    expect(await endedWith([pendingWithSource], { ok: true })).toBe("The prediction finished without a spectrum.");
+    expect(await endedWith([pendingWithSource, message({ kind: "text", body: "Done." })], { ok: true })).toBe("Done.");
+  });
+
+  it("keeps a key-value line of a final report that still says it is predicting", async () => {
+    const final = message(
+      { kind: "text", body: "Predicting ¹⁹F shifts for the selected structure…" },
+      { kind: "keyValue", title: "Source", rows: [{ label: "Object", value: "m1" }] },
+      { kind: "keyValue", rows: [{ label: "Model", value: "Calibration file missing" }] }
+    );
+    expect(await endedWith([pendingWithSource, final], { ok: true })).toBe("Model: Calibration file missing");
+    expect(await endedWith([final], { ok: false, error: { message: "No prediction." } })).toBe("Model: Calibration file missing\nNo prediction.");
+  });
+
+  it("keeps a held warning when the figure that follows is not the one asked for", async () => {
+    const h = harness([labelled("m1", "CF3")]);
+    h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, "19F");
+    h.show(0, message({ kind: "text", body: "Predicting ¹⁹F shifts…" }, { kind: "text", title: "Notices", body: "• Label R1 was ignored." }));
+    expect(h.show(0, h.answer(0, "1H"))).toBe(false);
+    const line = `Notices: • Label R1 was ignored.\n${WRONG_FIGURE_REASON}`;
+    expect(view(h)).toMatchObject({ selected: "1H", busy: false, error: line });
+    h.invocations[0]!.result.resolve({ ok: true });
+    await flush();
+    expect(view(h)?.error).toBe(line);
+  });
 
   it("adds the warnings of earlier messages that the last one does not repeat", async () => {
     expect(await endedWith([
@@ -679,6 +769,7 @@ describe("the hydrogens of the figure's letters", () => {
     const [entry] = buildPluginSelectionSnapshot({ ...document, selection: { objectIds: ["m1"], pageId: "p2" } } as ChemDraftDocument).molecules;
     const h = harness([], { ...report(molecule), source: { objectId: "m1", sourceFingerprint: entry!.sourceFingerprint } });
     h.state.document = document;
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(view(h)?.hydrogens).toEqual([[2, 1]]);
   });
 

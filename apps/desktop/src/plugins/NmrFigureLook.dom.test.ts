@@ -119,12 +119,15 @@ function peakPlaces(svg: Element): Map<string, number> {
 function expectCleanStrip(svg: Element, expectedLabels?: number): ReturnType<typeof placedOf> {
   const drawn = placedOf(svg);
   expect(stripProblems(drawn.placed, peakPlaces(svg), drawn.geometry, drawn.height)).toEqual([]);
-  // The last piece of a line ends above the curve at its place.
+  // The last piece of a line ends above the curve at its own x, however high the curve is beside it.
   const paths = [...svg.querySelectorAll<SVGPathElement>("path.lf-curve")].map((path) => [...(path.getAttribute("d") ?? "").matchAll(/[ML]([\d.]+)\s+([\d.]+)/g)].map((match) => ({ x: Number(match[1]), y: Number(match[2]) })));
   for (const label of drawn.placed) {
     const end = label.leader[label.leader.length - 1]!;
-    const near = paths.flat().filter((point) => Math.abs(point.x - end.x) <= 1.5);
-    for (const point of near) expect(end.y).toBeLessThan(point.y);
+    const points = paths.flat().sort((a, b) => a.x - b.x);
+    const at = points.filter((point) => Math.abs(point.x - end.x) < 0.051).map((point) => point.y);
+    const after = points.findIndex((point) => point.x > end.x);
+    const [a, b] = [points[after - 1]!, points[after]!];
+    expect(end.y).toBeLessThan(at.length > 0 ? Math.max(...at) : a.y + (b.y - a.y) * (end.x - a.x) / (b.x - a.x));
   }
   if (expectedLabels !== undefined) expect(drawn.placed).toHaveLength(expectedLabels);
   return drawn;
@@ -137,10 +140,10 @@ describe("the figure of the NMR Prediction window", () => {
     expect(usesNmrLook("org.example.other", report)).toBe(false);
     expect(usesNmrLook(undefined, report)).toBe(false);
     expect(usesNmrLook(NMR_PREDICTOR_PLUGIN_ID, { title: "x", sections: [{ kind: "text", body: "hi" }] } as PluginPanelReport)).toBe(false);
-    // Another plugin's figure report is drawn exactly as before: no window frame, the old toolbar and folds.
+    // Another plugin's figure report is drawn exactly as before: no window frame, the old toolbar, no folds.
     mount(report, 380, { pluginId: "org.example.other" });
     expect(container.querySelector(".nmr-window, .nmr-figure, .nmr-fold")).toBeNull();
-    expect(one(".plugin-report").className).toBe("plugin-report plugin-report-figure-report");
+    expect(one(".plugin-report").className).toBe("plugin-report");
     expect(container.querySelector(".lf-toolbar")).not.toBeNull();
   });
 
@@ -663,7 +666,7 @@ describe("the sections", () => {
 });
 
 describe("Copy and Export", () => {
-  it("give the same picture in the NMR look as anywhere else", () => {
+  it("give the same drawing in the NMR look as anywhere else, with the note wrapped for the NMR predictor only", () => {
     mount(butanolReport(), 380);
     click(one<HTMLButtonElement>(".nmr-actions button"));
     const inLook = vi.mocked(copySpectrumToClipboard).mock.calls[0]![0];
@@ -672,8 +675,21 @@ describe("Copy and Export", () => {
     mount(butanolReport(), 380, { pluginId: "org.example.other" });
     click(all<HTMLButtonElement>(".lf-btn").find((button) => button.textContent === "Copy")!);
     const elsewhere = vi.mocked(copySpectrumToClipboard).mock.calls[1]![0];
-    expect(inLook).toBe(elsewhere);
-    expect(inLook).toContain("Height = predicted equivalent nuclei");
+    const read = (markup: string) => {
+      const svg = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
+      const notes = [...svg.querySelectorAll(".lf-spectrum-note")];
+      const drawing = [...svg.children].filter((child) => !notes.includes(child) && child.tagName !== "rect").map((child) => child.outerHTML);
+      return { viewBox: svg.getAttribute("viewBox"), notes: notes.map((note) => note.textContent), at: notes.map((note) => [note.getAttribute("x"), note.getAttribute("y")]), drawing };
+    };
+    const ours = read(inLook), theirs = read(elsewhere);
+    expect(ours.drawing).toEqual(theirs.drawing);
+    expect(ours.notes).toHaveLength(2);
+    expect(ours.viewBox).toBe("0 -11 680 251");
+    // Another plugin's note is one line in its place, however long, in a picture of the usual size.
+    expect(theirs.notes).toEqual([ours.notes.join(" ")]);
+    expect(theirs.at).toEqual([["18", "11"]]);
+    expect(theirs.viewBox).toBe("0 0 680 240");
+    expect(ours.notes[0]).toContain("Height = predicted equivalent nuclei");
   });
 
   it("can draw the new style at the export's size, from the same drawing component, wired to no button", () => {

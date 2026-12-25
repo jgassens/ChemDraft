@@ -81,13 +81,18 @@ export function sameNucleusSwitchView(left: NucleusSwitchView | undefined, right
 
 /**
  * The nucleus a window message asks for, or undefined for anything else: another section or control, a
- * missing or unknown nucleus, or fields of the wrong type. The message carries no command id.
+ * missing or unknown nucleus, or fields of the wrong type. The message carries no command id. Its report
+ * number, where it has one, is a whole number; the document window compares it (answerNucleusSwitchRequest).
  */
 export function nucleusFromPanelAction(request: unknown): SwitchNucleus | undefined {
   if (request === null || typeof request !== "object") return undefined;
-  const candidate = request as { sectionId?: unknown; control?: unknown; controlId?: unknown; selected?: unknown; text?: unknown };
+  const candidate = request as {
+    sectionId?: unknown; control?: unknown; controlId?: unknown; selected?: unknown; text?: unknown; reportRevision?: unknown;
+  };
   if (candidate.sectionId !== NUCLEUS_SWITCH_SECTION_ID || candidate.control !== "select" ||
       candidate.controlId !== NUCLEUS_SWITCH_CONTROL_ID || candidate.text !== undefined) return undefined;
+  if (candidate.reportRevision !== undefined &&
+      !(Number.isSafeInteger(candidate.reportRevision) && (candidate.reportRevision as number) >= 0)) return undefined;
   return isSwitchNucleus(candidate.selected) ? candidate.selected : undefined;
 }
 
