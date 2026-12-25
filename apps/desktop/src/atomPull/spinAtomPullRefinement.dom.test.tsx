@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-// A pull pressed while Spin 3D's refinement still runs, in the real window with the real conformer client.
-// The worker is a stand-in that behaves as the real one does: one job at a time, and a running job can't be
-// interrupted, so a cancel for it is heard only afterwards. A pull must neither stop the refinement (the
-// client would terminate the worker after 750 ms and take the pull's hydrogens with it) nor change anything
-// by being pressed.
+// Pulling and Spin 3D's refinement, in the real window with the real conformer client. Until the refinement of
+// the shape on screen has ended, Spin 3D is as without pulling: no atom lights, and a press on one turns at
+// once. Every end of a refinement is here, since one the window missed would leave pulling off for good. The
+// worker is a stand-in that behaves as the real one does: one job at a time, and nothing reaches a running job.
 import { invoke } from "@tauri-apps/api/core";
 import type { ChemDraftDocument } from "@chemdraft/chem-core";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
@@ -12,26 +11,43 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../MainWindow";
 import { placeHydrogensOnShape } from "../chemistry3d/hydrogens";
-import { CONFORMER_CANCEL_GRACE_MS } from "../conformerClient";
+import { CONFORMER_CANCEL_GRACE_MS, type ConformerStageHandlers, type ConformerWorkerClient } from "../conformerClient";
 import type { ConformerWorkRequest, ConformerWorkResponse } from "../conformerWorker";
 import { createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "../documentWorkflow";
 import { projectSpin } from "../interaction/spinOverlay";
 import { installDomRdkitLoader } from "../testSupport/rdkitIdentity";
 import { DOM_COMMAND_EVENT } from "../window-manager";
 import { fakeEngineTransport } from "./atomPullTestKit";
-import { setSpinAtomPullOptionsForTesting, SPIN_PULL_WAIT_STATUS } from "./spinAtomPull";
+import { setSpinAtomPullOptionsForTesting } from "./spinAtomPull";
 
 const stand = vi.hoisted(() => ({
-  workers: [] as { terminated: boolean; jobs: string[] }[],
-  create: undefined as undefined | (() => unknown)
+  workers: [] as unknown[],
+  create: undefined as undefined | (() => unknown),
+  /** One client per test: its crash-restart budget is its own. */
+  client: undefined as unknown,
+  /** The handlers of every conformer request the window made. */
+  handlers: [] as unknown[],
+  /** The in-page fallback's next embed, when a test answers for it. */
+  inPage: undefined as undefined | (() => Promise<unknown>)
 }));
 
 vi.mock("../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn() }));
 vi.mock("../conformerClient", async original => {
   const actual = await original<typeof import("../conformerClient")>();
-  let client: ReturnType<typeof actual.createConformerWorkerClient> | undefined;
-  return { ...actual, getConformerWorkerClient: () => client ??= actual.createConformerWorkerClient(() => stand.create!() as Worker) };
+  const create = (): ConformerWorkerClient => {
+    const client = actual.createConformerWorkerClient(() => stand.create!() as Worker)!;
+    return { ...client, generate: (...request) => { stand.handlers.push(request[4]); return client.generate(...request); } };
+  };
+  return { ...actual, getConformerWorkerClient: () => stand.client ??= create() };
+});
+vi.mock("@chemdraft/ocl-adapter", async original => {
+  const actual = await original<typeof import("@chemdraft/ocl-adapter")>();
+  return {
+    ...actual,
+    generate3DConformerProgressive: (...request: Parameters<typeof actual.generate3DConformerProgressive>) =>
+      stand.inPage ? stand.inPage() : actual.generate3DConformerProgressive(...request)
+  };
 });
 vi.mock("../interaction/spinOverlay", async original => {
   const actual = await original<typeof import("../interaction/spinOverlay")>();
@@ -51,9 +67,16 @@ const EMBEDDED = [0, 0, 0, 1.27, 0.87, 0, 2.54, 0, 0, 3.81, 0.87, 0, 5.08, 0, 0]
 /** What refinement makes of it: the last carbon moved, out of the plane too. */
 const REFINED = [0, 0, 0, 1.27, 0.87, 0, 2.54, 0, 0, 3.81, 0.87, 0, 4.9, -0.1, 0.6];
 
+/** The shape of a retry after a crash, told apart from the first. */
+const RETRIED = [0, 0, 0, 1.27, 0.87, 0, 2.54, 0, 0, 3.81, 0.87, 0, 5.08, 0.1, 0.2];
+
 let rdkit: RdkitMinimalModule;
-/** Ends the running generate's refinement; until then the worker is inside it. */
-let finishRefinement: (() => void) | undefined;
+/** How the running generate's refinement ends; until then the worker is inside it. */
+type Ending = "refined" | "complete" | "error";
+let finishRefinement: ((ending?: Ending) => void) | undefined;
+/** RDKit did not load in the worker: it can place no hydrogens either. */
+let noRdkit = false;
+let embedded = EMBEDDED;
 
 /** The conformer worker: a queue, one job at a time, and nothing reaches a job that runs. */
 class StandInWorker {
@@ -63,14 +86,18 @@ class StandInWorker {
   private queue: ConformerWorkRequest[] = [];
   private running = false;
   private listeners = new Set<(event: { data: ConformerWorkResponse }) => void>();
+  private crashListeners = new Set<() => void>();
   constructor() { stand.workers.push(this); }
   addEventListener(type: string, listener: (event: { data: ConformerWorkResponse }) => void) {
     if (type === "message") this.listeners.add(listener);
+    if (type === "error") this.crashListeners.add(listener as unknown as () => void);
   }
   removeEventListener(_type: string, listener: (event: { data: ConformerWorkResponse }) => void) {
     this.listeners.delete(listener);
+    this.crashListeners.delete(listener as unknown as () => void);
   }
   terminate() { this.terminated = true; this.queue = []; }
+  crash() { for (const listener of [...this.crashListeners]) listener(); }
   postMessage(request: ConformerWorkRequest) {
     if (request.kind === "cancel") {
       const at = this.queue.findIndex(queued => queued.id === request.id);
@@ -96,13 +123,15 @@ class StandInWorker {
       this.jobs.push(job.kind);
       if (job.kind === "warmup") this.post({ id: job.id, stage: "warmed" });
       else if (job.kind === "place-hydrogens") {
-        this.post({ id: job.id, stage: "hydrogens", hydrogens: placeHydrogensOnShape(rdkit, job.molfile!, job.shape!) });
+        this.post(noRdkit ? { id: job.id, stage: "error", message: "RDKit WASM failed to load" }
+          : { id: job.id, stage: "hydrogens", hydrogens: placeHydrogensOnShape(rdkit, job.molfile!, job.shape!) });
       } else if (job.kind === "generate") {
         this.post({ id: job.id, stage: "started" });
-        this.post({ id: job.id, stage: "embedded", result: conformer(EMBEDDED, "not-run") });
-        await new Promise<void>(resolve => { finishRefinement = resolve; });
+        this.post({ id: job.id, stage: "embedded", result: conformer(embedded, "not-run") });
+        const ending = await new Promise<Ending | undefined>(resolve => { finishRefinement = resolve; });
         finishRefinement = undefined;
-        this.post({ id: job.id, stage: "refined", result: conformer(REFINED, "converged") });
+        this.post(ending === "complete" || ending === "error" ? { id: job.id, stage: ending }
+          : { id: job.id, stage: "refined", result: conformer(REFINED, "converged") });
       }
     }
     this.running = false;
@@ -176,6 +205,12 @@ describe("pulling while Spin 3D is still refining", () => {
     vi.mocked(invoke).mockImplementation(async name =>
       name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
     window.history.replaceState(null, "", "/?agentBridge=1");
+    stand.client = undefined;
+    stand.handlers = [];
+    stand.inPage = undefined;
+    noRdkit = false;
+    embedded = EMBEDDED;
+    finishRefinement = undefined;
   });
   afterEach(async () => {
     await unmount();
@@ -197,7 +232,7 @@ describe("pulling while Spin 3D is still refining", () => {
     container.remove();
   }
 
-  const worker = () => stand.workers.at(-1)!;
+  const worker = () => stand.workers.at(-1) as StandInWorker;
   const status = () => container.querySelector("[data-status-message]")?.textContent ?? "";
   const overlay = () => container.querySelector<SVGSVGElement>("[data-spin3d-overlay]");
   const snapshot = () => window.__CHEMDRAFT_AGENT__!.snapshot().document;
@@ -213,7 +248,7 @@ describe("pulling while Spin 3D is still refining", () => {
   /** What the overlay drew last: its coordinates, and each atom on the page. */
   const drawn = () => {
     const [coords, pairs, quat, placement] = vi.mocked(projectSpin).mock.calls.at(-1)!;
-    return { coords: Array.from(coords), atoms: projectSpin(coords, pairs, quat, placement).atoms };
+    return { coords: Array.from(coords), quat: { ...quat }, atoms: projectSpin(coords, pairs, quat, placement).atoms };
   };
 
   /** Opens Spin 3D on pentane with no stored shape: the stand-in embeds, then stays inside the refinement. */
@@ -237,8 +272,13 @@ describe("pulling while Spin 3D is still refining", () => {
     return { svg, fake };
   }
 
+  async function end(ending: Ending = "refined") {
+    await act(async () => finishRefinement!(ending));
+    await settle(20);
+  }
+
   async function refine() {
-    await act(async () => finishRefinement!());
+    await end();
     await eventually(() => expect(drawn().coords).toEqual(REFINED));
   }
 
@@ -251,103 +291,177 @@ describe("pulling while Spin 3D is still refining", () => {
     return fingerprint(snapshot());
   }
 
-  it("waits out a refinement longer than the cancel grace, then pulls on the refined shape", async () => {
-    const { svg, fake } = await openSpin();
-    const used = worker();
+  const lit = () => container.querySelector("[data-spin3d-lit-atom]")?.getAttribute("data-spin3d-lit-atom");
+  const hover = (svg: Element, atom: number) => act(async () => {
+    const at = drawn().atoms[atom]!;
+    pointer(svg, "pointermove", at.sx, at.sy);
+  });
+  const frame = () => act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  /** A press at a point, a drag to the right and a release, while nothing is waited for. */
+  async function drag(svg: Element, x: number, y: number) {
+    await act(async () => {
+      pointer(svg, "pointerdown", x, y);
+      for (let step = 1; step <= 5; step += 1) pointer(svg, "pointermove", x + 12 * step, y);
+      pointer(svg, "pointerup", x + 60, y);
+    });
+    await frame();
+  }
+
+  /** While a refinement is out, the last atom does not light, and a press on it turns at once. */
+  async function expectOnlyTurning(svg: Element) {
+    await hover(svg, 4);
+    expect(lit()).toBeUndefined();
+    expect((svg as SVGSVGElement).style.cursor).toBe("var(--cd-cursor-rotate)");
+    const turned = drawn().quat;
+    const grab = drawn().atoms[4]!;
+    await drag(svg, grab.sx, grab.sy);
+    expect(drawn().quat).not.toEqual(turned);
+    expect(worker().jobs).not.toContain("place-hydrogens");
+  }
+
+  /** Once it has ended, the atom lights and a drag on it pulls. */
+  async function expectPulling(svg: Element, fake: ReturnType<typeof fakeEngineTransport>) {
+    await hover(svg, 0);
+    expect(lit()).toBe("0");
+    const before = drawn().coords;
     const grab = drawn().atoms[0]!;
     await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
     await act(async () => pointer(svg, "pointermove", grab.sx, grab.sy - 30));
-    await eventually(() => expect(status()).toBe(SPIN_PULL_WAIT_STATUS));
-    await settle(CONFORMER_CANCEL_GRACE_MS + 400);
-    expect(used.terminated).toBe(false);
-    expect(used.jobs).not.toContain("place-hydrogens");
-    expect(fake.requests).toHaveLength(0);
-    expect(drawn().coords).toEqual(EMBEDDED);
-    await act(async () => finishRefinement!());
     await eventually(() => expect(fake.types()).toContain("updateDrag"));
-    await eventually(() => expect(drawn().coords[1]).toBeGreaterThan(0.5));
+    await eventually(() => expect(drawn().coords).not.toEqual(before));
     await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy - 30));
     await eventually(() => expect(fake.types()).toContain("endDrag"));
     await settle(50);
-    // The refined shape, with the pulled atom moved and nothing else.
-    expect(drawn().coords.slice(3)).toEqual(REFINED.slice(3));
-    expect(drawn().coords[1]).toBeGreaterThan(0.5);
-    expect(used.terminated).toBe(false);
-    expect(status()).not.toContain("isn't available");
+  }
+
+  it("never leaves a press waiting when no refined shape comes and RDKit did not load in the worker", async () => {
+    noRdkit = true;
+    const { svg, fake } = await openSpin();
+    await expectOnlyTurning(svg);
+    // Fast mode, or a refinement that threw: the worker's last word is "complete", with no shape.
+    await end("complete");
+    await hover(svg, 0);
+    expect(lit()).toBe("0");
+    const turned = drawn().quat;
+    const grab = drawn().atoms[0]!;
+    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
+    await eventually(() => expect(status()).toContain("hydrogens could not be placed"));
+    // The press that found out turns the molecule.
+    await act(async () => {
+      pointer(svg, "pointermove", grab.sx + 60, grab.sy);
+      pointer(svg, "pointerup", grab.sx + 60, grab.sy);
+    });
+    await frame();
+    expect(drawn().quat).not.toEqual(turned);
+    expect(fake.requests).toHaveLength(0);
   }, 120_000);
 
-  it.each(["after", "during"] as const)(
-    "changes nothing by a click without a drag: flatten %s the refinement is the flatten without a click", async when => {
-      const results: string[] = [];
-      for (const click of [false, true]) {
-        const { svg, fake } = await openSpin();
-        const used = worker();
-        if (click) {
-          const grab = drawn().atoms[4]!;
-          await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
-          await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy));
-          await settle(100);
-        }
-        if (when === "after") {
-          await refine();
-          // The click's opening goes on, on the refined shape, and shows nothing.
-          await settle(300);
-          expect(drawn().coords).toEqual(REFINED);
-          expect(fake.types().includes("createSession")).toBe(click);
-          results.push(await flatten(svg));
-        } else {
-          results.push(await flatten(svg));
-          // The flatten stops the refinement, as ever; nothing of the pull is left to run.
-          await settle(CONFORMER_CANCEL_GRACE_MS + 400);
-          expect(used.terminated).toBe(true);
-          expect(fake.requests).toHaveLength(0);
-          expect(worker().jobs).not.toContain("place-hydrogens");
-          finishRefinement = undefined;
-        }
-        expect(fake.types()).not.toContain("beginDrag");
-        await unmount();
-      }
-      expect(results[1]).toBe(results[0]);
+  it.each(["refined", "complete", "error"] as const)(
+    "offers pulling once the refinement has ended with \"%s\", and only turning before", async ending => {
+      const { svg, fake } = await openSpin();
+      await expectOnlyTurning(svg);
+      // Nothing is queued behind the refinement to find its end.
+      expect(worker().jobs.filter(job => job !== "warmup")).toEqual(["generate"]);
+      await end(ending);
+      await expectPulling(svg, fake);
+      expect(worker().terminated).toBe(false);
     }, 120_000);
 
-  it("pulls at once on the next press after a release during the wait", async () => {
+  it("stays with turning while a crashed worker's retry refines, and offers pulling when that ends", async () => {
     const { svg, fake } = await openSpin();
-    const grab = drawn().atoms[0]!;
-    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
-    await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy));
-    await refine();
-    await eventually(() => expect(fake.types()).toContain("createSession"));
-    await settle(100);
-    expect(fake.types()).not.toContain("beginDrag");
-    const jobs = worker().jobs.length;
-    const again = drawn().atoms[0]!;
-    await act(async () => pointer(svg, "pointerdown", again.sx, again.sy));
-    await act(async () => pointer(svg, "pointermove", again.sx, again.sy - 30));
-    await eventually(() => expect(fake.types()).toContain("updateDrag"));
-    expect(worker().jobs).toHaveLength(jobs);
-    await act(async () => pointer(svg, "pointerup", again.sx, again.sy - 30));
+    const first = worker();
+    embedded = RETRIED;
+    await act(async () => first.crash());
+    await eventually(() => expect(drawn().coords).toEqual(RETRIED));
+    expect(worker()).not.toBe(first);
+    await expectOnlyTurning(svg);
+    await end("complete");
+    await expectPulling(svg, fake);
   }, 120_000);
 
-  it("leaves nothing behind after Esc during the wait", async () => {
+  it.each(["refines", "throws"] as const)(
+    "stays with turning through the in-page fallback after a second crash, and offers pulling once it %s", async outcome => {
+      let answer!: () => void;
+      stand.inPage = () => new Promise((resolve, reject) => {
+        answer = () => outcome === "throws" ? reject(new Error("no conformer")) : resolve({
+          embedded: conformer(RETRIED, "not-run"), refineFromEmbedded: () => conformer(REFINED, "converged")
+        });
+      });
+      const { svg, fake } = await openSpin();
+      await act(async () => worker().crash());
+      await eventually(() => expect(finishRefinement).toBeDefined());
+      finishRefinement = undefined;
+      await act(async () => worker().crash());
+      await eventually(() => expect(answer).toBeDefined());
+      await expectOnlyTurning(svg);
+      expect(fake.requests).toHaveLength(0);
+      await act(async () => answer());
+      if (outcome === "refines") await eventually(() => expect(drawn().coords).toEqual(REFINED));
+      else await eventually(() => expect(status()).toContain("no conformer"));
+      await settle(50);
+      await expectPulling(svg, fake);
+    }, 120_000);
+
+  it("keeps a shape a pull has shown, whatever shape comes after it", async () => {
     const { svg, fake } = await openSpin();
-    const used = worker();
-    const jobs = used.jobs.length;
-    const grab = drawn().atoms[0]!;
-    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
-    await settle(100);
-    // The first Esc drops the press; the second closes the view.
-    await escape();
-    expect(overlay()).toBeTruthy();
-    await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy));
-    await escape();
-    expect(overlay()).toBeNull();
-    await settle(CONFORMER_CANCEL_GRACE_MS + 600);
-    expect(used.terminated).toBe(true);
-    expect(fake.requests).toHaveLength(0);
-    // Neither the terminated worker nor the one that replaced it ran a job of the pull's.
-    expect(used.jobs.slice(jobs)).toEqual([]);
-    expect(worker()).not.toBe(used);
-    expect(worker().jobs).not.toContain("place-hydrogens");
-    expect(status()).not.toContain("isn't available");
+    await refine();
+    await expectPulling(svg, fake);
+    const pulled = drawn().coords;
+    const handlers = stand.handlers.at(-1) as ConformerStageHandlers;
+    await act(async () => handlers.onEmbedded(conformer(RETRIED, "not-run")));
+    await act(async () => handlers.onRefined(conformer(REFINED, "converged")));
+    await settle(50);
+    expect(drawn().coords).toEqual(pulled);
+  }, 120_000);
+
+  it("turns by a press on an atom during the refinement as by one beside the molecule, to the same drawing", async () => {
+    const results: string[] = [];
+    for (const onAtom of [false, true]) {
+      const { svg, fake } = await openSpin();
+      const atom = drawn().atoms[4]!;
+      const molecule = getSelectedMolecule(mounted)!;
+      // Inside the rotate area, clear of every atom.
+      const at = onAtom ? { x: atom.sx, y: atom.sy } : { x: drawn().atoms[2]!.sx, y: molecule.y + molecule.height + 30 };
+      const turned = drawn().quat;
+      await act(async () => pointer(svg, "pointerdown", at.x, at.y));
+      await act(async () => pointer(svg, "pointermove", at.x + 25, at.y + 10));
+      await frame();
+      expect(drawn().quat).not.toEqual(turned);
+      // A turn begun before the end stays a turn.
+      await refine();
+      const halfway = drawn().quat;
+      await act(async () => pointer(svg, "pointermove", at.x + 50, at.y + 20));
+      await act(async () => pointer(svg, "pointerup", at.x + 50, at.y + 20));
+      await frame();
+      expect(drawn().quat).not.toEqual(halfway);
+      expect(drawn().coords).toEqual(REFINED);
+      expect(fake.requests).toHaveLength(0);
+      expect(worker().jobs).not.toContain("place-hydrogens");
+      results.push(await flatten(svg));
+      await unmount();
+    }
+    expect(results[1]).toBe(results[0]);
+  }, 120_000);
+
+  it("stops the refinement by a flatten or Esc during it, as without pulling", async () => {
+    for (const close of ["flatten", "Esc"] as const) {
+      const { svg, fake } = await openSpin();
+      const used = worker();
+      const grab = drawn().atoms[0]!;
+      await act(async () => {
+        pointer(svg, "pointerdown", grab.sx, grab.sy);
+        pointer(svg, "pointerup", grab.sx, grab.sy);
+      });
+      if (close === "flatten") await flatten(svg);
+      else await escape();
+      expect(overlay()).toBeNull();
+      await settle(CONFORMER_CANCEL_GRACE_MS + 400);
+      expect(used.terminated).toBe(true);
+      expect(worker()).not.toBe(used);
+      expect(fake.requests).toHaveLength(0);
+      expect(worker().jobs).not.toContain("place-hydrogens");
+      finishRefinement = undefined;
+      await unmount();
+    }
   }, 120_000);
 });

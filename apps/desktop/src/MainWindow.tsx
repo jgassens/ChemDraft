@@ -6752,7 +6752,8 @@ export function MainWindow({
   // The generation currently awaited (no overlay yet): repeated Spin 3D clicks for
   // the same structure are absorbed instead of stacking engine jobs in the worker.
   const spin3dPendingRef = useRef<{ molecule: MoleculeObject; objectId: string; cancel: () => void } | undefined>(undefined);
-  // The worker request whose overlay is up but whose refinement has not finished: ending the session calls it.
+  // The refinement still out for the overlay (its worker request's cancel, or the in-page fallback's mark):
+  // ending the session calls it, and atoms can't be pulled until it is gone.
   const spin3dRefineCancelRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => {
     const refineCancel = spin3dRefineCancelRef.current;
@@ -7069,6 +7070,8 @@ export function MainWindow({
         setStatus(viewNow() === "Interactive 3D" ? "Selection changed; Interactive 3D canceled" : "Selection changed; spin canceled");
         return;
       }
+      // A shape a pull has shown stays: no retry's or fallback's shape replaces it.
+      if (spin3dStateRef.current?.sourceMolecule === molecule && spinAtomPull.showed(spin3dStateRef.current.coords3d)) return;
       const embeddedCoords = conformer.mapping.coords3dByOriginalAtom;
       const drawnPoints = molecule.atoms.map(atom => ({ x: atom.x, y: atom.y }));
       const openingOrientation = drawingFittedViewQuaternion(embeddedCoords, drawnPoints);
@@ -7146,6 +7149,9 @@ export function MainWindow({
 
     const runInPage = async (): Promise<void> => {
       const path: Spin3dTracePath = "in-page";
+      // The fallback refines the shape too: out until it ends, however it ends.
+      const inPage = (): void => undefined;
+      spin3dRefineCancelRef.current = inPage;
       try {
         const importSpan = startSpin3dTraceSpan({
           sessionId,
@@ -7205,6 +7211,8 @@ export function MainWindow({
           error: (error as Error).message
         });
         setStatus(`${viewNow() === "Interactive 3D" ? "Interactive 3D unavailable" : "3D spin unavailable"}: ${errorStatusText(error)}`);
+      } finally {
+        if (spin3dRefineCancelRef.current === inPage) spin3dRefineCancelRef.current = undefined;
       }
     };
 
@@ -7213,6 +7221,8 @@ export function MainWindow({
       traceInfo("worker.client", { path: "worker", message: "available" });
       let retriedAfterCrash = false;
       const dispatch = (): void => {
+        // This request's refinement is over, however it ended; a newer request's mark stays.
+        const ended = (): void => { if (spin3dRefineCancelRef.current === cancel) spin3dRefineCancelRef.current = undefined; };
         const cancel = client.generate(molfile, molecule.atoms.length, conformerOptions, spin3dSettingsRef.current.enginePreference, {
           onEmbedded: (result) => {
             if (spin3dRequestRef.current !== requestToken) return;
@@ -7224,13 +7234,12 @@ export function MainWindow({
             else cancel();
           },
           onRefined: (result) => {
-            if (spin3dRefineCancelRef.current === cancel) spin3dRefineCancelRef.current = undefined;
+            ended();
             handleRefined(result);
-            spinAtomPull.refinementEnded();
           },
+          onEnded: ended, // the ends that reach no other handler too: no refined shape to follow, a cancel
           onError: (message, info) => {
-            if (spin3dRefineCancelRef.current === cancel) spin3dRefineCancelRef.current = undefined;
-            spinAtomPull.refinementEnded(); // read after this handler, so after a retry has been sent
+            ended();
             if (spin3dRequestRef.current !== requestToken) return;
             clearSlowTimer();
             spin3dPendingRef.current = undefined;

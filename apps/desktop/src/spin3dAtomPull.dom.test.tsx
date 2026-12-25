@@ -528,7 +528,7 @@ describe("pulling an atom in Spin 3D", () => {
     // Nothing lights up, and the cursor is the one for turning.
     await hover(svg, grab.sx, grab.sy);
     expect(lit()).toBeUndefined();
-    expect(svg.style.cursor).toContain("move");
+    expect(svg.style.cursor).toBe("var(--cd-cursor-rotate)");
     // That press now turns the molecule.
     await act(async () => {
       for (let step = 1; step <= 5; step += 1) pointer(svg, "pointermove", grab.sx + 20 * step, grab.sy);
@@ -656,6 +656,91 @@ describe("pulling an atom in Spin 3D", () => {
     expect(fake.types().filter(type => type === "beginDrag")).toHaveLength(1);
   }, 120_000);
 
+  it("drops a flatten waiting for the settle on Esc and keeps the view", async () => {
+    const { fake } = await fakePullEngine();
+    const document = modeled(PENTANE, PENTANE_SEED);
+    await mount(document);
+    const svg = await openSpin();
+    const before = snapshot();
+    const grab = onPage(document, PENTANE_SEED).atoms[0]!;
+    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("createSession"));
+    await act(async () => pointer(svg, "pointermove", grab.sx, grab.sy - 30));
+    await eventually(() => expect(fake.types()).toContain("updateDrag"));
+    fake.hold("endDrag");
+    await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy - 30));
+    await eventually(() => expect(fake.types()).toContain("endDrag"));
+    await act(async () => {
+      pointer(svg, "pointerdown", 20, 20);
+      pointer(svg, "pointerup", 20, 20);
+    });
+    await escape();
+    fake.releaseHeld();
+    await settle(500);
+    expect(overlay()).toBeTruthy();
+    expect(snapshot()).toEqual(before);
+    // The view takes presses again: a flatten asked now goes through.
+    await act(async () => {
+      pointer(svg, "pointerdown", 20, 20);
+      pointer(svg, "pointerup", 20, 20);
+    });
+    await eventually(() => expect(overlay()).toBeNull());
+  }, 120_000);
+
+  it.each(["zoom", "scroll", "window resize"] as const)(
+    "puts the light out on a %s under a resting pointer, until the pointer is heard from again", async change => {
+      await fakePullEngine();
+      const document = modeled(PENTANE, PENTANE_SEED);
+      await mount(document);
+      const svg = await openSpin();
+      // Where the page is on screen: a scroll or a resize moves it.
+      let left = 0;
+      svg.getBoundingClientRect = () => ({ ...rect(), left, x: left });
+      const atom = shownAtoms()[1]!;
+      await hover(svg, atom.sx, atom.sy);
+      expect(lit()).toBe("1");
+      // Nothing moved: a scroll of something else leaves the light.
+      await act(async () => { container.dispatchEvent(new Event("scroll")); });
+      expect(lit()).toBe("1");
+      if (change === "zoom") {
+        zoom = 2;
+        await command("view.zoomIn");
+      } else {
+        left = -40;
+        await act(async () => {
+          if (change === "scroll") container.dispatchEvent(new Event("scroll"));
+          else window.dispatchEvent(new Event("resize"));
+        });
+      }
+      await eventually(() => expect(lit()).toBeUndefined());
+      // The next event lights what is under the pointer now.
+      await act(async () => pointer(svg, "pointermove", left + atom.sx * zoom, atom.sy * zoom));
+      expect(lit()).toBe("1");
+    }, 120_000);
+
+  it("is as without pulling in a build without the 3D engine: nothing lights, and a press on an atom turns", async () => {
+    const { fake } = await fakePullEngine();
+    const engineStatus = vi.fn(async () => ({ available: false, targetTriple: "aarch64-unknown-linux-gnu" }) as never);
+    setSpinAtomPullOptionsForTesting({ transport: fake.transport, engineStatus });
+    const document = modeled(PENTANE, PENTANE_SEED);
+    await mount(document);
+    const svg = await openSpin();
+    await eventually(() => expect(engineStatus).toHaveBeenCalled());
+    const atom = shownAtoms()[1]!;
+    await hover(svg, atom.sx, atom.sy);
+    expect(lit()).toBeUndefined();
+    expect(svg.style.cursor).toBe("var(--cd-cursor-rotate)");
+    const turned = drawn().quat;
+    await act(async () => {
+      pointer(svg, "pointerdown", atom.sx, atom.sy);
+      pointer(svg, "pointermove", atom.sx + 60, atom.sy);
+      pointer(svg, "pointerup", atom.sx + 60, atom.sy);
+    });
+    await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(drawn().quat).not.toEqual(turned);
+    expect(fake.requests).toHaveLength(0);
+  }, 120_000);
+
   it("never flattens another session with a flatten that was waiting for a settle", async () => {
     const { fake } = await fakePullEngine();
     const document = modeled(PENTANE, PENTANE_SEED);
@@ -737,7 +822,7 @@ describe("pulling an atom in Spin 3D", () => {
     const beside = { x: atoms[2]!.sx, y: molecule.y + molecule.height + (scale === 1 ? 30 : 80) };
     await hover(svg, beside.x, beside.y);
     expect(lit()).toBeUndefined();
-    expect(svg.style.cursor).toContain("move");
+    expect(svg.style.cursor).toBe("var(--cd-cursor-rotate)");
     await hover(svg, 20, 20);
     expect(svg.style.cursor).toBe("default");
     expect(vi.mocked(spinJoinedBondFragments).mock.calls.length).toBe(renders);

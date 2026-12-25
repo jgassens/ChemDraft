@@ -11,8 +11,8 @@ import type { Spin3dState } from "../documentWindow/canvas/Spin3dOverlayView";
 import { spinOverlayPagePointAt, spinOverlayPagePointOf } from "../interaction/spinOverlayPick";
 import { SpinAtomPull, spinPullPointer, type SpinPullLook } from "./spinAtomPull";
 
-/** The cursor the app shows on its rotate handle (App.css), for turning. */
-const TURN_CURSOR = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M8 10.5a8 8 0 0 1 12-1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M20.3 5.4l.5 5-5-.4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M20 17.5a8 8 0 0 1-12 1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M7.7 22.6l-.5-5 5 .4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\") 14 14, move";
+/** The cursor of the app's rotate handle (App.css holds its picture), for turning. */
+const TURN_CURSOR = "var(--cd-cursor-rotate)";
 
 export const SPIN_PULL_CURSORS: Record<NonNullable<SpinPullLook["cursor"]>, string> = {
   grab: "grab", grabbing: "grabbing", turn: TURN_CURSOR, default: "default"
@@ -31,6 +31,27 @@ export function SpinAtomPullView({ pull, state, color }: { pull: SpinAtomPull; s
   useSyncExternalStore(subscribe, () => pull.version(), () => 0);
   const marks = pull.snapshot();
   const look = pull.look(state);
+  useEffect(() => void pull.checkBuild(), [pull]);
+
+  // Where the overlay was on screen at the last pointer event. A zoom or a scroll moves it under a resting
+  // pointer, which then points elsewhere: the light goes out until the next event.
+  const heardAt = useRef<string>(undefined);
+  const forgetIfMoved = useCallback(() => {
+    const overlay = group.current?.ownerSVGElement;
+    if (!overlay || heardAt.current === undefined || heardAt.current === placeOnScreen(overlay)) return;
+    heardAt.current = undefined;
+    pull.point();
+  }, [pull]);
+  // A zoom renders the window, and this view with it; a scroll or a window resize may not.
+  useLayoutEffect(forgetIfMoved);
+  useEffect(() => {
+    document.addEventListener("scroll", forgetIfMoved, true);
+    window.addEventListener("resize", forgetIfMoved);
+    return () => {
+      document.removeEventListener("scroll", forgetIfMoved, true);
+      window.removeEventListener("resize", forgetIfMoved);
+    };
+  }, [forgetIfMoved]);
 
   useLayoutEffect(() => {
     const overlay = group.current?.ownerSVGElement;
@@ -38,7 +59,11 @@ export function SpinAtomPullView({ pull, state, color }: { pull: SpinAtomPull; s
     const point = (event: PointerEvent) => {
       // Touch has no hover: its mark appears with the press and goes with the finger.
       if (event.type === "pointerleave" || event.type === "pointercancel" ||
-          (event.type === "pointerup" && event.pointerType === "touch")) return pull.point();
+          (event.type === "pointerup" && event.pointerType === "touch")) {
+        heardAt.current = undefined;
+        return pull.point();
+      }
+      heardAt.current = placeOnScreen(overlay);
       const [, , width = 0, height = 0] = (overlay.getAttribute("viewBox") ?? "").split(/\s+/).map(Number);
       const at = spinOverlayPagePointAt(overlay.getBoundingClientRect(), { width, height }, event.clientX, event.clientY);
       pull.point(spinPullPointer({
@@ -94,6 +119,11 @@ export function SpinAtomPullView({ pull, state, color }: { pull: SpinAtomPull; s
       ) : null}
     </g>
   );
+}
+
+function placeOnScreen(overlay: Element): string {
+  const { left, top, width } = overlay.getBoundingClientRect();
+  return `${left} ${top} ${width}`;
 }
 
 /** White under a dark color, near-black under a light one; white when the color can't be read. */

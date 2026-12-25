@@ -2984,13 +2984,19 @@ closing the window saves the session as before and the relaunch restores it.
   ring appears with the finger and goes when it lifts; the page does not scroll or zoom under the finger).
 - Click an atom without dragging, then click outside the molecule: the result is the same as flattening
   without the first click.
-- Open Spin 3D on a large molecule (about 100 and about 200 heavy atoms) and press an atom at once. If the
-  wait is longer than half a second the status line says the shape is still being refined; the refined
-  shape appears, and the held atom then follows. Repeat and let go during the wait (nothing moves; the next
-  press pulls at once), press Esc during the wait, and click outside the molecule during the wait.
+- Open Spin 3D on a large molecule (about 100 and about 200 heavy atoms) and try an atom at once. While the
+  shape is still being refined (about 40 s at 200 heavy atoms) no atom lights, the cursor shows turning, and
+  a press on an atom turns the molecule at once. Keep turning while the refined shape arrives: the turn goes
+  on. After that, move the pointer: atoms light and pull. Repeat in Fast mode (Preferences), where atoms can
+  be pulled almost at once; click outside and press Esc during the refinement: both act at once.
+- Rest the pointer on an atom so it lights, then zoom (keyboard, and pinch or wheel), scroll the page and
+  resize the window without moving the mouse: the ring goes, and the next mouse move lights what is under
+  the pointer then.
 - Esc while pulling and while settling puts the pull back and keeps the view; a second Esc closes it.
+  Click outside before the settle ends and press Esc at once: nothing flattens, and the view stays.
 - Let go and click outside the molecule before it has settled: it flattens the settled shape once. Press
   atoms and empty space in that moment: nothing starts.
 - On a dark page, and with light bond colors, the ring, the dashed line and the pointer's hand are readable.
 - A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
 - Open Interactive 3D while an atom is lit: the ring goes at once, and Interactive 3D behaves as before.
+- Linux on aarch64 (no 3D engine): no atom lights and no press pulls; Spin 3D turns and flattens.

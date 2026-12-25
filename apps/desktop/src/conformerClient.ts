@@ -22,6 +22,9 @@ export interface ConformerStageHandlers {
   /** `info.workerCrashed` distinguishes a dead/restarted worker (retry is sensible)
    *  from a deterministic engine failure (retrying would fail the same way). */
   onError(message: string, info?: { workerCrashed?: boolean }): void;
+  /** The request is over, its refinement with it, whatever the end was: refined, none to follow,
+   *  failed, cancelled, or lost with its worker. Once per request, after any other handler. */
+  onEnded?(): void;
 }
 
 export interface ConformerTraceContext {
@@ -43,7 +46,7 @@ export interface ConformerWorkerClient {
    *  `onEmbedded`) leaves the request's refinement running to completion, so it must call the
    *  cancel for the refinement to be stopped too.
    *
-   *  Calling the cancel detaches the handlers (none of them is called afterwards). A request
+   *  Calling the cancel calls `onEnded` and detaches the handlers (none is called afterwards). A request
    *  still queued in the worker is dropped there and the warm worker, with its conformer
    *  cache, is kept. A request the worker has already started (its embed, or the refinement
    *  of that same request) is synchronous WASM that cannot be interrupted, so the client
@@ -152,6 +155,16 @@ export function createConformerWorkerClient(
   /** Detaches the current worker's listeners (see ensureWorker). */
   let detachWorker: (() => void) | undefined;
 
+  /** Ends a generate: its last handler, if the end has one, then `onEnded`, even if that one throws.
+   *  The caller has taken the request out of `pending`, so it ends once. */
+  const endRequest = (handlers: ConformerStageHandlers, last?: () => void): void => {
+    try {
+      last?.();
+    } finally {
+      handlers.onEnded?.();
+    }
+  };
+
   const isTerminalStage = (stage: ConformerWorkResponse["stage"], result?: Generate3DConformerResult): boolean =>
     stage === "complete" || stage === "refined" || stage === "error" ||
     (stage === "embedded" && result !== undefined && result.embed.status !== "ok");
@@ -216,20 +229,25 @@ export function createConformerWorkerClient(
       // Terminal bookkeeping for requests that will never get a "refined" stage
       // (refinement skipped/failed) or were superseded by a newer duplicate.
       pending.delete(id);
+      endRequest(request.handlers);
       return;
     }
 
     const { handlers } = request;
     if (stage === "embedded" && result) {
-      if (result.embed.status !== "ok") pending.delete(id);
-      handlers.onEmbedded(result);
+      if (result.embed.status !== "ok") {
+        pending.delete(id);
+        endRequest(handlers, () => handlers.onEmbedded(result));
+      } else {
+        handlers.onEmbedded(result);
+      }
     } else if (stage === "refined" && result) {
       pending.delete(id); // refined is the final stage for a request
-      handlers.onRefined(result);
+      endRequest(handlers, () => handlers.onRefined(result));
     } else if (stage === "error") {
       pending.delete(id);
       // Deterministic engine failure — the worker itself is healthy.
-      handlers.onError(message ?? "conformer worker failed", { workerCrashed: false });
+      endRequest(handlers, () => handlers.onError(message ?? "conformer worker failed", { workerCrashed: false }));
     }
   };
 
@@ -313,7 +331,7 @@ export function createConformerWorkerClient(
       }));
       if ("onWorkspaceSeed" in request) request.onWorkspaceSeed({ status: "failed" });
       else if ("onHydrogens" in request) request.onHydrogens({ status: "failed", message: error });
-      else request.handlers.onError(error, { workerCrashed: true });
+      else endRequest(request.handlers, () => request.handlers.onError(error, { workerCrashed: true }));
     }
   };
 
@@ -458,7 +476,7 @@ export function createConformerWorkerClient(
         pending.delete(id);
         // Crash-looped beyond the restart budget — report asynchronously so the
         // caller's handler wiring is complete before the callback fires.
-        setTimeout(() => handlers.onError("conformer worker unavailable", { workerCrashed: true }), 0);
+        setTimeout(() => endRequest(handlers, () => handlers.onError("conformer worker unavailable", { workerCrashed: true })), 0);
         return () => undefined;
       }
       return () => {
@@ -467,6 +485,7 @@ export function createConformerWorkerClient(
         if (!request || !("handlers" in request)) return;
         pending.delete(id); // detach the handlers
         stopRequest(id, request.started === true, traceContext);
+        endRequest(handlers);
       };
     },
     refineWorkspaceSeed(molfile, workspaceSeed) {

@@ -776,6 +776,110 @@ describe("conformer worker client Workspace seed refinement timeout", () => {
   });
 });
 
+describe("conformer worker client: the end of a request", () => {
+  function started(optimize: Generate3DConformerOptions["optimize"] = "mmff94", clientOptions = {}) {
+    const workers: FakeWorker[] = [];
+    const client = createConformerWorkerClient(() => {
+      const fake = new FakeWorker();
+      workers.push(fake);
+      return fake as unknown as Worker;
+    }, clientOptions)!;
+    const heard: string[] = [];
+    const handlers = {
+      onEmbedded: () => { heard.push("embedded"); },
+      onRefined: () => { heard.push("refined"); },
+      onError: (_message: string, info?: { workerCrashed?: boolean }) => { heard.push(info?.workerCrashed ? "crashed" : "error"); },
+      onEnded: () => { heard.push("ended"); }
+    };
+    const cancel = client.generate("mol", 2, { optimize }, "auto", handlers);
+    return { client, workers, heard, cancel, id: workers[0]!.posted[0]!.id };
+  }
+  const ok = { embed: { status: "ok" } } as unknown as Generate3DConformerResult;
+  const failed = { embed: { status: "failed" } } as unknown as Generate3DConformerResult;
+
+  it.each([
+    ["refined", [{ stage: "embedded", result: ok }, { stage: "refined", result: ok }], ["embedded", "refined", "ended"]],
+    ["no refined shape to follow (Fast, skipped, a refinement that threw, superseded)",
+      [{ stage: "embedded", result: ok }, { stage: "complete" }], ["embedded", "ended"]],
+    ["a failed embed", [{ stage: "embedded", result: failed }], ["embedded", "ended"]],
+    ["an engine failure", [{ stage: "embedded", result: ok }, { stage: "error" }], ["embedded", "error", "ended"]]
+  ] as const)("says it once: %s", (_name, responses, expected) => {
+    const t = started();
+    for (const response of responses) t.workers[0]!.emit({ id: t.id, ...response });
+    // Nothing later says it again.
+    t.workers[0]!.emit({ id: t.id, stage: "complete" });
+    t.cancel();
+    t.workers[0]!.crash();
+    expect(t.heard).toEqual(expected);
+  });
+
+  it.each(["crash", "messageError"] as const)("says it once when the worker is lost (%s)", how => {
+    const t = started();
+    t.workers[0]!.emit({ id: t.id, stage: "embedded", result: ok });
+    t.workers[0]![how]();
+    t.cancel();
+    t.workers[0]!.emit({ id: t.id, stage: "refined", result: ok });
+    expect(t.heard).toEqual(["embedded", "crashed", "ended"]);
+  });
+
+  it("says it once at a cancel, and no other handler hears anything", () => {
+    const t = started();
+    t.workers[0]!.emit({ id: t.id, stage: "started" });
+    t.cancel();
+    t.cancel();
+    t.workers[0]!.emit({ id: t.id, stage: "refined", result: ok });
+    expect(t.heard).toEqual(["ended"]);
+  });
+
+  it("says it once when the worker is replaced to stop another request", () => {
+    vi.useFakeTimers();
+    try {
+      const t = started();
+      const other = t.client.generate("other", 2, OPTS, "auto", noopHandlers());
+      const otherId = t.workers[0]!.posted.at(-1)!.id;
+      t.workers[0]!.emit({ id: otherId, stage: "started" });
+      other();
+      vi.advanceTimersByTime(CONFORMER_CANCEL_GRACE_MS);
+      expect(t.workers[0]!.terminated).toBe(true);
+      expect(t.heard).toEqual(["crashed", "ended"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says it once when no worker takes the request", () => {
+    vi.useFakeTimers();
+    try {
+      let made = 0;
+      const fake = new FakeWorker();
+      const client = createConformerWorkerClient(() => {
+        if (made++ > 0) throw new Error("no more workers");
+        return fake as unknown as Worker;
+      })!;
+      fake.crash();
+      const heard: string[] = [];
+      const cancel = client.generate("mol", 2, OPTS, "auto", {
+        ...noopHandlers(vi.fn(() => heard.push("unavailable"))), onEnded: () => { heard.push("ended"); }
+      });
+      expect(heard).toEqual([]); // never inside generate: the caller has no cancel yet
+      vi.runAllTimers();
+      cancel();
+      expect(heard).toEqual(["unavailable", "ended"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says it even when the last handler throws", () => {
+    const fake = new FakeWorker();
+    const client = createConformerWorkerClient(() => fake as unknown as Worker)!;
+    const onEnded = vi.fn();
+    client.generate("mol", 2, OPTS, "auto", { ...noopHandlers(), onRefined: () => { throw new Error("boom"); }, onEnded });
+    expect(() => fake.emit({ id: fake.posted[0]!.id, stage: "refined", result: ok })).toThrow("boom");
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+});
+
 function noopHandlers(onError = vi.fn()) {
   return {
     onEmbedded: vi.fn(),

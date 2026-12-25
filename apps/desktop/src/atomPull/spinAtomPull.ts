@@ -3,10 +3,12 @@
  * Framework-free; MainWindow only forwards press, move, release, Esc, a flatten and the overlay's end, and
  * draws what `subscribe` reports with `SpinAtomPullView`.
  *
- * - The engine starts at the first press on an atom, never when Spin 3D opens. It takes its shape only once
- *   the conformer refinement of the view has ended: a pull never stops the refinement.
- * - A press during the start or that wait is kept with its newest pointer position; a release before it is
- *   done pulls nothing, and the opening goes on so that the next press is immediate.
+ * - Pulling is there only once the conformer refinement of the view's shape has ended, so that a pull never
+ *   stops it. Until then, and in a build without the 3D engine, the overlay is as without pulling: nothing
+ *   lights up, and a press turns or flattens as the window decides.
+ * - The engine starts at the first press on an atom, never when Spin 3D opens.
+ * - A press during the start is kept with its newest pointer position; a release before it is done pulls
+ *   nothing, and the start goes on so that the next press is immediate.
  * - What the session reports as `drawn` is what the overlay shows (`host.show`), and stays after release.
  * - Not available (a metal, no force field, too large, no stereo reference, the engine did not start):
  *   that press turns the molecule instead, the reason is said once, and later presses on this molecule
@@ -23,12 +25,13 @@ import type { Vec3 } from "../interaction/rotation3d";
 import { conformerCentroid, projectSpin, spinOverlayRotateBox } from "../interaction/spinOverlay";
 import { spinGrabMinRadius, spinOverlayAtomAt, spinOverlayInsideRotateArea, spinPullTarget } from "../interaction/spinOverlayPick";
 import { getConformerWorkerClient } from "../conformerClient";
-import { engine3dMoleculeSizeLimitReason, serializeEngine3dMolfile } from "../engine3dSidecar";
+import {
+  engine3dMoleculeSizeLimitReason, engine3dSidecarDisabledReason, readEngine3dSidecarStatus, serializeEngine3dMolfile
+} from "../engine3dSidecar";
 import {
   openAtomPull, type AtomPullOpening, type AtomPullOptions, type AtomPullSession, type AtomPullState, type AtomPullVec3
 } from "./atomPullController";
 import { assertPullableAtoms, atomPullStandIns } from "./engineInput";
-import { conformerWorkerPassed, refinementEnded } from "./refinementWait";
 
 export interface SpinPullPointer {
   pointerId: number;
@@ -51,10 +54,6 @@ export interface SpinPullLook {
   cursor?: "grab" | "grabbing" | "turn" | "default";
 }
 
-/** A wait for the refinement longer than this is said on the status line. */
-export const SPIN_PULL_WAIT_NOTICE_MS = 500;
-export const SPIN_PULL_WAIT_STATUS = "The 3D shape is still being refined. You can pull the atom when that is done.";
-
 /**
  * What a press is: "pull" (capture the pointer; the pull has it), "turn" (start a rotation here, inside
  * the rotate area or not), "ignored" (another pointer is pulling), or undefined (everything as before).
@@ -72,7 +71,7 @@ export interface SpinAtomPullHost {
   status(message: string): void;
   /** The press could not pull after all: this pointer turns the molecule from here, as a press inside the rotate area. */
   turn(pointer: SpinPullPointer): void;
-  /** A conformer refinement of the overlay's shape is still out; `refinementEnded` says when to look again. */
+  /** A conformer refinement of the overlay's shape is still out: there is no pulling until it has ended. */
   refining(): boolean;
   /** The overlay's own stereo reference: undefined means pulling is not available. */
   stereoReference(view: Spin3dState): Promise<Spin3dStereoReference | undefined>;
@@ -130,24 +129,28 @@ export class SpinAtomPull {
   private idleWaiters: (() => void)[] = [];
   /** A flatten that waits for the settle: presses start nothing until it is done with. */
   private flattening?: object;
-  /** Wakes the wait for the refinement. */
-  private wake?: () => void;
-  private waitTold = false;
+  /** This build has no 3D engine (`checkBuild`). */
+  private noEngine = false;
   /** Where the pointer rests over the overlay, and the page it is on. */
   private hover?: { pointer: SpinPullPointer; page: { width: number; height: number } };
   private revision = 0;
 
   /**
    * `open` is the session's opener; a test passes its own. `preflight` runs only beside the real session,
-   * whose checks it repeats; a fake opener answers for itself. `passed` is how the end of a refinement that
-   * reaches no handler is found (`conformerWorkerPassed`).
+   * whose checks it repeats; a fake opener answers for itself.
    */
   constructor(
     private readonly open = openAtomPull,
     private readonly preflight: (molecule: MoleculeObject) => string | undefined =
-      open === openAtomPull ? spinPullPreflight : () => undefined,
-    private readonly passed = conformerWorkerPassed
+      open === openAtomPull ? spinPullPreflight : () => undefined
   ) {}
+
+  /** Asks whether this build has the 3D engine at all, without starting it: without, no atom lights up. */
+  async checkBuild(): Promise<void> {
+    const status = await (testOptions?.engineStatus ?? readEngine3dSidecarStatus)().catch(() => undefined);
+    this.noEngine = engine3dSidecarDisabledReason(status) !== undefined;
+    this.notify();
+  }
 
   /** Each render: the host's callbacks close over the window's latest functions. */
   connect(host: SpinAtomPullHost): void {
@@ -219,15 +222,23 @@ export class SpinAtomPull {
     return true;
   }
 
-  /** Esc: puts a pull back (held, starting or settling) and keeps the view. False when there is none. */
+  /**
+   * Esc: puts a pull back (held, starting or settling), drops a flatten that waits for it, and keeps the
+   * view. False when there is neither.
+   */
   cancel(): boolean {
-    if (this.putBackAsked) return false;
+    // One already past its wait is the window's to stop: it closes the view.
+    const waiting = this.flattening !== undefined && this.busy();
     const gesture = this.gesture;
     const phase = this.session?.state.phase;
-    if (!gesture && phase !== "pulling" && phase !== "settling") return false;
-    this.putBackAsked = true;
-    if (gesture) gesture.cancelled = true;
-    this.session?.cancel();
+    const pull = !this.putBackAsked && (gesture !== undefined || phase === "pulling" || phase === "settling");
+    if (!pull && !waiting) return false;
+    if (waiting) this.flattening = undefined;
+    if (pull) {
+      this.putBackAsked = true;
+      if (gesture) gesture.cancelled = true;
+      this.session?.cancel();
+    }
     this.changed();
     return true;
   }
@@ -264,7 +275,7 @@ export class SpinAtomPull {
     this.changed();
     try {
       await this.whenIdle();
-      // `end()` drops the flatten with everything else.
+      // Esc drops the flatten, and `end()` drops it with everything else.
       if (this.flattening !== waiting || session() !== asked || this.host?.view()?.objectId !== objectId) return;
       await flatten();
     } finally {
@@ -282,11 +293,6 @@ export class SpinAtomPull {
     return true;
   }
 
-  /** The window heard from a refinement: look again whether one is still out. */
-  refinementEnded(): void {
-    this.wake?.();
-  }
-
   /** A pull has shown this shape: a refinement must not replace it. */
   showed(coords3d: Float64Array): boolean {
     return this.pulled.has(coords3d);
@@ -296,14 +302,12 @@ export class SpinAtomPull {
   end(): void {
     this.opening?.abort();
     this.opening = undefined;
-    this.wake?.();
     this.closeSession();
     this.gesture = undefined;
     this.molecule = undefined;
     this.refused = undefined;
     this.checked = undefined;
     this.flattening = undefined;
-    this.waitTold = false;
     this.changed();
     for (const resolve of this.idleWaiters.splice(0)) resolve();
   }
@@ -351,6 +355,7 @@ export class SpinAtomPull {
 
   /** The one rule for both the light and the press. */
   private atomUnder(view: Spin3dState, pointer: SpinPullPointer): number | undefined {
+    if (this.noEngine || this.host?.refining()) return undefined;
     return spinOverlayAtomAt(view, pointer.pageX, pointer.pageY, view.coords3d,
       spinGrabMinRadius(pointer.pointerType, pointer.pxPerUnit));
   }
@@ -375,20 +380,12 @@ export class SpinAtomPull {
     const host = this.host!;
     const abort = new AbortController();
     this.opening = abort;
-    // The reference needs no shape, so it starts at once; its failure is read below.
-    const reference = host.stereoReference(view);
-    reference.catch(() => undefined);
-    let coords = view.coords3d;
+    const coords = view.coords3d;
     const closed: AtomPullOpening = { status: "unavailable", code: "closed", reason: "the view closed" };
     void (async (): Promise<AtomPullOpening> => {
-      await this.waitForRefinement(abort.signal);
-      const now = host.view();
-      if (abort.signal.aborted || !now) return closed;
-      // The shape the view shows once the refinement is over.
-      coords = now.coords3d;
       let checked: Spin3dStereoReference | undefined;
       try {
-        checked = await reference;
+        checked = await host.stereoReference(view);
       } catch (error) {
         return { status: "unavailable", code: "stereo", reason: `its stereochemistry couldn't be checked: ${messageOf(error)}` };
       }
@@ -402,26 +399,6 @@ export class SpinAtomPull {
     })().then(opening => this.opened(abort, coords, opening), error => this.opened(abort, coords, {
       status: "unavailable", code: "start-failed", reason: messageOf(error)
     }));
-  }
-
-  private async waitForRefinement(signal: AbortSignal): Promise<void> {
-    const host = this.host!;
-    if (!host.refining()) return;
-    const notice = setTimeout(() => {
-      if (signal.aborted || this.waitTold) return;
-      this.waitTold = true;
-      this.host?.status(SPIN_PULL_WAIT_STATUS);
-    }, SPIN_PULL_WAIT_NOTICE_MS);
-    try {
-      await refinementEnded({
-        refining: () => this.host?.refining() ?? false,
-        told: () => new Promise(resolve => { this.wake = resolve; }),
-        passed: this.passed,
-        signal
-      });
-    } finally {
-      clearTimeout(notice);
-    }
   }
 
   private opened(abort: AbortController, coords: Float64Array, opening: AtomPullOpening): void {
@@ -441,21 +418,11 @@ export class SpinAtomPull {
       return;
     }
     const session = opening.session;
-    const view = this.host?.view();
-    if (view && view.coords3d !== coords) {
-      // The shape changed while the engine started: a held press starts over on the new one.
-      session.close();
-      if (this.gesture) this.start(view);
-      return;
-    }
     this.session = session;
     this.shown = coords;
     this.unsubscribe = session.subscribe(state => this.reported(session, state));
     const gesture = this.gesture;
     if (gesture && !gesture.cancelled) {
-      // The pull starts from the shape the engine has, which a refinement may have changed since the press.
-      gesture.startModel = atomPoint(coords, gesture.atom);
-      gesture.pressCentroid = conformerCentroid(coords);
       session.grab(gesture.atom);
       if (gesture.latest.pageX !== gesture.pressPage.x || gesture.latest.pageY !== gesture.pressPage.y) this.aim();
     }

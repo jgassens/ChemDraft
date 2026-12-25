@@ -11,7 +11,7 @@ import { spinOverlayAtomAt, spinOverlayPagePointOf, spinPullTarget } from "../in
 import type { AtomPullOpening, AtomPullOptions, AtomPullSession, AtomPullState, AtomPullVec3 } from "./atomPullController";
 import { haloFor } from "./SpinAtomPullView";
 import {
-  setSpinAtomPullOptionsForTesting, SPIN_PULL_WAIT_STATUS, SpinAtomPull, spinPullPointer, spinPullPreflight,
+  setSpinAtomPullOptionsForTesting, SpinAtomPull, spinPullPointer, spinPullPreflight,
   type SpinAtomPullHost, type SpinPullPointer
 } from "./spinAtomPull";
 
@@ -90,6 +90,7 @@ class FakeSession implements AtomPullSession {
 
 function setUp(options: {
   view?: Spin3dState; reference?: Spin3dStereoReference | null; interactive3d?: boolean; preflight?: (molecule: MoleculeObject) => string | undefined;
+  refining?: () => boolean;
 } = {}) {
   let view: Spin3dState | undefined = options.view ?? viewOf();
   const opens: { options: AtomPullOptions; resolve: (opening: AtomPullOpening) => void }[] = [];
@@ -107,7 +108,7 @@ function setUp(options: {
     show: coords3d => { shown.push(coords3d); view = { ...view!, coords3d }; },
     status: message => statuses.push(message),
     turn: pointer => turns.push(pointer),
-    refining: () => false,
+    refining: options.refining ?? (() => false),
     stereoReference: async () => reference
   };
   const pull = new SpinAtomPull(open, options.preflight);
@@ -666,117 +667,112 @@ describe("what lights up", () => {
   });
 });
 
-describe("the wait for a refinement", () => {
-  function waiting(passed: (signal: AbortSignal) => Promise<boolean> = () => new Promise(() => {})) {
-    let view = viewOf();
-    let refining = true;
-    const opens: AtomPullOptions[] = [];
-    const statuses: string[] = [];
-    let session: FakeSession | undefined;
-    const open = async (options: AtomPullOptions): Promise<AtomPullOpening> => {
-      opens.push(options);
-      session = new FakeSession(options.coords as Float64Array);
-      return { status: "ready", session };
-    };
-    const pull = new SpinAtomPull(open, undefined, passed);
-    pull.connect({
-      view: () => view, interactive3d: () => false, show: () => {}, turn: () => {}, status: message => statuses.push(message),
-      refining: () => refining,
-      stereoReference: async () => ({ checkGeometry: () => undefined }) as unknown as Spin3dStereoReference
-    });
-    return {
-      pull, opens, statuses,
-      get view() { return view; },
-      get session() { return session; },
-      refined(coords3d: Float64Array) {
-        view = { ...view, coords3d };
-        refining = false;
-        pull.refinementEnded();
-      }
-    };
+describe("before the shape's refinement has ended, and without the 3D engine", () => {
+  const PAGE = { width: 600, height: 600 };
+
+  /** What lights and which cursor shows at a page point, and what a press there is. */
+  function at(t: ReturnType<typeof setUp>, page: { x: number; y: number }) {
+    t.pull.point(pointer(page), PAGE);
+    return { look: t.pull.look(t.view), press: t.pull.press(pointer(page)) };
   }
-  /** The shape after refinement: the third atom moved. */
-  const REFINED = Float64Array.from([0, 0, 0, 1.5, 0, 0, 2.0, 1.4, 0.2]);
 
-  it("opens on the refined shape, and pulls from there by the pointer's motion", async () => {
-    const t = waiting();
-    const at = atomOnPage(t.view, 2);
-    t.pull.press(pointer(at));
-    await flush();
-    expect(t.opens).toHaveLength(0);
-    t.pull.move(pointer({ x: at.x + 30, y: at.y }));
-    t.refined(REFINED);
-    await flush();
-    expect(t.opens).toHaveLength(1);
-    expect(t.opens[0]!.coords).toBe(REFINED);
-    expect(t.session!.calls).toEqual(["grab 2", "aim"]);
-    // 30 px at 30 px per A, from where the refined atom is.
-    expect(t.session!.aims[0]![0]).toBeCloseTo(3.0);
-    expect(t.session!.aims[0]![1]).toBeCloseTo(1.4);
-    expect(t.session!.aims[0]![2]).toBeCloseTo(0.2);
-  });
-
-  it("goes on after an early release, without a pull", async () => {
-    const t = waiting();
-    t.pull.press(pointer(atomOnPage(t.view, 2)));
-    t.pull.release(1);
+  it("is as without pulling until the refinement ends: no light, the press is the window's, nothing starts", async () => {
+    let refining = true;
+    const t = setUp({ refining: () => refining });
+    const atom = atomOnPage(t.view, 1);
+    expect(at(t, atom)).toEqual({ look: { cursor: "turn" }, press: undefined });
+    // Outside the rotate area a press flattens, and the cursor does not say otherwise.
+    expect(at(t, { x: 20, y: 20 })).toEqual({ look: { cursor: "default" }, press: undefined });
+    expect(t.pull.held()).toBe(false);
     expect(t.pull.busy()).toBe(false);
-    t.refined(REFINED);
     await flush();
-    expect(t.session!.calls).toEqual([]);
-    expect(t.pull.press(pointer(atomOnPage(t.view, 1)))).toBe("pull");
-    expect(t.session!.calls).toEqual(["grab 1"]);
+    expect(t.open).not.toHaveBeenCalled();
+    expect(t.statuses).toEqual([]);
+    refining = false;
+    expect(at(t, atom)).toEqual({ look: { lit: 1, cursor: "grab" }, press: "pull" });
   });
 
-  it("ends without an answer to the window when the worker gets past the refinement", async () => {
-    let done!: (value: boolean) => void;
-    const t = waiting(() => new Promise(resolve => { done = resolve; }));
+  it("lights and pulls nothing in a build without the 3D engine, asked without starting it", async () => {
+    try {
+      setSpinAtomPullOptionsForTesting({ engineStatus: async () => ({ available: false, targetTriple: "aarch64-unknown-linux-gnu" }) as never });
+      const t = setUp();
+      await t.pull.checkBuild();
+      expect(at(t, atomOnPage(t.view, 1))).toEqual({ look: { cursor: "turn" }, press: undefined });
+      await flush();
+      expect(t.open).not.toHaveBeenCalled();
+      expect(t.statuses).toEqual([]);
+    } finally {
+      setSpinAtomPullOptionsForTesting(undefined);
+    }
+  });
+
+  it.each([
+    ["no desktop shell to ask", async () => undefined],
+    ["a status that never came", async () => { throw new Error("no shell"); }]
+  ])("offers pulling with %s", async (_name, engineStatus) => {
+    try {
+      setSpinAtomPullOptionsForTesting({ engineStatus });
+      const t = setUp();
+      await t.pull.checkBuild();
+      expect(at(t, atomOnPage(t.view, 1)).press).toBe("pull");
+    } finally {
+      setSpinAtomPullOptionsForTesting(undefined);
+    }
+  });
+});
+
+describe("Esc while a flatten waits for the settle", () => {
+  async function settling() {
+    const t = setUp();
     t.pull.press(pointer(atomOnPage(t.view, 2)));
-    await flush();
-    done(true);
-    await flush();
-    expect(t.opens).toHaveLength(1);
+    const session = await t.ready();
+    t.pull.release(1);
+    const flatten = vi.fn(async () => {});
+    const done = t.pull.flattenAfterSettle(() => 1, flatten);
+    return Object.assign(t, { session, flatten, done });
+  }
+
+  it("puts the pull back and drops the flatten; presses work again", async () => {
+    const t = await settling();
+    expect(t.pull.cancel()).toBe(true);
+    expect(t.session.calls.at(-1)).toBe("cancel");
+    expect(t.pull.press(pointer(atomOnPage(t.view, 1)))).toBe("pull");
+    t.pull.release(1);
+    t.session.report({ phase: "ready" });
+    await t.done;
+    expect(t.flatten).not.toHaveBeenCalled();
   });
 
-  it("says once, after half a second, that the shape is still being refined", async () => {
-    vi.useFakeTimers();
-    try {
-      const t = waiting();
-      t.pull.press(pointer(atomOnPage(t.view, 2)));
-      await vi.advanceTimersByTimeAsync(400);
-      expect(t.statuses).toEqual([]);
-      await vi.advanceTimersByTimeAsync(200);
-      expect(t.statuses).toEqual([SPIN_PULL_WAIT_STATUS]);
-      t.pull.release(1);
-      t.pull.press(pointer(atomOnPage(t.view, 1)));
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(t.statuses).toHaveLength(1);
-      t.pull.end();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
+  it("drops a flatten asked after an Esc had already put the pull back, and keeps the view for that too", async () => {
+    const t = setUp();
+    t.pull.press(pointer(atomOnPage(t.view, 2)));
+    const session = await t.ready();
+    t.pull.release(1);
+    expect(t.pull.cancel()).toBe(true);
+    const flatten = vi.fn(async () => {});
+    const done = t.pull.flattenAfterSettle(() => 1, flatten);
+    expect(t.pull.cancel()).toBe(true);
+    // The next one is the view's.
+    expect(t.pull.cancel()).toBe(false);
+    session.report({ phase: "ready" });
+    await done;
+    expect(flatten).not.toHaveBeenCalled();
   });
 
-  it("leaves nothing behind when the view ends: no opening, no timer, the queued job dropped", async () => {
-    vi.useFakeTimers();
-    try {
-      const signals: AbortSignal[] = [];
-      const t = waiting(signal => {
-        signals.push(signal);
-        return new Promise(resolve => signal.addEventListener("abort", () => resolve(false)));
-      });
-      t.pull.press(pointer(atomOnPage(t.view, 2)));
-      await vi.advanceTimersByTimeAsync(10);
-      t.pull.end();
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(t.opens).toHaveLength(0);
-      expect(t.statuses).toEqual([]);
-      expect(signals.every(signal => signal.aborted)).toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
+  it("leaves a flatten that is past its wait to the window", async () => {
+    const t = setUp();
+    t.pull.press(pointer(atomOnPage(t.view, 2)));
+    const session = await t.ready();
+    t.pull.release(1);
+    let finish!: () => void;
+    const flatten = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const done = t.pull.flattenAfterSettle(() => 1, flatten);
+    session.report({ phase: "ready" });
+    await flush();
+    expect(flatten).toHaveBeenCalledOnce();
+    // Nothing of the pull is left to put back: the window closes the view, which stops the flatten.
+    expect(t.pull.cancel()).toBe(false);
+    finish();
+    await done;
   });
 });

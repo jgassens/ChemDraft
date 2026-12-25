@@ -94,9 +94,9 @@ describe.runIf(RUN)("pull frames and settles by size", () => {
   }, 600_000);
 });
 
-// The longest wait before a pull: Spin 3D's refinement, timed as the conformer worker runs it (default
+// When pulling becomes available: Spin 3D's refinement, timed as the conformer worker runs it (default
 // settings), on the PEG-armed tetrathiafulvalenes of the conformer performance fixtures. Refinement starts as
-// the overlay opens, so a press right then waits this long.
+// the shape appears, and atoms can be pulled once it has ended.
 describe.runIf(RUN)("refinement by size", () => {
   it.each([0, 2, 6, 15])("a tetrathiafulvalene with %i ethylene glycol units per arm", async repeats => {
     const molecule = drawSmiles(await ensureRdkit(), pegTtf(repeats));
