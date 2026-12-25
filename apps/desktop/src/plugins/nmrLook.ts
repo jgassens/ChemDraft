@@ -23,7 +23,7 @@ export const NMR_STRUCTURE_SHIFT_SIZE_PX = 15.5;
 /** The atom letters of the structure. */
 export const NMR_STRUCTURE_ATOM_SIZE_PX = 16;
 /** The nucleus menu ("¹H NMR"), large and bold. */
-export const NMR_MENU_TEXT_SIZE_PX = 19;
+export const NMR_MENU_TEXT_SIZE_PX = 18;
 
 /** The CSS variable of each size, as App.css declares it on `.nmr-window` and `.nmr-figure`. */
 export const NMR_TEXT_SIZE_VARIABLES = {
@@ -70,9 +70,14 @@ export function shortSolventName(solvent: string | undefined): string | undefine
  * than ¹H the observe frequency follows, when the nucleus has one.
  */
 export function predictedLine(solvent: string | undefined, nucleus: string, observeMHz: string | undefined): string {
+  return predictedLineParts(solvent, nucleus, observeMHz).join(" ");
+}
+
+/** The parts of that line. Where it does not fit on one line it breaks between them, after the "·", and nowhere else. */
+export function predictedLineParts(solvent: string | undefined, nucleus: string, observeMHz: string | undefined): string[] {
   const name = shortSolventName(solvent);
   const base = name ? `Predicted, in ${name}` : "Predicted";
-  return nucleus !== "1H" && observeMHz !== undefined ? `${base} · observe ${observeMHz} MHz` : base;
+  return nucleus !== "1H" && observeMHz !== undefined ? [`${base} ·`, `observe ${observeMHz} MHz`] : [base];
 }
 
 export interface StripLabelParts {

@@ -8,6 +8,7 @@ import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import { reviseReportWording } from "./pluginReportWording";
 import { NmrFigureReport } from "./NmrFigureReport";
+import type { HydrogenCounts } from "./nmrDocumentHydrogens";
 import { usesNmrLook } from "./nmrLook";
 import { bulletCount, findOmittedStructureNote, planNmrReport } from "./nmrReportPlan";
 import type { SpectrumComparisonMode } from "./spectrumExport";
@@ -32,7 +33,7 @@ export type { PluginPanelActionHandler, PluginPanelActionRequest, PluginPanelAct
  * plugin's own figure reports are; every other report, a figure report of another plugin included, is
  * drawn as it always was.
  */
-export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusMenu }: {
+export function PluginReportRenderer({ report, copyText = writeClipboardText, onAction, pluginId, closeAllKey, nucleusMenu, figureHydrogens }: {
   report: PluginPanelReport;
   copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
@@ -41,6 +42,8 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   closeAllKey?: unknown;
   /** The nucleus menu, which the NMR look puts in the top row of its figure (a report of one spectrum). */
   nucleusMenu?: ReactNode;
+  /** The hydrogens on O, N, S and P atoms of its figure, where the document's own molecule says them (the NMR look). */
+  figureHydrogens?: HydrogenCounts;
 }) {
   // Which collapsed sections the reader opened, keyed by heading. It lives here, not in a section,
   // so a "Predicting..." report drawn in between, a rerun, zooming or Full size do not close them.
@@ -83,7 +86,7 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   if (nmrPlan) {
     return (
       <NmrFigureReport
-        plan={nmrPlan} openKeys={openHeadings} onToggle={toggleHeading} nucleusMenu={nucleusMenu}
+        plan={nmrPlan} openKeys={openHeadings} onToggle={toggleHeading} nucleusMenu={nucleusMenu} hydrogens={figureHydrogens}
         comparisonChoice={soleNucleus !== undefined ? comparisonChoice : undefined} onComparisonChange={rememberComparison}
         renderSection={(section, hideTitle) => (
           <PluginReportSectionView section={section} copyText={copyText} onAction={onAction} hideTitle={hideTitle} />

@@ -138,7 +138,10 @@ export function NucleusMenu({ view, onSelect, keyboardDelayMs = KEYBOARD_DELAY_M
       }, keyboardDelayMs);
     }
   };
-  const options = view.options.map((option) => <option key={option} value={option}>{nucleusName(option)}</option>);
+  // In the figure's top row the menu is the title of the spectrum, so it says "¹H NMR".
+  const options = view.options.map((option) => (
+    <option key={option} value={option}>{variant === "title" ? `${nucleusName(option)} NMR` : nucleusName(option)}</option>
+  ));
   const busy = (
     // The live region is always there, so its text is announced when it appears.
     <span className="nucleus-menu-busy" role="status">
@@ -154,7 +157,7 @@ export function NucleusMenu({ view, onSelect, keyboardDelayMs = KEYBOARD_DELAY_M
     return (
       <div className="nucleus-menu is-title" data-testid="nucleus-menu">
         <label className="nucleus-menu-label visually-hidden" htmlFor={id}>Nucleus</label>
-        <span className="nucleus-menu-box">
+        <span className={`nucleus-menu-box${view.busy ? " is-busy" : ""}`}>
           <NmrSelect variant="menu" {...selectProps}>{options}</NmrSelect>
           {busy}
         </span>

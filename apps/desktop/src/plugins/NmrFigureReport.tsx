@@ -1,9 +1,9 @@
 import { useId, useMemo, type ReactNode } from "react";
 import type { PluginPanelSection } from "@chemdraft/plugin-api";
 
-import { formatNucleus } from "./LinkedFigureSpectrum";
 import { LinkedFigureView } from "./LinkedFigureView";
 import { NmrShiftsTable } from "./NmrShiftsTable";
+import type { HydrogenCounts } from "./nmrDocumentHydrogens";
 import { certainHydrogenCounts } from "./nmrHydrogens";
 import type { NmrBlock, NmrFold, NmrReportPlan } from "./nmrReportPlan";
 import type { AtomNames } from "./nmrShiftRows";
@@ -17,13 +17,15 @@ import type { HostLinkedFigureStructure } from "./types";
  * each heading (which is open) belongs to the renderer above, so a rerun does not close what was opened.
  */
 export function NmrFigureReport({
-  plan, openKeys, onToggle, nucleusMenu, comparisonChoice, onComparisonChange, renderSection
+  plan, openKeys, onToggle, nucleusMenu, hydrogens, comparisonChoice, onComparisonChange, renderSection
 }: {
   plan: NmrReportPlan;
   openKeys: ReadonlySet<string>;
   onToggle: (key: string) => void;
   /** The nucleus menu; it stands in the top row of the figure when the report has one figure. */
   nucleusMenu: ReactNode | undefined;
+  /** The hydrogens the document's own molecule has on the atoms of the one figure ([atom index, count]). */
+  hydrogens: HydrogenCounts | undefined;
   comparisonChoice: SpectrumComparisonMode | undefined;
   onComparisonChange: (mode: SpectrumComparisonMode) => void;
   /** Draws a section of the plugin's report as the page always has; `hideTitle` where a heading of ours is above it. */
@@ -40,6 +42,9 @@ export function NmrFigureReport({
     }
     return { elementOf: (index) => elements.get(index), hydrogensOf: (index) => hydrogens.get(index) };
   }, [plan.figures]);
+  // By value: every message of the document window brings an equal list anew, which must not lay the structure out again.
+  const hydrogenKey = sole && hydrogens ? JSON.stringify(hydrogens) : undefined;
+  const hydrogenCounts = useMemo(() => (hydrogenKey === undefined ? undefined : new Map(JSON.parse(hydrogenKey) as [number, number][])), [hydrogenKey]);
   const fallbackNucleus = sole ? plan.figures[0]!.section.spectrum.nucleus : undefined;
   const renderBlock = (block: NmrBlock, index: number): ReactNode => {
     if (block.kind === "shifts") {
@@ -67,6 +72,7 @@ export function NmrFigureReport({
             look={{ ...(sole && nucleusMenu !== undefined ? { menu: nucleusMenu } : {}), ...(section.title ? { title: section.title } : {}) }}
             {...(comparisonChoice !== undefined ? { defaultComparisonMode: comparisonChoice } : {})}
             onComparisonChange={onComparisonChange}
+            {...(hydrogenCounts ? { hydrogenCounts } : {})}
           />
           {omitted ? <p className="nmr-figure-note">{omitted}</p> : null}
         </section>
@@ -85,11 +91,6 @@ export function NmrFigureReport({
       ) : null}
     </div>
   );
-}
-
-/** Per nucleus name for the top row of a figure without a menu. */
-export function nucleusTitle(nucleus: string): string {
-  return `${formatNucleus(nucleus)} NMR`;
 }
 
 /** A heading that opens and closes its section. The heading stays a heading; the button inside it is

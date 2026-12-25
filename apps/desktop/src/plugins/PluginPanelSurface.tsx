@@ -317,6 +317,7 @@ function OpenPanelView({
         report={panel.report}
         pluginId={panel.pluginId}
         onAction={onAction}
+        figureHydrogens={nucleusSwitch?.hydrogens}
         {...(nucleusSwitch && inFigure ? { nucleusMenu: <NucleusMenu variant="title" view={nucleusSwitch} onSelect={(nucleus) => chooseNucleus(panel.panelId, nucleus)} /> } : {})}
       />
     </section>

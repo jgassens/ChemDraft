@@ -17,6 +17,8 @@ import { reviseReportWording } from "./pluginReportWording";
 export type FigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
 
 export interface NmrFigureEntry {
+  /** Its place among the figures, not among the sections: a report of another nucleus has other sections before
+   * its figure, and the figure must stay the same element, with the focus, the field and the zoom it holds. */
   key: string;
   section: FigureSection;
   /** The sentence "Structure drawing omitted: ...", which must not hide in a closed section. */
@@ -108,7 +110,7 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     }
     if (section.kind === "linkedFigure") {
       const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
-      figures.push({ key: `fig:${index}`, section, omitted: findOmittedStructureNote(caption) });
+      figures.push({ key: `fig:${figures.length}`, section, omitted: findOmittedStructureNote(caption) });
       const nucleus = formatNucleus(section.spectrum.nucleus);
       if (caption) {
         const count = bulletCount(caption);

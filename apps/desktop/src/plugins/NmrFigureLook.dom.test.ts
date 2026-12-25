@@ -12,8 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginReportRenderer } from "./PluginReportRenderer";
 import { drawNmrSpectrumAtExportSize, drawSpectrumForExport, type SpectrumDrawingProps } from "./LinkedFigureSpectrum";
 import {
-  NMR_MENU_TEXT_SIZE_PX, NMR_PPM_TEXT_SIZE_PX, NMR_STRIP_LABEL_SIZE_PX, NMR_STRUCTURE_ATOM_SIZE_PX, NMR_STRUCTURE_SHIFT_SIZE_PX,
-  NMR_TEXT_SIZE_PX, NMR_TEXT_SIZE_VARIABLES, predictedLine, stripLabelText, usesNmrLook
+  BAR_ONE_LINE_MIN_WIDTH_PX, WIDE_FIGURE_MIN_WIDTH_PX, NMR_MENU_TEXT_SIZE_PX, NMR_PPM_TEXT_SIZE_PX, NMR_STRIP_LABEL_SIZE_PX, NMR_STRUCTURE_ATOM_SIZE_PX, NMR_STRUCTURE_SHIFT_SIZE_PX,
+  NMR_TEXT_SIZE_PX, NMR_TEXT_SIZE_VARIABLES, predictedLine, predictedLineParts, stripLabelText, usesNmrLook
 } from "./nmrLook";
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
 import { stripProblems } from "./nmrStripChecks";
@@ -40,6 +40,9 @@ class FakeResizeObserver {
   observe(target: Element): void { this.targets.add(target); }
   unobserve(target: Element): void { this.targets.delete(target); }
   disconnect(): void { this.targets.clear(); FakeResizeObserver.live.delete(this); }
+  report(width: number): void {
+    this.callback([...this.targets].map((target) => ({ target, contentRect: { width } }) as unknown as ResizeObserverEntry), this as unknown as ResizeObserver);
+  }
 }
 
 let boxWidth = 0;
@@ -76,6 +79,13 @@ const all = <T extends Element>(selector: string): T[] => [...container.querySel
 const texts = (selector: string): string[] => all(selector).map((node) => node.textContent ?? "");
 const click = (element: Element): void => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 const WIDTHS = [300, 380, 700, 1200];
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+/** The declarations of the one rule with exactly this selector, outside @media and @supports. */
+function cssRule(selector: string): string {
+  const found = css.split("}").filter((rule) => rule.split("{").length === 2 && rule.split("{")[0]!.trim() === selector).map((rule) => rule.split("{").at(-1)!);
+  expect(found, selector).toHaveLength(1);
+  return found[0]!;
+}
 
 /** The strip of a spectrum as the page holds it. */
 function placedOf(svg: Element): { placed: PlacedStripLabel[]; geometry: { left: number; right: number; labelWidth: number; pitch: number; topPad: number; maxHeight: number }; height: number } {
@@ -143,7 +153,7 @@ describe("the figure of the NMR Prediction window", () => {
     expect(select.closest(".nmr-top-row")).not.toBeNull();
     expect(container.querySelector(".nmr-nucleus-name")).toBeNull();
     expect(one(".nmr-menu-slot label").textContent).toBe("Nucleus");
-    expect([...select.options].map((option) => option.textContent)).toEqual(["¹H", "¹³C", "¹⁹F", "³¹P"]);
+    expect([...select.options].map((option) => option.textContent)).toEqual(["¹H NMR", "¹³C NMR", "¹⁹F NMR", "³¹P NMR"]);
     // A switch's busy sign and failure line have their own place in the top block and move nothing.
     expect(container.querySelector(".nmr-top .nucleus-menu-busy")).not.toBeNull();
   });
@@ -158,22 +168,48 @@ describe("the figure of the NMR Prediction window", () => {
     expect(all(".nmr-predicted").at(-1)!.textContent).toMatch(/^Predicted · observe [\d.]+ MHz$/);
   });
 
-  it("fits its longest line, centered, and Reset beside it on one line at 400 px", () => {
-    // The window is 400 px wide: 6 px around each box, the box's own 12 px on both sides. Reset is a small button.
-    const inner = 400 - 2 * 6 - 2 * 12;
-    const reset = measureTextRun("Reset", { fontSizePx: NMR_TEXT_SIZE_PX, fontWeight: 400 }) + 2 * 6 + 2;
-    const gap = 6;
-    // The text is drawn at the regular weight; 6 % is left over for a font that is wider than the estimate. The plugin names
-    // CDCl₃ only (its ¹⁹F and ³¹P reports name no solvent).
-    for (const [solvent, nucleus, observe] of [["CDCl₃ (predominant reference solvent; mixed corpus)", "13C", "75.43"], [undefined, "19F", "282.26"], [undefined, "31P", "121.49"]] as const) {
-      const text = measureTextRun(predictedLine(solvent, nucleus, observe), { fontSizePx: NMR_TEXT_SIZE_PX, fontWeight: 400 });
-      expect(text * 1.06 + 2 * (reset + gap), `${solvent} ${nucleus} text ${text} reset ${reset}`).toBeLessThanOrEqual(inner);
-    }
-    // A longer line than that (another solvent's name, not one the plugin writes) is held back from Reset and wraps, centered.
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
-    expect(css).toMatch(/\.nmr-predicted \{[^}]*max-width: calc\(100% - 2 \* var\(--nmr-reset-room, 56px\)\)/);
-    // 282.26 MHz is the widest observe frequency (¹⁹F at 300 MHz).
-    expect(estimateAnnotationTextWidth(predictedLine("CDCl₃", "19F", "282.26"), NMR_TEXT_SIZE_PX) + 2 * (reset + gap)).toBeLessThanOrEqual(inner);
+  it("keeps the Predicted line on one line, centered and clear of Reset, from a window of 400 px up", () => {
+    // jsdom lays nothing out, so this holds the rules that make it so and the widths they work with.
+    const row = cssRule(".nmr-predicted-row"), line = cssRule(".nmr-predicted"), part = cssRule(".nmr-predicted-part");
+    const room = Number(/--nmr-reset-room: (\d+)px/.exec(row)![1]);
+    // Both side columns always keep Reset's room, so the text is centered, never under Reset, and never moves; the middle
+    // one is as wide as its text wants to be, up to all the room between them, and holds no share of itself as a limit.
+    expect(row).toContain("grid-template-columns: minmax(var(--nmr-reset-room), 1fr) minmax(0, max-content) minmax(var(--nmr-reset-room), 1fr)");
+    expect(row).toContain("column-gap: var(--cd-space-2)");
+    expect(row).toContain("margin: var(--cd-space-2) calc(-1 * var(--cd-space-3)) 0");
+    expect(line).not.toMatch(/max-width/);
+    // Below that it breaks between the two parts only.
+    expect(part).toContain("display: inline-block");
+    const measure = (text: string) => measureTextRun(text, { fontSizePx: NMR_TEXT_SIZE_PX, fontWeight: 400 });
+    // Reset: its text, 5 px on both sides, its border.
+    expect(cssRule(".nmr-reset")).toContain("padding: 0 5px");
+    expect(measure("Reset") + 2 * 5 + 2).toBeLessThanOrEqual(room);
+    // The window is 400 px wide: 6 px around the box, its border of 1 px, its padding of 12 px, of which the row takes back 6.
+    const inner = 400 - 2 * 6 - 2 * 1 - 2 * 12 + 2 * 6;
+    const free = inner - 2 * room - 2 * 4;
+    const longest = measure(predictedLine("CDCl₃ (predominant reference solvent; mixed corpus)", "19F", "282.26"));
+    expect(longest * 1.06).toBeLessThanOrEqual(free);
+    // Also where a scroll bar keeps 17 px of the window.
+    expect(longest).toBeLessThanOrEqual(free - 17);
+  });
+
+  it("breaks the Predicted line, where it must, after the dot and nowhere else", () => {
+    expect(predictedLineParts("CDCl₃", "19F", "282.26")).toEqual(["Predicted, in CDCl₃ ·", "observe 282.26 MHz"]);
+    expect(predictedLineParts("CDCl₃", "1H", "300")).toEqual(["Predicted, in CDCl₃"]);
+    mount({ title: "NMR Prediction", sections: [carbonFigure([20, 40, 120])] } as PluginPanelReport, 380);
+    expect(texts(".nmr-predicted-part")).toEqual(["Predicted, in CDCl₃ ·", "observe 75.43 MHz"]);
+  });
+
+  it("fits the nucleus menu beside Copy, Export and Full size on one line in a window of 400 px", () => {
+    const menu = cssRule(".nmr-window .nmr-select-wrap.is-menu select.nmr-select,\n.nmr-figure .nmr-select-wrap.is-menu select.nmr-select");
+    expect(menu).toContain("padding: 0 36px 0 var(--cd-space-6)");
+    expect(menu).toContain("font-weight: 700");
+    expect(cssRule(".nmr-btn")).toContain("padding: 0 var(--cd-space-5)");
+    expect(cssRule(".nmr-actions")).toContain("gap: var(--cd-space-3)");
+    const widest = Math.max(...["¹H", "¹³C", "¹⁹F", "³¹P"].map((name) => measureTextRun(`${name} NMR`, { fontSizePx: NMR_MENU_TEXT_SIZE_PX, fontWeight: 700 })));
+    const buttons = ["Copy", "Export", "Full size"].reduce((sum, text) => sum + measureTextRun(text, { fontSizePx: NMR_TEXT_SIZE_PX, fontWeight: 400 }) + 2 * 10 + 2, 0) + 2 * 6;
+    const row = widest + 36 + 12 + 2 + 10 + buttons;
+    expect(row).toBeLessThanOrEqual(400 - 2 * 6 - 2 - 2 * 12 - 17);
   });
 
   it("shows Reset only while zoomed, in the slot at the right end of the line, so the text never moves", () => {
@@ -200,7 +236,9 @@ describe("the bar under the spectrum", () => {
     expect(field.title).toContain("proton frequency");
     const values = one<HTMLSelectElement>('select[aria-label="Values"]');
     expect(values.querySelector("optgroup")!.label).toBe("Values");
-    expect([...values.options].map((option) => option.textContent)).toEqual(["GNN only — HOSE lookup not applicable"]);
+    expect([...values.options].map((option) => option.textContent)).toEqual(["GNN only"]);
+    // What the short text leaves out is in the menu's title, and under the spectrum while both are shown.
+    expect(values.title).toContain("No chemically applicable HOSE lookup values");
     expect(texts(".nmr-bar-zoom button")).toEqual(["−", "+"]);
     // The words stand before the menus only in the wide layout.
     expect(texts(".nmr-bar-word")).toEqual(width >= 600 ? ["Field", "Values"] : []);
@@ -209,6 +247,29 @@ describe("the bar under the spectrum", () => {
       expect(select.nextElementSibling!.className).toBe("nmr-select-arrow");
       expect(select.nextElementSibling!.getAttribute("aria-hidden")).toBe("true");
     }
+  });
+
+  it("has menus about as wide as the text they show, never cut on a line of 400 px and more, with minus and plus at the end", () => {
+    // Where the engine knows it, a menu takes the width of the shown text; elsewhere that of its longest choice, held to a limit.
+    expect(cssRule(".nmr-bar .nmr-select-wrap select.nmr-select")).toContain("field-sizing: content");
+    expect(css).toMatch(/@supports not \(field-sizing: content\) \{\s*\.nmr-bar \.nmr-select-wrap \{\s*max-width: 16em;/);
+    const select = cssRule(".nmr-window select.nmr-select,\n.nmr-figure select.nmr-select");
+    expect(select).toContain("width: auto");
+    expect(select).toContain("padding: 0 28px 0 var(--cd-space-5)");
+    // Nothing in the bar grows; the two buttons go to the right end.
+    expect(cssRule(".nmr-bar .nmr-select-wrap")).toContain("flex: 0 1 auto");
+    expect(cssRule(".nmr-bar-field")).toContain("flex: 0 1 auto");
+    expect(cssRule(".nmr-bar-zoom")).toContain("margin-left: auto");
+    const text = (value: string) => measureTextRun(value, { fontSizePx: NMR_TEXT_SIZE_PX, fontWeight: 400 });
+    const menu = (choices: readonly string[]) => Math.max(...choices.map(text)) + 10 + 28 + 2;
+    const field = menu(["300 MHz", "1000 MHz"]), values = menu(["Prefer GNN", "Prefer HOSE", "Show both", "GNN only", "HOSE only"]);
+    expect(values).toBeLessThanOrEqual(16 * NMR_TEXT_SIZE_PX);
+    const zoom = 2 * 28 + 4;
+    // Narrow, at 400 px with a scroll bar of 17 px; and the narrowest box whose bar may not wrap.
+    expect(field + 8 + values + 8 + zoom).toBeLessThanOrEqual(400 - 2 * 6 - 2 - 2 * 12 - 17);
+    expect(field + 8 + values + 8 + zoom).toBeLessThanOrEqual(BAR_ONE_LINE_MIN_WIDTH_PX - 2 * 12);
+    // Wide, with the two words before the menus, in the left two thirds of the narrowest wide box.
+    expect(text("Field") + 6 + field + 8 + text("Values") + 6 + values + 8 + zoom).toBeLessThanOrEqual(WIDE_FIGURE_MIN_WIDTH_PX * 2 / 3 - 2 * 12);
   });
 
   it("is where the spectrum is: narrow under it, wide in the left part beside the structure", () => {
@@ -236,13 +297,13 @@ describe("the bar under the spectrum", () => {
     mount(butanolReport({ alternatives: true }), 380);
     const values = one<HTMLSelectElement>('select[aria-label="Values"]');
     expect(values.disabled).toBe(false);
-    expect([...values.options].map((option) => option.textContent)).toEqual(["Prefer GNN", "Show both (ₕ = HOSE lookup)"]);
+    expect([...values.options].map((option) => option.textContent)).toEqual(["Prefer GNN", "Show both"]);
     expect(container.querySelector(".nmr-compare-note")).toBeNull();
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(values, "both");
       values.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(one(".nmr-compare-note").textContent).toContain("HOSE lookup");
+    expect(one(".nmr-compare-note").textContent).toContain("marked ₕ: HOSE lookup");
     // Both traces are drawn, and the alternative values have their own labels, which follow the same rules.
     expect(all("g.lf-peak[data-variant=alternative]").length).toBe(6);
     const labels = texts(".nmr-strip-label");
@@ -370,6 +431,37 @@ describe("the spectrum", () => {
   });
 });
 
+describe("Full size", () => {
+  const full = (): HTMLElement => document.querySelector<HTMLElement>(".lf-modal .nmr-figure")!;
+  const press = (name: string): void => click([...document.querySelectorAll<HTMLButtonElement>(".nmr-actions button")].find((button) => button.textContent === name)!);
+
+  it("opened from a narrow window on a wide screen is the wide layout, and goes back to the narrow one", async () => {
+    mount(butanolReport(), 380);
+    expect(one(".nmr-figure").getAttribute("data-wide")).toBe("false");
+    boxWidth = 1333;
+    press("Full size");
+    expect(full().getAttribute("data-wide")).toBe("true");
+    expect([...full().querySelectorAll(".nmr-bar-word")].map((node) => node.textContent)).toEqual(["Field", "Values"]);
+    // The spectrum is drawn for the box it has there, measured once the layout is the wide one.
+    expect(full().querySelector(".nmr-spectrum")!.getAttribute("width")).toBe("1333");
+    boxWidth = 380;
+    press("Exit full size");
+    await act(async () => { await Promise.resolve(); });
+    expect(document.querySelector(".lf-modal")).toBeNull();
+    expect(one(".nmr-figure").getAttribute("data-wide")).toBe("false");
+    expect(one(".nmr-spectrum").getAttribute("width")).toBe("380");
+  });
+
+  it("stays the narrow layout where the screen is narrow too, and follows its width", () => {
+    mount(butanolReport(), 380);
+    press("Full size");
+    expect(full().getAttribute("data-wide")).toBe("false");
+    boxWidth = 900;
+    act(() => { for (const observer of [...FakeResizeObserver.live]) observer.report(900); });
+    expect(full().getAttribute("data-wide")).toBe("true");
+  });
+});
+
 describe("the structure", () => {
   it("writes shifts without ranges, estimates once at the end of a shared label, and OH where the report states the hydrogen", () => {
     mount(butanolReport(), 380);
@@ -381,6 +473,39 @@ describe("the structure", () => {
     // A ¹³C report says nothing about hydrogens: the letter stays alone.
     mount({ title: "NMR Prediction", sections: [carbonFigure([20, 40, 120])] } as PluginPanelReport, 380);
     expect(all(".lf-atom-label").every((node) => !/H/.test(node.textContent ?? ""))).toBe(true);
+  });
+
+  it.each(WIDTHS)("writes every shift of 2-butanol right beside its atom, without a line, at %s px", (width) => {
+    for (const report of [butanolReport(), { title: "NMR Prediction", sections: [carbonFigure([23.27, 68.85, 32, 9.73], "CC(O)CC", {})] } as PluginPanelReport]) {
+      mount(report, width);
+      expect(all(".lf-shift-label").length).toBeGreaterThanOrEqual(4);
+      expect(all(".lf-label-leader")).toHaveLength(0);
+      act(() => root!.unmount());
+      container.remove();
+    }
+  });
+
+  it("does not move a label when an atom is pointed at", () => {
+    mount(butanolReport(), 380);
+    const places = () => all(".lf-shift-label").map((node) => [node.textContent, node.getAttribute("x"), node.getAttribute("y")]);
+    const before = places();
+    act(() => one('g.lf-atom[data-atom-index="1"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(one('g.lf-atom[data-atom-index="1"]').classList.contains("is-active")).toBe(true);
+    expect(places()).toEqual(before);
+  });
+
+  it("writes OH in a ¹³C figure too where the document's own molecule says so, also with an equal list sent again", () => {
+    const report = { title: "NMR Prediction", sections: [carbonFigure([23.27, 68.85, 32, 9.73], "CC(O)CC")] } as PluginPanelReport;
+    mount(report, 380);
+    expect(texts(".lf-atom-label")).toEqual(["O"]);
+    act(() => root!.unmount());
+    container.remove();
+    const props = (): Record<string, unknown> => ({ pluginId: NMR_PREDICTOR_PLUGIN_ID, figureHydrogens: [[2, 1]] });
+    mount(report, 380, props());
+    expect(texts(".lf-atom-label").join("")).toMatch(/^(OH|HO)$/);
+    const drawn = one(".lf-structure").outerHTML;
+    act(() => root!.render(createElement(PluginReportRenderer, { report, ...props() } as never)));
+    expect(one(".lf-structure").outerHTML).toBe(drawn);
   });
 
   it("is a picture on the white page without a frame of its own, with the confidence key centered under it", () => {

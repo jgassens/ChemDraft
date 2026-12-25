@@ -1235,8 +1235,13 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
       await broadcast(reportPayload({ pluginId: NMR_ID, panelId: NMR_PANEL, report: figureReport() }));
       const [first] = [...container!.querySelector(".plugin-report")!.children];
       expect(first.querySelector(".lf-spectrum")).not.toBeNull();
-      expect(headingButton("Notices (2)").getAttribute("aria-expanded")).toBe("false");
-      await act(async () => headingButton("About this spectrum").click());
+      // The NMR plugin's window has its own look: the number of notices at the right, the caption in "How it was predicted".
+      const fold = (title: string) => [...container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")]
+        .find((button) => button.querySelector(".nmr-fold-title")?.textContent === title)!;
+      expect(fold("Notices").querySelector(".nmr-fold-aside")?.textContent).toBe("2");
+      expect(fold("Notices").getAttribute("aria-expanded")).toBe("false");
+      await act(async () => fold("How it was predicted").click());
+      expect(fold("How it was predicted").getAttribute("aria-expanded")).toBe("true");
       expect(container!.textContent).toContain("Atom colors in the structure follow the GNN tier; more.");
       expect(container!.textContent).not.toContain("Peak shading");
     });

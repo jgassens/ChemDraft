@@ -17,8 +17,9 @@ export function nmrFigureShapeOf(width: number | undefined): NmrFigureShape {
   return { wide: width >= WIDE_FIGURE_MIN_WIDTH_PX, tight: width < BAR_ONE_LINE_MIN_WIDTH_PX };
 }
 
-/** The layout of the figure, from its box's width. Measured before the first paint and followed as it changes. */
-export function useNmrFigureShape(box: RefObject<HTMLElement | null>, enabled: boolean): NmrFigureShape {
+/** The layout of the figure, from its box's width. Measured before the first paint and followed as it changes.
+ * `place` names where the box is: Full size draws the figure in another element, which is measured in its turn. */
+export function useNmrFigureShape(box: RefObject<HTMLElement | null>, enabled: boolean, place: string): NmrFigureShape {
   const [shape, setShape] = useState<NmrFigureShape>(NARROW);
   useLayoutEffect(() => {
     const element = box.current;
@@ -35,6 +36,6 @@ export function useNmrFigureShape(box: RefObject<HTMLElement | null>, enabled: b
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [box, enabled]);
+  }, [box, enabled, place]);
   return shape;
 }

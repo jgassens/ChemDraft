@@ -133,6 +133,31 @@ describe("PluginPanelSurface nucleus menu", () => {
     expect(container!.querySelector("select")).toBe(select);
   });
 
+  it("keeps the menu, its focus and the field when the new report has other sections before its figure", () => {
+    // 2-butanol: the ¹H report has two sections before the figure that the ¹³C report does not have.
+    const report = (nucleus: string, before: number): PluginPanelReport => ({
+      title: "NMR Prediction",
+      sections: [
+        ...Array.from({ length: before }, (_, index) => ({ kind: "text", title: `Before ${index}`, body: "Text." })),
+        { kind: "linkedFigure", title: `Predicted ${nucleus} NMR`, spectrum: { nucleus, domain: { min: 0, max: 10 }, reversed: true, peaks: [] } }
+      ]
+    } as unknown as PluginPanelReport);
+    render({ openPanel: panel(report("1H", 4)), nucleusSwitch: view() });
+    const select = container!.querySelector<HTMLSelectElement>(".nucleus-menu select")!;
+    const field = container!.querySelector<HTMLSelectElement>('select[aria-label="Field strength"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(field, "600");
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    select.focus();
+    render({ openPanel: panel(report("1H", 4)), nucleusSwitch: view({ selected: "13C", busy: true }) });
+    render({ openPanel: panel(report("13C", 2)), nucleusSwitch: view({ selected: "13C" }) });
+    expect(container!.querySelector(".nmr-figure h4")!.textContent).toBe("Predicted 13C NMR");
+    expect(container!.querySelector(".nucleus-menu select")).toBe(select);
+    expect(document.activeElement).toBe(select);
+    expect(container!.querySelector<HTMLSelectElement>('select[aria-label="Field strength"]')!.value).toBe("600");
+  });
+
   it("keeps the spectrum's caption open when the same panel switches nucleus", () => {
     const withCaption = (nucleus: string): PluginPanelReport => ({
       title: "NMR Prediction",

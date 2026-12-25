@@ -8879,7 +8879,7 @@ body.file-warnings-window {
   --nmr-strip-size: 15.5px;
   --nmr-structure-shift-size: 15.5px;
   --nmr-structure-atom-size: 16px;
-  --nmr-menu-size: 19px;
+  --nmr-menu-size: 18px;
   --nmr-frame-gap: 6px;
   --nmr-radius: 8px;
   font-size: var(--nmr-text-size);
@@ -8976,14 +8976,14 @@ body.file-warnings-window {
 .nmr-actions {
   display: flex;
   align-items: center;
-  gap: var(--cd-space-4);
+  gap: var(--cd-space-3);
 }
 
 .nmr-btn {
   flex: none;
   height: 28px;
   min-width: 28px;
-  padding: 0 var(--cd-space-6);
+  padding: 0 var(--cd-space-5);
   border: 1px solid var(--cd-border-control);
   border-radius: 6px;
   background: var(--cd-bg-control);
@@ -9010,24 +9010,33 @@ body.file-warnings-window {
 .nmr-reset {
   height: 22px;
   min-width: 0;
-  padding: 0 var(--cd-space-3);
+  padding: 0 5px;
 }
 
-/* The "Predicted" line is centered in the narrow layout, with Reset in the corner at its right end
-   (the text sits in the middle column, so it never moves when Reset appears or goes away). */
+/* The "Predicted" line is centered in the narrow layout, with Reset in the corner at its right end.
+   Both side columns always keep Reset's room, so the text neither touches Reset nor moves when it
+   appears or goes away, and the middle column is as wide as the text up to all the room between them.
+   The row reaches a little into the padding of the box, so that the longest line stays one line in a
+   400px window also where a scroll bar takes some of its width. */
 .nmr-predicted-row {
+  --nmr-reset-room: 48px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(var(--nmr-reset-room), 1fr) minmax(0, max-content) minmax(var(--nmr-reset-room), 1fr);
   align-items: center;
-  column-gap: var(--cd-space-3);
+  column-gap: var(--cd-space-2);
   min-height: 24px;
-  margin-top: var(--cd-space-2);
+  margin: var(--cd-space-2) calc(-1 * var(--cd-space-3)) 0;
+}
+
+/* Where the line does not fit it breaks only between its two parts, after the "·". */
+.nmr-predicted-part {
+  display: inline-block;
+  max-width: 100%;
 }
 
 .nmr-predicted {
   grid-column: 2;
-  /* A longer line than Reset leaves room for wraps, centered, rather than touch it. */
-  max-width: calc(100% - 2 * var(--nmr-reset-room, 56px));
+  min-width: 0;
   justify-self: center;
   margin: 0;
   color: var(--cd-text-muted);
@@ -9043,11 +9052,11 @@ body.file-warnings-window {
 
 .nmr-figure[data-wide="true"] .nmr-predicted-row {
   grid-template-columns: minmax(0, 1fr) auto;
+  margin-inline: 0;
 }
 
 .nmr-figure[data-wide="true"] .nmr-predicted {
   grid-column: 1;
-  max-width: none;
   justify-self: start;
   text-align: left;
 }
@@ -9103,11 +9112,16 @@ body.file-warnings-window {
 .nucleus-menu.is-title .nucleus-menu-busy {
   position: absolute;
   top: 50%;
-  right: 38px;
+  right: 13px;
   min-width: 0;
   min-height: 0;
   margin-top: -6px;
   pointer-events: none;
+}
+
+/* While a switch runs, the busy sign stands in the arrow's place: it never covers the name. */
+.nucleus-menu.is-title .nucleus-menu-box.is-busy .nmr-select-arrow {
+  visibility: hidden;
 }
 
 .nucleus-menu.is-title .nucleus-menu-error {
@@ -9140,12 +9154,13 @@ body.file-warnings-window {
 .nmr-figure select.nmr-select {
   -webkit-appearance: none;
   appearance: none;
-  width: 100%;
+  flex: 0 1 auto;
+  width: auto;
   min-width: 0;
   max-width: 100%;
   height: 28px;
   margin: 0;
-  padding: 0 34px 0 var(--cd-space-5);
+  padding: 0 28px 0 var(--cd-space-5);
   overflow: hidden;
   border: 1px solid var(--cd-border-control);
   border-radius: 6px;
@@ -9193,9 +9208,8 @@ body.file-warnings-window {
 
 .nmr-window .nmr-select-wrap.is-menu select.nmr-select,
 .nmr-figure .nmr-select-wrap.is-menu select.nmr-select {
-  height: 40px;
-  padding: 0 52px 0 var(--cd-space-7, 14px);
-  border-radius: var(--nmr-radius);
+  height: 34px;
+  padding: 0 36px 0 var(--cd-space-6);
   font-size: var(--nmr-menu-size);
   font-weight: 700;
 }
@@ -9256,18 +9270,25 @@ body.file-warnings-window {
 .nmr-bar-field {
   display: inline-flex;
   align-items: center;
-  gap: var(--cd-space-4);
+  gap: var(--cd-space-3);
   min-width: 0;
   flex: 0 1 auto;
 }
 
-.nmr-bar-values {
-  flex: 1 1 0;
+/* A list box of the bar is as wide as the text it shows. An engine without `field-sizing` makes it as
+   wide as its longest choice, which is held to a sensible width. */
+.nmr-bar .nmr-select-wrap {
+  flex: 0 1 auto;
 }
 
-.nmr-bar-values .nmr-select-wrap {
-  flex: 1 1 auto;
-  max-width: 24em;
+.nmr-bar .nmr-select-wrap select.nmr-select {
+  field-sizing: content;
+}
+
+@supports not (field-sizing: content) {
+  .nmr-bar .nmr-select-wrap {
+    max-width: 16em;
+  }
 }
 
 .nmr-bar-word {
@@ -9278,7 +9299,7 @@ body.file-warnings-window {
 .nmr-bar-zoom {
   display: inline-flex;
   flex: none;
-  gap: var(--cd-space-3);
+  gap: var(--cd-space-2);
   margin-left: auto;
 }
 

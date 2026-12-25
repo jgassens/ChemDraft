@@ -3,6 +3,7 @@ import { nativeSingleBondGraphMetadata } from "@chemdraft/document-workflow-core
 import { nativeElementFromAtomLabel, parseCondensedLabelFormula } from "@chemdraft/layout-engine";
 import type { PluginPanelReport, PluginSelectionSnapshot } from "@chemdraft/plugin-api";
 
+import { documentHydrogenCounts } from "./nmrDocumentHydrogens";
 import { buildPluginSelectionSnapshot } from "./selectionSnapshot";
 import {
   isSwitchNucleus, nucleusFromPanelAction, reportHasFigure, shownNucleus, SWITCH_NUCLEI,
@@ -231,11 +232,13 @@ export class NucleusSwitchController {
     const options = nucleusOptions(molecule, (commandId) => this.deps.getCommand(commandId));
     if (options.length < 2 || !options.includes(shown)) return undefined;
     const state = this.states.get(panelKey(pluginId, panelId));
+    const hydrogens = documentHydrogenCounts(document, report);
     return {
       options,
       selected: state?.running?.nucleus ?? shown,
       busy: state?.running !== undefined,
-      ...(state?.error ? { error: state.error } : {})
+      ...(state?.error ? { error: state.error } : {}),
+      ...(hydrogens ? { hydrogens } : {})
     };
   }
 

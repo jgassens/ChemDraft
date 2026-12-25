@@ -280,7 +280,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
               <NucleusMenu view={payload.nucleusSwitch} onSelect={(nucleus) => chooseNucleus(identity.panelId, nucleus)} />
             ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
-              copyText={requestCopyAnalysisText} onAction={onAction}
+              copyText={requestCopyAnalysisText} onAction={onAction} figureHydrogens={payload.nucleusSwitch?.hydrogens}
               {...(payload.nucleusSwitch && identity && usesNmrLook(payload.pluginId, payload.report) ? {
                 nucleusMenu: <NucleusMenu variant="title" view={payload.nucleusSwitch}
                   onSelect={(nucleus) => chooseNucleus(identity.panelId, nucleus)} />

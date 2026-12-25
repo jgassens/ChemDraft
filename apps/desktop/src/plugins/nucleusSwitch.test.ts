@@ -12,11 +12,13 @@ import {
   nucleusOptions,
   parseNucleusSwitchView,
   reportExplanation,
+  sameNucleusSwitchView,
   shownNucleus,
   type NucleusCommandInfo,
   type NucleusSwitchDeps,
   type ScopedInvocation
 } from "./nucleusSwitch";
+import { computeObjectFingerprint } from "./selectionSnapshot";
 
 const PANEL = "panel.nmrPredictor.review";
 
@@ -448,5 +450,65 @@ describe("selection warnings and the end of a run", () => {
       { kind: "text", body: "Generic." }, { kind: "text", title: "Notices", body: "• Specific." }
     ] } as unknown as PluginPanelReport)).toBe("Notices: • Specific.");
     expect(shownNucleus(figureReport("99Z"))).toBeUndefined();
+  });
+});
+
+describe("the hydrogens of the figure's letters", () => {
+  /** 2-butanol as drawn (C1, C2, O on C2, C3, C4), and the figure the plugin makes of its molfile, in the same order. */
+  const drawn = (change: (atoms: MoleculeAtom[]) => MoleculeAtom[] = (atoms) => atoms): MoleculeObject => ({
+    id: "m1", type: "molecule", structureFormat: "smiles", structure: "", superatoms: [], rGroups: [],
+    atoms: change([
+      { ...atom("a1", "C", 0), y: 10 }, { ...atom("a2", "C", 20), y: 0 }, { ...atom("a3", "O", 20), y: -20 }, { ...atom("a4", "C", 40), y: 10 }, { ...atom("a5", "C", 60), y: 0 }
+    ]),
+    bonds: [bond("b1", "a1", "a2"), bond("b2", "a2", "a3"), bond("b3", "a2", "a4"), bond("b4", "a4", "a5")]
+  }) as unknown as MoleculeObject;
+  const report = (molecule: MoleculeObject, elements = ["C", "C", "O", "C", "C"]): PluginPanelReport => {
+    const document = documentOf(molecule);
+    return {
+      title: "NMR Prediction", source: { objectId: "m1", sourceFingerprint: computeObjectFingerprint(document, "m1") },
+      sections: [{
+        kind: "linkedFigure", spectrum: { nucleus: "13C", domain: { min: 0, max: 100 }, peaks: [] },
+        structure: {
+          atoms: elements.map((element, index) => ({ index, element, x: index * 10, y: index % 2 })),
+          bonds: [{ from: 0, to: 1, order: 1 }, { from: 1, to: 2, order: 1 }, { from: 1, to: 3, order: 1 }, { from: 3, to: 4, order: 1 }]
+        }
+      }]
+    } as unknown as PluginPanelReport;
+  };
+  const hydrogens = (molecule: MoleculeObject, shown = report(molecule)) => view(harness([molecule], shown))?.hydrogens;
+
+  it("are read off the document's own molecule for a ¹³C report", () => {
+    expect(hydrogens(drawn())).toEqual([[2, 1]]);
+  });
+
+  it("are the ones a typed label spells: one for OH, none for a typed O", () => {
+    const typed = (label: string) => drawn((atoms) => atoms.map((entry) => (entry.id === "a3" ? { ...entry, element: label, labelLiteral: true } : entry)));
+    expect(hydrogens(typed("OH"))).toEqual([[2, 1]]);
+    expect(hydrogens(typed("O"))).toBeUndefined();
+  });
+
+  it("are not given once the molecule was changed, while a moved one still has them", () => {
+    const before = drawn();
+    const shown = report(before);
+    const changed = drawn((atoms) => atoms.map((entry) => (entry.id === "a3" ? { ...entry, formalCharge: -1 } : entry)));
+    expect(hydrogens(changed, shown)).toBeUndefined();
+    expect(hydrogens(before, shown)).toEqual([[2, 1]]);
+    expect(hydrogens(drawn((atoms) => atoms.map((entry) => ({ ...entry, x: entry.x + 300 }))), shown)).toEqual([[2, 1]]);
+  });
+
+  it("are not given where the figure cannot be proven to be the drawing", () => {
+    expect(hydrogens(drawn(), report(drawn(), ["C", "C", "S", "C", "C"]))).toBeUndefined();
+    expect(hydrogens(drawn(), { ...report(drawn()), source: undefined } as PluginPanelReport)).toBeUndefined();
+  });
+
+  it("travel with the menu, and a malformed list is dropped without the menu", () => {
+    const menu = { options: ["1H", "13C"], selected: "13C", busy: false };
+    expect(parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1], [5, 2]] })).toEqual({ ...menu, hydrogens: [[2, 1], [5, 2]] });
+    for (const wrong of [[], [[2]], [[2, 0]], [[2, "1"]], [[-1, 1]], [[2, 1], [2, 1]], "2:1", { 2: 1 }]) {
+      expect(parseNucleusSwitchView({ ...menu, hydrogens: wrong }), JSON.stringify(wrong)).toEqual(menu);
+    }
+    const one = parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1]] });
+    expect(sameNucleusSwitchView(one, parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1]] }))).toBe(true);
+    expect(sameNucleusSwitchView(one, parseNucleusSwitchView(menu))).toBe(false);
   });
 });

@@ -121,7 +121,7 @@ function registerPredictor(gates: { release?: Promise<void>; fail?: boolean } = 
 }
 
 const select = () => container!.querySelector<HTMLSelectElement>(".nucleus-menu select");
-const figureTitle = () => container!.querySelector(".plugin-report-figure h4")?.textContent;
+const figureTitle = () => container!.querySelector(".nmr-figure h4")?.textContent;
 
 async function choose(value: string): Promise<void> {
   await act(async () => {

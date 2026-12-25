@@ -10,7 +10,6 @@ import {
   formatNucleus,
   formatObserveFrequency,
   plotWidthOf,
-  REPORT_TEXT_SIZE_PX,
   screenSpectrumGeometry,
   SpectrumDrawing,
   type SpectrumDrawingProps
@@ -29,10 +28,9 @@ import { NmrSelect } from "./NmrSelect";
 import { useNmrFigureShape } from "./nmrFigureWidth";
 import { certainHydrogenCounts } from "./nmrHydrogens";
 import {
-  NMR_STRIP_LABEL_SIZE_PX,
   NMR_STRUCTURE_ATOM_SIZE_PX,
   NMR_STRUCTURE_SHIFT_SIZE_PX,
-  predictedLine,
+  predictedLineParts,
   SHOW_BAR_WORDS_WHEN_WIDE,
   stripLabelParts,
   stripLabelText
@@ -109,7 +107,8 @@ export function LinkedFigureView({
 }: LinkedFigureViewProps) {
   const nmr = look !== undefined;
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const shape = useNmrFigureShape(rootRef, nmr);
+  const [showFull, setShowFull] = useState(false);
+  const shape = useNmrFigureShape(rootRef, nmr, showFull ? "full" : "panel");
   const reversed = spectrum.reversed ?? true;
   const [protonFrequencyMHz, setProtonFrequencyMHz] = useState(
     Number.isFinite(defaultSpectrometerMHz) && defaultSpectrometerMHz > 0 ? defaultSpectrometerMHz : DEFAULT_SPECTROMETER_MHZ
@@ -135,7 +134,6 @@ export function LinkedFigureView({
   const [hoverPeakId, setHoverPeakId] = useState<string | null>(null);
   const [hoverAtomIndex, setHoverAtomIndex] = useState<number | null>(null);
   const spectrumRef = useRef<SVGSVGElement | null>(null);
-  const [showFull, setShowFull] = useState(false);
   const [fullSizeBusy, setFullSizeBusy] = useState(false);
   const [fullSizeNotice, setFullSizeNotice] = useState<string | null>(null);
   const fullSizeTaskRef = useRef<Promise<void>>(Promise.resolve());
@@ -148,8 +146,8 @@ export function LinkedFigureView({
   const panFrameRef = useRef<number | null>(null);
   const spectrumBoxRef = useRef<HTMLDivElement | null>(null);
   const structureBoxRef = useRef<HTMLDivElement | null>(null);
-  // Full size draws the figure again in its portal, in other boxes.
-  const widths = useFigureWidths(spectrumBoxRef, structureBoxRef, `${showFull} ${structure !== undefined} ${nmr}`);
+  // Full size draws the figure again in its portal, in other boxes, and the wide layout divides its box in two.
+  const widths = useFigureWidths(spectrumBoxRef, structureBoxRef, `${showFull} ${structure !== undefined} ${nmr} ${shape.wide}`);
   const spectrumWidth = widths?.spectrum;
   const geometry = useMemo(
     () => (nmr ? nmrSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH) : screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH)),
@@ -554,7 +552,7 @@ export function LinkedFigureView({
     [nmr, hydrogenCounts, spectrum, structure]
   );
   const layoutOptions = useMemo((): StructureLayoutOptions => (nmr
-    ? { fontSize: NMR_STRUCTURE_ATOM_SIZE_PX, shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX, allowUpright: true, ...(hydrogens ? { hydrogens } : {}) }
+    ? { fontSize: NMR_STRUCTURE_ATOM_SIZE_PX, shiftFontSize: NMR_STRUCTURE_SHIFT_SIZE_PX, allowUpright: true, besideAtoms: true, ...(hydrogens ? { hydrogens } : {}) }
     : {}), [nmr, hydrogens]);
   const wantedLayoutWidth = useMemo(
     () => (structure && structureWidth !== undefined ? structureLayoutWidth(structure, atomShift, structureWidth, layoutOptions) : undefined),
@@ -700,6 +698,14 @@ export function LinkedFigureView({
       {comparison.primaryLabel} only — {comparison.alternativeLabel} not applicable
     </option>
   );
+  // The bar of the NMR look has one line, so its menu says it short; `comparisonTitle` and the line under the
+  // spectrum say what the other value is and how it is marked.
+  const shortComparisonOptions = hasAlternative ? (
+    <>
+      <option value="primary">Prefer {comparison.primaryLabel}</option>
+      <option value="both">Show both</option>
+    </>
+  ) : <option value="primary">{comparison.primaryLabel} only</option>;
   const fieldTitle = "Instrument field stated at the proton frequency; linewidth and J spacing use the actual observed-nucleus frequency";
   const comparisonTitle = hasAlternative
     ? `Selected peaks have an applicable ${comparison.alternativeLabel} comparison. Prefer the ${comparison.primaryLabel} prediction, or show both.`
@@ -725,7 +731,7 @@ export function LinkedFigureView({
       menu={look.menu ?? <span className="nmr-nucleus-name">{formatNucleus(spectrum.nucleus)} NMR</span>}
       actions={<>{copyButton("nmr-btn")}{exportButton("nmr-btn")}{fullSizeButton("nmr-btn")}</>}
       floating={<>{exportMenu}{statusLines}</>}
-      predicted={predictedLine(spectrum.solvent, spectrum.nucleus, observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz))}
+      predicted={predictedLineParts(spectrum.solvent, spectrum.nucleus, observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz))}
       reset={zoomed ? (
         <button type="button" className="nmr-btn nmr-reset" title="Show the whole spectrum" onClick={() => setView(effectiveDomain)}>Reset</button>
       ) : null}
@@ -751,7 +757,7 @@ export function LinkedFigureView({
               {shape.wide && SHOW_BAR_WORDS_WHEN_WIDE ? <span className="nmr-bar-word" aria-hidden="true">Values</span> : null}
               <NmrSelect aria-label="Values" title={comparisonTitle} value={effectiveComparisonMode} disabled={!hasAlternative}
                 onChange={(event) => chooseComparison(event.target.value as SpectrumComparisonMode)}>
-                <optgroup label="Values">{comparisonOptions}</optgroup>
+                <optgroup label="Values">{shortComparisonOptions}</optgroup>
               </NmrSelect>
             </span>
           ) : null}

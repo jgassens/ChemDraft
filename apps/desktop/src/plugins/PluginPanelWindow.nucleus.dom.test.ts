@@ -148,4 +148,36 @@ describe("PluginPanelWindow nucleus menu", () => {
     expect(container!.querySelector('[data-testid="plugin-panel-stale"]')).toBeNull();
     expect(content.scrollTop).toBe(0);
   });
+
+  it("keeps the menu and its focus when the new report has other sections before its figure", async () => {
+    const report = (nucleus: string, before: number): PluginPanelReportPayload["report"] => {
+      const { report: base } = payload({}, nucleus);
+      return { ...base, sections: [...Array.from({ length: before }, (_, index) => ({ kind: "text" as const, title: `Before ${index}`, body: "Text." })), ...base.sections] };
+    };
+    await mountWindow();
+    await broadcast(payload({ report: report("1H", 4), nucleusSwitch: menuView() }));
+    const menu = select()!;
+    menu.focus();
+    await broadcast(payload({ revision: 2, reportRevision: 1, report: report("1H", 4), nucleusSwitch: menuView({ selected: "13C", busy: true }) }));
+    await broadcast(payload({ revision: 3, report: report("13C", 2), nucleusSwitch: menuView({ selected: "13C" }) }));
+    expect(container!.querySelector(".nmr-figure h4")!.textContent).toBe("Predicted 13C NMR");
+    expect(select()).toBe(menu);
+    expect(document.activeElement).toBe(menu);
+  });
+
+  it("writes the hydrogens the document window counted on the figure's letters", async () => {
+    const withStructure = payload({}, "13C");
+    const [figure, ...rest] = withStructure.report.sections;
+    const structure = {
+      atoms: [{ index: 0, x: 0, y: 0, element: "C" }, { index: 1, x: 40, y: 0, element: "C" }, { index: 2, x: 60, y: 34, element: "O" }],
+      bonds: [{ from: 0, to: 1, order: 1 }, { from: 1, to: 2, order: 1 }]
+    };
+    const report = { ...withStructure.report, sections: [{ ...figure, structure } as typeof figure, ...rest] };
+    const letters = () => [...container!.querySelectorAll(".lf-atom-label")].map((node) => node.textContent).join("");
+    await mountWindow();
+    await broadcast({ ...withStructure, report, nucleusSwitch: menuView({ selected: "13C" }) });
+    expect(letters()).toBe("O");
+    await broadcast({ ...withStructure, revision: 2, report, nucleusSwitch: menuView({ selected: "13C", hydrogens: [[2, 1]] }) });
+    expect(letters()).toMatch(/^(OH|HO)$/);
+  });
 });

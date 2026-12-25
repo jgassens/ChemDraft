@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from "react";
+import { Fragment, type ReactNode, type Ref } from "react";
 
 import { WIDTH_PROBE_CLASS } from "./linkedFigureWidth";
 import type { NmrFigureShape } from "./nmrFigureWidth";
@@ -20,7 +20,8 @@ export interface NmrFigureLayoutProps {
   actions: ReactNode;
   /** What floats over the layout without moving it: the export list, the status lines, the failure of a switch. */
   floating: ReactNode;
-  predicted: string;
+  /** The parts of the "Predicted" line (`predictedLineParts`). */
+  predicted: readonly string[];
   /** The Reset button, while the spectrum is zoomed. */
   reset: ReactNode;
   spectrumBoxRef: Ref<HTMLDivElement>;
@@ -50,7 +51,11 @@ export function NmrFigureLayout(props: NmrFigureLayoutProps) {
           <div className="nmr-actions">{props.actions}</div>
         </div>
         <div className="nmr-predicted-row">
-          <p className="nmr-predicted">{props.predicted}</p>
+          <p className="nmr-predicted">
+            {props.predicted.map((part, index) => (
+              <Fragment key={index}>{index > 0 ? " " : null}<span className="nmr-predicted-part">{part}</span></Fragment>
+            ))}
+          </p>
           <div className="nmr-reset-slot">{props.reset}</div>
         </div>
         {props.floating}

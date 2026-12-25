@@ -5,7 +5,9 @@ import {
   estimateAnnotationTextWidth,
   fixedTextAnnotationWidth,
   layoutAtomAnnotationLabels,
+  placeAnnotationsBesideAtoms,
   routeAtomAnnotationLeaders,
+  type AnnotationLabelBox,
   type AnnotationHeteroLabel
 } from "@chemdraft/layout-engine";
 
@@ -49,6 +51,8 @@ export interface StructureLayoutOptions {
   hydrogens?: ReadonlyMap<number, number>;
   /** A molecule that would have to shrink to fit the width stands upright instead, if that keeps its bonds longer. */
   allowUpright?: boolean;
+  /** Each label stands right beside its atom, without a line, wherever there is room (`placeAnnotationsBesideAtoms`). */
+  besideAtoms?: boolean;
 }
 
 /** Radius at full scale of the opaque disc behind a heteroatom label; it covers the bond's end. */
@@ -119,8 +123,16 @@ function orientedStructure(
   const unit = lengths[Math.floor(lengths.length / 2)] ?? 0;
   if (!(unit > 0)) return { structure, upright: false };
   // Bond length (in text sizes) each orientation allows in this width, beside the labels.
-  const widest = Math.max(0, ...structure.atoms.map((atom) => estimateAnnotationTextWidth(shifts.get(atom.index)?.map((part) => part.label).join(" / ") ?? "", fontSize)));
-  const room = Math.max(1, width - 2 * (widest + 40));
+  const widths = structure.atoms.flatMap((atom) => {
+    const parts = shifts.get(atom.index);
+    return parts ? [estimateAnnotationTextWidth(parts.map((part) => part.label).join(" / "), fontSize)] : [];
+  }).sort((one, other) => one - other);
+  const labelRoom = options.besideAtoms
+    // Labels beside their atoms take the usual label's width at the ends, not the one long label's: a small molecule
+    // stays as it is drawn, whichever nucleus is shown.
+    ? (widths[Math.floor(widths.length / 2)] ?? 0) + 16
+    : (widths.at(-1) ?? 0) + 40;
+  const room = Math.max(1, width - 2 * labelRoom);
   const flat = Math.min(4 * fontSize, room * unit / Math.max(spanX, 1e-9));
   const standing = Math.min(4 * fontSize, room * unit / Math.max(spanY, unit * 0.5));
   if (!(standing > flat * 1.3)) return { structure, upright: false };
@@ -159,11 +171,13 @@ export function layoutStructure(
     ...(hetero.has(atom.index) ? { hetero: hetero.get(atom.index)! } : {})
   }));
   const byIndex = new Map(atoms.map((atom) => [atom.index, atom]));
+  const bondLinesOf = new Map<HostLinkedFigureStructure["bonds"][number], LaidOutBond["lines"]>();
   const bonds: LaidOutBond[] = structure.bonds.flatMap((bond) => {
     const a = byIndex.get(bond.from);
     const b = byIndex.get(bond.to);
     if (!a || !b) return [];
     const lines = annotationBondLines({ x: a.sx, y: a.sy }, { x: b.sx, y: b.sy }, bond.dative ? 1 : bond.order, placement.fitScale);
+    bondLinesOf.set(bond, lines);
     if (!bond.dative) return [{ lines }];
     const covered = (atom: LaidOutAtom) => atom.element === "C" ? 0 : ATOM_BACKGROUND_RADIUS * vertexScale(atom, placement);
     return [{ lines, ...dativeDash(lines[0], placement.fitScale, covered(a), covered(b)) }];
@@ -184,6 +198,20 @@ export function layoutStructure(
     });
     return [label.index, { ...label, lines }] as const;
   }));
+  if (options.besideAtoms) {
+    const ink = atoms.map((atom) => letterInk(atom, fontSize));
+    const beside = placeAnnotationsBesideAtoms({
+      atoms: atoms.map((atom, position) => ({ index: atom.index, x: atom.sx, y: atom.sy, letters: ink[position]! })),
+      bonds: structure.bonds.map((bond) => ({ from: bond.from, to: bond.to, lines: bondLinesOf.get(bond) ?? [] })),
+      labels: [...labelByIndex.values()].map((label) => ({
+        index: label.index, width: Math.max(...label.lines.map((line) => line.width)), lineCount: label.lines.length
+      })),
+      fontSize: shiftSize, range: placement.range
+    });
+    for (const { index, x, y, width: labelWidth, height } of beside) Object.assign(labelByIndex.get(index)!, { x, y, width: labelWidth, height });
+    const leaders = beside.flatMap(({ index, leader }) => (leader.length > 0 ? [{ index, points: leader }] : []));
+    return { ...placement, atoms, bonds, labelByIndex, leaders, extents: extentsOf(leaders, ink.flat()) };
+  }
   const routedLeaders = routeLeaders ? routeAtomAnnotationLeaders({
     ...placement, bonds: structure.bonds, bondLines: bonds.flatMap(bond => bond.lines)
   }) : undefined;
@@ -195,16 +223,34 @@ export function layoutStructure(
       { x: label.leaderX, y: label.leaderY }
     ]
   }));
+  return { ...placement, atoms, bonds, labelByIndex, leaders, extents: extentsOf(leaders) };
+
   // Relocated labels and all detours belong to the frame, so a valid route is never clipped.
-  const extents = {
-    points: leaders.flatMap((leader) => leader.points),
-    boxes: [...labelByIndex.values(), ...placement.atoms.map((atom) => {
-      const half = Math.max(HOVER_RADIUS * vertexScale(atom, placement),
-        atom.element === "C" ? 0 : estimateAnnotationTextWidth(atom.element, placement.atomFontSize) / 2);
-      return { x: atom.x - half, y: atom.y - half, width: half * 2, height: half * 2 };
-    })]
-  };
-  return { ...placement, atoms, bonds, labelByIndex, leaders, extents };
+  function extentsOf(lines: readonly { points: readonly { x: number; y: number }[] }[], letters: readonly AnnotationLabelBox[] = []) {
+    return {
+      points: lines.flatMap((leader) => leader.points),
+      boxes: [...labelByIndex.values(), ...letters, ...placement.atoms.map((atom) => {
+        const half = Math.max(HOVER_RADIUS * vertexScale(atom, placement),
+          atom.element === "C" ? 0 : estimateAnnotationTextWidth(atom.element, placement.atomFontSize) / 2);
+        return { x: atom.x - half, y: atom.y - half, width: half * 2, height: half * 2 };
+      })]
+    };
+  }
+}
+
+/** Height of capitals and digits, in text sizes. */
+const CAP_HEIGHT_EM = 0.73;
+
+/** The ink of what is written at an atom, on the page: its letter, or the letter and its hydrogens. */
+function letterInk(atom: LaidOutAtom, fontSize: number): AnnotationLabelBox[] {
+  if (atom.element === "C") return [];
+  const runs = atom.hetero?.runs ?? [{ text: atom.element, x: 0, y: 0, textAnchor: "middle" as const, fontSize }];
+  return runs.map((run) => {
+    const width = estimateAnnotationTextWidth(run.text, run.fontSize);
+    const start = run.textAnchor === "middle" ? run.x - width / 2 : run.textAnchor === "end" ? run.x - width : run.x;
+    const height = run.fontSize * CAP_HEIGHT_EM;
+    return { x: atom.sx + start, y: atom.sy + run.y - height / 2, width, height };
+  });
 }
 
 export type StructureLayout = ReturnType<typeof layoutStructure>;
