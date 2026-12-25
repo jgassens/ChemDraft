@@ -425,6 +425,15 @@ export const MoleculeAtomSchema = z
      * was read against; the record holds only while that is still the label's one bonded atom.
      */
     labelBondSide: z.object({ side: z.enum(["left", "right"]), atomId: z.string() }).strict().optional(),
+    /**
+     * The two ends of a group that sits inside a chain ("CONH") and which bond meets which, as the
+     * CDXML or CDX file it was opened from says (`BondOrdering`). `text` is that end's part of the
+     * label written forward, beginning with the letter its bond meets ("CO" and "NH"; "CO" and "O"
+     * for CO2). `atomId` is the neighbor bonded to that end, absent when that bond is gone. Display
+     * only: the drawing turns or stacks the label by it, and the label and its chemistry never change.
+     * A typed group has none, because nothing says which end meets which bond.
+     */
+    labelEnds: z.array(z.object({ text: z.string().min(1), atomId: z.string().optional() }).strict()).length(2).optional(),
     labelOffset: PointSchema.optional()
   })
   .strict()

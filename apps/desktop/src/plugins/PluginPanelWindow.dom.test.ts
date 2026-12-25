@@ -1212,6 +1212,55 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
     expect(document.querySelector(".lf-modal")).toBeNull();
   });
 
+  describe("a report with a figure", () => {
+    const NMR_ID = "org.chemdraft.nmr.predictor";
+    const NMR_PANEL = "panel.nmr.result";
+    const figureReport = (): PluginPanelReport => ({
+      title: "NMR Prediction",
+      sections: [
+        { kind: "keyValue", title: "Source", rows: [{ label: "Structure", value: "CCO" }] },
+        {
+          kind: "linkedFigure",
+          spectrum: { nucleus: "1H", domain: { min: 0, max: 8 }, peaks: [{ id: "p1", ppm: 7.2, intensity: 1, label: "7.20", atomIndices: [0] }] },
+          caption: "Predicted spectrum. Peak shading follows the GNN tier; more."
+        },
+        { kind: "text", title: "Notices", body: "• One\n• Two" }
+      ]
+    } as PluginPanelReport);
+    const fold = (title: string): HTMLButtonElement =>
+      [...container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")]
+        .find((button) => button.querySelector(".nmr-fold-title")?.textContent === title)!;
+
+    it("draws the figure first, closed blocks below, and words the NMR plugin's caption as it is now", async () => {
+      await mountWindow(pluginPanelWindowId(NMR_ID, NMR_PANEL));
+      await broadcast(reportPayload({ pluginId: NMR_ID, panelId: NMR_PANEL, report: figureReport() }));
+      const [first] = [...container!.querySelector(".plugin-report")!.children];
+      expect(first.querySelector(".lf-spectrum")).not.toBeNull();
+      // The NMR plugin's window has its own look: the number of notices at the right, the caption in "How it was predicted".
+      expect(fold("Notices").querySelector(".nmr-fold-aside")?.textContent).toBe("2");
+      expect(fold("Notices").getAttribute("aria-expanded")).toBe("false");
+      await act(async () => fold("How it was predicted").click());
+      expect(fold("How it was predicted").getAttribute("aria-expanded")).toBe("true");
+      expect(container!.textContent).toContain("Atom colors in the structure follow the GNN tier; more.");
+      expect(container!.textContent).not.toContain("Peak shading");
+    });
+
+    it("leaves another plugin's wording alone", async () => {
+      await mountWindow();
+      await broadcast(reportPayload({ report: figureReport() }));
+      expect(container!.textContent).toContain("Peak shading follows the GNN tier; more.");
+    });
+
+    it("opens a block again as closed after the window was closed", async () => {
+      await mountWindow(pluginPanelWindowId(NMR_ID, NMR_PANEL));
+      await broadcast(reportPayload({ pluginId: NMR_ID, panelId: NMR_PANEL, report: figureReport() }));
+      await act(async () => fold("Notices").click());
+      expect(fold("Notices").getAttribute("aria-expanded")).toBe("true");
+      await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label="Close panel"]')!.click());
+      expect(fold("Notices").getAttribute("aria-expanded")).toBe("false");
+    });
+  });
+
   it("follows replacement output only at the bottom or after the reader submits", async () => {
     await mountWindow();
     const assistantReport: PluginPanelReport = {
@@ -1567,5 +1616,43 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
         vi.useRealTimers();
       }
     });
+  });
+});
+
+describe("PluginPanelWindow Run again and the out-of-date line", () => {
+  const NMR = "org.chemdraft.nmr.predictor";
+  const NMR_WINDOW = pluginPanelWindowId(NMR, PANEL_ID);
+  const banner = () => container!.querySelector('[data-testid="plugin-panel-stale"]')!.textContent;
+  const reruns: unknown[] = [];
+  const onRerun = (event: Event) => reruns.push((event as CustomEvent<unknown>).detail);
+  afterEach(() => window.removeEventListener(PLUGIN_PANEL_RERUN_EVENT, onRerun));
+
+  async function showStale(pluginId: string, overrides: Partial<PluginPanelReportPayload> = {}) {
+    reruns.length = 0;
+    window.addEventListener(PLUGIN_PANEL_RERUN_EVENT, onRerun);
+    await mountWindow(pluginPanelWindowId(pluginId, PANEL_ID));
+    await broadcast(reportPayload({ pluginId, revision: 4, reportRevision: 3, ...overrides }));
+    await act(async () => { await broadcastPluginPanelStaleness({ pluginId, panelId: PANEL_ID, stale: true, revision: 4 }); });
+  }
+  const click = () => act(async () => { container!.querySelector<HTMLButtonElement>(".plugin-panel-run-again")!.click(); });
+
+  it("leaves another plugin's line and message as they were", async () => {
+    await showStale(PLUGIN_ID);
+    expect(banner()).toBe("This result may be out of date — the structure changed since it was computed. Run again to refresh.");
+    await click();
+    expect(reruns).toEqual([{ pluginId: PLUGIN_ID, panelId: PANEL_ID }]);
+  });
+
+  it("gives the NMR window the one advice, and sends the number of the report that was clicked", async () => {
+    await showStale(NMR);
+    expect(parsePluginPanelWindowId(NMR_WINDOW)!.pluginId).toBe(NMR);
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed. Select the molecule and click Run again.");
+    await click();
+    expect(reruns).toEqual([{ pluginId: NMR, panelId: PANEL_ID, reportRevision: 3 }]);
+  });
+
+  it("does not name a button the NMR window does not have", async () => {
+    await showStale(NMR, { commandId: undefined });
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed.");
   });
 });

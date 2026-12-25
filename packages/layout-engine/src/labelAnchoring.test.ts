@@ -174,13 +174,19 @@ describe("a group label on a ring vertex points out of the ring", () => {
       .toEqual({ text: "OMe", anchor: "start" });
   });
 
-  it("leaves a typed NH as it was, and draws a ring N's own H on the free side of its bonds", () => {
-    // Vertex 5 of a vertical-sided ring pulls right, which would turn a group label.
-    const typed = planAt(ring("vertical-sided", 5, "NH"), 5);
-    expect({ label: typed.label, anchor: typed.labelAnchor }).toEqual({ label: "NH", anchor: undefined });
-    // The ring N's implicit H was written toward the ring too, and the bond to its right ended at it.
+  it("draws a ring N's own H on the free side of its bonds, and a typed NH or HN as that element label", () => {
+    // Vertex 5 of a vertical-sided ring pulls right, which would turn a group label. The ring N's implicit H was written
+    // toward the ring, and the bond to its right ended at it.
     const element = planAt(ring("vertical-sided", 5, "N", false), 5);
     expect({ label: element.label, anchor: element.labelAnchor }).toEqual({ label: "NH", anchor: { side: "start", length: 1, hydrogens: "left" } });
+    // This test held a typed NH to its centered layout, where the same bond ended at the H. A typed NH is now placed like a
+    // pasted one (owner's decision), whichever way round it was typed; the label stored on the atom stays as typed.
+    for (const text of ["NH", "HN"]) {
+      const molecule = ring("vertical-sided", 5, text), typed = planAt(molecule, 5);
+      expect({ label: typed.label, anchor: typed.labelAnchor, layout: typed.layout }).toEqual({ label: "NH", anchor: element.labelAnchor, layout: element.layout });
+      expect(typed.atom).toBe(molecule.atoms[5]);
+      expect(typed.atom.element).toBe(text);
+    }
   });
 
   it.each([0, 30, 60, 89.99, 90, 90.01, 120, 180, 240, 270, 300, 330])(
@@ -622,17 +628,19 @@ describe("a terminal NH3+ draws N on its atom with its plus clear of the bond", 
   });
 
   it.each([
-    // [stored text, formal charge, mark charge, neighbours, displayed as today]
-    ["NH3+", 1, 0, [{ x: 322, y: 300 }], "NH3++"],
-    ["NH3+", -1, 0, [{ x: 322, y: 300 }], "NH3+-"],
-    ["NH3", 2, 0, [{ x: 322, y: 300 }], "NH32+"],
-    ["NH3", 1, 1, [{ x: 322, y: 300 }], "NH3"],
-    ["NH2", 1, 0, [{ x: 322, y: 300 }], "NH2+"],
-    ["NH3+", 0, 0, [{ x: 322, y: 300 }, { x: 311, y: 281 }], "NH3+"],
-    ["NH3+", 0, 0, [], "NH3+"]
-  ] as const)("%s (charge %d, mark %d) with %j keeps its display %s", (element, formalCharge, markCharge, neighbours, label) => {
+    // [stored text, formal charge, mark charge, neighbours, expected display, its own drawn charge, terminal anchor]
+    ["NH3+", 1, 0, [{ x: 322, y: 300 }], "H3N+", "+", "end"],
+    ["NH3+", -1, 0, [{ x: 322, y: 300 }], "NH3+-", "-", undefined],
+    ["NH3", 2, 0, [{ x: 322, y: 300 }], "NH32+", "2+", undefined],
+    ["NH3", 1, 1, [{ x: 322, y: 300 }], "NH3", undefined, undefined],
+    ["NH2", 1, 0, [{ x: 322, y: 300 }], "NH2+", "+", undefined],
+    ["NH3+", 0, 0, [{ x: 322, y: 300 }, { x: 311, y: 281 }], "NH3+", undefined, undefined],
+    ["NH3+", 0, 0, [], "NH3+", undefined, undefined]
+  ] as const)("%s (charge %d, mark %d) with %j keeps its display %s", (element, formalCharge, markCharge, neighbours, label, charge, side) => {
     const atom: MoleculeAtom = { id: "L", element, x: 300, y: 300, formalCharge, labelLiteral: true, ...(markCharge ? { markCharge } : {}) };
-    expect(nonElementAtomLabelPlacement(atom, neighbours, drawingStyle)).toEqual({ label });
+    const placement = nonElementAtomLabelPlacement(atom, neighbours, drawingStyle);
+    if (side) expect(placement).toMatchObject({ label, charge, anchor: { side, length: 1 } });
+    else expect(placement).toEqual({ label, ...(charge ? { charge } : {}) });
   });
 
   it.each([

@@ -273,7 +273,8 @@ describe.each(formats)("what an abbreviation holds follows its atoms, %s", forma
       <fragment id="5" BoundingBox="55 55 85 65"><n id="6" p="60 60" xyz="60 60 5" Element="7"><t id="7" p="56 63"><s ${font}>N</s></t></n><n id="8" p="80 60"/><b id="9" B="6" E="8"/></fragment></n>`);
     const { root } = saved(molecule => move(molecule.atoms, by100), source);
     expect(all(root, "n").map(node => node.attrs.p)).toEqual(["135 135", "135 135", "155 135"]);
-    expect(all(root, "n").map(node => node.attrs.xyz)).toEqual([undefined, undefined, undefined]);
+    // The hidden atom keeps its depth at its new place.
+    expect(all(root, "n").map(node => node.attrs.xyz)).toEqual([undefined, "135 135 5", undefined]);
     expect(all(root, "t").map(text => text.attrs.p)).toEqual(["131 138", "131 138"]);
     expect(all(root, "fragment").at(-1)!.attrs.BoundingBox).toBe("130 130 160 140");
   });

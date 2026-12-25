@@ -61,6 +61,7 @@ import { commitWithPageFit, PageEnlargementConsent, planDocumentPageFit, planReq
 import { abbreviationBondedSpellings, abbreviationSpellings, structureTemplates } from "@chemdraft/template-library";
 import { templateInsertCommandId } from "./templateCommands";
 import { isEditableTarget } from "./editableTarget";
+import { pageMayTakeKeyboard } from "./pageKeyboardFocus";
 import { ORPHANED_COMPOSITION_IDLE_MS } from "./imeComposition";
 import { useExportPreviewEnabled } from "./dialogs/useExportPreviewEnabled";
 import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, nativeWindowOpening, nativeWindowShown } from "./perf/runtime";
@@ -309,6 +310,10 @@ import {
   type ProposalDecisionOutcome
 } from "./plugins/panelBridge";
 import { isAnalysisWindowActionAuthorized, resolvePluginPanelAction } from "./plugins/pluginPanelActions";
+import {
+  NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_SWITCH_SECTION_ID, answerNucleusSwitchRequest, sameNucleusSwitchView
+} from "./plugins/nucleusSwitch";
+import { useNucleusSwitchVersion } from "./plugins/useNucleusSwitchVersion";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
 import { assistantOverlayStopCommand, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
@@ -915,6 +920,7 @@ import {
   isDesktopRuntime,
   listToolsetWindowStates,
   listenForPaletteCommandCancels,
+  requestPaletteSettle,
   sendPaletteCommandCancel,
   listenForPaletteInspectorActions,
   listenForPaletteCommandCommits,
@@ -974,6 +980,7 @@ import {
   type DesktopToolsetRegistry,
   type ToolbarPaletteGroupModel
 } from "./toolsets";
+import { webFloatingPaletteStyle } from "./webFloatingPalette";
 import { MenuBar } from "./MenuBar";
 import { buildAppMenuModel, structureSearchMenuItems, PLUGIN_MANAGER_COMMAND_ID, PLUGIN_UPDATES_COMMAND_ID, TOOLSET_TOGGLE_COMMAND_PREFIX } from "./appMenu";
 import { registerVibeCodeStarter, VIBE_CODE_SAVE_COMMAND_ID } from "./commands/vibeCodeStarter";
@@ -1033,6 +1040,7 @@ import "./dialogs/exportPresentation";
 import { DialogCoordinator } from "./dialogs/DialogCoordinator";
 import type { StructureTemplatesSnapshot } from "./dialogs/dialogProtocol";
 import { nativeDialogTransport } from "./dialogs/dialogTransport";
+import { endTransformEntriesBeforeWindowOpens, registerTransformEntryEnder, transformEntriesHideWindows } from "./transformEntryHold";
 import { PageSizeForm, formatPageSizeFieldValue, pageSizeUnitShortLabel, type PageSizeDraft } from "./dialogs/PageSizeForm";
 import "./atomLabelEditorWidth";
 import {
@@ -1282,7 +1290,7 @@ import {
 import { FileWarningsList } from "./documentWindow/prompts/FileWarningsList";
 import {
   ImportedPageFitPrompt, type ImportedPageFitPromptState, MoleculeStyleOverridePrompt, exportDialogBackdropStyle,
-  exportDialogFooterStyle, exportDialogHintStyle, exportDialogPanelStyle, exportDialogTitleStyle, exportDialogWarningStyle,
+  exportDialogCenteredContentStyle, exportDialogFooterStyle, exportDialogHintStyle, exportDialogPanelStyle, exportDialogTitleStyle, exportDialogWarningStyle,
   pageFitPromptLayoutLabel, pageFitRecommendedLabel
 } from "./documentWindow/prompts/inViewportPrompts";
 import { proposalReviewAfterOpen, proposalWindowLifecycle, settleAnalysisWindowOpen } from "./documentWindow/proposalWindowLifecycle";
@@ -1456,6 +1464,12 @@ function clonedPointerDown(source: globalThis.PointerEvent): globalThis.PointerE
 
 /** Owner decision 3 (2026-12-04): a write that still lands during a held drag keeps the drag as its own Undo step. */
 const DRAG_STOPPED_BY_EDIT_STATUS = "Drag stopped by another edit. Undo steps back through it";
+
+/** Animation frames for the scroll repaint pass (tabScrollRestore.ts). */
+const windowAnimationFrames = {
+  request: (callback: () => void) => window.requestAnimationFrame(callback),
+  cancel: (handle: number) => window.cancelAnimationFrame(handle)
+};
 
 /**
  * The commands that still run while a gesture is held (owner decision 2, 2026-12-04), by exact id: none
@@ -1842,7 +1856,7 @@ function isCanvasDrawingPress(canvas: HTMLElement, event: { target: EventTarget 
 function molecularInspectorSubject(molecule: MoleculeObject, document: ChemDraftDocument): string {
   return analysisSubjectKey({
     ...molecule,
-    atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, warningSuppressed: _warning, ...atom }) => atom),
+    atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, labelEnds: _ends, warningSuppressed: _warning, ...atom }) => atom),
     // A hydrogen bond, or a dashed single bond's style, changes no chemistry, so not the subject either.
     bonds: chemicalBonds(molecule.bonds).map(({ display, ...bond }) => ({ ...bond,
       ...(display?.bondStyle && (isDativeBond({ ...bond, display }) || ["wedge", "hashed", "wavy"].includes(display.bondStyle))
@@ -2474,7 +2488,7 @@ export function MainWindow({
   }>());
   // `resized`: the tab's zoom, pan or page size differs from the tab it replaced, so the scroll range changes with it.
   const pendingTabScrollRef = useRef<{ left: number; top: number; resized?: boolean } | undefined>(undefined);
-  /** Cancels the frames that re-apply the last tab switch's scroll (tabScrollRestore.ts). */
+  /** Cancels the frames that re-apply the last tab switch's or centre zoom's scroll (tabScrollRestore.ts). */
   const cancelTabScrollRepaintRef = useRef<() => void>(() => {});
   const [quitPromptOpen, setQuitPromptOpen] = useState<number>();
   const [quitPromptReady, setQuitPromptReady] = useState<number>();
@@ -2682,6 +2696,9 @@ export function MainWindow({
   const [customizeMainToolbarActive, setCustomizeMainToolbarActive] = useState(false);
   const customizeMainToolbarActiveRef = useRef(false);
   customizeMainToolbarActiveRef.current = customizeMainToolbarActive;
+  // Customize mode started from a closed Main toolbar: its window answers late, and until it has, "Main is
+  // not visible yet" must not read as "Main was closed under customize mode" (the effect that leaves it).
+  const customizeOpeningMainRef = useRef(false);
   const [webPaletteFallback, setWebPaletteFallback] = useState(false);
   const effectiveNativePalette = nativePalette && !webPaletteFallback;
   const [nativeToolsetLayoutReady, setNativeToolsetLayoutReady] = useState(false);
@@ -2866,6 +2883,8 @@ export function MainWindow({
   const openWarnings: OpenWarningsReport | undefined = warningReports[0];
   const fileWarningCount = warningReports.reduce((count, report) => count + report.warnings.length, 0);
   const openWarningsListShown = openWarningsListOpen && openWarnings !== undefined;
+  const openWarningsListShownRef = useRef(openWarningsListShown);
+  openWarningsListShownRef.current = openWarningsListShown;
   const tabWarningsRef = useRef(openWarningsReport);
   tabWarningsRef.current = openWarningsReport;
   const tabSaveWarningsRef = useRef<OpenWarningsReport | undefined>(saveWarningsReport);
@@ -2904,7 +2923,7 @@ export function MainWindow({
   const [saveStatusOverWorkspace, setSaveStatusOverWorkspace] =
     useState<{ openId: number; workspaceText: string } | undefined>();
   const [, setLastAnalysis] = useState<StructureAnalysisResult | null>(null);
-  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => void | Promise<void>>(() => undefined);
+  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => void | Promise<void>>(() => undefined);
   const documentRef = useRef(document);
   /**
    * The document a Text tool drag-out of a new box (`startTextDragOut`) shows with its pointer at `point`, from the
@@ -2951,6 +2970,8 @@ export function MainWindow({
     if (key) pluginRuntimeRef.current?.host.closeRequestsForDocument(key);
     // The tab closed or its document was replaced: a plugin text prompt asked from it ends as cancelled.
     if (key) pluginRuntimeRef.current?.prompts.cancelDocument(key);
+    // So does a nucleus switch for a molecule of that document.
+    if (key) pluginRuntimeRef.current?.nucleusSwitch.documentClosed(key);
   }, []);
   // A palette value set for one document never lands on another (palette-value-applies-to-other-tab): a command
   // or commit that names a document (`ToolsetCommandPayload.documentKey`) is dropped once another one is active.
@@ -5301,13 +5322,23 @@ export function MainWindow({
     clientPoint: ClientPoint;
     centerRulerInset?: number;
     documentIdentity: number;
+    /** A centre zoom requested while the canvas was scrolled away from 0,0. */
+    scrolledBefore: boolean;
   } | undefined>(undefined);
 
   // The last pointer zoom's anchor: consecutive notches at the same pointer keep its page point, so
   // the scroll's whole-pixel snapping does not add up across notches (documentZoomPointerFocalPoint).
   const lastPointerZoomAnchorRef = useRef<DocumentZoomPointerAnchor | undefined>(undefined);
 
+  // Ends a pending repaint pass (tabScrollRestore.ts), which puts a canvas caught on its one-pixel neighbor
+  // back where the pass moved it from. A zoom calls this before it measures, or the pixel adds up over repeats.
+  const endTabScrollRepaint = useCallback(() => {
+    cancelTabScrollRepaintRef.current();
+    cancelTabScrollRepaintRef.current = () => {};
+  }, []);
+
   const zoomCanvasAtClientPoint = useCallback((nextScale: number, clientPoint: ClientPoint, centerRulerInset?: number) => {
+    endTabScrollRepaint();
     const page = pageRef.current;
     const documentIdentity = documentIdentityRef.current;
     const measured = canvasRegionRef.current && page
@@ -5321,18 +5352,22 @@ export function MainWindow({
     lastPointerZoomAnchorRef.current = focalPagePoint && pointerZoom
       ? { focalPagePoint, clientPoint: { x: clientPoint.x, y: clientPoint.y }, documentIdentity }
       : undefined;
+    // Read now: by the commit that lays out a smaller scale the browser has already clamped the scroll.
+    const canvas = canvasRegionRef.current;
+    const scrolledBefore = !pointerZoom && !!canvas && (canvas.scrollLeft !== 0 || canvas.scrollTop !== 0);
     pendingZoomAnchorRef.current = focalPagePoint ? {
       focalPagePoint,
       clientPoint,
       centerRulerInset,
-      documentIdentity
+      documentIdentity,
+      scrolledBefore
     } : undefined;
     setViewport((current) => {
       const next = setViewportScale(current, nextScale);
       viewportRef.current = next;
       return next;
     });
-  }, []);
+  }, [endTabScrollRepaint]);
 
   // Scroll for a zoom in the commit that lays out its scale, before paint. This used to run in a
   // requestAnimationFrame callback, which nothing orders after React's commit: a zoom arriving from
@@ -5346,6 +5381,9 @@ export function MainWindow({
     const canvas = canvasRegionRef.current;
     const page = pageRef.current;
     if (!anchor || !canvas || !page || documentIdentityRef.current !== anchor.documentIdentity) return;
+    // A repaint pass still pending from a tab switch must not fight this zoom. The content has already
+    // changed size, so ending a pass for another scale or tab writes nothing.
+    endTabScrollRepaint();
     const pageRect = page.getBoundingClientRect();
     const focal = pageToClient(anchor.focalPagePoint, { pageRect, scale: viewport.scale });
     // Wheel/pinch keeps the point under the pointer; toolbar, menu and key zoom bring it back to the
@@ -5354,19 +5392,32 @@ export function MainWindow({
     const next = documentZoomAnchorLayout(canvas, stage, pageRect, focal,
       anchor.centerRulerInset === undefined ? { point: anchor.clientPoint }
         : { visible: documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, anchor.centerRulerInset) }, viewport);
-    applyDocumentZoomAnchorLayout(canvas, stage, next);
+    const written = applyDocumentZoomAnchorLayout(canvas, stage, next);
     if (next.translateX !== viewport.translateX || next.translateY !== viewport.translateY) {
       setViewport((current) => { viewportRef.current = { ...current, translateX: next.translateX, translateY: next.translateY }; return viewportRef.current; });
+    }
+    // The scroll was set in the turn that resized the content, so WebKit can keep painting the old position
+    // (tabScrollRestore.ts): write it again once the new size is painted. Centre zooms only.
+    if (anchor.centerRulerInset !== undefined) {
+      const tabId = activeDocumentTabIdRef.current;
+      cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, written, windowAnimationFrames, {
+        includeOrigin: anchor.scrolledBefore,
+        isCurrent: () => activeDocumentTabIdRef.current === tabId && documentIdentityRef.current === anchor.documentIdentity
+          && canvasRegionRef.current === canvas && viewportRef.current.scale === viewport.scale
+          && viewportRef.current.translateX === next.translateX && viewportRef.current.translateY === next.translateY,
+        onRestored: updateRulerFrame
+      });
     }
   }, [viewport]);
 
   const zoomCanvasAtVisibleCenter = useCallback((nextScale: number) => {
+    endTabScrollRepaint();
     const canvas = canvasRegionRef.current;
     const center = canvas
       ? documentZoomCenterAnchor(documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0), pageRef.current?.getBoundingClientRect())
       : { x: 0, y: 0 };
     zoomCanvasAtClientPoint(nextScale, center, rulersVisible ? RULER_THICKNESS : 0);
-  }, [rulersVisible, zoomCanvasAtClientPoint]);
+  }, [endTabScrollRepaint, rulersVisible, zoomCanvasAtClientPoint]);
   useDocumentZoomFitReset(canvasRegionRef, pageRef, rulersVisible ? RULER_THICKNESS : 0, viewportRef, setViewport);
 
   const zoomCanvasFromWheelEvent = useCallback((event: Pick<globalThis.WheelEvent, "clientX" | "clientY" | "ctrlKey" | "deltaY" | "metaKey">) => {
@@ -5483,6 +5534,13 @@ export function MainWindow({
     // An explicit toggle makes this toolset's visibility authoritative (see resolvedToolsetIdsRef),
     // so a later-appearing plugin toolset the user opens is persisted normally from here on.
     resolvedToolsetIdsRef.current.add(toolsetId);
+    // A toolbar window shown while a number box hides the floating windows would be held back with
+    // them, and one closed then is ignored by the native side: the box ends first, and the windows are
+    // back before the toggle runs. A close with nothing hidden, and in-page palettes (no native
+    // windows), leave the box alone, as they always did.
+    if (effectiveNativePalette && (!visibleToolsetIdsRef.current.has(toolsetId) || transformEntriesHideWindows())) {
+      await endTransformEntriesBeforeWindowOpens();
+    }
     const perfWindow = perfHook(() => perfProbe?.expectSignal(visibleToolsetIdsRef.current.has(toolsetId) ? "command-finished" : "window-shown"));
 
     if (effectiveNativePalette) {
@@ -5537,9 +5595,21 @@ export function MainWindow({
     if (active && !visibleToolsetIdsRef.current.has(DEFAULT_TOOLSET_ID)) {
       if (effectiveNativePalette) {
         resolvedToolsetIdsRef.current.add(DEFAULT_TOOLSET_ID);
-        void openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID))
-          .then((nextState) => setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open)))
-          .catch(() => undefined);
+        // Main is opened first, and customize mode stays on only if it did open.
+        const leave = () => {
+          setCustomizeMainToolbarActive(false);
+          void broadcastToolsetCustomizeMode({ toolsetId: DEFAULT_TOOLSET_ID, active: false }).catch(() => undefined);
+        };
+        customizeOpeningMainRef.current = true;
+        // Shown from a menu command: a number box ends first, as for any window the person opens.
+        void Promise.resolve(endTransformEntriesBeforeWindowOpens())
+          .then(() => openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID)))
+          .then((nextState) => {
+            setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open));
+            if (!nextState.open) leave();
+          })
+          .catch(leave)
+          .finally(() => { customizeOpeningMainRef.current = false; });
       } else {
         setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, true));
       }
@@ -8317,6 +8387,9 @@ export function MainWindow({
       ...(continuing
         ? (continuing.initialLabelBondSide ? { initialLabelBondSide: continuing.initialLabelBondSide } : {})
         : (atom.labelBondSide ? { initialLabelBondSide: atom.labelBondSide } : {})),
+      ...(continuing
+        ? (continuing.initialLabelEnds ? { initialLabelEnds: continuing.initialLabelEnds } : {})
+        : (atom.labelEnds ? { initialLabelEnds: atom.labelEnds } : {})),
       documentIdentity: continuing?.documentIdentity ?? documentIdentityRef.current,
       historyNavigation: continuing?.historyNavigation ?? historyNavigationCountRef.current,
       // The editor opens showing the atom's current label, all of it selected (owner decision 2026-12-18), or empty on
@@ -12050,8 +12123,7 @@ export function MainWindow({
     const scroll = pendingTabScrollRef.current;
     const canvas = canvasRegionRef.current;
     if (scroll && canvas) {
-      cancelTabScrollRepaintRef.current();
-      cancelTabScrollRepaintRef.current = () => {};
+      endTabScrollRepaint();
       canvas.scrollLeft = scroll.left;
       canvas.scrollTop = scroll.top;
       pendingTabScrollRef.current = undefined;
@@ -12061,10 +12133,7 @@ export function MainWindow({
       if (scroll.resized) {
         const tabId = activeDocumentTabIdRef.current;
         const view = viewportRef.current;
-        cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, scroll, {
-          request: callback => window.requestAnimationFrame(callback),
-          cancel: handle => window.cancelAnimationFrame(handle)
-        }, {
+        cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, scroll, windowAnimationFrames, {
           isCurrent: () => activeDocumentTabIdRef.current === tabId && canvasRegionRef.current === canvas
             && viewportRef.current.scale === view.scale && viewportRef.current.translateX === view.translateX
             && viewportRef.current.translateY === view.translateY,
@@ -12072,7 +12141,7 @@ export function MainWindow({
         });
       }
     }
-  }, [activeDocumentTabId, document, updateRulerFrame]);
+  }, [activeDocumentTabId, document, endTabScrollRepaint, updateRulerFrame]);
   useEffect(() => () => cancelTabScrollRepaintRef.current(), []);
 
   const openDocumentContentsNow = useCallback(async (
@@ -13928,6 +13997,59 @@ export function MainWindow({
     return true;
   }, [directElectronMarkEditing, activeToolState.activeKind, selectedNativeMoleculePart, snapshotDragRefs, updateRotationInput]);
 
+  const waitingForPaletteRef = useRef(false);
+  const rotationToFocusRef = useRef<RotationInputState | undefined>(undefined);
+  useLayoutEffect(() => {
+    // The box has placed and selected its field. Only raise the native window and webview.
+    if (rotationInput && rotationToFocusRef.current === rotationInput) {
+      void focusCurrentWindowAndWebview({ onlyIfAppActive: true }).catch(() => undefined);
+    }
+    rotationToFocusRef.current = undefined;
+  }, [rotationInput]);
+
+  const rotateSelectedMolecule = useCallback(async () => {
+    if (waitingForPaletteRef.current) return;
+    const target = () => {
+      const current = documentRef.current;
+      // The molecule's own marks may be selected with it when the rotation carries all of them.
+      const ids = singleMoleculeTransformSelection(current).objectIds;
+      const object = ids.length === 1 && ids[0] ? findDocumentObject(current, ids[0]) : undefined;
+      return object?.type === "molecule" && isNativeMoleculeGraph(object) && !selectedNativeMoleculePartRef.current
+        ? object.id : undefined;
+    };
+    const objectId = target();
+    if (!objectId) {
+      setStatus("Select one whole molecule to rotate");
+      return;
+    }
+    // Refuse before switching tools, which would leave the drag running.
+    const dragging = () => snapshotDragRefs.some(ref => ref.current);
+    if (dragging()) {
+      setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
+      return;
+    }
+    if (rotationInputRef.current) return;
+    const ask = effectiveNativePalette && isDesktopRuntime() && !window.document.hasFocus();
+    if (ask) {
+      // A system menu can leave the keyboard in Settings. Its write must precede the box's snapshot.
+      const identity = documentIdentityRef.current; // Changes on a tab switch or replacement, even a switch back.
+      const stretch = objectResizeInputRef.current;
+      waitingForPaletteRef.current = true;
+      try {
+        await requestPaletteSettle();
+      } finally {
+        waitingForPaletteRef.current = false;
+      }
+      // Right-click holds no commit. Leave a new primary press and its pending value to the release.
+      if (!mountedRef.current || quitInteractionRef.current || documentIdentityRef.current !== identity ||
+          rotationInputRef.current || (objectResizeInputRef.current && objectResizeInputRef.current !== stretch) || paletteCommitHold.isHolding() ||
+          dragging() || target() !== objectId) return;
+    }
+    // Only the selection tool draws the box.
+    if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
+    if (openObjectRotateInput(objectId, true) && ask) rotationToFocusRef.current = rotationInputRef.current;
+  }, [effectiveNativePalette, openObjectRotateInput, paletteCommitHold, snapshotDragRefs, switchToSelectTool]);
+
   const coreCommandBindingsRef = useRef<Map<string, { spec: CommandSpec; run: () => Promise<void> }>>(
     new Map()
   );
@@ -14631,28 +14753,7 @@ export function MainWindow({
           return;
         }
 
-        if (action.id === "layout.rotateMolecule") {
-          const current = documentRef.current;
-          // The molecule's own marks may be selected with it, when the rotation carries every one of them.
-          const rotationIds = singleMoleculeTransformSelection(current).objectIds;
-          const objectId = rotationIds[0];
-          const object = objectId ? findDocumentObject(current, objectId) : undefined;
-          if (rotationIds.length !== 1 || object?.type !== "molecule" ||
-            !isNativeMoleculeGraph(object) || selectedNativeMoleculePart) {
-            setStatus("Select one whole molecule to rotate");
-            return;
-          }
-          // Refused during a drag before the tool switch, which would leave the drag running.
-          if (snapshotDragRefs.some(ref => ref.current)) {
-            setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
-            return;
-          }
-          // The entry box renders only under a selection tool. Opened from a menu while a drawing
-          // tool is active, it would otherwise stay open but hidden.
-          if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
-          if (!rotationInputRef.current) openObjectRotateInput(object.id, true);
-          return;
-        }
+        if (action.id === "layout.rotateMolecule") return rotateSelectedMolecule();
 
         if (action.id === "layout.rotate90") {
           commitSelectionTransform(rotateSelectedDocumentObjects90, "No selected object", "turn");
@@ -14958,7 +15059,8 @@ export function MainWindow({
       openWarnings,
       openWarningsRef,
       setStatus,
-      setOpenWarningsListOpen
+      setOpenWarningsListOpen,
+      opensNativeWarningsList: () => !openWarningsListShownRef.current
     });
 
     // Structure > Clear Isotope: the same registry command the menu and the relabel refusal name.
@@ -15030,9 +15132,7 @@ export function MainWindow({
     document,
     flashArtPaintTargetControls,
     layerActions,
-    openObjectRotateInput,
-    switchToSelectTool,
-    snapshotDragRefs,
+    rotateSelectedMolecule,
     compoundLayoutsEnabled,
     nativePalette,
     openExportDialog,
@@ -15507,6 +15607,30 @@ export function MainWindow({
   const pluginPanelStale = pluginPanelSource
     ? computeObjectFingerprint(document, pluginPanelSource.objectId) !== pluginPanelSource.sourceFingerprint
     : false;
+  // The nucleus menu of the NMR Prediction panel, for the in-page surface and the native window alike.
+  const nucleusSwitchVersion = useNucleusSwitchVersion(pluginRuntime.runtime.nucleusSwitch);
+  const openPanelNucleusSwitch = useMemo(() => {
+    const open = pluginRuntime.openPanel;
+    return open ? pluginRuntime.runtime.nucleusSwitch.viewFor(open.pluginId, open.panelId, open.report, document) : undefined;
+    // `nucleusSwitchVersion` stands for the controller's state, which `viewFor` reads.
+  }, [pluginRuntime.openPanel, pluginRuntime.runtime, document, nucleusSwitchVersion]);
+  // The in-page panel's reports are numbered as a panel window's are (`reportRevision`), so that a nucleus
+  // chosen on a report that has since been replaced is refused. A report not yet drawn gets a number of its own.
+  const inPageReportRevisionsRef = useRef(new WeakMap<PluginPanelReport, number>());
+  const inPageReportRevision = (report: PluginPanelReport): number => {
+    let revision = inPageReportRevisionsRef.current.get(report);
+    if (revision === undefined) {
+      revision = ++pluginPanelRevisionRef.current;
+      inPageReportRevisionsRef.current.set(report, revision);
+    }
+    return revision;
+  };
+  useEffect(() => {
+    const runtime = pluginRuntime.runtime;
+    // Warnings a switch's selection could not carry faithfully go to the status line, as for any command.
+    runtime.nucleusSwitch.setStatusSink(setStatus);
+    return () => runtime.nucleusSwitch.setStatusSink(undefined);
+  }, [pluginRuntime.runtime]);
 
   // Keep the catalog's plugin toolsets in sync with the runtime, and register the dev-only
   // fixture plugin so the whole contribute-a-toolset pipeline is exercised in development. Also
@@ -15602,13 +15726,18 @@ export function MainWindow({
     for (const panel of pluginRuntime.detachedPanels) {
       const key = pluginPanelIdentityKey(panel.pluginId, panel.panelId);
       let payload = pluginPanelReportsRef.current.get(key);
-      if (!payload || payload.report !== panel.report) {
+      const nucleusSwitch = pluginRuntime.runtime.nucleusSwitch.viewFor(panel.pluginId, panel.panelId, panel.report, document);
+      if (!payload || payload.report !== panel.report || !sameNucleusSwitchView(payload.nucleusSwitch, nucleusSwitch)) {
+        const revision = ++pluginPanelRevisionRef.current;
         payload = {
           pluginId: panel.pluginId,
           panelId: panel.panelId,
           report: panel.report,
           commandId: panel.commandId,
-          revision: ++pluginPanelRevisionRef.current
+          revision,
+          // Only the menu changed: the window keeps its scroll position and its verdict on the report's age.
+          reportRevision: payload && payload.report === panel.report ? payload.reportRevision ?? payload.revision : revision,
+          ...(nucleusSwitch ? { nucleusSwitch } : {})
         };
         pluginPanelReportsRef.current.set(key, payload);
         void broadcastPluginPanelReport(payload).catch(() => undefined);
@@ -15653,7 +15782,7 @@ export function MainWindow({
           .catch(() => undefined);
       }
     }
-  }, [document, pluginRuntime.detachedPanels, pluginRuntime.runtime]);
+  }, [document, nucleusSwitchVersion, pluginRuntime.detachedPanels, pluginRuntime.runtime]);
 
   // A dismissed window is a real panel close (ADR-0012): the plugin gets its cancellation signal.
   // Closing also drops the replay payload; a later showReport supplies fresh content.
@@ -15681,19 +15810,47 @@ export function MainWindow({
     });
   }, [pluginRuntime.runtime]);
 
+  // "Run again", from the page and from a panel window: the panel's command on the selection. In the NMR
+  // window it means the molecule the window shows, while that molecule is unchanged.
+  // `clicked` and `current`: the number of the report the click was made on, and of the one the panel has now.
+  const runPanelAgain = useCallback((
+    panel: { pluginId: string; panelId: string; report: PluginPanelReport },
+    commandId: string,
+    clicked: number | undefined,
+    current: number | undefined
+  ) => {
+    if (panel.pluginId !== NMR_PREDICTOR_PLUGIN_ID) {
+      void invokeCommandRef.current(commandId);
+      return;
+    }
+    // As for a nucleus choice: a click on a report that has been replaced runs nothing.
+    if (current === undefined || clicked !== current) return;
+    const nucleusSwitch = pluginRuntime.runtime.nucleusSwitch;
+    const failed = (message: string) => nucleusSwitch.runAgainFailed(panel.pluginId, panel.panelId, panel.report, message);
+    if (keptDrawingsPromptRef.current || quitInteractionRef.current) {
+      failed("Finish the pending document confirmation before running this command.");
+      return;
+    }
+    if (nucleusSwitch.runAgain(panel.pluginId, panel.panelId)) return;
+    void invokeCommandRef.current(commandId, { onFailure: failed });
+  }, [pluginRuntime.runtime]);
+
   // Run again from a detached window executes in THIS window (the plugin runtime lives here). The
   // command id is resolved from the live detached entry, not trusted from the message.
   useEffect(() => {
     const runtime = pluginRuntime.runtime;
-    return listenForPluginPanelReruns(({ pluginId, panelId }) => {
+    return listenForPluginPanelReruns(({ pluginId, panelId, reportRevision }) => {
       const panel = runtime.panels
         .getDetachedPanels()
         .find((candidate) => candidate.pluginId === pluginId && candidate.panelId === panelId);
       if (panel?.commandId) {
-        void invokeCommandRef.current?.(panel.commandId);
+        // A panel window is compared with what it was sent, as for a nucleus choice.
+        const sent = pluginPanelReportsRef.current.get(pluginPanelIdentityKey(pluginId, panelId));
+        runPanelAgain(panel, panel.commandId, reportRevision,
+          sent?.report === panel.report ? sent.reportRevision ?? sent.revision : undefined);
       }
     });
-  }, [pluginRuntime.runtime]);
+  }, [pluginRuntime.runtime, runPanelAgain]);
 
   // When a detached panel leaves the set some other way than its own close button (plugin disabled,
   // uninstalled, or closed programmatically), hide its native window too.
@@ -16068,7 +16225,7 @@ export function MainWindow({
     []
   );
 
-  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
+  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => {
     if (!isSelectionNudgeCommand(commandId)) arrowNudgeBurstRef.current = undefined;
     if (commandId === "arrow.conditions" && !isDesktopRuntime()) { arrowCommandTargetRef.current = undefined; return; }
     const featureDisabled = compoundLayoutCommandDisabledReason(commandId, compoundLayoutSettingsRef.current);
@@ -16101,11 +16258,17 @@ export function MainWindow({
       }
     }
     if (commandId === "view.customizeToolbars") {
+      // The dialog changes which toolbar windows are shown, and a number box that has them hidden would hand
+      // them back when it closes: it ends first, and the windows are back before the dialog opens.
+      if (effectiveNativePalette) await endTransformEntriesBeforeWindowOpens();
       setCustomizeToolbarsOpen(true);
       return;
     }
 
     if (commandId === "view.customizeMainToolbar") {
+      // Customize mode works on the Main toolbar showing, so turning it on ends the box first and waits for the
+      // windows; turning it off needs nothing.
+      if (effectiveNativePalette && !customizeMainToolbarActiveRef.current) await endTransformEntriesBeforeWindowOpens();
       setCustomizeMode(!customizeMainToolbarActiveRef.current);
       return;
     }
@@ -16295,6 +16458,7 @@ export function MainWindow({
             setStatus(failedStatus(failure, isLabelEditWriteRefusal((result as { error?: unknown }).error) ||
               isHeldPressWriteRefusal((result as { error?: unknown }).error)));
             if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, failure);
+            options?.onFailure?.(failure);
           } else {
             // A run that went through supersedes whatever this analyzer refused earlier.
             if (analyzerOwned && owner) clearAnalyzerNoticeFor(owner.id);
@@ -16310,6 +16474,7 @@ export function MainWindow({
           const message = error instanceof Error ? error.message : String(error);
           setStatus(failedStatus(message, isLabelEditWriteRefusal(error) || isHeldPressWriteRefusal(error)));
           if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, message);
+          options?.onFailure?.(message);
         });
       let tracked: Promise<void>;
       tracked = run.finally(() => {
@@ -16344,6 +16509,7 @@ export function MainWindow({
     applyObjectStyleCommand,
     applyTextStyleCommand,
     clearAnalyzerNoticeFor,
+    effectiveNativePalette,
     heldGestureRefusesEdits,
     exportMoleculeInspectorTemplate,
     importMoleculeInspectorTemplate,
@@ -16359,7 +16525,7 @@ export function MainWindow({
 
   // Preserve the action's promise itself. Diagnostics never add an await or alter its outcome.
   const invoke = useMemo(() => {
-    return (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
+    return (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => {
       if (!perfProbe) return invokeUnmeasured(commandId, options);
       const span = perfHook(() => perfProbe?.command(isForcedDocumentHistoryCommandId(commandId) ? stripForcedDocumentHistorySuffix(commandId) : commandId));
       if (pluginCommandExists(commandId)) perfHook(() => perfProbe?.registryExpected(span));
@@ -16489,6 +16655,25 @@ export function MainWindow({
         candidate.pluginId === identity.pluginId && candidate.panelId === identity.panelId);
     if (!panel) {
       refuse("This panel is no longer open.");
+      return;
+    }
+    if (panel.pluginId === NMR_PREDICTOR_PLUGIN_ID && request.sectionId === NUCLEUS_SWITCH_SECTION_ID) {
+      // The window names the panel and a nucleus; the command is the controller's own.
+      if (keptDrawingsPromptRef.current || quitInteractionRef.current) {
+        refuse("Finish the pending document confirmation before running this command.");
+        return;
+      }
+      // A panel window is compared with what it was sent: nothing, for a report not yet broadcast.
+      const sent = pluginPanelReportsRef.current.get(pluginPanelIdentityKey(panel.pluginId, panel.panelId));
+      const started = answerNucleusSwitchRequest(runtime.nucleusSwitch, panel, request, {
+        reportRevision: sourceLabel === undefined ? inPageReportRevision(panel.report)
+          : sent?.report === panel.report ? sent.reportRevision ?? sent.revision : undefined
+      });
+      if (!started.ok) {
+        refuse(started.reason);
+        return;
+      }
+      void respondToPluginPanelAction(id, { ok: true }, sourceLabel).catch(() => undefined);
       return;
     }
     const ownsCommand = (commandId: string) => {
@@ -18585,7 +18770,7 @@ export function MainWindow({
     if (!customizeMainToolbarActive) {
       return;
     }
-    if (customizeToolbarsOpen || !visibleToolsetIds.has(DEFAULT_TOOLSET_ID)) {
+    if (customizeToolbarsOpen || (!visibleToolsetIds.has(DEFAULT_TOOLSET_ID) && !customizeOpeningMainRef.current)) {
       setCustomizeMode(false);
     }
   }, [customizeMainToolbarActive, customizeToolbarsOpen, visibleToolsetIds, setCustomizeMode]);
@@ -20672,6 +20857,12 @@ export function MainWindow({
     handleRotationInputKeep();
     handleObjectResizeInputKeep();
   };
+  // Opening a floating window (a dialog, Preferences, a plugin panel, a toolbar) first ends an open
+  // rotate or stretch box the way a click on the page does: the typed value is kept as one Undo
+  // step. The suspension that hides windows over a box would otherwise hold the new window back.
+  useEffect(() => registerTransformEntryEnder(() => {
+    if (rotationInputRef.current || objectResizeInputRef.current) keepNumericInputPreviewsRef.current();
+  }), []);
   rollBackPreviewsBeforeCutRef.current = () => {
     // As the tab cleanup: the chooser previews first, then the typed entries, each to its own start document.
     cancelObjectStylePreview();
@@ -26052,7 +26243,7 @@ export function MainWindow({
         ref={fileInputRef}
         type="file"
         accept=".chemdraft,.cdx,.cdxml,.xml,.json,chemical/x-cdx,chemical/x-cdxml,application/xml,text/xml,application/json,application/vnd.chemdraft+json"
-        className="native-file-input"
+        hidden
         aria-label="Open native ChemDraft document"
         onChange={handleOpenFile}
       />
@@ -26060,7 +26251,7 @@ export function MainWindow({
         ref={moleculeTemplateInputRef}
         type="file"
         accept=".template,.cds,application/json,application/octet-stream"
-        className="native-file-input"
+        hidden
         aria-label="Import Molecule Inspector template"
         onChange={handleMoleculeTemplateFile}
       />
@@ -26139,9 +26330,15 @@ export function MainWindow({
           plugins={pluginRuntime.plugins}
           diagnostics={pluginRuntime.diagnostics}
           stale={pluginPanelStale}
+          nucleusSwitch={openPanelNucleusSwitch}
+          reportRevision={pluginRuntime.openPanel ? inPageReportRevision(pluginRuntime.openPanel.report) : undefined}
           onClose={pluginRuntime.closePanel}
           onCloseDiagnostics={() => setPluginDiagnosticsOpen(false)}
-          onRunAgain={(commandId) => invoke(commandId)}
+          onRunAgain={(commandId, reportRevision) => {
+            const panel = pluginRuntime.runtime.panels.getOpenPanel();
+            // Another plugin's report may have replaced the clicked panel: its command is not for that one.
+            if (panel?.commandId === commandId) runPanelAgain(panel, commandId, reportRevision, inPageReportRevision(panel.report));
+          }}
         />
       ) : null}
 
@@ -26150,6 +26347,7 @@ export function MainWindow({
       {!effectiveNativePalette
         ? visibleFloatingToolsets.map((toolset) => {
             const position = webPalettePositions[toolset.id] ?? defaultToolsetPosition(toolset.id, toolsetRegistry);
+            const paletteTitle = toolset.title.replace(/ Toolbar$/, "");
             const customizingThis = customizeMainToolbarActive && toolset.id === DEFAULT_TOOLSET_ID;
             const paletteGroups = getToolsetPaletteGroups(toolset.id, toolsetRegistry, shellCommandsById, compoundLayoutsEnabled, compoundLayoutSettings);
             // Render from a given set of groups — the controller passes an optimistic overlay while a
@@ -26200,13 +26398,7 @@ export function MainWindow({
                 data-floating-palette="web-preview"
                 data-toolset-id={toolset.id}
                 key={toolset.id}
-                style={
-                  {
-                    "--palette-x": `${position.x}px`,
-                    "--palette-y": `${position.y}px`,
-                    "--palette-width": `${initialToolsetWindowSize(toolset, paletteGroups.map(group => group.items)).width}px`
-                  } as CSSProperties
-                }
+                style={webFloatingPaletteStyle(toolset, paletteGroups.map(group => group.items), position)}
                 onPointerDown={(event) => startWebPaletteDrag(toolset.id, event)}
                 onPointerMove={moveWebPalette}
                 onPointerUp={stopWebPaletteDrag}
@@ -26224,7 +26416,7 @@ export function MainWindow({
                   onPointerUp={stopWebPaletteDrag}
                   onPointerCancel={stopWebPaletteDrag}
                 >
-                  <span className="palette-title-label">{toolset.title.replace(/ Toolbar$/, "")}</span>
+                  <span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span>
                 </div>
                 {customizingThis ? (
                   <ToolbarCustomizeController
@@ -26408,13 +26600,9 @@ export function MainWindow({
             // Its document pointer listener has already cancelled action-focus recovery.
             if (overlay) {
               canvas.focus({ preventScroll: true });
-            } else if (primaryPress
-              && (globalThis.document.activeElement === globalThis.document.body || globalThis.document.activeElement === globalThis.document.documentElement
-                // A tab-strip button (+, a tab, a close button) is not a control being edited, however it got focus.
-                || globalThis.document.activeElement?.closest(".document-tab-strip") != null)
+            } else if (primaryPress && pageMayTakeKeyboard(globalThis.document.activeElement, canvas)
               && !canvasFocusCompositionRef.current.active && !canvasFocusCompositionRef.current.recentKey
               && !isEditableTarget(event.target) && !isBlockedByModalDialog(event.target)) {
-              // Page tools cancel default focus. Restore it only when no control owns it.
               canvas.focus({ preventScroll: true });
             }
             if (macContextPress) {
@@ -26864,6 +27052,7 @@ export function MainWindow({
                     bounds={groupSelectionBounds}
                     canProjectedPlaneTilt={groupProjectedPlaneTiltObjectIds.length > 1}
                     rotationHandlesVisible={transformRotationHandlesVisible}
+                    handlesHidden={Boolean(rotationInput || objectResizeInput)}
                     onProjectedPlaneTiltStart={handleGroupProjectedPlaneTiltPointerDown}
                     onRotateStart={handleGroupRotatePointerDown}
                     onResizeStart={handleGroupResizePointerDown}
@@ -26983,7 +27172,7 @@ export function MainWindow({
         ) : null}
         {exportDialog && !isDesktopRuntime() ? (
           <div style={exportDialogBackdropStyle}>
-            <div style={{ width: 480, maxWidth: "100%" }}>
+            <div style={{ ...exportDialogCenteredContentStyle, width: 480, maxWidth: "100%" }}>
               <ExportForm state={exportDialog} frame={browserExportSource ? exportDialogFrame(browserExportSource) : undefined} renderPreview={browserExportSource ? (options, signal) => createDialogExportPreview(browserExportSource, options, () => !signal?.aborted) : undefined} onChange={setExportDialog} error={exportError} notice={exportNotice} completed={exportCompleted}
                 title={documentTabs.find(tab => tab.id === browserExportTabRef.current)?.title}
                 onCancel={cancelExportDialog} onChooseDestination={chooseExportDestination} onSubmit={submitExportDialog} />
@@ -26999,6 +27188,7 @@ export function MainWindow({
         ) : null}
         {customPageSizeDialog && !isDesktopRuntime() ? (
           <div className="cd-page-size-web-fallback" style={exportDialogBackdropStyle}>
+          <div style={{ ...exportDialogCenteredContentStyle, width: 420, maxWidth: "100%", minWidth: 0 }}>
           <PageSizeForm
             title={documentTabs.find(tab => tab.id === activeDocumentTabId)?.title ?? "Untitled"}
             state={customPageSizeDialog}
@@ -27006,6 +27196,7 @@ export function MainWindow({
             onCancel={() => setCustomPageSizeDialog(undefined)}
             onApply={applyCustomPageSize}
           />
+          </div>
           </div>
         ) : null}
         {moleculeStyleOverridePrompt ? (

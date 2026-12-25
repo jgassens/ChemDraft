@@ -11,8 +11,12 @@ import * as pluginApi from "@chemdraft/plugin-api";
 
 import {
   buildPluginSelectionSnapshot, computeObjectFingerprint, pluginFacingStructure, PLUGIN_DATIVE_BONDS_FLATTENED_WARNING, pluginHandedDrawing, pluginSelectionObjectIds,
-  selectedMoleculeSource
+  sameChemistry, selectedMoleculeSource
 } from "./selectionSnapshot";
+import {
+  applyMoleculeDoubleBondPosition, applyNativeBondDisplayStyleTarget, flipDocumentObjectsAroundPoint, moveDocumentObjects,
+  rotateDocumentObjectsAroundPoint, type NativeBondOrderTarget
+} from "../documentWorkflow";
 
 // Minimal document shape exercised by buildPluginSelectionSnapshot (id, pages[].id, page.objects,
 // object.type/id/structureFormat/structure, selection.objectIds). Cast to the full type for focus.
@@ -881,5 +885,223 @@ describe("a double bond with one dashed line, as a plugin receives it", () => {
     expect(dashed.molecules).toHaveLength(1);
     expect(dashed.molecules.map(({ structure, structureFormat }) => ({ structure, structureFormat })))
       .toEqual(plain.molecules.map(({ structure, structureFormat }) => ({ structure, structureFormat })));
+  });
+});
+
+describe("the source fingerprint's value", () => {
+  it.each([["E/Z", "78b510631c6a5528"], ["R/S", "13cf4187ddd996a0"]] as const)("is unchanged for a %s molecule", (kind, value) => {
+    expect(computeObjectFingerprint(engineDocumentWith(stereoFixture(kind)), "m1")).toBe(value);
+  });
+});
+
+describe("sameChemistry", () => {
+  const drawn = (
+    atoms: ReadonlyArray<readonly [string, string, number, number, Partial<MoleculeAtom>?]>,
+    bonds: ReadonlyArray<readonly [string, string, string, Partial<MoleculeObject["bonds"][number]>?]>
+  ): MoleculeObject => ({
+    id: "m1", type: "molecule", structureFormat: "smiles", structure: "",
+    atoms: atoms.map(([id, element, x, y, extra]) => ({ id, element, x, y, formalCharge: 0, ...extra })),
+    bonds: bonds.map(([from, to, id, extra]) => ({ id, fromAtomId: from, toAtomId: to, order: "single", ...extra }))
+  }) as MoleculeObject;
+  const wedge = { display: { bondStyle: "wedge" as const } };
+  const hashed = { display: { bondStyle: "hashed" as const } };
+  const double = { order: "double" as const };
+
+  /** 2-Bromo-3-chlorobutane with both stereocentres drawn. */
+  const twoCentres = () => drawn(
+    [["a1", "C", 100, 100], ["a2", "C", 130, 80], ["a3", "C", 160, 100], ["a4", "C", 190, 80], ["br", "Br", 130, 45], ["cl", "Cl", 160, 135]],
+    [["a1", "a2", "b1"], ["a2", "a3", "b2"], ["a3", "a4", "b3"], ["a2", "br", "w1", wedge], ["a3", "cl", "w2", hashed]]
+  );
+  /** (E)-pent-2-ene, with the ethyl end telling the two sides apart. */
+  const alkene = () => drawn(
+    [["a1", "C", 100, 130], ["a2", "C", 130, 100], ["a3", "C", 170, 100], ["a4", "C", 200, 70], ["a5", "C", 240, 80]],
+    [["a1", "a2", "b1"], ["a2", "a3", "b2", double], ["a3", "a4", "b3"], ["a4", "a5", "b4"]]
+  );
+
+  const only = (document: ChemDraftDocument) => document.pages[0]!.objects[0] as MoleculeObject;
+  const target = (bondId: string) => ({ objectId: "m1", kind: "bond", bondId }) as NativeBondOrderTarget;
+  const centre = { x: 150, y: 100 };
+  const flipped = (molecule: MoleculeObject, axis: "horizontal" | "vertical") =>
+    only(flipDocumentObjectsAroundPoint(engineDocumentWith(molecule), ["m1"], centre, axis));
+  const swapped = (molecule: MoleculeObject, bondIds: readonly string[] = molecule.bonds.map(bond => bond.id)): MoleculeObject => ({
+    ...molecule,
+    bonds: molecule.bonds.map(bond => {
+      const style = bond.display?.bondStyle;
+      if (!bondIds.includes(bond.id) || (style !== "wedge" && style !== "hashed")) return bond;
+      return { ...bond, display: { ...bond.display, bondStyle: style === "wedge" ? "hashed" : "wedge" } };
+    })
+  });
+  const smiles = (molecule: MoleculeObject) => canonicalPluginSmiles(molecule);
+  /** Both ways round, since either object may be the one kept. */
+  const compare = (a: MoleculeObject, b: MoleculeObject) => {
+    const forward = sameChemistry(a, b);
+    expect(sameChemistry(b, a)).toBe(forward);
+    return forward;
+  };
+
+  it.each([["two stereocentres", twoCentres], ["a double bond", alkene]])("takes a molecule with %s moved or turned by the app", (_name, make) => {
+    const document = engineDocumentWith(make());
+    const before = only(document);
+    const moved = only(moveDocumentObjects(document, ["m1"], 40, 25));
+    expect(moved.atoms).not.toEqual(before.atoms);
+    expect(compare(before, moved)).toBe(true);
+    for (const degrees of [37, 90, 180]) {
+      const turned = only(rotateDocumentObjectsAroundPoint(document, ["m1"], centre, degrees));
+      expect(turned.atoms).not.toEqual(before.atoms);
+      expect(compare(before, turned)).toBe(true);
+    }
+  });
+
+  it("takes a bold bond and a double bond whose line is on the other side, which the fingerprint does not", () => {
+    const document = engineDocumentWith(alkene());
+    const bold = applyNativeBondDisplayStyleTarget(document, target("b1"), "bold");
+    expect(only(bold).bonds[0]!.display?.bondStyle).toBe("bold");
+    const left = applyMoleculeDoubleBondPosition(document, [{ objectId: "m1", bondId: "b2" }], "left");
+    const right = applyMoleculeDoubleBondPosition(left, [{ objectId: "m1", bondId: "b2" }], "right");
+    expect(only(right).bonds[1]!.display?.doubleBondSide).toBe("right");
+    for (const edited of [bold, left, right]) {
+      expect(computeObjectFingerprint(edited, "m1")).not.toBe(computeObjectFingerprint(document, "m1"));
+      expect(compare(only(document), only(edited))).toBe(true);
+    }
+    expect(compare(only(left), only(right))).toBe(true);
+  });
+
+  it("takes the other looks that change no chemistry", () => {
+    const before = alkene();
+    const looks: MoleculeObject = {
+      ...before,
+      atoms: before.atoms.map(atom => ({ ...atom, z: 3, labelOffset: { x: 1, y: 2 }, labelVisible: true, warningSuppressed: true, cdxmlSourceId: "9" })),
+      bonds: before.bonds.map((bond, i) => ({ ...bond, cdxmlSourceId: "8", display: i === 1
+        ? { bondStyle: "dashed-second-line", doubleBondSide: "left", doubleBondSideSource: "user", depthWeight: 0.5 }
+        : { bondStyle: i === 0 ? "dashed-single" : "bold", depthWeight: 1 } }))
+    };
+    expect(compare(before, looks)).toBe(true);
+  });
+
+  it.each(["horizontal", "vertical"] as const)("takes a double bond flipped %s by the app's command", axis => {
+    const before = only(engineDocumentWith(alkene()));
+    const after = flipped(alkene(), axis);
+    expect(after.atoms).not.toEqual(before.atoms);
+    expect(smiles(after)).toBe(smiles(before));
+    expect(compare(before, after)).toBe(true);
+  });
+
+  it.each(["horizontal", "vertical"] as const)("refuses stereocentres flipped %s by the app's command, which keeps the wedges", axis => {
+    const before = only(engineDocumentWith(twoCentres()));
+    const after = flipped(twoCentres(), axis);
+    expect(after.bonds.map(bond => bond.display?.bondStyle)).toEqual(before.bonds.map(bond => bond.display?.bondStyle));
+    // The command draws the mirror image: the other enantiomer.
+    expect(smiles(after)).not.toBe(smiles(before));
+    expect(compare(before, after)).toBe(false);
+  });
+
+  it("refuses one wedge turned into a hash", () => {
+    for (const bondIds of [["w1"], ["w2"], ["w1", "w2"]]) {
+      const before = twoCentres();
+      expect(smiles(swapped(before, bondIds))).not.toBe(smiles(before));
+      expect(compare(before, swapped(before, bondIds))).toBe(false);
+    }
+  });
+
+  it("refuses E turned to Z", () => {
+    const before = alkene();
+    const z = { ...before, atoms: before.atoms.map(atom => atom.id === "a1" ? { ...atom, y: 70 } : atom) };
+    expect(smiles(z)).not.toBe(smiles(before));
+    expect(compare(before, z)).toBe(false);
+  });
+
+  it.each([
+    ["a charge", { formalCharge: 1 }], ["an isotope", { isotope: 13 }], ["a stated H count", { hydrogenCount: 2 }],
+    ["a radical", { markRadicals: 1 }], ["a charge mark", { markCharge: 0 }], ["a typed label", { labelLiteral: true }],
+    ["another element", { element: "N" }]
+  ] as const)("refuses %s", (_name, change) => {
+    const before = alkene();
+    const after = { ...before, atoms: before.atoms.map(atom => atom.id === "a1" ? { ...atom, ...change } : atom) } as MoleculeObject;
+    expect(compare(before, after)).toBe(false);
+  });
+
+  it.each([
+    ["an added atom and bond", (m: MoleculeObject) => ({ ...m,
+      atoms: [...m.atoms, { id: "a9", element: "C", x: 270, y: 60, formalCharge: 0 }],
+      bonds: [...m.bonds, { id: "b9", fromAtomId: "a5", toAtomId: "a9", order: "single" }] })],
+    ["a ring closed", (m: MoleculeObject) => ({ ...m, bonds: [...m.bonds, { id: "b9", fromAtomId: "a1", toAtomId: "a5", order: "single" }] })],
+    ["another bond order", (m: MoleculeObject) => ({ ...m, bonds: m.bonds.map(b => b.id === "b4" ? { ...b, order: "double" } : b) })],
+    ["an unspecified E/Z", (m: MoleculeObject) => ({ ...m, bonds: m.bonds.map(b => b.id === "b2" ? { ...b, stereo: "either" } : b) })],
+    ["a wavy bond", (m: MoleculeObject) => ({ ...m, bonds: m.bonds.map(b => b.id === "b4" ? { ...b, display: { bondStyle: "wavy" } } : b) })],
+    ["a dative bond", (m: MoleculeObject) => ({ ...m, bonds: m.bonds.map(b => b.id === "b4" ? { ...b, display: { bondStyle: "dashed" } } : b) })],
+    ["a new wedge", (m: MoleculeObject) => ({ ...m, bonds: m.bonds.map(b => b.id === "b4" ? { ...b, ...wedge } : b) })],
+    ["a superatom", (m: MoleculeObject) => ({ ...m, superatoms: [{ label: "Et", atomIds: ["a4", "a5"], attachmentPoints: [], warnings: [] }] })],
+    ["an R-group", (m: MoleculeObject) => ({ ...m, rGroups: [{ label: "R1", querySemantics: "unknown", attachmentPoints: [], warnings: [] }] })],
+    ["no graph", (m: MoleculeObject) => ({ ...m, atoms: [], bonds: [] })]
+  ])("refuses %s", (_name, edit) => {
+    const before = { ...alkene(), superatoms: [], rGroups: [] };
+    expect(compare(before, edit(before) as MoleculeObject)).toBe(false);
+  });
+
+  it("does not compare the stored record, which describes the graph", () => {
+    const chemistry = { formula: "C5H10", atomCount: 5, bondCount: 4, totalCharge: 0, isotopeLabels: [], stereochemistry: ["a2:R"], warnings: [] };
+    const before = { ...alkene(), chemistry };
+    expect(compare(before, { ...before, chemistry: { ...chemistry, stereochemistry: [], averageMass: 70.135,
+      warnings: [{ code: "note", message: "A note." }] } })).toBe(true);
+  });
+
+  it("reads a typed label by its recorded side, and without a record by the drawn one", () => {
+    const thiocyanate = (record: boolean) => drawn(
+      [["a1", "C", 100, 100], ["a2", "SCN", 140, 100, { labelLiteral: true,
+        ...(record ? { labelBondSide: { side: "left" as const, atomId: "a1" } } : {}) }]],
+      [["a1", "a2", "b1"]]
+    );
+    expect(compare(only(engineDocumentWith(thiocyanate(true))), flipped(thiocyanate(true), "horizontal"))).toBe(true);
+    // Recording the side the drawing already shows changes nothing.
+    expect(compare(thiocyanate(false), thiocyanate(true))).toBe(true);
+    // Without a record the flipped drawing reads as the isothiocyanate.
+    expect(compare(only(engineDocumentWith(thiocyanate(false))), flipped(thiocyanate(false), "horizontal"))).toBe(false);
+  });
+
+  /** Benzene with a typed label on the right of the ring. */
+  const substituted = (label: string) => drawn(
+    [["a1", "C", 130, 100], ["a2", "C", 115, 126], ["a3", "C", 85, 126], ["a4", "C", 70, 100], ["a5", "C", 85, 74],
+      ["a6", "C", 115, 74], ["g1", label, 160, 100, { labelLiteral: true }]],
+    [["a1", "a2", "b1", double], ["a2", "a3", "b2"], ["a3", "a4", "b3", double], ["a4", "a5", "b4"],
+      ["a5", "a6", "b5", double], ["a6", "a1", "b6"], ["a1", "g1", "b7"]]
+  );
+  const xOf = (molecule: MoleculeObject, id: string) => molecule.atoms.find(atom => atom.id === id)!.x;
+
+  it.each(["OMe", "OH", "CF3", "NO2", "CO2H"])("takes a ring with a typed %s flipped or turned to the other side", label => {
+    const document = engineDocumentWith(substituted(label));
+    const before = only(document);
+    const mirrored = flipped(substituted(label), "horizontal");
+    const turned = rotateDocumentObjectsAroundPoint(document, ["m1"], centre, 180);
+    const bold = only(applyNativeBondDisplayStyleTarget(turned, target("b2"), "bold"));
+    expect(bold.bonds.find(bond => bond.id === "b2")!.display?.bondStyle).toBe("bold");
+    for (const after of [mirrored, bold]) {
+      expect(xOf(after, "g1")).toBeLessThan(xOf(after, "a1"));
+      expect(compare(before, after)).toBe(true);
+    }
+  });
+
+  it.each(["SCN", "CN"])("refuses a typed %s without a recorded side flipped or turned to the other side", label => {
+    const document = engineDocumentWith(substituted(label));
+    const before = only(document);
+    const mirrored = flipped(substituted(label), "horizontal");
+    const turned = only(rotateDocumentObjectsAroundPoint(document, ["m1"], centre, 180));
+    for (const after of [mirrored, turned]) {
+      expect(xOf(after, "g1")).toBeLessThan(xOf(after, "a1"));
+      expect(compare(before, after)).toBe(false);
+    }
+  });
+
+  it("refuses a changed molecule with a wedge that no stereo entry covers", () => {
+    // Wedges at an atom with two neighbors, and at one with five.
+    const two = drawn([["a1", "C", 100, 100], ["a2", "C", 130, 80], ["a3", "C", 160, 100]],
+      [["a1", "a2", "b1", wedge], ["a2", "a3", "b2"]]);
+    const five = drawn(
+      [["a1", "P", 100, 100], ["a2", "F", 100, 60], ["a3", "F", 140, 90], ["a4", "F", 125, 135], ["a5", "F", 75, 135], ["a6", "F", 60, 90]],
+      [["a1", "a2", "b1", wedge], ["a1", "a3", "b2"], ["a1", "a4", "b3"], ["a1", "a5", "b4"], ["a1", "a6", "b5"]]
+    );
+    for (const molecule of [two, five]) {
+      const document = engineDocumentWith(molecule);
+      expect(compare(only(document), only(rotateDocumentObjectsAroundPoint(document, ["m1"], centre, 53)))).toBe(false);
+    }
   });
 });

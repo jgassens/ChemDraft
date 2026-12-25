@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
   annotationBondLines,
+  annotationFrame,
   annotationLabelBoxesOverlap,
   estimateAnnotationTextWidth,
+  fixedTextAnnotationWidth,
   layoutAtomAnnotationLabels,
   type AnnotationAtom,
   type AnnotationLabelBox
@@ -151,5 +154,185 @@ describe("atom annotation labels", () => {
     expect(result.atoms).toHaveLength(4000);
     expect(result.labels).toHaveLength(4000);
     expect(JSON.stringify(result)).not.toMatch(/null/);
+  });
+});
+
+describe("atom annotation labels with a fixed text size", () => {
+  const ring = Array.from({ length: 6 }, (_, index) => ({
+    index, x: Math.cos(index * Math.PI / 3), y: Math.sin(index * Math.PI / 3), element: index ? "C" : "N", annotation: "127.34"
+  }));
+  const ringBonds = ring.map((atom) => ({ from: atom.index, to: (atom.index + 1) % 6 }));
+  const zigzag = (count: number, annotation = "128.00") => ({
+    atoms: Array.from({ length: count }, (_, index) => ({ index, x: index * 0.87, y: index % 2 / 2, element: "C", annotation })),
+    bonds: Array.from({ length: count - 1 }, (_, index) => ({ from: index, to: index + 1 }))
+  });
+  const bondLength = (layout: { atoms: readonly AnnotationAtom[] }): number =>
+    Math.hypot(layout.atoms[0].x - layout.atoms[1].x, layout.atoms[0].y - layout.atoms[1].y);
+  const extent = (layout: { atoms: readonly AnnotationAtom[]; labels: readonly AnnotationLabelBox[] }, width: number) =>
+    annotationFrame({ points: layout.atoms, boxes: layout.labels, width });
+
+  it("keeps the fitted layout for callers that ask for no fixed size", () => {
+    const input = { atoms: ring, bonds: ringBonds, width: 340, height: 260 };
+    const result = layoutAtomAnnotationLabels(input);
+    // Recorded before the fixed size was added.
+    const rounded = JSON.stringify(result, (_, value) => typeof value === "number" ? Math.round(value * 1e6) / 1e6 : value);
+    expect(createHash("sha256").update(rounded).digest("hex")).toBe("15f8329c43a42e0d7a84499c657189ea742c1478d3e567ef8b1b82b07f522e7f");
+    expect(layoutAtomAnnotationLabels({ ...input, fixedFontSize: undefined })).toEqual(result);
+  });
+
+  it.each([10, 12, 16])("scales the skeleton, not the text, at %s px", (fixedFontSize) => {
+    const wide = layoutAtomAnnotationLabels({ atoms: ring, bonds: ringBonds, width: 1300, fixedFontSize });
+    expect([wide.labelFontSize, wide.atomFontSize]).toEqual([fixedFontSize, fixedFontSize]);
+    expect(bondLength(wide)).toBeCloseTo(4 * fixedFontSize);
+    const long = zigzag(24);
+    const narrow = layoutAtomAnnotationLabels({ ...long, width: 300, fixedFontSize });
+    expect(narrow.labelFontSize).toBe(fixedFontSize);
+    expect(bondLength(narrow)).toBeLessThan(2 * fixedFontSize);
+    expect(extent(narrow, 300).width).toBe(300);
+    // The room missing at the sides is found above and below.
+    expect(extent(narrow, 300).height).toBeGreaterThan(
+      extent(layoutAtomAnnotationLabels({ ...long, width: 1300, fixedFontSize }), 1300).height
+    );
+  });
+
+  it.each([160, 300, 420, 700])("keeps all labels apart and within %s px", (width) => {
+    for (const { atoms, bonds } of [
+      { atoms: ring, bonds: ringBonds }, zigzag(30), zigzag(80, "7.25 / 7.28ᵢ"),
+      { atoms: Array.from({ length: 20 }, (_, index) => ({ index, x: 0, y: 0, element: "O", annotation: "45.01" })), bonds: [] },
+      { atoms: Array.from({ length: 40 }, (_, index) => ({ index, x: index % 8, y: Math.floor(index / 8), element: index % 3 ? "C" : "H", annotation: "7.30" })), bonds: [] }
+    ]) {
+      const layout = layoutAtomAnnotationLabels({ atoms, bonds, width, fixedFontSize: 12 });
+      expect(layout.labels).toHaveLength(atoms.length);
+      for (const [index, label] of layout.labels.entries()) {
+        expect(label.x).toBeGreaterThanOrEqual(8 - 1e-9);
+        expect(label.x + label.width).toBeLessThanOrEqual(width - 8 + 1e-9);
+        expect(label.height).toBe(15);
+        for (const other of layout.labels.slice(index + 1)) expect(annotationLabelBoxesOverlap(label, other)).toBe(false);
+        for (const atom of layout.atoms) {
+          const half = 13 * layout.fitScale;
+          expect(annotationLabelBoxesOverlap(label, { x: atom.x - half, y: atom.y - half, width: half * 2, height: half * 2 })).toBe(false);
+        }
+      }
+      expect(layoutAtomAnnotationLabels({ atoms, bonds, width, fixedFontSize: 12 })).toEqual(layout);
+    }
+  });
+
+  it("sets the parts of a long label in lines, and lets only a single long part widen the drawing", () => {
+    const annotationParts = ["2.61", "2.64 (increment)", "2.85", "2.91 (increment)"];
+    const atoms = [{ ...ring[0], annotation: annotationParts.join(" / "), annotationParts }, ...ring.slice(1)];
+    const layoutAt = (width: number) => layoutAtomAnnotationLabels({ atoms, bonds: ringBonds, width, fixedFontSize: 12 }).labels
+      .find((label) => label.index === 0)!;
+    expect(layoutAt(300)).toMatchObject({ partLines: [0, 0, 1, 1], height: 30 });
+    expect(layoutAt(1300)).toMatchObject({ partLines: [0, 0, 0, 0], height: 15 });
+    const word = [{ ...ring[0], annotation: "shift ".repeat(40) }];
+    const width = fixedTextAnnotationWidth({ atoms: word, bonds: [], width: 300, fixedFontSize: 12 });
+    expect(width).toBeGreaterThan(300);
+    const [label] = layoutAtomAnnotationLabels({ atoms: word, bonds: [], width, fixedFontSize: 12 }).labels;
+    expect(annotationFrame({ points: [], boxes: [label], width: 300 }).width).toBeGreaterThanOrEqual(label.width);
+  });
+
+  it("asks for a new layout only when the width matters to the molecule", () => {
+    const at = (molecule: Parameters<typeof fixedTextAnnotationWidth>[0]["atoms"], width: number, bonds = ringBonds) =>
+      fixedTextAnnotationWidth({ atoms: molecule, bonds, width, fixedFontSize: 12 });
+    expect(new Set([420, 421, 700, 1300].map((width) => at(ring, width))).size).toBe(1);
+    const long = zigzag(40);
+    const asked = Array.from({ length: 64 }, (_, step) => at(long.atoms, 400 + step, long.bonds));
+    expect(new Set(asked).size).toBe(4);
+    asked.forEach((width, step) => expect(width).toBeLessThanOrEqual(400 + step));
+  });
+
+  it("centers a drawing in its frame without scaling it", () => {
+    const frame = annotationFrame({ points: [{ x: 10, y: 20 }, { x: 110, y: 40 }], boxes: [], width: 300, minHeight: 120 });
+    expect(frame).toEqual({ x: -90, y: -30, width: 300, height: 120 });
+    expect(annotationFrame({ points: [], boxes: [], width: 300 })).toEqual({ x: 0, y: 0, width: 300, height: 0 });
+  });
+
+  it("ignores non-finite geometry", () => {
+    const clean = layoutAtomAnnotationLabels({ atoms: ring, bonds: ringBonds, width: 420, fixedFontSize: 12 });
+    expect(layoutAtomAnnotationLabels({
+      atoms: [...ring, { index: 9, x: Infinity, y: NaN, element: "N", annotation: "bad" }],
+      bonds: [...ringBonds, { from: 0, to: 9 }], width: 420, fixedFontSize: 12
+    })).toEqual(clean);
+    expect(layoutAtomAnnotationLabels({ atoms: ring, bonds: ringBonds, width: NaN, fixedFontSize: 12 }).atoms).toEqual([]);
+    expect(layoutAtomAnnotationLabels({ atoms: [], bonds: [], width: 420, fixedFontSize: 12 }).labels).toEqual([]);
+  });
+
+  describe("letters, and a tall drawing", () => {
+    const chain = (count: number, element = "O") => ({
+      atoms: Array.from({ length: count }, (_, index) => ({ index, x: index, y: 0, element, annotation: "45.01" })),
+      bonds: Array.from({ length: count - 1 }, (_, index) => ({ from: index, to: index + 1 }))
+    });
+    const lettersApart = (layout: { atoms: readonly AnnotationAtom[] }, element: string): void => {
+      const width = estimateAnnotationTextWidth(element, 12);
+      for (const [index, atom] of layout.atoms.entries()) {
+        for (const other of layout.atoms.slice(index + 1)) {
+          const apartSideways = Math.abs(atom.x - other.x) >= width;
+          const apartUpright = Math.abs(atom.y - other.y) >= 15;
+          expect(apartSideways || apartUpright, `${atom.index} and ${other.index}`).toBe(true);
+        }
+      }
+    };
+
+    it("keeps the letters of a straight chain apart in a narrow box, which then scrolls sideways", () => {
+      const { atoms, bonds } = chain(32);
+      const layout = layoutAtomAnnotationLabels({ atoms, bonds, width: 234, fixedFontSize: 12 });
+      lettersApart(layout, "O");
+      expect(layout.atoms[1].x - layout.atoms[0].x).toBeGreaterThan(estimateAnnotationTextWidth("O", 12));
+      expect(annotationFrame({ points: layout.atoms, boxes: layout.labels, width: 234 }).width).toBeGreaterThan(234);
+      // The labels keep to the range the router is given.
+      for (const label of layout.labels) {
+        expect(label.x).toBeGreaterThanOrEqual(layout.range.left - 1e-9);
+        expect(label.x + label.width).toBeLessThanOrEqual(layout.range.right + 1e-9);
+      }
+    });
+
+    it("does not widen a drawing whose letters are apart already, or one that has no letters", () => {
+      const letters = chain(6);
+      const roomy = layoutAtomAnnotationLabels({ ...letters, width: 700, fixedFontSize: 12 });
+      expect(annotationFrame({ points: roomy.atoms, boxes: roomy.labels, width: 700 }).width).toBe(700);
+      const carbon = chain(32, "C");
+      const layout = layoutAtomAnnotationLabels({ ...carbon, width: 234, fixedFontSize: 12 });
+      expect(layout.range.right).toBe(234 - 8);
+      expect(layout.atoms[1].x - layout.atoms[0].x).toBeLessThan(10);
+    });
+
+    it("spaces letters one above the other by their height, and falls back to shrinking for a huge chain", () => {
+      const upright = {
+        atoms: Array.from({ length: 12 }, (_, index) => ({ index, x: 0, y: index, element: "N", annotation: "50.20" })),
+        bonds: Array.from({ length: 11 }, (_, index) => ({ from: index, to: index + 1 }))
+      };
+      lettersApart(layoutAtomAnnotationLabels({ ...upright, width: 300, fixedFontSize: 12 }), "N");
+      const huge = chain(20000);
+      const layout = layoutAtomAnnotationLabels({ ...huge, width: 300, fixedFontSize: 12 });
+      expect(annotationFrame({ points: layout.atoms, boxes: [], width: 300 }).width).toBeLessThan(3200);
+      expect(layout.atoms[1].x - layout.atoms[0].x).toBeLessThan(estimateAnnotationTextWidth("O", 12));
+    });
+
+    it("bounds the height of a drawing, so a far atom shrinks the skeleton and cannot stall the grid", () => {
+      for (const far of [1e5, 1e12, 1e18, 1e30]) {
+        const atoms = [
+          { index: 0, x: 0, y: 0, element: "C", annotation: "10.1" },
+          { index: 1, x: 0, y: 1, element: "C", annotation: "20.2" },
+          { index: 2, x: 5, y: far, element: "C", annotation: "30.3" }
+        ];
+        const layout = layoutAtomAnnotationLabels({ atoms, bonds: [{ from: 0, to: 1 }], width: 300, fixedFontSize: 12 });
+        expect(layout.labels).toHaveLength(3);
+        const frame = annotationFrame({ points: layout.atoms, boxes: layout.labels, width: 300 });
+        expect(frame.height).toBeLessThan(13000);
+        expect(Number.isFinite(frame.height)).toBe(true);
+      }
+    });
+  });
+
+  it("places 4,000 annotations beside 8,000 bonds in a few seconds", () => {
+    const atoms = Array.from({ length: 4000 }, (_, index) => ({
+      index, x: index % 80, y: Math.floor(index / 80), element: "C", annotation: "128.00"
+    }));
+    const bonds = Array.from({ length: 8000 }, (_, index) => ({ from: index % 4000, to: (index + 1) % 4000 }));
+    const start = performance.now();
+    const result = layoutAtomAnnotationLabels({ atoms, bonds, width: 700, fixedFontSize: 12 });
+    expect(performance.now() - start).toBeLessThan(2500);
+    expect(result.labels).toHaveLength(4000);
+    expect(extent(result, 700).width).toBe(700);
   });
 });

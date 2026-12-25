@@ -298,6 +298,114 @@ describe("what turns a mark off a letter", () => {
   });
 });
 
+describe("a mark beside a typed NH gives way to the H the label writes, as beside the ring's own N", () => {
+  // The label typed with the text tool ("NH", "HN") is laid out as the element label with the same letters, so on a turn its H may stand
+  // where the mark, which turns rigidly, now is. The review of that change turned benzene with an NH typed at its bottom vertex and the
+  // charge tool's + on it (select all, Rotate Molecule 30 degrees, or a flip) and found the H across the sign.
+  type Ring = "benzene" | "cyclopentane";
+  /** A ring at the page's centre with its lowest vertex labelled as the label editor stores `typed` (literal), or keyed as an N when none is
+   * given, turned `start` degrees, with `kind` of mark put on that atom by the charge tool. */
+  function ringWithMark(ring: Ring, typed: string | undefined, kind: Kind, start = 0): ChemDraftDocument {
+    let document = workflow.normalizeCommittedDocument(workflow.insertNativeTemplateMolecule(workflow.createPhase4Document("Typed NH marks"), CENTER, ring));
+    const molecule = molecules(document)[0];
+    const lowest = molecule.atoms.reduce((low, atom) => transformPointForObject(molecule, atom).y > transformPointForObject(molecule, low).y ? atom : low);
+    const target = { objectId: molecule.id, kind: "atom" as const, atomId: lowest.id, distanceToPointer: 0 };
+    document = workflow.normalizeCommittedDocument(workflow.applyNativeAtomElementTarget(document, target, typed ?? "N", typed ? { literal: true } : {}));
+    if (start) document = workflow.normalizeCommittedDocument(workflow.rotateDocumentObjectsAroundPoint(document, [molecule.id], CENTER, start));
+    return workflow.normalizeCommittedDocument(workflow.applyChargeToolAtNativeAtom(document, kind === "charge" ? 1 : { kind }, target));
+  }
+  /** Select all, as the user does before Rotate Molecule or a flip. */
+  const everything = (document: ChemDraftDocument) => select(document, document.pages[0].objects.map(object => object.id));
+  const typedAtom = (document: ChemDraftDocument) => molecules(document)[0].atoms.find(atom => atom.labelLiteral === true || atom.element === "N")!;
+  const labelOf = (document: ChemDraftDocument) => planMoleculeAtomLabels(molecules(document)[0]).find(plan => plan.atom.id === typedAtom(document).id)!;
+  /** Rotate Molecule by `degrees` with everything selected, as the app runs it: the preview, and what its release commits. */
+  function turnedAll(start: ChemDraftDocument, degrees: number) {
+    const selected = everything(start), ids = selected.selection.objectIds;
+    const preview = resolveElectronMarksInSelectionTransform(selected, workflow.rotateDocumentObjectsAroundPoint(selected, ids, CENTER, degrees), { motion: "turn" });
+    return { selected, preview: preview.document, commit: committed(selected, preview.document, selectionTransformChemistry("rotate", preview.independentlyMovedMarkIds)) };
+  }
+  /** A flip of everything selected. */
+  function flippedAll(start: ChemDraftDocument, axis: "horizontal" | "vertical") {
+    const selected = everything(start);
+    const flipped = workflow.flipDocumentObjectsAroundPoint(selected, selected.selection.objectIds, CENTER, axis);
+    const preview = resolveElectronMarksInSelectionTransform(selected, flipped, { motion: "mirror" }).document;
+    return { selected, preview, commit: committed(selected, preview, flipChemistry("flip")) };
+  }
+
+  it.each(KINDS.flatMap(kind => ["NH", "HN"].map(typed => ({ kind, typed }))))(
+    "$kind beside a typed $typed in benzene: after every turn of every start, and every flip, it meets no letter, bond or mark where a free spot exists",
+    ({ kind, typed }) => {
+      const seen = { cases: 0, moved: 0, rigidOnLetter: 0, afterOnLetter: 0, hOnMark: 0 };
+      for (const start of STARTS) {
+        const before = ringWithMark("benzene", typed, kind, start), mark = marksOf(before)[0], was = chemistryOf(before);
+        expect(typedAtom(before).element, "the label is stored as typed").toBe(typed);
+        expect(meetsAnything(before, mark), `from ${start}: the tool's mark starts clear`).toBe(false);
+        const gestures = [...TURNS.map(degrees => ({ name: `turned ${degrees}`, ...turnedAll(before, degrees), rigid: marksOf(workflow.normalizeCommittedDocument(
+          workflow.rotateDocumentObjectsAroundPoint(before, [molecules(before)[0].id], CENTER, degrees)))[0] })),
+        ...(["horizontal", "vertical"] as const).map(axis => ({ name: `flipped ${axis}`, ...flippedAll(before, axis), rigid: marksOf(workflow.normalizeCommittedDocument(
+          workflow.flipDocumentObjectsAroundPoint(before, [molecules(before)[0].id], CENTER, axis)))[0] }))];
+        for (const { name, preview, commit, rigid } of gestures) {
+          const label = `${typed} ${kind} from ${start} ${name}`, after = marksOf(commit)[0];
+          seen.cases += 1;
+          expect(marksOf(commit).map(spot), `${label}: preview equals commit`).toEqual(marksOf(preview).map(spot));
+          expect(owner(commit, after), `${label}: owner`).toEqual(owner(before, mark));
+          expect(chemistryOf(commit), `${label}: chemistry`).toEqual(was);
+          expect(typedAtom(commit).element, `${label}: the label stays as typed`).toBe(typed);
+          const plan = labelOf(commit), moved = plan.labelAnchor?.hydrogens !== undefined;
+          const rigidOnLetter = letterGap(commit, rigid) < 0 || electronMarkMeetsLabelInk(molecules(commit)[0], rigid);
+          if (rigidOnLetter) seen.rigidOnLetter += 1;
+          if (rigidOnLetter && moved) seen.hOnMark += 1;
+          if (moved) seen.moved += 1;
+          if (!rigidOnLetter) continue;
+          if (spot(after).join() === spot(rigid).join()) {
+            expect(freeSpotExists(commit, rigid), `${label}: it stayed on a letter though a clear spot exists`).toBe(false);
+            continue;
+          }
+          if (meetsAnything(commit, after)) seen.afterOnLetter += 1;
+          expect(meetsAnything(commit, after), `${label}: clear of letters, bonds and marks`).toBe(false);
+        }
+      }
+      console.info(`${typed} ${kind} in benzene: ${seen.cases} gestures, the H moved off the centered label in ${seen.moved}; the rigid mark met a letter in ${seen.rigidOnLetter} ` +
+        `(${seen.hOnMark} with the H moved); met a letter after the step in ${seen.afterOnLetter}`);
+      // The H writes itself beside the mark at some turns (without the typed label laid out as the element's it never moves), and the mark gives way.
+      expect(seen.moved).toBeGreaterThan(0);
+      if (kind === "charge") expect(seen.hOnMark, "some turns put the H on the rigid sign").toBeGreaterThan(0);
+      expect(seen.afterOnLetter).toBe(0);
+    });
+
+  it.each([["charge", "NH2"], ["lone-pair", "NH"]] as const)("%s ends where it ends beside the ring's own N after every turn and flip, a typed %s in a five-ring against the N it is drawn as", (kind, text) => {
+    // The same drawing but for the label: the keyed N draws the letters typed here (a + on an N gives it a second H), so every mark must end alike.
+    for (const start of STARTS) {
+      const keyed = ringWithMark("cyclopentane", undefined, kind, start), typed = ringWithMark("cyclopentane", text, kind, start);
+      expect(labelOf(typed).label, `from ${start}`).toBe(labelOf(keyed).label);
+      expect(labelOf(typed).layout, `from ${start}`).toEqual(labelOf(keyed).layout);
+      expect(marksOf(typed).map(spot), `from ${start}: the tool puts the mark where it puts it on the N`).toEqual(marksOf(keyed).map(spot));
+      for (const degrees of TURNS) {
+        const [one, other] = [turnedAll(typed, degrees).commit, turnedAll(keyed, degrees).commit];
+        expect(marksOf(one).map(spot), `from ${start} turned ${degrees}`).toEqual(marksOf(other).map(spot));
+        expect([labelOf(one).label, labelOf(one).labelAnchor, labelOf(one).layout], `from ${start} turned ${degrees}: the label`)
+          .toEqual([labelOf(other).label, labelOf(other).labelAnchor, labelOf(other).layout]);
+      }
+      for (const axis of ["horizontal", "vertical"] as const) {
+        expect(marksOf(flippedAll(typed, axis).commit).map(spot), `from ${start} flipped ${axis}`).toEqual(marksOf(flippedAll(keyed, axis).commit).map(spot));
+      }
+    }
+  });
+
+  it("a full circle in one drag ends exactly where it began, however the frames before it ran, beside a typed NH too", () => {
+    for (const kind of KINDS) for (const typed of ["NH", "HN"]) {
+      const start = ringWithMark("benzene", typed, kind), mark = marksOf(start)[0];
+      // One drag is every frame computed from the document at its start (`drag.startDocument`); the last is the full circle.
+      let last = start;
+      for (const degrees of [37, 91, 150, 233, 301, 360]) last = turnedAll(start, degrees).commit;
+      const home = marksOf(last)[0];
+      expect(centerOf(home).x, `${kind} ${typed}`).toBeCloseTo(centerOf(mark).x, 9);
+      expect(centerOf(home).y, `${kind} ${typed}`).toBeCloseTo(centerOf(mark).y, 9);
+      expect(home.rotation, `${kind} ${typed}`).toBeCloseTo(mark.rotation, 9);
+    }
+  });
+});
+
 describe("what stays where it is", () => {
   it("a mark put on a letter by hand stays exactly rigid when its molecule turns", () => {
     for (const kind of KINDS) {

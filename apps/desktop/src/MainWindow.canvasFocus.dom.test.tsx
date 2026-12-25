@@ -26,7 +26,7 @@ async function pointer(target: Element, options: MouseEventInit & { pointerType?
   return event;
 }
 
-describe.each(["macos", "windows"] as const)("MainWindow unfocused canvas on %s", platform => {
+describe.each(["macos", "windows", "linux"] as const)("MainWindow unfocused canvas on %s", platform => {
   beforeEach(async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("localStorage", new MemoryStorage());
@@ -71,12 +71,22 @@ describe.each(["macos", "windows"] as const)("MainWindow unfocused canvas on %s"
     expect(focus).not.toHaveBeenCalled();
   });
 
-  it.each(["input", "button"])("keeps focus in a %s on a page press", async tag => {
-    const control = document.createElement(tag);
+  it("keeps focus in a text input on a page press", async () => {
+    const control = document.createElement("input");
     container.append(control); control.focus();
     await pointer(container.querySelector(".page")!);
     expect(document.activeElement).toBe(control);
     expect(focus).not.toHaveBeenCalled();
+  });
+
+  it.each(["button", "checkbox", "range", "select", "file"])("takes focus from a %s on a page press", async kind => {
+    const control = document.createElement(kind === "button" || kind === "select" ? kind : "input");
+    if (control instanceof HTMLInputElement) control.type = kind;
+    container.append(control); control.focus();
+    expect(document.activeElement).toBe(control);
+    await pointer(container.querySelector(".page")!);
+    expect(document.activeElement).toBe(canvas);
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
   });
 
   async function openTextEditor() {

@@ -43,6 +43,8 @@ export type AtomLabelEditState = AtomLabelDraftState & {
    * molecule turned round since the label was written.
    */
   initialLabelBondSide?: MoleculeAtom["labelBondSide"];
+  /** The label's record of its two ends before the edit, put back in the same way. */
+  initialLabelEnds?: MoleculeAtom["labelEnds"];
   /**
    * The document and history position the session began in. Its close writes the label back only
    * into that same document and history line — never into a file opened since, or the state an
@@ -119,7 +121,7 @@ export function atomLabelEditUntouched(state: AtomLabelEditState): boolean {
 
 /** The session's starting label, without its charge: see `atomLabelEditWriteStart` for the charge. */
 function atomLabelEditStart(state: AtomLabelEditState) {
-  return { element: state.initialElement, literal: state.initialLiteral, labelBondSide: state.initialLabelBondSide };
+  return { element: state.initialElement, literal: state.initialLiteral, labelBondSide: state.initialLabelBondSide, labelEnds: state.initialLabelEnds };
 }
 
 /**
