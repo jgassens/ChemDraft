@@ -1,0 +1,51 @@
+// A plugin or an assistant that writes to a tilted molecule. Moving its atoms is what a drag on the canvas is: the
+// molecule stays what was drawn before the tilt. A write that changes that drawing changes the chemistry, so it needs
+// what any chemistry edit needs.
+import { describe, expect, it } from "vitest";
+import { applyPatch, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { flatDrawingKey, isTilted, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
+import { ProposedDocumentPatchSchema, type NormalizedProposedDocumentPatch } from "@chemdraft/plugin-api";
+import { normalizeCommittedDocument } from "../documentWorkflow";
+import { drawing, moleculeOf, tiltedTo } from "../testSupport/tiltDrawings";
+import { refreshPluginPatchChemistry } from "./applyPluginDocumentPatch";
+import { verifyNormalizedWrite } from "./requestWrites/normalizedWrite";
+import { desktopWriteInspectionContext } from "./requestWrites/structureIdentity";
+
+const start = normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120));
+const { id, atoms, bonds, compatibility } = moleculeOf(start);
+const written = (changes: Partial<MoleculeObject>): ChemDraftDocument => applyPatch(start, { op: "updateObject", objectId: id, changes });
+const request = (changes: Partial<MoleculeObject>) => verifyNormalizedWrite(desktopWriteInspectionContext(), start, written(changes), new Set([id]));
+/** An ordinary command's write: undefined when nothing needed a check. */
+const command = async (changes: Partial<MoleculeObject>) => {
+  const patch = ProposedDocumentPatchSchema.parse({ reason: "Edit", patch: { op: "updateObject", objectId: id, changes } }) as NormalizedProposedDocumentPatch;
+  const draft = applyPatch(start, patch.patch);
+  return normalizeCommittedDocument(await refreshPluginPatchChemistry(start, draft, patch, [id]) ?? draft);
+};
+const flatPlaces = (molecule: MoleculeObject) => {
+  const flat = moleculeBeforeTilt(molecule).atoms;
+  return flat.map(({ x, y }) => [Number((x - flat[0]!.x).toFixed(3)), Number((y - flat[0]!.y).toFixed(3))]);
+};
+const recordWith = (change: (record: { atoms: Record<string, [number, number]>; seen: string }) => object) => ({ compatibility: { ...compatibility!,
+  unknown: { ...compatibility!.unknown, [flatDrawingKey]: change(compatibility!.unknown[flatDrawingKey] as never) } } });
+
+describe.each([["a request", request], ["a command", command]] as const)("%s", (_name, write) => {
+  it.each<[string, Partial<MoleculeObject>]>([
+    ["moves the molecule", { atoms: atoms.map((atom) => ({ ...atom, x: atom.x + 40, y: atom.y - 25 })) }],
+    ["moves one atom", { atoms: atoms.map((atom, index) => index === 3 ? { ...atom, x: atom.x - 5 } : atom) }],
+    ["colors it", { style: { ...moleculeOf(start).style, bondColor: "#123456" } }]
+  ])("%s: it stays what was drawn", async (_what, changes) => {
+    const after = moleculeOf(await write(changes));
+    expect(isTilted(after)).toBe(true);
+    expect(flatPlaces(after)).toEqual(flatPlaces(moleculeOf(start)));
+  }, 30_000);
+
+  it("cannot turn the molecule into its mirror image through the stored drawing", async () => {
+    await expect(write(recordWith((record) => ({ ...record, atoms: Object.fromEntries(Object.entries(record.atoms).map(([atom, [x, y]]) => [atom, [-x, y]])) }))))
+      .rejects.toThrow();
+  }, 30_000);
+});
+
+it("a new mark on another bond is a chemistry edit, and the molecule is what is drawn then", async () => {
+  const flat = normalizeCommittedDocument(written({ bonds: bonds.map((bond) => bond.display ? { ...bond, display: { bondStyle: "hashed" } } : bond) }));
+  expect(isTilted(moleculeOf(flat))).toBe(false);
+});

@@ -2621,12 +2621,12 @@ seconds after a launch the check may still be starting, and the status then ends
 starting; try again in a moment."; so after each launch wait about ten seconds before the first
 edit. Where a step expects an Undo step and the build refuses the edit instead, write the status
 beside the step. A refusal is a defect when it blocks a move, a turn in the page, a corner
-(uniform) resize, or a 3D tilt of a molecule with no stereo element at all (no wedge, hash or wavy
-bond and no E/Z double bond, for example methylcyclohexane): none of these changes the chemistry,
-so report it as a defect, never as the expected result of the step. A side-handle (non-uniform)
-resize, or a 3D tilt, of a molecule with an E/Z double bond may be refused by the chemistry guard
-with a "Cannot" status that names the bond; record that refusal with the status text. It is not a
-defect.
+(uniform) resize, or a 3D tilt of any molecule, with or without stereochemistry: none of these
+changes the chemistry, so report it as a defect, never as the expected result of the step. (A tilt
+of a molecule with a saved Spin 3D model runs Spin 3D's own checks, which may refuse.) A side-handle
+(non-uniform) resize of a molecule with an E/Z double bond that was never tilted may be refused by
+the chemistry guard with a "Cannot" status that names the bond; record that refusal with the status
+text. It is not a defect.
 
 - A key pressed while a mouse button is held needs real input. Agent-bridge events do not prove it.
 - Claude computer use cannot send Escape (it is its stop key; see
@@ -2836,9 +2836,8 @@ marquee and lasso, which add no document history, the next drag changes the sele
 is added). Press Escape again after the release: it does what Escape
 does with no gesture, not a second cancel. For the 3D-tilt handle, **Record** whether that next
 drag adds one Undo step or is refused, and write down the status. Use a molecule with no stereo
-element, for example methylcyclohexane: a refused tilt of it is a defect, so report it as a defect
-with the steps and the build stamp. Repeat on a molecule with an E/Z double bond: a refusal with a
-"Cannot" status naming the bond is recorded and is not a defect.
+element, for example methylcyclohexane, and repeat on one with an E/Z double bond: a refused tilt of
+either is a defect, so report it as a defect with the steps and the build stamp.
 
 Release outside the window: start each gesture, press Escape, move the pointer off the ChemDraft
 window and release over the desktop or another app. Come back without pressing: hover highlights
@@ -2982,3 +2981,14 @@ closing the window saves the session as before and the relaunch restores it.
   file warnings window opened for the first time is in front of the toolbars too. With several
   toolbars saved as open, start the app twice: they stack the same way both times, the one opened
   last in front.
+
+Tilt past the edge (macOS, Windows, Linux): draw a carbon with F, Cl and a wedged CH3, open the 3D
+rotate box (hold Shift, double-click its handle) and type Y 120. It is applied, though the picture
+now shows the other hand. Copy As SMILES before and after: the same text, and the status after says
+"Molecule 1 is tilted; written from the drawing before the tilt." Copy As MOL and Copy As CDXML say
+that other programs may read R/S or E/Z differently. Repeat with X 90 and Y 90 and with only some
+atoms selected: never a "Cannot" status. Then, each time from the tilted molecule: Undo and Redo;
+Clean Up (the hand comes back as drawn); move, turn in the page, corner resize, Duplicate, Copy and
+Paste, then Copy As SMILES (the same text); Flip Horizontal (the mirror image); save as .chemdraft,
+close and reopen, then Copy As SMILES (the same text, no open warning). Start it right after launch
+too: a tilt never waits for the chemistry check.

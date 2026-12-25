@@ -56,7 +56,7 @@ import { installMainWindowOrderDiagnostics, paletteFocusDiagnostic, paletteOrder
 import { createPaletteCommitHold, paletteTargetsExist } from "./paletteCommitHold";
 import { installMainWindowPalettePendingKeys } from "./palettePendingKeys";
 import { installNativeFlyoutKeyboard } from "./nativeFlyoutKeyboard";
-import { assertNoNewCleanupMoleculeOverlaps, cleanupSelectionAtomIds, nextObjectId, structureTemplateLayoutMessage, type PagePoint } from "@chemdraft/document-workflow-core";
+import { assertNoNewCleanupMoleculeOverlaps, cleanupSelectionAtomIds, moleculeBeforeTilt, nextObjectId, structureTemplateLayoutMessage, writtenBeforeTiltWarnings, type PagePoint } from "@chemdraft/document-workflow-core";
 import { insertStructureTemplate } from "./structureTemplateInsertion";
 import { pageOcclusionRects, readCanvasOcclusion } from "./window-manager/canvasOcclusion";
 import { commitWithPageFit, PageEnlargementConsent, planDocumentPageFit, planRequestPageFit } from "./pageEnlargement";
@@ -1031,6 +1031,7 @@ import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserR
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
 import { useFileDrops } from "./imageDrop/useFileDrops";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
+import { documentMolecules, tiltedPictureWarnings } from "./tiltedPictureReaders";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { recordHistoryEntry } from "./documentHistoryBudget";
@@ -2442,7 +2443,8 @@ export function MainWindow({
         setAnalysisSubject(subjectKey);
         setAnalysisInterpretation(interpretationOverride);
         const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels, uncountedLabels);
-        setStatus(`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`);
+        setStatus([`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`,
+          ...writtenBeforeTiltWarnings(molecule, 1).map((warning) => warning.message)].join(". "));
       } finally {
         if (!superseded) setAnalysisBusy(false);
       }
@@ -6494,7 +6496,7 @@ export function MainWindow({
                       atom.isotope !== next.isotope || atom.formalCharge !== next.formalCharge ||
                       (atom.markRadicals ?? 0) !== (next.markRadicals ?? 0);
                   })) throw new Error("Native atom identity changed.");
-                  ocl!.assertConstrainedLayoutIdentity(stereoPerceptionMolfile(before), stereoPerceptionMolfile(after));
+                  ocl!.assertConstrainedLayoutIdentity(stereoPerceptionMolfile(moleculeBeforeTilt(before)), stereoPerceptionMolfile(after));
                 } catch {
                   throw new Error(`Clean Up Selection refused: final commit normalization would change chemistry in structure ${before.id}. The drawing was kept unchanged.`);
                 }
@@ -9775,8 +9777,10 @@ export function MainWindow({
         return;
       }
       case "clipboard.copyAs.cdxml": {
-        const result = exportPhase4Cdxml(copyAsScopedDocument(current));
-        await writeText(result.contents, "CDXML text", result.warnings.map(warning => warning.message));
+        const scoped = copyAsScopedDocument(current);
+        const result = exportPhase4Cdxml(scoped);
+        const warnings = [...result.warnings, ...await tiltedPictureWarnings(documentMolecules(scoped))];
+        await writeText(result.contents, "CDXML text", warnings.map(warning => warning.message));
         return;
       }
       case "clipboard.copyAs.svg": {
@@ -9797,7 +9801,7 @@ export function MainWindow({
         const label = commandId === "clipboard.copyAs.inchi" ? "InChI" : "InChI Key";
         const warnings: string[] = [];
         try {
-          const molfile = serializeCopyAsMolfile(current, "v2000", warnings, { coordinateUnits: "raw" });
+          const molfile = serializeCopyAsMolfile(current, "v2000", warnings, { coordinateUnits: "raw", flatDrawings: true });
           if (!molfile) {
             setStatus(warnings.length ? warnings.join("; ") : `Nothing to copy as ${label}`);
             return;
@@ -14720,7 +14724,8 @@ export function MainWindow({
                 ? applyAnalysisToSelectedMolecule(present, analysis) : present, "Validate Selected Structure");
             } finally { markValidationResultBasis(); }
             const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels);
-            setStatus(placeholderNote ? `Validated with ${placeholderNote}` : formatAnalysisStatus(analysis));
+            setStatus([placeholderNote ? `Validated with ${placeholderNote}` : formatAnalysisStatus(analysis),
+              ...writtenBeforeTiltWarnings(molecule, 1).map((warning) => warning.message)].join(". "));
             return;
           }
 

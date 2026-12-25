@@ -18,6 +18,8 @@ import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence }
 import { nativeMoleculeExportWarnings, type ExportProblemEvidence } from "./exportWarnings";
 import { nativeMoleculeUnspellableLabels, nativeSingleBondGraphSmiles, nativeSmilesBondOrderResolution } from "./smiles";
 import { smilesStereoElementCounts } from "./atomMaps";
+import { moleculeSmilesStereo } from "./drawnStereo";
+import { moleculeBeforeTilt, writtenBeforeTiltWarnings } from "./flatDrawing";
 import { storedSourceDescribesDrawing } from "./storedSourceMatch";
 
 export type ComputeStructureIdentifiers = typeof import("@chemdraft/rdkit-adapter/identifiers").computeStructureIdentifiers;
@@ -90,6 +92,37 @@ export function nativeSmilesRadicalWarnings(drawn: MoleculeObject, evidence?: Ex
   });
 }
 
+/**
+ * The molfile RDKit reads a molecule's SMILES from: its labels written out as atoms, in document units. A tilted picture is
+ * compared with its flat drawing through the same text (`tiltedPictureMarks`), so the two cannot disagree.
+ */
+export function smilesMolfile(
+  expanded: ReturnType<typeof expandNativeMoleculeLabelGroups>,
+  options: { warnings?: string[]; coordinateScale?: number } = {}
+): string {
+  const { atoms, bonds } = expanded.molecule;
+  const placeholderAtoms = new Map(expanded.placeholderAtoms);
+  for (const atom of atoms) {
+    const spelled = nativeSingleHeavyElementLabelValence(atom.element);
+    if ((atom.markRadicals ?? 0) > 0 && spelled && spelled.element !== atom.element) {
+      placeholderAtoms.set(atom.id, "it carries radical electrons, so its stated hydrogen count cannot be preserved");
+    }
+  }
+  return moleculeToMolfileV2000(expanded.molecule, {
+    ...options,
+    unknownBondOrders: "refuse",
+    fromDocFrame: true,
+    messageFormat: "SMILES",
+    spellLabel: nativeSingleHeavyElementLabelValence,
+    kekuleBondOrders: nativeBondOrderResolution(atoms, bonds).kekuleOrders,
+    placeholderAtoms
+  }).contents;
+}
+
+/**
+ * SMILES of one molecule. A tilted one is written from its flat drawing, with a line that says so. `molfile` holds the
+ * picture, so it is read only for a molecule that is not tilted.
+ */
 export async function moleculeSmiles(
   drawn: MoleculeObject,
   index: number,
@@ -98,6 +131,11 @@ export async function moleculeSmiles(
   molfile?: string,
   options: { requireEngineAtomStates?: boolean; document?: ChemDraftDocument } = {}
 ): Promise<string> {
+  const flat = moleculeBeforeTilt(drawn);
+  if (flat !== drawn) {
+    warnings.push(...writtenBeforeTiltWarnings(drawn, index + 1));
+    return moleculeSmiles(flat, index, warnings, computeStructureIdentifiers, undefined, options);
+  }
   // A hydrogen bond is no chemical bond: SMILES, its warnings and the stored-string check read the molecule without them.
   // A stored string beside one is trusted only when it describes the drawing: an earlier release wrote the bond as a real one.
   const chemical = chemicalMolecule(drawn);
@@ -183,23 +221,9 @@ async function writeMoleculeSmiles(
   if (computeStructureIdentifiers && !needsNativeRadicals) {
     try {
       const writerWarnings: string[] = [];
-      const placeholderAtoms = new Map(expanded.placeholderAtoms);
-      for (const atom of expanded.molecule.atoms) {
-        const spelled = nativeSingleHeavyElementLabelValence(atom.element);
-        if ((atom.markRadicals ?? 0) > 0 && spelled && spelled.element !== atom.element) {
-          placeholderAtoms.set(atom.id, "it carries radical electrons, so its stated hydrogen count cannot be preserved");
-        }
-      }
       const identifiers = await computeStructureIdentifiers(
-        (molecule.bonds.some((bond) => bond.display?.bondStyle === "wavy") ? undefined : molfile) ?? moleculeToMolfileV2000(expanded.molecule, {
-          unknownBondOrders: "refuse",
-          fromDocFrame: true,
-          warnings: writerWarnings,
-          messageFormat: "SMILES",
-          spellLabel: nativeSingleHeavyElementLabelValence,
-          kekuleBondOrders: nativeBondOrderResolution(expanded.molecule.atoms, expanded.molecule.bonds).kekuleOrders,
-          placeholderAtoms
-        }).contents,
+        (molecule.bonds.some((bond) => bond.display?.bondStyle === "wavy") ? undefined : molfile) ??
+          smilesMolfile(expanded, { warnings: writerWarnings }),
         { includeAtomStates: true }
       );
       if (identifiers?.smiles) {
@@ -415,23 +439,4 @@ export function engineSmilesAtomWarnings(
     }];
   }
   return losses;
-}
-
-/** The stereo a drawing states, which the native graph writer has no notation for: marked centers and double bonds. */
-export function moleculeSmilesStereo(molecule: MoleculeObject): { tetrahedral: number; doubleBonds: number } {
-  const heavyAtomIds = new Set(molecule.atoms
-    .filter((atom) => !["H", "D", "T"].includes(atom.element))
-    .map((atom) => atom.id));
-  const hasOtherHeavyNeighbor = (atomId: string, otherEndId: string): boolean =>
-    molecule.bonds.some((bond) => !isDativeBond(bond) && (
-      (bond.fromAtomId === atomId && bond.toAtomId !== otherEndId && heavyAtomIds.has(bond.toAtomId)) ||
-      (bond.toAtomId === atomId && bond.fromAtomId !== otherEndId && heavyAtomIds.has(bond.fromAtomId))
-    ));
-  const marked = molecule.bonds.filter((bond) => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed");
-  return {
-    tetrahedral: new Set(marked.map((bond) => bond.fromAtomId)).size,
-    doubleBonds: molecule.bonds.filter((bond) => bond.order === "double" &&
-      hasOtherHeavyNeighbor(bond.fromAtomId, bond.toAtomId) &&
-      hasOtherHeavyNeighbor(bond.toAtomId, bond.fromAtomId)).length
-  };
 }

@@ -1,6 +1,7 @@
 import { DocumentMoleculeSizeStyle, DocumentStylePreset, DocumentTextStyle, applyPatches,
-  type ChemDraftDocument, type CompatibilityWarning, type NativeDrawingStyle } from "@chemdraft/chem-core";
+  type ChemDraftDocument, type CompatibilityWarning, type MoleculeObject, type NativeDrawingStyle } from "@chemdraft/chem-core";
 import { medianLength, representativeMoleculeBondLength, scalePageGeometry } from "@chemdraft/layout-engine";
+import { withFlatDrawingMoved } from "./flatDrawing";
 import { applyMoleculeTargetBondLength } from "./molecule";
 import { phase4Timestamp } from "./shared";
 
@@ -28,7 +29,8 @@ export function applyDocumentStyle(document: ChemDraftDocument, warnings: Compat
       return { ...source, x: (source.x + source.width / 2) * scale - source.width / 2,
         y: (source.y + source.height / 2) * scale - source.height / 2 };
     }
-    if (object.type === "molecule") return { ...object, style: { ...object.style, ...DocumentMoleculeSizeStyle } };
+    if (object.type === "molecule") return withFlatDrawingMoved(page.objects[index] as MoleculeObject,
+      { ...object, style: { ...object.style, ...DocumentMoleculeSizeStyle } }, { scaleX: scale, scaleY: scale });
     if (object.type === "text") return { ...object,
       style: { ...object.style, fontFamily: DocumentTextStyle.fontFamily,
         fontSizePx: object.style.fontSizePx ?? DocumentTextStyle.fontSizePx },

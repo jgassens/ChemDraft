@@ -112,8 +112,8 @@ export function refreshPluginPatchChemistry(before: ChemDraftDocument, draft: Ch
         // The graph and its chemistry are unchanged, but a retained CTAB still holds the old atom
         // coordinates. Keep them beside it, as a request write does, so a later edit can map its stereo.
         if (object !== previous && atomUpdates.has(object.id)) {
-          const compatibility = retainedCtabCompatibility(previous, object);
-          if (compatibility !== previous.compatibility) {
+          const compatibility = retainedCtabCompatibility({ ...previous, compatibility: object.compatibility }, object);
+          if (compatibility !== object.compatibility) {
             if (objects === page.objects) objects = [...objects];
             objects[index] = { ...object, compatibility };
             retained = true;
@@ -173,9 +173,9 @@ export function refreshPluginPatchChemistry(before: ChemDraftDocument, draft: Ch
 
 /** Everything a molecule stores for save and export beside its graph, without geometry. */
 function storedRecord(molecule: MoleculeObject): string {
-  const { superatoms, rGroups } = withoutGeometry(molecule);
+  const { compatibility, superatoms, rGroups } = withoutGeometry(molecule);
   return stableRecord([molecule.structure, molecule.structureFormat, withoutBracketContext(molecule).chemistry,
-    molecule.compatibility, superatoms, rGroups]);
+    compatibility, superatoms, rGroups]);
 }
 
 function graphSignature(molecule: MoleculeObject): string {

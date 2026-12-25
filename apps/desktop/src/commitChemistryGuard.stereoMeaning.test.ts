@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { Molecule } from "openchemlib";
 import { applyPatch, applyPatches, createEmptyDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond,
   type MoleculeObject } from "@chemdraft/chem-core";
-import { phase4Timestamp, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { phase4Timestamp, stereoPerceptionMolfile, withoutFlatDrawing } from "@chemdraft/document-workflow-core";
 import { depictSmiles2D, ensureOclResources, oclConformerGenerator, perceiveDoubleBondStereoFromMolfile,
   perceiveStereoCentersFromMolfile, type Depiction2D } from "@chemdraft/ocl-adapter";
 import {
@@ -191,27 +191,31 @@ describe("a squash or a shear is read back, not assumed safe", () => {
   });
 });
 
-describe("a plane tilt is always read back", () => {
+describe("a plane tilt keeps what was drawn before it", () => {
   const tilt = (document: ChemDraftDocument, degrees: number) =>
     workflow.tiltNativeMoleculeProjectedPlane(document, M, { x: 330, y: 300 }, 0, degrees * Math.PI / 180).document;
+  const withoutRecord = (document: ChemDraftDocument) => applyPatch(document, { op: "updateObject", objectId: M,
+    changes: withoutFlatDrawing(moleculeById(document, M)) }, { now: phase4Timestamp });
 
-  it("refuses a tilt exactly when the canonical SMILES differ, naming c1; without the engine it waits", () => {
+  it("commits at every angle, also where the picture reads as the mirror image, and asks no engine", () => {
     const before = fixture();
-    // Measured: 60 degrees keeps C/C=C/N[C@H](F)Cl; 120 degrees (past edge-on) draws the mirror
-    // image of c1, C/C=C/N[C@@H](F)Cl, and is refused.
+    // Measured: the picture keeps C/C=C/N[C@H](F)Cl at 60 degrees and reads C/C=C/N[C@@H](F)Cl at 120 (past edge-on).
     const measured: [number, string][] = [[60, "C/C=C/N[C@H](F)Cl"], [120, "C/C=C/N[C@@H](F)Cl"]];
     for (const [degrees, reading] of measured) {
       const tilted = tilt(before, degrees);
       expect(moleculeById(tilted, M).atoms.some((atom) => (atom.z ?? 0) !== 0), `${degrees}`).toBe(true);
       expect(canonical(tilted), `${degrees}`).toBe(reading);
-      const refusals = exact(before, tilted);
-      if (canonical(tilted) === canonical(before)) {
-        expect(refusals, `${degrees}`).toEqual([]);
-      } else {
-        expect(refusals, `${degrees}`).toEqual([`${prefix}its atom "c1" would read as stereocentre S instead of stereocentre R.`]);
-      }
-      expect(exact(before, tilted, STEREO_ENGINE_LOADING), `${degrees}`).toEqual([STARTING]);
+      expect(exact(before, tilted), `${degrees}`).toEqual([]);
+      expect(exact(before, tilted, STEREO_ENGINE_LOADING), `${degrees}`).toEqual([]);
     }
+  });
+
+  it("refuses a preserving commit that loses the flat drawing, where the picture means something else", () => {
+    const [same, mirrored] = [60, 120].map((degrees) => tilt(fixture(), degrees));
+    expect(exact(same!, withoutRecord(same!))).toEqual([]);
+    expect(exact(mirrored!, withoutRecord(mirrored!)))
+      .toEqual([`${prefix}its atom "c1" would read as stereocentre S instead of stereocentre R.`]);
+    expect(exact(mirrored!, withoutRecord(mirrored!), STEREO_ENGINE_LOADING)).toEqual([STARTING]);
   });
 
   it("documents the limit of the 2D oracle: depth alone, with no wedge, writes the same perception molfile", () => {

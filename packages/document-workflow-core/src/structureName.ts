@@ -1,6 +1,7 @@
 import { dashedSecondLineWriterWarning, dashedSingleWriterWarning, type MoleculeObject } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 
+import { WRITTEN_BEFORE_TILT_CODE } from "./flatDrawing";
 import { moleculeSmiles, type ComputeStructureIdentifiers } from "./moleculeSmiles";
 
 export type StructureNameKind = "preferredIupacName" | "systematicName";
@@ -65,9 +66,10 @@ export type StructureNameOutcome =
 //   H-count loss), omitted literal valences (unknown order or sum >14), and dummy/R-group
 //   substitutions (including unspellable condensed labels) can change chemistry: decline.
 // - moleculeSmiles' dative_bond, bond_order, atom_label and stereo_dropped warnings also decline.
+// - A tilted molecule is written from its flat drawing, which is what it means: exact.
 // V2000 warnings share one code and are untyped text, so allow only these complete, reviewed
 // display messages. Every other message/code, including future warnings, fails closed.
-const exactExportWarningCodes = new Set(["export.smiles_abbreviation_expanded", "export.smiles_charge_separated"]);
+const exactExportWarningCodes = new Set(["export.smiles_abbreviation_expanded", "export.smiles_charge_separated", WRITTEN_BEFORE_TILT_CODE]);
 const displayOnlyV2000Warnings = new Set([
   "Dashed display on a double bond is not a coordination bond; written to SMILES as double, dashed style not preserved.",
   "Dashed display on a triple bond is not a coordination bond; written to SMILES as triple, dashed style not preserved.",
@@ -224,9 +226,11 @@ export async function nameStructure(deps: StructureNameDeps, molecule: MoleculeO
   }
   // Canonical isomeric SMILES spells tetrahedral and double-bond stereo with @, /, or \\.
   if (/[@/\\]/.test(drawnCanonicalSmiles)) {
+    // Plugins read a closed list of codes, so the line about a tilt goes with the one about stereochemistry.
+    const tilted = exportWarnings.find((warning) => warning.code === WRITTEN_BEFORE_TILT_CODE);
     warnings.push({
       code: "stereoLimitedEvidence",
-      message: "Stereochemical naming has limited validation evidence."
+      message: ["Stereochemical naming has limited validation evidence.", ...(tilted ? [tilted.message] : [])].join(" ")
     });
   }
   return { status: "named", name: raw.name!, kind: accepted.kind, warnings };

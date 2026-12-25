@@ -6,6 +6,7 @@ import { copyAsScopedDocument, exportPhase4Cdxml, exportPhase4Pdf, exportPhase4S
 import { exportStructureListSdf, exportStructureListSmi } from "../../structureListExport";
 import { isDesktopRuntime } from "../../window-manager";
 import { exportDocumentCdx } from "../../documentFileFormats";
+import { documentMolecules, tiltedPictureWarnings } from "../../tiltedPictureReaders";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "../../desktopExportFormats";
 import { stripExportFileExtension } from "../../exportFilename";
 import { rasterExportFormatForDialogFormat } from "../../dialogs/ExportForm";
@@ -200,12 +201,12 @@ export async function createDialogExportResult(
     });
   }
 
-  if (state.format === "cdx") return exportDocumentCdx(document, false);
-
-  if (state.format === "cdxml") {
-    return exportPhase4Cdxml(document, {
+  if (state.format === "cdx" || state.format === "cdxml") {
+    const result = state.format === "cdx" ? exportDocumentCdx(document, false) : exportPhase4Cdxml(document, {
       creationProgram: state.cdxml.creationProgram.trim() || "ChemDraft"
     });
+    const tilted = await tiltedPictureWarnings(documentMolecules(document));
+    return tilted.length ? { ...result, warnings: [...result.warnings, ...tilted] } : result;
   }
 
   if (state.format === "sdf") {

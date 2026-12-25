@@ -152,9 +152,9 @@ export async function verifyNormalizedWrite(context: StructureInspectionContext,
         }
         await verifyStoredSources(context, original, { replacementIdentity: expected === undefined ? undefined : graph.identitySmiles });
         // The patch already updated the native coordinates. Keep the complete stored source.
-        const compatibility = retainedCtabCompatibility(original, molecule);
+        const compatibility = retainedCtabCompatibility({ ...original, compatibility: molecule.compatibility }, molecule);
         if (stableRecord(original.chemistry) === stableRecord(authored.chemistry)) {
-          if (compatibility !== original.compatibility) stored.set(id, { ...molecule, compatibility });
+          if (compatibility !== molecule.compatibility) stored.set(id, { ...molecule, compatibility });
           continue;
         }
         // Some style patches also submit a formula cache. Retain the original cache only if

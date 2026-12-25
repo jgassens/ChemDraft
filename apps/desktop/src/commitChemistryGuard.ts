@@ -1,6 +1,6 @@
 import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { chemicalMolecule, isDativeBond } from "@chemdraft/chem-core";
-import { committedElectronMarkAssignments, electronMarkAtomContribution, liveStereoPerceptionMolfile, nativeElementFromAtomLabel,
+import { committedElectronMarkAssignments, electronMarkAtomContribution, isTilted, liveStereoPerceptionMolfile, moleculeBeforeTilt, nativeElementFromAtomLabel,
   nativeLabelBondSide, nativeLabelReadingDependsOnBondSide, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { moleculeGroupChanges } from "./commitChemistryGroups";
 import { loadStereoEngine, type StereoEngine } from "./stereoReadout";
@@ -972,6 +972,9 @@ function stereoMarksChanged(before: MoleculeObject, after: MoleculeObject): bool
   });
 }
 
+const withoutDepth = (molecule: MoleculeObject): MoleculeObject => molecule.atoms.every((atom) => atom.z === undefined) ? molecule
+  : { ...molecule, atoms: molecule.atoms.map(({ z: _z, ...atom }) => atom) };
+
 /**
  * Every AGENTS.md section 7 invariant of `before` that `after` (the same molecule after the
  * operation) does not keep, other than charge and radical marks (`moleculeAtomChemistryChanges`)
@@ -980,7 +983,8 @@ function stereoMarksChanged(before: MoleculeObject, after: MoleculeObject): bool
  * a dative bond's direction (donor and acceptor), E/Z "either", the superatom and R-group records
  * (`moleculeGroupChanges`: expansion, atoms, attachment points and query meaning, never positions or
  * warnings), and the stereochemistry the result reads back as (`stereoReadBackChanges`): what the
- * wedges mean, not which bonds carry them. Atoms and bonds are paired by id. Empty when nothing changed.
+ * wedges mean, not which bonds carry them. A tilted molecule's stereochemistry is read from its flat drawing. Atoms and
+ * bonds are paired by id. Empty when nothing changed.
  * `mirrorIsTheOperation`: see `CommitChemistryCheck.mirrorIsTheOperation`.
  */
 export function moleculeInvariantChanges(
@@ -989,10 +993,12 @@ export function moleculeInvariantChanges(
   stereoEngine?: CommitStereoEngineOption,
   mirrorIsTheOperation = false
 ): MoleculeInvariantChange[] {
-  if (before === after || (before.atoms === after.atoms && before.bonds === after.bonds &&
+  // What a tilted molecule means is its flat drawing (`flatDrawing.ts`), so losing that drawing can change it too.
+  const tilted = isTilted(before) || isTilted(after);
+  if (before === after || (!tilted && before.atoms === after.atoms && before.bonds === after.bonds &&
     before.superatoms === after.superatoms && before.rGroups === after.rGroups)) return [];
   const changes: MoleculeInvariantChange[] = [];
-  const beforeAtoms = new Map(before.atoms.map((atom) => [atom.id, atom]));
+  let beforeAtoms = new Map(before.atoms.map((atom) => [atom.id, atom]));
   const afterAtoms = new Map(after.atoms.map((atom) => [atom.id, atom]));
   let sameAtoms = before.atoms.length === after.atoms.length;
   if (before.atoms !== after.atoms) {
@@ -1032,6 +1038,12 @@ export function moleculeInvariantChanges(
   // read-back of a different graph would only repeat it less precisely.
   if (changes.length > 0 || !sameAtoms) return changes;
   const marksChanged = stereoMarksChanged(before, after);
+  if (tilted) {
+    // The flat drawings are compared. Every tilt leaves them as they were, so it is never refused and needs no engine,
+    // whatever the picture shows. Depth belongs to the picture.
+    [before, after] = [before, after].map((molecule) => withoutDepth(moleculeBeforeTilt(molecule))) as [MoleculeObject, MoleculeObject];
+    beforeAtoms = new Map(before.atoms.map((atom) => [atom.id, atom]));
+  }
   if (!marksChanged && before.atoms === after.atoms) return changes;
   // One scan per molecule for this check: its neighbour map, ring answers and work limit are shared
   // by every engine-free question asked of that molecule below.

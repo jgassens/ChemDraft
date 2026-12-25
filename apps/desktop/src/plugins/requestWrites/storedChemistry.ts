@@ -1,7 +1,7 @@
 import { clearStoredCtabReference, storedCtabReference } from "@chemdraft/plugin-host";
 import { chemicalBonds, molfileWithoutHydrogenBonds, type Anchor, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, moleculeSmiles, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata
+  ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, flatDrawingKey, moleculeSmiles, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata
 } from "@chemdraft/document-workflow-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { nativeElementFromAtomLabel, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
@@ -16,9 +16,16 @@ export const stableRecord = (record: unknown) =>
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 const attachmentIdentity = <T extends { attachmentPoints: Anchor[] }>({ attachmentPoints, ...group }: T) =>
   ({ ...group, attachmentPoints: attachmentPoints.map(({ point, ...anchor }) => anchor) });
+/** Each commit notes the picture a flat drawing was last seen with. The flat drawing itself says what the molecule is. */
+const withoutSeenPicture = (compatibility: MoleculeObject["compatibility"]): MoleculeObject["compatibility"] => {
+  const record = compatibility?.unknown[flatDrawingKey];
+  if (!compatibility || typeof record !== "object" || record === null) return compatibility;
+  const { seen: _seen, ...flatDrawing } = record as Record<string, unknown>;
+  return { ...compatibility, unknown: { ...compatibility.unknown, [flatDrawingKey]: flatDrawing } };
+};
 export const withoutGeometry = ({ x, y, width, height, style, rotation, transform, atoms, bonds, superatoms, rGroups,
-  ...record }: MoleculeObject) => ({
-  ...record, atoms: atoms.map(({ x, y, labelOffset, labelEnds, labelVisible, warningSuppressed, ...atom }) => atom),
+  compatibility, ...record }: MoleculeObject) => ({
+  ...record, compatibility: withoutSeenPicture(compatibility), atoms: atoms.map(({ x, y, labelOffset, labelEnds, labelVisible, warningSuppressed, ...atom }) => atom),
   // Bold, one dashed line of a double bond and a dashed single bond are line styles without chemical
   // meaning, and a hydrogen bond is no chemical bond.
   bonds: chemicalBonds(bonds).map(({ display, ...bond }) => ({ ...bond, bondStyle: display?.bondStyle === "bold" ||
@@ -34,9 +41,10 @@ const abbreviationRecords = (molecule: MoleculeObject) => {
       ({ id, element, labelLiteral, labelAsGroup, schemeAbbreviation, labelBondSide })) });
 };
 const retainedCompatibility = (molecule: MoleculeObject) => {
-  if (!molecule.compatibility) return undefined;
-  const { smiles, ...unknown } = molecule.compatibility.unknown;
-  return stableRecord({ ...molecule.compatibility, unknown });
+  const compatibility = withoutSeenPicture(molecule.compatibility);
+  if (!compatibility) return undefined;
+  const { smiles, ...unknown } = compatibility.unknown;
+  return stableRecord({ ...compatibility, unknown });
 };
 
 function hasExtraCtabFields(structure: string, format: "molfile-v2000" | "molfile-v3000") {

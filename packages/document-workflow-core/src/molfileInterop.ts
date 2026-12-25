@@ -4,6 +4,7 @@ import {
 } from "@chemdraft/chem-core";
 import { molfileCoordinateScale, nativeBondOrderResolution, nativeSingleHeavyElementLabelValence } from "@chemdraft/layout-engine";
 import { expandNativeMoleculeLabelGroups } from "./atoms";
+import { moleculeBeforeTilt } from "./flatDrawing";
 
 /**
  * A drawing as Copy As MOL hands it to the writer: each valid group label written out as its atoms
@@ -43,11 +44,11 @@ export function moleculeToInteropMolfile(
  * A drawn graph as the analysis engines are sent it: a V3000 molfile with each valid group label written out as its atoms
  * (appended after the drawn atoms, so every drawn atom keeps its index) and each label it cannot read as an R-group
  * placeholder. The one writing step: `analysisFacingStructure` sends `contents`, and the atoms that came out as a
- * placeholder (`placeholders`) are what `nativeUncountedGroupLabels` decides from. Throws what the writer throws for an
- * unknown-order bond.
+ * placeholder (`placeholders`) are what `nativeUncountedGroupLabels` decides from. A tilted molecule is written as it was
+ * drawn before the tilt. Throws what the writer throws for an unknown-order bond.
  */
 export function nativeAnalysisMolfile(molecule: MoleculeObject): MolfileWriteResult & { expanded: MoleculeObject } {
-  const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
   return {
     ...moleculeToMolfileV3000(expanded, {
       unknownBondOrders: "refuse",

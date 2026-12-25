@@ -3,8 +3,8 @@ import {
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  expandNativeMoleculeLabelGroups, nativeLabelBondSide, nativeSingleHeavyElementLabelValence, storedSourceDescribesDrawing,
-  tryNativeSingleBondGraphSmiles
+  expandNativeMoleculeLabelGroups, moleculeBeforeTilt, nativeLabelBondSide, nativeSingleHeavyElementLabelValence, storedSourceDescribesDrawing,
+  tryNativeSingleBondGraphSmiles, writtenBeforeTiltWarnings
 } from "@chemdraft/document-workflow-core";
 import {
   nativeBondOrderResolution, nativeBondOrderValue, nativeLabelReadingDependsOnBondSide
@@ -113,7 +113,8 @@ function pluginReadWarnings(written: readonly string[], dativeBonds: number, han
  * So whenever a live graph exists we serialize it to a lossless V2000 molfile — a plain connection
  * table (no OCL, no aromaticity/ring perception on our side; the plugin's OCL does that) — and let the
  * plugin parse it. When there is no graph or it cannot be represented in V2000, fall back to the
- * object's existing structure string without assigning molfile indices.
+ * object's existing structure string without assigning molfile indices. A tilted molecule is handed
+ * over as it was drawn before the tilt, which is what it means.
  */
 export function pluginFacingStructure(
   molecule: MoleculeObject,
@@ -127,7 +128,7 @@ export function pluginFacingStructure(
     try {
       // A valid group label ("OMe", "Ph") is handed over as the atoms it stands for, appended after
       // the drawn atoms, so the plugin predicts for the molecule the drawing means.
-      const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+      const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
       dativeBondsHanded = molfileWritableBonds(expanded).filter(isDativeBond).length;
       const contents = moleculeToMolfileV2000(expanded, {
         fromDocFrame: true,
@@ -173,14 +174,14 @@ export function pluginFacingStructure(
 /**
  * The drawing `molecule` was handed to a plugin as, when `structure` is the molfile
  * {@link pluginFacingStructure} writes for it now: the expanded atoms in handed order with their
- * page positions (y down) and the written bonds with their dative flags. Undefined when it is not
+ * page positions (y down; a tilted molecule's before the tilt) and the written bonds with their dative flags. Undefined when it is not
  * (the molecule changed, or the plugin got a stored structure string instead). Run only when a
  * plugin's report needs the drawing back (reportStructureGeometry.ts), never per selection change.
  */
 export function pluginHandedDrawing(molecule: MoleculeObject, structure: string): HandedDrawing | undefined {
   const facing = pluginFacingStructure(molecule, []);
   if (facing.structureFormat !== "molfile-v2000" || facing.structure !== structure) return undefined;
-  const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
+  const { molecule: expanded } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
   const index = new Map(expanded.atoms.map((atom, position) => [atom.id, position]));
   return handedDrawingFromMolfile(
     structure,
@@ -205,8 +206,10 @@ function orientation(a: MoleculeAtom, b: MoleculeAtom, c: MoleculeAtom): number 
  * Conservative local stereo geometry, not CIP assignments. Orientation signs retain the geometry
  * that a plugin's molfile reader uses without retaining positions, angles or bond lengths. This
  * avoids loading a chemistry engine during render. Work runs only on cache misses for owned graphs.
+ * A tilt keeps the flat drawing the molfile is written from, so it keeps this geometry.
  */
-function moleculeStereoGeometry(molecule: MoleculeObject): Array<[string, number[]]> {
+function moleculeStereoGeometry(drawn: MoleculeObject): Array<[string, number[]]> {
+  const molecule = moleculeBeforeTilt(drawn);
   const stereoBonds = molecule.bonds.filter(bond =>
     (bond.order === "double" && bond.stereo !== "either") ||
     bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed"
@@ -422,6 +425,7 @@ export function buildPluginSelectionSnapshot(
       continue;
     }
     const facing = pluginFacingStructure(hit.molecule, warnings);
+    warnings.push(...writtenBeforeTiltWarnings(hit.molecule, molecules.length + 1).map((warning) => warning.message));
     const molecule = {
       objectId,
       documentId: document.id,

@@ -5,7 +5,7 @@ import {
   type MolfileWriteOptions
 } from "@chemdraft/chem-core";
 import {
-  assertMolfileExportIdentity, documentDrawingDefaults, moleculeToInteropMolfile, expandNativeMoleculeLabelGroups,
+  assertMolfileExportIdentity, assertSameMolfileGraph, documentDrawingDefaults, isTilted, moleculeBeforeTilt, moleculeToInteropMolfile, expandNativeMoleculeLabelGroups,
   nativeSingleHeavyElementLabelValence, pushAtomMapsDroppedWarning
 } from "@chemdraft/document-workflow-core";
 import { getExportFormatDescriptor, repeatUnitExportWarnings, repeatUnitMolfileGroups, type ExportWarning, type TextExportResult } from "@chemdraft/export-engine";
@@ -13,6 +13,7 @@ import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { copyAsScopeMolecules } from "./documentWorkflow";
 import { identifiersWithMolfileStereo, sourceCoordinateWarnings } from "./documentWorkflow.molfileStereo";
 import { loadStructureIdentifiers, moleculeSmiles } from "./moleculeSmiles";
+import { tiltedPictureWarnings } from "./tiltedPictureReaders";
 
 export { copyAsMolfileForExport } from "./documentWorkflow";
 
@@ -103,19 +104,27 @@ export async function exportStructureListSdf(
       spellLabel: nativeSingleHeavyElementLabelValence,
       placeholderAtoms: radicalPlaceholders
     };
-    const scaled = moleculeToInteropMolfile(expanded, "v2000",
-      typeof molecule.style.bondLengthPx === "number" ? molecule.style.bondLengthPx : documentDrawingDefaults(document).bondLengthPx,
-      writerOptions).contents;
+    const nominalBondLength = typeof molecule.style.bondLengthPx === "number" ? molecule.style.bondLengthPx
+      : documentDrawingDefaults(document).bondLengthPx;
+    const scaled = moleculeToInteropMolfile(expanded, "v2000", nominalBondLength, writerOptions).contents;
     const title = name ?? `ChemDraft molecule ${index + 1}`;
     const withTitle = (ctab: string) => `${title}${ctab.slice(ctab.indexOf("\n"))}`;
     let ctab = scaled;
-    const source = moleculeToMolfileV2000(expanded, { ...writerOptions, warnings: undefined }).contents;
+    const quiet = { ...writerOptions, warnings: undefined };
+    const inPixels = (graph: MoleculeObject) => moleculeToMolfileV2000(graph, quiet).contents;
+    const source = inPixels(expanded);
     const identifiers = identifiersWithMolfileStereo(computeStructureIdentifiers, (sourceMolfile, reason) => {
       ctab = sourceMolfile;
       warnings.push({ ...sourceCoordinateWarnings[reason], severity: "warning", objectId: molecule.id });
     });
-    await assertMolfileExportIdentity(source, withTitle(scaled), identifiers,
-      `SDF record ${index + 1} (${title})`);
+    const label = `SDF record ${index + 1} (${title})`;
+    if (isTilted(molecule)) {
+      // The picture of a tilted molecule can read differently at each size, so the stereochemistry is checked on what it means.
+      assertSameMolfileGraph(source, withTitle(scaled), label);
+      const { molecule: flat } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
+      await assertMolfileExportIdentity(inPixels(flat), moleculeToInteropMolfile(flat, "v2000", nominalBondLength, quiet).contents,
+        identifiersWithMolfileStereo(computeStructureIdentifiers, () => {}), label);
+    } else await assertMolfileExportIdentity(source, withTitle(scaled), identifiers, label);
     warnings.push(...writerWarnings.filter(message => !warnings.some(warning => warning.message.includes(message))).map((message): ExportWarning => ({
       code: "export.sdf_v2000_loss",
       message,
@@ -137,6 +146,7 @@ export async function exportStructureListSdf(
       + (name ? `> <Name>\n${name}\n\n` : "")
       + "$$$$\n");
   }
+  warnings.push(...await tiltedPictureWarnings(molecules));
   return {
     format: descriptor.id,
     kind: "text",

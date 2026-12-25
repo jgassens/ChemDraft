@@ -11,6 +11,29 @@ export type MolfileExportIdentifiers = ComputeStructureIdentifiers & {
   };
 };
 
+/**
+ * Refuses an exported CTAB whose atoms or bonds, wedges included, are not the source's. Coordinates are not compared, nor
+ * what an engine reads from them: near edge-on, the picture of a tilted molecule can read differently at another size.
+ */
+export function assertSameMolfileGraph(sourceMolfile: string, exportedMolfile: string, label: string): ParsedMolfileGraph {
+  const structure = (molfile: string, side: "source" | "exported") => {
+    try {
+      const graph = parseMolfileGraph(molfile);
+      return { graph, identity: coordinateFreeStructure(molfile, graph) };
+    } catch (error) {
+      const reason = (error instanceof Error ? error.message : String(error))
+        .replace(/^Clipboard text/, "MOL data").replace(/\.+$/, "");
+      throw new Error(`${label} refused: the ${side} MOL could not be read back (${reason}).`);
+    }
+  };
+  const source = structure(sourceMolfile, "source");
+  const exported = structure(exportedMolfile, "exported");
+  if (sourceMolfile !== exportedMolfile && source.identity !== exported.identity) {
+    throw new Error(`${label} refused: the exported structure differs from the drawing (coordinate-free MOL atom or bond data differ).`);
+  }
+  return source.graph;
+}
+
 /** Compare the raw source with the exact final CTAB, using the caller's identifier engine.
  * When canonical identities are unavailable, compare the CTAB graph and the reader's
  * assignments on the original and rounded coordinates.
@@ -39,23 +62,8 @@ export async function assertMolfileExportIdentity(
   if (source !== undefined || exported !== undefined) {
     throw new Error(`${label} refused: the exported structure could not be verified (canonical SMILES available for only one side).`);
   }
-  const structure = (molfile: string, side: "source" | "exported") => {
-    try {
-      const graph = parseMolfileGraph(molfile);
-      return { graph, identity: coordinateFreeStructure(molfile, graph) };
-    } catch (error) {
-      const reason = (error instanceof Error ? error.message : String(error))
-        .replace(/^Clipboard text/, "MOL data").replace(/\.+$/, "");
-      throw new Error(`${label} refused: the ${side} MOL could not be read back (${reason}).`);
-    }
-  };
-  const sourceStructure = structure(sourceMolfile, "source");
-  const exportedStructure = structure(exportedMolfile, "exported");
-  if (sourceMolfile === exportedMolfile) return;
-  if (sourceStructure.identity !== exportedStructure.identity) {
-    throw new Error(`${label} refused: the exported structure differs from the drawing (coordinate-free MOL atom or bond data differ).`);
-  }
-  if (!couldEncodeStereo(sourceStructure.graph)) return;
+  const sourceGraph = assertSameMolfileGraph(sourceMolfile, exportedMolfile, label);
+  if (sourceMolfile === exportedMolfile || !couldEncodeStereo(sourceGraph)) return;
   const stereo = computeStructureIdentifiers?.molfileStereo;
   if (!stereo) {
     throw new Error(`${label} refused: the exported stereochemistry could not be verified (no molfile stereo reader is available).`);
