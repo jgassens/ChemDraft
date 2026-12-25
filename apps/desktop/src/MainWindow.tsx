@@ -25007,6 +25007,18 @@ export function MainWindow({
       }
       return undefined;
     };
+    // Hover and a left press rank the candidates of the whole page (the letters of one molecule's label against the bond
+    // of another), not layer by layer, so the menu asks the same function. What keeps the front-to-back rule above: an
+    // object that is not a molecule, and a selected molecule part under the pointer.
+    if (point && (!normalHit || (normalHit.object.type === "molecule" && !selectionForHit(normalHit.object, normalHit.part)))) {
+      const ranked = nativeMoleculeTargetAtPoint(currentDocument, point, event.target);
+      const rankedLayer = ranked ? objects.findIndex(candidate => candidate.id === ranked.objectId) : -1;
+      const rankedObject = objects[rankedLayer];
+      if (ranked && rankedObject?.type === "molecule" && ranked.objectId !== normalHit?.object.id) {
+        const { objectId: _, ...part } = ranked;
+        normalHit = { object: rankedObject, layer: rankedLayer, part };
+      }
+    }
     const candidates = point ? contextStereoHits(objects, point, scale) : [];
     const normalSelection = normalHit && selectionForHit(normalHit.object, normalHit.part);
     const layers = new Map(objects.map((object, layer) => [object.id, layer]));

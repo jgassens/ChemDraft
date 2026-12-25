@@ -566,6 +566,81 @@ describe("a turned arc without heads", () => {
   });
 });
 
+describe("a flipped arc", () => {
+  // The flip is a local start angle and a negative sweep, stored on the unturned shape. A Graphic Arc holds no
+  // turn, but its two ends (Tail3D and Head3D, which CDX has for it) say which side it opens to.
+  const tools = ["arc90", "arc90Dashed", "arc120", "arc180", "arc180Dashed", "arc270", "arc270Dashed"];
+  const centre = { x: 200, y: 200 };
+  const flippedArc = (tool: string, axis: "horizontal" | "vertical", turn = 0, tilt = 0): ChemDraftDocument => {
+    const base = documentOf({ ...appObject(tool, `${tool}_t`), style: { ...appObject(tool, "x").style, ...(tilt ? { tiltXDegrees: tilt } : {}) } });
+    const flipped = flipDocumentObjectsAroundPoint(base, [`${tool}_t`], centre, axis);
+    return turn ? rotateDocumentObjectsAroundPoint(flipped, [`${tool}_t`], centre, turn) : flipped;
+  };
+  /** The start a renderer draws: the stored one, or (none stored) the top less half the sweep. */
+  const startOf = (data: GraphicObject["data"]) => data.arcStartRadians ?? -Math.PI / 2 - data.arcSweepRadians! / 2;
+  const sweepAndStart = (document: ChemDraftDocument, id: string) => {
+    const data = graphicOf(document, id).data;
+    return { start: startOf(data), sweep: data.arcSweepRadians };
+  };
+  const sameAngle = (a: number, b: number) => {
+    expect(Math.cos(a)).toBeCloseTo(Math.cos(b), 4);
+    expect(Math.sin(a)).toBeCloseTo(Math.sin(b), 4);
+  };
+  const bareReopened = (document: ChemDraftDocument, format: "cdxml" | "cdx", id: string) => {
+    const reopened = format === "cdx"
+      ? importCdx(exportDocumentToCdx(document, { embedNativePayload: false }).bytes).document!
+      : openChemDraftPayload(exportDocumentToCdxml(document, { embedNativePayload: false }).contents).document!;
+    return reopened.pages[0].objects.find((object): object is GraphicObject => object.type === "graphic" && object.data.artPathKind === "arc" && object.id !== "ref_1")!;
+  };
+
+  it.each(tools.flatMap(tool => (["horizontal", "vertical"] as const).flatMap(axis => [[tool, axis, 0], [tool, axis, 30]] as const)))(
+    "%s flipped %s and turned %s degrees keeps its side in bare CDX and CDXML", (tool, axis, turn) => {
+      const document = flippedArc(tool, axis, turn);
+      const stored = sweepAndStart(document, `${tool}_t`);
+      for (const format of ["cdx", "cdxml"] as const) {
+        const reopened = bareReopened(document, format, `${tool}_t`);
+        sameAngle(startOf(reopened.data), stored.start!);
+        expect(reopened.data.arcSweepRadians).toBeCloseTo(stored.sweep!, 4);
+      }
+    });
+
+  it("writes the quarter arc flipped vertically and turned by 30 degrees with its local start of 135 degrees", () => {
+    const document = flippedArc("arc90", "vertical", 30);
+    expect(sweepAndStart(document, "arc90_t").start).toBeCloseTo(135 * Math.PI / 180, 6);
+    const reopened = bareReopened(document, "cdx", "arc90_t");
+    expect(startOf(reopened.data)).toBeCloseTo(135 * Math.PI / 180, 4);
+    expect(reopened.data.arcSweepRadians).toBeCloseTo(-Math.PI / 2, 4);
+  });
+
+  it.each(tools)("%s never flipped is written exactly as before: no ends of its own", tool => {
+    for (const written of [writtenCdx(documentOf(appObject(tool, `${tool}_t`))), writtenCdx(documentOf({ ...appObject(tool, `${tool}_t`), rotation: 30 }))]) {
+      expect(written.shape.Tail3D).toBeUndefined();
+      expect(written.shape.Head3D).toBeUndefined();
+    }
+  });
+});
+
+describe("the warning for an arc that was turned and tilted", () => {
+  it("names the turn and the tilt in one warning", () => {
+    const graphic = { ...appObject("arc90", "arc90_t"), rotation: 30, style: { ...appObject("arc90", "x").style, tiltXDegrees: 35 } };
+    for (const written of allWrites(documentOf(graphic))) {
+      const warnings = written.warnings.filter(warning => warning.sourceObjectId === graphic.id && /rotation|tilt/.test(warning.code));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0].message).toMatch(/turned 30 degrees and tilted/);
+      expect(warnings[0].message).toMatch(/unturned and untilted/);
+    }
+  });
+
+  it("still names only the turn when there is no tilt", () => {
+    const graphic = { ...appObject("arc90", "arc90_t"), rotation: 30 };
+    for (const written of allWrites(documentOf(graphic))) {
+      const warnings = written.warnings.filter(warning => warning.sourceObjectId === graphic.id && /rotation|tilt/.test(warning.code));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0].message).not.toMatch(/tilt/);
+    }
+  });
+});
+
 // ---- reaction schemes ------------------------------------------------------------------------------------------
 describe("a turned reaction scheme", () => {
   const fragment = (id: string, x: number, y: number) => `<fragment id="${id}"><n id="${id}1" p="${x} ${y}" Element="6"/><n id="${id}2" p="${x + 15} ${y}" Element="8"/><b id="${id}3" B="${id}1" E="${id}2" Order="1"/></fragment>`;

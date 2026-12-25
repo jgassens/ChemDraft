@@ -366,6 +366,68 @@ describe("Select presses and hover keys on every part of a label", () => {
     });
   });
 
+  it("right-click names the lit 2's atom, not a front-layer bond 7 px beside it", async () => {
+    // A separate upright bond on a layer in front, its ends well clear of the point: hover and a left press rank the
+    // whole page and give the nitrogen, so the menu must too.
+    const upright: MoleculeObject = {
+      ...labeledMolecule("C"), id: "front-bond", x: 300, y: 270, width: 40, height: 70,
+      atoms: [{ id: "front-top", element: "C", formalCharge: 0, x: 320, y: 280 }, { id: "front-bottom", element: "C", formalCharge: 0, x: 320, y: 330 }],
+      bonds: [{ id: "front-line", fromAtomId: "front-top", toAtomId: "front-bottom", order: "single" }]
+    };
+    const base = documentWith(labeledMolecule("NH2"));
+    await mount({ ...base, pages: [{ ...base.pages[0]!, objects: [...base.pages[0]!.objects, upright] }] });
+    const point = { x: 313, y: 305 };
+    await pointer("pointermove", point);
+    expect(highlightedAtomId()).toBe("label");
+    expect(highlightedBondId()).toBeUndefined();
+    // Nothing is selected, as in the report: the menu opens on what hover gave.
+    expect(current().selection.objectIds).toEqual([]);
+    await act(async () => {
+      elementAt(point).dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true, cancelable: true, button: 2, clientX: point.x, clientY: point.y
+      }));
+    });
+
+    expect(container.querySelector('[role="menu"]')).toMatchObject({
+      dataset: { contextObjectId: "molecule-NH2", contextTargetKind: "atom" }
+    });
+  });
+
+  it("right-click and hover name the same molecule part on a grid over the label and the bond in front of it", async () => {
+    const upright: MoleculeObject = {
+      ...labeledMolecule("C"), id: "front-bond", x: 300, y: 270, width: 40, height: 70,
+      atoms: [{ id: "front-top", element: "C", formalCharge: 0, x: 320, y: 280 }, { id: "front-bottom", element: "C", formalCharge: 0, x: 320, y: 330 }],
+      bonds: [{ id: "front-line", fromAtomId: "front-top", toAtomId: "front-bottom", order: "single" }]
+    };
+    const base = documentWith(nh2Chain());
+    await mount({ ...base, pages: [{ ...base.pages[0]!, objects: [...base.pages[0]!.objects, upright] }] });
+    let named = 0;
+    for (let row = 0; row < 12; row += 1) {
+      for (let column = 0; column < 16; column += 1) {
+        const point = { x: 270 + column * 4, y: 285 + row * 3.5 };
+        await pointer("pointermove", point);
+        const hovered = snapshot().hoveredNativeTarget as { objectId: string; kind: string } | undefined;
+        await act(async () => {
+          elementAt(point).dispatchEvent(new MouseEvent("contextmenu", {
+            bubbles: true, cancelable: true, button: 2, clientX: point.x, clientY: point.y
+          }));
+        });
+        const menu = container.querySelector<HTMLElement>('[role="menu"]');
+        const opened = menu?.dataset.contextObjectId === undefined ? undefined
+          : { objectId: menu.dataset.contextObjectId, kind: menu.dataset.contextTargetKind };
+        if (hovered) {
+          named += 1;
+          expect(opened, `point ${point.x}, ${point.y}`).toEqual({ objectId: hovered.objectId, kind: hovered.kind });
+        }
+        await key("Escape");
+        // The menu selects what it opened on; the next point starts again with nothing selected.
+        await click({ x: 60, y: 60 });
+        expect(current().selection.objectIds).toEqual([]);
+      }
+    }
+    expect(named).toBeGreaterThan(20);
+  });
+
   it("adds the atom through a compact resize handle over its lit 2", async () => {
     await mount(documentWith(nh2Chain()));
     await click({ x: 299, y: 319 });
