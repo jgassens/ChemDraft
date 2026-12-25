@@ -21,6 +21,8 @@ export interface NmrPlanPeak {
   /** The label as the plugin wrote it, with the alternative's suffix where it has one. A peak without a label of its
    * own takes no place in the strip and is not counted as left out. */
   text: string;
+  /** The splitting the Shifts table names for the peak; the label says it. */
+  split?: string;
   estimated: boolean;
   /** The shift in ppm, and the marker of the method on a comparison value. A picture names its unlabeled estimates by
    * them; a peak without a shift is not named. */
@@ -122,6 +124,36 @@ export function estimateListLines(
   ];
 }
 
+/** A tick under the axis: where it hangs and how far down. */
+export interface RulerMark { x: number; length: number }
+
+/** Length of the ticks at a number, halfway between two numbers, and at a quarter. */
+const TICK_LENGTHS = { number: 12, half: 6, quarter: 3 };
+/** Ticks closer than this are left out. */
+const LEAST_TICK_SPACING = 4;
+const MOST_TICKS = 2000;
+
+/**
+ * The ticks of an axis that shows `view` and has its numbers `step` ppm apart, placed by `xOf`: at every number,
+ * halfway between two and at the quarters, over the whole axis and never past its ends. The quarters are left out
+ * where they would be closer than 4 px, and then the halves.
+ */
+export function rulerMarks(view: { min: number; max: number }, step: number, xOf: (ppm: number) => number): RulerMark[] {
+  const spacing = Math.abs(xOf(step) - xOf(0));
+  const parts = spacing / 4 >= LEAST_TICK_SPACING ? 4 : spacing / 2 >= LEAST_TICK_SPACING ? 2 : 1;
+  const first = Math.ceil(view.min / step * parts - 1e-6);
+  const last = Math.floor(view.max / step * parts + 1e-6);
+  if (!Number.isFinite(first) || !Number.isFinite(last) || !(step > 0) || last - first > MOST_TICKS) return [];
+  const [left, right] = [xOf(view.min), xOf(view.max)].sort((a, b) => a - b) as [number, number];
+  return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => {
+    const quarter = (first + index) * (4 / parts);
+    return {
+      x: Math.min(right, Math.max(left, xOf((first + index) * step / parts))),
+      length: quarter % 4 === 0 ? TICK_LENGTHS.number : quarter % 2 === 0 ? TICK_LENGTHS.half : TICK_LENGTHS.quarter
+    };
+  });
+}
+
 export function omittedPeaksNote(omitted: number, estimated: number): string {
   return `${omitted} ${omitted === 1 ? "peak" : "peaks"} not labeled (${estimated} estimated)`;
 }
@@ -193,7 +225,7 @@ export function planNmrSpectrum(input: {
   const size = extras.labelSize;
   const byKey = new Map(peaks.map((peak) => [peak.key, peak]));
   const requests: StripLabelRequest[] = peaks.filter((peak) => !isUnlabeledPeak(peak.text)).map((peak) => {
-    const text = stripLabelText(peak.text, peak.estimated);
+    const text = stripLabelText(peak.text, peak.estimated, peak.split);
     return { key: peak.key, x: peak.x, text, length: Math.ceil(estimateAnnotationTextWidth(text, size)) + 2, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
   });
   const layout = layoutShiftStrip(requests, {
@@ -226,7 +258,7 @@ export function planNmrSpectrum(input: {
   const labels = new Map<string, NmrPlacedLabel>();
   for (const placed of layout.placed) {
     const peak = byKey.get(placed.key)!;
-    const parts = stripLabelParts(peak.text, peak.estimated);
+    const parts = stripLabelParts(peak.text, peak.estimated, peak.split);
     // The highest the curve gets within the signal's own width, from its leftmost to its rightmost line, so the line
     // stops above a multiplet's lines and never ends in the valley between them. A strong peak that stands outside
     // that width does not count: a weak peak beside a strong one keeps its own line. A single line has no width, and
@@ -245,7 +277,7 @@ export function planNmrSpectrum(input: {
     leader.push({ x: placed.endX, y: plotTop });
     leader.push({ x: placed.endX, y: Math.max(plotTop, Math.floor((curveY - LEADER_END_GAP) * 10) / 10) });
     labels.set(placed.key, {
-      parts, text: stripLabelText(peak.text, peak.estimated), x: placed.x, bottom: placed.bottom, length: placed.length, row: placed.row, leader
+      parts, text: stripLabelText(peak.text, peak.estimated, peak.split), x: placed.x, bottom: placed.bottom, length: placed.length, row: placed.row, leader
     });
   }
   // The ppm numbers leave the word "ppm" at the end of the axis alone.

@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { drawNmrSpectrumAtExportSize, drawSpectrumForExport } from "../LinkedFigureSpectrum";
 import { butanolFigure } from "../nmrLookFixtures";
-import { spectrumPeaksForMode, spectrumToPdf, standaloneSpectrumSvg } from "../spectrumExport";
+import { NMR_AXIS_TICK_COLOR, NMR_CONFIDENCE_COLORS } from "../nmrLook";
+import { pdfMarkup, spectrumPeaksForMode, spectrumToPdf, standaloneSpectrumSvg } from "../spectrumExport";
 import { sanitizeSpectrumSvg, STANDALONE_NMR_SPECTRUM_STYLE, STANDALONE_SPECTRUM_STYLE } from "../spectrumSvgSanitizer";
 
 const { spectrum } = butanolFigure({ alternatives: true }) as unknown as { spectrum: PluginLinkedFigureSpectrum };
@@ -50,9 +51,48 @@ describe("the new style as a file of its own", () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../App.css"), "utf8");
     const color = (name: string) => new RegExp(`--cd-${name}: (#[0-9a-f]{6});`).exec(css)![1]!;
     for (const [selector, name] of [
-      [".lf-axis", "border-strong"], [".nmr-grid", "border-subtle"], [".nmr-ppm", "text-secondary"], [".nmr-curve-fill", "accent"], [".lf-curve", "accent"],
+      [".lf-axis", "border-strong"], [".nmr-ppm", "text-secondary"], [".nmr-curve-fill", "accent"], [".lf-curve", "accent"],
       [".lf-curve.is-active", "accent-strong"], [".nmr-strip-label", "accent-text"], [".nmr-strip-est", "text-muted"], [".nmr-omitted-note", "text-muted"]
     ] as const) expect(ruleOf(selector), selector).toContain(color(name));
+  });
+
+  it("has ticks on the axis and no grid lines", () => {
+    const { markup, svg } = fileOf("primary");
+    expect(svg.querySelectorAll(".nmr-axis-tick").length).toBeGreaterThan(8);
+    expect(markup).not.toContain("nmr-grid");
+    expect(sanitizeSpectrumSvg(markup)).toBe(markup);
+  });
+
+  it("takes the confidence and tick colors from the one definition that App.css has too", () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../App.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const declared = (name: string) => [...css.matchAll(new RegExp(`${name}:\\s*([^;]+);`, "g"))].map((match) => match[1]);
+    expect(NMR_CONFIDENCE_COLORS.rough).toBe("#c81e1e");
+    for (const [tier, color] of Object.entries(NMR_CONFIDENCE_COLORS)) {
+      expect(declared(`--nmr-${tier}`), tier).toEqual([color]);
+      expect(ruleOf(`.nmr-strip-label.is-${tier}`), tier).toContain(`fill:${color}`);
+      expect(ruleOf(`.nmr-strip-label.is-${tier} .nmr-strip-est`), tier).toContain(`fill:${color}`);
+      // The spectrum, the key and the Shifts table name the variable; the structure's shifts too, inside this window alone.
+      for (const selector of [`.nmr-strip-label.is-${tier}`, `.nmr-key-item.is-${tier}`, `.nmr-tier.is-${tier}`]) {
+        expect(css.split("}").find((rule) => rule.split("{")[0]!.trim() === selector), selector).toContain(`var(--nmr-${tier})`);
+      }
+      expect(css).toContain(`fill: var(--nmr-${tier}, #`);
+    }
+    expect(css).not.toMatch(/\.nmr-[^{}]*\{[^}]*#d0421b/);
+    expect(ruleOf(".nmr-axis-tick")).toContain(`stroke:${NMR_AXIS_TICK_COLOR}`);
+    expect(css.split("}").find((rule) => rule.split("{")[0]!.trim() === ".nmr-axis-tick")).toContain(`stroke: ${NMR_AXIS_TICK_COLOR}`);
+    // The dashed line and the labels of the second value stay orange, well apart from the red.
+    expect(ruleOf(".nmr-strip-label.is-alternative")).toContain("#b5651d");
+  });
+
+  it("reads at 4.5:1 or better on white and on the window's grays, in all three colors", () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../App.css"), "utf8");
+    const luminance = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
+      .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index]!, 0);
+    const grounds = ["bg-page", "bg-panel-raised", "bg-hover"].map((name) => new RegExp(`--cd-${name}: (#[0-9a-f]{6});`).exec(css)![1]!);
+    for (const color of Object.values(NMR_CONFIDENCE_COLORS)) {
+      for (const ground of grounds) expect((luminance(ground) + 0.05) / (luminance(color) + 0.05), `${color} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it.each(["primary", "both"] as const)("has its note above the labels, in a band of its own (%s)", (mode) => {
@@ -170,6 +210,18 @@ describe("the new style in a real PDF", () => {
     const others = drawn.filter((entry) => !numbers.includes(entry));
     expect(others.map(({ run }) => run)).toEqual(expect.arrayContaining([" est.", "1", "5", "ppm", expect.stringMatching(/^Height = /), "GNN = non-estimated primary peaks only"]));
     expect(others.filter(({ style }) => style !== "Regular")).toEqual([]);
+  });
+
+  it("sets the splitting in the regular face, between the bold number and est.", async () => {
+    const markup = standaloneSpectrumSvg(drawNmrSpectrumAtExportSize({ ...props("primary"), splitNames: new Map([["p1", "d"], ["p3", "m"]]) }),
+      "HOSE lookup", "GNN", spectrum.peaks);
+    expect(markup).toContain("(m)");
+    expect(sanitizeSpectrumSvg(markup)).toBe(markup);
+    // The PDF writer knows the weights 400 and 700 only, so the picture reaches it without the weight between.
+    expect(pdfMarkup(markup)).not.toContain("font-weight:500");
+    const { bytes } = await exportSvgToPdf(pdfMarkup(markup), { outputWidth: 680, outputHeight: 240, compress: false });
+    const splits = drawnFaces(bytes).filter(({ run }) => /[dm]\\?\)$/.test(run));
+    expect(splits.map(({ style }) => style)).toEqual(["Regular", "Regular"]);
   });
 
   it("turns the labels, carries tspans of other fills, and places a viewBox that starts above zero", async () => {

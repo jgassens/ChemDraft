@@ -35,6 +35,20 @@ export const NMR_TEXT_SIZE_VARIABLES = {
   "--nmr-menu-size": NMR_MENU_TEXT_SIZE_PX
 } as const;
 
+/** The color of each confidence tier in this window: structure, spectrum, key, Shifts table, Copy and Export. Each reads
+ * at 4.5:1 or better on white and on the window's grays. App.css declares the same values as `--nmr-good`,
+ * `--nmr-medium` and `--nmr-rough`; a test ties them. */
+export const NMR_CONFIDENCE_COLORS = { good: "#2563c9", medium: "#a21caf", rough: "#c81e1e" } as const;
+export type ConfidenceTier = keyof typeof NMR_CONFIDENCE_COLORS;
+/** The ticks under the spectrum's axis, a little darker than the axis. App.css has the same value. */
+export const NMR_AXIS_TICK_COLOR = "#6f7f85";
+
+/** The tier of a peak, or undefined where it has no confidence. An estimate is rough. */
+export function confidenceTier(peak: { estimated?: boolean; confidence?: "high" | "medium" | "low" }): ConfidenceTier | undefined {
+  if (peak.estimated) return "rough";
+  return peak.confidence === "high" ? "good" : peak.confidence === "medium" ? "medium" : peak.confidence === "low" ? "rough" : undefined;
+}
+
 /**
  * Whether the words "Field" and "Values" stand before their menus when the window is wide. The menus
  * keep their accessible names either way. The owner may drop the words by setting this to false.
@@ -95,7 +109,9 @@ export function predictedLineParts(solvent: string | undefined, nucleus: string,
 export interface StripLabelParts {
   /** The shift, as the plugin wrote it. */
   number: string;
-  /** "est." follows the number. */
+  /** The splitting as the Shifts table names it ("d"), written in parentheses after the number. */
+  split?: string;
+  /** "est." follows the number and its splitting. */
   estimated: boolean;
   /** What follows ("×2", " (m; H–D est.)", a comparison marker), as the plugin wrote it. */
   rest: string;
@@ -106,11 +122,17 @@ const ESTIMATE_BEFORE = /^est\.\s+(\S+)(.*)$/;
 const ESTIMATE_AFTER = /^(\S+)\s+est\.(.*)$/;
 
 /**
- * The text of a shift label in the strip: the number, then "est." where the shift is an estimate. A
- * label that the plugin wrote as "est. 4.2 (1.8 to 10.4)" reads "4.2 est."; the range stands in the
- * Shifts table. A peak the plugin marks as an estimate, whose text has no "est.", gets it.
+ * The parts of a shift label in the strip: the number, its splitting where the Shifts table names one,
+ * then "est." where the shift is an estimate. A label that the plugin wrote as "est. 4.2 (1.8 to 10.4)"
+ * reads "4.2 est."; the range stands in the Shifts table. A peak the plugin marks as an estimate, whose
+ * text has no "est.", gets it. A label that already says something in parentheses gets no second pair.
  */
-export function stripLabelParts(text: string, estimated: boolean): StripLabelParts {
+export function stripLabelParts(text: string, estimated: boolean, split?: string): StripLabelParts {
+  const parts = shiftLabelParts(text, estimated);
+  return split && !`${parts.number}${parts.rest}`.includes("(") ? { ...parts, split } : parts;
+}
+
+function shiftLabelParts(text: string, estimated: boolean): StripLabelParts {
   const trimmed = text.trim();
   const withRange = ESTIMATE_WITH_RANGE.exec(trimmed);
   if (withRange) return { number: withRange[1]!, estimated: true, rest: withRange[4]! };
@@ -134,7 +156,7 @@ export function isUnlabeledPeak(label: string): boolean {
 }
 
 /** The label as one string, as it is read. */
-export function stripLabelText(text: string, estimated: boolean): string {
-  const { number, estimated: marked, rest } = stripLabelParts(text, estimated);
-  return `${number}${marked ? " est." : ""}${rest}`;
+export function stripLabelText(text: string, estimated: boolean, split?: string): string {
+  const parts = stripLabelParts(text, estimated, split);
+  return `${parts.number}${parts.split ? ` (${parts.split})` : ""}${parts.estimated ? " est." : ""}${parts.rest}`;
 }

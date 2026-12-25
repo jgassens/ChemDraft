@@ -33,6 +33,7 @@ import { NucleusMenu, NucleusProblem } from "./NucleusMenu";
 import { useNmrFigureShape } from "./nmrFigureWidth";
 import { certainHydrogenCounts } from "./nmrHydrogens";
 import {
+  confidenceTier,
   isUnlabeledPeak,
   NMR_ROOMY_STRIP_TOP_PAD_PX,
   NMR_STRIP_TOP_PAD_PX,
@@ -96,6 +97,8 @@ export interface LinkedFigureViewProps {
   hydrogenCounts?: ReadonlyMap<number, number>;
   /** Display stereo proven against the drawing this report was predicted from (the NMR look only). */
   bondStyles?: readonly DocumentBondStyle[];
+  /** The splitting each peak's label says, by peak id, as the report's Shifts table names it (the NMR look only). */
+  splitNames?: ReadonlyMap<string, string>;
   /** The figure's key in the NMR report's one hover value, shared with its Shifts rows. */
   figureKey?: string;
   figureHover?: NmrFigureHover;
@@ -129,12 +132,13 @@ const SLOW_LAYOUT_MS = 12;
 export function LinkedFigureView({
   spectrum,
   structure: reportedStructure,
-  defaultSpectrometerMHz = DEFAULT_SPECTROMETER_MHZ,
+  defaultSpectrometerMHz,
   defaultComparisonMode = "primary",
   onComparisonChange,
   look,
   hydrogenCounts,
   bondStyles,
+  splitNames,
   figureKey,
   figureHover,
   onFigureHover,
@@ -153,7 +157,8 @@ export function LinkedFigureView({
   const shape = useNmrFigureShape(rootRef, nmr, showFull ? "full" : "panel");
   const reversed = spectrum.reversed ?? true;
   const [protonFrequencyMHz, setProtonFrequencyMHz] = useState(
-    Number.isFinite(defaultSpectrometerMHz) && defaultSpectrometerMHz > 0 ? defaultSpectrometerMHz : DEFAULT_SPECTROMETER_MHZ
+    defaultSpectrometerMHz !== undefined && Number.isFinite(defaultSpectrometerMHz) && defaultSpectrometerMHz > 0
+      ? defaultSpectrometerMHz : nmr ? NMR_DEFAULT_SPECTROMETER_MHZ : DEFAULT_SPECTROMETER_MHZ
   );
   const [comparisonMode, setComparisonMode] = useState<SpectrumComparisonMode>(defaultComparisonMode);
   const hasAlternative = spectrum.peaks.some((peak) => Number.isFinite(peak.alternativePpm));
@@ -303,15 +308,7 @@ export function LinkedFigureView({
   const atomQuality = useMemo(() => {
     const map = new Map<number, "good" | "medium" | "rough">();
     for (const peak of spectrum.peaks) {
-      const quality = peak.estimated
-        ? "rough"
-        : peak.confidence === "high"
-          ? "good"
-          : peak.confidence === "medium"
-            ? "medium"
-            : peak.confidence === "low"
-              ? "rough"
-              : undefined;
+      const quality = confidenceTier(peak);
       if (!quality) continue;
       for (const atom of peak.atomIndices) map.set(atom, quality);
     }
@@ -419,6 +416,7 @@ export function LinkedFigureView({
 
   const drawing: SpectrumDrawingProps = {
     nucleus: spectrum.nucleus, peaks: renderPeaks, view, reversed, observeMHz, alternativeSuffix, activePeakIds,
+    ...(nmr && splitNames ? { splitNames } : {}),
     note: `Height = predicted equivalent nuclei (not experimental integration)${
       effectiveComparisonMode === "both" && hasAlternative ? ` · dashed orange = ${comparison.alternativeLabel}` : ""}`
   };
@@ -765,7 +763,7 @@ export function LinkedFigureView({
   const exportStatusLine = exportStatus ? <span className="lf-status" role="status">{exportStatus === "saved" ? "Spectrum saved."
     : exportStatus === "cancelled" ? "Export canceled." : "Spectrum export failed."}</span> : null;
   const fullSizeLine = fullSizeNotice ? <span className="lf-status" role="status">{fullSizeNotice}</span> : null;
-  const fieldOptions = SPECTROMETER_FIELDS_MHZ;
+  const fieldOptions = nmr ? NMR_SPECTROMETER_FIELDS_MHZ : SPECTROMETER_FIELDS_MHZ;
   const comparisonOptions = hasAlternative ? (
     <>
       <option value="primary">Prefer {comparison.primaryLabel}</option>
@@ -992,6 +990,9 @@ export function LinkedFigureView({
 /** Selectable rendering fields. J is field-independent in Hz; the field sets the ppm spacing (J/MHz). */
 const SPECTROMETER_FIELDS_MHZ = [300, 400, 500, 600, 700, 800, 900, 1000] as const;
 const DEFAULT_SPECTROMETER_MHZ = 300;
+/** The NMR Prediction window starts at a low field, where a splitting shows without zooming in. */
+const NMR_SPECTROMETER_FIELDS_MHZ = [100, ...SPECTROMETER_FIELDS_MHZ] as const;
+const NMR_DEFAULT_SPECTROMETER_MHZ = 100;
 
 function clampWindow(min: number, max: number, domain: { min: number; max: number }): { min: number; max: number } {
   const span = max - min;

@@ -1,12 +1,12 @@
 import type { PointerEventHandler, Ref } from "react";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
-import { estimateRange, isUnlabeledPeak, NMR_TEXT_SIZE_PX } from "./nmrLook";
-import { omittedPeaksNote, type NmrPlan } from "./nmrSpectrumPlan";
+import { estimateRange, isUnlabeledPeak, NMR_TEXT_SIZE_PX, type ConfidenceTier } from "./nmrLook";
+import { omittedPeaksNote, type NmrPlan, type RulerMark } from "./nmrSpectrumPlan";
 
 /**
- * The drawing of the spectrum in the NMR Prediction window's look: a white page, faint grid lines at
- * the ppm numbers, a very light fill under the curve, and above the plot the strip of shift labels,
+ * The drawing of the spectrum in the NMR Prediction window's look: a white page, ticks hanging from the
+ * axis, a very light fill under the curve, and above the plot the strip of shift labels,
  * upright, each with a thin line down to its peak. `SpectrumDrawing` computes the curves and the
  * plan (`planNmrSpectrum`); this only draws them, so the screen and a picture at the export's size
  * are one drawing with different numbers.
@@ -17,8 +17,12 @@ export interface NmrSpectrumPeakDrawing {
   sourceId: string;
   variant: "primary" | "alternative";
   estimated: boolean;
-  /** The text of the peak's label, for the accessible name. */
+  /** The text of the peak's label, as the plugin wrote it. */
   text: string;
+  /** What a screen reader says of the peak: that text, with the splitting where the label has one. */
+  spoken: string;
+  /** The color of the label: the peak's confidence. A second value and a peak without a confidence have none. */
+  tier: ConfidenceTier | undefined;
   /** Left and right ends of the multiplet, on the page. */
   minX: number;
   maxX: number;
@@ -28,6 +32,7 @@ export interface NmrSpectrumPeakDrawing {
 export interface NmrSpectrumBodyProps {
   geometry: SpectrumGeometry;
   plan: NmrPlan;
+  axisTicks: readonly RulerMark[];
   peaks: readonly NmrSpectrumPeakDrawing[];
   activePeakIds: ReadonlySet<string>;
   curvePaths: readonly { key: string; className: string; d: string }[];
@@ -50,7 +55,7 @@ const CENTER_OF_DIGITS_EM = 0.35;
 const round = (value: number): number => Math.round(value * 10) / 10;
 
 export function NmrSpectrumBody({
-  geometry, plan, peaks, activePeakIds, curvePaths, activeCurvePath, fillPath, curveWidth, svgLabel, observeFrequency,
+  geometry, plan, axisTicks, peaks, activePeakIds, curvePaths, activeCurvePath, fillPath, curveWidth, svgLabel, observeFrequency,
   svgRef, onHoverPeak, onPointerDown, onPointerMove, onPointerEnd
 }: NmrSpectrumBodyProps) {
   const { margin } = geometry;
@@ -72,11 +77,11 @@ export function NmrSpectrumBody({
       onPointerLeave={onPointerEnd}
     >
       <rect className="nmr-spectrum-page" x={0} y={0} width={geometry.width} height={plan.height} fill="#ffffff" />
-      {plan.ticks.map(({ tick, x }) => (
-        <line key={`g${tick}`} className="nmr-grid" x1={x} y1={plan.plotTop} x2={x} y2={plan.baseY} />
-      ))}
       {fillPath ? <path className="nmr-curve-fill" d={fillPath} /> : null}
       <line className="lf-axis" x1={margin.left} y1={plan.baseY} x2={plotRight} y2={plan.baseY} />
+      {axisTicks.map(({ x, length }) => (
+        <line key={x} className="nmr-axis-tick" x1={round(x)} y1={plan.baseY} x2={round(x)} y2={plan.baseY + length} />
+      ))}
       {curvePaths.map(({ key, className, d }) => <path key={key} className={className} d={d} strokeWidth={curveWidth?.normal} />)}
       {activeCurvePath ? <path className="lf-curve is-active" d={activeCurvePath} strokeWidth={curveWidth?.active} /> : null}
       {peaks.map((peak) => {
@@ -86,14 +91,14 @@ export function NmrSpectrumBody({
         // A line of a multiplet whose label stands on another of its lines: drawn and pointed at, but no stop of its own.
         const unlabeled = isUnlabeledPeak(peak.text);
         const peakClass = `lf-peak${active ? " is-active" : ""}${peak.estimated ? " is-estimated" : ""}`;
-        const labelClass = `lf-peak-label nmr-strip-label${peak.estimated ? " is-estimated" : ""}${peak.variant === "alternative" ? " is-alternative" : ""}`;
+        const labelClass = `lf-peak-label nmr-strip-label${peak.estimated ? " is-estimated" : ""}${peak.variant === "alternative" ? " is-alternative" : ""}${peak.tier ? ` is-${peak.tier}` : ""}`;
         return (
           <g
             key={peak.key}
             className={peakClass}
             data-peak-id={peak.key}
             data-variant={peak.variant}
-            {...(unlabeled ? {} : { tabIndex: 0, "aria-label": `${peak.text} ppm` })}
+            {...(unlabeled ? {} : { tabIndex: 0, "aria-label": `${peak.spoken} ppm` })}
             onFocus={() => onHoverPeak?.(peak.sourceId)}
             onBlur={() => onHoverPeak?.(null)}
             onMouseEnter={() => onHoverPeak?.(peak.sourceId)}
@@ -114,6 +119,7 @@ export function NmrSpectrumBody({
                 >
                   {/* The weight is also an attribute: the PDF writer's font preparation reads the attribute, not the class. */}
                   <tspan className="nmr-strip-number" fontWeight={700}>{label.parts.number}</tspan>
+                  {label.parts.split ? <tspan className="nmr-strip-split">{` (${label.parts.split})`}</tspan> : null}
                   {label.parts.estimated ? <tspan className="nmr-strip-est"> est.</tspan> : null}
                   {label.parts.rest ? <tspan className="nmr-strip-rest">{label.parts.rest}</tspan> : null}
                 </text>

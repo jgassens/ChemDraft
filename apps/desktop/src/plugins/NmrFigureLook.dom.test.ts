@@ -110,10 +110,17 @@ function placedOf(svg: Element): { placed: PlacedStripLabel[]; geometry: { left:
   return { placed, geometry: { left: 12, right: width - 12, labelWidth: NMR_STRIP_LABEL_SIZE_PX * 1.2, pitch: 22, topPad: 6, maxHeight: 600 }, height };
 }
 
-/** Where each peak stands on the page: its shift from the report, put on the axis the grid lines and their numbers draw. */
+/** Where each peak stands on the page: its shift from the report, put on the axis the ticks and their numbers draw. */
 function peakPlaces(svg: Element): Map<string, number> {
-  const xs = [...svg.querySelectorAll(".nmr-grid")].map((line) => Number(line.getAttribute("x1")));
-  const ppms = [...svg.querySelectorAll(".nmr-tick-label")].map((label) => Number(label.textContent));
+  // The full-length tick under each number.
+  const full = [...svg.querySelectorAll(".nmr-axis-tick")].filter((line) => Number(line.getAttribute("y2")) - Number(line.getAttribute("y1")) === 12)
+    .map((line) => Number(line.getAttribute("x1")));
+  // A number at an end of the axis moves in from its tick, so only numbers that stand over their tick are read.
+  const read = [...svg.querySelectorAll(".nmr-tick-label")].flatMap((label) => {
+    const x = full.find((tick) => Math.abs(tick - Number(label.getAttribute("x"))) < 0.11);
+    return x === undefined ? [] : [{ x, ppm: Number(label.textContent) }];
+  });
+  const xs = read.map((number) => number.x), ppms = read.map((number) => number.ppm);
   expect(xs.length).toBeGreaterThan(1);
   const perPpm = (xs.at(-1)! - xs[0]!) / (ppms.at(-1)! - ppms[0]!);
   const peaks = mounted.sections.flatMap((section) => (section.kind === "linkedFigure" ? (section.spectrum as PluginLinkedFigureSpectrum).peaks : []));
@@ -183,7 +190,7 @@ describe("the figure of the NMR Prediction window", () => {
     expect(predictedLine(undefined, "31P", "121.5")).toBe("Predicted · observe 121.5 MHz");
     expect(predictedLine(undefined, "1H", "300")).toBe("Predicted");
     mount({ title: "NMR Prediction", sections: [carbonFigure([20, 40, 120])] } as PluginPanelReport, 380);
-    expect(one(".nmr-predicted").textContent).toBe("Predicted, in CDCl₃ · observe 75.43 MHz");
+    expect(one(".nmr-predicted").textContent).toBe("Predicted, in CDCl₃ · observe 25.14 MHz");
     mount({ title: "NMR Prediction", sections: [{ ...carbonFigure([-5.38]), spectrum: { ...(carbonFigure([-5.38]) as { spectrum: object }).spectrum, nucleus: "31P", solvent: undefined } }] } as PluginPanelReport, 380);
     expect(all(".nmr-predicted").at(-1)!.textContent).toMatch(/^Predicted · observe [\d.]+ MHz$/);
   });
@@ -229,7 +236,7 @@ describe("the figure of the NMR Prediction window", () => {
     expect(predictedLineParts("CDCl₃", "19F", "282.26")).toEqual(["Predicted, in CDCl₃ ·", "observe 282.26 MHz"]);
     expect(predictedLineParts("CDCl₃", "1H", "300")).toEqual(["Predicted, in CDCl₃"]);
     mount({ title: "NMR Prediction", sections: [carbonFigure([20, 40, 120])] } as PluginPanelReport, 380);
-    expect(texts(".nmr-predicted-part")).toEqual(["Predicted, in CDCl₃ ·", "observe 75.43 MHz"]);
+    expect(texts(".nmr-predicted-part")).toEqual(["Predicted, in CDCl₃ ·", "observe 25.14 MHz"]);
   });
 
   it("fits the nucleus menu beside Copy, Export and Full size on one line in a window of 400 px", () => {
@@ -264,7 +271,7 @@ describe("the bar under the spectrum", () => {
     const bar = one(".nmr-bar");
     expect(one(".nmr-spectrum-box").nextElementSibling).toBe(bar.parentElement);
     const field = one<HTMLSelectElement>('select[aria-label="Field strength"]');
-    expect([...field.options].map((option) => option.textContent)).toEqual(["300 MHz", "400 MHz", "500 MHz", "600 MHz", "700 MHz", "800 MHz", "900 MHz", "1000 MHz"]);
+    expect([...field.options].map((option) => option.textContent)).toEqual(["100 MHz", "300 MHz", "400 MHz", "500 MHz", "600 MHz", "700 MHz", "800 MHz", "900 MHz", "1000 MHz"]);
     expect(field.title).toContain("proton frequency");
     const values = one<HTMLSelectElement>('select[aria-label="Values"]');
     expect(values.querySelector("optgroup")!.label).toBe("Values");
@@ -352,16 +359,17 @@ describe("the spectrum", () => {
     const drawn = expectCleanStrip(svg, 6);
     const labels = [...svg.querySelectorAll<SVGTextElement>(".nmr-strip-label")];
     const byX = labels.sort((a, b) => Number(a.getAttribute("data-strip-x")) - Number(b.getAttribute("data-strip-x"))).map((label) => label.textContent);
-    // High ppm on the left; "est." after the number, the range left to the table.
-    expect(byX).toEqual(["4.2 est.", "3.64", "1.52 est.", "1.32 est.", "1.15", "0.95"]);
+    // High ppm on the left; the table's splitting and then "est." after the number, the range left to the table.
+    expect(byX).toEqual(["4.2 est.", "3.64 (m)", "1.52 (m) est.", "1.32 (m) est.", "1.15 (d)", "0.95 (t)"]);
     for (const label of labels) {
       expect(label.getAttribute("transform")).toMatch(/rotate\(-90\)/);
-      expect(label.querySelector(".nmr-strip-number")!.textContent).toBe(label.textContent!.replace(" est.", ""));
+      expect(label.querySelector(".nmr-strip-number")!.textContent).toBe(label.textContent!.replace(/ \(\w+\)| est\./g, ""));
     }
     expect(drawn.placed.length).toBe(6);
-    // White page, a grid line at each ppm number, numbers and the word ppm below.
+    // White page, ticks and no grid lines, numbers and the word ppm below.
     expect(svg.querySelector(".nmr-spectrum-page")!.getAttribute("fill")).toBe("#ffffff");
-    expect(all(".nmr-grid").length).toBe(all(".nmr-tick-label").length);
+    expect(all(".nmr-grid")).toHaveLength(0);
+    expect(all(".nmr-axis-tick").length).toBeGreaterThan(all(".nmr-tick-label").length);
     expect(one(".nmr-ppm").textContent).toBe("ppm");
     expect(svg.querySelector(".nmr-curve-fill")).not.toBeNull();
     // Every peak is drawn, labeled or not.
@@ -456,7 +464,7 @@ describe("the spectrum", () => {
     mount(butanolReport(), 380);
     const group = one<SVGGElement>('g.lf-peak[data-peak-id="p4"]');
     expect(group.getAttribute("tabindex")).toBe("0");
-    expect(group.getAttribute("aria-label")).toBe("3.64 ppm");
+    expect(group.getAttribute("aria-label")).toBe("3.64 (m) ppm");
     act(() => group.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
     expect(one('g.lf-peak[data-peak-id="p4"]').classList.contains("is-active")).toBe(true);
     expect(one('g.lf-peak[data-peak-id="p4"] .nmr-leader')).not.toBeNull();
@@ -644,7 +652,7 @@ describe("the sections", () => {
     const shifts = body(toggles()[0]!);
     const rows = [...shifts.querySelectorAll<HTMLTableRowElement>(".nmr-shifts-table tbody tr")].map((row) => [...row.cells].map((cell) => cell.textContent));
     expect(rows).toEqual([
-      ["4.2\u00a0est.", "OH (1.8 to 10.4)", "1 H", "s", "rough"],
+      ["4.2\u00a0est.", "OH (1.8 to 10.4)", "1 H", "—", "rough"],
       ["3.64", "C1", "1 H", "m", "medium"],
       ["1.52\u00a0est.", "C3", "1 H", "m", "rough"],
       ["1.32\u00a0est.", "C3", "1 H", "m", "rough"],

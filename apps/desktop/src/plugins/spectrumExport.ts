@@ -876,9 +876,15 @@ export interface SpectrumFigureExportDependencies {
   saveBinary: typeof saveBinaryFile;
 }
 
+/** The picture as the PDF writer takes it. It has a regular and a bold face only, so the weight between them, which
+ * the splitting of a shift label has on the screen, is set regular. */
+export function pdfMarkup(svgMarkup: string): string {
+  return svgMarkup.replace(".nmr-strip-split{font-weight:500}", ".nmr-strip-split{font-weight:400}");
+}
+
 /** Requires export-engine's shared SVG entry point; keep jsPDF/svg2pdf out of startup. */
 export async function spectrumToPdf(svgMarkup: string): Promise<Uint8Array> {
-  svgMarkup = sanitizeSpectrumSvg(svgMarkup);
+  svgMarkup = pdfMarkup(sanitizeSpectrumSvg(svgMarkup));
   const { exportSvgToPdf } = await import("@chemdraft/export-engine/pdf");
   const { width, height } = spectrumSvgSize(svgMarkup);
   return (await exportSvgToPdf(svgMarkup, { outputWidth: width, outputHeight: height })).bytes;

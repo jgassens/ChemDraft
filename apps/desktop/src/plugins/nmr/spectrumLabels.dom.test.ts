@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
+import { estimateAnnotationTextWidth, measureTextRun } from "@chemdraft/layout-engine";
 import { describe, expect, it } from "vitest";
 
 import { createSpectrumEnvelope, drawNmrSpectrumAtExportSize, drawSpectrumForExport, multipletLines, traceResolution } from "../LinkedFigureSpectrum";
 import { NMR_MOST_STRIP_HEIGHT_PX, NMR_STRIP_LABEL_SIZE_PX, NMR_TEXT_SIZE_PX } from "../nmrLook";
 import type { PlacedStripLabel } from "../nmrShiftStrip";
 import { NMR_EXPORT_SPECTRUM_GEOMETRY, nmrSpectrumGeometry } from "../nmrSpectrumGeometry";
-import { estimateListLines, ESTIMATE_LINE_MEASURE_SHARE, ESTIMATE_LINE_PITCH, highestCurveBetween, MOST_ESTIMATE_LINES } from "../nmrSpectrumPlan";
+import { estimateListLines, ESTIMATE_LINE_MEASURE_SHARE, ESTIMATE_LINE_PITCH, highestCurveBetween, MOST_ESTIMATE_LINES, rulerMarks } from "../nmrSpectrumPlan";
 import { stripProblems } from "../nmrStripChecks";
 import { spectrumPeaksForMode } from "../spectrumExport";
 
@@ -498,5 +498,71 @@ describe("the picture names the estimates it leaves without a label", () => {
     }
     // The comparison values carry their marker, as on the labels.
     expect(lines.map((line) => line.textContent).join(" ")).toContain("ₕ");
+  });
+});
+
+describe("the ticks under the axis", () => {
+  const lengths = (view: { min: number; max: number }, step: number, pxPerStep: number) =>
+    rulerMarks(view, step, (ppm) => (ppm - view.min) / step * pxPerStep).map((mark) => mark.length);
+
+  it("leaves out the quarters, then the halves, where they would be closer than 4 px (a zoomed view)", () => {
+    const view = { min: 1, max: 1.04 };
+    expect(lengths(view, 0.02, 16)).toEqual([12, 3, 6, 3, 12, 3, 6, 3, 12]);
+    expect(lengths(view, 0.02, 15)).toEqual([12, 6, 12, 6, 12]);
+    expect(lengths(view, 0.02, 7)).toEqual([12, 12, 12]);
+  });
+
+  it.each(["1H", "13C"])("hang from the axis at the numbers, halves and quarters, up to its ends and no grid line (%s)", (nucleus) => {
+    const view = nucleus === "1H" ? { min: 0.5, max: 4.7 } : { min: 3, max: 207 };
+    const { svg } = draw(carbons([view.min + 1]), view, 400, nucleus);
+    const axis = svg.querySelector(".lf-axis")!;
+    const baseY = Number(axis.getAttribute("y1"));
+    const ticks = [...svg.querySelectorAll(".nmr-axis-tick")].map((line) => ({
+      x: Number(line.getAttribute("x1")), y: Number(line.getAttribute("y1")), length: Number(line.getAttribute("y2")) - Number(line.getAttribute("y1")),
+      upright: line.getAttribute("x1") === line.getAttribute("x2")
+    }));
+    expect(svg.querySelectorAll(".nmr-grid")).toHaveLength(0);
+    expect(ticks.every((tick) => tick.upright && tick.y === baseY && tick.x >= 12 && tick.x <= 388)).toBe(true);
+    expect([...new Set(ticks.map((tick) => tick.length))].sort((a, b) => a - b)).toEqual([3, 6, 12]);
+    const numbers = [...svg.querySelectorAll(".nmr-tick-label")];
+    for (const number of numbers) {
+      expect(ticks.find((tick) => Math.abs(tick.x - Number(number.getAttribute("x"))) < 0.11)?.length, number.textContent!).toBe(12);
+      expect(Number(number.getAttribute("y")) - baseY).toBe(27);
+    }
+    // Ticks go on beyond the outermost numbers, as far as the axis does.
+    const xs = numbers.map((number) => Number(number.getAttribute("x")));
+    expect(Math.min(...ticks.map((tick) => tick.x))).toBeLessThan(Math.min(...xs));
+    expect(Math.max(...ticks.map((tick) => tick.x))).toBeGreaterThan(Math.max(...xs));
+  });
+});
+
+describe("the room for a long label", () => {
+  const peaks: Peak[] = [{ id: "a", ppm: 7.26, label: "7.26 est.", estimated: true }, { id: "b", ppm: 7.2, label: "7.20" }, { id: "c", ppm: 1.1, label: "1.10" }];
+  const at = (width: number, splitNames?: ReadonlyMap<string, string>) => drawSpectrumForExport({
+    nucleus: "1H", peaks: spectrumPeaksForMode(peaks.map((peak) => ({ intensity: 1, atomIndices: [0], ...peak })), "primary"), view: { min: 0, max: 8 },
+    reversed: true, observeMHz: 100, alternativeSuffix: "", note: "", activePeakIds: new Set(), splitNames
+  }, nmrSpectrumGeometry(width));
+
+  it.each(Object.values(plotWidths))("makes the strip taller and not the plot shorter at %s px", (width) => {
+    const bare = at(width), named = at(width, new Map([["a", "dddd"], ["b", "dddd"]]));
+    const label = named.querySelector('[data-peak-id="a"] .nmr-strip-label')!;
+    expect(label.textContent).toBe("7.26 (dddd) est.");
+    const hit = (svg: SVGSVGElement, name: string) => Number(svg.querySelector('[data-peak-id="a"] .lf-hit')!.getAttribute(name));
+    expect(hit(named, "height")).toBe(hit(bare, "height"));
+    expect(hit(named, "y")).toBeGreaterThan(hit(bare, "y"));
+    expect(Number(named.getAttribute("height")) - Number(bare.getAttribute("height"))).toBeCloseTo(hit(named, "y") - hit(bare, "y"), 5);
+    for (const text of named.querySelectorAll(".nmr-strip-label")) {
+      const length = Number(text.getAttribute("data-strip-length"));
+      expect(length).toBeGreaterThanOrEqual(measureTextRun(text.textContent!, { fontSizePx: NMR_STRIP_LABEL_SIZE_PX, fontWeight: 600 }));
+      expect(Number(text.getAttribute("data-strip-bottom")) - length).toBeGreaterThanOrEqual(6 - 0.01);
+    }
+    const placed = [...named.querySelectorAll("g.lf-peak")].map((group): PlacedStripLabel => {
+      const text = group.querySelector(".nmr-strip-label")!;
+      const number = (name: string) => Number(text.getAttribute(`data-strip-${name}`));
+      const leader = group.querySelector(".nmr-leader")!.getAttribute("points")!.split(" ").map((pair) => { const [x, y] = pair.split(",").map(Number); return { x: x!, y: y! }; });
+      return { key: group.getAttribute("data-peak-id")!, x: number("x"), bottom: number("bottom"), length: number("length"), row: number("row"), leader, endX: leader.at(-1)!.x };
+    });
+    const places = new Map(peaks.map((peak) => [peak.id, 12 + (8 - peak.ppm) / 8 * (width - 24)]));
+    expect(stripProblems(placed, places, { left: 12, right: width - 12, labelWidth: NMR_STRIP_LABEL_SIZE_PX * 1.2, pitch: 22, topPad: 6, maxHeight: NMR_MOST_STRIP_HEIGHT_PX }, Number(named.getAttribute("height")))).toEqual([]);
   });
 });

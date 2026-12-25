@@ -1,3 +1,5 @@
+import { NMR_AXIS_TICK_COLOR, NMR_CONFIDENCE_COLORS } from "./nmrLook";
+
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 export const MAX_SPECTRUM_SVG_BYTES = 64 * 1024 * 1024;
 export const MAX_SPECTRUM_SVG_NODES = 500_000;
@@ -23,7 +25,7 @@ export const STANDALONE_SPECTRUM_STYLE = [
 export const STANDALONE_NMR_SPECTRUM_STYLE = [
   "text{font-family:system-ui,sans-serif}",
   ".lf-axis{stroke:#7f8c86;stroke-width:1;fill:none}",
-  ".nmr-grid{stroke:#d2d8dc;stroke-width:1;opacity:.8}",
+  `.nmr-axis-tick{stroke:${NMR_AXIS_TICK_COLOR};stroke-width:1}`,
   ".nmr-tick-label,.nmr-ppm{fill:#4d5860}",
   ".nmr-curve-fill{fill:#1d7f68;fill-opacity:.07;stroke:none}",
   ".lf-curve{fill:none;stroke:#1d7f68;stroke-width:1.25;stroke-linejoin:round}",
@@ -35,7 +37,11 @@ export const STANDALONE_NMR_SPECTRUM_STYLE = [
   ".lf-peak.is-active .nmr-strip-label{fill:#0f6e5a}",
   ".nmr-strip-label.is-alternative{fill:#b5651d}",
   ".nmr-strip-number{font-weight:700}",
+  ".nmr-strip-split{font-weight:500}",
   ".nmr-strip-est{fill:#687179}",
+  // The label of a peak with a confidence takes its color, "est." with it.
+  ...Object.entries(NMR_CONFIDENCE_COLORS).flatMap(([tier, color]) =>
+    [`.nmr-strip-label.is-${tier}{fill:${color}}`, `.nmr-strip-label.is-${tier} .nmr-strip-est{fill:${color}}`]),
   ".nmr-omitted-note,.nmr-estimated-list{fill:#687179}",
   ".lf-spectrum-note{fill:#5b6068;font-size:9.5px}",
   ".lf-hit{fill:transparent;stroke:none}"
@@ -57,9 +63,9 @@ const attributes: Readonly<Record<string, readonly string[]>> = {
 const classes = new Set([
   "lf-spectrum", "lf-axis", "lf-tick", "lf-tick-label", "lf-axis-caption", "lf-curve", "lf-peak",
   "lf-peak-label", "lf-spectrum-note", "lf-hit", "lf-label-leader", "lf-label-background",
-  "is-active", "is-estimated", "is-alternative",
-  "nmr-spectrum", "nmr-spectrum-page", "nmr-grid", "nmr-curve-fill", "nmr-leader", "nmr-strip-label", "nmr-strip-number",
-  "nmr-strip-est", "nmr-strip-rest", "nmr-tick-label", "nmr-ppm", "nmr-omitted-note", "nmr-estimated-list"
+  "is-active", "is-estimated", "is-alternative", "is-good", "is-medium", "is-rough",
+  "nmr-spectrum", "nmr-spectrum-page", "nmr-axis-tick", "nmr-curve-fill", "nmr-leader", "nmr-strip-label", "nmr-strip-number",
+  "nmr-strip-split", "nmr-strip-est", "nmr-strip-rest", "nmr-tick-label", "nmr-ppm", "nmr-omitted-note", "nmr-estimated-list"
 ]);
 const numberPattern = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
 const numeric = new RegExp(`^${numberPattern}$`);
