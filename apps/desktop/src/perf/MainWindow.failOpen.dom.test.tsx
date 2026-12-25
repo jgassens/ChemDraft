@@ -278,6 +278,9 @@ it.each(["native", "inline"] as const)("sizes the Main toolbar from content in t
     const frame = container.querySelector<HTMLElement>(palette)!;
     expect(frame.style.width).toBe("");
     expect(frame.style.getPropertyValue("--palette-width")).toBe("");
+    const label = frame.querySelector<HTMLElement>(".palette-title-label")!;
+    expect(label.textContent).toBe("Main");
+    expect(label.title).toBe("Main");
   }
 });
 
