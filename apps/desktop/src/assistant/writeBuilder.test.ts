@@ -8,6 +8,7 @@ import { callAssistantTool } from "./assistantTools";
 import { applyAssistantWrite, buildInsertStructures } from "./writeBuilder";
 import { testContext } from "./tools/testContext";
 import { objectRect, overlaps } from "./placement";
+import { countList, countNoun } from "./countText";
 
 describe("assistant writes", () => {
   const anchorFields = ["mechanism-source", "mechanism-target", "reaction-start", "reaction-end",
@@ -240,6 +241,38 @@ describe("assistant writes", () => {
   });
 });
 
+
+describe("assistant write summaries count right for 0, 1 and many", () => {
+  const summary = async (name: string, input: unknown, selected = false) => {
+    const { context, molecule } = testContext(selected);
+    const result = await callAssistantTool(context, name, typeof input === "function" ? input(molecule.id) : input);
+    expect(result.isError).not.toBe(true);
+    return result.structuredContent!.summary;
+  };
+  it("names one molecule and one text object in the singular, and leaves out a part whose count is 0", async () => {
+    expect(await summary("insert_structures", { items: [{ kind: "molecule", smiles: "CC", label: "Ethane" }] }))
+      .toBe("Inserted 1 molecule and 1 text object");
+    expect(await summary("insert_structures", { items: [{ kind: "molecule", smiles: "CC" }] })).toBe("Inserted 1 molecule");
+    expect(await summary("insert_structures", { items: [{ kind: "molecule", smiles: "CC" }, { kind: "molecule", smiles: "CC" }] }))
+      .toBe("Inserted 2 molecules");
+    expect(await summary("insert_structures", { items: [{ kind: "molecule", smiles: "CC", label: "A" }, { kind: "molecule", smiles: "CC", label: "B" }] }))
+      .toBe("Inserted 2 molecules and 2 text objects");
+    expect(await summary("insert_reaction", { reactants: ["CC"], products: ["CC"] })).toBe("Inserted a reaction with 2 molecules");
+  });
+  it("says one object for a move, restyle or delete of one", async () => {
+    expect(await summary("move_objects", (id: string) => ({ objectIds: [id], to: { arrange: "row" } }), true)).toBe("Moved 1 object");
+    expect(await summary("style_objects", (id: string) => ({ objectIds: [id], style: { color: "#123456" } }), true)).toBe("Restyled 1 object");
+    expect(await summary("delete_objects", (id: string) => ({ objectIds: [id] }), true)).toBe("Deleted 1 object");
+  });
+  it("joins only the counts that are not 0", () => {
+    expect(countNoun(1, "molecule")).toBe("1 molecule");
+    expect(countNoun(0, "molecule")).toBe("0 molecules");
+    expect(countList([[1, "molecule"], [0, "text object"]])).toBe("1 molecule");
+    expect(countList([[0, "molecule"], [3, "text object"]])).toBe("3 text objects");
+    expect(countList([[2, "molecule"], [1, "arrow"], [1, "text object"]])).toBe("2 molecules, 1 arrow and 1 text object");
+    expect(countList([[0, "molecule"]])).toBe("");
+  });
+});
 
 describe("assistant document drawing defaults", () => {
   it("passes the host's core aligner through the shared reaction planner", async () => {

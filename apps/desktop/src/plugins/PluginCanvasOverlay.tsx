@@ -215,7 +215,7 @@ function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasO
 }
 
 function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
-  onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, startRef, fitKey }: {
+  onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, startRef, fitKey, conversationEmptiedKey }: {
   section: Extract<PluginPanelSection, { kind: "prompt" }>;
   onAction: PluginPanelActionHandler;
   requestPending: boolean;
@@ -237,10 +237,12 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   startRef: RefObject<Element | null>;
   /** Changes when something outside the composer changes the room it has. */
   fitKey: unknown;
+  /** Defined while the conversation is empty, undefined while it has entries (see `PromptComposerOptions`). */
+  conversationEmptiedKey?: unknown;
 }) {
   const composer = usePromptComposer(section, { onAction, includeSelected: true, busyMessage: OVERLAY_BUSY_MESSAGE,
     disabledMessage: OVERLAY_PROMPT_DISABLED_MESSAGE, messageResetKey: documentState, requestPending,
-    draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason });
+    draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason, conversationEmptiedKey });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Grow with the draft to 190 px, then scroll inside; never push the composer out of the window.
   useLayoutEffect(() => {
@@ -275,6 +277,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
         id={`plugin-prompt-${section.id}`}
         aria-label={section.label || "Request"}
         value={composer.draft}
+        data-prompt-clean={composer.clean ? "true" : "false"}
         placeholder={section.placeholder}
         rows={2}
         aria-invalid={composer.overLimit || undefined}
@@ -1060,6 +1063,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
         onDraftRestored={applied => attachments?.finishRestore(applied)}
         slots={fileSlots ?? composerSlots} notes={fileNotes} blockedReason={files.blocked} hint={prompt.hint} panelLink={panelLink}
         conversationRef={conversationRef} startRef={startRef}
+        conversationEmptiedKey={entries.length === 0 ? entries : undefined}
         fitKey={`${expanded}:${displaySize.width}:${displaySize.height}:${firstActions ? JSON.stringify(firstActions) : ""}`} />
       {files.dropping && expanded ? <AttachmentDropLayer /> : null}
     </div>

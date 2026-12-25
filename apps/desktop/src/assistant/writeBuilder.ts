@@ -11,6 +11,7 @@ import {
 } from "@chemdraft/document-workflow-core";
 import { nativeMoleculeRings } from "@chemdraft/layout-engine";
 import { assistantDocumentContentUnchanged } from "./historyPort";
+import { countList, countNoun } from "./countText";
 import { assertCanonical, inspectSmiles } from "../plugins/requestWrites/structureIdentity";
 export { assertCanonical, inspectMolecule, inspectSmiles } from "../plugins/requestWrites/structureIdentity";
 import { RESERVED_PLUGIN_OBJECT_IDS } from "../plugins/reservedObjectIds";
@@ -141,7 +142,7 @@ export async function applyAssistantWrite(context: AssistantToolContext, built: 
   }
   if (declined.length) {
     const count = result.pageSpaceUnanswered ? 0 : patch.patches.length;
-    summary = `Inserted ${count} fitting objects; ${declineReason}: ${declined.join(", ")}.`;
+    summary = `Inserted ${count ? countNoun(count, "fitting object") : "nothing"}; ${declineReason}: ${declined.join(", ")}.`;
   }
   const inserted = patch.patches.filter(patch => patch.op === "addObject" || patch.op === "addAnnotation");
   if (inserted.length) {
@@ -275,7 +276,7 @@ export async function buildInsertStructures(context: AssistantToolContext, raw: 
       ? needsRoom.map(item => item.kind !== "text" ? item.label : "").join(", ")
       : `These ${needsRoom.length} structures`;
   return insertionPlan(context, document, insertWrite(placed.page.id, placed.objects,
-    `Inserted ${sourceMolecules.length} molecules and ${placed.objects.length - sourceMolecules.length} text objects`,
+    `Inserted ${countList([[sourceMolecules.length, "molecule"], [placed.objects.length - sourceMolecules.length, "text object"]]) || "nothing"}`,
     sourceMolecules.flatMap(molecule => molecule.chemistry?.warnings?.map(warning => warning.message) ?? []), expected),
   placed.plan, placed.page.id, cells, labels, description);
 }
@@ -334,7 +335,7 @@ export async function buildInsertReaction(context: AssistantToolContext, raw: un
   // Retrosynthesis swaps visual sides; retain each molecule's actual source identity.
   const smiles = input.arrowKind === "retrosynthetic" ? [...input.products, ...input.reactants] : [...input.reactants, ...input.products];
   const expected = new Map(placed.objects.filter(object => object.type === "molecule").map((object, index) => [object.id, smiles[index]!]));
-  const plan = insertionPlan(context, document, insertWrite(placed.page.id, placed.objects, `Inserted a reaction with ${molecules.length} molecules`, [...layoutWarnings, ...scheme.warnings], expected),
+  const plan = insertionPlan(context, document, insertWrite(placed.page.id, placed.objects, molecules.length ? `Inserted a reaction with ${countNoun(molecules.length, "molecule")}` : "Inserted a reaction", [...layoutWarnings, ...scheme.warnings], expected),
     placed.plan, placed.page.id, [fresh], ["this reaction"], "This reaction");
   return { ...plan, alignmentWarnings: scheme.alignmentWarnings };
 }
@@ -413,7 +414,7 @@ export function buildStyleObjects(context: AssistantToolContext, input: ToolInpu
     DocumentObjectSchema.parse({ ...object, style });
     return { op: "updateObject", objectId, changes: { style } };
   });
-  return { patch: { op: "batch", patches }, summary: `Restyled ${patches.length} objects`, warnings: [], checkPreconditions };
+  return { patch: { op: "batch", patches }, summary: `Restyled ${countNoun(patches.length, "object")}`, warnings: [], checkPreconditions };
 }
 export function buildMoveObjects(context: AssistantToolContext, input: ToolInput<"move_objects">): AssistantWrite {
   const document = requireDocument(context);
@@ -453,7 +454,7 @@ export function buildMoveObjects(context: AssistantToolContext, input: ToolInput
     }
     return { op: "updateObject", objectId: object.id, changes };
   });
-  return { patch: { op: "batch", patches }, summary: `Moved ${patches.length} objects`, warnings: [], checkPreconditions };
+  return { patch: { op: "batch", patches }, summary: `Moved ${countNoun(patches.length, "object")}`, warnings: [], checkPreconditions };
 }
 
 /** Refuse rather than leave mechanism annotations or attachment points referencing removed geometry. */

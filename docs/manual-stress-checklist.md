@@ -971,6 +971,16 @@ On both platforms, stress the assistant's one-box controls:
   can restore the same text once again. Immediately follow that restoration with `setContent` without
   `restoreDraft`: an empty prompt must still receive the text, without sending. While Send is settling,
   type and erase a new draft before the pending restoration applies: the prompt must stay empty.
+- Undo from the text box (macOS, Windows and Linux): send "draw aspirin" and leave the caret in the
+  emptied box. Cmd+Z (Ctrl+Z) and Edit > Undo each remove the whole answer once, the status line names
+  what was undone, and the caret stays in the box; Shift+Cmd+Z (Ctrl+Shift+Z, Ctrl+Y) and Edit > Redo
+  bring it back once. With nothing left, the status reads "Nothing to undo". Then type a word, delete it
+  all, and press Undo: the word comes back and the drawing is untouched. Send a request that takes a
+  while and, with the caret in the emptied box, press Cmd+Z (Ctrl+Z) and choose Edit > Undo while it runs:
+  the drawing does not change and the answer still lands; once it has, one Undo from the box removes
+  it. Edit > Undo with the focus on the page during a request behaves as before. Stop a request, or let a
+  refusal put the draft back: Undo acts on that text, not the drawing. Compose with a Japanese IME in
+  the box: Undo keys pressed while composing do not reach the drawing.
 - The collapsed icon is half opaque until hovered or focused. Drag it, relaunch, and check that
   its position remains remembered and its hover/focus feedback still works.
 
