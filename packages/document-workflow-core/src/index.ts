@@ -1,4 +1,5 @@
 export * from "./chemicalIdentity";
+export * from "./dativeClipboard";
 export { compareStoredSource, storedSourceDescribesDrawing } from "./storedSourceMatch";
 export * from "./atomMaps";
 export * from "./atomProblems";

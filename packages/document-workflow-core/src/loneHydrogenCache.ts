@@ -1,6 +1,7 @@
 /**
  * The lone-hydrogen (H•) cache migration: re-deriving the cached chemistry a document saved before
- * today's reading of a lone H atom still holds, and likewise the text and record an earlier release
+ * today's reading of a lone H atom still holds, likewise the record release 1.2.5 and earlier wrote
+ * for a P–H or S–H they did not count (`withOctetFillingOnly`), and the text and record an earlier release
  * wrote with a hydrogen bond read as a real bond (`withSoundStoredChemistry`). One implementation
  * for every entry point (AGENTS.md §5): the desktop runs it when an opened or restored document is
  * committed, plugin inserts and pastes run it on the molecules they bring in, and the headless CLI
@@ -35,7 +36,7 @@ import {
 } from "@chemdraft/chem-core";
 import {
   atomDerivedHydrogenCount, hydrogenCountElement, nativeAtomLabelReading, nativeBondOrderResolution,
-  nativeSingleHeavyElementLabelValence, nativeTypedChargedLabel
+  nativeSingleHeavyElementLabelValence, nativeTypedChargedLabel, withOctetFillingOnly
 } from "@chemdraft/layout-engine";
 import { moleculeSourceHasAtomMaps, smilesStereoElementCounts } from "./atomMaps";
 import {
@@ -47,7 +48,7 @@ import { moleculeSmilesStereo } from "./moleculeSmiles";
 import { tryNativeSingleBondGraphSmiles } from "./smiles";
 import { compareStoredSource } from "./storedSourceMatch";
 
-/** The open report's code for a molecule whose lone-H (H•) cache was kept, or whose stored text was rewritten at a loss. */
+/** The open report's code for a molecule whose lone-H (H•), P–H or S–H cache was kept, or whose stored text was rewritten at a loss. */
 export const IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE = "document.lone_hydrogen_cache_not_refreshed";
 
 /**
@@ -429,7 +430,8 @@ const BRACKET_MULTIPLIER_NOTE_CODE = "chemistry.bracket_multiplier";
 type ImpliedRadicalCacheRefresh =
   | { kind: "unchanged" }
   | { kind: "refreshed"; cache: Pick<MoleculeObject, "structure" | "structureFormat" | "chemistry" | "compatibility">; lost?: string }
-  | { kind: "declined" };
+  /** `text`: what the user is told, where it is not about a lone H. */
+  | { kind: "declined"; text?: string };
 
 /** One step of the open refresh for one molecule, with what a declined step tells the user. */
 type StoredCacheRefresh =
@@ -439,14 +441,15 @@ type StoredCacheRefresh =
 
 /**
  * The open refresh of one molecule's stored cache, step by step: first the hydrogen-bond repair
- * (`withSoundStoredChemistry`), and when that changed nothing the lone-H refresh (`impliedRadicalCacheRefresh`).
+ * (`withSoundStoredChemistry`), and when that changed nothing the lone-H, P–H and S–H refresh
+ * (`impliedRadicalCacheRefresh`).
  * At most one step refreshes. A step that throws is reported as failed and changes nothing.
  */
 function storedCacheRefreshes(object: MoleculeObject, context: LoneHydrogenPageContext, storedCtabVerified: boolean): StoredCacheRefresh[] {
   const run = (step: () => ImpliedRadicalCacheRefresh): StoredCacheRefresh => {
     try {
       const refresh = step();
-      return refresh.kind === "declined" ? { kind: "declined", text: impliedRadicalCacheNotRefreshedText() } : refresh;
+      return refresh.kind === "declined" ? { kind: "declined", text: refresh.text ?? impliedRadicalCacheNotRefreshedText() } : refresh;
     } catch (error) {
       return { kind: "failed", error };
     }
@@ -576,15 +579,43 @@ function recordIsOfDrawing(record: NonNullable<MoleculeObject["chemistry"]>, tod
  *    today's reading, where the CTAB is ChemDraft's own writing of the drawing, every lone H as H•;
  * 4. anything else (stereo, other chemistry, a mix of readings, a record the native writer would not
  *    have written): declined, so the molecule keeps its whole stored cache and the caller warns.
+ * A P or S that release 1.2.5 and earlier gave no H comes first. A chemistry record that is, field for
+ * field but for its stereochemistry, one ChemDraft wrote with that count takes today's
+ * (`octetFilledCacheRefresh`); with a lone H, its stored text must be that record's too, so both are
+ * refreshed in one step or neither is. With no lone H, any other record whose formula is not today's is
+ * declined; with one, the steps above judge it.
  * May throw (the derivation).
  */
 function impliedRadicalCacheRefresh(
   object: MoleculeObject, context: LoneHydrogenPageContext, storedCtabVerified = false
 ): ImpliedRadicalCacheRefresh {
-  if (!object.atoms.some((atom) => atomImpliedRadicalCount(atom, object.bonds) > 0)) return { kind: "unchanged" };
+  const loneHydrogen = object.atoms.some((atom) => atomImpliedRadicalCount(atom, object.bonds) > 0);
+  // Only a label with a P or an S in it can name one: any other molecule is not derived for this.
+  const mayGain = object.atoms.some((atom) => /[PS]/.test(atom.element));
+  if (!loneHydrogen && !mayGain) return { kind: "unchanged" };
   const derived = refreshNativeSingleBondGraph(object, object.atoms, object.bonds);
+  // The drawing as release 1.2.5 and earlier derived it, filling P and S to the octet only.
+  const octet = mayGain
+    ? withOctetFillingOnly(() => refreshNativeSingleBondGraph(object, object.atoms, object.bonds)) : undefined;
+  const gained = octet !== undefined && octet.chemistry?.formula !== derived.chemistry?.formula;
+  if (!loneHydrogen && !gained) return { kind: "unchanged" };
   const today = annotatedOnPage(context, object,
     { structureFormat: derived.structureFormat, structure: derived.structure, chemistry: derived.chemistry });
+  if (gained) {
+    const stored = object.chemistry;
+    // Without a lone H the stored text is not judged: it may hold stereochemistry.
+    const compared = loneHydrogen ? object : { ...object, structure: "", compatibility: undefined };
+    const older = stored && withOctetFillingOnly(() => [octet, ...earlierLoneHydrogenReadings(octet)])
+      .map((reading) => annotatedOnPage(context, object, reading))
+      .find((reading) => storedCacheIs(
+        { ...compared, chemistry: { ...stored, stereochemistry: reading.chemistry!.stereochemistry } }, reading));
+    if (older) return octetFilledCacheRefresh(object, older, today);
+    if (!loneHydrogen) {
+      return stored?.formula === undefined || stored.formula === today.chemistry?.formula
+        ? { kind: "unchanged" }
+        : { kind: "declined", text: uncountedHydrogenNotRefreshedText() };
+    }
+  }
   const copy: unknown = object.compatibility?.unknown.smiles;
   if (today.structure === object.structure && today.structureFormat === object.structureFormat &&
       JSON.stringify(today.chemistry) === JSON.stringify(object.chemistry) &&
@@ -598,6 +629,31 @@ function impliedRadicalCacheRefresh(
   // `storedCacheIs` proved a present copy to be the earlier reading's structure: it takes today's.
   if (!compatibility || typeof copy !== "string" || copy === "" || copy === today.structure) return { kind: "refreshed", cache };
   return { kind: "refreshed", cache: { ...cache, compatibility: { ...compatibility, unknown: { ...compatibility.unknown, smiles: today.structure } } } };
+}
+
+/**
+ * `object`, whose chemistry record is `older`'s but for its stereochemistry, with today's record and that
+ * stereochemistry. A stored SMILES or cached copy that is `older`'s own takes today's (a charged P or S
+ * is written with its H count); any other stored text stays.
+ */
+function octetFilledCacheRefresh(object: MoleculeObject, older: LoneHydrogenCache, today: LoneHydrogenCache): ImpliedRadicalCacheRefresh {
+  const own = (text: unknown) => text !== "" && text === older.structure;
+  const compatibility = object.compatibility;
+  return { kind: "refreshed", cache: {
+    structureFormat: object.structureFormat,
+    structure: object.structureFormat === "smiles" && own(object.structure) ? today.structure : object.structure,
+    chemistry: { ...today.chemistry!, stereochemistry: object.chemistry!.stereochemistry },
+    ...(compatibility && own(compatibility.unknown.smiles)
+      ? { compatibility: { ...compatibility, unknown: { ...compatibility.unknown, smiles: today.structure } } } : {})
+  } };
+}
+
+/** `impliedRadicalCacheNotRefreshedText`, for a molecule whose P–H or S–H an earlier release did not count. */
+function uncountedHydrogenNotRefreshedText(): string {
+  return "The cached chemistry of a molecule with a P–H or S–H was not refreshed, because its stored chemistry " +
+    "is not ChemDraft's own earlier output for this drawing (it may hold stereochemistry or other chemistry), and " +
+    "refreshing would overwrite it. Its stored structure, formula and stereochemistry are kept exactly as saved, " +
+    "so they may not count that H.";
 }
 
 /**

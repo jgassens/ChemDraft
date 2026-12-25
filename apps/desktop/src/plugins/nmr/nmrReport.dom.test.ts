@@ -57,6 +57,16 @@ describe("while another nucleus is being predicted", () => {
     expect(text(".nmr-predicted")).toBe("Predicted, in CDCl₃ · observe 75.43 MHz");
   });
 
+  it("keeps the CF3 limit beside the working line while the 19F spectrum stays on screen", () => {
+    const figure = carbonFigure([-70]) as unknown as { title: string; spectrum: { nucleus: string; solvent?: string } };
+    figure.title = "Predicted 19F NMR (CF3 only)";
+    figure.spectrum.nucleus = "19F";
+    figure.spectrum.solvent = undefined;
+    page.show(reportOf(figure), menu({ selected: "13C", busy: true }));
+    expect(text(".nmr-switching")).toBe("Showing ¹⁹F · predicting ¹³C… (CF₃ only)");
+    expect(page.find(".nmr-predicted-line")!.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("says so from the moment of the choice, before the document window has answered", () => {
     page.show(butanolReport(), menu({}, vi.fn(() => new Promise<{ ok: true }>(() => undefined))));
     const select = page.find<HTMLSelectElement>(".nucleus-menu select")!;
@@ -178,8 +188,15 @@ describe("nothing is hidden without a sign", () => {
       return reportOf(figure);
     };
     page.show(fluorine("Predicted ¹⁹F NMR (CF3 only)"));
-    expect(text(".nmr-top > h4.nmr-figure-title")).toBe("Predicted ¹⁹F NMR (CF3 only)");
+    expect(page.find(".nmr-figure-title")).toBeNull();
+    expect(text(".nmr-predicted")).toContain("Predicted, CF₃ only, in CDCl₃ · observe");
     expect(page.container.querySelectorAll(".nmr-figure h4")).toHaveLength(1);
+    page.show(fluorine("Predicted 19F NMR (CF3 only)"));
+    expect(page.find(".nmr-figure-title")).toBeNull();
+    expect(text(".nmr-predicted")).toContain("Predicted, CF₃ only, in CDCl₃ · observe");
+    page.show(fluorine("Predicted ¹⁹F NMR (Only the trifluoromethyl groups)"));
+    expect(text(".nmr-top > h4.nmr-figure-title")).toBe("Predicted ¹⁹F NMR (Only the trifluoromethyl groups)");
+    expect(text(".nmr-predicted")).not.toContain("trifluoromethyl");
     page.show(fluorine("Predicted ¹⁹F NMR"));
     expect(page.find(".nmr-figure-title")).toBeNull();
     expect(text(".nmr-figure h4.visually-hidden")).toBe("Predicted ¹⁹F NMR");

@@ -2,7 +2,7 @@ import {
   moleculeToMolfileV2000, moleculeToMolfileV3000,
   type MoleculeObject, type MolfileWriteOptions, type MolfileWriteResult
 } from "@chemdraft/chem-core";
-import { molfileCoordinateScale, nativeSingleHeavyElementLabelValence } from "@chemdraft/layout-engine";
+import { molfileCoordinateScale, nativeBondOrderResolution, nativeSingleHeavyElementLabelValence } from "@chemdraft/layout-engine";
 import { expandNativeMoleculeLabelGroups } from "./atoms";
 
 /**
@@ -37,4 +37,26 @@ export function moleculeToInteropMolfile(
   const { scale } = molfileCoordinateScale(molecule.atoms, molecule.bonds, 1.5, nominalBondLength);
   const write = flavor === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000;
   return write(molecule, { ...options, coordinateScale: scale, hydrogenBonds: "export" });
+}
+
+/**
+ * A drawn graph as the analysis engines are sent it: a V3000 molfile with each valid group label written out as its atoms
+ * (appended after the drawn atoms, so every drawn atom keeps its index) and each label it cannot read as an R-group
+ * placeholder. The one writing step: `analysisFacingStructure` sends `contents`, and the atoms that came out as a
+ * placeholder (`placeholders`) are what `nativeUncountedGroupLabels` decides from. Throws what the writer throws for an
+ * unknown-order bond.
+ */
+export function nativeAnalysisMolfile(molecule: MoleculeObject): MolfileWriteResult & { expanded: MoleculeObject } {
+  const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  return {
+    ...moleculeToMolfileV3000(expanded, {
+      unknownBondOrders: "refuse",
+      fromDocFrame: true,
+      abbreviations: "rgroup",
+      kekuleBondOrders: nativeBondOrderResolution(expanded.atoms, expanded.bonds).kekuleOrders,
+      spellLabel: nativeSingleHeavyElementLabelValence,
+      placeholderAtoms
+    }),
+    expanded
+  };
 }

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 
-import type { HostLinkedFigureStructure } from "./types";
+import { withDocumentBondStyles, type DocumentBondStyle, type HostLinkedFigureStructure, type NmrFigureHover } from "./types";
 import {
   clamp,
   drawNmrSpectrumAtExportSize,
@@ -90,9 +90,16 @@ export interface LinkedFigureViewProps {
   onComparisonChange?: (mode: SpectrumComparisonMode) => void;
   /** Draws the figure in the NMR Prediction window's look (`NmrFigureLayout`). */
   look?: NmrFigureLook;
-  /** The hydrogens each atom carries, by atom index, where the caller is certain of them (the NMR look only).
-   * Without it the figure uses what its own peaks state (`certainHydrogenCounts`). */
+  /** The hydrogens each atom carries, by atom index, where the caller is certain of them (the NMR look only); every
+   * atom whose letters are drawn shows its count. Without it the figure uses what its own peaks state, on O, N, S and
+   * P only (`certainHydrogenCounts`). */
   hydrogenCounts?: ReadonlyMap<number, number>;
+  /** Display stereo proven against the drawing this report was predicted from (the NMR look only). */
+  bondStyles?: readonly DocumentBondStyle[];
+  /** The figure's key in the NMR report's one hover value, shared with its Shifts rows. */
+  figureKey?: string;
+  figureHover?: NmrFigureHover;
+  onFigureHover?: (hover: NmrFigureHover) => void;
   /** The note of the copied and exported picture stays on one line, however long it is. */
   oneLineNote?: boolean;
 }
@@ -104,6 +111,8 @@ export interface NmrFigureLook {
   title?: string;
   /** The title says more than the nucleus, so it is a visible line. */
   titleSaysMore?: boolean;
+  /** A short title note shown in the Predicted line. */
+  titleNote?: string;
   /** A line with the ranges of estimates that the report states nowhere else. */
   ranges?: string;
   /** The Shifts section names the method of each shift. */
@@ -119,15 +128,24 @@ const SLOW_LAYOUT_MS = 12;
 
 export function LinkedFigureView({
   spectrum,
-  structure,
+  structure: reportedStructure,
   defaultSpectrometerMHz = DEFAULT_SPECTROMETER_MHZ,
   defaultComparisonMode = "primary",
   onComparisonChange,
   look,
   hydrogenCounts,
+  bondStyles,
+  figureKey,
+  figureHover,
+  onFigureHover,
   oneLineNote = false
 }: LinkedFigureViewProps) {
   const nmr = look !== undefined;
+  const bondStyleKey = nmr && bondStyles ? JSON.stringify(bondStyles) : undefined;
+  const structure = useMemo(() => {
+    if (!reportedStructure || bondStyleKey === undefined) return reportedStructure;
+    return withDocumentBondStyles(reportedStructure, JSON.parse(bondStyleKey) as DocumentBondStyle[]);
+  }, [reportedStructure, bondStyleKey]);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [showFull, setShowFull] = useState(false);
   const nucleusChoice = useNucleusChoice(look?.nucleusSwitch);
@@ -155,8 +173,19 @@ export function LinkedFigureView({
 
   const [view, setView] = useState(effectiveDomain);
   const [viewSpectrumIdentity, setViewSpectrumIdentity] = useState(spectrumIdentity);
-  const [hoverPeakId, setHoverPeakId] = useState<string | null>(null);
-  const [hoverAtomIndex, setHoverAtomIndex] = useState<number | null>(null);
+  const [internalPeakId, setInternalPeakId] = useState<string | null>(null);
+  const [internalAtomIndex, setInternalAtomIndex] = useState<number | null>(null);
+  const ownHover = figureHover?.figureKey === figureKey ? figureHover : undefined;
+  const hoverPeakId = figureHover ? ownHover?.peakId ?? null : internalPeakId;
+  const hoverAtomIndex = figureHover ? ownHover?.atomIndex ?? null : internalAtomIndex;
+  const setHoverPeakId = (peakId: string | null): void => {
+    if (figureHover) onFigureHover?.({ figureKey: figureKey ?? null, peakId, atomIndex: null });
+    else setInternalPeakId(peakId);
+  };
+  const setHoverAtomIndex = (atomIndex: number | null): void => {
+    if (figureHover) onFigureHover?.({ figureKey: figureKey ?? null, peakId: null, atomIndex });
+    else setInternalAtomIndex(atomIndex);
+  };
   const spectrumRef = useRef<SVGSVGElement | null>(null);
   const [fullSizeBusy, setFullSizeBusy] = useState(false);
   const [fullSizeNotice, setFullSizeNotice] = useState<string | null>(null);
@@ -164,6 +193,7 @@ export function LinkedFigureView({
   const fullSizeListenerRef = useRef<Promise<void>>(Promise.resolve());
   const fullSizeEventRevisionRef = useRef(0);
   const fullSizeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const coveredReportRef = useRef<HTMLElement | null>(null);
   const fullSizeWasOpenRef = useRef(false);
   const dragRef = useRef<number | null>(null);
   const pendingPanRef = useRef(0);
@@ -292,7 +322,8 @@ export function LinkedFigureView({
   // In the NMR look the spectrum may grow beside a taller structure and to fill the screen in Full size. The room comes
   // from the structure's drawing and the parts around it, whose heights no spectrum changes.
   const parts = useFigureParts(rootRef, nmr, `${figurePlace} ${hasQuality}`);
-  const room = useMemo(() => spectrumRoom(parts, shape.wide, structure ? (frame?.height ?? 0) : undefined), [parts, shape.wide, structure, frame?.height]);
+  const room = useMemo(() => spectrumRoom(parts, shape.wide, structure ? (frame?.height ?? 0) : undefined, !showFull),
+    [parts, shape.wide, structure, frame?.height, showFull]);
   const geometry = useMemo(
     () => (nmr ? nmrSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH, true, room, shape.roomy ? NMR_ROOMY_STRIP_TOP_PAD_PX : NMR_STRIP_TOP_PAD_PX)
       : screenSpectrumGeometry(spectrumWidth ?? FALLBACK_FIGURE_WIDTH)),
@@ -508,6 +539,7 @@ export function LinkedFigureView({
 
   const enterFullSize = (): void => {
     if (fullSizeBusy) return;
+    coveredReportRef.current = rootRef.current?.closest<HTMLElement>(".plugin-panel-content") ?? null;
     setExportMenuOpen(false);
     setFullSizeNotice(null);
     setShowFull(true);
@@ -572,6 +604,16 @@ export function LinkedFigureView({
       void restoreFrame().catch(() => undefined);
     };
   }, [restoreFrame]);
+
+  useLayoutEffect(() => {
+    const coveredReport = coveredReportRef.current;
+    if (!showFull || !coveredReport) return;
+    const wasInert = coveredReport.hasAttribute("inert");
+    coveredReport.setAttribute("inert", "");
+    return () => {
+      if (!wasInert) coveredReport.removeAttribute("inert");
+    };
+  }, [showFull, spectrum]);
 
   useEffect(() => {
     if (showFull || fullSizeWasOpenRef.current) fullSizeButtonRef.current?.focus();
@@ -786,8 +828,8 @@ export function LinkedFigureView({
         </>
       )}
       switching={nucleusChoice && nucleusChoice.shown !== spectrum.nucleus
-        ? switchingLine(formatNucleus(spectrum.nucleus), formatNucleus(nucleusChoice.shown)) : undefined}
-      predicted={predictedLineParts(spectrum.solvent, spectrum.nucleus, observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz))}
+        ? `${switchingLine(formatNucleus(spectrum.nucleus), formatNucleus(nucleusChoice.shown))}${look.titleNote ? ` (${look.titleNote})` : ""}` : undefined}
+      predicted={predictedLineParts(spectrum.solvent, spectrum.nucleus, observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz), look.titleNote)}
       reset={zoomed ? (
         <button type="button" className="nmr-btn nmr-reset" title="Show the whole spectrum" onClick={() => setView(effectiveDomain)}>Reset</button>
       ) : null}

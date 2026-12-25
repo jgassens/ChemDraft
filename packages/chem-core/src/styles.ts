@@ -1,5 +1,13 @@
 import { VisualEffectSchema, type VisualEffect } from "./schemas";
 
+export function mergeMoleculeLabelBackgroundStyle<T extends Record<string, unknown>>(style: T, patch: Record<string, unknown>): T {
+  const result = { ...style, ...patch };
+  if (patch.atomLabelBackgroundColor !== undefined && patch.atomLabelBackgroundExplicit !== true) {
+    delete result.atomLabelBackgroundExplicit;
+  }
+  return result;
+}
+
 export type NativeBondLineCap = "butt" | "round" | "square";
 export type NativeBondSpacingMode = "absolute" | "percent";
 export type NativeTextAlignment = "left" | "center" | "right" | "justify";
@@ -37,6 +45,7 @@ export interface NativeDrawingStyle {
   atomLabelFontStyle: NativeTextFontStyle;
   atomLabelColor: string;
   atomLabelBackgroundColor: string;
+  atomLabelBackgroundExplicit?: boolean;
   atomLabelPaddingPx: number;
   atomLabelBondClearancePx: number;
   atomLabelAlignment: NativeAtomLabelAlignment;
@@ -349,6 +358,7 @@ export function nativeDrawingStyleFromObjectStyle(style: Record<string, unknown>
     atomLabelFontStyle: fontStyleValue(style.atomLabelFontStyle, fallback.atomLabelFontStyle),
     atomLabelColor: stringValue(style.atomLabelColor, fallback.atomLabelColor),
     atomLabelBackgroundColor: stringValue(style.atomLabelBackgroundColor, fallback.atomLabelBackgroundColor),
+    ...(typeof style.atomLabelBackgroundExplicit === "boolean" ? { atomLabelBackgroundExplicit: style.atomLabelBackgroundExplicit } : {}),
     atomLabelPaddingPx: nonnegativeNumber(style.atomLabelPaddingPx, fallback.atomLabelPaddingPx),
     atomLabelBondClearancePx: nonnegativeNumber(
       style.atomLabelBondClearancePx,

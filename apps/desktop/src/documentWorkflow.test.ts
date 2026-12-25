@@ -4,7 +4,7 @@ import { rawMolfileFixture } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it, vi } from "vitest";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { projectGraphicObjectPoint } from "@chemdraft/art-engine";
+import { circularGraphicArcGeometry, planNativeArtVisual, projectGraphicObjectPoint } from "@chemdraft/art-engine";
 import { atomDisplayLabel, mechanismArrowGeometry, nativeMoleculeRings, representativeMoleculeBondLength, resolvePageAnchorPoint } from "@chemdraft/layout-engine";
 import * as layoutEngine from "@chemdraft/layout-engine";
 import { doubleBondStereoState } from "./interaction/doubleBondStereo";
@@ -7827,11 +7827,14 @@ describe("Phase 4 document workflow", () => {
     const colorIndex = colors.indexOf("#1d7f68");
     expect(colorIndex).toBeGreaterThanOrEqual(0);
     expect(cdxml.contents).toMatch(new RegExp(`<graphic\\b[^>]*color="${colorIndex + 2}"`));
-    expect(graphicCdxmlWarnings.map((warning) => warning.code)).toEqual([
-      "cdxml.graphic_gloss_payload_only",
-      "cdxml.graphic_tilt_payload_only"
-    ]);
-    expect(graphicCdxmlWarnings.every((warning) => warning.objectId === objectId)).toBe(true);
+    // A turned rectangle gets one warning for its turn and tilt together (not a separate graphic_tilt one),
+    // because the writer cannot draw it as shown and writes it unturned and untilted.
+    expect(graphicCdxmlWarnings.map((warning) => warning.code)).toEqual(["cdxml.graphic_gloss_payload_only"]);
+    const turnWarnings = cdxml.warnings.filter((warning) => warning.code === "cdxml.rect_rotation_payload_only");
+    expect(turnWarnings).toHaveLength(1);
+    expect(turnWarnings[0].message).toContain("and tilted");
+    expect(turnWarnings[0].message).toContain("written unturned and untilted");
+    expect(cdxml.warnings.every((warning) => warning.objectId === objectId)).toBe(true);
   });
 
   it("inserts native art arrows as path graphics with an end marker", () => {
@@ -12938,10 +12941,12 @@ describe("Phase 4 document workflow", () => {
       expect(smiles).toBe("[Zn]CC");
       expect(smiles).not.toContain(".");
       // Without an engine the native valence table cannot verify the metal's radical state.
-      expect(warnings).toHaveLength(2);
+      expect(warnings).toHaveLength(3);
       expect(warnings[0]).toContain("dative");
       expect(warnings[1]).toContain("(Zn) is drawn with 0 radical electrons");
       expect(warnings[1]).toContain("cannot be reliably determined without the structure engine");
+      // Flattening the bond also changes the implied carbon hydrogen count.
+      expect(warnings[2]).toBe("Atom atom_003 (C) is drawn with 3 total hydrogens; SMILES would imply 2 total hydrogens.");
     });
 
     it("writes V3000 with coordination bond type 9 and no warning; V2000 flattens with a warning", () => {
@@ -14467,6 +14472,77 @@ describe("Phase 4 document workflow", () => {
     expect(getSelectedMolecule(withOtherObject)?.structure).toBe("CC");
   });
 
+  it("mirrors the drawn endpoints of click-placed arcs", () => {
+    for (const tool of ["curvedArrow90", "curvedArrow180", "fishhookCurved", "arc270", "arc270Dashed", "arc180", "arc180Dashed", "arc120", "arc120Dashed", "arc90", "arc90Dashed"]) {
+      const doc = insertNativeArtGraphicObject(createPhase4Document("Arc"), { x: 200, y: 200 }, `tool.art.${tool}`);
+      const id = doc.selection.objectIds[0]!;
+      const before = graphicById(doc, id);
+      const pivot = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+      const endpoints = (object: typeof before) => {
+        const path = planNativeArtVisual(object).pathD!;
+        const match = /^M ([\d.-]+) ([\d.-]+) A [\d.-]+ [\d.-]+ 0 [01] [01] ([\d.-]+) ([\d.-]+)/.exec(path);
+        expect(match, path).not.toBeNull();
+        return [{ x: Number(match![1]), y: Number(match![2]) }, { x: Number(match![3]), y: Number(match![4]) }];
+      };
+      const original = endpoints(before);
+      for (const axis of ["horizontal", "vertical"] as const) {
+        const flipped = flipDocumentObjectsAroundPoint(doc, [id], pivot, axis);
+        endpoints(graphicById(flipped, id)).forEach((point, index) => {
+          expect(point.x).toBeCloseTo(axis === "horizontal" ? 2 * pivot.x - original[index]!.x : original[index]!.x, 2);
+          expect(point.y).toBeCloseTo(axis === "vertical" ? 2 * pivot.y - original[index]!.y : original[index]!.y, 2);
+        });
+      }
+      const halfTurn = flipDocumentObjectsAroundPoint(
+        flipDocumentObjectsAroundPoint(doc, [id], pivot, "horizontal"), [id], pivot, "vertical"
+      );
+      endpoints(graphicById(halfTurn, id)).forEach((point, index) => {
+        expect(point.x).toBeCloseTo(2 * pivot.x - original[index]!.x, 2);
+        expect(point.y).toBeCloseTo(2 * pivot.y - original[index]!.y, 2);
+      });
+    }
+  });
+
+  it("preserves exact stated sweep magnitudes through two vertical flips", () => {
+    for (const sweep of [2 * Math.PI, Math.PI / 360]) {
+      const inserted = insertNativeArtGraphicObject(createPhase4Document("Arc"), { x: 200, y: 200 }, "tool.art.arc180");
+      const id = inserted.selection.objectIds[0]!;
+      const original = graphicById(inserted, id);
+      const doc = applyPatches(inserted, [{ op: "updateObject", objectId: id, changes: { data: {
+        ...original.data, arcStartRadians: 7, arcSweepRadians: sweep, arcRadiusX: 40, arcRadiusY: 25
+      } } }]);
+      const before = graphicById(doc, id);
+      const pivot = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+      const once = flipDocumentObjectsAroundPoint(doc, [id], pivot, "vertical");
+      expect(graphicById(once, id).data.arcSweepRadians).toBe(-sweep);
+      const twice = graphicById(flipDocumentObjectsAroundPoint(once, [id], pivot, "vertical"), id);
+      expect(twice.data.arcSweepRadians).toBe(sweep);
+      expect(twice.data.arcStartRadians).toBe(7);
+      expect(twice.data.arcRadiusX).toBe(40);
+      expect(twice.data.arcRadiusY).toBe(25);
+      expect(planNativeArtVisual(twice).pathD).toBe(planNativeArtVisual(before).pathD);
+    }
+  });
+
+  it("keeps frame-derived radii through flips and subsequent resizes", () => {
+    const doc = insertNativeArtGraphicObject(createPhase4Document("Arc"), { x: 200, y: 200 }, "tool.art.arc180");
+    const id = doc.selection.objectIds[0]!;
+    const before = graphicById(doc, id);
+    const pivot = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+    const once = flipDocumentObjectsAroundPoint(doc, [id], pivot, "vertical");
+    const twice = flipDocumentObjectsAroundPoint(once, [id], pivot, "vertical");
+    for (const flipped of [once, twice]) {
+      expect(graphicById(flipped, id).data.arcRadiusX).toBeUndefined();
+      expect(graphicById(flipped, id).data.arcRadiusY).toBeUndefined();
+      for (const scale of [2, 0.5]) {
+        const expected = circularGraphicArcGeometry(graphicById(scaleDocumentObjectsAroundPoint(doc, [id], pivot, scale, scale), id));
+        const actual = circularGraphicArcGeometry(graphicById(scaleDocumentObjectsAroundPoint(flipped, [id], pivot, scale, scale), id));
+        expect(actual.radiusX).toBeCloseTo(expected.radiusX, 9);
+        expect(actual.radiusY).toBeCloseTo(expected.radiusY, 9);
+      }
+    }
+    expect(planNativeArtVisual(graphicById(twice, id)).pathD).toBe(planNativeArtVisual(before).pathD);
+  });
+
   it("mirrors a parametric arc's sweep when it is flipped", () => {
     // Flipping mirrored arcCenter and scaled the radii but left arcStartRadians/arcSweepRadians
     // alone, so a curved pushing arrow kept curving the same way after a mirror — and for those
@@ -15892,6 +15968,20 @@ describe("PR #7 review regression fixes", () => {
     expect(ringStyle.fillOpacity).toBe(0.42);
     expect((ringStyle.visualEffects as VisualEffect[])[0]).toMatchObject({ kind: "glow" });
     expect(applyMoleculeRingFillColor(document, { ...target, ringKey: "missing" }, "#111111")).toBe(document);
+  });
+
+  it("records an explicit white molecule label background and preserves it on reopen", () => {
+    const base = createPhase4Document("Label background");
+    const molecule = benzeneRingMolecule({ style: { atomLabelBackgroundColor: "#ffffff" } });
+    const document = applyPatches(base, [{ op: "addObject", pageId: base.pages[0].id, object: molecule }]);
+    const solid = applyMoleculeBaseStylePatch(document, [molecule.id], { atomLabelBackgroundColor: "#ffffff", atomLabelBackgroundExplicit: true });
+    expect(solid).not.toBe(document);
+    expect(moleculeById(deserializeDocument(serializeDocument(solid)), molecule.id).style).toMatchObject({
+      atomLabelBackgroundColor: "#ffffff", atomLabelBackgroundExplicit: true
+    });
+    const transparent = applyMoleculeBaseStylePatch(solid, [molecule.id], { atomLabelBackgroundColor: "transparent" });
+    expect(moleculeById(transparent, molecule.id).style.atomLabelBackgroundColor).toBe("transparent");
+    expect(moleculeById(document, molecule.id).style.atomLabelBackgroundExplicit).toBeUndefined();
   });
 
   it("applies molecule base style patches without disturbing sparse part overrides", () => {

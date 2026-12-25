@@ -11,9 +11,10 @@ import type { HostLinkedFigureStructure } from "./types";
  * - never from a peak of an H–D multiplet (the plugin splits its height among lines);
  * - never where the structure draws a hydrogen atom bonded to it, which is then already on the page.
  *
- * What a ¹³C, ¹⁹F or ³¹P report says is not about hydrogens, so those get none here. A panel that can read
+ * What a ¹³C, ¹⁹F or ³¹P report says is not about hydrogens, so those get none here. The O, N, S and P limit
+ * is this report-only rule's own: a peak's host atoms are trusted there, and only there. A panel that can read
  * the hydrogens off the document's own molecule passes them in instead (`LinkedFigureView`'s
- * `hydrogenCounts`).
+ * `hydrogenCounts`), for every atom whose letters are drawn.
  */
 export function certainHydrogenCounts(
   spectrum: Pick<PluginLinkedFigureSpectrum, "nucleus" | "peaks">, structure: HostLinkedFigureStructure | undefined
