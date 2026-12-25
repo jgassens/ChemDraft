@@ -11,7 +11,7 @@ import {
   applyGraphicObjectColorToSelection, applyGraphicObjectNoneToSelection, applyGraphicObjectStrokeStyleToSelection,
   applyObjectColorToDocumentObjects, createPhase4Document, exportPhase4Cdxml, exportPhase4Pdf, exportPhase4Svg,
   fitSpectrumSelectionToPage, parseSelectionClipboardPayload, pasteSelectionClipboardPayload,
-  selectedGraphicObjectIds, serializeSelectionClipboardPayload, ungroupSelectedDocumentObjects,
+  graphicObjectIdsUnderSelection, selectedGraphicObjectIds, serializeSelectionClipboardPayload, ungroupSelectedDocumentObjects,
   type ChemDraftSelectionClipboardPayload
 } from "./documentWorkflow";
 import { guardedClipboardPasteDecision } from "./documentWindow/clipboard/clipboardPasteDecision";
@@ -119,6 +119,7 @@ describe("a spectrum pasted at the size of the picture", () => {
 
 describe("a pasted spectrum edited with the art commands", () => {
   const ungrouped = () => ungroupSelectedDocumentObjects(pasted());
+  const graphicOf = (document: ChemDraftDocument, id: string) => objectsOf(document).find((object) => object.id === id) as GraphicObject;
   const curveOf = (document: ChemDraftDocument) =>
     objectsOf(document).find((object): object is GraphicObject => object.type === "graphic" && object.data.artPathKind === "polyline" && object.style.fillColor === "none")!;
 
@@ -149,12 +150,25 @@ describe("a pasted spectrum edited with the art commands", () => {
     expect(objectsOf(document)).toHaveLength(count - 1);
   });
 
-  it("recolors the text of the whole group; the line commands of the toolbar do not reach into a group, as for any group", () => {
+  it("recolors the text of the whole group; the line commands of the toolbar reach the art parts inside it", () => {
     const document = pasted();
     const texts = (list: DocumentObject[]) => list.filter((object): object is TextObject => object.type === "text");
     const recolored = applyObjectColorToDocumentObjects(document, "#112233");
     expect(texts(objectsOf(recolored)).every((object) => object.style.color === "#112233")).toBe(true);
+    // The group itself is no graphic; its art parts are the targets, text is not.
     expect(selectedGraphicObjectIds(document)).toEqual([]);
+    const graphics = objectsOf(document).filter((object): object is GraphicObject => object.type === "graphic");
+    expect(graphics.length).toBeGreaterThan(0);
+    const targets = graphicObjectIdsUnderSelection(document);
+    expect(targets).toEqual(graphics.map((object) => object.id));
+    // Line color and fill reach those parts; an open line (the curve) takes no fill.
+    const stroked = applyGraphicObjectColorToSelection(document, "stroke", "#aa0000", targets);
+    const filled = applyGraphicObjectColorToSelection(document, "fill", "#00aa00", targets);
+    const curve = curveOf(document);
+    expect(graphicOf(stroked, curve.id).style.strokeColor).toBe("#aa0000");
+    expect(graphicOf(filled, curve.id).style).toEqual(curve.style);
+    expect(objectsOf(stroked).map((object) => object.id)).toEqual(objectsOf(document).map((object) => object.id));
+    expect(texts(objectsOf(stroked))).toEqual(texts(objectsOf(document)));
   });
 });
 

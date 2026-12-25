@@ -810,6 +810,7 @@ import {
   resizeNativeTextObjectBox,
   resolveToolbarColorSelection,
   selectedGraphicObjectIds,
+  graphicObjectIdsUnderSelection,
   selectedLayerObjectIds,
   selectedMoleculeObjectIds,
   selectedVisualEffectObjectIds,
@@ -10557,7 +10558,11 @@ export function MainWindow({
       }
     }
 
+    // Arrow ends, waves and the no-reaction mark act on the directly selected graphics only.
     const graphicObjectIds = selectedGraphicObjectIds(currentDocument);
+    // The paint, width, dash, cap, join and opacity controls also reach the art parts inside a
+    // selected group; the toolbar reads its values from the same list.
+    const styleGraphicObjectIds = graphicObjectIdsUnderSelection(currentDocument);
     // Any molecule with a selected PART is styled through the part path, so exclude EVERY part-host
     // molecule from whole-molecule styling — not just the primary slot. Otherwise a non-primary
     // selected-part molecule (e.g. A while B is primary) would be styled as a whole object.
@@ -10569,26 +10574,26 @@ export function MainWindow({
       excludeMoleculeObjectIds: nativePartHostObjectIds
     });
     const gradientObjectIds = target === "fill"
-      ? [...graphicObjectIds, ...moleculeObjectIds]
-      : graphicObjectIds;
+      ? [...styleGraphicObjectIds, ...moleculeObjectIds]
+      : styleGraphicObjectIds;
 
     const noneCommand = objectStyleNoneCommands.find((command) => command.id === commandId);
     if (noneCommand) {
-      let nextDocument = applyGraphicObjectNoneToSelection(currentDocument, noneCommand.target, graphicObjectIds);
+      let nextDocument = applyGraphicObjectNoneToSelection(currentDocument, noneCommand.target, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectNoneToSelection(nextDocument, noneCommand.target, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || (noneCommand.target === "fill" && moleculeObjectIds.length > 0),
+        targeted: styleGraphicObjectIds.length > 0 || (noneCommand.target === "fill" && moleculeObjectIds.length > 0),
         message: noneCommand.target === "fill" ? "Removed selected fill" : "Removed selected graphic stroke"
       }, noneCommand.target === "fill" ? moleculeObjectIds : [], ringOverrideMode);
     }
 
     if (commandId === objectStyleSwapCommand.id) {
       return {
-        document: swapGraphicObjectFillAndStroke(currentDocument, graphicObjectIds),
+        document: swapGraphicObjectFillAndStroke(currentDocument, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Swapped selected graphic fill and stroke"
       };
     }
@@ -10694,12 +10699,12 @@ export function MainWindow({
 
     const paintType = objectPaintTypeForCommand(commandId);
     if (paintType) {
-      let nextDocument = applyGraphicObjectPaintTypeToSelection(currentDocument, target, paintType, graphicObjectIds);
+      let nextDocument = applyGraphicObjectPaintTypeToSelection(currentDocument, target, paintType, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectPaintTypeToSelection(nextDocument, target, paintType, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || (target === "fill" && moleculeObjectIds.length > 0),
+        targeted: styleGraphicObjectIds.length > 0 || (target === "fill" && moleculeObjectIds.length > 0),
         message: paintType === "gloss"
           ? "Applied selected gloss fill"
           : `Updated selected ${target} paint`
@@ -10708,12 +10713,12 @@ export function MainWindow({
 
     const opacity = objectOpacityForCommand(commandId);
     if (opacity) {
-      let nextDocument = applyGraphicObjectOpacityToSelection(currentDocument, opacity.key, opacity.value, graphicObjectIds);
+      let nextDocument = applyGraphicObjectOpacityToSelection(currentDocument, opacity.key, opacity.value, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectOpacityToSelection(nextDocument, opacity.key, opacity.value, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || moleculeObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0 || moleculeObjectIds.length > 0,
         message: "Updated selected object opacity"
       }, moleculeObjectIds, ringOverrideMode);
     }
@@ -10837,9 +10842,9 @@ export function MainWindow({
     const strokeWidth = objectStrokeWidthCommands.find((command) => command.id === commandId);
     if (strokeWidth) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeWidth: strokeWidth.strokeWidth }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeWidth: strokeWidth.strokeWidth }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic stroke width"
       };
     }
@@ -10851,9 +10856,9 @@ export function MainWindow({
         ...("strokeLineCap" in strokeDash && strokeDash.strokeLineCap ? { strokeLineCap: strokeDash.strokeLineCap } : {})
       };
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, strokeStyle, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, strokeStyle, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic dash"
       };
     }
@@ -10861,9 +10866,9 @@ export function MainWindow({
     const strokeCap = objectStrokeLineCapCommands.find((command) => command.id === commandId);
     if (strokeCap) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineCap: strokeCap.strokeLineCap }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineCap: strokeCap.strokeLineCap }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic cap"
       };
     }
@@ -10871,9 +10876,9 @@ export function MainWindow({
     const strokeJoin = objectStrokeLineJoinCommands.find((command) => command.id === commandId);
     if (strokeJoin) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineJoin: strokeJoin.strokeLineJoin }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineJoin: strokeJoin.strokeLineJoin }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic join"
       };
     }
@@ -10883,8 +10888,8 @@ export function MainWindow({
       return { document: currentDocument, handled: false, targeted: false, message: "" };
     }
 
-    if (graphicObjectIds.length > 0 || moleculeObjectIds.length > 0) {
-      let nextDocument = applyGraphicObjectColorToSelection(currentDocument, target, selectedColor, graphicObjectIds);
+    if (styleGraphicObjectIds.length > 0 || moleculeObjectIds.length > 0) {
+      let nextDocument = applyGraphicObjectColorToSelection(currentDocument, target, selectedColor, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectColorToSelection(nextDocument, target, selectedColor, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
