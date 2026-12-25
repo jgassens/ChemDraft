@@ -18,7 +18,7 @@ const input = (name: string, ...files: string[]): PluginCommandInput => ({ sourc
   ...(files.length ? { attachments: files.map(file => ({ id: id(file), name: `${file}.png`, kind: "image" as const, byteSize: 1 })) } : {}) });
 
 function setUp() {
-  const start = vi.fn(async (_plugin: { id: string }, _request: PluginExternalToolRunRequest) => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: "now" }));
+  const start = vi.fn(async (_plugin: { id: string }, _request: PluginExternalToolRunRequest, _signal?: AbortSignal) => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: "now" }));
   const setContent = vi.fn();
   const host = new PluginHost({ overlays: { setStatus: vi.fn(), setContent },
     externalTools: { run: start, cancel: vi.fn() } as never });
@@ -38,7 +38,7 @@ describe("attachments of an overlay request", () => {
     register("chat", async context => { seen.push(context.input?.attachments); return start(context, "one", "two"); });
     await send("chat", "one", "two");
     expect(seen).toEqual([[{ id: id("one"), name: "one.png", kind: "image", byteSize: 1 }, { id: id("two"), name: "two.png", kind: "image", byteSize: 1 }]]);
-    expect(engine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "org.test.chat" }), { ...run, attachmentIds: [id("one"), id("two")] });
+    expect(engine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "org.test.chat" }), { ...run, attachmentIds: [id("one"), id("two")] }, expect.any(AbortSignal));
   });
 
   it("refuses ids of another plugin, of another submission, and invented ones", async () => {
@@ -109,7 +109,7 @@ describe("attachments of an overlay request", () => {
     await expect(send("words", "one")).rejects.toThrow("does not accept one of the attached files");
     expect(handler).not.toHaveBeenCalled();
     await send("plain");
-    expect(engine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "org.test.plain" }), run);
+    expect(engine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "org.test.plain" }), run, expect.any(AbortSignal));
     const refuse = { attachments: { refuse: [{ kind: "text" as const, message: "No text." }] } };
     await expect(host.createCommandContext("org.test.plain").overlays!.setContent({ overlayId: "overlay.plain.main", sections: [], prompt: refuse }))
       .rejects.toThrow("does not declare attachments");

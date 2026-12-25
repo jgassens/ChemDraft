@@ -899,14 +899,15 @@ fn sign_in_start_impl(
     let mut spec = tool.spec();
     spec.login_args = spec.sign_in_args(account)?;
     let platform = probe::ProbePlatform::current();
-    // The run's own Codex home: a login there would never reach the user's.
+    let status = status_impl(base, state, tool, false, None, parent)?;
+    // The run's own Codex home: a login there would never reach the user's. Checked only now that
+    // `status_impl` has created that folder, so that every other name for it resolves.
     if tool == ToolId::Codex
         && env::real_codex_home(platform, parent)
             .is_some_and(|home| codex_auth::is_own_codex_home(base, &home))
     {
         return Err(codex_auth::OWN_CODEX_HOME.into());
     }
-    let status = status_impl(base, state, tool, false, None, parent)?;
     // An install holds the mutation lock for its whole download; refuse rather than wait behind it.
     if state.installing.load(Ordering::SeqCst) {
         return Err("External tool is not installed or is busy.".into());

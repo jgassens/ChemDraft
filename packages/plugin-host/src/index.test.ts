@@ -215,6 +215,51 @@ describe("external tools", () => {
     await expect(noHost.invokeCommand("plugin.noTools.run")).rejects.toThrow("This host provides no external tools.");
   });
 
+  it("aborts the signal of a run not yet started when its command ends or is stopped", async () => {
+    const signals: AbortSignal[] = [];
+    let finish!: () => void;
+    const starting = new Promise<void>(resolve => { finish = resolve; });
+    const externalTools = { run: vi.fn(async (_plugin: unknown, _request: unknown, signal?: AbortSignal) => {
+      signals.push(signal!);
+      await starting;
+      return { runId: "run", pid: 1, cwd: "/tmp", startedAt: timestamp };
+    }), cancel: vi.fn(async () => undefined), cancelAllForPlugin: vi.fn() };
+    const host = new PluginHost({ externalTools: externalTools as never });
+    const contexts: NonNullable<PluginCommandContext["tools"]>[] = [];
+    let wait: Promise<unknown> | undefined;
+    const request = { tool: "codex" as const, conversationId: "conversation_1", prompt: "p", systemPrompt: "s" };
+    const calls: Promise<unknown>[] = [];
+    host.registerPlugin({
+      id: "org.test.runs", name: "Runs", version: "0", apiVersion: "^0.1.8", entry: "x", permissions: ["assistant.run", "native.execute"],
+      contributes: { commands: [{ id: "plugin.runs.send", title: "Send" }] }
+    }, { commandHandlers: { "plugin.runs.send": async context => {
+      contexts.push(context.tools!);
+      calls.push(context.tools!.run(request));
+      await wait;
+    } } });
+
+    // The command ends without waiting for its run.
+    await host.invokeCommand("plugin.runs.send");
+    expect(signals.map(signal => signal.aborted)).toEqual([true]);
+
+    // Stop.
+    wait = new Promise(() => undefined);
+    const stop = new AbortController();
+    const running = host.invokeCommand("plugin.runs.send", { signal: stop.signal });
+    const stopped = expect(running).rejects.toThrow("Stopped");
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals[1]!.aborted).toBe(false);
+    stop.abort(new Error("Stopped"));
+    expect(signals[1]!.aborted).toBe(true);
+    await stopped;
+
+    // A context kept after its command ended.
+    calls.push(contexts[0]!.run(request));
+    expect(signals[2]!.aborted).toBe(true);
+    finish();
+    await Promise.allSettled(calls);
+  });
+
   it("answers a plugin declaring an API before 0.1.32 in the older sign-in shape, and a newer one with the browser id", async () => {
     const browser = { launched: true, method: "browser" as const, signInId: "s1" };
     const legacy = { launched: true, method: "newConsole" as const, detail: "Continue in your web browser to finish signing in." };

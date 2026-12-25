@@ -918,7 +918,11 @@ Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting si
   "Check again" reports signed in.
 - Codex with `CODEX_HOME` set to ChemDraft's own Codex folder (`codex-home` in ChemDraft's tool folder),
   directly or through a link: Sign in, in the browser and with the Terminal fallback, opens nothing and says
-  "CODEX_HOME points at ChemDraft's own Codex folder. Point it at yours, or remove it, then try again."
+  "Codex's folder (CODEX_HOME, or .codex in your home folder) is ChemDraft's own copy. Point it at yours,
+  then try again." Repeat with `~/.codex` as a link to that folder and `CODEX_HOME` unset.
+- Send with no permission given yet (a signed-in program, the permission dialog open), then press Stop in
+  the Assistant: the dialog closes by itself, and nothing starts. The next Send asks again. The dialog's
+  other button says "Don't Allow", has the first focus, and Escape and Cmd+W (Ctrl+W) refuse too.
 - Withdraw during a start: press Sign in with the Terminal fallback and at once close the plugin, or revoke
   its permission in Setup. No Terminal or console window opens, or the one that opened before the
   withdrawal is the only one.

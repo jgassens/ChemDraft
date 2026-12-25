@@ -8905,6 +8905,8 @@ body.file-warnings-window {
 .preferences-shell > .cd-dialog-fit-body { margin: 0; padding: 0; }
 .cd-install-form .cd-dialog-fit-body { overflow-wrap: anywhere; }
 .cd-install-form .cd-dialog-fit-footer { padding-top: 12px; }
+.cd-install-consent h2 { font-size: 16px; margin: 0; }
+.cd-install-consent h2 + p { margin-top: 4px; font-size: 12px; color: var(--cd-text-muted); }
 .arrangement-spacing-dialog.cd-dialog-fit { min-height: 0; overflow: hidden; }
 .cd-export-fit > .cd-dialog-fit-body { margin: 0; padding: 0; display: grid; }
 

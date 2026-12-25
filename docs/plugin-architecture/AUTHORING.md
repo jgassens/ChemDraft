@@ -985,8 +985,8 @@ if (started.method === "browser") {
   the key and keeps it itself. Codex refuses it with a plain message: Codex takes a key only from the user
   typing it into Codex (`codex login --with-api-key`), which ChemDraft never collects.
 - A Codex sign-in is refused when `CODEX_HOME` is ChemDraft's own Codex folder, by any name, since a login
-  there would never be the user's: "CODEX_HOME points at ChemDraft's own Codex folder. Point it at yours, or
-  remove it, then try again."
+  there would never be the user's: "Codex's folder (CODEX_HOME, or .codex in your home folder) is ChemDraft's
+  own copy. Point it at yours, then try again."
 - A plugin declaring an API before 0.1.32 gets the same background browser sign-in, answered in the older
   shape (`method: "terminal.command"` on macOS, `"newConsole"` on Windows, with a `detail` saying to continue
   in the browser, and no `signInId`). Its `tools.status` notices when the sign-in ends, without a refresh.
