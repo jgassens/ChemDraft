@@ -299,6 +299,7 @@ export {
 export {
   DEFAULT_MIN_PROJECTED_BOND_LENGTH_FRACTION,
   flattenPerspectiveFrom3D,
+  tetrahedralParity,
   type FlattenOptions,
   type FlattenResult,
   type FlattenStatus,

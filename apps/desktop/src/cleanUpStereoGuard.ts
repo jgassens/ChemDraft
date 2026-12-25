@@ -1,4 +1,4 @@
-import { chemicalBonds, isDativeBond, molfileWritableBonds, v3000DativeBondEnds, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, isDativeBond, molfileWritableBonds, tetrahedralParity, v3000DativeBondEnds, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   expandNativeMoleculeLabelGroups, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
   nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, type ComputeStructureIdentifiers
@@ -12,8 +12,8 @@ import { errorStatusText, isTransientEngineFailure, withoutRawEngineWording } fr
  * Every structure Clean Up would change is read twice, as drawn and as laid out, through the molfile
  * route of Copy As SMILES (`moleculeSmiles`, the export itself, run through a recorder). Every readable
  * form of a miscounted dative bond must agree before and after, and the drawn double-bond sides and
- * wedge/hash handedness are compared independently; the export itself and the drawing stay unchanged. The RDKit graph behind
- * those SMILES is read too, atom by atom and bond by bond in the export's own atom order (the drawn
+ * wedge/hash handedness are compared independently; the export itself and the drawing stay unchanged.
+ * The RDKit graph behind those SMILES is read too, atom by atom and bond by bond in the export's own atom order (the drawn
  * atoms first, in document order, then the atoms of any abbreviation): each atom's chiral tag and
  * each double bond's cis/trans. If the SMILES, any atom's tag or any bond's cis/trans differ, the
  * structure keeps its drawing and the status names what would have changed: "it would reverse the
@@ -37,9 +37,10 @@ export interface CleanUpSkip {
   detail: string;
 }
 
-/** A structure's stereo as the checker reads it. */
+/** One representation of a miscounted dative bond that the checker can read. */
 export type CleanUpStereoReadForm = "as-written" | "charge-separated" | "bond-omitted";
 
+/** A structure's stereo as the checker reads it. */
 export interface CleanUpStereoReading {
   /** Which representation of a miscounted dative bond RDKit read. */
   readForm: CleanUpStereoReadForm;
@@ -61,7 +62,9 @@ export interface CleanUpStereoReading {
 
 export type CleanUpStereoReadResult = { ok: true; reading: CleanUpStereoReading;
     /** Every readable form of a miscounted dative bond, not just the first. */
-    readings?: readonly CleanUpStereoReading[] } |
+    readings?: readonly CleanUpStereoReading[];
+    /** The miscounted arrows: rings they close still need the drawn E/Z check. */
+    dativeBondIds?: readonly string[] } |
   { ok: false; detail: string; /** The engine failed during the read; the reading says nothing about the structure. */
     engineFailure?: true };
 /** Reads one structure's stereo as Copy As SMILES exports it. Never throws. */
@@ -149,7 +152,7 @@ async function readCleanUpStereo(
     if (result.ok) readings.push(result.reading);
     else if (attempt.readForm === "as-written") ordinary = result;
   }
-  return readings.length ? { ok: true, reading: readings[0]!, readings } : ordinary!;
+  return readings.length ? { ok: true, reading: readings[0]!, readings, dativeBondIds: dative.dativeBondIds } : ordinary!;
 }
 
 async function readCleanUpStereoForm(
@@ -233,7 +236,7 @@ async function readCleanUpStereoForm(
 
 function cleanUpDativeReadForms(
   molecule: MoleculeObject, acceptorElementIsMiscounted: (element: string) => boolean
-): { chargeSeparated: MoleculeObject; bondOmitted: MoleculeObject } | undefined {
+): { chargeSeparated: MoleculeObject; bondOmitted: MoleculeObject; dativeBondIds: string[] } | undefined {
   if (!molecule.bonds.some(isDativeBond)) return undefined;
   const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
   const atoms = new Map(expanded.atoms.map(atom => [atom.id, atom]));
@@ -272,7 +275,7 @@ function cleanUpDativeReadForms(
     bonds: molecule.bonds.map(bond => ids.has(bond.id) ? { ...bond, display: undefined } : bond)
   };
   const bondOmitted = { ...molecule, structure: "", bonds: molecule.bonds.filter(bond => !ids.has(bond.id)) };
-  return { chargeSeparated, bondOmitted };
+  return { chargeSeparated, bondOmitted, dativeBondIds: [...ids] };
 }
 
 /** "cis" or "trans" between the lowest-indexed other neighbor at each end of the bond a=b, so two
@@ -409,7 +412,9 @@ export async function cleanUpStereoVerdict(
       return { reason: "changed", detail: stereoChangeDetail(was, now) };
     }
   }
-  if (drawn.readings || laidOut.readings) return cleanUpDrawnStereoRefusal(before, after);
+  if (drawn.readings || laidOut.readings) {
+    return cleanUpDrawnStereoRefusal(before, after, wasReadings, nowReadings, new Set(drawn.dativeBondIds ?? laidOut.dativeBondIds));
+  }
   return undefined;
 }
 
@@ -447,21 +452,65 @@ function drawnNeighborOrder(molecule: MoleculeObject): Map<string, string[]> {
   return neighbors;
 }
 
-/** A Kekulé double bond in an alternating five- or six-membered ring is not an E/Z mark. */
-function drawnDoubleInAlternatingRing(molecule: MoleculeObject, bond: MoleculeBond): boolean {
-  const neighbors = drawnNeighborOrder(molecule);
-  const visit = (id: string, depth: number, doubles: number, seen: ReadonlySet<string>): boolean => {
-    if (id === bond.toAtomId) return depth >= 3 && depth <= 5 && doubles >= 2;
-    if (depth === 5) return false;
-    for (const next of neighbors.get(id) ?? []) {
-      if (seen.has(next)) continue;
-      const ringBond = molecule.bonds.find(candidate => candidate.id !== bond.id &&
-        [candidate.fromAtomId, candidate.toAtomId].includes(id) && [candidate.fromAtomId, candidate.toAtomId].includes(next));
-      if (visit(next, depth + 1, doubles + (ringBond?.order === "double" ? 1 : 0), new Set([...seen, next]))) return true;
-    }
-    return false;
+type DrawnAdjacency = ReadonlyMap<string, readonly { atomId: string; bond: MoleculeBond }[]>;
+
+function drawnAdjacency(molecule: MoleculeObject, omittedBondIds: ReadonlySet<string> = new Set<string>()): DrawnAdjacency {
+  const adjacent = new Map<string, { atomId: string; bond: MoleculeBond }[]>();
+  for (const atom of molecule.atoms) adjacent.set(atom.id, []);
+  for (const bond of chemicalBonds(molecule.bonds)) {
+    if (omittedBondIds.has(bond.id)) continue;
+    adjacent.get(bond.fromAtomId)?.push({ atomId: bond.toAtomId, bond });
+    adjacent.get(bond.toAtomId)?.push({ atomId: bond.fromAtomId, bond });
+  }
+  return adjacent;
+}
+
+/** Constitutional atom classes, refined through the whole drawn graph until stable. */
+function drawnAtomClasses(molecule: MoleculeObject, adjacent: DrawnAdjacency): ReadonlyMap<string, number> {
+  const marked = new Set(molecule.bonds.filter(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""))
+    .map(bond => bond.fromAtomId));
+  const compress = (entries: readonly (readonly [string, string])[]) => {
+    const signatures = [...new Set(entries.map(([, signature]) => signature))].sort();
+    const numbers = new Map(signatures.map((signature, index) => [signature, index]));
+    return new Map(entries.map(([id, signature]) => [id, numbers.get(signature)!]));
   };
-  return visit(bond.fromAtomId, 0, 0, new Set([bond.fromAtomId]));
+  let classes = compress(molecule.atoms.map(atom => [atom.id,
+    JSON.stringify([atom.element, atom.formalCharge, atom.isotope ?? 0, marked.has(atom.id)])]));
+  for (;;) {
+    const next = compress(molecule.atoms.map(atom => [atom.id, JSON.stringify([
+      classes.get(atom.id),
+      (adjacent.get(atom.id) ?? []).map(({ atomId, bond }) =>
+        `${classes.get(atomId)}:${isDativeBond(bond) ? "dative" : bond.order}`).sort()
+    ])]));
+    if (next.size === classes.size) return next;
+    classes = next;
+  }
+}
+
+function drawnHasEqualSubstituents(substituents: readonly string[], classes: ReadonlyMap<string, number>): boolean {
+  return substituents.some((id, index) => substituents.slice(index + 1)
+    .some(other => classes.get(id) !== undefined && classes.get(id) === classes.get(other)));
+}
+
+/** A double bond in a ring of three through seven atoms has no freely drawn E/Z geometry.
+ *  Miscounted dative bonds are absent from the adjacency, so an arrow-closed ring does not qualify. */
+function drawnDoubleInSmallRing(adjacent: DrawnAdjacency, bond: MoleculeBond): boolean {
+  const seen = new Set([bond.fromAtomId]);
+  const queue = [{ atomId: bond.fromAtomId, distance: 0 }];
+  for (let index = 0; index < queue.length; index++) {
+    const { atomId, distance } = queue[index]!;
+    if (distance >= 6) continue;
+    for (const edge of adjacent.get(atomId) ?? []) {
+      if (edge.bond.id === bond.id || seen.has(edge.atomId)) continue;
+      if (edge.atomId === bond.toAtomId) {
+        if (distance + 1 >= 2) return true;
+        continue;
+      }
+      seen.add(edge.atomId);
+      queue.push({ atomId: edge.atomId, distance: distance + 1 });
+    }
+  }
+  return false;
 }
 
 function drawnWedgeMarks(molecule: MoleculeObject): Map<string, Map<string, string>> {
@@ -494,56 +543,89 @@ function drawnCenterTurn(molecule: MoleculeObject, centerId: string, order: read
   }
   const readings = [...marks].map(([markedId, style]) => {
     if (!flat.has(markedId)) return undefined;
-    const points = new Map(order.map(id => [id, [...flat.get(id)!, id === markedId ? style === "wedge" ? 1 : -1 : 0]]));
-    const implicit = [0, 1, 2].map(axis => -order.reduce((total, id) => total + points.get(id)![axis]!, 0));
-    const [p, q, r, s] = order.length === 3 ? [points.get(order[0]!)!, points.get(order[1]!)!, points.get(order[2]!)!, implicit]
-      : order.map(id => points.get(id)!);
-    const [u, v, w] = [q, r, s].map(point => point.map((value, axis) => value - p[axis]!));
-    return drawnTurn(-u[0]! * (v[1]! * w[2]! - v[2]! * w[1]!) + u[1]! * (v[0]! * w[2]! - v[2]! * w[0]!) -
-      u[2]! * drawnCross(v, w));
+    const points = order.map(id => [...flat.get(id)!, id === markedId ? style === "wedge" ? 1 : -1 : 0] as const);
+    // The implicit fourth vector in the former three-neighbor calculation contributed a factor of four.
+    return drawnTurn((order.length === 3 ? 4 : 1) * tetrahedralParity([0, 0, 0], points));
   });
   return readings.every(reading => reading === readings[0]) ? readings[0] : undefined;
 }
 
-/** Engine-free stereo evidence for a miscounted dative drawing, whose engine forms can all lose it. */
-export function cleanUpDrawnStereoRefusal(before: MoleculeObject, after: MoleculeObject): CleanUpStereoVerdict | undefined {
+function engineCenterTag(reading: CleanUpStereoReading, molecule: MoleculeObject, centerId: string): string | undefined {
+  const tag = reading.centers.get(molecule.atoms.findIndex(atom => atom.id === centerId));
+  return tag === "cw" || tag === "ccw" ? tag : undefined;
+}
+
+function sameDefinedEngineCenter(beforeReadings: readonly CleanUpStereoReading[], afterReadings: readonly CleanUpStereoReading[],
+  before: MoleculeObject, after: MoleculeObject, centerId: string): boolean {
+  return beforeReadings.some(was => {
+    const tag = engineCenterTag(was, before, centerId);
+    const now = afterReadings.find(reading => reading.readForm === was.readForm);
+    return tag !== undefined && now !== undefined && engineCenterTag(now, after, centerId) === tag;
+  });
+}
+
+/** Drawn stereo evidence for a miscounted dative drawing, with engine readings where geometry is ambiguous. */
+export function cleanUpDrawnStereoRefusal(before: MoleculeObject, after: MoleculeObject,
+  beforeReadings: readonly CleanUpStereoReading[] = [], afterReadings: readonly CleanUpStereoReading[] = [],
+  miscountedDativeBondIds: ReadonlySet<string> = new Set<string>()): CleanUpStereoVerdict | undefined {
   const name = (molecule: MoleculeObject, id: string) => {
     const index = molecule.atoms.findIndex(atom => atom.id === id);
     return index < 0 ? id : `${molecule.atoms[index]!.element}${index + 1}`;
   };
   const beforeNeighbors = drawnNeighborOrder(before), afterNeighbors = drawnNeighborOrder(after);
+  const adjacent = drawnAdjacency(before), ringAdjacent = drawnAdjacency(before, miscountedDativeBondIds);
+  let classes: ReadonlyMap<string, number> | undefined;
+  const substituents = (endId: string, otherId: string) => (adjacent.get(endId) ?? [])
+    .filter(edge => edge.atomId !== otherId && !isDativeBond(edge.bond)).map(edge => edge.atomId);
   for (const bond of before.bonds) {
-    if (bond.order !== "double" || bond.stereo === "either" || drawnDoubleInAlternatingRing(before, bond)) continue;
+    if (bond.order !== "double" || bond.stereo === "either") continue;
     const next = after.bonds.find(candidate => candidate.id === bond.id);
     if (!next) return { reason: "changed", detail: "it would remove a double bond from the drawing" };
-    const first = (beforeNeighbors.get(bond.fromAtomId) ?? []).filter(id => id !== bond.toAtomId);
-    const second = (beforeNeighbors.get(bond.toAtomId) ?? []).filter(id => id !== bond.fromAtomId);
+    if ([bond.fromAtomId, bond.toAtomId].some(endId => (adjacent.get(endId) ?? [])
+      .some(edge => edge.bond.id !== bond.id && edge.bond.order === "double")) || drawnDoubleInSmallRing(ringAdjacent, bond)) continue;
+    const first = substituents(bond.fromAtomId, bond.toAtomId);
+    const second = substituents(bond.toAtomId, bond.fromAtomId);
     if (!first.length || !second.length) continue;
+    classes ??= drawnAtomClasses(before, adjacent);
+    if (drawnHasEqualSubstituents(first, classes) || drawnHasEqualSubstituents(second, classes)) continue;
     for (const a of first) for (const d of second) {
       const was = drawnDoubleBondSide(before, a, bond.fromAtomId, bond.toAtomId, d);
       const now = drawnDoubleBondSide(after, a, bond.fromAtomId, bond.toAtomId, d);
       if (was === now) continue;
       const label = `its ${name(before, bond.fromAtomId)}=${name(before, bond.toAtomId)} double bond`;
       if (was !== undefined && now !== undefined) return { reason: "changed", detail: `it would reverse the drawn geometry of ${label}` };
-      return { reason: "unchecked", detail: `the drawn geometry of ${label} is collinear on only one side of Clean Up` };
+      return { reason: "unchecked", detail: `a substituent of ${label} is in line with the double bond before or after Clean Up, so its E/Z geometry cannot be checked` };
     }
   }
 
   const beforeMarks = drawnWedgeMarks(before), afterMarks = drawnWedgeMarks(after);
-  const centers = new Set([...beforeMarks.keys(), ...afterMarks.keys()]);
+  const centers = new Set(beforeMarks.keys());
+  for (const center of afterMarks.keys()) {
+    if (!centers.has(center) && beforeReadings.some(reading => engineCenterTag(reading, before, center) !== undefined)) centers.add(center);
+  }
   for (const center of centers) {
     const wasMarks = beforeMarks.get(center), nowMarks = afterMarks.get(center);
-    if (!wasMarks || !nowMarks || !sameEntries(wasMarks, nowMarks)) {
-      return { reason: "changed", detail: `it would change the wedge or hash marks at ${name(before, center)}` };
-    }
     const order = beforeNeighbors.get(center) ?? [], nextOrder = afterNeighbors.get(center) ?? [];
     if (order.length !== nextOrder.length || order.some(id => !nextOrder.includes(id))) {
       return { reason: "changed", detail: `it would change the neighbors at the wedge or hash center ${name(before, center)}` };
     }
-    const was = drawnCenterTurn(before, center, order, wasMarks), now = drawnCenterTurn(after, center, order, wasMarks);
-    if (was === now) continue;
-    if (was !== undefined && now !== undefined) return { reason: "changed", detail: `it would invert the drawn handedness at ${name(before, center)}` };
-    return { reason: "unchecked", detail: `the drawn handedness at ${name(before, center)} can be read on only one side of Clean Up` };
+    const engineAgrees = sameDefinedEngineCenter(beforeReadings, afterReadings, before, after, center);
+    if (!wasMarks) {
+      if (engineAgrees) continue;
+      return { reason: "changed", detail: `it would add a wedge or hash mark that changes the stereocenter at ${name(before, center)}` };
+    }
+    if (!nowMarks) {
+      if (engineAgrees) continue;
+      return { reason: "changed", detail: `it would remove the wedge or hash marks at ${name(before, center)} without preserving its stereocenter` };
+    }
+    const was = drawnCenterTurn(before, center, order, wasMarks);
+    const now = drawnCenterTurn(after, center, order, nowMarks);
+    if (was !== undefined && now !== undefined) {
+      if (was === now) continue;
+      return { reason: "changed", detail: `it would invert the drawn handedness at ${name(before, center)}` };
+    }
+    if (engineAgrees) continue;
+    return { reason: "unchecked", detail: `the drawn handedness at ${name(before, center)} is unclear, and the structure checker cannot confirm that Clean Up preserves it` };
   }
   return undefined;
 }

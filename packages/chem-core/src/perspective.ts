@@ -215,7 +215,7 @@ function normTriple(a: Vec3, b: Vec3, c: Vec3): number {
  * The SAME function and neighbor ordering must drive the 3D reference, the drawn
  * pre-check, and every depiction candidate, so their signs are comparable.
  */
-function tetrahedralParity(center: Vec3, neighbors: readonly Vec3[]): number {
+export function tetrahedralParity(center: Vec3, neighbors: readonly Vec3[]): number {
   if (neighbors.length >= 4) {
     return normTriple(
       sub(neighbors[1], neighbors[0]),
