@@ -8663,17 +8663,28 @@ export function planNativeArtVisual(
   return planNativeArtVisualFromArtEngine(graphic, options);
 }
 
+/** Where a native reaction arrow's stored points reach the page: its turn first, then its tilt. */
+export function reactionArrowPagePlacement(object: ArrowObject): GraphicPagePlacement | undefined {
+  const projection = projectedPlaneMatrixForObject(object);
+  if (!projection && object.rotation === 0) return undefined;
+  return {
+    place: point => projection ? projectPointInObjectPlane(object, point, projection) : transformPointForObject(object, point),
+    tilted: projection !== undefined,
+    mirrored: projection !== undefined && projection.a * projection.d - projection.b * projection.c < 0
+  };
+}
+
 function reactionArrowFragment(object: ArrowObject, layerIndex: number): PageSvgElementFragment {
   const strokeWidth = typeof object.style.strokeWidth === "number" ? object.style.strokeWidth : defaultReactionArrowStrokeWidth;
   const start = arrowAnchorPointForObject(object, object.start, { x: object.x, y: object.y + object.height / 2 });
   const end = arrowAnchorPointForObject(object, object.end, { x: object.x + object.width, y: object.y + object.height / 2 });
   const geometry = planReactionArrowGeometry(object.arrowKind, start, end);
-  const projection = projectedPlaneMatrixForObject(object);
+  const placement = reactionArrowPagePlacement(object);
   // The canvas historically projected arrow points, keeping strokes at 1.5 px. Do the
   // same in the shared plan, rather than scaling strokes with an SVG group matrix.
-  const project = (point: LayoutPoint) => projection ? projectPointInObjectPlane(object, point, projection) : point;
+  const project = (point: LayoutPoint) => placement?.tilted ? placement.place(point) : point;
   return elementFragment("g", `object-${object.id}`, objectAttributes(object, layerIndex, {
-    transform: projection ? undefined : rotationTransform(object)
+    transform: placement?.tilted ? undefined : rotationTransform(object)
   }), [
     ...geometry.lines.map((line, index) => {
       const start = project(line.start);
