@@ -406,25 +406,29 @@ describe("PluginPanelSurface", () => {
       title: "Analysis Result",
       sections: [...linkedFigurePanel.report.sections, { kind: "text", title: "Notes", body: "n" }]
     });
-    const blocks = (): HTMLButtonElement[] => [...container!.querySelectorAll<HTMLButtonElement>(".plugin-report-collapsible-toggle")];
+    const blocks = (): HTMLButtonElement[] => [...container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")];
     const show = (panel: OpenPluginPanel): void => {
       act(() => { root!.render(createElement(PluginPanelSurface, surfaceProps({ openPanel: panel }))); });
     };
-    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: { ...linkedFigurePanel, report: figureReport() } })));
+    const nmrPanel: OpenPluginPanel = { ...linkedFigurePanel, pluginId: "org.chemdraft.nmr.predictor", panelId: "panel.nmrPredictor.review" };
+    const expanded = (): (string | null)[] => blocks().map((block) => block.getAttribute("aria-expanded"));
+    mount(createElement(PluginPanelSurface, surfaceProps({ openPanel: { ...nmrPanel, report: figureReport() } })));
     act(() => { blocks()[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
 
-    show({ ...linkedFigurePanel, report: figureReport(), openedAt: "2026-07-08T00:00:00.000Z" });
+    show({ ...nmrPanel, report: figureReport(), openedAt: "2026-07-08T00:00:00.000Z" });
     expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
 
-    show({ ...linkedFigurePanel, panelId: "panel.other", report: figureReport() });
+    show({ ...nmrPanel, panelId: "panel.other", report: figureReport() });
     expect(blocks()[0].getAttribute("aria-expanded")).toBe("false");
 
-    show({ ...linkedFigurePanel, report: figureReport() });
+    show({ ...nmrPanel, report: figureReport() });
     act(() => { blocks()[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(blocks()[0].getAttribute("aria-expanded")).toBe("true");
-    show({ ...linkedFigurePanel, pluginId: "org.example.other", report: figureReport() });
-    expect(blocks()[0].getAttribute("aria-expanded")).toBe("false");
+    show({ ...nmrPanel, pluginId: "org.example.other", report: figureReport() });
+    expect(blocks()).toHaveLength(0);
+    show({ ...nmrPanel, report: figureReport() });
+    expect(expanded()).toEqual(["false", "false"]);
   });
 
   it("renders nothing when neither a panel nor diagnostics is open", () => {

@@ -11,11 +11,17 @@ export function nucleusRequestRefusal(result: Extract<PluginPanelActionResult, {
 
 /**
  * What both surfaces of the panel do with a choice in the menu: send it to the document window,
- * naming only the panel and the nucleus, and report whether the switch started.
+ * naming only the panel, the nucleus and, where the view knows it, the number of the report it draws, and
+ * report whether the switch started. With that number the document window can refuse a choice made on a report
+ * it has replaced (answerNucleusSwitchRequest).
  */
-export async function chooseNucleus(panelId: string, nucleus: SwitchNucleus): Promise<NucleusChoiceResult> {
+export async function chooseNucleus(
+  panelId: string,
+  nucleus: SwitchNucleus,
+  reportRevision?: number
+): Promise<NucleusChoiceResult> {
   try {
-    const result = await requestPluginPanelNucleusSwitch(panelId, nucleus);
+    const result = await requestPluginPanelNucleusSwitch(panelId, nucleus, undefined, reportRevision);
     return result.ok ? { ok: true } : { ok: false, message: nucleusRequestRefusal(result) };
   } catch {
     return { ok: false, message: "ChemDraft could not receive this choice; try again." };

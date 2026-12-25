@@ -3,10 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { PluginDiagnosticsPanel } from "./PluginDiagnosticsPanel";
 import { PluginReportRenderer } from "./PluginReportRenderer";
-import type { NucleusChoiceResult } from "./NucleusMenu";
-import { chooseNucleus, nucleusRequestRefusal } from "./nucleusChoice";
-import type { NucleusSwitchView, SwitchNucleus } from "./nucleusSwitchView";
-import { requestPluginPanelAction, requestPluginPanelNucleusSwitch } from "./panelBridge";
+import { chooseNucleus } from "./nucleusChoice";
+import type { NucleusSwitchView } from "./nucleusSwitchView";
+import { requestPluginPanelAction } from "./panelBridge";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import type { OpenPluginPanel, PluginDiagnostic } from "./types";
 
@@ -24,24 +23,6 @@ export interface PluginPanelSurfaceProps {
   onClose: () => void;
   onCloseDiagnostics: () => void;
   onRunAgain: (commandId: string) => void;
-}
-
-/**
- * `chooseNucleus` for a view that knows the number of the report it draws: the choice carries it, so that
- * the document window can refuse one made on a report it has replaced (answerNucleusSwitchRequest).
- */
-export async function chooseNucleusForReport(
-  panelId: string,
-  nucleus: SwitchNucleus,
-  reportRevision: number | undefined
-): Promise<NucleusChoiceResult> {
-  if (reportRevision === undefined) return chooseNucleus(panelId, nucleus);
-  try {
-    const result = await requestPluginPanelNucleusSwitch(panelId, nucleus, undefined, reportRevision);
-    return result.ok ? { ok: true } : { ok: false, message: nucleusRequestRefusal(result) };
-  } catch {
-    return { ok: false, message: "ChemDraft could not receive this choice; try again." };
-  }
 }
 
 interface PanelOffset {
@@ -337,7 +318,7 @@ function OpenPanelView({
         figureHydrogens={nucleusSwitch?.hydrogens}
         {...(nucleusSwitch ? { nucleusSwitch: {
           view: nucleusSwitch, reportKey: panel.report,
-          onSelect: (nucleus) => chooseNucleusForReport(panel.panelId, nucleus, reportRevision)
+          onSelect: (nucleus) => chooseNucleus(panel.panelId, nucleus, reportRevision)
         } } : {})}
       />
     </section>

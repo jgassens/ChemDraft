@@ -1227,8 +1227,9 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
         { kind: "text", title: "Notices", body: "• One\n• Two" }
       ]
     } as PluginPanelReport);
-    const headingButton = (name: string): HTMLButtonElement =>
-      [...container!.querySelectorAll<HTMLButtonElement>(".plugin-report-collapsible-toggle")].find((button) => button.textContent === name)!;
+    const fold = (title: string): HTMLButtonElement =>
+      [...container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")]
+        .find((button) => button.querySelector(".nmr-fold-title")?.textContent === title)!;
 
     it("draws the figure first, closed blocks below, and words the NMR plugin's caption as it is now", async () => {
       await mountWindow(pluginPanelWindowId(NMR_ID, NMR_PANEL));
@@ -1236,8 +1237,6 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
       const [first] = [...container!.querySelector(".plugin-report")!.children];
       expect(first.querySelector(".lf-spectrum")).not.toBeNull();
       // The NMR plugin's window has its own look: the number of notices at the right, the caption in "How it was predicted".
-      const fold = (title: string) => [...container!.querySelectorAll<HTMLButtonElement>(".nmr-fold-toggle")]
-        .find((button) => button.querySelector(".nmr-fold-title")?.textContent === title)!;
       expect(fold("Notices").querySelector(".nmr-fold-aside")?.textContent).toBe("2");
       expect(fold("Notices").getAttribute("aria-expanded")).toBe("false");
       await act(async () => fold("How it was predicted").click());
@@ -1249,17 +1248,16 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
     it("leaves another plugin's wording alone", async () => {
       await mountWindow();
       await broadcast(reportPayload({ report: figureReport() }));
-      await act(async () => headingButton("About this spectrum").click());
       expect(container!.textContent).toContain("Peak shading follows the GNN tier; more.");
     });
 
     it("opens a block again as closed after the window was closed", async () => {
-      await mountWindow();
-      await broadcast(reportPayload({ report: figureReport() }));
-      await act(async () => headingButton("Source").click());
-      expect(headingButton("Source").getAttribute("aria-expanded")).toBe("true");
+      await mountWindow(pluginPanelWindowId(NMR_ID, NMR_PANEL));
+      await broadcast(reportPayload({ pluginId: NMR_ID, panelId: NMR_PANEL, report: figureReport() }));
+      await act(async () => fold("Notices").click());
+      expect(fold("Notices").getAttribute("aria-expanded")).toBe("true");
       await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label="Close panel"]')!.click());
-      expect(headingButton("Source").getAttribute("aria-expanded")).toBe("false");
+      expect(fold("Notices").getAttribute("aria-expanded")).toBe("false");
     });
   });
 
