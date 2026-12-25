@@ -97,10 +97,14 @@ export function textHistoryChordDirection(
 
 /**
  * Undo or Redo pressed in a clean prompt box (`isCleanPromptComposer`). A focused text field keeps its
- * keys from the document's keydown handlers, and on Windows and Linux no native menu accelerator reaches
- * it either, so the caller cancels the key (on macOS that also skips the menu key equivalent: one press,
- * one step) and dispatches `edit.undo` / `edit.redo`, which `resolveEditHistoryRoute` sends to the drawing.
- * IME composition keys are never taken.
+ * keys from the document's keydown handlers. Where the key reaches the page, the caller cancels it and
+ * dispatches `edit.undo` / `edit.redo`, which `resolveEditHistoryRoute` sends to the drawing:
+ * - macOS: the page sees the key first; cancelling it also skips the menu key equivalent.
+ * - Windows: WebView2 never hands a key to the menu's accelerators, so this is the only path.
+ * - Linux: the document window's GTK menu takes its Ctrl+Z and Ctrl+Shift+Z accelerators before the
+ *   page, so those presses arrive as the menu command alone (`resolveEditHistoryRoute` sends it to the
+ *   drawing) and this sees only the rest: Ctrl+Y, and Ctrl+Z when Undo was rebound away from it.
+ * Either way, one press makes one step. IME composition keys are never taken.
  */
 export function cleanPromptHistoryKey(event: KeyboardEvent, platform: ShortcutPlatform): EditHistoryDirection | undefined {
   if (event.defaultPrevented || event.isComposing || event.key === "Process" || event.keyCode === 229) return undefined;

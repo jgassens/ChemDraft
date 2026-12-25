@@ -425,8 +425,11 @@ describe.each(["macos", "windows", "linux"] as const)("Undo from the overlay's t
     await Promise.resolve();
   });
   let execCommand: ReturnType<typeof vi.fn>;
+  /** While set, the next Send waits for it before writing its answer. */
+  let gate: Promise<void> | undefined;
 
   beforeEach(async () => {
+    gate = undefined;
     window.history.replaceState(null, "", "/?agentBridge=1");
     execCommand = vi.fn(() => true);
     Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
@@ -437,8 +440,11 @@ describe.each(["macos", "windows", "linux"] as const)("Undo from the overlay's t
     root = createRoot(container);
     await act(async () => root!.render(<MainWindow initialDocument={drawing} initialPaletteMode="hidden"
       initialRulersVisible={false} nativePalette={false} shortcutPlatform={platform} />));
+    let sends = 0;
     const send = async ({ documents }: PluginCommandContext) => {
-      await documents.applyPatch!({ reason: "Add a note", patch: { op: "addObject", pageId: drawing.pages[0]!.id, object: note } });
+      const object = sends++ === 0 ? note : { ...note, id: `${note.id}-${sends}` };
+      if (gate) await gate;
+      await documents.applyPatch!({ reason: "Add a note", patch: { op: "addObject", pageId: drawing.pages[0]!.id, object } });
     };
     await act(async () => {
       native.runtime!.registerPlugin({
@@ -495,6 +501,30 @@ describe.each(["macos", "windows", "linux"] as const)("Undo from the overlay's t
     expect(statusText()).toContain("Nothing to undo");
     expect(document.activeElement).toBe(prompt());
     expect(execCommand).not.toHaveBeenCalled();
+  });
+
+  it("while a request runs, Undo from the emptied box leaves the drawing and the request alone; after it, one Undo removes the answer", async () => {
+    const running = deferred<void>();
+    gate = running.promise;
+    await typeInPrompt("Add another note");
+    await press({ key: "Enter" });
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    // Send was acknowledged and the box emptied, but the request has not answered yet.
+    expect(prompt().value).toBe("");
+    expect(overlay().querySelector(".plugin-canvas-overlay-stop")).not.toBeNull();
+    expect(prompt().dataset.promptClean).toBe("false");
+    const key = await press({ key: "z", ...mod });
+    expect(key.defaultPrevented).toBe(false);
+    await chooseMenuItem("edit.undo");
+    expect(objectCount()).toBe(1);
+    // The request's answer still lands.
+    await act(async () => { running.resolve(); for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    expect(objectCount()).toBe(2);
+    expect(overlay().querySelector(".plugin-canvas-overlay-stop")).toBeNull();
+    expect(prompt().dataset.promptClean).toBe("true");
+    await chooseMenuItem("edit.undo");
+    expect(objectCount()).toBe(1);
+    expect(document.activeElement).toBe(prompt());
   });
 
   it("once the user types, even after deleting it all, Undo is the box's own and the page is untouched", async () => {

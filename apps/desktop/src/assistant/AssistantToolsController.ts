@@ -429,7 +429,10 @@ export class AssistantToolsController implements PluginHostAssistant {
         const document = request.context.getDocument();
         if (document) previewSvg = await runThumbnail(document, result.touchedIds);
       } catch { /* A transcript preview must not turn a completed request into a failure. */ }
-      return { ...result, ...(previewSvg ? { previewSvg } : {}), summary: request.touched.size ? `${countNoun(request.touched.size, "object")} changed.` : "No objects changed." };
+      // A write can change the page without naming an object: never call that "No objects changed."
+      const summary = request.touched.size ? `${countNoun(request.touched.size, "object")} changed.`
+        : result.changed ? "The page changed." : "No objects changed.";
+      return { ...result, ...(previewSvg ? { previewSvg } : {}), summary };
     } finally {
       this.requests.delete(requestId);
       await this.closeRequestSessions(requestId);

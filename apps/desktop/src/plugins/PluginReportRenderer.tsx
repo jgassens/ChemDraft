@@ -212,7 +212,11 @@ export type PromptComposerOptions = {
   onDraftRestored?: (applied: boolean) => void;
   /** Why this draft cannot be sent yet, for a reason outside its text. */
   blockedReason?: string;
-  /** A new value, never undefined, each time the app empties the conversation: an empty box the user edited is clean again. */
+  /**
+   * Defined while the app has emptied the conversation, undefined while it has entries. Each change to a
+   * defined value (from undefined, or to another value) makes an empty box the user edited clean again;
+   * the same defined value on the next render does nothing, so a caller may pass one constant while empty.
+   */
   conversationEmptiedKey?: unknown;
 };
 
@@ -222,7 +226,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   conversationEmptiedKey }: PromptComposerOptions) {
   const [draft, setDraft] = useState("");
   // Whether the user typed, pasted, cut, dropped or deleted anything since the app last emptied the box
-  // (Send, a cleared conversation) or created it. Empty and unedited is `clean`: Undo and Redo there
+  // (Send, a cleared conversation) or created it. Empty, unedited and idle is `clean`: Undo and Redo there
   // belong to the drawing (`isCleanPromptComposer`); an edited box keeps its own text undo, even when empty.
   const [edited, setEdited] = useState(false);
   const userEdits = useRef(0);
@@ -317,8 +321,12 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   };
   return {
     draft, changeDraft, submit, keyDown, busy, overLimit, canAttempt, canSubmit,
-    /** Empty and unedited since the app emptied or created it; drawn as `data-prompt-clean`. */
-    clean: draft.length === 0 && !edited,
+    /**
+     * Empty and unedited since the app emptied or created it, and no request running; drawn as
+     * `data-prompt-clean`. Send empties the box when it is acknowledged, while the request still runs:
+     * Undo there must not step back past the request's start (its later writes would then fail).
+     */
+    clean: draft.length === 0 && !edited && !pending && !requestPending,
     selectValue: includeSelected ? chosen : select?.value, changeSelect,
     /** The visible inline message: the length limit first, then a refusal. */
     alert: lengthMessage ?? refusal,

@@ -237,7 +237,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   startRef: RefObject<Element | null>;
   /** Changes when something outside the composer changes the room it has. */
   fitKey: unknown;
-  /** A new value each time the conversation is emptied; undefined while it has entries. */
+  /** Defined while the conversation is empty, undefined while it has entries (see `PromptComposerOptions`). */
   conversationEmptiedKey?: unknown;
 }) {
   const composer = usePromptComposer(section, { onAction, includeSelected: true, busyMessage: OVERLAY_BUSY_MESSAGE,

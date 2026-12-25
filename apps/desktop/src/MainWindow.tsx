@@ -18056,8 +18056,10 @@ export function MainWindow({
   useEffect(() => {
     // Undo and Redo keys in an empty plugin prompt box the user has not edited (the Assistant's text box
     // after Send) step the drawing, as Edit > Undo there does: the canvas handler skips text fields, and on
-    // Windows and Linux no menu accelerator reaches one. Cancelled, so the box's own text undo and the macOS
-    // menu key equivalent do not run as well; dispatched as the menu command, so every guard of Undo applies.
+    // Windows no menu accelerator reaches one. On Linux the GTK menu takes Ctrl+Z and Ctrl+Shift+Z before the
+    // page and sends Edit > Undo or Redo instead, so this sees only Ctrl+Y (or a key the menu no longer
+    // holds). Cancelled, so the box's own text undo and the macOS menu key equivalent do not run as well;
+    // dispatched as the menu command, so every guard of Undo applies: one press, one step on every platform.
     const historyFromCleanPrompt = (event: KeyboardEvent) => {
       const direction = cleanPromptHistoryKey(event, shortcutPlatform ?? detectDesktopShortcutPlatform());
       if (!direction || isBlockedByModalDialog(event.target)) return;
