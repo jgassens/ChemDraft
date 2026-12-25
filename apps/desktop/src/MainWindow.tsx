@@ -1285,7 +1285,7 @@ import {
 import { FileWarningsList } from "./documentWindow/prompts/FileWarningsList";
 import {
   ImportedPageFitPrompt, type ImportedPageFitPromptState, MoleculeStyleOverridePrompt, exportDialogBackdropStyle,
-  exportDialogFooterStyle, exportDialogHintStyle, exportDialogPanelStyle, exportDialogTitleStyle, exportDialogWarningStyle,
+  exportDialogCenteredContentStyle, exportDialogFooterStyle, exportDialogHintStyle, exportDialogPanelStyle, exportDialogTitleStyle, exportDialogWarningStyle,
   pageFitPromptLayoutLabel, pageFitRecommendedLabel
 } from "./documentWindow/prompts/inViewportPrompts";
 import { proposalReviewAfterOpen, proposalWindowLifecycle, settleAnalysisWindowOpen } from "./documentWindow/proposalWindowLifecycle";
@@ -27083,7 +27083,7 @@ export function MainWindow({
         ) : null}
         {exportDialog && !isDesktopRuntime() ? (
           <div style={exportDialogBackdropStyle}>
-            <div style={{ width: 480, maxWidth: "100%" }}>
+            <div style={{ ...exportDialogCenteredContentStyle, width: 480, maxWidth: "100%" }}>
               <ExportForm state={exportDialog} frame={browserExportSource ? exportDialogFrame(browserExportSource) : undefined} renderPreview={browserExportSource ? (options, signal) => createDialogExportPreview(browserExportSource, options, () => !signal?.aborted) : undefined} onChange={setExportDialog} error={exportError} notice={exportNotice} completed={exportCompleted}
                 title={documentTabs.find(tab => tab.id === browserExportTabRef.current)?.title}
                 onCancel={cancelExportDialog} onChooseDestination={chooseExportDestination} onSubmit={submitExportDialog} />
@@ -27099,6 +27099,7 @@ export function MainWindow({
         ) : null}
         {customPageSizeDialog && !isDesktopRuntime() ? (
           <div className="cd-page-size-web-fallback" style={exportDialogBackdropStyle}>
+          <div style={exportDialogCenteredContentStyle}>
           <PageSizeForm
             title={documentTabs.find(tab => tab.id === activeDocumentTabId)?.title ?? "Untitled"}
             state={customPageSizeDialog}
@@ -27106,6 +27107,7 @@ export function MainWindow({
             onCancel={() => setCustomPageSizeDialog(undefined)}
             onApply={applyCustomPageSize}
           />
+          </div>
           </div>
         ) : null}
         {moleculeStyleOverridePrompt ? (
