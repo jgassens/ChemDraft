@@ -9525,50 +9525,71 @@ body.file-warnings-window {
   white-space: pre-line;
 }
 
+/* The compact table's own wrapper. It alone scrolls sideways, when even the narrowest layout does not fit
+   (a report over several nuclei has one more column), so nothing runs over the panel's edge. The "More
+   columns" button sits outside it. Its width is the table's width, which the container query below reads. */
+.nmr-shifts-scroll {
+  container-type: inline-size;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* The browser sizes the columns by their content; the Atoms cell takes the rest and is the one that wraps. */
 .nmr-shifts-table {
   width: 100%;
-  table-layout: fixed;
   border-collapse: collapse;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
+/* No word and no number breaks inside itself. */
 .nmr-shifts-table th,
 .nmr-shifts-table td {
   padding: var(--cd-space-4) var(--cd-space-3) var(--cd-space-4) 0;
   border-bottom: 1px solid var(--cd-border-subtle);
   text-align: left;
   vertical-align: top;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 .nmr-shifts-table th {
   color: var(--cd-text-muted);
   font-weight: 400;
-  overflow-wrap: normal;
-  white-space: nowrap;
   word-break: keep-all;
 }
 
-/* The shift may break between its number and "est.", never inside the number. */
-.nmr-shift-value {
-  white-space: normal;
-  overflow-wrap: normal;
-  color: var(--cd-text-primary);
+.nmr-shifts-table :is(th, td):last-child {
+  padding-right: 0;
 }
 
-.nmr-shift-value strong {
-  white-space: nowrap;
+/* The Atoms entries wrap between each other, never inside one. */
+.nmr-shifts-table .nmr-shift-atoms {
+  width: 100%;
+}
+
+.nmr-shifts-table td.nmr-shift-atoms {
+  white-space: normal;
+}
+
+.nmr-shift-value {
+  color: var(--cd-text-primary);
 }
 
 .nmr-shift-est {
   color: var(--cd-text-muted);
 }
 
-/* The confidence word breaks between words and, if one word is too long for its column, inside it. */
+/* Where the panel is narrower than this, a long shift or splitting text may wrap between whole words or
+   numbers. A shift's own number and its "est." mark are joined by a no-break space. */
+@container (max-width: 400px) {
+  .nmr-shifts-table .nmr-shift-value,
+  .nmr-shifts-table .nmr-shift-split {
+    white-space: normal;
+  }
+}
+
 .nmr-tier {
-  white-space: normal;
-  overflow-wrap: anywhere;
   font-weight: 600;
 }
 

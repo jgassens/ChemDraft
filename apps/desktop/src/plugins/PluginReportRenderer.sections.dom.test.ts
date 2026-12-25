@@ -282,30 +282,35 @@ describe("the count of bullet lines", () => {
 });
 
 describe("the compact shifts table", () => {
-  it("keeps six pixels between columns at 267 px with a Nucleus column", async () => {
+  it("lets the browser size the columns: no fixed widths, and no rule of the compact table breaks inside words", async () => {
     const columns = ["Nucleus", "δ (ppm)", "Method", "Equiv.", "Mult. (est.)", "J est. (Hz)", "± σ (ppm)", "Confidence", "Atoms", "Environment"];
     const rows = [
       ["¹H", "-220.50", "Rule", "100", "dd", "—", "—", "medium", "0, 1", "long atom names wrap"],
       ["¹³C", "128.00", "GNN", "1", "s", "—", "—", "high", "2", ""]
     ];
     await show({ title: "NMR Prediction", sections: [figure("1H"), figure("13C"), { kind: "table", title: "Predicted shifts", columns, rows }] } as PluginPanelReport, nmr);
-    const widths = [...container!.querySelectorAll<HTMLTableColElement>(".nmr-shifts-table col")].map((col) => col.style.width);
-    expect(widths).toEqual(["46px", "65px", "", "36px", "28px", "49px"]);
-    const fixed = widths.reduce((sum, width) => sum + (parseFloat(width) || 0), 0);
-    const text = (value: string, fontWeight = 400) => measureTextRun(value, { fontSizePx: 11, fontWeight });
-    expect(text("Nucleus") + 6).toBeLessThanOrEqual(46);
-    expect(text("-220.50", 600) + text(" est.") + 6).toBeLessThanOrEqual(65);
-    expect(text("100 H") + 6).toBeLessThanOrEqual(36);
-    expect(text("Split") + 6).toBeLessThanOrEqual(28);
-    expect(text("medium", 600) + 6).toBeLessThanOrEqual(49);
-    expect(fixed + text("Atoms") + 6).toBeLessThanOrEqual(267);
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
-    const tableRule = css.slice(css.indexOf(".nmr-shifts-table {")).split("}")[0]!;
-    const cellRule = css.slice(css.indexOf(".nmr-shifts-table th,\n.nmr-shifts-table td {")).split("}")[0]!;
-    expect(tableRule).toContain("width: 100%");
-    expect(tableRule).toContain("table-layout: fixed");
-    expect(tableRule).toContain("font-size: 11px");
-    expect(cellRule).toContain("var(--cd-space-4) var(--cd-space-3) var(--cd-space-4) 0");
+    const table = container!.querySelector<HTMLElement>(".nmr-shifts-table")!;
+    expect(table.querySelector("colgroup, col")).toBeNull();
+    expect(table.querySelector("[style*='width']")).toBeNull();
+    const body = [...table.querySelectorAll<HTMLTableRowElement>("tbody tr")][0]!;
+    expect([...body.cells].map((cell) => cell.className.replace(/\s*is-\w+/g, "").trim())).toEqual(["", "nmr-shift-value", "nmr-shift-atoms", "", "nmr-shift-split", "nmr-tier"]);
+    // The scrolling wrapper holds the table alone; the button and the full table stay outside it.
+    const scroll = container!.querySelector(".nmr-shifts-scroll")!;
+    expect(scroll.contains(table)).toBe(true);
+    expect(scroll.querySelector(".nmr-more, .nmr-shifts-full")).toBeNull();
+    expect(container!.querySelector(".nmr-more")!.closest(".nmr-shifts-scroll")).toBeNull();
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0]!;
+    expect(rule(".nmr-shifts-table")).toContain("width: 100%");
+    expect(rule(".nmr-shifts-table")).not.toContain("table-layout");
+    expect(rule(".nmr-shifts-table")).toContain("font-size: 11px");
+    expect(rule(".nmr-shifts-scroll")).toContain("overflow-x: auto");
+    const cells = rule(".nmr-shifts-table th,\n.nmr-shifts-table td");
+    expect(cells).toContain("var(--cd-space-4) var(--cd-space-3) var(--cd-space-4) 0");
+    expect(cells).toContain("white-space: nowrap");
+    expect(cells).not.toContain("anywhere");
+    const tableCss = css.split("\n}").filter((block) => /nmr-shift|nmr-tier/.test(block.split("{")[0]!)).join("\n}");
+    expect(tableCss).not.toMatch(/overflow-wrap:\s*anywhere|word-break:\s*(break-all|break-word)|table-layout:\s*fixed/);
   });
 
   const names = () => ({ elementOf: () => undefined, hydrogensOf: () => undefined });
@@ -326,22 +331,18 @@ describe("the compact shifts table", () => {
     expect(compactShifts(columns, [row("7.20", " est. · low")], names, "1H")!.rows[0]).toMatchObject({ tier: "rough", confidence: "rough" });
   });
 
-  it("lets a shift break between its number and est., a confidence between words or inside a long one, and keeps headings whole", async () => {
+  it("keeps a shift whole with its est. mark, and a confidence and the headings on one line", async () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
     const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0]!;
-    expect(rule(".nmr-shift-value")).toContain("white-space: normal");
-    expect(rule(".nmr-shift-value")).not.toContain("nowrap");
-    expect(rule(".nmr-shift-value strong")).toContain("white-space: nowrap");
-    expect(rule(".nmr-tier")).toContain("white-space: normal");
-    expect(rule(".nmr-tier")).toContain("overflow-wrap: anywhere");
-    expect(rule(".nmr-shifts-table th")).toContain("white-space: nowrap");
+    expect(rule(".nmr-shifts-table th")).toContain("word-break: keep-all");
+    expect(css).toMatch(/@container \(max-width: 400px\) \{[^}]*\.nmr-shift-value,[^}]*\.nmr-shift-split \{\s*white-space: normal/);
     const rows = [["¹H", "-162.76", "Rule", "1", "s", "—", "—", "est. · low", "0", ""], ["¹H", "7.20", "Rule", "1", "s", "—", "—", "unrecognizedtier", "1", ""]];
     await show({ title: "NMR Prediction", sections: [figure("1H"), { kind: "table", title: "Predicted shifts", columns, rows }] } as PluginPanelReport, nmr);
     const cells = [...container!.querySelectorAll(".nmr-shifts-table tbody td")];
-    // The number is one unbreakable piece; "est." follows after a space, where the cell may break.
+    // The mark follows the number after a no-break space, so a shift never parts from it.
     const value = container!.querySelector(".nmr-shift-value")!;
     expect(value.querySelector("strong")!.textContent).toBe("-162.76");
-    expect(value.querySelector(".nmr-shift-est")!.textContent).toBe(" est.");
+    expect(value.querySelector(".nmr-shift-est")!.textContent).toBe("\u00a0est.");
     expect(cells.some((cell) => cell.textContent === "unrecognizedtier")).toBe(true);
   });
 });

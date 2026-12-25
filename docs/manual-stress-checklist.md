@@ -1671,6 +1671,9 @@ caption must use the atom-label size. Existing structures on the page must not c
 - Hover a peak, a shift on the structure and a row in Shifts: the partners light up, nothing moves and
   no empty tooltip appears. After an edit, a restyle or a deletion, OH stays OH and the wedges stay in
   the molecule the report predicted.
+- Open the Shifts table at 267, 281 and 460 px: no word or number breaks inside itself ("medium", "quint",
+  "12.34 est.", "12 H"), only the Atoms column wraps between its entries (below 400 px a long shift or
+  splitting text may also wrap at its spaces), and no row runs over the panel's edge.
 - Predict a molecule with wedges, a wavy bond and a crossed double bond: the NMR window draws those
   bonds and reads the same R/S as the molecule on the page.
 - Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.

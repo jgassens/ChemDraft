@@ -28,20 +28,13 @@ export function NmrShiftsTable({ section, names, fallbackNucleus, figures, hover
   if (!compact) return <>{renderTable(section)}</>;
   return (
     <div className="nmr-shifts">
+      <div className="nmr-shifts-scroll">
       <table className="nmr-shifts-table">
-        <colgroup>
-          {compact.showNucleus ? <col style={{ width: 46 }} /> : null}
-          <col style={{ width: 65 }} />
-          <col />
-          <col style={{ width: 36 }} />
-          <col style={{ width: 28 }} />
-          <col style={{ width: 49 }} />
-        </colgroup>
         <thead>
           <tr>
             {compact.showNucleus ? <th scope="col">Nucleus</th> : null}
             <th scope="col">δ (ppm)</th>
-            <th scope="col" title="Atom index as the plugin numbers atoms, from zero. A hydrogen count is written only where the report states it.">Atoms</th>
+            <th scope="col" className="nmr-shift-atoms" title="Atom index as the plugin numbers atoms, from zero. A hydrogen count is written only where the report states it.">Atoms</th>
             <th scope="col">Count</th>
             <th scope="col">Split</th>
             <th scope="col" title="Confidence">Conf.</th>
@@ -59,17 +52,18 @@ export function NmrShiftsTable({ section, names, fallbackNucleus, figures, hover
                 onMouseLeave={peak ? () => onHover({ figureKey: peak.figureKey, peakId: null, atomIndex: null }) : undefined}>
                 {compact.showNucleus ? <td>{row.nucleus}</td> : null}
                 <td className={`nmr-shift-value${row.estimated ? " is-estimated" : ""}`}>
-                  <strong>{row.shift}</strong>{row.estimated ? <span className="nmr-shift-est"> est.</span> : null}
+                  <strong>{row.shift}</strong>{row.estimated ? <span className="nmr-shift-est">{"\u00a0est."}</span> : null}
                 </td>
-                <td>{row.atoms}</td>
+                <td className="nmr-shift-atoms">{row.atoms}</td>
                 <td>{row.count}</td>
-                <td>{row.split}</td>
+                <td className="nmr-shift-split">{row.split}</td>
                 <td className={`nmr-tier is-${row.tier}`}>{row.confidence}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
+      </div>
       <button type="button" className="nmr-more" aria-expanded={more} aria-controls={fullId} onClick={() => setMore((open) => !open)}>
         {more ? "Fewer columns" : "More columns"}
       </button>

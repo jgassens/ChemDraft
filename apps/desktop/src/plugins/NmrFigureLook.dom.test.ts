@@ -644,16 +644,16 @@ describe("the sections", () => {
     const shifts = body(toggles()[0]!);
     const rows = [...shifts.querySelectorAll<HTMLTableRowElement>(".nmr-shifts-table tbody tr")].map((row) => [...row.cells].map((cell) => cell.textContent));
     expect(rows).toEqual([
-      ["4.2 est.", "OH (1.8 to 10.4)", "1 H", "s", "rough"],
+      ["4.2\u00a0est.", "OH (1.8 to 10.4)", "1 H", "s", "rough"],
       ["3.64", "C1", "1 H", "m", "medium"],
-      ["1.52 est.", "C3", "1 H", "m", "rough"],
-      ["1.32 est.", "C3", "1 H", "m", "rough"],
+      ["1.52\u00a0est.", "C3", "1 H", "m", "rough"],
+      ["1.32\u00a0est.", "C3", "1 H", "m", "rough"],
       ["1.15", "C0", "3 H", "d", "medium"],
       ["0.95", "C4", "3 H", "t", "medium"]
     ]);
     expect([...shifts.querySelectorAll(".nmr-shifts-table th")].map((cell) => cell.textContent)).toEqual(["δ (ppm)", "Atoms", "Count", "Split", "Conf."]);
     expect(shifts.querySelector(".nmr-shifts-table th[title='Confidence']")).not.toBeNull();
-    expect(cssRule(".nmr-shifts-table th")).toContain("white-space: nowrap");
+    expect(cssRule(".nmr-shifts-table th,\n.nmr-shifts-table td")).toContain("white-space: nowrap");
     expect(cssRule(".nmr-shifts-table th")).toContain("word-break: keep-all");
     expect(all(".nmr-tier.is-rough").length).toBe(3);
     // The value never breaks over two lines, and the plugin's table is complete, in the page, behind the switch.
