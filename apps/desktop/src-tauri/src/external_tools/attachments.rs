@@ -346,6 +346,10 @@ fn session_path(base: &Path, id: &str) -> Option<PathBuf> {
 /// Whether a tool session saw a file. An unreadable record, or an id that cannot have one,
 /// counts as yes.
 pub fn session_restricted(base: &Path, id: &str) -> bool {
+    // Windows reports a path below a file as not found, so look at the folder itself first.
+    if fs::symlink_metadata(base.join(RESTRICTED_SESSIONS)).is_ok_and(|m| !m.is_dir()) {
+        return true;
+    }
     session_path(base, id).is_none_or(|path| {
         !matches!(
             fs::symlink_metadata(path),

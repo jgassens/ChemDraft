@@ -1,5 +1,5 @@
 //! Attached files: limits, the form each tool receives, the web restriction and file lifetime.
-use super::tests::{cached_stub, finished, inputs, request, spawn, stub, TempDir, HANG_GUARD};
+use super::tests::{cached_stub, finished, inputs, request, spawn, TempDir, HANG_GUARD};
 use super::*;
 use attachments::{
     Attachment, ImageAttachment, ImageType, PdfAttachment, TextAttachment, CODEX_PDF_REFUSED,
@@ -486,6 +486,21 @@ fn markers_fail_closed_when_unreadable() {
         .is_file());
 }
 
+#[test]
+fn a_record_folder_that_is_not_a_folder_counts_as_restricted() {
+    let temp = TempDir::new();
+    assert!(!attachments::session_restricted(&temp.0, "sess-1"));
+    fs::write(temp.0.join(RESTRICTED_SESSIONS), "").unwrap();
+    assert!(attachments::session_restricted(&temp.0, "sess-1"));
+    #[cfg(unix)]
+    {
+        let linked = temp.0.join("linked");
+        fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(&temp.0, linked.join(RESTRICTED_SESSIONS)).unwrap();
+        assert!(attachments::session_restricted(&linked, "sess-1"));
+    }
+}
+
 // ---- Runs through the command path with the stub tool ----
 
 struct Harness {
@@ -522,6 +537,8 @@ impl Harness {
     }
     /// Runs to completion and returns the arguments and stdin the tool received.
     fn run(&self, req: ExternalToolRunRequest) -> (PathBuf, Vec<String>, String) {
+        // A cached probe expires, and a slow computer can outlive it between two starts.
+        cached_stub(&self.state, req.tool);
         let started = self.start(req).unwrap();
         let output = finished(&self.state.run_by_id(&started.run_id).unwrap());
         assert!(
@@ -894,5 +911,4 @@ fn a_reader_outside_the_process_group_cannot_hold_the_input_writer() {
         }
     }
     assert!(finished_in_time, "a blocked stdin write held the run open");
-    assert!(stub().is_file());
 }

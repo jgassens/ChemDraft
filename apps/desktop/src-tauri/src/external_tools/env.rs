@@ -50,6 +50,8 @@ pub fn real_codex_home(platform: ProbePlatform, parent: &ParentEnv) -> Option<Pa
 /// The environment of a program's own login: the user's real home and login, never the isolated
 /// Codex home a run uses. A relative CODEX_HOME is resolved against ChemDraft's working directory,
 /// as status checks and runs resolve it, and not against the sign-in's own directory.
+/// On Windows the login program may start the browser as its child, which lives on with this
+/// environment: it keeps the user's own TEMP and TMP and gets the Program Files variables.
 pub fn sign_in_env(
     platform: ProbePlatform,
     parent: &ParentEnv,
@@ -62,6 +64,26 @@ pub fn sign_in_env(
         if key.eq_ignore_ascii_case("CODEX_HOME") && !value.is_empty() {
             if let Ok(path) = std::path::absolute(&*value) {
                 *value = path.to_string_lossy().into_owned();
+            }
+        }
+    }
+    if platform == ProbePlatform::Windows {
+        let temp = get(parent, "TEMP").filter(|value| !value.is_empty());
+        let tmp = get(parent, "TMP").filter(|value| !value.is_empty());
+        for (key, value) in [("TEMP", temp.or(tmp)), ("TMP", tmp.or(temp))] {
+            if let Some(value) = value {
+                environment.insert(key.into(), value.into());
+            }
+        }
+        for key in [
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "CommonProgramFiles",
+            "CommonProgramFiles(x86)",
+            "CommonProgramW6432",
+        ] {
+            if let Some(value) = get(parent, key) {
+                environment.insert(key.into(), value.into());
             }
         }
     }
