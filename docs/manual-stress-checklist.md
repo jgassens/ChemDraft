@@ -1684,10 +1684,10 @@ caption must use the atom-label size. Existing structures on the page must not c
   where needed.
 - Click Copy in the panel, then paste with Cmd/Ctrl+V and with Edit > Paste, with the pointer over
   the page and away from it, on a wide page and on a narrow one, and with the view scrolled down:
-  the spectrum arrives as one selected group of editable objects in the middle of the view, the
-  same place the picture would take, never in the page's top left corner or beside the pointer. On
-  the narrow page its left edge is exactly on the left margin and it fits between the margins. A
-  second paste lands beside the first, not on it. One Undo removes the whole spectrum, Redo brings
+  the spectrum arrives as one selected group of editable objects in the middle of the view when
+  that is free, else in free space above or below, never in the page's top left corner or beside the
+  pointer. On the narrow page its left edge is exactly on the left margin and it fits between the
+  margins. A second paste lands beside the first, not on it. One Undo removes the whole spectrum, Redo brings
   it back. Ungroup it, recolor the curve and one label, delete one label and keep working; Undo
   steps back one change at a time. Save, close and reopen: the spectrum is the same, and it exports
   to SVG, PDF and CDXML with its text.

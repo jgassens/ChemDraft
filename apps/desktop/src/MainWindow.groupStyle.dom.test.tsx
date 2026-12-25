@@ -361,6 +361,16 @@ describe("the Art Toolbar with a group selected", () => {
         applyPatch(drawing, { op: "setSelection", pageId, objectIds: partIds }), sourceId, "stroke", {}, partIds.filter((id) => id !== sourceId));
     };
 
+    it("marks the art parts of the selected group as targets, and nothing outside it", async () => {
+      const { drawing, groupId, rectIds, outsideId } = wideScene();
+      await withTool(drawing);
+      expect(snapshot().selection.objectIds).toEqual([groupId]);
+      // The marking is part of the object's chrome, which is drawn in the page's interaction layer.
+      const marked = (id: string) => container.querySelector<HTMLElement>(`[data-object-chrome="${id}"] [data-graphic-eyedropper-target]`) !== null;
+      for (const id of rectIds) expect(marked(id), `${id} is a target of the click`).toBe(true);
+      expect(marked(outsideId), "a graphic outside the group is only the source").toBe(false);
+    });
+
     it("copies a clicked graphic's style to the art parts in the group, as one Undo, and keeps the group selected", async () => {
       const { drawing, groupId, rectIds, outsideId, pictureId } = wideScene();
       await withTool(drawing);

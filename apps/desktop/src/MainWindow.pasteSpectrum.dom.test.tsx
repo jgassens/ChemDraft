@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatch, createCustomPageLayout, type ChemDraftDocument, type DocumentObject, type GraphicObject, type GroupObject } from "@chemdraft/chem-core";
 import { pngWithPhysicalDensity } from "./clipboard";
-import { createPhase4Document, insertNativeSingleBondMolecule } from "./documentWorkflow";
+import { createNativeArtGraphicObject, createPhase4Document, documentObjectInteractionBounds, insertNativeSingleBondMolecule } from "./documentWorkflow";
 import { testPng } from "./imageDrop/pngTestImages";
 import { MainWindow } from "./MainWindow";
 import { setNativePromptProvider } from "./nativePrompt";
@@ -129,21 +129,24 @@ describe("pasting a spectrum ChemDraft copied, in the browser", () => {
     await settled(() => expect(groups()).toHaveLength(1));
   });
 
-  // A 400 by 300 view of the page, shown with its top left corner at (pageLeft, pageTop) on the screen.
+  // A view of the page (400 by 300 unless given), shown with its top left corner at (pageLeft, pageTop) on the screen.
   const rect = (left: number, top: number, width: number, height: number) =>
     () => ({ x: left, y: top, left, top, right: left + width, bottom: top + height, width, height, toJSON: () => ({}) }) as DOMRect;
-  function showView(pageLeft: number, pageTop: number) {
+  function showView(pageLeft: number, pageTop: number, viewWidth = 400, viewHeight = 300) {
     const page = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!;
     const canvas = container.querySelector<HTMLElement>(".canvas-region")!;
-    canvas.getBoundingClientRect = rect(0, 0, 400, 300);
-    Object.defineProperties(canvas, { clientWidth: { configurable: true, value: 400 }, clientHeight: { configurable: true, value: 300 } });
+    canvas.getBoundingClientRect = rect(0, 0, viewWidth, viewHeight);
+    Object.defineProperties(canvas, { clientWidth: { configurable: true, value: viewWidth }, clientHeight: { configurable: true, value: viewHeight } });
     container.querySelector<HTMLElement>(".page")!.getBoundingClientRect = rect(pageLeft, pageTop, page.width, page.height);
     // The page point in the middle of the view.
-    return { x: 200 - pageLeft, y: 150 - pageTop };
+    return { x: viewWidth / 2 - pageLeft, y: viewHeight / 2 - pageTop };
   }
   const pointerAt = (x: number, y: number) => act(async () => {
     window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y, bubbles: true }));
   });
+  type Box = { x: number; y: number; width: number; height: number };
+  const overlap = (a: Box, b: Box) =>
+    Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 1e-6 && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 1e-6;
   const centreOf = (group: GroupObject) => ({ x: group.x + group.width / 2, y: group.y + group.height / 2 });
 
   it("is scaled to exactly the width between the margins of a page narrower than the picture, its left edge on the margin", async () => {
@@ -230,8 +233,11 @@ describe("pasting a spectrum ChemDraft copied, in the browser", () => {
     expect(new Set(objects().map(object => object.id)).size).toBe(objects().length);
   });
 
-  it("puts a second narrowed paste on the page, not on the first, with the margin kept for the first", async () => {
-    await mount(createPhase4Document("Narrow"));
+  it("puts a second narrowed paste between the margins, below or above the first, with the margin kept for the first", async () => {
+    // A page tall enough for two spectra, one above the other, and narrower than the picture.
+    const narrow = createPhase4Document("Narrow");
+    await mount(applyPatch(narrow, { op: "updatePageLayout", pageId: narrow.pages[0]!.id,
+      layout: createCustomPageLayout(narrow.pages[0]!.width, 1600, "css-px") }));
     await copySpectrum();
     await command("clipboard.paste");
     await settled(() => expect(groups()).toHaveLength(1));
@@ -239,10 +245,78 @@ describe("pasting a spectrum ChemDraft copied, in the browser", () => {
     await settled(() => expect(groups()).toHaveLength(2));
     const [first, second] = groups();
     const page = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!;
+    const between = page.width - page.margin.left - page.margin.right;
     expect(first!.x).toBeCloseTo(page.margin.left, 6);
-    expect(Math.abs(first!.x - second!.x) + Math.abs(first!.y - second!.y)).toBeGreaterThan(1);
-    expect(second!.x).toBeGreaterThanOrEqual(0);
-    expect(second!.x + second!.width).toBeLessThanOrEqual(page.width);
+    expect(first!.width).toBeCloseTo(between, 6);
+    // The page between the margins is exactly as wide as the spectrum, so the second one only moves up or down.
+    expect(second!.x).toBeCloseTo(page.margin.left, 6);
+    expect(second!.x + second!.width).toBeLessThanOrEqual(page.width - page.margin.right + 1e-6);
+    expect(overlap(first!, second!)).toBe(false);
+    expect(second!.y).toBeGreaterThanOrEqual(0);
+    expect(second!.y + second!.height).toBeLessThanOrEqual(page.height);
+  });
+
+  const moleculeFrame = (): Box => {
+    const molecule = objects().find(object => object.type === "molecule")!;
+    return documentObjectInteractionBounds(molecule, [molecule]);
+  };
+
+  it("lands wholly above or below a structure in the middle of the view, and the second in the free half", async () => {
+    const page = createPhase4Document("Letter").pages[0]!;
+    await mount(insertNativeSingleBondMolecule(createPhase4Document("Letter"), { x: page.width / 2 - 20, y: page.height / 2 }));
+    showView(0, 0, page.width, page.height);
+    const molecule = moleculeFrame();
+    await copySpectrum();
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    const [first] = groups();
+    expect(overlap(first!, molecule), "the first spectrum is not drawn over the structure").toBe(false);
+    expect(first!.y + first!.height <= molecule.y || first!.y >= molecule.y + molecule.height).toBe(true);
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(2));
+    const [, second] = groups();
+    expect(overlap(second!, molecule)).toBe(false);
+    expect(overlap(second!, first!), "the second spectrum is not drawn over the first").toBe(false);
+    // One above the structure, one below it.
+    expect((first!.y < molecule.y) !== (second!.y < molecule.y)).toBe(true);
+    for (const group of [first!, second!]) {
+      expect(group.x).toBeCloseTo(page.margin.left, 6);
+      expect(group.y).toBeGreaterThanOrEqual(0);
+      expect(group.y + group.height).toBeLessThanOrEqual(page.height);
+    }
+  });
+
+  it("uses the free space in view when the view is scrolled down a page", async () => {
+    const page = createPhase4Document("Letter").pages[0]!;
+    const viewHeight = 600;
+    await mount(insertNativeSingleBondMolecule(createPhase4Document("Letter"), { x: page.width / 2 - 20, y: 800 }));
+    // The view shows the page from 500 down, and the structure stands in the middle of it.
+    showView(0, -500, page.width, viewHeight);
+    const molecule = moleculeFrame();
+    await copySpectrum();
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    const [group] = groups();
+    expect(overlap(group!, molecule)).toBe(false);
+    // At least half of it is in view.
+    const shown = Math.min(group!.y + group!.height, page.height) - Math.max(group!.y, 500);
+    expect(shown).toBeGreaterThanOrEqual(group!.height / 2);
+    expect(group!.x).toBeCloseTo(page.margin.left, 6);
+  });
+
+  it("falls back to the middle of the view when a page is full", async () => {
+    const page = createPhase4Document("Letter").pages[0]!;
+    const blank = createPhase4Document("Full");
+    const pageId = blank.pages[0]!.id;
+    const cover = { ...createNativeArtGraphicObject(blank, { x: 0, y: 0 }, "tool.art.rect")!, id: "cover", x: 0, y: 0, width: page.width, height: page.height };
+    await mount(applyPatch(blank, { op: "addObject", pageId, object: cover }));
+    const middle = showView(0, 0, page.width, page.height);
+    await copySpectrum();
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    const [group] = groups();
+    expect(group!.x).toBeCloseTo(page.margin.left, 6);
+    expect(centreOf(group!).y).toBeCloseTo(middle.y, 3);
   });
 
   it("places an ordinary copied selection as it always was: beside its source, whatever the view", async () => {

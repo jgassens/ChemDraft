@@ -1233,7 +1233,7 @@ import {
 import { guardedClipboardPasteDecision } from "./documentWindow/clipboard/clipboardPasteDecision";
 import { cutDeleteFromCopiedDrawing } from "./documentWindow/clipboard/cutDeleteScope";
 import {
-  type SelectionClipboardPasteState, clearSelectionClipboardPastePoint, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
+  type SelectionClipboardPasteState, clearSelectionClipboardPastePoint, freeSpectrumPastePoint, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
   selectionClipboardPastePoint, selectionClipboardPayloadKey, selectionClipboardTextItems, shouldLetSystemClipboardHandleCommand
 } from "./documentWindow/clipboard/selectionClipboardPlacement";
 import { alignModeForCommandId, distributeAxisForCommandId, isLayerCommandId } from "./documentWindow/commands/layoutCommandIds";
@@ -9044,8 +9044,9 @@ export function MainWindow({
     }
     const existingIds = new Set(page.objects.map(object => object.id));
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
-    // A copied spectrum goes where its picture would: the middle of the view, pointer or not, and between the margins
-    // when it was narrowed to them. A second paste steps aside from the first.
+    // A copied spectrum goes where its picture would, the middle of the view, pointer or not, and between the margins
+    // when it was narrowed to them, if nothing is there. Else it goes to the nearest free space above or below, so a
+    // second paste lands beside the first and neither covers the drawing.
     const spectrum = nativePayload !== undefined && isNmrSpectrumSelection(nativePayload);
     const placement = spectrum ? undefined : nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
@@ -9058,7 +9059,9 @@ export function MainWindow({
           : clamp(anchor.imagePoint.x, width / 2, Math.max(width / 2, page.width - width / 2)),
         y: clamp(anchor.imagePoint.y, height / 2, Math.max(height / 2, page.height - height / 2))
       };
-      point = clearSelectionClipboardPastePoint({ objects: inserted, bounds: payload.bounds }, page, usual, { view: anchor.view });
+      point = freeSpectrumPastePoint({ objects: inserted, bounds: payload.bounds }, page, usual, {
+        view: anchor.view, margins: options?.spectrumNarrowed && between > 0 ? page.margin : undefined
+      });
     }
     const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
       point.x - payload.bounds.centerX, point.y - payload.bounds.centerY, options);
@@ -27155,7 +27158,8 @@ export function MainWindow({
                       graphicEyedropperTargetActive={
                         activeToolState.activeCommandId === "tool.art.eyedropper" &&
                         object.type === "graphic" &&
-                        selectedObjectIdSet.has(object.id)
+                        // A click styles the parts of a selected group too, so they are marked as well.
+                        resolvedSelectionIdSet.has(object.id)
                       }
                       activeArtPaintTarget={effectiveArtPaintTarget}
                       selectedGraphicPathNodeIndex={
