@@ -1676,6 +1676,7 @@ caption must use the atom-label size. Existing structures on the page must not c
   splitting text may also wrap at its spaces), and no row runs over the panel's edge.
 - Predict a molecule with wedges, a wavy bond and a crossed double bond: the NMR window draws those
   bonds and reads the same R/S as the molecule on the page.
+- Draw a ring carbon with OH on a wedge and its drawn H on a hash opposite it, and a norbornanone with the bridge wedged inside the ring and the bridgehead H hashed outside: right-click shows the same R/S as the SMILES from Copy As, also after turning the drawing, and an exported MOL file still has both marks.
 - Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.
   Reopen it, click a panel button, then use a drawing shortcut: it reaches the document.
 - Use Copy and paste into Word and another rich-text editor; check the size is sensible. Open Export
