@@ -270,7 +270,7 @@ function moleculeStereoGeometry(molecule: MoleculeObject): Array<[string, number
 function moleculeGraphKey(molecule: MoleculeObject): string {
   return JSON.stringify({
     chemistry: molecule.chemistry,
-    atoms: molecule.atoms.map(({ x: _x, y: _y, z: _z, labelOffset: _labelOffset, ...atom }) => atom),
+    atoms: molecule.atoms.map(({ x: _x, y: _y, z: _z, labelOffset: _labelOffset, labelEnds: _labelEnds, ...atom }) => atom),
     bonds: molecule.bonds,
     stereoGeometry: moleculeStereoGeometry(molecule),
     superatoms: molecule.superatoms,

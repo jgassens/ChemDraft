@@ -174,8 +174,8 @@ describe("the boxes are measured as the canvas paints, and follow the molecule",
       structure: "", superatoms: [], rGroups: [], style: {}, atoms,
       bonds: atoms.map((atom, index) => ({ id: `b${index}`, fromAtomId: atom.id, toAtomId: atoms[(index + 1) % 6]!.id, order: "single" as const })) };
     const plan = nitrogenPlan(object);
-    // The H is still placed below the element; only the label's stand off its atom keeps it from a box.
-    expect(plan.labelAnchor?.hydrogens).toBe("below");
+    // The label stands off its atom, so it keeps the file's place: no H moves below the element.
+    expect(plan.labelAnchor?.hydrogens).toBeUndefined();
     expect(gap(plan.anchor, plan.atom)).toBeGreaterThan(nativeAtomHitRadiusPx);
     for (const bond of object.bonds) {
       const [from, to] = [bond.fromAtomId, bond.toAtomId].map((id) => object.atoms.find((atom) => atom.id === id)!);
