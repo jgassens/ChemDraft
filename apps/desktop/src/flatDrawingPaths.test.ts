@@ -5,9 +5,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyPatch, serializeDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  FLAT_DRAWING_DROPPED_CODE, applyDocumentStyle, applyMoleculeTargetBondLength, endedFlatDrawings, flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeSmiles
+  FLAT_DRAWING_DROPPED_CODE, applyDocumentStyle, applyMoleculeTargetBondLength, flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeSmiles
 } from "@chemdraft/document-workflow-core";
-import { assertConstrainedLayoutIdentity, perceiveDoubleBondStereoFromMolfile, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
+import { assertConstrainedLayoutIdentity, perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
@@ -17,6 +17,7 @@ import {
 } from "./commitChemistryGuard";
 import { createDocumentFileSave } from "./documentFileFormats";
 import * as w from "./documentWorkflow";
+import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { DOUBLE, DRAWINGS, HASH, WEDGE, cdxmlPage, drawing, line, moleculeOf, moleculesOf, node, opened, pictureSmiles, tiltedPart, tiltedTo } from "./testSupport/tiltDrawings";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -296,29 +297,25 @@ describe("two molecules joined", () => {
     expect((await meaning(joined)).split(".")).toContain(await pictureSmiles(drawing("wedge")));
   });
 
-  it("by a covalent bond, which is an edit: the molecule is read as it is drawn", async () => {
+  it("by a covalent bond: the center means what was drawn, though the picture shows the other hand", async () => {
     const start = norm(tiltedTo(pair(), 0, 120)), after = joinTo(start, 3), joined = moleculeOf(after);
-    expect(isTilted(joined)).toBe(false);
-    expect(joined.compatibility?.unknown).not.toHaveProperty(flatDrawingKey);
-    expect(await meaning(joined)).toBe(await pictureSmiles(after));
-    expect(endedFlatDrawings(start, after)).toEqual([{ pageId: start.pages[0]!.id, objectId: joined.id }]);
+    expect(isTilted(joined)).toBe(true);
+    expect(await meaning(joined)).toBe(await meaning(moleculeOf(joinTo(pair(), 3))));
+    expect(await meaning(joined)).not.toBe(await pictureSmiles(after));
   });
 });
 
-// ---- what ends the record --------------------------------------------------------------------------------------
+// ---- edits, and what ends the record (more edits: flatDrawingEdits.test.ts) --------------------------------------
 
-describe("an edit of the chemistry ends it: the molecule is what is drawn now", () => {
+describe("an edit of the chemistry", () => {
   const edit = (document: ChemDraftDocument, change: (molecule: MoleculeObject) => Partial<MoleculeObject>) =>
     applyPatch(document, { op: "updateObject", objectId: moleculeOf(document).id, changes: change(moleculeOf(document)) });
-  it.each<[string, Change]>([
-    ["another element", (d) => edit(d, ({ atoms }) => ({ atoms: atoms.map((atom, index) => index === 2 ? { ...atom, element: "Br" } : atom) }))],
-    ["a new atom", (d) => w.applySingleBondToolAtNativeAtom(d, { kind: "atom", objectId: moleculeOf(d).id, atomId: moleculeOf(d).atoms[3]!.id, distanceToPointer: 0 })],
-    ["a hash for the wedge", (d) => w.applyNativeBondDisplayStyleTarget(d, { objectId: moleculeOf(d).id, bondId: moleculeOf(d).bonds[2]!.id } as never, "hashed")]
-  ])("%s", async (_name, change) => {
-    const start = overturned(), after = norm(await change(start)), molecule = moleculeOf(after);
-    expect(isTilted(molecule)).toBe(false);
-    expect(molecule.compatibility?.unknown).not.toHaveProperty(flatDrawingKey);
-    expect(await meaning(molecule)).toBe(await pictureSmiles(after));
+
+  it("Cl made Br in a molecule tilted Y 120 keeps the hand that was drawn", async () => {
+    const start = overturned(), after = norm(edit(start, ({ atoms }) => ({ atoms: atoms.map((atom, index) => index === 2 ? { ...atom, element: "Br" } : atom) })));
+    expect(isTilted(moleculeOf(after))).toBe(true);
+    // CH3, F, Br rank as CH3, F, Cl did.
+    expect(await meaning(moleculeOf(after))).toBe((await meaning(moleculeOf(start))).replace("Cl", "Br"));
   });
 
   it("Use the other geometry flips the double bond of the drawing too, also where the picture shows the wrong one", async () => {
@@ -394,14 +391,34 @@ describe("Clean Up and Show the flat drawing start from it, and leave a flat mol
     expect(w.showFlatDrawing(flat, moleculeOf(flat).id)).toBe(flat);
   });
 
-  it("Spin 3D draws the molecule anew, so it ends the record; one that it took from a misread picture is refused, not committed", () => {
-    const start = overturned(), { id, atoms } = moleculeOf(start);
-    const spun = w.flattenSpunMolecule(start, id, atoms.flatMap((atom, index) => [atom.x / 15, -atom.y / 15, index === 3 ? 0.8 : 0]),
-      [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-    expect(spun.status, spun.refusalReasons.join()).toBe("committed");
-    expect(isTilted(moleculeOf(spun.document))).toBe(false);
-    expect(policyChemistryRefusals(PRESERVE_CHEMISTRY, { before: start, next: spun.document, after: norm(spun.document), normalize: w.committedNormalForm,
-      markAtoms: w.committedElectronMarkAtoms, stereoEngine: engine })).toEqual([expect.stringContaining("would read as stereocentre")]);
+  describe("Spin 3D", () => {
+    const FRONT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    /** The wedge drawing in space, its methyl in front of the page or behind it. */
+    const coords = (depth: number) => moleculeOf(drawing("wedge")).atoms.flatMap(({ x, y }, index) => [x / 15, -y / 15, index === 3 ? depth : 0]);
+    const spun = (depth: number) => {
+      const start = overturned();
+      return w.flattenSpunMolecule(start, moleculeOf(start).id, coords(depth), FRONT, { perceiveStereo: perceiveStereoCentersFromMolfile });
+    };
+
+    it("starts from the drawing: the molfile for the engine and the key of a stored model are those of the molecule before the tilt", async () => {
+      const flat = moleculeOf(drawing("wedge")), start = moleculeOf(overturned());
+      expect((await computeStructureIdentifiers(serializeEngine3dMolfile(start)))!.smiles).toBe(await meaning(flat));
+      expect(w.conformerGraphSignature(start)).toBe(w.conformerGraphSignature(flat));
+    });
+
+    it("commits a view with the hand that was drawn, as a new drawing without the record", async () => {
+      const { document, status, refusalReasons } = spun(0.8);
+      expect(status, refusalReasons.join()).toBe("committed");
+      expect(isTilted(moleculeOf(document))).toBe(false);
+      expect(await pictureSmiles(norm(document))).toBe(await pictureSmiles(drawing("wedge")));
+      passes(overturned(), document);
+    });
+
+    it("marks a view that came with the hand of the tilted picture as the hand that was drawn", async () => {
+      const { document, status, refusalReasons } = spun(-0.8);
+      expect(status, refusalReasons.join()).toBe("committed");
+      expect(await pictureSmiles(norm(document))).toBe(await pictureSmiles(drawing("wedge")));
+    });
   });
 });
 

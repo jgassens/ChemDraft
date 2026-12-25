@@ -86,7 +86,7 @@ If the visible CDXML hash does not match the saved hash, ChemDraft returns a con
 
 A tilted molecule carries the drawing from before its first tilt in its open `compatibility.unknown` bag
 (`flatDrawing`, see `packages/document-workflow-core/README.md`), so the format version does not change. A
-release that does not know the record keeps it as it is. On open, a record that is broken, or that no longer
+release that does not know the record keeps it as it is. An edit here is carried to the record. On open, a record that is broken, or that no longer
 fits because such a release edited, moved or flipped the molecule, is dropped with one
 `document.flat_drawing_dropped` warning, and the molecule is read as it is drawn.
 

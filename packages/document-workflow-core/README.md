@@ -23,7 +23,7 @@ desktop importers did not change.
 | `nativeStylePresets.ts` | Pure `applyNativeStylePreset(document, presetId, scope, warnings?)` planner for one batched edit of selected molecules/text, or every page plus drawing/text insertion defaults |
 | `electronMarks.ts` | One electron-mark association for presets and desktop commit reconciliation: explicit anchors at any distance, sticky legacy anchors and nearest atoms in radius, floating-drop suppression, no valence gate; shared charge/radical contributions and anchor helpers. `withElectronMarksOffMovedHydrogens` slides a mark of a drawing that is read off its own atom's label, where the label now writes its H there: to the nearest free spot of its own circle, else of the circles 1 px wider each time out to what a charge may stand, again on its own result until nothing moves |
 | `molecule.ts` | SMILES/molfile depiction → native molecule, target bond length, double-bond sides |
-| `flatDrawing.ts` | The drawing from before a molecule's first tilt, stored in `compatibility.unknown.flatDrawing`: what a tilted molecule means. `moleculeBeforeTilt` is what every reading of its stereochemistry reads and what Clean Up starts from (a molecule that is not tilted comes back as the same object). The other functions store it, take it along, mirror it, cut it, join it, and drop it when it no longer fits |
+| `flatDrawing.ts` | The drawing from before a molecule's first tilt, stored in `compatibility.unknown.flatDrawing`: what a tilted molecule means. `moleculeBeforeTilt` is what every reading of its stereochemistry reads and what Clean Up starts from (a molecule that is not tilted comes back as the same object). An edit is carried to it when it is read; the other functions store it, take it along, mirror it, join two, and end it |
 | `tiltedPicture.ts` | Where the picture of a tilted molecule reads differently from its flat drawing, per atom or double bond, with the sentence for the user (`readTiltedPicture`), and the warning of a file that keeps only the picture. RDKit and OpenChemLib are injected |
 | `drawnStereo.ts` | Whether a drawing or a SMILES states stereochemistry, without an engine |
 | `cleanupSelection.ts` | Constrained partial-molecule 2D cleanup using injected layout and identity engines; fixed native atom coordinates are retained exactly |
@@ -68,17 +68,23 @@ of the graph, and a key of the picture as last committed). Every caller follows 
   resize, a stretch, a plugin's or an assistant's write) is also checked on the picture, as on a molecule that
   is not tilted, and refused when the picture read as meant before and does not after. A place that already
   has a (!) may change.
-- A record that is broken, that misses an atom, or whose graph key does not fit counts as none, and the
-  next commit drops it. `openedFlatDrawings` also drops one whose picture was changed by a release
-  that does not know the record.
+- **An edit of the chemistry edits the drawing too**, and needs no call: element, charge, order and wedge are
+  the molecule's own, and `moleculeBeforeTilt` gives every atom the record does not know a place. A new atom
+  gets the offset from its bonded neighbor that it has in the picture, atoms bonded to each other move as one
+  rigid piece, and a joined molecule brings its own flat drawing as that piece. What the drawing then says is
+  the molecule; where the picture says something else, the (!) shows it. The next commit writes the record anew.
+- The record ends only where a new drawing replaces the old one: a save from the structure editor, Clean Up,
+  3D Cleanup, a Spin 3D release, "Show the flat drawing again", a tilt back to flat, and in `openedFlatDrawings`,
+  a file whose picture or atoms were changed by a release that does not know the record. A broken record counts
+  as none.
 
-An operation on a whole molecule that turns, mirrors or resizes it calls `withFlatDrawingMoved`; one that
-leaves some of its atoms calls `withFlatDrawingOfPart`. One that only moves atoms needs neither: the record
+An operation on a whole molecule that turns, mirrors or resizes it calls `withFlatDrawingMoved`; one that puts
+two molecules into one calls `withJoinedFlatDrawings`. One that only moves atoms needs neither: the record
 stays as it is, and what the move may do to the picture is the check above. A Flip also reverses the stored
 tilt angle, so that typing 0 and 0 still undoes the tilt; the record then ends once no atom keeps depth from
 the tilt and the picture reads as meant.
-An edit that changes stereochemistry by moving atoms alone (the other geometry of a double bond) leaves the
-graph key as it was, so it must do the same to the flat drawing, or drop it with `withoutFlatDrawing`.
+An edit that changes stereochemistry by moving atoms alone (the other geometry of a double bond) must do the same
+to the flat drawing, or drop it with `withoutFlatDrawing`.
 
 ## What belongs here
 

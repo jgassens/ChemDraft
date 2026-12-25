@@ -1,7 +1,8 @@
 import {
-  chemicalBonds, isDativeBond, type ChemDraftDocument, type DocumentObject, type MoleculeAtom, type MoleculeBond, type MoleculeObject
+  chemicalBonds, isDativeBond, isHydrogenBond, type ChemDraftDocument, type DocumentObject, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
+import { reflectPointAcrossLine } from "@chemdraft/layout-engine";
 import { drawsStereo } from "./drawnStereo";
 import { normalizeNativeMoleculeGeometry } from "./molecule";
 
@@ -12,9 +13,9 @@ import { normalizeNativeMoleculeGeometry } from "./molecule";
  * meaning what was drawn, so that drawing is stored beside the picture, in `compatibility.unknown.flatDrawing`. The bag
  * is open in the file format, so releases that do not know the record keep it as it is.
  *
- * What counts as the molecule is read from `moleculeBeforeTilt`; what the page shows is the molecule itself. A record
- * counts only while it covers every atom and the graph is the one it was written for. After any other edit the picture
- * is what the user drew, so commit normalization drops the record (`withCommittedFlatDrawings`).
+ * What counts as the molecule is read from `moleculeBeforeTilt`; what the page shows is the molecule itself. An edit of
+ * the chemistry is made in both: atoms and bonds are the molecule's own, and what the edit added is given a place in the
+ * flat drawing (`carriedPositions`). So the record ends only where a new drawing replaces the old one (`withoutFlatDrawing`).
  */
 export const flatDrawingKey = "flatDrawing";
 
@@ -22,6 +23,8 @@ export interface FlatDrawing {
   readonly v: 1;
   /** Where each atom stood, by atom id, in page units. Only the shape counts, not the place. */
   readonly atoms: Readonly<Record<string, readonly [number, number]>>;
+  /** Flat drawings of molecules joined to this one, each with a place of its own. Gone with the next commit. */
+  readonly joined?: readonly FlatDrawing["atoms"][];
   /** Key of the graph the record was written for (`graphKey`). */
   readonly graph: string;
   /** Key of the picture as it was last committed (`pictureKey`), read only when a file is opened. */
@@ -32,6 +35,8 @@ export interface FlatDrawing {
 const COORDINATE_LIMIT = 100_000;
 /** Closer than this, two drawings differ only by how a tilt rounds coordinates (to 0.001). */
 const SAME_PLACE_PX = 0.005;
+/** Closer than this, two atoms stand on one spot. */
+const SAME_SPOT_PX = 0.5;
 
 const byText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 
@@ -79,45 +84,131 @@ function pictureKey(molecule: MoleculeObject): string {
 
 type Positions = ReadonlyMap<string, readonly [number, number]>;
 
-/** The record as stored when its form is right: nothing in a file is trusted. Whether it fits the molecule is `flatPositions`. */
-function storedRecord(molecule: MoleculeObject): { positions: Positions; graph: string; seen: string } | undefined {
+interface StoredRecord { positions: Positions; joined: readonly Positions[]; graph: string; seen: string }
+
+/** The record as stored when its form is right: nothing in a file is trusted. */
+function storedRecord(molecule: MoleculeObject): StoredRecord | undefined {
   const record = molecule.compatibility?.unknown[flatDrawingKey] as Partial<FlatDrawing> | null | undefined;
   if (typeof record !== "object" || record === null || record.v !== 1 || typeof record.graph !== "string" || typeof record.seen !== "string" ||
-      typeof record.atoms !== "object" || record.atoms === null || Array.isArray(record.atoms)) return undefined;
-  const positions = new Map<string, readonly [number, number]>();
-  for (const [id, point] of Object.entries(record.atoms as Record<string, unknown>)) {
-    if (!Array.isArray(point) || point.length !== 2 ||
-        !point.every((value) => typeof value === "number" && Math.abs(value) <= COORDINATE_LIMIT)) return undefined;
-    positions.set(id, point as [number, number]);
+      !Array.isArray(record.joined ?? [])) return undefined;
+  const [positions, ...joined] = [record.atoms, ...(record.joined ?? [])].map(readPlaces);
+  return positions && joined.every((piece) => piece !== undefined) ? { positions, joined: joined as Positions[], graph: record.graph, seen: record.seen } : undefined;
+}
+
+function readPlaces(atoms: unknown): Positions | undefined {
+  if (typeof atoms !== "object" || atoms === null || Array.isArray(atoms)) return undefined;
+  const places = Object.entries(atoms as Record<string, unknown>);
+  return places.every(([, point]) => Array.isArray(point) && point.length === 2 &&
+    point.every((value) => typeof value === "number" && Math.abs(value) <= COORDINATE_LIMIT)) ? new Map(places as [string, [number, number]][]) : undefined;
+}
+
+/** Whether the record was written for this very graph, atom by atom. */
+const isWrittenFor = (record: StoredRecord, molecule: MoleculeObject): boolean => record.joined.length === 0 && molecule.atoms.length > 0 &&
+  record.positions.size === molecule.atoms.length && molecule.atoms.every(({ id }) => record.positions.has(id)) && record.graph === graphKey(molecule);
+
+type Point = readonly [number, number];
+const plus = (a: Point, b: Point): Point => [a[0] + b[0], a[1] + b[1]];
+const minus = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1]];
+
+/**
+ * Where the atoms of `molecule` stand in the flat drawing of `record`, which may have been written before an edit. An atom
+ * it knows stays where it is. What an edit added is placed from its bonded neighbor with the offset it has in the picture,
+ * new atoms that are bonded together as one rigid piece, and so is a molecule that was joined, with its own flat drawing.
+ * A part with no bond to the rest keeps its offset to the middle of the picture. None when no atom is known.
+ */
+function carriedPositions({ positions, joined }: StoredRecord, molecule: MoleculeObject): Positions | undefined {
+  const known = molecule.atoms.map(({ id }) => id).filter((id) => positions.has(id));
+  if (known.length === 0) return undefined;
+  const shown = positionsOf(molecule.atoms), placed = new Map(known.map((id) => [id, positions.get(id)!]));
+  const chemical = chemicalBonds(molecule.bonds), bonds = [...chemical, ...molecule.bonds.filter(isHydrogenBond)];
+  const added = new Set(molecule.atoms.map(({ id }) => id).filter((id) => !placed.has(id)));
+  const middleOf = (points: Positions, ids: readonly string[]) => middle(ids.map((id) => points.get(id)!));
+
+  /**
+   * The offset of the picture. Of two ligands at one end of a double bond, a tilt can bring the new one to the side of the
+   * other, where the drawing says no E or Z. It is mirrored to the free side then, unless the picture has both on one side.
+   */
+  const besideNeighbor = (id: string, near: string): Point => {
+    const at = placed.get(near)!, spot = plus(at, minus(shown.get(id)!, shown.get(near)!));
+    const ends = chemical.flatMap(({ fromAtomId, toAtomId, order }) => {
+      const end = fromAtomId === near ? toAtomId : toAtomId === near ? fromAtomId : undefined;
+      return end !== undefined && placed.has(end) ? [{ end, order }] : [];
+    });
+    const axis = ends.find(({ order }) => order === "double")?.end, ligand = ends.find(({ end }) => end !== axis)?.end;
+    if (axis === undefined || ligand === undefined || ends.length !== 2) return spot;
+    const onOneSide = (points: Positions, point: Point): boolean => {
+      const [ax, ay] = minus(points.get(axis)!, points.get(near)!);
+      const [one, other] = [point, points.get(ligand)!].map((to) => minus(to, points.get(near)!)).map(([x, y]) => ax * y - ay * x);
+      return one! * other! > 1;
+    };
+    if (!onOneSide(placed, spot) || onOneSide(shown, shown.get(id)!)) return spot;
+    const [from, to] = [at, placed.get(axis)!].map(([x, y]) => ({ x, y })), mirrored = reflectPointAcrossLine({ x: spot[0], y: spot[1] }, from!, to!);
+    return [mirrored.x, mirrored.y];
+  };
+
+  const place = (first: string, near?: string) => {
+    const piece = joined.find((atoms) => atoms.has(first)), shape = piece ?? shown;
+    const ids = piece ? [...added].filter((id) => piece.has(id)) : [first];
+    // The list grows while it is walked: every added atom that bonds lead to belongs to the piece.
+    if (!piece) for (const id of ids) for (const { fromAtomId, toAtomId } of bonds) {
+      const next = fromAtomId === id ? toAtomId : toAtomId === id ? fromAtomId : id;
+      if (added.has(next) && !ids.includes(next) && !joined.some((atoms) => atoms.has(next))) ids.push(next);
+    }
+    const move = near !== undefined ? minus(besideNeighbor(first, near), shape.get(first)!)
+      : minus(plus(middleOf(positions, known), minus(middleOf(shown, ids), middleOf(shown, known))), middleOf(shape, ids));
+    for (const id of ids) {
+      placed.set(id, plus(shape.get(id)!, move));
+      added.delete(id);
+    }
+  };
+  while (added.size > 0) {
+    const bond = bonds.find(({ fromAtomId, toAtomId }) => added.has(fromAtomId) !== added.has(toAtomId));
+    if (!bond) place([...added][0]!);
+    else if (added.has(bond.fromAtomId)) place(bond.fromAtomId, bond.toAtomId);
+    else place(bond.toAtomId, bond.fromAtomId);
   }
-  return { positions, graph: record.graph, seen: record.seen };
+
+  // Two bonded atoms on one spot would leave the bond without a direction, so one of them takes the picture's offset.
+  for (const { fromAtomId, toAtomId } of chemical) {
+    if (Math.hypot(...minus(placed.get(toAtomId)!, placed.get(fromAtomId)!)) >= SAME_SPOT_PX) continue;
+    const [moved, fixed] = positions.has(toAtomId) ? [fromAtomId, toAtomId] : [toAtomId, fromAtomId];
+    const offset = minus(shown.get(moved)!, shown.get(fixed)!);
+    placed.set(moved, plus(placed.get(fixed)!, Math.hypot(...offset) < SAME_SPOT_PX ? [0, 10 * SAME_SPOT_PX] : offset));
+  }
+  return placed;
 }
 
 const readPositions = new WeakMap<MoleculeObject, { compatibility: unknown; atoms: unknown; bonds: unknown; positions: Positions | undefined }>();
 
-/** The flat drawing's positions when the molecule has a record that is its own. */
+/** The flat drawing's positions when the molecule has a record, carried over any edit made since it was written. */
 function flatPositions(molecule: MoleculeObject): Positions | undefined {
   if (molecule.compatibility?.unknown[flatDrawingKey] === undefined) return undefined;
   const { compatibility, atoms, bonds } = molecule;
   const known = readPositions.get(molecule);
   if (known && known.compatibility === compatibility && known.atoms === atoms && known.bonds === bonds) return known.positions;
   const record = storedRecord(molecule);
-  const fits = record !== undefined && atoms.length > 0 && record.positions.size === atoms.length &&
-    atoms.every((atom) => record.positions.has(atom.id)) && record.graph === graphKey(molecule);
-  const positions = fits ? record.positions : undefined;
+  const positions = record && (isWrittenFor(record, molecule) ? record.positions : carriedPositions(record, molecule));
   readPositions.set(molecule, { compatibility, atoms, bonds, positions });
   return positions;
 }
 
-/** Whether the molecule is tilted: it has a flat drawing that is its own. */
+/** Whether the molecule is tilted: it has a flat drawing. */
 export function isTilted(molecule: MoleculeObject): boolean {
   return flatPositions(molecule) !== undefined;
 }
 
-function withRecord(molecule: MoleculeObject, positions: Positions): MoleculeObject {
-  const record: FlatDrawing = { v: 1, atoms: Object.fromEntries(positions), graph: graphKey(molecule), seen: pictureKey(molecule) };
+function withRecord(molecule: MoleculeObject, positions: Positions, joined: readonly Positions[] = []): MoleculeObject {
+  const record: FlatDrawing = { v: 1, atoms: Object.fromEntries(positions), ...(joined.length > 0 ? { joined: joined.map((piece) => Object.fromEntries(piece)) } : {}),
+    graph: graphKey(molecule), seen: pictureKey(molecule) };
   return { ...molecule, compatibility: { warnings: [], ...molecule.compatibility,
     unknown: { ...molecule.compatibility?.unknown, [flatDrawingKey]: record } } };
+}
+
+/** `molecule` with its record written for the atoms, bonds and picture it has now, or without one that is broken. */
+export function withSettledFlatDrawing(molecule: MoleculeObject): MoleculeObject {
+  const record = storedRecord(molecule), positions = flatPositions(molecule);
+  if (!record || !positions) return withoutFlatDrawing(molecule);
+  return isWrittenFor(record, molecule) && record.seen === pictureKey(molecule) ? molecule : withRecord(molecule, positions);
 }
 
 /** The molecule without the record: the picture is what it means. The same object when it has none. */
@@ -193,6 +284,12 @@ export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeOb
   }) });
 }
 
+/** Whether an edit left the flat drawing where it was: `after` has one if `before` had, and no atom of both moved in it. */
+export function keepsFlatDrawing(before: MoleculeObject, after: MoleculeObject): boolean {
+  const start = flatPositions(before), end = flatPositions(after);
+  return !start || !end ? start === end : [...end].every(([id, [x, y]]) => !start.has(id) || (start.get(id)![0] === x && start.get(id)![1] === y));
+}
+
 type PointMap = (x: number, y: number) => [number, number];
 const mapped = (positions: Positions, map: PointMap): Positions => new Map([...positions].map(([id, [x, y]]) => [id, map(x, y)]));
 const turnBy = (degrees: number): PointMap => {
@@ -224,74 +321,28 @@ export function withFlatDrawingMoved(before: MoleculeObject, moved: MoleculeObje
 }
 
 /**
- * `part`, made of some of the atoms and bonds of `whole` (a deletion, a copied fragment), with the same part of its flat
- * drawing: what is left was drawn before the tilt too, so it means the same as before.
- */
-export function withFlatDrawingOfPart(whole: MoleculeObject, part: MoleculeObject): MoleculeObject {
-  const positions = flatPositions(whole);
-  if (!positions || part.atoms.length === 0 || part.atoms.some((atom) => !positions.has(atom.id))) return part;
-  return withRecord(part, new Map(part.atoms.map((atom) => [atom.id, positions.get(atom.id)!])));
-}
-
-/**
- * `joined`, holding every atom of `host` and of `absorbed` (on the new ids of `atomIds`) and no new chemical bond, with
- * both flat drawings side by side. A part that was never tilted is its own flat drawing. The bond that then joins the
- * two is a chemistry edit like any other, and ends the record; a hydrogen bond does not.
+ * `joined`, holding every atom of `host` and of `absorbed` (on the new ids of `atomIds`), with both flat drawings. The one
+ * of `absorbed` gets its place from the bond that joins the two. A part that was never tilted is its own flat drawing.
  */
 export function withJoinedFlatDrawings(host: MoleculeObject, absorbed: MoleculeObject, atomIds: ReadonlyMap<string, string>,
   joined: MoleculeObject): MoleculeObject {
   if (!isTilted(host) && !isTilted(absorbed)) return joined;
-  const positions = new Map<string, readonly [number, number]>();
-  for (const [molecule, newId] of [[host, (id: string) => id], [absorbed, (id: string) => atomIds.get(id) ?? id]] as const) {
-    for (const { id, x, y } of moleculeBeforeTilt(molecule).atoms) positions.set(newId(id), [x, y]);
-  }
-  return joined.atoms.length === positions.size && joined.atoms.every((atom) => positions.has(atom.id))
-    ? withRecord(joined, positions) : withoutFlatDrawing(joined);
+  const own = isTilted(host) ? storedRecord(host)! : { positions: positionsOf(host.atoms), joined: [] };
+  const piece = new Map(moleculeBeforeTilt(absorbed).atoms.map(({ id, x, y }) => [atomIds.get(id) ?? id, [x, y] as const]));
+  return withRecord(joined, own.positions, [...own.joined, piece]);
 }
 
-const mapMolecules = (document: ChemDraftDocument, map: (molecule: MoleculeObject, pageId: string) => MoleculeObject): ChemDraftDocument => {
+const mapMolecules = (document: ChemDraftDocument, map: (molecule: MoleculeObject) => MoleculeObject): ChemDraftDocument => {
   const pages = document.pages.map((page) => {
     const objects = page.objects.map((object): DocumentObject =>
-      object.type === "molecule" && object.compatibility?.unknown[flatDrawingKey] !== undefined ? map(object, page.id) : object);
+      object.type === "molecule" && object.compatibility?.unknown[flatDrawingKey] !== undefined ? map(object) : object);
     return objects.some((object, index) => object !== page.objects[index]) ? { ...page, objects } : page;
   });
   return pages.some((page, index) => page !== document.pages[index]) ? { ...document, pages } : document;
 };
 
-/**
- * What a commit does to the records of `normalized`, the committed form of `edited`: a record that is no longer its
- * molecule's goes, and one that is says which picture it was last seen with. Commit normalization can still write the
- * charge a mark gives an atom; that is not an edit, so a record that fitted `edited` is carried over it.
- */
-export function withCommittedFlatDrawings(edited: ChemDraftDocument, normalized: ChemDraftDocument): ChemDraftDocument {
-  let fitted: Map<string, Positions> | undefined;
-  const key = (pageId: string, objectId: string) => JSON.stringify([pageId, objectId]);
-  return mapMolecules(normalized, (molecule, pageId) => {
-    let positions = flatPositions(molecule);
-    if (!positions) {
-      fitted ??= new Map(edited.pages.flatMap((page) => page.objects.flatMap((object) => {
-        const own = object.type === "molecule" ? flatPositions(object) : undefined;
-        return own ? [[key(page.id, object.id), own] as const] : [];
-      })));
-      positions = fitted.get(key(pageId, molecule.id));
-      if (positions && (positions.size !== molecule.atoms.length || molecule.atoms.some((atom) => !positions!.has(atom.id)))) positions = undefined;
-    } else if (storedRecord(molecule)!.seen === pictureKey(molecule)) return molecule;
-    return positions ? withRecord(molecule, positions) : withoutFlatDrawing(molecule);
-  });
-}
-
-/**
- * The molecules (by page and id) that were tilted in `before` and are read from their picture in `after`: an edit of
- * their chemistry ended the record. Clean Up and "Show the flat drawing again" end it too, but leave no tilted picture.
- */
-export function endedFlatDrawings(before: ChemDraftDocument, after: ChemDraftDocument): { pageId: string; objectId: string }[] {
-  const pages = new Map(after.pages.map((page) => [page.id, new Map(page.objects.map((object) => [object.id, object]))]));
-  return before.pages.flatMap((page) => page.objects.flatMap((object) => {
-    if (object.type !== "molecule" || !isTilted(object)) return [];
-    const next = pages.get(page.id)?.get(object.id);
-    return next?.type === "molecule" && next !== object && !isTilted(next) ? [{ pageId: page.id, objectId: object.id }] : [];
-  }));
-}
+/** What a commit does to the records: each is written for the molecule as it is now (`withSettledFlatDrawing`). */
+export const withCommittedFlatDrawings = (document: ChemDraftDocument): ChemDraftDocument => mapMolecules(document, withSettledFlatDrawing);
 
 export const FLAT_DRAWING_DROPPED_CODE = "document.flat_drawing_dropped";
 
@@ -305,7 +356,8 @@ export function openedFlatDrawings(document: ChemDraftDocument, source?: string)
   { document: ChemDraftDocument; warnings: { code: string; message: string; sourceObjectId?: string }[] } {
   const dropped: MoleculeObject[] = [];
   const opened = mapMolecules(document, (molecule) => {
-    if (isTilted(molecule) && storedRecord(molecule)!.seen === pictureKey(molecule)) return molecule;
+    const record = storedRecord(molecule);
+    if (record && isWrittenFor(record, molecule) && record.seen === pictureKey(molecule)) return molecule;
     dropped.push(molecule);
     return withoutFlatDrawing(molecule);
   });

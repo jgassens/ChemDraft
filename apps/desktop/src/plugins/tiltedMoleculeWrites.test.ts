@@ -1,6 +1,6 @@
 // A plugin or an assistant that writes to a tilted molecule. Moving its atoms is what a drag on the canvas is: the
-// molecule stays what was drawn before the tilt. A write that changes that drawing changes the chemistry, so it needs
-// what any chemistry edit needs.
+// molecule stays what was drawn before the tilt. A write that edits the chemistry edits that drawing too, and is
+// checked as on a flat molecule.
 import { describe, expect, it } from "vitest";
 import { applyPatch, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { flatDrawingKey, isTilted, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
@@ -9,10 +9,10 @@ import { normalizeCommittedDocument } from "../documentWorkflow";
 import { drawing, moleculeOf, tiltedTo } from "../testSupport/tiltDrawings";
 import { refreshPluginPatchChemistry } from "./applyPluginDocumentPatch";
 import { verifyNormalizedWrite } from "./requestWrites/normalizedWrite";
-import { desktopWriteInspectionContext } from "./requestWrites/structureIdentity";
+import { desktopWriteInspectionContext, inspectMolecule } from "./requestWrites/structureIdentity";
 
 const start = normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120));
-const { id, atoms, bonds, compatibility } = moleculeOf(start);
+const { id, atoms, compatibility } = moleculeOf(start);
 const written = (changes: Partial<MoleculeObject>): ChemDraftDocument => applyPatch(start, { op: "updateObject", objectId: id, changes });
 const request = (changes: Partial<MoleculeObject>) => verifyNormalizedWrite(desktopWriteInspectionContext(), start, written(changes), new Set([id]));
 /** An ordinary command's write: undefined when nothing needed a check. */
@@ -64,7 +64,25 @@ describe.each([["a request", /would change the chemistry/], ["a command", /how t
   }, 30_000);
 });
 
-it("a new mark on another bond is a chemistry edit, and the molecule is what is drawn then", async () => {
-  const flat = normalizeCommittedDocument(written({ bonds: bonds.map((bond) => bond.display ? { ...bond, display: { bondStyle: "hashed" } } : bond) }));
-  expect(isTilted(moleculeOf(flat))).toBe(false);
-});
+// Cl made Br and one more carbon on the methyl. The stored text a plugin reads back is the drawing's, not the picture's.
+it.each([["a request"], ["a command"]])("%s that edits the chemistry edits what was drawn before the tilt", async (name) => {
+  const grown = ({ atoms, bonds }: MoleculeObject): Partial<MoleculeObject> => ({
+    atoms: [...atoms.map((atom) => atom.element === "Cl" ? { ...atom, element: "Br" } : atom), { ...atoms[3]!, id: "new", x: atoms[3]!.x + (atoms[3]!.x - atoms[0]!.x), y: atoms[3]!.y + 8 }],
+    bonds: [...bonds, { id: "newBond", fromAtomId: atoms[3]!.id, toAtomId: "new", order: "single" }]
+  });
+  const context = desktopWriteInspectionContext(), identity = async (molecule: MoleculeObject) => (await inspectMolecule(context, molecule)).identitySmiles;
+  const write = async (document: ChemDraftDocument, expected?: string) => {
+    const patch = ProposedDocumentPatchSchema.parse({ reason: "Edit", patch: { op: "updateObject", objectId: id, changes: grown(moleculeOf(document)) } }) as NormalizedProposedDocumentPatch;
+    const draft = applyPatch(document, patch.patch);
+    return moleculeOf(name === "a request" ? await verifyNormalizedWrite(context, document, draft, new Set([id]), new Map([[id, expected!]]))
+      : normalizeCommittedDocument(await refreshPluginPatchChemistry(document, draft, patch, [id]) ?? draft));
+  };
+  const flat = drawing("wedge");
+  const expected = await identity({ ...moleculeOf(flat), ...grown(moleculeOf(flat)) });
+  const [onFlat, onTilted] = [await write(flat, expected), await write(start, expected)];
+  expect(isTilted(onTilted)).toBe(true);
+  expect(expected).toMatch(/@/);
+  expect([await identity(onFlat), await identity(onTilted)]).toEqual([expected, expected]);
+  expect(onTilted.chemistry!.stereochemistry).toEqual(onFlat.chemistry!.stereochemistry);
+  expect(flatPlaces(onTilted).slice(0, 4)).toEqual(flatPlaces(moleculeOf(start)));
+}, 30_000);

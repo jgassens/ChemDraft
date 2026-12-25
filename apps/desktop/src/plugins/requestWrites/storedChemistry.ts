@@ -1,7 +1,8 @@
 import { clearStoredCtabReference, storedCtabReference } from "@chemdraft/plugin-host";
 import { chemicalBonds, molfileWithoutHydrogenBonds, type Anchor, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, flatDrawingKey, moleculeSmiles, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata
+  ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, flatDrawingKey, keepsFlatDrawing, moleculeSmiles, moleculeSourceHasAtomMaps,
+  nativeSingleBondGraphMetadata
 } from "@chemdraft/document-workflow-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { nativeElementFromAtomLabel, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
@@ -41,10 +42,9 @@ const abbreviationRecords = (molecule: MoleculeObject) => {
       ({ id, element, labelLiteral, labelAsGroup, schemeAbbreviation, labelBondSide })) });
 };
 const retainedCompatibility = (molecule: MoleculeObject) => {
-  const compatibility = withoutSeenPicture(molecule.compatibility);
-  if (!compatibility) return undefined;
-  const { smiles, ...unknown } = compatibility.unknown;
-  return stableRecord({ ...compatibility, unknown });
+  if (!molecule.compatibility) return undefined;
+  const { smiles, [flatDrawingKey]: _flatDrawing, ...unknown } = molecule.compatibility.unknown;
+  return stableRecord({ ...molecule.compatibility, unknown });
 };
 
 function hasExtraCtabFields(structure: string, format: "molfile-v2000" | "molfile-v3000") {
@@ -132,10 +132,11 @@ export async function verifyStoredSources(context: StructureInspectionContext, m
 }
 
 /** Superatoms, R-groups and retained compatibility records (other than the cached SMILES) have
- * no counterpart the editable graph can verify, so a write may keep them but never change them. */
+ * no counterpart the editable graph can verify, so a write may keep them but never change them. The flat drawing of a
+ * tilted molecule takes over the edit; what was in it stays where it is. */
 export function assertRetainedAnnotationsKept(original: MoleculeObject, molecule: MoleculeObject) {
   if (abbreviationRecords(original) !== abbreviationRecords(molecule) ||
-      retainedCompatibility(original) !== retainedCompatibility(molecule)) {
+      retainedCompatibility(original) !== retainedCompatibility(molecule) || !keepsFlatDrawing(original, molecule)) {
     throw new ChemistryRefusal("it would change an abbreviation or R-group that can't be checked", `The chemical edit cannot verify changes to retained annotations or abbreviations of "${molecule.id}".`);
   }
 }

@@ -26,7 +26,7 @@ import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, tiltMarkAt, type ProblemTarget } from "./atomProblemCommands";
 import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
-import { knownTiltMarks, missingReaderNote, pictureIsMoleculeStatus, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
+import { knownTiltMarks, missingReaderNote, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
@@ -1639,7 +1639,8 @@ async function loadSpin3dRdkit(): Promise<RdkitMinimalModule> {
 function spin3dStereoReference(molecule: MoleculeObject, rdkit: RdkitMinimalModule): Spin3dStereoReference {
   const cached = spin3dStereoReferences.get(molecule);
   if (cached) return cached;
-  const reference = new Spin3dStereoReference(rdkit, molecule);
+  // Spin 3D starts from what the molecule means: the drawing from before a tilt, not the tilted picture.
+  const reference = new Spin3dStereoReference(rdkit, moleculeBeforeTilt(molecule));
   spin3dStereoReferences.set(molecule, reference);
   return reference;
 }
@@ -6813,8 +6814,9 @@ export function MainWindow({
     perceiveDoubleBondStereo?: NonNullable<typeof cachedOclAdapter>["perceiveDoubleBondStereoFromMolfile"];
     stereoReference: Spin3dStereoReference } => {
     const perceive = spin3dStereoPerceiverRef.current;
-    const molecule = findDocumentObject(sourceDocument, objectId);
-    if (molecule?.type !== "molecule" || !isNativeMoleculeGraph(molecule)) throw new Error("the rotated molecule is missing");
+    const drawn = findDocumentObject(sourceDocument, objectId);
+    if (drawn?.type !== "molecule" || !isNativeMoleculeGraph(drawn)) throw new Error("the rotated molecule is missing");
+    const molecule = moleculeBeforeTilt(drawn);
     // Perception spelling (abbreviated labels as R-groups): a "Ph" must not read as a carbon.
     const options = {
       ...buildSpin3dFlattenStereoOptions(molecule, perceive, () => {
@@ -13631,18 +13633,6 @@ export function MainWindow({
     if (live) tiltStatusRef.current = said.molecules.some(molecule => !tiltMarks.reading(molecule)?.settled) ? { ...said, shown } : undefined;
     if (shown !== statusRef.current) setStatus(shown);
   }, [tiltMarks, tiltMarksVersion]);
-  // An edit that makes the picture of a marked molecule the molecule says so after its own message. A gesture is compared as
-  // a whole, once it has ended; a switch to another tab or another document is no edit.
-  const tiltedBeforeRef = useRef({ document, tabId: activeDocumentTabId, identity: documentIdentityRef.current });
-  useEffect(() => {
-    const before = tiltedBeforeRef.current;
-    const now = { document, tabId: activeDocumentTabId, identity: documentIdentityRef.current };
-    if (before.document === document || holdsDrawing()) return;
-    tiltedBeforeRef.current = now;
-    if (before.tabId !== now.tabId || before.identity !== now.identity) return;
-    const line = pictureIsMoleculeStatus(before.document, document, tiltMarksOf);
-    if (line) setStatus(sentences(statusRef.current, line));
-  });
 
   // Puts a save's message over the open Interactive 3D workspace's text, as that text reads now.
   const showSaveStatusOverWorkspace = useCallback(() => {
@@ -20393,7 +20383,7 @@ export function MainWindow({
     try {
       specifiedDoubleBondIds = spin3dRdkit
         ? spin3dStereoReference(molecule, spin3dRdkit).specifiedDoubleBondIds
-        : specifiedDoubleBondIdsForFlatten(molecule, cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile);
+        : specifiedDoubleBondIdsForFlatten(moleculeBeforeTilt(molecule), cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile);
     } catch {
       // Leave this undefined so flattening uses its conservative fail-closed guard.
     }

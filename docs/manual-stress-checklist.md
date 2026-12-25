@@ -3014,8 +3014,14 @@ and Linux check too that the canvas keeps the keyboard after a click on the (!) 
 works, since the window's action goes through the native host.
 At X 90 and Y 90, at 25%, 100% and 400% zoom: every (!) is clear of all letters, signs and other (!),
 and the 3D rotate handle can still be reached (tilt back with it).
-With a (!) showing: retype F as I, and the status says that the picture is now the molecule; Undo. Save,
-and the status says that other programs may read it differently. Export and copy a picture, and print a
-PDF: no (!) in any of them. Close, reopen, duplicate, copy and paste, and resize: the (!) is there again.
+With a (!) showing: retype Cl as Br, and the (!) stays with the same sentence; Undo. Save, and
+the status says that other programs may read it differently. Export and copy a picture, and print a PDF: no (!) in any of them. Close, reopen, duplicate, copy and paste, and resize: the (!) is there again.
 In the first tilt after launch the status may say "Checking how the picture reads…" while RDKit starts;
 drawing goes on meanwhile. Tilt a molecule of some 500 atoms: the release is as quick as without stereo.
+
+Edit a tilted molecule (macOS, Windows, Linux): tilt a wedged center with a short chain, and beside it
+E-pent-2-ene, each by Y 120. On the first retype an atom, add a bond, a chain and a ring to the chain end, and
+delete an atom; then draw a bond from it to the second, once from each side. After each step Copy As SMILES:
+R/S and E/Z are those the same edit gives on the untilted drawing (Undo, press "Show the flat drawing again",
+repeat to compare). Undo, redo, save and reopen keep them. Then start Spin 3D on a tilted molecule with a (!):
+it opens with the hand that was drawn, and after a release Copy As SMILES is unchanged.

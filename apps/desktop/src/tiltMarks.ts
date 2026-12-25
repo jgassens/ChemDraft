@@ -3,7 +3,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import {
-  drawsStereo, endedFlatDrawings, isTilted, readTiltedPicture, type OpenChemLibStereoReader, type TiltedPictureMark, type TiltedPictureReaders
+  drawsStereo, isTilted, readTiltedPicture, type OpenChemLibStereoReader, type TiltedPictureMark, type TiltedPictureReaders
 } from "@chemdraft/document-workflow-core";
 import { loadStereoEngine } from "./stereoReadout";
 import { documentMolecules, readDrawnStereoOffThread, writtenWithDepth } from "./tiltedPictureReaders";
@@ -219,46 +219,4 @@ export function tiltStatusText({ base, kind, molecules }: TiltStatus, marks: Pic
   }
   return sentences(base, kind === "tilted" ? `The picture now reads differently at ${count(places, "place", "places")}; click a (!).`
     : `Other programs may read R/S or E/Z differently at ${count(places, "place", "places")}; click a (!).`, note);
-}
-
-/**
- * What the status line adds when an edit from `before` to `after` made the picture of a marked molecule the molecule: how
- * many centers and double bonds mean something else now. Clean Up, "Show the flat drawing again" and a tilt back also end
- * the tilt, but they move the atoms to the drawing the molecule means, so nothing changed for it.
- */
-export function pictureIsMoleculeStatus(before: ChemDraftDocument, after: ChemDraftDocument, marksOf: TiltMarks["marksOf"]): string | undefined {
-  if (before === after) return undefined;
-  let centers = 0, doubleBonds = 0;
-  const ended = endedFlatDrawings(before, after);
-  for (const page of before.pages) {
-    const now = (after.pages.find(({ id }) => id === page.id)?.objects ?? []).filter((object): object is MoleculeObject => object.type === "molecule");
-    for (const molecule of page.objects) {
-      if (molecule.type !== "molecule" || marksOf(molecule).length === 0) continue;
-      const kept = keptPlaces(molecule, now, ended.some(({ pageId, objectId }) => pageId === page.id && objectId === molecule.id));
-      if (!kept) continue;
-      for (const mark of marksOf(molecule)) {
-        const bond = "bondId" in mark ? molecule.bonds.find(({ id }) => id === mark.bondId) : undefined;
-        if ("atomId" in mark ? kept(mark.atomId) : bond && kept(bond.fromAtomId) && kept(bond.toAtomId)) {
-          if (bond) doubleBonds += 1; else centers += 1;
-        }
-      }
-    }
-  }
-  if (centers + doubleBonds === 0) return undefined;
-  const changed = [centers && count(centers, "center", "centers"), doubleBonds && count(doubleBonds, "double bond", "double bonds")].filter(Boolean);
-  return `The picture is now the molecule: ${changed.join(" and ")} changed.`;
-}
-
-/** Which atoms of a tilted molecule are still drawn where its picture had them, in a molecule that is read from its picture. */
-function keptPlaces(molecule: MoleculeObject, now: readonly MoleculeObject[], ended: boolean): ((atomId: string) => boolean) | undefined {
-  const same = now.find(({ id }) => id === molecule.id);
-  const onSpot = (a: { x: number; y: number }, b: { x: number; y: number }): boolean => Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01;
-  if (same) {
-    if (!ended) return undefined;
-    const atoms = new Map(same.atoms.map((atom) => [atom.id, atom]));
-    return molecule.atoms.every((atom) => !atoms.has(atom.id) || onSpot(atom, atoms.get(atom.id)!)) ? (atomId) => atoms.has(atomId) : undefined;
-  }
-  // Joined to another molecule, which gives its atoms new ids.
-  return now.some((other) => !isTilted(other) && molecule.atoms.every((atom) => other.atoms.some((candidate) => onSpot(atom, candidate))))
-    ? () => true : undefined;
 }

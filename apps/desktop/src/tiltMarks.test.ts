@@ -7,7 +7,7 @@ import { atomProblemBadgeKeepOutPx, moleculeLayoutLabelBoxes, nativeAtomHitRadiu
 import { normalizeCommittedDocument, showFlatDrawing } from "./documentWorkflow";
 import { tiltBadgeCentres } from "./problemBadgePlacement";
 import { drawing, moleculeOf, tiltedTo, wedgeOnChain, type DrawingName } from "./testSupport/tiltDrawings";
-import { missingReaderNote, pictureIsMoleculeStatus, TiltMarks, tiltStatusText } from "./tiltMarks";
+import { missingReaderNote, TiltMarks, tiltStatusText } from "./tiltMarks";
 
 const tilted = (name: DrawingName, x: number, y: number): MoleculeObject => moleculeOf(normalizeCommittedDocument(tiltedTo(drawing(name), x, y)));
 const engine = openChemLib as OpenChemLibStereoReader;
@@ -102,17 +102,6 @@ describe("the status line", () => {
     const said = { base: "Saved a.chemdraft", kind: "saved" as const };
     expect(tiltStatusText({ ...said, molecules: [deep] }, known(1))).toBe("Saved a.chemdraft");
     expect(tiltStatusText({ ...said, molecules: [flat] }, known(1))).toContain("Other programs may read R/S or E/Z differently at 1 place");
-  });
-
-  it("tells an edit of the molecule from the flat drawing shown again", () => {
-    const before = normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120)), { id, atoms } = moleculeOf(before);
-    const marksOf = (object: MoleculeObject): TiltedPictureMark[] => object === moleculeOf(before) ? [{ atomId: atoms[0]!.id, meant: "S", now: "R", message: "" }] : [];
-    const edited = normalizeCommittedDocument({ ...before, pages: before.pages.map((page) => ({ ...page, objects: page.objects.map((object) => object.id === id
-      ? { ...object, atoms: atoms.map((atom, index) => index === 1 ? { ...atom, element: "I" } : atom) } as MoleculeObject : object) })) });
-    expect(pictureIsMoleculeStatus(before, edited, marksOf)).toBe("The picture is now the molecule: 1 center changed.");
-    expect(pictureIsMoleculeStatus(before, normalizeCommittedDocument(showFlatDrawing(before, id)), marksOf)).toBeUndefined();
-    expect(pictureIsMoleculeStatus(before, before, marksOf)).toBeUndefined();
-    expect(pictureIsMoleculeStatus(before, { ...before, pages: before.pages.map((page) => ({ ...page, objects: [] })) }, marksOf)).toBeUndefined();
   });
 });
 

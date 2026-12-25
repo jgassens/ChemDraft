@@ -69,8 +69,8 @@ import { pasteOutsideMolText, type OutsideMolPasteKit } from "./outsideMolPaste"
 import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings, plainDativeClipboardFallback,
   writeDativeClipboardSmiles } from "@chemdraft/document-workflow-core";
 import {
-  FLAT_DRAWING_DROPPED_CODE, isTilted, moleculeBeforeTilt, openedFlatDrawings, withCommittedFlatDrawings, withFlatDrawingMoved, withFlatDrawingOfPart,
-  withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing, writtenBeforeTiltWarnings
+  FLAT_DRAWING_DROPPED_CODE, isTilted, moleculeBeforeTilt, openedFlatDrawings, withCommittedFlatDrawings, withFlatDrawingMoved,
+  withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing, withSettledFlatDrawing, writtenBeforeTiltWarnings
 } from "@chemdraft/document-workflow-core";
 import { objectIdentity, type ObjectIdentity } from "@chemdraft/chem-core";
 import {
@@ -11580,7 +11580,7 @@ export function normalizeCommittedDocument(
   // and plugin inserts re-derive the molecules they bring in themselves; other commits never do.
   if (options.preserveElectronMarks) document = withImpliedRadicalChemistryRederived(document);
   const reconciled = options.preserveElectronMarks ? document : reconcileNativeChargeMarks(document, options);
-  const recorded = withCommittedFlatDrawings(document, withGoneCdxmlBonds(withNativeDocumentLabelBondSides(reconciled)));
+  const recorded = withCommittedFlatDrawings(withGoneCdxmlBonds(withNativeDocumentLabelBondSides(reconciled)));
   // Re-admitted to the patch engine's sharing, as `reconcileNativeChargeMarks` does.
   const normalized = recorded === reconciled ? reconciled : adoptDerivedDocument(reconciled, recorded);
   // Idempotent: a document the default normalization produced is its own committed normal form.
@@ -19694,7 +19694,7 @@ function createNativeMoleculeFragmentClipboardPayload(
       keptAtomIds.has(bond.fromAtomId) && keptAtomIds.has(bond.toAtomId)
     );
     // The fragment keeps the molecule's id, so the shared rule keeps exactly the marks on its atoms.
-    const fragmentMolecule = withFlatDrawingOfPart(molecule,
+    const fragmentMolecule = withSettledFlatDrawing(
       withoutDeletedPartRecords(moleculeWithPrunedRingStyles(refreshNativeSingleBondGraph(molecule, atoms, bonds))));
     objects.push(fragmentMolecule,
       ...electronMarksCarriedWithMolecules(page, [fragmentMolecule]).map(({ copySource }) => copySource));
@@ -23454,7 +23454,7 @@ export function legacyConformerGraphSignature(drawn: MoleculeObject): string {
 // relative sides and wedged-centre neighbour turns are conservative drawing checks, not perception.
 // A conformer is built without hydrogen bonds, so drawing or erasing one keeps it valid.
 export function conformerGraphSignature(drawn: MoleculeObject): string {
-  const molecule = chemicalMolecule(drawn);
+  const molecule = chemicalMolecule(moleculeBeforeTilt(drawn));
   const atoms = molecule.atoms.map((atom) => `${atom.id}:${atom.element}:${atom.formalCharge}`).join(",");
   const doubleStereo = doubleBondStereoState(molecule);
   const bonds = molecule.bonds.map((bond) => `${bond.fromAtomId}>${bond.toAtomId}:${bond.order}` +
@@ -23561,7 +23561,7 @@ function legacySpin3dStereoMatches(
   if (hasWedges && new Set(molecule.atoms.map(atom => atom.element)
     .filter(label => nativeElementFromAtomLabel(label) === undefined)).size > stereoPerceptionDistinctLabelLimit) return false;
 
-  return reader(stereoPerceptionMolfile(molecule), stereoPerceptionMolfile({
+  return reader(stereoPerceptionMolfile(moleculeBeforeTilt(molecule)), stereoPerceptionMolfile({
     ...molecule, bonds: molecule.bonds.map(bond => ({ ...bond, display: undefined }))
   }), coords);
 }
@@ -24202,6 +24202,8 @@ export function flattenSpunMolecule(
     };
   }
   const { page, molecule } = located;
+  // The view must keep what the molecule means, which a tilted picture may not show.
+  const meant = moleculeBeforeTilt(molecule);
   const stereo = options.stereoReference;
   const geometryIssue = stereo?.checkGeometry(coords3d, true) ?? stereo?.checkProjectedDoubleBonds(coords3d, viewMatrix);
   if (geometryIssue) return {
@@ -24211,11 +24213,11 @@ export function flattenSpunMolecule(
   const flatten = (coords: ArrayLike<number>) => {
     const settings = { ...options, bounds: page,
       specifiedDoubleBondIds: stereo?.specifiedDoubleBondIds ?? options.specifiedDoubleBondIds };
-    const attempt = flattenNativeMolecule3d(molecule, coords, viewMatrix, settings);
+    const attempt = flattenNativeMolecule3d(meant, coords, viewMatrix, settings);
     if (!stereo || attempt.status === "committed" || !attempt.stereoCenters.length) return attempt;
     // RDKit has verified the 3D frame. If the usual encoder refuses its markers,
     // use the same projection and require RDKit to verify a replacement below.
-    return flattenNativeMolecule3d(molecule, coords, viewMatrix, {
+    return flattenNativeMolecule3d(meant, coords, viewMatrix, {
       ...settings, stereoCenterAtomIds: new Set(), perceiveStereo: undefined
     });
   };
@@ -28254,7 +28256,7 @@ function deleteNativeCarbonAtom(
 
   const atoms = molecule.atoms.filter((atom) => atom.id !== atomId);
   const bonds = molecule.bonds.filter((bond) => bond.fromAtomId !== atomId && bond.toAtomId !== atomId);
-  return withFlatDrawingOfPart(molecule, refreshNativeSingleBondGraph(molecule, atoms, bonds));
+  return refreshNativeSingleBondGraph(molecule, atoms, bonds);
 }
 
 function deleteNativeCarbonBond(
@@ -28281,14 +28283,14 @@ function deleteNativeCarbonBond(
     const bonds = molecule.bonds.filter((bond) =>
       bond.id !== bondId && bond.fromAtomId !== atomIdToRemove && bond.toAtomId !== atomIdToRemove
     );
-    return withFlatDrawingOfPart(molecule, refreshNativeSingleBondGraph(molecule, atoms, bonds));
+    return refreshNativeSingleBondGraph(molecule, atoms, bonds);
   }
 
-  return withFlatDrawingOfPart(molecule, refreshNativeGraphUnlessDisplayOnly(
+  return refreshNativeGraphUnlessDisplayOnly(
     molecule,
     molecule.atoms,
     molecule.bonds.filter((bond) => bond.id !== bondId)
-  ));
+  );
 }
 
 function nativeMoleculeAfterPartDelete(
@@ -28316,7 +28318,7 @@ function nativeMoleculeAfterPartDelete(
     return undefined;
   }
 
-  return withFlatDrawingOfPart(molecule, refreshNativeGraphUnlessDisplayOnly(molecule, atoms, bonds));
+  return refreshNativeGraphUnlessDisplayOnly(molecule, atoms, bonds);
 }
 
 function syncMoleculePreviewFromEditorSave(

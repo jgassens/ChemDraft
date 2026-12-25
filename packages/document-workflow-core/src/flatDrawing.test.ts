@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  FLAT_DRAWING_DROPPED_CODE, WRITTEN_BEFORE_TILT_CODE, endedFlatDrawings, flatDrawingKey, isTilted, moleculeBeforeTilt, openedFlatDrawings,
-  withCommittedFlatDrawings, withFlatDrawingMoved, withFlatDrawingOfPart, withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing,
-  moleculeGraphText, writtenBeforeTiltWarnings
+  FLAT_DRAWING_DROPPED_CODE, WRITTEN_BEFORE_TILT_CODE, flatDrawingKey, isTilted, moleculeBeforeTilt, openedFlatDrawings,
+  withCommittedFlatDrawings, withFlatDrawingMoved, withFlatDrawingOfTilt, withJoinedFlatDrawings, withSettledFlatDrawing, moleculeGraphText, writtenBeforeTiltWarnings
 } from "./flatDrawing";
 import { statesStereo } from "./drawnStereo";
 
@@ -66,31 +65,29 @@ describe("the drawing from before the tilt", () => {
     expect(moleculeBeforeTilt(plain)).toBe(plain);
   });
 
-  it("counts for nothing when it is broken, foreign or another graph's", () => {
+  it("counts for nothing when it is broken or knows none of the atoms", () => {
     const good = recordOf(tilted());
     expect(isTilted(withRecord(good))).toBe(true);
-    const { me: _me, ...three } = good.atoms;
-    const broken: unknown[] = [null, 7, "flat", [], {}, { ...good, v: 2 }, { ...good, graph: 5 }, { ...good, seen: undefined }, { ...good, graph: "other" },
-      { ...good, atoms: null }, { ...good, atoms: [] }, { ...good, atoms: three }, { ...good, atoms: { ...three, other: [84, 100] } },
-      { ...good, atoms: { ...good.atoms, extra: [1, 2] } }, { ...good, atoms: { ...good.atoms, me: [84] } }, { ...good, atoms: { ...good.atoms, me: ["84", 100] } },
+    const broken: unknown[] = [null, 7, "flat", [], {}, { ...good, v: 2 }, { ...good, graph: 5 }, { ...good, seen: undefined }, { ...good, joined: 5 },
+      { ...good, joined: [{ me: [84] }] }, { ...good, atoms: null }, { ...good, atoms: [] }, { ...good, atoms: {} }, { ...good, atoms: { other: [84, 100] } },
+      { ...good, atoms: { ...good.atoms, me: [84] } }, { ...good, atoms: { ...good.atoms, me: ["84", 100] } },
       { ...good, atoms: { ...good.atoms, me: [Number.NaN, 100] } }, { ...good, atoms: { ...good.atoms, me: [84, 1e9] } }];
     for (const record of broken) {
       const molecule = withRecord(record);
       expect(isTilted(molecule), JSON.stringify(record)).toBe(false);
       expect(moleculeBeforeTilt(molecule), JSON.stringify(record)).toBe(molecule);
+      expect(withSettledFlatDrawing(molecule).compatibility!.unknown, JSON.stringify(record)).toEqual({});
     }
   });
 
-  it("ends with an edit of the chemistry, not with one of the look or of a hydrogen bond", () => {
-    const start = tilted();
-    const edit = (change: Partial<MoleculeObject>) => isTilted({ ...start, ...change });
-    const atoms = (change: Partial<MoleculeAtom>) => edit({ atoms: start.atoms.map((entry) => entry.id === "f" ? { ...entry, ...change } : entry) });
-    const bonds = (change: Partial<MoleculeBond>, id = "b3") => edit({ bonds: start.bonds.map((entry) => entry.id === id ? { ...entry, ...change } : entry) });
-    for (const kept of [atoms({ color: "#ff0000" } as Partial<MoleculeAtom>), bonds({ display: { bondStyle: "bold" } }, "b1"), edit({ style: { bondLengthPx: 30 } }),
-      bonds({ fromAtomId: "f", toAtomId: "c" }, "b1"), edit({ bonds: [...start.bonds, bond("h", "f", "me", undefined, "hydrogen")] })]) expect(kept).toBe(true);
-    for (const ended of [atoms({ element: "Br" }), atoms({ formalCharge: 1 }), atoms({ isotope: 18 }), atoms({ hydrogenCount: 1 }), bonds({ order: "double" }, "b1"),
-      bonds({ display: { bondStyle: "hashed" } }), bonds({ display: { bondStyle: "wavy" } }), bonds({ fromAtomId: "me", toAtomId: "c" }), edit({ bonds: start.bonds.slice(1) }),
-      edit({ atoms: [...start.atoms, atom("new", "C", 0, 0)], bonds: [...start.bonds, bond("b4", "me", "new")] })]) expect(ended).toBe(false);
+  it("takes over an edit of atoms and bonds that were there, and leaves them where they stand", () => {
+    const start = tilted(), flat = moleculeBeforeTilt(start);
+    const atoms = start.atoms.map((entry) => entry.id === "f" ? { ...entry, element: "Br", formalCharge: 1, isotope: 81 } : entry);
+    const bonds = [{ ...start.bonds[0]!, order: "double" as const }, start.bonds[1]!, { ...start.bonds[2]!, display: { bondStyle: "hashed" as const } }];
+    const edited = moleculeBeforeTilt({ ...start, atoms, bonds });
+    expect(places(edited)).toEqual(places(flat));
+    expect(edited.atoms[1]).toMatchObject({ element: "Br", formalCharge: 1, isotope: 81 });
+    expect(edited.bonds).toEqual(bonds);
   });
 });
 
@@ -109,48 +106,71 @@ describe("what an operation does to the flat drawing", () => {
 
   it("a part keeps its part of it", () => {
     const whole = tilted();
-    const part = withFlatDrawingOfPart(whole, { ...whole, atoms: whole.atoms.slice(0, 3), bonds: whole.bonds.slice(0, 2) });
-    expect(isTilted(part)).toBe(true);
+    const part = withSettledFlatDrawing({ ...whole, atoms: whole.atoms.slice(0, 3), bonds: whole.bonds.slice(0, 2) });
     expect(Object.keys(recordOf(part).atoms)).toEqual(["c", "f", "cl"]);
-    // An atom that was not there has no place in it.
-    expect(isTilted(withFlatDrawingOfPart(whole, { ...whole, atoms: [...whole.atoms, atom("new", "C", 0, 0)] }))).toBe(false);
+    expect(withSettledFlatDrawing(part)).toBe(part);
   });
 
-  it("two joined molecules have both, on the new ids, until a chemical bond joins them", () => {
-    const host = tilted(), absorbed = chiral("n");
+  const extended = (molecule: MoleculeObject, atoms: MoleculeAtom[], bonds: MoleculeBond[]) =>
+    ({ ...molecule, atoms: [...molecule.atoms, ...atoms], bonds: [...molecule.bonds, ...bonds] });
+  const recorded = (molecule: MoleculeObject) => recordOf(withSettledFlatDrawing(molecule)).atoms;
+  // The picture has me on (84, 100), f on (108, 93) and cl on (108, 107); the flat drawing f on (108, 86) and cl on (108, 114).
+  it("new atoms stand off their neighbor as they do in the picture, those bonded together as one rigid piece", () => {
+    const ring = extended(tilted(), [atom("n1", "C", 110, 80), atom("n2", "C", 120, 90), atom("n3", "C", 122, 107)],
+      [bond("r1", "f", "n1"), bond("r2", "n1", "n2"), bond("r3", "n2", "n3"), bond("r4", "n3", "cl")]);
+    expect(recorded(ring)).toMatchObject({ f: [108, 86], cl: [108, 114], n1: [110, 73], n2: [120, 83], n3: [122, 100] });
+  });
+
+  it("a bond between two atoms that were there moves nothing; a part without a bond keeps its place beside the picture", () => {
+    const before = recordOf(tilted()).atoms;
+    expect(recorded(extended(tilted(), [], [bond("r", "f", "cl")]))).toEqual(before);
+    expect(recorded(extended(tilted(), [atom("far", "O", 200, 150)], []))).toEqual({ ...before, far: [200, 150] });
+  });
+
+  it("a new ligand of a double bond goes to the free side, on which the picture has it", () => {
+    const start = moleculeOf([atom("a", "C", 86, 108), atom("b", "C", 100, 100), atom("c", "C", 114, 108), atom("d", "C", 128, 100)],
+      [bond("b1", "a", "b"), bond("b2", "b", "c", undefined, "double"), bond("b3", "c", "d")]);
+    // Turned over about X: what was below is above, and the free side of b is below.
+    const over = withFlatDrawingOfTilt(start, squeezed(start, -0.9));
+    const at = recorded(extended(over, [atom("n", "Cl", 100, 116)], [bond("b4", "b", "n")]));
+    const [x, y] = at.n as [number, number];
+    expect((114 - 100) * (y - 100) - (108 - 100) * (x - 100)).toBeLessThan(0);
+    expect(Math.hypot(x - 100, y - 100)).toBeCloseTo(16, 6);
+  });
+
+  it("two bonded atoms never stand on one spot", () => {
+    // The ring closes on cl, where the piece placed from f happens to end; and in the picture n2 lies on cl too.
+    const closed = recorded(extended(tilted(), [atom("n1", "C", 112, 110), atom("n2", "C", 108, 121)], [bond("r1", "f", "n1"), bond("r2", "n1", "n2"), bond("r3", "n2", "cl")])) as Record<string, [number, number]>;
+    const onSpot = recorded(extended(tilted(), [atom("n", "C", 84, 100)], [bond("r", "me", "n")])) as Record<string, [number, number]>;
+    for (const [one, other] of [[closed.n2!, closed.cl!], [onSpot.n!, onSpot.me!]]) expect(Math.hypot(one![0] - other![0], one![1] - other![1])).toBeGreaterThan(0.5);
+  });
+
+  it("two joined molecules have both on the new ids; the bond that joins them gives the second its place", () => {
+    const host = tilted(), absorbed = tilted("n");
     const atomIds = new Map(absorbed.atoms.map(({ id }) => [id, `${id}2`]));
     const newId = (id: string) => atomIds.get(id)!;
-    const joined = { ...host, atoms: [...host.atoms, ...absorbed.atoms.map((entry) => ({ ...entry, id: newId(entry.id) }))],
+    const joined = { ...host, atoms: [...host.atoms, ...absorbed.atoms.map((entry) => ({ ...entry, id: newId(entry.id), x: entry.x + 60 }))],
       bonds: [...host.bonds, ...absorbed.bonds.map((entry) => ({ ...entry, id: `${entry.id}2`, fromAtomId: newId(entry.fromAtomId), toAtomId: newId(entry.toAtomId) }))] };
     const both = withJoinedFlatDrawings(host, absorbed, atomIds, joined);
-    expect(isTilted(both)).toBe(true);
-    expect(recordOf(both).atoms).toMatchObject({ f: [108, 86], f2: [108, 86] });
-    expect(isTilted({ ...both, bonds: [...both.bonds, bond("h", "f", "f2", undefined, "hydrogen")] })).toBe(true);
-    expect(isTilted({ ...both, bonds: [...both.bonds, bond("x", "me", "me2")] })).toBe(false);
+    expect(recorded(both)).toMatchObject({ f: [108, 86], f2: [168, 86] });
+    // f2 is 60 to the right of f in the picture, me2 is 36 to the right.
+    expect(recorded({ ...both, bonds: [...both.bonds, bond("x", "f", "me2")] })).toMatchObject({ f: [108, 86], me2: [144, 93], c2: [160, 93], f2: [168, 79], cl2: [168, 107] });
+    expect(recordOf(withSettledFlatDrawing(both))).not.toHaveProperty("joined");
     // Neither was tilted: there is nothing to keep.
     const plain = { ...joined, compatibility: undefined };
-    expect(withJoinedFlatDrawings(chiral(), absorbed, atomIds, plain)).toBe(plain);
+    expect(withJoinedFlatDrawings(chiral(), chiral("n"), atomIds, plain)).toBe(plain);
   });
 
-  it("a commit keeps it over the charge a mark writes, notes the picture, and drops one that no longer belongs", () => {
+  it("a commit keeps it over an edit and notes the picture", () => {
     const start = tilted();
-    const moved = { ...start, atoms: start.atoms.map((entry) => ({ ...entry, x: entry.x + 9 })) };
-    const charged = { ...moved, atoms: moved.atoms.map((entry) => entry.id === "f" ? { ...entry, formalCharge: 1 } : entry) };
-    const committed = only(withCommittedFlatDrawings(pageOf(moved), pageOf(charged)));
-    expect(isTilted(committed)).toBe(true);
+    const edited = { ...start, atoms: start.atoms.map((entry) => ({ ...entry, x: entry.x + 9, formalCharge: 1 })) };
+    const committed = only(withCommittedFlatDrawings(pageOf(edited)));
+    expect(recordOf(committed).atoms).toEqual(recordOf(start).atoms);
     expect(recordOf(committed).seen).not.toBe(recordOf(start).seen);
-    const edited = only(withCommittedFlatDrawings(pageOf(charged), pageOf(charged)));
-    expect(edited.compatibility!.unknown).toEqual({});
+    expect(recordOf(committed).graph).not.toBe(recordOf(start).graph);
     // Nothing to do: the same document, so the commit is not a change.
     const settled = pageOf(start, chiral("n"));
-    expect(withCommittedFlatDrawings(settled, settled)).toBe(settled);
-  });
-
-  it("names the molecules whose edit ended it, for the status line", () => {
-    const before = pageOf(tilted(), tilted("n"));
-    const pageId = before.pages[0]!.id;
-    expect(endedFlatDrawings(before, pageOf(withoutFlatDrawing(tilted()), tilted("n")))).toEqual([{ pageId, objectId: "m" }]);
-    expect(endedFlatDrawings(before, before)).toEqual([]);
+    expect(withCommittedFlatDrawings(settled)).toBe(settled);
   });
 });
 
@@ -168,7 +188,9 @@ describe("a document read from a file", () => {
     const moved = { ...start, atoms: start.atoms.map((entry) => ({ ...entry, x: entry.x + 5 })) };
     const flipped = { ...start, atoms: start.atoms.map((entry) => ({ ...entry, x: 200 - entry.x })) };
     const edited = { ...start, atoms: start.atoms.map((entry) => entry.id === "f" ? { ...entry, element: "Br" } : entry) };
-    for (const changed of [moved, flipped, edited, withRecord({ foreign: true })]) {
+    const { me: _me, ...three } = recordOf(start).atoms;
+    for (const changed of [moved, flipped, edited, withRecord({ foreign: true }), withRecord({ ...recordOf(start), graph: "other" }), withRecord({ ...recordOf(start), atoms: three }),
+      withRecord({ ...recordOf(start), atoms: { ...recordOf(start).atoms, extra: [1, 2] } })]) {
       const { document, warnings } = openedFlatDrawings(pageOf(changed));
       expect(only(document).compatibility!.unknown).toEqual({});
       expect(warnings).toEqual([{ code: FLAT_DRAWING_DROPPED_CODE, sourceObjectId: "m",

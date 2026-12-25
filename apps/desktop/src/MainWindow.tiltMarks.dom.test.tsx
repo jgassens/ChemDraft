@@ -4,7 +4,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
-import { isTilted } from "@chemdraft/document-workflow-core";
+import { isTilted, moleculeSmiles } from "@chemdraft/document-workflow-core";
+import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { MainWindow } from "./MainWindow";
 import { atomProblemCommandId, SHOW_FLAT_DRAWING_LABEL, showFlatDrawingCommandId } from "./atomProblemCommands";
 import { getAssistantHistoryPort } from "./assistant/historyPort";
@@ -427,19 +428,22 @@ describe("the status line", () => {
       objects: page.objects.map((object) => object.type === "molecule" ? change(object) : object) })) }, "Edit")).toBe(true);
   });
 
-  it("an edit that ends the tilt says that the picture is now the molecule; a move does not", async () => {
-    await mount(selected(wedgeTilted()));
+  it("an edit of the chemistry keeps the drawing and its (!), in one undo step", async () => {
+    const start = wedgeTilted(), meaning = (object: MoleculeObject) => moleculeSmiles(object, 0, [], computeStructureIdentifiers);
+    await mount(selected(start));
     await marked(1);
-    await edited((object) => ({ ...object, x: object.x + 20, atoms: object.atoms.map((atom) => ({ ...atom, x: atom.x + 20 })) }));
-    expect(isTilted(molecule())).toBe(true);
+    const meant = await meaning(molecule());
+    await edited((object) => ({ ...object, atoms: object.atoms.map((atom) => atom.element === "Cl" ? { ...atom, element: "Br" } : atom) }));
+    const after = molecule();
+    expect(isTilted(after)).toBe(true);
+    expect(await meaning(after)).toBe(meant.replace("Cl", "Br"));
     await marked(1);
-    expect(status()).not.toContain("The picture is now the molecule");
-    await edited((object) => ({ ...object, atoms: object.atoms.map((atom) => atom.element === "F" ? { ...atom, element: "I" } : atom) }));
-    expect(isTilted(molecule())).toBe(false);
-    expect(status()).toMatch(/The picture is now the molecule: 1 center changed\.$/);
-    expect(badges()).toHaveLength(0);
+    expect(badges()[0]!.querySelector("title")!.textContent).toBe(SHOWS_R);
     await command("edit.undo");
-    expect(badges()).toHaveLength(1);
+    expect(molecule()).toEqual(moleculeOf(start));
+    expect(await meaning(molecule())).toBe(meant);
+    await command("edit.redo");
+    expect(molecule()).toEqual(after);
   }, 40_000);
 
   it("Save says once that other programs may read the picture differently, and changes nothing", async () => {

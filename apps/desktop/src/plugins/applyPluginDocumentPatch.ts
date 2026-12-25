@@ -132,7 +132,8 @@ export function refreshPluginPatchChemistry(before: ChemDraftDocument, draft: Ch
         try {
           if (!object.atoms.length) throw new ChemistryRefusal("the molecule has no drawn atoms to check against", "The molecule has no editable atoms to verify.");
           // A tilted molecule means its flat drawing, which moving its atoms leaves alone: the picture is checked too.
-          if (!verifyInsertion && atomUpdates.has(object.id) && isTilted(previous) && isTilted(object)) {
+          // An edit of the chemistry edits both.
+          if (!verifyInsertion && atomUpdates.has(object.id) && isTilted(previous) && isTilted(object) && graphSignature(previous) === graphSignature(object)) {
             const changed = tiltedPictureRefusal(previous, object, await loadCommitStereoEngine());
             if (changed) throw new ChemistryRefusal("it would change how the tilted molecule reads", changed);
           }
