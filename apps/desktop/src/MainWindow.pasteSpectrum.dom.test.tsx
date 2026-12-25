@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatch, createCustomPageLayout, type ChemDraftDocument, type DocumentObject, type GraphicObject, type GroupObject } from "@chemdraft/chem-core";
 import { pngWithPhysicalDensity } from "./clipboard";
-import { createPhase4Document } from "./documentWorkflow";
+import { createPhase4Document, insertNativeSingleBondMolecule } from "./documentWorkflow";
 import { testPng } from "./imageDrop/pngTestImages";
 import { MainWindow } from "./MainWindow";
 import { setNativePromptProvider } from "./nativePrompt";
@@ -129,7 +129,24 @@ describe("pasting a spectrum ChemDraft copied, in the browser", () => {
     await settled(() => expect(groups()).toHaveLength(1));
   });
 
-  it("is scaled to exactly the width between the margins of a page narrower than the picture", async () => {
+  // A 400 by 300 view of the page, shown with its top left corner at (pageLeft, pageTop) on the screen.
+  const rect = (left: number, top: number, width: number, height: number) =>
+    () => ({ x: left, y: top, left, top, right: left + width, bottom: top + height, width, height, toJSON: () => ({}) }) as DOMRect;
+  function showView(pageLeft: number, pageTop: number) {
+    const page = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!;
+    const canvas = container.querySelector<HTMLElement>(".canvas-region")!;
+    canvas.getBoundingClientRect = rect(0, 0, 400, 300);
+    Object.defineProperties(canvas, { clientWidth: { configurable: true, value: 400 }, clientHeight: { configurable: true, value: 300 } });
+    container.querySelector<HTMLElement>(".page")!.getBoundingClientRect = rect(pageLeft, pageTop, page.width, page.height);
+    // The page point in the middle of the view.
+    return { x: 200 - pageLeft, y: 150 - pageTop };
+  }
+  const pointerAt = (x: number, y: number) => act(async () => {
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y, bubbles: true }));
+  });
+  const centreOf = (group: GroupObject) => ({ x: group.x + group.width / 2, y: group.y + group.height / 2 });
+
+  it("is scaled to exactly the width between the margins of a page narrower than the picture, its left edge on the margin", async () => {
     await mount(createPhase4Document("Narrow"));
     await copySpectrum();
     await command("clipboard.paste");
@@ -137,10 +154,114 @@ describe("pasting a spectrum ChemDraft copied, in the browser", () => {
     const page = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!;
     const between = page.width - page.margin.left - page.margin.right;
     expect(between).toBeLessThan(680);
-    const frames = objects().filter(object => object.type !== "group");
-    const left = Math.min(...frames.filter(object => object.type === "graphic" && object.graphicKind === "line").map(object => object.x));
-    expect(groups()[0]!.width).toBeCloseTo(between, 6);
-    expect(left).toBeGreaterThanOrEqual(0);
+    const group = groups()[0]!;
+    expect(group.width).toBeCloseTo(between, 6);
+    expect(group.x).toBeCloseTo(page.margin.left, 6);
+    expect(group.y).toBeGreaterThanOrEqual(0);
+    expect(group.y + group.height).toBeLessThanOrEqual(page.height);
+  });
+
+  it("lands in the middle of the view, where its picture would, with no pointer over the canvas", async () => {
+    await mount(widePage());
+    const middle = showView(-300, -400);
+    await copySpectrum();
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    expect(groups()[0]!.width).toBe(680);
+    expect(centreOf(groups()[0]!).x).toBeCloseTo(middle.x, 3);
+    expect(centreOf(groups()[0]!).y).toBeCloseTo(middle.y, 3);
+  });
+
+  it("lands in the middle of the view in a view scrolled down a page, with a pointer over the canvas too", async () => {
+    await mount(createPhase4Document("Scrolled"));
+    const page = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!;
+    const between = page.width - page.margin.left - page.margin.right;
+    const middle = showView(60, -(page.height - 400));
+    await copySpectrum();
+    await pointerAt(50, 40);
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    const group = groups()[0]!;
+    // Narrowed: between the margins in x, the view's middle in y.
+    expect(group.x).toBeCloseTo(page.margin.left, 6);
+    expect(group.width).toBeCloseTo(between, 6);
+    expect(centreOf(group).y).toBeCloseTo(middle.y, 3);
+    expect(group.y + group.height).toBeLessThanOrEqual(page.height);
+  });
+
+  it("is not aimed at the pointer on a page with room", async () => {
+    await mount(widePage());
+    const middle = showView(-300, -400);
+    await copySpectrum();
+    await pointerAt(30, 20);
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    expect(centreOf(groups()[0]!).x).toBeCloseTo(middle.x, 3);
+    expect(centreOf(groups()[0]!).y).toBeCloseTo(middle.y, 3);
+  });
+
+  it("stays on the page when the middle of the view is beyond its edge", async () => {
+    await mount(widePage());
+    showView(300, 700);
+    await copySpectrum();
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    const group = groups()[0]!;
+    expect(group.x).toBeGreaterThanOrEqual(0);
+    expect(group.y).toBeGreaterThanOrEqual(0);
+    expect(group.x + group.width).toBeLessThanOrEqual(1200);
+    expect(group.y + group.height).toBeLessThanOrEqual(900);
+  });
+
+  it("puts a second paste of the same copy beside the first, not on it", async () => {
+    await mount(widePage());
+    showView(-300, -400);
+    await copySpectrum();
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(2));
+    const [first, second] = groups();
+    expect(Math.abs(first!.x - second!.x) + Math.abs(first!.y - second!.y)).toBeGreaterThan(1);
+    expect(second!.x).toBeGreaterThanOrEqual(0);
+    expect(second!.y).toBeGreaterThanOrEqual(0);
+    expect(second!.x + second!.width).toBeLessThanOrEqual(1200);
+    expect(second!.y + second!.height).toBeLessThanOrEqual(900);
+    expect(new Set(objects().map(object => object.id)).size).toBe(objects().length);
+  });
+
+  it("puts a second narrowed paste on the page, not on the first, with the margin kept for the first", async () => {
+    await mount(createPhase4Document("Narrow"));
+    await copySpectrum();
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(1));
+    await command("clipboard.paste");
+    await settled(() => expect(groups()).toHaveLength(2));
+    const [first, second] = groups();
+    const page = window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!;
+    expect(first!.x).toBeCloseTo(page.margin.left, 6);
+    expect(Math.abs(first!.x - second!.x) + Math.abs(first!.y - second!.y)).toBeGreaterThan(1);
+    expect(second!.x).toBeGreaterThanOrEqual(0);
+    expect(second!.x + second!.width).toBeLessThanOrEqual(page.width);
+  });
+
+  it("places an ordinary copied selection as it always was: beside its source, whatever the view", async () => {
+    await mount(insertNativeSingleBondMolecule(widePage(), { x: 300, y: 300 }));
+    showView(-300, -400);
+    const sourceAtoms = () => objects().flatMap(object => object.type === "molecule" ? [object.atoms.map(atom => ({ x: atom.x, y: atom.y }))] : []);
+    const [source] = sourceAtoms();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { setData: vi.fn() } });
+    act(() => { window.dispatchEvent(event); });
+    read.mockRejectedValue(new DOMException("Read permission denied.", "NotAllowedError"));
+    await command("clipboard.paste");
+    await settled(() => expect(sourceAtoms()).toHaveLength(2));
+    const pasted = sourceAtoms()[1]!;
+    expect(pasted).toHaveLength(source!.length);
+    pasted.forEach((atom, index) => {
+      expect(atom.x - source![index]!.x).toBeCloseTo(24, 6);
+      expect(atom.y - source![index]!.y).toBeCloseTo(24, 6);
+    });
   });
 
   it("puts nothing of ChemDraft's own on the clipboard beside the picture", async () => {

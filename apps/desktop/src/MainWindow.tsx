@@ -13,6 +13,7 @@ import { CONTEXT_STEREO_DEADLINE_MS, resolveContextStereo, stereoReadoutRequest 
 import { cleanUpNativeIdentityRefusal, cleanUpSkipStatus, loadCleanUpStereoReader, waitForCleanUpStereoEngine, type CleanUpSkip, type CleanUpStereoReader } from "./cleanUpStereoGuard";
 import { RequestWriteError } from "@chemdraft/plugin-host";
 import { createRequestHistory } from "./plugins/requestWrites/requestHistory";
+import { isNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
 import "./electronMarkInteraction";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { BracketLabelEditor, type BracketLabelEditorHandle } from "./BracketLabelEditor";
@@ -9028,7 +9029,7 @@ export function MainWindow({
   // Record the committed snapshot only after insertion; async SMILES preparation must not
   // clear the preceding paste's placement while loading/verifying its depiction.
   const commitClipboardPaste = useCallback((nextDocument: ChemDraftDocument, anchor: ReturnType<typeof captureClipboardPasteAnchor>, label?: string,
-    nativePayload?: ChemDraftSelectionClipboardPayload, options?: { replaceRadicalDots?: boolean }): boolean => {
+    nativePayload?: ChemDraftSelectionClipboardPayload, options?: { replaceRadicalDots?: boolean; spectrumNarrowed?: boolean }): boolean => {
     if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return false;
     const before = documentRef.current;
     if (nextDocument === before) return false;
@@ -9043,16 +9044,30 @@ export function MainWindow({
     }
     const existingIds = new Set(page.objects.map(object => object.id));
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
-    const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
+    // A copied spectrum goes where its picture would: the middle of the view, pointer or not, and between the margins
+    // when it was narrowed to them. A second paste steps aside from the first.
+    const spectrum = nativePayload !== undefined && isNmrSpectrumSelection(nativePayload);
+    const placement = spectrum ? undefined : nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
+    let point = placement?.point ?? { x: payload.bounds.centerX, y: payload.bounds.centerY };
+    if (spectrum) {
+      const { width, height } = payload.bounds;
+      const between = page.width - page.margin.left - page.margin.right;
+      const usual = {
+        x: options?.spectrumNarrowed ? (between > 0 ? page.margin.left : 0) + width / 2
+          : clamp(anchor.imagePoint.x, width / 2, Math.max(width / 2, page.width - width / 2)),
+        y: clamp(anchor.imagePoint.y, height / 2, Math.max(height / 2, page.height - height / 2))
+      };
+      point = clearSelectionClipboardPastePoint({ objects: inserted, bounds: payload.bounds }, page, usual, { view: anchor.view });
+    }
     const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
-      placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
+      point.x - payload.bounds.centerX, point.y - payload.bounds.centerY, options);
     // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
     const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
-    selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
+    if (placement) selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
   }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteAfterTabChange, refusePasteDuringHeldGesture, refuseStalePaste]);
 
@@ -9428,7 +9443,7 @@ export function MainWindow({
       return;
     }
 
-    if (!commitClipboardPaste(nextDocument, anchor, undefined, payload)) return;
+    if (!commitClipboardPaste(nextDocument, anchor, undefined, payload, { spectrumNarrowed: payload !== pasted })) return;
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
