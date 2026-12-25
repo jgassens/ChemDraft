@@ -396,7 +396,7 @@ export function LinkedFigureView({
     supportsComparison ? comparison.primaryLabel : undefined, spectrum.peaks, !oneLineNote
   );
 
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
   const [exportStatus, setExportStatus] = useState<SaveTextFileResult | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -406,6 +406,7 @@ export function LinkedFigureView({
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const exportWasBusyRef = useRef(false);
   const copiedTimerRef = useRef<number | null>(null);
+  const copyRevisionRef = useRef(0);
   const exportStatusTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(false);
   useEffect(() => {
@@ -427,18 +428,22 @@ export function LinkedFigureView({
     exportWasBusyRef.current = exportBusy;
   }, [exportBusy]);
   const onCopy = (): void => {
-    // Copy PNG and SVG image flavors for document and vector editors.
-    void copySpectrumToClipboard(exportedSvg()).then((result) => {
-      if (!mountedRef.current) return;
-      if (result !== "none") {
-        setCopied(true);
-        if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = window.setTimeout(() => {
-          copiedTimerRef.current = null;
-          setCopied(false);
-        }, 1400);
-      }
-    });
+    const revision = ++copyRevisionRef.current;
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    setCopyStatus(null);
+    const finish = (result: string): void => {
+      if (!mountedRef.current || revision !== copyRevisionRef.current) return;
+      setCopyStatus(result === "none" ? "failed" : "copied");
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopyStatus(null);
+      }, 1400);
+    };
+    try {
+      void copySpectrumToClipboard(exportedSvg()).then(finish, () => finish("none"));
+    } catch {
+      finish("none");
+    }
   };
   const onExport = async (format: SpectrumFigureFormat | "jdx"): Promise<void> => {
     if (exportBusy) return;
@@ -625,14 +630,17 @@ export function LinkedFigureView({
   const zoomed = view.max - view.min < domainSpan - 1e-6;
 
   const copyButton = (className: string) => (
+    <>
     <button
       type="button"
       className={className}
       onClick={onCopy}
       title="Copy the spectrum (image for Word/docs, SVG for vector editors)"
     >
-      {copied ? "Copied" : "Copy"}
+      {copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy failed" : "Copy"}
     </button>
+    <span className="visually-hidden" aria-live="polite">{copyStatus && <span key={copyRevisionRef.current}>{copyStatus === "copied" ? "Copied" : "Copy failed"}</span>}</span>
+    </>
   );
   const exportButton = (className: string) => (
     <button

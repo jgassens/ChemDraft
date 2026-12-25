@@ -168,6 +168,35 @@ describe("document-window spectrum actions", () => {
     expect(dependencies.respondCopy).toHaveBeenCalledWith("copy-1", false);
   });
 
+  it("accepts WebKitGTK sBIT and rejects malformed sBIT for copy and save", async () => {
+    const linux = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAiSURBVAiZY/z///9/BiTAxMDAwGBQl8NgUJeDEEAGjOhaAJ5WCjNi1l4dAAAAAElFTkSuQmCC"), c => c.charCodeAt(0));
+    const bit = chunk("sBIT", new Uint8Array([8, 8, 8, 8]));
+    const rgb = ihdr(data => { data[9] = 2; });
+    const rgbData = chunk("IDAT", deflateSync(new Uint8Array(4)));
+    const valid = [linux, png(rgb, chunk("sBIT", new Uint8Array([8, 8, 8])), rgbData, imageEnd)];
+    for (const bytes of valid) {
+      const deps = fakes();
+      await handleSpectrumWindowAction({ ...copy, pngBase64: base64(bytes) }, deps);
+      await handleSpectrumWindowAction({ ...save, bytesBase64: base64(bytes) }, deps);
+      expect(deps.respondCopy).toHaveBeenCalledWith("copy-1", true);
+      expect(deps.respondSave).toHaveBeenCalledWith("save-1", "saved");
+    }
+    for (const bytes of [
+      png(header, bit, bit, imageData, imageEnd), png(header, imageData, bit, imageEnd),
+      png(header, chunk("sBIT", new Uint8Array([8, 8, 8])), imageData, imageEnd),
+      png(rgb, bit, rgbData, imageEnd),
+      png(header, chunk("sBIT", new Uint8Array([0, 8, 8, 8])), imageData, imageEnd),
+      png(header, chunk("sBIT", new Uint8Array([9, 8, 8, 8])), imageData, imageEnd),
+      linux.map((value, index) => index === 45 ? value ^ 1 : value)
+    ]) {
+      const deps = fakes();
+      await handleSpectrumWindowAction({ ...copy, pngBase64: base64(bytes) }, deps);
+      await handleSpectrumWindowAction({ ...save, bytesBase64: base64(bytes) }, deps);
+      expect(deps.respondCopy).toHaveBeenCalledWith("copy-1", false);
+      expect(deps.respondSave).toHaveBeenCalledWith("save-1", "failed");
+    }
+  });
+
   it("accepts Chromium color chunks before IDAT and rejects duplicates, late chunks and oversized profiles", async () => {
     const dependencies = fakes();
     const gamma = chunk("gAMA", new Uint8Array(4));

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LinkedFigureView } from "./LinkedFigureView";
 import { copySpectrumToClipboard, exportSpectrumFigure } from "./spectrumExport";
+import * as spectrumExport from "./spectrumExport";
 import { sanitizeSpectrumSvg } from "./spectrumSvgSanitizer";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -213,6 +214,55 @@ describe("the copied and exported spectrum", () => {
   it("adds no second line when every estimated peak has its label", () => {
     const { notes } = exportNotes(crowded([5.5]));
     expect(notes).toHaveLength(1);
+  });
+
+  it("announces copy and export failures and a canceled save", async () => {
+    show(cases[0]);
+    await act(async () => { copied(); });
+    expect(container!.querySelector('[aria-live="polite"]')?.textContent).toBe("Copy failed");
+    expect(container!.querySelector('[aria-live="polite"]')?.closest("button")).toBeNull();
+    vi.mocked(exportSpectrumFigure).mockResolvedValueOnce("failed").mockResolvedValueOnce("cancelled");
+    const exportPng = async () => {
+      click(container!.querySelector('[aria-haspopup="menu"]')!);
+      await act(async () => container!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1].click());
+    };
+    await exportPng();
+    expect(container!.textContent).toContain("Spectrum export failed.");
+    await exportPng();
+    expect(container!.textContent).toContain("Export canceled.");
+    expect(container!.textContent).not.toContain("Spectrum export failed.");
+  });
+
+  it("keeps the newest copy result when an earlier copy finishes late", async () => {
+    let finishFirst!: (result: "image" | "none") => void;
+    let finishSecond!: (result: "image" | "none") => void;
+    vi.mocked(copySpectrumToClipboard)
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { finishSecond = resolve; }));
+    show(cases[0]);
+    const button = [...container!.querySelectorAll("button")].find((item) => item.textContent === "Copy")!;
+    click(button);
+    click(button);
+    await act(async () => finishSecond("image"));
+    expect(button.textContent).toBe("Copied");
+    await act(async () => finishFirst("none"));
+    expect(button.textContent).toBe("Copied");
+  });
+
+  it("announces repeated failures and catches SVG errors after a successful copy", async () => {
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("image");
+    show(cases[0]);
+    const button = [...container!.querySelectorAll("button")].find((item) => item.textContent === "Copy")!;
+    const live = container!.querySelector('[aria-live="polite"]')!;
+    await act(async () => button.click());
+    expect(button.textContent).toBe("Copied");
+    vi.spyOn(spectrumExport, "standaloneSpectrumSvg").mockImplementation(() => { throw new Error("SVG error"); });
+    await act(async () => button.click());
+    expect(button.textContent).toBe("Copy failed");
+    const firstAnnouncement = live.firstChild;
+    await act(async () => button.click());
+    expect(live.textContent).toBe("Copy failed");
+    expect(live.firstChild).not.toBe(firstAnnouncement);
   });
 
   it("is made inside the click, and leaves nothing behind", () => {

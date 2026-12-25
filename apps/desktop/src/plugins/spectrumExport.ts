@@ -665,6 +665,7 @@ async function isPng(bytes: Uint8Array): Promise<boolean> {
   const seen = new Set<string>();
   const dataChunks: Uint8Array[] = [];
   let dataSize = 0;
+  let colorType = 0;
   let rowStride = 0;
   let expectedSize = 0;
   for (let offset = 8; offset + 12 <= bytes.length;) {
@@ -672,7 +673,7 @@ async function isPng(bytes: Uint8Array): Promise<boolean> {
     const end = offset + 12 + length;
     if (end > bytes.length) return false;
     const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
-    if (!["IHDR", "IDAT", "IEND", "pHYs", "sRGB", "eXIf", "gAMA", "cHRM", "iCCP"].includes(type) ||
+    if (!["IHDR", "IDAT", "IEND", "pHYs", "sRGB", "sBIT", "eXIf", "gAMA", "cHRM", "iCCP"].includes(type) ||
         (offset === 8 && type !== "IHDR") || (type !== "IDAT" && seen.has(type))) return false;
     let crc = 0xffffffff;
     for (let index = offset + 4; index < end - 4; index += 1) {
@@ -687,6 +688,7 @@ async function isPng(bytes: Uint8Array): Promise<boolean> {
       if (!width || !height || Math.max(width, height) > 16384 || width * height > 64 * 1024 * 1024 ||
           bytes[offset + 16] !== 8 || ![2, 6].includes(bytes[offset + 17]) ||
           bytes[offset + 18] !== 0 || bytes[offset + 19] !== 0 || bytes[offset + 20] !== 0) return false;
+      colorType = bytes[offset + 17];
       rowStride = 1 + width * (bytes[offset + 17] === 6 ? 4 : 3);
       expectedSize = height * rowStride;
     } else if (type === "pHYs") {
@@ -694,6 +696,9 @@ async function isPng(bytes: Uint8Array): Promise<boolean> {
       const x = view.getUint32(offset + 8);
       const y = view.getUint32(offset + 12);
       if (Math.min(x, y) < 1) return false;
+    } else if (type === "sBIT") {
+      if (seen.has("IDAT") || length !== (colorType === 6 ? 4 : 3) ||
+          bytes.subarray(offset + 8, end - 4).some((value) => value < 1 || value > 8)) return false;
     } else if (type === "sRGB") {
       if (seen.has("IDAT") || length !== 1 || bytes[offset + 8] > 3) return false;
     } else if (type === "eXIf") {
