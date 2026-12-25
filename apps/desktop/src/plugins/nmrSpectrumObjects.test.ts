@@ -4,14 +4,17 @@ import { DocumentObjectSchema as Released111ObjectSchema } from "../../../../pac
 import { planNativeArtVisual, planTextObjectPlacement } from "@chemdraft/layout-engine";
 import { createEmptyDocument, type DocumentObject, type GraphicObject, type GroupObject, type TextObject } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "@chemdraft/export-engine";
+import { exportDocumentToPdf } from "@chemdraft/export-engine/pdf";
 import { describe, expect, it } from "vitest";
 
+import { applyGraphicObjectColorToSelection, applyGraphicObjectOpacityToSelection } from "../documentWorkflow";
 import { joinCurvePieces, simplifyCurve } from "./nmrCurveSimplify";
 import { buildNmrSpectrumSelection, CURVE_TOLERANCE } from "./nmrSpectrumObjects";
 import { NMR_SPECTRUM_GROUP_ID, scaleNmrSpectrumSelection } from "./nmrSpectrumSelection";
 import { copyNmrSpectrum } from "./nmrSpectrumCopy";
 import { butanolSpectrum, copyOf, drawingProps, manySignalsSpectrum } from "./nmrSpectrumCopy.testUtils";
 import { NMR_AXIS_TICK_COLOR } from "./nmrLook";
+import { checkedSpectrumSelection } from "./spectrumSelectionCheck";
 import { STANDALONE_NMR_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
 
 type Point = { x: number; y: number };
@@ -370,5 +373,91 @@ describe("a copied spectrum's curve as objects", () => {
     for (const path of paths) expect(path.getAttribute("stroke-linecap"), path.getAttribute("data-object-id")!).toBe("butt");
     // The picture's dash survives as it is.
     expect(paths.some((path) => path.getAttribute("stroke-dasharray") === "5 3")).toBe(true);
+  });
+});
+
+/** The names of the fonts that the pages of an uncompressed PDF really set, not every font the file lists. */
+function fontsSetInPdf(bytes: Uint8Array): string[] {
+  const pdf = Buffer.from(bytes).toString("latin1");
+  const objects = new Map([...pdf.matchAll(/(\d+) 0 obj\n([\s\S]*?)\nendobj/g)].map((match) => [match[1]!, match[2]!]));
+  const names = new Map([...pdf.matchAll(/\/(F\d+) (\d+) 0 R/g)]
+    .map((match) => [match[1]!, /\/BaseFont \/([^\s/>]+)/.exec(objects.get(match[2]!) ?? "")?.[1] ?? "unknown"]));
+  return [...new Set([...pdf.matchAll(/\/(F\d+) [\d.]+ Tf\n[\s\S]*?ET/g)]
+    .filter((match) => /T[jJ]/.test(match[0])).map((match) => names.get(match[1]!) ?? "unknown"))];
+}
+
+const documentOf = (objects: readonly DocumentObject[]) => {
+  const document = createEmptyDocument();
+  return { ...document, pages: [{ ...document.pages[0]!, objects: [...objects] }] };
+};
+
+/** 2-butanol as copied with the splittings of the shift table beside its shifts. */
+function butanolWithSplittings() {
+  const spectrum = butanolSpectrum();
+  const splitNames = new Map([["p0", "t"], ["p1", "d"], ["p3", "m"], ["p2", "m"]]);
+  return copyNmrSpectrum({ ...drawingProps(spectrum), splitNames }, { alternativeLabel: "HOSE lookup", primaryLabel: "GNN", peaks: spectrum.peaks, wrapNote: true });
+}
+
+describe("the text weights of a copied spectrum", () => {
+  it.each([...figures, ["2-butanol with splittings", butanolWithSplittings]] as const)("are 400 or 700 in every text and span: %s", (_name, make) => {
+    const texts = make().selection!.objects.filter((object): object is TextObject => object.type === "text");
+    expect(texts.length).toBeGreaterThan(0);
+    for (const text of texts) {
+      for (const style of [text.style, ...text.spans.map((span) => span.style)]) {
+        expect([400, 700], text.text).toContain(Number(style.fontWeight ?? 400));
+      }
+    }
+  });
+
+  it("leaves no Times face in an exported PDF", async () => {
+    const texts = butanolWithSplittings().selection!.objects.filter((object): object is TextObject => object.type === "text");
+    expect(texts.some((text) => text.spans.some((span) => span.text === " (t)"))).toBe(true);
+    // jsdom lays nothing out; the PDF writer only asks each text for a box.
+    const previous = Object.getOwnPropertyDescriptor(SVGElement.prototype, "getBBox");
+    Object.defineProperty(SVGElement.prototype, "getBBox", { configurable: true, value: () => ({ x: 0, y: 0, width: 80, height: 16 }) });
+    try {
+      const pdf = await exportDocumentToPdf(documentOf(texts), { domParser: new DOMParser(), compress: false, includePageGuides: false });
+      const fonts = fontsSetInPdf(pdf.bytes);
+      expect(fonts).toContain("Helvetica-Bold");
+      expect(fonts.filter((font) => /times/i.test(font))).toEqual([]);
+    } finally {
+      if (previous) Object.defineProperty(SVGElement.prototype, "getBBox", previous);
+      else Reflect.deleteProperty(SVGElement.prototype, "getBBox");
+    }
+  }, 60_000);
+});
+
+describe("the area under a pasted spectrum's curve, restyled", () => {
+  const { selection, selectionText } = copyOf(butanolSpectrum());
+  const area = graphics(selection!.objects).find((object) => object.data.pathClosed === true)!;
+  // The toolbar styles a selected group by passing the ids of its parts.
+  const partIds = children(selection!.objects).map((object) => object.id);
+  const drawnOpacity = (document: ReturnType<typeof documentOf>) => {
+    const object = document.pages[0]!.objects.find((entry) => entry.id === area.id) as GraphicObject;
+    const paint = planNativeArtVisual(object).fill.paint;
+    expect(paint.kind).toBe("solid");
+    return paint.opacity;
+  };
+  const recolored = () => applyGraphicObjectColorToSelection(documentOf(selection!.objects), "fill", "#cc0000", partIds);
+
+  it("stays as pale after a color change", () => {
+    expect(drawnOpacity(documentOf(selection!.objects))).toBeCloseTo(0.07, 9);
+    const document = recolored();
+    const object = document.pages[0]!.objects.find((entry) => entry.id === area.id) as GraphicObject;
+    expect(object.style.fillColor).toBe("#cc0000");
+    expect(drawnOpacity(document)).toBeCloseTo(0.07, 9);
+  });
+
+  it("reaches full strength with the fill opacity slider, before and after a color change", () => {
+    for (const document of [documentOf(selection!.objects), recolored()]) {
+      expect(drawnOpacity(applyGraphicObjectOpacityToSelection(document, "fillOpacity", 1, partIds))).toBe(1);
+    }
+  });
+
+  it("keeps its paint through the check of a copy from the NMR window", async () => {
+    const checked = await checkedSpectrumSelection(selectionText);
+    expect(checked).toBeDefined();
+    const back = (JSON.parse(checked!) as { objects: DocumentObject[] }).objects.find((object) => object.id === area.id) as GraphicObject;
+    expect(back.style.fillPaint).toEqual({ kind: "solid", color: "#1d7f68", opacity: 1 });
   });
 });

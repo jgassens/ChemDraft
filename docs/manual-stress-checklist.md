@@ -2997,6 +2997,9 @@ closing the window saves the session as before and the relaunch restores it.
 - Draw a molecule, an arrow and a rectangle, select all and choose Group. With the group selected,
   set the Art toolbar's line color, fill, width and dash one at a time: the arrow and the rectangle
   change, the molecule and any text in the group stay exactly as they were, and each choice is one
-  Undo step. Nest the group in another group and repeat: the parts inside still change. With parts
-  that differ, the toolbar shows a mixed value instead of one of them. A group of only a molecule
-  and text leaves the controls with nothing to change.
+  Undo step. Nest the group in another group and repeat: the parts inside still change. When one
+  part is filled and another is not, the paint type list says Mixed. For parts of different color,
+  width or dash the toolbar shows its starting values (black, 1.5px, Solid), a known limit that does
+  not change the parts. In the color chooser, Escape puts the old color back only while the mouse
+  button is still down. A group of only a molecule and text leaves the controls with nothing to
+  change.

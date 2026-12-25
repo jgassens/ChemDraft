@@ -13,6 +13,7 @@ import {
   type PluginPanelReportPayload
 } from "./panelBridge";
 import { PluginPanelWindow } from "./PluginPanelWindow";
+import { OTHER_TAB_REASON } from "./pluginReportWording";
 import type { NucleusSwitchView } from "./nucleusSwitchView";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => true) }));
@@ -300,6 +301,52 @@ describe("PluginPanelWindow nucleus menu", () => {
     expect(container!.querySelector('[role="alert"]')!.textContent).toBe("No model for fluorine.");
     await broadcast(payload({ revision: 2, reportRevision: 1, nucleusSwitch: menuView() }));
     expect(container!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("says the other tab's advice once: in the box only where no line over the report says it", async () => {
+    await mountWindow();
+    const alert = () => container!.querySelector('[role="alert"]')?.textContent;
+    const line = () => container!.querySelector('[data-testid="plugin-panel-stale"]')?.textContent;
+    const stale = (verdict: boolean) => act(async () => {
+      await broadcastPluginPanelStaleness({ pluginId: PLUGIN_ID, panelId: PANEL_ID, stale: verdict, revision: 1 });
+    });
+    const refused = menuView({ otherTab: true, error: OTHER_TAB_REASON, errorNumber: 1 });
+    await broadcast(payload({ nucleusSwitch: refused }));
+    expect([line(), alert()]).toEqual([undefined, OTHER_TAB_REASON]);
+    await stale(true);
+    expect([line(), alert()]).toEqual([OTHER_TAB_REASON, undefined]);
+    await stale(false);
+    expect([line(), alert()]).toEqual([undefined, OTHER_TAB_REASON]);
+    // Any other problem stays in the box under the same line.
+    await stale(true);
+    await broadcast(payload({ revision: 2, reportRevision: 1, nucleusSwitch: menuView({ otherTab: true, error: "No model for fluorine." }) }));
+    await act(async () => { await broadcastPluginPanelStaleness({ pluginId: PLUGIN_ID, panelId: PANEL_ID, stale: true, revision: 2 }); });
+    expect([line(), alert()]).toEqual([OTHER_TAB_REASON, "No model for fluorine."]);
+  });
+
+  it.each([
+    ["the line's own advice", OTHER_TAB_REASON, undefined],
+    ["another refusal", "This panel is no longer open.", "This panel is no longer open."]
+  ])("under the other tab's line, a choice refused with %s", async (_name, reason, box) => {
+    await mountWindow();
+    await broadcast(payload({ nucleusSwitch: menuView({ otherTab: true }) }));
+    await act(async () => { await broadcastPluginPanelStaleness({ pluginId: PLUGIN_ID, panelId: PANEL_ID, stale: true, revision: 1 }); });
+    const onAction = (event: Event) => {
+      const { id } = (event as CustomEvent<{ id: string }>).detail;
+      window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_ACTION_RESULT_EVENT, { detail: { id, result: { ok: false, reason } } }));
+    };
+    window.addEventListener(PLUGIN_PANEL_ACTION_EVENT, onAction);
+    try {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select()!, "19F");
+        select()!.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(container!.querySelector('[role="alert"]')?.textContent).toBe(box);
+      expect(select()!.value).toBe("1H");
+    } finally {
+      window.removeEventListener(PLUGIN_PANEL_ACTION_EVENT, onAction);
+    }
   });
 
   it("keeps its place and its verdict on the report's age when only the menu changes", async () => {

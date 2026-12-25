@@ -24,6 +24,7 @@ import {
 } from "./panelBridge";
 import { PluginReportRenderer } from "./PluginReportRenderer";
 import { chooseNucleus } from "./nucleusChoice";
+import { nucleusMenuUnderLine } from "./nucleusSwitchView";
 import { NMR_PREDICTOR_PLUGIN_ID, staleReportText } from "./pluginReportWording";
 import { restoreLinkedFigureWindowFrame } from "./LinkedFigureView";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
@@ -220,6 +221,9 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closeWindow]);
 
+  const staleLine = stale && payload
+    ? staleReportText(payload.pluginId, showsRunAgain, payload.nucleusSwitch?.otherTab) : undefined;
+
   return (
     <aside
       className="plugin-panel-shell"
@@ -279,9 +283,9 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
           )
         ) : payload ? (
           <>
-            {stale ? (
+            {staleLine ? (
               <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-                {staleReportText(payload.pluginId, showsRunAgain, payload.nucleusSwitch?.otherTab)}
+                {staleLine}
               </div>
             ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
@@ -289,8 +293,9 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
               figureBondStyles={payload.nucleusSwitch?.bondStyles}
               {...(payload.nucleusSwitch && identity ? { nucleusSwitch: {
                 // A message that changes only the menu is still about the same report.
-                view: payload.nucleusSwitch, reportKey: payload.reportRevision ?? payload.revision,
-                onSelect: (nucleus) => chooseNucleus(identity.panelId, nucleus, payload.reportRevision ?? payload.revision)
+                reportKey: payload.reportRevision ?? payload.revision,
+                ...nucleusMenuUnderLine(staleLine, payload.nucleusSwitch,
+                  (nucleus) => chooseNucleus(identity.panelId, nucleus, payload.reportRevision ?? payload.revision))
               } } : {})} />
           </>
         ) : (

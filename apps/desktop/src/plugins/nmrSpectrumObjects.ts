@@ -75,9 +75,12 @@ class SpectrumObjectBuilder {
         source: SOURCE, artToolCommandId: "tool.art.polyline",
         ...(fill
           // "none" as a color alone falls back to a dark line in the art engine, so the paint says it too.
+          // The fill paint is full strength and fillOpacity alone makes the area pale: without a paint, a color change
+          // would write one with that opacity in it, and the two would multiply.
           ? {
             strokeColor: "none", strokePaint: { kind: "none" as const }, strokeWidth: look.width, strokeLineCap: "butt" as const,
-            fillColor: fill.color, fillOpacity: fill.opacity, fillMode: "solid"
+            fillColor: fill.color, fillOpacity: fill.opacity, fillMode: "solid",
+            fillPaint: { kind: "solid" as const, color: fill.color, opacity: 1 }
           }
           : strokeStyle(look))
       },
@@ -136,11 +139,14 @@ class SpectrumObjectBuilder {
   }
 }
 
-/** The spans of a shift label: the number bold, the splitting lighter, "est." and the rest regular. */
+/**
+ * The spans of a shift label: the number bold, the rest regular. The splitting is regular too: the PDF writer has no
+ * face between 400 and 700, and Arial has none either, so the page looks as the picture does.
+ */
 function labelSpans(parts: { number: string; split?: string; estimated?: boolean; rest?: string }, text: string, hasTier: boolean): TextSpan[] {
   const { weights, label } = NMR_EXPORT_LOOK;
   const spans: TextSpan[] = [{ text: parts.number, script: "normal", style: { fontWeight: weights.number } }];
-  if (parts.split) spans.push({ text: ` (${parts.split})`, script: "normal", style: { fontWeight: weights.split } });
+  if (parts.split) spans.push({ text: ` (${parts.split})`, script: "normal", style: { fontWeight: weights.rest } });
   // "est." is gray on a label without a confidence, and takes the label's color on the others.
   if (parts.estimated) spans.push({ text: " est.", script: "normal", style: { fontWeight: weights.rest, ...(hasTier ? {} : { color: label.estimatedColor }) } });
   if (parts.rest) spans.push({ text: parts.rest, script: "normal", style: { fontWeight: weights.rest } });

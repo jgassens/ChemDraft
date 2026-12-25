@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PluginPanelSurface, type PluginPanelSurfaceProps } from "./PluginPanelSurface";
+import { OTHER_TAB_REASON } from "./pluginReportWording";
 import type { NucleusSwitchView } from "./nucleusSwitchView";
 import type { OpenPluginPanel } from "./types";
 
@@ -61,6 +62,20 @@ describe("PluginPanelSurface nucleus menu", () => {
     expect(figure.contains(menu)).toBe(true);
     expect(menu.closest(".nmr-top-row")).not.toBeNull();
     expect(container!.querySelector(".nmr-nucleus-name")).toBeNull();
+  });
+
+  it("says the other tab's advice once: in the box only where no line over the report says it", () => {
+    const shown = panel(figureReport("1H"));
+    const refused = view({ otherTab: true, error: OTHER_TAB_REASON, errorNumber: 1 });
+    const alert = () => container!.querySelector('[role="alert"]')?.textContent;
+    const line = () => container!.querySelector('[data-testid="plugin-panel-stale"]')?.textContent;
+    render({ openPanel: shown, nucleusSwitch: refused });
+    expect([line(), alert()]).toEqual([undefined, OTHER_TAB_REASON]);
+    render({ openPanel: shown, nucleusSwitch: refused, stale: true });
+    expect([line(), alert()]).toEqual([OTHER_TAB_REASON, undefined]);
+    // Any other problem stays in the box under the same line.
+    render({ openPanel: shown, nucleusSwitch: view({ otherTab: true, error: "No model for fluorine." }), stale: true });
+    expect([line(), alert()]).toEqual([OTHER_TAB_REASON, "No model for fluorine."]);
   });
 
   it("drops a choice still waiting for the arrow keys to rest when the panel shows another report", async () => {

@@ -1,5 +1,6 @@
 import type { PluginPanelReport } from "@chemdraft/plugin-api";
 
+import type { NucleusSwitchProps } from "./nmr/useNucleusChoice";
 import type { DocumentBondStyle } from "./types";
 
 /**
@@ -45,6 +46,28 @@ export const MOST_ERROR_CHARACTERS = 50_000;
 /** The failure text, whole; one beyond the limit is cut and ends in a visible "…". */
 export function limitSwitchError(text: string): string {
   return text.length <= MOST_ERROR_CHARACTERS ? text : `${text.slice(0, MOST_ERROR_CHARACTERS - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+/**
+ * The nucleus menu as a panel draws it under the line over its report (`line`, undefined where that line is not
+ * shown): a problem the line already says is not said again in the menu's box. That holds for the problem in the
+ * view and for the refusal of a choice made in the menu; every other problem passes as it is.
+ */
+export function nucleusMenuUnderLine(
+  line: string | undefined,
+  view: NucleusSwitchView,
+  onSelect: NucleusSwitchProps["onSelect"]
+): Pick<NucleusSwitchProps, "view" | "onSelect"> {
+  if (line === undefined) return { view, onSelect };
+  const { error, errorNumber: _errorNumber, ...withoutProblem } = view;
+  return {
+    view: error === line ? withoutProblem : view,
+    onSelect: async (nucleus) => {
+      const result = await onSelect(nucleus);
+      // With an empty message the choice still ends as refused, and no box is drawn.
+      return result && !result.ok && result.message === line ? { ok: false, message: "" } : result;
+    }
+  };
 }
 
 /** The hydrogen counts out of a message; undefined for anything that is not exactly a list of counts. */
