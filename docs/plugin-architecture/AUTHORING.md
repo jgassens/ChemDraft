@@ -1488,7 +1488,9 @@ picked option, never shows the pick.
 
 Send does not carry the second list's value, and Send can be pressed right after a pick: **record the pick before
 your command awaits anything** (a variable your Send command reads), and only then save it or publish content.
-A second pick waits for the earlier run of the same command to end, so keep that command short.
+Publish the value in that variable even when saving fails, so the list never shows another value than the one in use.
+A second pick made while the first pick's command still runs waits for it, so a Send pressed in between uses the
+first pick; that is why the command has to be short.
 
 ```ts
 await context.overlays?.setContent({
@@ -1504,8 +1506,11 @@ let chosenEffort = "high"; // Your Send command reads this, not the list.
 async function chooseEffort(context: PluginCommandContext) {
   if (context.input?.control !== "select") return;
   chosenEffort = context.input.selected ?? chosenEffort;
-  await context.storage?.set("effort", chosenEffort);
-  await publish(context, chosenEffort); // With the new `value`, before this command ends.
+  try {
+    await context.storage?.set("effort", chosenEffort); // May fail: the pick still holds until the plugin restarts.
+  } finally {
+    await publish(context, chosenEffort); // The value in use, before this command ends.
+  }
 }
 ```
 

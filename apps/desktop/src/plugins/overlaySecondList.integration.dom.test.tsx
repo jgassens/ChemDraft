@@ -93,8 +93,11 @@ describe("the second list through the document window", () => {
 
   it("goes from the pick to the value its command published without showing the old one", async () => {
     await choose("max");
+    // The command was accepted and still runs.
+    expect(effort().value).toBe("max");
     const selected = vi.spyOn(HTMLOptionElement.prototype, "selected", "set");
     await end({ value: "max" });
+    expect(selected).toHaveBeenCalled();
     expect(effort().value).toBe("max");
     expect(selected.mock.contexts.filter((_option, index) => selected.mock.calls[index]![0])
       .map(option => (option as HTMLOptionElement).value)).not.toContain("high");
