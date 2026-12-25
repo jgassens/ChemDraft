@@ -102,14 +102,27 @@ function paintedDashes(svg: SVGSVGElement, line: Element): { visible: number; da
   const length = Math.hypot(x2 - x1, y2 - y1);
   const [ux, uy] = [(x2 - x1) / length, (y2 - y1) / length];
   // The stretches of the line under an opaque circle, as [from, to] distances along it.
-  const covered = [...svg.querySelectorAll("circle.lf-atom-bg")].flatMap(circle => {
+  const covered = line.closest("g.lf-bonds-clear") ? [] : [...svg.querySelectorAll("circle.lf-atom-bg")].flatMap(circle => {
     const [cx, cy, r] = ["cx", "cy", "r"].map(name => Number(circle.getAttribute(name))) as [number, number, number];
     const along = (cx - x1) * ux + (cy - y1) * uy;
     const across = Math.abs((cx - x1) * uy - (cy - y1) * ux);
     if (across >= r) return [];
     const half = Math.sqrt(r * r - across * across);
     return [[along - half, along + half] as const];
-  });
+  }).concat([...svg.querySelectorAll("rect.lf-atom-bg")].flatMap(rect => {
+    const [x, y, width, height] = ["x", "y", "width", "height"].map(name => Number(rect.getAttribute(name))) as [number, number, number, number];
+    let near = -Infinity, far = Infinity;
+    for (const [at, min, max, step] of [[x1, x, x + width, ux], [y1, y, y + height, uy]] as const) {
+      if (Math.abs(step) < 1e-12) {
+        if (at < min || at > max) return [];
+        continue;
+      }
+      const first = (min - at) / step, second = (max - at) / step;
+      near = Math.max(near, Math.min(first, second));
+      far = Math.min(far, Math.max(first, second));
+    }
+    return far >= near ? [[near, far] as const] : [];
+  }));
   const visibleOf = (from: number, to: number) => {
     let pieces: Array<[number, number]> = [[Math.max(0, from), Math.min(length, to)]];
     for (const [a, b] of covered) {

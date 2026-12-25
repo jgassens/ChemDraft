@@ -930,16 +930,17 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     },
     showPanelReport: (pluginId, panelId, report) => {
       const origin = reportOrigin;
+      const shown = withDrawnGeometry(pluginId, panelId, report);
       if (origin?.scope) {
         // A report of a nucleus switch reaches the window only as its spectrum; the rest is held back.
-        if (!origin.scope.admit(pluginId, panelId, report)) return;
+        if (!origin.scope.admit(pluginId, panelId, shown)) return;
       } else {
         const started = origin ? { tabId: origin.tabId, documentKey: origin.documentKey }
           : { tabId: commandDocument().tabId, documentKey: commandDocument().key };
         switches?.noteForeignReport(pluginId, panelId,
-          (report.source && origin?.reads?.get(reportSourceKey(report.source))) ?? started, report);
+          (report.source && origin?.reads?.get(reportSourceKey(report.source))) ?? started, shown);
       }
-      controller?.showReport(pluginId, panelId, withDrawnGeometry(pluginId, panelId, report));
+      controller?.showReport(pluginId, panelId, shown);
     },
     promptText: (plugin, request, signal, context) => prompts.promptText(plugin, request, signal, context?.documentKey),
     requestImage: (plugin, request, signal) => images.requestImage(plugin, request, signal),

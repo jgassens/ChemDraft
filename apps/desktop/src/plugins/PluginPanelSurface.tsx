@@ -320,6 +320,7 @@ function OpenPanelView({
         pluginId={panel.pluginId}
         onAction={onAction}
         figureHydrogens={nucleusSwitch?.hydrogens}
+        figureBondStyles={nucleusSwitch?.bondStyles}
         {...(nucleusSwitch ? { nucleusSwitch: {
           view: nucleusSwitch, reportKey: panel.report,
           onSelect: (nucleus) => chooseNucleus(panel.panelId, nucleus, reportRevision)
