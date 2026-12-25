@@ -68,6 +68,46 @@ export function isCleanPaletteNumberInput(element: Element | null | undefined): 
   return element?.matches('input[type="number"][data-palette-number-draft="false"]') ?? false;
 }
 
+/**
+ * A plugin prompt box (the canvas overlay's composer, a panel's prompt) that is empty and that the user
+ * has not edited since the app last emptied or created it. It has no text history of its own, so Undo
+ * and Redo there mean the drawing: the overlay's "Undo reverses this" works while the caret still sits
+ * in the box after Send. `usePromptComposer` keeps `data-prompt-clean`; any typing, pasting, cutting,
+ * dropping or deleting sets it to "false", also when the box ends up empty again, so ⌘Z can bring that
+ * text back. The value is read as well, so a keystroke React has not rendered yet never counts as clean.
+ */
+export function isCleanPromptComposer(element: Element | null | undefined): boolean {
+  return (element?.matches('textarea[data-prompt-clean="true"]') ?? false) && (element as HTMLTextAreaElement).value === "";
+}
+
+/**
+ * The text-history chord of a key press: ⌘Z and ⇧⌘Z on macOS; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y on
+ * Windows and Linux. These are the keys a text field undoes with, whatever the user bound Undo to.
+ */
+export function textHistoryChordDirection(
+  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+  platform: ShortcutPlatform
+): EditHistoryDirection | undefined {
+  const macos = platform === "macos";
+  if (event.altKey || !(macos ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return undefined;
+  const key = event.key.toLowerCase();
+  if (key === "z") return event.shiftKey ? "redo" : "undo";
+  return key === "y" && !event.shiftKey && !macos ? "redo" : undefined;
+}
+
+/**
+ * Undo or Redo pressed in a clean prompt box (`isCleanPromptComposer`). A focused text field keeps its
+ * keys from the document's keydown handlers, and on Windows and Linux no native menu accelerator reaches
+ * it either, so the caller cancels the key (on macOS that also skips the menu key equivalent: one press,
+ * one step) and dispatches `edit.undo` / `edit.redo`, which `resolveEditHistoryRoute` sends to the drawing.
+ * IME composition keys are never taken.
+ */
+export function cleanPromptHistoryKey(event: KeyboardEvent, platform: ShortcutPlatform): EditHistoryDirection | undefined {
+  if (event.defaultPrevented || event.isComposing || event.key === "Process" || event.keyCode === 229) return undefined;
+  if (!(event.target instanceof Element) || !isCleanPromptComposer(event.target)) return undefined;
+  return textHistoryChordDirection(event, platform);
+}
+
 export function resolveEditHistoryRoute(
   direction: EditHistoryDirection,
   state: { activeElement: Element | null | undefined; canUndo: boolean; canRedo: boolean },
@@ -87,7 +127,8 @@ export function resolveEditHistoryRoute(
   if (nativeFilePanelOwnsEditCommands(options?.platform ?? detectShortcutPlatform())) {
     return "text";
   }
-  if (!options?.forceDocument && isTextEditingElement(state.activeElement) && !isCleanPaletteNumberInput(state.activeElement)) {
+  if (!options?.forceDocument && isTextEditingElement(state.activeElement) && !isCleanPaletteNumberInput(state.activeElement) &&
+    !isCleanPromptComposer(state.activeElement)) {
     return "text";
   }
   const canMove = direction === "undo" ? state.canUndo : state.canRedo;
@@ -152,14 +193,28 @@ export function performFocusedFieldSelectAll(doc: Document, platform: ShortcutPl
 /**
  * Edit ▸ Undo / Redo in a secondary window. Rust sends the routed menu command to the key window, so
  * a palette's color hex box or the customize gallery's search gets its own text undo — the drawing
- * is not touched. With no text field focused, or a clean inspector number focused, ⌘Z means the
- * drawing, so the command is forwarded to the main window. Returns the uninstaller.
+ * is not touched. With no text field focused, or a clean inspector number or prompt box focused, ⌘Z
+ * means the drawing, so the command is forwarded to the main window. Undo and Redo keys pressed in a
+ * clean prompt box are forwarded the same way (`cleanPromptHistoryKey`). Returns the uninstaller.
  */
 export function installSecondaryWindowEditHistory(options: {
   target?: Window;
   forwardToMain(commandId: string): void | Promise<void>;
+  platform?: ShortcutPlatform;
 }): () => void {
   const target = options.target ?? window;
+  const forward = (commandId: string) => {
+    const forwardedCommandId = forceDocumentHistoryCommandId(commandId);
+    void Promise.resolve(options.forwardToMain(forwardedCommandId)).catch((error: unknown) => {
+      console.error(`Could not forward ${forwardedCommandId} to the document window.`, error);
+    });
+  };
+  const keyListener = (event: KeyboardEvent) => {
+    const direction = cleanPromptHistoryKey(event, options.platform ?? detectShortcutPlatform());
+    if (!direction) return;
+    event.preventDefault();
+    forward(direction === "undo" ? "edit.undo" : "edit.redo");
+  };
   const listener = (event: Event) => {
     const commandId = (event as CustomEvent<{ commandId?: unknown } | undefined>).detail?.commandId;
     if (typeof commandId !== "string") {
@@ -185,11 +240,12 @@ export function installSecondaryWindowEditHistory(options: {
       performTextFieldHistory(direction, doc);
       return;
     }
-    const forwardedCommandId = forceDocumentHistoryCommandId(commandId);
-    void Promise.resolve(options.forwardToMain(forwardedCommandId)).catch((error: unknown) => {
-      console.error(`Could not forward ${forwardedCommandId} to the document window.`, error);
-    });
+    forward(commandId);
   };
   target.addEventListener(DOM_COMMAND_EVENT, listener);
-  return () => target.removeEventListener(DOM_COMMAND_EVENT, listener);
+  target.addEventListener("keydown", keyListener, true);
+  return () => {
+    target.removeEventListener(DOM_COMMAND_EVENT, listener);
+    target.removeEventListener("keydown", keyListener, true);
+  };
 }

@@ -986,6 +986,7 @@ import { MenuBar } from "./MenuBar";
 import { buildAppMenuModel, structureSearchMenuItems, PLUGIN_MANAGER_COMMAND_ID, PLUGIN_UPDATES_COMMAND_ID, TOOLSET_TOGGLE_COMMAND_PREFIX } from "./appMenu";
 import { registerVibeCodeStarter, VIBE_CODE_SAVE_COMMAND_ID } from "./commands/vibeCodeStarter";
 import {
+  cleanPromptHistoryKey,
   editHistoryDirection,
   forceDocumentHistoryCommandId,
   isForcedDocumentHistoryCommandId,
@@ -18051,6 +18052,21 @@ export function MainWindow({
     window.addEventListener("keydown", commandFromInlineEditor, true);
     return () => window.removeEventListener("keydown", commandFromInlineEditor, true);
   }, [shortcutRegistry, shortcutPlatform]);
+
+  useEffect(() => {
+    // Undo and Redo keys in an empty plugin prompt box the user has not edited (the Assistant's text box
+    // after Send) step the drawing, as Edit > Undo there does: the canvas handler skips text fields, and on
+    // Windows and Linux no menu accelerator reaches one. Cancelled, so the box's own text undo and the macOS
+    // menu key equivalent do not run as well; dispatched as the menu command, so every guard of Undo applies.
+    const historyFromCleanPrompt = (event: KeyboardEvent) => {
+      const direction = cleanPromptHistoryKey(event, shortcutPlatform ?? detectDesktopShortcutPlatform());
+      if (!direction || isBlockedByModalDialog(event.target)) return;
+      event.preventDefault();
+      void invokeCommandRef.current(direction === "undo" ? "edit.undo" : "edit.redo");
+    };
+    window.addEventListener("keydown", historyFromCleanPrompt, true);
+    return () => window.removeEventListener("keydown", historyFromCleanPrompt, true);
+  }, [shortcutPlatform]);
 
   useEffect(() => {
     // `keepsAim`: the key acts on the atom lit, which stays the target and stays lit after it, whatever the pointer

@@ -1312,7 +1312,7 @@ describe("session-scoped plugin assistant tools", () => {
       expect(await s.bridge(session.sessionId, "style_objects", { objectIds: ["plugin-note"], style: { color: "#123456" } }))
         .toMatchObject({ result: { structuredContent: { objectIds: ["plugin-note"] } } });
       expect(s.history).toHaveLength(1);
-      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: ["plugin-note"], summary: "1 object(s) changed." });
+      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: ["plugin-note"], summary: "1 object changed." });
     } finally { await s.finish(); }
   });
 

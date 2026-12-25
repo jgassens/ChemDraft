@@ -212,12 +212,21 @@ export type PromptComposerOptions = {
   onDraftRestored?: (applied: boolean) => void;
   /** Why this draft cannot be sent yet, for a reason outside its text. */
   blockedReason?: string;
+  /** A new value, never undefined, each time the app empties the conversation: an empty box the user edited is clean again. */
+  conversationEmptiedKey?: unknown;
 };
 
 /** Draft, submission and select state shared by the panel prompt and the overlay composer. */
 export function usePromptComposer(section: PromptSection, { onAction, includeSelected = false, busyMessage, disabledMessage,
-  messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason }: PromptComposerOptions) {
+  messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason,
+  conversationEmptiedKey }: PromptComposerOptions) {
   const [draft, setDraft] = useState("");
+  // Whether the user typed, pasted, cut, dropped or deleted anything since the app last emptied the box
+  // (Send, a cleared conversation) or created it. Empty and unedited is `clean`: Undo and Redo there
+  // belong to the drawing (`isCleanPromptComposer`); an edited box keeps its own text undo, even when empty.
+  const [edited, setEdited] = useState(false);
+  const userEdits = useRef(0);
+  useEffect(() => { if (conversationEmptiedKey !== undefined && draft.length === 0) setEdited(false); }, [conversationEmptiedKey]);
   const [message, setMessage] = useState<string>();
   const [pending, setPending] = useState(false);
   const clearBusyMessage = () => setMessage(current => current === busyMessage ? undefined : current);
@@ -258,12 +267,17 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
     if (!canSubmit || !onAction) return;
     submitting.current = true;
     const submittedDraft = draft;
+    const editsAtSubmit = userEdits.current;
     setPending(true);
     setMessage(undefined);
     try {
       const result = await onAction({ sectionId: section.id, control: "prompt", text: submittedDraft,
         ...(includeSelected && chosen !== undefined ? { selected: chosen } : {}) });
-      if (result.ok) setDraft(currentDraft => currentDraft === submittedDraft ? "" : currentDraft);
+      if (result.ok) {
+        setDraft(currentDraft => currentDraft === submittedDraft ? "" : currentDraft);
+        // The app emptied the box; one the user edited meanwhile is not the app's to call clean.
+        if (userEdits.current === editsAtSubmit) setEdited(false);
+      }
       else setMessage(result.message);
     } catch {
       setMessage("The action could not be completed.");
@@ -280,7 +294,10 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
     if (event.repeat) return;
     void submit();
   };
-  const changeDraft = (value: string) => { onDraftChange?.(); setDraft(value); setMessage(undefined); };
+  const changeDraft = (value: string) => {
+    userEdits.current += 1;
+    onDraftChange?.(); setDraft(value); setEdited(true); setMessage(undefined);
+  };
   const select = section.select;
   // A live select can drop the option chosen earlier; never show or send a value it does not offer.
   const chosen = select?.options.some(option => option.value === selected) ? selected : select?.value;
@@ -300,6 +317,8 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   };
   return {
     draft, changeDraft, submit, keyDown, busy, overLimit, canAttempt, canSubmit,
+    /** Empty and unedited since the app emptied or created it; drawn as `data-prompt-clean`. */
+    clean: draft.length === 0 && !edited,
     selectValue: includeSelected ? chosen : select?.value, changeSelect,
     /** The visible inline message: the length limit first, then a refusal. */
     alert: lengthMessage ?? refusal,
@@ -318,6 +337,7 @@ export function PluginPromptSection({ section, ...options }: PromptComposerOptio
     <textarea
       id={`plugin-prompt-${section.id}`}
       value={composer.draft}
+      data-prompt-clean={composer.clean ? "true" : "false"}
       placeholder={section.placeholder}
       rows={section.rows}
       aria-invalid={composer.overLimit || undefined}

@@ -21,6 +21,7 @@ import { recheckNormalizedAssistantWrite, verifyNormalizedAssistantWrite } from 
 import { loadRdkitWithAppLoader } from "../plugins/rdkitAppLoader";
 import { DesktopToolCalls, NativeToolCatalogLimit } from "../plugins/toolSessions/transport";
 import { compatibilityDeadline, placementDependencies } from "./compatibilityToolCatalog";
+import { countNoun } from "./countText";
 import { normalizeCommittedDocument } from "../documentWorkflow";
 import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
 
@@ -428,7 +429,7 @@ export class AssistantToolsController implements PluginHostAssistant {
         const document = request.context.getDocument();
         if (document) previewSvg = await runThumbnail(document, result.touchedIds);
       } catch { /* A transcript preview must not turn a completed request into a failure. */ }
-      return { ...result, ...(previewSvg ? { previewSvg } : {}), summary: `${request.touched.size} object(s) changed.` };
+      return { ...result, ...(previewSvg ? { previewSvg } : {}), summary: request.touched.size ? `${countNoun(request.touched.size, "object")} changed.` : "No objects changed." };
     } finally {
       this.requests.delete(requestId);
       await this.closeRequestSessions(requestId);

@@ -9,6 +9,7 @@ import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./PluginCanvasOverl
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
+import { isCleanPromptComposer, resolveEditHistoryRoute } from "../editHistoryRouting";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const overlay = PluginCanvasOverlayContributionSchema.parse({
@@ -190,6 +191,82 @@ describe("PluginCanvasOverlay", () => {
     await act(async () => api.setContent({ overlayId: overlay.id, sections: [] }));
     expect(container.querySelector("textarea")!.value).toBe("");
     expect(action).toHaveBeenCalledTimes(1); // Only the user's original Send.
+  });
+
+  describe("a clean text box hands Undo and Redo to the drawing", () => {
+    const prompt = () => container.querySelector("textarea")!;
+    const route = () => resolveEditHistoryRoute("undo", { activeElement: prompt(), canUndo: true, canRedo: true });
+    const expectClean = (clean: boolean) => {
+      expect(prompt().dataset.promptClean).toBe(clean ? "true" : "false");
+      expect(isCleanPromptComposer(prompt())).toBe(clean);
+      expect(route()).toBe(clean ? "document" : "text");
+    };
+    const send = async () => {
+      await act(async () => prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    };
+
+    it("is clean when freshly opened, and stays the box's own once typed in, also after deleting all of it", async () => {
+      await expand();
+      expectClean(true);
+      await act(async () => enterText("Draw"));
+      expectClean(false);
+      // Typed and then deleted: Cmd+Z / Ctrl+Z must be able to bring the text back.
+      await act(async () => enterText(""));
+      expect(prompt().value).toBe("");
+      expectClean(false);
+    });
+
+    it("is clean again after a sent request empties it, but not when the user typed while it was sent", async () => {
+      await expand();
+      await act(async () => enterText("Draw"));
+      await send();
+      expect(action).toHaveBeenCalledOnce();
+      expect(prompt().value).toBe("");
+      expectClean(true);
+      let finish!: (result: { ok: true }) => void;
+      action.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await act(async () => enterText("Again"));
+      await send();
+      await act(async () => enterText("Again!"));
+      await act(async () => enterText("Again"));
+      await act(async () => finish({ ok: true }));
+      expect(prompt().value).toBe("");
+      expectClean(false);
+    });
+
+    it("is not clean with a draft the app put back, nor after a refused request", async () => {
+      await expand();
+      const api = contentRuntime.host.createCommandContext("widget").overlays!;
+      await act(async () => api.setContent({ overlayId: overlay.id, sections: [], prompt: { restoreDraft: "Draw aspirin" } }));
+      expect(prompt().value).toBe("Draw aspirin");
+      expectClean(false);
+      action.mockResolvedValueOnce({ ok: false, message: "Refused." });
+      await send();
+      expect(prompt().value).toBe("Draw aspirin");
+      expectClean(false);
+    });
+
+    it("is clean again when the app clears the conversation, unless the box holds text", async () => {
+      await act(async () => transcriptSource.set([{ role: "assistant", text: "Reply" }]));
+      await expand();
+      await act(async () => enterText("x"));
+      await act(async () => enterText(""));
+      expectClean(false);
+      await act(async () => transcriptSource.set([]));
+      expectClean(true);
+      await act(async () => transcriptSource.set([{ role: "assistant", text: "Reply" }]));
+      await act(async () => enterText("Keep"));
+      await act(async () => transcriptSource.set([]));
+      expect(prompt().value).toBe("Keep");
+      expectClean(false);
+    });
+
+    it("counts composed input as typing", async () => {
+      await expand();
+      await act(async () => enterText("か", true));
+      await act(async () => enterText("", true));
+      expectClean(false);
+    });
   });
 
   it.each(["macos", "windows"] as const)("keeps the window below palettes, moves it by the header and restores the default size on double click on %s", async targetPlatform => {
