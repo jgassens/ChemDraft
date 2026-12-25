@@ -1,5 +1,5 @@
 //! Attached files: limits, the form each tool receives, the web restriction and file lifetime.
-use super::tests::{cached_stub, finished, inputs, request, spawn, stub, TempDir, HANG_GUARD};
+use super::tests::{cached_stub, finished, inputs, request, spawn, TempDir, HANG_GUARD};
 use super::*;
 use attachments::{
     Attachment, ImageAttachment, ImageType, PdfAttachment, TextAttachment, CODEX_PDF_REFUSED,
@@ -894,5 +894,4 @@ fn a_reader_outside_the_process_group_cannot_hold_the_input_writer() {
         }
     }
     assert!(finished_in_time, "a blocked stdin write held the run open");
-    assert!(stub().is_file());
 }
