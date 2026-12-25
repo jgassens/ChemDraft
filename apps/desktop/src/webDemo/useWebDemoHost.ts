@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
+import { keepUndoKeysInPage } from "./undoKeys";
 
 /** Sent on `window` once, when the drawing gets its first object. The demo bar drops its hint. */
 export const WEB_DEMO_FIRST_OBJECT_EVENT = "chemdraft-web-demo-first-object";
@@ -66,10 +67,12 @@ function hasUnsavedWork<D extends Drawing>(host: WebDemoHost<D>, cleanDocuments:
   }
 }
 
-/** The demo's only hook in the document window: the unsaved-work warning, the first-object event, and the toolbars' place. */
+/** The demo's only hook in the document window: the unsaved-work warning, the first-object event, the toolbars' place, and the Undo keys. */
 export function useWebDemoHost<D extends Drawing>(host: WebDemoHost<D>): void {
   const hostRef = useRef(host);
   hostRef.current = host;
+
+  useEffect(() => keepUndoKeysInPage(), []);
 
   // Per tab, the drawing as it was when the tab was last on the screen without unsaved changes. A never-saved tab
   // has nothing else to compare with. A held drag or an open preview is not in it: it is not work until it ends,
