@@ -12,7 +12,7 @@ import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import * as ocl from "@chemdraft/ocl-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import {
-  contradictingMarkDrawings, fourAround, markMolecule, swappedMarks, type MarkDrawing
+  contradictingMarkDrawings, cyclooctanol, fourAround, markMolecule, swappedMarks, type MarkDrawing
 } from "../../../packages/chem-core/src/readerStereoMarks.fixture";
 import { ensureRdkit, resetRdkitForTesting, type RdkitMinimalModule } from "../../../packages/rdkit-adapter/src/conformer";
 import { relayoutMolfile2DWithRdkit } from "../../../packages/rdkit-adapter/src/relayout2d";
@@ -73,8 +73,8 @@ describe("the right-click letter and the copied SMILES", () => {
 
   // The letters by hand: H behind, F, Cl and Br are seen as drawn (Br, Cl, F by rank).
   it.each([
-    ["a cross bent past 45 degrees toward the marked bond", [270, 226, 314, 90], "R"],
-    ["a cross bent past 45 degrees away from it", [270, 134, 46, 90], "S"],
+    ["a gap of 226.2 degrees around the marked bond", [270, 203.1, 336.9, 90], "R"],
+    ["a gap of 225.8 degrees around it", [270, 202.9, 337.1, 90], "S"],
     ["the H on top of a plain bond", [240, 120, 0, 120], "S"],
     ["a plain bond on top of the marked one", [0, 0, 120, 240], "R"]
   ] as const)("agree at the limit: %s", async (_name, angles, letter) => {
@@ -86,15 +86,23 @@ describe("the right-click letter and the copied SMILES", () => {
   });
 });
 
+/** The letter right-click shows for atom 0, after checking that the copied SMILES has the same one. */
+async function agreedLetter(molecule: MoleculeObject): Promise<string | undefined> {
+  const letter = rightClick(molecule, { 0: "R" })["0"];
+  const copied = await smilesLetters(liveStereoPerceptionMolfile(molecule).molfile, molecule, { 0: "R" });
+  expect(copied.letters["0"]).toBe(letter);
+  return letter;
+}
+
+/** A point at `degrees`, `x` to the right of the center. */
+const point = (degrees: number, x = 0): [number, number] =>
+  [x + 1.5 * Math.cos(degrees * Math.PI / 180), 1.5 * Math.sin(degrees * Math.PI / 180)];
+
 describe("near a straight cross", () => {
   // Butan-2-ol with the OH up on a wedge, the H down on a hash and the carbons left and right. The InChI
-  // program reads no stereo from the drawing, so a reader is given both marks and no letter turns over as a carbon bends. The readers then
-  // answer as they do without the rule: right-click follows the H's mark; the SMILES carries no stereo with
-  // the H straight down, and the OH mark's letter with the H 20 degrees off.
-  const point = (degrees: number, x = 0): [number, number] =>
-    [x + 1.5 * Math.cos(degrees * Math.PI / 180), 1.5 * Math.sin(degrees * Math.PI / 180)];
-  it.each([0, 0.04, 0.2, 5, 12, -0.2, -5, -12])("carbons bent %s degrees", async bend => {
-    for (const [left, right] of [[bend, bend], [bend, 0], [0, bend]] as const) for (const hydrogen of [270, 250, 290]) {
+  // program reads no stereo from the drawing, so every reader is given the H's mark: R at every bend.
+  it.each([0, 0.04, 0.2, 5, 12, -0.04, -0.2, -5, -12])("carbons bent %s degrees", async bend => {
+    for (const [left, right] of [[bend, bend], [bend, 0], [0, bend]] as const) for (const hydrogen of [270, 255, 285]) {
       const molecule = markMolecule({
         name: "butan-2-ol as a cross",
         atoms: [["C", 0, 0], ["C", ...point(180 - left)], ["C", ...point(right)], ["C", point(right)[0] + 1.5, point(right)[1]],
@@ -102,15 +110,34 @@ describe("near a straight cross", () => {
         bonds: [[0, 1], [0, 2], [2, 3], [0, 4, "wedge"], [0, 5, "hashed"]],
         letters: {}
       });
-      const drawn = moleculeToMolfileV2000(molecule, { fromDocFrame: true, kekuleBondOrders: new Map() }).contents;
-      expect(readerMolfile(drawn)).toBe(drawn);
-      expect(rightClick(molecule, { 0: "R" })).toEqual({ 0: "R" });
-      const copied = await smilesLetters(liveStereoPerceptionMolfile(molecule).molfile, molecule, { 0: "R" });
-      expect(copied.letters["0"]).toBe(hydrogen === 270 ? "?" : "S");
-      // The app's InChI is made from RDKit's reading, so it says what the SMILES says.
-      expect((await computeStructureIdentifiers(analysisFacingStructure(molecule).structure))!.inchi!.includes("/t")).toBe(hydrogen !== 270);
+      expect(await agreedLetter(molecule)).toBe("R");
     }
   });
+
+  // F up on a wedge, H down on a hash, Cl left and Br right, both bent toward the F by `bend`: the letters
+  // the InChI program gives where it decides.
+  it.each([
+    [-60, "R"], [-46, "R"], [-30, "R"], [30, "S"], [44, "S"], [46, "S"], [48, "S"], [60, "S"]
+  ] as const)("halogens bent %s degrees: %s", async (bend, letter) => {
+    for (const hydrogen of [270, 285]) for (const turn of [0, 37, 90, 180]) {
+      expect(await agreedLetter(markMolecule(fourAround([90, 180 - bend, bend, hydrogen]), { turn }))).toBe(letter);
+    }
+  });
+});
+
+describe("a ring carbon of a regular eight-membered ring", () => {
+  it.each([["the OH outward, the H inward", 1.5, -1.2], ["the OH inward, the H outward", -1.2, 1.5]] as const)(
+    "%s: one answer in 48 positions", async (_name, oxygen, hydrogen) => {
+      const drawing = cyclooctanol(oxygen, hydrogen);
+      for (let step = 0; step < 48; step += 1) {
+        const molecule = markMolecule(drawing, { turn: step * 7.5 });
+        expect(await agreedLetter(molecule)).toBe(drawing.letters[0]);
+        // The same from the molfile text, as a file that was opened and kept.
+        const text = moleculeToMolfileV2000(molecule, { fromDocFrame: true, kekuleBondOrders: new Map() }).contents;
+        expect(ocl.perceiveStereoCentersFromMolfile(text)[0]!.descriptor).toBe(drawing.letters[0]);
+        expect((await smilesLetters(text, molecule, drawing.letters)).letters).toEqual(drawing.letters);
+      }
+    }, 60_000);
 });
 
 describe("the other readers", () => {

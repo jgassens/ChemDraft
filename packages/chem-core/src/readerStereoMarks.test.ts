@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { moleculeToMolfileV2000, moleculeToMolfileV3000 } from "./molfile";
 import { readerMolfile, readerOmittedMarkBondIds } from "./readerStereoMarks";
 import {
-  contradictingMarkDrawings, fourAround, markMolecule, swappedMarks, type MarkDrawing
+  contradictingMarkDrawings, cyclooctanol, fourAround, markMolecule, swappedMarks, type MarkDrawing
 } from "./readerStereoMarks.fixture";
 import type { MoleculeObject } from "./schemas";
 
@@ -97,6 +97,21 @@ describe("text a reader gets as drawn", () => {
   });
 });
 
+describe("a ring carbon of a regular eight-membered ring", () => {
+  // The gap around the inward bond is 225 degrees, the other bond's mark is left out both ways round.
+  it.each([["the OH outward, the H inward", 1.5, -1.2], ["the OH inward, the H outward", -1.2, 1.5]] as const)(
+    "%s, in 48 positions, native and molfile text alike", (_name, oxygen, hydrogen) => {
+      const drawing = cyclooctanol(oxygen, hydrogen);
+      for (let step = 0; step < 48; step += 1) {
+        const molecule = markMolecule(drawing, { turn: step * 7.5 });
+        expect([...readerOmittedMarkBondIds(molecule)]).toEqual(["b8"]);
+        const plain = without(molecule, new Set(["b8"]));
+        expect(readerMolfile(v2000(molecule))).toBe(v2000(plain));
+        expect(readerMolfile(v3000(molecule))).toBe(v3000(plain));
+      }
+    });
+});
+
 describe("at the limits", () => {
   const turns = [0, 37, 90, 123.4, 180];
   const same = (angles: Parameters<typeof fourAround>[0], ids: string[]) => {
@@ -104,25 +119,25 @@ describe("at the limits", () => {
       expect(omitted(fourAround(angles), { turn, shuffle, mirror })).toEqual(ids);
     }
   };
-  it("near a straight cross both marks are read, however the plain bonds bend within 45 degrees of a line", () => {
-    // F (marked) down, H up and then 20 degrees off; a bend above 0 takes a plain bond toward the F.
-    for (const bend of [0, 0.04, 0.2, 5, 12, 22]) for (const hydrogen of [90, 70, 110]) for (const sign of [1, -1]) {
-      same([270, 180 + sign * bend, -sign * bend, hydrogen], []);
-      same([270, 180 + sign * bend, 0, hydrogen], []);
-      same([270, 180, -sign * bend, hydrogen], []);
+  it("near a straight cross the other bond's mark is left out, however the plain bonds bend", () => {
+    // F (marked) down, H up and then 15 and 20 degrees off; a bend above 0 takes a plain bond toward the F.
+    for (const bend of [0, 0.04, 0.2, 5, 12, 22]) for (const hydrogen of [90, 75, 105, 70, 110]) for (const sign of [1, -1]) {
+      same([270, 180 + sign * bend, -sign * bend, hydrogen], ["b0"]);
+      same([270, 180 + sign * bend, 0, hydrogen], ["b0"]);
+      same([270, 180, -sign * bend, hydrogen], ["b0"]);
     }
-    same([270, 224, 0, 90], []);
-    same([270, 136, 0, 90], []);
   });
-  it("past 45 degrees the cross is decided: the H's mark toward the marked bond, the other one away from it", () => {
-    same([270, 226, 0, 90], ["b3"]);
-    same([270, 203, 337, 90], ["b3"]);
-    same([270, 134, 0, 90], ["b0"]);
-    same([270, 157, 23, 90], ["b0"]);
+  it("a gap over 226 degrees around the marked bond leaves out the H's mark, one under it the other bond's", () => {
+    // Plain bonds this far from the marked one, on both sides: the gap is 360 degrees less twice as much.
+    same([270, 270 - 66.9, 270 + 66.9, 90], ["b3"]);
+    same([270, 270 - 67.1, 270 + 67.1, 90], ["b0"]);
+    same([270, 226, 314, 90], ["b3"]);
+    same([270, 134, 46, 90], ["b0"]);
   });
-  it("with the H beside the marked bond a straight line is no cross: a gap of exactly 180 degrees is not over 180", () => {
+  it("with the H beside the marked bond, a gap under 226 degrees is read as drawn", () => {
     same([270, 180, 0, 300], []);
-    same([270, 181, 359, 300], ["b3"]);
+    same([270, 270 - 67.1, 270 + 67.1, 300], []);
+    same([270, 270 - 66.9, 270 + 66.9, 300], ["b3"]);
   });
   it("the H on top of a plain bond: the H's mark is read, which alone tells the two apart", () => {
     same([240, 120, 0, 120], ["b0"]);

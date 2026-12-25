@@ -99,6 +99,27 @@ export const fourAround = (
   letters: {}
 });
 
+/**
+ * 2,2-Dimethylcyclooctanol, the ring a regular octagon with C1 at the top. `oxygen` and `hydrogen` are
+ * how far above C1 (below, if negative) its OH (wedge) and H (hash) are drawn: one outward, one inward.
+ */
+export const cyclooctanol = (oxygen: number, hydrogen: number): MarkDrawing => {
+  const radius = 0.75 / Math.sin(Math.PI / 8);
+  return {
+    name: "cyclooctanol",
+    atoms: [
+      ...Array.from({ length: 8 }, (_, i) => ["C", ...at(90 + 45 * i, radius, 0, -radius)] as const),
+      ["O", 0, oxygen], ["H", 0, hydrogen], ["C", ...at(120, radius + 1.5, 0, -radius)], ["C", ...at(150, radius + 1.5, 0, -radius)]
+    ],
+    bonds: [
+      ...Array.from({ length: 8 }, (_, i) => [i, (i + 1) % 8] as const),
+      [0, 8, "wedge"], [0, 9, "hashed"], [1, 10], [1, 11]
+    ],
+    // H behind: O, CMe2 (left), CH2 turn left with the OH above (S), right with it below (R).
+    letters: { 0: oxygen > 0 ? "S" : "R" }
+  };
+};
+
 /** The drawing as a native molecule (page frame, y down), turned, scaled, mirrored, or its atoms and bonds in another order. */
 export function markMolecule(
   drawing: MarkDrawing, { turn = 0, scale = 20, mirror = false, shuffle = 0 }: { turn?: number; scale?: number; mirror?: boolean; shuffle?: number } = {}

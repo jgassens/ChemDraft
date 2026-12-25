@@ -170,9 +170,7 @@ API 0.1.31 adds three bonds. `MoleculeBond.order: "hydrogen"` is a hydrogen bond
 but it is no chemical bond, so every formula, hydrogen count, SMILES, name and property is that of the
 same atoms without it. It carries no `bondStyle` or `stereo`. Molfiles handed to plugins (selection
 snapshots, handoff graphs) leave hydrogen bonds out, so a plugin that does not know them reads the
-same chemistry as before. At a center drawn with a wedge on one bond and a hash on its drawn H (or the
-reverse) they may also leave out one of those two marks, so that readers agree (`readerMolfile` in
-`chem-core` holds the rule); the document keeps both. A write that sends a molecule's bonds back without a hydrogen bond it had
+same chemistry as before. A write that sends a molecule's bonds back without a hydrogen bond it had
 keeps it, as long as both its atoms are still there and no other bond joins them; to turn one into a
 real bond, send that bond with an ordinary order. `bondStyle: "dashed-single"` draws a single bond
 dashed and is display only, kept on rewrite like `dashed-second-line`; it is dropped from any bond
@@ -183,6 +181,9 @@ arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a mole
 (arrow or dashed), nor change the chemistry of a molecule holding one, the direction of an arrow included:
 the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
 Plugins that read or write these should declare `^0.1.31`.
+Molfiles handed to plugins may also leave out one mark at a center drawn with a wedge on one bond and a
+hash on its drawn H (or the reverse), so that readers agree (`readerMolfile` in `chem-core` holds the
+rule); the document keeps both marks.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
