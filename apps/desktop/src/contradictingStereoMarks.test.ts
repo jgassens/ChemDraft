@@ -73,7 +73,8 @@ describe("the right-click letter and the copied SMILES", () => {
 
   // The letters by hand: H behind, F, Cl and Br are seen as drawn (Br, Cl, F by rank).
   it.each([
-    ["a gap of exactly 180 degrees", [270, 180, 0, 90], "S"],
+    ["a cross bent past 45 degrees toward the marked bond", [270, 226, 314, 90], "R"],
+    ["a cross bent past 45 degrees away from it", [270, 134, 46, 90], "S"],
     ["the H on top of a plain bond", [240, 120, 0, 120], "S"],
     ["a plain bond on top of the marked one", [0, 0, 120, 240], "R"]
   ] as const)("agree at the limit: %s", async (_name, angles, letter) => {
@@ -81,6 +82,33 @@ describe("the right-click letter and the copied SMILES", () => {
       const molecule = markMolecule(fourAround(angles), { turn });
       expect(rightClick(molecule, { 0: letter })).toEqual({ 0: letter });
       expect((await smilesLetters(liveStereoPerceptionMolfile(molecule).molfile, molecule, { 0: letter })).letters).toEqual({ 0: letter });
+    }
+  });
+});
+
+describe("near a straight cross", () => {
+  // Butan-2-ol with the OH up on a wedge, the H down on a hash and the carbons left and right. The InChI
+  // program reads no stereo from the drawing, so a reader is given both marks and no letter turns over as a carbon bends. The readers then
+  // answer as they do without the rule: right-click follows the H's mark; the SMILES carries no stereo with
+  // the H straight down, and the OH mark's letter with the H 20 degrees off.
+  const point = (degrees: number, x = 0): [number, number] =>
+    [x + 1.5 * Math.cos(degrees * Math.PI / 180), 1.5 * Math.sin(degrees * Math.PI / 180)];
+  it.each([0, 0.04, 0.2, 5, 12, -0.2, -5, -12])("carbons bent %s degrees", async bend => {
+    for (const [left, right] of [[bend, bend], [bend, 0], [0, bend]] as const) for (const hydrogen of [270, 250, 290]) {
+      const molecule = markMolecule({
+        name: "butan-2-ol as a cross",
+        atoms: [["C", 0, 0], ["C", ...point(180 - left)], ["C", ...point(right)], ["C", point(right)[0] + 1.5, point(right)[1]],
+          ["O", ...point(90)], ["H", ...point(hydrogen)]],
+        bonds: [[0, 1], [0, 2], [2, 3], [0, 4, "wedge"], [0, 5, "hashed"]],
+        letters: {}
+      });
+      const drawn = moleculeToMolfileV2000(molecule, { fromDocFrame: true, kekuleBondOrders: new Map() }).contents;
+      expect(readerMolfile(drawn)).toBe(drawn);
+      expect(rightClick(molecule, { 0: "R" })).toEqual({ 0: "R" });
+      const copied = await smilesLetters(liveStereoPerceptionMolfile(molecule).molfile, molecule, { 0: "R" });
+      expect(copied.letters["0"]).toBe(hydrogen === 270 ? "?" : "S");
+      // The app's InChI is made from RDKit's reading, so it says what the SMILES says.
+      expect((await computeStructureIdentifiers(analysisFacingStructure(molecule).structure))!.inchi!.includes("/t")).toBe(hydrogen !== 270);
     }
   });
 });

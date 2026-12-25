@@ -5,18 +5,25 @@
  * Those two marks can contradict each other, and the chemistry engines settle that differently: one
  * follows the hydrogen's position, another the other bond, a third reads no stereo at all. So one of
  * the two marks is left out before any reader sees the drawing, and all readers get the same answer.
+ * Near a straight cross neither is left out (case 1).
  *
  * The rule, for a center with exactly four bonds, one to a drawn hydrogen (H, D or T, any mass) and
  * three to other atoms, where the hydrogen's bond and exactly one other bond carry a mark that starts
  * at the center, one a wedge and the other a hash:
  *
- * 1. Without the hydrogen, the three other bonds leave a gap of more than 180 degrees and the marked
- *    bond is the middle one: the hydrogen's mark is left out.
- * 2. Otherwise, the marked bond and the hydrogen are not neighbors around the center (one plain bond
- *    lies between them on each side): the other bond's mark is left out, and the hydrogen's stays.
- * 3. Everything else is read as drawn.
+ * 1. Near a straight cross, both marks are read as drawn: the marked bond and the hydrogen are not
+ *    neighbors around the center (one plain bond lies between them on each side), and the two plain
+ *    bonds are within 45 degrees of a straight line.
+ * 2. Otherwise, without the hydrogen, the three other bonds leave a gap of more than 180 degrees and
+ *    the marked bond is the middle one: the hydrogen's mark is left out.
+ * 3. Otherwise, the marked bond and the hydrogen are not neighbors: the other bond's mark is left out,
+ *    and the hydrogen's stays.
+ * 4. Everything else is read as drawn.
  *
- * At the limits: a gap of exactly 180 degrees is not over 180 (case 2). Where a plain bond is drawn on
+ * InChI reads no stereo near a straight cross, and a letter taken from one of the marks there would
+ * turn over when a bond bends by a fraction of a degree. The readers can still differ there.
+ *
+ * At the limits: a gap of exactly 180 degrees is not over 180. Where a plain bond is drawn on
  * top of the hydrogen's or the marked bond, only the mark on one of those two tells them apart, so that
  * mark stays and the other is left out. A hydrogen on top of the marked bond is read as drawn.
  *
@@ -35,6 +42,15 @@ import type { MoleculeObject } from "./schemas";
 
 /** Degrees over 180 that still count as 180: covers coordinates rounded to a molfile's four decimals. */
 const STRAIGHT_TOLERANCE = 0.1;
+
+/**
+ * Degrees from a straight line within which the two plain bonds make a near-straight cross with a hydrogen
+ * that lies across from the marked bond. Measured on unchanged drawings with the InChI program (RDKit
+ * 2025.09.3, InChI 1.07.3): in random centers with unlike marks it decided none within 47 degrees,
+ * wherever between the two plain bonds the hydrogen was, and began to decide just past that. With the
+ * hydrogen beside the marked bond it does decide at a straight line, so the limit is not applied there.
+ */
+const NEAR_STRAIGHT_CROSS = 45;
 
 /** Degrees between two bonds drawn on top of each other. RDKit reads no stereo from two that share no mark. */
 const SAME_DIRECTION = 2;
@@ -81,8 +97,14 @@ function marksLeftOut(atoms: readonly MarkedAtom[], bonds: readonly MarkedBond[]
     const along = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b)) <= SAME_DIRECTION;
     if (along(own, 0)) continue;
     if (along(own, first) || along(own, last)) left.push(heavy.bond);
-    else if (along(first, 0) || along(last, 0) || last - first > 180 + STRAIGHT_TOLERANCE) left.push(hydrogen.bond);
-    else if (own > first && own < last) left.push(heavy.bond);
+    else if (along(first, 0) || along(last, 0)) left.push(hydrogen.bond);
+    else {
+      // `last - first` is the angle between the plain bonds on the side away from the marked bond.
+      const across = own > first && own < last;
+      if (across && Math.abs(last - first - 180) <= NEAR_STRAIGHT_CROSS) continue;
+      if (last - first > 180 + STRAIGHT_TOLERANCE) left.push(hydrogen.bond);
+      else if (across) left.push(heavy.bond);
+    }
   }
   return left;
 }

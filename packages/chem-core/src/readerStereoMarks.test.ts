@@ -104,10 +104,25 @@ describe("at the limits", () => {
       expect(omitted(fourAround(angles), { turn, shuffle, mirror })).toEqual(ids);
     }
   };
-  it("a gap of exactly 180 degrees is not over 180: the H's mark is read", () => {
-    same([270, 180, 0, 90], ["b0"]);
-    same([270, 179, 1, 90], ["b0"]);
-    same([270, 181, 359, 90], ["b3"]);
+  it("near a straight cross both marks are read, however the plain bonds bend within 45 degrees of a line", () => {
+    // F (marked) down, H up and then 20 degrees off; a bend above 0 takes a plain bond toward the F.
+    for (const bend of [0, 0.04, 0.2, 5, 12, 22]) for (const hydrogen of [90, 70, 110]) for (const sign of [1, -1]) {
+      same([270, 180 + sign * bend, -sign * bend, hydrogen], []);
+      same([270, 180 + sign * bend, 0, hydrogen], []);
+      same([270, 180, -sign * bend, hydrogen], []);
+    }
+    same([270, 224, 0, 90], []);
+    same([270, 136, 0, 90], []);
+  });
+  it("past 45 degrees the cross is decided: the H's mark toward the marked bond, the other one away from it", () => {
+    same([270, 226, 0, 90], ["b3"]);
+    same([270, 203, 337, 90], ["b3"]);
+    same([270, 134, 0, 90], ["b0"]);
+    same([270, 157, 23, 90], ["b0"]);
+  });
+  it("with the H beside the marked bond a straight line is no cross: a gap of exactly 180 degrees is not over 180", () => {
+    same([270, 180, 0, 300], []);
+    same([270, 181, 359, 300], ["b3"]);
   });
   it("the H on top of a plain bond: the H's mark is read, which alone tells the two apart", () => {
     same([240, 120, 0, 120], ["b0"]);
