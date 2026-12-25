@@ -714,4 +714,26 @@ describe("Clean Up Selection command", () => {
     await command("edit.redo");
     expect(current()).toEqual(after);
   }, 30_000);
+
+  // Joined rings go through the engine layout, which writes a temporary V2000 molfile; its note
+  // that V2000 cannot say a dative bond is no loss, since Clean Up keeps the arrow.
+  it.each(["B", "Pt"])("cleans quinoline to %s with a plain status and keeps the arrow", async metal => {
+    const document = fixture(1, `c1ccc2ncccc2c1.${metal === "B" ? "B" : "[Pt]"}`), page = document.pages[0]!;
+    const drawing = page.objects[0] as MoleculeObject;
+    const nitrogen = drawing.atoms.find(atom => atom.element === "N")!, acceptor = drawing.atoms.find(atom => atom.element === metal)!;
+    const dative: MoleculeBond = { id: "quinoline-arrow", fromAtomId: nitrogen.id, toAtomId: acceptor.id,
+      order: "single", display: { bondStyle: "dashed", dativeArrow: true } };
+    drawing.structure = "";
+    drawing.bonds.push(dative);
+    drawing.atoms = drawing.atoms.map((atom, index) => ({ ...atom, x: atom.x + (index % 3) * 7, y: atom.y + (index % 4) * 5 }));
+    document.selection = { pageId: page.id, objectIds: [drawing.id] };
+    await render(document);
+    const before = structuredClone(current());
+
+    await command("structure.cleanup2d");
+
+    expect(status()).toBe("Cleaned up selected structure");
+    expect(objects()[0]!.atoms).not.toEqual((before.pages[0]!.objects[0] as MoleculeObject).atoms);
+    expect(objects()[0]!.bonds.find(bond => bond.id === dative.id)).toEqual(dative);
+  }, 30_000);
 });

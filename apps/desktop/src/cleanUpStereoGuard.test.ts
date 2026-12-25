@@ -1555,6 +1555,66 @@ describe("Clean Up stereo guard with a miscounted dative bond", () => {
           await expectPreserved(d, m, route);
         }, 60_000);
 
+      it("accepts both C=N of a quinone turning over together, and refuses either one alone", async () => {
+        const pasted = await adduct("N(=C1C=CC(=NNc3ccccc3)C=C1)c4ccccc4.B", "N", "B");
+        // Atom indexes: N0=C1, ring atom 2 (13C below), ring atom 4 =N5, N6, hydrazone phenyl 7-12; B last.
+        const [imineN, imineC, ringC, farC, hydrazoneN, hydrazoneNH, boron] = [0, 1, 2, 4, 5, 6, pasted.m.atoms.length - 1];
+        const atom = (m: MoleculeObject, i: number) => m.atoms[i]!;
+        const indexOf = (m: MoleculeObject, id: string) => m.atoms.findIndex(a => a.id === id);
+        const neighbors = (i: number) => pasted.m.bonds.flatMap(bond => bond.display?.dativeArrow ? []
+          : atom(pasted.m, i).id === bond.fromAtomId ? [indexOf(pasted.m, bond.toAtomId)]
+            : atom(pasted.m, i).id === bond.toAtomId ? [indexOf(pasted.m, bond.fromAtomId)] : []);
+        const phenylC = neighbors(imineN).find(i => i !== imineC)!;
+        const branch = (start: number, behind: number, withBoron: boolean) => {
+          const seen = new Set([start]);
+          for (const i of seen) for (const next of neighbors(i)) if (next !== behind && next !== imineN && !seen.has(next)) seen.add(next);
+          if (withBoron) seen.add(boron);
+          return seen;
+        };
+        // Reflect the listed atoms in the line from atom `end` toward atom `other`.
+        const turn = (m: MoleculeObject, end: number, other: number, moved: ReadonlySet<number>): MoleculeObject => {
+          const [ax, ay] = [atom(m, other).x - atom(m, end).x, atom(m, other).y - atom(m, end).y];
+          return { ...m, atoms: m.atoms.map((a, i) => {
+            if (!moved.has(i)) return a;
+            const [vx, vy] = [a.x - atom(m, end).x, a.y - atom(m, end).y], k = 2 * (vx * ax + vy * ay) / (ax * ax + ay * ay);
+            return { ...a, x: atom(m, end).x + k * ax - vx, y: atom(m, end).y + k * ay - vy };
+          }) };
+        };
+        // BH3 on the free side of N0 (opposite the sum of its two bonds), 2.6 bond lengths out; one hydrazone carbon pulled out of place.
+        const n0 = atom(pasted.m, imineN), length = Math.hypot(n0.x - atom(pasted.m, imineC).x, n0.y - atom(pasted.m, imineC).y);
+        const away = [n0.x - atom(pasted.m, imineC).x + n0.x - atom(pasted.m, phenylC).x, n0.y - atom(pasted.m, imineC).y + n0.y - atom(pasted.m, phenylC).y];
+        const placed = { ...pasted.m, atoms: pasted.m.atoms.map((a, i) => i === boron
+          ? { ...a, x: n0.x + 2.6 * length * away[0]! / Math.hypot(...away as [number, number]), y: n0.y + 2.6 * length * away[1]! / Math.hypot(...away as [number, number]) }
+          : i === 11 ? { ...a, x: a.x - 25, y: a.y + 22 } : a) };
+        const d = withMolecule(pasted.d, placed.id, () => placed), m = byId(d, placed.id);
+        // Another reading of the drawing: BH3 left out, ring atom 3 marked 13C, so RDKit tells the two ring sides apart.
+        const isomeric = (x: MoleculeObject) => moleculeSmiles({ ...x, structure: "",
+          atoms: x.atoms.filter((_, i) => i !== boron).map((a, i) => i === ringC ? { ...a, isotope: 13 } : a),
+          bonds: x.bonds.filter(bond => ![bond.fromAtomId, bond.toAtomId].includes(atom(x, boron).id)) }, 0, [] as never, computeStructureIdentifiers);
+
+        const { document, skipped } = await cleanAdduct(d, m, "whole");
+        expect(skipped).toEqual([]);
+        expect(document).not.toBe(d);
+        const after = byId(document, m.id);
+        expect(after.bonds.find(bond => bond.display?.dativeArrow)).toEqual(m.bonds.find(bond => bond.display?.dativeArrow));
+        // The two C=N only: the pulled-out phenyl carbon makes its own ring bonds' sides arbitrary.
+        const iminoSides = (x: MoleculeObject) => doubleBondSides(x).filter(([id]) => [imineN, hydrazoneN].some(i =>
+          [x.bonds.find(bond => bond.id === id)!.fromAtomId, x.bonds.find(bond => bond.id === id)!.toAtomId].includes(atom(x, i).id)));
+        expect(iminoSides(m)).toHaveLength(4);
+        expect(iminoSides(after)).toEqual(iminoSides(m));
+        const same = await isomeric(m);
+        expect(await isomeric(after)).toBe(same);
+
+        const swapped = turn(m, imineN, imineC, branch(phenylC, imineN, true));
+        const hydrazoneOnly = turn(m, hydrazoneN, farC, branch(hydrazoneNH, hydrazoneN, false));
+        expect(await cleanUpStereoVerdict(m, swapped, reader)).toMatchObject({ reason: "changed",
+          detail: expect.stringContaining("it would reverse the drawn geometry of its N1=C2 double bond") });
+        expect(await cleanUpStereoVerdict(m, hydrazoneOnly, reader)).toMatchObject({ reason: "changed",
+          detail: expect.stringContaining("it would reverse the drawn geometry of its C5=N6 double bond") });
+        expect(await isomeric(swapped)).not.toBe(same);
+        expect(await isomeric(hydrazoneOnly)).not.toBe(same);
+      }, 60_000);
+
       function reverseImine(m: MoleculeObject): MoleculeObject {
         const bond = m.bonds.find(candidate => candidate.order === "double" &&
           [candidate.fromAtomId, candidate.toAtomId].some(id => m.atoms.find(atom => atom.id === id)?.element === "N"))!;
