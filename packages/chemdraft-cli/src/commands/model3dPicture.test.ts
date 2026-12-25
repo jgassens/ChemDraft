@@ -94,26 +94,30 @@ describe("render-document crops to what a stored model draws", () => {
       // The frame it was stored with, around the drawing's atom.
       x: atom.x - 12, y: atom.y - 12, width: 500 - atom.x, height: 40, controlPoints: [], warnings: [],
       source: { kind: "atom", objectId: "caffeine", atomId: "a3" }, target: { kind: "atom", objectId: "other", atomId: "a1" } };
+    // From the mark, with a stored frame far off that must not be measured either.
+    const fromPair: MechanismArrowObject = { ...arrow, x: 2000, y: 2000, source: { kind: "object", objectId: "pair" } };
     for (const frames of [false, true]) {
       expect(documentVisualBounds(documentOf(molecule, mark), frames)).toEqual(documentVisualBounds(documentOf(molecule), frames));
     }
-    const bounds = documentVisualBounds(documentOf(molecule, other, arrow), true);
-    const page = storedModel3dPage([molecule, other, arrow]);
-    const path = planPageSvgRender(page).fragments.filter(f => f.attrs["data-object-id"] === "arrow")
-      .flatMap(f => [f, ...f.children]).flatMap(child => child.kind === "element" && child.tag === "path" ? [String(child.attrs.d)] : [])[0]!;
-    const numbers = path.match(/-?[\d.]+(e-?\d+)?/g)!.map(Number);
-    for (let i = 0; i < numbers.length; i += 2) {
-      expect(numbers[i]!).toBeGreaterThanOrEqual(bounds.minX);
-      expect(numbers[i]!).toBeLessThanOrEqual(bounds.maxX);
-      expect(numbers[i + 1]!).toBeGreaterThanOrEqual(bounds.minY);
-      expect(numbers[i + 1]!).toBeLessThanOrEqual(bounds.maxY);
+    for (const objects of [[molecule, other, arrow], [molecule, other, mark, fromPair]]) {
+      const bounds = documentVisualBounds(documentOf(...objects), true);
+      expect(bounds.maxX).toBeLessThan(1000);
+      const path = planPageSvgRender(storedModel3dPage(objects)).fragments.filter(f => f.attrs["data-object-id"] === "arrow")
+        .flatMap(f => [f, ...f.children]).flatMap(child => child.kind === "element" && child.tag === "path" ? [String(child.attrs.d)] : [])[0]!;
+      const numbers = path.match(/-?[\d.]+(e-?\d+)?/g)!.map(Number);
+      for (let i = 0; i < numbers.length; i += 2) {
+        expect(numbers[i]!).toBeGreaterThanOrEqual(bounds.minX);
+        expect(numbers[i]!).toBeLessThanOrEqual(bounds.maxX);
+        expect(numbers[i + 1]!).toBeGreaterThanOrEqual(bounds.minY);
+        expect(numbers[i + 1]!).toBeLessThanOrEqual(bounds.maxY);
+      }
     }
   });
 
   it("leaves out the same marks the commit counts to a hidden atom", () => {
     const molecules = [stored("caffeine"), stored("alanine", { id: "other", x: 345, show: "2d" })];
     const anchors: ElectronMarkObject["anchor"][] = [{ kind: "point", point: { x: 0, y: 0 } },
-      { kind: "atom", objectId: "other", atomId: "a1" }];
+      { kind: "atom", objectId: "other", atomId: "a1" }, { kind: "atom", objectId: "caffeine", atomId: "a1" }];
     // Marks all over both drawings: on their atoms, between them and out of reach.
     const marks: ElectronMarkObject[] = [];
     for (let x = 250; x <= 400; x += 7) for (let y = 250; y <= 350; y += 7) {
@@ -124,7 +128,12 @@ describe("render-document crops to what a stored model draws", () => {
     }
     const page = storedModel3dPage([...molecules, ...marks]);
     const owners = committedElectronMarkAssignments(page).anchorByMarkId;
-    const expected = marks.filter(mark => owners.get(mark.id)?.objectId === "caffeine").map(mark => mark.id);
+    // A mark the commit gives no atom goes where its link does.
+    const expected = marks.filter(({ id, anchor }) =>
+      (owners.get(id)?.objectId ?? (anchor.kind === "atom" ? anchor.objectId : undefined)) === "caffeine").map(mark => mark.id);
+    // Some are linked to the hidden molecule and belong to the shown one.
+    expect(marks.filter(({ id, anchor }) => anchor.kind === "atom" && anchor.objectId === "caffeine" &&
+      owners.get(id)?.objectId === "other").length).toBeGreaterThan(0);
     expect(expected.length).toBeGreaterThan(50);
     expect(expected.length).toBeLessThan(marks.length - 50);
     expect([...storedModel3dOnPage(page)!.hiddenMarkIds]).toEqual(expected);

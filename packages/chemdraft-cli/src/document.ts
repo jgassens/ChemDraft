@@ -981,7 +981,8 @@ export function documentVisualBounds(document: ChemDraftDocument, includeObjectF
     }
     // An arrow on a hidden drawing ends on the model, away from where its stored frame was taken.
     if (object.type === "mechanism-arrow" && stored &&
-      [object.source, object.target].some(anchor => anchor.kind === "atom" && hides(anchor.objectId))) {
+      [object.source, object.target].some(anchor => anchor.kind === "atom" ? hides(anchor.objectId)
+        : anchor.kind === "object" && stored.hiddenMarkIds.has(anchor.objectId ?? ""))) {
       const geometry = mechanismArrowGeometry(stored.anchorPage, object);
       if (geometry) for (const point of [geometry.source, geometry.target, ...geometry.controls]) {
         includePoint(bounds, point.x, point.y, mechanismHeadPx);

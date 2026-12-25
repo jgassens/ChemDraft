@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import {
   MODEL3D_KEY, model3dDrawingCenter, readModel3d, withoutModel3d,
-  type DocumentObject, type DocumentPage, type ElectronMarkObject, type MechanismArrowObject, type MoleculeObject
+  type DocumentObject, type DocumentPage, type ElectronMarkObject, type MechanismArrowObject, type MoleculeObject,
+  buildModel3dRecord, withModel3d, type Model3dBondOrder, type Model3dQuaternion
 } from "@chemdraft/chem-core";
 import {
   ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignRaiseEm, layoutStoredModel3d, planMoleculeAtomLabels, planPageSvgRender,
@@ -303,14 +304,55 @@ it("leaves out the marks that belong to a hidden atom by distance alone", () => 
     beside("dot", a, point(a), { markKind: "radical-dot" }),
     // Linked to an atom of the shown molecule, but carried out of its reach, next to the hidden one.
     beside("moved", a, { kind: "atom", objectId: "other", atomId: "a2" }),
+    // Linked to the hidden molecule, but carried next to the shown one, which a commit gives it to.
+    beside("moved-away", b, { kind: "atom", objectId: "caffeine", atomId: "a3" }),
     beside("floating", a, point(a), { atomAssociation: "explicit" }),
     beside("elsewhere", far, point(far)),
     beside("on-shown", b, point(b))
   ];
   const drawn = (show: "2d" | "3d" | "both") => [...new Set(planPageSvgRender(pageOf([stored("caffeine", { show }), shown, ...marks]))
     .fragments.map(f => String(f.attrs["data-object-id"])))].slice(2);
-  expect(drawn("3d")).toEqual(["floating", "elsewhere", "on-shown"]);
+  expect(drawn("3d")).toEqual(["moved-away", "floating", "elsewhere", "on-shown"]);
   for (const show of ["2d", "both"] as const) expect(drawn(show)).toEqual(marks.map(m => m.id));
+});
+
+it("starts an arrow from a hidden mark beside the model's atom", () => {
+  const molecule = stored("caffeine"), other = stored("alanine", { id: "other", x: 480, show: "both" });
+  const at = (m: MoleculeObject, id: string) => m.atoms.find(atom => atom.id === id)!;
+  const onModel = (id: string) => layoutStoredModel3d(molecule, record(molecule))!.atoms
+    .find(atom => atom.id === String(record(molecule).atoms.findIndex(a => a.id === id)))!;
+  const drawn = at(molecule, "a3");
+  const pair = { ...mark("pair", { kind: "atom", objectId: "caffeine", atomId: "a3" }), x: drawn.x + 3, y: drawn.y - 6 };
+  const offset = { x: pair.x + 6 - drawn.x, y: pair.y + 6 - drawn.y };
+  const from = (p: LayoutPoint, q: LayoutPoint) => Math.hypot(p.x - q.x, p.y - q.y);
+  const arrow = (objectId: string, atomId: string): MechanismArrowObject => ({ ...box, id: "arrow", type: "mechanism-arrow",
+    arrowKind: "full-headed", x: 0, y: 0, controlPoints: [], warnings: [],
+    source: { kind: "object", objectId: "pair" }, target: { kind: "atom", objectId, atomId } });
+  const ends = (page: DocumentPage, anchorResolutionPage?: DocumentPage) => {
+    const path = shapesOf(planPageSvgRender(page, { anchorResolutionPage }).fragments
+      .filter(f => f.attrs["data-object-id"] === "arrow")).find(f => f.tag === "path")!;
+    const numbers = String(path.attrs.d).match(/-?[\d.]+(e-?\d+)?/g)!.map(Number);
+    const head = shapesOf(planPageSvgRender(page, { anchorResolutionPage }).fragments).find(f => f.key === "mechanism-head-arrow")!;
+    const tip = String(head.attrs.points).split(" ")[0]!.split(",").map(Number);
+    return { start: { x: numbers[0]!, y: numbers[1]! }, end: { x: tip[0]!, y: tip[1]! } };
+  };
+  for (const [objectId, atomId] of [["caffeine", "a1"], ["other", "a1"]] as const) {
+    const page = (show: "3d" | "both") => pageOf([stored("caffeine", { show }), other, pair, arrow(objectId, atomId)]);
+    const before = ends(page("both")), after = ends(page("3d"));
+    const source = { x: onModel("a3").x + offset.x, y: onModel("a3").y + offset.y };
+    // The head and tail stop 8 units short of what they are anchored to.
+    expect(from(after.start, source)).toBeCloseTo(8);
+    expect(from(after.end, objectId === "caffeine" ? onModel(atomId) : at(other, atomId))).toBeCloseTo(8);
+    expect(from(after.start, before.start)).toBeGreaterThan(50);
+    // Within one molecule both ends move together.
+    if (objectId === "caffeine") {
+      expect(from(after.start, after.end) / from(before.start, before.end)).toBeGreaterThan(0.6);
+      expect(from(after.start, after.end) / from(before.start, before.end)).toBeLessThan(1.4);
+    }
+    // A filtered page holds neither the mark nor the molecule.
+    const full = page("3d");
+    expect(ends({ ...full, objects: [full.objects[3]!] }, full)).toEqual(after);
+  }
 });
 
 it("lets the bonds of a hidden drawing cross nothing", () => {
@@ -368,29 +410,79 @@ const lattice = (count: number, spacing: number) => {
     [10 + spacing * (i % side), spacing * (Math.floor(i / side) % side), spacing * Math.floor(i / side / side)]);
 };
 
+/** A drawing of its own with a model of exactly these atoms. */
+function modelOnly(elements: readonly string[], positions: readonly (readonly [number, number, number])[],
+  bonds: readonly (readonly [number, number, Model3dBondOrder])[] = [],
+  options: { charge?: number; rotation?: Model3dQuaternion; settings?: object } = {}): MoleculeObject {
+  const atoms = elements.map((element, i) => ({ id: `a${i}`, element, formalCharge: options.charge ?? 0, x: 300 + 22 * i, y: 300 }));
+  const molecule: MoleculeObject = { ...withoutModel3d(stored("alanine", { id: "only" })), atoms,
+    bonds: bonds.map(([from, to, order], i) => ({ id: `b${i}`, fromAtomId: `a${from}`, toAtomId: `a${to}`, order: order as "single" })) };
+  return withModel3d(molecule, buildModel3dRecord({
+    molecule, atoms: atoms.map(({ id, element, formalCharge }) => ({ id, element, formalCharge })), bonds, coords3d: positions.flat(),
+    view: { rotation: options.rotation ?? { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 16, offset: { x: 0, y: -130 } },
+    show: "3d", settings: { ...options.settings }, updatedAt: "2026-12-25T08:00:00.000Z"
+  }));
+}
+
+it("draws a lone ion and a molecule seen end-on in every style", () => {
+  for (const style of styles) {
+    for (const molecule of [modelOnly(["Na"], [[0, 0, 0]], [], { charge: 1, settings: { style } }),
+      modelOnly(["N", "N"], [[0, 0, 0], [0, 0, 1.1]], [[0, 1, "triple"]], { settings: { style, perspective: 1 } })]) {
+      const plan = planPageSvgRender(pageOf([molecule]));
+      expect(plan.warnings).toEqual([]);
+      expect(shapesOf(modelOf(plan, "only")).length).toBeGreaterThan(1);
+    }
+  }
+});
+
 it("draws the drawing instead of a model that would stall the page or could not be seen", () => {
   const base = record(stored("caffeine"));
-  // Long bonds in a filled box: too few atoms and too far apart for the two counts.
-  const tangle = Array.from({ length: 12_000 }, (_, i) => [i % 2000, (i * 7919 + 1 + Math.floor(i / 2000)) % 2000] as const);
-  const bonds = [...new Map(tangle.filter(([a, b]) => a !== b).map(pair => [[...pair].sort().join(), pair])).values()];
+  const far = Array.from({ length: 300 }, (_, i): [number, number, number] => [i % 2 ? 40 : 10, 2 * Math.floor(i / 20), 2 * (i % 20)]);
+  // Each added H is joined to atom 0 by the drawing code, however far off.
+  const hydrogens = crowdOf(far.slice(0, 250).map(([, y, z]) => [30, y, z]));
   const cases: [MoleculeObject, RegExp][] = [
-    [crowdOf(lattice(3001 - base.atoms.length, 2)), /more than 3,000 atoms/],
+    [crowdOf(lattice(1001 - base.atoms.length, 2)), /more than 1,000 atoms/],
     [crowdOf(lattice(500, 0.3)), /packed more tightly/],
-    [crowdOf(lattice(2000, 1.3), bonds), /take too long to draw/],
+    [crowdOf(far, Array.from({ length: 299 }, (_, i) => [i, i + 1] as const)), /bonds are longer/],
+    [withRecord(hydrogens, { atoms: record(hydrogens).atoms.map((atom, i) => i < base.atoms.length ? atom : { element: "H", parent: 0 }) }), /bonds are longer/],
     [withRecord(stored("caffeine"), { view: { ...base.view, unitsPerAngstrom: 0.05 } }), /too small to be seen/],
     [withRecord(stored("caffeine"), { view: { ...base.view, offset: { x: 100_001, y: 0 } } }), /too far from the drawing/]
   ];
+  // Neither the turn, the perspective, the style nor the paper changes the answer.
+  const views = styles.map((style, i) => ({
+    paper: i % 2 ? dark : undefined, settings: { ...base.settings, style, perspective: i / 3 },
+    rotation: [{ w: 1, x: 0, y: 0, z: 0 }, { w: 1, x: 1, y: 0, z: 0 }, { w: 1, x: 0, y: 1, z: 0 }, { w: 2, x: 1, y: 1, z: 1 }][i]!
+  }));
   for (const [molecule, reason] of cases) {
-    const plan = planPageSvgRender(pageOf([molecule]));
-    expect(plan.warnings).toEqual([{ code: "model3d-unreadable", objectId: "caffeine", message: expect.stringMatching(reason) }]);
-    expect(plan.fragments).toEqual(planPageSvgRender(pageOf([withoutModel3d(molecule)])).fragments);
+    for (const { paper, settings, rotation } of views) {
+      const turned = withRecord(molecule, { settings, view: { ...record(molecule).view, rotation } });
+      const plan = planPageSvgRender(pageOf([turned]), { paper });
+      expect(plan.warnings).toEqual([{ code: "model3d-unreadable", objectId: "caffeine", message: expect.stringMatching(reason) }]);
+      expect(plan.fragments).toEqual(planPageSvgRender(pageOf([withoutModel3d(turned)])).fragments);
+    }
   }
   const seen = withRecord(stored("caffeine"), { view: { ...base.view, offset: { x: 99_999, y: 0 }, unitsPerAngstrom: 1 } });
   expect(planPageSvgRender(pageOf([seen])).warnings).toEqual([]);
 });
 
-it("draws as many atoms as a large molecule has", () => {
-  const count = 3000 - record(stored("caffeine")).atoms.length;
+it("draws a 1,000-atom tube end-on and tilted", () => {
+  // Rings of ten, each half a step round from the last.
+  const tube = Array.from({ length: 1000 }, (_, i): [number, number, number] => {
+    const ring = Math.floor(i / 10), angle = Math.PI * (2 * (i % 10) + Math.floor((ring + 1) / 2) % 2) / 10;
+    return [3.9 * Math.cos(angle), 3.9 * Math.sin(angle), Math.floor(ring / 2) * 2.13 + (ring % 2) * 0.71];
+  });
+  const bonds = tube.flatMap((p, a) => tube.slice(a + 1, a + 21).flatMap((q, i) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 1.7 ? [[a, a + 1 + i, "aromatic"] as const] : []));
+  const molecule = modelOnly(tube.map(() => "C"), tube, bonds);
+  for (const rotation of [{ w: 1, x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 1, z: 0 }]) {
+    const plan = planPageSvgRender(pageOf([withRecord(molecule, { view: { ...record(molecule).view, rotation } })]));
+    expect(plan.warnings).toEqual([]);
+    expect(modelOf(plan, "only")).toHaveLength(1);
+  }
+});
+
+it("draws as many atoms as the engine can make", () => {
+  const count = 1000 - record(stored("caffeine")).atoms.length;
   const molecule = crowdOf(lattice(count, 2.1), Array.from({ length: count - 1 }, (_, i) => [i, i + 1] as const));
   const plan = planPageSvgRender(pageOf([molecule]));
   expect(plan.warnings).toEqual([]);
@@ -414,6 +506,9 @@ it("adds no bond for a hydrogen whose parent is not the atom it is bonded to", (
   // With no bond at all, the parent gives it one.
   const unbonded = base.bonds.filter(([a, b]) => a !== h && b !== h);
   expect(drawnBonds({ settings, bonds: unbonded })).toEqual(base.bonds.map((_, i) => i));
+  // A hydrogen bond is not what holds it: the parent still does.
+  const acceptor = base.atoms.findIndex((atom, i) => atom.element === "O" && i !== base.atoms[h]!.parent);
+  expect(drawnBonds({ settings, bonds: [...unbonded, [h, acceptor, "hydrogen"]] })).toEqual([...unbonded.keys(), unbonded.length, unbonded.length + 1]);
 });
 
 it("looks only for the key of a molecule without a model", () => {

@@ -59,18 +59,8 @@ function gradientPrefix(id: string) {
   return "_x" + id.replace(/./gs, c => c.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-/** Thrown when a model needs more work than its `budget`. */
-export class Model3DTooCostly extends Error {}
-
-/** One shape costs about as much as this many steps of a search. */
-const SHAPE_WORK = 100;
-
 export function createPaint(camera: Model3DProjection, settings: Model3DSettings,
-  view: Model3DView, idPrefix: string, outline: number, budget = Infinity) {
-  let work = 0;
-  function spend(steps: number) {
-    if ((work += steps) > budget) throw new Model3DTooCostly("The model takes too much work to draw.");
-  }
+  view: Model3DView, idPrefix: string, outline: number) {
   const dark = view?.dark;
   const paper = paperColor(view);
   const card = dark ? mix(paper, 0xffffff, 0.08) : 0xf4f6f8;
@@ -115,7 +105,6 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
   }
 
   function add(shape: Shape, depth: number, priority: number, opacity: number) {
-    spend(SHAPE_WORK);
     if (opacity < 1) shape.attrs.opacity = opacity;
     layers.push({ shape, depth, priority });
   }
@@ -163,7 +152,7 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     return { fragments, bounds };
   }
 
-  return { spend, camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, own, above, finish };
+  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, own, above, finish };
 }
 
 export type Paint = ReturnType<typeof createPaint>;

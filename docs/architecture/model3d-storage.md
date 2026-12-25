@@ -116,14 +116,17 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
   drawing: its angle is added to the turn and the middle moves about the object's center. The shapes
   themselves are not rotated, so letters stay upright.
 - With `3d`, the hidden drawing's bonds make no crossing and cut no other bond, and it has no hit
-  targets. Electron marks attached to its atoms or bonds are left out, and so are marks without
-  `atomAssociation` that belong to one of its atoms by distance, by the commit's own rule. A mechanism
-  arrow anchored to one of its atoms ends on that atom of the model. Only the painted arrow moves:
-  its frame for selection and for the app's Page export is still taken from the drawing.
+  targets. An electron mark that belongs to one of its atoms by the commit's own rule is left out. A
+  mark that the rule gives to a shown molecule is drawn, even when it is linked to a hidden one; a
+  mark linked to a hidden one that no atom claims is left out. A mechanism arrow anchored to a hidden
+  atom ends on that atom of the model, and one anchored to a hidden mark moves that end as far as the
+  mark's atom moved. Only the painted arrow's anchored ends move: stored control points stay, and its
+  frame for selection and for the app's Page export is still taken from the drawing.
 - Labels are two texts, a halo below the letter, and charges are raised plain characters, set as
   the drawing sets them (some programs ignore `paint-order`; superscript characters change font).
 - Hydrogens with a `parent` grow from it, at full growth. A hydrogen bonded to some other atom than
-  its `parent` is drawn where it is, without a bond to the parent. A molecule of hydrogens alone always shows
+  its `parent` is drawn where it is, without a bond to the parent; a hydrogen bond does not count, so
+  a hydrogen with no other bond keeps the one to its parent. A molecule of hydrogens alone always shows
   them, since hiding them would leave an empty page.
 - The `paper` option (`{ color, dark }`, white and light by default) is what far atoms fade toward.
   The SVG export passes its background; `transparent`, and a color that is not hex or `rgb()`, count
@@ -135,21 +138,25 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
 
 ### What is not drawn
 
-A record comes from a file, so planning it must stay quick. The drawing is shown instead when:
+A record comes from a file, so planning it must stay quick. Whether it is drawn depends only on the
+record (its atoms, bonds, scale and place), never on the turn, the perspective, the style or the
+paper, so a model does not vanish while it is turned or restyled. The drawing is shown instead when:
 
 | Limit | Why |
 | --- | --- |
-| more than 3,000 atoms | planning time grows with the atoms |
-| more than 2 pairs of atoms per atom closer than 1.2 Å | no molecule is that crowded: its close pairs are mostly its bonds to hydrogen, about one per atom |
-| more than 8,000,000 steps of drawing work | long bonds and atoms one behind another, which the two counts above do not see |
-| under 2 page units across, or its middle more than 100,000 page units from the drawing | it could not be seen |
+| more than 1,000 atoms | the 3D engine refuses more than 999, so the app makes none larger |
+| more than 1 pair of atoms per atom closer than 1.2 Å | no molecule is that crowded: its close pairs are nearly all bonds to hydrogen, under one per atom |
+| bonds longer than 4,000 Å end to end, counting each added hydrogen's distance to its parent | long and numerous bonds cost time; a 1,000-atom nanotube has 2,100 Å |
+| under 2 page units across, taken as the widest side of the box around the atoms' van der Waals spheres in 3D, times the scale | it could not be seen |
+| its middle more than 100,000 page units from the drawing | it could not be seen |
 | a position beyond 1,000,000 Å, a size outside 1e-6 to 1e12 units per Å, or a middle beyond 1e12 | the drawing code would replace or drop the number |
 
-Measured on 2026-12-25 in Node (no webview) on an Intel Mac busy with other work, over all four styles, three
-views and the settings that draw the most: hostile records of 3,000 atoms (packed, random, long
-bonds, one atom bonded to all the others, atoms in a line along the view) were planned or refused in
-under 0.8 s, and records of 3,000 atoms spaced like a molecule's were all drawn, in under 0.4 s,
-using up to 6,000,000 steps.
+Measured on 2026-12-25 in Node (no webview) on an 8-core Intel Mac busy with other work (load average
+5 to 30 on 16 threads), over all four styles, four turns, full perspective, depth fade and labels. A
+1,000-atom nanotube and a graphite stack took under 0.25 s, and records at the bond limit under
+0.7 s. The slowest passing record found, 333 spots of three cesium atoms each packed just inside the
+crowding limit and drawn space-filling, took 0.7 to 1.4 s at a load of 5 to 10, and 2 s once at a
+load near 12.
 
 ## When a model is outdated
 

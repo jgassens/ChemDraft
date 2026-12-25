@@ -1,15 +1,13 @@
 import {
   MODEL3D_KEY, model3dDrawingCenter, model3dDrawingTurn, readModel3d,
   type DocumentObject, type DocumentPage, type ElectronMarkObject, type Model3dQuaternion, type Model3dReadonly,
-  type Model3dRecordV1, type MoleculeObject
+  type Model3dRecordV1, type MoleculeAtom, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
   electronMarkAssociationRadiusPx, transformPointForObject, type LayoutBounds, type LayoutPoint,
   type PageSvgElementFragment, type PageSvgFragment, type PageSvgRenderWarning
 } from "./index";
-import {
-  createModel3DProjection, layoutModel3D, Model3DTooCostly, type Model3DInput, type Model3DLayout, type Model3DView
-} from "./model3d";
+import { createModel3DProjection, layoutModel3D, type Model3DInput, type Model3DLayout, type Model3DView } from "./model3d";
 import { element } from "./model3d/elements";
 
 // Joins the 3D model stored in a molecule (chem-core model3d.ts) to the code that draws one (./model3d).
@@ -22,13 +20,15 @@ export interface Model3dPaper { color: string; dark: boolean }
 
 export const whiteModel3dPaper: Readonly<Model3dPaper> = Object.freeze({ color: "#ffffff", dark: false });
 
-// A record comes from a file, so it must not stall the page: these bound what planning one can cost.
-const MAX_DRAWN_ATOMS = 3000;
-/** Pairs of atoms closer than this, in Å: about one per atom in a molecule (its bonds to H), even pulled hard. */
+// A record comes from a file, so it must not stall the page. Whether a model is drawn depends on the record alone
+// (atoms, bonds, scale and place), never on the turn, the style or the paper, so none vanishes while turned or restyled.
+/** The 3D engine refuses more than 999. */
+const MAX_DRAWN_ATOMS = 1000;
+/** Pairs of atoms closer than this, in Å: under one per atom in a molecule, nearly all of them bonds to H. */
 const CROWDED_ANGSTROM = 1.2;
-const CROWDED_PAIRS_PER_ATOM = 2;
-/** What the two limits above do not bound (long bonds, atoms one behind another) the drawing code counts as it goes. */
-const DRAWING_BUDGET = 8_000_000;
+const CROWDED_PAIRS_PER_ATOM = 1;
+/** All bonds end to end, in Å, with each added H's way to its parent: a 1,000-atom nanotube has 2,100. */
+const MAX_BOND_ANGSTROM = 4000;
 /** In page units: a model narrower than this, or farther from its drawing, cannot be seen. */
 const SMALLEST_SEEN = 2;
 const FARTHEST_SEEN = 100_000;
@@ -64,11 +64,8 @@ function readStored(molecule: MoleculeObject): StoredModel3d {
   return { warning: { code: "model3d-unreadable", message: `The stored 3D model is not drawn. ${reason}` } };
 }
 
-// The layout made to find out whether a model can be drawn, kept for the plan that asked.
-const trials = new WeakMap<MoleculeObject, { record: StoredModel3dRecord; layout: Model3DLayout }>();
-
 function whyNotDrawn(molecule: MoleculeObject, record: StoredModel3dRecord): string | undefined {
-  if (record.atoms.length > MAX_DRAWN_ATOMS) return "It has more than 3,000 atoms.";
+  if (record.atoms.length > MAX_DRAWN_ATOMS) return "It has more than 1,000 atoms.";
   const placement = drawingPlacement(molecule, record);
   if (!placement) return "Its positions or size are too large or too small to draw.";
   const middle = transformPointForObject(molecule, model3dDrawingCenter(molecule));
@@ -76,12 +73,29 @@ function whyNotDrawn(molecule: MoleculeObject, record: StoredModel3dRecord): str
     return "It lies too far from the drawing to be seen.";
   }
   if (crowded(record.coords3d)) return "Its atoms are packed more tightly than in any molecule.";
-  if (across(molecule, record, placement) < SMALLEST_SEEN) return "It is too small to be seen.";
-  if (record.show === "2d") return undefined;
-  const layout = drawLayout(molecule, record, placement, whiteModel3dPaper);
-  if (!layout) return "It would take too long to draw.";
-  trials.set(molecule, { record, layout });
+  if (bondAngstroms(record) > MAX_BOND_ANGSTROM) return "Its bonds are longer than in any molecule of this size.";
+  if (across(record) * placement.unitsPerAngstrom < SMALLEST_SEEN) return "It is too small to be seen.";
   return undefined;
+}
+
+function bondAngstroms({ atoms, bonds, coords3d }: StoredModel3dRecord): number {
+  const between = (a: number, b: number) => Math.hypot(coords3d[a * 3]! - coords3d[b * 3]!,
+    coords3d[a * 3 + 1]! - coords3d[b * 3 + 1]!, coords3d[a * 3 + 2]! - coords3d[b * 3 + 2]!);
+  return bonds.reduce((sum, [a, b]) => sum + between(a, b), 0) + atoms.reduce((sum, { element, parent }, index) =>
+    sum + (parent !== undefined && isHydrogen(element) ? between(index, parent) : 0), 0);
+}
+
+/** The widest side, in Å, of the box around the atoms' van der Waals spheres. */
+function across({ atoms, coords3d }: StoredModel3dRecord): number {
+  const radii = atoms.map(atom => element(atom.element, "space-filling", false).radius);
+  return Math.max(...[0, 1, 2].map(axis => {
+    let low = Infinity, high = -Infinity;
+    radii.forEach((radius, index) => {
+      low = Math.min(low, coords3d[index * 3 + axis]! - radius);
+      high = Math.max(high, coords3d[index * 3 + axis]! + radius);
+    });
+    return high - low;
+  }));
 }
 
 /** Whether more pairs of atoms are close than any molecule has, counted over a grid and only that far. */
@@ -148,8 +162,9 @@ function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord, place
   paper: Readonly<Model3dPaper>): Model3DInput {
   const { atoms, bonds, coords3d, settings } = record;
   const bonded = new Set<number>(), joined = new Set<string>();
-  for (const [a, b] of bonds) {
-    bonded.add(a).add(b);
+  for (const [a, b, order] of bonds) {
+    // A hydrogen bond is not what holds an H: one listed with no other still grows from its parent.
+    if (order !== "hydrogen") bonded.add(a).add(b);
     joined.add(`${a} ${b}`).add(`${b} ${a}`);
   }
   return {
@@ -170,41 +185,6 @@ function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord, place
   };
 }
 
-/** Where each atom of the record falls on the page, shown or not, with the radius its ball would have. */
-function projectedAtoms(molecule: MoleculeObject, record: StoredModel3dRecord,
-  placement: NonNullable<ReturnType<typeof drawingPlacement>>) {
-  const input = modelInput(molecule, record, placement, whiteModel3dPaper);
-  const camera = createModel3DProjection(input);
-  return input.atoms.map(atom => {
-    const { x, y, scale } = camera.project(atom.position);
-    return { x, y, radius: element(atom.element, record.settings.style, false).radius * scale };
-  });
-}
-
-/** The wider side of the model on the page. */
-function across(molecule: MoleculeObject, record: StoredModel3dRecord,
-  placement: NonNullable<ReturnType<typeof drawingPlacement>>): number {
-  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-  for (const { x, y, radius } of projectedAtoms(molecule, record, placement)) {
-    left = Math.min(left, x - radius);
-    top = Math.min(top, y - radius);
-    right = Math.max(right, x + radius);
-    bottom = Math.max(bottom, y + radius);
-  }
-  return Math.max(right - left, bottom - top);
-}
-
-function drawLayout(molecule: MoleculeObject, record: StoredModel3dRecord, placement: NonNullable<ReturnType<typeof drawingPlacement>>,
-  paper: Readonly<Model3dPaper>): Model3DLayout | undefined {
-  try {
-    const layout = layoutModel3D({ ...modelInput(molecule, record, placement, paper), budget: DRAWING_BUDGET });
-    return { ...layout, fragments: withStableIds(layout.fragments, `model3d-${molecule.id}`) };
-  } catch (error) {
-    if (error instanceof Model3DTooCostly) return undefined;
-    throw error;
-  }
-}
-
 /**
  * The shapes of the model `record` of `molecule` and their bounds, in page units. `record` must be
  * current for the molecule (`storedModel3d`). In `atoms`, an id is the atom's index in the record.
@@ -213,13 +193,10 @@ function drawLayout(molecule: MoleculeObject, record: StoredModel3dRecord, place
  */
 export function layoutStoredModel3d(molecule: MoleculeObject, record: StoredModel3dRecord,
   paper: Readonly<Model3dPaper> = whiteModel3dPaper): Model3DLayout | undefined {
-  const trial = trials.get(molecule);
-  if (trial?.record === record && paper.color === whiteModel3dPaper.color && paper.dark === whiteModel3dPaper.dark) {
-    trials.delete(molecule);
-    return trial.layout;
-  }
   const placement = drawingPlacement(molecule, record);
-  return placement && drawLayout(molecule, record, placement, paper);
+  if (!placement) return undefined;
+  const layout = layoutModel3D(modelInput(molecule, record, placement, paper));
+  return { ...layout, fragments: withStableIds(layout.fragments, `model3d-${molecule.id}`) };
 }
 
 /**
@@ -243,39 +220,70 @@ export function pageStoredModels(
   return models;
 }
 
+type Owner = { molecule: MoleculeObject; atom: MoleculeAtom | undefined };
+
 /**
- * The atom's molecule for a mark without `atomAssociation`, by the commit's rule (document-workflow-core
- * `nativeElectronMarkAssignments`, which depends on this package): the atom it is linked to while in
- * reach (at any distance on a turned molecule), else the nearest atom in reach.
+ * The atom a mark belongs to, by the commit's rule (document-workflow-core `nativeElectronMarkAssignments`,
+ * which depends on this package): the atom it is linked to while in reach (at any distance when explicit or
+ * turned), else the nearest atom in reach. An explicit mark at a point floats. Each molecule's reach and bounds
+ * are found once for all the marks asked about.
  */
-function markOwner(mark: ElectronMarkObject, molecules: readonly MoleculeObject[]): MoleculeObject | undefined {
-  const { anchor } = mark;
-  const center = { x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 };
-  const away = (atom: LayoutPoint) => Math.hypot(center.x - atom.x, center.y - atom.y);
-  if (anchor.kind === "atom" && anchor.objectId && anchor.atomId) {
-    const linked = molecules.find(molecule => molecule.id === anchor.objectId);
-    const atom = linked?.atoms.find(candidate => candidate.id === anchor.atomId);
-    if (linked && atom && (linked.rotation || away(atom) <= electronMarkAssociationRadiusPx(linked))) return linked;
-  }
-  let owner: MoleculeObject | undefined, nearest = Infinity;
-  for (const molecule of molecules) {
+function markOwners(molecules: readonly MoleculeObject[]): (mark: ElectronMarkObject) => Owner | undefined {
+  const byId = new Map(molecules.map(molecule => [molecule.id, molecule]));
+  const areas = molecules.map(molecule => {
     const reach = electronMarkAssociationRadiusPx(molecule);
-    for (const atom of molecule.atoms) {
-      const distance = away(atom);
-      if (distance <= reach && distance < nearest) [owner, nearest] = [molecule, distance];
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const { x, y } of molecule.atoms) {
+      left = Math.min(left, x - reach);
+      top = Math.min(top, y - reach);
+      right = Math.max(right, x + reach);
+      bottom = Math.max(bottom, y + reach);
     }
-  }
-  return owner;
+    return { molecule, reach, left, top, right, bottom };
+  });
+  return mark => {
+    const { anchor, atomAssociation } = mark;
+    if (anchor.kind === "point" && atomAssociation === "explicit") return undefined;
+    const x = mark.x + mark.width / 2, y = mark.y + mark.height / 2;
+    const away = (atom: LayoutPoint) => Math.hypot(x - atom.x, y - atom.y);
+    if (anchor.kind === "atom" && anchor.objectId && anchor.atomId) {
+      const molecule = byId.get(anchor.objectId);
+      const atom = molecule?.atoms.find(candidate => candidate.id === anchor.atomId);
+      if (molecule && atom && (atomAssociation === "explicit" || molecule.rotation
+        || away(atom) <= electronMarkAssociationRadiusPx(molecule))) return { molecule, atom };
+    }
+    let owner: Owner | undefined, nearest = Infinity;
+    for (const { molecule, reach, left, top, right, bottom } of areas) {
+      if (x < left || x > right || y < top || y > bottom) continue;
+      for (const atom of molecule.atoms) {
+        const distance = away(atom);
+        if (distance <= reach && distance < nearest) [owner, nearest] = [{ molecule, atom }, distance];
+      }
+    }
+    return owner;
+  };
 }
 
 /** Marks the commit counts to an atom: a sign with a charge of up to 9, a radical dot or a lone pair. */
 const belongsToAtoms = (mark: ElectronMarkObject) => mark.markKind === "lone-pair" || mark.markKind === "radical-dot" ||
   (mark.markKind === "charge" && Number.isInteger(mark.charge) && mark.charge !== 0 && Math.abs(mark.charge!) <= 9);
 
+/** Where each atom of a drawing falls on its model, by atom id, whether the model shows it or not. */
+function atomsOnModel(molecule: MoleculeObject, record: StoredModel3dRecord): Map<string, LayoutPoint> {
+  const input = modelInput(molecule, record, drawingPlacement(molecule, record)!, whiteModel3dPaper);
+  const camera = createModel3DProjection(input);
+  return new Map(record.atoms.flatMap((atom, index) => {
+    if (atom.id === undefined) return [];
+    const { x, y } = camera.project(input.atoms[index]!.position);
+    return [[atom.id, { x, y }] as const];
+  }));
+}
+
 /**
  * What goes with the drawings that show only their model, or undefined when there is none: the marks in
  * `objects` that are not drawn, and `page` (the one anchors resolve against) with each hidden atom where
- * the model draws it, so that a mechanism arrow ends on the model.
+ * the model draws it, and each hidden mark an arrow holds moved as its atom is, so that a mechanism arrow
+ * ends on the model.
  */
 export function hiddenByStoredModels(
   objects: readonly DocumentObject[],
@@ -284,32 +292,42 @@ export function hiddenByStoredModels(
 ): { markIds: ReadonlySet<string>; anchorPage: DocumentPage } | undefined {
   const hidden = new Map([...models ?? []].filter(([, record]) => record.show === "3d"));
   if (!hidden.size) return undefined;
-  const ids = new Set([...hidden.keys()].map(object => object.id));
+  const byId = new Map([...hidden.keys()].map(object => [object.id, object as MoleculeObject]));
   // Read once, and only for a mark that needs it.
-  let molecules: MoleculeObject[] | undefined;
-  const markIds = new Set<string>();
-  for (const mark of objects) {
-    if (mark.type !== "electron-mark") continue;
+  let ownerOf: ReturnType<typeof markOwners> | undefined;
+  /** The hidden atom a mark goes with, or undefined when the mark is drawn. */
+  const goesWith = (mark: ElectronMarkObject): Owner | undefined => {
     const { anchor } = mark;
-    if (anchor.kind !== "point" && anchor.objectId !== undefined && ids.has(anchor.objectId)) markIds.add(mark.id);
-    else if (mark.atomAssociation === undefined && belongsToAtoms(mark)) {
-      molecules ??= page.objects.filter((object): object is MoleculeObject => object.type === "molecule");
-      const owner = markOwner(mark, molecules);
-      if (owner && ids.has(owner.id)) markIds.add(mark.id);
+    if (belongsToAtoms(mark)) {
+      ownerOf ??= markOwners(page.objects.filter((object): object is MoleculeObject => object.type === "molecule"));
+      const owner = ownerOf(mark);
+      if (owner) return byId.has(owner.molecule.id) ? owner : undefined;
     }
-  }
-  const anchored = objects.some(object => object.type === "mechanism-arrow" &&
-    [object.source, object.target].some(anchor => anchor.kind === "atom" && ids.has(anchor.objectId ?? "")));
-  return { markIds, anchorPage: !anchored ? page : { ...page, objects: page.objects.map(object => {
-    const record = hidden.get(object);
-    if (!record || object.type !== "molecule") return object;
-    const placement = drawingPlacement(object, record)!;
-    const points = projectedAtoms(object, record, placement);
-    const at = new Map(record.atoms.flatMap((atom, index) => atom.id === undefined ? [] : [[atom.id, points[index]!] as const]));
-    return { ...object, atoms: object.atoms.map(atom => {
-      const point = at.get(atom.id);
-      return point ? { ...atom, x: point.x, y: point.y } : atom;
-    }) };
+    // No atom claims it: it goes where its link does.
+    const molecule = anchor.kind === "point" ? undefined : byId.get(anchor.objectId ?? "");
+    const atomId = anchor.kind === "atom" ? anchor.atomId : undefined;
+    return molecule && { molecule, atom: molecule.atoms.find(atom => atom.id === atomId) };
+  };
+  const markIds = new Set(objects.flatMap(object => object.type === "electron-mark" && goesWith(object) ? [object.id] : []));
+
+  const ends = objects.flatMap(object => object.type === "mechanism-arrow" ? [object.source, object.target] : []);
+  const heldIds = new Set(ends.flatMap(end => end.kind === "object" ? [end.objectId] : []));
+  const held = new Map(page.objects.flatMap(object => {
+    const owner = object.type === "electron-mark" && heldIds.has(object.id) ? goesWith(object) : undefined;
+    return owner?.atom ? [[object, owner as Required<Owner>] as const] : [];
+  }));
+  if (!held.size && !ends.some(end => end.kind === "atom" && byId.has(end.objectId ?? ""))) return { markIds, anchorPage: page };
+
+  const points = new Map([...hidden].map(([object, record]) => [object, atomsOnModel(object as MoleculeObject, record)]));
+  return { markIds, anchorPage: { ...page, objects: page.objects.map(object => {
+    const owner = held.get(object);
+    if (owner) {
+      const from = transformPointForObject(owner.molecule, owner.atom!), to = points.get(owner.molecule)!.get(owner.atom!.id)!;
+      return { ...object, x: object.x + to.x - from.x, y: object.y + to.y - from.y };
+    }
+    const at = points.get(object);
+    if (!at || object.type !== "molecule") return object;
+    return { ...object, atoms: object.atoms.map(atom => ({ ...atom, ...at.get(atom.id) })) };
   }) } };
 }
 
