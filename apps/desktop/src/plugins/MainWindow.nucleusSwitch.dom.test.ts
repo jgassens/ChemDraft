@@ -248,6 +248,23 @@ describe("MainWindow nucleus switch (in-page panel)", () => {
     expect(reads).toEqual([["m1"], ["m1"]]);
   });
 
+  it("keeps the menu working after the app's Flip and Rotate commands", async () => {
+    await renderWith(documentWith(["m1"]));
+    const { reads } = registerPredictor();
+    await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
+    await flush();
+    for (const [command, nucleus] of [["layout.flipHorizontal", "13C"], ["layout.flipVertical", "1H"], ["layout.rotate90", "13C"]] as const) {
+      await act(async () => { await captured.runtime!.invokeCommand(command); });
+      await flush();
+      await choose(nucleus);
+      await flush();
+      await flush();
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+      expect(figureTitle()).toBe(`Predicted ${nucleus} NMR`);
+    }
+    expect(reads).toEqual([["m1"], ["m1"], ["m1"], ["m1"]]);
+  });
+
   it("refuses from another tab, and ends the switch when the molecule's tab closes", async () => {
     await renderWith(documentWith(["m1"]));
     let release!: () => void;

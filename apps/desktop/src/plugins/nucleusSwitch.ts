@@ -5,7 +5,7 @@ import type { PluginPanelReport, PluginSelectionSnapshot } from "@chemdraft/plug
 
 import { documentHydrogenCounts } from "./nmrDocumentHydrogens";
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
-import { buildPluginSelectionSnapshot, selectedMoleculeSource } from "./selectionSnapshot";
+import { buildPluginSelectionSnapshot, sameChemistry, selectedMoleculeSource } from "./selectionSnapshot";
 import {
   isSwitchNucleus, limitSwitchError, MOST_ERROR_CHARACTERS, nucleusFromPanelAction, reportHasFigure, shownNucleus, SWITCH_NUCLEI,
   type NucleusSwitchView, type SwitchNucleus
@@ -22,7 +22,9 @@ export { NMR_PREDICTOR_PLUGIN_ID };
  * that holds just that molecule, taken when the choice is made (`ScopedInvocation.selection`), and
  * the reports it shows are filtered by the invocation (`ScopedInvocation.admit`), so the old
  * spectrum stays until the one asked for arrives. A molecule that cannot be found for certain, or
- * no longer has the report's fingerprint, is refused; another one is never predicted in its place.
+ * whose chemistry is no longer what the report was predicted from ({@link sameChemistry}; the
+ * fingerprint alone also changes with a flip or a restyle), is refused; another one is never
+ * predicted in its place.
  * Nothing here reaches the plugin API, the document's selection or its history.
  */
 
@@ -46,6 +48,16 @@ interface LocatedMolecule {
   readonly document: ChemDraftDocument;
   readonly molecule: MoleculeObject;
   readonly pageId: string;
+}
+
+/**
+ * The molecule object a shown report was predicted from. Document molecules are immutable, so the
+ * reference keeps it as it was.
+ */
+interface PredictedFrom {
+  readonly documentId: string;
+  readonly sourceFingerprint: string;
+  readonly molecule: MoleculeObject;
 }
 
 /** Every molecule an object id names, page by page: two pages may hold the same id. */
@@ -184,6 +196,8 @@ interface Run {
   /** What the figure must say it is about. */
   readonly source: { readonly objectId: string; readonly sourceFingerprint: string | undefined };
   readonly held: PluginPanelReport[];
+  /** The molecule the run was given. */
+  readonly molecule: { readonly documentId: string; readonly molecule: MoleculeObject };
   /** Set once the run's spectrum has been shown. */
   shown: boolean;
 }
@@ -193,6 +207,8 @@ interface PanelState {
   error?: string;
   /** Where the shown report's molecule is; absent when no command of the plugin is known to have shown it. */
   origin?: SpectrumOrigin;
+  /** Absent when the molecule did not have the report's fingerprint as the report was taken. */
+  predictedFrom?: PredictedFrom;
   /** The document of the shown report was closed or replaced. */
   documentClosed?: boolean;
 }
@@ -432,7 +448,8 @@ export class NucleusSwitchController {
     const run: Run = {
       id: ++this.nextRun, nucleus, held: [], shown: false,
       origin: { tabId: this.deps.getActiveTabId(), documentKey: this.deps.getActiveDocumentKey?.(), pageId: located.pageId },
-      source: { objectId, sourceFingerprint: snapshot.molecules[0]?.sourceFingerprint }
+      source: { objectId, sourceFingerprint: snapshot.molecules[0]?.sourceFingerprint },
+      molecule: { documentId: located.document.id, molecule: located.molecule }
     };
     state.running = run;
     const warnings: string[] = [];
@@ -463,10 +480,12 @@ export class NucleusSwitchController {
    * A report a command that was not a switch shows for a panel (the Analyze menu, Run again): it
    * behaves as it always did, and it ends a switch and clears a failure line.
    */
-  noteForeignReport(pluginId: string, panelId: string, origin: SpectrumOrigin): void {
+  noteForeignReport(pluginId: string, panelId: string, origin: SpectrumOrigin, report?: PluginPanelReport): void {
     const key = panelKey(pluginId, panelId);
     const state = this.states.get(key);
-    if (pluginId === NMR_PREDICTOR_PLUGIN_ID) this.states.set(key, { origin });
+    if (pluginId === NMR_PREDICTOR_PLUGIN_ID) {
+      this.states.set(key, { origin, predictedFrom: this.predictedFrom(origin, report) });
+    }
     if (state?.running || state?.error) this.notify();
   }
 
@@ -527,29 +546,53 @@ export class NucleusSwitchController {
     return !this.deps.getDocumentForTab || this.deps.getDocumentForTab(tabId) !== undefined;
   }
 
+  /** The document a report from `origin` is about, as it is now; undefined when it is not to be had. */
+  private documentOf(origin: SpectrumOrigin | undefined, active: ChemDraftDocument | undefined): ChemDraftDocument | undefined {
+    const activeTab = this.deps.getActiveTabId();
+    if (origin?.tabId !== undefined && activeTab !== undefined && origin.tabId !== activeTab) {
+      return this.deps.getDocumentForTab?.(origin.tabId);
+    }
+    if (origin?.documentKey !== undefined && origin.documentKey !== this.deps.getActiveDocumentKey?.()) return undefined;
+    return active;
+  }
+
+  /** The molecule `report` was predicted from, if the document still has it under the report's fingerprint. */
+  private predictedFrom(origin: SpectrumOrigin, report: PluginPanelReport | undefined): PredictedFrom | undefined {
+    const source = report?.source;
+    const document = source && this.documentOf(origin, this.deps.getDocument());
+    if (!source || !document) return undefined;
+    for (const { pageId } of moleculesById(document, source.objectId)) {
+      if (origin.pageId !== undefined && pageId !== origin.pageId) continue;
+      const molecule = selectedMoleculeSource(document, { documentId: document.id, pageId, ...source });
+      if (molecule) return { documentId: document.id, sourceFingerprint: source.sourceFingerprint, molecule };
+    }
+    return undefined;
+  }
+
   /**
    * The molecule the report is about, in the document it was read from, or why it cannot be had.
-   * Object ids are used again, so only a molecule that still has the report's fingerprint is taken.
-   * Where the page the command read it on is known, only that page is looked at.
+   * Object ids are used again, so only a molecule that still has the report's fingerprint is taken,
+   * or, on the page the command read it on, one with the chemistry the report was predicted from.
+   * Where that page is known, only that page is looked at.
    */
   private locate(state: PanelState | undefined, report: PluginPanelReport, active: ChemDraftDocument | undefined): LocatedMolecule | string {
     const source = report.source;
     const origin = state?.origin;
     if (!source || state?.documentClosed) return MOLECULE_GONE_REASON;
-    let document = active;
-    const activeTab = this.deps.getActiveTabId();
-    if (origin?.tabId !== undefined && activeTab !== undefined && origin.tabId !== activeTab) {
-      document = this.deps.getDocumentForTab?.(origin.tabId);
-    } else if (origin?.documentKey !== undefined && origin.documentKey !== this.deps.getActiveDocumentKey?.()) {
-      return MOLECULE_GONE_REASON;
-    }
+    const document = this.documentOf(origin, active);
     if (!document) return MOLECULE_GONE_REASON;
     const found = moleculesById(document, source.objectId)
       .filter(({ pageId }) => origin?.pageId === undefined || pageId === origin.pageId);
     // The fingerprint names the page, so no two pages can both match it.
     const same = found.find(({ pageId }) => selectedMoleculeSource(document, { documentId: document.id, pageId, ...source }));
     if (same) return same;
-    if (origin?.pageId !== undefined) return found.length > 0 ? MOLECULE_CHANGED_REASON : MOLECULE_GONE_REASON;
+    if (origin?.pageId !== undefined) {
+      if (found.length === 0) return MOLECULE_GONE_REASON;
+      const kept = state?.predictedFrom;
+      const alike = kept && kept.sourceFingerprint === source.sourceFingerprint && kept.molecule.id === source.objectId &&
+        kept.documentId === document.id ? found.find(({ molecule }) => sameChemistry(kept.molecule, molecule)) : undefined;
+      return alike ?? MOLECULE_CHANGED_REASON;
+    }
     return found.length > 1 ? MOLECULE_UNCLEAR_REASON : MOLECULE_GONE_REASON;
   }
 
@@ -571,6 +614,7 @@ export class NucleusSwitchController {
       report.source.sourceFingerprint === run.source.sourceFingerprint;
     if (taken) {
       state.origin = run.origin;
+      state.predictedFrom = { ...run.molecule, sourceFingerprint: report.source!.sourceFingerprint };
       delete state.documentClosed;
       run.shown = true;
     } else {

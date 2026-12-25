@@ -911,7 +911,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         const started = origin ? { tabId: origin.tabId, documentKey: origin.documentKey }
           : { tabId: commandDocument().tabId, documentKey: commandDocument().key };
         switches?.noteForeignReport(pluginId, panelId,
-          (report.source && origin?.reads?.get(reportSourceKey(report.source))) ?? started);
+          (report.source && origin?.reads?.get(reportSourceKey(report.source))) ?? started, report);
       }
       controller?.showReport(pluginId, panelId, withDrawnGeometry(pluginId, panelId, report));
     },

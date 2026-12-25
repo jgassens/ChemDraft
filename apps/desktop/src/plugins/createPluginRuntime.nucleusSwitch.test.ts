@@ -2,6 +2,10 @@ import { applyPatch, createEmptyDocument, type ChemDraftDocument, type MoleculeA
 import type { PluginCommandContext, PluginManifest, PluginPanelReport } from "@chemdraft/plugin-api";
 import { describe, expect, it } from "vitest";
 
+import {
+  applyMoleculeDoubleBondPosition, applyNativeBondDisplayStyleTarget, flipDocumentObjectsAroundPoint, rotateDocumentObjectsAroundPoint,
+  type NativeBondOrderTarget
+} from "../documentWorkflow";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
 import { MOLECULE_CHANGED_REASON, MOLECULE_GONE_REASON, NMR_PREDICTOR_PLUGIN_ID, NUCLEUS_COMMANDS, OTHER_TAB_REASON, WRONG_FIGURE_REASON, type ScopedInvocation } from "./nucleusSwitch";
 import { buildPluginSelectionSnapshot } from "./selectionSnapshot";
@@ -429,6 +433,50 @@ describe("a nucleus switch through the runtime", () => {
     await flush();
     expect(shownNucleusOf(h.runtime)).toBe("13C");
     expect(shownReport(h.runtime)!.source).toEqual(before!.source);
+  });
+
+  it.each(["horizontal", "vertical"] as const)("follows the molecule through the app's turn, %s flip and restyles", async (axis) => {
+    const own = documentOf(["m1"], molecule("m1", "CF3"));
+    const h = setup(own, predictors());
+    await h.runtime.invokeCommand(NUCLEUS_COMMANDS["1H"]);
+    const center = { x: 20, y: 0 };
+    const edits: ((document: ChemDraftDocument) => ChemDraftDocument)[] = [
+      (document) => rotateDocumentObjectsAroundPoint(document, ["m1"], center, 31),
+      (document) => flipDocumentObjectsAroundPoint(document, ["m1"], center, axis),
+      (document) => applyNativeBondDisplayStyleTarget(document, { objectId: "m1", kind: "bond", bondId: "b1" } as NativeBondOrderTarget, "bold")
+    ];
+    // Each choice is made on the report of the one before, after one more change of looks.
+    for (const [index, edit] of edits.entries()) {
+      const edited = edit(h.state.document);
+      expect(edited).not.toBe(h.state.document);
+      h.state.document = edited;
+      const nucleus = index % 2 === 0 ? "13C" : "1H";
+      expect(choose(h, nucleus)).toEqual({ ok: true });
+      await flush();
+      expect(shownNucleusOf(h.runtime)).toBe(nucleus);
+    }
+  });
+
+  it("refuses a changed molecule and keeps the shown report, then takes the molecule again once it is as predicted", async () => {
+    const drawn = molecule("m1", "CF3");
+    const withDouble: MoleculeObject = { ...drawn, bonds: drawn.bonds.map((bond) => bond.id === "b1" ? { ...bond, order: "double" } : bond) };
+    const h = setup(documentOf(["m1"], withDouble), predictors());
+    await h.runtime.invokeCommand(NUCLEUS_COMMANDS["1H"]);
+    const before = shownReport(h.runtime);
+    // Only the side of the double bond's second line, which the fingerprint counts.
+    const restyled = applyMoleculeDoubleBondPosition(h.state.document, [{ objectId: "m1", bondId: "b1" }], "left");
+    const charged = applyPatch(restyled, {
+      op: "updateObject", objectId: "m1",
+      changes: { atoms: withDouble.atoms.map((entry) => entry.id === "a3" ? { ...entry, isotope: 13, element: "C", labelLiteral: false } : entry) }
+    });
+    h.state.document = charged;
+    expect(choose(h, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+    await flush();
+    expect(shownReport(h.runtime)).toBe(before);
+    h.state.document = restyled;
+    expect(choose(h, "13C")).toEqual({ ok: true });
+    await flush();
+    expect(shownNucleusOf(h.runtime)).toBe("13C");
   });
 
   it("leaves the old spectrum when its molecule is gone or the predictor answers with another figure", async () => {

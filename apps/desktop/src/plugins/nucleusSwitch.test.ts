@@ -133,6 +133,9 @@ function harness(molecules: MoleculeObject[] = [labelled("m1", undefined)], repo
   };
 }
 
+const start = (h: Harness, nucleus: string) => h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, nucleus);
+const twoPages = (first: MoleculeObject, second: MoleculeObject) =>
+  ({ id: "doc1", selection: { objectIds: [] }, pages: [{ id: "p1", objects: [first] }, { id: "p2", objects: [second] }] }) as unknown as ChemDraftDocument;
 const view = (h: Harness) => h.controller.viewFor(NMR_PREDICTOR_PLUGIN_ID, PANEL, h.state.report);
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -450,10 +453,6 @@ describe("two quick choices", () => {
 });
 
 describe("when the molecule is not there to predict", () => {
-  const start = (h: Harness, nucleus: string) => h.controller.start(NMR_PREDICTOR_PLUGIN_ID, PANEL, nucleus);
-  const twoPages = (first: MoleculeObject, second: MoleculeObject) =>
-    ({ id: "doc1", selection: { objectIds: [] }, pages: [{ id: "p1", objects: [first] }, { id: "p2", objects: [second] }] }) as unknown as ChemDraftDocument;
-
   it("refuses when it was deleted, and runs nothing on what is selected now", () => {
     const h = harness([labelled("m1", "CF3")]);
     h.state.document = { ...documentOf(labelled("m2", undefined)), selection: { objectIds: ["m2"] } } as ChemDraftDocument;
@@ -609,6 +608,68 @@ describe("when the molecule is not there to predict", () => {
     unknown.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" });
     expect(start(unknown, "13C")).toEqual({ ok: false, reason: MOLECULE_UNCLEAR_REASON });
     expect(unknown.invocations).toHaveLength(0);
+  });
+});
+
+describe("a molecule that only looks different from the one predicted", () => {
+  /** The chain with its second bond drawn bold: the same chemistry under another fingerprint. */
+  const bold = (molecule: MoleculeObject): MoleculeObject => ({
+    ...molecule,
+    bonds: molecule.bonds.map((entry) => (entry.id === "b2" ? { ...entry, display: { bondStyle: "bold" as const } } : entry))
+  });
+  const origin = { tabId: "tab-1", documentKey: "key-1", pageId: "p1" };
+  /** As the Analyze menu does it: the report is taken while the molecule is as predicted. */
+  const taken = (molecule = labelled("m1", undefined)) => {
+    const h = harness([molecule]);
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, origin, h.state.report);
+    return h;
+  };
+
+  it("is predicted when it is the chemistry the report was taken from, and not otherwise", () => {
+    const h = taken();
+    h.state.document = documentOf(bold(labelled("m1", "OH")));
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+    expect(h.invocations).toHaveLength(0);
+    h.state.document = documentOf(bold(labelled("m1", undefined)));
+    expect(start(h, "13C")).toEqual({ ok: true });
+    // The run is given the molecule as it is drawn now.
+    const [given] = h.invocations[0]!.scope.selection([]).molecules;
+    expect(given!.sourceFingerprint).toBe(computeObjectFingerprint(h.state.document, "m1"));
+  });
+
+  it("keeps the molecule of an admitted run for the next choice", () => {
+    const h = taken();
+    h.state.document = documentOf(bold(labelled("m1", undefined)));
+    start(h, "13C");
+    expect(h.show(0, h.answer(0, "13C"))).toBe(true);
+    // Another look again, compared with what the run was given.
+    h.state.document = documentOf(labelled("m1", undefined));
+    expect(start(h, "1H")).toEqual({ ok: true });
+  });
+
+  it("is refused when the report was already out of date as it was taken", () => {
+    const h = harness([labelled("m1", undefined)]);
+    h.state.document = documentOf(labelled("m1", "OH"));
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, origin, h.state.report);
+    h.state.document = documentOf(bold(labelled("m1", undefined)));
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+  });
+
+  it("is refused for a report other than the one the molecule was kept for", () => {
+    const h = taken();
+    h.state.document = documentOf(bold(labelled("m1", undefined)));
+    h.state.report = figureReport("1H", "m1", "of another drawing");
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
+  });
+
+  it("is not looked for on another page, nor where the page is not known", () => {
+    const h = harness([labelled("m1", undefined)]);
+    h.controller.noteForeignReport(NMR_PREDICTOR_PLUGIN_ID, PANEL, { tabId: "tab-1", documentKey: "key-1" }, h.state.report);
+    h.state.document = documentOf(bold(labelled("m1", undefined)));
+    expect(start(h, "13C")).toEqual({ ok: false, reason: MOLECULE_GONE_REASON });
+    const known = taken();
+    known.state.document = twoPages(labelled("m1", "OH"), bold(labelled("m1", undefined)));
+    expect(start(known, "13C")).toEqual({ ok: false, reason: MOLECULE_CHANGED_REASON });
   });
 });
 
