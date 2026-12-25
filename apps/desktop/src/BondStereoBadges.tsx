@@ -1,16 +1,20 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
-import { nativeMoleculeBondDrawingStyle, nativeMultipleBondGapPx, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { doubleBondBadgeSpots } from "./problemBadgePlacement";
 import type { BondStereoBadgeRequest } from "./useBondStereoPopover";
 
 export const OPEN_DOUBLE_BOND_TOOLTIP = "E/Z was not specified for this double bond. Confirm the geometry by redrawing the bond or choosing 'Use drawn geometry'.";
 
+/** The (!) badges that lie above the transform handles: an open double bond, and a place a tilt made unreadable. */
+const STATUS_BADGES = "[data-unspecified-bond-id], [data-tilt-mark]";
+
 /** Resolve editor chrome before the canvas routes a press to handles or molecule tools.
  * Client bounds include the actual SVG placement and zoom, even when a handle covers it.
  */
-export function bondStereoBadgeAtPointer(canvas: Element, event: { target: EventTarget | null; clientX: number; clientY: number }): SVGGElement | undefined {
-  const direct = event.target instanceof Element ? event.target.closest<SVGGElement>("[data-unspecified-bond-id]") : null;
+export function statusBadgeAtPointer(canvas: Element, event: { target: EventTarget | null; clientX: number; clientY: number }): SVGGElement | undefined {
+  const direct = event.target instanceof Element ? event.target.closest<SVGGElement>(STATUS_BADGES) : null;
   if (direct && canvas.contains(direct)) return direct;
-  return [...canvas.querySelectorAll<SVGGElement>("[data-unspecified-bond-id]")].reverse().find(badge => {
+  return [...canvas.querySelectorAll<SVGGElement>(STATUS_BADGES)].reverse().find(badge => {
     const rect = badge.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && event.clientX >= rect.left && event.clientX <= rect.right
       && event.clientY >= rect.top && event.clientY <= rect.bottom;
@@ -26,18 +30,11 @@ export function BondStereoBadges({ molecule, onOpen }: { molecule: MoleculeObjec
   return <>{openBonds.flatMap(bond => {
     const from = atoms.get(bond.fromAtomId), to = atoms.get(bond.toAtomId);
     if (!from || !to) return [];
-    const dx = to.x - from.x, dy = to.y - from.y;
-    const length = Math.hypot(dx, dy);
-    if (!length) return [];
-    const style = nativeMoleculeBondDrawingStyle(molecule, bond.id);
-    const clearance = Math.max(14, nativeMultipleBondGapPx(style) + 8 + Math.max(style.bondStrokeWidthPx, style.bondBoldWidthPx) / 2);
+    if (!Math.hypot(to.x - from.x, to.y - from.y)) return [];
     // Position the status icon, without changing any molecule drawing geometry.
-    const candidates = [clearance, -clearance, clearance + 8, -clearance - 8, clearance + 16, -clearance - 16, clearance + 28, -clearance - 28].map(offset => ({
-      x: (from.x + to.x) / 2 - dy / length * offset,
-      y: (from.y + to.y) / 2 + dx / length * offset
-    }));
+    const candidates = doubleBondBadgeSpots(molecule, bond, from, to);
     const point = candidates.find(p => labels.every(b =>
-      p.x + 7 < b.x || p.x - 7 > b.x + b.width || p.y + 7 < b.y || p.y - 7 > b.y + b.height)) ?? candidates[0];
+      p.x + 7 < b.x || p.x - 7 > b.x + b.width || p.y + 7 < b.y || p.y - 7 > b.y + b.height)) ?? candidates[0]!;
     const x = point.x - molecule.x, y = point.y - molecule.y;
     return [<g key={bond.id} className="native-atom-invalid-marker native-bond-stereo-marker" data-unspecified-bond-id={bond.id}
       role="button" tabIndex={0} aria-label="E/Z not specified" aria-haspopup="dialog"

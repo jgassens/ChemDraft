@@ -1,4 +1,4 @@
-export { registerAtomProblemCommands } from "./atomProblems";
+export { problemFixed, registerAtomProblemCommands } from "./atomProblems";
 export type { AtomProblemCommandContext } from "./atomProblems";
 export { registerBracketCommands } from "./brackets";
 export type { BracketCommandContext } from "./brackets";

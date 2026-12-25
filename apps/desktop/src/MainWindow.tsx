@@ -24,9 +24,9 @@ import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmi
   stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
 import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
-import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
+import { atomProblemCommandId, atomProblemSnapshot, tiltMarkAt, type ProblemTarget } from "./atomProblemCommands";
 import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
-import { applyNativeAtomProblemFix } from "./documentWorkflow";
+import { missingReaderNote, pictureIsMoleculeStatus, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
@@ -1151,7 +1151,7 @@ import {
 } from "./interaction/hitTest";
 import { createArtInspectorModel, selectedVisualObjectsForArtInspector } from "./artInspectorModel";
 import { createMoleculeInspectorModel, representativeMoleculeBondLengthPx, type MoleculeInspectorTargets } from "./moleculeInspectorModel";
-import { BondStereoBadges, bondStereoBadgeAtPointer } from "./BondStereoBadges";
+import { BondStereoBadges, statusBadgeAtPointer } from "./BondStereoBadges";
 import { useBondStereoPopover, type BondStereoBadgeRequest } from "./useBondStereoPopover";
 import {
   moleculeInspectorTemplateFilename,
@@ -1373,7 +1373,7 @@ import type {
   SelectionLassoState, SelectionMarqueeState, ToolbarStyleTargetSnapshot
 } from "./documentWindow/types/selectionTypes";
 import {
-  registerAtomProblemCommands, registerBracketCommands, registerInspectorBondCommands, registerOpenWarningsCommands,
+  problemFixed, registerAtomProblemCommands, registerBracketCommands, registerInspectorBondCommands, registerOpenWarningsCommands,
   registerPageCommands, registerStylePresetCommands, registerTableCommands, registerTemplateInsertCommands,
   registerToolbarCustomizationCommands, registerViewCommands
 } from "./commands/bindings";
@@ -2516,7 +2516,7 @@ export function MainWindow({
   const tourPluginCommandsRef = useRef<readonly TourPluginCommand[]>([]);
   const deferTourRef = useRef<() => void>(() => {});
   const tourSampleRef = useRef<{ tabId: string; moleculeId: string } | undefined>(undefined);
-  const atomProblemTargetRef = useRef<{ tabId: string; target: AtomProblemTarget; source: ChemDraftDocument; version: number } | undefined>(undefined);
+  const atomProblemTargetRef = useRef<{ tabId: string; target: ProblemTarget; source: ChemDraftDocument; version: number; mark?: string } | undefined>(undefined);
   const atomProblemVersionRef = useRef(0);
   const fixAtomProblemRef = useRef<(tabId: string, action: AtomProblemAction, version: number) => void>(() => {});
   const refreshAtomProblemRef = useRef<(afterIgnore?: boolean) => void>(() => {});
@@ -3390,6 +3390,10 @@ export function MainWindow({
   rotationInputRef.current = rotationInput;
   objectResizeInputRef.current = objectResizeInput;
   interactive3dWorkspaceRef.current = interactive3dWorkspace;
+  // The (!) marks of tilted molecules. A gesture and a typed preview hold them back, as `isSnapshotSessionActive` holds writes.
+  const holdsDrawing = () => nativeBondDragRef.current !== null || interactionSessions.blocksForeignWrites();
+  const tiltMarks = useTiltMarks(document, holdsDrawing);
+  const tiltMarksOf = tiltMarks.marksOf, tiltMarksVersion = tiltMarks.version();
   const workspaceStatusText = interactive3dWorkspace ? interactive3dWorkspaceStatusText({
     status: interactive3dWorkspace.status, energyLabel: interactive3dWorkspace.energyLabel,
     warnings: interactive3dWorkspace.session?.warnings ?? []
@@ -3918,6 +3922,7 @@ export function MainWindow({
         availability: { canUndo, canRedo, hasMultipleTabs: documentTabs.length > 1, hasOpenWarnings: openWarnings !== undefined,
           hasMoleculeFragmentSelection: selectedNativeMoleculeParts.length > 0 },
         registry: toolsetRegistry,
+        tiltMarksOf,
         paletteCommands: baseToolbarCommands,
         compoundLayoutsEnabled, compoundLayoutSettings,
         structureSearchEnabled,
@@ -3926,7 +3931,7 @@ export function MainWindow({
       }).map(command => customSwatchActions.find(action => action.id === command.id) ?? command).filter(command => command.id !== "arrow.conditions" || isDesktopRuntime()),
       shortcutOverrides, shortcutPlatform
     ),
-    [shortcutOverrides, shortcutPlatform, baseToolbarCommands, customSwatches, customSwatchActions, activeTableCell?.tableId, activeTableCell?.rowId, activeTableCell?.columnId, canRedo, canUndo, document, documentTabs.length, openWarnings, selectedMolecule, selectedNativeMoleculeParts, toolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings, structureSearchEnabled, hasSearchableStructure, unavailableCommandIds]
+    [shortcutOverrides, shortcutPlatform, baseToolbarCommands, customSwatches, customSwatchActions, activeTableCell?.tableId, activeTableCell?.rowId, activeTableCell?.columnId, canRedo, canUndo, document, tiltMarksOf, tiltMarksVersion, documentTabs.length, openWarnings, selectedMolecule, selectedNativeMoleculeParts, toolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings, structureSearchEnabled, hasSearchableStructure, unavailableCommandIds]
   );
   const shellCommandsById = useMemo(
     () => createShellCommandMap(shellCommandSpecs),
@@ -12684,10 +12689,16 @@ export function MainWindow({
     if (!target) return;
     const source = target.tabId === activeDocumentTabIdRef.current ? documentHistoryRef.current.present
       : documentTabSnapshotsRef.current.get(target.tabId)?.history.present;
-    if (!source || source === target.source) return;
+    if (!source) return;
+    const molecule = findDocumentObject(source, target.target.objectId);
+    // A tilted molecule is read a moment after each edit. Until then the window keeps what it shows; its actions are refused.
+    if (target.tabId === activeDocumentTabIdRef.current && molecule?.type === "molecule" && target.mark !== undefined && !tiltMarks.reading(molecule)) return;
+    const mark = molecule?.type === "molecule" ? tiltMarkAt(molecule, target.target, tiltMarksOf)?.message : undefined;
+    if (source === target.source && mark === target.mark) return;
     target.source = source;
+    target.mark = mark;
     target.version = ++atomProblemVersionRef.current;
-    const data = atomProblemSnapshot(source, target.target, target.version);
+    const data = atomProblemSnapshot(source, target.target, target.version, tiltMarksOf);
     // Suppressed warnings can still offer chemical fixes alongside Restore. After Ignore,
     // none is outstanding; reopening the warning still exposes all of its actions.
     const refreshed = afterIgnore && data.fixes.some(fix => fix.action === "restore") ? { ...data, fixes: [] } : data;
@@ -12702,23 +12713,22 @@ export function MainWindow({
     const source = active ? documentHistoryRef.current.present : snapshot?.history.present;
     if (!source || source !== target.source) throw new Error("The drawing changed. Use the current window actions.");
     if (active && isSnapshotSessionActive()) throw new Error("Finish the current drawing gesture before fixing the atom.");
-    const result = applyNativeAtomProblemFix(source, target.target.objectId, target.target.atomId, action);
+    const result = problemFixed(source, target.target, action, tiltMarksOf);
     if (!result) throw new Error("This fix no longer applies to the atom.");
     if (active) {
-      // Scoped to the problem atom's molecule: a fix changes no other molecule.
-      commitDocumentChange(result.document, result.label, false, undefined, chemistryEditOf([target.target.objectId]));
-      setSelectedNativeMoleculePart({ kind: "atom", ...target.target });
+      commitDocumentChange(result.document, result.label, false, undefined, result.chemistry);
+      setSelectedNativeMoleculePart(result.part);
       setStatus(result.status);
     } else if (snapshot) {
-      const present = normalizeCommittedDocument(result.document);
+      const present = normalizeCommittedDocument(committedMarksOfEdit(source, result.document, result.chemistry));
       claimDocumentUndoLabel(present, result.label);
       requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, {
-        parts: [{ kind: "atom", ...target.target }], status: result.status
+        parts: result.part ? [result.part] : [], status: result.status
       }, DIALOG_PARKED_WRITE));
     }
     refreshAtomProblemRef.current(action === "ignore");
   };
-  useEffect(() => { refreshAtomProblemRef.current(); }, [document, documentTabs, activeDocumentTabId]);
+  useEffect(() => { refreshAtomProblemRef.current(); }, [document, documentTabs, activeDocumentTabId, tiltMarksVersion]);
   applyConditionsRef.current = (tabId, arrowId, draft) => {
     const reason = compoundLayoutCommandDisabledReason("arrow.conditions", compoundLayoutSettingsRef.current);
     if (reason) throw new Error(reason);
@@ -13587,6 +13597,41 @@ export function MainWindow({
     return false;
   }, keptDrawingsPromptReady ? keptDrawingsPrompt : undefined, true, async () => "cancel");
 
+  // What the status line says of a tilt or a save is finished when the marks are known, while it is still that message.
+  const tiltStatusRef = useRef<TiltStatus & { shown: string }>(undefined);
+  const missingReaderToldRef = useRef(false);
+  const followTiltStatus = useCallback((base: string, kind: TiltStatus["kind"], molecules = documentMolecules(documentRef.current)
+    .filter(molecule => tiltMarks.reading(molecule) === undefined)) => {
+    const said = { base, kind, molecules };
+    const shown = tiltStatusText(said, tiltMarks);
+    tiltStatusRef.current = molecules.some(molecule => !tiltMarks.reading(molecule)?.settled) ? { ...said, shown } : undefined;
+    setStatus(shown);
+  }, [tiltMarks]);
+  useEffect(() => {
+    const note = missingReaderToldRef.current ? undefined
+      : documentMolecules(documentRef.current).map(molecule => missingReaderNote(tiltMarks.reading(molecule))).find(Boolean);
+    const said = tiltStatusRef.current;
+    const live = said !== undefined && statusRef.current === said.shown;
+    if (note) missingReaderToldRef.current = true;
+    if (!live) tiltStatusRef.current = undefined;
+    const text = live ? tiltStatusText(said, tiltMarks) : statusRef.current;
+    const shown = sentences(text, note);
+    if (live) tiltStatusRef.current = said.molecules.some(molecule => !tiltMarks.reading(molecule)?.settled) ? { ...said, shown } : undefined;
+    if (shown !== statusRef.current) setStatus(shown);
+  }, [tiltMarks, tiltMarksVersion]);
+  // An edit that makes the picture of a marked molecule the molecule says so after its own message. A gesture is compared as
+  // a whole, once it has ended; a switch to another tab or another document is no edit.
+  const tiltedBeforeRef = useRef({ document, tabId: activeDocumentTabId, identity: documentIdentityRef.current });
+  useEffect(() => {
+    const before = tiltedBeforeRef.current;
+    const now = { document, tabId: activeDocumentTabId, identity: documentIdentityRef.current };
+    if (before.document === document || holdsDrawing()) return;
+    tiltedBeforeRef.current = now;
+    if (before.tabId !== now.tabId || before.identity !== now.identity) return;
+    const line = pictureIsMoleculeStatus(before.document, document, tiltMarksOf);
+    if (line) setStatus(sentences(statusRef.current, line));
+  });
+
   // Puts a save's message over the open Interactive 3D workspace's text, as that text reads now.
   const showSaveStatusOverWorkspace = useCallback(() => {
     const workspace = interactive3dWorkspaceRef.current;
@@ -13639,14 +13684,14 @@ export function MainWindow({
         setOpenWarningsListOpen(false);
         const saveStatus = formatSaveStatus(displayName, payload.warnings);
         if (objectDragRef.current) objectDragSaveStatusRef.current = { drag: objectDragRef.current, status: saveStatus };
-        setStatus(saveStatus);
+        followTiltStatus(saveStatus, "saved", documentMolecules(savedDocument));
         showSaveStatusOverWorkspace();
       } else {
         const snapshot = documentTabSnapshotsRef.current.get(savingTabId);
         if (snapshot) documentTabSnapshotsRef.current.set(savingTabId, {
           ...snapshot, file: nextFileState, warnings: clearTableDraftRecoveryWarnings(snapshot.warnings),
           saveWarnings: warningsReport,
-          status: formatSaveStatus(displayName, payload.warnings)
+          status: tiltStatusText({ base: formatSaveStatus(displayName, payload.warnings), kind: "saved", molecules: documentMolecules(savedDocument) }, tiltMarks)
         });
       }
       const tabs = documentTabsRef.current.map((tab) => tab.id === savingTabId
@@ -14367,7 +14412,8 @@ export function MainWindow({
       atomProblemVersionRef,
       isSnapshotSessionActive,
       commitDocumentChange,
-      setSelectedNativeMoleculePart
+      setSelectedNativeMoleculePart,
+      tiltMarksOf
     });
 
     registerTableCommands(register, {
@@ -15268,7 +15314,7 @@ export function MainWindow({
 
     return bindings;
   }, [
-    isSnapshotSessionActive, replacePresentDocument, selectedNativeMoleculeParts,
+    isSnapshotSessionActive, replacePresentDocument, selectedNativeMoleculeParts, tiltMarksOf, tiltMarksVersion,
     customSwatchActions, tableActions, activeTableCell, bracketActions, clearScheduledTextEditorFocus,
     activateDocumentTab,
     newDocumentTab,
@@ -20939,8 +20985,10 @@ export function MainWindow({
     updateRotationInput(undefined);
     setObjectRotateReadout(undefined);
     setProjectedPlaneTiltReadout(undefined);
-    setStatus(session.rotationRefusal ??
-      [changed ? "Rotation applied" : "Rotation unchanged", ...new Set(session.warnings ?? [])].join(" "));
+    const rotated = session.rotationRefusal ??
+      [changed ? "Rotation applied" : "Rotation unchanged", ...new Set(session.warnings ?? [])].join(" ");
+    if (changed && session.kind === "xy") followTiltStatus(rotated, "tilted");
+    else setStatus(rotated);
     return changed;
   }, [claimDocumentUndoLabel, commitLiveInputPreview, updateRotationInput]);
   handleRotationInputKeepRef.current = handleRotationInputKeep;
@@ -22501,14 +22549,13 @@ export function MainWindow({
         } else {
           replacePresentDocument(before);
         }
-        setStatus(
+        if (groupTransform.mode === "projected-plane-tilt" && !edit.status) followTiltStatus("3D rotate applied", "tilted");
+        else setStatus(
           edit.status ?? (groupTransform.mode === "rotate"
             ? "Rotated selection"
-            : groupTransform.mode === "projected-plane-tilt"
-              ? "3D rotate applied"
-              : groupTransform.objectIds.some(id =>
-                findDocumentObject(groupTransform.startDocument, id)?.type === "table")
-                ? "Tables keep their size when scaled" : "Resized selection")
+            : groupTransform.objectIds.some(id =>
+              findDocumentObject(groupTransform.startDocument, id)?.type === "table")
+              ? "Tables keep their size when scaled" : "Resized selection")
         );
       }
       groupTransformDragRef.current = null;
@@ -22587,9 +22634,8 @@ export function MainWindow({
         clientPointDistance(projectedPlaneTiltDrag.startPoint, point) >= DRAG_THRESHOLDS["projected-plane-tilt"];
       if (projectedPlaneTiltDrag.dragging || movedOnRelease) {
         const changed = commitProjectedPlaneTilt(projectedPlaneTiltDrag, point);
-        setStatus(changed
-          ? "3D rotate applied"
-          : projectedPlaneTiltDrag.rotationRefusal ?? "3D rotate canceled");
+        if (changed) followTiltStatus("3D rotate applied", "tilted");
+        else setStatus(projectedPlaneTiltDrag.rotationRefusal ?? "3D rotate canceled");
       } else {
         if (!projectedPlaneTiltDrag.spin3dModel) replacePresentDocument(projectedPlaneTiltDrag.startDocument);
         setProjectedPlaneTiltReadout(undefined);
@@ -26772,7 +26818,7 @@ export function MainWindow({
             const primaryPress = event.button === 0 && event.isPrimary !== false && !macContextPress;
             if (primaryPress) {
               badgePressRef.current = undefined;
-              const badge = bondStereoBadgeAtPointer(canvas, event);
+              const badge = statusBadgeAtPointer(canvas, event);
               if (badge) {
                 // Handles can be the browser's topmost target. Claim the badge by
                 // coordinates before any resize, selection, move or marquee handler.
@@ -26869,10 +26915,12 @@ export function MainWindow({
             if (!press || event.button !== 0) return;
             badgePressRef.current = undefined;
             event.preventDefault(); event.stopPropagation();
-            if (bondStereoBadgeAtPointer(event.currentTarget, event) !== press.badge) return;
+            if (statusBadgeAtPointer(event.currentTarget, event) !== press.badge) return;
             const objectId = press.badge.closest("[data-object-chrome], [data-object-controls], [data-object-id]");
             const ownerId = objectId?.getAttribute("data-object-chrome") ?? objectId?.getAttribute("data-object-controls") ??
               objectId?.getAttribute("data-object-id");
+            const tiltCommandId = press.badge.hasAttribute("data-tilt-mark") ? press.badge.getAttribute("data-command-id") : null;
+            if (tiltCommandId) { void invokeCommandRef.current(tiltCommandId); return; }
             const bondId = press.badge.getAttribute("data-unspecified-bond-id");
             if (ownerId && bondId) openBondStereoPopover({ objectId: ownerId, bondId,
               rect: press.badge.getBoundingClientRect(), keyboard: false });
@@ -26899,7 +26947,7 @@ export function MainWindow({
                 return;
               }
             }
-            if (event.button === 0 && bondStereoBadgeAtPointer(event.currentTarget, event)) {
+            if (event.button === 0 && statusBadgeAtPointer(event.currentTarget, event)) {
               event.preventDefault(); event.stopPropagation();
             }
           }}
@@ -27183,6 +27231,7 @@ export function MainWindow({
                       // A molecule's problem badges clear its labels by the ring's non-scaling stroke at
                       // this zoom; bucketed so the memoized view re-renders only at 25%, 50% and 100%.
                       atomProblemBadgeZoom={object.type === "molecule" ? atomProblemBadgePlacementZoom(viewport.scale) : undefined}
+                      tiltMarks={object.type === "molecule" && tiltMarksOf(object).length > 0 ? tiltMarksOf(object) : undefined}
                       shortcutPlatform={shortcutPlatform}
                       key={objectRenderKey}
                       {...objectViewHandlers}

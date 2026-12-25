@@ -43,6 +43,19 @@ export const drawing = (name: DrawingName): ChemDraftDocument => opened(cdxmlPag
 export const moleculesOf = (document: ChemDraftDocument) => document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
 export const moleculeOf = (document: ChemDraftDocument) => moleculesOf(document)[0]!;
 
+/** 500 atoms: the wedged center on a long folded chain. */
+export function wedgeOnChain(): ChemDraftDocument {
+  const perRow = 23, spacing = 22;
+  const nodes = [node(1, 100, 100), node(2, 108, 86, F), node(3, 108, 114, CL), node(4, 84, 100)];
+  const lines = [line(2001, 1, 2), line(2002, 1, 3), line(2003, 1, 4, WEDGE)];
+  for (let index = 0; index < 496; index += 1) {
+    const row = Math.floor(index / perRow), column = row % 2 ? perRow - 1 - index % perRow : index % perRow;
+    nodes.push(node(10 + index, 84 - column * spacing, 140 + row * spacing));
+    lines.push(line(3000 + index, index === 0 ? 4 : 9 + index, 10 + index));
+  }
+  return opened(cdxmlPage(nodes.join("") + lines.join("")));
+}
+
 const rad = (degrees: number) => degrees * Math.PI / 180;
 /** The whole molecule tilted to X and Y from the angles it has, before the commit normalizes it. */
 export function tiltedTo(document: ChemDraftDocument, x: number, y: number, which = 0): ChemDraftDocument {

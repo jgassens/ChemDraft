@@ -2994,3 +2994,22 @@ close and reopen, then Copy As SMILES (the same text, no open warning). Start it
 too: a tilt never waits for the chemistry check.
 Draw E-but-2-ene, tilt it by Y 60 and by Y 88, and choose Use the other geometry on its double bond:
 Copy As SMILES changes from E to Z each time, and back when it is chosen again.
+
+The (!) of a tilted molecule (macOS, Windows, Linux): tilt the F, Cl, wedged CH3 carbon to Y 120. A
+moment later a (!) stands by the center and the status says that the picture reads differently at 1
+place; tilt E-but-2-ene to X 90 and it stands beside the double bond. While the tilt handle is dragged,
+or the box is open, no new (!) appears. Tilt back to Y 20: it goes. Undo and redo: it comes and goes at
+once. Tilt a molecule without a wedge or an E/Z double bond to X 90: no (!), ever.
+Click the (!), also with a bond tool active and with the molecule selected so that its handles lie
+around it: the Atom problem window opens, and nothing is drawn, moved or resized. Reach it with Tab and
+press Enter and Space; let VoiceOver, Narrator or Orca read it. Press "Show the flat drawing again": the
+drawing is back and selected, the window closes, and one Undo restores the tilt and the (!). On Windows
+and Linux check too that the canvas keeps the keyboard after a click on the (!) and that the button
+works, since the window's action goes through the native host.
+At X 90 and Y 90, at 25%, 100% and 400% zoom: every (!) is clear of all letters, signs and other (!),
+and the 3D rotate handle can still be reached (tilt back with it).
+With a (!) showing: retype F as I, and the status says that the picture is now the molecule; Undo. Save,
+and the status says that other programs may read it differently. Export and copy a picture, and print a
+PDF: no (!) in any of them. Close, reopen, duplicate, copy and paste, and resize: the (!) is there again.
+In the first tilt after launch the status may say "Checking how the picture reads…" while RDKit starts;
+drawing goes on meanwhile. Tilt a molecule of some 500 atoms: the release is as quick as without stereo.
