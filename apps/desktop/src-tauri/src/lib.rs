@@ -1431,7 +1431,6 @@ const DOCUMENT_WINDOW_DEFAULT_CONTENT: (f64, f64) = (1280.0, 820.0);
 /// The document window's minimum content size, in logical points (also tauri.conf.json).
 const DOCUMENT_WINDOW_MIN_CONTENT: (f64, f64) = (900.0, 640.0);
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// `main.rs` calls this right after the update helper check. `Some(code)`: this process was started
 /// as the Linux clipboard keeper (`linux_clipboard_keeper.rs`) and is done; exit with `code`.
 /// Elsewhere the flag is never special.
@@ -1445,6 +1444,7 @@ pub fn clipboard_keeper_requested() -> Option<i32> {
     None
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
     let startup = linux_startup::configure();
