@@ -2,8 +2,8 @@ import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { toNativeCanvasMenu, withStereoReadout, type CanvasMenuItem, type NativeCanvasMenuItem } from "./canvasContextMenuModel";
 import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import {
-  currentWindowLogicalPosition, currentWindowLogicalWorkArea, isDesktopRuntime, monitorWorkAreaInWindowSpaceAt,
-  type MonitorLogicalBounds
+  currentPaletteWindowSize, currentWindowLogicalPosition, currentWindowLogicalWorkArea, isDesktopRuntime,
+  monitorWorkAreaInWindowSpaceAt, type MonitorLogicalBounds
 } from "./window-manager";
 
 let nextRequest = 0;
@@ -22,6 +22,9 @@ export interface NativeCanvasMenuOptions {
   /** Where the document window's content sits and the work area the menu must fit in. Defaults to
    * the native reads; undefined (or a failed read) leaves the menu at the pointer. */
   readScreen?: (position: { x: number; y: number }) => Promise<NativeMenuScreen | undefined>;
+  /** macOS only: the height of the strip under the title bar (see `macosTitleBarStrip`). Defaults to
+   * the native read; a failed read counts as 0. */
+  readTitleBarStrip?: () => Promise<number>;
   platform?: ShortcutPlatform;
 }
 
@@ -85,15 +88,44 @@ export function placeNativeCanvasMenu(
   };
 }
 
-/** The document window's content origin and the work area of the monitor under the pointer, read
+/** Height of the strip at the top of the document window's content view that the page does not
+ * start under, in logical points. On macOS the window has a full-size content view (tao's
+ * `inner_position` is its top, `inner_size` its height) while WebKit lays the page out below the
+ * title bar, so the page is shorter than the view by that strip (`window.innerHeight`). Full
+ * screen hides the title bar and gives 0, as does anything that makes no sense. */
+export function macosTitleBarStrip(innerPhysicalHeight: number, scale: number, pageHeight: number): number {
+  const strip = innerPhysicalHeight / scale - pageHeight;
+  return Number.isFinite(strip) && strip > 0 ? strip : 0;
+}
+
+async function readMacosTitleBarStrip(scale: number | undefined): Promise<number> {
+  if (typeof scale !== "number" || !(scale > 0)) return 0;
+  const size = await currentPaletteWindowSize();
+  return macosTitleBarStrip(size.height, scale, globalThis.innerHeight);
+}
+
+/** The document window's page origin and the work area of the monitor under the pointer, read
  * natively, so a window spanning screens fits the menu on the pointer's screen, clear of its Dock
  * or taskbar. The monitor is looked up in the window's own space: each monitor's global logical
  * frame is divided by its own scale, which on Windows with mixed scales overlaps or leaves gaps
- * that miss the pointer. Falls back to the window's own work area when no monitor is found. */
-export async function readNativeMenuScreen(position: { x: number; y: number }): Promise<NativeMenuScreen | undefined> {
+ * that miss the pointer. Falls back to the window's own work area when no monitor is found.
+ * On macOS the page starts one title-bar strip below the inner position (`macosTitleBarStrip`);
+ * the origin used here, for fitting and for the monitor lookup, includes it. Windows and Linux
+ * use the inner position as it is. */
+export async function readNativeMenuScreen(
+  position: { x: number; y: number },
+  platform: ShortcutPlatform = detectDesktopShortcutPlatform(),
+  readTitleBarStrip?: () => Promise<number>
+): Promise<NativeMenuScreen | undefined> {
   if (!isDesktopRuntime()) return undefined;
-  const origin = await currentWindowLogicalPosition("inner");
-  if (!origin) return undefined;
+  const inner = await currentWindowLogicalPosition("inner", { includeScale: platform === "macos" });
+  if (!inner) return undefined;
+  let strip = 0;
+  if (platform === "macos") {
+    try { strip = await (readTitleBarStrip ?? (() => readMacosTitleBarStrip(inner.scale)))(); } catch { strip = 0; }
+    if (!Number.isFinite(strip) || strip < 0) strip = 0;
+  }
+  const origin = { x: inner.x, y: inner.y + strip };
   const pointer = { x: origin.x + position.x, y: origin.y + position.y };
   const area = await monitorWorkAreaInWindowSpaceAt(pointer.x, pointer.y);
   if (area) return { origin, workArea: area.workArea, menuScale: area.unitsPerLogicalPixel };
@@ -104,7 +136,8 @@ async function nativeMenuPosition(
   items: readonly NativeCanvasMenuItem[], position: { x: number; y: number }, options: NativeCanvasMenuOptions
 ) {
   try {
-    const screen = await (options.readScreen ?? readNativeMenuScreen)(position);
+    const screen = await (options.readScreen
+      ?? ((point: { x: number; y: number }) => readNativeMenuScreen(point, options.platform, options.readTitleBarStrip)))(position);
     return screen ? placeNativeCanvasMenu(position, estimateNativeMenuSize(items, options.platform), screen) : position;
   } catch {
     return position;

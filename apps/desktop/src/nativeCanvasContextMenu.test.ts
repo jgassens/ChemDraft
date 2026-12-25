@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { estimateNativeMenuSize, placeNativeCanvasMenu, popupNativeCanvasMenu, readNativeMenuScreen, type NativeMenuScreen } from "./nativeCanvasContextMenu";
+import { estimateNativeMenuSize, macosTitleBarStrip, placeNativeCanvasMenu, popupNativeCanvasMenu, readNativeMenuScreen, type NativeMenuScreen } from "./nativeCanvasContextMenu";
 import { pageCanvasMenu, toNativeCanvasMenu, type CanvasMenuItem } from "./canvasContextMenuModel";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -202,6 +202,94 @@ describe.each(["macos", "windows"] as const)("native canvas menu placement (%s)"
       platform, readScreen: async () => { throw new Error("no monitor"); }
     });
     expect(vi.mocked(invoke).mock.calls[0][1]).toMatchObject({ position: { x: 1320, y: 750 } });
+  });
+});
+
+describe("native canvas menu origin under a macOS title bar", () => {
+  beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("__TAURI_INTERNALS__", {}); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+  // Work area y 25..830, window top (inner position, the top of the full-size content view) at y 30.
+  const workArea = { left: 0, top: 25, right: 1440, bottom: 830 };
+  const native = (pointerSeen: Array<{ x: number; y: number }>) =>
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "window_logical_position") return { x: 100, y: 30, scale: 2 } as never;
+      if (command === "current_window_logical_work_area") return workArea as never;
+      if (command === "monitor_logical_bounds_at") {
+        pointerSeen.push(args as { x: number; y: number });
+        return { left: 0, top: 0, right: 1440, bottom: 900, workArea, unitsPerLogicalPixel: 1 } as never;
+      }
+      return null as never;
+    });
+  const place = async (platform: "macos" | "windows" | "linux", strip: number) => {
+    const seen: Array<{ x: number; y: number }> = [];
+    native(seen);
+    const client = { x: 300, y: 736 };
+    const screen = await readNativeMenuScreen(client, platform, async () => strip);
+    const size = { width: 200, height: 60 };
+    return { screen: screen!, seen, placed: placeNativeCanvasMenu(client, size, screen!), client, size };
+  };
+
+  it("opens upward on macOS when the strip puts the real menu past the bottom of the work area", async () => {
+    const { screen, seen, placed, client, size } = await place("macos", 32);
+    // The page starts 32 below the inner position, so client y 736 is screen y 798; the menu would
+    // span 798..858, past 830. (The old origin expected 766..826 and opened downward.)
+    expect(screen.origin).toEqual({ x: 100, y: 62 });
+    expect(seen).toEqual([{ x: 400, y: 798, windowSpace: true }]);
+    expect(placed).toEqual({ x: client.x, y: client.y - size.height });
+    expect(screen.origin.y + placed.y + size.height).toBeLessThanOrEqual(workArea.bottom);
+  });
+
+  it.each(["windows", "linux"] as const)("%s keeps the inner position as the origin, whatever the strip", async platform => {
+    const { screen, seen, placed, client } = await place(platform, 32);
+    expect(screen.origin).toEqual({ x: 100, y: 30 });
+    expect(seen).toEqual([{ x: 400, y: 766, windowSpace: true }]);
+    expect(placed).toEqual(client);
+  });
+
+  it("macOS full screen has no strip, so the origin is the inner position", async () => {
+    const { screen, placed, client } = await place("macos", 0);
+    expect(screen.origin).toEqual({ x: 100, y: 30 });
+    expect(placed).toEqual(client);
+  });
+
+  it("macOS reads the strip from the content view's height and the page's height by default", async () => {
+    const seen: Array<{ x: number; y: number }> = [];
+    native(seen);
+    vi.stubGlobal("innerHeight", 768);
+    // The window API calls the internals' invoke directly, so its inner size is stubbed there.
+    const innerSize = vi.fn(async () => ({ width: 2000, height: 1600 }));
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } }, invoke: innerSize } });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "window_logical_position") return { x: 100, y: 30, scale: 2 } as never;
+      if (command === "monitor_logical_bounds_at") { seen.push(args as never); return null as never; }
+      return workArea as never;
+    });
+    expect((await readNativeMenuScreen({ x: 300, y: 736 }, "macos"))?.origin).toEqual({ x: 100, y: 62 });
+    expect(innerSize).toHaveBeenCalledWith("plugin:window|inner_size", { label: "main" }, undefined);
+    expect(seen).toEqual([{ x: 400, y: 798, windowSpace: true }]);
+  });
+
+  it("macOS falls back to the inner position when the strip cannot be read", async () => {
+    native([]);
+    const screen = await readNativeMenuScreen({ x: 300, y: 736 }, "macos", async () => { throw new Error("no size"); });
+    expect(screen?.origin).toEqual({ x: 100, y: 30 });
+  });
+
+  it("popupNativeCanvasMenu passes its platform's strip to the placement and still sends client coordinates", async () => {
+    native([]);
+    await popupNativeCanvasMenu(pageCanvasMenu, { x: 300, y: 736 }, { platform: "macos", readTitleBarStrip: async () => 32 });
+    const call = vi.mocked(invoke).mock.calls.find(([command]) => command === "popup_canvas_context_menu")!;
+    const { position, items } = call[1] as { position: { x: number; y: number }; items: [] };
+    const size = estimateNativeMenuSize(items, "macos");
+    expect(position).toEqual({ x: 300, y: 736 - size.height });
+  });
+
+  it("measures the strip as the content view's logical height minus the page's, never below 0", () => {
+    expect(macosTitleBarStrip(1600, 2, 768)).toBe(32);
+    expect(macosTitleBarStrip(800, 1, 800)).toBe(0);
+    expect(macosTitleBarStrip(800, 1, 900)).toBe(0);
+    expect(macosTitleBarStrip(Number.NaN, 1, 800)).toBe(0);
+    expect(macosTitleBarStrip(800, 0, 768)).toBe(0);
   });
 });
 

@@ -576,7 +576,7 @@ describe("which metals lose their dative bond", () => {
 
 // The drawing's formula and the engine's, compared where the drawing holds a dative bond. Measured: a charged atom
 // that the drawing and the engine give hydrogens differently (germanium and tellurium ions, tin(2+) with one bond,
-// a three-bonded sulfide or an iodide), whichever way the bond is read, so the engine's formula is not the drawing's.
+// a three-bonded selenide or an iodide), whichever way the bond is read, so the engine's formula is not the drawing's.
 describe("where the engine's formula is not the drawing's", () => {
   const sentence = (drawnFormula: string, engineFormula: string) =>
     `The drawing is ${drawnFormula}, but the chemistry engine counted ${engineFormula}. No values are given.`;
@@ -587,13 +587,20 @@ describe("where the engine's formula is not the drawing's", () => {
   it.each([
     ["germanium(2+)", ion("Ge", 2, 0), "GeH5N", "GeH3N"], ["tellurium(2+)", ion("Te", 2, 0), "H7NTe", "H5NTe"],
     ["methyltin(2+)", ion("Sn", 2, 1), "CH7NSn", "CH6NSn"], ["methyl iodide(1-)", ion("I", -1, 1), "CH6IN", "CH7IN"],
-    ["dimethyl sulfide(1-)", ion("S", -1, 2), "C2H9NS", "C2H10NS"], ["dimethyl iodine", ion("I", 0, 2), "C2H9IN", "C2H10IN"]
+    ["dimethyl selenide(1-)", ion("Se", -1, 2), "C2H9NSe", "C2H10NSe"], ["dimethyl iodine", ion("I", 0, 2), "C2H9IN", "C2H10IN"]
   ])("%s: both readings give the engine's formula, and it is refused", async (_name, document, drawnFormula, engineFormula) => {
     const { molecule, run, validation } = await read(document);
     expect(molecule.chemistry?.formula).toBe(drawnFormula);
     expect(run.results.find((result) => result.id === "rdkit.composition")).toMatchObject({ status: "ok", formula: engineFormula });
     expect(validation.properties.formula).toBe(engineFormula);
     expect(dativeFormulaDisagreement(molecule, engineFormula)).toBe(sentence(drawnFormula, engineFormula));
+  });
+
+  it("dimethyl sulfide(1-): the drawing counts the H the engine counts on S, so the formula is kept", async () => {
+    const { molecule, run } = await read(ion("S", -1, 2));
+    expect(molecule.chemistry?.formula).toBe("C2H10NS");
+    expect(run.results.find((result) => result.id === "rdkit.composition")).toMatchObject({ status: "ok", formula: "C2H10NS" });
+    expect(dativeFormulaDisagreement(molecule, "C2H10NS")).toBeUndefined();
   });
 
   // A placeholder atom (R, a label the engine cannot spell, a star) is left out of the engine's formula and out of the

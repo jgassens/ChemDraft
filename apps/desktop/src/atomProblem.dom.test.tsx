@@ -197,7 +197,7 @@ describe.each(["MacIntel", "Win32"])("a label stating a charge the atom does not
   });
 });
 it.each([
-  ["hydrogens", problemMolecule("S", ["O", "C"], ["double", "single"]), "C[SH]=O", 0, 1],
+  ["hydrogens", problemMolecule("Se", ["O", "C"], ["double", "single"]), "C[SeH]=O", 0, 1],
   ["hydrogens", problemMolecule("OH2"), "CO", 0, 1],
   ["charge", problemMolecule("N", ["Ru", "C", "C"], ["double", "single", "single"]), "C[N+](C)=[Ru]", 1, undefined]
 ] as const)("native %s is one labelled Undo, leaves the atom selected, and updates the problem", async (action, source, smiles, charge, hydrogens) => {

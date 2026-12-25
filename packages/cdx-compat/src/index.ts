@@ -49,10 +49,11 @@ import {
   type TextObject,
   type TableObject,
   type UnknownCompatibilityObject,
-  statedHydrogenCountNotCountedText
+  statedHydrogenCountNotCountedText,
+  withoutDeletedPartRecords
 } from "@chemdraft/chem-core";
-import { importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planTableLayout,
-  textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
+import { graphicPagePlacement, importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planTableLayout,
+  reactionArrowPagePlacement, textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning, isGenericAtomLabel } from "@chemdraft/template-library";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel, nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
@@ -91,12 +92,12 @@ import {
   type CdxElement
 } from "./cdxBinary";
 import { recordLabelEnds } from "./labelEnds";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, cdxmlRetypedAtomIds, cdxmlTypedLabelDefaults, restoreCdxmlAbbreviations, type CdxmlLabelDefaults } from "./abbreviations";
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
-import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
+import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, cdxmlTypedAtomLabel, cdxmlTypedAtomNumbers, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import { curvePointCount, formatCurvePoints3D, leaveOutRawProperties, parseCurvePoints3D, rawPropertiesLeftOutMessage, settleVisibleAttributes, type RawPropertiesLeftOut } from "./curvePoints3D";
-import { drawingOf, neighborsAtEnds, openedDepth, outsideAtoms, placesFrom } from "./hiddenGroupBody";
+import { drawingOf, neighborsAtEnds, openedDepth, outsideAtoms, placesFrom, removeHand } from "./hiddenGroupBody";
 import { BIOSHAPE_POSITION_PAIRS, BIOSHAPE_POSITION_TRIPLES, bioshapeChildrenForExport, bioshapeDrawingBudget, type BioshapeDrawingBudget, bioshapeDrawingFits, bioshapeDrawingLimitWarning, bioshapePaint, type BioshapePaint, bioshapeDrawnWarning, bioshapeFrame, bioshapeImportWarning, bioshapeNodesFollowFrame, bioshapeParameterWarning, bioshapePathNodes, bioshapePlacement, type BioshapePlacement, bioshapeType, bioshapeTypeFitsCdx, normalizeBioshapeColor, normalizeBioshapeRotation, shiftBioshapeAttributes, storedBioshapeFrame, storedBioshapeNodes } from "./bioshapes";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -428,6 +429,8 @@ interface CdxmlImportFonts {
   tableChars: number;
   /** Ids of fonts left out for being over the per-font caps (a text naming one is marked). */
   omittedIds: ReadonlySet<string>;
+  /** The root's LabelFont and LabelSize, what a node's label is set in when its runs say nothing. */
+  rootLabel?: CdxmlLabelDefaults;
 }
 
 /** A font id as a warning names it: an oversized entry's id may itself be long, so only a short number is quoted. */
@@ -624,6 +627,8 @@ interface ImportPageContext {
   nodeCountBySourceId: Map<string, number>;
   /** The outline nodes this whole import has drawn for bioshapes, on every page (`BIOSHAPE_OUTLINE_NODE_BUDGET`). */
   bioshapeBudget: BioshapeDrawingBudget;
+  /** The centers of the whole import that state R or S and carry no stereo mark (`statedHandCenters`), on every page. */
+  statedHandCenters: { count: number };
 }
 
 type DoubleBondSide = NonNullable<MoleculeBond["display"]>["doubleBondSide"];
@@ -1062,7 +1067,8 @@ export function openChemDraftPayload(contents: string, sourceFormat: "CDXML" | "
           "cdxml.visible_layer_modified",
           `The visible ${sourceFormat} layer was modified outside ChemDraft; choose whether to trust the embedded native payload or import the edited visible subset.`
         ),
-        ...visibleImport.warnings,
+        // The stated-label warning describes the visible part, which the embedded drawing replaces.
+        ...visibleImport.warnings.filter(item => item.code !== STATED_HAND_NOT_DRAWN_CODE),
         ...nativeRead.warnings,
         ...storedFontWarnings
       ],
@@ -2683,6 +2689,24 @@ function exportMoleculeObject(
   // Read once per molecule: filtering the source id map for every atom made a large fragment quadratic.
   const sourceAtomIds = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlAtomIdsByAtomId);
   const ownIds = new Map<string, string>();
+  // What an opened file left with this molecule, and its groups: the ids of their atoms are among these strings.
+  let recorded: Set<string> | undefined, signs: Map<string, string | undefined> | undefined;
+  const isRecorded = (id: string) => (recorded ??= new Set(JSON.stringify([molecule.superatoms,
+    Object.entries(molecule.compatibility?.unknown ?? {}).filter(([key]) => key.startsWith("cdxml"))]).split('"'))).has(id);
+  const retyped = cdxmlRetypedAtomIds(molecule);
+  /** A label typed here that is one heavy atom ("OH", "O-"), with its numbers and its drawn sign; undefined for every other atom. */
+  const typedAtom = (atom: MoleculeAtom) => {
+    const numbers = atom.labelLiteral === true && atom.isotope === undefined && !atom.markCharge && !atom.markRadicals &&
+      atom.hydrogenCount === undefined ? cdxmlTypedAtomNumbers(atom.element) : undefined;
+    // An opened atom is written as before, unless its typed node was retyped (`cdxmlRetypedAtomIds`). In a
+    // molecule opened from a file an "O-" keeps its text "O": its numbers are right without the sign.
+    if (!numbers || !retyped.has(atom.id) && (atom.cdxmlSourceId !== undefined || isRecorded(atom.id) ||
+      !numbers.NumHydrogens && molecule.compatibility?.sourceFormat === "cdxml")) return undefined;
+    const sign = atom.formalCharge === 0 ? "" : (signs ??= new Map(planMoleculeAtomLabels(molecule).map(plan => [plan.atom.id, plan.charge]))).get(atom.id) ?? "";
+    // Written only where it reads back as this label and charge.
+    return cdxmlTypedAtomLabel({ ...numbers, Charge: String(atom.formalCharge), NodeType: "GenericNickname", GenericNickname: atom.element },
+      atom.element + sign) === undefined ? undefined : { ...numbers, sign };
+  };
   const atomLines = molecule.atoms.map((atom) => {
     const nodeId = idFor(atomIds, atom.id, allocator);
     const sourceAtomId = sourceAtomIds[atom.id];
@@ -2705,6 +2729,7 @@ function exportMoleculeObject(
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
     const rGroupLabel = atom.element.startsWith("R") && isGenericAtomLabel(atom.element);
     const isotope = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
+    const typed = typedAtom(atom);
     const elementNumber = heavyHydrogen ? 1
       : bondedMeaning === undefined ? atomicNumberForElement(atom.element) : undefined;
     // Element/group homonyms already carry their contextual meaning in Element: a bonded typed
@@ -2718,15 +2743,15 @@ function exportMoleculeObject(
     if (typeof atom.z === "number" && Number.isFinite(atom.z)) {
       attributes.push(`xyz="${formatPoint(atom)} ${formatNumber(cssPxToCdxml(atom.z))}"`);
     }
-    if (elementNumber !== undefined && atom.element !== "C") {
-      attributes.push(`Element="${elementNumber}"`);
+    if (typed?.Element !== undefined || elementNumber !== undefined && atom.element !== "C") {
+      attributes.push(`Element="${typed?.Element ?? elementNumber}"`);
     }
     if (isotope !== undefined) {
       attributes.push(`Isotope="${isotope}"`);
     }
     if (rGroupLabel) {
       attributes.push('NodeType="GenericNickname"', 'GenericNickname="R"');
-    } else if (elementNumber === undefined) {
+    } else if (elementNumber === undefined && !typed) {
       attributes.push(`Element="${escapeXmlAttribute(atom.element)}"`);
       warnings.push(bondedMeaning === undefined
         ? {
@@ -2777,14 +2802,15 @@ function exportMoleculeObject(
     // payload. Keep aromatic display (Order=1.5) while preserving the source's chosen N–H site.
     // In particular, zero is a constraint too; omitting it reopens the tautomer choice, and on an
     // ordinary atom (a kept count that disagrees with the derived one) adds the implicit H back.
-    if (atom.hydrogenCount !== undefined) {
-      attributes.push(`NumHydrogens="${atom.hydrogenCount}"`);
+    const hydrogenCount = typed?.NumHydrogens ?? atom.hydrogenCount;
+    if (hydrogenCount !== undefined) {
+      attributes.push(`NumHydrogens="${hydrogenCount}"`);
     }
     if (rGroupLabel || literalLabel) {
       // A regenerated literal node must retain its label semantics too, including any explicit
       // NumHydrogens. Element text alone does not identify a literal label to a CDXML reader.
       if (literalLabel && !rGroupLabel) attributes.push('NodeType="GenericNickname"', `GenericNickname="${escapeXmlAttribute(atom.element)}"`);
-      return `<n ${attributes.join(" ")}><t><s>${escapeXmlText(atom.element)}</s></t></n>`;
+      return `<n ${attributes.join(" ")}><t><s>${escapeXmlText(atom.element)}</s>${typed?.sign ? `<s face="64">${typed.sign}</s>` : ""}</t></n>`;
     }
     if (isotope !== undefined) {
       const label = (labels?.get(atom.id) ?? []).map((run) => {
@@ -2851,8 +2877,35 @@ function exportMoleculeObject(
     if (warning.sourceObjectId === molecule.id && warning.atomIds?.some(id => restored.has(id)) &&
         ["cdxml.atom_element_symbol_exported", "cdxml.bonded_element_label_exported"].includes(warning.code)) warnings.splice(index, 1);
   }
+  // Without embedded data the visible layer is all there is: no center may state R or S there where no wedge is written.
+  if (!context.embedNativePayload) {
+    const kept = molecule.compatibility?.unknown.cdxmlStatedHandMarkedAtomIds;
+    dropStatedHandsWithoutMark(root.kids[0], new Set(Array.isArray(kept) ? kept.flatMap(id => typeof id === "string" ? atomIds.get(id) ?? [] : []) : []));
+  }
   warnMetadata(root.kids);
   return cdxElementToCdxml(root.kids[0]);
+}
+
+/**
+ * Takes the stated R or S (with its Geometry, BondOrdering and tags) off a center of the written fragment that
+ * stood beside a mark of a hand when the file was opened (`cdxmlStatedHandMarkedAtomIds`) and has none now, by
+ * the same rule as on opening (`statedHandCenters`). A kept source node keeps its AS through an edit that
+ * removed the wedge it stood beside, and a visible layer that states a hand nothing draws is read by another
+ * program as a stale label. A letter that was alone when the file was opened is kept, as it was. The native
+ * document keeps the assignment.
+ */
+function dropStatedHandsWithoutMark(fragment: CdxElement, outputIds: ReadonlySet<string>): void {
+  const nodes: CdxElement[] = [];
+  const bonds: CdxElement[] = [];
+  const visit = (element: CdxElement) => {
+    if (element.name === "n") nodes.push(element);
+    else if (element.name === "b") bonds.push(element);
+    element.kids.forEach(visit);
+  };
+  visit(fragment);
+  const { unmarked } = statedHandCenters(nodes.map(node => ({ id: node.attrs.id, state: node.attrs.AS })),
+    bonds.map(bond => ({ from: bond.attrs.B, to: bond.attrs.E, display: bond.attrs.Display })));
+  for (const node of nodes) if (unmarked.includes(node.attrs.id) && outputIds.has(node.attrs.id)) removeHand(node);
 }
 
 function exportBond(
@@ -3214,7 +3267,7 @@ function exportReactionArrowObject(
         artToolId: equilibrium ? "equilibriumArrow" : retro ? "retroArrow"
           : arrow.arrowKind === "resonance" ? "resonanceArrow" : "reactionArrow"
       }
-    }, graphicId, warnings, colors);
+    }, graphicId, warnings, colors, reactionArrowPagePlacement(arrow));
   }
   if (arrowType === undefined) {
     // "unknown" means the source document's arrow type was not one this build understands. Writing
@@ -3229,10 +3282,18 @@ function exportReactionArrowObject(
     });
   }
   const arrowTypeAttribute = arrowType === undefined ? "" : ` ArrowType="${escapeXmlAttribute(arrowType)}"`;
+  const placement = reactionArrowPagePlacement(arrow);
+  const placed = [start, end].map(point => placement?.place(point) ?? point);
+  const finite = placed.every(isFinitePoint);
+  if (!finite) warnings.push({ code: "cdxml.arrow_transform_not_finite", sourceObjectId: arrow.id,
+    message: `Reaction arrow ${arrow.id} is turned or tilted by an angle too extreme to place it; it is written as stored, not as drawn.` });
+  if (finite && placement?.tilted) warnings.push({ code: "cdxml.graphic_tilt_not_drawn_tilted", sourceObjectId: arrow.id,
+    message: `Reaction arrow ${arrow.id} is tilted: its ends are written where the tilt puts them, but standard CDXML cannot tilt line width, so other programs draw that upright.` });
+  const [pageStart, pageEnd] = finite ? placed : [start, end];
   const endpoints = format === "cdx"
-    ? `Tail3D="${formatXyPoint(start)}" Head3D="${formatXyPoint(end)}"`
-    : `Start="${formatPoint(start)}" End="${formatPoint(end)}"`;
-  return `<graphic id="${graphicId}" GraphicType="Line"${arrowTypeAttribute}${cdxmlColorAttribute(arrow.style.strokeColor ?? arrow.style.color, colors).map(attribute => ` ${attribute}`).join("")} BoundingBox="${formatLineBoundingBox(start, end)}" ${endpoints}/>`;
+    ? `Tail3D="${formatXyPoint(pageStart)}" Head3D="${formatXyPoint(pageEnd)}"`
+    : `Start="${formatPoint(pageStart)}" End="${formatPoint(pageEnd)}"`;
+  return `<graphic id="${graphicId}" GraphicType="Line"${arrowTypeAttribute}${cdxmlColorAttribute(arrow.style.strokeColor ?? arrow.style.color, colors).map(attribute => ` ${attribute}`).join("")} BoundingBox="${formatLineBoundingBox(pageStart, pageEnd)}" ${endpoints}/>`;
 }
 
 function exportGraphicObject(
@@ -3276,9 +3337,17 @@ function exportGraphicObject(
       const sourceElement = { name: "graphic", attributes, children: [] };
       // Use the importer's frame rule: axes may define a different frame than BoundingBox.
       const sourceBox = graphicBoundsForCdxmlShape(sourceElement, attributes.GraphicType, cdxmlLinePointsForShape(sourceElement));
-      if (!boxesApproximatelyEqual(sourceBox, graphic, 1e-9)) {
+      const frameChanged = !boxesApproximatelyEqual(sourceBox, graphic, 1e-9);
+      if (frameChanged) {
         transformPreservedGraphicGeometry(attributes, sourceBox, graphic);
         if (!attributes.BoundingBox && !graphicAxisBounds(sourceElement)) attributes.BoundingBox = formatBoundingBox(graphic);
+      }
+      if (graphic.graphicKind === "ellipse" && attributes.GraphicType === "Oval" && graphicPagePlacement(graphic)) {
+        const drawn = turnedGraphicOnPage(graphic, "Oval", format, warnings);
+        if (drawn) {
+          attributes.BoundingBox = drawn.boundingBox;
+          Object.assign(attributes, drawn.axes);
+        }
       }
       attributes.id = graphicId;
       return `<graphic ${xmlAttributes(attributes)}/>`;
@@ -3567,7 +3636,10 @@ function warnForGraphicCdxmlLimitations(
 
   const tiltX = typeof graphic.style.tiltXDegrees === "number" ? graphic.style.tiltXDegrees : 0;
   const tiltY = typeof graphic.style.tiltYDegrees === "number" ? graphic.style.tiltYDegrees : 0;
-  if (Math.abs(tiltX) >= 0.001 || Math.abs(tiltY) >= 0.001) {
+  const type = cdxmlGraphicTypeForNativeGraphic(graphic);
+  const rotationWarningFromWriter = type === "Line" || type === "Oval" || type === "Rectangle" || type === "Arc";
+  if (!exportsCurve && (Math.abs(tiltX) >= 0.001 || Math.abs(tiltY) >= 0.001) && !tiltIsWrittenAsDrawn(graphic) &&
+      (!rotationWarningFromWriter || turnDegrees(graphic) === 0)) {
     warnings.push({
       code: "cdxml.graphic_tilt_payload_only",
       message: "Native X/Y tilt is preserved exactly only in the embedded ChemDraft payload.",
@@ -3592,6 +3664,13 @@ function warnForGraphicCdxmlLimitations(
   }
 }
 
+function tiltIsWrittenAsDrawn(graphic: GraphicObject): boolean {
+  const type = cdxmlGraphicTypeForNativeGraphic(graphic);
+  if (type === "Line") return straightGraphicAsDrawn(graphic, []) !== undefined;
+  const shape = type === "Oval" ? ovalAsDrawn(graphic) : type === "Rectangle" ? rectAsDrawn(graphic) : undefined;
+  return typeof shape === "object";
+}
+
 function exportGraphicAsCdxmlGraphic(
   graphic: GraphicObject,
   graphicId: string,
@@ -3610,10 +3689,11 @@ function exportGraphicAsCdxmlGraphic(
   // A CDXML reader takes a Graphic Arc's ellipse from its BoundingBox (center and inset half-size),
   // so the box is the stored ellipse's frame. It is the object's own frame for an arc never edited.
   const arcFrame = type === "Arc" ? cdxmlGraphicArcFrame(graphic) : undefined;
-  const boundingBox = arcFrame ? formatXyBoundingBox(objectCornerPoints(arcFrame))
+  // A turned, flipped or tilted line, oval or rectangle is written as the page shows it, where the format can hold that.
+  const drawn = turnedGraphicOnPage(graphic, type, format, warnings);
+  const boundingBox = drawn ? drawn.boundingBox : arcFrame ? formatXyBoundingBox(objectCornerPoints(arcFrame))
     : cdxmlBoundingBoxForGraphic(graphic, objectCornerPoints(graphic));
-  if (type === "Arc" && graphic.rotation) warnings.push({ code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
-    message: `${format} export: arc ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation, which is kept only in the native document.` });
+  if (type === "Arc" && turnDegrees(graphic) !== 0) warnings.push(arcRotationPayloadOnlyWarning(graphic, format, "arc"));
   const attrs = [
     `id="${graphicId}"`,
     ...(rectangle ? cdxmlColorAttribute(rectangle.color, colors) : cdxmlGraphicColorAttribute(graphic, warnings, colors)),
@@ -3624,16 +3704,74 @@ function exportGraphicAsCdxmlGraphic(
     ...cdxmlShapeSubtypeAttributes(graphic)
   ];
   if (type === "Oval" || type === "Rectangle") {
-    attrs.push(...cdxmlAxisAttributes(graphic));
+    attrs.push(...Object.entries(drawn?.axes ?? cdxmlAxisValues(graphic)).map(([name, value]) => `${name}="${value}"`));
   }
   if (type === "Line" || type === "Arc") {
-    attrs.push(...cdxmlGraphicLineAttributes(graphic));
+    attrs.push(...cdxmlGraphicLineAttributes(graphic, drawn?.line));
+    if (type === "Line" && format === "CDX" && drawn?.line) {
+      attrs.push(`Tail3D="${formatXyPoint(drawn.line.start)}"`, `Head3D="${formatXyPoint(drawn.line.end)}"`);
+    }
+    // A binary CDX has no Start and End, and its Graphic Arc holds only the ellipse's box and a sweep: a reader puts the
+    // start at the top, less half the sweep. An arc whose own start is elsewhere (a flipped one) says where in the
+    // standard Tail3D and Head3D, which the reader here takes as the ends. An arc never moved keeps its bytes.
+    if (type === "Arc" && format === "CDX" && arcStartsAwayFromDefault(graphic)) {
+      const ends = circularGraphicArcEndpoints(graphic);
+      attrs.push(`Tail3D="${formatXyPoint(ends.start)}"`, `Head3D="${formatXyPoint(ends.end)}"`);
+    }
   }
   const arrowType = graphic.compatibility?.unknown.cdxmlArrowType;
   if (type === "Line" && typeof arrowType === "string" && isCdxmlNoHead(arrowType)) {
     attrs.push(`ArrowType="${escapeXmlAttribute(arrowType)}"`);
   }
   return `<graphic ${attrs.join(" ")}/>`;
+}
+
+/**
+ * What a graphic of the given CDXML type is written as when it is turned, flipped or tilted, with the plain
+ * warning for what the format cannot keep. Undefined means "as stored": the shape is not moved, or the
+ * format cannot hold where the page shows it (an arc, or a rectangle leaning at an angle), and the output
+ * is the unturned shape the present writer gives, with a warning for the turn.
+ */
+function turnedGraphicOnPage(graphic: GraphicObject, type: ReturnType<typeof cdxmlGraphicTypeForNativeGraphic>, format: string,
+  warnings: CompatibilityConversionWarning[]): { boundingBox: string; axes?: Record<string, string>; line?: { start: Point; end: Point } } | undefined {
+  const refuse = (what: "oval" | "rectangle", reason: ShapeRefusal) => {
+    if (reason === "not_finite") {
+      if (turnDegrees(graphic) !== 0) warnings.push(transformNotFiniteWarning(graphic));
+    }
+    else if (turnDegrees(graphic) !== 0) {
+      // The one warning for this object covers its tilt too: an object written unturned is written untilted.
+      const tilted = Math.abs(Number(graphic.style.tiltXDegrees ?? 0)) >= 0.001 || Math.abs(Number(graphic.style.tiltYDegrees ?? 0)) >= 0.001;
+      const turned = `turned ${formatNumber(graphic.rotation)} degrees${tilted ? " and tilted" : ""}`;
+      const written = tilted ? "written unturned and untilted" : "written unturned";
+      warnings.push({ code: `cdxml.${what === "oval" ? "oval" : "rect"}_rotation_payload_only`, sourceObjectId: graphic.id,
+        message: reason === "shadow"
+          ? `${format} export: ${what} ${graphic.id} is ${turned} and has a shadow, which a ${format} ${what} would draw on the wrong side; it is ${written}.`
+          : `${format} export: ${what} ${graphic.id} is ${turned} and cannot be written as drawn; it is ${written}.` });
+    }
+  };
+  if (type === "Line") {
+    const line = straightGraphicAsDrawn(graphic, warnings);
+    return line && { line, boundingBox: formatLineBoundingBox(line.start, line.end) };
+  }
+  if (type === "Oval") {
+    const oval = ovalAsDrawn(graphic);
+    if (typeof oval === "string") return void refuse("oval", oval);
+    if (!oval) return undefined;
+    if (oval.tilted) warnings.push(tiltNotDrawnTiltedWarning(graphic, "its centre and axes"));
+    return { boundingBox: formatXyBoundingBox([{ x: oval.center.x - oval.halfWidth, y: oval.center.y - oval.halfHeight },
+      { x: oval.center.x + oval.halfWidth, y: oval.center.y + oval.halfHeight }]),
+      axes: { Center3D: formatXyPoint(oval.center, sourceAxisDepth(graphic, "Center3D")),
+        MajorAxisEnd3D: formatXyPoint(oval.major, sourceAxisDepth(graphic, "MajorAxisEnd3D")),
+        MinorAxisEnd3D: formatXyPoint(oval.minor, sourceAxisDepth(graphic, "MinorAxisEnd3D")) } };
+  }
+  if (type === "Rectangle") {
+    const rect = rectAsDrawn(graphic);
+    if (typeof rect === "string") return void refuse("rectangle", rect);
+    if (!rect) return undefined;
+    if (rect.tilted) warnings.push(tiltNotDrawnTiltedWarning(graphic, "its sides"));
+    return { boundingBox: formatXyBoundingBox(objectCornerPoints(rect)), axes: cdxmlAxisValues(rect, graphic) };
+  }
+  return undefined;
 }
 
 // The enclosing SVG frame includes padding. Center and radii in the editable path are
@@ -3644,7 +3782,7 @@ function exportExplicitArc(graphic: GraphicObject, id: string, warnings: Compati
   const source = preservedCurveAttributes(graphic.compatibility?.unknown.sourceCdxmlAttributes);
   const sourceSize = parseNumber(source.HeadSize);
   if (d.artPathKind !== "arc" || !center || !rx || !ry || rx <= 0 || ry <= 0 || start === undefined ||
-      !sweep || Math.abs(sweep) > 2 * Math.PI || graphic.rotation || d.pathControlPoint || d.dualShaft || d.shaftMark ||
+      !sweep || Math.abs(sweep) > 2 * Math.PI || turnDegrees(graphic) !== 0 || d.pathControlPoint || d.dualShaft || d.shaftMark ||
       !sourceSize || sourceSize <= 0 || graphicHasVisibleFill(graphic)) return undefined;
   const markers = [d.markerEnd, d.markerStart].filter((m): m is GraphicMarker => !!m && m.kind !== "none");
   const marker = markers[0];
@@ -3743,19 +3881,26 @@ function exportGraphicAsCdxmlArrow(
   graphic: GraphicObject,
   graphicId: string,
   warnings: CompatibilityConversionWarning[],
-  colors: ExportColorTable
+  colors: ExportColorTable,
+  placement?: ReturnType<typeof graphicPagePlacement>
 ): string {
   const isArc = graphic.data.artPathKind === "arc" && !pointMetadata(graphic.data.pathControlPoint);
   const stored = isArc ? storedArcForCdxml(graphic, warnings) : undefined;
-  const line = stored ?? graphicLineEndpointsForCdxml(graphic);
+  // A turned arrow is written with its ends where the page shows them (an arc keeps its own, present, warning).
+  const drawn = isArc ? undefined : straightGraphicAsDrawn(graphic, warnings, placement);
+  if (isArc && !stored && turnDegrees(graphic) !== 0) warnings.push(arcRotationPayloadOnlyWarning(graphic, "CDXML"));
+  const line = stored ?? (drawn ? { start: drawn.start, end: drawn.end } : graphicLineEndpointsForCdxml(graphic));
+  // A half head is drawn on one side by the renderer, and a mirroring tilt mirrors it (as for a curve).
+  const heads = cdxmlArrowheadAttributes(graphic, warnings).map(attribute =>
+    drawn?.mirrored ? attribute.replace(/="HalfLeft"$/, '="HalfRight"') : attribute);
   const attrs = [
     `id="${graphicId}"`,
-    `BoundingBox="${escapeXmlAttribute(cdxmlBoundingBoxForGraphic(graphic, objectCornerPoints(graphic)))}"`,
+    `BoundingBox="${escapeXmlAttribute(drawn ? formatXyBoundingBox(drawn.corners) : cdxmlBoundingBoxForGraphic(graphic, objectCornerPoints(graphic)))}"`,
     ...cdxmlGraphicColorAttribute(graphic, warnings, colors),
     ...cdxmlLineTypeAttributes(graphic),
     ...cdxmlArrowLineWidthAttributes(graphic),
     'FillType="None"',
-    ...cdxmlArrowheadAttributes(graphic, warnings),
+    ...heads,
     ...cdxmlArrowShaftAttributes(graphic),
     ...cdxmlStraightHeadDimensions(graphic, warnings, Boolean(stored)),
     ...(isArc ? [`AngularSize="${escapeXmlAttribute(stored ? formatArcSweepDegrees(radiansToDegrees(stored.sweep), graphic.id, warnings)
@@ -3766,6 +3911,15 @@ function exportGraphicAsCdxmlArrow(
   ];
   return `<arrow ${attrs.join(" ")}/>`;
 }
+
+// One warning for the arc: a turn that is not written is a tilt that is not written either, and the warning says both.
+const arcRotationPayloadOnlyWarning = (graphic: GraphicObject, format: string, what = "arc arrow"): CompatibilityConversionWarning => {
+  const tilted = Math.abs(Number(graphic.style.tiltXDegrees ?? 0)) >= 0.001 || Math.abs(Number(graphic.style.tiltYDegrees ?? 0)) >= 0.001;
+  return { code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
+    message: tilted
+      ? `${format} export: ${what} ${graphic.id} is turned ${formatNumber(graphic.rotation)} degrees and tilted and cannot be written as drawn; it is written unturned and untilted.`
+      : `${format} export: ${what} ${graphic.id} is written unrotated; a ${format} arc cannot carry its ${formatNumber(graphic.rotation)} degree rotation.` };
+};
 
 // An arc that carries its own ellipse is written as drawn (the renderer's fallbacks for a missing
 // field included); axes from the chord or endpoints from the padded frame would move it.
@@ -3786,8 +3940,7 @@ function storedArcForCdxml(graphic: GraphicObject, warnings: CompatibilityConver
   const sweep = storedSweep && Math.abs(storedSweep) <= 2 * Math.PI ? storedSweep : nativeGraphicArcAngles(graphic).sweepRadians;
   const startRadians = finite(d.arcStartRadians) ?? -Math.PI / 2 - sweep / 2;
   const endRadians = startRadians + sweep;
-  if (graphic.rotation) warnings.push({ code: "cdxml.arc_rotation_payload_only", sourceObjectId: graphic.id,
-    message: `CDXML export: arc arrow ${graphic.id} is written unrotated; its ${formatNumber(graphic.rotation)} degree rotation is kept only in the native payload.` });
+  if (turnDegrees(graphic) !== 0) warnings.push(arcRotationPayloadOnlyWarning(graphic, "CDXML"));
   return { start: ellipsePointAtRadians(center, rx, ry, startRadians), end: ellipsePointAtRadians(center, rx, ry, endRadians), sweep,
     axes: [`Center3D="${formatXyPoint(center)}"`, `MajorAxisEnd3D="${formatXyPoint({ x: center.x + rx, y: center.y })}"`,
       `MinorAxisEnd3D="${formatXyPoint({ x: center.x, y: center.y + ry })}"`] };
@@ -3838,7 +3991,14 @@ function exportGraphicAsCdxmlCurve(
     warnForGenericGraphicMarkerLoss({ ...graphic, data: { ...graphic.data, markerStart: undefined, markerEnd: undefined } }, warnings);
   }
   const sourceNodes = curveNodesFromCdxml(attributes.CurvePoints);
-  const nodes = graphic.data.pathNodes;
+  // A turned or tilted curve is stored unturned, with its rotation and tilt as values; standard CDXML holds the page's points.
+  const placed = graphic.data.pathNodes?.length && graphic.data.artPathKind === "bezier" ? curveNodesAsDrawn(graphic) : undefined;
+  const drawn = placed === "not_finite" ? undefined : placed;
+  if (placed === "not_finite") {
+    warnings.push({ code: "cdxml.curve_transform_not_finite", sourceObjectId: graphic.id,
+      message: `Curve ${graphic.id} is turned or tilted by an angle too extreme to place it; its points are written as stored, not as drawn.` });
+  }
+  const nodes = drawn?.nodes ?? graphic.data.pathNodes;
   if (!nodes?.length || graphic.data.artPathKind !== "bezier") {
     warnings.push({
       code: "cdxml.curve_geometry_payload_only",
@@ -3846,12 +4006,14 @@ function exportGraphicAsCdxmlCurve(
       sourceObjectId: graphic.id
     });
   } else if (JSON.stringify(nodes) !== JSON.stringify(sourceNodes)) {
-    // A closed spline needs the first incoming and last outgoing handles for its final segment.
-    // Incoming/knot/outgoing triples retain them without duplicating the first native node.
-    const points = graphic.data.pathClosed
+    // A closed spline needs the first incoming and last outgoing handles for its final segment, and an open one
+    // that has handles beyond its ends (the exterior handles of a spline) keeps them: incoming/knot/outgoing
+    // triples retain them without duplicating the first native node.
+    const exteriorHandles = Boolean(nodes[0].inControl || nodes[nodes.length - 1].outControl);
+    const points = graphic.data.pathClosed || (exteriorHandles && nodes.length >= 2)
       ? nodes.flatMap(node => [node.inControl ?? node.point, node.point, node.outControl ?? node.point])
       : [nodes[0].point];
-    if (!graphic.data.pathClosed) {
+    if (!graphic.data.pathClosed && !(exteriorHandles && nodes.length >= 2)) {
       for (let index = 1; index < nodes.length; index += 1) {
         points.push(nodes[index - 1].outControl ?? nodes[index - 1].point,
           nodes[index].inControl ?? nodes[index].point, nodes[index].point);
@@ -3873,7 +4035,9 @@ function exportGraphicAsCdxmlCurve(
           message: `Curve ${graphic.id}: its 3D points (CurvePoints3D) no longer match its edited shape and were left out; the curve itself is written.` });
       }
     }
-    delete attributes.BoundingBox;
+    // A box the file had is kept around the points as drawn; no other edit writes one.
+    if (drawn && attributes.BoundingBox !== undefined) attributes.BoundingBox = formatXyBoundingBox(points);
+    else delete attributes.BoundingBox;
   }
   const sourceMarkers = cdxmlArrowMarkers({ name: "curve", attributes, children: [] });
   if (graphic.data.markerStart?.kind !== sourceMarkers.markerStart?.kind ||
@@ -3923,12 +4087,39 @@ function exportGraphicAsCdxmlCurve(
   if (Boolean(graphic.data.pathClosed) !== cdxmlCurveIsClosed(attributes)) {
     attributes.Closed = graphic.data.pathClosed ? "yes" : "no";
   }
-  if (graphic.rotation || graphic.style.tiltXDegrees || graphic.style.tiltYDegrees) {
-    warnings.push({ code: "cdxml.curve_transform_payload_only",
-      message: "Curve rotation and tilt remain only in the native payload; standard CDXML retains the untransformed Bezier points.", sourceObjectId: graphic.id });
+  if (drawn) {
+    // The renderer starts every native half head from one left-handed marker, and a mirroring tilt mirrors it; so
+    // a curve that was turned, flipped or tilted says the side that is drawn, whatever side its file spelled.
+    // An untouched curve keeps its source spelling.
+    for (const name of ["ArrowheadHead", "ArrowheadTail"] as const) {
+      if (Object.hasOwn(attributes, name) && /^half(left|right)$/.test(normalizedCdxmlToken(attributes[name]))) {
+        attributes[name] = drawn.mirrored ? "HalfRight" : "HalfLeft";
+      }
+    }
+  }
+  if (drawn?.tilted) {
+    warnings.push({ code: "cdxml.curve_tilt_not_drawn_tilted", sourceObjectId: graphic.id,
+      message: `Curve ${graphic.id} is tilted: its points are written where the tilt puts them, but standard CDXML cannot tilt line width or arrowheads, so other programs draw those upright.` });
   }
   attributes.id = graphicId;
   return curveXml(attributes);
+}
+
+/**
+ * A Bezier curve's nodes where the page shows them, or undefined when it is drawn as stored (or the angles
+ * are too extreme to place it with finite numbers, which the caller reports). The tilt and the turn are
+ * `graphicPagePlacement`, the pure point map the renderer's projection is held equal to; an affine map keeps a
+ * Bezier curve a Bezier curve, so moving the nodes and handles is exact. `mirrored`: the tilt reverses
+ * handedness, which also mirrors a half head.
+ */
+function curveNodesAsDrawn(graphic: GraphicObject): { nodes: GraphicPathNode[]; tilted: boolean; mirrored: boolean } | "not_finite" | undefined {
+  const placement = graphicPagePlacement(graphic);
+  if (!placement) return undefined;
+  const nodes = graphic.data.pathNodes!.map((node): GraphicPathNode => ({ point: placement.place(node.point),
+    ...(node.inControl ? { inControl: placement.place(node.inControl) } : {}), ...(node.outControl ? { outControl: placement.place(node.outControl) } : {}) }));
+  const finite = (point: Point | undefined) => point === undefined || (Number.isFinite(point.x) && Number.isFinite(point.y));
+  if (!nodes.every(node => finite(node.point) && finite(node.inControl) && finite(node.outControl))) return "not_finite";
+  return { nodes, tilted: placement.tilted, mirrored: placement.mirrored };
 }
 
 /** The one translation, in points, that takes every source node and handle to its current place; undefined for any other edit. */
@@ -4285,17 +4476,108 @@ function graphicHasVisibleFill(graphic: GraphicObject): boolean {
   return typeof fill === "string" && fill.length > 0 && fill.trim().toLowerCase() !== "none";
 }
 
-function cdxmlAxisAttributes(graphic: GraphicObject): string[] {
+function cdxmlAxisValues(graphic: { x: number; y: number; width: number; height: number }, source?: GraphicObject): Record<"Center3D" | "MajorAxisEnd3D" | "MinorAxisEnd3D", string> {
   const center = objectCenter(graphic);
-  return [
-    `Center3D="${formatXyPoint(center)}"`,
-    `MajorAxisEnd3D="${formatXyPoint({ x: graphic.x + graphic.width, y: center.y })}"`,
-    `MinorAxisEnd3D="${formatXyPoint({ x: center.x, y: graphic.y + graphic.height })}"`
-  ];
+  return {
+    Center3D: formatXyPoint(center, sourceAxisDepth(source, "Center3D")),
+    MajorAxisEnd3D: formatXyPoint({ x: graphic.x + graphic.width, y: center.y }, sourceAxisDepth(source, "MajorAxisEnd3D")),
+    MinorAxisEnd3D: formatXyPoint({ x: center.x, y: graphic.y + graphic.height }, sourceAxisDepth(source, "MinorAxisEnd3D"))
+  };
 }
 
-function cdxmlGraphicLineAttributes(graphic: GraphicObject): string[] {
-  const line = graphicLineEndpointsForCdxml(graphic);
+function sourceAxisDepth(graphic: GraphicObject | undefined, name: "Center3D" | "MajorAxisEnd3D" | "MinorAxisEnd3D"): string {
+  const value = graphic?.compatibility?.unknown.cdxmlGraphicAttributes;
+  const depth = isRecord(value) && typeof value[name] === "string" ? value[name].trim().split(/\s+/)[2] : undefined;
+  return depth !== undefined && Number.isFinite(Number(depth)) ? depth : "0";
+}
+
+/**
+ * A straight arrow's or line's two ends, and its frame's four corners, where the page shows them. A turned,
+ * flipped or tilted shape is stored unturned with its rotation and tilt as values, and standard CDXML and CDX
+ * hold the page's points. The supplied placement is the renderer's map for a native reaction arrow; other graphics
+ * use `graphicPagePlacement`. Native reversed endpoints need no transform. Undefined means write the shape as stored.
+ */
+function straightGraphicAsDrawn(graphic: GraphicObject, warnings: CompatibilityConversionWarning[],
+  suppliedPlacement?: ReturnType<typeof graphicPagePlacement>):
+  { start: Point; end: Point; corners: Point[]; tilted: boolean; mirrored: boolean } | undefined {
+  const placement = suppliedPlacement ?? graphicPagePlacement(graphic);
+  const stored = graphicLineEndpointsForCdxml(graphic);
+  const nativeMirror = graphic.compatibility?.sourceFormat !== "cdxml" && pointMetadata(graphic.data.lineStart) && pointMetadata(graphic.data.lineEnd) &&
+    (stored.start.x > stored.end.x || stored.start.y > stored.end.y);
+  if (!placement && !nativeMirror) return undefined;
+  if (graphic.data.artPathKind === "wavy" && !(pointMetadata(graphic.data.lineStart) && pointMetadata(graphic.data.lineEnd))) {
+    if (turnDegrees(graphic) !== 0) warnings.push({ code: "cdxml.graphic_transform_not_written", sourceObjectId: graphic.id,
+      message: `Wavy line ${graphic.id} is turned or tilted but has no stored endpoints; it is written as stored, not as drawn.` });
+    return undefined;
+  }
+  const place = placement?.place ?? ((point: Point) => point);
+  const [start, end, ...corners] = [stored.start, stored.end, ...frameCorners(graphic)].map(place);
+  if (![start, end, ...corners].every(isFinitePoint)) {
+    if (turnDegrees(graphic) !== 0 || suppliedPlacement) warnings.push(transformNotFiniteWarning(graphic));
+    return undefined;
+  }
+  if (placement?.tilted) warnings.push(tiltNotDrawnTiltedWarning(graphic, "its ends"));
+  return { start, end, corners, tilted: placement?.tilted ?? false, mirrored: placement?.mirrored ?? false };
+}
+
+const frameCorners = (frame: { x: number; y: number; width: number; height: number }): Point[] => [
+  { x: frame.x, y: frame.y }, { x: frame.x + frame.width, y: frame.y },
+  { x: frame.x + frame.width, y: frame.y + frame.height }, { x: frame.x, y: frame.y + frame.height }];
+const isFinitePoint = (point: Point) => Number.isFinite(point.x) && Number.isFinite(point.y);
+const transformNotFiniteWarning = (graphic: GraphicObject): CompatibilityConversionWarning => ({
+  code: "cdxml.graphic_transform_not_finite", sourceObjectId: graphic.id,
+  message: `${graphic.graphicKind === "ellipse" ? "Oval" : graphic.graphicKind === "rect" ? "Rectangle" : "Graphic"} ${graphic.id} is turned or tilted by an angle too extreme to place it; it is written as stored, not as drawn.` });
+const tiltNotDrawnTiltedWarning = (graphic: GraphicObject, what: string): CompatibilityConversionWarning => ({
+  code: "cdxml.graphic_tilt_not_drawn_tilted", sourceObjectId: graphic.id,
+  message: `${graphic.graphicKind === "ellipse" ? "Oval" : "Graphic"} ${graphic.id} is tilted: ${what} are written where the tilt puts them, but standard CDXML cannot tilt line width or arrowheads, so other programs draw those upright.` });
+/** The turn in whole-turn-free degrees, 0 when the shape is not turned. */
+const turnDegrees = (graphic: GraphicObject) => Number.isFinite(graphic.rotation) ? graphic.rotation % 360 : 0;
+
+interface OvalOnPage { center: Point; major: Point; minor: Point; halfWidth: number; halfHeight: number; tilted: boolean }
+type ShapeRefusal = "not_finite" | "shadow" | "not_square_to_page";
+
+/**
+ * An oval's centre and the two axis points CDXML gives it, where the page shows them, when the turn and the tilt
+ * leave its axes level and upright (a half turn, a quarter turn, a flip, or a tilt that only squashes it). Our own
+ * reader takes an oval's size from the axis points' x and y reach and cannot read a leaning axis, so any other oval
+ * is refused and written as before, unturned. Undefined when the oval is drawn as stored.
+ */
+function ovalAsDrawn(graphic: GraphicObject): OvalOnPage | ShapeRefusal | undefined {
+  const placement = graphicPagePlacement(graphic);
+  if (!placement) return undefined;
+  const centre = objectCenter(graphic);
+  const [c, p, q] = [centre, { x: centre.x + graphic.width / 2, y: centre.y }, { x: centre.x, y: centre.y + graphic.height / 2 }].map(placement.place);
+  if (![c, p, q].every(isFinitePoint)) return "not_finite";
+  if (graphic.style.effect === "shadow" && turnDegrees(graphic) !== 0) return "shadow";
+  const major = { x: p.x - c.x, y: p.y - c.y }, minor = { x: q.x - c.x, y: q.y - c.y };
+  // Level and upright to the rounding of the written numbers (four decimals of a point).
+  const level = (value: number) => Math.abs(cssPxToCdxml(value)) < 1e-4;
+  if (!((level(major.y) && level(minor.x)) || (level(major.x) && level(minor.y)))) return "not_square_to_page";
+  return { center: c, major: p, minor: q, halfWidth: Math.max(Math.abs(major.x), Math.abs(minor.x)),
+    halfHeight: Math.max(Math.abs(major.y), Math.abs(minor.y)), tilted: placement.tilted };
+}
+
+/**
+ * A rectangle as the page shows it, when that is a rectangle lying square to the page (a quarter turn, a half
+ * turn, or a tilt that only squashes it); the format's rectangle cannot lean, so any other is refused.
+ */
+function rectAsDrawn(graphic: GraphicObject): { x: number; y: number; width: number; height: number; tilted: boolean } | ShapeRefusal | undefined {
+  const placement = graphicPagePlacement(graphic);
+  if (!placement) return undefined;
+  const corners = frameCorners(graphic).map(placement.place);
+  if (!corners.every(isFinitePoint)) return "not_finite";
+  if (graphic.style.effect === "shadow" && turnDegrees(graphic) !== 0) return "shadow";
+  const [a, b, , d] = corners, u = { x: b.x - a.x, y: b.y - a.y }, v = { x: d.x - a.x, y: d.y - a.y };
+  const scale = Math.hypot(u.x, u.y) * Math.hypot(v.x, v.y) + 1;
+  const square = (w: Point) => Math.abs(w.x) <= 1e-9 * (Math.abs(w.x) + Math.abs(w.y) + 1) || Math.abs(w.y) <= 1e-9 * (Math.abs(w.x) + Math.abs(w.y) + 1);
+  if (Math.abs(u.x * v.x + u.y * v.y) > 1e-9 * scale || !square(u) || !square(v)) return "not_square_to_page";
+  const xs = corners.map(point => point.x), ys = corners.map(point => point.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y, tilted: placement.tilted };
+}
+
+function cdxmlGraphicLineAttributes(graphic: GraphicObject, drawn?: { start: Point; end: Point }): string[] {
+  const line = drawn ?? graphicLineEndpointsForCdxml(graphic);
   return [
     `Start="${formatPoint(line.start)}"`,
     `End="${formatPoint(line.end)}"`,
@@ -4380,6 +4662,15 @@ function cdxmlGraphicArcFrame(graphic: GraphicObject): { x: number; y: number; w
 function finiteArcSweepRadians(graphic: GraphicObject): number | undefined {
   const sweep = graphic.data.arcSweepRadians;
   return typeof sweep === "number" && Number.isFinite(sweep) ? sweep : undefined;
+}
+
+/** True when the arc's stored start is not the one a reader gives an arc that states none (the top, less half the sweep). */
+function arcStartsAwayFromDefault(graphic: GraphicObject): boolean {
+  const stored = graphic.data.arcStartRadians;
+  if (typeof stored !== "number" || !Number.isFinite(stored)) return false;
+  const { sweepRadians } = nativeGraphicArcAngles(graphic);
+  const turn = 2 * Math.PI, difference = (stored - (-Math.PI / 2 - sweepRadians / 2)) % turn;
+  return Math.min(Math.abs(difference), turn - Math.abs(difference)) > 1e-6;
 }
 
 function nativeGraphicArcAngles(graphic: GraphicObject): { startRadians: number; sweepRadians: number; endRadians: number } {
@@ -4499,6 +4790,7 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   const fonts = importCdxmlFonts(tree, sourceFormat, warnings);
   const root = tree.map(elementView).find(element => element?.name.toLowerCase() === "cdxml");
   const isChemDraftSource = root?.attributes.CreationProgram === chemDraftCreationProgram;
+  fonts.rootLabel = { font: root?.attributes.LabelFont, size: root?.attributes.LabelSize };
   const curveLineDefaults = cdxmlCurveLineDefaults(root?.attributes ?? {});
   const rootMarginWidthPt = root ? inheritedCdxmlMarginWidthPt(root, undefined, sourceFormat, warnings) : undefined;
   // The file's own drawing settings become the document's style, as choosing the matching preset would make
@@ -4512,12 +4804,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   const pictureBudget = embeddedPictureCheckBudget();
   // One drawing limit for the outlines of every bioshape of this import, on every page.
   const bioshapeBudget = bioshapeDrawingBudget();
+  // One count of the stated R or S with no stereo mark, for the whole file.
+  const statedHandCenters = { count: 0 };
   try {
     importedPages = pageElements.map((pageElement, pageIndex) => {
       const pageTemplate = importPageSetup(base.pages[0], pageElement.attributes, root?.attributes ?? {}, rootPageBudget);
       restorePageOffset(pageElement, warnings, sourceFormat);
       const importedPage = applyImportTransformToPageObjects(
-        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, rootMarginWidthPt, sourceFormat, isChemDraftSource, pictureBudget, bioshapeBudget, documentStyle),
+        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, rootMarginWidthPt, sourceFormat, isChemDraftSource, pictureBudget, bioshapeBudget, statedHandCenters, documentStyle),
         importTransform
       );
       // Preserve page-local tags on their owning page; document-level tags use the first page.
@@ -4552,6 +4846,8 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   if (bioshapeBudget.placeholders) {
     warnings.push({ code: "cdxml.bioshape_drawing_limit", message: bioshapeDrawingLimitWarning(sourceFormat, bioshapeBudget.placeholders) });
   }
+  const statedHandWarning = statedHandNotDrawnWarning(statedHandCenters.count);
+  if (statedHandWarning) warnings.push(statedHandWarning);
   attachDocumentColorTable(importedPages, colorTable);
   const objectCount = importedPages.reduce((count, page) => count + page.objects.length, 0);
   if (objectCount === 0) {
@@ -4571,7 +4867,7 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
     compatibility: {
       // What this import says about embedded pictures it did not show goes to the user, but not into the
       // document: a placeholder box saves exactly as release saves it.
-      warnings: warnings.filter((item) => !EMBEDDED_PICTURE_DIAGNOSTIC_CODES.has(item.code)).map((item) => ({
+      warnings: warnings.filter((item) => !EMBEDDED_PICTURE_DIAGNOSTIC_CODES.has(item.code) && item.code !== STATED_HAND_NOT_DRAWN_CODE).map((item) => ({
         code: item.code,
         message: item.message,
         objectId: item.sourceObjectId
@@ -4590,6 +4886,10 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
       ]
     };
   }
+  // File records of deleted atoms are dropped: a record is noted before a bond that joins nothing is skipped.
+  for (const page of parsed.data.pages) {
+    page.objects = page.objects.map(object => object.type === "molecule" ? withoutDeletedPartRecords(object) : object);
+  }
   return { document: withBracketChemistryWarnings(parsed.data), warnings };
 }
 
@@ -4599,6 +4899,12 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
  * warnings, which the user sees, and not stored in the document's compatibility warnings, so the
  * document a placeholder is saved in is byte for byte the one release saves.
  */
+/**
+ * The warning for centers that state R or S and carry no stereo mark. It is in the report of the opening and not
+ * stored in the document, so a saved file does not carry it.
+ */
+const STATED_HAND_NOT_DRAWN_CODE = "cdxml.atom_stated_stereo_not_drawn";
+
 const EMBEDDED_PICTURE_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["cdxml.embedded_picture_not_shown", "cdxml.embedded_pictures_over_check_budget"]);
 
 // Symbol endpoints are directional, unlike the normalized corners used for ordinary graphics.
@@ -4637,6 +4943,7 @@ function importPageObjects(
   isChemDraftSource: boolean,
   pictureBudget: EmbeddedPictureCheckBudget,
   bioshapeBudget: BioshapeDrawingBudget,
+  statedHandCenters: { count: number },
   documentStyle?: CdxmlOpenedDocumentStyle
 ): { objects: DocumentObject[]; crossings: CrossingOverride[] } {
   const objects: DocumentObject[] = [];
@@ -4659,7 +4966,8 @@ function importPageObjects(
     preserveReactionIds: findElements(pageElement.children, "scheme").length > 0 || findElements(pageElement.children, "step").length > 0,
     atomAnchorsBySourceId: new Map(),
     nodeCountBySourceId: new Map(),
-    bioshapeBudget
+    bioshapeBudget,
+    statedHandCenters
   };
   const schemes: XmlElementView[] = [];
   // A step need not have a scheme wrapper. Collect these even inside containers whose
@@ -5851,6 +6159,17 @@ function importFragment(
       if (unread) warnings.push(unread);
     }
   }
+  // Counted from the file's own nodes and bonds (every bond below this fragment, the ones a closed group's
+  // reading drops included), and reported once for the whole file by `importVisibleCdxmlFromTree`.
+  const statedHands = statedHandCenters(
+    atomElements.map(node => ({ id: node.attributes.id, state: node.attributes.AS })),
+    findElements(fragment.children, "b").map(bond => ({ from: bond.attributes.B, to: bond.attributes.E, display: bond.attributes.Display })));
+  context.statedHandCenters.count += statedHands.unmarked.length;
+  // A kept source node writes its AS back. Which of those stood beside a mark when the file was opened is kept,
+  // so an export that no longer writes the mark does not write the letter either (`dropStatedHandsWithoutMark`).
+  const sourceNodes = new Set(expansion.abbreviations.flatMap(item => item.atomNodes));
+  const markedHandAtomIds = atomElements.flatMap(node => sourceNodes.has(node) && node.attributes.id !== undefined &&
+    statedHands.marked.includes(node.attributes.id) ? [atomIdByNode.get(node)!] : []);
   const atomStereochemistry = Object.entries(cdxmlAtomStereochemistryByAtomId).map(
     ([atomId, stereo]) => `${atomId}:${stereo.assignment}`
   );
@@ -5881,18 +6200,22 @@ function importFragment(
   let superatomIndex = 0;
   const hydrogensOf = expansion.abbreviations.length ? cdxmlAtomHydrogens({ atoms, bonds: normalizedBonds }) : () => undefined;
   const openedState = (atom: MoleculeAtom) => ({ ...cdxmlAtomNativeState(atom, atomStereochemistry), hydrogens: hydrogensOf(atom) });
-  const abbreviationRecords = expansion.abbreviations.map(item => ({
-    atomIds: item.atomNodes.flatMap(node => atomIdByNode.get(node) ?? []),
-    expanded: item.expanded,
-    depth: item.depth,
-    ...(!item.expanded ? { nativeState: openedState(
-      atoms.find(atom => atom.id === atomIdByNode.get(item.atomNodes[0]))!) } : {}),
-    // Superatom metadata has no ID. Retain its original array index as the source association,
-    // independently of membership (nested groups can contain exactly the same live atoms).
-    ...(item.expanded && cdxmlAtomLabelText(item.source) ? { superatomIndex: superatomIndex++ } : {}),
+  const abbreviationRecords = expansion.abbreviations.map(item => {
     // The codec tree retains character-data segments between children in source order.
-    source: cdxElementFromOrderedTree([{ CDXML: [{ n: item.source.children, ":@": item.source.attributes }] }]).kids[0]
-  }));
+    const source = cdxElementFromOrderedTree([{ CDXML: [{ n: item.source.children, ":@": item.source.attributes }] }]).kids[0];
+    return {
+      atomIds: item.atomNodes.flatMap(node => atomIdByNode.get(node) ?? []),
+      expanded: item.expanded,
+      depth: item.depth,
+      ...(!item.expanded ? { nativeState: openedState(
+        atoms.find(atom => atom.id === atomIdByNode.get(item.atomNodes[0]))!) } : {}),
+      // Superatom metadata has no ID. Retain its original array index as the source association,
+      // independently of membership (nested groups can contain exactly the same live atoms).
+      ...(item.expanded && cdxmlAtomLabelText(item.source) ? { superatomIndex: superatomIndex++ } : {}),
+      ...(!item.expanded ? cdxmlTypedLabelDefaults(source, context.fonts.rootLabel ?? {}) : {}),
+      source
+    };
+  });
   // The bond each source id names, for the references of kept nodes. The bond of a connection point stands for the
   // one bond that leaves its group, and a hydrogen bond is no such bond. An id that names no single bond is kept empty.
   const cdxmlAbbreviationBonds = new Map<string, string>();
@@ -6010,6 +6333,7 @@ function importFragment(
           cdxmlBondIdsByBondId: Object.fromEntries(cdxmlIdByBondId)
         } : {}),
         ...(Object.keys(cdxmlAtomStereochemistryByAtomId).length > 0 ? { cdxmlAtomStereochemistryByAtomId } : {}),
+        ...(markedHandAtomIds.length > 0 ? { cdxmlStatedHandMarkedAtomIds: markedHandAtomIds } : {}),
         ...(Object.keys(cdxmlUnknownBondOrdersByBondId).length > 0 ? { cdxmlUnknownBondOrdersByBondId } : {})
       }
     }
@@ -8176,6 +8500,44 @@ function notCountedStatedHydrogens(
   }];
 }
 
+/**
+ * The ids of the nodes that state a hand (AS, only the capitals R and S: a lowercase r or s, U and the others
+ * state none), split by the file's own values: `marked` have a stereo mark on a bond that touches them (a Display
+ * of a wedge, hash, bold or hollow kind at either end), `unmarked` have none and at least three different
+ * neighbors. Never read from a normalized bond. A symmetric atom is not ruled out: this package has no engine
+ * to rank the neighbors.
+ */
+function statedHandCenters(
+  nodes: readonly { id: string | undefined; state: string | undefined }[],
+  bonds: readonly { from: string | undefined; to: string | undefined; display: string | undefined }[]
+): { marked: string[]; unmarked: string[] } {
+  const statedIds = nodes.flatMap(({ id, state }) => id !== undefined && (state?.trim() === "R" || state?.trim() === "S") ? [id] : []);
+  if (statedIds.length === 0) return { marked: [], unmarked: [] };
+  const neighbors = new Map<string, Set<string>>();
+  const markedEnds = new Set<string>();
+  for (const { from, to, display } of bonds) {
+    if (from === undefined || to === undefined) continue;
+    for (const [end, other] of [[from, to], [to, from]] as const) {
+      if (!neighbors.has(end)) neighbors.set(end, new Set());
+      neighbors.get(end)!.add(other);
+      if (display !== undefined && /wedge|hash|bold|hollow/i.test(display)) markedEnds.add(end);
+    }
+  }
+  return {
+    marked: statedIds.filter(id => markedEnds.has(id)),
+    unmarked: statedIds.filter(id => !markedEnds.has(id) && (neighbors.get(id)?.size ?? 0) >= 3)
+  };
+}
+
+/** The one warning of a file for the `unmarked` centers `statedHandCenters` finds: undefined when there are none. */
+function statedHandNotDrawnWarning(count: number): CompatibilityConversionWarning | undefined {
+  if (count === 0) return undefined;
+  const one = count === 1;
+  return { code: STATED_HAND_NOT_DRAWN_CODE,
+    message: `${count} center${one ? " is" : "s are"} labeled R or S in this file but ${one ? "has" : "have"} no wedge or hash. ` +
+      `The label${one ? "" : "s"} may be out of date. ChemDraft did not add a wedge, and a saved CDXML or CDX file may lose the label${one ? "" : "s"}.` };
+}
+
 function cdxmlAtomStereoAssignment(value: string | undefined): "R" | "S" | undefined {
   const normalized = value?.trim().toUpperCase();
   return normalized === "R" || normalized === "S" ? normalized : undefined;
@@ -8306,8 +8668,8 @@ function formatColorComponent(value: number): string {
   return formatNumber(Math.max(0, Math.min(255, value)) / 255);
 }
 
-function formatXyPoint(point: Point): string {
-  return `${formatNumber(cssPxToCdxml(point.x))} ${formatNumber(cssPxToCdxml(point.y))} 0`;
+function formatXyPoint(point: Point, depth = "0"): string {
+  return `${formatNumber(cssPxToCdxml(point.x))} ${formatNumber(cssPxToCdxml(point.y))} ${depth}`;
 }
 
 function parseCdxmlXyPoint(point: string | undefined): Point | undefined {

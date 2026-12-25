@@ -8,6 +8,7 @@ import { drawingToolStatusLabel } from "../../drawingTools";
 import type { GraphicStylePaintTarget, NativeElectronMarkSpec } from "../../documentWorkflow";
 import { findDocumentObject } from "../documentLookup";
 import { withoutRawEngineWording } from "../../engineFailureStatus";
+import { uncountedGroupSentence } from "@chemdraft/rdkit-adapter/constants";
 import type { PathArtDrawKind } from "../types/gestureStateTypes";
 
 export function selectToolStatusLabel(): string {
@@ -98,14 +99,25 @@ export function formatAnalysisStatus(analysis: StructureAnalysisResult): string 
   return `Validated ${formula}${mass}${warningText}`;
 }
 
-export function nativePlaceholderAtomStatus(labels: readonly string[]): string | undefined {
+/**
+ * What the status line says about the labels of a drawing that are written for the engine as a placeholder atom.
+ * `uncountedLabels` are those of them that stand for a group the engine does not read as atoms: for those it gives no
+ * formula or mass, and the line says so in the engine's own sentence. The other labels (R groups and the like) keep
+ * a formula and properties with the placeholder shown, and the line says that only of them.
+ */
+export function nativePlaceholderAtomStatus(
+  labels: readonly string[],
+  uncountedLabels: readonly string[] = []
+): string | undefined {
   if (labels.length === 0) {
     return undefined;
   }
   const placeholderAtoms = labels
     .map((label) => `[*] for "${label}"`)
     .join(", ");
-  return `${labels.length} placeholder atom${labels.length === 1 ? "" : "s"} (${placeholderAtoms}); formula and properties kept from the drawing`;
+  const count = `${labels.length} placeholder atom${labels.length === 1 ? "" : "s"} (${placeholderAtoms})`;
+  const uncounted = [...new Set(uncountedLabels.map((label) => label.trim()).filter(Boolean))];
+  return `${count}; ${uncounted.length > 0 ? uncountedGroupSentence(uncounted) : "formula and properties kept from the drawing"}`;
 }
 
 export function nativeTextObjectLabel(document: ChemDraftDocument, objectId: string): string {

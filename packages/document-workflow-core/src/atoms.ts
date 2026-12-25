@@ -10,6 +10,7 @@ import {
   atomIgnoresStatedHydrogenCount,
   drawnLabelBondSide,
   ignoredHydrogenCountAtomKind,
+  isDativeBond,
   normalizeAtomIsotope,
   statedHydrogenCountNotCountedReason,
   statedHydrogenCountNotCountedText,
@@ -33,6 +34,7 @@ import {
   nativeElementFromAtomLabel,
   nativeLabelEndsReading,
   nativeLabelReadingDependsOnBondSide,
+  nativeAtomOpenValenceCount,
   nativeSingleHeavyElementLabelValence,
   parseCondensedLabelFormula,
   splitAtomLabelCharge,
@@ -422,8 +424,10 @@ function nativeAtomDiagnostic(
     ? statedCount
     : undefined;
   if (hint !== undefined && element) {
+    // Not `atomDerivedHydrogenCount`: the dative rule reads the atom's own charge here, not the
+    // effective one, and the two can differ.
     const resolvedHydrogens = atom.labelLiteral === true ? 0 : Math.max(0,
-      nativeAtomValenceForCharge(element, effectiveFormalCharge) - valenceUsed
+      nativeAtomOpenValenceCount(atom, resolution, element, valenceUsed, effectiveFormalCharge)
       - dativeDeprotonationCount(atom, bonds, atoms, resolution));
     if (resolvedHydrogens !== hint) {
       return {
@@ -576,7 +580,9 @@ function nativeAtomDiagnostic(
     };
   }
 
-  if (nativeAtomFormalChargeForValence(element, valenceUsed) === undefined && !nativeAtomChargeSupportsValence(element, valenceUsed, effectiveFormalCharge)) {
+  const supported = nativeAtomChargeSupportsValence(element, valenceUsed, effectiveFormalCharge) ||
+    nativeDoubleBondedHydrogenCompletes(atom, element, valenceUsed, effectiveFormalCharge, resolution);
+  if (nativeAtomFormalChargeForValence(element, valenceUsed) === undefined && !supported) {
     return {
       atomId: atom.id,
       element,
@@ -588,7 +594,7 @@ function nativeAtomDiagnostic(
     };
   }
 
-  if (!nativeAtomChargeSupportsValence(element, valenceUsed, effectiveFormalCharge)) {
+  if (!supported) {
     const expectedFormalCharge = nativeAtomSuggestedChargeForValence(element, valenceUsed);
     return {
       atomId: atom.id,
@@ -635,6 +641,34 @@ function nativeAtomDiagnostic(
     expectedFormalCharge: effectiveFormalCharge,
     valid: true
   };
+}
+
+/**
+ * Whether a neutral P or S whose bond sum lies between two allowed valences is an ordinary P–H or S–H,
+ * so the hydrogen it is drawn and counted with completes it and it needs no badge: a phosphite
+ * (EtO)2P=O, a sulfinyl MeS=O (owner decision for 1.2.6). It needs a double bond to O, N, S or C. Four
+ * single bonds on P or three on S more often lack a plus (a phosphonium, a sulfonium or a
+ * sulfoxonium), so those keep the badge, as does a typed label, which has no implicit hydrogen.
+ */
+function nativeDoubleBondedHydrogenCompletes(
+  atom: MoleculeAtom,
+  element: NativeElementSymbol,
+  valenceUsed: number,
+  formalCharge: number,
+  resolution: NativeBondOrderResolution
+): boolean {
+  if ((element !== "P" && element !== "S") || formalCharge !== 0 || atom.labelLiteral === true ||
+    nativeAtomOpenValenceCount(atom, resolution, element, valenceUsed, formalCharge) === 0) return false;
+  const bonds = (resolution.bondsByAtom.get(atom.id) ?? []).filter((bond) => !isDativeBond(bond));
+  if (bonds.filter((bond) => bond.order === "single").length >= (element === "P" ? 4 : 3)) return false;
+  return bonds.some((bond) => {
+    const partner = resolution.atomById.get(bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId);
+    if (bond.order !== "double" || !partner) return false;
+    const reading = nativeAtomLabelReading(partner.element, { bonded: true, typed: partner.labelLiteral === true });
+    const symbol = reading.kind === "element" || reading.kind === "spelled" ? reading.element
+      : reading.kind === "group" && reading.group.kind === "composite" ? reading.group.head : undefined;
+    return symbol === "O" || symbol === "N" || symbol === "S" || symbol === "C";
+  });
 }
 
 /** The atom's one bonded neighbour, or undefined when it has none or several. A hydrogen bond is no bond here. */
@@ -969,9 +1003,8 @@ export function expandNativeLabelGroups(
  * `expandNativeLabelGroupsInGraph`, with each group's stated hydrogens made explicit wherever the
  * valence model would not supply them. A group's attachment atom states its hydrogens ("SHMe" is an
  * S carrying one H); written out as an ordinary atom it gets the model's implicit count instead.
- * The two agree except where the group sits in a hypervalent state the octet count does not reach:
- * "SHMe" on two bonds is an S(IV) with an H, to which the model gives no implicit hydrogen while a
- * molfile reader gives one; "PH3Me" on a bond is a P(V) the model gives one implicit H instead of
+ * The two agree except where the group states a higher valence than the model fills to: "PH3Me" on a
+ * bond is a P(V) the model, filling to the smallest allowed valence, gives one implicit H instead of
  * three. There all the stated hydrogens are written as explicit H atoms — which fills the head's
  * valence, so nothing implicit is added on top — and the formula, the SMILES and every engine count
  * exactly the hydrogens the label states.
@@ -1003,8 +1036,10 @@ function expandNativeLabelGroupsWithStatedHydrogens(
     const element = atom ? nativeElementFromAtomLabel(atom.element) : undefined;
     if (!group || !atom || !element) return expansion;
     const stated = group.kind === "composite" ? group.hydrogens : group.definition.atoms[0]!.hydrogens;
-    const implicit = nativeImplicitHydrogenCount(
-      element, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge, atom.markRadicals ?? 0
+    // What the bonds and charge leave open, without the hydrogen a dative bond to a metal takes: a
+    // group's stated hydrogens are compared with the valence alone.
+    const implicit = nativeAtomOpenValenceCount(
+      atom, resolution, element, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge, atom.markRadicals ?? 0
     );
     if (stated <= implicit) return expansion;
     // Write every stated hydrogen, not just the shortfall: an explicit H uses a valence slot, so
@@ -1128,15 +1163,17 @@ export function nativeSingleBondGraphMetadata(
   const countedAtoms = expanded?.atoms ?? atoms;
   const countedBonds = expanded?.bonds ?? bonds;
   const resolution = expanded ? nativeBondOrderResolution(countedAtoms, countedBonds) : drawnResolution;
-  const valenceUsage = resolution.bondOrderUsage;
   // An element symbol standing for a group (a bonded "Ar", aryl) is a placeholder: it counts nothing.
   const placeholders = nativeElementLabelPlaceholders(atoms, bonds);
 
-  // An H, D or T atom that is not a typed literal counts the hydrogens its label draws: a stated 0,
-  // else the derived count (layout-engine's `atomDerivedHydrogenCount`, the one the label draws),
-  // which is none: a lone one is one atom, a radical (owner decision 2026-11-23), and RDKit reads
-  // the molfile's zero-valence lone H as [H]; a bonded one is spent.
-  const addHydrogenAtomHydrogens = (sourceAtom: MoleculeAtom, atom: MoleculeAtom) => {
+  // A literal label (typed with the text tool) contributes exactly what it says — the formula must
+  // not invent hydrogens for it: a lone typed "C" is C, not CH4. Drawn atoms keep the skeletal
+  // convention and count the hydrogens their label draws: the count the atom states for itself
+  // (`atomStatedHydrogenCount`, a kept CDXML NumHydrogens), else the derived count (layout-engine's
+  // `atomDerivedHydrogenCount`, the one the label draws). An H, D or T atom has none: a lone one is
+  // one atom, a radical (owner decision 2026-11-23), and RDKit reads the molfile's zero-valence lone
+  // H as [H]; a bonded one is spent.
+  const addAtomHydrogens = (sourceAtom: MoleculeAtom, atom: MoleculeAtom) => {
     if (atom.labelLiteral === true) return;
     const hydrogens = atomStatedHydrogenCount(sourceAtom, countedBonds) ??
       atomDerivedHydrogenCount(atom, countedBonds, countedAtoms, resolution) ?? 0;
@@ -1152,7 +1189,7 @@ export function nativeSingleBondGraphMetadata(
       // Heavy hydrogen keeps its own symbol in the formula (CH3D) and its own mass, matching
       // the [2H]/[3H] the SMILES writer spells for the same atom.
       elementCounts.set(atom.element, (elementCounts.get(atom.element) ?? 0) + 1);
-      addHydrogenAtomHydrogens(sourceAtom, atom);
+      addAtomHydrogens(sourceAtom, atom);
       return;
     }
     const element = nativeElementFromAtomLabel(atom.element);
@@ -1173,24 +1210,7 @@ export function nativeSingleBondGraphMetadata(
     }
     const formulaElement = atom.isotope === undefined ? element : `[${atom.isotope}${element}]`;
     elementCounts.set(formulaElement, (elementCounts.get(formulaElement) ?? 0) + 1);
-
-    // A literal label (typed with the text tool) contributes exactly what it says — the
-    // formula must not invent hydrogens for it: a lone typed "C" is C, not CH4. Drawn atoms
-    // keep the skeletal convention and count their implicit hydrogens, except that a count the
-    // atom states for itself (`atomStatedHydrogenCount`, a kept CDXML NumHydrogens) is counted as
-    // stated, as the label and the engine's molfile count it.
-    const valenceUsed = valenceUsage.get(atom.id) ?? 0;
-    if (element === "H") {
-      addHydrogenAtomHydrogens(sourceAtom, atom);
-    } else if (atom.labelLiteral !== true) {
-      const implicitHydrogens = atomStatedHydrogenCount(sourceAtom, countedBonds) ?? Math.max(0, nativeImplicitHydrogenCount(
-        element,
-        valenceUsed,
-        atom.formalCharge,
-        atom.markRadicals ?? 0
-      ) - dativeDeprotonationCount(atom, countedBonds, countedAtoms, resolution));
-      elementCounts.set("H", (elementCounts.get("H") ?? 0) + implicitHydrogens);
-    }
+    addAtomHydrogens(sourceAtom, atom);
   });
 
   // Natural-abundance elements have a complete table; an unknown symbol is a programming error.
@@ -1257,23 +1277,6 @@ function formulaFromElementCounts(counts: ReadonlyMap<string, number>): string {
     .filter(({ count }) => count > 0)
     .map(({ element, count }) => `${element}${count === 1 ? "" : count}`)
     .join("") || "C0H0";
-}
-
-/**
- * Implicit hydrogens for the molecular formula, from the SAME derivation the drawn label uses.
- *
- * This counted against the neutral valence table and ignored `formalCharge`, so once
- * `atomDisplayLabel` became charge-aware the two disagreed: methoxide drew as "O-" with no hydrogen
- * while the formula still reported CH4O. A formula that contradicts the depiction beside it is
- * worse than either being wrong alone, and AGENTS.md 5.26 puts atom-label content in layout-engine.
- */
-export function nativeImplicitHydrogenCount(
-  element: NativeElementSymbol,
-  valenceUsed: number,
-  formalCharge: number,
-  radicals = 0
-): number {
-  return Math.max(0, nativeAtomValenceForCharge(element, formalCharge) - valenceUsed - radicals);
 }
 
 /**

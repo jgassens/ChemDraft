@@ -55,7 +55,7 @@ describe("atom problem suggestions", () => {
     expect(atomProblem(molecule, "a0")).toBeUndefined();
   });
   it.each([
-    ["add H", problemMolecule("S", ["O", "C"], ["double", "single"]), "hydrogens", "C[SH]=O", 0, 1],
+    ["add H", problemMolecule("Se", ["O", "C"], ["double", "single"]), "hydrogens", "C[SeH]=O", 0, 1],
     ["remove H", problemMolecule("OH2"), "hydrogens", "CO", 0, 1],
     ["charge", problemMolecule("N", ["C", "C", "C", "C"]), "charge", "C[N+](C)(C)C", 1, undefined],
     ["Ru pincer", problemMolecule("N", ["Ru", "C", "C"], ["double", "single", "single"]), "charge", "C[N+](C)=[Ru]", 1, undefined]
@@ -76,6 +76,9 @@ describe("atom problem suggestions", () => {
     expect(updated.bonds).toEqual(molecule.bonds);
     expect(updated.atoms.map(a => [a.id, a.x, a.y])).toEqual(molecule.atoms.map(a => [a.id, a.x, a.y]));
     expect(result.document.selection.objectIds).toEqual([molecule.id]);
+  });
+  it("has no problem to fix where a sulfinyl S is drawn with the H it needed", () => {
+    expect(atomProblem(problemMolecule("S", ["O", "C"], ["double", "single"]), "a0")).toBeUndefined();
   });
   it("never offers a speculative charge or H fix for five-bond carbon or an unknown label", () => {
     for (const molecule of [problemMolecule("C", Array(5).fill("C")), problemMolecule("Qq")]) {

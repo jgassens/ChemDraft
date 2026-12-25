@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatch, deserializeDocument, serializeDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
-import { atomDisplayLabel, electronMarkAssociationRadiusPx, moleculeLayoutLabelBoxes, transformPointForObject } from "@chemdraft/layout-engine";
+import { atomDerivedHydrogenCount, atomDisplayLabel, electronMarkAssociationRadiusPx, moleculeLayoutLabelBoxes, transformPointForObject } from "@chemdraft/layout-engine";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
-import { documentDrawingDefaults, nativeAtomBondOrderUsage, nativeChargeAssociationRadiusPx, nativeImplicitHydrogenCount, nativeSingleBondGraphMetadata,
+import { documentDrawingDefaults, nativeChargeAssociationRadiusPx, nativeSingleBondGraphMetadata,
   nativeSingleBondGraphSmiles, phase4Timestamp, stereoPerceptionMolfile, type PagePoint } from "@chemdraft/document-workflow-core";
 import * as workflow from "./documentWorkflow";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, ELECTRON_MARK_DROP_CAPTURE_BOND_LENGTHS,
@@ -27,9 +27,8 @@ function drop(document: ChemDraftDocument, point: PagePoint) {
 
 function atomDropState(document: ChemDraftDocument, atomId: string) {
   const molecule = dropMolecule(document), atom = molecule.atoms.find(atom => atom.id === atomId)!;
-  const element = workflow.nativeElementFromAtomLabel(atom.element)!;
   return { charge: atom.formalCharge, radicals: atom.markRadicals ?? 0,
-    hydrogens: nativeImplicitHydrogenCount(element, nativeAtomBondOrderUsage(atom.id, molecule.bonds, molecule.atoms), atom.formalCharge, atom.markRadicals),
+    hydrogens: atomDerivedHydrogenCount(atom, molecule.bonds, molecule.atoms),
     label: atomDisplayLabel(atom, molecule.bonds, undefined, molecule.atoms) };
 }
 

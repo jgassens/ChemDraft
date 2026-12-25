@@ -402,7 +402,7 @@ function removeHandTags(node: CdxElement): void {
   node.kids = node.kids.filter(kid => !isHandTag(kid));
 }
 
-function removeHand(node: CdxElement): void {
+export function removeHand(node: CdxElement): void {
   for (const key of ["AS", "BS", "Geometry", "BondOrdering"]) delete node.attrs[key];
   removeHandTags(node);
 }

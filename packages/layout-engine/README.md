@@ -42,6 +42,11 @@ the Spin 3D overlay applies the same rule each frame to its projected bonds
 (`nonElementAtomLabelPlacement`). Display only; under an explicit label alignment the old centred
 layout stays.
 
+A label the program does not read as a group ("N(CH3)2", "CONH2"), centred on an atom with one bond in regular upright
+Arial or Helvetica, lies over that bond, so its end runs on toward the letters until 45% of the bond is drawn, the whole
+line, edges too, staying a quarter line width clear of the program's rounded letter shapes (real letters can come a little
+closer). Level bonds, bold and italic letters, other typefaces and every other label are cut as usual.
+
 An element label's implicit hydrogens on an atom with two or more bonds go where no bond ends at them
 (`hydrogenSideAnchor`, read from the letters' ink): the centered "NH" where it is clear, else the element
 on its atom with the H to its right or to its left (of those that clear the bonds, the farther from them, right where they
@@ -112,10 +117,17 @@ the stretches of a bond line they cover (`backgroundInterval`, `backgroundReach`
 figure draws the bond ends the layout measured. The NMR Prediction window imports them; it keeps no copy.
 
 `src/valence.ts` is the one implementation of how many bonds an atom uses: the element table,
-`nativeAtomValenceForCharge`, and `nativeBondOrderResolution`, which replaces each aromatic bond
-(MOL type 4, CDXML Order=1.5) with its Kekulé order once per molecule. The drawn atom label, the
-stored formula, the valence badge, the growth hotkeys and the native SMILES writer all count through
-it, so a label and the formula beside it cannot disagree. `@chemdraft/document-workflow-core`
+`nativeAtomValenceForCharge`, `nativeOpenValenceCount` (that valence less the bonds and radicals an atom
+has: the one place the subtraction is written; P and S fill to the smallest of RDKit's allowed valences
+they have not passed, 3 or 5 for neutral P and 2, 4 or 6 for neutral S, so (EtO)2P=O draws and counts a
+P–H). `src/atomOpenValence.ts` holds `nativeAtomOpenValenceCount`, the same count for an atom of a
+molecule, which `atomDerivedHydrogenCount` and every other caller with an atom call: a P or S is filled
+past the octet only when every atom bonded to it is known to be no metal and it gives no dative bond
+(Ph3P–Pd is P, not PH, and so is a P on a label the app cannot read, or on a condensed formula with a metal in
+it). `valence.ts` also
+has `nativeBondOrderResolution`, which replaces each aromatic bond (MOL type 4, CDXML Order=1.5) with its
+Kekulé order once per molecule. The drawn atom label, the stored formula, the valence badge, the growth
+hotkeys and the native SMILES writer all count through it, so a label and the formula beside it cannot disagree. `@chemdraft/document-workflow-core`
 re-exports these functions; it must not carry a copy (AGENTS.md §5.26). An aromatic ring with no
 Kekulé pattern is counted as single bonds — what the SMILES writer writes — and its atoms are
 reported in `unresolvedAtomIds`, which the valence check turns into a badge. So is an aromatic bond

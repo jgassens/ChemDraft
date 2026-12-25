@@ -481,6 +481,63 @@ pub(crate) async fn popup_toolbar_context_menu<R: Runtime>(
         .filter(|choice| choices.contains(choice)))
 }
 
+/// Height of the strip at the top of the content view that the page does not start under, from
+/// the content view's height and its `contentLayoutRect` (already in the view's own coordinates,
+/// origin bottom left). Tauri's default Visible title bar turns on FullSizeContentView, so the
+/// content view reaches up under the title bar (32 points on a current system) while WebKit lays
+/// the page out below it. Full screen, and a window without FullSizeContentView, give 0, and so
+/// does anything that makes no sense.
+#[cfg(any(target_os = "macos", test))]
+fn macos_content_top_inset(view_height: f64, layout_min_y: f64, layout_height: f64) -> f64 {
+    let inset = view_height - (layout_min_y + layout_height);
+    if view_height.is_finite()
+        && inset.is_finite()
+        && layout_min_y >= 0.0
+        && inset > 0.0
+        && inset < view_height
+    {
+        inset
+    } else {
+        0.0
+    }
+}
+
+/// The point to hand muda for a page point `(x, y)`. muda 0.19.2 (`show_context_menu`) places the
+/// menu at `(x, view height - y)` in the content view, which is the page point only once the
+/// strip under the title bar is added to `y`. The menu's top left is then at the pointer.
+#[cfg(any(target_os = "macos", test))]
+fn macos_popup_position(x: f64, y: f64, top_inset: f64) -> (f64, f64) {
+    (x, y + top_inset)
+}
+
+/// `macos_popup_position` for the document window's page point, reading the inset from the window
+/// itself so full screen and a changed title bar need no constant. Main thread only. A window that
+/// cannot be read keeps the page point.
+#[cfg(target_os = "macos")]
+fn macos_document_popup_point<R: Runtime>(
+    document: &WebviewWindow<R>,
+    x: f64,
+    y: f64,
+) -> (f64, f64) {
+    use objc2_app_kit::NSView;
+    let inset = document
+        .as_ref()
+        .window()
+        .ns_view()
+        .ok()
+        .and_then(|pointer| unsafe { (pointer as *const NSView).as_ref() })
+        .and_then(|view| {
+            let layout = view.convertRect_fromView(view.window()?.contentLayoutRect(), None);
+            Some(macos_content_top_inset(
+                view.frame().size.height,
+                layout.origin.y,
+                layout.size.height,
+            ))
+        })
+        .unwrap_or(0.0);
+    macos_popup_position(x, y, inset)
+}
+
 /// The window's GTK web view. UI thread only: there `with_webview` runs its closure before it
 /// returns, and the guard is only for its `Send` bound.
 #[cfg(target_os = "linux")]
@@ -579,6 +636,11 @@ async fn present<R: Runtime>(
             // within ChemDraft, never from another application.
             match anchor {
                 PopupAnchor::Document { x, y } => {
+                    // macOS only: muda reads the point in the content view, which reaches up under
+                    // the title bar, while the page starts below it. Other platforms use the
+                    // page point as sent.
+                    #[cfg(target_os = "macos")]
+                    let (x, y) = macos_document_popup_point(&document, x, y);
                     menu.popup_at(document.as_ref().window(), LogicalPosition::new(x, y))
                 }
                 PopupAnchor::Pointer => menu.popup(document.as_ref().window()),
@@ -1073,5 +1135,85 @@ mod tests {
                 .unwrap()
         );
         assert!(popup.contains("std::process::id()"));
+    }
+
+    /// What muda 0.19.2 does with a position on macOS (`show_context_menu`): the point is taken in
+    /// the content view, whose origin is bottom left, as `(x, view height - y)`.
+    fn muda_location(view_height: f64, x: f64, y: f64) -> (f64, f64) {
+        (x, view_height - y)
+    }
+
+    #[test]
+    fn macos_popup_point_adds_the_title_bar_the_page_does_not_start_under() {
+        // The document window has Tauri's default Visible title bar, which turns on
+        // FullSizeContentView: the content view is 800 tall, the page starts 32 below its top, and
+        // contentLayoutRect (bottom left origin) spans y 0..768.
+        let inset = macos_content_top_inset(800.0, 0.0, 768.0);
+        assert_eq!(inset, 32.0);
+        let (x, y) = macos_popup_position(120.5, 50.0, inset);
+        assert_eq!((x, y), (120.5, 82.0));
+        // The menu's top left lands where the pointer is: 50 below the top of the page, which is
+        // 768 up from the bottom of the content view. Without the inset it was 32 above it.
+        assert_eq!(muda_location(800.0, x, y), (120.5, 768.0 - 50.0));
+        assert_eq!(muda_location(800.0, 120.5, 50.0).1 - (768.0 - 50.0), 32.0);
+        // The same on any scale, page position and window size, and for the page's own corner.
+        for (height, bar, py) in [
+            (271.0, 32.0, 0.0),
+            (1440.0, 28.0, 1000.5),
+            (900.0, 38.0, 12.0),
+        ] {
+            let inset = macos_content_top_inset(height, 0.0, height - bar);
+            assert_eq!(inset, bar);
+            let (_, y) = macos_popup_position(5.0, py, inset);
+            assert_eq!(muda_location(height, 5.0, y).1, height - bar - py);
+        }
+    }
+
+    #[test]
+    fn macos_popup_point_has_no_inset_when_the_page_fills_the_content_view() {
+        // Full screen hides the title bar: the layout rect is the whole content view.
+        assert_eq!(macos_content_top_inset(800.0, 0.0, 800.0), 0.0);
+        // A window without FullSizeContentView has a content view that starts under the title bar.
+        assert_eq!(macos_content_top_inset(768.0, 0.0, 768.0), 0.0);
+        // A layout rect that does not make sense never moves the menu.
+        for (height, y, h) in [
+            (800.0, 0.0, 900.0),
+            (800.0, -40.0, 768.0),
+            (800.0, f64::NAN, 768.0),
+            (f64::NAN, 0.0, 768.0),
+            (800.0, 0.0, f64::INFINITY),
+            (0.0, 0.0, 0.0),
+        ] {
+            assert_eq!(
+                macos_content_top_inset(height, y, h),
+                0.0,
+                "{height} {y} {h}"
+            );
+        }
+        assert_eq!(macos_popup_position(7.0, 9.0, 0.0), (7.0, 9.0));
+    }
+
+    #[test]
+    fn only_the_macos_document_popup_is_moved_by_the_title_bar() {
+        let popup = include_str!("canvas_context_menu.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let compact: String = popup.split_whitespace().collect();
+        // macOS asks the window for its inset; the other platforms send the page point as it was.
+        assert!(compact.contains(
+            "#[cfg(target_os=\"macos\")]let(x,y)=macos_document_popup_point(&document,x,y);"
+        ));
+        assert_eq!(
+            compact
+                .matches("macos_document_popup_point(&document")
+                .count(),
+            1
+        );
+        assert!(
+            compact.contains("menu.popup_at(document.as_ref().window(),LogicalPosition::new(x,y))")
+        );
+        // The pointer path (toolbars) reads the screen position and needs no conversion.
+        assert!(compact.contains("PopupAnchor::Pointer=>menu.popup(document.as_ref().window())"));
     }
 }

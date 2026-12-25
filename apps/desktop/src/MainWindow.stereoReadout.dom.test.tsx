@@ -9,7 +9,7 @@ import { MainWindow } from "./MainWindow";
 import { createPhase4Document, getSelectedMolecule, insertSmilesMolecule, selectDocumentObjects } from "./documentWorkflow";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "./window-manager";
-import { loadStereoEngine } from "./stereoReadout";
+import { loadStereoEngine, stereoReadoutMolfile } from "./stereoReadout";
 
 // The native popup is one Tauri command on macOS and Windows; capture what it is sent.
 const tauri = vi.hoisted(() => ({ popups: [] as Array<{ items: Array<{ kind: string; label?: string; enabled?: boolean }> }> }));
@@ -63,8 +63,9 @@ afterEach(async () => {
 
 // (S)-ibuprofen: atom 10 is the wedged centre (checked with `pnpm -s chemdraft stereo`).
 const S_IBUPROFEN = "CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O";
-// (S)-1-phenylethylamine with its phenyl collapsed to a "Ph" label: atom 1 is the centre. With
-// the label as a placeholder the perceiver alone reads R, so the menu must show nothing here.
+// (S)-1-phenylethylamine with its phenyl collapsed to a "Ph" label: atom 1 is the centre. The
+// readout reads "Ph" through its expansion, so the menu shows S. A label the app cannot read as a
+// group ("unknownword" in the same drawing) still gets no row.
 const S_PHENYLETHYLAMINE = "N[C@@H](C)c1ccccc1";
 
 function add(doc: ChemDraftDocument, smiles: string, x: number, y: number): { doc: ChemDraftDocument; mol: MoleculeObject } {
@@ -81,8 +82,14 @@ function drawing() {
     atoms: pea.mol.atoms.filter(atom => !ring.has(atom.id)).map((atom, i) => i === 3 ? { ...atom, element: "Ph" } : atom),
     bonds: pea.mol.bonds.filter(bond => !ring.has(bond.fromAtomId) && !ring.has(bond.toAtomId)) };
   doc = applyPatches(doc, [{ op: "updateObject", objectId: pea.mol.id, changes: { atoms: labelled.atoms, bonds: labelled.bonds } }]);
+  const other = add(doc, S_PHENYLETHYLAMINE, 600, 470); doc = other.doc;
+  const otherRing = new Set(other.mol.atoms.slice(4).map(atom => atom.id));
+  const unreadable: MoleculeObject = { ...other.mol,
+    atoms: other.mol.atoms.filter(atom => !otherRing.has(atom.id)).map((atom, i) => i === 3 ? { ...atom, element: "unknownword" } : atom),
+    bonds: other.mol.bonds.filter(bond => !otherRing.has(bond.fromAtomId) && !otherRing.has(bond.toAtomId)) };
+  doc = applyPatches(doc, [{ op: "updateObject", objectId: other.mol.id, changes: { atoms: unreadable.atoms, bonds: unreadable.bonds } }]);
   doc = selectDocumentObjects(doc, doc.pages[0].id, []);
-  return { doc, ibuprofen: ibuprofen.mol, butene: butene.mol, labelled };
+  return { doc, ibuprofen: ibuprofen.mol, butene: butene.mol, labelled, unreadable };
 }
 
 async function mount(doc: ChemDraftDocument, platform: ShortcutPlatform) {
@@ -163,8 +170,8 @@ async function readout(path: Path): Promise<string | undefined> {
 }
 
 describe.each<ShortcutPlatform>(["macos", "windows"])("canvas stereo readout in MainWindow (%s)", platform => {
-  it.each<Path>(["inline", "native"])("right-click shows the engine's R/S and E/Z, and nothing next to a label (%s menu)", async path => {
-    const { doc, ibuprofen, butene, labelled } = drawing();
+  it.each<Path>(["inline", "native"])("right-click shows the engine's R/S and E/Z, and nothing next to an unreadable label (%s menu)", async path => {
+    const { doc, ibuprofen, butene, labelled, unreadable } = drawing();
     expect(labelled.atoms.map(atom => atom.element)).toEqual(["N", "C", "C", "Ph"]);
     await mount(doc, platform);
     runtime.desktop = path === "native";
@@ -180,8 +187,14 @@ describe.each<ShortcutPlatform>(["macos", "windows"])("canvas stereo readout in 
     await rightClick(ibuprofen, atomPoint(ibuprofen, 0));
     expect(await readout(path)).toBeUndefined();
 
-    // The centre next to "Ph" gets no row, while the plain molecule beside it keeps its row.
+    // The centre next to "Ph" is read through the group's expansion.
     await rightClick(labelled, atomPoint(labelled, 1));
+    expect(await readout(path)).toBe("Stereocenter: S");
+
+    // The centre next to an unreadable label gets no row, while the plain molecule keeps its row.
+    expect(unreadable.atoms.map(atom => atom.element)).toEqual(["N", "C", "C", "unknownword"]);
+    expect(stereoReadoutMolfile(unreadable)).toBeUndefined();
+    await rightClick(unreadable, atomPoint(unreadable, 1));
     expect(await readout(path)).toBeUndefined();
     await rightClick(ibuprofen, atomPoint(ibuprofen, 10));
     expect(await readout(path)).toBe("Stereocenter: S");

@@ -167,6 +167,10 @@ export function createAnalysisClient(workerFactory?: () => Worker): AnalysisClie
             startedAt: new Date().toISOString(),
             maxHeavyAtoms: MAX_HEAVY_ATOMS,
             ...(spec.methodIds ? { methodIds: [...spec.methodIds] } : {}),
+            // Labels the drawing holds that are not read as atoms: with any, the engine gives no formula or mass.
+            ...(spec.uncountedLabels?.length ? { uncountedLabels: [...spec.uncountedLabels] } : {}),
+            // Which atoms of `value` they are, so a report renames only the components that hold one.
+            ...(spec.uncountedAtomIndices ? { uncountedAtomIndices: [...spec.uncountedAtomIndices] } : {}),
             ...(spec.fallbackInterpretations
               ? { fallbackInterpretations: spec.fallbackInterpretations as never }
               : {}),

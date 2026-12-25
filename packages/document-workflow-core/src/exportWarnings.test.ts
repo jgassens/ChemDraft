@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { nativeAtomValidationState, nativeSingleBondGraphMetadata } from "./atoms";
 import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings } from "./exportWarnings";
-import { moleculeSmiles } from "./moleculeSmiles";
+import { moleculeSmiles, nativeSmilesRadicalWarnings } from "./moleculeSmiles";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { invalidCarbonDocument, invalidCarbonMolecule, invalidCarbonWarning } from "../test/invalidStructureFixtures";
 import { chargeSeparationCases } from "../test/chargeSeparationFixtures";
@@ -99,4 +99,25 @@ it("does not suppress nitro validation without evidence that sanitization applie
   expect(warnings).toEqual([expect.objectContaining({
     code: "export.invalid_structure", message: "N1 has unsupported valence 5."
   })]);
+});
+
+// A P or S with a bond sum between RDKit's allowed valences that draws no H (typed, or stating 0): the radical
+// warning explains it, so its valence diagnostic is not repeated.
+it.each([
+  ["a typed P", { element: "P", labelLiteral: true as const }],
+  ["a P stating 0 H", { element: "P", hydrogenCount: 0 }]
+])("warns once for %s", (_name, centre) => {
+  const base = invalidCarbonMolecule();
+  const molecule = {
+    ...base,
+    atoms: [
+      { ...base.atoms[0]!, ...centre },
+      { ...base.atoms[1]!, element: "C" }, { ...base.atoms[2]!, element: "C" }, { ...base.atoms[3]!, element: "O" }
+    ],
+    bonds: base.bonds.slice(0, 3).map((bond, index) => ({ ...bond, order: index === 2 ? "double" as const : "single" as const }))
+  };
+  expect(nativeMoleculeExportWarnings(molecule)).toHaveLength(1);
+  const evidence = { inferredRadicals: new Map<string, number>() };
+  expect(nativeSmilesRadicalWarnings(molecule, evidence)).toHaveLength(1);
+  expect(nativeMoleculeExportWarnings(molecule, evidence)).toEqual([]);
 });

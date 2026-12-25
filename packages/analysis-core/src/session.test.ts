@@ -72,6 +72,22 @@ describe("analysisRequestKey", () => {
     );
   });
 
+  it("separates the same molfile with and without labels that are not read as atoms, whatever their order", () => {
+    const withLabels = (uncountedLabels: string[]) => analysisRequestKey({ ...base, uncountedLabels });
+    expect(withLabels(["SO2NH"])).not.toBe(analysisRequestKey(base));
+    expect(withLabels([])).toBe(analysisRequestKey(base));
+    expect(withLabels(["SO2NH", "CONH"])).toBe(withLabels(["CONH", "SO2NH", "CONH"]));
+    expect(withLabels(["SO2NH"])).not.toBe(withLabels(["CONH"]));
+  });
+
+  it("separates the same labels over different unread atoms, whatever their order, and leaves a request without them as it was", () => {
+    const over = (uncountedAtomIndices: number[]) => analysisRequestKey({ ...base, uncountedLabels: ["SO2NH"], uncountedAtomIndices });
+    expect(over([1])).not.toBe(over([5]));
+    expect(over([1])).not.toBe(analysisRequestKey({ ...base, uncountedLabels: ["SO2NH"] }));
+    expect(over([])).not.toBe(analysisRequestKey({ ...base, uncountedLabels: ["SO2NH"] }));
+    expect(over([2, 10, 1])).toBe(over([1, 2, 10, 2]));
+  });
+
   it("changes when the engine artifacts change", () => {
     expect(analysisRequestKey(base, ["sha256:aaa"])).not.toBe(analysisRequestKey(base, ["sha256:bbb"]));
     expect(analysisRequestKey(base, ["a", "b"])).toBe(analysisRequestKey(base, ["b", "a"]));

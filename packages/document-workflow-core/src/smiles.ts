@@ -3,16 +3,16 @@
 
 import type { MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { atomStatedHydrogenCount, chemicalBonds, rGroupNumberFromLabel } from "@chemdraft/chem-core";
-import { atomImplicitHydrogenCount, hydrogenCountElement, nativeBondOrderResolution } from "@chemdraft/layout-engine";
+import { atomImplicitHydrogenCount, hydrogenCountElement, nativeAtomOpenValenceCount, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import {
-  atomBondOrderUsageMap,
   expandNativeLabelGroups,
   nativeElementFromAtomLabel,
   nativeElementLabelPlaceholders,
   nativeExpandableLabelGroups,
-  nativeImplicitHydrogenCount,
   nativeSingleHeavyElementLabelValence
 } from "./atoms";
+import { isBondedGenericAtomLabel, isGenericAtomLabel } from "@chemdraft/template-library";
+import { nativeAnalysisMolfile } from "./molfileInterop";
 import {
   atomPairKey,
   findSingleCycleAtomIds,
@@ -41,6 +41,46 @@ export function nativeMoleculeUnspellableLabels(molecule: MoleculeObject): strin
       !expandable.has(atom.id)
     ))
     .map((atom) => atom.element))];
+}
+
+/** What a label of only spaces is called where labels are named. */
+export const BLANK_LABEL_NAME = "(blank label)";
+
+/**
+ * The labels of a molecule that the analysis engine is sent as a placeholder for a group it cannot read as atoms ("SO2NH"
+ * between two atoms, a typed "Foo", an "NH" the writer cannot spell on an aromatic ring, "NH15"), each once. A formula,
+ * mass, m/z, isotope pattern or atom count of such a molecule would leave the group out and still read as the whole
+ * molecule, so the analysis gives none (AGENTS.md section 8). Decided by the step that writes the file for the engine
+ * (`nativeAnalysisMolfile`): every atom it writes as a placeholder is listed, except a variable group drawn on purpose
+ * (R, R1, X, Ar, A, Q, M, Nu, E, LG, PG, ?, *: `isGenericAtomLabel`), which keeps its numbers, with the placeholder shown.
+ * A drawing the engine is not sent (an unknown bond order refuses it) lists nothing.
+ */
+export function nativeUncountedGroupLabels(molecule: MoleculeObject): string[] {
+  return [...new Set(unreadPlaceholders(molecule).map(({ label }) => label.trim() === "" ? BLANK_LABEL_NAME : label))];
+}
+
+/**
+ * The atoms behind `nativeUncountedGroupLabels`, by index in the file written for the engine (every drawn atom keeps its
+ * index; the atoms a group label expands to follow them), in ascending order. The engine reads from them which of the
+ * drawing's components hold an unread group, so that a component with only a variable group on purpose keeps its formula.
+ */
+export function nativeUncountedGroupAtomIndices(molecule: MoleculeObject): number[] {
+  const unread = unreadPlaceholders(molecule);
+  if (unread.length === 0) return [];
+  const ids = new Set(unread.map(({ atomId }) => atomId));
+  return nativeAnalysisMolfile(molecule).expanded.atoms.flatMap((atom, index) => ids.has(atom.id) ? [index] : []);
+}
+
+/** The atoms the writer for the engine writes as a placeholder and that are not a variable group drawn on purpose. */
+function unreadPlaceholders(molecule: MoleculeObject): { atomId: string; label: string }[] {
+  if (molecule.atoms.length === 0) return [];
+  try {
+    return nativeAnalysisMolfile(molecule).placeholders
+      // A drawn prime (R′, R″) is the same label as R' and R''.
+      .filter(({ label }) => !isGenericAtomLabel(label.replace(/\u2032/g, "'").replace(/\u2033/g, "''")) && !isBondedGenericAtomLabel(label));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -540,7 +580,7 @@ function nativeAtomSmiles(atom: MoleculeAtom | undefined, implicitHydrogens = 0,
 /**
  * Per-atom SMILES tokens for the graph writers above, precomputed in one pass: the bracketed
  * charged/non-subset form must spell the atom's implicit hydrogens, and that count depends on the
- * whole bond set (`atomBondOrderUsageMap`), not on the atom alone. `sourceBonds` are the bonds as
+ * whole bond set (`nativeBondOrderResolution`), not on the atom alone. `sourceBonds` are the bonds as
  * drawn, before aromatic bonds were kekulized: whether an atom states its own hydrogen count
  * (`atomStatedHydrogenCount`) depends on whether it has an aromatic bond.
  */
@@ -549,7 +589,7 @@ function nativeAtomSmilesById(
   bonds: readonly MoleculeBond[],
   sourceBonds: readonly MoleculeBond[] = bonds
 ): Map<string, string> {
-  const valenceUsage = atomBondOrderUsageMap(atoms, bonds);
+  const resolution = nativeBondOrderResolution(atoms, bonds);
   const placeholders = nativeElementLabelPlaceholders(atoms, bonds);
   // A stated count is written only where it says something the bare atom does not: one that agrees
   // with the derived count writes exactly as the same atom without it.
@@ -573,19 +613,22 @@ function nativeAtomSmilesById(
       atom.labelLiteral !== true &&
       (element === "H" || atom.isotope !== undefined || atom.formalCharge !== 0 ||
         (atom.markRadicals ?? 0) > 0 || !smilesOrganicSubset.has(element));
-    // The dative-deprotonation rule (a pyrrole-type N–H donating to a metal) never reaches
-    // this spelling: it applies only to a neutral nitrogen, which is organic-subset and written
-    // bare, and the dative bond itself is written as a single bond, so a parser already gives
-    // that nitrogen no hydrogen.
+    // This count is the valence arithmetic alone, without the hydrogen a dative bond to a metal takes
+    // (`dativeDeprotonationCount`). A plain N or S there is organic-subset and written bare, and the
+    // dative bond is written as a single bond, so a parser gives it no hydrogen. A donor that needs
+    // brackets (Se, or an isotope-labelled N or S) keeps the hydrogen here that the label and the
+    // formula leave out: known, and not decided here.
     // A hydrogen atom spells the hydrogens its label draws (layout-engine's `atomImplicitHydrogenCount`),
     // which is none: its valence is not left for hydrogens, a lone one being a radical.
     const implicitHydrogens = !needsSpelledHydrogens
       ? 0
       : element === "H"
         ? atomImplicitHydrogenCount(atom, sourceBonds, atoms, sourceResolution ??= nativeBondOrderResolution(atoms, sourceBonds)) ?? 0
-        : nativeImplicitHydrogenCount(
+        : nativeAtomOpenValenceCount(
+          atom,
+          resolution,
           element,
-          valenceUsage.get(atom.id) ?? 0,
+          resolution.bondOrderUsage.get(atom.id) ?? 0,
           atom.formalCharge,
           atom.markRadicals ?? 0
         );

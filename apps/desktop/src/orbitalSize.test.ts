@@ -199,8 +199,19 @@ describe("orbital size follows the document bond length", () => {
     const cdxml = exportDocumentToCdxml(placed).contents;
     const curvePoints = cdxml.match(/<curve [^>]*CurvePoints="([^"]+)"/)?.[1]?.split(" ").map(Number);
     expect(curvePoints).toBeDefined();
-    const curveYs = curvePoints!.filter((_, index) => index % 2 === 1);
-    expect(Math.max(...curveYs) - Math.min(...curveYs)).toBeCloseTo((Math.max(...nodeYs) - Math.min(...nodeYs)) * 0.75, 2);
+    // The page draws the orbital turned about its box centre, and CDXML saves it as drawn, so turn the stored nodes alike.
+    const centre = { x: p!.x + p!.width / 2, y: p!.y + p!.height / 2 };
+    expect(svg).toContain(`rotate(${Number(p!.rotation.toFixed(3))} ${Number(centre.x.toFixed(3))} ${Number(centre.y.toFixed(3))})`);
+    const radians = (p!.rotation * Math.PI) / 180;
+    const turned = p!.data.pathNodes!.flatMap((node) => [node.inControl!, node.point, node.outControl!]).map((point) => ({
+      x: centre.x + (point.x - centre.x) * Math.cos(radians) - (point.y - centre.y) * Math.sin(radians),
+      y: centre.y + (point.x - centre.x) * Math.sin(radians) + (point.y - centre.y) * Math.cos(radians)
+    }));
+    expect(curvePoints).toHaveLength(turned.length * 2);
+    turned.forEach((point, index) => {
+      expect(curvePoints![index * 2]).toBeCloseTo(point.x * 0.75, 2);
+      expect(curvePoints![index * 2 + 1]).toBeCloseTo(point.y * 0.75, 2);
+    });
     const ovalBox = cdxml.match(/GraphicType="Oval" BoundingBox="([^"]+)"/)?.[1]?.split(" ").map(Number);
     expect(ovalBox![2]! - ovalBox![0]!).toBeCloseTo(s!.width * 0.75, 3);
   });

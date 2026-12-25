@@ -512,4 +512,14 @@ describe("run fingerprint", () => {
       runFingerprint({ ...shared, methodKeys: ["m1"], engineHashes: ["e2"] })
     );
   });
+
+  it("carries the labels not read as atoms, in any order, and is unchanged when there are none", () => {
+    const shared = { sourceHash: "fnv1a64:aaaaaaaaaaaaaaaa", interpretationHashes: ["a"], methodKeys: ["m1"], engineHashes: ["e1"] };
+    const plain = runFingerprint(shared);
+    expect(runFingerprint({ ...shared, uncountedLabels: [] })).toBe(plain);
+    const one = runFingerprint({ ...shared, uncountedLabels: ["SO2NH"] });
+    expect(one).not.toBe(plain);
+    expect(runFingerprint({ ...shared, uncountedLabels: ["Foo"] })).not.toBe(one);
+    expect(runFingerprint({ ...shared, uncountedLabels: ["Foo", "SO2NH"] })).toBe(runFingerprint({ ...shared, uncountedLabels: ["SO2NH", "Foo", "Foo"] }));
+  });
 });

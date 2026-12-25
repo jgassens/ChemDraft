@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  applyPatch, createEmptyDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
+  applyPatch, createEmptyDocument, isDativeBond, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { emptyAnalysisRun, type AnalysisReport, type AnalysisRun } from "@chemdraft/analysis-core";
 import { analyzeStructure, type AnalyzeStructureRequest } from "@chemdraft/rdkit-adapter";
@@ -365,6 +365,74 @@ describe.each(["macos", "windows"] as const)("the Molecular Inspector beside a d
       // Only the newer run showed anything.
       expect(inspectorStates().slice(shown).filter(state => state.report && !state.busy)).toHaveLength(1);
       expect(host.status()).toBe(GERMANIUM_SENTENCE);
+    });
+  }, 60_000);
+});
+
+// --- a label that is not read as atoms, beside a dative bond --------------------------------------------
+
+// With such a label the engine gives no formula, so the dative check has to ask for what the engine counted apart from
+// it: a formula that is not given must never pass for a check that passed.
+
+/** Ammonia borane with a dashed (not arrowed) dative bond, beside F-SO2NH-Cl in the same molecule. */
+const dashedAmmoniaBoraneBesideSulfonamide = () => {
+  const document = drawn([atom("n", "N"), atom("b", "B"), atom("f", "F"), atom("s", "SO2NH", { labelLiteral: true }), atom("cl", "Cl")],
+    ["f-s", "s-cl"], ["n-b"], "stored");
+  return { ...document, pages: document.pages.map(page => ({ ...page, objects: page.objects.map(object => object.type !== "molecule" ? object
+    : { ...object, bonds: object.bonds.map(bond => isDativeBond(bond) ? { ...bond, display: { bondStyle: "dashed" as const } } : bond) }) })) };
+};
+const DASHED_SENTENCE = "The drawing is BClFH7N2O2S, but the chemistry engine counted H6BClFN[1*]. No values are given.";
+/** Gold giving its pair to a sulfur that carries an unreadable label: the engine and the drawing agree on the rest. */
+const goldBesideUnreadLabel = () =>
+  drawn([atom("au", "Au"), atom("s", "S"), atom("x", "Foo", { labelLiteral: true })], ["s-x"], ["au-s"], "stored");
+const FOO_SENTENCE = "Foo isn't read as atoms, so formula and mass can't be given.";
+
+describe.each(["macos", "windows"] as const)("a label not read as atoms beside a dative bond (%s)", platform => {
+  beforeEach(() => {
+    worker.sent.length = 0;
+    worker.held.length = 0;
+    worker.holding = false;
+    engine.client = recordingClient();
+  });
+
+  it.each([
+    ["a dashed bond beside SO2NH, where the formulas differ", dashedAmmoniaBoraneBesideSulfonamide, DASHED_SENTENCE],
+    ["a metal beside Foo, where the formulas agree on the rest", goldBesideUnreadLabel, FOO_SENTENCE]
+  ])("is not checked by Validate, which writes nothing: %s", async (_name, document, sentence) => {
+    await withSessionHost({ document: document(), platform }, async host => {
+      const before = readState(host);
+      await host.command("chemistry.validateSelection");
+      await until(host, () => validationReports().length > 0);
+      const after = readState(host);
+      expect(after.status).toBe(sentence);
+      expect(validationReports()).toHaveLength(1);
+      expect(validationReports()[0]).toContain("Not checked");
+      expect(validationReports()[0]).toContain(sentence);
+      expect(validationReports()[0]).not.toMatch(/Valid"/);
+      expect(molecules(after.document)[0]!.chemistry?.formula).toBe("stored");
+      expect(after.document).toEqual(before.document);
+      expect(after.dirty).toBe(before.dirty);
+      await expectHistory(host, { past: 0, future: 0 });
+    });
+  }, 60_000);
+
+  it("gives the Molecular Inspector no values where the formulas differ, by the dative check's own sentence", async () => {
+    await withSessionHost({ document: dashedAmmoniaBoraneBesideSulfonamide(), platform }, async host => {
+      await host.command("analyze.molecularProperties");
+      await until(host, () => inspectorStates().some(state => state.report && !state.busy));
+      expect(host.status().split("; 1 placeholder atom")[0]).toBe(DASHED_SENTENCE);
+      expect(shownReport()).toContain(DASHED_SENTENCE);
+    });
+  }, 60_000);
+
+  it("gives the Molecular Inspector no formula and no mass, naming the label, where they agree on the rest", async () => {
+    await withSessionHost({ document: goldBesideUnreadLabel(), platform }, async host => {
+      await host.command("analyze.molecularProperties");
+      await until(host, () => inspectorStates().some(state => state.report && !state.busy));
+      expect(host.status()).toContain(FOO_SENTENCE);
+      expect(host.status()).not.toContain("the chemistry engine counted");
+      expect(shownReport()).toContain(FOO_SENTENCE);
+      expect(shownReport()).not.toMatch(/AuS\[1|"formula":"/);
     });
   }, 60_000);
 });

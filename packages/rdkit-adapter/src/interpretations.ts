@@ -57,7 +57,7 @@ interface ComponentSummary {
   isOrganic: boolean;
 }
 
-function summariseComponents(json: RdkitJson, leftOut: LeftOutBonds): ComponentSummary[] {
+export function summariseComponents(json: RdkitJson, leftOut: LeftOutBonds): ComponentSummary[] {
   const molecule = json.molecules[0];
   if (!molecule) return [];
   const atoms = rdkitAtoms(json);

@@ -1,12 +1,18 @@
 import type { StructureInspection } from "../plugins/requestWrites/structureIdentity";
+import type { RdkitJson } from "@chemdraft/rdkit-adapter";
 
 export type StructureInspectionDetails = "stereochemistry" | "topology" | "graphSize" | "writeIdentity" |
+  "dativeClipboard" | "dativeClipboardStereo" |
   { connectionPointAtomIndices: readonly number[] };
+
+export type WorkerInspection = StructureInspection & {
+  dativeClipboard?: { graph: RdkitJson; atomOrder: number[] };
+};
 
 export type StructureInspector = (
   format: "smiles" | "molfile", value: string, stereoReference?: string, signal?: AbortSignal,
   details?: StructureInspectionDetails
-) => Promise<StructureInspection>;
+) => Promise<WorkerInspection>;
 
 export interface IdentityRequest {
   id: number;
@@ -19,7 +25,7 @@ export interface IdentityRequest {
 export type IdentityReply =
   | { id: 0; stage: "ready" }
   | { id: 0; stage: "unavailable"; message: string }
-  | { id: number; stage: "result"; result: StructureInspection }
+  | { id: number; stage: "result"; result: WorkerInspection }
   | { id: number; stage: "error"; message: string };
 
 export interface IdentityWorkerPort {

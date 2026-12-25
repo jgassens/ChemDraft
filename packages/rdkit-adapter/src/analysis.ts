@@ -90,6 +90,7 @@ import {
   withoutLeftOutStep,
   type DerivedInterpretationId,
   referenceTautomerTransformation,
+  summariseComponents,
   REFERENCE_TAUTOMER_POLICY
 } from "./interpretations";
 import {
@@ -156,6 +157,7 @@ import type { PkaMolecularGraph } from "./pkaModel";
 // Re-exported so the barrel and every existing importer keep working; it LIVES in its own module so
 // `constants.ts` can offer it without the engine. See that file for why the split exists.
 import { sourceInterpretation } from "./sourceInterpretation";
+import { UNCOUNTED_GROUP_CODE, uncountedGroupSentence } from "./uncountedGroupSentence";
 
 export { sourceInterpretation };
 // The corpus size is read from the shipped artifact, never typed here. The decline messages quote it
@@ -205,6 +207,19 @@ export interface AnalyzeStructureRequest {
    * molecule is what bounds worst-case allocation. Omit for no limit.
    */
   maxHeavyAtoms?: number;
+  /**
+   * Labels of the drawing that are placeholders for a group the engine cannot read as atoms ("SO2NH" between two
+   * atoms). The engine sees each as an anonymous dummy atom, which counts as nothing, so a formula or a mass of that
+   * molecule would leave the group out and still read as the whole. Every method whose value is the sum of the atoms
+   * declines instead, naming the labels (`uncountedGroupDecline`). A variable group (R, R1, X) is not one of these.
+   */
+  uncountedLabels?: readonly string[];
+  /**
+   * The atoms of the structure, by index in the file as written, that are those placeholders. With them a component that
+   * holds only a variable group the user drew on purpose (R1, X, Ar) keeps its formula in the ledger; without them every
+   * component formula with a placeholder atom is left out. Ignored without `uncountedLabels`.
+   */
+  uncountedAtomIndices?: readonly number[];
   /** Omit the optional ionization depiction for callers running on a UI thread. Defaults to true. */
   includeDepiction?: boolean;
   /**
@@ -508,6 +523,87 @@ function resultBase(context: Omit<ResultContext, "composition"> & { composition?
 }
 
 const DATIVE_BOND_FEATURE = "dative bond";
+
+const UNCOUNTED_GROUP_FEATURE = "group not read as atoms";
+export { UNCOUNTED_GROUP_CODE };
+
+/**
+ * The methods that stay available when the drawing holds a group that was not read as atoms: those whose value is the
+ * drawing's own connectivity or its stereo marks, and an identifier that shows the placeholder atom as the `[*]` it is.
+ * Ring, spiro and bridgehead counts are the graph's rings whatever the atoms are. The aromatic and the aliphatic ring
+ * count are not: whether a ring is aromatic depends on what its unread atom is. Every other method adds up the atoms
+ * (the formula, both masses, m/z, the isotope envelope, heavy and heteroatom counts, TPSA, logP, MR, Labute ASA,
+ * Hall-Kier alpha, kappa, phi, chi, H-bond donors and acceptors, fraction Csp3, rotatable and amide bonds, heterocycle
+ * counts, the Joback sums, pKa, and InChI, whose formula layer is the atoms' sum), and a group left out of the atoms is
+ * left out of each of them together. A method added later declines until it is listed here as unaffected.
+ */
+const UNAFFECTED_BY_UNREAD_GROUP: ReadonlySet<string> = new Set([
+  "rdkit.canonical-smiles", "rdkit.ring-count", "rdkit.saturated-ring-count", "rdkit.spiro-atom-count", "rdkit.bridgehead-atom-count",
+  "rdkit.atom-stereocentre-count", "rdkit.unspecified-atom-stereocentre-count"
+]);
+
+/** Whether the method's value would leave out the atoms of a group that was not read as atoms. */
+export function readsEveryAtom(methodId: string): boolean {
+  return !UNAFFECTED_BY_UNREAD_GROUP.has(methodId);
+}
+
+export { uncountedGroupSentence };
+
+/** The decline of one method of the sum-of-atoms family: `unsupported` and out of domain, with no value. */
+export function uncountedGroupDecline(
+  contract: MethodContract,
+  interpretation: MolecularInterpretation,
+  labels: readonly string[]
+): AnalysisResult {
+  const sentence = uncountedGroupSentence(labels);
+  return declineForBond(contract, interpretation, sentence, UNCOUNTED_GROUP_CODE, UNCOUNTED_GROUP_FEATURE);
+}
+
+/**
+ * The interpretation with no formula of a component that holds a placeholder atom. A component formula in the ledger
+ * ("ClF[1*] removed") is the formula of the rest of that component, and with a group not read as atoms it would read as
+ * the whole. Such a component is named for what it is, so a report and the notes under it never show the partial formula.
+ */
+function withoutPartialFormulas(
+  interpretation: MolecularInterpretation,
+  /**
+   * Which atoms of the drawing are unread, and which source component formulas hold one. Without them (the caller did not
+   * say) every formula with a placeholder atom is named, never shown.
+   */
+  unread?: { atoms: ReadonlySet<number>; componentHoldsUnread: ReadonlyMap<string, boolean> }
+): MolecularInterpretation {
+  const NAME = "a component with a group not read as atoms";
+  let atoms = unread?.atoms;
+  const transformations = interpretation.transformations.map((step) => {
+    // The atoms the drawing left unread, as numbered at the start of this step; the component the step names as removed
+    // is one of the components of that structure, and what it retained is what its atom mapping carries across.
+    const removedHolds = (formula: string): boolean => formula.includes("*") && (unread?.componentHoldsUnread.get(formula) ?? true);
+    if (atoms && step.atomMapping.length > 0) {
+      const before = atoms;
+      atoms = new Set(step.atomMapping.filter(([from]) => before.has(from)).map(([, to]) => to));
+    }
+    const retainedHolds = (formula: string): boolean => formula.includes("*") && (atoms === undefined || atoms.size > 0);
+    return {
+      ...step,
+      componentsRemoved: step.componentsRemoved.map((formula) => removedHolds(formula) ? NAME : formula),
+      componentsRetained: step.componentsRetained.map((formula) => retainedHolds(formula) ? NAME : formula),
+      // The formula of the neutralised form is as partial as the one it came from.
+      componentsNeutralized: step.componentsNeutralized.map((formula) => retainedHolds(formula) ? NAME : formula)
+    };
+  });
+  if (JSON.stringify(transformations) === JSON.stringify(interpretation.transformations)) return interpretation;
+  // The label is read off the ledger, so it is read again off the one that names no partial formula.
+  return { ...interpretation, transformations, label: describeInterpretation({ ...interpretation, transformations }) };
+}
+
+/** Each component formula of the structure, and whether any component of that formula holds an unread atom. */
+function unreadComponents(json: RdkitJson, leftOut: LeftOutBonds, unread: ReadonlySet<number>): Map<string, boolean> {
+  const holds = new Map<string, boolean>();
+  for (const component of summariseComponents(json, leftOut)) {
+    holds.set(component.formula, (holds.get(component.formula) ?? false) || component.atoms.some((atom) => unread.has(atom)));
+  }
+  return holds;
+}
 
 /** A decline over a bond of the structure, in the shape of the contract's own result kind. */
 function declineForBond(
@@ -854,6 +950,13 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
   // request that is silently ignored has no business appearing in a cache key.
   const descriptorDetails = capabilities.descriptorIncludeSandP ? DESCRIPTOR_DETAILS_INCLUDE_SANDP : undefined;
 
+  // The labels of the drawing that were not read as atoms, each once. Decided by the caller, from the step that wrote the
+  // structure; here they decide which methods decline, which numbers the detailed result carries and the fingerprint.
+  const uncountedLabels = [...new Set((request.uncountedLabels ?? []).map((label) => label.trim()).filter(Boolean))];
+
+  const unreadAtoms = uncountedLabels.length > 0 && request.uncountedAtomIndices
+    ? new Set(request.uncountedAtomIndices.filter((index) => Number.isInteger(index) && index >= 0)) : undefined;
+
   const runWarnings: AnalysisWarning[] = [];
   if (engineVersion !== PINNED_RDKIT_VERSION) {
     // Not fatal — the numbers may well be fine — but the pinned regression fixtures no longer describe
@@ -891,7 +994,8 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
     extraWarnings: AnalysisWarning[] = [],
     detail: { composition?: DerivedComposition; stereochemistry?: string[] } = {}
   ): DetailedAnalysis => ({
-    ...(detail.composition ? { composition: detail.composition } : {}),
+    // The composition of a drawing with a group not read as atoms is the formula of the rest: partial, and so not given.
+    ...(detail.composition && uncountedLabels.length === 0 ? { composition: detail.composition } : {}),
     stereochemistry: detail.stereochemistry ?? [],
     run: {
       schemaVersion: AnalysisSchemaVersion,
@@ -948,6 +1052,7 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
           // salt and on its organic fragment are two different computations.
           return `${key}#${result.interpretationId}`;
         }),
+        uncountedLabels,
         // Every artifact that decided a number here, so rebuilding any of them invalidates the cache.
         engineHashes: [
           PINNED_RDKIT_WASM_SHA256,
@@ -1054,9 +1159,19 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
 
     // Derivations that were needed and could not be built (as opposed to ones with nothing to change).
     const unavailableDerivations = new Set<DerivedInterpretationId>();
-    const derive = (id: DerivedInterpretationId): DerivedContext | undefined =>
-      resolveDerivedContext(id, engine, sourceContext, sourceJson, derivedInterpretations, descriptorDetails,
+    const derive = (id: DerivedInterpretationId): DerivedContext | undefined => {
+      const context = resolveDerivedContext(id, engine, sourceContext, sourceJson, derivedInterpretations, descriptorDetails,
         unavailableDerivations);
+      // Named once, where it is made, so no result label, report or note after it can show a partial formula.
+      if (context && uncountedLabels.length > 0) {
+        context.interpretation = withoutPartialFormulas(context.interpretation, unreadAtoms ? {
+          atoms: unreadAtoms,
+          // The formulas of the drawing's own components, with which of them hold an unread atom; two that read alike count as one.
+          componentHoldsUnread: unreadComponents(sourceJson, sourceContext.leftOut, unreadAtoms)
+        } : undefined);
+      }
+      return context;
+    };
 
     const wanted = request.methodIds ? new Set(request.methodIds) : undefined;
     const selected = contracts.filter((contract) => !wanted || wanted.has(contract.id));
@@ -1139,6 +1254,13 @@ async function analyzeStructureRun(request: AnalyzeStructureRequest, skips?: Sta
     function runOneMethod(contract: MethodContract): void {
       // Runs the §1 tautomer-policy check before anything touches the engine.
       registry.assertRunnable(contract.id, primary.interpretation);
+
+      // A group the drawing holds that was not read as atoms is missing from every count of the atoms. Decided once,
+      // here, for the whole family, and on every interpretation: a derived one still lacks the group.
+      if (uncountedLabels.length > 0 && readsEveryAtom(contract.id)) {
+        results.push(uncountedGroupDecline(contract, primary.interpretation, uncountedLabels));
+        return;
+      }
 
       // Without a bond of the drawing the engine sees separate molecules, so only a method that has
       // declared it does not read connections may answer.

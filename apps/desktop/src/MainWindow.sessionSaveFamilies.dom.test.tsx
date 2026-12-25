@@ -159,6 +159,8 @@ interface FamilyRow {
   heldStatus?: string;
   /** The one compatibility warning a Save that reports one names. */
   warning?: string;
+  /** How many times that warning is reported for the live document (default 1). */
+  warningCount?: number;
   escapeStatus?: string;
   /** The pointercancel status when it is not the held Save's. */
   cancelStatus?: string;
@@ -188,7 +190,9 @@ const ROWS: readonly FamilyRow[] = [
   { id: "text-resize", written: "start", seedStatus: SAVED_WARNED, heldStatus: SAVED_WARNED,
     warning: "cdxml.text_format_native_only", escapeStatus: "Resize canceled" },
   { id: "group-resize", written: "start", escapeStatus: "Transform canceled" },
-  { id: "group-rotate", written: "start", escapeStatus: "Transform canceled" },
+  // The group turns two rectangles by an odd angle, which CDXML cannot hold; the writer warns once per rectangle.
+  { id: "group-rotate", written: "start", heldStatus: SAVED_WARNED, warning: "cdxml.rect_rotation_payload_only",
+    warningCount: 2, escapeStatus: "Transform canceled" },
   { id: "group-tilt", written: "start", escapeStatus: "Transform canceled", cancelStatus: "3D rotate canceled" },
   { id: "placement-chain-on-atom", written: "start", escapeStatus: "Carbon chain canceled", placement: "chain" },
   { id: "placement-bond-on-page", written: "start", escapeStatus: "Single bond molecule canceled", placement: "bond" }
@@ -298,7 +302,7 @@ async function familyRow(row: FamilyRow, ending: Ending) {
     expect(createDocumentFileSave(doc0, SAVE_PATH).warnings.map(warning => warning.code))
       .toEqual(row.seedStatus === SAVED_WARNED ? [row.warning] : []);
     expect(createDocumentFileSave(live, SAVE_PATH).warnings.map(warning => warning.code))
-      .toEqual(heldStatus === SAVED_WARNED ? [row.warning] : []);
+      .toEqual(heldStatus === SAVED_WARNED ? Array<string | undefined>(row.warningCount ?? 1).fill(row.warning) : []);
     const savedStart = asSaved(doc0);
     const savedLive = asSaved(live);
     // Told apart where the preview is in the document; a preview outside it leaves the two the same.

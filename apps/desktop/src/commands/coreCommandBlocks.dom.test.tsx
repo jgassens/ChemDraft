@@ -117,7 +117,7 @@ describe("core command blocks", () => {
 
   describe.each(PLATFORMS)("web build (%s)", platform => {
     it("atom problems: a registered fix command changes the atom, has one undo entry, and leaves and re-enters the live map", async () => {
-      const document = problemDocument(problemMolecule("S", ["O", "C"], ["double", "single"]));
+      const document = problemDocument(problemMolecule("Se", ["O", "C"], ["double", "single"]));
       const target = { objectId: "problem_molecule", atomId: "a0" };
       const fixId = atomProblemCommandId(target, "hydrogens");
       await mount(document, platform);
@@ -126,10 +126,10 @@ describe("core command blocks", () => {
       expect(live().has(fixId)).toBe(true);
 
       await command(fixId);
-      await vi.waitFor(() => expect(status()).toBe('Explicit hydrogens set to 1 for "S"'));
+      await vi.waitFor(() => expect(status()).toBe('Explicit hydrogens set to 1 for "Se"'));
       await settle();
       const fixed = molecules(present())[0]!;
-      expect(smiles(fixed)).toBe(Molecule.fromSmiles("C[SH]=O").toIsomericSmiles());
+      expect(smiles(fixed)).toBe(Molecule.fromSmiles("C[SeH]=O").toIsomericSmiles());
       expectWritten();
       // The problem is gone, so its fix command is no longer registered.
       expect(live().has(fixId)).toBe(false);

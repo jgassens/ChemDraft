@@ -31,6 +31,16 @@ export interface AnalysisRequestSpec {
   /** Derived interpretations to fall back to, in preference order. Order IS significant. */
   fallbackInterpretations?: readonly string[];
   interpretationOverride?: string;
+  /**
+   * Labels of the drawing that stand for a group the engine cannot read as atoms. Part of the key: the same
+   * molfile with and without them is two different questions (one has numbers, the other has none).
+   */
+  uncountedLabels?: readonly string[];
+  /**
+   * The atoms of the structure text (0-based, in its order) that hold those labels. Part of the key when present: the same
+   * text over other atoms names other components. Order-insensitive.
+   */
+  uncountedAtomIndices?: readonly number[];
 }
 
 /**
@@ -51,6 +61,9 @@ export function analysisRequestKey(spec: AnalysisRequestSpec, engineHashes: read
         ? `fallbacks:${spec.fallbackInterpretations.join(">")}`
         : "fallbacks:default",
       `override:${spec.interpretationOverride ?? ""}`,
+      `uncounted:${[...new Set(spec.uncountedLabels ?? [])].sort().join("\u0000")}`,
+      // Only when given, so a request without it keeps the key it had.
+      ...(spec.uncountedAtomIndices ? [`uncountedAtoms:${[...new Set(spec.uncountedAtomIndices)].sort((a, b) => a - b).join(",")}`] : []),
       `engines:${[...engineHashes].sort().join(",")}`
     ].join(" ")
   );

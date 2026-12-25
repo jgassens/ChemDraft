@@ -14,6 +14,7 @@ import type {
   ChemistryStructureFormat,
   ChemistryStructureInput,
   ChemistryWarning,
+  StructureAnalysisResult,
   StructureProperties,
   StructureValidationResult
 } from "@chemdraft/chemistry-adapter";
@@ -22,6 +23,7 @@ import type { AnalysisResult, AnalysisRun } from "@chemdraft/analysis-core";
 import type { AnalysisInputFormat, DetailedAnalysis } from "./analysis";
 import { DATIVE_BOND_LEFT_OUT_CODE, DATIVE_BOND_UNSUPPORTED_CODE } from "./dativeBonds";
 import { PINNED_RDKIT_VERSION } from "./methods";
+import { UNCOUNTED_GROUP_CODE } from "./uncountedGroupSentence";
 
 export const rdkitAdapterStatus = "real" as const;
 
@@ -118,8 +120,9 @@ export const RDKIT_ANALYSIS_INCOMPLETE_MESSAGE =
 
 /**
  * The analysis resolved, but part of it never ran on this structure: a method threw, the engine wrote
- * an empty canonical SMILES for a structure with atoms, a call was refused for size, or every method
- * declined over a dative bond or an unknown bond order. Such a run is not a verdict on the structure, so
+ * an empty canonical SMILES for a structure with atoms, a call was refused for size, every method
+ * declined over a dative bond or an unknown bond order, or the formula and masses were declined over a
+ * label not read as atoms. Such a run is not a verdict on the structure, so
  * `analyzeStructure` rejects with this instead of reporting it valid or invalid. Its message is one plain
  * sentence (the refusal's own, when that is the reason); the raw wording, if any, stays in the run's
  * warnings for developers.
@@ -144,10 +147,35 @@ function incompleteAnalysis(detailed: DetailedAnalysis): RdkitAnalysisIncomplete
   // `failed` canonical SMILES is the engine returning an empty string for a structure with atoms (the
   // run stops earlier for an empty structure); an empty identity is never a valid structure.
   const emptySmiles = results.some((result) => result.methodId === CANONICAL_SMILES_METHOD_ID && result.status === "failed");
-  return threw || emptySmiles ? new RdkitAnalysisIncompleteError(RDKIT_ANALYSIS_INCOMPLETE_MESSAGE, false) : undefined;
+  return threw || emptySmiles ? new RdkitAnalysisIncompleteError(RDKIT_ANALYSIS_INCOMPLETE_MESSAGE, false)
+    : unreadGroupRefusal(detailed);
+}
+
+/** A label of the drawing was not read as atoms, so no formula or mass was given: the structure was not checked. */
+function unreadGroupRefusal(detailed: DetailedAnalysis): RdkitAnalysisIncompleteError | undefined {
+  const unread = detailed.run.results.flatMap((result) => result.warnings).find((entry) => entry.code === UNCOUNTED_GROUP_CODE);
+  return unread ? new RdkitAnalysisIncompleteError(unread.message, false) : undefined;
 }
 
 let runCounter = 0;
+
+/**
+ * What the engine is asked about a drawing: the structure, and the labels of the drawing that stand for a group the
+ * engine does not read as atoms (`nativeUncountedGroupLabels`). With any, no formula or mass can be given
+ * (`uncountedGroupDecline`), so neither call answers: each rejects with `RdkitAnalysisIncompleteError`, whose
+ * sentence names the labels.
+ */
+export type RdkitStructureInput = ChemistryStructureInput & {
+  uncountedLabels?: readonly string[];
+  /** The atoms of `value` (0-based, in its order) that hold those labels; see `AnalyzeStructureRequest.uncountedAtomIndices`. */
+  uncountedAtomIndices?: readonly number[];
+};
+
+/** The contract of `ChemistryAdapter`, asking for the labels too. A caller of the plain contract is unchanged. */
+export interface RdkitChemistryAdapter extends ChemistryAdapter {
+  validateStructure(input: RdkitStructureInput): Promise<StructureValidationResult>;
+  analyzeStructure(input: RdkitStructureInput): Promise<StructureAnalysisResult>;
+}
 
 /**
  * The real chemistry adapter. Each call is one `AnalysisRun`.
@@ -156,9 +184,9 @@ let runCounter = 0;
  * why a method declined — should call `analyzeStructure` directly rather than through this narrower
  * contract, which predates the run model.
  */
-export function createRdkitAdapter(): ChemistryAdapter {
+export function createRdkitAdapter(): RdkitChemistryAdapter {
   const analyze = async (
-    input: ChemistryStructureInput,
+    input: RdkitStructureInput,
     methodIds?: readonly string[]
   ): Promise<DetailedAnalysis | ChemistryWarning> => {
     if (!isSupportedFormat(input.format)) return unsupportedFormatError(input.format);
@@ -175,6 +203,8 @@ export function createRdkitAdapter(): ChemistryAdapter {
       startedAt: new Date().toISOString(),
       // Legacy adapter calls can run on the document thread and do not consume this depiction.
       includeDepiction: false,
+      ...(input.uncountedLabels?.length ? { uncountedLabels: [...input.uncountedLabels] } : {}),
+      ...(input.uncountedAtomIndices ? { uncountedAtomIndices: [...input.uncountedAtomIndices] } : {}),
       ...(methodIds ? { methodIds: [...methodIds] } : {})
     });
   };
@@ -193,6 +223,8 @@ export function createRdkitAdapter(): ChemistryAdapter {
       // promise, and its result carries only errors and warnings about the structure itself.
       const outcome = await analyze(input, VALIDATION_METHOD_IDS);
       if ("severity" in outcome) return { valid: false, errors: [outcome], warnings: [] };
+      const unread = unreadGroupRefusal(outcome);
+      if (unread) throw unread;
 
       const warnings = toWarnings(outcome.run);
       const errors = warnings.filter((entry) => entry.severity === "error");

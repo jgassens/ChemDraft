@@ -132,6 +132,45 @@ export function nativeAtomValenceForCharge(element: NativeElementSymbol, formalC
 }
 
 /**
+ * The bond counts P and S are allowed at each formal charge, smallest first: RDKit's, measured with
+ * the vendored build (`allowedValences.test.ts` holds the measured table). Beyond the octet each step
+ * adds two bonds, so a bond sum between two entries leaves room for one hydrogen: (EtO)2P=O is a P–H
+ * (owner decision for 1.2.6). Every other element fills to `nativeAtomValenceForCharge` alone, as do
+ * P and S at a charge not listed.
+ */
+const nativeExpandedOctetValences: Partial<Record<NativeElementSymbol, Readonly<Record<number, readonly number[]>>>> = {
+  P: { [-2]: [1, 3], [-1]: [2, 4, 6], 0: [3, 5], 1: [4], 2: [3] },
+  S: { [-2]: [0, 2, 4], [-1]: [1, 3, 5], 0: [2, 4, 6], 1: [3, 5], 2: [4] }
+};
+
+/**
+ * The bonds an atom has room for beyond those it has: its valence at `formalCharge`, less the bond
+ * orders on it and one for each unpaired electron, never below 0. For P and S that valence is the
+ * smallest allowed one the atom has not passed (`nativeExpandedOctetValences`). A drawn element atom
+ * fills each with a hydrogen, so this is its implicit hydrogen count, and the one place that
+ * subtraction is written.
+ *
+ * For a question about an element, a bond sum, a charge and radicals. A caller that has the atom and
+ * its molecule asks `nativeAtomOpenValenceCount` (atomOpenValence.ts), which knows the P and S that are
+ * filled to the octet only (`octetOnly`): one not known to be clear of metals, or giving a dative bond. Its hydrogen count is
+ * `atomDerivedHydrogenCount`, which calls that and also knows the hydrogen a dative bond to a metal
+ * takes, and that an H, D or T atom has none of its own.
+ */
+export function nativeOpenValenceCount(
+  element: NativeElementSymbol,
+  valenceUsed: number,
+  formalCharge: number,
+  radicals = 0,
+  octetOnly = false
+): number {
+  const used = valenceUsed + radicals;
+  const expanded = octetOnly ? undefined : nativeExpandedOctetValences[element]?.[formalCharge];
+  const valence = expanded?.find((allowed) => allowed >= used) ??
+    nativeAtomValenceForCharge(element, formalCharge);
+  return Math.max(0, valence - used);
+}
+
+/**
  * Whether `formalCharge` keeps this element's electron count inside a representable range —
  * distinct from `nativeAtomValenceForCharge` returning 0, which also happens for a charge that
  * legitimately has no room for MORE bonds (H+ and H- both take zero). Without this, a caller that
@@ -675,7 +714,12 @@ function ringAtomRole(atomId: string, systemAtomSet: ReadonlySet<string>, contex
   const ringBonds = context.ringByAtom.get(atomId)?.length ?? 0;
   const radicals = atom.markRadicals ?? 0;
   const spent = (context.spent.get(atomId) ?? 0) + labelHydrogens;
-  const spare = nativeAtomValenceForCharge(element, atom.formalCharge) - spent - ringBonds - radicals;
+  // Only room within the octet can take a ring double bond or a ring N–H. Past it, what P and S have
+  // open is the hydrogen that completes their next valence, which this search does not place. Within
+  // the octet both fillings agree, so an atom on a metal needs no exception here.
+  const spare = spent + ringBonds + radicals > nativeAtomValenceForCharge(element, atom.formalCharge)
+    ? 0
+    : nativeOpenValenceCount(element, spent + ringBonds, atom.formalCharge, radicals);
   let cls = kekuleAtomClass(element, atom.formalCharge, spare);
   // Explicit single bonds are fixed: this atom cannot acquire a double bond from the matcher.
   if (ringBonds === 0) cls = "never";
@@ -692,7 +736,7 @@ function ringAtomRole(atomId: string, systemAtomSet: ReadonlySet<string>, contex
     }
   }
   if (cls !== "never") return { cls, metalDonor };
-  const implicitHydrogens = atom.labelLiteral === true ? 0 : Math.max(0, spare);
+  const implicitHydrogens = atom.labelLiteral === true ? 0 : spare;
   return {
     cls,
     metalDonor,

@@ -1,4 +1,5 @@
 import {
+  mergeMoleculeLabelBackgroundStyle,
   NativeStylePresets, SketchStylePreset, nativeDrawingStyleFromObjectStyle, nativeTextStyleFromObjectStyle, stylePresetToObjectStyle,
   type ChemDraftDocument, type DocumentObject, type DocumentPatch, type CompatibilityWarning,
   type DocumentPage, type ElectronMarkObject, type MoleculeObject
@@ -124,7 +125,7 @@ export function planPageStyleUpdates(
       changes = geometryChanges;
       if (preset) {
         // Presets own the sketch treatment; preserve independently authored art effects.
-        const style: MoleculeObject["style"] = { ...object.style, ...stylePresetToObjectStyle(preset), bondLengthPx };
+        const style: MoleculeObject["style"] = mergeMoleculeLabelBackgroundStyle(object.style, { ...stylePresetToObjectStyle(preset), bondLengthPx });
         const effects = Array.isArray(object.style.visualEffects) ? object.style.visualEffects : [];
         const visualEffects = [
           ...effects.filter(effect => effect?.kind !== "sketch"),

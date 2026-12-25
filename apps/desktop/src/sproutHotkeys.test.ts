@@ -131,11 +131,11 @@ describe("atom-aware numeric sprouts", () => {
   });
 
   it.each([
-    ["pasted CP", "CP", "PH2", "C[PH2]=O", "CH5OP"],
-    ["element tool", "CP", "PH2", "C[PH2]=O", "CH5OP"],
-    ["pasted CPC", "CPC", "PH", "C[PH](=O)C", "C2H7OP"],
-    ["pasted phospholane", "C1CC[PH]C1", "PH", "O=[PH]1CCCC1", "C4H9OP"]
-  ])("oxidizes phosphorus from %s exactly like its spelled label, retaining its hydrogens", (origin, smiles, label, oxide, formula) => {
+    ["pasted CP", "CP", "PH2", "C[PH2]=O", "CH5OP", { element: "PH2", labelLiteral: true }],
+    ["element tool", "CP", "PH2", "C[PH2]=O", "CH5OP", { element: "PH2", labelLiteral: true }],
+    ["pasted CPC", "CPC", "PH", "C[PH](=O)C", "C2H7OP", { element: "P" }],
+    ["pasted phospholane", "C1CC[PH]C1", "PH", "O=[PH]1CCCC1", "C4H9OP", { element: "P" }]
+  ])("oxidizes phosphorus from %s exactly like its spelled label, retaining its hydrogens", (origin, smiles, label, oxide, formula, drawn) => {
     let document = origin === "element tool"
       ? insertNativeSingleBondMolecule(createPhase4Document("Phosphorus hydrogens"), { x: 300, y: 300 })
       : insertSmilesMolecule(createPhase4Document("Phosphorus hydrogens"), { x: 300, y: 300 }, depictSmiles2D(smiles), smiles);
@@ -158,7 +158,7 @@ describe("atom-aware numeric sprouts", () => {
     expect(after.chemistry?.formula).toBe(molecule(reference.document).chemistry?.formula);
     expect(after.chemistry?.formula).toBe(formula);
     expect(Molecule.fromSmiles(after.structure).getMolecularFormula().formula).toBe(formula);
-    expect(after.atoms.find(atom => atom.id === phosphorus.id)).toMatchObject({ element: label, labelLiteral: true });
+    expect(after.atoms.find(atom => atom.id === phosphorus.id)).toMatchObject(drawn);
     expect(after.atoms).toHaveLength(source.atoms.length + 1);
     expect(after.bonds.slice(0, source.bonds.length)).toEqual(source.bonds);
     expect(nativeOxoHotkeyTarget(reference.document, target).refusal).toBe("atom-no-free-valence");

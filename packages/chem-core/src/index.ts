@@ -268,6 +268,7 @@ export {
   nativeDrawingStyleFromObjectStyle,
   nativeTextStyleFromObjectStyle,
   stylePresetToObjectStyle,
+  mergeMoleculeLabelBackgroundStyle,
   textStyleToObjectStyle,
   type ChemDraftStylePreset,
   type NativeAtomLabelAlignment,
@@ -350,3 +351,4 @@ export { atomIgnoresStatedHydrogenCount, atomImpliedRadicalCount, moleculeRadica
   statedHydrogenCountNotCountedText } from "./hydrogenHints";
 export { isTableAbbreviationLabel } from "./abbreviationLabels";
 export { drawnLabelBondSide } from "./labelBondSide";
+export { withoutDeletedPartRecords } from "./deletedPartRecords";

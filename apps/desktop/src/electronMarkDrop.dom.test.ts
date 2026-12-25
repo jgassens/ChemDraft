@@ -7,8 +7,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeAtom } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "@chemdraft/export-engine";
-import { atomDisplayLabel, lonePairPlacementPlanForAtom, moleculeLayoutLabelBoxes, transformPointForObject } from "@chemdraft/layout-engine";
-import { createNativeTextObject, documentDrawingDefaults, nativeAtomBondOrderUsage, nativeImplicitHydrogenCount,
+import { atomDerivedHydrogenCount, atomDisplayLabel, lonePairPlacementPlanForAtom, moleculeLayoutLabelBoxes, transformPointForObject } from "@chemdraft/layout-engine";
+import { createNativeTextObject, documentDrawingDefaults,
   normalizeNativeMoleculeGeometry, phase4Timestamp, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/conformer";
 import { inspectStructureInWorker } from "./depiction2d/identityInspect";
@@ -1236,8 +1236,7 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     expect(dropMark(neutral)).toMatchObject({ id: original.id, markKind: "radical-dot",
       anchor: original.anchor, atomAssociation: "explicit", x: original.x, y: original.y });
     expect(atom).toMatchObject({ formalCharge: 0, markRadicals: 1 });
-    expect(nativeImplicitHydrogenCount(workflow.nativeElementFromAtomLabel(atom.element)!,
-      nativeAtomBondOrderUsage(atom.id, molecule.bonds, molecule.atoms), atom.formalCharge, atom.markRadicals)).toBe(charge > 0 ? 0 : 2);
+    expect(atomDerivedHydrogenCount(atom, molecule.bonds, molecule.atoms)).toBe(charge > 0 ? 0 : 2);
     expect(status()).toBe("Placed radical electron on hovered atom");
     await command("edit.undo"); expect(snapshot()).toEqual(distant);
     expect(status()).toBe("Undid Remove Charge");

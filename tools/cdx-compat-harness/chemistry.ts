@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { nativeSurvival } from "./survival";
 import { chemicalBonds, moleculeToMolfileV3000, type ChemDraftDocument, type MoleculeObject } from "../../packages/chem-core/src/index";
-import { expandNativeMoleculeLabelGroups, nativeMoleculeUnspellableLabels, nativeSingleHeavyElementLabelValence, nativeSingleBondGraphMetadata, nativeElementFromAtomLabel, nativeImplicitHydrogenCount } from "../../packages/document-workflow-core/src/index";
-import { nativeBondOrderResolution } from "../../packages/layout-engine/src/index";
+import { expandNativeMoleculeLabelGroups, nativeMoleculeUnspellableLabels, nativeSingleHeavyElementLabelValence, nativeSingleBondGraphMetadata, nativeElementFromAtomLabel } from "../../packages/document-workflow-core/src/index";
+import { atomDerivedHydrogenCount, nativeBondOrderResolution } from "../../packages/layout-engine/src/index";
 import { installNodeRdkitModuleLoader } from "../../packages/rdkit-adapter/src/node";
 import { ensureRdkit, type RdkitMinimalModule, type RdkitJsMol } from "../../packages/rdkit-adapter/src/conformer";
 import { isRdkitEngineError, rdkitEngineInstanceKey } from "../../packages/rdkit-adapter/src/engineGuard";
@@ -320,13 +320,12 @@ async function describeMolecule(drawn: MoleculeObject, warnings: Warning[], cont
       // MinimalLib's JSON reader rejects some molblock-derived name/conformer
       // metadata; identity needs only the atom/bond graph and representation extension.
       graph.molecules = graph.molecules.map(m => ({ atoms: m.atoms, bonds: m.bonds, extensions: m.extensions }));
-      const usage = nativeBondOrderResolution(molecule.atoms, molecule.bonds).bondOrderUsage;
+      const resolution = nativeBondOrderResolution(molecule.atoms, molecule.bonds);
       molecule.atoms.forEach((atom, index) => {
         if ((atom.markRadicals ?? 0) <= 2) return;
         graph.molecules[0].atoms[index].nRad = atom.markRadicals;
-        const element = nativeElementFromAtomLabel(atom.element);
-        graph.molecules[0].atoms[index].impHs = atom.labelLiteral || dummyById.has(atom.id) || !element ? 0
-          : Math.max(0, nativeImplicitHydrogenCount(element, usage.get(atom.id) ?? 0, atom.formalCharge, atom.markRadicals ?? 0));
+        graph.molecules[0].atoms[index].impHs = atom.labelLiteral || dummyById.has(atom.id) ? 0
+          : atomDerivedHydrogenCount(atom, molecule.bonds, molecule.atoms, resolution) ?? 0;
       });
       transport = JSON.stringify(graph);
     } catch (error) {

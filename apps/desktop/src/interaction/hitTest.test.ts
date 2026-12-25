@@ -31,6 +31,24 @@ function singleBondMolecule() {
   return { document, molecule: molecule as MoleculeObject };
 }
 
+function overlappingBonds(offset: number) {
+  const base = insertNativeSingleBondMolecule(createPhase4Document("overlap"), { x: 200, y: 220 });
+  const document = insertNativeSingleBondMolecule(base, { x: 205, y: 220 });
+  const [lower, upper] = document.pages[0].objects;
+  if (lower.type !== "molecule" || upper.type !== "molecule") {
+    throw new Error("expected two molecules");
+  }
+  return {
+    ...document,
+    pages: [{ ...document.pages[0], objects: [lower, {
+      ...upper,
+      atoms: upper.atoms.map((atom, index) => ({
+        ...atom, x: lower.atoms[index].x + offset, y: lower.atoms[index].y
+      }))
+    }] }]
+  };
+}
+
 interface Vec {
   x: number;
   y: number;
@@ -117,8 +135,7 @@ describe("hitTestDocument (geometric source of truth)", () => {
   });
 
   it("prefers the nearer molecule when two overlap, tie-broken by top layer", () => {
-    const base = insertNativeSingleBondMolecule(createPhase4Document("overlap"), { x: 200, y: 220 });
-    const document = insertNativeSingleBondMolecule(base, { x: 200, y: 220 });
+    const document = overlappingBonds(0);
     const [lower, upper] = document.pages[0].objects;
     if (lower.type !== "molecule" || upper.type !== "molecule") {
       throw new Error("expected two molecules");
@@ -133,8 +150,7 @@ describe("hitTestDocument (geometric source of truth)", () => {
     // The interaction lie behind the rotaxane report: two overlapping molecules, and the
     // pointer sits exactly on an atom of the bottom molecule while still inside the hit
     // radius of the top one. Distance must win over stacking order.
-    const base = insertNativeSingleBondMolecule(createPhase4Document("overlap"), { x: 200, y: 220 });
-    const document = insertNativeSingleBondMolecule(base, { x: 205, y: 220 });
+    const document = overlappingBonds(5);
     const [lower, upper] = document.pages[0].objects;
     if (lower.type !== "molecule" || upper.type !== "molecule") {
       throw new Error("expected two molecules");

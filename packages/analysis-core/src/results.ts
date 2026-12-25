@@ -1008,13 +1008,20 @@ export function runFingerprint(input: {
   interpretationHashes: readonly string[];
   methodKeys: readonly string[];
   engineHashes: readonly string[];
+  /**
+   * Labels of the drawing that were not read as atoms. They decide which methods decline, so the same structure with and
+   * without them is two different runs. Left out of the hash when there are none, so every other fingerprint is unchanged.
+   */
+  uncountedLabels?: readonly string[];
 }): string {
+  const uncounted = [...new Set(input.uncountedLabels ?? [])].sort();
   return analysisHash(
     [
       input.sourceHash,
       [...input.interpretationHashes].sort().join(","),
       [...input.methodKeys].sort().join(","),
-      [...input.engineHashes].sort().join(",")
+      [...input.engineHashes].sort().join(","),
+      ...(uncounted.length > 0 ? [`uncounted:${uncounted.join("\u0000")}`] : [])
     ].join(" ")
   );
 }
