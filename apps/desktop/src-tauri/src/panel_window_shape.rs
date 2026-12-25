@@ -4,13 +4,14 @@
 //! WryWebViewParent, an NSView with a drawRect: override that holds the web view.
 //! Its layer clips the contents to a 12-point arc and supplies an opaque
 //! first-frame fill and border. The window is clear and non-opaque so its
-//! corners remain clear. A borderless window has a shadow by default; this
-//! module relies on it and invalidates it after relevant window notifications.
+//! corners remain clear. A borderless, resizable window, as tao creates this
+//! one, has a shadow by default; this module relies on it and invalidates it
+//! after relevant window notifications.
 //! Keep the fill in place before clearing the window to avoid unpainted gaps.
 //!
 //! On Windows, DWM is asked for rounded corners; older systems may leave them
-//! square. Linux panels stay square. Failures are logged without blocking the
-//! panel from opening. Preserve resizing, placement, focus and window ordering.
+//! square. Linux panels stay square. Failures are printed to stderr without
+//! blocking the panel from opening. Preserve resizing, placement, focus and window ordering.
 
 use tauri::{Runtime, WebviewWindow};
 
@@ -71,10 +72,10 @@ fn unit_rgba(Color(red, green, blue, alpha): Color) -> [f64; 4] {
 
 /// Gives a freshly built panel its shape. Main thread only, after the window is built and its
 /// style is configured and before it is revealed. Called by the plugin panel builder and nowhere
-/// else. Returns nothing: a failure is logged here, never passed on, so the panel opens square.
+/// else. Returns nothing: a failure is printed here, never passed on, so the panel opens square.
 pub(crate) fn apply<R: Runtime>(window: &WebviewWindow<R>) {
     if let Err(error) = apply_native(window) {
-        log::warn!("Panel {} keeps its square corners: {error}", window.label());
+        eprintln!("Panel {} keeps its square corners: {error}", window.label());
     }
 }
 
@@ -365,14 +366,7 @@ mod win32 {
         };
         match corner_request_result(result) {
             CornerRequest::Applied => Ok(()),
-            CornerRequest::Unsupported => {
-                log::debug!(
-                    "Panel {} keeps its square corners: this Windows does not know the corner \
-                     preference",
-                    window.label()
-                );
-                Ok(())
-            }
+            CornerRequest::Unsupported => Ok(()),
             CornerRequest::Refused(code) => Err(format!(
                 "DwmSetWindowAttribute refused the corner preference ({code:#010x})"
             )),
