@@ -190,7 +190,7 @@ function statedCountCarrier(
  * not typed (an element read from a molfile, a SMILES or a numeric CDXML `Element`), the label is
  * its element.
  */
-function readsAsTypedGroupLabel(atom: MoleculeAtom, bonds: readonly MoleculeBond[]): boolean {
+export function readsAsTypedGroupLabel(atom: MoleculeAtom, bonds: readonly MoleculeBond[]): boolean {
   return atom.labelLiteral === true &&
     abbreviationForBondedElementLabel(atom.element) !== undefined &&
     (atom.labelAsGroup === true || bonds.some((bond) => !isHydrogenBond(bond) && (bond.fromAtomId === atom.id || bond.toAtomId === atom.id)));

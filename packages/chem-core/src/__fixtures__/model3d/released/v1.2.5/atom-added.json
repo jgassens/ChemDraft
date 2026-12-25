@@ -42,7 +42,7 @@
             "unknown": {
               "chemdraft.model3d.v1": {
                 "kind": "chemdraft.model3d.v1",
-                "graphSignature": "c1:C:0,f:F:0,cl:Cl:0,c2:C:0,c3:C:0,c4:C:0,o:OMe:0|c1>f:single:wedge,c1>cl:single,c1>c2:single,c2>c3:double:-1,c3>c4:single,c4>o:single|wedge-turns:c1:c2,cl,f:1,1,-1,1|model3d:||",
+                "graphSignature": "c1:C:0,f:F:0,cl:Cl:0,c2:C:0,c3:C:0,c4:C:0,o:OMe:0|c1>f:single:wedge,c1>cl:single,c1>c2:single,c2>c3:double:-1,c3>c4:single,c4>o:single|wedge-turns:c1:c2,cl,f:1,1,-1,1|model3d:\n[[[\"c1\",\"C\",0,false,null,false,null,0,null],[\"f\",\"F\",0,false,null,false,null,0,null],[\"cl\",\"Cl\",0,false,null,false,null,0,null],[\"c2\",\"C\",0,false,null,false,null,0,null],[\"c3\",\"C\",0,false,null,false,null,0,null],[\"c4\",\"C\",0,false,null,false,null,0,null],[\"o\",\"OMe\",0,false,null,false,null,0,null]],[[\"b1\",\"c1\",\"f\",\"single\",false,false],[\"b2\",\"c1\",\"cl\",\"single\",false,false],[\"b3\",\"c1\",\"c2\",\"single\",false,false],[\"b4\",\"c2\",\"c3\",\"double\",false,false],[\"b5\",\"c3\",\"c4\",\"single\",false,false],[\"b6\",\"c4\",\"o\",\"single\",false,false]],[],[]]",
                 "atoms": [
                   {
                     "element": "C",
@@ -209,7 +209,23 @@
                   "offset": {
                     "x": 0,
                     "y": 90
-                  }
+                  },
+                  "drawnAt": [
+                    -33.43,
+                    -2.14,
+                    -33.43,
+                    -32.14,
+                    -59.43,
+                    12.86,
+                    -7.43,
+                    12.86,
+                    18.57,
+                    -2.14,
+                    44.57,
+                    12.86,
+                    70.57,
+                    -2.14
+                  ]
                 },
                 "engine": {
                   "name": "test",

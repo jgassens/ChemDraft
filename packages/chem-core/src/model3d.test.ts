@@ -3,9 +3,10 @@ import { describe, expect, it } from "vitest";
 import { ChemDraftDocumentSchema as Released111DocumentSchema } from "./__fixtures__/v1.1.1/schemas";
 import { signatureCases, signatureMolecule } from "./__fixtures__/model3d/signatureCases";
 import { createEmptyDocument, readSerializedDocument, serializeDocument } from "./document";
+import { applyPatch } from "./patches";
 import { conformerGraphSignature, doubleBondStereoState, legacyConformerGraphSignature } from "./conformerSignature";
 import {
-  MODEL3D_KEY, MODEL3D_MAX_ATOMS, attachModel3d, buildModel3dRecord, model3dDrawingCenter, model3dGraphSignature,
+  MODEL3D_KEY, MODEL3D_MAX_ATOMS, attachModel3d, buildModel3dRecord, model3dDrawingCenter, model3dDrawingTurn, model3dGraphSignature,
   parseModel3dRecord, readModel3d, removeModel3d, withModel3d, withoutModel3d,
   type Model3dAtom, type Model3dBond, type Model3dRecordV1
 } from "./model3d";
@@ -173,7 +174,15 @@ describe("damaged records are unreadable, never trusted, never thrown", () => {
     ["no offset", { ...good, view: { ...good.view, offset: { x: 1 } } }],
     ["engine without name", { ...good, engine: { version: "1" } }],
     ["engine version number", { ...good, engine: { name: "x", version: 1 } }],
-    ["no date", { ...good, updatedAt: "yesterday" }]
+    ["no date", { ...good, updatedAt: "yesterday" }],
+    ["a date without a time", { ...good, updatedAt: "2026-12-25" }],
+    ["a date in words", { ...good, updatedAt: "December 25, 2026 08:00" }],
+    ["a day the month does not have", { ...good, updatedAt: "2026-02-30T08:00:00Z" }],
+    ["empty signature", { ...good, graphSignature: "" }],
+    ["no drawnAt", { ...good, view: { rotation: good.view.rotation, unitsPerAngstrom: 1, offset: good.view.offset } }],
+    ["short drawnAt", { ...good, view: { ...good.view, drawnAt: good.view.drawnAt.slice(1) } }],
+    ["long drawnAt", { ...good, view: { ...good.view, drawnAt: [...good.view.drawnAt, 0, 0] } }],
+    ["drawnAt not finite", { ...good, view: { ...good.view, drawnAt: [null, ...good.view.drawnAt.slice(1)] } }]
   ];
 
   it.each(variants)("%s", (_name, raw) => {
@@ -286,5 +295,270 @@ describe("outdated after a change of the molecule, current again after undoing i
   it("never current on a different molecule with the same record", () => {
     expect(status(withModel3d(methanol, model))).toBe("outdated");
     expect(status(withModel3d(drawn, methanolModel()))).toBe("outdated");
+  });
+});
+
+// ── What a record must be to be stored or believed ──────────────────────────
+
+/** A record for `molecule` whose atoms and bonds are exactly the drawing's, changed by `edit`. */
+function recordOfDrawing(molecule: MoleculeObject, elements: Record<string, string> = {}) {
+  const atoms: Model3dAtom[] = molecule.atoms.map(atom => ({
+    element: elements[atom.id] ?? atom.element, id: atom.id, ...(atom.formalCharge ? { formalCharge: atom.formalCharge } : {}) }));
+  const index = (id: string) => molecule.atoms.findIndex(atom => atom.id === id);
+  const bonds = molecule.bonds.filter(bond => bond.order !== "hydrogen").map(bond =>
+    [index(bond.fromAtomId), index(bond.toAtomId), bond.order] as Model3dBond);
+  return { molecule, atoms, bonds, coords3d: new Array(atoms.length * 3).fill(0), view };
+}
+
+describe("a record must describe the drawing", () => {
+  // Cl-C(=O)-O(-) with a ring bond, a dative bond and a methoxy label.
+  const molecule = signatureMolecule([
+    { id: "c1", element: "C", x: 0, y: 0 }, { id: "cl", element: "Cl", x: -20, y: 10 }, { id: "o1", element: "O", x: 0, y: -22 },
+    { id: "o2", element: "O", x: 20, y: 10, formalCharge: -1 }, { id: "me", element: "OMe", x: -20, y: -40 },
+    { id: "d", element: "D", x: 40, y: 10 }
+  ], [
+    { id: "b1", fromAtomId: "c1", toAtomId: "cl" }, { id: "b2", fromAtomId: "c1", toAtomId: "o1", order: "double" },
+    { id: "b3", fromAtomId: "c1", toAtomId: "o2" }, { id: "b4", fromAtomId: "o1", toAtomId: "me", order: "aromatic" },
+    { id: "b5", fromAtomId: "me", toAtomId: "d", display: { bondStyle: "dashed" } }
+  ]);
+  const good = recordOfDrawing(molecule, { me: "C" });
+  const record = buildModel3dRecord(good);
+  const atomAt = (index: number, change: object) => good.atoms.map((atom, i) => i === index ? { ...atom, ...change } as Model3dAtom : atom);
+  const bondAt = (index: number, order: Model3dBond[2]) => good.bonds.map((bond, i) => i === index ? [bond[0], bond[1], order] as Model3dBond : bond);
+  const damaged: [string, Partial<Pick<typeof good, "atoms" | "bonds">>][] = [
+    ["one sodium atom and no bonds", { atoms: [{ element: "Na", id: "c1" }], bonds: [] }],
+    ["a drawn atom missing", { atoms: good.atoms.slice(0, 5), bonds: good.bonds.slice(0, 4) }],
+    ["a drawn atom only as a parent's child", { atoms: atomAt(5, { id: undefined, parent: 4 }) }],
+    ["an atom the drawing lacks", { atoms: [...good.atoms, { element: "C", id: "ghost" }] }],
+    ["another element", { atoms: atomAt(1, { element: "Br" }) }],
+    ["a lost charge", { atoms: atomAt(3, { formalCharge: 0 }) }],
+    ["an added charge", { atoms: atomAt(0, { formalCharge: 1 }) }],
+    ["a bond missing", { bonds: good.bonds.slice(1) }],
+    ["a bond moved to other atoms", { bonds: [[1, 2, "single"], ...good.bonds.slice(1)] }],
+    ["a double bond stored single", { bonds: bondAt(1, "single") }],
+    ["a single bond stored double", { bonds: bondAt(0, "double") }],
+    ["a single bond stored aromatic", { bonds: bondAt(0, "aromatic") }],
+    ["a single bond stored dative", { bonds: bondAt(0, "dative") }],
+    ["an aromatic bond stored triple", { bonds: bondAt(3, "triple") }],
+    ["a dative bond stored double", { bonds: bondAt(4, "double") }],
+    ["a drawn bond stored as a hydrogen bond", { bonds: bondAt(0, "hydrogen") }],
+    ["a bond the drawing does not have", { bonds: [...good.bonds, [1, 2, "single"]] }]
+  ];
+  it.each(damaged)("refuses and disbelieves %s", (_name, change) => {
+    expect(() => buildModel3dRecord({ ...good, ...change })).toThrow(RangeError);
+    const atoms = change.atoms ?? good.atoms, bonds = change.bonds ?? good.bonds;
+    const drawnAt = atoms.flatMap(atom => atom.id === undefined ? [] : [0, 0]);
+    // Signed for this very drawing, so nothing but the description check can tell.
+    const read = readModel3d(withModel3d(molecule, { ...record, atoms, bonds, coords3d: new Array(atoms.length * 3).fill(0),
+      view: { ...record.view, drawnAt } }));
+    expect(read.status).toBe("unreadable");
+    expect(read.status === "unreadable" && read.reason).toMatch(/damaged/);
+  });
+
+  const accepted: [string, Partial<Pick<typeof good, "atoms" | "bonds">>][] = [
+    ["the drawing as it is", {}],
+    ["D written as H or T", { atoms: atomAt(5, { element: "H" }) }],
+    ["any element for a label", { atoms: atomAt(4, { element: "N", formalCharge: 1 }) }],
+    ["an aromatic bond written single", { bonds: bondAt(3, "single") }],
+    ["an aromatic bond written double", { bonds: bondAt(3, "double") }],
+    ["a dative bond written dative", { bonds: bondAt(4, "dative") }],
+    ["a hydrogen bond of the model's own", { bonds: [...good.bonds, [1, 2, "hydrogen"]] }]
+  ];
+  it.each(accepted)("accepts %s", (_name, change) => {
+    const model = buildModel3dRecord({ ...good, ...change });
+    expect(readModel3d(withModel3d(molecule, model)).status).toBe("current");
+  });
+
+  it("tells a typed group label from the element it spells", () => {
+    const pair = (atom: object, bonded: boolean) => signatureMolecule(
+      [{ id: "c", element: "C", x: 0, y: 0 }, { id: "x", element: "Ac", x: 20, y: 0, ...atom }],
+      bonded ? [{ id: "b", fromAtomId: "c", toAtomId: "x" }] : []);
+    const asCarbon = (drawing: MoleculeObject) => () => buildModel3dRecord(recordOfDrawing(drawing, { x: "C" }));
+    expect(asCarbon(pair({ labelLiteral: true }, true))).not.toThrow(); // acetyl
+    expect(asCarbon(pair({ labelLiteral: true, labelAsGroup: true, formalCharge: 0 }, false))).not.toThrow();
+    expect(asCarbon(pair({ labelLiteral: true }, false))).toThrow(/element or charge/); // actinium
+    expect(asCarbon(pair({}, true))).toThrow(/element or charge/);
+  });
+});
+
+describe("storing never changes the drawing", () => {
+  // A count stated on an aromatic bond outside a ring, as an opened file can hold it (adding drops it).
+  const hinted = signatureMolecule(
+    [{ id: "a", element: "C", x: 0, y: 0, hydrogenCount: 2 }, { id: "b", element: "C", x: 20, y: 0 }],
+    [{ id: "ab", fromAtomId: "a", toAtomId: "b", order: "aromatic" }]);
+  const drawing = (document: ChemDraftDocument) => {
+    const { atoms, bonds } = document.pages[0]!.objects[0] as MoleculeObject;
+    return { atoms, bonds };
+  };
+  const count = (document: ChemDraftDocument) => drawing(document).atoms[0]!.hydrogenCount;
+
+  it("attach and remove leave atoms, bonds and a stated hydrogen count alone", () => {
+    const document = documentWith(hinted);
+    const attached = attachModel3d(document, "mol", buildModel3dRecord(recordOfDrawing(hinted)));
+    expect(count(attached)).toBe(2);
+    expect(drawing(attached)).toEqual(drawing(document));
+    expect(readModel3d(attached.pages[0]!.objects[0] as MoleculeObject).status).toBe("current");
+    const removed = removeModel3d(attached, "mol");
+    expect(drawing(removed)).toEqual(drawing(document));
+  });
+
+  it.each([
+    ["a color", { style: { atomColor: "#ff0000" } }],
+    ["compatibility", { compatibility: { warnings: [], unknown: { note: 1 } } }],
+    ["the structure text", { structure: "CC" }],
+    ["a move", { x: 40, y: 3 }]
+  ])("a change of %s keeps the count", (_name, changes) => {
+    expect(count(applyPatch(documentWith(hinted), { op: "updateObject", objectId: "mol", changes }))).toBe(2);
+  });
+
+  it.each(["atoms", "bonds"] as const)("a change of %s still drops it", key => {
+    const changed = applyPatch(documentWith(hinted), { op: "updateObject", objectId: "mol", changes: { [key]: hinted[key] } });
+    expect(count(changed)).toBeUndefined();
+  });
+
+  it("writes nothing when another object with the id comes first", () => {
+    const molecule = { ...methanol, id: "x" };
+    const plus = { id: "x", type: "plus", x: 0, y: 0, width: 10, height: 10, rotation: 0, style: {} } as const;
+    const base = createEmptyDocument({ now: "2026-12-25T00:00:00.000Z" });
+    const page = base.pages[0]!;
+    const twoPages = (first: object, second: object) => ({ ...base,
+      pages: [{ ...page, objects: [first] }, { ...page, id: "page_2", objects: [second] }] }) as ChemDraftDocument;
+    const hidden = twoPages(plus, molecule);
+    expect(attachModel3d(hidden, "x", methanolModel(molecule))).toBe(hidden);
+    const stored = twoPages(plus, withModel3d(molecule, methanolModel(molecule)));
+    expect(removeModel3d(stored, "x")).toBe(stored);
+    const found = attachModel3d(twoPages(molecule, plus), "x", methanolModel(molecule));
+    expect(readModel3d(found.pages[0]!.objects[0] as MoleculeObject).status).toBe("current");
+    expect(found.pages[1]!.objects[0]).toEqual(plus);
+  });
+});
+
+describe("the model's own part of the signature", () => {
+  const own = (molecule: MoleculeObject) => model3dGraphSignature(molecule).slice(conformerGraphSignature(molecule).length);
+  const atoms = ["a", "b>c", "a>b", "c"].map((id, i) => ({ id, element: "C", x: i * 20, y: 0 }));
+  const bonded = (fromAtomId: string, toAtomId: string) => signatureMolecule(atoms, [{ id: "bond", fromAtomId, toAtomId }]);
+
+  it("tells apart structures the joined text cannot", () => {
+    const first = bonded("a", "b>c"), second = bonded("a>b", "c");
+    expect(conformerGraphSignature(first)).toBe(conformerGraphSignature(second));
+    expect(model3dGraphSignature(first)).not.toBe(model3dGraphSignature(second));
+  });
+
+  const grouped = signatureMolecule(
+    [{ id: "c", element: "C", x: 0, y: 0 }, { id: "o", element: "OMe", x: 20, y: 0 }], [{ id: "b", fromAtomId: "c", toAtomId: "o" }],
+    { superatoms: [{ label: "OMe", atomIds: ["o"], attachmentPoints: [{ kind: "atom", objectId: "mol", atomId: "o" }], warnings: [] }] });
+  const withPoint = (point: object) => ({ ...grouped, superatoms: [{ ...grouped.superatoms[0]!, attachmentPoints: [point] }] }) as MoleculeObject;
+
+  it("holds the attachment points, but not the object's own id or a page position", () => {
+    expect(own(withPoint({ kind: "atom", objectId: "mol", atomId: "c" }))).not.toBe(own(grouped));
+    expect(own(withPoint({ kind: "atom", objectId: "copy", atomId: "o", point: { x: 9, y: 9 } }))).toBe(own(grouped));
+  });
+
+  it("holds whether a closed CDXML group is mirrored, and which", () => {
+    const closed = (change: object) => ({ ...methanol, compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [
+      { atomIds: ["o"], expanded: false, source: { name: "n", attrs: {}, kids: [{ name: "fragment" }] }, ...change }] } } });
+    expect(own(closed({ mirrored: true }))).not.toBe(own(closed({})));
+    expect(own(closed({ atomIds: ["c"] }))).not.toBe(own(closed({})));
+    expect(own(closed({ superatomIndex: 0 }))).not.toBe(own(closed({})));
+    // Positions kept with the record are not part of it.
+    expect(own(closed({ outside: { at: [1, 2] } }))).toBe(own(closed({})));
+  });
+});
+
+describe("how the drawing has turned since the model was stored", () => {
+  const molecule = signatureMolecule(
+    [{ id: "a", element: "C", x: 100, y: 100 }, { id: "b", element: "C", x: 130, y: 100 }, { id: "c", element: "C", x: 130, y: 60 }],
+    [{ id: "ab", fromAtomId: "a", toAtomId: "b" }, { id: "bc", fromAtomId: "b", toAtomId: "c" }]);
+  const model = buildModel3dRecord(recordOfDrawing(molecule));
+  const mapped = (map: (x: number, y: number) => [number, number]) => withAtoms(molecule, atom => {
+    const [x, y] = map(atom.x, atom.y);
+    return { x, y };
+  });
+  const expectTurn = (now: MoleculeObject, [w, x, y, z]: number[], scale: number) => {
+    const turn = model3dDrawingTurn(model, now);
+    [turn.rotation.w, turn.rotation.x, turn.rotation.y, turn.rotation.z].forEach((value, i) => expect(value).toBeCloseTo([w, x, y, z][i]!, 3));
+    expect(turn.scale).toBeCloseTo(scale, 3);
+  };
+  const half = Math.SQRT1_2;
+
+  it("stores where the drawn atoms stood, from the middle of the drawing", () => {
+    expect(model.view.drawnAt).toEqual([-20, 13.33, 10, 13.33, 10, -26.67]);
+  });
+
+  it("is exactly nothing for an unmoved or only moved drawing", () => {
+    for (const now of [molecule, mapped((x, y) => [x + 0.123456, y - 7001.7])]) {
+      expect(model3dDrawingTurn(model, now)).toEqual({ rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 });
+    }
+  });
+
+  it("turns about the viewing axis", () => {
+    // A quarter turn clockwise on the page (y down) is a negative turn in the model frame.
+    expectTurn(mapped((x, y) => [-y, x]), [half, 0, 0, -half], 1);
+    expectTurn(mapped((x, y) => [y * 2, -x * 2]), [half, 0, 0, half], 2);
+  });
+
+  it("flips by a half turn about an axis in the page", () => {
+    expectTurn(mapped((x, y) => [-x, y]), [0, 0, 1, 0], 1);
+    expectTurn(mapped((x, y) => [x, -y]), [0, 1, 0, 0], 1);
+  });
+
+  it("gives one factor for an unequal stretch", () => {
+    const turn = model3dDrawingTurn(model, mapped((x, y) => [x * 1.5, y * 0.8]));
+    expect(turn.scale).toBeGreaterThan(0.8);
+    expect(turn.scale).toBeLessThan(1.5);
+    expect(turn.rotation.w).toBeGreaterThan(0.95);
+  });
+
+  it("gives nothing when there is nothing to fit", () => {
+    const none = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
+    expect(model3dDrawingTurn(model, { atoms: [] })).toEqual(none);
+    expect(model3dDrawingTurn(model, { atoms: molecule.atoms.slice(0, 1).map(atom => ({ ...atom, x: 9 })) })).toEqual(none);
+    expect(model3dDrawingTurn(model, mapped(() => [5, 5]))).toEqual(none);
+  });
+});
+
+describe("what is stored is the record's own", () => {
+  it("shares no memory with the caller", () => {
+    const extra = { surface: { kind: "vdw" } };
+    const built = buildModel3dRecord({ ...recordOfDrawing(methanol), extra });
+    extra.surface.kind = "changed";
+    expect(built.surface).toEqual({ kind: "vdw" });
+    const model = methanolModel();
+    const document = attachModel3d(documentWith(methanol), "mol", model);
+    model.coords3d[0] = 99;
+    model.view.offset.x = 99;
+    expect(readModel3d(document.pages[0]!.objects[0] as MoleculeObject)).toEqual({ status: "current", model: methanolModel() });
+  });
+
+  const cycle: Record<string, unknown> = {};
+  cycle.self = cycle;
+  it.each([
+    ["a BigInt", { extra: { n: 1n } }],
+    ["a function", { extra: { f: () => 1 } }],
+    ["a cycle", { extra: { cycle } }],
+    ["a BigInt coordinate", { coords3d: [1n, 0, 0, 0, 0, 0] as unknown as number[] }],
+    ["a BigInt setting", { settings: { style: 1n } as never }],
+    ["a function in the engine", { engine: { name: "x", run: () => 1 } as never }]
+  ])("the builder refuses %s with a RangeError", (_name, change) => {
+    expect(() => buildModel3dRecord({ ...recordOfDrawing(methanol), ...change })).toThrow(RangeError);
+  });
+
+  it("quotes at most 80 characters of a stored value", () => {
+    const good = methanolModel(), long = "x".repeat(5000);
+    for (const raw of [{ ...good, kind: long }, { ...good, show: long }, { ...good, show: [long] },
+      { ...good, settings: { ...good.settings, style: long } }, { ...good, bonds: [[0, 1, long]] },
+      { ...good, atoms: [{ element: "C", id: long.slice(0, 900) }, { element: "C", id: long.slice(0, 900) }] }]) {
+      const read = parseModel3dRecord(raw);
+      expect(!read.ok && read.reason.length).toBeLessThan(160);
+    }
+    expect(() => buildModel3dRecord({ ...recordOfDrawing(methanol), atoms: [{ element: "C", id: long }] , bonds: [], coords3d: [0, 0, 0] }))
+      .toThrow(/^.{0,200}$/);
+  });
+
+  it("never throws when reaching into the metadata does", () => {
+    const boom = () => { throw new Error("boom"); };
+    const getter = Object.defineProperty({ ...methanol }, "compatibility", { get: boom });
+    const proxy = { ...methanol, compatibility: { warnings: [], unknown: new Proxy({}, { getOwnPropertyDescriptor: boom }) } };
+    for (const molecule of [getter, proxy]) expect(readModel3d(molecule).status).toBe("unreadable");
   });
 });

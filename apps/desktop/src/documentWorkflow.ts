@@ -177,6 +177,7 @@ import {
   type ChemicalMetadata,
   type CompatibilityWarning,
   remapImportedRepeatUnitAfterMoleculeMerge,
+  MODEL3D_KEY,
   type DocumentPatch,
   type DocumentObject,
   type DocumentPage,
@@ -27086,10 +27087,17 @@ function mergeNativeMoleculeObjects(
   }
 
   const { atoms, bonds, atomIdMap, bondIdMap } = mergedNativeGraph(host, absorbed);
+  const merged = { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
+    ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) };
+  // A stored 3D model must not vanish in a join: with none of its own the host takes the absorbed
+  // one, which reads outdated, so it can be offered for an update.
+  // Carried as stored, never copied or checked here: a damaged record must not stop a join.
+  const model = absorbed.compatibility?.unknown[MODEL3D_KEY];
+  const unknown = merged.compatibility?.unknown;
   return {
     molecule: refreshNativeSingleBondGraph(
-      { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
-        ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) },
+      model === undefined || unknown?.[MODEL3D_KEY] !== undefined ? merged : { ...merged,
+        compatibility: { warnings: [], ...merged.compatibility, unknown: { ...unknown, [MODEL3D_KEY]: model } } },
       atoms,
       bonds
     ),

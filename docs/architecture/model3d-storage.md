@@ -20,21 +20,24 @@ file holding it is still a plain 1.1.1 file (see
 | `coords3d` | Flat `[x, y, z, ...]` in Å, right-handed, y up, z toward the viewer (as in Spin 3D), rounded to 4 decimals |
 | `show` | `2d`, `3d` or `both` |
 | `settings` | `style` (`ball-stick`, `stick`, `wireframe`, `space-filling`), `look` (`flat`, `glossy`), `hydrogens` (`all`, `polar`, `none`), `atomLabels` (`none`, `heteroatoms`, `all`), `depthFade` and `perspective` (0 to 1), `background` (`none`, `card`) |
-| `view` | `rotation` quaternion `{w, x, y, z}` (any length but zero), `unitsPerAngstrom` (page units, positive), `offset` `{x, y}` in page units from the middle of the drawing to the middle of the model |
+| `view` | How the model sat on the drawing when stored: `rotation` quaternion `{w, x, y, z}` (any length but zero), `unitsPerAngstrom` (page units, positive), `offset` `{x, y}` in page units from the middle of the drawing to the middle of the model, and `drawnAt` |
 | `engine` | Optional `{name, version?, forceField?}` |
-| `updatedAt` | ISO 8601 |
+| `updatedAt` | ISO 8601 date and time |
 
-The middle of the drawing is the center of the box around the atoms' page positions, with atoms
-only and no labels (`model3dDrawingCenter`). A moved drawing therefore carries its model without a
-rewrite. `view.rotation` and `offset` are in the drawing's own frame. On the page they are turned
-further by the molecule's `transform.rotationDegrees`, about the middle of the drawing, so turning
-the drawing turns the model and the record stays as it is.
+The middle of the drawing is the mean of the atoms' page positions (`model3dDrawingCenter`). It
+stays on the same spot of the drawing however the drawing is turned, flipped or scaled.
+`view.drawnAt` is one flat array `[x, y, ...]`: where each record atom with an `id` was drawn, in
+record order, in page units (y down) from the middle of the drawing, rounded to 2 decimals.
+`buildModel3dRecord` takes it from the molecule.
 
-Functions: `buildModel3dRecord` signs the record against the drawing. It throws a `RangeError`
-rather than store a record it could not read back, or one for a drawing with a bond of unknown
-order. `withModel3d` and `withoutModel3d` work on a molecule. `attachModel3d` and `removeModel3d`
-work on a document, with one patch each. `parseModel3dRecord` checks a record without a drawing.
-`readModel3d` returns one of these:
+Functions: `buildModel3dRecord` signs the record against the drawing and returns a copy that shares
+nothing with its input. It throws a `RangeError` rather than store a record it could not read back,
+one that does not describe the drawing, one holding what JSON cannot (a BigInt, a function, a
+cycle), or one for a drawing with a bond of unknown order. `withModel3d` and `withoutModel3d` work
+on a molecule. `attachModel3d` and `removeModel3d` work on a document, with one patch each. They
+change nothing but the record. They leave the document as it is when the first object with the id
+is not a molecule, because that is the object a patch would write. `parseModel3dRecord` checks a
+record without a drawing. `readModel3d` returns one of these:
 
 - `none`;
 - `unreadable`, with a reason;
@@ -42,10 +45,45 @@ work on a document, with one patch each. `parseModel3dRecord` checks a record wi
 - `current`, with the model.
 
 Reading never throws and trusts nothing. It checks every field and enum, finite numbers, a nonzero
-rotation, index ranges, duplicate and self bonds, a drawn atom named twice, parent chains that end
-at a drawn atom without a cycle, and limits of 20,000 atoms and 40,000 bonds before any loop over
-them. A record with an unknown style, look or other setting is unreadable and is never guessed at.
-Unknown extra keys are kept, so a later version can add some.
+rotation, a nonempty signature, index ranges, duplicate and self bonds, a drawn atom named twice,
+parent chains that end at a drawn atom without a cycle, and limits of 20,000 atoms and 40,000 bonds
+before any loop over them. A record with an unknown style, look or other setting is unreadable and
+is never guessed at. Unknown extra keys are kept, so a later version can add some. A reason quotes
+at most 80 characters of a stored value.
+
+## A record describes its drawing
+
+A matching signature is not enough. The builder refuses, and a read of a record signed for the
+drawing calls it unreadable (damaged), unless:
+
+- every atom of the drawing has exactly one record atom with its id, and no record atom names
+  another id;
+- where the drawn atom is a plain element, element and formal charge agree (H, D and T count as one
+  element). A label such as OMe or NH2, a typed group such as acetyl `Ac`, or a placeholder is only
+  checked for being there;
+- every chemical bond of the drawing joins the same two record atoms with the same order. A drawn
+  aromatic bond may be stored as aromatic, single or double, and a drawn dative bond as dative or
+  single;
+- no record bond other than a hydrogen bond joins two drawn atoms that the drawing does not join.
+
+## Turning with the drawing
+
+No command rewrites the record when the drawing is turned, flipped or scaled, and the molecule's
+`transform` and `rotation` are not read. `model3dDrawingTurn(model, molecule)` fits `drawnAt` to
+where the same atoms are now (least squares over the shared ids) and returns `{ rotation, scale }`:
+
+- `rotation` is a unit quaternion in the view frame (y up, z toward the viewer). The model is shown
+  with `rotation × view.rotation`: `view.rotation` acts first, then the drawing's turn.
+- `scale` multiplies `view.unitsPerAngstrom` and `view.offset`.
+- `offset` turns too: apply `rotation` to `(offset.x, -offset.y, 0)` and drop z.
+
+A turned drawing gives that turn about the viewing axis. A drawing flipped as a whole gives a half
+turn about an axis in the page (the drawing seen from behind), taken only when the mirrored fit is
+clearly better. An unequal stretch gives the best single factor. An unmoved or only moved drawing,
+fewer than two distinct positions, or a fit without meaning gives no turn and factor 1.
+
+Code that stores a record again (to change a setting, say) must first apply this turn to the view it
+read, since the builder takes `drawnAt` from the drawing as it is then.
 
 ## When a model is outdated
 
@@ -54,29 +92,33 @@ with the drawing's signature now, so undoing an edit makes the model current aga
 `conformerGraphSignature`, which moved unchanged into chem-core (`conformerSignature.ts`, with
 `doubleBondStereoState`; the desktop app re-exports both under their old names). Saved Spin 3D
 files hold its output, and the bytes are pinned by
-`__fixtures__/model3d/conformerSignatures.json`. To it the model adds the following:
+`__fixtures__/model3d/conformerSignatures.json`. After it comes the model's own part, written as
+JSON arrays so that no id or label can pass for another structure:
 
-- what a label stands for (`labelAsGroup`, `schemeAbbreviation`, `labelLiteral`, `labelBondSide`);
-- radicals;
-- stated hydrogens;
-- dative and wavy bonds;
-- group expansions.
+- atoms: id, element, charge, what a label stands for (`labelAsGroup`, `schemeAbbreviation`,
+  `labelLiteral`, `labelBondSide`), radicals and stated hydrogens;
+- chemical bonds: id, both ends, order, dative and wavy;
+- groups: label, atom ids, expansion and attachment points (not their page positions);
+- for every closed group of an imported CDXML file, whether it is mirrored, and which group it is.
 
 A model is **outdated** after a change to any of these:
 
 - atoms, elements or labels, and what a label stands for;
 - charges, radicals or stated hydrogens;
 - bonds or bond orders;
-- wedges, "either" marks or the side of a double bond.
+- wedges, "either" marks or the side of a double bond;
+- a group's atoms, expansion or attachment points.
 
-It is also outdated after a flip of a drawing with wedges (the mirror image), and on any molecule
-it was not made for: joined, split or partly copied.
+It is also outdated after a flip of a drawing with wedges or a closed CDXML group (the mirror
+image), and on any molecule it was not made for: joined, split or partly copied. A join keeps the
+host's model, or the absorbed molecule's when the host has none, so that an update can be offered.
 
 A model stays **current** after these:
 
 - isotopes, colors, fonts, bond styles without meaning (bold, dashed-single, dashed second line,
   depth weight) and hydrogen bonds;
-- moving, turning, scaling, stretching, two flips, and a flip of a drawing without wedges;
+- moving, turning, scaling, stretching, two flips, and a flip of a drawing without wedges or closed
+  CDXML groups;
 - Clean Up that keeps the molecule;
 - group and ungroup;
 - copy, paste, cut, Duplicate and paste into another document (atom ids stay molecule-local, so the
@@ -92,7 +134,8 @@ chemistry, and a false "outdated" is preferred to a wrong "current":
 - a flip of a drawing whose wedges do not make it chiral (a meso or misplaced wedge);
 - a label respelled with the same meaning (`Me` and `CH3`, `OMe` and `MeO`);
 - atoms or bonds in another array order, or a bond drawn from the other end;
-- an atom deleted and drawn again (it gets a new id);
+- an atom deleted and drawn again under a new id. The app may give the new atom the old id; if it
+  is then the same atom with the same bonds, the model is rightly current;
 - a CDXML file opened without a recorded label side for a side-dependent label (`SCN`), where
   opening records it. The 3D Workshop makes models only for documents already open, which carry
   the record.
@@ -109,7 +152,8 @@ stereocenters and double bonds against the drawing, as Spin 3D's flatten guard d
 Released 1.x versions read `compatibility.unknown` as open metadata. They open a file with a model,
 show the 2D drawing and write the record back. The test was run with the released code itself:
 `git archive <tag> packages | tar -x -C <temporary folder>`, then that tag's own chem-core and
-cdx-compat were bundled with esbuild (third-party packages from this checkout's `node_modules`).
+cdx-compat were bundled with esbuild (third-party packages from this checkout's `node_modules`, and
+`@chemdraft/*` from the tag's own `packages`).
 Each tag then opened this branch's JSON and `.chemdraft` envelope files and saved them again with
 its own writer. The bundles were not committed. Results on 2026-12-25:
 
@@ -124,7 +168,8 @@ gets.
 
 The files each version wrote are committed in
 `packages/chem-core/src/__fixtures__/model3d/released/`. `packages/cdx-compat/src/model3dReleasedFiles.test.ts`
-reads them on every run. The frozen 1.1.1 schema test in `packages/chem-core/src/model3d.test.ts`
+reads them on every run, and `apps/desktop/src/model3dStorage.test.ts` compares them with what the
+app's writer makes today. The frozen 1.1.1 schema test in `packages/chem-core/src/model3d.test.ts`
 proves that a file with a model is still a 1.1.1 file.
 
 ## Where else the record is proven
@@ -135,8 +180,9 @@ proves that a file with a model is still a 1.1.1 file.
   normalization;
 - the clipboard, cut, Duplicate and paste into another document;
 - move, scale, turn, flip, Clean Up, style, group and ungroup;
+- the model's turn under those commands, checked by projection;
 - join, split and relabel;
-- undo and redo;
+- undo and redo, also of attaching and removing;
 - byte-equal exports for other programs: CDXML apart from ChemDraft's own embedded copy and its
   hash, CDX, MOL V2000 and V3000, SDF, SMILES, SVG and PDF;
 - unchanged chemical identity.

@@ -989,7 +989,9 @@ function updateObject(
   retainBracketIdentity(location.object, updated);
   // An edit, restyle, or move keeps the object's host identity (objectIdentity.ts).
   retainObjectIdentity(location.object, updated);
-  if (location.object.type === "molecule" && updated.type === "molecule") {
+  // Only a change of the graph can outdate a stated count: a new color or a stored model must not
+  // erase one.
+  if (location.object.type === "molecule" && updated.type === "molecule" && ("atoms" in changes || "bonds" in changes)) {
     updated.atoms = clearChangedAtomHydrogenHints(location.object, updated.atoms, updated.bonds);
   }
   location.page.objects[location.objectIndex] = updated;
