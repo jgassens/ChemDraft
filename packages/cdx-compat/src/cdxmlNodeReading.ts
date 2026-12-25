@@ -1,6 +1,6 @@
 import { atomicNumberForElementSymbol, elementSymbolForAtomicNumber } from "@chemdraft/chem-core";
 import { bondedElementLabelMeaning } from "@chemdraft/template-library";
-import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
+import { nativeAtomLabelReading, nativeTypedChargedLabel, nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { PROPS } from "./cdxTags";
 
 /**
@@ -190,6 +190,27 @@ export function cdxmlNodeOwnLabelText(attributes: Record<string, string>, text: 
   return text?.trim() || attributes.GenericNickname?.trim() || undefined;
 }
 
+/** The numbers of a typed label that is one heavy atom with or without its hydrogens ("OH", "O"; carbon has no Element), else undefined. */
+export function cdxmlTypedAtomNumbers(label: string): { Element?: string; NumHydrogens?: string } | undefined {
+  const reading = nativeAtomLabelReading(label, { bonded: true });
+  if (reading.kind !== "spelled" && reading.kind !== "element" || reading.element === "H" || bondedElementLabelMeaning(reading.element) ||
+    (reading.kind === "spelled" ? reading.hydrogens === 0 : reading.element !== label)) return undefined;
+  return { ...(reading.element === "C" ? {} : { Element: String(atomicNumberForElementSymbol(reading.element)) }),
+    ...(reading.kind === "spelled" ? { NumHydrogens: String(reading.hydrogens) } : {}) };
+}
+
+/**
+ * The typed label of a node the writer wrote with its numbers: "OH", or "O" where the text draws the charge too ("O-").
+ * Undefined for any other node: nickname, text, Element, NumHydrogens and Charge must all say the same atom.
+ */
+export function cdxmlTypedAtomLabel(attributes: Record<string, string>, text: string | undefined): string | undefined {
+  const label = attributes.GenericNickname, charge = Number(attributes.Charge ?? 0);
+  const numbers = label && cdxmlNodeTypeIs(attributes, CdxmlNodeType.GenericNickname) ? cdxmlTypedAtomNumbers(label) : undefined;
+  if (!numbers || numbers.Element !== attributes.Element || numbers.NumHydrogens !== attributes.NumHydrogens) return undefined;
+  const charged = charge && text ? nativeTypedChargedLabel(text) : undefined;
+  return (charge ? charged?.label === label && charged?.charge === charge : text === label && numbers.NumHydrogens) ? label : undefined;
+}
+
 /**
  * The one rule for when the CDXML import reads a node's own label (its <t> text, else its
  * GenericNickname) rather than its Element. The import, the CDX writer's label choice and the CDX
@@ -201,7 +222,8 @@ export function cdxmlNodeOwnLabelText(attributes: Record<string, string>, text: 
  *  - never on a node that states an element with an isotope (`cdxmlNodeIsIsotopicElement`);
  *  - on a node holding a fragment, when it has one (the abbreviation's label, expanded or kept);
  *  - on a label kind (Nickname, Fragment, Formula, GenericNickname, Monomer), always: a label kind
- *    with no label text reads as the unknown atom "*";
+ *    with no label text reads as the unknown atom "*", and a typed "O-" as its nickname "O", whose
+ *    charge is its Charge (`cdxmlTypedAtomLabel`);
  *  - on an Unspecified node whose Element names no element, when it has one.
  * Everywhere else, a plain node (no NodeType) included, its text is not read: a plain node with
  * Element="Ar" and the text "Ph" is aryl.
@@ -214,7 +236,7 @@ export function cdxmlNodeLabelRead(attributes: Record<string, string>,
   if (cdxmlNodeIsIsotopicElement(attributes)) return undefined;
   const own = cdxmlNodeOwnLabelText(attributes, node.text);
   if (node.hasFragment) return own;
-  if (cdxmlNodeTypeIsLabel(attributes)) return own ?? "*";
+  if (cdxmlNodeTypeIsLabel(attributes)) return cdxmlTypedAtomLabel(attributes, node.text) ?? own ?? "*";
   if (own !== undefined && cdxmlNodeTypeIs(attributes, CdxmlNodeType.Unspecified) &&
     !cdxmlElementReadingIsElement(cdxmlElementReading(attributes))) return own;
   return undefined;

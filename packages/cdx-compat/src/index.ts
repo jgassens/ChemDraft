@@ -94,7 +94,7 @@ import {
 import { recordLabelEnds } from "./labelEnds";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
-import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
+import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, cdxmlTypedAtomLabel, cdxmlTypedAtomNumbers, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import { curvePointCount, formatCurvePoints3D, leaveOutRawProperties, parseCurvePoints3D, rawPropertiesLeftOutMessage, settleVisibleAttributes, type RawPropertiesLeftOut } from "./curvePoints3D";
 import { drawingOf, neighborsAtEnds, openedDepth, outsideAtoms, placesFrom, removeHand } from "./hiddenGroupBody";
@@ -2687,6 +2687,21 @@ function exportMoleculeObject(
   // Read once per molecule: filtering the source id map for every atom made a large fragment quadratic.
   const sourceAtomIds = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlAtomIdsByAtomId);
   const ownIds = new Map<string, string>();
+  // What an opened file left with this molecule, and its groups: the ids of their atoms are among these strings.
+  let recorded: Set<string> | undefined, signs: Map<string, string | undefined> | undefined;
+  const isRecorded = (id: string) => (recorded ??= new Set(JSON.stringify([molecule.superatoms,
+    Object.entries(molecule.compatibility?.unknown ?? {}).filter(([key]) => key.startsWith("cdxml"))]).split('"'))).has(id);
+  /** A label typed here that is one heavy atom ("OH", "O-"), with its numbers and its drawn sign; undefined for every other atom. */
+  const typedAtom = (atom: MoleculeAtom) => {
+    const numbers = atom.labelLiteral === true && atom.isotope === undefined && !atom.markCharge && !atom.markRadicals &&
+      atom.hydrogenCount === undefined && atom.cdxmlSourceId === undefined ? cdxmlTypedAtomNumbers(atom.element) : undefined;
+    // In a molecule opened from a file an "O-" keeps its text "O": its numbers are right without the sign.
+    if (!numbers || isRecorded(atom.id) || !numbers.NumHydrogens && molecule.compatibility?.sourceFormat === "cdxml") return undefined;
+    const sign = atom.formalCharge === 0 ? "" : (signs ??= new Map(planMoleculeAtomLabels(molecule).map(plan => [plan.atom.id, plan.charge]))).get(atom.id) ?? "";
+    // Written only where it reads back as this label and charge.
+    return cdxmlTypedAtomLabel({ ...numbers, Charge: String(atom.formalCharge), NodeType: "GenericNickname", GenericNickname: atom.element },
+      atom.element + sign) === undefined ? undefined : { ...numbers, sign };
+  };
   const atomLines = molecule.atoms.map((atom) => {
     const nodeId = idFor(atomIds, atom.id, allocator);
     const sourceAtomId = sourceAtomIds[atom.id];
@@ -2709,6 +2724,7 @@ function exportMoleculeObject(
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
     const rGroupLabel = atom.element.startsWith("R") && isGenericAtomLabel(atom.element);
     const isotope = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
+    const typed = typedAtom(atom);
     const elementNumber = heavyHydrogen ? 1
       : bondedMeaning === undefined ? atomicNumberForElement(atom.element) : undefined;
     // Element/group homonyms already carry their contextual meaning in Element: a bonded typed
@@ -2722,15 +2738,15 @@ function exportMoleculeObject(
     if (typeof atom.z === "number" && Number.isFinite(atom.z)) {
       attributes.push(`xyz="${formatPoint(atom)} ${formatNumber(cssPxToCdxml(atom.z))}"`);
     }
-    if (elementNumber !== undefined && atom.element !== "C") {
-      attributes.push(`Element="${elementNumber}"`);
+    if (typed?.Element !== undefined || elementNumber !== undefined && atom.element !== "C") {
+      attributes.push(`Element="${typed?.Element ?? elementNumber}"`);
     }
     if (isotope !== undefined) {
       attributes.push(`Isotope="${isotope}"`);
     }
     if (rGroupLabel) {
       attributes.push('NodeType="GenericNickname"', 'GenericNickname="R"');
-    } else if (elementNumber === undefined) {
+    } else if (elementNumber === undefined && !typed) {
       attributes.push(`Element="${escapeXmlAttribute(atom.element)}"`);
       warnings.push(bondedMeaning === undefined
         ? {
@@ -2781,14 +2797,15 @@ function exportMoleculeObject(
     // payload. Keep aromatic display (Order=1.5) while preserving the source's chosen N–H site.
     // In particular, zero is a constraint too; omitting it reopens the tautomer choice, and on an
     // ordinary atom (a kept count that disagrees with the derived one) adds the implicit H back.
-    if (atom.hydrogenCount !== undefined) {
-      attributes.push(`NumHydrogens="${atom.hydrogenCount}"`);
+    const hydrogenCount = typed?.NumHydrogens ?? atom.hydrogenCount;
+    if (hydrogenCount !== undefined) {
+      attributes.push(`NumHydrogens="${hydrogenCount}"`);
     }
     if (rGroupLabel || literalLabel) {
       // A regenerated literal node must retain its label semantics too, including any explicit
       // NumHydrogens. Element text alone does not identify a literal label to a CDXML reader.
       if (literalLabel && !rGroupLabel) attributes.push('NodeType="GenericNickname"', `GenericNickname="${escapeXmlAttribute(atom.element)}"`);
-      return `<n ${attributes.join(" ")}><t><s>${escapeXmlText(atom.element)}</s></t></n>`;
+      return `<n ${attributes.join(" ")}><t><s>${escapeXmlText(atom.element)}</s>${typed?.sign ? `<s face="64">${typed.sign}</s>` : ""}</t></n>`;
     }
     if (isotope !== undefined) {
       const label = (labels?.get(atom.id) ?? []).map((run) => {

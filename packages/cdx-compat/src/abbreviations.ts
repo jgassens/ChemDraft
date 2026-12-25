@@ -6,7 +6,7 @@ import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { abbreviationExpansionIssue } from "./abbreviationExpansion";
 import { cdxmlToCssPx, cssPxToCdxml, formatPoint } from "./coordinates";
 import { drawingOf, neighborsAtEnds, placeHiddenBody, planHiddenBodies, type ClosedGroup, type OpenedSurroundings } from "./hiddenGroupBody";
-import { cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlElementTextReading, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlElementTextReading, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTypedAtomLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
 export { abbreviationExpansionIssue, cdxmlNodeIsIsotopicElement };
 
@@ -550,6 +550,14 @@ export function restoreCdxmlAbbreviations(
     const handUnsure = !!closedGroup && placeHiddenBody(copy, closedGroup, hiddenPlans.get(closedGroup)!, drawing, bondLength, shiftPositions);
     mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings);
     positionLabel(copy, nativeAtom);
+    if (edit && nativeAtom.labelLiteral && cdxmlTypedAtomLabel(record.source.attrs, labelText(record.source)) !== undefined) {
+      // The numbers and the sign of a typed "OH" or "O-" say the atom as it was opened. An unchanged label still says its own count.
+      const now = edit === "hydrogen count" ? record.source : fragment.kids[index];
+      for (const key of ["Element", "NumHydrogens", "Charge", "GenericNickname"]) {
+        if (now.attrs[key] === undefined) delete copy.attrs[key]; else copy.attrs[key] = now.attrs[key];
+      }
+      if (now !== record.source) copy.kids = [...copy.kids.filter(child => child.name !== "t"), ...now.kids.filter(child => child.name === "t")];
+    }
     if (edit && !nativeAtom.labelLiteral && abbreviationLabel(copy) !== undefined) {
       // Text that no longer describes the edited atom. Without it a reader draws the atom from its attributes.
       copy.kids = copy.kids.filter(child => child.name !== "t");

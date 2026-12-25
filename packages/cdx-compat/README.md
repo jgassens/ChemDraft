@@ -67,9 +67,16 @@ in native `rGroups`; visible CDXML and CDX exports write the full label on a `Ge
 node. Bare `R`, `R'`, and `R''` keep their text without acquiring a numeric index.
 `cdx.atom_label_unexpanded` names each label exported without an expanded atom graph: the text and
 drawn attachments are preserved, but the file does not supply an explicit chemical expansion to
-other readers. Whether a node reads its own label or its `Element` decides it is one rule,
-`cdxmlNodeLabelRead`, shared by the import, the CDX writer's label choice and the acylium warning
-below. A node's own label is its text, or its `GenericNickname` when the text is blank. The first
+other readers. A label typed in ChemDraft that is one heavy atom, with or without its hydrogens
+(`OH`, `NH2`, `CH3`, `O-`, `NH3+`), is written with that atom's numbers beside its `GenericNickname`:
+the atomic number, `NumHydrogens` where the label says hydrogens, and `Charge`, whose sign the text
+draws as a superscript. The import reads such a node (`cdxmlTypedAtomLabel`: nickname, text and
+numbers all say the same atom) as the typed label again. An atom that carries a record of an opened
+file keeps its source node, and its label is written as before. So is an element with a charge (`O-`)
+typed in a molecule opened from a file: its numbers are right, and its text shows no sign.
+
+Whether a node reads its own label or its `Element` decides it is one rule, `cdxmlNodeLabelRead`,
+shared by the import, the CDX writer's label choice and the acylium warning below. A node's own label is its text, or its `GenericNickname` when the text is blank. The first
 case that applies decides:
 1. a node stating both an `Element` that names an element and an `Isotope` reads no label of its own;
 2. a node holding a fragment reads its own label, or none when it has none;

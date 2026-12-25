@@ -21,20 +21,22 @@ function unreadable(row: string, smiles: string, atoms: string, why: string, not
 const LABEL_TEXT = "The visible node holds the label as text, with no numbers for the atoms it says.";
 const PLACEHOLDER = "The engine is given a dummy atom for a label the app cannot resolve, so nothing counts the label's atoms.";
 
-/** The CDXML and CDX of every typed label, and the engine's answer for each label sent as a dummy atom. */
+/** The typed labels of one heavy atom: both files give its numbers. */
+const ONE_ATOM = ["OH", "HO", "NH2", "SH", "CH3", "NH", "O-", "NH3+"];
+
+/** The CDXML and CDX of every other typed label, and the engine's answer for each label sent as a dummy atom. */
 function typedLabelGaps([label, onOneBond, inChain]: typeof TYPED[number]): KnownGap[] {
   return [false, true].flatMap((chain) => {
     const row = `typed ${label} ${chain ? "in a chain" : "on one bond"}`, rest = chain ? "C2H6" : "CH3", end = chain ? " CH3" : "";
     const file = (reader: ReaderId, node: string, notices = "") =>
       gap(row, [reader], `${rest}: CH3? ${node}${chain ? " CH3?" : ""}${notices && `; ${notices}`}`, LABEL_TEXT);
     const exported = "cdxml.atom_element_symbol_exported", unexpanded = "cdx.atom_label_unexpanded";
-    const argon = "cdxml.bonded_element_label_exported", text = label === "NH3+" ? "NH3" : label, star = label === "NH3+" ? "*+" : "*";
-    const files = label === "O-" ? gap(row, FILES, `${chain ? "C2H6O" : "CH3O"}: CH3? O-{Element=8 Nickname=O O}?${chain ? " CH3?" : ""}`,
-      "The numbers are right, but the visible text is O without its minus.")
+    const argon = "cdxml.bonded_element_label_exported";
+    const files = ONE_ATOM.includes(label) ? []
       : label === "R" ? FILES.flatMap((reader) => file(reader, "*{Nickname=R R}"))
         : label === "Ar" ? [...file("CDXML", "*{Element=Ar no text}", argon), ...file("CDX", "*{Nickname=Ar Ar}", `${argon}, ${unexpanded}`)]
-          : [...file("CDXML", `${star}{Element=${text} Nickname=${text} ${text}}`, exported),
-            ...file("CDX", `${star}{Nickname=${text} ${text}}`, `${exported}, ${unexpanded}`)];
+          : [...file("CDXML", `*{Element=${label} Nickname=${label} ${label}}`, exported),
+            ...file("CDX", `*{Nickname=${label} ${label}}`, `${exported}, ${unexpanded}`)];
     if (!(chain ? inChain : onOneBond).includes("*")) return files;
     const tooManyBonds = label === "OMe" || label === "Ph", dummy = "export.smiles_atom_label";
     const molfile = tooManyBonds ? "valence, atom label" : "atom label";

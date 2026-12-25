@@ -169,8 +169,12 @@ function readLabel(text: string): AtomState | undefined {
 function writtenBeside(node: CdxElement, state: AtomState): string | undefined {
   const { Element: element, GenericNickname: nickname } = node.attrs, label = node.kids.find((kid) => kid.name === "t");
   const text = label && visibleText(label), read = text === undefined ? undefined : readLabel(text);
-  if (state.element !== "*" && nickname === undefined &&
-    (text === undefined || read && read.element === state.element && read.isotope === state.isotope && read.charge === state.charge)) return undefined;
+  const agrees = read && read.element === state.element && read.isotope === state.isotope && read.charge === state.charge;
+  // A nickname is a typed label: its letters and its text must say the atom's hydrogens too.
+  const named = nickname === undefined ? undefined : readLabel(nickname);
+  const typed = nickname === undefined || agrees && text!.startsWith(nickname) && named?.element === state.element &&
+    [read.hydrogens, named.hydrogens].every((count) => count === state.hydrogens);
+  if (state.element !== "*" && typed && (text === undefined || agrees)) return undefined;
   const all = [element === undefined ? "" : `Element=${element}`, nickname === undefined ? "" : `Nickname=${nickname}`, text ?? "no text"];
   return `{${all.filter(Boolean).join(" ")}}`;
 }
@@ -197,7 +201,8 @@ function fileAnswer(engine: RdkitMinimalModule, row: DrawingRow, binary: boolean
   }
   const atoms = nodes.map((node): MoleculeAtom => {
     const { id, Element: number, NodeType: type, NumHydrogens: hydrogens, Isotope: isotope, Radical: radical } = node.attrs;
-    const element = number === undefined ? !type || /^(Element|Unspecified)$/i.test(type) ? "C" : undefined
+    // Without a number a node is carbon, but a nickname only where it states the hydrogens of an atom.
+    const element = number === undefined ? !type || hydrogens !== undefined || /^(Element|Unspecified)$/i.test(type) ? "C" : undefined
       : /^\d+$/.test(number) ? elementSymbolForAtomicNumber(Number(number)) : undefined;
     return { id: id!, element: element ?? "*", x: 0, y: 0, formalCharge: Number(node.attrs.Charge ?? 0),
       ...(isotope === undefined ? {} : { isotope: Number(isotope) }), ...(hydrogens === undefined ? {} : { hydrogenCount: Number(hydrogens) }),

@@ -163,6 +163,7 @@ function typed([label, onOneBond, inChain, badged]: typeof TYPED[number], chain:
   const group = expected.includes("*"), oneAtom = !group && !["OMe", "Ph"].includes(label);
   const expanded = !group && !oneAtom;
   return rowOf(id, expected, document, {
+    ...(oneAtom && label.includes("H") ? { statedHydrogens: [1] } : {}),
     ...(group ? { unreadable: [label] } : {}), ...(oneAtom ? {} : { labels: { [labelId]: label } }),
     ...(expanded ? { warnings: { "Copy As SMILES": "export.smiles_abbreviation_expanded" } } : {}),
     ...(badged === "both" || badged === (chain ? "chain" : "one") ? { badges: [labelId] } : {})
