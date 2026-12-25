@@ -170,7 +170,10 @@ export class ExternalToolsController implements PluginHostExternalTools {
     });
     if (state.state !== "waiting") this.ended(signInId, tool);
   }
-  /** `signal` belongs to the calling command and counts until the program has started. */
+  /**
+   * `signal` belongs to the calling command. It refuses the request until the native start is under way; after
+   * that the program has the request, so the handle is returned and the run ends as cancelled.
+   */
   async run(plugin: ExternalToolPlugin, { attachmentIds, ...request }: PluginExternalToolRunRequest, signal?: AbortSignal): Promise<PluginExternalToolRunHandle> {
     const files = (): { attachments?: ExternalToolAttachment[] } => {
       if (!attachmentIds?.length) return {};
@@ -192,9 +195,11 @@ export class ExternalToolsController implements PluginHostExternalTools {
         }
         return nativeError(error);
       });
-      try { check(); assertWanted(signal); }
+      try { check(); }
       catch (error) { await this.engine.runCancel(run.runId).catch(() => undefined); throw error; }
       this.runs.set(run.runId, plugin.id);
+      // Not refused as `cancelled`: that says nothing was sent. Recorded first, so an unload still finds the run.
+      if (signal?.aborted) await this.engine.runCancel(run.runId).catch(() => undefined);
       return run;
     });
   }
