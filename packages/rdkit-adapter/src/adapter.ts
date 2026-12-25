@@ -14,6 +14,7 @@ import type {
   ChemistryStructureFormat,
   ChemistryStructureInput,
   ChemistryWarning,
+  StructureAnalysisResult,
   StructureProperties,
   StructureValidationResult
 } from "@chemdraft/chemistry-adapter";
@@ -75,7 +76,7 @@ function compositionResult(run: AnalysisRun): Extract<AnalysisResult, { kind: "c
  * Every decline still travels out as a warning rather than vanishing — a caller reading only
  * `properties` must still be able to see that Crippen logP refused and why.
  */
-function toStructureProperties(detailed: DetailedAnalysis): StructureProperties {
+function toStructureProperties(detailed: DetailedAnalysis, groupsNotRead: boolean): StructureProperties {
   const composition = compositionResult(detailed.run);
   const averageMass = scalarValue(detailed.run, "rdkit.average-mass");
   const exactMass = scalarValue(detailed.run, "rdkit.monoisotopic-mass");
@@ -84,7 +85,8 @@ function toStructureProperties(detailed: DetailedAnalysis): StructureProperties 
     ...(averageMass !== undefined ? { averageMass } : {}),
     ...(exactMass !== undefined ? { exactMass } : {}),
     ...(composition?.formalCharge != null ? { totalCharge: composition.formalCharge } : {}),
-    ...(detailed.composition
+    // A group left out of the atoms is left out of their count too: the placeholder is one atom, the group is several.
+    ...(detailed.composition && !groupsNotRead
       ? { atomCount: detailed.composition.atomCount, bondCount: detailed.composition.bondCount }
       : {}),
     stereochemistry: detailed.stereochemistry
@@ -150,15 +152,32 @@ function incompleteAnalysis(detailed: DetailedAnalysis): RdkitAnalysisIncomplete
 let runCounter = 0;
 
 /**
+ * What the engine is asked about a drawing: the structure, and the labels of the drawing that stand for a group the
+ * engine does not read as atoms (`nativeUncountedGroupLabels`). With any, the formula, the masses and the atom and
+ * bond counts are not given (`uncountedGroupDecline`), and the notice names the labels.
+ */
+export type RdkitStructureInput = ChemistryStructureInput & {
+  uncountedLabels?: readonly string[];
+  /** The atoms of `value` (0-based, in its order) that hold those labels; see `AnalyzeStructureRequest.uncountedAtomIndices`. */
+  uncountedAtomIndices?: readonly number[];
+};
+
+/** The contract of `ChemistryAdapter`, asking for the labels too. A caller of the plain contract is unchanged. */
+export interface RdkitChemistryAdapter extends ChemistryAdapter {
+  validateStructure(input: RdkitStructureInput): Promise<StructureValidationResult>;
+  analyzeStructure(input: RdkitStructureInput): Promise<StructureAnalysisResult>;
+}
+
+/**
  * The real chemistry adapter. Each call is one `AnalysisRun`.
  *
  * Callers that want provenance — which interpretation a number describes, which method produced it,
  * why a method declined — should call `analyzeStructure` directly rather than through this narrower
  * contract, which predates the run model.
  */
-export function createRdkitAdapter(): ChemistryAdapter {
+export function createRdkitAdapter(): RdkitChemistryAdapter {
   const analyze = async (
-    input: ChemistryStructureInput,
+    input: RdkitStructureInput,
     methodIds?: readonly string[]
   ): Promise<DetailedAnalysis | ChemistryWarning> => {
     if (!isSupportedFormat(input.format)) return unsupportedFormatError(input.format);
@@ -175,6 +194,8 @@ export function createRdkitAdapter(): ChemistryAdapter {
       startedAt: new Date().toISOString(),
       // Legacy adapter calls can run on the document thread and do not consume this depiction.
       includeDepiction: false,
+      ...(input.uncountedLabels?.length ? { uncountedLabels: [...input.uncountedLabels] } : {}),
+      ...(input.uncountedAtomIndices ? { uncountedAtomIndices: [...input.uncountedAtomIndices] } : {}),
       ...(methodIds ? { methodIds: [...methodIds] } : {})
     });
   };
@@ -223,7 +244,7 @@ export function createRdkitAdapter(): ChemistryAdapter {
       return {
         input,
         validation: { valid: errors.length === 0, errors, warnings: nonErrors },
-        properties: errors.length === 0 ? toStructureProperties(outcome) : { stereochemistry: [] },
+        properties: errors.length === 0 ? toStructureProperties(outcome, (input.uncountedLabels ?? []).some((label) => label.trim() !== "")) : { stereochemistry: [] },
         warnings
       };
     }

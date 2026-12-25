@@ -23,7 +23,7 @@ import { nativeTemplateForToolCommand } from "./ringTemplates";
 import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
-import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
+import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
 import { applyNativeAtomProblemFix } from "./documentWorkflow";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
@@ -2366,6 +2366,11 @@ export function MainWindow({
       const { structureFormat: format, structure, refusalReason, refusalCode } = analysisFacingStructure(molecule, documentRef.current);
       const subjectKey = analysisSubjectKey(molecule, documentRef.current);
       const unspellableLabels = nativeMoleculeUnspellableLabels(molecule);
+      // The labels among them that are no variable group: the engine gives no formula or mass while the drawing holds one.
+      const uncountedLabels = nativeUncountedGroupLabels(molecule);
+      // With the atoms behind them, by index in `structure` (written by the same step), so a report renames only the
+      // components that hold one.
+      const uncounted = uncountedLabels.length > 0 ? { uncountedLabels, uncountedAtomIndices: nativeUncountedGroupAtomIndices(molecule) } : {};
       const client = analysisClient();
       if (!client) {
         setStatus("Analysis is unavailable in this runtime");
@@ -2383,6 +2388,7 @@ export function MainWindow({
           {
             format,
             value: structure,
+            ...uncounted,
             ...(refusalReason ? { refusalReason } : {}),
             ...(refusalCode ? { refusalCode } : {}),
             ...(interpretationOverride ? { interpretationOverride } : {})
@@ -2397,12 +2403,12 @@ export function MainWindow({
         // A run for an interpretation holds only that interpretation's composition: the drawing's own is asked for apart.
         const holdsDative = !refusalReason && molecule.bonds.some(isDativeBond);
         const asDrawn = holdsDative && interpretationOverride
-          ? await client.analyze("selection", { format, value: structure, methodIds: ["rdkit.composition"] }, { immediate: true }) : run;
+          ? await client.analyze("selection", { format, value: structure, methodIds: ["rdkit.composition"], ...uncounted }, { immediate: true }) : run;
         if (asDrawn !== run && overtaken(asDrawn)) return;
         const drawn = holdsDative ? asDrawn.results.find((result) => result.kind === "composition" && result.interpretationId === "source" && result.status === "ok") : undefined;
         const disagreement = dativeFormulaDisagreement(molecule, drawn?.kind === "composition" ? drawn.formula : undefined);
         if (disagreement) {
-          run = await client.analyze("selection", { format, value: structure, refusalReason: disagreement, refusalCode: "structure.dative_bond_unsupported" }, { immediate: true });
+          run = await client.analyze("selection", { format, value: structure, refusalReason: disagreement, refusalCode: "structure.dative_bond_unsupported", ...uncounted }, { immediate: true });
           if (overtaken(run)) return;
         }
         const report = buildAnalysisReport(run);
@@ -2410,7 +2416,7 @@ export function MainWindow({
         // What these numbers describe, so the pane can say when they stop describing it.
         setAnalysisSubject(subjectKey);
         setAnalysisInterpretation(interpretationOverride);
-        const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels);
+        const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels, uncountedLabels);
         setStatus(`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`);
       } finally {
         if (!superseded) setAnalysisBusy(false);
@@ -14619,6 +14625,7 @@ export function MainWindow({
             documentIdentityRef.current === validatedIdentity && getSelectedMolecule(present)?.id === molecule.id &&
             assistantDocumentContentUnchanged(validatedDocument, present, { checkBracketIdentity: true });
           let analysis: StructureAnalysisResult;
+          const validatedUncounted = nativeUncountedGroupLabels(molecule);
           try {
             // The chemistry adapter is the real RDKit engine now, so the WASM loader has to be
             // registered before the first call. Dynamically imported for the same reason the SMILES
@@ -14626,7 +14633,7 @@ export function MainWindow({
             // nor the 7.5 MB `.wasm` belongs in the static startup graph.
             const { registerRdkitWasmLoader } = await import("./rdkitWasmLoader");
             registerRdkitWasmLoader();
-            analysis = await chemistryAdapter.analyzeStructure(validationInput);
+            analysis = await chemistryAdapter.analyzeStructure({ ...validationInput, uncountedLabels: validatedUncounted, ...(validatedUncounted.length > 0 ? { uncountedAtomIndices: nativeUncountedGroupAtomIndices(molecule) } : {}) });
           } catch (error) {
             // The engine failed, could not load, or refused the structure for size: this structure was
             // not checked. One plain sentence, never "Invalid" and never the previous structure's result
@@ -14661,7 +14668,7 @@ export function MainWindow({
               commitDocumentChange(present => validationResultStillCurrent(present)
                 ? applyAnalysisToSelectedMolecule(present, analysis) : present, "Validate Selected Structure");
             } finally { markValidationResultBasis(); }
-            const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels);
+            const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels, nativeUncountedGroupLabels(molecule));
             setStatus(placeholderNote ? `Validated with ${placeholderNote}` : formatAnalysisStatus(analysis));
             return;
           }

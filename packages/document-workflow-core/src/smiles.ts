@@ -13,6 +13,8 @@ import {
   nativeImplicitHydrogenCount,
   nativeSingleHeavyElementLabelValence
 } from "./atoms";
+import { isBondedGenericAtomLabel, isGenericAtomLabel } from "@chemdraft/template-library";
+import { nativeAnalysisMolfile } from "./molfileInterop";
 import {
   atomPairKey,
   findSingleCycleAtomIds,
@@ -41,6 +43,46 @@ export function nativeMoleculeUnspellableLabels(molecule: MoleculeObject): strin
       !expandable.has(atom.id)
     ))
     .map((atom) => atom.element))];
+}
+
+/** What a label of only spaces is called where labels are named. */
+export const BLANK_LABEL_NAME = "(blank label)";
+
+/**
+ * The labels of a molecule that the analysis engine is sent as a placeholder for a group it cannot read as atoms ("SO2NH"
+ * between two atoms, a typed "Foo", an "NH" the writer cannot spell on an aromatic ring, "NH15"), each once. A formula,
+ * mass, m/z, isotope pattern or atom count of such a molecule would leave the group out and still read as the whole
+ * molecule, so the analysis gives none (AGENTS.md section 8). Decided by the step that writes the file for the engine
+ * (`nativeAnalysisMolfile`): every atom it writes as a placeholder is listed, except a variable group drawn on purpose
+ * (R, R1, X, Ar, A, Q, M, Nu, E, LG, PG, ?, *: `isGenericAtomLabel`), which keeps its numbers, with the placeholder shown.
+ * A drawing the engine is not sent (an unknown bond order refuses it) lists nothing.
+ */
+export function nativeUncountedGroupLabels(molecule: MoleculeObject): string[] {
+  return [...new Set(unreadPlaceholders(molecule).map(({ label }) => label.trim() === "" ? BLANK_LABEL_NAME : label))];
+}
+
+/**
+ * The atoms behind `nativeUncountedGroupLabels`, by index in the file written for the engine (every drawn atom keeps its
+ * index; the atoms a group label expands to follow them), in ascending order. The engine reads from them which of the
+ * drawing's components hold an unread group, so that a component with only a variable group on purpose keeps its formula.
+ */
+export function nativeUncountedGroupAtomIndices(molecule: MoleculeObject): number[] {
+  const unread = unreadPlaceholders(molecule);
+  if (unread.length === 0) return [];
+  const ids = new Set(unread.map(({ atomId }) => atomId));
+  return nativeAnalysisMolfile(molecule).expanded.atoms.flatMap((atom, index) => ids.has(atom.id) ? [index] : []);
+}
+
+/** The atoms the writer for the engine writes as a placeholder and that are not a variable group drawn on purpose. */
+function unreadPlaceholders(molecule: MoleculeObject): { atomId: string; label: string }[] {
+  if (molecule.atoms.length === 0) return [];
+  try {
+    return nativeAnalysisMolfile(molecule).placeholders
+      // A drawn prime (R′, R″) is the same label as R' and R''.
+      .filter(({ label }) => !isGenericAtomLabel(label.replace(/\u2032/g, "'").replace(/\u2033/g, "''")) && !isBondedGenericAtomLabel(label));
+  } catch {
+    return [];
+  }
 }
 
 /**
