@@ -50,13 +50,14 @@ export function legacySignInResult(result: PluginExternalToolSignInResult, platf
 interface ReadStatus { status: ExternalToolStatus; installId?: string; began: number }
 /** One question to the user that several commands of a plugin may wait on; `dialog` is set while it is asked. */
 interface PendingConsent { result: Promise<ExternalToolStatus>; waiting: number; dialog?: AbortController }
+const stopped = (): Error => fail("The request was stopped.", "cancelled");
 /** Refuses the call of a command that has ended or was stopped. */
-const assertWanted = (signal: AbortSignal | undefined): void => { if (signal?.aborted) throw fail("cancelled"); };
+const assertWanted = (signal: AbortSignal | undefined): void => { if (signal?.aborted) throw stopped(); };
 /** `result`, unless `signal` aborts first; the work behind it goes on. */
 function unlessAborted<T>(result: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return result;
   return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(fail("cancelled"));
+    const abort = () => reject(stopped());
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
@@ -333,7 +334,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
       left = true; joined.waiting -= 1;
       // Nobody is left to use an answer: the question is withdrawn. An answer already given is still saved.
       if (!joined.waiting && joined.dialog) {
-        joined.dialog.abort(fail("cancelled"));
+        joined.dialog.abort(stopped());
         if (this.consents.get(key) === joined) this.consents.delete(key);
       }
     };
@@ -351,7 +352,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
     const key = this.key(plugin.id, read.status.tool);
     let { status, installId } = read;
     for (;;) {
-      if (!consent.waiting) throw fail("cancelled");
+      if (!consent.waiting) throw stopped();
       const dialog = consent.dialog = new AbortController();
       const untrack = this.track(plugin.id, dialog);
       let result: "granted" | "declined";

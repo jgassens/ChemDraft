@@ -183,7 +183,8 @@ describe("ExternalToolsController", () => {
     const consent = vi.fn<ExternalToolsPresenter["consent"]>(() => answer.promise);
     const controller = new ExternalToolsController(e, { consent, install: vi.fn() });
     const command = new AbortController();
-    const refused = expect(controller.run(plugin, request, command.signal)).rejects.toMatchObject({ code: "cancelled" });
+    const refused = expect(controller.run(plugin, request, command.signal)).rejects
+      .toMatchObject({ code: "cancelled", message: "The request was stopped." });
     await vi.waitFor(() => expect(consent).toHaveBeenCalled());
     command.abort();
     expect(consent.mock.calls[0]![2].aborted).toBe(true);
