@@ -310,7 +310,7 @@ function OpenPanelView({
       </header>
       {stale ? (
         <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-          {staleReportText(panel.pluginId, showsRunAgain)}
+          {staleReportText(panel.pluginId, showsRunAgain, nucleusSwitch?.otherTab)}
         </div>
       ) : null}
       {/* The open state of a report belongs to one plugin's panel; another panel starts closed, the same one run again keeps it. */}

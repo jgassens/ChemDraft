@@ -52,7 +52,8 @@
   --cd-radius-window: 0;
   --cd-control-height: 24px;
   --cd-tool-size: 24px;
-  --cd-focus-ring: 0 0 0 2px rgb(29 127 104 / 28%);
+  --cd-focus-ring-color: rgb(29 127 104 / 28%);
+  --cd-focus-ring: 0 0 0 2px var(--cd-focus-ring-color);
   --cd-shadow-floating: 0 8px 18px rgb(34 40 44 / 14%);
   --cd-shadow-panel: 0 10px 24px rgb(34 40 44 / 16%);
   --cd-panel-edge-highlight: var(--cd-bg-control-translucent);
@@ -7203,6 +7204,16 @@ body.file-warnings-window {
   max-width: 100%;
   min-width: 0;
   overflow-x: auto;
+}
+
+/* A box that scrolls, when the keyboard is on it: the ring stands inside its edge, so that nothing cuts it, and
+   over what is in it. */
+.plugin-panel-content:focus-visible,
+.plugin-panel > .plugin-report:focus-visible,
+.plugin-report-table-scroll:focus-visible,
+.nmr-shifts-scroll:focus-visible {
+  outline: 2px solid var(--cd-focus-ring-color);
+  outline-offset: -2px;
 }
 
 .plugin-report-table table {

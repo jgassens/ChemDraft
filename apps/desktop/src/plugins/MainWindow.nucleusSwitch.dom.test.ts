@@ -515,6 +515,7 @@ describe("MainWindow Run again (in-page panel)", () => {
     await flush();
     await click(runAgainButton()!);
     expect(problem()).toBe(OTHER_TAB_REASON);
+    expect(container!.querySelector('[data-testid="plugin-panel-stale"]')!.textContent).toBe(OTHER_TAB_REASON);
     expect(reads).toEqual([["m1"]]);
     expect(figureTitle()).toBe("Predicted 1H NMR");
   });

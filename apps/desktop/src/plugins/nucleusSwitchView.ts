@@ -25,6 +25,8 @@ export interface NucleusSwitchView {
   /** The nucleus the menu shows: the figure's, or the one being predicted. */
   readonly selected: SwitchNucleus;
   readonly busy: boolean;
+  /** The spectrum's own document tab is open and another is in front. */
+  readonly otherTab?: boolean;
   readonly error?: string;
   /** Tells one Run again failure from the next with the same words, so a closed line opens again. */
   readonly errorNumber?: number;
@@ -88,7 +90,7 @@ function parseBondStyles(value: unknown): NucleusSwitchView["bondStyles"] {
 /** The view out of a message from another window; anything that is not exactly a view is dropped. */
 export function parseNucleusSwitchView(value: unknown): NucleusSwitchView | undefined {
   if (value === null || typeof value !== "object") return undefined;
-  const candidate = value as { options?: unknown; selected?: unknown; busy?: unknown; error?: unknown; errorNumber?: unknown; hydrogens?: unknown; bondStyles?: unknown };
+  const candidate = value as { options?: unknown; selected?: unknown; busy?: unknown; otherTab?: unknown; error?: unknown; errorNumber?: unknown; hydrogens?: unknown; bondStyles?: unknown };
   if (!Array.isArray(candidate.options) || candidate.options.length === 0 || candidate.options.length > SWITCH_NUCLEI.length) return undefined;
   if (!candidate.options.every(isSwitchNucleus) || new Set(candidate.options).size !== candidate.options.length) return undefined;
   if (!isSwitchNucleus(candidate.selected) || !candidate.options.includes(candidate.selected)) return undefined;
@@ -100,6 +102,7 @@ export function parseNucleusSwitchView(value: unknown): NucleusSwitchView | unde
     options: candidate.options,
     selected: candidate.selected,
     busy: candidate.busy,
+    ...(candidate.otherTab === true ? { otherTab: true } : {}),
     ...(candidate.error !== undefined && candidate.error !== "" ? {
       error: limitSwitchError(candidate.error),
       ...(Number.isSafeInteger(candidate.errorNumber) ? { errorNumber: candidate.errorNumber as number } : {})
@@ -112,7 +115,8 @@ export function parseNucleusSwitchView(value: unknown): NucleusSwitchView | unde
 export function sameNucleusSwitchView(left: NucleusSwitchView | undefined, right: NucleusSwitchView | undefined): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
-  return left.selected === right.selected && left.busy === right.busy && left.error === right.error &&
+  return left.selected === right.selected && left.busy === right.busy && left.otherTab === right.otherTab &&
+    left.error === right.error &&
     left.errorNumber === right.errorNumber &&
     left.options.length === right.options.length && left.options.every((option, index) => option === right.options[index]) &&
     JSON.stringify(left.hydrogens) === JSON.stringify(right.hydrogens) &&

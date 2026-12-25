@@ -555,3 +555,15 @@ describe("the letters at charged, labelled and isotope atoms, as the NMR window 
     expect([written(right.molecule), written(left.molecule)].sort()).toEqual(["H3N+", "NH3+"]);
   });
 });
+
+describe("a plain bond at a label with a mass number", () => {
+  const labels: LabelCase[] = [{ name: "15NH2", element: "15N", hydrogens: 2 }, { name: "13CH3", element: "13C", hydrogens: 3 }];
+
+  it.each(labels)("ends before the $name letters where the page ends it", (label) => {
+    for (const degrees of DIRECTIONS) for (const length of [25, 64]) {
+      const { structure, layout } = layOutAtScreenLength(label, undefined, length, degrees);
+      const object = pageMolecule(structure, layout, label, undefined, { ...nativeFigureDrawingStyle(45 * layout.fitScale, FONT) });
+      expectSameInk(windowInk(layout), pageInk(object, "b3"), `${label.name} plain ${length} px ${degrees} degrees`);
+    }
+  });
+});

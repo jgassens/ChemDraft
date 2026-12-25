@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { installPluginPanelInputFocus } from "./pluginPanelInputFocus";
 import { installPluginPanelPointerFeed } from "./pluginPanelPointerFeed";
+import { installPluginPanelTabLoop } from "./pluginPanelTabLoop";
 import { startPaletteWindowDrag } from "../window-manager";
 import { hideCurrentPanelWindow } from "./panelWindowControls";
 import {
@@ -181,6 +182,8 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
   }, [payload?.reportRevision ?? payload?.revision]);
 
   const isCoreAnalysisWindow = identity?.pluginId === ANALYSIS_WINDOW_OWNER_ID;
+  const isNmrWindow = identity?.pluginId === NMR_PREDICTOR_PLUGIN_ID;
+  useEffect(() => isNmrWindow ? installPluginPanelTabLoop() : undefined, [isNmrWindow]);
   const stale = payload !== undefined && staleness?.revision === payload.revision && staleness.stale;
   const title = isCoreAnalysisWindow
     ? analysisWindowTitle(analysisPayload)
@@ -277,7 +280,7 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
           <>
             {stale ? (
               <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-                {staleReportText(payload.pluginId, showsRunAgain)}
+                {staleReportText(payload.pluginId, showsRunAgain, payload.nucleusSwitch?.otherTab)}
               </div>
             ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}

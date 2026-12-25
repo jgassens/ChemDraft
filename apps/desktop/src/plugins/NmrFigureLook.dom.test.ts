@@ -761,6 +761,45 @@ describe("the sections", () => {
   });
 });
 
+describe("the keyboard and the boxes that scroll", () => {
+  const sizes = { scrollWidth: 0, clientWidth: 0 };
+  beforeEach(() => {
+    for (const key of ["scrollWidth", "clientWidth"] as const) {
+      Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: () => sizes[key] });
+    }
+  });
+  afterEach(() => {
+    for (const key of ["scrollWidth", "clientWidth"] as const) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[key];
+  });
+  const resize = () => act(() => { for (const observer of [...FakeResizeObserver.live]) observer.report(380); });
+
+  it("makes a table's box a Tab stop only while the table is wider than it", () => {
+    Object.assign(sizes, { scrollWidth: 300, clientWidth: 300 });
+    mount(butanolReport(), 380);
+    click(all<HTMLButtonElement>(".nmr-fold-toggle")[0]!);
+    click(one<HTMLButtonElement>(".nmr-more"));
+    const boxes = () => [one<HTMLElement>(".nmr-shifts-scroll"), one<HTMLElement>(".nmr-shifts-full .plugin-report-table-scroll")];
+    for (const box of boxes()) expect(box.getAttribute("tabindex")).toBeNull();
+    sizes.scrollWidth = 500;
+    resize();
+    for (const box of boxes()) {
+      expect(box.getAttribute("tabindex")).toBe("0");
+      expect(box.getAttribute("aria-label")).toBeTruthy();
+    }
+    sizes.scrollWidth = 300;
+    resize();
+    for (const box of boxes()) expect(box.getAttribute("tabindex")).toBeNull();
+  });
+
+  it("draws the window's ring inside the edge of every box that scrolls", () => {
+    const rule = cssRule([".plugin-panel-content:focus-visible", ".plugin-panel > .plugin-report:focus-visible",
+      ".plugin-report-table-scroll:focus-visible", ".nmr-shifts-scroll:focus-visible"].join(",\n"));
+    expect(rule).toMatch(/outline:\s*2px solid var\(--cd-focus-ring-color\)/);
+    expect(rule).toMatch(/outline-offset:\s*-2px/);
+    expect(css).toMatch(/--cd-focus-ring:\s*0 0 0 2px var\(--cd-focus-ring-color\)/);
+  });
+});
+
 describe("Copy and Export", () => {
   const OLD_LOOK_CLASSES = [".lf-label-background", ".lf-label-leader", ".lf-tick", ".lf-spectrum:not(.nmr-spectrum)"];
   const parse = (markup: string) => new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;

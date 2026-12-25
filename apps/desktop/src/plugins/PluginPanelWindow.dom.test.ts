@@ -1656,3 +1656,29 @@ describe("PluginPanelWindow Run again and the out-of-date line", () => {
     expect(banner()).toBe("This result may be out of date: the structure changed since it was computed.");
   });
 });
+
+describe("PluginPanelWindow Tab from the last control", () => {
+  const NMR = "org.chemdraft.nmr.predictor";
+
+  it("goes straight to the first control of the NMR window, and Shift+Tab straight back", async () => {
+    await mountWindow(pluginPanelWindowId(NMR, PANEL_ID));
+    await broadcast(reportPayload({ pluginId: NMR, report: {
+      title: "NMR Prediction",
+      sections: [{ kind: "actions", id: "a", buttons: [{ actionId: "one", label: "One" }, { actionId: "two", label: "Two" }] }]
+    } as PluginPanelReport }));
+    const first = container!.querySelector<HTMLButtonElement>(".palette-close-button")!;
+    const last = [...container!.querySelectorAll<HTMLButtonElement>(".plugin-panel-content button")].at(-1)!;
+    const press = (from: HTMLElement, shiftKey: boolean) => {
+      from.focus();
+      const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      act(() => { from.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(press(last, false)).toBe(true);
+    expect(document.activeElement).toBe(first);
+    expect(press(first, true)).toBe(true);
+    expect(document.activeElement).toBe(last);
+    // Between the ends Tab is the web view's own.
+    expect(press(first, false)).toBe(false);
+  });
+});

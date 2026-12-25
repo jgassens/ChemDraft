@@ -232,6 +232,7 @@ export function layoutStructure(
     };
   });
   const byIndex = new Map(atoms.map((atom) => [atom.index, atom]));
+  const massNumbered = new Set(native.atoms.flatMap((atom) => atom.isotope === undefined ? [] : [atom.id]));
   const bondLinesOf = new Map<HostLinkedFigureStructure["bonds"][number], LaidOutBond["lines"]>();
   const collisionPoints: { x: number; y: number }[] = [];
   const bonds: LaidOutBond[] = structure.bonds.flatMap((bond, bondIndex) => {
@@ -251,7 +252,10 @@ export function layoutStructure(
       const pieces = visibleIntervals(line, backgrounds);
       return pieces.length === 1 && pieces[0]![1] - pieces[0]![0] >= 2;
     });
-    if (!whole && planned) {
+    // A mass number stands raised before its letter, outside the areas behind the label that the plain line is
+    // checked against: the line would run on under it. Such a bond takes the page's own ink too.
+    const atMassNumber = massNumbered.has(`a${bond.from}`) || massNumbered.has(`a${bond.to}`);
+    if ((!whole || atMassNumber) && planned) {
       const { laidOut, outline } = laidOutBondFromPlan(bond, planned, nativeStyle.bondStrokeWidthPx);
       bondLinesOf.set(bond, outline);
       for (const line of outline) collisionPoints.push({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 });
