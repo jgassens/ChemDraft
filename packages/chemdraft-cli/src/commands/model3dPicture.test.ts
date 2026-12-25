@@ -84,6 +84,32 @@ describe("render-document crops to what a stored model draws", () => {
     expect(await height(document)).toBeGreaterThan(unmoved + 0.75 * -modelBounds(molecule).minY);
   }, 60_000);
 
+  it.each(["svg", "png", "pdf"] as const)("says in %s when a model could not be drawn, as it says other export warnings", async format => {
+    const molecule = stored("caffeine");
+    const outdated = { ...molecule, atoms: molecule.atoms.map(atom => atom.id === "a3" ? { ...atom, element: "S" } : atom) };
+    const unreadable = { ...stored("alanine", { id: "bad", x: 480 }), compatibility: { warnings: [], unknown: { "chemdraft.model3d.v1": 1 } } };
+    const input = join(directory, `warned-${format}.json`), out = join(directory, `warned.${format}`);
+    await writeFile(input, serializeDocument(documentOf(outdated, unreadable)));
+    const lines: string[] = [];
+    expect(await runRenderDocumentCommand(["--document", input, "--out", out, "--format", format],
+      { stdout: line => lines.push(line), stderr: () => undefined })).toBe(0);
+    const result = JSON.parse(lines.at(-1)!);
+    const expected = [
+      expect.objectContaining({ code: "model3d-outdated", severity: "warning", objectId: "caffeine",
+        message: expect.stringContaining("The stored 3D model is out of date and is not drawn.") }),
+      expect.objectContaining({ code: "model3d-unreadable", severity: "warning", objectId: "bad",
+        message: expect.stringContaining("The stored 3D model is not drawn.") })
+    ];
+    expect(result.exportWarnings).toEqual(expect.arrayContaining(expected));
+    expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining("The stored 3D model is out of date and is not drawn."),
+      expect.stringContaining("The stored 3D model is not drawn.")]));
+    // Each also goes with its molecule.
+    expect(result.molecules.find((entry: { objectId: string }) => entry.objectId === "caffeine").exportWarnings)
+      .toEqual(expect.arrayContaining([expected[0]]));
+    expect(result.molecules.find((entry: { objectId: string }) => entry.objectId === "bad").exportWarnings)
+      .toEqual(expect.arrayContaining([expected[1]]));
+  }, 60_000);
+
   it("measures no hidden mark, and an arrow where it is drawn", () => {
     const molecule = stored("caffeine");
     const atom = molecule.atoms.find(a => a.id === "a3")!;

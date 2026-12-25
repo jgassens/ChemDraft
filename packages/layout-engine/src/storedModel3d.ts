@@ -207,10 +207,27 @@ function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord, place
  */
 export function layoutStoredModel3d(molecule: MoleculeObject, record: StoredModel3dRecord,
   paper: Readonly<Model3dPaper> = whiteModel3dPaper): Model3DLayout | undefined {
+  const known = layouts.get(molecule);
+  if (known?.record === record && known.color === paper.color && known.dark === paper.dark) return known.layout;
   const placement = drawingPlacement(molecule, record);
   if (!placement) return undefined;
-  const layout = layoutModel3D(modelInput(molecule, record, placement, paper));
-  return { ...layout, fragments: withStableIds(layout.fragments, `model3d-${molecule.id}`) };
+  const laidOut = layoutModel3D(modelInput(molecule, record, placement, paper));
+  const layout = { ...laidOut, fragments: withStableIds(laidOut.fragments, `model3d-${molecule.id}`) };
+  layouts.set(molecule, { record, color: paper.color, dark: paper.dark, layout });
+  drawnBounds.set(molecule, { record, bounds: layout.bounds });
+  return layout;
+}
+
+// The page draws a model, and code that measures the page asks for it again on the same white paper: the last
+// layout of each molecule is kept, and shared, since no caller changes one.
+const layouts = new WeakMap<MoleculeObject, { record: StoredModel3dRecord; color: string; dark: boolean; layout: Model3DLayout }>();
+// The paper only colors a model, so its bounds are the same on any paper.
+const drawnBounds = new WeakMap<MoleculeObject, { record: StoredModel3dRecord; bounds: LayoutBounds }>();
+
+/** The bounds of the model `record` of `molecule` as drawn, laid out once for each molecule. */
+function storedModel3dBounds(molecule: MoleculeObject, record: StoredModel3dRecord): LayoutBounds {
+  const known = drawnBounds.get(molecule);
+  return known?.record === record ? known.bounds : layoutStoredModel3d(molecule, record)!.bounds;
 }
 
 /**
@@ -345,10 +362,14 @@ export function hiddenByStoredModels(
   }) } };
 }
 
-/** What `planPageSvgRender` draws of stored models, for code that measures a page, or undefined when it draws none. */
+/**
+ * What `planPageSvgRender` draws of stored models, for code that measures a page, or undefined when it draws none
+ * (at the cost of one key lookup for each molecule). A model is laid out only when its `bounds` are read, so code
+ * that needs only the anchors or the hidden marks never lays one out.
+ */
 export function storedModel3dOnPage(page: DocumentPage): {
   /** By molecule: the bounds of its model, and whether the model stands in for the drawing. */
-  models: ReadonlyMap<DocumentObject, { bounds: LayoutBounds; hidesDrawing: boolean }>;
+  models: ReadonlyMap<DocumentObject, { readonly bounds: LayoutBounds; hidesDrawing: boolean }>;
   hiddenMarkIds: ReadonlySet<string>;
   anchorPage: DocumentPage;
 } | undefined {
@@ -356,8 +377,10 @@ export function storedModel3dOnPage(page: DocumentPage): {
   if (!models) return undefined;
   const hidden = hiddenByStoredModels(page.objects, page, models);
   return {
-    models: new Map([...models].map(([object, record]) => [object,
-      { bounds: layoutStoredModel3d(object as MoleculeObject, record)!.bounds, hidesDrawing: record.show === "3d" }])),
+    models: new Map([...models].map(([object, record]) => [object, {
+      get bounds() { return storedModel3dBounds(object as MoleculeObject, record); },
+      hidesDrawing: record.show === "3d"
+    }])),
     hiddenMarkIds: hidden?.markIds ?? new Set<string>(),
     anchorPage: hidden?.anchorPage ?? page
   };

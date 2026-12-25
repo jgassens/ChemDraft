@@ -120,8 +120,9 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
   mark that the rule gives to a shown molecule is drawn, even when it is linked to a hidden one; a
   mark linked to a hidden one that no atom claims is left out. A mechanism arrow anchored to a hidden
   atom ends on that atom of the model, and one anchored to a hidden mark moves that end as far as the
-  mark's atom moved. Only the painted arrow's anchored ends move: stored control points stay, and its
-  frame for selection and for the app's Page export is still taken from the drawing.
+  mark's atom moved. Only the painted arrow's anchored ends move: stored control points stay. Its
+  frame for selection (`documentObjectInteractionBounds`) follows the painted arrow, so it ends on the
+  model too.
 - Labels are two texts, a halo below the letter, and charges are raised plain characters, set as
   the drawing sets them (some programs ignore `paint-order`; superscript characters change font).
 - Hydrogens with a `parent` grow from it, at full growth. A hydrogen bonded to some other atom than
@@ -133,8 +134,10 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
   as white.
 - A molecule the caller planned labels for (`atomLabelPlans`, Spin 3D) is drawn as a drawing.
 - `storedModel3dOnPage(page)` tells code that measures a page what the plan shows: each model's
-  bounds, whether it hides its drawing, and the marks left out. The CLI's `render-document` (and so
-  the MCP server) crops its pictures by it, and grows the PDF page to hold a model.
+  bounds (laid out only when they are read), whether it hides its drawing, the marks left out and the
+  page that anchors resolve against. `layoutStoredModel3d` keeps the last layout of each molecule, so
+  the page and the code that measures it lay a model out once. [Pictures of the page](#pictures-of-the-page)
+  lists the code that measures by it.
 
 ### What is not drawn
 
@@ -153,10 +156,68 @@ paper, so a model does not vanish while it is turned or restyled. The drawing is
 | a position beyond 1,000,000 Å, a size outside 1e-6 to 1e12 units per Å, or a middle beyond 1e12 | the drawing code would replace or drop the number |
 
 Measured on 2026-12-25 in Node (no webview) on an 8-core Intel Mac busy with other work (load average
-5 to 12 on 16 threads). The slowest passing record found, atoms 1.21 Å apart with aromatic bonds up to
-both bond limits, drawn as wireframe, took 1.3 s at a load of 5 to 7. A 1,000-atom nanotube and a graphite stack took under 0.25 s. 333 spots
-of three cesium atoms each, packed just inside the crowding limit and drawn space-filling, took 0.7 to
-1.4 s at a load of 5 to 10, and 2 s once at a load near 12.
+5 to 12 on 16 threads). Two passing records were the slowest found, and neither was clearly slower than
+the other under the same load. Atoms 1.21 Å apart with aromatic bonds up to both bond limits, drawn as
+wireframe, took 1.3 s at a load of 5 to 7. 333 spots of three cesium atoms each, packed just inside the
+crowding limit and drawn space-filling, took 0.7 to 1.4 s at a load of 5 to 10. The longest single time
+was 2 s, for the cesium spots at a load near 12. A 1,000-atom nanotube and a graphite stack took under
+0.25 s.
+
+## Pictures of the page
+
+Every picture of a page is drawn from its SVG (`planPageSvgRender`), so the page, the SVG, the PDF, PNG
+and the other image formats show the same model. What changes from one picture to the next is only the
+frame around it, and every frame holds the model whole:
+
+- **Page export** (the Export dialog's Page crop, and the CLI's `render-document` PDF, and so the MCP
+  server's): `exportPageGrownToContent` in `packages/document-workflow-core/src/pageGrowth.ts` grows
+  the page where `pageContentBounds` reaches past it. That measures a model by its bounds, a drawing the
+  model stands in for (`3d`) and the marks left out with it not at all, and a mechanism arrow as painted.
+  The app and the CLI use this one rule; the CLI has no growth of its own.
+- **Page fit**: the question whether to enlarge the page after an edit (`planDocumentPageFit` in
+  `apps/desktop/src/pageEnlargement.ts`) measures each object by `pageFitObjectVisualBounds`, the same
+  measure without the hidden marks, which it cannot tell one object at a time. A move that takes a model
+  past the page asks, as a drawing does, rather than leave the page export to grow alone.
+- **Copies and the Content crop**: Copy, Copy As SVG and PNG (and the PDF that a copy carries on macOS)
+  and the Export dialog's Content crop frame the selection with `copyAsScopedDocument` in
+  `apps/desktop/src/documentWorkflow.ts`, for one molecule or several. A model is held with
+  `copyAsPagePaddingPx` around it; a drawing it stands in for, its marks and an arrow's stored frame
+  there take no room. The dialog's warning that objects reach past the frame counts a model the same
+  way (`exportFrameClipsObjects`).
+- **The CLI's SVG and PNG** crop to `documentVisualBounds` in `packages/chemdraft-cli/src/document.ts`,
+  which measures models the same way.
+- **The chemistry beside a picture** stays the 2D drawing's. Copy As CDXML of a crop grown for a model
+  writes the drawing's own crop (`exportPhase4Cdxml`), so its bytes are those of the same copy without
+  the model, apart from ChemDraft's own embedded copy and its hash. MOL, SMILES, CDX, SDF and the
+  native clipboard data are written from the document, never from a crop.
+- **Images** (PNG, JPEG, TIFF, BMP, GIF, the copied PNG, the CLI's PNG) are the SVG drawn by resvg.
+- **PDF** is the SVG converted by svg2pdf and jsPDF (`packages/export-engine/src/pdf.ts`), which draw
+  some of it otherwise than SVG. Inside a model only, `prepareStoredModelsForPdf` rewrites the SVG it is
+  given, so a PDF without a model keeps its bytes:
+  - jsPDF paints a gradient fill after the stroke, over its inner half, so a ball's or a stick's outline
+    came out half as wide and pale. Such a shape is drawn as its fill and then its stroke.
+  - svg2pdf strokes with no gradient, so glossy wires vanished. A wire becomes the outline of its stroke,
+    filled with the gradient. A space-filling surface's thin seam cover (a stroke in its own gradient)
+    becomes four copies of the surface below it, moved by half the stroke's width; without it, light
+    seams showed between glossy surfaces.
+  - An element's own opacity replaced its group's instead of multiplying it: the outlines of the stick
+    style lost their 0.85, and a faded molecule's model lost the molecule's opacity. Each own opacity is
+    made the product.
+  - A faded group is not painted as one layer, so where two outline pieces overlapped they came out
+    darker. The pieces of such a group become one path.
+
+  What still differs from the page, seen in a PDF of all four styles, flat and glossy, with and without
+  the card, rendered at about 900 dots per inch and compared pixel by pixel with the SVG: letters are set
+  in the PDF's standard bold sans serif instead of Arial, so they are a little heavier; and a viewer may
+  manage the PDF's untagged RGB colors, which shifts saturated reds and blues a little, as it does for
+  every PDF the app writes. The model uses no clip paths and no dash patterns (its dashes are separate
+  pieces), and its gradients, outlines, dashes, cards and text halos are all in the PDF. A model with
+  space-filling surfaces makes a larger PDF, since each surface is painted five times.
+- **Printing**: the app has no Print command. A page is printed from an exported PDF or image.
+- **Warnings**: an export says when a model is not drawn (`model3d-outdated`, `model3d-unreadable`) as
+  it says its other warnings: the Export dialog lists it in the preview, and in the status and notice
+  when the file is written; a copy names it in its status; and the CLI's `render-document` returns it in
+  `exportWarnings`, in `warnings` and with its molecule.
 
 ## When a model is outdated
 
@@ -274,4 +335,10 @@ proves that a file with a model is still a 1.1.1 file.
 record, the chemistry results are the same, and the CLI's SVG, PDF and PNG are equal without the
 record for `show: "2d"` and hold the model for `3d` and `both`.
 `packages/chemdraft-cli/src/commands/model3dPicture.test.ts` proves that the crop and the PDF page
-hold the model.
+hold the model and that `render-document` reports a model it could not draw.
+
+The pictures are proven by `packages/document-workflow-core/src/pageGrowthModel3d.test.ts` (page
+export, page fit and an arrow's frame), `apps/desktop/src/model3dPictures.test.ts` (copies, the
+Content crop, the chemistry beside them and the Export dialog) and
+`packages/export-engine/src/storedModel3dPdf.test.ts`, which reads the PDF's own drawing operators for
+every style and look, with and without the card.
