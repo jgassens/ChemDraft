@@ -246,13 +246,16 @@ describe("two molecules joined by a bond", () => {
 
 /** A document of a version before the marker: `tilted` without it. */
 const older = (document: ChemDraftDocument): ChemDraftDocument => JSON.parse(JSON.stringify(document).replace(/"cdxmlFileDepth":\{"drawn":true\}/, ""));
-const asBefore: [string, ChemDraftDocument, [string, Change, string[]][]][] = [
+// The warnings a row can name: the changed bond lengths of a stretch, and a hidden R/S or E/Z beside depth.
+const STYLE = "cdxml.molecule_style_not_document_style", HIDDEN = "cdxml.hidden_group_hand_not_written";
+/** A change, the xyz and the warning of both files, and the xyz of the CDX file where it differs. */
+const asBefore: [string, ChemDraftDocument, [string, Change, string[], string?, string[]?][]][] = [
   ["a molecule opened from a file with depth", drawingOf(second(true)), [
     ["untouched", document => document, ["160 240 0", "146 248 0", "174 248 0", "160 224 12"]],
     ["moved", move, ["190 258.75 0", "176 266.75 0", "204 266.75 0", "190 242.75 12"]],
     ["turned", turn, ["157.7057 239.2766 0", "141.649 237.7998 0", "164.5852 253.8599 0", "166.8829 226.1702 12"]],
     ["flipped", flip("horizontal"), ["160 240 0", "174 248 0", "146 248 0", "160 224 12"]],
-    ["stretched", stretch, ["160 239.2 0", "137.6 245.6 0", "182.4 245.6 0", "160 226.4 12"]],
+    ["stretched", stretch, ["160 239.2 0", "137.6 245.6 0", "182.4 245.6 0", "160 226.4 12"], STYLE],
     ["tilted", tilt(30, 20), ["158.9737 240.8738 2.5583", "145.818 245.4075 10.7055", "172.1295 250.1963 2.412", "163.0785 221.379 4.3245"]],
     ["tilted in part", tiltPart(30, 20), ["160 240 0", "146 248 0", "171.5257 250.4085 5.0437", "162.474 221.5913 6.9563"]],
     ["tilted among several", tiltSeveral(30, 20), ["157.8893 244.0425 -3.117", "144.7335 248.577 5.0295", "171.045 253.365 -3.264", "161.9933 224.5485 -1.3515"]],
@@ -262,11 +265,12 @@ const asBefore: [string, ChemDraftDocument, [string, Change, string[]][]][] = [
     ["cleaned up", cleanUp, []]
   ]],
   ["a molecule with depth on the hidden atoms of a closed group alone", drawingOf(triflate(12)), [
-    ["untouched", document => document, ["100 84 12", "114 76 12"]],
-    ["moved", move, []],
-    ["turned", turn, []],
-    ["tilted", tilt(30, 20), ["99.9998 99.4642 2.0002", "86.844 103.998 10.1468", "113.1555 108.7868 1.8533"]],
-    ["cleaned up, and tilted", document => tilt(30, 20)(cleanUp(document)), ["99.9975 99.4575 2.0355", "86.5358 104.097 10.3718", "113.391 109.095 1.971"]]
+    ["untouched", document => document, ["100 84 12", "114 76 12"], HIDDEN],
+    ["moved", move, ["130 102.75 12", "144 94.75 12"], HIDDEN],
+    // A CDX file counts in 1/65536 of a point, and the depth of a hidden atom comes back from it unrounded.
+    ["turned", turn, ["106.8829 86.1702 12", "122.9396 87.647 12"], HIDDEN, ["106.88290405273438 86.17019653320312 12", "122.93960571289062 87.64700317382812 12"]],
+    ["tilted", tilt(30, 20), ["99.9998 99.4642 2.0002", "86.844 103.998 10.1468", "113.1555 108.7868 1.8533"], HIDDEN],
+    ["cleaned up, and tilted", document => tilt(30, 20)(cleanUp(document)), ["99.9975 99.4575 2.0355", "86.5358 104.097 10.3718", "113.391 109.095 1.971"], HIDDEN]
   ]],
   ["a drawing tilted by a version without the marker", older(tilt(25, 35)(drawingOf(chlorofluoroethane(WEDGE)))), [
     ["untouched", document => document, ["147.3742 152.9888 1.7438", "135.6697 157.002 12.6578", "159.0803 163.929 -2.1982", "147.3742 138.0345 -5.2298"]],
@@ -281,20 +285,19 @@ const asBefore: [string, ChemDraftDocument, [string, Change, string[]][]][] = [
     ["the drawn one tilted, and joined from the other one", document => join(1)(tilt(30, 20)(document)), ["160 240 0", "146 248 0", "174 248 0", "160 224 12", "147.3742 152.8222 2.0625", "133.947 157.5233 10.4198", "160.803 162.411 1.9553", "147.3742 138.5333 -6.1875"]]
   ]],
   ["a drawn molecule and one with depth on hidden atoms", drawingOf(chlorofluoroethane(WEDGE).replace(/ p="(\S+) /g, (_all, x: string) => ` p="${Number(x) + 100} `), triflate(12)), [
-    ["joined", join(0), ["100 84 12", "114 76 12"]],
-    ["the drawn one tilted, and joined from the other one", document => join(1)(tilt(30, 20)(document)), ["100 84 12", "114 76 12", "247.3748 152.8222 2.0625", "233.9475 157.5233 10.4198", "260.8028 162.411 1.9553", "247.3748 138.5333 -6.1875"]]
+    ["joined", join(0), ["100 84 12", "114 76 12"], HIDDEN],
+    ["the drawn one tilted, and joined from the other one", document => join(1)(tilt(30, 20)(document)), ["100 84 12", "114 76 12", "247.3748 152.8222 2.0625", "233.9475 157.5233 10.4198", "260.8028 162.411 1.9553", "247.3748 138.5333 -6.1875"], HIDDEN]
   ]]
 ];
 
-// Every xyz here is what ChemDraft wrote before the marker existed.
+// Every xyz and warning here is what ChemDraft writes for a molecule without the marker.
 describe.each(asBefore)("%s is written as before", (_name, opened, changes) => {
-  it.each(changes)("%s", (changeName, change, xyz) => {
+  it.each(changes)("%s", (_change, change, xyz, warning, cdxXyz = xyz) => {
     const document = change(opened);
     expect(molecules(document).map(markerOf)).toEqual([undefined]);
     for (const { name, text, warnings } of files(document)) {
-      expect(xyzOf(text), name).toEqual(xyz);
-      // the changed bond lengths of the stretched one, as before
-      expect(warnings.map(warning => warning.code), name).toEqual(changeName === "stretched" ? ["cdxml.molecule_style_not_document_style"] : []);
+      expect(xyzOf(text), name).toEqual(name === "CDX" ? cdxXyz : xyz);
+      expect(warnings.map(({ code }) => code), name).toEqual(warning ? [warning] : []);
     }
   });
 });

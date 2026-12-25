@@ -2,8 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { createDocumentHistory, undo, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload } from "@chemdraft/cdx-compat";
-import { acrylamide, alkene, amide, beyond, charged, enamide, inside, labelFirst, lone, longAcrylamide, pair, phenylene } from "../../../packages/cdx-compat/src/testSupport/hiddenGroupDrawings";
-import { fitted, minus, moleculeText, offItsBond, placeOf, rootOf, size, statedAt, treeOf, writtenGroups, type WrittenGroup } from "../../../packages/cdx-compat/src/testSupport/hiddenGroupPlaces";
+import { acrylamide, alkene, amide, beyond, charged, enamide, inside, labelFirst, lone, longAcrylamide, pair, phenylene, withDepth } from "../../../packages/cdx-compat/src/testSupport/hiddenGroupDrawings";
+import { all, fitted, minus, moleculeText, offItsBond, placeOf, rootOf, size, statedAt, treeOf, writtenGroups, type WrittenGroup } from "../../../packages/cdx-compat/src/testSupport/hiddenGroupPlaces";
 import {
   applyFreeformSingleBondToolAtPoint, applyNativeBondDisplayStyleTarget, applyNativeMoleculePartsDelete, cleanUpNativeMolecules2d,
   commitNativeAtomLabelTarget, createSelectionClipboardPayload,
@@ -165,10 +165,18 @@ describe.each(formats)("the hidden atoms of a closed group after the app's own e
     }
   });
 
-  it("give a warning where the drawing got depth, and none of them invents one for an ordinary amide that is flat", () => {
-    const document = open(amide), tilted = commit(tiltNativeMoleculeProjectedPlane(document, ids(document)[0]!, about, 0.4, 0.7).document);
-    expect(warned(write(tilted, format))).toEqual(["CONH"]);
-    expect(warned(write(document, format))).toEqual([]);
+  it("give a warning for a tilted drawing that was opened with depth, and none for an ordinary amide that is flat, tilted or not", () => {
+    const tilt = (document: ChemDraftDocument) => commit(tiltNativeMoleculeProjectedPlane(document, ids(document)[0]!, about, 0.4, 0.7).document);
+    const depths = (saved: ReturnType<typeof write>) => all(rootOf(saved), "n").flatMap(({ attrs }) => attrs.xyz ?? []);
+    // The tilt of a flat drawing is not written as depth, so its group is placed anew on the drawn bonds.
+    const flat = open(amide), saved = write(tilt(flat), format);
+    expectAnew(writtenGroups(rootOf(saved))[0]!, openedOf(amide)[0]!, false);
+    expect(depths(saved)).toEqual([]);
+    expect(warned(saved)).toEqual([]);
+    expect(warned(write(flat, format))).toEqual([]);
+    const deep = write(tilt(open(withDepth(amide))), format);
+    expect(depths(deep)).not.toEqual([]);
+    expect(warned(deep)).toEqual(["CONH"]);
   });
 
   it("follow in a document of an older version: always anew, and a hidden hand gives a warning", () => {
