@@ -38,6 +38,13 @@ interface SourceAbbreviation {
   mirrored?: boolean;
   /** The atom as it was opened. Older snapshots have no `hydrogens` or `markCharge`: those edits then go unseen. */
   nativeState?: Omit<ReturnType<typeof cdxmlAtomNativeState>, "markCharge"> & { markCharge?: number; hydrogens?: number };
+  /** The opened file's LabelFont and LabelSize, kept for a typed node whose text states a font or size. */
+  labelDefaults?: CdxmlLabelDefaults;
+}
+
+export interface CdxmlLabelDefaults {
+  font?: string;
+  size?: string;
 }
 
 const element = (name: string, attrs: Record<string, string>, kids: CdxElement[] = [], text = ""): CdxElement =>
@@ -110,6 +117,81 @@ function legacyNativeState(source: CdxElement, atom: MoleculeAtom, molecule: Mol
     ...((original.labelLiteral || aromatic) && Number.isInteger(hydrogenCount) && hydrogenCount >= 0
       ? { hydrogenCount } : {})
   }, stereo === "R" || stereo === "S" ? [`${atom.id}:${stereo}`] : []);
+}
+
+/** The molecule's records of opened nodes, each with its source in the parser's order. */
+function abbreviationRecords(molecule: MoleculeObject): SourceAbbreviation[] {
+  const stored = molecule.compatibility?.unknown.cdxmlAbbreviations;
+  return (Array.isArray(stored) ? stored : []).filter((value): value is SourceAbbreviation =>
+    !!value && typeof value === "object" && Array.isArray(value.atomIds) &&
+    value.atomIds.every((id: unknown) => typeof id === "string") && typeof value.expanded === "boolean" &&
+    value.source?.name === "n" && !!value.source.attrs && Array.isArray(value.source.kids))
+    .map(record => {
+      const ordered = record.sourceNode;
+      return ordered?.name === "n" && ordered.attributes && Array.isArray(ordered.children)
+        ? { ...record, source: cdxElementFromOrderedTree([{ CDXML: [{ n: ordered.children, ":@": ordered.attributes }] }]).kids[0] }
+        : record;
+    });
+}
+
+/** What a record needs to tell later whether the text's font or size said more than the file's own settings. */
+export function cdxmlTypedLabelDefaults(source: CdxElement, defaults: CdxmlLabelDefaults): { labelDefaults?: CdxmlLabelDefaults } {
+  const stated = source.kids.find(child => child.name === "t")?.kids
+    .some(({ attrs }) => attrs.font !== undefined || attrs.size !== undefined);
+  return stated && cdxmlTypedAtomLabel(source.attrs, labelText(source)) !== undefined ? { labelDefaults: defaults } : {};
+}
+
+/**
+ * Atoms opened from a typed one-atom node (`cdxmlTypedAtomLabel`) and given another label or charge since. The
+ * atom is written exactly as a new one is; what the node held beyond that is named (`warnSourceDataNotKept`).
+ */
+export function cdxmlRetypedAtomIds(molecule: MoleculeObject): ReadonlySet<string> {
+  const atomsById = new Map(molecule.atoms.map(atom => [atom.id, atom]));
+  return new Set(abbreviationRecords(molecule).flatMap(record => {
+    const atom = record.expanded ? undefined : atomsById.get(record.atomIds[0]);
+    if (!atom || cdxmlTypedAtomLabel(record.source.attrs, labelText(record.source)) === undefined) return [];
+    const original = record.nativeState ?? legacyNativeState(record.source, atom, molecule);
+    return atom.element !== original.element || (atom.labelLiteral === true) !== original.labelLiteral ||
+      atom.formalCharge !== original.formalCharge ? [atom.id] : [];
+  }));
+}
+
+/**
+ * Warns where a typed node's text is written anew and another program had formatted it: a font or size other than
+ * the file's LabelFont and LabelSize, bold or another style, or a second color (the node keeps one). Raised and lowered runs (face 32, 64, 96) are only how
+ * the label is drawn.
+ */
+function warnFormattingNotKept(record: SourceAbbreviation, atom: MoleculeAtom, warnings: CompatibilityConversionWarning[]): void {
+  const text = record.source.kids.find(child => child.name === "t");
+  const runs = text?.kids.filter(child => child.name === "s") ?? [];
+  const { font, size } = record.labelDefaults ?? {};
+  if (!runs.some(({ attrs }) => attrs.font !== undefined && attrs.font !== font ||
+      attrs.size !== undefined && Number(attrs.size) !== Number(size) || (Number(attrs.face ?? 0) & 31) !== 0) &&
+      new Set(runs.map(run => run.attrs.color ?? text!.attrs.color)).size < 2) return;
+  warnings.push({ code: "cdxml.atom_snapshot_attribute_not_written", sourceObjectId: record.source.attrs.id, atomIds: [atom.id],
+    message: `Source atom node ${record.source.attrs.id ?? atom.id}: the label's formatting was not kept.` });
+}
+
+/**
+ * Node attributes a retype rewrites from the drawing or keeps (place, stacking order, color), stereo, which a
+ * relabel clears, the editor's redraw flag, and the label's own font and side settings, which are formatting.
+ */
+const rewrittenNodeAttributes = new Set(["id", "p", "xyz", "Z", "color", "bgcolor", "Element", "Isotope", "Charge", "Radical",
+  "NumHydrogens", "NodeType", "GenericNickname", "AS", "NeedsClean", "LabelFont", "LabelSize", "LabelFace", "LabelDisplay"]);
+
+/** Names what a retyped node held that the new node does not: an atom number, an annotation, a tag, another setting. */
+function warnSourceDataNotKept(record: SourceAbbreviation, atom: MoleculeAtom, warnings: CompatibilityConversionWarning[]): void {
+  const { attrs, kids } = record.source;
+  const left = new Set([
+    ...Object.keys(attrs).filter(name => !rewrittenNodeAttributes.has(name))
+      .map(name => name === "AtomNumber" || name === "ShowAtomNumber" ? "the atom number" : `the ${name} setting`),
+    // A nested fragment has its own warning; "#text" is the file's indentation.
+    ...kids.filter(({ name }) => name !== "t" && name !== "fragment" && !name.startsWith("#"))
+      .map(({ name }) => name === "objecttag" ? "an object tag" : name === "annotation" ? "an annotation" : `a ${name} element`)
+  ]);
+  if (!left.size) return;
+  warnings.push({ code: "cdxml.atom_snapshot_attribute_not_written", sourceObjectId: attrs.id, atomIds: [atom.id],
+    message: `Source atom node ${attrs.id ?? atom.id}, now "${atom.element}": ${[...left].join(", ")} ${left.size > 1 ? "were" : "was"} left out.` });
 }
 
 /** Change label text only when its native meaning changed; untouched styled runs stay intact. */
@@ -269,7 +351,7 @@ function abbreviationLabelIssue(group: Superatom, source: SourceAbbreviation | u
 }
 
 function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: MoleculeAtom,
-  record: SourceAbbreviation, molecule: MoleculeObject, warnings: CompatibilityConversionWarning[], textReplaced: boolean): void {
+  record: SourceAbbreviation, molecule: MoleculeObject, warnings: CompatibilityConversionWarning[]): void {
   const original = record.nativeState ?? legacyNativeState(record.source, atom, molecule);
   const current = cdxmlAtomNativeState(atom, molecule.chemistry?.stereochemistry);
   const warn = (reason: string) => warnings.push({ code: "cdxml.atom_snapshot_attribute_not_written",
@@ -278,8 +360,6 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   const set = (key: string, value: string | undefined) => {
     if (value === undefined) delete copy.attrs[key]; else copy.attrs[key] = value;
   };
-  // Where the caller replaces the whole text afterwards, nothing about the old runs' formatting is used.
-  const warnRuns = textReplaced ? () => {} : warn;
   if (current.formalCharge !== original.formalCharge) set("Charge", String(current.formalCharge));
   if (current.markRadicals !== original.markRadicals) set("Radical", generated.attrs.Radical);
   if (current.hydrogenCount !== original.hydrogenCount) set("NumHydrogens", generated.attrs.NumHydrogens);
@@ -309,14 +389,14 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
     if (current.labelLiteral) {
       const sourceLabel = abbreviationLabel(record.source);
       const label = sourceLabel === "H" && ["H", "D", "T"].includes(current.element) ? "H" : current.element;
-      mergeLabel(copy, label, warnRuns);
+      mergeLabel(copy, label, warn);
     }
   }
   if (current.labelLiteral !== original.labelLiteral) {
     set("NodeType", generated.attrs.NodeType);
     set("GenericNickname", generated.attrs.GenericNickname);
     set("Element", generated.attrs.Element ?? (current.labelLiteral ? undefined : "6"));
-    if (current.labelLiteral) mergeLabel(copy, current.element, warnRuns);
+    if (current.labelLiteral) mergeLabel(copy, current.element, warn);
   }
   if (!sameMembers(current.stereo, original.stereo)) {
     set("AS", current.stereo.length === 1 && ["R", "S"].includes(current.stereo[0]) ? current.stereo[0] : undefined);
@@ -452,17 +532,8 @@ export function restoreCdxmlAbbreviations(
   bondLength: number
 ): Set<string> {
   const restoredAtoms = new Set<string>();
-  const stored = molecule.compatibility?.unknown.cdxmlAbbreviations;
-  const sources = (Array.isArray(stored) ? stored : []).filter((value): value is SourceAbbreviation =>
-    !!value && typeof value === "object" && Array.isArray(value.atomIds) &&
-    value.atomIds.every((id: unknown) => typeof id === "string") && typeof value.expanded === "boolean" &&
-    value.source?.name === "n" && !!value.source.attrs && Array.isArray(value.source.kids))
-    .map(record => {
-      const ordered = record.sourceNode;
-      return ordered?.name === "n" && ordered.attributes && Array.isArray(ordered.children)
-        ? { ...record, source: cdxElementFromOrderedTree([{ CDXML: [{ n: ordered.children, ":@": ordered.attributes }] }]).kids[0] }
-        : record;
-    });
+  const sources = abbreviationRecords(molecule);
+  const retyped = cdxmlRetypedAtomIds(molecule);
   const warn = (label: string, reason: string, remains = "label and source data remain") => warnings.push({ code: "cdxml.superatom_not_collapsed",
     message: `Abbreviation "${label}" is written as its live expanded atoms: ${reason} The ${remains} in the native document.`,
     sourceObjectId: molecule.id });
@@ -539,11 +610,21 @@ export function restoreCdxmlAbbreviations(
     if (index < 0) continue;
     const nativeAtom = molecule.atoms.find(atom => atom.id === record.atomIds[0]);
     if (!nativeAtom) continue;
-    const copy = cloneSource(record.source, id!);
     const original = record.nativeState ?? legacyNativeState(record.source, nativeAtom, molecule);
     const hydrogens = hydrogensOf(nativeAtom);
     const edit = atomEdit(nativeAtom, original, hydrogens);
     if (edit) edits.set(nativeAtom.id, edit);
+    if (retyped.has(nativeAtom.id)) {
+      // The generated node is the new atom's, with this one's id and place. Only the stacking order is the source's.
+      const fresh = fragment.kids[index];
+      if (record.source.attrs.Z !== undefined) fresh.attrs.Z = record.source.attrs.Z;
+      positionLabel(fresh, nativeAtom);
+      warnFormattingNotKept(record, nativeAtom, warnings);
+      warnSourceDataNotKept(record, nativeAtom, warnings);
+      if (record.source.kids.some(child => child.name === "fragment")) warnNestedFragmentNotWritten(record, nativeAtom, warnings);
+      continue;
+    }
+    const copy = cloneSource(record.source, id!);
     const meeting = () => chemicalBonds(molecule.bonds).filter(bond => [bond.fromAtomId, bond.toAtomId].includes(nativeAtom.id));
     // Text stays upright on the page, so all a node holds moves exactly as its own atom did, however the group moved.
     shiftPositions(copy, moves.get(nativeAtom.id)!);
@@ -553,13 +634,16 @@ export function restoreCdxmlAbbreviations(
     // The numbers and the sign of a typed "OH" or "O-" say the atom as it was opened. An unchanged label still says its own count.
     const now = !edit || !nativeAtom.labelLiteral || cdxmlTypedAtomLabel(record.source.attrs, labelText(record.source)) === undefined
       ? undefined : edit === "hydrogen count" ? record.source : fragment.kids[index];
-    mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings, now !== undefined && now !== record.source);
+    mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings);
     positionLabel(copy, nativeAtom);
     if (now) {
       for (const key of ["Element", "NumHydrogens", "Charge", "GenericNickname"]) {
         if (now.attrs[key] === undefined) delete copy.attrs[key]; else copy.attrs[key] = now.attrs[key];
       }
-      if (now !== record.source) copy.kids = [...copy.kids.filter(child => child.name !== "t"), ...now.kids.filter(child => child.name === "t")];
+      if (now !== record.source) {
+        copy.kids = [...copy.kids.filter(child => child.name !== "t"), ...now.kids.filter(child => child.name === "t")];
+        warnFormattingNotKept(record, nativeAtom, warnings);
+      }
     }
     if (edit && !nativeAtom.labelLiteral && abbreviationLabel(copy) !== undefined) {
       // Text that no longer describes the edited atom. Without it a reader draws the atom from its attributes.

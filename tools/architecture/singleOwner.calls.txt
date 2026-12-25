@@ -34,6 +34,7 @@ apps/desktop/src/sproutHotkeys.ts nativeAtomOpenValenceCount 1
 apps/desktop/src/structureListExport.ts moleculeToMolfileV2000 1
 apps/desktop/src/structureListExport.ts nativeSingleHeavyElementLabelValence 2
 packages/cdx-compat/src/abbreviations.ts nativeAtomLabelReading 3
+packages/cdx-compat/src/cdxmlNodeReading.ts nativeAtomLabelReading 1
 packages/cdx-compat/src/index.ts moleculeToMolfileV3000 1
 packages/cdx-compat/src/index.ts nativeElementFromAtomLabel 2
 packages/chemdraft-cli/src/commands/export.ts moleculeToMolfileV2000 1

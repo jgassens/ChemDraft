@@ -92,7 +92,7 @@ import {
   type CdxElement
 } from "./cdxBinary";
 import { recordLabelEnds } from "./labelEnds";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, cdxmlRetypedAtomIds, cdxmlTypedLabelDefaults, restoreCdxmlAbbreviations, type CdxmlLabelDefaults } from "./abbreviations";
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
 import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, cdxmlTypedAtomLabel, cdxmlTypedAtomNumbers, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
@@ -429,6 +429,8 @@ interface CdxmlImportFonts {
   tableChars: number;
   /** Ids of fonts left out for being over the per-font caps (a text naming one is marked). */
   omittedIds: ReadonlySet<string>;
+  /** The root's LabelFont and LabelSize, what a node's label is set in when its runs say nothing. */
+  rootLabel?: CdxmlLabelDefaults;
 }
 
 /** A font id as a warning names it: an oversized entry's id may itself be long, so only a short number is quoted. */
@@ -2691,12 +2693,15 @@ function exportMoleculeObject(
   let recorded: Set<string> | undefined, signs: Map<string, string | undefined> | undefined;
   const isRecorded = (id: string) => (recorded ??= new Set(JSON.stringify([molecule.superatoms,
     Object.entries(molecule.compatibility?.unknown ?? {}).filter(([key]) => key.startsWith("cdxml"))]).split('"'))).has(id);
+  const retyped = cdxmlRetypedAtomIds(molecule);
   /** A label typed here that is one heavy atom ("OH", "O-"), with its numbers and its drawn sign; undefined for every other atom. */
   const typedAtom = (atom: MoleculeAtom) => {
     const numbers = atom.labelLiteral === true && atom.isotope === undefined && !atom.markCharge && !atom.markRadicals &&
-      atom.hydrogenCount === undefined && atom.cdxmlSourceId === undefined ? cdxmlTypedAtomNumbers(atom.element) : undefined;
-    // In a molecule opened from a file an "O-" keeps its text "O": its numbers are right without the sign.
-    if (!numbers || isRecorded(atom.id) || !numbers.NumHydrogens && molecule.compatibility?.sourceFormat === "cdxml") return undefined;
+      atom.hydrogenCount === undefined ? cdxmlTypedAtomNumbers(atom.element) : undefined;
+    // An opened atom is written as before, unless its typed node was retyped (`cdxmlRetypedAtomIds`). In a
+    // molecule opened from a file an "O-" keeps its text "O": its numbers are right without the sign.
+    if (!numbers || !retyped.has(atom.id) && (atom.cdxmlSourceId !== undefined || isRecorded(atom.id) ||
+      !numbers.NumHydrogens && molecule.compatibility?.sourceFormat === "cdxml")) return undefined;
     const sign = atom.formalCharge === 0 ? "" : (signs ??= new Map(planMoleculeAtomLabels(molecule).map(plan => [plan.atom.id, plan.charge]))).get(atom.id) ?? "";
     // Written only where it reads back as this label and charge.
     return cdxmlTypedAtomLabel({ ...numbers, Charge: String(atom.formalCharge), NodeType: "GenericNickname", GenericNickname: atom.element },
@@ -4785,6 +4790,7 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   const fonts = importCdxmlFonts(tree, sourceFormat, warnings);
   const root = tree.map(elementView).find(element => element?.name.toLowerCase() === "cdxml");
   const isChemDraftSource = root?.attributes.CreationProgram === chemDraftCreationProgram;
+  fonts.rootLabel = { font: root?.attributes.LabelFont, size: root?.attributes.LabelSize };
   const curveLineDefaults = cdxmlCurveLineDefaults(root?.attributes ?? {});
   const rootMarginWidthPt = root ? inheritedCdxmlMarginWidthPt(root, undefined, sourceFormat, warnings) : undefined;
   // The file's own drawing settings become the document's style, as choosing the matching preset would make
@@ -6194,18 +6200,22 @@ function importFragment(
   let superatomIndex = 0;
   const hydrogensOf = expansion.abbreviations.length ? cdxmlAtomHydrogens({ atoms, bonds: normalizedBonds }) : () => undefined;
   const openedState = (atom: MoleculeAtom) => ({ ...cdxmlAtomNativeState(atom, atomStereochemistry), hydrogens: hydrogensOf(atom) });
-  const abbreviationRecords = expansion.abbreviations.map(item => ({
-    atomIds: item.atomNodes.flatMap(node => atomIdByNode.get(node) ?? []),
-    expanded: item.expanded,
-    depth: item.depth,
-    ...(!item.expanded ? { nativeState: openedState(
-      atoms.find(atom => atom.id === atomIdByNode.get(item.atomNodes[0]))!) } : {}),
-    // Superatom metadata has no ID. Retain its original array index as the source association,
-    // independently of membership (nested groups can contain exactly the same live atoms).
-    ...(item.expanded && cdxmlAtomLabelText(item.source) ? { superatomIndex: superatomIndex++ } : {}),
+  const abbreviationRecords = expansion.abbreviations.map(item => {
     // The codec tree retains character-data segments between children in source order.
-    source: cdxElementFromOrderedTree([{ CDXML: [{ n: item.source.children, ":@": item.source.attributes }] }]).kids[0]
-  }));
+    const source = cdxElementFromOrderedTree([{ CDXML: [{ n: item.source.children, ":@": item.source.attributes }] }]).kids[0];
+    return {
+      atomIds: item.atomNodes.flatMap(node => atomIdByNode.get(node) ?? []),
+      expanded: item.expanded,
+      depth: item.depth,
+      ...(!item.expanded ? { nativeState: openedState(
+        atoms.find(atom => atom.id === atomIdByNode.get(item.atomNodes[0]))!) } : {}),
+      // Superatom metadata has no ID. Retain its original array index as the source association,
+      // independently of membership (nested groups can contain exactly the same live atoms).
+      ...(item.expanded && cdxmlAtomLabelText(item.source) ? { superatomIndex: superatomIndex++ } : {}),
+      ...(!item.expanded ? cdxmlTypedLabelDefaults(source, context.fonts.rootLabel ?? {}) : {}),
+      source
+    };
+  });
   // The bond each source id names, for the references of kept nodes. The bond of a connection point stands for the
   // one bond that leaves its group, and a hydrogen bond is no such bond. An id that names no single bond is kept empty.
   const cdxmlAbbreviationBonds = new Map<string, string>();

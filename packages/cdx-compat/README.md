@@ -71,10 +71,16 @@ other readers. A label typed in ChemDraft that is one heavy atom, with or withou
 (`OH`, `NH2`, `CH3`, `O-`, `NH3+`), is written with that atom's numbers beside its `GenericNickname`:
 the atomic number, `NumHydrogens` where the label says hydrogens, and `Charge`, whose sign the text
 draws as a superscript. The import reads such a node (`cdxmlTypedAtomLabel`: nickname, text and
-numbers all say the same atom, white space aside) as the typed label again. This is for a new atom,
-and also for a plain atom without a record in an opened file, when the user types such a label on it.
-An atom that carries a record of an opened file keeps its source node, and its label is written as before. So is an element with a charge (`O-`)
-typed in a molecule opened from a file: its numbers are right, and its text shows no sign.
+numbers all say the same atom; only white space at the ends and before the sign is ignored) as the
+typed label again. This is for a new atom, and also for a plain atom without a record in an opened
+file, when the user types such a label on it. An atom that carries a record of an opened file keeps
+its source node, and its label is written as before. So is an element with a charge (`O-`) typed in a
+molecule opened from a file: its numbers are right, and its text shows no sign. The exception is a
+record of a node in the typed form that has since been given another label or charge (`cdxmlRetypedAtomIds`):
+it is written as on a new atom, keeping its id, place, stacking order and label color. A warning says
+so when the old text had formatting that is not kept (a font or size is compared with the file's
+`LabelFont` and `LabelSize`), and another names what else the node held that is left out, such as an
+atom number, an annotation or an object tag.
 
 Whether a node reads its own label or its `Element` decides it is one rule, `cdxmlNodeLabelRead`,
 shared by the import, the CDX writer's label choice and the acylium warning below. A node's own label is its text, or its `GenericNickname` when the text is blank. The first
