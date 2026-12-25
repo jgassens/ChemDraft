@@ -28,6 +28,8 @@ import {
   atomLabelRunAdvance,
   atomLabelRunClipShapes,
   bandReachIntoClipShape,
+  nativeAtomLabelHydrogensHitBoxes,
+  nonElementAtomLabelPlacement,
   planMoleculeAtomLabels,
   type AtomLabelClipShape,
   type AtomLabelLayoutRun,
@@ -87,6 +89,11 @@ function pastedPyrrole(degrees: number, style: Style = documentStyle, scale = 1)
     { id: "b4", fromAtomId: "c4", toAtomId: "c0", order: "double" }
   ], style);
 }
+
+/** The same molecule with its atom `id` (`n`) labelled `text` with the text tool, its own charge `formalCharge`. */
+const typedAs = (molecule: MoleculeObject, text: string, formalCharge = 0, extra: Partial<MoleculeAtom> = {}, id = "n"): MoleculeObject => ({
+  ...molecule, atoms: molecule.atoms.map((atom) => atom.id === id ? { id, element: text, x: atom.x, y: atom.y, formalCharge, labelLiteral: true, ...extra } : atom)
+});
 
 /** Each run's ink (`atomLabelRunClipShapes`) as one box from the label's anchor, in the order of the runs. */
 const runInk = ({ layout, drawingStyle }: AtomLabelPlan) => layout.runs.map((run) => {
@@ -271,7 +278,7 @@ describe("a label that was right stays where it was", () => {
     }
   });
 
-  it("leaves an explicit alignment or placement, a lone atom and a typed NH as they were", () => {
+  it("leaves an explicit alignment or placement and a lone atom as they were, the letters keyed or typed", () => {
     const explicit: Partial<NativeDrawingStyle>[] = [
       { atomLabelAlignment: "left" }, { atomLabelAlignment: "center" }, { atomLabelAlignment: "right" },
       { atomLabelPlacement: "above" }, { atomLabelPlacement: "below" }
@@ -282,11 +289,13 @@ describe("a label that was right stays where it was", () => {
         const plan = planOf(star("N", 1, directions, { style: { ...documentStyle, ...own } }));
         expect(plan.labelAnchor).toBeUndefined();
         expect(plan.layout).toEqual(atomLabelLayout("NH", plan.drawingStyle));
+        for (const text of ["NH", "HN"]) {
+          const typed = planOf(typedAs(star("N", 1, directions, { style: { ...documentStyle, ...own } }), text));
+          expect(typed.label).toBe(text);
+          expect(typed.labelAnchor).toBeUndefined();
+          expect(typed.layout).toEqual(atomLabelLayout(text, typed.drawingStyle));
+        }
       }
-      const typed = planOf(star("NH", 1, directions, { atom: { hydrogenCount: undefined, labelLiteral: true } }));
-      expect(typed.label).toBe("NH");
-      expect(typed.labelAnchor).toBeUndefined();
-      expect(typed.layout).toEqual(atomLabelLayout("NH", typed.drawingStyle));
     }
     expect(planOf(star("N", 3, [])).labelAnchor).toBeUndefined();
   });
@@ -426,6 +435,49 @@ describe("the places the hydrogens take", () => {
     }
     expect(moved).toBeGreaterThan(5);
     expect(moved).toBeLessThan(30);
+  });
+
+  it("leaves both ordinary and hydrogen-bonded labels at their file's text position where the N's ink is off the atom", () => {
+    let checked = 0;
+    for (const first of every(15)) for (const px of [6, 8, 12]) for (let direction = 0; direction < 8; direction++) {
+      const angle = direction * Math.PI / 4;
+      const labelOffset = { x: px * Math.cos(angle), y: px * Math.sin(angle) };
+      const plain = star("N", 1, [first, first + 108], { atom: { labelOffset } });
+      const bare = { ...planOf(plain), layout: atomLabelLayout("N", planOf(plain).drawingStyle) };
+      const box = atomLabelInkBoxes(bare)[0]!;
+      const x = -labelOffset.x, y = -labelOffset.y;
+      if (x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height) continue;
+      for (const molecule of [plain, withAcceptor(plain, first + 54 + 180)]) {
+        expect(asDrawn(molecule), `${px} px at ${direction * 45}, bonds at ${first}`)
+          .toEqual(asDrawn(centered(molecule)));
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  it("the H never gets a place without a click area: an isotope, or an atom with only a hydrogen bond, keeps main's label at any file's text position", () => {
+    const offsets = [0, 0.6, 3, 6, 12].flatMap((px) => every(45).map((degrees) => ({ x: px * Math.cos(degrees * Math.PI / 180), y: px * Math.sin(degrees * Math.PI / 180) })));
+    for (const labelOffset of offsets) for (const degrees of every(45)) {
+      const where = `(${labelOffset.x}, ${labelOffset.y}), at ${degrees}`;
+      const drawnAs = (molecule: MoleculeObject, label: string, anchor?: object) => {
+        const plan = planOf(molecule);
+        expect([plan.label, plan.labelAnchor], where).toEqual([label, anchor]);
+        expect(asDrawn(molecule), where).toEqual(asDrawn(centered(molecule)));
+      };
+      for (const [hydrogens, charge, label] of [[1, 0, "15NH"], [2, 1, "15NH2+"]] as const) {
+        const isotope = star("N", hydrogens, [degrees, degrees + 108], { charge, atom: { isotope: 15, labelOffset } });
+        drawnAs(isotope, label);
+        drawnAs(withAcceptor(isotope, degrees + 234), label);
+      }
+      // With the acceptor to the right main writes the hydrogens first, centered; else the element on the file's position.
+      const right = [0, 45, 315].includes(degrees);
+      for (const [element, hydrogens, before, after] of [["O", 2, "H2O", "OH2"], ["N", 3, "H3N", "NH3"]] as const) {
+        const alone = withAcceptor(star(element, hydrogens, [], { atom: { labelOffset } }), degrees);
+        if (right) drawnAs(alone, before);
+        else drawnAs(alone, after, { side: "start", length: 1 });
+      }
+    }
   });
 
   it("changes nothing in the molecule", () => {
@@ -599,6 +651,20 @@ describe("a bond's lines count, not its path alone", () => {
         expect(drawnMargin(molecule), `${size}-ring at ${degrees}`).toBeGreaterThanOrEqual(margin - (style.stylePresetId === SketchStylePreset.id ? 0.002 : slack));
       }
     }
+  });
+
+  it.each(styles)("draws a typed NH+ beside a ring's double bond as the keyed one, at 24 angles: $name", ({ style, bondLength }) => {
+    const places = new Set<Place>();
+    for (const size of [5, 6] as const) {
+      for (const degrees of every(15)) {
+        const keyed = ringNH(size, degrees, style, bondLength);
+        places.add(placeOf(planOf(keyed)));
+        for (const [text, charge] of [["NH", 1], ["HN", 1], ["NH+", 0], ["HN+", 0]] as const) {
+          expect(asDrawn(typedAs(keyed, text, charge)), `${text} ${charge}, ${size}-ring at ${degrees}`).toEqual(asDrawn(keyed));
+        }
+      }
+    }
+    expect(places.size).toBeGreaterThan(3);
   });
 
   it.each(styles)("keeps the centered label wherever the lines a double bond draws end at the element, in steps of 11 degrees: $name", ({ style, bondLength: length, shift }) => {
@@ -1411,6 +1477,26 @@ describe("the H is kept off a line another bond draws and another atom's label",
     }
   });
 
+  it("keeps a typed NH off the letters and lines of the cage as the element label does, the 7-azanorbornane with a second N, either or both typed, turned by every 3 degrees", () => {
+    // `a0` is made an N too, so that each N's H keeps off the other's letters (the letters of a label typed as well).
+    const places = new Set<Place>();
+    for (const { style } of [styles[0]!, styles[3]!]) {
+      for (let degrees = 0; degrees < 360; degrees += 3) {
+        const cage = norbornane(degrees, false, style);
+        const keyed = { ...cage, atoms: cage.atoms.map((atom) => atom.id === "a0" ? { ...atom, element: "N" } : atom) };
+        places.add(placeOf(planOf(keyed)));
+        for (const text of ["NH", "HN"]) {
+          const one = typedAs(keyed, text, 0, {}, "a0"), other = typedAs(keyed, text), both = typedAs(one, text);
+          for (const [name, molecule] of [["the bridge", one], ["the other", other], ["both", both]] as const) {
+            expect(asDrawn(molecule), `${text}, ${name}, turned ${degrees}`).toEqual(asDrawn(keyed));
+            expect(asDrawn(molecule, "a0"), `${text}, ${name}, a0, turned ${degrees}`).toEqual(asDrawn(keyed, "a0"));
+          }
+        }
+      }
+    }
+    expect(places.size).toBeGreaterThan(2);
+  });
+
   it("reads other bonds at the style's plain line width, not a depth cue's", () => {
     // The Spin 3D overlay's bonds carry no depth cue (`display.depthWeight`) where the flattened page's do once it is committed, and a cue
     // makes a line drawn from 0.6 to 1.4 times as wide as the style's. The H is judged against the plain line, so the overlay and the
@@ -1572,6 +1658,32 @@ describe("the sign of a label whose hydrogens were moved stands near its element
       expect(moved, name).toBeGreaterThan(turns.length * 0.55);
     }
   });
+
+  it.each(presetStyles)("stands the + of a typed NH+, NH2+, HN+ and H2N+ where the element label's stands, the seven rings and cages turned by every 15 degrees, and reads the same: $name", ({ style, bondLength }) => {
+    // The sign, typed in the label's text or as the atom's charge, is placed by the one rule, nearer its N than any H and on no line or letter.
+    const ions: CationName[] = ["imidazolium", "pyridinium", "histidinium", "pyrrolidinium", "piperidinium", "methylguanidinium", "tropinonium"];
+    let moved = 0;
+    for (const name of ions) {
+      const { pivot } = cations[name];
+      for (const degrees of every(15)) {
+        const keyed = pastedCation(name, degrees, style, bondLength / 22);
+        const body = planOfCation(keyed, name).label.slice(0, -1), count = body.slice(2);
+        for (const [text, charge] of [[body, 1], [`H${count}N`, 1], [`${body}+`, 0], [`H${count}N+`, 0]] as const) {
+          const typed = typedAs(keyed, text, charge, {}, pivot);
+          const label = `${name} typed ${text} (${charge}) turned ${degrees}`;
+          expect(asDrawn(typed, pivot), label).toEqual(asDrawn(keyed, pivot));
+          const plans = planMoleculeAtomLabels(typed), own = plans.find(({ atom }) => atom.id === pivot)!;
+          if (!own.labelAnchor?.hydrogens) continue;
+          moved++;
+          // Read from the ink alone (`signReading`), the element's letters being the N's.
+          const probe = { ...own, atom: { ...own.atom, element: "N" } };
+          const { nearerToAnH, onLines, onLetters, gap } = signReading(typed, plans.map((plan) => plan === own ? probe : plan), probe);
+          expect({ nearerToAnH, onLines, onLetters, near: gap <= 0.45 }, label).toEqual({ nearerToAnH: false, onLines: 0, onLetters: 0, near: true });
+        }
+      }
+    }
+    expect(moved).toBeGreaterThan(100);
+  }, 60_000);
 
   it("stands the + under the N, not over the H, where the ring bonds leave no room beside it: imidazolium turned by 270 degrees, histidinium by 265", () => {
     // In the default style, which a new document has, turned by 90 and 95 degrees as the document turns a pasted molecule (the other way about
@@ -1933,5 +2045,207 @@ describe("a label setting changed on the same atoms and bonds is planned as fres
       expect(same.bonds).toBe(base.bonds);
       expect(planned(same), `${setting} ${value}`).toEqual(planned(fresh(value)));
     }
+  });
+});
+
+/** What is drawn of the label of `id` (`n`) and of every bond: its text, anchor, place, runs, bounds and hit box, and the bonds' lines; and
+ * what every atom's label draws, which a label read as another atom's ink changes. */
+function asDrawn(molecule: MoleculeObject, id = "n") {
+  const plans = planMoleculeAtomLabels(molecule);
+  const { label, labelAnchor, anchor, anchorOffset, layout } = plans.find(({ atom }) => atom.id === id)!;
+  return { label, labelAnchor, anchor, anchorOffset, layout, bonds: plannedBondStrokes(molecule),
+    labels: plans.map((plan) => ({ id: plan.atom.id, label: plan.label, labelAnchor: plan.labelAnchor, anchor: plan.anchor, layout: plan.layout })) };
+}
+
+describe("a label typed as one element with its own hydrogens is drawn as the element label with the same letters", () => {
+  it.each(styles)("a typed NH and HN on a pasted pyrrole, at 24 angles: $name", ({ style, bondLength }) => {
+    const wasWrong = { NH: 0, HN: 0 }, places = new Set<Place>();
+    for (const degrees of every(15)) {
+      const keyed = pastedPyrrole(degrees, style, bondLength / 22);
+      for (const text of ["NH", "HN"] as const) {
+        const typed = typedAs(keyed, text);
+        expect(asDrawn(typed), `${text} at ${degrees}`).toEqual(asDrawn(keyed));
+        expect(drawnMargin(typed), `${text} at ${degrees}`).toBeGreaterThanOrEqual(margin - (style.stylePresetId === SketchStylePreset.id ? 0.002 : slack));
+        if (drawnMargin(centered(typed)) < 0) wasWrong[text]++;
+      }
+      places.add(placeOf(planOf(keyed)));
+    }
+    // Laid out as it was, a ring bond ended nearer to the H than to the N at most of these angles.
+    expect(wasWrong.NH).toBeGreaterThan(12);
+    expect(wasWrong.HN).toBeGreaterThan(12);
+    expect([...places]).toEqual(expect.arrayContaining(["above", "below", "centered", "left"]));
+  });
+
+  it.each(styles)("typed NH2+, NH+, PH, OH+, SiH2 and CH between two bonds 90, 108 or 120 degrees apart, at 24 angles: $name", ({ style, bondLength: length }) => {
+    // Each typed text with the atom's own charge, and the element, hydrogens and charge of the label with the same letters.
+    const labels: [text: string, charge: number, element: string, hydrogens: number, keyedCharge: number][] = [
+      ["NH2", 1, "N", 2, 1], ["H2N", 1, "N", 2, 1], ["NH2+", 0, "N", 2, 1], ["H2N+", 0, "N", 2, 1], ["NH", 1, "N", 1, 1], ["NH+", 0, "N", 1, 1],
+      ["PH", 0, "P", 1, 0], ["HP", 0, "P", 1, 0], ["OH", 1, "O", 1, 1], ["SiH2", 0, "Si", 2, 0], ["CH", 0, "C", 1, 0], ["NH2", -1, "N", 2, -1]
+    ];
+    for (const [text, charge, element, hydrogens, keyedCharge] of labels) {
+      for (const between of [90, 108, 120]) {
+        for (const first of every(15)) {
+          const keyed = star(element, hydrogens, [first, first + between], { charge: keyedCharge, style, length });
+          expect(asDrawn(typedAs(keyed, text, charge)), `${text} ${charge} ${first}/${first + between}`).toEqual(asDrawn(keyed));
+        }
+      }
+    }
+  });
+
+  it("with three bonds, a hydrogen bond, and where the style hides implicit hydrogens", () => {
+    for (const first of every(15)) {
+      const three = star("N", 1, [first, first + 120, first + 240], { charge: 1 });
+      expect(asDrawn(typedAs(three, "NH", 1)), `three bonds at ${first}`).toEqual(asDrawn(three));
+      const hydrogenBonded = star("N", 2, [first, first + 120], { orders: ["single", "hydrogen"] });
+      expect(asDrawn(typedAs(hydrogenBonded, "NH2")), `a hydrogen bond at ${first}`).toEqual(asDrawn(hydrogenBonded));
+      // The typed letters are no implicit hydrogens: they stay, where they are drawn without that style.
+      const hiding = star("N", 1, [first, first + 108], { style: { ...documentStyle, atomLabelHideImplicitHydrogens: true } });
+      expect(planOf(hiding).label).toBe("N");
+      expect(planOf(typedAs(hiding, "NH")).label).toBe("NH");
+      expect(planOf(typedAs(hiding, "NH")).layout).toEqual(planOf(typedAs({ ...hiding, style: documentStyle }, "NH")).layout);
+    }
+  });
+
+  it("with any file's text position, zero included, keeps the typed label's centered layout and hit boxes", () => {
+    for (const first of every(15)) for (const px of [0, 0.6, 6, 12]) for (let direction = 0; direction < 8; direction++) {
+      const angle = direction * Math.PI / 4;
+      const labelOffset = { x: px * Math.cos(angle), y: px * Math.sin(angle) };
+      const molecule = typedAs(star("N", 1, [first, first + 108]), "NH", 0, { labelOffset });
+      const plan = planOf(molecule);
+      expect(plan.label, `${px} px at ${direction * 45}`).toBe("NH");
+      expect(plan.labelAnchor, `${px} px at ${direction * 45}`).toBeUndefined();
+      expect(plan.layout, `${px} px at ${direction * 45}`).toEqual(atomLabelLayout("NH", plan.drawingStyle));
+      expect(nativeAtomLabelHydrogensHitBoxes(molecule), `${px} px at ${direction * 45}`).toEqual([]);
+      expect(molecule.atoms.find(({ id }) => id === "n")!.labelOffset).toEqual(labelOffset);
+    }
+  });
+
+  it.each(styles)("turns its H to the acceptor of a hydrogen bond as the element label does, a ring N with its two bonds turned by every 15 degrees: $name", ({ style, bondLength: length }) => {
+    // A ring NH, and a ring ammonium with two H, each with an acceptor (an O with none to give) 0, 30 or 60 degrees off the way out of the ring.
+    const kinds: { hydrogens: number; charge: number; typed: [text: string, charge: number][] }[] = [
+      { hydrogens: 1, charge: 0, typed: [["NH", 0], ["HN", 0]] }, { hydrogens: 2, charge: 1, typed: [["NH2", 1], ["H2N", 1], ["NH2+", 0], ["H2N+", 0]] }
+    ];
+    let decided = 0, atH = 0, total = 0;
+    for (const first of every(15)) for (const offset of [0, 30, -30, 60, -60]) for (const { hydrogens, charge, typed } of kinds) {
+      const ring = star("N", hydrogens, [first, first + 108], { charge, style, length });
+      const keyed = withAcceptor(ring, first + 54 + 180 + offset);
+      for (const [text, own] of typed) {
+        const molecule = typedAs(keyed, text, own);
+        expect(asDrawn(molecule), `${text} at ${first}, acceptor ${offset} off`).toEqual(asDrawn(keyed));
+        // The ring bonds alone would put the H elsewhere, and the typed one's was told by the acceptor.
+        if (placeOf(planOf(molecule)) !== placeOf(planOf(typedAs(ring, text, own)))) decided++;
+      }
+      // The handwriting style draws no stroke for a hydrogen bond to read, so only its place is compared there.
+      if (plannedBondStrokes(keyed).some((stroke) => stroke.bondId === "ha")) {
+        total++;
+        if (lineAtH(typedAs(keyed, ...typed[0]!)) >= margin - 0.002) atH++;
+      }
+    }
+    expect(decided).toBeGreaterThan(50);
+    // The dashed line ends at the H in most of the drawings, as it does for the element label.
+    if (total > 0) expect(atH / total).toBeGreaterThan(0.6);
+  });
+
+  it("with one bond, a typed OH or NH2 gives a hydrogen bond to an acceptor as the element label does, and keeps its layout where none is given to", () => {
+    let decided = 0;
+    for (const [element, hydrogens, typed] of [["O", 1, ["OH", "HO"]], ["N", 2, ["NH2", "H2N"]]] as const) {
+      for (const bond of every(15)) {
+        const chain = star(element, hydrogens, [bond]);
+        for (const offset of [180, 150, 210, 120, 240, 90, 270, 60, 300]) {
+          const keyed = withAcceptor(chain, bond + offset);
+          for (const text of typed) {
+            const molecule = typedAs(keyed, text);
+            expect(asDrawn(molecule), `${text}, bond at ${bond}, acceptor at ${offset}`).toEqual(asDrawn(keyed));
+            if (placeOf(planOf(molecule)) !== placeOf(planOf(withAcceptor(typedAs(chain, text), bond + offset, { hydrogens: 1 })))) decided++;
+          }
+        }
+      }
+    }
+    expect(decided).toBeGreaterThan(50);
+    // A hydrogen bond to an atom that has an H to give (an O with one) turns nothing: the typed label is as the element label with that bond.
+    for (const bond of every(15)) {
+      const donor = withAcceptor(star("O", 1, [bond]), bond + 180, { hydrogens: 1 });
+      expect(asDrawn(typedAs(donor, "OH")), `a donor at ${bond}`).toEqual(asDrawn(donor));
+    }
+  });
+
+  it("a floating charge's part of the charge is drawn by the mark, whichever way the label is typed", () => {
+    for (const first of every(15)) {
+      const keyed = star("N", 1, [first, first + 108], { charge: 1, atom: { markCharge: 1 } });
+      expect(planOf(keyed).label).toBe("NH");
+      for (const text of ["NH", "HN"]) expect(asDrawn(typedAs(keyed, text, 1, { markCharge: 1 })), `${text} at ${first}`).toEqual(asDrawn(keyed));
+      // With a sign beside it, the same charge is the sign of the label (not the mark's), and its sign is placed as the element's.
+      const signed = withAcceptor(star("N", 1, [first, first + 108], { charge: 1 }), first + 54 + 180);
+      for (const text of ["NH+", "HN+"]) expect(asDrawn(typedAs(signed, text)), `${text} at ${first}, beside an acceptor`).toEqual(asDrawn(signed));
+    }
+  });
+
+  it.each(presetStyles)("keeps its H off the lines and letters the element label's H keeps off, a protonated tropinone turned by every 3 degrees: $name", ({ style, bondLength }) => {
+    // The N's two ring bonds and its methyl leave at 120 degrees or less, with cage bonds running past the places beside it and a letter (the O) near.
+    const places = new Set<Place>();
+    for (let degrees = 0; degrees < 360; degrees += 3) {
+      const keyed = pastedCation("tropinonium", degrees, style, bondLength / 22);
+      places.add(placeOf(planOf(keyed)));
+      for (const [text, charge] of [["NH", 1], ["HN", 1], ["NH+", 0], ["HN+", 0]] as const) {
+        expect(asDrawn(typedAs(keyed, text, charge)), `${text} turned ${degrees}`).toEqual(asDrawn(keyed));
+      }
+    }
+    expect(places.size).toBeGreaterThan(2);
+  });
+
+  it("changes nothing the molecule stores, and plans the atom as it is stored", () => {
+    for (const [text, charge] of [["HN", 0], ["NH", 0], ["H2N", 1], ["NH2+", 0]] as const) {
+      const molecule = typedAs(star("N", 1, [30, 150]), text, charge);
+      const before = JSON.stringify(molecule);
+      expect(planOf(molecule).labelAnchor?.hydrogens).toBe("below");
+      expect(planOf(molecule).atom).toBe(molecule.atoms.find((atom) => atom.id === "n"));
+      plannedBondStrokes(molecule);
+      expect(JSON.stringify(molecule)).toBe(before);
+    }
+  });
+});
+
+describe("every other typed label is laid out as it was", () => {
+  /** Expects the label of `n` laid out as a label that is no element's always was: `nonElementAtomLabelPlacement` alone. */
+  function expectAsBefore(molecule: MoleculeObject, name: string) {
+    const plan = planOf(molecule);
+    const bonded = molecule.bonds.filter((bond) => bond.order !== "hydrogen").map((bond) => molecule.atoms.find((atom) => atom.id === bond.toAtomId)!);
+    const { label, anchor } = nonElementAtomLabelPlacement(plan.atom, bonded, plan.drawingStyle)!;
+    expect({ label: plan.label, anchor: plan.labelAnchor }, name).toEqual({ label, anchor });
+    if (!/[+-]$/u.test(label)) expect(plan.layout, name).toEqual(atomLabelLayout(label, plan.drawingStyle, anchor));
+    return plan;
+  }
+
+  it("on one bond or none, at 24 angles", () => {
+    for (const [text, charge] of [["NH", 0], ["HN", 0], ["NH2", 0], ["H2N", 0], ["OH", 0], ["HO", 0], ["CH3", 0], ["NH3", 0], ["NH3", 1], ["NH3+", 0], ["H3N+", 0], ["NH2", 1], ["OH", -1]] as const) {
+      for (const direction of every(15)) {
+        const plan = expectAsBefore(typedAs(star("N", 0, [direction]), text, charge), `${text} ${charge} at ${direction}`);
+        // Only the terminal ammonium turns to face its bond; every other label reads as typed.
+        const typed = `${text}${charge === 0 ? "" : charge > 0 ? "+" : "-"}`;
+        if (typed !== "NH3+" && typed !== "H3N+") expect(plan.label).toBe(typed);
+      }
+      expectAsBefore(typedAs(star("N", 0, []), text, charge), `${text} ${charge} alone`);
+    }
+  });
+
+  it("a terminal ammonium keeps its own path with a hydrogen bond beside its bond", () => {
+    for (const direction of every(15)) {
+      const molecule = typedAs(star("N", 3, [direction, direction + 120], { orders: ["single", "hydrogen"] }), "NH3", 1);
+      const plan = expectAsBefore(molecule, `at ${direction}`);
+      expect(plan.labelAnchor?.hydrogens).toBeUndefined();
+      expect(plan.label).toBe(plan.labelAnchor!.side === "end" ? "H3N+" : "NH3+");
+    }
+  });
+
+  it("a group, an abbreviation, a side-dependent label, and letters an element label would not write, on two bonds and three", () => {
+    for (const text of ["OMe", "MeO", "NMe", "NMe2", "NHMe", "NHBoc", "N(CH3)2", "CONH2", "SCN", "CN", "Ph", "Boc", "NH1", "HNH", "15NH", "NOH", "N2H", "nh", "R1"]) {
+      for (const between of [[108], [120, 240]]) {
+        for (const first of every(15)) {
+          expectAsBefore(typedAs(star("N", 0, [first, ...between.map((turn) => first + turn)]), text), `${text} at ${first}`);
+        }
+      }
+    }
+    // Turned round, "HN2+" (an HN with a charge of 2+) would read as NH2 with one.
+    for (const first of every(15)) expect(expectAsBefore(typedAs(star("N", 0, [first, first + 108]), "HN", 2), `HN2+ at ${first}`).label).toBe("HN2+");
   });
 });

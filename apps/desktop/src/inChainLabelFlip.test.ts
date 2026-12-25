@@ -6,7 +6,7 @@ import { exportDocumentToCdx, exportDocumentToCdxml, openChemDraftPayload } from
 import { deserializeDocument, serializeDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "@chemdraft/export-engine";
 import { withNativeLabelBondSides } from "@chemdraft/document-workflow-core";
-import { atomLabelAtPoint, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomLabelPressBoxes, planMoleculeAtomLabels, planPageSvgRender } from "@chemdraft/layout-engine";
+import { atomLabelAtPoint, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, planMoleculeAtomLabels, planPageSvgRender } from "@chemdraft/layout-engine";
 import { elementFragments } from "@chemdraft/layout-engine/testing";
 import { inChainGroupFile, inChainGroupFiles } from "../../../packages/cdx-compat/src/labelEnds.testkit";
 import {
@@ -439,5 +439,86 @@ describe("relabeling an in-chain group", () => {
     const changed = typed(document, "CON");
     recordAtomLabelDraftRollback(state, before, moleculeOf(changed));
     expect(groupOf(moleculeOf(restoreAtomLabelDraft(changed, state)))).toEqual(group);
+  });
+});
+
+/** What the drawing shows of the atom's label: its plan, the end of each of its bonds at it and its own click boxes. */
+function labelAsDrawn(document: ChemDraftDocument, atomId: string) {
+  const molecule = moleculeOf(document), atom = molecule.atoms.find((candidate) => candidate.id === atomId)!;
+  const plan = planMoleculeAtomLabels(molecule).find((candidate) => candidate.atom.id === atomId)!;
+  const own = new Set(molecule.bonds.filter((bond) => bond.fromAtomId === atomId || bond.toAtomId === atomId).map((bond) => bond.id));
+  const bondEnds = planPageSvgRender({ ...document.pages[0]!, objects: [molecule] }).fragments.flatMap(elementFragments)
+    .filter((fragment) => fragment.tag === "line" && String(fragment.attrs.class).includes("native-bond-line") && own.has(String(fragment.attrs["data-bond-id"])))
+    .map(({ attrs }) => [{ x: Number(attrs.x1), y: Number(attrs.y1) }, { x: Number(attrs.x2), y: Number(attrs.y2) }]
+      .sort((first, second) => Math.hypot(first.x - atom.x, first.y - atom.y) - Math.hypot(second.x - atom.x, second.y - atom.y))[0]!);
+  expect(bondEnds.length).toBeGreaterThanOrEqual(2);
+  return {
+    label: plan.label, labelAnchor: plan.labelAnchor, anchor: plan.anchor, layout: plan.layout, bondEnds,
+    hitBoxes: nativeAtomLabelHydrogensHitBoxes(molecule).filter((box) => box.atomId === atomId)
+  };
+}
+
+/** The document with every label but the one of atom `kept` made a plain carbon, nothing moved. */
+function onlyLabel(document: ChemDraftDocument, kept: string): ChemDraftDocument {
+  const copy = structuredClone(document);
+  const molecule = moleculeOf(copy);
+  molecule.atoms = molecule.atoms.map((atom) => atom.id === kept ? atom : { id: atom.id, element: "C", formalCharge: 0, x: atom.x, y: atom.y });
+  return copy;
+}
+
+describe("an opened in-chain CONH and a typed NH in one molecule", () => {
+  // The opened CONH's chain goes on: F-CONH-C-N-C, the N then typed "NH".
+  const file = inChainGroupFiles.CONH!.replace('<n id="4" p="202 215" Element="17"/>',
+    '<n id="4" p="202 215"/><n id="5" p="228 200" Element="7"/><n id="6" p="254 215"/><b id="62" B="4" E="5"/><b id="63" B="5" E="6"/>');
+  const openBoth = () => {
+    const document = openFile(file);
+    return normalizeCommittedDocument(applyNativeAtomElementTarget(document, target(document, atomNamed(moleculeOf(document), "N").id), "NH", { literal: true }));
+  };
+
+  it.each(poses.slice(0, 5))("draws each as it is drawn alone, %s", (_name, pose) => {
+    const document = pose(openBoth());
+    const nh = atomNamed(moleculeOf(document), "NH"), group = atomNamed(moleculeOf(document), "CONH");
+    expect([nh.labelLiteral, nh.labelEnds, group.labelEnds?.length]).toEqual([true, undefined, 2]);
+    for (const { id, element } of [group, nh]) expect(labelAsDrawn(document, id), element).toEqual(labelAsDrawn(onlyLabel(document, id), id));
+  });
+
+  it("turns the CONH and moves the NH's H clear of its bonds", () => {
+    const shown = poses.slice(0, 5).map(([, pose]) => {
+      const document = pose(openBoth()), nh = labelAsDrawn(document, atomNamed(moleculeOf(document), "NH").id);
+      const group = labelAsDrawn(document, atomNamed(moleculeOf(document), "CONH").id);
+      return [group.labelAnchor?.stacked ? `${group.label.slice(0, 2)}/${group.label.slice(2)}` : group.label, nh.labelAnchor?.hydrogens ?? "right"];
+    });
+    expect(shown).toEqual([["CONH", "above"], ["HNOC", "above"], ["CONH", "below"], ["CO/NH", "right"], ["HNOC", "below"]]);
+  });
+});
+
+// No NH or HN the app holds has a record of ends: a record's two parts each name a heavy atom.
+describe("an NH never has a record of ends", () => {
+  it.each(["CONH", "NHCO"])("an opened %s retyped to NH or HN loses it, and so does its copy", (label) => {
+    for (const text of ["NH", "HN"]) {
+      const document = open(label), { id } = groupOf(moleculeOf(document));
+      const atomOf = (current: ChemDraftDocument) => moleculeOf(current).atoms.find((atom) => atom.id === id)!;
+      const relabeled = applyNativeAtomElementTarget(document, target(document, id), text, { literal: true });
+      const drafted = applyNativeAtomLabelDraft(document, target(document, id), text,
+        { element: label, literal: true, labelEnds: atomOf(document).labelEnds });
+      for (const current of [relabeled, drafted]) {
+        expect([atomOf(current).element, atomOf(current).labelEnds]).toEqual([text, undefined]);
+        const copy = parseSelectionClipboardPayload(serializeSelectionClipboardPayload(createSelectionClipboardPayload(selected(current))!))!;
+        const pasted = pasteSelectionClipboardPayload(current, copy, { x: 100, y: 100 });
+        expect(moleculesOf(pasted)).toHaveLength(2);
+        expect(moleculesOf(pasted).flatMap((molecule) => molecule.atoms).filter((atom) => atom.labelEnds)).toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    ["its N meets both bonds", '<n id="24" p="176 200" Element="7" NumHydrogens="1"/>'],
+    ["its H is an atom of its own", '<n id="24" p="176 200" Element="7"/><n id="33" p="176 186" Element="1"/><b id="34" B="24" E="33"/>']
+  ])("a file's group NH or HN is opened without one, where %s", (_name, inner) => {
+    for (const text of ["NH", "HN"]) {
+      const document = openFile(inChainGroupFile(text, inner, "24", "24"));
+      expect(groupOf(moleculeOf(document))).toMatchObject({ element: text, labelLiteral: true });
+      expect(groupOf(moleculeOf(document)).labelEnds).toBeUndefined();
+    }
   });
 });

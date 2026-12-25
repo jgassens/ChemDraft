@@ -405,3 +405,81 @@ describe("the bonds of an in-chain group on two lines", () => {
     }
   });
 });
+
+/** What the drawing shows of atom `id`'s label: its plan, the end of each of its bonds at it and its own click boxes. */
+function labelAsDrawn(molecule: MoleculeObject, id: string) {
+  const plan = planMoleculeAtomLabels(molecule).find((candidate) => candidate.atom.id === id)!;
+  const atom = molecule.atoms.find((candidate) => candidate.id === id)!;
+  const own = new Set(molecule.bonds.filter((bond) => bond.fromAtomId === id || bond.toAtomId === id).map((bond) => bond.id));
+  const bondEnds = planPageSvgRender({ ...page, objects: [molecule] }).fragments.flatMap(elementFragments)
+    .filter((fragment) => fragment.tag === "line" && String(fragment.attrs.class).includes("native-bond-line") && own.has(String(fragment.attrs["data-bond-id"])))
+    .map(({ attrs }) => [{ x: Number(attrs.x1), y: Number(attrs.y1) }, { x: Number(attrs.x2), y: Number(attrs.y2) }]
+      .sort((first, second) => Math.hypot(first.x - atom.x, first.y - atom.y) - Math.hypot(second.x - atom.x, second.y - atom.y))[0]!);
+  return {
+    label: plan.label, labelAnchor: plan.labelAnchor, anchor: plan.anchor, layout: plan.layout, bondEnds,
+    hitBoxes: nativeAtomLabelHydrogensHitBoxes(molecule).filter((box) => box.atomId === id)
+  };
+}
+
+/** A molecule of single bonds, its atoms at these offsets from `center`. */
+function singleBonded(atoms: readonly (Partial<MoleculeAtom> & { id: string } & Point)[], bonds: readonly (readonly [string, string])[]): MoleculeObject {
+  return {
+    id: "mol", type: "molecule", x: center.x - 100, y: center.y - 100, width: 200, height: 200, rotation: 0, style: documentStyle,
+    atoms: atoms.map((atom) => ({ element: "C", formalCharge: 0, ...atom, x: center.x + atom.x, y: center.y + atom.y })),
+    bonds: bonds.map(([fromAtomId, toAtomId], index) => ({ id: `b${index}`, fromAtomId, toAtomId, order: "single" as const })),
+    structureKind: "native", warnings: []
+  } as unknown as MoleculeObject;
+}
+
+describe("an in-chain group and a typed NH in one molecule", () => {
+  // A zigzag: the group "g" between "a" and "b", the typed NH "n" between "b" and "c".
+  const molecule = (pose: (point: Point) => Point, labeled: readonly string[]) => singleBonded(([
+    ["a", -52, 15], ["g", -26, 0], ["b", 0, 15], ["n", 26, 0], ["c", 52, 15]
+  ] as const).map(([id, x, y]) => ({
+    id, ...pose({ x, y }),
+    ...(!labeled.includes(id) ? {} : id === "n" ? { element: "NH", labelLiteral: true }
+      : { element: "CONH", labelLiteral: true, labelEnds: [{ text: "CO", atomId: "a" }, { text: "NH", atomId: "b" }] })
+  })), [["a", "g"], ["g", "b"], ["b", "n"], ["n", "c"]]);
+  const turned = ({ x, y }: Point): Point => ({ x: -y, y: x });
+
+  // The group's lines, and where the NH's H goes: by the zigzag's own bonds, or after its N.
+  it.each<[string, (point: Point) => Point, readonly string[], string]>([
+    ["as opened", (point) => point, ["CONH"], "above"],
+    ["flipped left to right", ({ x, y }) => ({ x: -x, y }), ["HNOC"], "above"],
+    ["flipped top to bottom", ({ x, y }) => ({ x, y: -y }), ["CONH"], "below"],
+    ["turned 90", turned, ["CO", "NH"], "right"],
+    ["turned 180", (point) => turned(turned(point)), ["HNOC"], "below"]
+  ])("draws each as it is drawn alone, %s", (_name, pose, lines, hydrogen) => {
+    const both = molecule(pose, ["g", "n"]);
+    expect(linesOf(planMoleculeAtomLabels(both).find((plan) => plan.atom.id === "g")!)).toEqual(lines);
+    for (const id of ["g", "n"]) expect(labelAsDrawn(both, id), id).toEqual(labelAsDrawn(molecule(pose, [id]), id));
+    expect(labelAsDrawn(both, "n").labelAnchor?.hydrogens ?? "right").toBe(hydrogen);
+    // Both kinds of click box are given together: the moved H's and the two lines'.
+    expect(labelAsDrawn(both, "n").hitBoxes.length > 0).toBe(hydrogen !== "right");
+    expect(labelAsDrawn(both, "g").hitBoxes.length > 0).toBe(lines.length === 2);
+  });
+});
+
+describe("a typed NH with a record of ends that is not its own", () => {
+  const records: readonly [string, NonNullable<MoleculeAtom["labelEnds"]>][] = [
+    ["a group's parts on its own two neighbors", [{ text: "CO", atomId: "a" }, { text: "NH", atomId: "b" }]],
+    ["N and H on atoms it is not bonded to", [{ text: "N", atomId: "far" }, { text: "H", atomId: "farther" }]],
+    ["N and H on atoms that are gone", [{ text: "N", atomId: "gone" }, { text: "H", atomId: "lost" }]],
+    ["N and H with no atoms", [{ text: "N" }, { text: "H" }]]
+  ];
+  const nh = (element: string, angle: number, bend: number, labelEnds?: MoleculeAtom["labelEnds"]) => singleBonded([
+    { id: "n", element, labelLiteral: true, x: 0, y: 0, ...(labelEnds ? { labelEnds } : {}) },
+    { id: "a", ...at(angle) }, { id: "b", ...at(angle + bend) }, { id: "far", x: -60, y: -60 }, { id: "farther", x: 60, y: -60 }
+  ], [["n", "a"], ["n", "b"], ["a", "far"], ["b", "farther"]]);
+
+  it.each(records)("is drawn like the same NH without it: %s", (_name, labelEnds) => {
+    const places = new Set<string>();
+    for (const element of ["NH", "HN"]) for (const bend of [108, 120, 180]) for (let angle = 0; angle < 360; angle += 30) {
+      const plain = labelAsDrawn(nh(element, angle, bend), "n");
+      expect(labelAsDrawn(nh(element, angle, bend, labelEnds), "n"), `${element} ${angle} ${bend}`).toEqual(plain);
+      places.add(plain.labelAnchor?.hydrogens ?? "right");
+    }
+    // The typed rule acts on these: the H takes every side.
+    expect([...places].sort()).toEqual(["above", "below", "left", "right"]);
+  });
+});

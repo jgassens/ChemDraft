@@ -781,7 +781,8 @@ export interface AtomLabelAnchor {
     strokes?: readonly { x1: number; y1: number; x2: number; y2: number; halfWidth: number }[];
   };
   /**
-   * Set only on an element label whose implicit hydrogens are drawn clear of its atom's two or more bonds
+   * Set only on an element label (or one typed with the same letters, "NH" or "HN") whose
+   * hydrogens are drawn clear of its atom's two or more bonds
    * (layout-engine's `hydrogenSideAnchor`), its element centered on the atom: before the element ("HN"), or on a line of
    * their own below or above it. The label's text stays as on one line after the element ("NH", "NH2+"): only its
    * layout changes. Display only.
