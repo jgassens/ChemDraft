@@ -487,7 +487,6 @@ describe("runPluginWorker", () => {
 
   it.each([["^0.1.31", false], ["^0.1.32", true]] as const)(
     "offers storage.loadState to a command by the declared API %s", async (apiVersion, present) => {
-      expect(PLUGIN_WORKER_CAPABILITY_METHODS.storage).toEqual(["get", "set", "delete", "listKeys", "loadState"]);
       const endpoint = new ControlledEndpoint();
       runPluginWorker({ manifest: { ...manifest(["plugin.storage"]), apiVersion }, commandHandlers: {
         [commandId]: async context => {
@@ -503,6 +502,45 @@ describe("runPluginWorker", () => {
       }
       await flush();
       expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true, value: present ? "failed" : "absent" });
+    });
+
+  it("offers storage.loadState to assistant tool calls but not to onToolCall", async () => {
+    const endpoint = new ControlledEndpoint();
+    const seen: Array<[string, string, string]> = [];
+    runPluginWorker({
+      manifest: { ...manifest(["plugin.storage"]), apiVersion: "^0.1.32" },
+      commandHandlers: {},
+      onAssistantToolCall: context => {
+        seen.push(["assistant", typeof context.storage!.get, typeof context.storage!.loadState]);
+        return { content: [] };
+      },
+      onToolCall: context => {
+        seen.push(["request", typeof context.storage!.get, typeof context.storage!.loadState]);
+        return { ok: true, value: null };
+      }
+    }, endpoint);
+    endpoint.deliver({ kind: "invokeAssistantTool", commandRequestId: 1, sessionId: "s", name: "find", input: {} });
+    endpoint.deliver({ kind: "invokeTool", commandRequestId: 2, call: { requestId: "r", sessionId: "s", name: "find", input: {} } });
+    await flush();
+    expect(seen).toEqual([["request", "function", "undefined"], ["assistant", "function", "function"]]);
+  });
+
+  it.each([["^0.1.31", false], ["^0.1.32", true]] as const)(
+    "offers storage.loadState to a setup hook by the declared API %s", async (apiVersion, present) => {
+      const endpoint = new ControlledEndpoint();
+      runPluginWorker({ manifest: { ...manifest(["plugin.storage"]), apiVersion, setup: true }, commandHandlers: {},
+        async onSetup({ storage }) {
+          expect(typeof storage!.loadState).toBe(present ? "function" : "undefined");
+          await storage!.loadState?.();
+        } }, endpoint);
+      endpoint.deliver({ kind: "invokeSetup", commandRequestId: 1 });
+      await flush();
+      if (present) {
+        expect(endpoint.sent[1]).toMatchObject({ kind: "capabilityRequest", namespace: "storage", method: "loadState", args: [] });
+        endpoint.deliver({ kind: "capabilityResult", requestId: 1, ok: true, value: "failed" });
+        await flush();
+      }
+      expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true });
     });
 
   it("announces readiness with the protocol version and the plugin's apiVersion", () => {

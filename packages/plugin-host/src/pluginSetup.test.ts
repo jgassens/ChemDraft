@@ -40,6 +40,27 @@ describe("PluginHost setup", () => {
     expect(onSetup).toHaveBeenCalledTimes(1);
   });
 
+  it.each([["omits it", undefined, "ok"], ["answers failed", async () => "failed" as const, "failed"]] as const)(
+    "gives setup and commands loadState when the host's storage %s", async (_name, loadState, expected) => {
+      const manifest = parsePluginManifest({ ...base, permissions: ["plugin.storage"] });
+      const values = new Map<string, unknown>();
+      const host = new PluginHost({ createStorage: (): PluginStorage => ({
+        get: async <T>(key: string) => values.get(key) as T | undefined,
+        set: async (key, value) => { values.set(key, value); },
+        delete: async key => { values.delete(key); },
+        listKeys: async () => [...values.keys()],
+        ...(loadState ? { loadState } : {})
+      }) });
+      const options: RegisterPluginOptions = {
+        onSetup: async ({ storage }) => { await storage!.set("seen", await storage!.loadState!()); },
+        commandHandlers: { [commandId]: async ({ storage }) =>
+          [await storage!.get("seen"), await storage!.loadState!(), await storage!.listKeys()] }
+      };
+      host.registerPlugin(manifest, options);
+      await expect(host.runPluginSetup(manifest, options)).resolves.toBe("complete");
+      await expect(host.invokeCommand(commandId)).resolves.toEqual([expected, expected, ["seen"]]);
+    });
+
   it("skips a declined picker automatically and preserves completion when a forced rerun is cancelled", async () => {
     const manifest = parsePluginManifest({ ...base, permissions: ["apps.handoff", "native.execute"] });
     const chooser = vi.fn<PluginSetupAppChooser>()

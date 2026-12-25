@@ -222,7 +222,7 @@ export function runPluginWorker(
     delete: key => call("delete", [key]) as Promise<void>,
     listKeys: () => call("listKeys", []) as Promise<string[]>
   });
-  // Commands and tool calls only: the host's setup context does not carry loadState.
+  // For commands, assistant tool calls and setup. Not for onToolCall: the host refuses storage there.
   const loadStateStub = (call: (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => Promise<unknown>) =>
     supportsPluginStorageLoadState(registration.manifest.apiVersion)
       ? { loadState: () => call("loadState", []) as Promise<PluginStorageLoadState> }
@@ -240,7 +240,10 @@ export function runPluginWorker(
       active ? callCapability(commandRequestId, namespace, method, args, true) :
         Promise.reject(new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.Terminated, message: "Setup ended." }));
     const context: PluginSetupContext = {};
-    if (has("plugin.storage")) context.storage = storageStubs((method, args) => call("storage", method, args));
+    if (has("plugin.storage")) {
+      const setupStorageCall = (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => call("storage", method, args);
+      context.storage = { ...storageStubs(setupStorageCall), ...loadStateStub(setupStorageCall) };
+    }
     if (PluginAppHandoffPermissions.every(has)) {
       context.apps = { chooseApp: request => call("apps", "chooseApp", [request]) as ReturnType<PluginAppsAPI["chooseApp"]> };
     }
@@ -333,7 +336,7 @@ export function runPluginWorker(
 
     const storageCall = (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => call("storage", method, args);
     const storage: PluginStorage | undefined = has("plugin.storage")
-      ? { ...storageStubs(storageCall), ...loadStateStub(storageCall) }
+      ? { ...storageStubs(storageCall), ...(requestToolAborts.has(commandRequestId) ? {} : loadStateStub(storageCall)) }
       : undefined;
 
     const selection: PluginSelectionAPI | undefined = has("selection.read")

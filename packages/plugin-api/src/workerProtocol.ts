@@ -294,45 +294,45 @@ function compareSemver(a: Semver, b: Semver): number {
   return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
 }
 
-/** Whether the declared API range starts at or after the introduction of documents.insertTable.
- * Exact, caret and tilde ranges have the same lower bound as in the compatibility check below. */
-export function supportsPluginTableInsertion(declaredRange: string): boolean {
+/** Whether the declared range starts at 0.1.`patch` or later. Exact, caret and tilde ranges have the same lower
+ * bound as in the compatibility check below. */
+function declaresAtLeast(declaredRange: string, patch: number): boolean {
   const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
-  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 18 }) >= 0;
+  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch }) >= 0;
+}
+
+/** Whether the declared API range starts at or after the introduction of documents.insertTable. */
+export function supportsPluginTableInsertion(declaredRange: string): boolean {
+  return declaresAtLeast(declaredRange, 18);
 }
 
 /** The first SDK release whose workers can opt into request-bound tools. */
 export function supportsPluginRequestTools(declaredRange: string): boolean {
-  const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
-  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 26 }) >= 0;
+  return declaresAtLeast(declaredRange, 26);
 }
 
 /** The first SDK release whose request error schema accepts the optional `reason` and `details`
  * refusal fields. An older worker validates request results strictly, so a host sends them only to
  * a plugin whose declared range starts here. */
 export function supportsPluginRefusalFields(declaredRange: string): boolean {
-  const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
-  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 27 }) >= 0;
+  return declaresAtLeast(declaredRange, 27);
 }
 
 /** Whether the declared API knows the browser sign-in result (`method: "browser"`, `signInId`). An older
  * plugin validates tools.signIn strictly, so it gets the older result shape. */
 export function supportsPluginBrowserSignIn(declaredRange: string): boolean {
-  const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
-  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 32 }) >= 0;
+  return declaresAtLeast(declaredRange, 32);
 }
 
 /** Whether the declared API has `storage.loadState`. A plugin declaring this much loads only on a host that
- * answers it, so the worker never offers a method its host would refuse. */
+ * answers it. The worker leaves it out of `onToolCall`, where the host allows request capabilities only. */
 export function supportsPluginStorageLoadState(declaredRange: string): boolean {
-  const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
-  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 32 }) >= 0;
+  return declaresAtLeast(declaredRange, 32);
 }
 
 /** Whether the plugin opted into the command's drawn atom selection. */
 export function supportsPluginHandoffSelection(declaredRange: string): boolean {
-  const minimum = parseSemver(declaredRange.trim().replace(/^[~^]/, ""));
-  return minimum !== undefined && compareSemver(minimum, { major: 0, minor: 1, patch: 29 }) >= 0;
+  return declaresAtLeast(declaredRange, 29);
 }
 
 /**
