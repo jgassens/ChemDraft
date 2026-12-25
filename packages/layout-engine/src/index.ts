@@ -10341,6 +10341,8 @@ export interface AtomLabelLayout {
 export interface AtomLabelPlan {
   atom: MoleculeAtom;
   label: string;
+  /** The atom's own drawn charge, where `label` ends with it; otherwise the text carries any sign. */
+  charge?: string;
   /** For a group label, the characters that sit on the atom (`atomDisplayLabelPlacement`). */
   labelAnchor?: AtomLabelAnchor;
   /** `AtomDisplayLabelPlacement.hydrogensMoved`. */
@@ -10399,6 +10401,7 @@ export function planMoleculeAtomLabels(
   const entryOf = (index: number, withBonds: boolean): AtomLabelNeighbourEntry => {
     const plan = planned[index]!;
     const entry: AtomLabelNeighbourEntry = { anchor: plan.anchor, label: plan.label, drawingStyle: plan.drawingStyle, layout: plan.layout };
+    if (plan.charge) entry.charge = plan.charge;
     if (plan.labelAnchor) entry.labelAnchor = plan.labelAnchor;
     // The bonds the sign was placed clear of in its own plan, which every charged label's plan records here.
     const bondDirections = withBonds && movableChargeSignLabel(plan) ? signBonds[index] : undefined;
@@ -10485,7 +10488,7 @@ function planOneMoleculeAtomLabel(
   // A terminal ammonium's sign clears every stroke its bond draws. `labelAnchor` stays what
   // `nonElementAtomLabelPlacement` gave, as the live Spin 3D overlay sees it.
   const planned = strokes?.length
-    ? { ...plan, layout: atomLabelLayout(plan.label, plan.drawingStyle, { ...plan.labelAnchor!, chargeClearOfBond: { ...clearOf!, strokes } }) }
+    ? { ...plan, layout: atomLabelLayout(plan.label, plan.drawingStyle, { ...plan.labelAnchor!, chargeClearOfBond: { ...clearOf!, strokes } }, undefined, undefined, plan.charge) }
     : plan;
   return withDepthCuedChargeBounds(planned, depthWeightOf);
 }
@@ -10623,8 +10626,9 @@ function bondGrid(
 /** A label whose charge sign `atomLabelLayout` may move (a bare "N+", "O-", or an element whose hydrogens are written
  * clear of its bonds, `AtomLabelAnchor.hydrogens`, or an in-chain group, `AtomLabelAnchor.inChain`):
  * charged, with no other group anchor. */
-function movableChargeSignLabel(plan: Pick<AtomLabelPlan, "label" | "labelAnchor">): boolean {
-  return (!plan.labelAnchor || plan.labelAnchor.hydrogens !== undefined || plan.labelAnchor.inChain !== undefined) && splitAtomLabelCharge(plan.label).charge !== undefined;
+function movableChargeSignLabel(plan: Pick<AtomLabelPlan, "label" | "labelAnchor" | "charge">): boolean {
+  return (!plan.labelAnchor || plan.labelAnchor.hydrogens !== undefined || plan.labelAnchor.inChain !== undefined)
+    && (plan.charge ?? splitDrawnAtomLabelCharge(plan.label).charge) !== undefined;
 }
 
 /** How far from its label's anchor a sign reads other labels' ink: only ink that near can meet it. */
@@ -10652,6 +10656,8 @@ export interface AtomLabelNeighbourEntry {
   /** Where the layout's origin is drawn. */
   anchor: LayoutPoint;
   label: string;
+  /** The atom's own drawn charge, where the label ends with it. */
+  charge?: string;
   drawingStyle: NativeDrawingStyle;
   /** Its anchor (`AtomLabelPlan.labelAnchor`); a label with a group anchor keeps its layout. */
   labelAnchor?: AtomLabelAnchor;
@@ -10759,7 +10765,7 @@ export function atomLabelLayoutsClearOfNeighbourLabels(labels: readonly AtomLabe
     if (!blocked) continue;
     const neighbourInk = read.flatMap(inkRead);
     if (!neighbourInk.length) continue;
-    const layout = atomLabelLayout(entry.label, entry.drawingStyle, entry.labelAnchor, entry.bondDirections, neighbourInk);
+    const layout = atomLabelLayout(entry.label, entry.drawingStyle, entry.labelAnchor, entry.bondDirections, neighbourInk, entry.charge);
     // Only the sign can move; keep the same layout object where it stays put.
     const before = layouts[index]!.runs.at(-1);
     const after = layout.runs.at(-1);
@@ -12250,12 +12256,12 @@ function planAtomLabelWithSignBonds(
     return undefined;
   }
 
-  const { label, anchor: labelAnchor, hydrogensMoved } = placement;
+  const { label, charge, anchor: labelAnchor, hydrogensMoved } = placement;
   // A charged label's sign keeps clear of the bonds; only those labels need them. The atom's own bonds come
   // from the resolution's lookup, and in a molecule's plan the other bonds near the label from its index of
   // them, where scanning every bond would cost a pass over the molecule per charged label.
   let bondDirections: AtomLabelBondDirection[] | undefined;
-  if (atomLabelSignRelocationEnabled() && splitAtomLabelCharge(label).charge) {
+  if (atomLabelSignRelocationEnabled() && (charge ?? splitDrawnAtomLabelCharge(label).charge)) {
     const atomById = resolution?.atomById ?? new Map(atoms.map((candidate) => [candidate.id, candidate]));
     const labeled = atomOfDrawnLabel(atom, labelAnchor), room = labelAnchor?.inChain?.room;
     if (molecule) {
@@ -12269,7 +12275,7 @@ function planAtomLabelWithSignBonds(
       bondDirections = atomLabelBondDirections(labeled, own, atomById, drawingStyle, { room });
     }
   }
-  const layout = atomLabelLayout(label, drawingStyle, labelAnchor, bondDirections);
+  const layout = atomLabelLayout(label, drawingStyle, labelAnchor, bondDirections, undefined, charge);
   const anchorOffset = atomLabelAnchorOffset(atom, label, drawingStyle, layout);
   const anchor = {
     x: atom.x + anchorOffset.x,
@@ -12279,6 +12285,7 @@ function planAtomLabelWithSignBonds(
   const plan: AtomLabelPlan = {
     atom,
     label,
+    ...(charge ? { charge } : {}),
     ...(labelAnchor ? { labelAnchor } : {}),
     ...(hydrogensMoved ? { hydrogensMoved } : {}),
     anchor,
@@ -12310,9 +12317,11 @@ export function atomLabelLayout(
   bonds?: readonly AtomLabelBondDirection[],
   /** Other labels' ink near the atom, relative to this label's origin, which a moved sign also keeps
    * clear of (`atomLabelLayoutsClearOfNeighbourLabels`). */
-  neighbourInk?: readonly LayoutBounds[]
+  neighbourInk?: readonly LayoutBounds[],
+  /** The atom's own drawn charge at the end of `label`; without it, a sign in the text is split by the text rule. */
+  charge?: string
 ): AtomLabelLayout {
-  const layout = withChargeHitBounds(atomLabelLayoutForRuns(label, drawingStyle, anchor, bonds, neighbourInk), label, drawingStyle, anchor);
+  const layout = withChargeHitBounds(atomLabelLayoutForRuns(label, drawingStyle, anchor, bonds, neighbourInk, charge), label, drawingStyle, anchor, charge);
   if (!isPatrickHandFont(drawingStyle.atomLabelFontFamily)) return layout;
   // Selection, hit testing and measurement consume these bounds (bond clipping reads the ink itself,
   // `atomLabelRunInkBoxes`). Keep placement intact, but enclose real handwriting ink as well as the old padding.
@@ -12337,8 +12346,8 @@ export function atomLabelLayout(
  * read from that final run as it is placed: the same x origin the canvas gives its `text-anchor`, the same
  * 1.04 em height the clear-of-bond sign's `chargeBounds` uses. A label with no charge is returned as it was.
  */
-function withChargeHitBounds(layout: AtomLabelLayout, label: string, drawingStyle: NativeDrawingStyle, anchor?: AtomLabelAnchor): AtomLabelLayout {
-  const chargeRun = atomLabelParts(label, anchor).chargeRun;
+function withChargeHitBounds(layout: AtomLabelLayout, label: string, drawingStyle: NativeDrawingStyle, anchor?: AtomLabelAnchor, charge?: string): AtomLabelLayout {
+  const chargeRun = atomLabelParts(label, anchor, charge).chargeRun;
   const run = layout.runs[layout.runs.length - 1];
   if (!chargeRun || !run || run.text !== chargeRun.text || run.script !== chargeRun.script) return layout;
   return { ...layout, chargeHitBounds: atomLabelRunLayoutBox(run, drawingStyle) };
@@ -12377,18 +12386,20 @@ function atomLabelLayoutForRuns(
   drawingStyle: NativeDrawingStyle,
   anchor?: AtomLabelAnchor,
   bonds?: readonly AtomLabelBondDirection[],
-  neighbourInk?: readonly LayoutBounds[]
+  neighbourInk?: readonly LayoutBounds[],
+  charge?: string
 ): AtomLabelLayout {
   const stackedGroup = anchor?.stacked ? stackedGroupAtomLabelLayout(label, anchor, drawingStyle, bonds, neighbourInk) : undefined;
   if (stackedGroup) return stackedGroup;
-  const { bodyRuns, chargeRun } = atomLabelParts(label, anchor);
+  const { bodyRuns, chargeRun } = atomLabelParts(label, anchor, charge);
   const anchored = anchor && !anchor.hydrogens && !anchor.inChain ? anchoredAtomLabelLayout(bodyRuns, chargeRun, anchor, drawingStyle) : undefined;
   if (anchored) {
     return anchored;
   }
+  const { body } = splitDrawnAtomLabelCharge(label, charge);
   const leadingHydrogens = leadingImplicitHydrogenElement(anchor?.hydrogens === "left"
-    ? `${splitAtomLabelCharge(label).body.slice(anchor.length)}${label.slice(0, anchor.length)}`
-    : label);
+    ? `${body.slice(anchor.length)}${body.slice(0, anchor.length)}`
+    : label, anchor?.hydrogens === "left" ? undefined : charge);
   if (leadingHydrogens) {
     return leadingImplicitHydrogenAtomLabelLayout(
       leadingHydrogens.element,
@@ -12693,7 +12704,7 @@ function atomLabelBondsNear(
  * read them (`atomLabelBondDirections`).
  */
 export function atomLabelReadsBondDirections(label: string): boolean {
-  return splitAtomLabelCharge(label).charge !== undefined;
+  return splitDrawnAtomLabelCharge(label).charge !== undefined;
 }
 
 /**
@@ -13516,8 +13527,8 @@ function signGlyphShapesMeetBand(shapes: readonly AtomLabelClipShape[], band: Si
  * writes it for a bond on the right. The element stays centred on the atom and the hydrogens,
  * with their subscript count, sit to its left.
  */
-function leadingImplicitHydrogenElement(label: string): { element: NativeElementSymbol; count: string } | undefined {
-  const { body } = splitAtomLabelCharge(label);
+function leadingImplicitHydrogenElement(label: string, charge?: string): { element: NativeElementSymbol; count: string } | undefined {
+  const { body } = splitDrawnAtomLabelCharge(label, charge);
   const match = body.match(/^H(\d*)([A-Z][a-z]?)$/);
   if (!match?.[2] || match[2] === "H" || match[1]?.startsWith("0") || match[1] === "1") {
     return undefined;
@@ -13943,10 +13954,10 @@ function segmentBoxDistance(a: LayoutPoint, b: LayoutPoint, box: { x: number; y:
   ].map(toSegment));
 }
 
-function atomLabelParts(label: string, anchor?: AtomLabelAnchor): { bodyRuns: AtomLabelRun[]; chargeRun?: AtomLabelRun } {
+function atomLabelParts(label: string, anchor?: AtomLabelAnchor, knownCharge?: string): { bodyRuns: AtomLabelRun[]; chargeRun?: AtomLabelRun } {
   const { body, charge } = anchor?.inChain
     ? { body: label.slice(0, anchor.inChain.body), charge: label.slice(anchor.inChain.body) }
-    : splitAtomLabelCharge(label);
+    : splitDrawnAtomLabelCharge(label, knownCharge);
   const runs = Array.from(body).reduce<AtomLabelRun[]>((currentRuns, character) => {
     const script = atomLabelScript(character);
     const previous = currentRuns[currentRuns.length - 1];
@@ -13970,9 +13981,28 @@ function atomLabelParts(label: string, anchor?: AtomLabelAnchor): { bodyRuns: At
   };
 }
 
-/** `splitAtomLabelCharge` by label: labels ask for it several times each, and a drawing repeats few labels. */
+/** How a drawn label keeps a group's final count separate from its visible charge. */
+function splitDrawnAtomLabelCharge(label: string, charge?: string): Readonly<{ body: string; charge?: string }> {
+  if (charge) return { body: label.slice(0, -charge.length), charge };
+  const twoCharacterCharge = label.match(/^(.*?)(\d[+-])$/);
+  const beforeDigit = twoCharacterCharge?.[1] ?? "";
+  // A group's final digit is its count; an element's, a bracket's or another digit's final digit belongs to the charge.
+  const elementBeforeDigit = /^\d*[A-Z][a-z]?$/.test(beforeDigit) && !/^\d*H$/.test(beforeDigit);
+  if (twoCharacterCharge && beforeDigit && (/[\d\]]$/.test(beforeDigit) || elementBeforeDigit)) {
+    return { body: beforeDigit, charge: twoCharacterCharge[2] };
+  }
+
+  const oneCharacterCharge = label.match(/^(.*)([+-])$/);
+  if (oneCharacterCharge && oneCharacterCharge[1]) {
+    return { body: oneCharacterCharge[1], charge: oneCharacterCharge[2] };
+  }
+
+  return { body: label };
+}
+
 const atomLabelChargeSplits = new Map<string, Readonly<{ body: string; charge?: string }>>();
 
+/** How stored label text is split for parsing and persisted `labelEnds` records. */
 export function splitAtomLabelCharge(label: string): Readonly<{ body: string; charge?: string }> {
   let split = atomLabelChargeSplits.get(label);
   if (!split) {
@@ -14184,6 +14214,8 @@ export function atomDisplayLabel(
 /** A drawn atom label, and for a group label the characters that sit on the atom. */
 export interface AtomDisplayLabelPlacement {
   label: string;
+  /** The atom's own drawn charge (formal less mark charge), which ends `label` where set. */
+  charge?: string;
   /** Set for a group label under automatic alignment (`nativeGroupLabelDisplay`), for an element label with
    * trailing hydrogens drawn at a file's text position (`MoleculeAtom.labelOffset`), for one whose hydrogens are
    * drawn clear of its atom's bonds (`hydrogenSideAnchor`), keyed or typed ("NH", "HN"), and for a group drawn by its
@@ -14317,6 +14349,7 @@ export function atomDisplayLabelPlacement(
     label: hydrogenBeforeElement
       ? `${implicitHydrogens}${symbol}${sign}`
       : `${atom.isotope ?? ""}${symbol}${implicitHydrogens}${sign}`,
+    ...(labelCharge !== 0 ? { charge: sign } : {}),
     ...(anchor ? { anchor } : {}),
     ...(hydrogensMoved ? { hydrogensMoved } : {})
   };
@@ -14554,13 +14587,26 @@ export function nonElementAtomLabelPlacement(
   if (nativeElementFromAtomLabel(atom.element)) {
     return undefined;
   }
-  const charge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
-  const symbol = atom.element.trim() || "C";
-  const ammonium = terminalAmmoniumLabelPlacement(atom, `${symbol}${charge}`, neighbors, drawingStyle);
+  const parts = nonElementAtomLabelText(atom);
+  const symbol = `${parts.letters}${parts.written}`;
+  const ammonium = terminalAmmoniumLabelPlacement(atom, parts, neighbors, drawingStyle);
   if (ammonium) return ammonium;
   const side = drawingStyle.atomLabelAlignment === "automatic" ? groupLabelDisplaySide(atom, symbol, neighbors) : undefined;
   const group = side ? nativeGroupLabelDisplay(symbol, side, readingSide ?? side) : undefined;
-  return group ? { label: `${group.text}${charge}`, anchor: group.anchor } : { label: `${symbol}${charge}` };
+  return group ? { label: `${group.text}${parts.charge}`, anchor: group.anchor, ...(parts.charge ? { charge: parts.charge } : {}) }
+    : { label: `${symbol}${parts.charge}`, ...(parts.charge ? { charge: parts.charge } : {}) };
+}
+
+/** The letters, any text charge still to write, and the atom's own charge. Exact agreement draws the charge once. */
+function nonElementAtomLabelText(atom: MoleculeAtom): { letters: string; written: string; charge: string } {
+  const text = atom.element.trim() || "C";
+  const written = splitDrawnAtomLabelCharge(text);
+  const charge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
+  return {
+    letters: written.body,
+    written: charge && written.charge === charge ? "" : written.charge ?? "",
+    charge
+  };
 }
 
 /**
@@ -14578,45 +14624,48 @@ function inChainAtomLabelPlacement(
 ): AtomDisplayLabelPlacement {
   if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic") return placementAmong(neighbors);
   // The letters and the charge, each from its own field: joined, "CO2" and "+" would read as "CO" and "2+". A charge the
-  // label's own text ends with stays before the atom's.
-  const { body, charge: written = "" } = splitAtomLabelCharge(atom.element.trim());
+  // label's own text ends with stays before the atom's unless both state the same charge.
+  const { body, charge: textCharge = "" } = splitAtomLabelCharge(atom.element.trim());
+  const charge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
+  const written = charge && textCharge === charge ? "" : textCharge;
   // Every bonded atom, a drawn H too, as a save counts the group's bonds.
   const bondedIds = new Set((resolution.bondsByAtom.get(atom.id) ?? []).map((bond) => bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId));
   const display = inChainLabelDisplay(atom, body, [...bondedIds].flatMap((id) => resolution.atomById.get(id) ?? []));
   if (!display) return placementAmong(neighbors);
-  const suffix = `${written}${chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0))}`;
+  const suffix = `${written}${charge}`;
   // The label in its stored order, on one line, among bonded atoms at `around`.
   const storedAmong = (around: readonly { x: number; y: number }[]): AtomDisplayLabelPlacement => {
     const label = `${body}${suffix}`, placement = placementAmong(around);
     return label === placement.label && (written !== "" || splitAtomLabelCharge(label).body === body) ? placement
-      : { label, anchor: { side: "start", length: body.length, inChain: { body: body.length, redrawn: false } } };
+      : { label, anchor: { side: "start", length: body.length, inChain: { body: body.length, redrawn: false } }, ...(charge ? { charge } : {}) };
   };
   if (!display.anchor.inChain!.redrawn) return storedAmong(neighbors);
   const label = `${display.text}${suffix}`;
-  if (display.anchor.stacked) return { label, anchor: display.anchor };
+  if (display.anchor.stacked) return { label, anchor: display.anchor, ...(charge ? { charge } : {}) };
   // Turned on one line: the mirror image of the room the stored text takes in the mirror image of this drawing, laid out as it
   // is drawn there, its own anchor included, and moved by the file's text position (`MoleculeAtom.labelOffset`).
   const stored = storedAmong(neighbors.map(({ x, y }) => ({ x: 2 * atom.x - x, y })));
-  const { runs } = atomLabelLayoutForRuns(stored.label, drawingStyle, stored.anchor);
+  const { runs } = atomLabelLayoutForRuns(stored.label, drawingStyle, stored.anchor, undefined, undefined, stored.charge);
   const offset = atom.labelOffset ?? { x: 0, y: 0 };
   const room = { x: -(atomLabelRunsMiddle(suffix ? runs.slice(0, -1) : runs, drawingStyle) + offset.x), y: offset.y };
-  return { label, anchor: { ...display.anchor, inChain: { ...display.anchor.inChain!, room } } };
+  return { label, anchor: { ...display.anchor, inChain: { ...display.anchor.inChain!, room } }, ...(charge ? { charge } : {}) };
 }
 
 /**
  * A label that is one heavy element with its own hydrogens and nothing else, whichever way round it was typed ("NH", "HN",
  * "NH2", or either with a charge, in its text or the atom's), as its element label writes it: read by the one label grammar
  * and split from its charge as every drawn label is. Undefined for any other label, and where those letters would not be
- * the typed ones or would read otherwise ("NH1", "HNH", an "HN" with a charge of 2+). Display only.
+ * the typed ones or would read otherwise ("NH1", "HNH"). Display only.
  */
 function typedHydrideLabel(atom: MoleculeAtom): TypedHydrideLabel | undefined {
-  const { body, charge = "" } = splitAtomLabelCharge(`${atom.element.trim()}${chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0))}`);
+  const parts = nonElementAtomLabelText(atom);
+  const body = parts.charge ? `${parts.letters}${parts.written}` : parts.letters;
+  const charge = parts.charge || parts.written;
   const spelled = singleHeavyElementLabelValence(body);
   const hydrogens = implicitHydrogenLabel(spelled?.hydrogens ?? 0);
   if (!spelled || hydrogens === "") return undefined;
-  const symbol = spelled.element, label = `${symbol}${hydrogens}${charge}`;
-  return (body === `${symbol}${hydrogens}` || body === `${hydrogens}${symbol}`) && splitAtomLabelCharge(label).body === `${symbol}${hydrogens}`
-    ? { symbol, hydrogens, charge } : undefined;
+  const symbol = spelled.element;
+  return body === `${symbol}${hydrogens}` || body === `${hydrogens}${symbol}` ? { symbol, hydrogens, charge } : undefined;
 }
 
 /** What `typedHydrideLabel` reads from a typed label: its element's symbol, its hydrogens as an element label writes them ("H", "H2"), and its charge sign. */
@@ -15064,7 +15113,7 @@ function hydrogenSideSignInk(
   drawingStyle: NativeDrawingStyle,
   bonds: () => readonly AtomLabelBondDirection[]
 ): AtomLabelClipShape[] {
-  const run = atomLabelLayoutForRuns(`${label}${sign}`, drawingStyle, anchor, !anchor || anchor.hydrogens ? bonds() : undefined).runs.at(-1);
+  const run = atomLabelLayoutForRuns(`${label}${sign}`, drawingStyle, anchor, !anchor || anchor.hydrogens ? bonds() : undefined, undefined, sign).runs.at(-1);
   if (!run) return [];
   return atomLabelRunClipShapes([run], drawingStyle) ?? atomLabelRunClipShapes([run], { ...drawingStyle, atomLabelFontFamily: "Arial" }) ?? [];
 }
@@ -15353,7 +15402,7 @@ function hydrogenSideLabelShapes(
     const other = resolution.atomById.get(id)!;
     const placement = atomDisplayLabelPlacement(other, resolution.bondsByAtom.get(id) ?? [], drawingStyle, atoms, resolution, false);
     if (placement) {
-      const layout = atomLabelLayoutForRuns(placement.label, drawingStyle, placement.anchor);
+      const layout = atomLabelLayoutForRuns(placement.label, drawingStyle, placement.anchor, undefined, undefined, placement.charge);
       const offsetOf = atomLabelAnchorOffset(other, placement.label, drawingStyle, layout);
       shapes = (atomLabelRunClipShapes(layout.runs, drawingStyle)
         ?? atomLabelRunClipShapes(layout.runs, { ...drawingStyle, atomLabelFontFamily: "Arial" }) ?? [])
@@ -15459,7 +15508,7 @@ function hydrogenSideInk(
 
 /**
  * A terminal ammonium, drawn with N on its atom (owner decision 2026-11-30, Q:nh3plus-left-end-overlaps-
- * bond): `displayed` is the text the label would show, its stored text with the charge it draws, and
+ * bond): the stored label's letters and text charge, with the atom's own drawn charge, together
  * must read exactly "NH3" or "H3N" with one "+" after it, whether the stored text carries the "+"
  * (a literal "NH3+" with no charge) or the charge field does ("NH3" with +1). One bonded heavy atom,
  * automatic alignment and placement, and no hand-placed offset. With the bond on its right (chem-core's
@@ -15470,7 +15519,7 @@ function hydrogenSideInk(
  */
 function terminalAmmoniumLabelPlacement(
   atom: MoleculeAtom,
-  displayed: string,
+  parts: ReturnType<typeof nonElementAtomLabelText>,
   neighbors: readonly { x: number; y: number }[],
   drawingStyle: NativeDrawingStyle
 ): AtomDisplayLabelPlacement | undefined {
@@ -15478,16 +15527,18 @@ function terminalAmmoniumLabelPlacement(
     drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic") {
     return undefined;
   }
-  const { body, charge } = splitAtomLabelCharge(displayed);
+  const body = parts.charge ? `${parts.letters}${parts.written}` : parts.letters;
+  const charge = parts.charge || parts.written;
   if (charge !== "+" || (body !== "NH3" && body !== "H3N")) return undefined;
   const neighbor = neighbors[0]!;
   if (drawnLabelBondSide(atom, neighbors) !== "right") {
-    return { label: "NH3+", anchor: { side: "start", length: 1 } };
+    return { label: "NH3+", anchor: { side: "start", length: 1 }, ...(parts.charge ? { charge: parts.charge } : {}) };
   }
   const length = Math.hypot(neighbor.x - atom.x, neighbor.y - atom.y);
   return {
     label: "H3N+",
-    anchor: { side: "end", length: 1, chargeClearOfBond: { x: (neighbor.x - atom.x) / length, y: (neighbor.y - atom.y) / length } }
+    anchor: { side: "end", length: 1, chargeClearOfBond: { x: (neighbor.x - atom.x) / length, y: (neighbor.y - atom.y) / length } },
+    ...(parts.charge ? { charge: parts.charge } : {})
   };
 }
 
