@@ -51,7 +51,7 @@ import {
   type UnknownCompatibilityObject,
   statedHydrogenCountNotCountedText
 } from "@chemdraft/chem-core";
-import { importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planNativeArtVisual, planTableLayout,
+import { graphicPagePlacement, importedRingDoubleBondPlacements, measureTextRun, nativeChargeMarkSizePx, offsetDoubleBondSideTowardPoint, planTableLayout,
   textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning, isGenericAtomLabel } from "@chemdraft/template-library";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
@@ -3840,7 +3840,12 @@ function exportGraphicAsCdxmlCurve(
   }
   const sourceNodes = curveNodesFromCdxml(attributes.CurvePoints);
   // A turned or tilted curve is stored unturned, with its rotation and tilt as values; standard CDXML holds the page's points.
-  const drawn = graphic.data.pathNodes?.length && graphic.data.artPathKind === "bezier" ? curveNodesAsDrawn(graphic) : undefined;
+  const placed = graphic.data.pathNodes?.length && graphic.data.artPathKind === "bezier" ? curveNodesAsDrawn(graphic) : undefined;
+  const drawn = placed === "not_finite" ? undefined : placed;
+  if (placed === "not_finite") {
+    warnings.push({ code: "cdxml.curve_transform_not_finite", sourceObjectId: graphic.id,
+      message: `Curve ${graphic.id} is turned or tilted by an angle too extreme to place it; its points are written as stored, not as drawn.` });
+  }
   const nodes = drawn?.nodes ?? graphic.data.pathNodes;
   if (!nodes?.length || graphic.data.artPathKind !== "bezier") {
     warnings.push({
@@ -3849,12 +3854,14 @@ function exportGraphicAsCdxmlCurve(
       sourceObjectId: graphic.id
     });
   } else if (JSON.stringify(nodes) !== JSON.stringify(sourceNodes)) {
-    // A closed spline needs the first incoming and last outgoing handles for its final segment.
-    // Incoming/knot/outgoing triples retain them without duplicating the first native node.
-    const points = graphic.data.pathClosed
+    // A closed spline needs the first incoming and last outgoing handles for its final segment, and an open one
+    // that has handles beyond its ends (the exterior handles of a spline) keeps them: incoming/knot/outgoing
+    // triples retain them without duplicating the first native node.
+    const exteriorHandles = Boolean(nodes[0].inControl || nodes[nodes.length - 1].outControl);
+    const points = graphic.data.pathClosed || (exteriorHandles && nodes.length >= 2)
       ? nodes.flatMap(node => [node.inControl ?? node.point, node.point, node.outControl ?? node.point])
       : [nodes[0].point];
-    if (!graphic.data.pathClosed) {
+    if (!graphic.data.pathClosed && !(exteriorHandles && nodes.length >= 2)) {
       for (let index = 1; index < nodes.length; index += 1) {
         points.push(nodes[index - 1].outControl ?? nodes[index - 1].point,
           nodes[index].inControl ?? nodes[index].point, nodes[index].point);
@@ -3928,10 +3935,15 @@ function exportGraphicAsCdxmlCurve(
   if (Boolean(graphic.data.pathClosed) !== cdxmlCurveIsClosed(attributes)) {
     attributes.Closed = graphic.data.pathClosed ? "yes" : "no";
   }
-  if (drawn?.mirrored) {
-    // The renderer draws a half head on one side of the curve's direction, and a mirroring tilt mirrors the head with it.
-    const otherSide: Record<string, string> = { HalfLeft: "HalfRight", HalfRight: "HalfLeft" };
-    for (const name of ["ArrowheadHead", "ArrowheadTail"]) if (attributes[name] in otherSide) attributes[name] = otherSide[attributes[name]];
+  if (drawn) {
+    // The renderer starts every native half head from one left-handed marker, and a mirroring tilt mirrors it; so
+    // a curve that was turned, flipped or tilted says the side that is drawn, whatever side its file spelled.
+    // An untouched curve keeps its source spelling.
+    for (const name of ["ArrowheadHead", "ArrowheadTail"] as const) {
+      if (Object.hasOwn(attributes, name) && /^half(left|right)$/.test(normalizedCdxmlToken(attributes[name]))) {
+        attributes[name] = drawn.mirrored ? "HalfRight" : "HalfLeft";
+      }
+    }
   }
   if (drawn?.tilted) {
     warnings.push({ code: "cdxml.curve_tilt_not_drawn_tilted", sourceObjectId: graphic.id,
@@ -3942,24 +3954,20 @@ function exportGraphicAsCdxmlCurve(
 }
 
 /**
- * A Bezier curve's nodes where the page shows them, or undefined when it is drawn as stored. The tilt is the
- * projection the canvas and the SVG export draw (`planNativeArtVisual`) and the turn is the object's own turn
- * about its centre (`transformPointForObject`); an affine map keeps a Bezier curve a Bezier curve, so moving
- * the nodes and handles is exact. `mirrored`: the tilt reverses handedness, which also mirrors a half head.
+ * A Bezier curve's nodes where the page shows them, or undefined when it is drawn as stored (or the angles
+ * are too extreme to place it with finite numbers, which the caller reports). The tilt and the turn are
+ * `graphicPagePlacement`, the pure point map the renderer's projection is held equal to; an affine map keeps a
+ * Bezier curve a Bezier curve, so moving the nodes and handles is exact. `mirrored`: the tilt reverses
+ * handedness, which also mirrors a half head.
  */
-function curveNodesAsDrawn(graphic: GraphicObject): { nodes: GraphicPathNode[]; tilted: boolean; mirrored: boolean } | undefined {
-  if (!graphic.rotation && !graphic.style.tiltXDegrees && !graphic.style.tiltYDegrees) return undefined;
-  const projection = planNativeArtVisual(graphic, { coordinateSpace: "page" }).projectionMatrix;
-  if (!graphic.rotation && !projection) return undefined;
-  const centre = { x: graphic.x + Math.max(graphic.width, 1) / 2, y: graphic.y + Math.max(graphic.height, 1) / 2 };
-  const place = (point: Point): Point => {
-    const tilted = projection ? { x: centre.x + projection.a * (point.x - centre.x) + projection.c * (point.y - centre.y),
-      y: centre.y + projection.b * (point.x - centre.x) + projection.d * (point.y - centre.y) } : point;
-    return transformPointForObject(graphic, tilted);
-  };
-  const nodes = graphic.data.pathNodes!.map((node): GraphicPathNode => ({ point: place(node.point),
-    ...(node.inControl ? { inControl: place(node.inControl) } : {}), ...(node.outControl ? { outControl: place(node.outControl) } : {}) }));
-  return { nodes, tilted: projection !== undefined, mirrored: projection !== undefined && projection.a * projection.d - projection.b * projection.c < 0 };
+function curveNodesAsDrawn(graphic: GraphicObject): { nodes: GraphicPathNode[]; tilted: boolean; mirrored: boolean } | "not_finite" | undefined {
+  const placement = graphicPagePlacement(graphic);
+  if (!placement) return undefined;
+  const nodes = graphic.data.pathNodes!.map((node): GraphicPathNode => ({ point: placement.place(node.point),
+    ...(node.inControl ? { inControl: placement.place(node.inControl) } : {}), ...(node.outControl ? { outControl: placement.place(node.outControl) } : {}) }));
+  const finite = (point: Point | undefined) => point === undefined || (Number.isFinite(point.x) && Number.isFinite(point.y));
+  if (!nodes.every(node => finite(node.point) && finite(node.inControl) && finite(node.outControl))) return "not_finite";
+  return { nodes, tilted: placement.tilted, mirrored: placement.mirrored };
 }
 
 /** The one translation, in points, that takes every source node and handle to its current place; undefined for any other edit. */
