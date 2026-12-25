@@ -80,6 +80,7 @@ import {
 } from "./graphicHandleGeometry";
 import {
   graphicWaveSettings,
+  circularGraphicArcGeometry,
   waveSettingRanges,
   type WaveSetting,
   editGraphicMarkerSize,
@@ -16238,12 +16239,13 @@ function moveDocumentObjectPatches(
 }
 
 function resizeGraphicObjectDataForFrame(
-  data: GraphicObjectData,
+  object: GraphicObject,
   oldCenter: PagePoint,
   newCenter: PagePoint,
   scaleX: number,
   scaleY: number
 ): GraphicObjectData {
+  const data = object.data;
   const resizePoint = (point: PagePoint | undefined): PagePoint | undefined =>
     point
       ? {
@@ -16281,14 +16283,15 @@ function resizeGraphicObjectDataForFrame(
   const signX = scaleX < 0 ? -1 : 1;
   const signY = scaleY < 0 ? -1 : 1;
   if (signX < 0 || signY < 0) {
-    if (typeof data.arcStartRadians === "number" && Number.isFinite(data.arcStartRadians)) {
+    if (data.artPathKind === "arc") {
+      const arc = circularGraphicArcGeometry(object);
       nextData.arcStartRadians = Math.atan2(
-        signY * Math.sin(data.arcStartRadians),
-        signX * Math.cos(data.arcStartRadians)
+        signY * Math.sin(arc.startRadians),
+        signX * Math.cos(arc.startRadians)
       );
-    }
-    if (signX * signY < 0 && typeof data.arcSweepRadians === "number" && Number.isFinite(data.arcSweepRadians)) {
-      nextData.arcSweepRadians = -data.arcSweepRadians;
+      nextData.arcSweepRadians = signX * signY < 0 ? -arc.sweepRadians : arc.sweepRadians;
+      nextData.arcRadiusX = Math.max(1, arc.radiusX * Math.abs(scaleX));
+      nextData.arcRadiusY = Math.max(1, arc.radiusY * Math.abs(scaleY));
     }
   }
 
@@ -20062,7 +20065,7 @@ function transformOtherObjectAroundPointPatches(
     Object.assign(changes, electronMarkMoveAssociation(document, object, oldCenter, newCenter, { operation }));
   }
   if (object.type === "graphic") {
-    changes.data = resizeGraphicObjectDataForFrame(object.data, oldCenter, newCenter, scaleX, scaleY);
+    changes.data = resizeGraphicObjectDataForFrame(object, oldCenter, newCenter, scaleX, scaleY);
     // Stroke width scales with the arrow too, so a resized arrow keeps its proportions instead of
     // turning spindly as it grows. Arrow-family only: other art keeps its existing behaviour, where
     // a resized rectangle deliberately holds its stroke weight.
@@ -20399,7 +20402,7 @@ function flipOtherObjectAroundPointPatches(
     Object.assign(changes, electronMarkMoveAssociation(document, object, oldCenter, newCenter, { operation: "transform" }));
   }
   if (object.type === "graphic") {
-    changes.data = resizeGraphicObjectDataForFrame(object.data, oldCenter, newCenter, scaleX, scaleY);
+    changes.data = resizeGraphicObjectDataForFrame(object, oldCenter, newCenter, scaleX, scaleY);
     changes.style = flipGraphicObjectGradientStyle(object.style, axis);
   }
   // Arrow endpoints are absolute page points. Moving only the frame mirrors the box and leaves the

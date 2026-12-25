@@ -4,7 +4,7 @@ import { rawMolfileFixture } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it, vi } from "vitest";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { projectGraphicObjectPoint } from "@chemdraft/art-engine";
+import { planNativeArtVisual, projectGraphicObjectPoint } from "@chemdraft/art-engine";
 import { atomDisplayLabel, mechanismArrowGeometry, nativeMoleculeRings, representativeMoleculeBondLength, resolvePageAnchorPoint } from "@chemdraft/layout-engine";
 import * as layoutEngine from "@chemdraft/layout-engine";
 import { doubleBondStereoState } from "./interaction/doubleBondStereo";
@@ -14465,6 +14465,36 @@ describe("Phase 4 document workflow", () => {
       structure: "edited-molfile-v3000"
     });
     expect(getSelectedMolecule(withOtherObject)?.structure).toBe("CC");
+  });
+
+  it("mirrors the drawn endpoints of click-placed arcs", () => {
+    for (const tool of ["curvedArrow90", "curvedArrow180", "fishhookCurved", "arc270", "arc270Dashed", "arc180", "arc180Dashed", "arc120", "arc120Dashed", "arc90", "arc90Dashed"]) {
+      const doc = insertNativeArtGraphicObject(createPhase4Document("Arc"), { x: 200, y: 200 }, `tool.art.${tool}`);
+      const id = doc.selection.objectIds[0]!;
+      const before = graphicById(doc, id);
+      const pivot = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+      const endpoints = (object: typeof before) => {
+        const path = planNativeArtVisual(object).pathD!;
+        const match = /^M ([\d.-]+) ([\d.-]+) A [\d.-]+ [\d.-]+ 0 [01] [01] ([\d.-]+) ([\d.-]+)/.exec(path);
+        expect(match, path).not.toBeNull();
+        return [{ x: Number(match![1]), y: Number(match![2]) }, { x: Number(match![3]), y: Number(match![4]) }];
+      };
+      const original = endpoints(before);
+      for (const axis of ["horizontal", "vertical"] as const) {
+        const flipped = flipDocumentObjectsAroundPoint(doc, [id], pivot, axis);
+        endpoints(graphicById(flipped, id)).forEach((point, index) => {
+          expect(point.x).toBeCloseTo(axis === "horizontal" ? 2 * pivot.x - original[index]!.x : original[index]!.x, 2);
+          expect(point.y).toBeCloseTo(axis === "vertical" ? 2 * pivot.y - original[index]!.y : original[index]!.y, 2);
+        });
+      }
+      const halfTurn = flipDocumentObjectsAroundPoint(
+        flipDocumentObjectsAroundPoint(doc, [id], pivot, "horizontal"), [id], pivot, "vertical"
+      );
+      endpoints(graphicById(halfTurn, id)).forEach((point, index) => {
+        expect(point.x).toBeCloseTo(2 * pivot.x - original[index]!.x, 2);
+        expect(point.y).toBeCloseTo(2 * pivot.y - original[index]!.y, 2);
+      });
+    }
   });
 
   it("mirrors a parametric arc's sweep when it is flipped", () => {
