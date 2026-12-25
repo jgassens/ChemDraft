@@ -65,6 +65,8 @@ mod shortcut_recording_menu;
 mod structure_search;
 mod toolset_fit;
 mod toolset_off_screen;
+#[cfg(any(target_os = "linux", test))]
+mod utility_stacking;
 mod utility_suspension;
 #[cfg(test)]
 mod utility_suspension_tests;
@@ -3038,6 +3040,9 @@ fn utility_restore_priority(label: &str) -> u8 {
 /// Main-thread-only, inside suspend_toolset_windows' run_on_main_thread_blocking transaction.
 /// Read before hiding anything. A partial native list is a failure too: silently mixing it with
 /// registry order would scramble siblings. The caller logs and keeps the old fallback ordering.
+/// Linux is the exception: it never fails. It reads the window manager's list on X11 and, where it
+/// cannot (native Wayland, no list, a failed or partial reading), answers with a fixed order for
+/// the windows the list lacks (utility_stacking), so every window still comes back the same way.
 fn utility_windows_top_to_bottom<R: Runtime>(
     windows: &[tauri::WebviewWindow<R>],
 ) -> Result<Vec<String>, String> {
@@ -3123,7 +3128,14 @@ fn utility_windows_top_to_bottom<R: Runtime>(
         }
         Ok(snapshot.order)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        Ok(utility_stacking::linux_top_to_bottom(
+            windows,
+            utility_restore_priority,
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         Err("Native utility stacking order is unavailable on this platform.".to_string())
     }
@@ -3370,10 +3382,18 @@ fn restore_utility_labels<R: Runtime>(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .start_restore();
+    #[cfg(target_os = "linux")]
+    let pass = labels.clone();
     // Restore top-down so each next window can go directly below its restored sibling. Retried
     // windows also use the full cycle's order, including siblings restored in an earlier pass.
+    // Linux places nothing relative to a sibling: it shows bottom to top, so the last window mapped
+    // is the top one, and restacks the whole pass below, once Tao has mapped it.
+    #[cfg(not(target_os = "linux"))]
+    let labels = labels.into_iter().rev();
+    #[cfg(target_os = "linux")]
+    let labels = labels.into_iter();
     let mut result = Ok(());
-    for label in labels.into_iter().rev() {
+    for label in labels {
         if quit_in_progress() {
             result = Err(QUITTING_WINDOW_REFUSAL.to_string());
             break;
@@ -3494,11 +3514,41 @@ fn restore_utility_labels<R: Runtime>(
                 .restored(&label);
         }
     }
+    // Linux: read what to restack before finish_restore forgets the order, and queue it after it,
+    // so the suspension is never locked while windows are called.
+    #[cfg(target_os = "linux")]
+    let restack = UTILITY_SUSPENSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .restack_after(&pass);
     UTILITY_SUSPENSION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .finish_restore();
+    #[cfg(target_os = "linux")]
+    restack_restored_utilities(app, restack);
     result
+}
+
+/// Linux, main thread, once a restore pass has shown its windows (bottom to top), or a plugin panel
+/// asked for during the prompt has been built: raise them one after another in that order, so the
+/// stack ends as UtilitySuspension recorded it. Where a window manager puts a window it maps again
+/// is its own choice (KWin puts one it did not activate under all the windows of the active
+/// application), and Tao maps asynchronously, so the order of the shows alone cannot be relied on.
+/// `raise_after_queued_show` runs after the maps, in the order queued, and skips a window hidden
+/// meanwhile. A restack request only: no window is activated or focused, none moves, and native
+/// Wayland, which has no restack, ignores it (the order of the shows is all it has).
+#[cfg(target_os = "linux")]
+fn restack_restored_utilities<R: Runtime>(app: &tauri::AppHandle<R>, bottom_to_top: Vec<String>) {
+    for label in bottom_to_top {
+        let Some(window) = app.get_webview_window(&label) else {
+            continue;
+        };
+        if let Err(error) = utility_window::raise_after_queued_show(&window, || !quit_in_progress())
+        {
+            eprintln!("chemdraft: could not restack {label} after the prompt: {error}");
+        }
+    }
 }
 
 fn buffer_utility_recovery_position<R: Runtime>(window: &tauri::WebviewWindow<R>) {
@@ -6509,7 +6559,27 @@ fn build_or_show_plugin_panel<R: Runtime>(
     let target = window.clone();
     run_on_main_thread_blocking(&window, move || {
         if restoring {
-            restore_utility_in_document_group(&target)
+            // Linux: a panel asked for during a native prompt is built only after the restore pass
+            // has restacked the windows it showed, and a reveal asked for during a prompt joins at
+            // the top of the stack. Raise it as the pass raised them (queued later, so it ends
+            // above them). The suspension stays active until the last such panel is built, so the
+            // raise checks for a quit only; a prompt begun meanwhile hides the window, and the
+            // raise skips a window that is not shown.
+            #[cfg(target_os = "linux")]
+            {
+                let restored = restore_utility_in_document_group(&target);
+                if restored.is_ok() {
+                    restack_restored_utilities(
+                        target.app_handle(),
+                        vec![target.label().to_string()],
+                    );
+                }
+                restored
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                restore_utility_in_document_group(&target)
+            }
         } else {
             reveal_plugin_panel(&target)
         }
@@ -12827,6 +12897,14 @@ fn ensure_toolset_window<R: Runtime>(
         utility_window::set_visible(&window, true)?;
         // X11: the first map is judged like a re-show, and starts the creation pin's clock.
         correct_pinned_palette_after_map(&window, "creation");
+        // Where a window manager puts a window it maps is its own choice: KWin puts one it did not
+        // activate under all the windows of the active application. A toolbar opened for the first
+        // time therefore landed behind one raised since (the restack after a native prompt,
+        // restack_restored_utilities). Raise it as a reopened one is above: once mapped, with no
+        // activation, no focus and no move, and not while the floating windows are suspended or
+        // the app quits (raise_shown_window checks both when the raise runs). Several toolbars
+        // opened one after another stack in the order opened.
+        raise_shown_window(&window, RaiseMode::AboveSiblings);
         if palette_frame_log_enabled() {
             let webview: &tauri::Webview<R> = window.as_ref();
             palette_scale_log(

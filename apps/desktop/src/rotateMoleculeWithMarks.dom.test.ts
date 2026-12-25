@@ -26,6 +26,7 @@ import {
 } from "@chemdraft/document-workflow-core";
 import { compositionFromRdkitJson, ensureRdkit, resetRdkitForTesting, type RdkitJson } from "@chemdraft/rdkit-adapter";
 import { MainWindow } from "./MainWindow";
+import { GroupSelectionOverlay } from "./documentWindow/canvas/selectionOverlays";
 import { createLayerActions, createQuickActions } from "./commands";
 import * as workflow from "./documentWorkflow";
 import { DOM_COMMAND_EVENT, isDesktopRuntime } from "./window-manager";
@@ -177,6 +178,32 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     await act(async () => container.querySelector("[data-rotation-input-popover]")!
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   }
+
+  it("hides group handles during rotation entry and restores them on Escape and Enter", async () => {
+    await mount(markedDrawing({ kind: "charge", charge: 1 }).document);
+    const frame = () => container.querySelector('[data-group-selection="true"]')!;
+    expect(frame().querySelectorAll("button").length).toBeGreaterThan(0);
+    for (const key of ["Escape", "Enter"]) {
+      await command("layout.rotateMolecule");
+      expect(angleInput()).not.toBeNull();
+      expect(frame()).not.toBeNull();
+      expect(frame().querySelectorAll("button")).toHaveLength(0);
+      await act(async () => angleInput()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+      expect(angleInput()).toBeNull();
+      expect(frame().querySelectorAll("button").length).toBeGreaterThan(0);
+    }
+  });
+
+  it("can hide every group handle including the 3D handle", async () => {
+    const props = { bounds: { x: 0, y: 0, width: 100, height: 100, centerX: 50, centerY: 50 }, canProjectedPlaneTilt: true,
+      rotationHandlesVisible: true, onProjectedPlaneTiltStart: () => {}, onRotateStart: () => {},
+      onResizeStart: () => () => {} };
+    await act(async () => root.render(createElement(GroupSelectionOverlay, { ...props, handlesHidden: false })));
+    expect(container.querySelectorAll('[data-group-selection] button')).toHaveLength(6);
+    await act(async () => root.render(createElement(GroupSelectionOverlay, { ...props, handlesHidden: true })));
+    expect(container.querySelector('[data-group-selection]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-group-selection] button')).toHaveLength(0);
+  });
 
   it.each(markCases)("right-click on a molecule carrying its own %s mark offers Rotate molecule", async (_name, spec) => {
     const { document, moleculeId, markId } = markedDrawing(spec);
@@ -601,7 +628,7 @@ describe("a stationary atom's carried mark under the commit funnel", () => {
 type Platform = Extract<ShortcutPlatform, "macos" | "windows">;
 type StereoTags = { CIP_atoms?: [number, string][]; CIP_bonds?: [number, number, string][] };
 interface GraphIdentity {
-  smiles: string; formula: string; charge: number; radicals: number; stereo: StereoTags; atoms: number; bonds: number;
+  smiles: string; formula: string; charge: number; radicals: number | null; stereo: StereoTags; atoms: number; bonds: number;
 }
 interface AtomChemistry { formalCharge: number; markCharge: number; hydrogens: number }
 

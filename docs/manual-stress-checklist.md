@@ -2876,3 +2876,59 @@ Edit > Paste chosen with the mouse work, and Edit > Cut removes it; Window > Min
 Restore and Close Window act on the document window; the title shows the plain version; Ctrl+Y
 redoes; F5 does not reload; click Target bond length and type 30: the digits go into the field;
 closing the window saves the session as before and the relaunch restores it.
+
+## Rotate and stretch boxes under floating windows (macOS, Windows and Linux)
+
+- Select benzene, type 3 in Drawn Structure Settings > Line width without Enter, then right-click benzene and choose Rotate molecule. The width changes once and the box stays open with 0 selected. Type 45 and press Enter. Undo removes the rotation first, then the width change. Repeat with Settings over the box and well away from it.
+- With rulers on and a molecule near the bottom of the visible page, double-click a corner handle and press Escape. The stretch box opens in view and the page, tabs and rulers stay in place throughout. Repeat with the Z and X/Y rotation handles near the top.
+- Select a molecule and drag a floating toolbar (and the Molecular Inspector, if you use it) so it
+  lies over the place the rotate box opens (above the molecule). Right-click the molecule, Rotate
+  molecule: the floating windows hide, the box is visible and the keyboard is in it. Type 45 (and
+  paste 30): the field takes every key. Press Enter: the windows come back in the same places, and
+  one Undo restores the molecule. Repeat with Escape, a click on the page, and a tool change: the
+  windows come back each time. Double-click a corner resize handle for the stretch box and repeat.
+- On macOS, Windows and Linux X11 (XWayland included): with nothing over the box, nothing hides. With
+  the box open, drag a toolbar over it: the toolbar stays. Scroll or zoom the box under a toolbar:
+  the windows hide then. On every system, a toolbar you closed before stays closed after the windows
+  come back.
+- With a box open and covered, choose Preferences, a dialog (Insert Table), a plugin panel and a
+  toolbar from the menu: the typed value is kept as one Undo step, the windows come back, and the new
+  window opens visible. Opening Preferences with nothing covered ends the box too.
+- A toolbar close to the box hides too: drag a toolbar to within about a menu-bar height (30 pixels)
+  of the open box, beside it and above or below it, and reopen the box: the windows hide. Linux at
+  100% and at 150% (KDE, fractional scale), Windows at 100%, 150% and with a larger Text size
+  (Settings > Accessibility > Text size), and macOS: a toolbar over only the lowest edge of the box,
+  and one a finger's width beside it, both hide; one clearly farther away does not. On native Wayland,
+  windows always hide while a box is open.
+- With a box open and covered, choose View > Customize Toolbars and View > Customize Main Toolbar
+  (also with the Main toolbar closed): the typed value is kept as one Undo step, the windows come
+  back first, then the dialog opens, or customize mode starts on a Main toolbar you can see and stays
+  on. Uncheck a toolbar in the dialog: it stays closed after you close the dialog. Turning customize
+  mode off leaves an open box alone.
+- With a file that has warnings open, and a box open and covered, click the warnings count: the box
+  ends, the windows come back, then the warnings window opens and stays. Clicking the count to close
+  the list leaves an open box alone. In the browser build the in-page list leaves the box alone.
+- Make the status text long enough to wrap to three lines (a plugin refusal) and open the stretch
+  box under a molecule near the bottom edge: the box never lies over the text, and moves when the
+  text wraps. With only a short status at the left the box does not move for the empty space of the
+  row. Rulers on and off.
+- Open the rotate box (it opens on a 4, say) and type a 4, then 5: 45, not 5, even when a handle
+  press moved the focus away and back. Paste the opening value into the stretch box and type on:
+  the typed digits follow the pasted text.
+- Put the molecule against each edge of the drawing area, with rulers on and off, then scroll and
+  zoom: both boxes stay completely inside the visible area, are never under a ruler, and keep the
+  caret where it was. Repeat in the browser build: same placement, no window changes.
+- Windows: no taskbar entry appears or flickers when the windows hide and return. Linux: on X11
+  (XWayland included) the windows return in the same places and in the same stacking order they had,
+  so a toolbar that lay on another one is still on it (windows missing from the window manager's list
+  return in a fixed order instead); on Wayland the windows always hide while a box is open, because
+  their places cannot be read. macOS: the windows return in front of the document
+  and the box keeps the keyboard throughout.
+- Linux, X11 (XWayland included; check KDE Plasma in particular): a toolbar opened for the first time
+  appears in front of the others, even right after a native prompt (the first-launch notice, a file
+  chooser) has brought the other toolbars back. Open one you have never opened (View > Toolbars >
+  Drawn Structure Settings) with the Art toolbar over the place it opens: it is the one on top, the
+  keyboard stays where it was, and nothing moves. A Preferences, a dialog, a plugin panel or the
+  file warnings window opened for the first time is in front of the toolbars too. With several
+  toolbars saved as open, start the app twice: they stack the same way both times, the one opened
+  last in front.

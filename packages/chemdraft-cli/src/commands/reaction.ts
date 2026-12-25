@@ -1,10 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 
-import { type ArrowObject, type ChemDraftDocument } from "@chemdraft/chem-core";
+import type { ArrowObject, ChemDraftDocument } from "@chemdraft/chem-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg } from "@chemdraft/export-engine";
 import { type FigureStyle } from "@chemdraft/layout-engine";
-import { analyzeStructureDetailed, createReactionProductAligner } from "@chemdraft/rdkit-adapter";
+import { DATIVE_BOND_LEFT_OUT_CODE, analyzeStructureDetailed, createReactionProductAligner, isRadicalWithLeftOutBond } from "@chemdraft/rdkit-adapter";
 import { layoutReactionSchemeAsync, verifyRadicalMarks, type ReactionAlignmentWarning } from "@chemdraft/document-workflow-core";
 
 import { numericOption, parseOptions, repeatedOption, stringOption } from "../args";
@@ -638,7 +638,9 @@ async function agentText(smiles: string, index: number): Promise<ReactionAgentTe
     if (composition?.kind !== "composition") {
       throw new Error("RDKit composition did not return a source result.");
     }
-    if (composition.radicalElectronCount > 0) {
+    // Beside a left-out dative bond the composition's count leaves the bond's own atoms out, so the text as written decides.
+    const bondLeftOut = detailed.run.warnings.some(({ code }) => code === DATIVE_BOND_LEFT_OUT_CODE);
+    if (bondLeftOut ? await isRadicalWithLeftOutBond(smiles, composition.radicalElectronCount) : composition.radicalElectronCount) {
       throw new RadicalAgentRefusal(
         `Reaction agent "${smiles}" is a radical. ChemDraft cannot yet show a radical above the reaction arrow; ` +
         "give it as a reactant or product, or name it in the conditions text."

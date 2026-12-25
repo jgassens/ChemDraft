@@ -12,6 +12,7 @@ import * as rdkitAdapter from "@chemdraft/rdkit-adapter";
 import { chemicalIdentityMolfile, planReactionLabels, reactionLabelWrapWidthInBonds, stereoPerceptionMolfile, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
 import { buildSmilesDocument, canonicalSmiles } from "../document";
 
+import { runAnalyzeCommand } from "./analyze";
 import {
   renderReactionScheme,
   runReactionCommand,
@@ -394,8 +395,15 @@ describe("chemdraft reaction", () => {
 
   it("fails invalid and radical agents by naming the agent SMILES", async () => {
     const tempo = "CC1(C)CCCC(C)(C)N1[O]";
-    const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg" };
-    for (const agent of ["not-a-smiles", "[CH3]", tempo]) {
+    // Beside a left-out dative bond the engine's reading of the agent as written decides, and where it cannot read the
+    // agent (the last one), the donor without the bond.
+    const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg",
+      "[CH2]N->B": "dative-radical-agent.svg", "[NH2]->B": "dative-donor-radical-agent.svg",
+      "[NH2]->B.[NH2]->B": "dative-two-radicals-agent.svg",
+      "Cl[Cu]Cl.[NH2]->B": "dative-radical-beside-catalyst-agent.svg",
+      "Cl[Cu]OCC[NH]->B": "dative-radical-on-catalyst-agent.svg", "[2H]->B": "dative-deuterium-agent.svg",
+      "CN1C=CN(C)[C]1->B": "dative-carbene-agent.svg", "[NH2]->[Al](Cl)(Cl)Cl": "dative-unreadable-radical-agent.svg" };
+    for (const agent of Object.keys(outputs)) {
       const out = join(outputDirectory, outputs[agent]!);
       const stdout: string[] = [];
       const code = await runReactionCommand(
@@ -413,6 +421,42 @@ describe("chemdraft reaction", () => {
       }
       if (agent === tempo) await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
     }
+  });
+
+  it("takes an agent with a dative bond, which is not a radical", async () => {
+    const agents = ["N->B", "CCO(CC)->B(F)(F)F", "N->[Zn]", "c1ccn(->B)cc1", "[NH4+].[Cl-]", "[2H]N->B"];
+    const rendered = await renderReactionScheme({ reactants: ["CCO"], products: ["CC=O"], agents });
+    expect(rendered.agentTexts.map((agent) => [agent.smiles, agent.hillFormula])).toEqual([
+      ["N->B", "BH6N"], ["CCO(CC)->B(F)(F)F", "C4H10BF3O"], ["N->[Zn]", "H3NZn"],
+      ["c1ccn(->B)cc1", "C5H8BN"], ["[NH4+].[Cl-]", "ClH4N"], ["[2H]N->B", "H5DBN"]
+    ]);
+    expect(rendered.agentTexts.every((agent) => agent.source === "formula")).toBe(true);
+  });
+
+  it("takes a metal catalyst with an odd electron count beside a left-out dative bond", async () => {
+    const formulas = {
+      "CC(=O)O[Cu]OC(C)=O.c1ccn(->B)cc1": "C9H14BCuNO4", "Cl[Co]Cl.N->B": "BCl2CoH6N", "Cl[Fe](Cl)Cl.N->B": "BCl3FeH6N",
+      "O=[Mn]=O.N->B": "BH6MnNO2", "N->[Cu](<-N)(Cl)Cl.N->B": "BCl2CuH12N3", "N->[Cu+2].N->B": "BCuH9N2",
+      // Equal parts, and a drawn [H] at the bond.
+      "Cl[Cu]Cl.N->B.N->B": "B2Cl2CuH12N2", "Cl[Cu]Cl.[H]N([H])([H])->B": "BCl2CuH6N",
+      // The metal in one part with the bond; then a drawn hydrogen, and an agent the engine cannot read as written.
+      "Cl[Cu]OCCN->B": "C2H9BClCuNO", "Cl[Fe](Cl)OCCN->B": "C2H9BCl2FeNO", "C[Al](C)OCCN->B": "C4H15AlBNO",
+      "Cl[Ti](Cl)OCCN->B": "C2H9BCl2NOTi", "B<-NCCO[Cu]OCCN->B": "C4H18B2CuN2O2",
+      "N->[H]": "H4N", "CCO(CC)->B(F)(F)F": "C4H10BF3O"
+    };
+    const agents = Object.keys(formulas);
+    const rendered = await renderReactionScheme({ reactants: ["CCO"], products: ["CC=O"], agents });
+    expect(Object.fromEntries(rendered.agentTexts.map((agent) => [agent.smiles, agent.hillFormula]))).toEqual(formulas);
+  });
+
+  it("leaves the analysis of a radical dative agent as it was", async () => {
+    const stdout: string[] = [];
+    const code = await runAnalyzeCommand(["--smiles", "[NH2]->B", "--format", "json"],
+      { stdout: (line) => stdout.push(line), stderr: () => undefined });
+    expect(code).toBe(0);
+    const line = JSON.parse(stdout[0]!) as { run: { results: { kind: string }[] } };
+    expect(line.run.results.find((result) => result.kind === "composition"))
+      .toMatchObject({ formula: "BH5N", radicalElectronCount: null });
   });
 
   it("rejects out-of-range reaction widths before rendering batch jobs", async () => {

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "canvas-occlusion",
-  "description": "Only the document window may read the frames of ChemDraft dialogs and panels for insert placement.",
+  "description": "Only the document window may read the frames of ChemDraft floating windows: dialogs and panels for insert placement, and every floating window for the rotate and stretch number boxes.",
   "windows": ["main"],
   "permissions": ["allow-document-canvas-occlusion"]
 }

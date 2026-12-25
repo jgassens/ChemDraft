@@ -94,6 +94,8 @@ import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdx
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
 import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
+import { curvePointCount, formatCurvePoints3D, leaveOutRawProperties, parseCurvePoints3D, rawPropertiesLeftOutMessage, settleVisibleAttributes, type RawPropertiesLeftOut } from "./curvePoints3D";
+import { drawingOf, neighborsAtEnds, openedDepth, outsideAtoms, placesFrom } from "./hiddenGroupBody";
 import { BIOSHAPE_POSITION_PAIRS, BIOSHAPE_POSITION_TRIPLES, bioshapeChildrenForExport, bioshapeDrawingBudget, type BioshapeDrawingBudget, bioshapeDrawingFits, bioshapeDrawingLimitWarning, bioshapePaint, type BioshapePaint, bioshapeDrawnWarning, bioshapeFrame, bioshapeImportWarning, bioshapeNodesFollowFrame, bioshapeParameterWarning, bioshapePathNodes, bioshapePlacement, type BioshapePlacement, bioshapeType, bioshapeTypeFitsCdx, normalizeBioshapeColor, normalizeBioshapeRotation, shiftBioshapeAttributes, storedBioshapeFrame, storedBioshapeNodes } from "./bioshapes";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -106,7 +108,7 @@ import {
 } from "./documentStyle";
 import { cdxmlNodeLabelAnchorOffsetPt, cdxmlNodeLabelIsBareElement, type CdxmlNodeLabelRun } from "./cdxmlNodeLabelAnchor";
 import {
-  childElements, elementView, parseCdxml, stripByteOrderMark, xmlRootElement,
+  childElements, elementView, exactTextXmlParser, parseCdxml, stripByteOrderMark, xmlRootElement,
   type OrderedXmlNode, type OrderedXmlTree, type XmlElementView
 } from "./cdxmlXml";
 
@@ -396,6 +398,8 @@ interface VisibleExportContext {
   rootMarginWidth?: string;
   /** The `LineWidth` and `BoldWidth` the root element states, which a reader gives a curve stating none. */
   rootCurveLineDefaults?: Record<string, string>;
+  /** The `BondLength` the root element states. */
+  rootBondLength?: string;
 }
 
 interface UnknownObjectExportDiagnostics {
@@ -765,6 +769,7 @@ function exportCdxml(
   if (documentStyle !== undefined && options.documentStyle === undefined) {
     warnings.push(...restyledOnReopenWarnings(parsedDocument, documentStyle, rootStyleNumbers.MarginWidth, format));
   }
+  const rawLeftOut: RawPropertiesLeftOut = { names: new Set(), owners: new Set() };
   const fittedPages = parsedDocument.pages.map((page, pageIndex) => {
     // The page layout schema contains dimensions and margins. Explicit page colors can
     // travel in page compatibility metadata and override the document's style metadata.
@@ -773,7 +778,7 @@ function exportCdxml(
       buildVisiblePageChildren(page, pageBackgroundColor, warnings, fonts, colors,
         preserveReferenceIds ? reactionAllocator : createIdAllocator(pageIndex), unknownObjects,
         options.electronMarkOwners?.[pageIndex], rootStyleNumbers), warnings,
-      parsedDocument.pages.length === 1, sharedPrintMargins);
+      parsedDocument.pages.length === 1, sharedPrintMargins, format, rawLeftOut);
     // Retain an equivalent source root spelling, and use its exact numbers for later grids.
     if (pageIndex === 0 && equalPrintMargins(fitted.setup.rootAttributes.PrintMargins, sharedPrintMargins)) {
       sharedPrintMargins = fitted.setup.rootAttributes.PrintMargins;
@@ -826,6 +831,11 @@ function exportCdxml(
     `${format.toUpperCase()} export: the document style's ${unlistedStyleFonts.map(name => `"${name}"`).join(" and ")} font ` +
     "could not be added to the font table, so the root element does not name it; readers use their own label font."));
   const rootAttributes = { ...styleRoot, ...rootPageSetup };
+  if (format === "cdxml") {
+    leaveOutRawProperties("CDXML", rootAttributes, rawLeftOut);
+    for (const { page, setup } of fittedPages) leaveOutRawProperties("page", setup.attributes, rawLeftOut, page.id);
+    if (rawLeftOut.names.size) warnings.push(warning("cdxml.raw_property_not_written", rawPropertiesLeftOutMessage(rawLeftOut)));
+  }
   const visiblePages = fittedPages.map(({ page, children, setup }) => buildPageXml(page, children, setup));
   const visibleEnvelope = buildCdxmlEnvelope(creationProgram, visiblePages, fonts.table, colors, embedded, rootAttributes);
   const visibleCdxmlHash = visibleHashForCdxml(visibleEnvelope);
@@ -1406,9 +1416,16 @@ function serializeVisibleTree(tree: OrderedXmlTree): string {
   }).join("");
 }
 
-function fitVisiblePage(page: DocumentPage, children: string, warnings: CompatibilityConversionWarning[], allowPlain: boolean, printMargins: string): { page: DocumentPage; children: string; setup: VisiblePageSetup } {
-  const tree = parseCdxml(`<CDXML><page>${children}</page></CDXML>`);
+function fitVisiblePage(page: DocumentPage, source: string, warnings: CompatibilityConversionWarning[], allowPlain: boolean, printMargins: string,
+  format: "cdxml" | "cdx", rawLeftOut: RawPropertiesLeftOut): { page: DocumentPage; children: string; setup: VisiblePageSetup } {
+  const tree = parseCdxml(`<CDXML><page>${source}</page></CDXML>`, exactTextXmlParser);
   const content = findElements(tree, "page")[0].children;
+  const settled = settleVisibleAttributes(content, format, rawLeftOut, (element, id, reason) => warnings.push({
+    code: "cdxml.curve_points_3d_not_written", ...(id === undefined ? {} : { sourceObjectId: id }),
+    message: `${format.toUpperCase()} export: the 3D points (CurvePoints3D) of ${element} ${id ?? "without an id"} ${reason} and were left out; the rest of it is written.`
+  }));
+  // An unchanged page keeps its own text.
+  const children = settled ? serializeVisibleTree(content) : source;
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   visitVisibleCoordinates(content, (x, y) => {
     left = Math.min(left, x); top = Math.min(top, y);
@@ -1483,6 +1500,7 @@ function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: strin
   const context = createVisibleExportContext(page, pageBackgroundColor, colors, unknownObjects.format === "cdx" ? "CDX" : "CDXML", unknownObjects.embedNativePayload, electronMarkOwners);
   context.rootMarginWidth = rootStyleNumbers.MarginWidth;
   context.rootCurveLineDefaults = cdxmlCurveLineDefaults(rootStyleNumbers);
+  context.rootBondLength = rootStyleNumbers.BondLength;
   const objectsById = new Map(page.objects.map((object) => [object.id, object]));
   const preserveSourceIds = page.objects.some(needsSourceGraphicIds);
   for (const object of page.objects) {
@@ -2825,7 +2843,7 @@ function exportMoleculeObject(
   const sourceBondIds = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlBondIdsByBondId);
   for (const { id } of molecule.bonds) if (sourceBondIds[id]) ownIds.set(sourceBondIds[id], cdxmlBondIdForRef({ objectId: molecule.id, bondId: id }, context, allocator));
   const root = cdxElementFromOrderedTree(parseCdxml(`<CDXML>${contents}</CDXML>`));
-  const restored = restoreCdxmlAbbreviations(root.kids[0], molecule, atomIds, () => allocator.next(), warnings, positionRetainedAtomLabel, shiftRetainedPositions, ownIds, context.sourceIds);
+  const restored = restoreCdxmlAbbreviations(root.kids[0], molecule, atomIds, () => allocator.next(), warnings, positionRetainedAtomLabel, shiftRetainedPositions, ownIds, context.sourceIds, Number(context.rootBondLength ?? 30));
   // These diagnostics describe the discarded generated node, not the merged source node.
   for (let index = warnings.length - 1; index >= 0; index--) {
     const warning = warnings[index];
@@ -3838,7 +3856,22 @@ function exportGraphicAsCdxmlCurve(
           nodes[index].inControl ?? nodes[index].point, nodes[index].point);
       }
     }
-    attributes.CurvePoints = points.map(formatPoint).join(" ");
+    const points3D = parseCurvePoints3D(attributes.CurvePoints3D)?.points;
+    const move = points3D?.length === curvePointCount(attributes.CurvePoints) ? commonNodeTranslation(sourceNodes, nodes) : undefined;
+    if (points3D && move) {
+      // A moved curve keeps its source point list, which CurvePoints3D matches point for point; both move alike.
+      attributes.CurvePoints = attributes.CurvePoints.trim().split(/\s+/)
+        .map((value, index) => String(withoutFloatNoise(Number(value) + (index % 2 ? move.y : move.x)))).join(" ");
+      attributes.CurvePoints3D = formatCurvePoints3D(points3D.map(([x, y, z]) =>
+        [withoutFloatNoise(x + move.x), withoutFloatNoise(y + move.y), z]));
+    } else {
+      attributes.CurvePoints = points.map(formatPoint).join(" ");
+      if (points3D) {
+        delete attributes.CurvePoints3D;
+        warnings.push({ code: "cdxml.curve_points_3d_not_written", sourceObjectId: graphic.id,
+          message: `Curve ${graphic.id}: its 3D points (CurvePoints3D) no longer match its edited shape and were left out; the curve itself is written.` });
+      }
+    }
     delete attributes.BoundingBox;
   }
   const sourceMarkers = cdxmlArrowMarkers({ name: "curve", attributes, children: [] });
@@ -3895,6 +3928,23 @@ function exportGraphicAsCdxmlCurve(
   }
   attributes.id = graphicId;
   return curveXml(attributes);
+}
+
+/** The one translation, in points, that takes every source node and handle to its current place; undefined for any other edit. */
+function commonNodeTranslation(source: readonly GraphicPathNode[] | undefined, nodes: readonly GraphicPathNode[]): Point | undefined {
+  if (!source || source.length !== nodes.length) return undefined;
+  // A move adds one dx, dy to every point, so only floating-point noise (in points) may differ.
+  const noise = 1e-6;
+  const move = { x: withoutFloatNoise(cssPxToCdxml(nodes[0].point.x - source[0].point.x)), y: withoutFloatNoise(cssPxToCdxml(nodes[0].point.y - source[0].point.y)) };
+  const moved = (from: Point | undefined, to: Point | undefined) => from === undefined || to === undefined ? from === to
+    : Math.abs(cssPxToCdxml(to.x - from.x) - move.x) <= noise && Math.abs(cssPxToCdxml(to.y - from.y) - move.y) <= noise;
+  return source.every((node, index) => moved(node.point, nodes[index].point) && moved(node.inControl, nodes[index].inControl)
+    && moved(node.outControl, nodes[index].outControl)) ? move : undefined;
+}
+
+/** Nine decimals: drops floating-point noise and stays far finer than the 1/65536 pt a CDX file holds. */
+function withoutFloatNoise(value: number): number {
+  return Number(value.toFixed(9));
 }
 
 function preservedCurveAttributes(value: unknown): Record<string, string> {
@@ -5851,6 +5901,18 @@ function importFragment(
       ...expansion.abbreviations.map((item, index) => [item.attachmentBondCdxmlId, leaving(abbreviationRecords[index].atomIds)] as const)]) {
       if (id) cdxmlAbbreviationBonds.set(id, named.length === 1 && !cdxmlAbbreviationBonds.has(id) ? cdxmlBondKey(named[0]) : "");
     }
+  }
+  // Export places what a closed group hides by how the drawing around it changed since (hiddenGroupBody.ts).
+  const closedGroups = abbreviationRecords.filter(({ expanded, source }) => !expanded && source.kids.some(kid => kid.name === "fragment"));
+  const closedAtomIds = new Set(closedGroups.map(({ atomIds: [id] }) => id));
+  const drawing = drawingOf(atoms, closedGroups.length ? chemicalBonds(normalizedBonds) : [], closedAtomIds);
+  const drawn = atomElements.filter(node => !closedAtomIds.has(atomIdByNode.get(node)!)).map(node => node.attributes);
+  const depth = closedGroups.length ? openedDepth(drawn, closedGroups.map(({ source }) => source)) : undefined;
+  for (const record of closedGroups) {
+    const atom = atomById.get(record.atomIds[0])!;
+    const order = record.source.attrs.BondOrdering?.trim().split(/\s+/).map(id => id === "0" ? id : cdxmlAbbreviationBonds.get(id) || undefined);
+    const ends = neighborsAtEnds(record.source, drawing.neighbors(atom), order, cdxmlBondKey);
+    Object.assign(record, { outside: { atoms: outsideAtoms(atom, drawing, ends), places: placesFrom(atom, atoms), ...drawing.summary(), ...(depth ? { depth } : {}) } });
   }
   const cdxmlAbbreviationAttachmentsByBondId = Object.fromEntries(bonds.flatMap((bond, index) => {
     const attrs = bondElements[index].attributes;
