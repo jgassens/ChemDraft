@@ -99,6 +99,80 @@ describe("MainWindow SMILES paste", () => {
     return container.querySelector('[role="status"]')?.textContent;
   }
 
+  it("pastes a single ammonia borane arrow as an editable molecule", async () => {
+    await paste("N->B", "text/plain", "Pasted SMILES structure", 4_000);
+    const doc = getAssistantHistoryPort().read("initial")!;
+    expect(doc.pages[0]!.objects).toMatchObject([{ type: "molecule", chemistry: { formula: "BH6N" },
+      bonds: [{ fromAtomId: "a0", toAtomId: "a1", display: { dativeArrow: true } }] }]);
+  });
+
+  it("does not paste unverified arrow text after an intervening edit", async () => {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(inspectStructureOffThread).mockImplementationOnce(async () => {
+      await wait;
+      throw new Error("worker stopped");
+    });
+    await act(async () => { dispatchPaste("N->B"); });
+    expect(inspectStructureOffThread).toHaveBeenCalled();
+    await paste("a caption added while waiting", "text/plain", "Pasted editable text");
+    const edited = getAssistantHistoryPort().read("initial")!;
+    await act(async () => { release(); await wait; });
+    expect(getAssistantHistoryPort().read("initial")?.pages[0]?.objects).toEqual(edited.pages[0]?.objects);
+    expect(container.querySelector('[role="status"]')?.textContent).toMatch(/document.*changed/i);
+  });
+
+  it("leaves a changed selection alone when an arrow check times out", async () => {
+    await paste("an existing caption", "text/plain", "Pasted editable text");
+    const port = getAssistantHistoryPort();
+    expect(port.read("initial")!.selection.objectIds).toHaveLength(1);
+    vi.mocked(inspectStructureOffThread).mockImplementationOnce(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      await act(async () => { dispatchPaste("N->B"); });
+      await act(async () => { port.select("initial", [], "Deselect"); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(port.read("initial")!.selection.objectIds).toEqual([]);
+      expect(port.read("initial")!.pages[0]!.objects).toMatchObject([{ text: "an existing caption" }]);
+      expect(container.querySelector('[role="status"]')?.textContent).toMatch(/document.*changed/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["refusal", "exception", "timeout"])("explains an arrow %s and pastes the text once", async failure => {
+    const inspect = vi.mocked(inspectStructureOffThread);
+    if (failure === "refusal") inspect.mockResolvedValueOnce({ valid: false, reason: "invalid structure" });
+    if (failure === "exception") inspect.mockRejectedValueOnce(new Error("worker stopped"));
+    if (failure === "timeout") inspect.mockImplementationOnce(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      await act(async () => { dispatchPaste("N->B"); });
+      if (failure === "timeout") await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(getAssistantHistoryPort().read("initial")!.pages[0]!.objects).toMatchObject([{ type: "text", text: "N->B" }]);
+      const status = container.querySelector('[role="status"]')?.textContent;
+      expect(status).toMatch(/pasted as text/i);
+      expect(status).toMatch(failure === "timeout" ? /timed out/i : /could not be verified/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["CS->[Au]Cl", "[nH]1(->[Pt])cccc1", "[CH3].N->B", "N->[BH+0]", "N->[B-]<-N",
+    "[NH3:1]->[Pt]", "C->N", "CO->CO2", "a->b", "N->B\nO->B", " N->B", "N->B\t"])(
+    "keeps refused arrows as text (%j)", async text => {
+      await act(async () => { dispatchPaste(text); });
+      await vi.waitFor(async () => {
+        await act(async () => { await Promise.resolve(); });
+        expect(getAssistantHistoryPort().read("initial")!.pages[0]!.objects).toMatchObject([{ type: "text" }]);
+      }, { timeout: 4_000 });
+    });
+
+  it("preserves two columns even when the first column contains arrows", async () => {
+    await paste("N->B\tC1\nO->B\tC2", "text/plain", "Pasted table", 4_000);
+    expect(getAssistantHistoryPort().read("initial")!.pages[0]!.objects).toMatchObject([{ type: "table" }]);
+  });
+
   it("pastes beta-cyclodextrin once with the active document's style and bond length without coordinate generation", async () => {
     const template = workflow.resolveStructureTemplateName("beta-cyclodextrin")!;
     const before = getAssistantHistoryPort().read("initial")!;
