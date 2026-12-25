@@ -21,6 +21,8 @@ export interface SpinOverlayLabelSource {
 export interface SpinOverlayLabel {
   atom: SpinAtom;
   label: string;
+  /** The atom's own drawn charge, carried into the neighbor-label pass. */
+  charge?: string;
   labelStyle: NativeDrawingStyle;
   labelAnchor?: AtomLabelAnchor;
   /** The bonds its charge sign keeps clear of; only a charged label reads them (`atomLabelReadsBondDirections`). */
@@ -85,10 +87,11 @@ export function spinOverlayLabelLayouts(
         { molecule: state.sourceMolecule, bondIndex, room: placement?.anchor?.inChain?.room });
       signs = true;
     }
-    const layout = atomLabelLayout(label, labelStyle, placement?.anchor, bondDirections);
+    const layout = atomLabelLayout(label, labelStyle, placement?.anchor, bondDirections, undefined, placement?.charge);
     const anchorOffset = drawnAtom ? atomLabelAnchorOffset(drawnAtom, label, labelStyle, layout) : { x: 0, y: 0 };
     return [{
-      atom, label, labelStyle, ...(placement?.anchor ? { labelAnchor: placement.anchor } : {}),
+      atom, label, labelStyle, ...(placement?.charge ? { charge: placement.charge } : {}),
+      ...(placement?.anchor ? { labelAnchor: placement.anchor } : {}),
       ...(bondDirections ? { bondDirections } : {}), anchorOffset, layout
     }];
   });
@@ -96,6 +99,7 @@ export function spinOverlayLabelLayouts(
   const clearLayouts = atomLabelLayoutsClearOfNeighbourLabels(labels.map((entry) => ({
     anchor: { x: entry.atom.sx + entry.anchorOffset.x, y: entry.atom.sy + entry.anchorOffset.y },
     label: entry.label,
+    charge: entry.charge,
     drawingStyle: entry.labelStyle,
     labelAnchor: entry.labelAnchor,
     bondDirections: entry.bondDirections,

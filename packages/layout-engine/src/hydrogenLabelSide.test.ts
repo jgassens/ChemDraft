@@ -2245,7 +2245,12 @@ describe("every other typed label is laid out as it was", () => {
         }
       }
     }
-    // Turned round, "HN2+" (an HN with a charge of 2+) would read as NH2 with one.
-    for (const first of every(15)) expect(expectAsBefore(typedAs(star("N", 0, [first, first + 108]), "HN", 2), `HN2+ at ${first}`).label).toBe("HN2+");
+    // The atom's own 2+ is not a hydrogen count: typed HN takes the same hydride path as NH.
+    for (const first of every(15)) {
+      const plan = planOf(typedAs(star("N", 0, [first, first + 108]), "HN", 2));
+      expect(plan.label, `HN with 2+ at ${first}`).toBe("NH2+");
+      expect(plan.layout.runs.at(-1)).toMatchObject({ text: "2+", script: "superscript" });
+      expect(plan.layout.runs.slice(0, -1).every((run) => run.script === "normal")).toBe(true);
+    }
   });
 });

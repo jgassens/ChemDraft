@@ -360,6 +360,20 @@ describe("Spin 3D overlay labels", () => {
   });
 
   it.each([
+    ["NMe3", 1, "3", "+"], ["CO2", -1, "2", "-"]
+  ] as const)("lays out charged %s with the same lowered count and raised sign as the page", (element, formalCharge, count, sign) => {
+    const state = session(relabelled({ element, formalCharge, labelLiteral: true }));
+    for (const quat of frames(6)) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+      expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+      const group = labels.find((entry) => entry.atom.index === 1)!;
+      expect(group.layout.runs.at(-1)).toMatchObject({ text: sign, script: "superscript" });
+      expect(group.layout.runs.filter((run) => run.text === count).every((run) => run.script === "subscript")).toBe(true);
+    }
+  });
+
+  it.each([
     { name: "pyrrole", smiles: "c1cc[nH]c1", label: "NH" }, { name: "piperidinium", smiles: "C1CC[NH2+]CC1", label: "NH2+" }
   ])("writes a turning $name's hydrogens on the side the page writes them, on a line of their own too", ({ smiles, label }) => {
     // Turned in the page the ring points each way, so the hydrogens take every place in turn (`hydrogenSideAnchor`);
