@@ -174,6 +174,54 @@ export function straightPath(from: Vec3, direction: Vec3, distance: number, step
   });
 }
 
+const atomAt = (shape: ArrayLike<number>, atom: number): Vec3 =>
+  [shape[3 * atom]!, shape[3 * atom + 1]!, shape[3 * atom + 2]!];
+const minus = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/** The hand of `center` with three of its ligands: the sign of the volume their bonds span. */
+export function handedness(shape: ArrayLike<number>, [center, a, b, c]: readonly number[]): number {
+  const [u, v, w] = [a!, b!, c!].map(atom => minus(atomAt(shape, atom), atomAt(shape, center!)));
+  return Math.sign(dot(u!, cross(v!, w!)));
+}
+
+/** Whether `a` on `c1` and `b` on `c2` are on the same side (1) of the double bond c1=c2, or not (-1). */
+export function sameSide(shape: ArrayLike<number>, [a, c1, c2, b]: readonly number[]): number {
+  const axis = minus(atomAt(shape, c2!), atomAt(shape, c1!));
+  const offAxis = (atom: number, from: number) => {
+    const v = minus(atomAt(shape, atom), atomAt(shape, from));
+    const along = dot(v, axis) / dot(axis, axis);
+    return minus(v, [axis[0] * along, axis[1] * along, axis[2] * along]);
+  };
+  return Math.sign(dot(offAxis(a!, c1!), offAxis(b!, c2!)));
+}
+
+/** Where `atom` would be on the other side of the plane through the three atoms of `plane`. */
+export function mirrored(shape: ArrayLike<number>, atom: number, plane: readonly [number, number, number]): Vec3 {
+  const [o, a, b] = plane.map(i => atomAt(shape, i));
+  const normal = cross(minus(a!, o!), minus(b!, o!));
+  const t = (2 * dot(minus(atomAt(shape, atom), o!), normal)) / dot(normal, normal);
+  const p = atomAt(shape, atom);
+  return [p[0] - normal[0] * t, p[1] - normal[1] * t, p[2] - normal[2] * t];
+}
+
+/**
+ * Takes `atom` straight toward `target` and a third as far again, in steps, lets go, and waits for the
+ * molecule to settle: the pull that would turn a center, a double bond or an axis over.
+ */
+export async function pullPast(
+  session: import("./atomPullController").AtomPullSession, frames: ReturnType<typeof manualFrames>,
+  atom: number, target: Vec3, restFrames: number
+) {
+  session.grab(atom);
+  const from = session.state.heldPosition!;
+  const direction = minus(target, from);
+  await pullAlong(session, frames, straightPath(from, direction, Math.hypot(...direction) * 4 / 3), restFrames);
+  session.release();
+  return session.whenIdle();
+}
+
 /** A transport that keeps every coordinate frame the engine returns, by atom id, and can change them. */
 export function recordingTransport(
   inner: Engine3dTransport,

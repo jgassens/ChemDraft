@@ -59,6 +59,8 @@ export interface EngineAnswer {
   /** The last coordinates the request's events carried, by atom id. */
   coords?: Readonly<Record<string, Engine3DCoordinate>>;
   forceField?: Engine3DForceFieldReport;
+  /** The energy event's own number: the engine sends null for one that is not finite. */
+  energy?: number | null;
 }
 
 const POLL_MS = 4;
@@ -136,6 +138,7 @@ export class EngineLink {
           } else if (message.type === "event" && answer) {
             if (message.coords3dByAtomId) answer.coords = message.coords3dByAtomId;
             if (message.forceField) answer.forceField = message.forceField;
+            if (message.eventType === "energyChanged") answer.energy = message.energy;
           }
         }
         // The answer's lines all come in the output that has its response.

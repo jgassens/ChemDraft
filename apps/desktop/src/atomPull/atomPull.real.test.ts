@@ -9,8 +9,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { engine3dCoordsInAtomOrder } from "../engine3dSidecar";
 import { openAtomPull, type AtomPullSession, type AtomPullState } from "./atomPullController";
 import {
-  drawSmiles, inProcessHydrogenPlacer, manualFrames, moduleTransport, otherKekule, pullAlong, recordingTransport, relabel,
-  spin3dShape, straightPath, strictStereoCheck
+  drawSmiles, handedness, inProcessHydrogenPlacer, manualFrames, mirrored, moduleTransport, otherKekule, pullAlong, pullPast,
+  recordingTransport, relabel, sameSide, spin3dShape, straightPath, strictStereoCheck
 } from "./atomPullTestKit";
 import { drawnHydrogenCounts } from "./engineInput";
 
@@ -215,6 +215,35 @@ describe("what the engine does not hold", () => {
   });
 });
 
+describe("a ring nitrogen that turns over freely", () => {
+  // Held, these pulls were refused and put back.
+  it.each([
+    ["a fused aniline", "c1cc2c3c(c1)CCCN3CCC2"],
+    ["a fused aniline as pyramidal as an alkyl amine", "c1cc2c3c(c1)CCN3CCC2"],
+    ["a fused enamine", "C1CCN2C=CCCC2C1"]
+  ])("does not stick in %s", LIMIT, async (_name, smiles) => {
+    const molecule = drawSmiles(rdkit, smiles);
+    const { session, frames } = await openOn(molecule);
+    const nitrogen = molecule.atoms.findIndex(atom => atom.element === "N");
+    const beside = molecule.bonds.flatMap(bond => [bond.fromAtomId, bond.toAtomId].includes(molecule.atoms[nitrogen]!.id)
+      ? [molecule.atoms.findIndex(atom => atom.id === (bond.fromAtomId === molecule.atoms[nitrogen]!.id ? bond.toAtomId : bond.fromAtomId))]
+      : []);
+    let releases = 0;
+    let putBack = 0;
+    for (const atom of [nitrogen, ...beside]) {
+      for (const direction of [[1, 0, 0], [0, -0.6, 0.8], [0.577, 0.577, -0.577], [0, 0, -1]] as const) {
+        session.grab(atom);
+        await pullAlong(session, frames, straightPath(session.state.heldPosition!, direction, 2), 10);
+        session.release();
+        releases += 1;
+        if ((await session.whenIdle()).putBack) putBack += 1;
+      }
+    }
+    expect(putBack, `of ${releases} releases`).toBeLessThanOrEqual(releases / 10);
+    session.close();
+  });
+});
+
 describe("group labels", () => {
   it("holds a center with OMe and OH, which the engine's stand-ins make look alike", LIMIT, async () => {
     // A sugar's anomeric carbon with OMe, and an OAc: the engine sees two hydroxyls on one carbon's side.
@@ -230,5 +259,45 @@ describe("group labels", () => {
     expect(states.every(state => check(state.drawn) === undefined)).toBe(true);
     expect(states.length).toBeGreaterThan(30);
     session.close();
+  });
+
+  /** Every shape shown, and every one the engine answered with, reads as the opening one does. */
+  async function keeps(
+    molecule: MoleculeObject, read: (shape: ArrayLike<number>) => number,
+    pulls: (shape: Float64Array) => readonly (readonly [number, readonly [number, number, number]])[]
+  ) {
+    const { session, recorder, frames, states } = await openOn(molecule);
+    const ids = engineIds(molecule, session, recorder);
+    const opened = whole(session.state);
+    const hand = read(opened);
+    expect(hand).not.toBe(0);
+    for (const [atom, target] of pulls(opened)) await pullPast(session, frames, atom, target, 10);
+    expect(states.filter(state => read(whole(state)) !== hand), "shown turned over").toEqual([]);
+    const answered = recorder.answers.map(answer => engine3dCoordsInAtomOrder(ids, answer.coords)!);
+    expect(answered.filter(shape => read(shape) !== hand), "the engine turned it over").toEqual([]);
+    expect(answered.length).toBeGreaterThan(20);
+    session.close();
+  }
+
+  // None of the first four has a wedge. As bare carbons and oxygens the labels looked like the group
+  // beside them, the engine saw no stereocenter, and pulls turned it over.
+  it.each([
+    ["Ph beside CH3", "CC(O)C", { 3: "Ph" }, [1, 0, 2, 3]],
+    ["OMe beside OH", "OC(O)CC", { 0: "OMe" }, [1, 0, 2, 3]],
+    ["CO2H beside a drawn CH2OH", "OCC(C)C", { 4: "CO2H" }, [2, 1, 3, 4]],
+    ["Et beside OMe", "CC(O)C", { 2: "OMe", 3: "Et" }, [1, 0, 2, 3]],
+    ["a wedged Ph", "C[C@H](O)C", { 3: "Ph" }, [1, 0, 2, 3]]
+  ] as const)("keeps the hand of a center with %s", LIMIT, async (_name, smiles, labels, center) => {
+    const [at, a, b, c] = center;
+    await keeps(relabel(drawSmiles(rdkit, smiles), labels), shape => handedness(shape, center),
+      shape => [[a, mirrored(shape, a, [at, b, c])], [b, mirrored(shape, b, [at, a, c])], [c, mirrored(shape, c, [at, a, b])],
+        [at, mirrored(shape, at, [a, b, c])]]);
+  });
+
+  it("keeps E/Z with two different labels on one alkene carbon", LIMIT, async () => {
+    const alkene = relabel(drawSmiles(rdkit, "CC(C)=CC"), { 0: "Ph", 2: "Et" });
+    const at = (shape: Float64Array, atom: number) => [shape[3 * atom]!, shape[3 * atom + 1]!, shape[3 * atom + 2]!] as const;
+    await keeps(alkene, shape => sameSide(shape, [0, 1, 3, 4]), shape => [[0, at(shape, 2)], [2, at(shape, 0)], [4, [
+      2 * shape[9]! - shape[12]!, 2 * shape[10]! - shape[13]!, 2 * shape[11]! - shape[14]!]]]);
   });
 });

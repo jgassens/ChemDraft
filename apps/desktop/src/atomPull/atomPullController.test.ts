@@ -537,7 +537,8 @@ describe("group labels stand in as one atom", () => {
     const symbols = create.input.molfile.split("\n").slice(4, 4 + molecule.atoms.length).map(line => line.slice(31, 34).trim());
     expect(symbols[at]).toBe(element);
     expect(symbols).not.toContain("*");
-    expect(create.input.molfile).not.toContain("M  ISO");
+    // It carries its label's mass number, so the engine can tell it from a drawn atom.
+    expect(create.input.molfile).toContain(`M  ISO  1${String(at + 1).padStart(4)}   1`);
     // The stand-in sits where the drawn atom is, and says which hydrogens are its own.
     expect(Array.from(session.state.drawn)).toEqual(Array.from(coords));
     expect(session.standInAtoms).toEqual([at]);
@@ -719,7 +720,6 @@ describe("the engine's own word", () => {
   it.each([
     ["a frame it says failed", "updateDrag", { status: "failed" }],
     ["a settle it says failed", "endDrag", { status: "failed" }],
-    ["a frame with an energy that is not a number", "updateDrag", { status: "running", energy: Number.NaN }],
     ["a settle it put back itself", "endDrag", { status: "guarded", warning: "UFF settle was refused" }]
   ] as const)("puts back and reports %s", async (_name, type, report) => {
     const fake = fakeEngineTransport({
@@ -738,6 +738,130 @@ describe("the engine's own word", () => {
     expect(Array.from(whole(after))).toEqual(Array.from(before));
     expect(after.putBack).toBeDefined();
     if ("warning" in report) expect(after.putBack).toBe(report.warning);
+    session.close();
+  });
+});
+
+describe("an energy that is not a finite number", () => {
+  // As the engine prints it (`emitEnergyChanged`, `forceFieldJson`): the event has `energy: null`, its
+  // report no `energy` at all.
+  const noEnergy = (from: (request: Engine3DRequest) => boolean, warning?: string) => fakeEngineTransport({
+    change: (request, messages) => {
+      const event = messages.find(message => message.eventType === "energyChanged");
+      if (!event || !from(request)) return;
+      event.energy = null;
+      event.forceField = { name: "UFF", status: "running", avogadroBacked: true, ...(warning ? { warning } : {}) };
+    }
+  });
+
+  it("is refused at opening", async () => {
+    const opening = await openAtomPull({
+      molecule: alanine, coords: alanineShape, checkStereo: check, placeHydrogens, engineStatus: async () => undefined,
+      transport: noEnergy(() => true).transport
+    });
+    expect(opening).toMatchObject({ status: "unavailable", code: "start-failed", reason: expect.stringMatching(/not finite/) });
+  });
+
+  it("shows no frame that has none, and the pull goes on with the next that has", async () => {
+    let bad = 0;
+    const fake = noEnergy(request => request.type === "updateDrag" && bad-- > 0);
+    const { session, states } = await open(fake);
+    const start = position(session, 0);
+    session.grab(0);
+    bad = 1;
+    const target = plus(start, [0.5, 0, 0]);
+    session.aim(target);
+    await session.whenQuiet();
+    // Not shown; asked once more on a fresh seed, and that one is.
+    expect(fake.types().slice(1)).toEqual(["beginDrag", "updateDrag", "createSession", "beginDrag", "updateDrag"]);
+    expect(states.filter(state => state.gap?.heldBy === "geometry").map(state => state.drawn[0])).toEqual(
+      expect.arrayContaining([start[0]]));
+    expect(position(session, 0)).toEqual(target);
+    session.release();
+    expect((await session.whenIdle()).putBack).toBeUndefined();
+    session.close();
+  });
+
+  it.each(["updateDrag", "endDrag"] as const)("is refused in the answer to %s", async type => {
+    const { session } = await open(noEnergy(request => request.type === type));
+    const before = whole(session.state);
+    session.grab(0);
+    session.aim(plus(position(session, 0), [0.5, 0, 0]));
+    await session.whenQuiet();
+    session.release();
+    const after = await session.whenIdle();
+    expect(Array.from(whole(after))).toEqual(Array.from(before));
+    expect(after.putBack).toMatch(/not finite/);
+    session.close();
+  });
+
+  it("is refused at a reseed", async () => {
+    let opened = false;
+    const { session } = await open(noEnergy(request => request.type === "createSession" && opened));
+    opened = true;
+    session.grab(0);
+    session.aim(plus(position(session, 0), [0.5, 0, 0]));
+    await session.whenQuiet();
+    session.cancel();
+    const after = await session.whenIdle();
+    expect(after).toMatchObject({ phase: "closed", closedReason: expect.stringMatching(/not finite/) });
+  });
+
+  it("is taken where the report says it is past the display range", async () => {
+    const { session } = await open(noEnergy(() => true,
+      "UFF energy exceeded the display range during constrained local relaxation."));
+    session.grab(0);
+    const target = plus(position(session, 0), [0.4, 0, 0]);
+    session.aim(target);
+    session.release();
+    const after = await session.whenIdle();
+    expect(after.putBack).toBeUndefined();
+    expect(Array.from(after.drawn.slice(0, 3))).toEqual(target);
+    session.close();
+  });
+});
+
+// A refused step's reason takes the display-range warning's place, and no atom moved in that frame.
+it("goes on after a guarded frame whose energy is past the display range", async () => {
+  const fake = fakeEngineTransport({
+    change: (request, messages) => {
+      const event = messages.find(message => message.eventType === "energyChanged");
+      if (!event || request.type !== "updateDrag") return;
+      event.energy = null;
+      event.forceField = { name: "UFF", status: "guarded", avogadroBacked: true,
+        warning: "Rejected UFF step because bonded atoms collapsed together." };
+    }
+  });
+  const { session } = await open(fake);
+  session.grab(0);
+  session.aim(plus(position(session, 0), [0.4, 0, 0]));
+  session.release();
+  expect((await session.whenIdle()).putBack).toBeUndefined();
+  session.close();
+});
+
+describe("a trace that throws", () => {
+  it("changes nothing: the pull, a failure and the next pull all finish", async () => {
+    let broken = false;
+    const fake = fakeEngineTransport({
+      change: (request, messages) => {
+        const response = messages.find(message => message.type === "response")!;
+        if (request.type === "updateDrag" && broken) Object.assign(response, { ok: false, error: "UFF failed", result: undefined });
+      }
+    });
+    const { session } = await open(fake, { trace: () => { throw new Error("the measurement broke"); } });
+    session.grab(0);
+    const target = plus(position(session, 0), [0.5, 0, 0]);
+    session.aim(target);
+    session.release();
+    const kept = await session.whenIdle();
+    expect(kept.putBack).toBeUndefined();
+    expect(Array.from(kept.drawn.slice(0, 3))).toEqual(target);
+    broken = true;
+    session.grab(0);
+    session.aim(plus(position(session, 0), [0.5, 0, 0]));
+    const after = await session.whenIdle();
+    expect(after).toMatchObject({ phase: "ready", putBack: "UFF failed" });
     session.close();
   });
 });

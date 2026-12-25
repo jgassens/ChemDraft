@@ -47,6 +47,19 @@ describe("lockedCenters", () => {
     expect((await held("C1CCN2CCCCC2C1")).labels).toEqual(["N4", "C9"]);
   });
 
+  // These turn over freely, and held, pulls stuck on them: julolidine, two enamines, a fused lactam, and
+  // two fused anilines as pyramidal as an alkyl amine (lilolidine, a pyrroloindoline).
+  it.each([
+    "c1cc2c3c(c1)CCCN3CCC2", "C1CCN2C=CCCC2C1", "C1=C2CCCN2CCC1", "C1CCN2CCCC3=CC=CC1=C23", "O=C1CCC2CCCN12",
+    "c1cc2c3c(c1)CCN3CCC2", "c1ccc2c(c1)CC1CCCN21"
+  ])("leaves the flattened ring nitrogen of %s free", async smiles => {
+    expect((await held(smiles)).labels.filter(label => label.startsWith("N"))).toEqual([]);
+  });
+
+  it("still holds an aniline nitrogen that a bridge cages", async () => {
+    expect((await held("c1ccc2c(c1)C1CCN2CC1")).labels).toContain("N10");
+  });
+
   it("holds both bridgeheads of bicyclo[2.1.0]pentane and the junctions of decalin, not a flat junction", async () => {
     expect((await held("C[C@@]12CC[C@@H]1C2")).labels).toEqual(["C2", "C5"]);
     expect((await held("C1CC[C@H]2CCCC[C@@H]2C1")).labels).toEqual(["C4", "C9"]);

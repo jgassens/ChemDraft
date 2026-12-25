@@ -13,7 +13,9 @@ import {
   createEngine3DBondSignature, createEngine3DGraphSignature, type Engine3DCoordinate, type Engine3DSessionInput
 } from "@chemdraft/engine3d-api";
 import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
-import { ENGINE3D_MOLFILE_MAX_COUNT, serializeEngine3dMolfile } from "../engine3dSidecar";
+import {
+  ENGINE3D_MOLFILE_MAX_COUNT, molfileLabelNumbers, serializeEngine3dMolfile, withMolfileMasses
+} from "../engine3dSidecar";
 
 /** Why pulling is not offered for a molecule; the caller keeps turning it. */
 export type AtomPullUnavailableCode =
@@ -45,9 +47,11 @@ export function molfileAtomSymbols(molfile: string): string[] {
  * `molecule` and `molfile` (the engine's, written for it) with each atom the engine would get as the
  * placeholder "*" replaced by a stand-in: the atom the group is attached through (O for OMe, C for Ph,
  * N for NHBoc), or carbon for a label with no known expansion (R1, X, "*"). RDKit then puts hydrogens
- * where the rest of the group was. It only has to give its neighbors a sensible bond and room; the
- * drawing's stereochemistry is judged on the drawing, not on this. Refuses, as unavailable, drawn bonds
- * the stand-in can't hold.
+ * where the rest of the group was. Refuses, as unavailable, drawn bonds the stand-in can't hold.
+ *
+ * Each stand-in carries its label's mass number. The engine holds only the centers, double bonds and
+ * axes it can tell apart, and reads isotopes for that and nothing else (`HeldStereo::atomClasses`): as a
+ * bare carbon, "Ph" beside CH3 would leave an undrawn center free to turn over.
  */
 export function atomPullStandIns(molecule: MoleculeObject, molfile: string): { molecule: MoleculeObject; molfile: string; atoms: number[] } {
   const atoms = molfileAtomSymbols(molfile).flatMap((symbol, index) => symbol === "*" ? [index] : []);
@@ -73,7 +77,9 @@ export function atomPullStandIns(molecule: MoleculeObject, molfile: string): { m
         `the label "${molecule.atoms[index]!.element.trim()}" has more bonds than pulling can stand an atom in for`);
     }
   }
-  return { molecule: standing, molfile: sent, atoms };
+  // No mass drawn anywhere is used, so a stand-in is never taken for a drawn isotope either.
+  const drawnMasses = new Set(molecule.atoms.flatMap(atom => atom.isotope ?? []));
+  return { molecule: standing, molfile: withMolfileMasses(sent, molfileLabelNumbers(molecule, atoms, drawnMasses)), atoms };
 }
 
 /** Per atom, the orders of its bond lines in a V2000 molfile added up. */

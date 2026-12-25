@@ -1,11 +1,13 @@
 // The atom-pull measurement (docs/benchmarks/atom-pull.md): the molecules below on the real engine module
 // (in a Node stand-in for its worker), hydrogens from the app's conformer worker runtime, pulls of 1, 2
 // and 4 A in three directions on four atoms (a ring atom and an added hydrogen among them), out and back
-// to the start, and 2 A pulls let go at the far end. Every different reported shape is judged once:
-// RDKit's CIP labels of the whole 3D shape against the drawing's, the drawing's own strict check, the
-// held centers, atoms on top of each other and stretched bonds. It fails on a molecule that doesn't
-// open, an out-and-back pull that doesn't come home, a settled overlap or badly stretched settled bond,
-// and any stereo break. Opt-in, minutes long: `node scripts/atom-pull-benchmark.mjs`.
+// to the start, 2 A pulls let go at the far end, and for some the pulls that would turn a center, a
+// double bond or an axis over. Every different reported shape is judged once: every stereo element of
+// the whole structure against the opening shape (`atomPullStereoJudge`), the drawing's own strict check,
+// the held centers, atoms on top of each other and stretched bonds. It fails on a molecule that doesn't
+// open, an out-and-back pull that doesn't come home, more than a tenth of its releases put back, a
+// settled overlap or badly stretched settled bond, and any stereo change. Opt-in, minutes long:
+// `node scripts/atom-pull-benchmark.mjs`.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import type { MoleculeObject } from "@chemdraft/chem-core";
@@ -14,19 +16,36 @@ import { ensureRdkit, resetRdkitForTesting, type RdkitJsMol, type RdkitMinimalMo
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
-import { openAtomPull, type AtomPullState, type AtomPullTrace } from "./atomPullController";
+import { openAtomPull, type AtomPullState, type AtomPullTrace, type AtomPullVec3 } from "./atomPullController";
+import { changedElements, judgeMolfile, stereoJudge } from "./atomPullStereoJudge";
 import {
-  drawSmiles, inProcessHydrogenPlacer, manualFrames, moduleTransport, otherKekule, pullAlong, recordingTransport, relabel,
-  spin3dShape, straightPath, strictStereoCheck
+  drawSmiles, inProcessHydrogenPlacer, manualFrames, mirrored, moduleTransport, otherKekule, pullAlong, recordingTransport,
+  relabel, spin3dShape, straightPath, strictStereoCheck
 } from "./atomPullTestKit";
-import { atomPullEngineInput, molfileAtomSymbols } from "./engineInput";
+import { molfileAtomSymbols } from "./engineInput";
 import { lockedCenterChange, lockedCenters } from "./lockedCenters";
 
 vi.mock("../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
 
 const RUN = process.env.ATOM_PULL_BENCHMARK === "1";
 
-type Case = { name: string; smiles: string; labels?: Record<number, string>; flipRing?: number[] };
+/** Extra pulls for a case: the atom, and where to take it (and a third as far again). */
+type Turns = (shape: Float64Array, hydrogenOn: (atom: number) => number) => [number, AtomPullVec3][];
+type Case = {
+  name: string; smiles: string; labels?: Record<number, string>; flipRing?: number[]; turns?: Turns;
+  /** Why more than a tenth of its releases may be put back. */
+  sticks?: string;
+};
+
+const at = (shape: Float64Array, atom: number): AtomPullVec3 => [shape[3 * atom]!, shape[3 * atom + 1]!, shape[3 * atom + 2]!];
+/** Each ligand of a center to the other side of the plane through it and the other two, and the center through. */
+const throughCenter = ([center, a, b, c]: readonly [number, number, number, number]): Turns => shape => [
+  [a, mirrored(shape, a, [center, b, c])], [b, mirrored(shape, b, [center, a, c])], [c, mirrored(shape, c, [center, a, b])],
+  [center, mirrored(shape, center, [a, b, c])]
+];
+/** Atoms taken across the plane through three others. */
+const across = (...moves: [number, [number, number, number]][]): Turns => shape =>
+  moves.map(([atom, plane]) => [atom, mirrored(shape, atom, plane)]);
 const CASES: Case[] = [
   { name: "ethanol", smiles: "CCO" },
   { name: "cyclohexane", smiles: "C1CCCCC1" },
@@ -49,7 +68,10 @@ const CASES: Case[] = [
     smiles: "CC[C@H]1C(=O)N(CC(=O)N([C@H](C(=O)N[C@H](C(=O)N([C@H](C(=O)N[C@H](C(=O)N[C@@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N1)[C@@H]([C@H](C)C/C=C/C)O)C)C(C)C)C)CC(C)C)C)CC(C)C)C)C)C)CC(C)C)C)C(C)C)CC(C)C)C)C"
   },
   { name: "Tröger's base", smiles: "Cc1ccc2c(c1)CN3c4ccc(C)cc4CN2C3" },
-  { name: "1-methylbicyclo[2.1.0]pentane", smiles: "C[C@@]12CC[C@@H]1C2" },
+  {
+    name: "1-methylbicyclo[2.1.0]pentane", smiles: "C[C@@]12CC[C@@H]1C2",
+    sticks: "the two rings are so strained that the engine's settle refuses every release, as it would invert or flatten a stereocenter"
+  },
   { name: "(E)-cinnamic acid", smiles: "OC(=O)/C=C/c1ccccc1" },
   { name: "L-alanine zwitterion", smiles: "C[C@H]([NH3+])C(=O)[O-]" },
   { name: "TEMPO (radical)", smiles: "CC1(C)CCCC(C)(C)N1[O]" },
@@ -62,7 +84,40 @@ const CASES: Case[] = [
   { name: "label Ph", smiles: "Cc1ccccc1O", labels: { 0: "Ph" } },
   { name: "label CO2H", smiles: "OCCc1ccccc1", labels: { 0: "CO2H" } },
   { name: "label R1", smiles: "OC[C@@H](N)C", labels: { 0: "R1" } },
-  { name: "sugar, labels OMe and OAc", smiles: "O[C@@H]1O[C@H](CO)[C@@H](O)[C@H](O)[C@H]1O", labels: { 0: "OMe", 5: "OAc" } }
+  { name: "sugar, labels OMe and OAc", smiles: "O[C@@H]1O[C@H](CO)[C@@H](O)[C@H](O)[C@H]1O", labels: { 0: "OMe", 5: "OAc" } },
+  // Undrawn centers and double bonds beside labels, which the engine must tell apart.
+  { name: "undrawn, label Ph beside CH3", smiles: "CC(O)C", labels: { 3: "Ph" }, turns: throughCenter([1, 0, 2, 3]) },
+  { name: "undrawn, label OMe beside OH", smiles: "OC(O)CC", labels: { 0: "OMe" }, turns: throughCenter([1, 0, 2, 3]) },
+  { name: "undrawn, label CO2H beside CH2OH", smiles: "OCC(C)C", labels: { 4: "CO2H" }, turns: throughCenter([2, 1, 3, 4]) },
+  { name: "undrawn, labels Et and OMe", smiles: "CC(O)C", labels: { 2: "OMe", 3: "Et" }, turns: throughCenter([1, 0, 2, 3]) },
+  { name: "wedged, label Ph", smiles: "C[C@H](O)C", labels: { 3: "Ph" }, turns: throughCenter([1, 0, 2, 3]) },
+  {
+    name: "alkene, labels Ph and Et", smiles: "CC(C)=CC", labels: { 0: "Ph", 2: "Et" },
+    turns: shape => [[0, at(shape, 2)], [2, at(shape, 0)]]
+  },
+  // Sulfur, phosphorus and axes.
+  { name: "methyl phenyl sulfoxide, undrawn", smiles: "CS(=O)c1ccccc1", turns: across([2, [1, 0, 3]], [1, [0, 2, 3]]) },
+  { name: "methyl phenyl sulfoxide, drawn", smiles: "C[S@](=O)c1ccccc1", turns: across([2, [1, 0, 3]], [1, [0, 2, 3]]) },
+  { name: "methylphenylpropylphosphine", smiles: "CCCP(C)c1ccccc1", turns: across([4, [3, 2, 5]], [3, [2, 4, 5]]) },
+  {
+    name: "penta-2,3-diene", smiles: "CC=C=CC",
+    turns: (shape, hydrogenOn) => across([0, [1, 3, 4]], [4, [3, 1, 0]], [hydrogenOn(1), [1, 3, 4]])(shape, hydrogenOn)
+  },
+  {
+    name: "2,2'-dimethyl-6,6'-dimethoxybiphenyl", smiles: "COc1cccc(C)c1-c1c(C)cccc1OC",
+    turns: across([7, [9, 10, 15]], [11, [8, 2, 6]], [1, [9, 10, 15]])
+  },
+  // Ring nitrogens that turn over freely, and caged ones that do not.
+  { name: "julolidine", smiles: "c1cc2c3c(c1)CCCN3CCC2" },
+  { name: "lilolidine", smiles: "c1cc2c3c(c1)CCN3CCC2" },
+  { name: "fused enamine", smiles: "C1CCN2C=CCCC2C1" },
+  { name: "hexahydropyridoquinoline", smiles: "C1CCN2CCCC3=CC=CC1=C23" },
+  { name: "fused indoline", smiles: "c1ccc2c(c1)CC1CCCCN21" },
+  { name: "hexahydropyrroloindole", smiles: "c1ccc2c(c1)CC1CCCN21" },
+  { name: "benzoquinuclidine", smiles: "c1ccc2c(c1)C1CCN2CC1" },
+  { name: "DABCO", smiles: "C1CN2CCN1CC2" },
+  { name: "hexamethylenetetramine", smiles: "C1N2CN3CN1CN(C2)C3" },
+  { name: "2-quinuclidone", smiles: "O=C1CN2CCC1CC2" }
 ];
 
 const DIRECTIONS: [number, number, number][] = [[1, 0, 0], [0, -0.6, 0.8], [0.577, 0.577, -0.577]];
@@ -78,7 +133,10 @@ interface Row {
   name: string; atoms: number; available: string; hydrogensMs?: number; engineMs?: number;
   frames: number; medianMs?: number; p95Ms?: number; pulls: number; atPointer: number;
   held: Partial<Record<Engine3DPullHold | "stereo" | "catching-up" | "no gap", number>>;
-  returned: number; outAndBack: number; putBack: number; putBackReasons: string[]; refusedFrames: number; refusals: Record<string, number>;
+  returned: number; outAndBack: number; releases: number; putBack: number; putBackReasons: string[];
+  refusedFrames: number; refusals: Record<string, number>;
+  /** Stereo elements the opening shape has, those the engine said it doesn't hold, and those that changed. */
+  elements: number; unheld: number; changed: Record<string, number>;
   shapes: number; stereoBreaks: number;
   /** Different shapes shown during pulls, and settled ones (after opening and after each release). */
   pulling: Geometry; settled: Geometry;
@@ -89,38 +147,6 @@ interface Contacts { shapes: number; closest: number; pair: string }
 interface Geometry { shapes: number; hydrogenPairs: Contacts; others: Contacts; stretched: number; maxStretch: number }
 const contacts = (): Contacts => ({ shapes: 0, closest: Infinity, pair: "" });
 const geometry = (): Geometry => ({ shapes: 0, hydrogenPairs: contacts(), others: contacts(), stretched: 0, maxStretch: 1 });
-
-/** CIP labels RDKit reads: drawn-atom index to "(R)"/"(S)", bond "a-b" to "(E)"/"(Z)". */
-function cipLabels(mol: RdkitJsMol, atomCount: number): Map<string, string> {
-  const tags = JSON.parse((mol as RdkitJsMol & { get_stereo_tags(): string }).get_stereo_tags()) as {
-    CIP_atoms?: [number, string][]; CIP_bonds?: [number, number, string][];
-  };
-  const labels = new Map<string, string>();
-  for (const [atom, label] of tags.CIP_atoms ?? []) if (atom < atomCount && label !== "(?)") labels.set(`${atom}`, label);
-  for (const [a, b, label] of tags.CIP_bonds ?? []) if (a < atomCount && b < atomCount && label !== "(?)") labels.set(`${Math.min(a, b)}-${Math.max(a, b)}`, label);
-  return labels;
-}
-
-/** The engine molfile (every hydrogen an atom) with a shape's coordinates, read by RDKit as 3D. */
-function shapeLabels(rdkit: RdkitMinimalModule, molfile: string, shape: ArrayLike<number>, atomCount: number): Map<string, string> | undefined {
-  const lines = molfile.split("\n");
-  const count = Number(lines[3]!.slice(0, 3));
-  lines[1] = "  ChemDraft         3D";
-  for (let i = 0; i < count; i++) {
-    lines[4 + i] = [0, 1, 2].map(axis => shape[3 * i + axis]!.toFixed(4).padStart(10)).join("") + lines[4 + i]!.slice(30);
-  }
-  const mol = rdkit.get_mol(lines.join("\n"), JSON.stringify({ removeHs: false }));
-  if (!mol) return undefined;
-  try { return cipLabels(mol, atomCount); } finally { mol.delete(); }
-}
-
-/**
- * The molfile with each placeholder read as a carbon (its mass number keeps two labels apart): RDKit
- * reads the configuration of a center with a "*" ligand differently from 2D and from 3D.
- */
-const placeholdersAsCarbon = (molfile: string, atomCount: number) => molfile.split("\n")
-  .map((line, i) => i >= 4 && i < 4 + atomCount && line.slice(31, 34) === "*  " ? `${line.slice(0, 31)}C  ${line.slice(34)}` : line)
-  .join("\n");
 
 /** Covalent radii in Angstrom (Cordero 2008), for the elements these molecules have. */
 const RADII: Record<string, number> = { C: 0.76, N: 0.71, O: 0.66, S: 1.05 };
@@ -158,7 +184,7 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
     if (out) writeFileSync(out, JSON.stringify(rows, null, 2));
   });
 
-  it.each(CASES)("$name", { timeout: 900_000 }, async ({ smiles, labels, flipRing, name }) => {
+  it.each(CASES)("$name", { timeout: 900_000 }, async ({ smiles, labels, flipRing, name, turns, sticks }) => {
     const plain = drawSmiles(rdkit, smiles);
     const drawn = flipRing ? otherKekule(plain, flipRing) : plain;
     const molecule = labels ? relabel(drawn, labels) : drawn;
@@ -173,7 +199,8 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
     });
     const row: Row = {
       name, atoms: molecule.atoms.length, available: "yes", frames: 0, pulls: 0, atPointer: 0, held: {},
-      returned: 0, outAndBack: 0, putBack: 0, putBackReasons: [], refusedFrames: 0, refusals: {}, shapes: 0, stereoBreaks: 0,
+      returned: 0, outAndBack: 0, releases: 0, putBack: 0, putBackReasons: [], refusedFrames: 0, refusals: {},
+      elements: 0, unheld: 0, changed: {}, shapes: 0, stereoBreaks: 0,
       pulling: geometry(), settled: geometry()
     };
     rows.push(row);
@@ -186,15 +213,11 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
     Object.assign(row, { atoms: session.atomCount, hydrogensMs: open.hydrogensMs, engineMs: open.engineMs });
     const start = Float64Array.from([...session.state.drawn, ...session.state.hydrogens]);
     const count = molecule.atoms.length;
-    // CIP is read on the drawing's own graph (labels as they are sent to Spin 3D), with the hydrogens
-    // that are the drawing's: a stand-in's are not.
-    const own = session.state.hydrogenParents.flatMap((parent, h) => session.standInAtoms.includes(parent) ? [] : [h]);
-    const drawnMolfile = serializeEngine3dMolfile(molecule, []);
-    const judgeMolfile = placeholdersAsCarbon(atomPullEngineInput(molecule, drawnMolfile, {
-      parents: own.map(h => session.state.hydrogenParents[h]!), coords: new Float64Array(own.length * 3)
-    }).input.molfile, count);
-    const drawnLabels = cipLabels(rdkit.get_mol(placeholdersAsCarbon(drawnMolfile, count))!, count);
-    const sent = molfileAtomSymbols((recorder.requests[0] as unknown as { input: { molfile: string } }).input.molfile);
+    const sentMolfile = (recorder.requests[0] as unknown as { input: { molfile: string } }).input.molfile;
+    const read = stereoJudge(rdkit, judgeMolfile(sentMolfile, molecule, session.standInAtoms));
+    const openingElements = read(start);
+    Object.assign(row, { elements: openingElements.size, unheld: session.unheldStereo.length });
+    const sent = molfileAtomSymbols(sentMolfile);
     const locked = lockedCenters(molecule, session.state.hydrogenParents, start, session.unheldStereo);
     const bonds: [number, number, number][] = [
       ...molecule.bonds.map(bond => [molecule.atoms.findIndex(a => a.id === bond.fromAtomId), molecule.atoms.findIndex(a => a.id === bond.toAtomId)] as [number, number]),
@@ -216,10 +239,9 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
       if (!seen.all.has(key)) {
         seen.all.add(key);
         row.shapes += 1;
-        const read = shapeLabels(rdkit, judgeMolfile, Float64Array.from([...state.drawn,
-          ...own.flatMap(h => Array.from(state.hydrogens.slice(3 * h, 3 * h + 3)))]), count);
-        const cipBreak = !read || [...drawnLabels].some(([atom, label]) => read.get(atom) !== label);
-        if (cipBreak || strict(state.drawn) || lockedCenterChange(molecule, locked, shape)) row.stereoBreaks += 1;
+        const changed = changedElements(openingElements, read(shape));
+        for (const element of changed) row.changed[element] = (row.changed[element] ?? 0) + 1;
+        if (changed.length || strict(state.drawn) || lockedCenterChange(molecule, locked, shape)) row.stereoBreaks += 1;
       }
       if (state.phase !== "ready" && state.phase !== "pulling") return;
       if (seen[state.phase].has(key)) return;
@@ -274,6 +296,24 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
         await session.whenIdle();
       }
     }
+    const hydrogenOn = (atom: number) => count + session.state.hydrogenParents.indexOf(atom);
+    for (const [atom, target] of turns?.(start, hydrogenOn) ?? []) {
+      // Toward the other side and a third as far again: out and back, then out and let go.
+      for (const letGoThere of [false, true]) {
+        session.grab(atom);
+        const from = session.state.heldPosition!;
+        const direction = [target[0] - from[0], target[1] - from[1], target[2] - from[2]] as const;
+        const out = straightPath(from, direction, Math.hypot(...direction) * 4 / 3);
+        atEnd(await pullAlong(session, frames, out, REST_FRAMES));
+        if (!letGoThere) {
+          const home = await pullAlong(session, frames, [...out.slice(0, -1).reverse(), from], REST_FRAMES);
+          row.outAndBack += 1;
+          if (home.heldPosition && Math.hypot(...home.heldPosition.map((v, i) => v - from[i]!)) <= AT_POINTER) row.returned += 1;
+        }
+        session.release();
+        await session.whenIdle();
+      }
+    }
     session.close();
     const frameTimes = traces.flatMap(event => event.kind === "frame" ? [event.ms] : []);
     row.frames = frameTimes.length;
@@ -284,11 +324,15 @@ describe.skipIf(!RUN)("atom-pull measurement", () => {
       row.refusedFrames += 1;
       row.refusals[event.refusal ?? ""] = (row.refusals[event.refusal ?? ""] ?? 0) + 1;
     }
-    const putBacks = traces.filter((event): event is Extract<AtomPullTrace, { kind: "settle" }> => event.kind === "settle" && event.outcome === "put-back");
+    const settles = traces.filter((event): event is Extract<AtomPullTrace, { kind: "settle" }> =>
+      event.kind === "settle" && event.outcome !== "cancelled");
+    const putBacks = settles.filter(event => event.outcome === "put-back");
+    row.releases = settles.length;
     row.putBack = putBacks.length;
     row.putBackReasons = [...new Set(putBacks.map(event => event.reason ?? ""))];
     console.log(JSON.stringify(row));
     expect(row.stereoBreaks, "stereo breaks").toBe(0);
+    if (!sticks) expect(row.putBack, `put back of ${row.releases} releases`).toBeLessThanOrEqual(row.releases / 10);
     expect(row.returned, "out-and-back pulls that came home").toBe(row.outAndBack);
     expect(row.settled.hydrogenPairs.shapes + row.settled.others.shapes, "settled shapes with an overlap").toBe(0);
     expect(row.settled.maxStretch, "worst settled bond stretch").toBeLessThanOrEqual(STRETCHED);

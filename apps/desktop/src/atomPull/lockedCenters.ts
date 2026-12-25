@@ -4,11 +4,13 @@
  * drawing, and the engine lets any nitrogen turn inside out. A center the drawing leaves open counts
  * too: Spin 3D showed one side, and a pull must not quietly make the other compound.
  *
- * One rule, from the shape and the ring bonds alone, however the drawing spells its double bonds: an
- * atom with exactly three ring bonds is held if its four ligands (hydrogens included) make a clear
+ * One rule, from the shape and the ring bonds, however the drawing spells its double bonds: an atom
+ * with exactly three ring bonds is held if its four ligands (hydrogens included) make a clear
  * tetrahedron, or if it has three and is clearly pyramidal. So a fused amine such as quinolizidine does
- * not invert in a pull either, and a flat atom, having no side to lose, is left alone. The centers the
- * engine says it does not hold (`unheldStereo`) are held too where they show a clear side.
+ * not invert in a pull either, and a flat atom, having no side to lose, is left alone. One exception: a
+ * nitrogen on an aromatic ring or an alkene turns over freely, so it is left free unless a bridge cages
+ * it (Tröger's base). The centers the engine says it does not hold (`unheldStereo`) are held too where
+ * they show a clear side.
  *
  * With four ligands the side is the orientation of the four, which changes only when one passes through
  * the plane of the other three, wherever the center sits (a bicyclo[2.1.0]pentane bridgehead has all
@@ -21,9 +23,11 @@ import type { Engine3DUnheldStereo } from "@chemdraft/engine3d-api";
 const CLEAR_VOLUME = 0.06;
 /**
  * The volume of the three unit vectors from a three-ligand atom above which it is pyramidal: about 0.77
- * for a tetrahedral amine, 0 for a flat atom. See docs/benchmarks/atom-pull.md for what was measured.
+ * for a tetrahedral amine, 0 for a flat atom. Alkyl amines measure 0.65 and up, fused lactams, which
+ * turn over freely, up to 0.58. Anilines and enamines lie on both sides, hence the rule for them.
+ * See docs/benchmarks/atom-pull.md.
  */
-const PYRAMIDAL_VOLUME = 0.35;
+const PYRAMIDAL_VOLUME = 0.62;
 
 export interface LockedCenter {
   atom: number;
@@ -37,7 +41,8 @@ export interface LockedCenter {
 
 /**
  * The held centers of `molecule` in `shape`: x, y, z of the drawn atoms, then of the added hydrogens,
- * each bonded to its drawn atom in `hydrogenParents`. Linear in the size of the molecule.
+ * each bonded to its drawn atom in `hydrogenParents`. Linear in the size of the molecule, but for one
+ * search of it per ring nitrogen on a double bond.
  */
 export function lockedCenters(
   molecule: MoleculeObject, hydrogenParents: readonly number[], shape: ArrayLike<number>,
@@ -61,17 +66,58 @@ export function lockedCenters(
     ringBonds[b]! += 1;
   });
   hydrogenParents.forEach((parent, h) => ligandsOf[parent]!.push(drawnCount + h));
+  // Read the same in either Kekule structure: an aromatic carbon has its double bond in both.
+  const unsaturated = new Set(bonds.flatMap(bond => {
+    const ends = [indexById.get(bond.fromAtomId)!, indexById.get(bond.toAtomId)!];
+    const pair = ends.every(end => ["C", "N"].includes(molecule.atoms[end]!.element.trim()));
+    return pair && (bond.order === "double" || bond.order === "aromatic")
+      ? ends.filter(end => molecule.atoms[end]!.element.trim() === "C") : [];
+  }));
+  const freelyInverting = (atom: number) => molecule.atoms[atom]!.element.trim() === "N" &&
+    ligandsOf[atom]!.some(ligand => unsaturated.has(ligand)) && !isBridgehead(ligandsOf, atom, drawnCount);
   const named = new Set(unheld.flatMap(({ kind, atomIds }) =>
     kind === "stereocenter" || kind === "arrangement" ? [indexById.get(atomIds[0]!)] : []));
 
   return ligandsOf.flatMap((ligands, atom): LockedCenter[] => {
     const junction = ringBonds[atom] === 3;
     if ((!junction && !named.has(atom)) || (ligands.length !== 3 && ligands.length !== 4)) return [];
+    if (ligands.length === 3 && !named.has(atom) && freelyInverting(atom)) return [];
     ligands.sort((a, b) => a - b);
     const volume = side(shape, atom, ligands);
     const clear = ligands.length === 4 || named.has(atom) ? CLEAR_VOLUME : PYRAMIDAL_VOLUME;
     return Math.abs(volume) < clear ? [] : [{ atom, ligands, sign: volume > 0 ? 1 : -1, junction }];
   });
+}
+
+/**
+ * Whether two of the smallest rings through `atom` (which has three drawn neighbors, all by ring bonds)
+ * share two bonds or more: a bridged system, not a fused one.
+ */
+function isBridgehead(ligandsOf: readonly (readonly number[])[], atom: number, drawnCount: number): boolean {
+  const near = ligandsOf[atom]!.filter(ligand => ligand < drawnCount);
+  if (near.length !== 3) return false;
+  // A shortest way from one neighbor to another that doesn't pass `atom`.
+  const way = (from: number, to: number) => {
+    const before = new Map<number, number>([[from, from], [atom, atom]]);
+    const queue = [from];
+    for (let head = 0; head < queue.length && !before.has(to); head++) {
+      for (const next of ligandsOf[queue[head]!] ?? []) {
+        if (next >= drawnCount || before.has(next)) continue;
+        before.set(next, queue[head]!);
+        queue.push(next);
+      }
+    }
+    const path = [to];
+    while (path[0] !== from && before.has(path[0]!)) path.unshift(before.get(path[0]!)!);
+    return path;
+  };
+  const [a, b] = [[0, 1], [0, 2], [1, 2]]
+    .map(([i, j]) => way(near[i!]!, near[j!]!))
+    .sort((x, y) => x.length - y.length);
+  // The two share a neighbor of `atom`; a bridge goes on from it the same way in both.
+  const shared = [a![0]!, a!.at(-1)!].find(end => end === b![0] || end === b!.at(-1))!;
+  const second = (path: number[]) => path[0] === shared ? path[1] : path.at(-2);
+  return second(a!) === second(b!);
 }
 
 /** Why `shape` (drawn atoms, then added hydrogens) turns a held center over, or undefined. */
