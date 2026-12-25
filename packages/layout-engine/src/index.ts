@@ -71,8 +71,8 @@ import {
 } from "@chemdraft/chem-core";
 export * from "./arrowAttachments";
 export * from "./reactionConditionsLayout";
-export { layoutStoredModel3d, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
-import { layoutStoredModel3d, storedModel3d, whiteModel3dPaper, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
+export { layoutStoredModel3d, storedModel3dOnPage, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
+import { hiddenByStoredModels, layoutStoredModel3d, pageStoredModels, whiteModel3dPaper, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
 import { resolveArrowAttachments } from "./arrowAttachments";
 import {
   graphicArrowAttachmentFrame,
@@ -126,6 +126,8 @@ import { atomLabelPlanningWork, atomLabelSignRelocationEnabled } from "./atomLab
 import { atomLabelOvalClippingEnabled } from "./atomLabelOvalClipping";
 import { bondEndsFastPathEnabled, bondEndsFastPathWork } from "./bondEndsFastPath";
 import { sansSerifLabelFontInk, sansSerifLabelGlyphInk } from "./labelGlyphInk.generated";
+import { ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM, ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignOf, atomLabelChargeSignRaiseEm } from "./chargeSign";
+export { ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM, ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignRaiseEm } from "./chargeSign";
 export { sansSerifLabelFontInk, sansSerifLabelGlyphInk } from "./labelGlyphInk.generated";
 import {
   nativeTextObjectLineMetrics, nativeTextSpanLayout, nativeTextRenderedSpanFont, nativeTextRenderedSpanMetrics, nativeTextSpanMetrics,
@@ -2038,11 +2040,9 @@ export function planPageSvgRender(
   const warnings: PageSvgRenderWarning[] = [];
   const models = pageStoredModels(page.objects, options.atomLabelPlans, warnings);
   const crossings = resolvePageBondCrossings(page, warnings, models);
-  // A filtered page may hold a mark without the molecule it is attached to.
-  const hiddenDrawingIds = new Set<string>();
-  const anchorModels = options.anchorResolutionPage
-    ? pageStoredModels(options.anchorResolutionPage.objects, options.atomLabelPlans) : models;
-  anchorModels?.forEach((record, object) => { if (record.show === "3d") hiddenDrawingIds.add(object.id); });
+  // A filtered page may hold a mark or an arrow without the molecule it is attached to.
+  const hidden = hiddenByStoredModels(page.objects, options.anchorResolutionPage ?? page, options.anchorResolutionPage
+    ? pageStoredModels(options.anchorResolutionPage.objects, options.atomLabelPlans) : models);
   const gapsByBondKey = crossings.reduce<Map<string, BondCrossingGap[]>>((byBond, crossing) => {
     const key = bondRefKey(crossing.back);
     const gaps = byBond.get(key) ?? [];
@@ -2061,35 +2061,14 @@ export function planPageSvgRender(
         if (atomLabels) return flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey, atomLabels));
         return plannedMoleculeFragments(object, layerIndex, gapsByBondKey, objectIdsWithGaps, models?.get(object), options.paper);
       }
-      if (object.type === "electron-mark" && object.anchor.kind !== "point" && object.anchor.objectId !== undefined &&
-        hiddenDrawingIds.has(object.anchor.objectId)) return [];
-      const fragment = planDocumentObjectSvg(object, layerIndex, warnings, gapsByBondKey, options.anchorResolutionPage ?? page, options.directElectronMarkEditing);
+      if (object.type === "electron-mark" && hidden?.markIds.has(object.id)) return [];
+      const fragment = planDocumentObjectSvg(object, layerIndex, warnings, gapsByBondKey,
+        hidden?.anchorPage ?? options.anchorResolutionPage ?? page, options.directElectronMarkEditing);
       return fragment ? flattenDocumentObjectSvg(fragment) : [];
     }).concat(crossingHitTargets),
     crossings,
     warnings
   };
-}
-
-/**
- * The 3D models to draw on a page (current, and shown), or undefined when there is none. An outdated or
- * unreadable one is left out with a warning, so its drawing stays: an old shape must not pass for the
- * structure. A molecule with labels planned beforehand is a drawing asked for as such (Spin 3D).
- */
-function pageStoredModels(
-  objects: readonly DocumentObject[],
-  drawingsOnly: { has(id: string): boolean } | undefined,
-  warnings?: PageSvgRenderWarning[]
-): Map<DocumentObject, StoredModel3dRecord> | undefined {
-  let models: Map<DocumentObject, StoredModel3dRecord> | undefined;
-  for (const object of objects) {
-    if (object.type !== "molecule") continue;
-    const stored = storedModel3d(object);
-    if (!stored || drawingsOnly?.has(object.id)) continue;
-    if (stored.warning) warnings?.push({ ...stored.warning, objectId: object.id });
-    else if (stored.record.show !== "2d") (models ??= new Map()).set(object, stored.record);
-  }
-  return models;
 }
 
 /** One group on the molecule's layer, so that the molecule's opacity fades the model as a whole. */
@@ -14167,35 +14146,6 @@ export function atomLabelRunFontSize(run: AtomLabelScript | AtomLabelRun, drawin
   }
 
   return drawingStyle.atomLabelFontSizePx * (script === "superscript" ? 0.88 : nativeTextScriptFontScale);
-}
-
-/** A charge sign's size as a fraction of its label's font size. */
-export const ATOM_LABEL_CHARGE_SIGN_SCALE = 0.75;
-
-/**
- * Where a charge sign's ink is centred, in em of its label's font, below the top of the ink of the letter it is
- * set by: a "+" by a capital N's top, a "-" (or "\u2212") by an O's. At a 10 pt label, 0.93 pt and 1.76 pt. Each
- * sign is placed by its own ink (`atomLabelChargeSignRaiseEm`), read with its letter's from one font
- * (`sansSerifLabelFontInk`), so a "+", whose ink stands far above its baseline, and a "-", whose ink is a thin bar,
- * each land where they should rather than sharing one baseline.
- */
-export const ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM: Readonly<Record<"+" | "-", number>> = { "+": 0.093, "-": 0.176 };
-
-/** The sign a charge run is placed by: "-" for a negative charge ("-", "2-", "\u2212"), else "+". */
-function atomLabelChargeSignOf(text: string): "+" | "-" {
-  return !text.includes("+") && /[-\u2212]/.test(text) ? "-" : "+";
-}
-
-/**
- * How far a charge run's baseline sits above its label's baseline, in em of the label's font: so that, with the
- * sign at `ATOM_LABEL_CHARGE_SIGN_SCALE`, its sign's ink is centred `ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM` below its
- * letter's ink top, at every font size. A count before the sign ("2+") rides on the sign's baseline.
- */
-export function atomLabelChargeSignRaiseEm(text: string): number {
-  const sign = atomLabelChargeSignOf(text);
-  const [, signBottom, , signTop] = sansSerifLabelFontInk[sign]!;
-  const letterTop = sansSerifLabelFontInk[sign === "+" ? "N" : "O"]![3];
-  return letterTop - ATOM_LABEL_CHARGE_SIGN_INK_DROP_EM[sign] - ATOM_LABEL_CHARGE_SIGN_SCALE * (signBottom + signTop) / 2;
 }
 
 /**

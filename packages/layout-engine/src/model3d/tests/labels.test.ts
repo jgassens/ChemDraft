@@ -29,12 +29,15 @@ it.each([false, true])("keeps contrasting element labels through depth and rotat
         rotation: { w, x: 1 - w, y: 0, z: 0 } };
       const settings = { style, atomLabels: "all", perspective: 0, depthFade } as const;
       const { fragments } = layoutModel3D({ ...input, view, atoms, bonds: [], settings });
-      const labels = fragments.filter(f => f.tag === "text");
+      const labels = fragments.filter(f => f.key.endsWith("-label"));
       expect(labels).toHaveLength(atoms.length);
-      for (const { attrs, children } of labels) {
-        if (children[0].kind !== "text") throw new Error("Missing label");
-        const symbol = children[0].text;
-        const ink = String(attrs.fill), halo = String(attrs.stroke);
+      for (const label of labels) {
+        // The halo text, then the letter over it.
+        const [below, above] = label.children;
+        if (below?.kind !== "element" || above?.kind !== "element" || above.children[0]?.kind !== "text") throw new Error("Missing label");
+        const symbol = above.children[0].text;
+        const attrs = below.attrs;
+        const ink = String(above.attrs.fill), halo = String(attrs.stroke);
         const pair = ink + halo;
         expect(pair, symbol).toBe(colors.get(symbol) ?? pair);
         colors.set(symbol, pair);

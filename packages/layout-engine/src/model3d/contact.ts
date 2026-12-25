@@ -120,8 +120,10 @@ function surface(paint: Paint, sphere: Sphere, strength: number): Contact {
     const u = cross(n, axis);
     const e = times(u, r / Math.sqrt(dot(u, u))), f = cross(n, e);
     const spans = [0, turn];
+    paint.spend(planes.length);
     for (const other of planes) {
       if (other === plane) continue;
+      paint.spend(spans.length >> 1);
       trim(spans, dot(e, other.n), dot(f, other.n), other.h - dot(c, other.n));
       if (!spans.length) break;
     }
@@ -164,6 +166,8 @@ function surface(paint: Paint, sphere: Sphere, strength: number): Contact {
       if (plane.outline && paint.alpha) outline += move + curve;
     }
   }
+  // `loops` looks through the arcs left for each next one.
+  paint.spend(arcs.length * arcs.length >> 2);
   const region = loops(arcs);
   return { depth, region, outline };
 }
@@ -213,7 +217,7 @@ export function contacts(paint: Paint, balls: Ball[]) {
     const box = { x: center.x, y: center.y, depth: center.z, scale: 1, radius };
     return { center, radius, depth, planes: [rim], hidden: false, index, page: box };
   });
-  const search = spatialSearch(spheres.slice().sort((a, b) => a.center.z - b.center.z), 1.7, { x: 0, y: 0 });
+  const search = spatialSearch(spheres.slice().sort((a, b) => a.center.z - b.center.z), 1.7, { x: 0, y: 0 }, paint.spend);
   for (const a of spheres) {
     for (const b of search(a.page, a.page, a.radius, a.radius, true)) {
       if (a.index >= b.index) continue;
@@ -226,6 +230,7 @@ export function contacts(paint: Paint, balls: Ball[]) {
         continue;
       }
       const h = (square + a.radius * a.radius - b.radius * b.radius) / (2 * d);
+      paint.spend(a.planes.length + b.planes.length);
       clip(a, times(ab, -1 / d), -h, a.depth > b.depth);
       clip(b, times(ab, 1 / d), h - d, a.depth <= b.depth);
     }

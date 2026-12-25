@@ -47,6 +47,8 @@ export interface Model3DInput {
   view: Model3DView;
   idPrefix: string;
   morph?: number;
+  /** Most work to spend; a model that needs more throws `Model3DTooCostly`. No limit when absent. */
+  budget?: number;
 }
 
 export interface ProjectedModel3DPoint extends LayoutPoint {

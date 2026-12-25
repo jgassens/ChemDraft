@@ -197,6 +197,8 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
   let from = 0, to = length;
   const blocked: [number, number][] = [];
   for (const ball of candidates(start, end, radius + 2 * line, rail.radius + line / Math.min(start.scale, end.scale))) {
+    // Finding where a ball hides a dash takes two bisections.
+    paint.spend(30);
     const p = ball.page;
     const x = p.x - start.x, y = p.y - start.y;
     const across = Math.max(0, Math.abs(x * uy - y * ux) - radius - line);
@@ -267,6 +269,7 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
     const high = from + (i + 0.79) * pitch;
     while (first < blocked.length && blocked[first][1] <= low) first++;
     for (let j = first; j < blocked.length && blocked[j][0] < high; j++) {
+      paint.spend(1);
       const [left, right] = blocked[j];
       if (left > low) segment(i, low, left, "-part" + j);
       low = Math.max(low, right);

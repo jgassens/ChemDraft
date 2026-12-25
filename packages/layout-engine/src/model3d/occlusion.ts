@@ -3,12 +3,12 @@ import type { Model3DProjection } from "./projection";
 import type { ProjectedModel3DPoint as Point } from "./types";
 
 // Buckets contain centers in increasing depth order.
-export function occluders(sorted: Ball[], camera: Model3DProjection) {
-  return spatialSearch(sorted, camera.units, camera.origin);
+export function occluders(sorted: Ball[], camera: Model3DProjection, spend?: (steps: number) => void) {
+  return spatialSearch(sorted, camera.units, camera.origin, spend);
 }
 
 export function spatialSearch<T extends { page: Point & { radius: number } }>(
-  sorted: T[], units: number, origin: { x: number; y: number }
+  sorted: T[], units: number, origin: { x: number; y: number }, spend: (steps: number) => void = () => {}
 ) {
   const cells = new Map<number, T[]>();
   const size = 2 * units;
@@ -36,6 +36,7 @@ export function spatialSearch<T extends { page: Point & { radius: number } }>(
     const high = sphere ? a.depth + width + maxDepthRadius
       : dashRadius === undefined ? Math.max(a.depth, b.depth) : Infinity;
     const hits: T[] = [];
+    let steps = 0;
     function scan(cell: T[]) {
       let i = 0, end = cell.length;
       while (i < end) {
@@ -44,17 +45,21 @@ export function spatialSearch<T extends { page: Point & { radius: number } }>(
         else end = mid;
       }
       for (; i < cell.length; i++) {
+        steps++;
         const p = cell[i].page;
         if (p.depth >= high) break;
         if (p.x + p.radius >= left && p.x - p.radius <= right
           && p.y + p.radius >= top && p.y - p.radius <= bottom) hits.push(cell[i]);
       }
     }
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > sorted.length) scan(sorted);
+    const many = (x1 - x0 + 1) * (y1 - y0 + 1) > sorted.length;
+    spend(many ? 1 : (x1 - x0 + 1) * (y1 - y0 + 1));
+    if (many) scan(sorted);
     else for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
       const cell = cells.get(key(x, y));
       if (cell) scan(cell);
     }
+    spend(steps);
     return hits;
   };
 }

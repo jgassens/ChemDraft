@@ -7,13 +7,20 @@ import { fixture } from "./fixtures";
 
 interface Box { left: number; right: number; top: number; bottom: number }
 
+// A label is a group: its halo texts, then its letters. The first is the element symbol's halo.
+const halosOf = ({ children }: Shape) => children.filter((child): child is Shape => child.kind === "element" && child.key.includes("-halo-"));
+
 // The ink of the letters and their halo.
-function labelBox({ attrs, children }: Shape): Box {
-  const size = Number(attrs["font-size"]), halo = Number(attrs["stroke-width"]) / 2;
-  const text = children[0]?.kind === "text" ? children[0].text : "";
-  const half = size * measureTextRun(text, { fontSizePx: 1, fontWeight: 700 }) / 2 + halo;
-  const x = Number(attrs.x), y = Number(attrs.y);
-  return { left: x - half, right: x + half, top: y - 0.72 * size - halo, bottom: y + halo };
+function labelBox(label: Shape): Box {
+  const boxes = halosOf(label).map(({ attrs, children }) => {
+    const size = Number(attrs["font-size"]), halo = Number(attrs["stroke-width"]) / 2;
+    const text = children[0]?.kind === "text" ? children[0].text : "";
+    const half = size * measureTextRun(text, { fontSizePx: 1, fontWeight: 700 }) / 2 + halo;
+    const x = Number(attrs.x), y = Number(attrs.y);
+    return { left: x - half, right: x + half, top: y - 0.72 * size - halo, bottom: y + halo };
+  });
+  return { left: Math.min(...boxes.map(b => b.left)), right: Math.max(...boxes.map(b => b.right)),
+    top: Math.min(...boxes.map(b => b.top)), bottom: Math.max(...boxes.map(b => b.bottom)) };
 }
 
 // Points inside the drawn shape: wire center lines, disc interiors and the body of each stick.
@@ -58,9 +65,10 @@ interface Piece { index: number; shape: Shape; points: [number, number][]; bound
 function pieces(layout: Model3DLayout, bonds: readonly Model3DBond[]) {
   const ids = new Map<string, string>();
   const at = new Map(layout.atoms.map(a => [a.id, a]));
-  for (const { key, attrs } of layout.fragments) {
-    const m = key.match(/^atom-(\d+)-label$/);
+  for (const shape of layout.fragments) {
+    const m = shape.key.match(/^atom-(\d+)-label$/);
     if (!m) continue;
+    const { attrs } = halosOf(shape)[0]!;
     const size = Number(attrs["font-size"]);
     const atom = layout.atoms.find(a => Math.abs(a.x - Number(attrs.x)) < 1e-9
       && Math.abs(a.y - Number(attrs.y) + 0.35 * size) < 1e-9);
@@ -117,7 +125,7 @@ function checkLabels(input: Model3DInput, counts = { own: 0, foreign: 0 }) {
     }
     reach += 0.2;
     for (const piece of list) {
-      if (piece === label || piece.shape.tag === "text") continue;
+      if (piece === label || piece.shape.key.endsWith("-label")) continue;
       const where = label.shape.key + " " + piece.shape.key;
       if (piece.owner === id) {
         if (piece.shape.key.startsWith("atom-") || touch(piece, box)) {
@@ -209,7 +217,7 @@ it("adds labels without changing any other shape or its order", () => {
     const input = fixture("ibuprofen", { style, atomLabels: "all" });
     const plain = layoutModel3D({ ...input, settings: { ...input.settings, atomLabels: "none" } });
     const labelled = layoutModel3D(input);
-    const rest = labelled.fragments.filter(f => f.tag !== "text");
+    const rest = labelled.fragments.filter(f => !f.key.endsWith("-label"));
     // Tags, keys and attributes: a label must not restyle what is under it.
     expect(rest).toEqual(plain.fragments);
   }

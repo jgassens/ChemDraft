@@ -42,7 +42,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
   const camera = projection(input, [...atoms.values()]);
   const m = fraction(input.morph, 1);
   const grown = m < 0.5 ? 4 * m ** 3 : 1 - 0.5 * Math.max(0, (0.9 - m) / 0.4) ** 3;
-  const paint = createPaint(camera, settings, view, idPrefix, Math.max(0, 4 * m - 3));
+  const paint = createPaint(camera, settings, view, idPrefix, Math.max(0, 4 * m - 3), input.budget);
   const parents = hydrogenParents(atoms, bonds);
   // Atoms the input already joins to their parent, by any order of bond.
   const joined = new Set<string>();
@@ -102,10 +102,12 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
         ball.page.radius *= 2 - connected;
       }
     }
-    const candidates = occluders(sorted, camera);
+    const candidates = occluders(sorted, camera, paint.spend);
     bonds.forEach(({ a, b, order }, index) => {
       const start = balls.get(a), end = balls.get(b);
       if (!start || !end) return;
+      // A multiple bond builds a vector for every neighbor of both its ends.
+      if (order !== "single") paint.spend(8 * (neighbors.get(start)!.length + neighbors.get(end)!.length));
       bondRails(paint, start, end, order, neighbors).forEach((rail, i) =>
         drawRail(paint, "bond-" + index + "-" + i, start, end, rail, candidates, neighbors));
     });

@@ -5,7 +5,7 @@ import { isEngineDocument, NativeDocumentBaselineAppVersion, parseDocument, type
 import { assertMolfileHasKnownBondOrders, committedElectronMarkAssignments, exportPageGrownToContent, nativeMoleculeExportWarnings,
   stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg, type ExportWarning } from "@chemdraft/export-engine";
-import { DocumentStyleScale } from "@chemdraft/layout-engine";
+import { DocumentStyleScale, storedModel3dOnPage } from "@chemdraft/layout-engine";
 import { perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { numericOption, parseOptions, stringOption } from "../args";
 import { figureStyleHelp, figureStyleOptions, figureStyleResult, parseFigureStyle, validateFigureDpi } from "../figureStyle";
@@ -84,6 +84,23 @@ async function moleculeResults(document: ChemDraftDocument, warnings: ExportWarn
   return results;
 }
 
+/** `exportPageGrownToContent`, holding stored 3D models too: the shared page fit measures drawings only. */
+function pageGrownWithModels(document: ChemDraftDocument): ChemDraftDocument {
+  const frames = new Set<string>();
+  // Each model stands in the fit as a plain object with its bounds, taken out again afterwards.
+  const framed = { ...document, pages: document.pages.map((page, pageIndex) => {
+    const models = [...storedModel3dOnPage(page)?.models.values() ?? []];
+    return { ...page, objects: [...page.objects, ...models.map(({ bounds }, index) => {
+      const id = `model3d-frame-${pageIndex}-${index}`;
+      frames.add(id);
+      return { id, type: "plus" as const, ...bounds, rotation: 0, style: {} };
+    })] };
+  }) };
+  if (!frames.size) return exportPageGrownToContent(document);
+  const grown = exportPageGrownToContent(framed);
+  return { ...grown, pages: grown.pages.map(page => ({ ...page, objects: page.objects.filter(object => !frames.has(object.id)) })) };
+}
+
 export interface RenderDocumentDependencies {
   /** The commit rule for electron-mark owners; tests pass a spy. Defaults to the package function. */
   committedOwners?: typeof committedElectronMarkAssignments;
@@ -158,13 +175,13 @@ export async function runRenderDocumentCommand(
         await save(extension === format ? out : `${out}.${format}`, saved.contents);
       } else if (format === "pdf") {
         // The page grown where its content has outgrown it, as the desktop's Page export draws it: never cropped.
-        const paged = exportPageGrownToContent(document);
+        const paged = pageGrownWithModels(document);
         const { exportDocumentToPdf } = await import("@chemdraft/export-engine/pdf");
         const pdf = await withPdfDom((domParser) => exportDocumentToPdf(paged, { domParser, rasterizeSvgPicture: rasterizeSvgPictureWithResvg }));
         warnings.push(...pdf.warnings, ...await headlessSvgPictureWarnings(paged, "pdf", pdf.warnings));
         await save(extension === format ? out : `${out}.${format}`, pdf.bytes);
       } else {
-        const paged = exportPageGrownToContent(document);
+        const paged = pageGrownWithModels(document);
         await ensureSvgFontsLoaded(paged);
         const exported = exportDocumentToSvg(paged, { background: background === "white" ? "#ffffff" : "transparent" });
         warnings.push(...exported.warnings);
