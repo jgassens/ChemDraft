@@ -271,6 +271,7 @@ import {
   bondGrowthAngleDegrees,
   linearBondGrowthAimDegrees,
   atomOverlapFraction,
+  distanceToSegment,
   findBondedNeighborAtGrowthEndpoint,
   runsAlongBond,
   planFreeformBondExtension,
@@ -1109,7 +1110,9 @@ export function insertAdapterFallbackMolecule(
 export function createNativeSingleBondMolecule(
   document: ChemDraftDocument,
   point: PagePoint = { x: 228, y: 236 },
-  options: NativeBondToolOptions = {}
+  options: NativeBondToolOptions = {},
+  /** The bond's rise from its left end to its right, in radians; the zig-zag half-angle unless given. */
+  riseRadians?: number
 ): MoleculeObject {
   const page = firstPage(document);
   const { objectStyle, bondLengthPx: nativeBondLength } = documentDrawingDefaults(document);
@@ -1119,12 +1122,14 @@ export function createNativeSingleBondMolecule(
   // carries, so a custom chain angle reshapes the first bond too (layout-engine's growth planner
   // derives the same half-angle from its targetBondAngleDegrees).
   const chainAngleDegrees = nativeDrawingStyleFromObjectStyle(objectStyle).chainAngleDegrees;
-  const firstBondHalfAngleRadians = degreesToRadians((180 - clamp(chainAngleDegrees, 1, 179)) / 2);
+  const firstBondHalfAngleRadians = riseRadians ?? degreesToRadians((180 - clamp(chainAngleDegrees, 1, 179)) / 2);
   const halfDx = (nativeBondLength / 2) * Math.cos(firstBondHalfAngleRadians);
   const halfDy = (nativeBondLength / 2) * Math.sin(firstBondHalfAngleRadians);
+  // A bond that falls from left to right (a turned bond) has a negative half-rise; its ends are that far from the
+  // centre either way, so both stay on the page.
   const center = {
-    x: clamp(point.x, halfDx, page.width - halfDx),
-    y: clamp(point.y, halfDy, page.height - halfDy)
+    x: clamp(point.x, Math.abs(halfDx), page.width - Math.abs(halfDx)),
+    y: clamp(point.y, Math.abs(halfDy), page.height - Math.abs(halfDy))
   };
   const leftAtom = {
     id: "atom_001",
@@ -1194,7 +1199,11 @@ export function insertNativeSingleBondMolecule(
     return document;
   }
   const page = firstPage(document);
-  const object = createNativeSingleBondMolecule(document, point, options);
+  const object = nativeSingleBondMoleculeClear(document, point, options);
+  if (!object) {
+    options.onRefusal?.(nativeNoFreeSpaceForBond);
+    return document;
+  }
 
   return applyPatches(
     document,
@@ -1204,6 +1213,58 @@ export function insertNativeSingleBondMolecule(
     ],
     { now: phase4Timestamp }
   );
+}
+
+/**
+ * The page with the bond a click would draw at `point`, lying where it is, on atoms or bonds or not. Only for a press
+ * that could not draw it, so that the drag the press may become has a bond to aim: whatever it aims is judged by
+ * `nativeSingleBondPlacementDrag`, and the caller never commits the seed itself.
+ */
+export function nativeSingleBondDragSeed(
+  document: ChemDraftDocument,
+  point: PagePoint,
+  options: NativeBondToolOptions = {}
+): ChemDraftDocument {
+  const page = firstPage(document);
+  const object = createNativeSingleBondMolecule(document, point, options);
+  return applyPatches(
+    document,
+    [
+      { op: "addObject", pageId: page.id, object },
+      { op: "setSelection", pageId: page.id, objectIds: [object.id] }
+    ],
+    { now: phase4Timestamp }
+  );
+}
+
+/**
+ * `createNativeSingleBondMolecule` where neither atom lies on an atom or a bond of the page, which would hide it. A
+ * click beside an atom or bond turns the new bond about the click to the nearest direction that is free (the
+ * mirror of the first bond, then steps of 15 degrees either way); where none is, there is no bond.
+ */
+function nativeSingleBondMoleculeClear(
+  document: ChemDraftDocument,
+  point: PagePoint,
+  options: NativeBondToolOptions
+): MoleculeObject | undefined {
+  const page = firstPage(document);
+  const bondLength = documentDrawingDefaults(document).bondLengthPx;
+  const overlap = bondLength * atomOverlapFraction;
+  const cover = nativeAtomCoverNear(page.objects, [point], bondLength + overlap);
+  const clear = (bond: MoleculeObject) => bond.atoms.every((atom) =>
+    cover.atoms.every((other) => distance(other.point, atom) > overlap) &&
+    cover.bonds.every((other) => distanceToSegment(atom, other.from, other.to) > overlap));
+  const first = createNativeSingleBondMolecule(document, point, options);
+  if (clear(first)) return first;
+  const rise = Math.atan2(first.atoms[0].y - first.atoms[1].y, first.atoms[1].x - first.atoms[0].x);
+  const fifteen = degreesToRadians(15);
+  const rises = [-rise, ...Array.from({ length: 6 }, (_, index) => [rise + (index + 1) * fifteen, rise - (index + 1) * fifteen]).flat()]
+    .filter((candidate) => Math.abs(candidate) <= Math.PI / 2 + 1e-9);
+  for (const candidate of rises) {
+    const turned = createNativeSingleBondMolecule(document, point, options, candidate);
+    if (clear(turned)) return turned;
+  }
+  return undefined;
 }
 
 /** Said when only the page edge keeps a dragged bond from being drawn. */
@@ -1314,10 +1375,115 @@ export interface NativeChainToolOptions {
   pathPoints?: readonly PagePoint[];
   /** Told why an anchored chain was refused, so the caller can say so. */
   onRefusal?: (reason: string) => void;
+  /**
+   * Told why the chain drawn is not the one the pointer asked for: it stops before an atom, its last atom would lie
+   * on a bond, or no direction was free and it lies on something. Said for the preview and the result alike.
+   */
+  onAdjusted?: (reason: string) => void;
 }
 
 /** Said when an anchored chain would lie on a bond its atom already has or put an atom on one of the molecule's. */
 export const nativeChainOverlapRefusal = "The chain would lie on an existing bond or atom. Drag it in another direction.";
+
+/**
+ * What a new atom must not lie on: the atoms and bonds of the page's molecules near an area, where they are SEEN (a
+ * molecule with an object rotation is drawn turned about its centre). An atom closer than 20% of a bond length to an
+ * atom, or to a bond it is not part of, is hidden by it or hides it: the formula counts it and the drawing does not
+ * show it (a dragged bond joins the atom instead, #780). `joinable`: a chain that ends on the atom may join its
+ * molecule, which is only so where stored and seen coordinates are the same (the join adds atoms in stored ones).
+ */
+interface NativeAtomCover {
+  atoms: { moleculeId: string; atomId: string; point: PagePoint; joinable: boolean }[];
+  bonds: { moleculeId: string; fromAtomId: string; toAtomId: string; from: PagePoint; to: PagePoint }[];
+}
+
+/**
+ * `storedFrameId`: the molecule a chain grows from, whose atoms are given in the frame the chain's vertices are in.
+ */
+function nativeAtomCoverNear(
+  objects: readonly DocumentObject[], points: readonly PagePoint[], reach: number, storedFrameId?: string
+): NativeAtomCover {
+  // Only what the area around the points can touch is looked at: a drag asks on every pointer move.
+  const area = {
+    left: Math.min(...points.map((point) => point.x)) - reach, right: Math.max(...points.map((point) => point.x)) + reach,
+    top: Math.min(...points.map((point) => point.y)) - reach, bottom: Math.max(...points.map((point) => point.y)) + reach
+  };
+  const within = (point: PagePoint) => point.x >= area.left && point.x <= area.right && point.y >= area.top && point.y <= area.bottom;
+  const cover: NativeAtomCover = { atoms: [], bonds: [] };
+  for (const object of objects) {
+    if (object.type !== "molecule") continue;
+    const joinable = isEditableNativeMoleculeGraph(object) && object.rotation === 0;
+    const seen = (atom: PagePoint): PagePoint => object.id === storedFrameId ? atom : transformPointForObject(object, atom);
+    const atomsById = new Map(object.atoms.map((atom) => [atom.id, seen(atom)]));
+    for (const atom of object.atoms) {
+      const point = atomsById.get(atom.id)!;
+      if (within(point)) cover.atoms.push({ moleculeId: object.id, atomId: atom.id, point, joinable });
+    }
+    for (const bond of object.bonds) {
+      // A hydrogen bond is no part of the structure: an edit answers as on the atoms without it.
+      if (bond.order === "hydrogen") continue;
+      const [from, to] = [atomsById.get(bond.fromAtomId), atomsById.get(bond.toAtomId)];
+      // A bond, however long, whose box meets the area.
+      if (from && to && Math.max(from.x, to.x) >= area.left && Math.min(from.x, to.x) <= area.right &&
+        Math.max(from.y, to.y) >= area.top && Math.min(from.y, to.y) <= area.bottom) {
+        cover.bonds.push({ moleculeId: object.id, fromAtomId: bond.fromAtomId, toAtomId: bond.toAtomId, from, to });
+      }
+    }
+  }
+  return cover;
+}
+
+/** What a chain that was drawn shorter, or left on something, says. */
+const nativeChainStopsShortSentence = "the chain stops before an atom it would lie on";
+const nativeChainLastOnBondSentence = "the chain's last atom would lie on a bond, so it is left out";
+const nativeChainOtherSideSentence = "the chain is shorter than asked: an atom or a page edge is in its way";
+
+/** Said where a click, or a drag that leaves no atom, has no direction in which nothing is covered. */
+export const nativeNoFreeSpaceForBond = "No free space for a bond here. Drag to choose a direction.";
+export const nativeNoFreeSpaceForChain = "No free space for a chain here. Drag to choose a direction.";
+
+interface NativeChainEnd {
+  vertices: PagePoint[];
+  join?: { moleculeId: string; atomId: string };
+  /** Said when this is not the chain the plan asked for. */
+  note?: string;
+}
+
+/**
+ * Where a planned chain ends. No atom of it, past the first, lies on an atom of another molecule: the chain stops
+ * before the first that does. If that is its last atom and the atom is one a chain may join, that is where the chain
+ * ends instead (`join`; a dragged bond ends on it too). Only the last atom is judged against bonds, for the zigzag of
+ * the rest stays visible whatever it crosses: if it lies on one, it is left out (a chain of one atom is no chain,
+ * and the caller draws nothing). `own`: the molecule the chain grows from and its atom. That molecule's
+ * atoms are judged by the caller, and so is the first atom's place beside the bonds of the atom it grows from
+ * (`runsAlongBond`). The chain's own atoms are judged by the planners.
+ */
+function settleNativeChainEnd(input: {
+  cover: NativeAtomCover;
+  vertices: readonly PagePoint[];
+  overlap: number;
+  own?: { moleculeId: string; atomId: string };
+  joinable: boolean;
+}): NativeChainEnd {
+  const { cover, vertices, overlap, own } = input;
+  const others = cover.atoms.filter((atom) => atom.moleculeId !== own?.moleculeId);
+  // A chain from an atom starts on it; a free one starts at the press, which is judged like the rest.
+  for (let index = own ? 1 : 0; index < vertices.length; index += 1) {
+    const atom = others
+      .map((candidate) => ({ candidate, away: distance(candidate.point, vertices[index]) }))
+      .filter((hit) => hit.away <= overlap)
+      .sort((left, right) => left.away - right.away)[0]?.candidate;
+    if (!atom) continue;
+    return input.joinable && atom.joinable && index === vertices.length - 1
+      ? { vertices: vertices.slice(0, index), join: { moleculeId: atom.moleculeId, atomId: atom.atomId } }
+      : { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence };
+  }
+  const last = vertices[vertices.length - 1];
+  const onBond = vertices.length >= 2 && cover.bonds.some((bond) =>
+    !(vertices.length === 2 && own && bond.moleculeId === own.moleculeId && (bond.fromAtomId === own.atomId || bond.toAtomId === own.atomId)) &&
+    distanceToSegment(last, bond.from, bond.to) <= overlap);
+  return onBond ? { vertices: vertices.slice(0, -1), note: nativeChainLastOnBondSentence } : { vertices: [...vertices] };
+}
 
 /** Backstop for a drag with no page bounds; a full-page chain is far shorter than this. */
 const maxNativeChainSegments = 200;
@@ -1541,6 +1707,46 @@ function planChainVerticesForOptions(
   return aim(planNativeChainVertices(input));
 }
 
+/** The editable molecule `moleculeId` of the page. */
+function foreignMolecule(page: DocumentPage, moleculeId: string): MoleculeObject | undefined {
+  return page.objects.find((object): object is MoleculeObject =>
+    object.type === "molecule" && object.id === moleculeId && isEditableNativeMoleculeGraph(object));
+}
+
+/**
+ * `settleNativeChainEnd` for a chain on the page. `sides`: the plans to try, best first (the chain mirrored in its axis
+ * is the second, where the planner has one), each undefined where the caller rules it out; the first that is clean is
+ * drawn, else the one that gets farthest. `drawable` is false where that leaves less than a bond: nothing is then
+ * drawn, whatever the plan was, for no atom is ever put on another. Undefined where every side is ruled out.
+ */
+function settleNativeChain(
+  page: DocumentPage,
+  sides: ReadonlyArray<() => readonly PagePoint[] | undefined>,
+  bondLengthPx: number,
+  own: { moleculeId: string; atomId: string } | undefined,
+  joinable: boolean
+): (NativeChainEnd & { drawable: boolean }) | undefined {
+  const overlap = bondLengthPx * atomOverlapFraction;
+  const drawable = (end: NativeChainEnd) => end.vertices.length >= 2 || (end.join !== undefined && end.vertices.length >= 1);
+  const size = (end: NativeChainEnd) => end.vertices.length + (end.join ? 1 : 0);
+  let planned: readonly PagePoint[] | undefined;
+  let best: NativeChainEnd | undefined;
+  for (const side of sides) {
+    const vertices = side();
+    if (!vertices) continue;
+    planned ??= vertices;
+    const end = settleNativeChainEnd({
+      cover: nativeAtomCoverNear(page.objects, vertices, overlap, own?.moleculeId), vertices, overlap, own, joinable
+    });
+    if (!best || size(end) > size(best)) best = end;
+    if (!end.note) break;
+  }
+  if (!planned || !best) return undefined;
+  // A clean chain of the other side that is shorter than the plan asked for (the page edge cut it) says so too.
+  if (!best.note && size(best) < planned.length) best = { ...best, note: nativeChainOtherSideSentence };
+  return { ...best, drawable: drawable(best) };
+}
+
 /** Chain tool: press-drag draws an alkane zig-zag in one gesture. Anchored on an existing atom it
  *  appends carbons to that molecule using the molecule's own bond length and chain angle;
  *  otherwise it seeds a new native molecule from the document drawing defaults. With `options.pathPoints`
@@ -1574,7 +1780,7 @@ export function applyNativeChainTool(
     };
     const flexible = options.pathPoints !== undefined && options.pathPoints.length >= 2;
     const click = dragPoint === undefined && !flexible;
-    let vertices = planChainVerticesForOptions(plan, options);
+    const sideA = planChainVerticesForOptions(plan, options);
 
     // A chain whose first segment lies on a bond the atom already has, or that puts an atom on one of
     // the molecule's, would hide what it covers; the chain tool never connects to an atom or changes a
@@ -1589,28 +1795,72 @@ export function applyNativeChainTool(
       added.some((vertex) => liesOn(vertex, atom)) ||
       // As for a dragged bond, a bond seen end on has no direction to lie along.
       (neighborIds.has(atom.id) && distance(sourceAtom, atom) >= freeformMinimumBondLength && runsAlongBond(sourceAtom, added[0], atom)));
-    if (!click && !flexible && overlaps(vertices)) {
-      const otherSide = planChainVerticesForOptions({ ...plan, otherSide: true }, options);
-      if (otherSide.length >= vertices.length) vertices = otherSide;
-    }
-    if (click
-      ? vertices[1] && (molecule.atoms.some((atom) => !neighborIds.has(atom.id) && liesOn(vertices[1], atom)) ||
-        findBondedNeighborAtGrowthEndpoint({
+    const blockedByMolecule = (vertices: readonly PagePoint[]): boolean => click
+      ? !!vertices[1] && (molecule.atoms.some((atom) => !neighborIds.has(atom.id) && liesOn(vertices[1], atom)) ||
+        !!findBondedNeighborAtGrowthEndpoint({
           atoms: molecule.atoms,
           bonds: molecule.bonds,
           sourceAtomId: sourceAtom.id,
           point: vertices[1],
           bondLength: style.bondLengthPx
         }))
-      : overlaps(vertices)) {
+      : overlaps(vertices);
+    // The other side passes every check this one passes: it is used where this one lies on the molecule (and is not
+    // shorter, as the page edge may cut it), or where the page is in the way and this one is clear of the molecule.
+    const sideAFree = !blockedByMolecule(sideA);
+    const sideB = () => {
+      const vertices = planChainVerticesForOptions({ ...plan, otherSide: true }, options);
+      return !blockedByMolecule(vertices) && (sideAFree || (!click && vertices.length >= sideA.length)) ? vertices : undefined;
+    };
+    // A click with nothing to draw is refused, which lets the drag it may become start.
+    const settled = settleNativeChain(page, [() => sideAFree ? sideA : undefined, ...(flexible ? [] : [sideB])],
+      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click);
+    if (!settled || !settled.drawable) {
       options.onRefusal?.(nativeChainOverlapRefusal);
       return document;
     }
+    const grown = settled.join ? foreignMolecule(page, settled.join.moleculeId) : undefined;
+    if (settled.join && !grown) {
+      options.onRefusal?.("those molecules cannot be merged into one");
+      return document;
+    }
 
-    const current = appendNativeCarbonVertices(molecule, sourceAtom.id, vertices.slice(1), options.preview);
+    if (settled.join && grown) {
+      // The chain's atoms are carbons grown from this molecule's atom, then bonded to the atom it ended on, once the
+      // other molecule is part of this one.
+      const merged = mergeNativeMoleculeObjects(molecule, grown);
+      const targetAtomId = merged?.atomIdMap.get(settled.join.atomId);
+      const chain = merged && settled.vertices.length > 1
+        ? appendNativeCarbonVertices(merged.molecule, sourceAtom.id, settled.vertices.slice(1), options.preview)
+        : merged?.molecule;
+      const lastAtomId = settled.vertices.length > 1 ? chain?.atoms[chain.atoms.length - 1]?.id : sourceAtom.id;
+      let refusal: string | undefined;
+      const joined = merged && chain && targetAtomId && lastAtomId
+        ? connectNativeCarbonAtoms(chain, lastAtomId, targetAtomId, { onRefusal: (reason) => { refusal = reason; } })
+        : undefined;
+      if (!merged || !joined) {
+        options.onRefusal?.(refusal ?? "those molecules cannot be merged into one");
+        return document;
+      }
+      if (settled.note) options.onAdjusted?.(settled.note);
+      return applyPatches(
+        document,
+        [
+          { op: "updateObject", objectId: molecule.id, changes: joined },
+          ...remapAnchorsAfterMoleculeMerge(page, grown.id, molecule.id, merged.atomIdMap, merged.bondIdMap),
+          { op: "removeObject", objectId: grown.id },
+          { op: "setSelection", pageId: page.id, objectIds: [molecule.id] }
+        ],
+        // Absorption is a graph transfer even when the source membership cannot be resolved.
+        { now: phase4Timestamp, preserveRepeatUnitBrackets: true }
+      );
+    }
+
+    const current = appendNativeCarbonVertices(molecule, sourceAtom.id, settled.vertices.slice(1), options.preview);
     if (!current) {
       return document;
     }
+    if (settled.note) options.onAdjusted?.(settled.note);
 
     return applyPatches(
       document,
@@ -1627,18 +1877,41 @@ export function applyNativeChainTool(
     x: clamp(startPoint.x, 0, page.width),
     y: clamp(startPoint.y, 0, page.height)
   };
-  const vertices = planChainVerticesForOptions({
+  const freePlan = {
     start,
     dragPoint,
     bondLengthPx: presetStyle.bondLengthPx,
     chainAngleDegrees: presetStyle.chainAngleDegrees,
     pageBounds: { width: page.width, height: page.height }
-  }, options);
-  if (vertices.length < 2) {
-    // Every direction out of the press point left the page. A single vertex is not a chain — it is a
-    // bond-less carbon the user never asked for, and one they would have to hunt down to delete.
+  };
+  const planned = planChainVerticesForOptions(freePlan, options);
+  const flexible = options.pathPoints !== undefined && options.pathPoints.length >= 2;
+  // No atom of the chain lies on an atom of the page, and its last does not lie on a bond: a chain that would stops
+  // before it, a click turns to the other side, and a drag that ends on an atom of another molecule joins that atom, as
+  // a dragged bond does. Where nothing is free nothing is drawn, and the refusal lets the press still start a drag.
+  const settled = settleNativeChain(page,
+    [() => planned, ...(flexible ? [] : [() => planChainVerticesForOptions({ ...freePlan, otherSide: true }, options)])],
+    presetStyle.bondLengthPx, undefined, dragPoint !== undefined || flexible);
+  if (!settled?.drawable) {
+    options.onRefusal?.(nativeNoFreeSpaceForChain);
     return document;
   }
+  if (settled.join) {
+    const grown = foreignMolecule(page, settled.join.moleculeId);
+    // From the atom it ended on, back to where it began: the same chain, bonded to that atom.
+    const chain = grown && appendNativeCarbonVertices(grown, settled.join.atomId, [...settled.vertices].reverse(), options.preview);
+    if (grown && chain && settled.note) options.onAdjusted?.(settled.note);
+    return grown && chain ? applyPatches(
+      document,
+      [
+        { op: "updateObject", objectId: grown.id, changes: chain },
+        { op: "setSelection", pageId: page.id, objectIds: [grown.id] }
+      ],
+      { now: phase4Timestamp }
+    ) : document;
+  }
+  const vertices = settled.vertices;
+  if (settled.note) options.onAdjusted?.(settled.note);
   const atoms = vertices.map((vertex, index) => ({
     id: `atom_${String(index + 1).padStart(3, "0")}`,
     element: "C",
@@ -9428,7 +9701,7 @@ export function nativeSingleBondToolAtPoint(
     ? page.objects.find((object): object is MoleculeObject => object.id === source.objectId && object.type === "molecule")
     : getSelectedMolecule(document);
   const extended = selected
-    ? extendNativeCarbonChain(selected, point, page.width, page.height, options, source?.atomId)
+    ? extendNativeCarbonChain(selected, point, page.width, page.height, options, source?.atomId, page.objects)
     : undefined;
 
   if (!selected) {
@@ -13603,6 +13876,22 @@ function substituentLosesTypedReading(
  * only steers it; otherwise from the atom under `point`.
  */
 export function previewNativeMoleculeBondGrowth(
+  molecule: MoleculeObject,
+  point: PagePoint,
+  pageWidth: number,
+  pageHeight: number,
+  atomId?: string,
+  /**
+   * The page's objects: the direction is then the one a click draws, the first free of the atoms of other molecules
+   * (`freeNativeBondGrowth`), and there is none where all are taken. The arrow and the click use this one function.
+   */
+  pageObjects?: readonly DocumentObject[]
+): NativeBondGrowthPreview | undefined {
+  const preview = rawNativeMoleculeBondGrowth(molecule, point, pageWidth, pageHeight, atomId);
+  return preview && pageObjects ? freeNativeBondGrowth(molecule, preview, pageWidth, pageHeight, pageObjects) : preview;
+}
+
+function rawNativeMoleculeBondGrowth(
   molecule: MoleculeObject,
   point: PagePoint,
   pageWidth: number,
@@ -26830,16 +27119,56 @@ function extendNativeCarbonChain(
   pageWidth: number,
   pageHeight: number,
   options: NativeBondToolOptions = {},
-  sourceAtomId?: string
+  sourceAtomId?: string,
+  pageObjects: readonly DocumentObject[] = []
 ): MoleculeObject | undefined {
-  const preview = previewNativeMoleculeBondGrowth(molecule, point, pageWidth, pageHeight, sourceAtomId);
-  if (!preview) {
+  const raw = rawNativeMoleculeBondGrowth(molecule, point, pageWidth, pageHeight, sourceAtomId);
+  if (!raw) {
     return undefined;
   }
+  if (raw.targetAtomId) {
+    return connectNativeCarbonAtoms(molecule, raw.atomId, raw.targetAtomId, options);
+  }
+  const preview = freeNativeBondGrowth(molecule, raw, pageWidth, pageHeight, pageObjects);
+  if (!preview) {
+    options.onRefusal?.("the new atom would lie on another atom");
+    return undefined;
+  }
+  return extendNativeCarbonGraph(molecule, preview.atomId, preview.newAtomPoint, options);
+}
 
-  return preview.targetAtomId
-    ? connectNativeCarbonAtoms(molecule, preview.atomId, preview.targetAtomId, options)
-    : extendNativeCarbonGraph(molecule, preview.atomId, preview.newAtomPoint, options);
+/**
+ * `preview` where its new atom lies on an atom of another molecule: the next free direction is taken, among those
+ * the growth arrow offers, and becomes the preview's direction. Undefined where every direction is taken. The one
+ * place that chooses, for the arrow that is shown before a click and for the click.
+ */
+function freeNativeBondGrowth(
+  molecule: MoleculeObject,
+  preview: NativeBondGrowthPreview,
+  pageWidth: number,
+  pageHeight: number,
+  pageObjects: readonly DocumentObject[]
+): NativeBondGrowthPreview | undefined {
+  if (preview.targetAtomId) return preview;
+  const overlap = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * atomOverlapFraction;
+  const taken = (at: PagePoint) => nativeAtomCoverNear(pageObjects, [at], overlap, molecule.id).atoms
+    .some((other) => other.moleculeId !== molecule.id && distance(other.point, at) <= overlap);
+  if (!taken(preview.newAtomPoint)) return preview;
+  const source = molecule.atoms.find((atom) => atom.id === preview.atomId)!;
+  const pageBounds = { x: 0, y: 0, width: pageWidth, height: pageHeight };
+  for (const direction of preview.candidateDirections.slice(1)) {
+    const steered = connectableNativeBondGrowthPlan(molecule,
+      { x: source.x + direction.x * atomHitRadius / 2, y: source.y + direction.y * atomHitRadius / 2 }, source.id, pageBounds);
+    if (!steered || steered.sourceAtomId !== source.id || steered.targetAtomId || taken(steered.newAtomPoint)) continue;
+    const placed = nativeBondGrowthPlacedDirection(molecule, steered);
+    return {
+      ...preview,
+      direction: placed,
+      newAtomPoint: steered.newAtomPoint,
+      candidateDirections: [placed, ...preview.candidateDirections.filter((other) => distance(other, placed) >= 0.01)]
+    };
+  }
+  return undefined;
 }
 
 /** Whether a new atom at `point` would lie on one of the molecule's atoms and hide it. */

@@ -628,6 +628,9 @@ import {
   type NativeAtomSproutRefusal,
   applySingleBondToolAtPoint,
   nativeSingleBondToolAtPoint,
+  nativeSingleBondDragSeed,
+  nativeNoFreeSpaceForBond,
+  nativeNoFreeSpaceForChain,
   nativeSingleBondHotkeyAtAtomTarget,
   applyToolbarColorToSelection,
   applyGraphicObjectColorToSelection,
@@ -1585,6 +1588,24 @@ function spinOverlayInsideRotateArea(
 
 // Filled only by the existing lazy imports; synchronous spin paths never load an engine.
 let cachedOclAdapter: typeof import("@chemdraft/ocl-adapter") | undefined;
+/**
+ * What a chain or bond placement gesture says besides its refusal (`chainRefusal`), kept with the drag state.
+ * `note`: why the chain of the latest frame is not the one the pointer asked for. `press`: why the press drew
+ * nothing, where the drag it may become still starts. `seeded`: the placement document is a bond only to aim, never
+ * to commit. `shown`: the status line holds a note of the preview.
+ */
+const nativePlacementSayings = new WeakMap<NativePlacementDragState, { note?: string; press?: string; seeded?: boolean; shown?: boolean }>();
+function nativePlacementSaying(drag: NativePlacementDragState) {
+  let saying = nativePlacementSayings.get(drag);
+  if (!saying) nativePlacementSayings.set(drag, saying = {});
+  return saying;
+}
+/** What a drag that was released says where no direction was free: it did drag, so it is not told to. */
+const refusedForWant = (refusal: string | undefined): string | undefined =>
+  refusal === nativeNoFreeSpaceForBond ? "No free space for a bond there."
+  : refusal === nativeNoFreeSpaceForChain ? "No free space for a chain there." : undefined;
+/** A note as a status line. */
+const nativeChainNoteStatus = (note: string): string => `${note.charAt(0).toUpperCase()}${note.slice(1)}.`;
 // Clean Up's stereo reader (RDKit, as Copy As SMILES reads stereo), loaded the first time a Clean Up
 // needs it and never at startup. A failed load is retried by the next Clean Up.
 let cleanUpStereoReaderLoad: Promise<{ reader: CleanUpStereoReader | undefined; loadError?: string }> | undefined;
@@ -17598,6 +17619,8 @@ export function MainWindow({
     placementMachineRef.current = initialInteractionState();
     releaseGesturePointer(drag.pointerId);
     replacePresentDocument(drag.startDocument);
+    // The note of a chain drawn shorter belongs to the frame that is gone; the caller may say what it canceled.
+    if (nativePlacementSayings.get(drag)?.shown) setStatus("");
   }, [releaseGesturePointer, replacePresentDocument]);
 
   /** Abandon an in-flight electron-push-arrow drag before it commits. Defined ahead of the
@@ -19082,7 +19105,7 @@ export function MainWindow({
       return;
     }
     if (nextDocument === sourceDocument) {
-      setStatus(refusal === nativeHydrogenBondNeedsAtomsSentence ? refusal
+      setStatus(refusal === nativeHydrogenBondNeedsAtomsSentence || refusal === nativeNoFreeSpaceForBond ? refusal
         : refusal ? `Bond not placed: ${refusal}` : "Bond not placed");
       return;
     }
@@ -19178,7 +19201,12 @@ export function MainWindow({
   ): boolean => {
     const startDocument = documentRef.current;
     let chainRefusal: string | undefined;
-    const placementDocument = placement.kind === "lone-pair"
+    let chainNote: string | undefined;
+    let bondRefusal: string | undefined;
+    const bondTool = { bondStyle: placement.kind === "single-bond" ? placement.bondStyle : undefined,
+      bondOrder: placement.kind === "single-bond" ? placement.bondOrder : undefined,
+      bondStereo: placement.kind === "single-bond" ? placement.bondStereo : undefined };
+    let placementDocument = placement.kind === "lone-pair"
       ? applyChargeToolAtNativeAtom(startDocument, { kind: "lone-pair" }, placement.target)
       : placement.kind === "bracket"
       ? insertNativeBracket(startDocument, point, placement.bracketKind)
@@ -19187,20 +19215,28 @@ export function MainWindow({
       : placement.kind === "arrow"
         ? applyReactionArrowToolAtPoint(startDocument, point, placement.arrowKind)
         : placement.kind === "chain"
-          ? applyNativeChainTool(startDocument, point, undefined, placement.anchor, { onRefusal: reason => { chainRefusal = reason; } })
+          ? applyNativeChainTool(startDocument, point, undefined, placement.anchor,
+            { onRefusal: reason => { chainRefusal = reason; }, onAdjusted: reason => { chainNote = reason; } })
           : placement.kind === "art-line"
             ? applyNativeArtLineToolDefaultAtPoint(startDocument, point, placement.commandId)
             : placement.kind === "orbital"
               ? insertNativeArtGraphicObject(startDocument, point, placement.commandId)
-              : applySingleBondToolAtPoint(startDocument, point, { bondStyle: placement.bondStyle, bondOrder: placement.bondOrder, bondStereo: placement.bondStereo });
+              : applySingleBondToolAtPoint(startDocument, point, { ...bondTool, onRefusal: reason => { bondRefusal = reason; } });
+    // A press where no direction is free draws nothing, yet the drag it may become always starts: the chain tools
+    // aim from the press alone, and the bond tool from a bond that is only there to be aimed.
+    const unanchoredChainRefused = placement.kind === "chain" && !placement.anchor && placementDocument === startDocument &&
+      chainRefusal !== undefined;
+    const seeded = placement.kind === "single-bond" && placementDocument === startDocument && bondRefusal === nativeNoFreeSpaceForBond;
+    if (seeded) placementDocument = nativeSingleBondDragSeed(startDocument, point, bondTool);
     // A press whose click placement lies on an existing bond is refused, yet may still become a drag.
     const objectId = placement.kind === "lone-pair" ? placement.target.objectId
+      : unanchoredChainRefused ? "unplaced"
       : chainRefusal && placement.kind === "chain" && placement.anchor ? placement.anchor.objectId : placementDocument.selection.objectIds[0];
     // Lone pairs can start even when the automatic gap has no room: a dragged direction may fit.
     // Their objectId names the target molecule; other placements name the newly placed object.
     // Anchored chains grow an existing molecule, so the placed object legitimately pre-exists.
     const growsExistingObject = placement.kind === "chain" && placement.anchor !== undefined;
-    if (placement.kind !== "lone-pair" && ((placementDocument === startDocument && !chainRefusal) || !objectId || (!growsExistingObject && findDocumentObject(startDocument, objectId)))) {
+    if (!unanchoredChainRefused && placement.kind !== "lone-pair" && ((placementDocument === startDocument && !chainRefusal) || !objectId || (!growsExistingObject && findDocumentObject(startDocument, objectId)))) {
       return false;
     }
 
@@ -19208,8 +19244,8 @@ export function MainWindow({
     // once the pointer moves, or the press is released for automatic placement.
     // Bonds, templates, and chains keep their press-time preview,
     // where seeing the placement under the cursor is the point.
-    const paintsOnPress = placement.kind !== "art-line" && placement.kind !== "arrow" && placement.kind !== "lone-pair";
-    nativePlacementDragRef.current = {
+    const paintsOnPress = placement.kind !== "art-line" && placement.kind !== "arrow" && placement.kind !== "lone-pair" && !seeded;
+    const dragState: NativePlacementDragState = {
       pointerId: event.pointerId,
       kind: placement.kind,
       startDocument,
@@ -19235,6 +19271,8 @@ export function MainWindow({
       altKey: event.altKey,
       dragging: false
     };
+    nativePlacementDragRef.current = dragState;
+    Object.assign(nativePlacementSaying(dragState), { note: chainNote, press: seeded ? bondRefusal : undefined, seeded });
     placementMachineRef.current = interactionReducer(initialInteractionState(), { type: "pointerDown", pointerId: event.pointerId, world: point, target: { kind: "empty" }, dragKind: "placement" });
     replacePresentDocument(paintsOnPress ? nativePlacementPreviewDocument(placement.kind, startDocument, placementDocument) : startDocument);
     setActiveEditorObjectId(undefined);
@@ -19443,7 +19481,7 @@ export function MainWindow({
       setHoveredNativeAtom(undefined);
       return;
     }
-    const preview = previewNativeMoleculeBondGrowth(molecule, point, page.width, page.height, source.atomId);
+    const preview = previewNativeMoleculeBondGrowth(molecule, point, page.width, page.height, source.atomId, page.objects);
     setHoveredNativeAtom(preview ? {
       objectId: molecule.id,
       atomId: preview.atomId,
@@ -19806,6 +19844,10 @@ export function MainWindow({
         startDocument: drag.startDocument, previous: drag.bondPlacement,
         bondStyle: drag.bondStyle, bondOrder: drag.bondOrder, bondStereo: drag.bondStereo
       });
+      // A bond that only stood to be aimed is never what the drag leaves: where nothing was aimed, nothing is drawn.
+      if (nativePlacementSayings.get(drag)?.seeded && drag.bondPlacement.document === drag.placementDocument) {
+        drag.bondPlacement = { ...drag.bondPlacement, document: drag.startDocument };
+      }
       return drag.bondPlacement.document;
     }
     if (drag.kind === "chain") {
@@ -19817,7 +19859,10 @@ export function MainWindow({
       // dragged chain committed with the pre-drag SMILES, and any later editor round-trip or SMILES
       // export silently dropped the appended chain.
       drag.chainRefusal = undefined;
+      const saying = nativePlacementSaying(drag);
+      saying.note = undefined;
       const onRefusal = (reason: string) => { drag.chainRefusal = reason; };
+      const onAdjusted = (reason: string) => { saying.note = reason; };
       if (drag.chainFlexible && drag.chainPath) {
         // Accumulate the pointer path (thinned to ~1.5 page px so a slow drag doesn't balloon it).
         // Preview and commit both re-plan from the same full path, so they always agree; the commit
@@ -19830,13 +19875,15 @@ export function MainWindow({
           preview: options.preview,
           placementAltKey: drag.altKey,
           pathPoints: [...drag.chainPath, point],
-          onRefusal
+          onRefusal,
+          onAdjusted
         });
       }
       return applyNativeChainTool(drag.startDocument, drag.startPoint, point, drag.chainAnchor, {
         preview: options.preview,
         placementAltKey: drag.altKey,
-        onRefusal
+        onRefusal,
+        onAdjusted
       });
     }
     return rotateNativeMoleculeObjectAroundPoint(
@@ -19849,14 +19896,24 @@ export function MainWindow({
 
   const previewNativePlacementDrag = useCallback((drag: NativePlacementDragState, point: ClientPoint) => {
     drag.latestPoint = point;
-    replacePresentDocument(nativePlacementPreviewDocument(drag.kind, drag.startDocument, nativePlacementDocumentFromDrag(drag, point)));
+    const frame = nativePlacementDocumentFromDrag(drag, point);
+    replacePresentDocument(nativePlacementPreviewDocument(drag.kind, drag.startDocument, frame));
+    if (drag.kind === "chain") {
+      // What the release will say, while the chain is drawn: a chain cut short, or none to draw.
+      const saying = nativePlacementSaying(drag);
+      const said = frame === drag.startDocument ? drag.chainRefusal : saying.note && nativeChainNoteStatus(saying.note);
+      if (said) setStatus(said);
+      else if (saying.shown) setStatus("");
+      saying.shown = said !== undefined;
+    }
   }, [nativePlacementDocumentFromDrag, replacePresentDocument]);
 
   const commitNativePlacementDrag = useCallback((drag: NativePlacementDragState, releasePoint: ClientPoint): boolean => {
     const point = drag.kind === "arrow" || drag.kind === "art-line" || drag.kind === "bracket" || drag.kind === "lone-pair" ? releasePoint : drag.latestPoint;
     const placed = drag.dragging
       ? nativePlacementDocumentFromDrag(drag, point, { preview: false })
-      : drag.placementDocument;
+      // A press that drew nothing and was released without a drag draws nothing: its bond was only there to be aimed.
+      : nativePlacementSayings.get(drag)?.seeded ? drag.startDocument : drag.placementDocument;
     if (placed === drag.startDocument) {
       replacePresentDocument(drag.startDocument);
       return false;
@@ -19946,12 +20003,15 @@ export function MainWindow({
         ? "Cannot place the lone pair there: it would fall outside the page. Drag toward the page."
         : "Cannot place a lone pair on this atom: there is no room inside the page."
       : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
+      : changed && drag.kind === "chain" && nativePlacementSayings.get(drag)?.note
+      ? nativeChainNoteStatus(nativePlacementSayings.get(drag)!.note!)
       : changed
       ? (drag.kind === "single-bond"
         ? nativeDrawnBondStatus(drag.startDocument, bond?.document ?? drag.placementDocument, drag.bondStyle) : undefined) ??
         (bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
         : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`)
-      : drag.chainRefusal ?? `${capitalizeLabel(label)} not placed`);
+      : (drag.dragging ? refusedForWant(drag.chainRefusal ?? nativePlacementSayings.get(drag)?.press) : undefined)
+        ?? drag.chainRefusal ?? nativePlacementSayings.get(drag)?.press ?? `${capitalizeLabel(label)} not placed`);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);
   }, [clearNativePlacementDrag, commitNativePlacementDrag, pagePointFromPointerEvent]);
