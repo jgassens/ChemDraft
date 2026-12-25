@@ -226,7 +226,8 @@ describe("never current on a molecule it was not made for", () => {
     const { document, joined, model, second } = join(hostHas, absorbedHas);
     // The absorbed molecule's atoms follow the host's, on new ids.
     const newIds = new Map(atoms.map((atom, index) => [atom.id, moleculeOf(joined).atoms[atoms.length + index]!.id]));
-    const carried = { ...second, atoms: second.atoms.map(atom => atom.id === undefined ? atom : { ...atom, id: newIds.get(atom.id)! }) };
+    const carried = { ...second, graphSignature: `${second.graphSignature}|renamed`,
+      atoms: second.atoms.map(atom => atom.id === undefined ? atom : { ...atom, id: newIds.get(atom.id)! }) };
     // The host's own wins when both have one.
     expect(recordOf(moleculeOf(joined))).toEqual(hostHas ? model : carried);
     expect(statusOf(moleculeOf(joined))).toBe("outdated");
@@ -263,7 +264,7 @@ describe("never current on a molecule it was not made for", () => {
       return [atom.element, atom.x, atom.y];
     });
     expect(places(molecule, kept)).toEqual(places(before, stored));
-    expect(kept.graphSignature).toBe(stored.graphSignature);
+    expect(kept.graphSignature).toBe(`${stored.graphSignature}|renamed`);
     expect(statusOf(molecule)).toBe("outdated");
     expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
 
@@ -278,8 +279,49 @@ describe("never current on a molecule it was not made for", () => {
       attachModel3d(turned, id, modelFor(moleculeOf(turned, id))), { objectId: id, kind: "atom", atomId: "o" }));
     const molecule = moleculeOf(joined), kept = recordOf(molecule) as Model3dRecordV1;
     const present = new Set(molecule.atoms.map(atom => atom.id));
-    expect(drawnIds(kept).filter(id => !present.has(id))).toEqual(["other:o"]);
+    expect(drawnIds(kept).filter(id => !present.has(id))).toEqual([expect.stringMatching(/^\u0000lost\d+$/)]);
     expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
+  });
+
+  const reason = "The molecule was joined with another since the 3D model was made.";
+  const deleteAtoms = (document: ChemDraftDocument, ids: string[]) => ids.reduce((next, atomId) =>
+    applyNativeMoleculePartDeleteTarget(next, { objectId: "mol", kind: "atom", atomId }), document);
+  const expectOutdated = (document: ChemDraftDocument) => {
+    for (const read of [document, openNativeDocument(createNativeSavePayload(document).contents).document!]) {
+      expect(readModel3d(moleculeOf(read))).toMatchObject({ status: "outdated", reason });
+    }
+  };
+
+  it("a model kept in a join stays outdated after the host's atoms return to what it was made from", () => {
+    // Both have the same atom ids, so what is left spells the absorbed molecule's old signature.
+    const { document, joined } = join(false, true);
+    const hostIds = new Set(atoms.map(atom => atom.id));
+    const added = moleculeOf(joined).atoms.filter(atom => !hostIds.has(atom.id)).map(atom => atom.id);
+    const left = deleteAtoms(joined, added);
+    expect(moleculeOf(left).atoms.map(atom => atom.id)).toEqual(moleculeOf(document).atoms.map(atom => atom.id));
+    expect(conformerGraphSignature(moleculeOf(left))).toBe(conformerGraphSignature(moleculeOf(document, "other")));
+    expectOutdated(left);
+    const history = undo({ past: [joined], present: left, future: [] });
+    expectOutdated(history.present);
+    expectOutdated(redo(history).present);
+  });
+
+  it("a second join of the same record keeps it outdated and on its own atoms", () => {
+    const { joined } = join(false, true);
+    const third = plainMolecule("third", 700);
+    const wider = applyPatches(joined, [{ op: "addObject", pageId: joined.pages[0]!.id, object: third }]);
+    const again = applyFreeformSingleBondToolAtPoint(wider, "third", "c1", { x: atoms[0]!.x, y: atoms[0]!.y });
+    expect(molecules(again)).toHaveLength(1);
+    const molecule = molecules(again)[0]!, kept = recordOf(molecule) as Model3dRecordV1;
+    const before = recordOf(moleculeOf(joined)) as Model3dRecordV1;
+    expect(molecule.id).toBe("third");
+    expect(kept.graphSignature).toBe(before.graphSignature);
+    const places = (from: MoleculeObject, model: Model3dRecordV1) => drawnIds(model).map(id => {
+      const atom = from.atoms.find(candidate => candidate.id === id)!;
+      return [atom.element, atom.x, atom.y];
+    });
+    expect(places(molecule, kept)).toEqual(places(moleculeOf(joined), before));
+    expect(readModel3d(molecule)).toMatchObject({ status: "outdated", reason });
   });
 
   it.each([

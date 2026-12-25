@@ -32,9 +32,9 @@ record order, in page units (y down) from the middle of the drawing, rounded to 
 
 Functions: `buildModel3dRecord` signs the record against the drawing and returns a copy that shares
 nothing with its input. It throws a `RangeError` rather than store a record it could not read back,
-one that does not describe the drawing, one holding what JSON cannot or would silently lose (a
-BigInt, a function, a cycle, a Map, a Set, an empty array entry), or one for a drawing with a bond of
-unknown order. `withModel3d` and `withoutModel3d` work
+one that does not describe the drawing, one holding anything but plain objects, arrays, strings,
+finite numbers, booleans and null (a key left undefined is dropped) or a cycle, or one for a drawing
+with a bond of unknown order. `withModel3d` and `withoutModel3d` work
 on a molecule. `attachModel3d` and `removeModel3d` work on a document, with one patch each. They
 change nothing but the record. They leave the document as it is when the first object with the id
 is not a molecule, because that is the object a patch would write. `parseModel3dRecord` checks a
@@ -120,8 +120,13 @@ It is also outdated after a flip of a drawing with wedges or a closed CDXML grou
 image), and on any molecule it was not made for: joined, split or partly copied. A join keeps the
 host's model, or the absorbed molecule's when the host has none, so that an update can be offered.
 The join gives the absorbed atoms new ids, and `renameModel3dAtoms` passes the record's atom ids
-through the same map, so that the model still turns with its own atoms. The signature stays as it
-was. A damaged record is carried over untouched.
+through the same map, so that the model still turns with its own atoms. An atom the absorbed molecule
+had already lost gets a short id that no drawing has. The signature still spells the old ids, so
+`renameModel3dAtoms` ends it with a mark that no drawing's signature has: a model carried from the
+absorbed molecule stays outdated, whatever is deleted or undone later, until it is stored again
+(undoing the join itself gives back the record from before it). The host's own model is not renamed,
+so it is current again if the host returns to the drawing it was made from. A damaged record is
+carried over untouched.
 
 A model stays **current** after these:
 

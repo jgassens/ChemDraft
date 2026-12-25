@@ -27092,10 +27092,9 @@ function mergeNativeMoleculeObjects(
     ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) };
   // A stored 3D model must not vanish in a join: with none of its own the host takes the absorbed
   // one, which reads outdated, so it can be offered for an update. Its atom ids follow the atoms, or
-  // the drawing's turn would be fitted to the host's; an atom it has lost must not name one either.
+  // the drawing's turn would be fitted to the host's.
   // A damaged record comes through untouched: it must not stop a join.
-  const model = renameModel3dAtoms(absorbed.compatibility?.unknown[MODEL3D_KEY],
-    id => atomIdMap.get(id) ?? `${absorbed.id}:${id}`);
+  const model = renameModel3dAtoms(absorbed.compatibility?.unknown[MODEL3D_KEY], id => atomIdMap.get(id));
   const unknown = merged.compatibility?.unknown;
   return {
     molecule: refreshNativeSingleBondGraph(

@@ -147,11 +147,28 @@ describe("3D model record", () => {
   it("renames the drawn atoms of a record and leaves a damaged one as it is", () => {
     const model = methanolModel();
     const renamed = renameModel3dAtoms(model, id => `new_${id}`) as Model3dRecordV1;
-    expect(renamed).toEqual({ ...model, atoms: [{ element: "C", id: "new_c" }, { element: "O", id: "new_o" }, ...model.atoms.slice(2)] });
+    expect(renamed).toEqual({ ...model, graphSignature: `${model.graphSignature}|renamed`,
+      atoms: [{ element: "C", id: "new_c" }, { element: "O", id: "new_o" }, ...model.atoms.slice(2)] });
     expect(model).toEqual(methanolModel());
     for (const damaged of [undefined, null, "text", { ...model, atoms: [null] }, { ...model, show: "4d" }]) {
       expect(renameModel3dAtoms(damaged, id => `new_${id}`)).toBe(damaged);
     }
+  });
+
+  it("leaves a renamed record outdated even for the very drawing it was made from, however often renamed", () => {
+    const once = renameModel3dAtoms(methanolModel(), id => id) as Model3dRecordV1;
+    const twice = renameModel3dAtoms(once, id => id) as Model3dRecordV1;
+    expect(twice).toEqual(once);
+    expect(readModel3d(withModel3d(methanol, twice))).toEqual({
+      status: "outdated", model: twice, reason: "The molecule was joined with another since the 3D model was made." });
+  });
+
+  it("names a lost atom shortly, so that even the longest ids stay readable", () => {
+    const model = methanolModel(), long = "x".repeat(1000);
+    const raw = { ...model, atoms: [{ element: "C", id: long }, { element: "O", id: `${long.slice(1)}y` }, ...model.atoms.slice(2)] };
+    const renamed = renameModel3dAtoms(raw, () => undefined) as Model3dRecordV1;
+    expect(parseModel3dRecord(renamed).ok).toBe(true);
+    expect(renamed.atoms.slice(0, 2).map(atom => atom.id)).toEqual(["\u0000lost0", "\u0000lost1"]);
   });
 
   it("gives the middle of the drawing from atom positions only", () => {
@@ -633,9 +650,22 @@ describe("what is stored is the record's own", () => {
     ["a Map", { extra: { map: new Map([["a", 1]]) } }],
     ["a Set", { extra: { list: [new Set([1])] } }],
     ["an undefined array entry", { extra: { list: [1, undefined] } }],
+    ["a RegExp", { extra: { pattern: /a/ } }],
+    ["a WeakMap", { extra: { map: new WeakMap() } }],
+    ["a typed array", { extra: { values: new Float32Array([1]) } }],
+    ["a Date", { extra: { at: new Date(0) } }],
+    ["a boxed number", { extra: { n: Object(1) } }],
+    ["a symbol", { extra: { s: Symbol("s") } }],
+    ["an endless number", { extra: { n: Infinity } }],
+    ["an object with its own toJSON", { extra: { o: { toJSON: () => 1 } } }],
     ["a hole in an array", { extra: { list: new Array(2) } }]
   ])("the builder refuses %s with a RangeError", (_name, change) => {
     expect(() => buildModel3dRecord({ ...recordOfDrawing(methanol), ...change })).toThrow(RangeError);
+  });
+
+  it("stores every plain value, a null prototype included", () => {
+    const extra = { a: null, b: true, c: "text", d: -1.5, e: [{ f: 0 }], g: Object.assign(Object.create(null), { h: 1 }) };
+    expect(buildModel3dRecord({ ...recordOfDrawing(methanol), extra })).toMatchObject({ ...extra, g: { h: 1 } });
   });
 
   it("stores a key left undefined, which JSON loses nothing by dropping", () => {

@@ -112,6 +112,9 @@ export type Model3dReadResult =
 
 /** JSON cannot hold a raw line break, so the last one of a signature starts the model's own part. */
 const SIGNATURE_PART = "|model3d:\n";
+/** Ends the signature of a record whose atom ids were renamed. A drawing's signature ends with `]`,
+ *  so none matches, even one that later has the old ids again. */
+const RENAMED_MARK = "|renamed";
 
 /**
  * What a model was made from: `conformerGraphSignature` (atoms, labels, charges, bonds, orders,
@@ -412,6 +415,7 @@ function model3dOutdatedReason(model: Model3dRecordV1, molecule: MoleculeObject)
   if (molecule.bonds.some(bond => bond.order === "unknown")) {
     return "The drawing has a bond of unknown order, so no 3D model can be current for it.";
   }
+  if (model.graphSignature.endsWith(RENAMED_MARK)) return "The molecule was joined with another since the 3D model was made.";
   const now = model3dGraphSignature(molecule);
   if (now === model.graphSignature) return undefined;
   const [stored, current] = [model.graphSignature, now].map(signature => {
@@ -480,21 +484,30 @@ const roundTo = (value: number, scale: number) => {
   return Object.is(rounded, -0) ? 0 : rounded;
 };
 
-/** A copy sharing no memory with `value`; a RangeError for what JSON would refuse or silently lose. */
+/** A copy sharing no memory with `value`; a RangeError for anything but plain objects, arrays,
+ *  strings, finite numbers, booleans and null, which JSON would refuse or silently change. */
 function jsonCopy<T>(value: T): T {
   try {
-    // A function, not an arrow: `this` is what holds `item`, and JSON writes a missing array entry as null.
-    return JSON.parse(JSON.stringify(value, function (this: unknown, _key, item: unknown) {
-      if (typeof item === "function" || typeof item === "symbol" || (typeof item === "number" && !Number.isFinite(item)) ||
-        item instanceof Map || item instanceof Set || (item === undefined && Array.isArray(this))) {
-        throw new RangeError();
-      }
+    // A function, not an arrow: `this[key]` is the value before any `toJSON`.
+    return JSON.parse(JSON.stringify(value, function (this: Record<string, unknown>, key, item: unknown) {
+      const held = this[key];
+      // A key left undefined is dropped and loses nothing; an array entry would come back as null.
+      const kept = held === null || typeof held === "string" || typeof held === "boolean" || Number.isFinite(held) ||
+        Array.isArray(held) || isPlainObject(held) || (held === undefined && !Array.isArray(this));
+      if (!kept || item !== held) throw new RangeError();
       return item;
     })) as T;
   } catch {
-    throw new RangeError("The 3D model cannot be stored: it holds what JSON cannot " +
-      "(a BigInt, function, cycle, endless number, Map, Set or empty array entry).");
+    throw new RangeError("The 3D model cannot be stored: it holds something other than plain objects, " +
+      "arrays, text, finite numbers, true, false and null.");
   }
+}
+
+/** By depth of the prototype chain, so a plain object from another realm counts. */
+function isPlainObject(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
 export interface BuildModel3dInput {
@@ -572,13 +585,20 @@ export function withModel3d<T extends MoleculeObject>(molecule: T, model: Model3
 
 /**
  * A stored record with the drawn atoms it names renamed, for a join that gives atoms new ids (its
- * bonds name atoms by index). The signature stays, so it still reads outdated. A damaged record is
- * returned as it is.
+ * bonds name atoms by index). `newId` gives undefined for an atom the drawing has already lost. The
+ * signature still spells the old ids, so it is marked: the record stays outdated until it is stored
+ * again. A damaged record is returned as it is.
  */
-export function renameModel3dAtoms(raw: unknown, newId: (atomId: string) => string): unknown {
+export function renameModel3dAtoms(raw: unknown, newId: (atomId: string) => string | undefined): unknown {
   const parsed = parseModel3dRecord(raw);
   if (!parsed.ok) return raw;
-  return { ...parsed.value, atoms: parsed.value.atoms.map(atom => atom.id === undefined ? atom : { ...atom, id: newId(atom.id) }) };
+  const { graphSignature, atoms } = parsed.value;
+  return {
+    ...parsed.value,
+    graphSignature: graphSignature.endsWith(RENAMED_MARK) ? graphSignature : graphSignature + RENAMED_MARK,
+    // A lost atom gets a short id no drawing has: a longer one could pass the parser's limit.
+    atoms: atoms.map((atom, index) => atom.id === undefined ? atom : { ...atom, id: newId(atom.id) ?? `\u0000lost${index}` })
+  };
 }
 
 /** `molecule` without a stored model; the same object when it has none. */
