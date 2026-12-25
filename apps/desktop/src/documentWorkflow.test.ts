@@ -15894,6 +15894,20 @@ describe("PR #7 review regression fixes", () => {
     expect(applyMoleculeRingFillColor(document, { ...target, ringKey: "missing" }, "#111111")).toBe(document);
   });
 
+  it("records an explicit white molecule label background and preserves it on reopen", () => {
+    const base = createPhase4Document("Label background");
+    const molecule = benzeneRingMolecule({ style: { atomLabelBackgroundColor: "#ffffff" } });
+    const document = applyPatches(base, [{ op: "addObject", pageId: base.pages[0].id, object: molecule }]);
+    const solid = applyMoleculeBaseStylePatch(document, [molecule.id], { atomLabelBackgroundColor: "#ffffff" });
+    expect(solid).not.toBe(document);
+    expect(moleculeById(deserializeDocument(serializeDocument(solid)), molecule.id).style).toMatchObject({
+      atomLabelBackgroundColor: "#ffffff", atomLabelBackgroundExplicit: true
+    });
+    const transparent = applyMoleculeBaseStylePatch(solid, [molecule.id], { atomLabelBackgroundColor: "transparent" });
+    expect(moleculeById(transparent, molecule.id).style.atomLabelBackgroundColor).toBe("transparent");
+    expect(moleculeById(document, molecule.id).style.atomLabelBackgroundExplicit).toBeUndefined();
+  });
+
   it("applies molecule base style patches without disturbing sparse part overrides", () => {
     const base = createPhase4Document("Molecule Base Style Patch");
     const molecule = benzeneRingMolecule({

@@ -17272,8 +17272,8 @@ export function nativeMoleculeAtomLabelBackgroundColor(object: MoleculeObject, a
  * none. Bonds end a margin short of a label's ink on their own (`labelEndpointClearance`), so by default a
  * label draws nothing under its letters, on paper or on a coloured ring fill. Only a background the user
  * set is drawn, as a glyph-hugging halo of that colour: the atom's own (`perAtom`, from the per-atom map
- * `atomLabelBackgroundColors`, paper white included), or a molecule-wide colour other than paper white,
- * which every preset and CLI document stores as its default.
+ * `atomLabelBackgroundColors`, paper white included), or a molecule-wide colour explicitly chosen or
+ * other than paper white, which every preset and CLI document stores as its default.
  */
 function nativeMoleculeAtomLabelKnockoutColor(
   object: MoleculeObject,
@@ -17282,7 +17282,7 @@ function nativeMoleculeAtomLabelKnockoutColor(
 ): string {
   if (perAtom !== undefined) return perAtom;
   const molecule = object.style.atomLabelBackgroundColor;
-  return typeof molecule === "string" && !isDefaultAtomLabelBackgroundColor(molecule)
+  return typeof molecule === "string" && (object.style.atomLabelBackgroundExplicit === true || !isDefaultAtomLabelBackgroundColor(molecule))
     ? drawingStyle.atomLabelBackgroundColor
     : "transparent";
 }
