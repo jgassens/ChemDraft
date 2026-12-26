@@ -107,20 +107,31 @@ async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string
     field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
   });
 }
+/**
+ * Lets the page's one-frame repaint ("Ghost-pixel scrub" in MainWindow.tsx) end, so a look at the
+ * whole page's HTML does not depend on how fast the computer reached it. Frames run in the order
+ * they were asked for, so this one comes after any scrub already waiting.
+ */
+async function afterScrubFrame() {
+  await act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve())); });
+}
 const closing = () => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; };
 
 describe("hidden commands in the demo window", () => {
   it("do nothing when they are sent straight to the window", async () => {
     await mount();
+    await afterScrubFrame();
     const before = { html: container.innerHTML, dialogs: document.querySelectorAll('[role="dialog"]').length };
     for (const id of WEB_DEMO_HIDDEN_COMMAND_IDS) {
       await command(id);
       expect(document.querySelectorAll('[role="dialog"]').length, id).toBe(before.dialogs);
     }
     expect(opened).not.toHaveBeenCalled();
+    await afterScrubFrame();
     expect(container.innerHTML).toBe(before.html);
     // The same route does work for a command the demo has.
     await command("view.toggleRulers");
+    await afterScrubFrame();
     expect(container.innerHTML).not.toBe(before.html);
   });
 
@@ -489,10 +500,12 @@ describe("closing the page with unsaved work", () => {
     const page = container.querySelector(".page")!;
     await act(async () => pointer(page, "pointerdown", 300, 300));
     await act(async () => pointer(page, "pointermove", 340, 320));
+    await afterScrubFrame();
     const held = container.innerHTML;
     expect(objectCount()).toBeGreaterThan(0);
     expect(closing()).toBe(false);
     await act(async () => undefined);
+    await afterScrubFrame();
     expect(container.innerHTML).toBe(held);
     let asked: boolean | undefined;
     await act(async () => { pointer(page, "pointerup", 340, 320, 0); asked = closing(); });
@@ -1035,8 +1048,10 @@ describe("the 3D Workshop in the demo", () => {
 
   it("does nothing for the Workshop's own commands", async () => {
     await mount(modeled());
+    await afterScrubFrame();
     const before = container.innerHTML;
     for (const name of ["show2d", "show3d", "showBoth", "makeNew"]) await command(`structure.model3d.${name}`);
+    await afterScrubFrame();
     expect(container.innerHTML).toBe(before);
   });
 

@@ -338,8 +338,11 @@ async function emitPanelEvent(event: string, payload: unknown): Promise<void> {
   }
 }
 
-/** Deliver only into the recipient webview; Tauri targeted events also reach Any listeners. */
-async function publishPanelWindowEvent(targetLabel: string, event: string, payload: unknown): Promise<void> {
+/**
+ * Deliver only into the recipient webview; Tauri targeted events also reach Any listeners.
+ * Opens no window, so an open number box stays open. Desktop only: callers check the runtime.
+ */
+export async function publishPanelWindowEvent(targetLabel: string, event: string, payload: unknown): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("open_plugin_panel_window", { publication: { targetLabel, event, payload } });
 }

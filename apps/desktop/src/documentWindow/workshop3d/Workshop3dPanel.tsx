@@ -57,7 +57,7 @@ export function Workshop3dPanelControls({ state, revision, onAction }: Workshop3
             {CHOICES.map(([key, title, options]) => (
               <label key={key} className="workshop3d-field">
                 <span>{title}</span>
-                <select data-setting={key} value={String(state.settings[key])} disabled={!enabled}
+                <select className="native-dialog-panel-select" data-setting={key} value={String(state.settings[key])} disabled={!enabled}
                   onChange={event => send({ kind: "setting", key, value: event.target.value as never })}>
                   {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                 </select>
@@ -69,7 +69,7 @@ export function Workshop3dPanelControls({ state, revision, onAction }: Workshop3
               opened={state.opened} disabled={!enabled} onAction={send} />
             <label className="workshop3d-field">
               <span>Background</span>
-              <select data-setting="background" value={state.settings.background} aria-label="Background" disabled={!enabled}
+              <select className="native-dialog-panel-select" data-setting="background" value={state.settings.background} aria-label="Background" disabled={!enabled}
                 onChange={event => send({ kind: "setting", key: "background", value: event.target.value as "none" | "card" })}>
                 <option value="none">None</option><option value="card">Card</option>
               </select>
