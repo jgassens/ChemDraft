@@ -383,14 +383,18 @@ describe("plain-word step summaries", () => {
     const { context, molecule, replace } = testContext();
     current33(context);
     const move = await callAssistantTool(context, "move_objects", { objectIds: [molecule.id], to: { by: { dx: 0, dy: 96 } } });
-    expect(JSON.stringify(move)).toContain("Moved 2 objects 1 inch down");
+    expect((move.structuredContent as { summary?: string }).summary).toBe("Moved 2 objects 1 inch down");
+    context.getSelectionAtSend = () => [molecule.id];
+    const one = await callAssistantTool(context, "rotate_objects", { objectIds: [molecule.id], degrees: 90 });
+    expect(one.isError, JSON.stringify(one)).not.toBe(true);
+    expect((one.structuredContent as { summary?: string }).summary).toBe("Turned 1 molecule 90° clockwise");
     const second = { ...molecule, id: "second", atoms: molecule.atoms.map(atom => ({ ...atom, id: `second-${atom.id}`, x: atom.x + 200 })),
       bonds: molecule.bonds.map(bond => ({ ...bond, id: `second-${bond.id}`, fromAtomId: `second-${bond.fromAtomId}`, toAtomId: `second-${bond.toAtomId}` })) };
     replace(applyPatch(context.getDocument()!, { op: "addObject", pageId: context.getDocument()!.pages[0]!.id, object: second }));
     context.getSelectionAtSend = () => [molecule.id, second.id];
     const turn = await callAssistantTool(context, "rotate_objects", { objectIds: [molecule.id, second.id], degrees: -45 });
     expect(turn.isError, JSON.stringify(turn)).not.toBe(true);
-    expect(JSON.stringify(turn)).toContain("Turned 2 molecules 45° counterclockwise, each about its own centre");
+    expect((turn.structuredContent as { summary?: string }).summary).toBe("Turned 2 molecules 45° counterclockwise, each about its own center");
     expect(JSON.stringify(turn)).not.toContain("degrees (positive");
   });
 });

@@ -730,11 +730,10 @@ function inchesWords(pageUnits: number, positive: string, negative: string): str
 
 /** Page units (96 per inch, positive dx right, positive dy down) in plain words. */
 export function moveDistanceWords(dx: number, dy: number): string {
-  const parts = [
+  return [
     ...(dx !== 0 ? [inchesWords(dx, "right", "left")] : []),
     ...(dy !== 0 ? [inchesWords(dy, "down", "up")] : [])
-  ];
-  return parts.length ? parts.join(" and ") : "by nothing";
+  ].join(" and ");
 }
 
 /** Degrees (positive clockwise on the page) in plain words: "90° clockwise". */
@@ -779,7 +778,7 @@ export function buildRotateObjects(context: AssistantToolContext, input: ToolInp
     }
   }
   return transformWrite(document, transformed, context, requestedIds,
-    `Turned ${countNoun(entries.length, "molecule")} ${turnWords(input.degrees)}${entries.length > 1 ? ", each about its own centre" : ""}`,
+    `Turned ${countNoun(entries.length, "molecule")} ${turnWords(input.degrees)}${entries.length > 1 ? ", each about its own center" : ""}`,
     { kind: "rotate", degrees: input.degrees, unitOf });
 }
 
