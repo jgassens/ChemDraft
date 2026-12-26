@@ -21,7 +21,7 @@ repository recommends Node 24.
 | Build without a connection, with the plugin's zip at hand | add `--plugin-zip <file>` |
 | Drive a real Chrome or Edge through the build | `node scripts/smoke-web-demo.mjs` (add `--release` for a release build) |
 | Drive it through a copy that is already up | `node scripts/smoke-web-demo.mjs --url <address>` |
-| Test the scripts | `npx vitest run scripts/build-web-demo.test.ts scripts/web-demo/plugin.test.ts scripts/web-demo/cdp.test.ts --maxWorkers=4` |
+| Test the scripts | `npx vitest run scripts/build-web-demo.test.ts scripts/web-demo --maxWorkers=4` |
 
 The Wrangler commands are in [Put it online](#put-it-online).
 
@@ -54,13 +54,14 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
 | `scripts/web-demo/checks.mjs` | The build's checks, as pure functions (the test feeds them a made-up folder). |
 | `scripts/web-demo/nmr-predictor.pin.json` | The built-in plugin's release: version, address, size, SHA-256 and license files. |
 | `scripts/web-demo/plugin.mjs` | Gets that zip, checks it against the pin, and unpacks it. |
+| `scripts/web-demo/served.mjs` | Fetches every file of the build from an address and compares it with the local file (the first check of `--url`). |
 | `apps/desktop/src/webDemo/demoPlugin*` | The app's side: the manifest check during the build, the registration, the loading line, and the licenses in About. |
 | `scripts/smoke-web-demo.mjs` | Drives a real Chrome or Edge through the demo. |
 | `scripts/web-demo/serve.mjs`, `cdp.mjs`, `menuWords.mjs` | The local server (it applies `_headers` and answers a missing file, a forward and a 304 as Cloudflare does), the browser driver, and the words no menu may hold. |
 | `cloudflare/demo-headers.txt` | The security headers. Copied to `_headers` in the folder. |
 | `cloudflare/demo.wrangler.jsonc` | The live Worker, `chemdraft-demo`: assets only, with the two routes on `chemdraft.ai`. |
 | `cloudflare/demo-preview.wrangler.jsonc` | The preview Worker, `chemdraft-demo-preview`: the same folder on one `workers.dev` address, and no route, in any commit. |
-| `scripts/build-web-demo.test.ts`, `scripts/web-demo/plugin.test.ts` | The tests of all of the above, except the browser driver's start and stop. The app's side has its tests beside it. |
+| `scripts/build-web-demo.test.ts`, `scripts/web-demo/plugin.test.ts`, `scripts/web-demo/served.test.ts` | The tests of all of the above, except the browser driver's start and stop. The app's side has its tests beside it. |
 | `scripts/web-demo/cdp.test.ts`, `fixtures/fake-browser.mjs` | The tests of the browser driver's start and stop, with a small stand-in program instead of a browser (Node only, so they run on macOS, Linux and Windows). |
 
 The demo is a Worker of its own because a website deploy (`cloudflare/wrangler.jsonc`) replaces the whole `site/`
@@ -73,7 +74,8 @@ shown is the build that goes live.
 
 `build-web-demo.mjs`, in order:
 
-1. Removes `dist/web-demo-site/` and `dist/web-demo-site.build.json`, the folder and the record of the last
+1. Removes `dist/web-demo-site.build.json` and `dist/web-demo-site/`, the record first (so that a folder that cannot be
+   removed is not vouched for by an old record) and then the folder of the last
    build, before anything else can fail, so that an old build is never mistaken for this one. Then it refuses a
    checkout with uncommitted changes. `--allow-dirty` goes on for a local trial that nobody uploads.
 2. Gets the built-in plugin's zip, checks its size and SHA-256, and unpacks it into `dist/web-demo-plugin/`
@@ -92,7 +94,7 @@ shown is the build that goes live.
    - a text file holds the checkout's folder name or branch name, the home folder path, the checkout's path, or the
      current `CURRENT_BUILD_STAMP` and its suffix. (A suffix that is an ordinary word can turn up in the app's own text
      by chance, so choose a suffix that is not one.) A folder or branch name that is a plain word (`site`, `main`,
-     `chemdraw`) is searched only where it is part of a path or of the `name [branch]` window label, because the
+     `molecules`) is searched only where it is part of a path or of the `name [branch]` window label, because the
      app's own text holds such words everywhere; the default branch is not searched, nor is a folder named
      `ChemDraft` (any case, what a plain `git clone` makes; the full path is still searched). A binary file with such
      a path in it is only noted, since the rule is for text;
@@ -133,19 +135,22 @@ in a browser.
 The four commands share that panel, so they run one after another, each on what was selected when it was asked for.
 Closing the panel cancels the running one and all that wait, and ends the plugin's worker when one runs. So closing the
 panel stops a prediction that hangs, such as one whose model download stalled: the next prediction starts a new worker
-and loads its files again, without a reload of the page. This holds only once the panel is open: the plugin's first
-file is fetched before any panel opens, so there is nothing to close, and a hang there ends by itself after 60 seconds.
-When nothing runs, the worker stays for the next prediction.
+and loads its files again, without a reload of the page. The plugin's first file is fetched before the first panel opens,
+so a hang there has no panel to close and ends by itself after 60 seconds. It is fetched again after the plugin's worker
+was lost, and an older panel may still be open then: closing that panel cancels the wait. When nothing runs, the worker
+stays for the next prediction.
 
 **When a file does not arrive.** The rest of the app works, and the next prediction tries again:
 
-- The plugin's first file (it gets 60 seconds) or its worker: the status line says that the predictor could not load.
+- The plugin's first file (it gets 60 seconds, and it is fetched again after its worker was lost) or its worker: the
+  status line says that the predictor could not load.
 - A model file: the plugin falls back, and the report says that the model is unavailable. What an atom then gets depends
   on the atom and the nucleus: a value from the lookup table, an estimate, or no shift at all. The report labels each
   value with its method. The demo then ends the plugin's worker, because that worker would never ask for the file again;
   the next prediction starts a new one.
-- A model file that neither arrives nor fails: close the panel and predict again. For the plugin's first file there is no
-  panel to close yet, so wait for its 60 seconds to end and predict again.
+- A model file that neither arrives nor fails: close the panel and predict again. For the plugin's first file there is
+  usually no panel to close yet, so wait for its 60 seconds to end and predict again. (When the file is fetched again
+  after the worker was lost and an older panel is open, closing that panel ends the wait.)
 
 **Its policy.** A worker takes its rules from its own script's response, so `cloudflare/demo-headers.txt` gives
 `/demo/plugins/*` the policy that the desktop app gives installed plugins (`INSTALLED_PLUGIN_WORKER_CSP`), not the page's
@@ -185,7 +190,13 @@ by a person.
 When it serves the local folder, it first compares the folder with `dist/web-demo-site.build.json`, computing
 `filesSha256` as the build does, and stops with a message when there is no record, the folder does not match it (an
 old or changed build), or the record's label is not the one this run wants (empty with `--release`, `preview`
-without). It then prints the version and the commit it is checking. With `--url` there is no local folder to compare.
+without). It then prints the version and the commit it is checking. With `--url` the first check fetches every file of `dist/web-demo-site` (but `_headers`, which is never served) from that
+address, a few at a time, without a cache and with one more try for a dropped connection, and compares each with the local
+file, after the same comparison of the folder with its record. So it proves that the address serves this exact build, not
+the old one that can still answer for a minute after a deploy. It names up to five files that differ, says that the address
+serves another build or has not finished updating, and fails the run. The files are at `<origin>/demo/...`, so the
+origin of the address decides. In a checkout with no build, the run goes on as before and says that the files were
+not compared.
 
 It closes its browser and server and removes its profile when possible and its download folder when it ends.
 After Ctrl+C, a stop signal, or its own stop after 15 minutes, it still tries to close the browser, but the download folder (`chemdraft-smoke-downloads-...` in the temporary folder) is left for the system's own clearing of
@@ -300,6 +311,9 @@ Two separate OKs from the owner. Neither is covered by this document, and an OK 
 
 ## Put it online
 
+The commands are written for a macOS or Linux shell. On Windows, run them in Git Bash, because PowerShell's `curl` may
+be another program and it has no `grep`.
+
 From the repository root, in a checkout with modules installed. Each step needs the owner's Cloudflare login
 (`npx wrangler@4 login`); no token is kept in the repository. Nothing below runs without the owner's OK. The two Worker
 files never change meaning, so a command does the same from any commit: the preview file has no route and can never
@@ -314,9 +328,11 @@ reach `chemdraft.ai`, and the live file always does.
    `https://chemdraft-demo-preview.<account>.workers.dev`. Wait a minute before the next step: the new version does not
    reach every one of Cloudflare's servers at once.
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft-demo-preview.<account>.workers.dev/demo/`, with
-   the address it printed (without `--release` while that version is not out).
-6. Give the owner that address and the `commit` and `filesSha256` from `dist/web-demo-site.build.json`, and wait for
-   the yes. Put up no other build at that address until the owner has answered, because the yes is to what the owner
+   the address it printed (without `--release` while that version is not out). Its first check fetches every file
+   from that address and compares it with `dist/web-demo-site`, so a pass proves that the address serves this exact
+   build. If it says that the address serves another build or has not finished updating, wait a minute and run it again.
+6. Only after that check passed, give the owner that address and the `commit` and `filesSha256` from
+   `dist/web-demo-site.build.json`, and wait for the yes. Put up no other build at that address until the owner has answered, because the yes is to what the owner
    sees there.
 
 ### Go live
@@ -331,10 +347,14 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
    `dist/web-demo-site.build.json` describes.
 2. Compare the record's `filesSha256` with the one the owner approved. If it differs, stop: it is a different build.
    (Building the same commit again is meant to give the same files, so the value is what tells.)
-3. Look at the site as it is now, with one command that shows the page's title and the status code (404, 200 and so on):
-   `curl -s -w '\n%{http_code}\n' https://chemdraft.ai/demo/ | grep -E '<title>|^[0-9]{3}$'`
-   If you have just taken the demo off, wait until this answers `404` with the website's title before you go on. Write down what it shows,
-   because [Undo it](#undo-it) decides by it.
+3. Look at the site as it is now, at both addresses the live Worker answers on, with one command each that shows the
+   page's title and the status code (404, 200 and so on):
+   - `curl -s -w '\n%{http_code}\n' https://chemdraft.ai/demo/ | grep -E '<title>|^[0-9]{3}$'`
+   - `curl -s -w '\n%{http_code}\n' https://www.chemdraft.ai/demo/ | grep -E '<title>|^[0-9]{3}$'`
+
+   If you have just taken the demo off, wait until both answer `404` with the website's title before you go on. If they
+   do not show the same thing (for example after an undo that was only half finished), stop and find out why before
+   you deploy. Write down what they show, because [Undo it](#undo-it) decides by it.
    - `404` **and** the title "Page not found · ChemDraft" (the website's own 404 page): the demo was not on the site
      before this deploy, so there is nothing to go back to. Treat this deploy as a first time, and skip
      `deployments list`, whatever it would show.
@@ -348,6 +368,10 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
    version does not reach every one of Cloudflare's servers at once.
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
 6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`
+
+   Each first fetches every file from its address and compares it with `dist/web-demo-site`, so a pass proves that the
+   address serves this exact build. If one says that the address serves another build or has not finished updating,
+   wait a minute and run it again; do not go on while it fails.
 7. The first time only (the answer in step 3 was `404` and the website's title), look at what the check cannot:
    - `curl -sI https://chemdraft.ai/demo/`: one policy, `no-transform`, and the `NEL` and `Report-To` headers if they
      are there;
@@ -370,7 +394,7 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
 
 ### Undo it
 
-Decide by the answer written down in step 3 of [Go live](#go-live), not by memory:
+Decide by the answers written down in step 3 of [Go live](#go-live) (both addresses showed the same), not by memory:
 
 1. **The demo was not on the site before this deploy** (`404` and the website's title), so there is nothing to go back to: remove the two
    routes of the `chemdraft-demo` Worker in the Cloudflare dashboard (Workers & Pages, `chemdraft-demo`, Settings,
@@ -379,6 +403,9 @@ Decide by the answer written down in step 3 of [Go live](#go-live), not by memor
 2. **It was live before this deploy** (`200` and the demo's title): `npx wrangler@4 rollback <the noted version id> --config cloudflare/demo.wrangler.jsonc`,
    always with the id from step 3. A plain `rollback` goes to the version uploaded before the latest one, which is not
    necessarily the one that was live. Rollback changes the version, not the routes.
+
+Last, look at `https://chemdraft.ai/demo/` and `https://www.chemdraft.ai/demo/` again, with the command of step 3, and
+check that both show what they showed before the deploy.
 
 (Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
 Workers.)

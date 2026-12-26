@@ -134,8 +134,9 @@ function wrapCommands(descriptor: Descriptor): () => void {
       if (canceled.aborted) return CANCELED;
       const failure = failureOf(result);
       if (failure?.code === PREDICTION_FAILED) {
-        // The plugin starts a second worker of its own. When that file does not arrive, the plugin can say only that it
-        // crashed. The next one loads its files again.
+        // The plugin runs predictions in a worker of its own. When that worker's file does not arrive, the plugin can say
+        // only that the worker crashed. It ends that worker then, and the next prediction starts a new one, which loads
+        // its files again. So only what this module remembers has to be forgotten.
         worked.clear();
         if (first) return { ok: false, error: { ...failure, message: `${failure.message ?? "The prediction failed."} ${IF_STILL_LOADING}` } };
       } else if (lacksItsModel(result)) {

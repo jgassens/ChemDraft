@@ -433,6 +433,12 @@ describe("the build script as a program, and an old build", () => {
     expect(oldBuild(root)).toEqual([false, false]);
     expect(() => removeOldBuild(path.join(root, "dist", "web-demo-site"), path.join(root, "dist", "web-demo-site.build.json"))).not.toThrow();
   });
+  it("removeOldBuild takes the record first, so a folder that cannot be removed is not vouched for by it", () => {
+    const root = makeRepo();
+    // A path with a NUL character makes the folder's removal throw on every platform.
+    expect(() => removeOldBuild("bad\0folder", path.join(root, "dist", "web-demo-site.build.json"))).toThrow();
+    expect(oldBuild(root)).toEqual([true, false]);
+  });
 
   it("runs when it is started through a linked folder (it did nothing there, and exited 0)", ctx => {
     const root = makeRepo();

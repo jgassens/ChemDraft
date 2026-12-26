@@ -83,12 +83,13 @@ export function readIdentity() {
 }
 
 /**
- * Removes the folder of the last build and its record. main() does this before anything that can fail (the
+ * Removes the record of the last build and its folder, the record first: when the folder cannot be removed (a file
+ * in use on Windows), the old record must not stay and vouch for it. main() does this before anything that can fail (the
  * refusal of a dirty checkout included), so that a build which stops early leaves nothing that looks built.
  */
 export function removeOldBuild(folder = OUTPUT_FOLDER, record = RECORD_FILE) {
-  rmSync(folder, { recursive: true, force: true });
   rmSync(record, { force: true });
+  rmSync(folder, { recursive: true, force: true });
 }
 
 /**

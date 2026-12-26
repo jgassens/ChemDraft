@@ -686,6 +686,22 @@ describe("About", () => {
     await act(async () => button("Read the file: The plugin's code: MIT License").click());
     expect(container.querySelector("pre")!.textContent).toMatch(/could not be loaded\. Its address is http.*\/0\.5\.0\/LICENSE$/);
   });
+  it("lets only the newest request set the text when a file is hidden and read again", async () => {
+    const late: Array<(response: Response | Error) => void> = [];
+    get.mockImplementation(() => new Promise<Response>((resolve, reject) => {
+      late.push(answer => (answer instanceof Error ? reject(answer) : resolve(answer)));
+    }));
+    await open();
+    const label = "The plugin's code: MIT License";
+    await act(async () => button(`Read the file: ${label}`).click());
+    await act(async () => button(`Hide the file: ${label}`).click());
+    await act(async () => button(`Read the file: ${label}`).click());
+    expect(late).toHaveLength(2);
+    await act(async () => late[1]!(new Response("MIT text")));
+    expect(container.querySelector("pre")!.textContent).toBe("MIT text");
+    await act(async () => late[0]!(new TypeError("offline")));
+    expect(container.querySelector("pre")!.textContent).toBe("MIT text");
+  });
   it("shows nothing of it in the normal build", async () => {
     demo.on = false;
     await open();

@@ -171,7 +171,7 @@ export function checkSourceMaps(files) {
 
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** A name made only of letters is a word the app's own text uses ("site", "main", "chemdraw"). */
+/** A name made only of letters is a word the app's own text uses ("site", "main", "molecules"). */
 const isOrdinaryWord = name => /^[a-z]+$/i.test(name);
 
 /** The app's own name: a plain `git clone` makes a folder with it, and the app's files hold it everywhere. */
@@ -201,7 +201,7 @@ function pathMatcher(label, folder) {
  *   - the home folder path and the checkout's path, in every form pathForms gives;
  *   - the checkout's folder name and the branch name. A name with a digit, a hyphen, an underscore,
  *     a dot or a slash is searched as a whole token anywhere. A name made only of letters ("site",
- *     "chemdraft", "chemdraw") is an ordinary word in the app's own text, so it is searched only
+ *     "chemdraft", "molecules") is an ordinary word in the app's own text, so it is searched only
  *     where it is part of a path (`/name/`) or of the "name [branch]" label the normal build prints
  *     on its window. The default branch ("main") is not searched at all, and neither is a folder name that is
  *     the app's own name, in any case (the full path above still is);

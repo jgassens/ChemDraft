@@ -12,7 +12,10 @@
  * or the page's (https://host/ or https://host/demo/), on any host: the address it is given is the one it checks (so
  * https://www.chemdraft.ai/demo/ works as well as https://chemdraft.ai/demo/). On a workers.dev host it requires
  * X-Robots-Tag: noindex on the page, a hashed file and a missing file; on any other host (this computer included) it
- * requires that header to be absent.
+ * requires that header to be absent. Its first check fetches every file of dist/web-demo-site from that address and
+ * compares each with the local file, so that a deploy that has not finished, or another build, cannot pass for this one
+ * (the folder is first compared with its record, as above; with no build in the checkout, the files are not compared
+ * and the output says so).
  *
  * It uses a throwaway browser profile, starts the browser headless, and speaks the browser's debugging
  * protocol over Node's own WebSocket: no package. The demo has no automation bridge, so everything is read
@@ -22,7 +25,7 @@
  * close and removes its profile only with proof it closed. Otherwise it leaves the profile and warns; a stop signal always warns.
  * After Ctrl-C, a stop signal or the 15-minute limit, the download folder remains in the temporary folder.
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +33,7 @@ import { findBrowser, launchBrowser, openPage } from "./web-demo/cdp.mjs";
 import { checkFolderAgainstRecord } from "./web-demo/checks.mjs";
 import { forbiddenMenuWord } from "./web-demo/menuWords.mjs";
 import { pluginFolder, readPin } from "./web-demo/plugin.mjs";
+import { compareServedBuild, describeDifferences } from "./web-demo/served.mjs";
 import { headersFor, parseHeadersFile, serveSite } from "./web-demo/serve.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -620,11 +624,18 @@ async function main() {
 
   try {
     let demoUrl;
+    let builtRecord;
     if (options.url) {
       demoUrl = new URL(options.url);
       if (demoUrl.pathname === "/" || demoUrl.pathname === "/demo") demoUrl.pathname = "/demo/";
       demoUrl.search = "";
       demoUrl.hash = "";
+      // A checkout with no build at all has nothing to compare with. Anything else is compared, or stops with its problem.
+      if (existsSync(siteFolder) || existsSync(recordFile)) {
+        const { record, problem } = checkFolderAgainstRecord({ folder: siteFolder, recordFile, release: options.release, repoRoot });
+        if (problem) throw new Error(problem);
+        builtRecord = record;
+      }
     } else {
       // An old build in the folder must not pass for the new one: the record says what the folder was built as.
       const { record, problem } = checkFolderAgainstRecord({ folder: siteFolder, recordFile, release: options.release, repoRoot });
@@ -642,6 +653,18 @@ async function main() {
     if (options.release) expectedLabel = "";
     else {
       try { expectedLabel = JSON.parse(readFileSync(recordFile, "utf8")).label; } catch { expectedLabel = undefined; }
+    }
+
+    if (options.url) {
+      if (builtRecord) {
+        info(`comparing the files at ${origin} with ChemDraft ${builtRecord.version} (${builtRecord.label || "release, no label"}) at commit ${String(builtRecord.commit).slice(0, 12)}`);
+        await check("the address serves the files of dist/web-demo-site", async () => {
+          const result = await compareServedBuild({ folder: siteFolder, origin });
+          return result.different.length ? describeDifferences(result, origin) : true;
+        });
+      } else {
+        info("there is no build in dist/web-demo-site, so the files at the address were not compared with a build");
+      }
     }
 
     await checkWire(origin);

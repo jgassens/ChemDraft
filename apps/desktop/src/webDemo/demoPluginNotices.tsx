@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { webDemoPlugin, webDemoPluginUrl, type WebDemoPluginNotice } from "./demoPluginInfo";
 
 /**
@@ -12,10 +12,12 @@ import { webDemoPlugin, webDemoPluginUrl, type WebDemoPluginNotice } from "./dem
 export function DemoPluginNotices() {
   const plugin = webDemoPlugin();
   const [open, setOpen] = useState<{ file: string; text: string }>();
+  const newest = useRef(0);
   if (!plugin) return null;
 
   async function show({ file }: WebDemoPluginNotice) {
     const address = new URL(file, webDemoPluginUrl(plugin!));
+    const mine = ++newest.current;
     setOpen({ file, text: "Loading…" });
     let text: string;
     try {
@@ -25,8 +27,8 @@ export function DemoPluginNotices() {
     } catch {
       text = `This file could not be loaded. Its address is ${address.href}`;
     }
-    // Another file, or none, may have been chosen since.
-    setOpen(current => (current?.file === file ? { file, text } : current));
+    // Only the newest request may set the text: the file may have been hidden and read again since.
+    if (mine === newest.current) setOpen(current => (current?.file === file ? { file, text } : current));
   }
 
   return (
@@ -40,7 +42,7 @@ export function DemoPluginNotices() {
             <strong>{notice.title}</strong>
             <p>{notice.covers}</p>
             <button type="button" aria-expanded={shown} aria-label={`${shown ? "Hide" : "Read"} the file: ${notice.title}`}
-              onClick={() => { if (shown) setOpen(undefined); else void show(notice); }}>
+              onClick={() => { if (shown) { newest.current++; setOpen(undefined); } else void show(notice); }}>
               {shown ? "Hide the file" : "Read the file"}
             </button>
             {shown ? <pre tabIndex={0}>{open.text}</pre> : null}
