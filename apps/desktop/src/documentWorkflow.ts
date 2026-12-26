@@ -39,7 +39,7 @@ import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoun
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
 import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
-  storedModelAtPoint } from "@chemdraft/document-workflow-core";
+  pageShowsStoredModels, storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
@@ -1328,7 +1328,9 @@ export function nativeSingleBondPlacementDrag(
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
   // A turned molecule is not joined: the atom added to it would be read in its stored coordinates and move it.
   const joinPage = startDocument && { objects: firstPage(startDocument).objects.filter((object) => object.type !== "molecule" || object.rotation === 0) };
-  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end, undefined, options.modelSlack);
+  // Turned molecules have no label to press (`nativeLabelAt`), so this label is the start page's too.
+  const endLabel = joinPage && dragEndLabel(joinPage.objects, end);
+  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end, undefined, options.modelSlack, endLabel);
   const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
     atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end, endAtom,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
@@ -1336,7 +1338,7 @@ export function nativeSingleBondPlacementDrag(
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
     pageBounds: { x: 0, y: 0, width: page.width, height: page.height }
   });
-  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end, options.modelSlack) : [];
+  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end, options.modelSlack, endLabel) : [];
   const plan = planAmong(others);
   if (!plan) {
     // Planned without the other atoms, the bond fits: the page edge pushed its end onto one of them.
@@ -1346,7 +1348,7 @@ export function nativeSingleBondPlacementDrag(
   }
   const target = plan.otherMoleculeTarget;
   const joined = target && startDocument && findMoleculeObjectById(startDocument, target.moleculeId);
-  if (joined && nativeModelCoversDragEnd(firstPage(startDocument).objects, target, end, options.modelSlack)) {
+  if (joined && nativeModelCoversDragEnd(firstPage(startDocument).objects, target, end, options.modelSlack, endLabel)) {
     options.onModelCovers?.();
     return { document: startDocument };
   }
@@ -1802,8 +1804,9 @@ export function applyNativeChainTool(
 ): ChemDraftDocument {
   const page = firstPage(document);
   // Only a drag has an end; a click joins nothing.
+  const endLabel = dragPoint && dragEndLabel(page.objects, dragPoint);
   const covers = (atom: { moleculeId: string; atomId: string }) => dragPoint !== undefined &&
-    nativeModelCoversDragEnd(page.objects, atom, dragPoint, options.modelSlack);
+    nativeModelCoversDragEnd(page.objects, atom, dragPoint, options.modelSlack, endLabel);
 
   if (anchor) {
     const molecule = page.objects.find((object): object is MoleculeObject =>
@@ -12383,13 +12386,26 @@ export function nativeLabelPressTarget(
  */
 function nativeBondEndAtomByLabel(
   page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId: string | undefined,
-  modelSlack: number | undefined
+  modelSlack: number | undefined, endLabel = dragEndLabel(page.objects, point)
 ) {
   const target = nativeAtomAtLabel(page, point, atom => distance(source, atom) >= freeformMinimumBondLength,
     candidate => !nativeModelCoversDragEnd(page.objects,
-      { moleculeId: candidate.objectId, atomId: candidate.atomId }, point, modelSlack));
+      { moleculeId: candidate.objectId, atomId: candidate.atomId }, point, modelSlack, endLabel));
   const atom = target && nativePageAtom(page, target);
   return atom && { id: atom.id, x: atom.x, y: atom.y, ...(target.objectId === moleculeId ? {} : { moleculeId: target.objectId }) };
+}
+
+/**
+ * The label at a drag's end (`nativeLabelAt`), looked up on first ask and then kept: one pointer move asks the cover
+ * checks about many atoms at the same point. Made anew for each move, so a model opening between moves is seen.
+ */
+function dragEndLabel(objects: readonly DocumentObject[], end: PagePoint): () => ReturnType<typeof nativeLabelAt> {
+  let label: ReturnType<typeof nativeLabelAt>;
+  let looked = false;
+  return () => {
+    if (!looked) [label, looked] = [nativeLabelAt({ objects }, end), true];
+    return label;
+  };
 }
 
 /**
@@ -12398,25 +12414,29 @@ function nativeBondEndAtomByLabel(
  */
 function nativeModelCoversDragEnd(
   objects: readonly DocumentObject[], target: { moleculeId: string; atomId: string }, end: PagePoint,
-  modelSlack: number | undefined
+  modelSlack: number | undefined, endLabel = dragEndLabel(objects, end)
 ): boolean {
+  // A drag asks for every atom in reach: on a page without models, answer before any lookup.
+  if (!pageShowsStoredModels(objects)) return false;
   const layer = objects.findIndex((object) => object.id === target.moleculeId);
   const molecule = objects[layer];
   const atom = molecule?.type === "molecule" ? molecule.atoms.find((candidate) => candidate.id === target.atomId) : undefined;
   if (molecule?.type !== "molecule" || !atom) return false;
   const at = transformPointForObject(molecule, atom);
-  const label = distance(end, at) > atomHitRadius ? nativeLabelAt({ objects }, end) : undefined;
+  const label = distance(end, at) > atomHitRadius ? endLabel() : undefined;
   const onAtom = distance(end, at) <= atomHitRadius || (label?.objectId === molecule.id && label.atomId === atom.id);
   return (storedModelAtPoint(objects, onAtom ? end : at, modelSlack ?? STORED_MODEL_HIT_SCREEN_PX)?.layerIndex ?? -1) > layer;
 }
 
 /** A visible candidate elsewhere must not make a new atom on a covered atom acceptable. */
 function nativeModelCoversNewAtom(
-  objects: readonly DocumentObject[], sourceMoleculeId: string, end: PagePoint, modelSlack: number | undefined
+  objects: readonly DocumentObject[], sourceMoleculeId: string, end: PagePoint, modelSlack: number | undefined,
+  endLabel = dragEndLabel(objects, end)
 ): boolean {
+  // `storedModelAtPoint` answers at once on a page without models (`pageShowsStoredModels`).
   const cover = storedModelAtPoint(objects, end, modelSlack ?? STORED_MODEL_HIT_SCREEN_PX);
   if (!cover) return false;
-  const label = nativeLabelAt({ objects }, end);
+  const label = endLabel();
   return objects.slice(0, cover.layerIndex).some(object => {
     if (object.type !== "molecule" || object.id === sourceMoleculeId || moleculeDrawingHidden(object)) return false;
     return object.atoms.some(atom => distance(end, transformPointForObject(object, atom)) <= atomHitRadius ||
@@ -14343,7 +14363,8 @@ function otherMoleculeAtomsWithinReach(
   molecule: MoleculeObject,
   source: PagePoint,
   point: PagePoint,
-  modelSlack: number | undefined
+  modelSlack: number | undefined,
+  endLabel = dragEndLabel(pageObjects, point)
 ): OtherMoleculeLayoutAtom[] {
   const bondLength = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
   // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
@@ -14358,7 +14379,7 @@ function otherMoleculeAtomsWithinReach(
   });
   // Only a visible atom can be joined; the landing check reports a covered one at the end.
   return candidates.filter(atom => !nativeModelCoversDragEnd(pageObjects,
-    { moleculeId: atom.moleculeId, atomId: atom.id }, point, modelSlack));
+    { moleculeId: atom.moleculeId, atomId: atom.id }, point, modelSlack, endLabel));
 }
 
 function previewNativeMoleculeFreeformBondGrowthInBounds(
@@ -14379,14 +14400,15 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   }
 
   const drawingStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
+  const endLabel = dragEndLabel(pageObjects, point);
   const extension = planFreeformBondExtension({
     atoms: molecule.atoms,
     // Hydrogen bonds too: a drag along one edits it, as a click on it does.
     bonds: molecule.bonds,
-    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point, options.modelSlack),
+    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point, options.modelSlack, endLabel),
     sourceAtomId,
     endPoint: point,
-    endAtom: nativeBondEndAtomByLabel({ objects: pageObjects }, sourceAtom, point, molecule.id, options.modelSlack),
+    endAtom: nativeBondEndAtomByLabel({ objects: pageObjects }, sourceAtom, point, molecule.id, options.modelSlack, endLabel),
     bondLength: drawingStyle.bondLengthPx,
     pageBounds,
     minimumBondLength: freeformMinimumBondLength,
@@ -14402,11 +14424,11 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   }
   const endAtomId = extension.targetAtomId ?? extension.existingBondAtomId;
   const ending = extension.otherMoleculeTarget ?? (endAtomId ? { moleculeId: molecule.id, atomId: endAtomId } : undefined);
-  if (ending && nativeModelCoversDragEnd(pageObjects, ending, point, options.modelSlack)) {
+  if (ending && nativeModelCoversDragEnd(pageObjects, ending, point, options.modelSlack, endLabel)) {
     options.onModelCovers?.();
     return undefined;
   }
-  if (!ending && (nativeModelCoversNewAtom(pageObjects, molecule.id, point, options.modelSlack) ||
+  if (!ending && (nativeModelCoversNewAtom(pageObjects, molecule.id, point, options.modelSlack, endLabel) ||
       nativeModelCoversNewAtom(pageObjects, molecule.id, extension.newAtomPoint, options.modelSlack))) {
     options.onModelCovers?.();
     return undefined;
