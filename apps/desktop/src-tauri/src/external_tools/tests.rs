@@ -1651,29 +1651,41 @@ fn parity_probe(
     .expect("pinned CLI parity probe must finish within 30 seconds and the output cap")
 }
 
+/// The production parser of `codex features list` (`feature_probe::parse_codex_feature_rows`).
 fn codex_feature_rows(output: &str) -> Vec<(&str, bool)> {
-    output
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let mut fields = line.split_whitespace();
-            let name = fields.next().expect("feature name");
-            // The stage can contain spaces (e.g. 'under development'); the last field is the default.
-            let enabled = match fields.next_back() {
-                Some("true") => true,
-                Some("false") => false,
-                _ => panic!("Unexpected features list row: {line}"),
-            };
-            (name, enabled)
-        })
-        .collect()
+    super::feature_probe::parse_codex_feature_rows(output)
+}
+
+/// A real Codex prints only feature rows: a line the parser does not take is a format change.
+fn every_codex_feature_row(output: &str) -> Vec<(&str, bool)> {
+    let rows = codex_feature_rows(output);
+    let lines = output.lines().filter(|line| !line.trim().is_empty());
+    for line in lines.clone() {
+        let name = line.split_whitespace().next().unwrap_or_default();
+        assert!(
+            rows.iter().any(|(row, _)| *row == name),
+            "Unexpected features list row: {line}"
+        );
+    }
+    assert_eq!(rows.len(), lines.count());
+    rows
 }
 
 #[test]
-fn codex_feature_rows_parse_multiword_stages() {
+fn codex_feature_rows_parse_multiword_and_unknown_stages() {
     assert_eq!(
-        codex_feature_rows("apps stable true\nexperimental_tool under development false\n"),
-        [("apps", true), ("experimental_tool", false)]
+        every_codex_feature_row(concat!(
+            "apps stable true\n",
+            "experimental_tool under development false\n",
+            "multi_agent   deprecated   true\n",
+            "future_switch some stage codex adds later false\n",
+        )),
+        [
+            ("apps", true),
+            ("experimental_tool", false),
+            ("multi_agent", true),
+            ("future_switch", false)
+        ]
     );
 }
 
@@ -1786,7 +1798,7 @@ fn pinned_codex_accepts_rendered_run() {
     };
     let output = parity_probe(&spec, &["features", "list"], &parent, &temp.0);
     assert_eq!(output.code, Some(0), "{}", output.stderr);
-    let features = codex_feature_rows(&output.stdout);
+    let features = every_codex_feature_row(&output.stdout);
     assert!(!features.is_empty(), "features list must report features");
     let available: std::collections::BTreeSet<String> = features
         .iter()
@@ -2554,6 +2566,7 @@ fn main() {
    match mode.as_str() {
     "garbage"=>println!("not json"),
     "error"=>std::process::exit(7),
+    "crash"=>crash(),
     // A valid catalog in one line, longer than the 8 MiB catalog bound and than any pipe buffer:
     // only the bound refuses it, and the program blocks until it is ended.
     "too-much"=>println!("{{\"models\":[],\"padding\":\"{}\"}}","x".repeat(8*1024*1024+256*1024)),
@@ -2576,11 +2589,12 @@ fn main() {
    }
    match mode.as_str() {
     "error"=>std::process::exit(7),
+    "crash"=>crash(),
     "garbage"=>println!("Codex feature output has no feature rows"),
     "empty"=>{},
     "too-much"=>println!("{}","x".repeat(128*1024)),
     _=>{
-     let rows=fs::read_to_string("features.txt").unwrap_or_else(|_|"apps stable true\ncode_mode stable true\n".into());
+     let rows=fs::read_to_string("features.txt").unwrap_or_else(|_|"apps stable true\ncode_mode stable true\nmulti_agent deprecated true\nfuture_switch stage nobody knows yet false\n".into());
      print!("{rows}");
     }
    }
@@ -2726,6 +2740,12 @@ fn echo_run(args: &[String]) {
    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{id}\"}}");
    println!("{{\"type\":\"thread.started\",\"thread_id\":\"{id}-thread\"}}");
  }
+}
+/// Ends the program as a crash does: by SIGKILL on Unix (no crash report), by an NTSTATUS access
+/// violation code on Windows.
+fn crash() {
+ #[cfg(unix)] unsafe { unsafe extern "C" {fn raise(sig:i32)->i32;} raise(9); }
+ #[cfg(windows)] std::process::exit(0xC000_0005u32 as i32);
 }
 fn await_file(path: &str) {
  for _ in 0..60_000 { if std::path::Path::new(path).exists() {return;} thread::sleep(Duration::from_millis(10)); }

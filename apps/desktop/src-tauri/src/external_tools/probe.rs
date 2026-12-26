@@ -4,14 +4,14 @@ use super::{
     codex_auth::CodexAuth,
     env::{self, ParentEnv},
     pins::ToolPlatform,
+    program_cache::{self, ProgramCache, ReadBlock},
     run::{CaptureError, CodexProcesses, RunExtras, RunStatus, ToolRun},
 };
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
-    thread,
-    time::{Duration, Instant, SystemTime},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,42 +243,6 @@ pub(super) const CODEX_MODEL_OUTPUT_CAP: usize = 8 * 1024 * 1024;
 /// Standard error of the catalog probe keeps the ordinary probe bound.
 const CODEX_MODEL_STDERR_CAP: usize = 64 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ModelFile {
-    size: u64,
-    modified: SystemTime,
-}
-#[derive(Clone)]
-enum ModelProbeState {
-    Running(Arc<ToolRun>),
-    /// The program answered: its models, or `None` when it has no such command (it exited with an
-    /// error). Kept until the program file changes.
-    Ready(Option<Vec<ToolModel>>),
-    /// The catalog could not be read: no start, a timeout, too much output, an unreadable answer.
-    /// Tried again on an explicit refresh or when the program file changes.
-    Failed,
-}
-#[derive(Clone)]
-struct ModelProbeEntry {
-    /// Tells this probe from a later one of the same program.
-    number: u64,
-    file: ModelFile,
-    managed: bool,
-    state: ModelProbeState,
-}
-#[derive(Default)]
-struct ModelCatalogInner {
-    entries: Mutex<ModelEntries>,
-    changed: Condvar,
-    /// A test's replacement for the first status's wait.
-    #[cfg(test)]
-    first_wait: Mutex<Option<Duration>>,
-}
-#[derive(Default)]
-struct ModelEntries {
-    begun: u64,
-    programs: HashMap<PathBuf, ModelProbeEntry>,
-}
 /// What a status says about the catalog. `pending` is true only while the catalog is still being
 /// read, so that a later status may have models; the status carries it as `modelsPending`, which the
 /// desktop controller removes before a status reaches a plugin.
@@ -287,18 +251,24 @@ pub(super) struct CatalogAnswer {
     pub models: Option<Vec<ToolModel>>,
     pub pending: bool,
 }
-/// Why a catalog could not be read.
+/// Why a catalog or feature list could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CatalogFailure {
     Start,
     OutputLimit,
     Stopped,
+    /// Ended by a signal or a crash: tried again on a refresh.
+    Crashed,
     Unreadable,
 }
-/// Unlike the short health-probe cache, an answered catalog lives until the executable changes.
+/// Unlike the short health-probe cache, an answered catalog lives until the executable changes
+/// ([`ProgramCache`]). An answer of `None` means the program has no such command.
 #[derive(Clone, Default)]
 pub struct ModelCatalogCache {
-    inner: Arc<ModelCatalogInner>,
+    cache: ProgramCache<Option<Vec<ToolModel>>>,
+    /// A test's replacement for the status's wait.
+    #[cfg(test)]
+    first_wait: Arc<Mutex<Option<Duration>>>,
 }
 impl ModelCatalogCache {
     /// How long a status waits for a catalog it finds still being read. Production waits
@@ -306,19 +276,19 @@ impl ModelCatalogCache {
     /// unless they set their own, so that no test depends on a quick machine.
     pub(super) fn first_wait(&self) -> Duration {
         #[cfg(test)]
-        if let Some(wait) = *self.inner.first_wait.lock().unwrap() {
+        if let Some(wait) = *self.first_wait.lock().unwrap() {
             return wait;
         }
         super::run::supervision_limit(CODEX_MODEL_FIRST_WAIT)
     }
     #[cfg(test)]
     pub(super) fn set_first_wait(&self, wait: Duration) {
-        *self.inner.first_wait.lock().unwrap() = Some(wait);
+        *self.first_wait.lock().unwrap() = Some(wait);
     }
     /// How many programs have a catalog entry.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.inner.entries.lock().unwrap().programs.len()
+        self.cache.len()
     }
     /// The catalog of `program`: started when the program file is new or changed, or with
     /// `refresh` after a failure, and waited for at most `wait`.
@@ -333,129 +303,29 @@ impl ModelCatalogCache {
         refresh: bool,
         wait: Duration,
     ) -> CatalogAnswer {
-        let Some(file) = std::fs::metadata(program).ok().and_then(|metadata| {
-            Some(ModelFile {
-                size: metadata.len(),
-                modified: metadata.modified().ok()?,
-            })
-        }) else {
-            return CatalogAnswer::default();
-        };
-        let mut entries = self.inner.entries.lock().unwrap();
-        let start = match entries.programs.get(program) {
-            Some(entry) if entry.file == file => match &entry.state {
-                ModelProbeState::Ready(models) => {
-                    return CatalogAnswer {
-                        models: models.clone(),
-                        pending: false,
-                    }
-                }
-                ModelProbeState::Failed => refresh,
-                ModelProbeState::Running(_) => false,
-            },
-            _ => true,
-        };
-        if start {
-            entries.begun += 1;
-            let number = entries.begun;
-            // Started under the lock, so that `stop_managed` sees every probe that has begun.
-            let state = match start_catalog(program, parent, run_dir, managed, codex_auth) {
-                Ok(run) => {
-                    let inner = self.inner.clone();
-                    let (program, probe) = (program.to_owned(), run.clone());
-                    thread::spawn(move || {
-                        let outcome = finish_catalog(&probe);
-                        drop(probe);
-                        let mut entries = inner.entries.lock().unwrap();
-                        if let Some(entry) = entries
-                            .programs
-                            .get_mut(&program)
-                            .filter(|entry| entry.number == number)
-                        {
-                            entry.state = match outcome {
-                                Ok(models) => ModelProbeState::Ready(models),
-                                Err(_) => ModelProbeState::Failed,
-                            };
-                        }
-                        drop(entries);
-                        inner.changed.notify_all();
-                    });
-                    ModelProbeState::Running(run)
-                }
-                Err(_) => ModelProbeState::Failed,
-            };
-            entries.programs.insert(
-                program.to_owned(),
-                ModelProbeEntry {
-                    number,
-                    file: file.clone(),
-                    managed,
-                    state,
-                },
-            );
-        }
-
-        let deadline = Instant::now() + wait;
-        loop {
-            let Some(entry) = entries.programs.get(program).filter(|e| e.file == file) else {
-                // Stopped for an install or removal, or the file changed: the next status reads it.
-                return CatalogAnswer {
-                    models: None,
-                    pending: true,
-                };
-            };
-            match &entry.state {
-                ModelProbeState::Ready(models) => {
-                    return CatalogAnswer {
-                        models: models.clone(),
-                        pending: false,
-                    }
-                }
-                ModelProbeState::Failed => return CatalogAnswer::default(),
-                ModelProbeState::Running(_) => {
-                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                        return CatalogAnswer {
-                            models: None,
-                            pending: true,
-                        };
-                    };
-                    entries = self
-                        .inner
-                        .changed
-                        .wait_timeout(entries, remaining)
-                        .unwrap()
-                        .0;
-                }
-            }
+        let answer = self.cache.read(
+            program,
+            managed,
+            refresh,
+            wait,
+            || start_catalog(program, parent, run_dir, managed, codex_auth),
+            finish_catalog,
+        );
+        CatalogAnswer {
+            models: answer.value.flatten(),
+            pending: answer.pending,
         }
     }
-    /// Ends every catalog probe of a managed copy that is still running, as an install, update or
-    /// removal ends the program's other uses, so that Windows can replace the file. The next status
-    /// reads the catalog again.
-    pub(super) fn stop_managed(&self) -> Result<(), String> {
-        let runs = {
-            let mut entries = self.inner.entries.lock().unwrap();
-            let mut runs = Vec::new();
-            entries.programs.retain(|_, entry| match &entry.state {
-                ModelProbeState::Running(run) if entry.managed => {
-                    runs.push(run.clone());
-                    false
-                }
-                _ => true,
-            });
-            runs
-        };
-        self.inner.changed.notify_all();
-        for run in &runs {
-            // It has nothing to save.
-            run.kill_now(super::run::KillReason::Cancelled);
-        }
-        for run in runs {
-            if !run.wait_finished(super::run::supervision_limit(Duration::from_secs(5))) {
-                return Err("Codex's model list did not stop; try again.".into());
-            }
-        }
-        Ok(())
+}
+impl ProbeCache {
+    /// Blocks reads of the managed Codex copy, the model catalog's and the feature list's, ends
+    /// those running and waits for them. An install, update or removal holds the returned block
+    /// until it is over, failed or not; reads may start again when it is dropped.
+    pub(super) fn block_managed_reads(&self) -> Result<ReadBlock, String> {
+        program_cache::block_and_stop([
+            self.models.cache.block_managed(),
+            self.features.block_managed(),
+        ])
     }
 }
 
@@ -489,8 +359,10 @@ pub(super) fn start_catalog(
     .map_err(|_| CatalogFailure::Start)
 }
 
-/// Waits for a catalog run and reads it: `Ok(None)` for a program without the command. The catalog
-/// can hold long instructions; it is parsed here, released at once and never logged or returned.
+/// Waits for a catalog run and reads it: `Ok(None)` for a program without the command, which only a
+/// normal exit with a non-zero code means. A signal or crash is a failed read that a refresh tries
+/// again. The catalog can hold long instructions; it is parsed here, released at once and never
+/// logged or returned.
 pub(super) fn finish_catalog(run: &ToolRun) -> Result<Option<Vec<ToolModel>>, CatalogFailure> {
     let captured = run.capture_output(CODEX_MODEL_STDERR_CAP, || false);
     let stdout = run.take_whole_stdout();
@@ -504,6 +376,11 @@ pub(super) fn finish_catalog(run: &ToolRun) -> Result<Option<Vec<ToolModel>>, Ca
                 .ok()
                 .and_then(|text| parse_codex_models(&text));
             models.map(Some).ok_or(CatalogFailure::Unreadable)
+        }
+        RunStatus::Exited { code, signal, .. }
+            if program_cache::crashed(code, signal, ProbePlatform::current()) =>
+        {
+            Err(CatalogFailure::Crashed)
         }
         RunStatus::Exited { .. } => Ok(None),
         RunStatus::Killed { .. } => Err(CatalogFailure::Stopped),
