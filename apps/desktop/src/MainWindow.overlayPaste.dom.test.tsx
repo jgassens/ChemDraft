@@ -115,6 +115,15 @@ describe("Edit > Paste in an overlay that takes files", () => {
     expect(added).not.toHaveBeenCalled();
   });
 
+  it("finds macOS text beside a native picture by its pasteboard type", async () => {
+    read.mockResolvedValue({ types: ["public.utf8-plain-text", "public.png"],
+      textItems: [{ type: "public.utf8-plain-text", text: "CCO" }], imageItems: pngPayload.imageItems });
+    textarea().focus();
+    await choosePaste();
+    expect(document.execCommand).toHaveBeenCalledExactlyOnceWith("insertText", false, "CCO");
+    expect(added).not.toHaveBeenCalled();
+  });
+
   it("chooses text when rich text and a picture arrive together", async () => {
     read.mockResolvedValue({ ...pngPayload, types: ["text/plain", "text/html", "image/png"],
       textItems: [{ type: "text/plain", text: "words" }] });
@@ -122,6 +131,21 @@ describe("Edit > Paste in an overlay that takes files", () => {
     await choosePaste();
     expect(document.execCommand).toHaveBeenCalledExactlyOnceWith("insertText", false, "words");
     expect(added).not.toHaveBeenCalled();
+  });
+
+  it("explains an Explorer file copy read through the Windows menu path", async () => {
+    read.mockResolvedValue({ types: ["Shell IDList Array", "FileNameW", "FileContents", "Preferred DropEffect"], textItems: [] });
+    textarea().focus();
+    await choosePaste();
+    expect(store.getSnapshot().notice).toBe("Nothing here can be pasted from the clipboard. Drag the file onto this window instead.");
+    expect(added).not.toHaveBeenCalled();
+  });
+
+  it("uses the same read-failure notice whatever the clipboard held", async () => {
+    read.mockRejectedValue(new Error("clipboard busy"));
+    textarea().focus();
+    await choosePaste();
+    expect(store.getSnapshot().notice).toBe("The clipboard couldn't be read. Drag the file onto this window instead.");
   });
 });
 

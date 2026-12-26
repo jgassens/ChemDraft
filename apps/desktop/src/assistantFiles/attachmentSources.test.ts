@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { attachmentExtensions, browserDropSources, nativeAttachmentSource, pickAttachmentSources } from "./attachmentSources";
+import { attachmentExtensions, browserAttachmentSource, browserDropSources, nativeAttachmentSource, pastedAttachmentSources, pickAttachmentSources } from "./attachmentSources";
 
 const native = vi.hoisted(() => ({ open: vi.fn(), stat: vi.fn() }));
 vi.mock("../nativeFileDialog", () => ({ open: native.open }));
@@ -25,6 +25,11 @@ describe("attachment sources", () => {
   it("gives nothing when the file window is cancelled", async () => {
     native.open.mockResolvedValue(null);
     expect(await pickAttachmentSources(["pdf"], "windows")).toEqual([]);
+  });
+
+  it.each(["png", "jpg", "jpeg", "gif", "tif", "tiff", "bmp", "webp"])("renames a generic clipboard picture with its own extension: %s", extension => {
+    const source = browserAttachmentSource(new File(["x"], `image.${extension}`));
+    expect(pastedAttachmentSources([source], new Set()).map(item => item.name)).toEqual([`Pasted picture.${extension}`]);
   });
 
   it("tells folders apart on both routes", async () => {

@@ -46,8 +46,8 @@ export function pastedAttachmentSources(
   const used = new Set(existingNames);
   return sources.map(source => {
     const clean = attachmentName(source.name);
-    const generic = clean.toLowerCase() === "image.png";
-    const extension = PASTED_IMAGE_EXTENSIONS[source.mediaType ?? ""] ?? (generic ? "png" : undefined);
+    const generic = /^image\.(png|jpe?g|gif|tiff?|bmp|webp)$/i.exec(clean);
+    const extension = PASTED_IMAGE_EXTENSIONS[source.mediaType ?? ""] ?? generic?.[1]?.toLowerCase();
     if (extension === undefined || (!generic && source.name.trim().length > 0)) return source;
     let number = 1;
     let name = `Pasted picture.${extension}`;

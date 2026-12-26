@@ -1091,9 +1091,17 @@ Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scalin
 - Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
 - Paste a screenshot, a picture copied from a browser or PDF, and a file copied in the file manager, each by
   Cmd/Ctrl+V and by Edit > Paste: one action adds one chip, never two, and the draft, caret and page stay unchanged.
-  Two unnamed pictures are "Pasted picture.png", "Pasted picture 2.png" and so on. A copied file keeps its name even
-  though the clipboard also carries that name as text. Text copied from a word processor or spreadsheet with a picture
-  beside it pastes as text. Check the screenshot and browser-picture paths on macOS, Windows, Linux X11 and Wayland.
+  On Windows, a file copied in Explorer pastes with Ctrl+V; Edit > Paste shows "Nothing here can be pasted from the
+  clipboard. Drag the file onto this window instead." On macOS and Linux both routes add the file. Two unnamed pictures
+  are "Pasted picture.png", "Pasted picture 2.png" and so on; generic `image.jpg`, `image.jpeg`, `image.gif`,
+  `image.tif`, `image.tiff`, `image.bmp` and `image.webp` names keep their own extensions too. A copied file keeps its
+  name even though the clipboard also carries that name or path as text. Text copied from a word processor or
+  spreadsheet with a picture beside it pastes as text. Copy a structure in ChemDraft and paste into the text box:
+  its SMILES or label pastes as text, not the PNG beside it. Check these paths on macOS, Windows, Linux X11 and Wayland.
+- Start a slow clipboard read with a large picture and press Send at once: Send waits with the same reason as a file
+  being added, then that picture goes with the request. Paste once with the key and once with Edit > Paste in quick
+  succession, in both orders: their chips keep the actions' order. A clipboard with only HTML or RTF, a damaged or
+  oversized picture, or an unreadable clipboard shows a notice; an empty clipboard stays silent.
 - With 10 chips, shrink the window to its smallest size: the chips scroll, and the text box and Send stay visible.
 - Add a large TIFF and press Send at once: Send waits and says why. Remove the chip while it is read.
 - In Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says why and
