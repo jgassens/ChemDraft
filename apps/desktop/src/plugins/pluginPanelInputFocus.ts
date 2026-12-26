@@ -612,7 +612,10 @@ export function installPluginPanelInputFocus(
   subscribeFocus: (listener: (event: NativePanelFocusEvent) => void) => Promise<() => void> = listenNativePanelFocus,
   shortcuts?: PanelShortcutHandler,
   /** Where true, Tab from the last stop goes to the first and Shift+Tab from the first to the last. */
-  wrapTab: () => boolean = () => false
+  wrapTab: () => boolean = () => false,
+  /** Keys this window keeps from the drawing whatever they resolve to (a plugin's chat window, `overlayChatKeys`);
+   * plugin panel windows pass none. */
+  keepsKey?: (event: KeyboardEvent, commandId: string | undefined) => boolean
 ): () => void {
   if (requestFocus === requestNativeInputFocus && isDesktopRuntime()) {
     void registerNativeInputFocus().catch((error: unknown) =>
@@ -825,6 +828,10 @@ export function installPluginPanelInputFocus(
       return;
     }
     const commandId = shortcutHandler.resolve(event);
+    if (keepsKey?.(event, commandId)) {
+      if (reload) event.preventDefault();
+      return;
+    }
     if (commandId && commandId !== "document.closeTab" && !commandId.startsWith("document.closeTab.")) {
       event.preventDefault();
       if (shortcuts) shortcuts.forward(commandId);

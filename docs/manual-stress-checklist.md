@@ -1108,7 +1108,20 @@ build keeps it in the page. With the Assistant or the Overlay Demo, on each plat
   question, and end the question: the window appears drawn, not blank.
 - Reload the document window (development run): the chat window hides; reopening it shows the new state.
   Reload the chat window itself (development tools): it comes back with its state and its draft.
-- Disable or uninstall the plugin while its window is open: the window hides.
+- Disable or uninstall the plugin while its window is open: the window hides. Enable or install it again and
+  click its icon: the window shows the new conversation, not the old one.
+- Quit and relaunch, then click the icon at once (a cold page): the window opens with the keyboard in its
+  text box, also when the plugin's opener opens the box itself.
+- Select text in the conversation while objects are selected in the drawing, then Copy (keys and Edit menu):
+  the conversation text is on the clipboard and the drawing is untouched; Cut does nothing to the drawing.
+  With nothing in the window focused, plain letters, arrows, Delete, Enter and Tab do nothing in the drawing,
+  Edit > Select All selects the conversation, and Escape collapses the window. Open a list in the window and
+  press Escape: the list closes and the window stays.
+- With a dialog, Preferences or a palette focused, let the plugin open its box with focus: the window opens
+  without taking the keyboard.
+- Make the document answer a Send slowly (a busy machine or a debugger pause over 10 s): the window says it
+  did not answer and keeps the draft; the plugin never receives that Send later, and a Send accepted just
+  before the limit clears the draft and the error once the answer arrives.
 - Files are not taken in the window yet (a later step): check that a file dropped on it neither replaces
   the page nor reaches the drawing.
 

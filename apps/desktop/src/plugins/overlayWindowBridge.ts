@@ -7,10 +7,12 @@
  *
  * Document → chat: numbered state messages, published privately into the one chat window (Rust evaluates
  * them only there). `epoch` is new for each document page load and `revision` rises by one per message
- * and window. The first message after an open, and the answer to "send me everything", is complete; the
- * others carry only the parts that changed, at most one every 50 ms, and none while the window is not
- * open. A chat that sees a gap in `revision`, or a part from another `epoch`, asks for a complete one.
- * There is no other recovery.
+ * and window label for as long as the document page lives (also across a plugin disabled and enabled). The
+ * first message after an open, and the answer to "send me everything", is complete; the others carry only
+ * the parts that changed, at most one every 50 ms, and none while the window is not open. One state message
+ * is on its way at a time: what changes meanwhile goes out, newest only, when it is through. A chat that
+ * sees a gap in `revision`, or a part from another `epoch`, asks for a complete one. There is no other
+ * recovery. Answers to actions never wait behind state messages.
  *
  * Chat → document: one event for actions with an id and one for "send me everything", both through
  * `plugin_panel_event_forward`, which stamps the caller's label. The document accepts them only from the
@@ -39,6 +41,7 @@ export const OVERLAY_NO_ANSWER = "ChemDraft did not answer. Your message is stil
 export const OVERLAY_NOT_RECEIVED = "ChemDraft could not receive this action; try again.";
 export const OVERLAY_RELOADED = "The drawing window reloaded before it answered; try again.";
 export const OVERLAY_GONE = "This overlay is no longer available.";
+export const OVERLAY_TOO_LATE = "This message reached ChemDraft after the chat had stopped waiting, so it was not sent. Send it again.";
 
 const PANEL_LABEL_PREFIX = "plugin-panel-";
 const MAX_ACTION_ID = 200;
@@ -61,11 +64,15 @@ export type OverlayChatRest = {
   /** Why the icon's opening could not start the plugin: the chat's disabled state. */
   initializationError?: string;
 };
+/** The rest as a partial message carries it: the overlay's icon only when the icon itself changed. */
+export type OverlayChatRestUpdate = Omit<OverlayChatRest, "overlay"> & {
+  overlay: Omit<PluginCanvasOverlayContribution, "icon"> & { icon?: string };
+};
 export type OverlayChatParts = {
   status?: string;
   transcript?: readonly PluginOverlayTranscriptEntry[];
   content?: readonly CanvasOverlayContentSection[];
-  rest?: OverlayChatRest;
+  rest?: OverlayChatRestUpdate;
 };
 export type OverlayStateMessage = OverlayIdentity & {
   epoch: number;
@@ -81,7 +88,8 @@ export type OverlayAction =
   | { kind: "collapse" }
   | { kind: "openPanel" }
   | { kind: "draftRestored"; token: number; applied: boolean };
-export type OverlayActionMessage = OverlayIdentity & { id: string; epoch: number; action: OverlayAction };
+/** `sentAt`: when the chat sent it (ms since the epoch), so the document refuses a Send the chat gave up on. */
+export type OverlayActionMessage = OverlayIdentity & { id: string; epoch: number; sentAt: number; action: OverlayAction };
 export type OverlayResultMessage = OverlayIdentity & { id: string; epoch: number; result: PluginPanelActionResult };
 
 // ---------------------------------------------------------------------------------------------------
@@ -118,10 +126,11 @@ function readIdentity(value: Record<string, unknown>): OverlayIdentity | undefin
   return isId(value.pluginId) && isId(value.overlayId) ? { pluginId: value.pluginId, overlayId: value.overlayId } : undefined;
 }
 
-function isRest(value: unknown): value is OverlayChatRest {
+/** A partial message's rest may leave the icon out (unchanged); a complete one never does. */
+function isRest(value: unknown): value is OverlayChatRestUpdate {
   if (!isRecord(value) || !isRecord(value.overlay)) return false;
   const { overlay, draftRestore } = value;
-  return typeof overlay.id === "string" && typeof overlay.title === "string" && typeof overlay.icon === "string"
+  return typeof overlay.id === "string" && typeof overlay.title === "string" && optionalString(overlay.icon)
     && isRecord(overlay.prompt) && typeof value.panelLink === "boolean" && typeof value.requestPending === "boolean"
     && isCount(value.documentKey) && optionalString(value.panelTitle) && optionalString(value.stopCommandId)
     && optionalString(value.initializationError)
@@ -138,7 +147,8 @@ export function parseOverlayStateMessage(payload: unknown): OverlayStateMessage 
   if (!optionalString(status) || (transcript !== undefined && !(Array.isArray(transcript) && transcript.every(isRecord)))
     || (content !== undefined && !(Array.isArray(content) && content.every(section => isRecord(section) && typeof section.kind === "string")))
     || (rest !== undefined && !isRest(rest))) return undefined;
-  if (complete && (status === undefined || transcript === undefined || content === undefined || rest === undefined)) return undefined;
+  if (complete && (status === undefined || transcript === undefined || content === undefined || rest === undefined
+    || typeof rest.overlay.icon !== "string")) return undefined;
   return payload as OverlayStateMessage;
 }
 
@@ -163,8 +173,10 @@ export function parseOverlayActionMessage(payload: unknown): { message: OverlayA
   if (!isRecord(payload) || typeof payload.sourceLabel !== "string") return undefined;
   const identity = readIdentity(payload);
   if (!identity || typeof payload.id !== "string" || payload.id.length === 0 || payload.id.length > MAX_ACTION_ID
-    || typeof payload.epoch !== "number" || !isAction(payload.action)) return undefined;
-  return { message: { ...identity, id: payload.id, epoch: payload.epoch, action: payload.action }, sourceLabel: payload.sourceLabel };
+    || typeof payload.epoch !== "number" || typeof payload.sentAt !== "number" || !Number.isFinite(payload.sentAt)
+    || !isAction(payload.action)) return undefined;
+  return { message: { ...identity, id: payload.id, epoch: payload.epoch, sentAt: payload.sentAt, action: payload.action },
+    sourceLabel: payload.sourceLabel };
 }
 
 export function parseOverlaySyncMessage(payload: unknown): { identity: OverlayIdentity; sourceLabel: string } | undefined {
@@ -208,7 +220,7 @@ export function applyOverlayState(current: OverlayChatState | undefined, message
     // A complete message of another epoch is the new document page's and replaces everything.
     if (current && current.epoch === message.epoch && message.revision <= current.revision) return { state: current, outcome: "stale" };
     return { outcome: "applied", state: { epoch: message.epoch, revision: message.revision, status: parts.status!,
-      transcript: parts.transcript!, content: parts.content!, rest: parts.rest!, focusRevision } };
+      transcript: parts.transcript!, content: parts.content!, rest: parts.rest as OverlayChatRest, focusRevision } };
   }
   if (!current || current.epoch !== message.epoch) return { state: current, outcome: "resync" };
   if (message.revision <= current.revision) return { state: current, outcome: "stale" };
@@ -217,7 +229,7 @@ export function applyOverlayState(current: OverlayChatState | undefined, message
     ...(parts.status !== undefined ? { status: parts.status } : {}),
     ...(parts.transcript ? { transcript: parts.transcript } : {}),
     ...(parts.content ? { content: parts.content } : {}),
-    ...(parts.rest ? { rest: parts.rest } : {}) } };
+    ...(parts.rest ? { rest: { ...parts.rest, overlay: { ...parts.rest.overlay, icon: parts.rest.overlay.icon ?? current.rest.overlay.icon } } } : {}) } };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -241,6 +253,8 @@ export class OverlayWindowClient {
   private state: OverlayChatState | undefined;
   private readonly listeners = new Set<() => void>();
   private readonly pending = new Map<string, { settle: (result: PluginPanelActionResult) => void }>();
+  /** Actions the chat gave up on: an answer that still comes goes to the `late` promise of their result. */
+  private readonly late = new Map<string, (result: PluginPanelActionResult) => void>();
   private nextId = 0;
   /** The draft restore last handed to the composer, by epoch and token, and its stable object. */
   private restore: { epoch: number; token: number; object: CanvasOverlayDraftRestore } | undefined;
@@ -250,7 +264,8 @@ export class OverlayWindowClient {
   private takenRestore: number | undefined;
 
   constructor(readonly identity: OverlayIdentity, private readonly transport: OverlayChatTransport,
-    private readonly timers: Timers = realTimers, private readonly answerTimeoutMs = OVERLAY_ANSWER_TIMEOUT_MS) {}
+    private readonly timers: Timers = realTimers, private readonly answerTimeoutMs = OVERLAY_ANSWER_TIMEOUT_MS,
+    private readonly now: () => number = () => Date.now()) {}
 
   start = (): (() => void) => {
     const stopState = this.transport.listen(OVERLAY_STATE_EVENT, payload => this.receive(payload));
@@ -277,6 +292,8 @@ export class OverlayWindowClient {
     // Actions sent to an earlier document page get no answer: end them now.
     if (previousEpoch !== undefined && previousEpoch !== state!.epoch) {
       for (const [, entry] of this.pending) entry.settle({ ok: false, message: OVERLAY_RELOADED });
+      for (const settle of this.late.values()) settle({ ok: false, message: OVERLAY_RELOADED });
+      this.late.clear();
     }
     this.notify();
   };
@@ -285,6 +302,8 @@ export class OverlayWindowClient {
     const message = parseOverlayResultMessage(payload);
     if (!message || message.pluginId !== this.identity.pluginId || message.overlayId !== this.identity.overlayId) return;
     this.pending.get(message.id)?.settle(message.result);
+    const late = this.late.get(message.id);
+    if (late) { this.late.delete(message.id); late(message.result); }
   }
 
   /** Sends `action` and waits for its answer. Only a button's answer may take longer than 10 s. */
@@ -302,8 +321,12 @@ export class OverlayWindowClient {
         resolve(result);
       };
       this.pending.set(id, { settle });
-      if (!unlimited) timer = this.timers.setTimeout(() => settle({ ok: false, message: OVERLAY_NO_ANSWER }), this.answerTimeoutMs);
-      const message: OverlayActionMessage = { ...this.identity, id, epoch, action };
+      if (!unlimited) timer = this.timers.setTimeout(() => {
+        // The document may still have accepted it just before the limit: its answer goes to `late`.
+        const late = new Promise<PluginPanelActionResult>(resolveLate => this.late.set(id, resolveLate));
+        settle({ ok: false, message: OVERLAY_NO_ANSWER, late });
+      }, this.answerTimeoutMs);
+      const message: OverlayActionMessage = { ...this.identity, id, epoch, sentAt: this.now(), action };
       this.transport.forward(OVERLAY_ACTION_EVENT, message).catch(() => settle({ ok: false, message: OVERLAY_NOT_RECEIVED }));
     });
   };
@@ -391,7 +414,9 @@ export interface OverlayHostContext {
 export interface OverlayHostTransport {
   publish(targetLabel: string, event: string, payload: unknown): Promise<void>;
   listen(event: string, handler: (payload: unknown) => void): () => void;
-  open(identity: OverlayIdentity, title: string, focus: boolean): Promise<unknown>;
+  /** `fromPlugin`: the plugin's `overlays.open`, which Rust lets take the keyboard only from the document window
+   * or this chat window (the icon's click is not). */
+  open(identity: OverlayIdentity, title: string, focus: boolean, fromPlugin: boolean): Promise<unknown>;
   hide(label: string): Promise<unknown>;
 }
 
@@ -400,11 +425,22 @@ type HostWindow = OverlayIdentity & {
   label: string;
   open: boolean;
   revision: number;
-  sent?: { status: string; transcript: unknown; content: unknown; rest: string };
+  /** What the last state message carried: the rest without its icon, and the icon. */
+  sent?: { status: string; transcript: unknown; content: unknown; rest: string; icon: string };
   sentAt: number;
   timer?: unknown;
-  /** Publications and opens to one window go out in order. */
+  /** Opens and hides to one window go out in order; an open also waits for the state messages before it. */
   chain: Promise<void>;
+  /** A state message is on its way. The next one waits for it (`queued`) and then carries what is newest. */
+  sending: boolean;
+  queued?: "complete" | "changes";
+  /** Waiting for no state message on its way and no complete one queued. */
+  drained: (() => void)[];
+  /** An open asked for the keyboard. Every complete message carries it until one that answered the page's request
+   * for everything has (the page may not have existed when the open's own message went out). Closing drops it. */
+  wantsFocus: boolean;
+  /** The next complete message answers the page's request for everything. */
+  answeringSync: boolean;
   initializing: boolean;
   initializationError?: string;
 };
@@ -412,6 +448,11 @@ type HostWindow = OverlayIdentity & {
 const emptyTranscript: readonly PluginOverlayTranscriptEntry[] = Object.freeze([]);
 const emptyContent: readonly CanvasOverlayContentSection[] = Object.freeze([]);
 const keyOf = ({ pluginId, overlayId }: OverlayIdentity) => `${pluginId.length}:${pluginId}${overlayId}`;
+/** The rest as compared between messages: without its icon, which is compared on its own. */
+function restKey(rest: OverlayChatRest): { rest: string; icon: string } {
+  const { icon, ...overlay } = rest.overlay;
+  return { rest: JSON.stringify({ ...rest, overlay }), icon };
+}
 
 /** A new epoch for each document page load: a later page has a larger one. */
 export function newOverlayEpoch(now = Date.now()): number {
@@ -421,6 +462,9 @@ export function newOverlayEpoch(now = Date.now()): number {
 /** The document window's end: one per document page, for all of its overlays. */
 export class OverlayWindowHost {
   private readonly windows = new Map<string, HostWindow>();
+  /** The last revision of a window record that went away (plugin disabled or uninstalled): a new record of the
+   * same label goes on from it, so the hidden page, which lives on, never takes its messages for stale ones. */
+  private readonly lastRevisions = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
   private readonly seenOpens = new Map<string, object>();
   private readonly restoreTokens = new WeakMap<CanvasOverlayDraftRestore, number>();
@@ -465,6 +509,7 @@ export class OverlayWindowHost {
       // Plugin disabled or uninstalled: its window is hidden, as the box in the page went away.
       if (window.open) { closed = true; void this.transport.hide(window.label).catch(() => undefined); }
       if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
+      this.lastRevisions.set(key, window.revision);
       this.windows.delete(key);
     }
     for (const overlayId of this.seenOpens.keys()) {
@@ -478,7 +523,7 @@ export class OverlayWindowHost {
   openFromIcon = (pluginId: string, overlayId: string) => {
     const window = this.window({ pluginId, overlayId });
     if (!window) return;
-    this.open(window, true);
+    this.open(window, true, false);
     const context = this.context();
     if (context.runtime.getCanvasOverlayContents().get(overlayId)?.length || window.initializing) return;
     const run = context.initialize(pluginId, overlayId);
@@ -500,18 +545,22 @@ export class OverlayWindowHost {
     let window = this.windows.get(key);
     if (!window) {
       window = { pluginId: identity.pluginId, overlayId: identity.overlayId, key, label: overlayWindowLabel(identity),
-        open: false, revision: 0, sentAt: -Infinity, chain: Promise.resolve(), initializing: false };
+        open: false, revision: this.lastRevisions.get(key) ?? 0, sentAt: -Infinity, chain: Promise.resolve(), sending: false,
+        drained: [], wantsFocus: false, answeringSync: false, initializing: false };
       this.windows.set(key, window);
     }
     return window;
   }
 
-  private open(window: HostWindow, focus: boolean) {
+  private open(window: HostWindow, focus: boolean, fromPlugin: boolean) {
     const title = this.declaration(window)?.title ?? "";
     if (!window.open) { window.open = true; this.notify(); }
+    // An open without focus (the plugin's opener right after the icon's click) keeps the icon's wish.
+    if (focus) window.wantsFocus = true;
     // The complete state goes first, so a window shown again never shows an older conversation.
-    this.sendComplete(window, focus);
-    window.chain = window.chain.then(() => this.transport.open(window, title, focus)).then(() => undefined, () => {
+    this.sendComplete(window);
+    window.chain = window.chain.then(() => this.statesSent(window))
+      .then(() => this.transport.open(window, title, focus, fromPlugin)).then(() => undefined, () => {
       if (!window.open) return;
       window.open = false;
       this.notify();
@@ -525,13 +574,15 @@ export class OverlayWindowHost {
       this.seenOpens.set(overlayId, request);
       const entry = context.runtime.listCanvasOverlays().find(item => item.overlay.id === overlayId);
       const window = entry && this.window({ pluginId: entry.pluginId, overlayId });
-      if (window) this.open(window, request.focus && !context.canvasTextEditing());
+      if (window) this.open(window, request.focus && !context.canvasTextEditing(), true);
     }
   }
 
   private close(window: HostWindow, hide: boolean) {
     if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
     window.timer = undefined;
+    window.wantsFocus = false;
+    window.answeringSync = false;
     if (window.open) { window.open = false; this.notify(); }
     if (hide) window.chain = window.chain.then(() => this.transport.hide(window.label)).then(() => undefined, () => undefined);
     this.context().focusDrawing();
@@ -563,20 +614,40 @@ export class OverlayWindowHost {
       content: runtime.getCanvasOverlayContents().get(window.overlayId) ?? emptyContent, rest };
   }
 
-  private publish(window: HostWindow, event: string, payload: unknown) {
-    window.chain = window.chain.then(() => this.transport.publish(window.label, event, payload)).then(() => undefined, () => undefined);
+  /** One state message at a time: when it is through, a queued complete one goes at once, queued changes at the
+   * next slot, each built from what is newest then. */
+  private sendState(window: HostWindow, message: OverlayStateMessage) {
+    window.sending = true;
+    void this.transport.publish(window.label, OVERLAY_STATE_EVENT, message).catch(() => undefined).then(() => {
+      window.sending = false;
+      const queued = window.queued;
+      window.queued = undefined;
+      if (queued === "complete") this.sendComplete(window);
+      else if (queued === "changes") this.schedule(window);
+      if (!window.sending) for (const resolve of window.drained.splice(0)) resolve();
+    });
   }
 
-  private sendComplete(window: HostWindow, focus = false) {
+  /** Resolves once no state message is on its way to `window` and no complete one waits. */
+  private statesSent(window: HostWindow): Promise<void> {
+    if (!window.sending && window.queued !== "complete") return Promise.resolve();
+    return new Promise(resolve => window.drained.push(resolve));
+  }
+
+  private sendComplete(window: HostWindow) {
     if (!this.declaration(window)) return;
     if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
     window.timer = undefined;
+    if (window.sending) { window.queued = "complete"; return; }
     const parts = this.parts(window);
-    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, rest: JSON.stringify(parts.rest) };
+    const focus = window.wantsFocus;
+    // The page asked for everything, so it exists and gets this one: the wish has been carried.
+    if (window.answeringSync) { window.answeringSync = false; window.wantsFocus = false; }
+    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, ...restKey(parts.rest) };
     window.sentAt = this.now();
     const message: OverlayStateMessage = { pluginId: window.pluginId, overlayId: window.overlayId, epoch: this.epoch,
       revision: ++window.revision, complete: true, ...(focus ? { focus: true } : {}), parts };
-    this.publish(window, OVERLAY_STATE_EVENT, message);
+    this.sendState(window, message);
   }
 
   private scheduleAll() { for (const window of this.windows.values()) this.schedule(window); }
@@ -590,20 +661,24 @@ export class OverlayWindowHost {
   /** Only the parts that changed since the last message; nothing when none did. */
   private flush(window: HostWindow) {
     if (!window.open || !window.sent || !this.declaration(window)) return;
+    if (window.sending) { window.queued ??= "changes"; return; }
     const parts = this.parts(window);
-    const rest = JSON.stringify(parts.rest);
+    const { rest, icon } = restKey(parts.rest);
+    const { icon: _icon, ...overlayWithoutIcon } = parts.rest.overlay;
     const changed: OverlayChatParts = {
       ...(parts.status !== window.sent.status ? { status: parts.status } : {}),
       ...(parts.transcript !== window.sent.transcript ? { transcript: parts.transcript } : {}),
       ...(parts.content !== window.sent.content ? { content: parts.content } : {}),
-      ...(rest !== window.sent.rest ? { rest: parts.rest } : {})
+      // The icon (often a large data URL) only when it changed itself.
+      ...(rest !== window.sent.rest || icon !== window.sent.icon
+        ? { rest: icon !== window.sent.icon ? parts.rest : { ...parts.rest, overlay: overlayWithoutIcon } } : {})
     };
     if (Object.keys(changed).length === 0) return;
-    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, rest };
+    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, rest, icon };
     window.sentAt = this.now();
     const message: OverlayStateMessage = { pluginId: window.pluginId, overlayId: window.overlayId, epoch: this.epoch,
       revision: ++window.revision, complete: false, parts: changed };
-    this.publish(window, OVERLAY_STATE_EVENT, message);
+    this.sendState(window, message);
   }
 
   /** Only from the overlay's own window: Rust stamped the label, the document compares it. */
@@ -616,23 +691,30 @@ export class OverlayWindowHost {
     const sync = parseOverlaySyncMessage(payload);
     const window = sync && this.registered(sync.identity, sync.sourceLabel);
     // Only while open: a page loads after its open, and a hidden window is sent everything when it opens again.
-    if (window?.open) this.sendComplete(window);
+    if (!window?.open) return;
+    window.answeringSync = true;
+    this.sendComplete(window);
   }
 
   private async receiveAction(payload: unknown) {
     const parsed = parseOverlayActionMessage(payload);
     if (!parsed || !parsed.sourceLabel.startsWith(`${PANEL_LABEL_PREFIX}v1o`)) return;
     const { message, sourceLabel } = parsed;
+    // Straight to the window: an answer never waits behind state messages.
     const answer = (result: PluginPanelActionResult) => {
       const reply: OverlayResultMessage = { pluginId: message.pluginId, overlayId: message.overlayId, id: message.id, epoch: this.epoch, result };
-      const window = this.windows.get(keyOf(message));
-      if (window?.label === sourceLabel) this.publish(window, OVERLAY_RESULT_EVENT, reply);
-      else void this.transport.publish(sourceLabel, OVERLAY_RESULT_EVENT, reply).catch(() => undefined);
+      void this.transport.publish(sourceLabel, OVERLAY_RESULT_EVENT, reply).catch(() => undefined);
     };
     const window = this.registered(message, sourceLabel);
     if (!window) return answer({ ok: false, message: OVERLAY_GONE });
     // An action from a chat that still shows an earlier document page's state.
     if (message.epoch !== this.epoch) return answer({ ok: false, message: OVERLAY_RELOADED });
+    // A Send or a first-list pick the chat has already given up on (it said so and kept the draft) is not run: the
+    // user would send it again, and it would run twice. A button's answer has no limit.
+    const { action } = message;
+    if (action.kind === "request" && action.request.control !== "button" && this.now() - message.sentAt >= OVERLAY_ANSWER_TIMEOUT_MS) {
+      return answer({ ok: false, message: OVERLAY_TOO_LATE });
+    }
     let result: PluginPanelActionResult;
     try { result = await this.perform(window, message.action); }
     catch { result = { ok: false, message: "The action could not be completed." }; }
@@ -664,9 +746,11 @@ export class OverlayWindowHost {
 // ---------------------------------------------------------------------------------------------------
 // Tauri transports.
 
+/** Loaded once and shared: answers, states, opens and hides go out concurrently. */
+let coreApi: Promise<typeof import("@tauri-apps/api/core")> | undefined;
 const invoke = async (command: string, args: Record<string, unknown>) => {
-  const core = await import("@tauri-apps/api/core");
-  return core.invoke(command, args);
+  coreApi ??= import("@tauri-apps/api/core");
+  return (await coreApi).invoke(command, args);
 };
 
 /** Loaded once and shared by the host's listeners. */
@@ -688,7 +772,7 @@ export function tauriOverlayHostTransport(): OverlayHostTransport {
     // Rust evaluates it in the target window only: other windows never see a chat's messages.
     publish: async (targetLabel, event, payload) => { await invoke("open_plugin_panel_window", { publication: { targetLabel, event, payload } }); },
     listen: listenNative,
-    open: ({ pluginId, overlayId }, title, focus) => invoke("open_plugin_overlay_window", { pluginId, overlayId, title, focus }),
+    open: ({ pluginId, overlayId }, title, focus, fromPlugin) => invoke("open_plugin_overlay_window", { pluginId, overlayId, title, focus, fromPlugin }),
     hide: label => invoke("hide_plugin_panel_from_main", { label })
   };
 }

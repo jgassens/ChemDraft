@@ -71,10 +71,12 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
   const chatListeners = new Map<string, Map<string, Set<(payload: unknown) => void>>>();
   const published: Published[] = [];
   const forwarded: { label: string; event: string; payload: Record<string, unknown> }[] = [];
-  const opened: { identity: OverlayIdentity; title: string; focus: boolean }[] = [];
+  const opened: { identity: OverlayIdentity; title: string; focus: boolean; fromPlugin: boolean }[] = [];
   const hidden: string[] = [];
   /** While set, publications are held back (a lost or late message). */
   let drop: ((published: Published) => boolean) | undefined;
+  /** While set, a publication waits for the promise it returns before it is delivered (slow IPC). */
+  let gate: ((published: Published) => Promise<void> | undefined) | undefined;
   const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
   const add = (map: Map<string, Set<(payload: unknown) => void>>, event: string, handler: (payload: unknown) => void) => {
     const set = map.get(event) ?? new Set();
@@ -86,11 +88,13 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
     publish: async (label, event, payload) => {
       const entry = { label, event, payload: copy(payload) as Record<string, unknown> };
       published.push(entry);
+      const held = gate?.(entry);
+      if (held) await held;
       if (drop?.(entry)) return;
       for (const handler of chatListeners.get(label)?.get(event) ?? []) handler(copy(payload));
     },
     listen: (event, handler) => add(hostListeners, event, handler),
-    open: async (identity, title, focus) => { opened.push({ identity, title, focus }); },
+    open: async (identity, title, focus, fromPlugin) => { opened.push({ identity, title, focus, fromPlugin }); },
     hide: async label => { hidden.push(label); }
   };
   const context: OverlayHostContext & { pending: boolean; textEditing: boolean; key: number } = {
@@ -125,5 +129,5 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
   /** Delivers into the host as the native layer would (a native close, a forged message). */
   const toHost = (event: string, payload: unknown) => { for (const handler of hostListeners.get(event) ?? []) handler(payload); };
   return { runtime, host, context, published, forwarded, opened, hidden, chatTransport, toHost,
-    setDrop: (next: typeof drop) => { drop = next; } };
+    setDrop: (next: typeof drop) => { drop = next; }, setGate: (next: typeof gate) => { gate = next; } };
 }

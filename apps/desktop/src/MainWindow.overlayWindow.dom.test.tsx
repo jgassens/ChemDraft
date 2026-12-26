@@ -7,7 +7,8 @@ import { MainWindow } from "./MainWindow";
 import { createPhase4Document } from "./documentWorkflow";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import {
-  OVERLAY_ACTION_EVENT, OVERLAY_GONE, OVERLAY_RELOADED, OVERLAY_RESULT_EVENT, OVERLAY_STATE_EVENT, OVERLAY_SYNC_EVENT, overlayWindowLabel
+  OVERLAY_ACTION_EVENT, OVERLAY_GONE, OVERLAY_RELOADED, OVERLAY_RESULT_EVENT, OVERLAY_STATE_EVENT, OVERLAY_SYNC_EVENT, OVERLAY_TOO_LATE,
+  overlayWindowLabel
 } from "./plugins/overlayWindowBridge";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT } from "./plugins/panelBridge";
 
@@ -113,7 +114,7 @@ describe("a plugin's chat box in its own window (desktop)", () => {
     expect(container.querySelector(".plugin-canvas-overlay-chat")).toBeNull();
     await act(async () => icon().click());
     await settle();
-    expect(calls("open_plugin_overlay_window")).toEqual([{ pluginId, overlayId, title: "Assistant", focus: true }]);
+    expect(calls("open_plugin_overlay_window")).toEqual([{ pluginId, overlayId, title: "Assistant", focus: true, fromPlugin: false }]);
     // The complete state went to that window first, and asked for the keyboard in the text box.
     const [state] = publications(OVERLAY_STATE_EVENT);
     expect(state).toMatchObject({ targetLabel: label, payload: { pluginId, overlayId, revision: 1, complete: true, focus: true } });
@@ -133,7 +134,7 @@ describe("a plugin's chat box in its own window (desktop)", () => {
     await settle();
     const epoch = publications(OVERLAY_STATE_EVENT)[0]!.payload.epoch;
     (document.activeElement as HTMLElement | null)?.blur();
-    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "c1", epoch, action: { kind: "collapse" }, sourceLabel: label });
+    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "c1", epoch, sentAt: Date.now(), action: { kind: "collapse" }, sourceLabel: label });
     expect(calls("hide_plugin_panel_from_main")).toEqual([{ label }]);
     expect(document.activeElement).toBe(container.querySelector(".canvas-region"));
     expect(icon().getAttribute("aria-expanded")).toBe("false");
@@ -152,18 +153,32 @@ describe("a plugin's chat box in its own window (desktop)", () => {
     await settle();
     const epoch = publications(OVERLAY_STATE_EVENT)[0]!.payload.epoch as number;
     const request = { kind: "request", request: { sectionId: "prompt", control: "prompt", text: "Draw benzene" } };
-    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "old", epoch: epoch - 1, action: request, sourceLabel: label });
+    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "old", epoch: epoch - 1, sentAt: Date.now(), action: request, sourceLabel: label });
     const other = overlayWindowLabel({ pluginId: "org.example.other", overlayId });
-    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "foreign", epoch, action: request, sourceLabel: other });
+    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "foreign", epoch, sentAt: Date.now(), action: request, sourceLabel: other });
     expect(send).not.toHaveBeenCalled();
     const results = publications(OVERLAY_RESULT_EVENT);
     expect(results.find(entry => entry.payload.id === "old")).toMatchObject({ targetLabel: label, payload: { result: { ok: false, message: OVERLAY_RELOADED } } });
     expect(results.find(entry => entry.payload.id === "foreign")).toMatchObject({ targetLabel: other, payload: { result: { ok: false, message: OVERLAY_GONE } } });
-    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "s1", epoch, action: request, sourceLabel: label });
+    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "s1", epoch, sentAt: Date.now(), action: request, sourceLabel: label });
     await settle();
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0]![0].input).toMatchObject({ text: "Draw benzene", overlayId, source: "overlay" });
     expect(publications(OVERLAY_RESULT_EVENT).find(entry => entry.payload.id === "s1")).toMatchObject({ payload: { result: { ok: true } } });
+    // A Send the chat already gave up on (made over 10 s ago) is refused, so the user's second Send is the only one.
+    await deliver(OVERLAY_ACTION_EVENT, { pluginId, overlayId, id: "late", epoch, sentAt: Date.now() - 10_001, action: request, sourceLabel: label });
+    await settle();
+    expect(send).toHaveBeenCalledOnce();
+    expect(publications(OVERLAY_RESULT_EVENT).find(entry => entry.payload.id === "late"))
+      .toMatchObject({ targetLabel: label, payload: { result: { ok: false, message: OVERLAY_TOO_LATE } } });
+  });
+
+  it("marks the plugin's own open, which Rust lets take the keyboard only from the document or its window", async () => {
+    const { send } = await renderWithAssistant();
+    send.mockImplementation(async context => { await context.overlays!.open({ overlayId, focus: true }); });
+    await act(async () => { await native.runtime!.host.invokeCommand(commandId); });
+    await settle();
+    expect(calls("open_plugin_overlay_window")).toEqual([{ pluginId, overlayId, title: "Assistant", focus: true, fromPlugin: true }]);
   });
 
   it("answers the window's request for everything only from its own label", async () => {

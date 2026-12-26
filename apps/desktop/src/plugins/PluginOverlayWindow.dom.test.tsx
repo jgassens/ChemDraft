@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { detectShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { OVERLAY_BUSY_MESSAGE } from "./pluginCanvasOverlayControls";
-import { overlayWindowId, OVERLAY_ACTION_EVENT } from "./overlayWindowBridge";
+import type { PluginPanelActionResult } from "./pluginPanelActionTypes";
+import { overlayWindowId, OVERLAY_ACTION_EVENT, OVERLAY_ANSWER_TIMEOUT_MS, OVERLAY_NO_ANSWER } from "./overlayWindowBridge";
 import { firstPaintEnvironment, PluginOverlayWindow } from "./PluginOverlayWindow";
 import { overlayBridgeHarness, testOverlay } from "../testSupport/overlayWindowHarness";
 import { MemoryStorage } from "../testSupport/memoryStorage";
@@ -103,6 +104,35 @@ describe("PluginOverlayWindow", () => {
     const collapses = forwarded.filter(entry => entry.event === OVERLAY_ACTION_EVENT && (entry.payload.action as { kind: string }).kind === "collapse");
     expect(collapses).toHaveLength(2);
     stopHost();
+  });
+
+  it("clears the draft and the error when a Send it gave up on was accepted after all, unless the draft changed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { host, context, render, stopHost } = setup();
+      await render();
+      await act(async () => host.openFromIcon(A.pluginId, A.overlayId));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const accepts: (() => void)[] = [];
+      context.dispatch = vi.fn(() => new Promise<PluginPanelActionResult>(resolve => { accepts.push(() => resolve({ ok: true })); }));
+      const sendLate = async (text: string) => {
+        await type(text);
+        await send();
+        await act(async () => { await vi.advanceTimersByTimeAsync(OVERLAY_ANSWER_TIMEOUT_MS); });
+        expect(textarea().value).toBe(text);
+        expect(container.textContent).toContain(OVERLAY_NO_ANSWER);
+      };
+      await sendLate("Draw benzene");
+      await act(async () => { accepts[0]!(); await vi.advanceTimersByTimeAsync(0); });
+      expect(textarea().value).toBe("");
+      expect(container.textContent).not.toContain(OVERLAY_NO_ANSWER);
+      // A draft the user changed meanwhile stays.
+      await sendLate("Draw toluene");
+      await type("Draw toluene, please");
+      await act(async () => { accepts[1]!(); await vi.advanceTimersByTimeAsync(0); });
+      expect(textarea().value).toBe("Draw toluene, please");
+      stopHost();
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps a copy of the draft that survives a reload of the page", async () => {

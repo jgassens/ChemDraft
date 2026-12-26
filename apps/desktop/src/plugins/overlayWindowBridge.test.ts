@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import {
-  applyOverlayState, OVERLAY_ACTION_EVENT, OVERLAY_GONE, OVERLAY_NO_ANSWER, OVERLAY_RELOADED, OVERLAY_RESULT_EVENT,
-  OVERLAY_STATE_EVENT, OVERLAY_SYNC_EVENT, OverlayWindowClient, overlayWindowLabel, parseOverlayActionMessage,
+  applyOverlayState, OVERLAY_ACTION_EVENT, OVERLAY_ANSWER_TIMEOUT_MS, OVERLAY_GONE, OVERLAY_NO_ANSWER, OVERLAY_RELOADED,
+  OVERLAY_RESULT_EVENT, OVERLAY_STATE_EVENT, OVERLAY_SYNC_EVENT, OVERLAY_TOO_LATE, OverlayWindowClient, overlayWindowLabel, parseOverlayActionMessage,
   parseOverlayStateMessage, parseOverlayWindowId, type OverlayChatState, type OverlayStateMessage
 } from "./overlayWindowBridge";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT } from "./panelBridge";
@@ -46,12 +46,20 @@ describe("messages are checked on arrival", () => {
     expect(parseOverlayStateMessage({ ...A, epoch: 1, revision: 0, complete: false, parts: {} })).toBeUndefined();
     expect(parseOverlayStateMessage({ ...A, epoch: 1, revision: 2, complete: false, parts: { status: 3 } })).toBeUndefined();
     expect(parseOverlayStateMessage({ ...A, epoch: 1, revision: 2, complete: false, parts: { status: "x" } })).toBeDefined();
-    expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, action: { kind: "stop" } })).toBeUndefined();
-    expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, action: { kind: "run" }, sourceLabel: "x" })).toBeUndefined();
-    expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, sourceLabel: "x",
+    expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, sentAt: 1, action: { kind: "stop" } })).toBeUndefined();
+    expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, sentAt: 1, action: { kind: "run" }, sourceLabel: "x" })).toBeUndefined();
+    expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, sentAt: 1, sourceLabel: "x",
       action: { kind: "request", request: { sectionId: "s", control: "prompt", commandId: "evil", reportRevision: 2 } } })).toBeUndefined();
+    // A Send carries when it was made.
     expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, sourceLabel: "x",
+      action: { kind: "request", request: { sectionId: "s", control: "prompt", text: "hi" } } })).toBeUndefined();
+    expect(parseOverlayActionMessage({ ...A, id: "1", epoch: 1, sentAt: 1, sourceLabel: "x",
       action: { kind: "request", request: { sectionId: "s", control: "prompt", text: "hi" } } })?.message.action.kind).toBe("request");
+    // A complete message always carries the icon; a partial one may leave an unchanged icon out.
+    const { icon: _icon, ...overlay } = testOverlay(A.overlayId);
+    const rest = { overlay, panelLink: false, requestPending: false, documentKey: 0 };
+    expect(parseOverlayStateMessage({ ...A, epoch: 1, revision: 1, complete: true, parts: { status: "", transcript: [], content: [], rest } })).toBeUndefined();
+    expect(parseOverlayStateMessage({ ...A, epoch: 1, revision: 2, complete: false, parts: { rest } })).toBeDefined();
   });
 });
 
@@ -116,7 +124,7 @@ describe("ordering and epochs", () => {
     const { host, toHost, published, labelA, context, stop } = setup();
     host.openFromIcon(A.pluginId, A.overlayId);
     await flush();
-    toHost(OVERLAY_ACTION_EVENT, { ...A, id: "old", epoch: 1, action: { kind: "request", request: { sectionId: "message", control: "prompt", text: "hi" } }, sourceLabel: labelA });
+    toHost(OVERLAY_ACTION_EVENT, { ...A, id: "old", epoch: 1, sentAt: Date.now(), action: { kind: "request", request: { sectionId: "message", control: "prompt", text: "hi" } }, sourceLabel: labelA });
     await flush();
     expect(context.dispatch).not.toHaveBeenCalled();
     expect(published.find(entry => entry.event === OVERLAY_RESULT_EVENT)?.payload)
@@ -187,11 +195,11 @@ describe("actions", () => {
     host.openFromIcon(A.pluginId, A.overlayId);
     await flush();
     const request = { kind: "request", request: { sectionId: "message", control: "prompt", text: "hi" } };
-    toHost(OVERLAY_ACTION_EVENT, { ...A, id: "x1", epoch: host.epoch, action: request, sourceLabel: labelB });
-    toHost(OVERLAY_ACTION_EVENT, { pluginId: "org.gone", overlayId: "overlay.gone", id: "x2", epoch: host.epoch, action: request,
+    toHost(OVERLAY_ACTION_EVENT, { ...A, id: "x1", epoch: host.epoch, sentAt: Date.now(), action: request, sourceLabel: labelB });
+    toHost(OVERLAY_ACTION_EVENT, { pluginId: "org.gone", overlayId: "overlay.gone", id: "x2", epoch: host.epoch, sentAt: Date.now(), action: request,
       sourceLabel: overlayWindowLabel({ pluginId: "org.gone", overlayId: "overlay.gone" }) });
     // A panel label is never answered as an overlay.
-    toHost(OVERLAY_ACTION_EVENT, { ...A, id: "x3", epoch: host.epoch, action: request, sourceLabel: "plugin-panel-v1x61x62" });
+    toHost(OVERLAY_ACTION_EVENT, { ...A, id: "x3", epoch: host.epoch, sentAt: Date.now(), action: request, sourceLabel: "plugin-panel-v1x61x62" });
     await flush();
     expect(context.dispatch).not.toHaveBeenCalled();
     const results = published.filter(entry => entry.event === OVERLAY_RESULT_EVENT);
@@ -229,7 +237,7 @@ describe("actions", () => {
     context.dispatch = vi.fn(() => new Promise<PluginPanelActionResult>(() => undefined));
     const send = clientA.action({ kind: "request", request: { sectionId: "message", control: "prompt", text: "hi" } });
     await vi.advanceTimersByTimeAsync(10_000);
-    await expect(send).resolves.toEqual({ ok: false, message: OVERLAY_NO_ANSWER });
+    await expect(send).resolves.toMatchObject({ ok: false, message: OVERLAY_NO_ANSWER });
     stop();
   });
 
@@ -258,6 +266,11 @@ describe("actions", () => {
     runtime.requestOpen(A.overlayId, true);
     await flush();
     expect(opened.map(entry => entry.focus)).toEqual([true, false]);
+    // Marked as the plugin's own, which Rust lets take the keyboard only from the document or this chat window.
+    expect(opened.map(entry => entry.fromPlugin)).toEqual([true, true]);
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened.at(-1)).toMatchObject({ focus: true, fromPlugin: false });
     runtime.overlays.splice(0, 1);
     host.refresh();
     await flush();
@@ -318,6 +331,193 @@ describe("draft restore", () => {
     expect(drops).toHaveLength(1);
     expect(drops[0]!.payload.action).toMatchObject({ applied: false });
     expect(runtime.getCanvasOverlayDraftRestore(A.overlayId)).toBeUndefined();
+    stop();
+  });
+});
+
+/** As in reality: the window's page starts only after the open was asked for, and its own first message is lost. */
+function setupLatePage() {
+  const harness = overlayBridgeHarness(overlays);
+  const stops = [harness.host.start()];
+  const startClient = (now?: () => number) => {
+    const client = new OverlayWindowClient(A, harness.chatTransport(A), undefined, undefined, now);
+    stops.push(client.start());
+    return client;
+  };
+  return { ...harness, startClient, labelA: overlayWindowLabel(A), stop: () => stops.forEach(stop => stop()) };
+}
+
+describe("the keyboard wish of an open", () => {
+  it("reaches a page that starts after the open, once, and only through the answer to its request", async () => {
+    const { host, published, labelA, startClient, stop } = setupLatePage();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    // Published before the page existed: lost.
+    expect(states(published, labelA)).toHaveLength(1);
+    const client = startClient();
+    await flush();
+    const answer = states(published, labelA).at(-1)!;
+    expect(answer).toMatchObject({ complete: true, focus: true });
+    expect(client.getState()?.focusRevision).toBe(answer.revision);
+    // A later request for everything (a gap) no longer moves the keyboard.
+    client.sync();
+    await flush();
+    expect(states(published, labelA).at(-1)).toMatchObject({ complete: true });
+    expect(states(published, labelA).at(-1)!.focus).toBeUndefined();
+    stop();
+  });
+
+  it("survives the plugin's own open without focus right after the icon's", async () => {
+    const { host, runtime, published, labelA, startClient, stop } = setupLatePage();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    // The icon's opener command calls `overlays.open` without focus.
+    runtime.requestOpen(A.overlayId, false);
+    await flush();
+    const client = startClient();
+    await flush();
+    expect(states(published, labelA).at(-1)).toMatchObject({ complete: true, focus: true });
+    expect(client.getState()?.focusRevision).toBeDefined();
+    stop();
+  });
+
+  it("is dropped when the window closes before its page asked", async () => {
+    const { host, runtime, toHost, published, labelA, startClient, stop } = setupLatePage();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    toHost(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, labelA);
+    runtime.requestOpen(A.overlayId, false);
+    await flush();
+    const client = startClient();
+    await flush();
+    expect(states(published, labelA).at(-1)!.focus).toBeUndefined();
+    expect(client.getState()?.focusRevision).toBeUndefined();
+    stop();
+  });
+});
+
+describe("a plugin disabled and enabled again", () => {
+  it("goes on with the revisions its hidden page knows, so the page shows the new conversation", async () => {
+    const { host, runtime, clientA, published, labelA, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    for (const text of ["one", "two", "three"]) { runtime.setStatus(A.overlayId, text); await vi.advanceTimersByTimeAsync(60); }
+    expect(clientA.getState()).toMatchObject({ status: "three", revision: 4 });
+    // Disabled: its record goes and its window hides; the page lives on.
+    const [entry] = runtime.overlays.splice(0, 1);
+    host.refresh();
+    await flush();
+    // Enabled again, with a new conversation.
+    runtime.overlays.unshift(entry!);
+    runtime.setStatus(A.overlayId, "");
+    runtime.setTranscript(A.overlayId, [{ role: "assistant", text: "A new conversation" }]);
+    host.refresh();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(states(published, labelA).at(-1)).toMatchObject({ complete: true, revision: 5 });
+    expect(clientA.getState()).toMatchObject({ revision: 5, status: "", transcript: [{ text: "A new conversation" }] });
+    stop();
+  });
+});
+
+describe("a Send the chat gave up on", () => {
+  const send = { kind: "request", request: { sectionId: "message", control: "prompt", text: "hi" } } as const;
+
+  it("is refused by the document when it arrives after the chat's limit, with a plain sentence", async () => {
+    const { host, context, startClient, stop } = setupLatePage();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    // Made 10 s ago (it waited in the native layer): the chat has already said it failed.
+    const client = startClient(() => Date.now() - OVERLAY_ANSWER_TIMEOUT_MS);
+    await flush();
+    const [result] = await Promise.all([client.action(send), flush()]);
+    expect(result).toEqual({ ok: false, message: OVERLAY_TOO_LATE });
+    expect(context.dispatch).not.toHaveBeenCalled();
+    // A button has no limit.
+    await Promise.all([client.action({ kind: "request", request: { sectionId: "card", control: "button", controlId: "go" } }), flush()]);
+    expect(context.dispatch).toHaveBeenCalledOnce();
+    stop();
+  });
+
+  it("hands an answer that still comes, accepted, to the result's `late`", async () => {
+    const { host, clientA, context, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    let accept!: () => void;
+    context.dispatch = vi.fn(() => new Promise<PluginPanelActionResult>(resolve => { accept = () => resolve({ ok: true }); }));
+    const sent = clientA.action(send);
+    await vi.advanceTimersByTimeAsync(OVERLAY_ANSWER_TIMEOUT_MS);
+    const result = await sent;
+    expect(result).toMatchObject({ ok: false, message: OVERLAY_NO_ANSWER });
+    const late = (result as { late?: Promise<PluginPanelActionResult> }).late;
+    expect(late).toBeDefined();
+    accept();
+    await flush();
+    await expect(late).resolves.toEqual({ ok: true });
+    stop();
+  });
+});
+
+describe("streaming", () => {
+  it("never queues a second state behind one not yet through, sends the newest when it is, and answers at once", async () => {
+    const { host, runtime, clientA, published, labelA, setGate, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    let release!: () => void;
+    setGate(entry => entry.event === OVERLAY_STATE_EVENT ? new Promise<void>(resolve => { release = resolve; }) : undefined);
+    runtime.setStatus(A.overlayId, "first");
+    await vi.advanceTimersByTimeAsync(60);
+    expect(states(published, labelA)).toHaveLength(2);
+    for (let index = 0; index < 5; index += 1) {
+      runtime.setStatus(A.overlayId, `step ${index}`);
+      runtime.setTranscript(A.overlayId, [{ role: "assistant", text: `answer ${index}` }]);
+      await vi.advanceTimersByTimeAsync(60);
+    }
+    // Still only the one on its way.
+    expect(states(published, labelA)).toHaveLength(2);
+    // An answer does not wait behind it.
+    const [answer] = await Promise.all([clientA.action({ kind: "openPanel" }), flush()]);
+    expect(answer).toEqual({ ok: true });
+    setGate(undefined);
+    release();
+    await vi.advanceTimersByTimeAsync(60);
+    const sent = states(published, labelA);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({ complete: false, revision: 3, parts: { status: "step 4", transcript: [{ text: "answer 4" }] } });
+    expect(clientA.getState()).toMatchObject({ revision: 3, status: "step 4" });
+    stop();
+  });
+
+  it("an open waits for the state on its way, and the complete state goes before the window is shown", async () => {
+    const { host, runtime, published, opened, labelA, setGate, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    let release!: () => void;
+    setGate(entry => entry.event === OVERLAY_STATE_EVENT ? new Promise<void>(resolve => { release = resolve; }) : undefined);
+    runtime.setStatus(A.overlayId, "slow");
+    await vi.advanceTimersByTimeAsync(60);
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened).toHaveLength(1);
+    setGate(undefined);
+    release();
+    await flush();
+    await flush();
+    expect(states(published, labelA).at(-1)).toMatchObject({ complete: true, revision: 3 });
+    expect(opened).toHaveLength(2);
+    stop();
+  });
+
+  it("does not send the plugin's icon again when only something else in the rest changed", async () => {
+    const { host, context, clientA, published, labelA, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    context.pending = true;
+    host.refresh();
+    await vi.advanceTimersByTimeAsync(60);
+    const last = states(published, labelA).at(-1)!;
+    expect(last.parts.rest).toMatchObject({ requestPending: true });
+    expect(last.parts.rest!.overlay.icon).toBeUndefined();
+    expect(clientA.getState()?.rest.overlay.icon).toBe(testOverlay(A.overlayId).icon);
     stop();
   });
 });

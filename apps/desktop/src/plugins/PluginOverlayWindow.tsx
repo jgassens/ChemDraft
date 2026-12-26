@@ -37,6 +37,33 @@ export function firstPaintEnvironment(page: Pick<Window, "requestAnimationFrame"
   };
 }
 
+/** Copy, Cut, Paste and Select All, however they are bound: the chat window's own, never the drawing's. */
+const CHAT_COMMANDS = new Set(["clipboard.copy", "clipboard.cut", "clipboard.paste", "edit.selectAll"]);
+/** Never the drawing's from the chat window, with or without Cmd or Ctrl. */
+const CHAT_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Delete", "Backspace", "Enter", "Tab", "Escape"]);
+
+/**
+ * The chat window's keys, on every platform: the one rule for its shortcut bridge (the panels' bridge, which plugin
+ * panel windows keep unchanged) and its menu commands. Copy, Cut, Paste and Select All in every form (their bound
+ * shortcut, the system chords Cmd/Ctrl+C, X, V, A and Ctrl/Shift+Insert, the menu) belong to the chat window; so do
+ * plain keys (no Cmd or Ctrl), arrows, Delete, Backspace, Enter, Tab and Escape. Undo and Redo keep their route
+ * (the text box's own undo, or the drawing's history from an untouched box), and other Cmd/Ctrl shortcuts go to the
+ * drawing as from a panel window.
+ */
+export const overlayChatKeys = {
+  keepsCommand: (commandId: string | undefined) => commandId !== undefined && CHAT_COMMANDS.has(commandId),
+  keepsKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey">, commandId: string | undefined): boolean {
+    if (overlayChatKeys.keepsCommand(commandId) || (!event.ctrlKey && !event.metaKey) || CHAT_KEYS.has(event.key)) return true;
+    return ["c", "x", "v", "a", "insert"].includes(event.key.toLowerCase());
+  }
+};
+
+/** Select All with nothing to type in: the conversation's text, never the drawing. */
+function selectConversation(doc: Document) {
+  const conversation = doc.querySelector(".plugin-canvas-overlay-conversation");
+  if (conversation) doc.getSelection()?.selectAllChildren(conversation);
+}
+
 const draftKey = (windowId: string) => `chemdraft:overlay-draft:${windowId}`;
 
 function readDraft(windowId: string): string {
@@ -76,21 +103,36 @@ export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint
   }, []);
   useEffect(() => installBrowserReloadGuard(), []);
   // Undo and Redo: the text box undoes its own typing; an untouched box hands them to the drawing, by the
-  // panels' shortcut route (this window has no toolset command grant).
+  // panels' shortcut route (this window has no toolset command grant). Edit > Select All with no field focused
+  // arrives here too, and stays in the chat (`overlayChatKeys`).
   useEffect(() => installSecondaryWindowEditHistory({
-    forwardToMain: commandId => forwardRef.current(stripForcedDocumentHistorySuffix(commandId))
+    forwardToMain: forwarded => {
+      const commandId = stripForcedDocumentHistorySuffix(forwarded);
+      if (overlayChatKeys.keepsCommand(commandId)) selectConversation(document);
+      else return forwardRef.current(commandId);
+    }
   }), []);
-  // Other shortcuts behave as in a plugin panel window. The chat window is an ordinary key window, outside the
-  // panels' input lease: its focus is granted at once and no native lease events come.
-  useEffect(() => installPluginPanelInputFocus(document.body, async editing => editing, undefined, async () => () => undefined), []);
-  // Escape belongs to the chat (it collapses): the shortcut bridge above skips a handled key, so it never also
-  // reaches the drawing as a command.
+  // Other Cmd/Ctrl shortcuts behave as in a plugin panel window; the chat's own keys never leave it
+  // (`overlayChatKeys`). The chat window is an ordinary key window, outside the panels' input lease: its focus is
+  // granted at once and no native lease events come.
+  useEffect(() => installPluginPanelInputFocus(document.body, async editing => editing, undefined, async () => () => undefined,
+    undefined, undefined, overlayChatKeys.keepsKey), []);
+  // Escape collapses the chat, also with nothing in it focused (the chat's own handler covers its parts), and
+  // never during text composition. On a focused list it only leaves the list (closing it if it is open), as in a
+  // panel, so one Escape never both closes a list and collapses the chat.
+  const collapseRef = useRef<() => void>(() => undefined);
   useEffect(() => {
-    const claimEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) event.preventDefault();
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      const target = event.target instanceof Element ? event.target : null;
+      if (target instanceof HTMLSelectElement) {
+        event.stopPropagation();
+        target.blur();
+      } else if (!target?.closest(".plugin-canvas-overlay")) collapseRef.current();
     };
-    window.addEventListener("keydown", claimEscape, true);
-    return () => window.removeEventListener("keydown", claimEscape, true);
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
   }, []);
 
   // Shown only once the first complete state is drawn, so the window never appears empty.
@@ -113,6 +155,7 @@ export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint
     void hideWindow().catch(() => undefined);
     void client.action({ kind: "collapse" });
   };
+  collapseRef.current = collapse;
   const startDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || event.isPrimary === false || (event.target as Element).closest("button")) return;
     event.preventDefault();

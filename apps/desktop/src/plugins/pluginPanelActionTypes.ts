@@ -17,6 +17,14 @@ export type PluginPanelActionRequest = {
   reportRevision?: number;
 };
 
-export type PluginPanelActionResult = { ok: true } | { ok: false; message: string };
+export type PluginPanelActionResult = { ok: true } | {
+  ok: false;
+  message: string;
+  /**
+   * Only a chat window's own result when it stopped waiting for the document's answer (overlayWindowBridge.ts):
+   * that answer if it still comes. Never crosses a window boundary.
+   */
+  late?: Promise<PluginPanelActionResult>;
+};
 
 export type PluginPanelActionHandler = (request: PluginPanelActionRequest) => Promise<PluginPanelActionResult>;

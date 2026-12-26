@@ -10,7 +10,7 @@ a later step: until then the window takes none (`attachments` is left undefined 
 
 ## Opening
 
-`open_plugin_overlay_window(pluginId, overlayId, title, focus)` returns the window label. Only the
+`open_plugin_overlay_window(pluginId, overlayId, title, focus, fromPlugin)` returns the window label. Only the
 document window may call it. The capability is `capabilities/plugin-overlay-window.json`, and the
 command also checks the caller.
 
@@ -61,7 +61,11 @@ suspension (the order `forget` takes them in) and holds both over its decision a
 (`decide_first_reveal`), so a hide can never fall between the two and be lost; it calls into the window
 system only before or after. A build, a reopen or a resumed deferred open
 acts only while its open is still the latest (`take_over`). An open that comes while the window
-still waits for its first paint takes the pending reveal over, with its own `focus`. This also
+still waits for its first paint takes the pending reveal over, with its own `focus`. An open without
+focus keeps the keyboard wish of the open it supersedes while that one is still valid, timed from
+when that one was asked for: the icon's click asks for the keyboard and the plugin's opener then calls
+`overlays.open` without focus, and the window must still get the keyboard. A hide, a close or a document
+load in between removes the earlier open and its wish; a deferred open drops it. This also
 covers the reloaded page that reopens a window the old page opened. The restore pass after a prompt
 leaves a chat window that still waits for its first paint alone (`restore_leaves_to_first_reveal`): an
 open during the prompt enrols the existing window in that pass, which would otherwise show it blank.
@@ -105,6 +109,10 @@ The `focus` argument decides what an open does with the keyboard:
     happens only while a ChemDraft window has toplevel focus.
 - With `focus: false`, the window is shown the way a panel is shown and the keyboard stays where it
   was.
+- A plugin's own `overlays.open({ focus: true })` (`fromPlugin`) asks for the keyboard only while the
+  document window or this chat window is the focused window at that moment
+  (`open_asks_for_keyboard`): never from a dialog, Preferences, a palette or another program. The icon's
+  click is not checked this way.
 
 The first reveal can come long after the open (a cold page, the fallback), so it takes the keyboard
 only if all of these hold (`first_reveal_takes_keyboard`):
@@ -150,9 +158,23 @@ double click does nothing.
 - **Undo and Redo.** The text box undoes its own typing; with an untouched box they go to the drawing
   through the panels' shortcut route (`chemdraft://plugin-panel-shortcut`), because this window has no
   toolset command grant.
-- **Other shortcuts** behave as in a plugin panel window (`installPluginPanelInputFocus`, with its focus
-  granted at once, since the chat window is outside the panel lease).
-- **Minus and Escape** hide the window at once (`hide_plugin_panel_window`) and send `collapse`.
+- **The chat's own keys** (`overlayChatKeys` in `PluginOverlayWindow.tsx`, the one place the rule lives),
+  on every platform: Copy, Cut, Paste and Select All in every form (their bound shortcut, Cmd/Ctrl+C, X,
+  V, A, Ctrl/Shift+Insert, and the menu) belong to the chat window and never reach the drawing. So do
+  plain keys (no Cmd or Ctrl), arrows, Delete, Backspace, Enter, Tab and Escape. The rule is the chat's
+  configuration of the panels' shortcut bridge (`installPluginPanelInputFocus`'s `keepsKey`); plugin panel
+  windows pass none and are unchanged.
+- **The menu bar.** When the chat window is key, Rust sends the text-editing menu commands to it
+  (`menu_command_target_label`): on macOS Cut, Copy and Paste go to its first responder, on Linux to its
+  web view, and Select All arrives as a command in the page. With no field focused, Select All selects the
+  conversation instead of being forwarded to the drawing; Undo and Redo are forwarded as above. Windows has
+  no menu outside the document window.
+- **Other Cmd/Ctrl shortcuts** behave as in a plugin panel window (with its focus granted at once, since
+  the chat window is outside the panel lease).
+- **Minus and Escape** hide the window at once (`hide_plugin_panel_window`) and send `collapse`. Escape
+  does this also with nothing in the chat focused, never during text composition, and on a focused list it
+  only leaves the list (closing it if it is open), so one Escape never both closes a list and collapses
+  the chat.
 
 ## The messages
 
@@ -160,19 +182,33 @@ Both ends are in `overlayWindowBridge.ts`; every message is checked on arrival.
 
 - **Document → chat** (`chemdraft://plugin-overlay-state`): private publications through
   `open_plugin_panel_window`, evaluated only in the target window. Each carries `epoch` (new for each
-  document page load) and `revision` (+1 per message and window). The first message after an open, and
-  the answer to a request for everything, is complete; later ones carry only the parts that changed:
-  status, transcript, content, and the rest (overlay title and icon, panel title and link, request
-  running, Stop command, document key, draft restore, initialization error). At most one every 50 ms,
-  none while the window is not open.
+  document page load) and `revision` (+1 per message and window label, for as long as the document page
+  lives: a plugin disabled and enabled again, or uninstalled and installed again, goes on from the
+  revision its hidden page already has). The first message after an open, and the answer to a request
+  for everything, is complete; later ones carry only the parts that changed: status, transcript, content,
+  and the rest (overlay title and icon, panel title and link, request running, Stop command, document key,
+  draft restore, initialization error). The rest leaves the icon out unless the icon itself changed. At
+  most one every 50 ms, none while the window is not open, and one on its way at a time: what changes
+  meanwhile is sent, newest only, once that one is through. An open's window is shown only after the
+  state messages before it are through.
+- **The keyboard wish.** An open that asked for the keyboard sets a wish on the host's window record, and
+  every complete message carries `focus` until one that answered the page's request for everything has
+  carried it: the first open's own message is published before the page exists and is lost. An open
+  without focus leaves the wish alone; closing the window drops it. The page puts the keyboard in the
+  text box when a message with `focus` arrives.
 - **Chat → document**: `chemdraft://plugin-overlay-action` (send, buttons, both lists, header actions,
   Stop, collapse, open panel, draft restored), each with an id, and `chemdraft://plugin-overlay-sync`
   ("send me everything"), both through `plugin_panel_event_forward`, which stamps the caller's label.
   The document accepts them only from the label of a registered overlay, and only with its current
   epoch; every check stays in `dispatchOverlayAction`. Every action is answered with its id
-  (`chemdraft://plugin-overlay-result`), also on an error. Send and the first list are answered when the
-  plugin accepts them, and the chat gives up after 10 s, keeping the draft; a button is answered when
-  its command ends, with no limit.
+  (`chemdraft://plugin-overlay-result`), also on an error, straight to the window: an answer never waits
+  behind state messages. Send and the first list are answered when the plugin accepts them, and the chat
+  gives up after 10 s, keeping the draft; a button is answered when its command ends, with no limit.
+  Every action carries `sentAt`, when the chat sent it. The document refuses a Send or a first-list pick
+  that arrives after the chat's limit has passed ("This message reached ChemDraft after the chat had
+  stopped waiting, so it was not sent. Send it again."), so it never runs twice. An answer that the
+  document accepted just before the limit and that arrives after it clears the draft if it is unchanged,
+  and the error with it.
 - **Rust lists.** Only a chat window may forward the two overlay events, and it may not forward the
   panel events (`plugin-panel-request`, `-rerun`, `-closed`, `analysis-window-action`, nor
   `plugin_panel_action_forward`); it shares the shortcut bridge and the command catalog request. The
@@ -190,8 +226,8 @@ Both ends are in `overlayWindowBridge.ts`; every message is checked on arrival.
 `useOverlayWindows` (MainWindow) loads the bridge on the desktop only and runs one `OverlayWindowHost`.
 The icon stays in the drawing: a click opens the window, or brings an open one to the front, with the
 keyboard in its text box, and runs the plugin's opener while the overlay has no content, as before. The
-plugin's `overlays.open` opens the window, with the keyboard only if it asked for it and no text edit is
-open in the drawing. Collapse and a native close mark it closed and give the keyboard back to the
+plugin's `overlays.open` opens the window, with the keyboard only if it asked for it, no text edit is
+open in the drawing, and the document window or this chat window is focused (Rust checks the last). Collapse and a native close mark it closed and give the keyboard back to the
 drawing; an overlay that goes away (plugin disabled or uninstalled) hides its window. The box in the page
 is never drawn on the desktop, and the plugin cannot tell any of this apart from the box.
 

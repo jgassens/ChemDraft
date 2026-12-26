@@ -260,6 +260,8 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason,
   conversationEmptiedKey, initialDraft = "", onDraftValue }: PromptComposerOptions) {
   const [draft, setDraft] = useState(initialDraft);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const draftValueRef = useRef(onDraftValue);
   draftValueRef.current = onDraftValue;
   useEffect(() => draftValueRef.current?.(draft), [draft]);
@@ -320,8 +322,17 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
         setDraft(currentDraft => currentDraft === submittedDraft ? "" : currentDraft);
         // The app emptied the box; one the user edited meanwhile is not the app's to call clean.
         if (userEdits.current === editsAtSubmit) setEdited(false);
+      } else {
+        setMessage(result.message);
+        // A chat window gave up waiting, but the document accepted it after all: an untouched draft was sent, so it
+        // goes, and the error with it (otherwise the user sends it twice).
+        void result.late?.then(answer => {
+          if (!answer.ok || userEdits.current !== editsAtSubmit || draftRef.current !== submittedDraft) return;
+          setDraft("");
+          setEdited(false);
+          setMessage(current => current === result.message ? undefined : current);
+        }, () => undefined);
       }
-      else setMessage(result.message);
     } catch {
       setMessage("The action could not be completed.");
     } finally {
