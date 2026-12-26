@@ -98,6 +98,10 @@ describe("assistant catalog and schema mirrors", () => {
   ] as [AssistantToolName, unknown][])("enforces %s caps", (name, input) => {
     expect(toolSchemas[name].safeParse(input).success).toBe(false);
   });
+  it("tells the assistant how to answer a reaction balance warning", () => {
+    expect(ASSISTANT_TOOLS.find(tool => tool.name === "insert_reaction")?.description)
+      .toContain("If an atom-balance warning is returned, correct the drawing or tell the user which atoms are unexplained.");
+  });
   it("has read-only and idempotent hints on every read and chemistry tool", () => {
     for (const tool of listAssistantTools()) expect(tool.annotations).toEqual({
       readOnlyHint: !["insert_structures", "insert_reaction", "insert_text", "insert_table", "edit_structure", "delete_objects", "style_objects", "move_objects"].includes(tool.name),

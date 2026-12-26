@@ -1011,6 +1011,11 @@ making another provider/tool call. Select one existing object, then ask to edit,
 delete it: each is allowed; a request targeting an unselected object is refused. Repeat with nothing
 selected: insertions work, while edits, restyles, moves, and deletes are refused.
 
+Ask for an esterification with the alcohol left out: the result warns which product atoms have no drawn
+source, and correcting the structure or naming the reagent that supplies them clears the explanation.
+Repeat with an ordinary coupling that omits by-products (no warning), then an unbalanced equilibrium and
+a resonance form with the wrong charge (both warn); every drawing still lands and remains editable.
+
 Ask to draw a methyl group (`CH3`), `Ph`, `Boc`, and `OTs`: each is one editable native molecule
 label, not a caption or placeholder. Compare rendering, formula and valence warnings with typing
 the same isolated atom label on the canvas. Unknown labels are refused with accepted examples.

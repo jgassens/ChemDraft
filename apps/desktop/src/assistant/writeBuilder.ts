@@ -12,6 +12,7 @@ import {
 import { nativeMoleculeRings } from "@chemdraft/layout-engine";
 import { assistantDocumentContentUnchanged } from "./historyPort";
 import { countList, countNoun } from "./countText";
+import { reactionBalanceWarning } from "./reactionBalance";
 import { assertCanonical, inspectSmiles } from "../plugins/requestWrites/structureIdentity";
 export { assertCanonical, inspectMolecule, inspectSmiles } from "../plugins/requestWrites/structureIdentity";
 import { RESERVED_PLUGIN_OBJECT_IDS } from "../plugins/reservedObjectIds";
@@ -25,11 +26,14 @@ import {
 } from "./placement";
 import { toolSchemas, type ToolInput } from "./tools/schemas";
 
+type SmilesInspection = Awaited<ReturnType<typeof inspectSmiles>>;
+
 export interface AssistantWrite {
   patch: DocumentPatch; summary: string; warnings: string[];
   alignmentWarnings?: ReactionAlignmentWarning[];
   /** Input SMILES keyed by the actual new molecule id, checked again after patch normalization. */
   expectedSmiles?: ReadonlyMap<string, string>;
+  smilesInspections?: ReadonlyMap<string, SmilesInspection>;
   /** Captured before preparation; also checked inside the desktop write gate. */
   checkPreconditions?: (document: ChemDraftDocument) => void;
   pageGrowth?: AssistantPageGrowth & { items: { objectIds: string[]; label: string }[] };
@@ -65,13 +69,25 @@ export function findObject(context: AssistantToolContext, document: ChemDraftDoc
   return resolveScopedObject(document, id, context.getSelectionPagesAtSend?.(), "the assistant's document");
 }
 
-async function buildMolecule(context: AssistantToolContext, smiles: string): Promise<MoleculeObject> {
-  await inspectSmiles(context, smiles); // cap before expensive depiction
+function cachedInspectionContext(context: AssistantToolContext, smiles: string, inspection: SmilesInspection) {
+  return { chemistry: { inspectStructure: (format: "smiles" | "molfile", value: string, stereoReference?: string) =>
+    format === "smiles" && value === smiles && stereoReference === undefined
+      ? Promise.resolve(inspection) : context.chemistry.inspectStructure(format, value, stereoReference)
+  } };
+}
+
+async function buildMolecule(context: AssistantToolContext, smiles: string,
+  inspections?: Map<string, SmilesInspection>): Promise<MoleculeObject> {
+  const inspection = inspections?.get(smiles) ?? await inspectSmiles(context, smiles); // cap before expensive depiction
+  inspections?.set(smiles, inspection);
   const result = await context.chemistry.structureFromSmiles({ smiles, origin: context.plugin.name });
   if (!result.available || !result.built) throw new Error(result.reason);
   const object = DocumentObjectSchema.parse(result.object);
   if (object.type !== "molecule") throw new Error("The structure builder did not return a molecule.");
-  await assertCanonical(context, object, smiles);
+  await assertCanonical(cachedInspectionContext(context, smiles, inspection), object, smiles);
+  const atomCharge = object.atoms.reduce((total, atom) => total + (atom.formalCharge ?? 0), 0);
+  inspections?.set(smiles, { ...inspection,
+    formalCharge: inspection.formalCharge ?? (Number.isSafeInteger(atomCharge) ? atomCharge : Number.NaN) });
   return object;
 }
 
@@ -110,7 +126,8 @@ export async function applyAssistantWrite(context: AssistantToolContext, built: 
   for (const [id, smiles] of built.expectedSmiles ?? []) {
     const { object } = findObject(context, validated, id);
     if (object.type !== "molecule") throw new Error(`Expected molecule ${id}.`);
-    await assertCanonical(context, object, smiles);
+    const inspection = built.smilesInspections?.get(smiles);
+    await assertCanonical(inspection ? cachedInspectionContext(context, smiles, inspection) : context, object, smiles);
   }
   let declined: string[] = [];
   let declineReason = PAGE_GROWTH_DECLINED;
@@ -214,9 +231,10 @@ function placement(context: AssistantToolContext, objects: readonly DocumentObje
   return { page, plan: placed,
     objects: objects.map(object => translateObject(object, placed.rects[0]!.x - bounds.x, placed.rects[0]!.y - bounds.y)) };
 }
-function insertWrite(pageId: string, objects: DocumentObject[], summary: string, warnings: string[], expectedSmiles?: ReadonlyMap<string, string>): AssistantWrite {
+function insertWrite(pageId: string, objects: DocumentObject[], summary: string, warnings: string[], expectedSmiles?: ReadonlyMap<string, string>,
+  smilesInspections?: ReadonlyMap<string, SmilesInspection>): AssistantWrite {
   return { patch: { op: "batch", patches: objects.map(object => ({ op: "addObject", pageId, object })) },
-    summary, warnings, ...(expectedSmiles ? { expectedSmiles } : {}) };
+    summary, warnings, ...(expectedSmiles ? { expectedSmiles } : {}), ...(smilesInspections ? { smilesInspections } : {}) };
 }
 
 /** Hold both fitting and non-fitting insertions until the single host confirmation settles. */
@@ -313,7 +331,13 @@ export async function buildInsertReaction(context: AssistantToolContext, raw: un
     throw new Error("Combined reaction labels exceed the 2000 character text limit.");
   }
   const molecules: MoleculeObject[] = [];
-  for (const smiles of [...input.reactants, ...input.products]) molecules.push(await buildMolecule(context, smiles));
+  const inspections = new Map<string, SmilesInspection>();
+  for (const smiles of [...input.reactants, ...input.products]) molecules.push(await buildMolecule(context, smiles, inspections));
+  const balanceWarning = reactionBalanceWarning({ arrowKind: input.arrowKind,
+    reactants: input.reactants.map(smiles => inspections.get(smiles)!),
+    products: input.products.map(smiles => inspections.get(smiles)!),
+    hasArrowText: [...input.above ?? [], ...input.below ?? [], ...input.reagents ?? [], ...input.conditions ?? []]
+      .some(label => label.trim().length > 0) });
   const components = molecules.map(molecule => ({ molecule }));
   const defaults = documentDrawingDefaults(document);
   // The host owns engine loading; this tool passes the injected adapter to the shared planner.
@@ -335,7 +359,8 @@ export async function buildInsertReaction(context: AssistantToolContext, raw: un
   // Retrosynthesis swaps visual sides; retain each molecule's actual source identity.
   const smiles = input.arrowKind === "retrosynthetic" ? [...input.products, ...input.reactants] : [...input.reactants, ...input.products];
   const expected = new Map(placed.objects.filter(object => object.type === "molecule").map((object, index) => [object.id, smiles[index]!]));
-  const plan = insertionPlan(context, document, insertWrite(placed.page.id, placed.objects, molecules.length ? `Inserted a reaction with ${countNoun(molecules.length, "molecule")}` : "Inserted a reaction", [...layoutWarnings, ...scheme.warnings], expected),
+  const plan = insertionPlan(context, document, insertWrite(placed.page.id, placed.objects, molecules.length ? `Inserted a reaction with ${countNoun(molecules.length, "molecule")}` : "Inserted a reaction",
+    [...layoutWarnings, ...scheme.warnings, ...(balanceWarning ? [balanceWarning] : [])], expected, inspections),
     placed.plan, placed.page.id, [fresh], ["this reaction"], "This reaction");
   return { ...plan, alignmentWarnings: scheme.alignmentWarnings };
 }
