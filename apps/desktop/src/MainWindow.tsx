@@ -6654,7 +6654,7 @@ export function MainWindow({
   workshop3dEndRef.current = workshop3d.end;
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
   const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
-    workshop: workshop3d, tabId: activeDocumentTabId, status, setStatus
+    workshop: workshop3d, tabId: activeDocumentTabId, setStatus
   });
 
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay

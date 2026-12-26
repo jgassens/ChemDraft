@@ -1350,6 +1350,11 @@ export function nativeSingleBondPlacementDrag(
     options.onModelCovers?.();
     return { document: startDocument };
   }
+  if (!joined && (nativeModelCoversNewAtom(firstPage(document).objects, objectId, end, options.modelSlack) ||
+    nativeModelCoversNewAtom(firstPage(document).objects, objectId, plan.newAtomPoint, options.modelSlack))) {
+    options.onModelCovers?.();
+    return { document: startDocument ?? document };
+  }
   if (joined) {
     if (previous?.target?.moleculeId === target.moleculeId && previous.target.atomId === target.atomId) return previous;
     let refusal: string | undefined;
@@ -12377,8 +12382,8 @@ export function nativeLabelPressTarget(
  * Undefined where no other atom's label is: there the planner finds the end. `moleculeId`: the source's own molecule.
  */
 function nativeBondEndAtomByLabel(
-  page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId?: string,
-  modelSlack = STORED_MODEL_HIT_SCREEN_PX
+  page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId: string | undefined,
+  modelSlack: number | undefined
 ) {
   const target = nativeAtomAtLabel(page, point, atom => distance(source, atom) >= freeformMinimumBondLength,
     candidate => !nativeModelCoversDragEnd(page.objects,
@@ -12393,7 +12398,7 @@ function nativeBondEndAtomByLabel(
  */
 function nativeModelCoversDragEnd(
   objects: readonly DocumentObject[], target: { moleculeId: string; atomId: string }, end: PagePoint,
-  modelSlack = STORED_MODEL_HIT_SCREEN_PX
+  modelSlack: number | undefined
 ): boolean {
   const layer = objects.findIndex((object) => object.id === target.moleculeId);
   const molecule = objects[layer];
@@ -12402,7 +12407,21 @@ function nativeModelCoversDragEnd(
   const at = transformPointForObject(molecule, atom);
   const label = distance(end, at) > atomHitRadius ? nativeLabelAt({ objects }, end) : undefined;
   const onAtom = distance(end, at) <= atomHitRadius || (label?.objectId === molecule.id && label.atomId === atom.id);
-  return (storedModelAtPoint(objects, onAtom ? end : at, modelSlack)?.layerIndex ?? -1) > layer;
+  return (storedModelAtPoint(objects, onAtom ? end : at, modelSlack ?? STORED_MODEL_HIT_SCREEN_PX)?.layerIndex ?? -1) > layer;
+}
+
+/** A visible candidate elsewhere must not make a new atom on a covered atom acceptable. */
+function nativeModelCoversNewAtom(
+  objects: readonly DocumentObject[], sourceMoleculeId: string, end: PagePoint, modelSlack: number | undefined
+): boolean {
+  const cover = storedModelAtPoint(objects, end, modelSlack ?? STORED_MODEL_HIT_SCREEN_PX);
+  if (!cover) return false;
+  const label = nativeLabelAt({ objects }, end);
+  return objects.slice(0, cover.layerIndex).some(object => {
+    if (object.type !== "molecule" || object.id === sourceMoleculeId || moleculeDrawingHidden(object)) return false;
+    return object.atoms.some(atom => distance(end, transformPointForObject(object, atom)) <= atomHitRadius ||
+      (label?.objectId === object.id && label.atomId === atom.id));
+  });
 }
 
 /**
@@ -14324,7 +14343,7 @@ function otherMoleculeAtomsWithinReach(
   molecule: MoleculeObject,
   source: PagePoint,
   point: PagePoint,
-  modelSlack = STORED_MODEL_HIT_SCREEN_PX
+  modelSlack: number | undefined
 ): OtherMoleculeLayoutAtom[] {
   const bondLength = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
   // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
@@ -14337,10 +14356,9 @@ function otherMoleculeAtomsWithinReach(
       ? near.map(({ id, x, y }) => ({ moleculeId: object.id, id, x, y }))
       : [];
   });
-  const reachable = candidates.filter(atom => !nativeModelCoversDragEnd(pageObjects,
+  // Only a visible atom can be joined; the landing check reports a covered one at the end.
+  return candidates.filter(atom => !nativeModelCoversDragEnd(pageObjects,
     { moleculeId: atom.moleculeId, atomId: atom.id }, point, modelSlack));
-  // With no reachable end the planner keeps the covered one, whose ordinary refusal says why nothing draws.
-  return reachable.length > 0 ? reachable : candidates;
 }
 
 function previewNativeMoleculeFreeformBondGrowthInBounds(
@@ -14385,6 +14403,10 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   const endAtomId = extension.targetAtomId ?? extension.existingBondAtomId;
   const ending = extension.otherMoleculeTarget ?? (endAtomId ? { moleculeId: molecule.id, atomId: endAtomId } : undefined);
   if (ending && nativeModelCoversDragEnd(pageObjects, ending, point, options.modelSlack)) {
+    options.onModelCovers?.();
+    return undefined;
+  }
+  if (!ending && nativeModelCoversNewAtom(pageObjects, molecule.id, extension.newAtomPoint, options.modelSlack)) {
     options.onModelCovers?.();
     return undefined;
   }

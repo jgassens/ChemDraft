@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { installPluginPanelInputFocus } from "../../plugins/pluginPanelInputFocus";
+import { installPluginPanelPointerFeed } from "../../plugins/pluginPanelPointerFeed";
 import { hideCurrentPanelWindow } from "../../plugins/panelWindowControls";
-import { notifyPluginPanelClosed } from "../../plugins/panelBridge";
+import { notifyPluginPanelClosed, pluginPanelWindowId } from "../../plugins/panelBridge";
 import { startPaletteWindowDrag } from "../../window-manager";
 import {
   listenForWorkshop3dPanelSnapshots, requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction,
@@ -12,8 +13,12 @@ import { Workshop3dPanelControls } from "./Workshop3dPanel";
 /** A messenger only: the document window owns the model, selection, settings and history. */
 export function Workshop3dPanelWindow() {
   const [snapshot, setSnapshot] = useState<Workshop3dPanelSnapshot>();
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   const dragPointer = useRef<number | undefined>(undefined);
   useEffect(() => installPluginPanelInputFocus(document.body), []);
+  useEffect(() => installPluginPanelPointerFeed(pluginPanelWindowId(
+    WORKSHOP3D_PANEL_IDENTITY.pluginId, WORKSHOP3D_PANEL_IDENTITY.panelId)), []);
   useEffect(() => {
     document.documentElement.classList.add("palette-window-html");
     document.body.classList.add("palette-window-body");
@@ -23,11 +28,25 @@ export function Workshop3dPanelWindow() {
     };
   }, []);
   useEffect(() => {
+    const request = () => { void requestWorkshop3dPanelSnapshot(snapshotRef.current?.revision ?? 0).catch(() => undefined); };
+    const visible = () => { if (!document.hidden) request(); };
     const subscription = listenForWorkshop3dPanelSnapshots(next => {
-      setSnapshot(current => current && current.revision > next.revision ? current : next);
+      const current = snapshotRef.current;
+      if (current && current.revision > next.revision) {
+        void requestWorkshop3dPanelSnapshot(current.revision).catch(() => undefined);
+        return;
+      }
+      if (current?.revision === next.revision) return;
+      setSnapshot(next);
     });
-    void subscription.ready.then(() => requestWorkshop3dPanelSnapshot()).catch(() => undefined);
-    return subscription;
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("focus", visible);
+    void subscription.ready.then(request).catch(() => undefined);
+    return () => {
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("focus", visible);
+      subscription();
+    };
   }, []);
   const close = useCallback(() => {
     void notifyPluginPanelClosed(WORKSHOP3D_PANEL_IDENTITY).catch(() => undefined);

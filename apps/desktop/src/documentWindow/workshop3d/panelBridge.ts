@@ -10,16 +10,27 @@ const SNAPSHOT_EVENT = "chemdraft://workshop3d-panel-snapshot";
 const REQUEST_EVENT = "chemdraft://workshop3d-panel-request";
 const ACTION_EVENT = "chemdraft://workshop3d-panel-action";
 
-export type Workshop3dPanelAction =
+export type Workshop3dPanelActionInput =
   | { kind: "show"; show: Model3dShow }
   | { kind: "setting"; key: keyof Model3dSettings; value: Model3dSettings[keyof Model3dSettings] }
   | { kind: "settingPhase"; phase: "begin" | "end" }
   | { kind: "size"; size: number }
   | { kind: "renew" };
 
+export type Workshop3dPanelAction = Workshop3dPanelActionInput & { tabId: string; moleculeId: string };
+
+export interface Workshop3dPanelRequest {
+  /** Highest revision this panel has seen, preserved while its document window reloads. */
+  after: number;
+}
+
+export interface Workshop3dPanelTargetState extends Workshop3dPanelState {
+  tabId: string;
+}
+
 export interface Workshop3dPanelSnapshot {
   revision: number;
-  state: Workshop3dPanelState;
+  state: Workshop3dPanelTargetState;
 }
 
 export interface PanelListener {
@@ -40,21 +51,23 @@ export function listenForWorkshop3dPanelSnapshots(handler: (payload: Workshop3dP
   return listen(SNAPSHOT_EVENT, isSnapshot, handler);
 }
 
-export async function requestWorkshop3dPanelSnapshot(): Promise<void> {
-  window.dispatchEvent(new CustomEvent(REQUEST_EVENT));
+export async function requestWorkshop3dPanelSnapshot(after = 0): Promise<void> {
+  const payload: Workshop3dPanelRequest = { after };
+  window.dispatchEvent(new CustomEvent(REQUEST_EVENT, { detail: payload }));
   if (!isDesktopRuntime()) return;
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("plugin_panel_event_forward", { event: REQUEST_EVENT, payload: {} });
+  await invoke("plugin_panel_event_forward", { event: REQUEST_EVENT, payload });
 }
 
-export function listenForWorkshop3dPanelRequests(handler: () => void): PanelListener {
-  return listen(REQUEST_EVENT, (payload): payload is Record<string, never> =>
-    typeof payload === "object" && payload !== null && Object.keys(payload).length === 0, handler);
+export function listenForWorkshop3dPanelRequests(handler: (request: Workshop3dPanelRequest) => void): PanelListener {
+  return listen(REQUEST_EVENT, (payload): payload is Workshop3dPanelRequest =>
+    record(payload) && Number.isInteger(payload.after) && (payload.after as number) >= 0, handler);
 }
 
 export async function sendWorkshop3dPanelAction(action: Workshop3dPanelAction): Promise<void> {
-  window.dispatchEvent(new CustomEvent(ACTION_EVENT, { detail: action }));
+  // Browser palettes call their document handler directly, never a page-global action event.
   if (!isDesktopRuntime()) return;
+  window.dispatchEvent(new CustomEvent(ACTION_EVENT, { detail: action }));
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("plugin_panel_event_forward", { event: ACTION_EVENT, payload: action });
 }
@@ -96,14 +109,14 @@ function listen<T>(event: string, validate: (payload: unknown) => payload is T, 
 function isSnapshot(payload: unknown): payload is Workshop3dPanelSnapshot {
   if (!record(payload) || !Number.isInteger(payload.revision) || !record(payload.state)) return false;
   const state = payload.state;
-  return (state.selectedId === undefined || typeof state.selectedId === "string") &&
+  return typeof state.tabId === "string" && (state.selectedId === undefined || typeof state.selectedId === "string") &&
     record(state.live) && typeof state.live.phase === "string" && isShow(state.live.show) &&
     record(state.settings) && isShow(state.show) && typeof state.modelStatus === "string" &&
     (state.size === undefined || typeof state.size === "number") && typeof state.status === "string";
 }
 
 function isAction(payload: unknown): payload is Workshop3dPanelAction {
-  if (!record(payload)) return false;
+  if (!record(payload) || typeof payload.tabId !== "string" || typeof payload.moleculeId !== "string") return false;
   switch (payload.kind) {
     case "show": return isShow(payload.show);
     case "setting": return isSettingKey(payload.key) && isSettingValue(payload.key, payload.value);

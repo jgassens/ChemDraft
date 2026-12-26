@@ -1813,6 +1813,20 @@ pub fn run() {
                 }
                 if matches!(event, WindowEvent::Destroyed) {
                     panel_full_size::forget(window);
+                    // A crash or webview teardown has no CloseRequested. Treat that loss as a close
+                    // too, so the next command creates a replacement instead of toggling stale state.
+                    if !APP_QUITTING.load(Ordering::SeqCst) {
+                        if let Err(error) = window.app_handle().emit_to(
+                            MAIN_WINDOW_LABEL,
+                            PLUGIN_PANEL_WINDOW_CLOSED_EVENT,
+                            window.label(),
+                        ) {
+                            eprintln!(
+                                "Could not report the destroyed panel window {}: {error}",
+                                window.label()
+                            );
+                        }
+                    }
                 }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     panel_full_size::will_hide(window);
@@ -5387,7 +5401,7 @@ fn validate_plugin_panel_event(
         "chemdraft://analysis-window-action" if payload.is_object() => Ok(()),
         "chemdraft://workshop3d-panel-action" if payload.is_object() => Ok(()),
         "chemdraft://workshop3d-panel-request"
-            if payload == &serde_json::json!({})
+            if payload["after"].as_u64().is_some()
                 && label == plugin_panel_identity_window_label("core.workshop3d", "settings") =>
         {
             Ok(())
@@ -6029,20 +6043,26 @@ mod plugin_panel_label_tests {
         let action = authenticated_plugin_panel_event(
             &label,
             "chemdraft://workshop3d-panel-action",
-            serde_json::json!({"kind": "size", "size": 1.5, "sourceLabel": "forged"}),
+            serde_json::json!({"kind": "size", "size": 1.5, "tabId": "tab", "moleculeId": "m", "sourceLabel": "forged"}),
         )
         .unwrap();
         assert_eq!(action["sourceLabel"], label);
         assert!(validate_plugin_panel_event(
             &label,
             "chemdraft://workshop3d-panel-request",
-            &serde_json::json!({})
+            &serde_json::json!({"after": 17})
         )
         .is_ok());
         assert!(validate_plugin_panel_event(
-            &super::plugin_panel_identity_window_label("core.analysis", "settings"),
+            &label,
             "chemdraft://workshop3d-panel-request",
             &serde_json::json!({})
+        )
+        .is_err());
+        assert!(validate_plugin_panel_event(
+            &super::plugin_panel_identity_window_label("core.analysis", "settings"),
+            "chemdraft://workshop3d-panel-request",
+            &serde_json::json!({"after": 17})
         )
         .is_err());
     }

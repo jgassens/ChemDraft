@@ -3,24 +3,24 @@ import { defaultModel3dSettings } from "@chemdraft/chem-core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listenForWorkshop3dPanelActions, publishWorkshop3dPanelSnapshot, type Workshop3dPanelAction } from "./panelBridge";
+import { listenForWorkshop3dPanelActions, publishWorkshop3dPanelSnapshot, type Workshop3dPanelAction, type Workshop3dPanelTargetState } from "./panelBridge";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
-import type { Workshop3dPanelState } from "./useWorkshop3d";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const native = vi.hoisted(() => ({ invoke: vi.fn(async (_name: string, _args?: unknown) => undefined) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
 vi.mock("../../plugins/pluginPanelInputFocus", () => ({ installPluginPanelInputFocus: () => () => undefined }));
+vi.mock("../../plugins/pluginPanelPointerFeed", () => ({ installPluginPanelPointerFeed: () => () => undefined }));
 vi.mock("../../window-manager", async original => ({
   ...await original<typeof import("../../window-manager")>(),
   isDesktopRuntime: () => true,
   startPaletteWindowDrag: async () => undefined
 }));
 
-function state(overrides: Partial<Workshop3dPanelState> = {}): Workshop3dPanelState {
+function state(overrides: Partial<Workshop3dPanelTargetState> = {}): Workshop3dPanelTargetState {
   return {
-    selectedId: "m", live: { phase: "rest", show: "3d", hidesDrawing: true, held: false },
+    tabId: "tab", selectedId: "m", live: { phase: "rest", show: "3d", hidesDrawing: true, held: false },
     settings: { ...defaultModel3dSettings }, size: 1, show: "3d", modelStatus: "current", status: "", ...overrides
   };
 }
@@ -46,8 +46,9 @@ describe("the native 3D Workshop panel side", () => {
     stop();
     container.remove();
     native.invoke.mockClear();
+    vi.unstubAllGlobals();
   });
-  async function publish(next: Workshop3dPanelState) {
+  async function publish(next: Workshop3dPanelTargetState) {
     await act(async () => { await publishWorkshop3dPanelSnapshot({ revision: ++revision, state: next }); });
   }
   const panel = () => container.querySelector<HTMLElement>("[data-workshop3d-panel='native']")!;
@@ -63,14 +64,14 @@ describe("the native 3D Workshop panel side", () => {
   it("sends plain actions for every setting, the show switch, renewal, and closing", async () => {
     for (const [key, value] of [["style", "stick"], ["look", "flat"], ["hydrogens", "none"], ["atomLabels", "all"], ["background", "card"]] as const) {
       await change(panel().querySelector(`[data-setting='${key}']`)!, value);
-      expect(actions.at(-1)).toEqual({ kind: "setting", key, value });
+      expect(actions.at(-1)).toMatchObject({ kind: "setting", key, value });
     }
     await act(async () => panel().querySelector<HTMLButtonElement>("[data-mode='both']")!.click());
-    expect(actions.at(-1)).toEqual({ kind: "show", show: "both" });
+    expect(actions.at(-1)).toMatchObject({ kind: "show", show: "both", tabId: "tab", moleculeId: "m" });
     await publish(state({ modelStatus: "outdated", modelReason: "the drawing changed" }));
     expect(panel().textContent).toContain("This 3D model is out of date.");
     await act(async () => panel().querySelector<HTMLButtonElement>(".workshop3d-renew")!.click());
-    expect(actions.at(-1)).toEqual({ kind: "renew" });
+    expect(actions.at(-1)).toMatchObject({ kind: "renew" });
     await act(async () => panel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
     expect(native.invoke.mock.calls.some(([name]) => name === "hide_plugin_panel_window")).toBe(true);
   });
@@ -78,11 +79,11 @@ describe("the native 3D Workshop panel side", () => {
   it("batches slider movement, validates typed sizes, and applies valid sizes and 100%", async () => {
     const slider = panel().querySelector<HTMLInputElement>("[data-setting='perspective']")!;
     await act(async () => slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
-    expect(actions.at(-1)).toEqual({ kind: "settingPhase", phase: "begin" });
+    expect(actions.at(-1)).toMatchObject({ kind: "settingPhase", phase: "begin" });
     await change(slider, "65");
-    expect(actions.at(-1)).toEqual({ kind: "setting", key: "perspective", value: 0.65 });
+    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.65 });
     await act(async () => slider.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })));
-    expect(actions.at(-1)).toEqual({ kind: "settingPhase", phase: "end" });
+    expect(actions.at(-1)).toMatchObject({ kind: "settingPhase", phase: "end" });
 
     for (const value of ["0", "", "5000", "text"]) {
       const input = panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
@@ -95,9 +96,23 @@ describe("the native 3D Workshop panel side", () => {
     const input = panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
     await change(input, "150");
     await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(actions.at(-1)).toEqual({ kind: "size", size: 1.5 });
+    expect(actions.at(-1)).toMatchObject({ kind: "size", size: 1.5 });
+    await publish(state({ size: 1.5 }));
     await act(async () => panel().querySelector<HTMLButtonElement>(".workshop3d-100")!.click());
-    expect(actions.at(-1)).toEqual({ kind: "size", size: 1 });
+    expect(actions.at(-1)).toMatchObject({ kind: "size", size: 1 });
+  });
+
+  it("answers an older document revision with the panel's high-water mark", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: native.invoke });
+    await publish(state({ settings: { ...defaultModel3dSettings, style: "stick" } }));
+    const current = revision;
+    await act(async () => {
+      await publishWorkshop3dPanelSnapshot({ revision: current - 1, state: state() });
+    });
+    expect(panel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("stick");
+    expect(native.invoke.mock.calls.some(([name, args]) => name === "plugin_panel_event_forward" &&
+      (args as { event?: string; payload?: { after?: number } }).event === "chemdraft://workshop3d-panel-request" &&
+      (args as { payload: { after: number } }).payload.after === current)).toBe(true);
   });
 
   it("shows selection, unreadable, settling, and no-engine states", async () => {

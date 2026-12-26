@@ -504,17 +504,35 @@ its painted, rotated bounds.
 - Check 2D / 3D / Both, every Style, Look, Hydrogens, Atom labels and Background choice, Depth fade
   and Perspective, and Size / 100%. The live picture changes at once and each finished choice is one
   Undo step. Drag each slider slowly through many values: the picture follows throughout, with one
-  Undo step on release. Undo and Redo while the panel is focused update both its controls and its
-  status. Size grows and shrinks about the model's middle without resizing the drawing or restarting
-  the engine. Type 0, an empty value, 5000 and text: each is refused without a model change. Type
-  150 and use 100%: each valid change is one Undo step.
-- Switch tabs and selections, select several molecules, delete the selected molecule, close its
-  document, and reopen the panel. It follows the active selection and says **Select a molecule**
-  where appropriate. Change the structure of a stored model and damage a record in a test document:
-  the panel says the model is out of date or unreadable and **Make a new 3D model** renews it. With
-  no engine, the model still turns and the status explains why atoms cannot be pulled. If native
-  creation fails, the model remains usable and the document status names the failure once; the
-  command can open the panel again after a lost window.
+  Undo step on release. Undo and Redo while the panel is focused update its controls; drawing-tool
+  and history status does not appear as Workshop status. Size grows and shrinks
+  about the model's middle without resizing the drawing or restarting the engine. Type 0, an empty
+  value, 5000 and text: each is refused without a model change. Type 150 and use 100%: each valid
+  change is one Undo step. After a corner resize to a fractional percent, clicking into Size and out
+  again changes nothing and adds no Undo step. Enter without typing also changes nothing. Type a new
+  value and press Escape: the draft is discarded and the panel stays open; press Escape again to
+  close it. Change the selection, tab or model size while a draft or slider drag is open: the draft
+  or drag ends with that molecule, never the next one.
+- In 2D, and with no model, every settings control and Size is disabled with the explanation
+  **Choose 3D or Both to change how the model looks.** The 2D / 3D / Both switch stays enabled.
+- Switch tabs and selections, select several molecules, delete the selected molecule during a slider
+  drag, close its document, and reopen the panel. It follows the active selection and says **Select
+  a molecule** where appropriate; a delayed action from the old tab or molecule changes nothing.
+  End a slider by pointer release, pointer cancellation, lost pointer capture and focus loss. Close
+  the panel or destroy its native window during a drag: the batch ends and one command reopens the
+  panel with current values. Change the structure of a stored model and damage a record in a test
+  document: the panel says the model is out of date or unreadable and **Make a new 3D model**
+  renews it. With no engine, the model still turns and the status explains why atoms cannot be
+  pulled. If native creation fails, the model remains usable and the document status names the
+  failure once; the command can open the panel again after a lost window.
+- Repeat the controls with mouse, trackpad, pen and touch. On macOS, keep the page's keyboard focus
+  while moving the pointer over the native panel: hover and every button still respond. On Windows
+  and Linux, Alt opens the menu bar as usual; Alt used to turn a model is consumed for that turn and
+  its following release does not also open the menu bar.
+- With one molecule partly covered by another molecule's model, release a bond and a chain on its
+  covered atom, on a visible atom beside it, and on free paper beside both. The covered landing is
+  refused with the model-cover message, the visible atom is joined, and free paper gets an ordinary
+  new atom.
 - Move the native window to another monitor, close and reopen it, and check its remembered position
   and clamping to an existing work area. It hides and restores with the other utility windows and
   closes with the document window. On Windows, verify document ownership, no taskbar or Alt-Tab

@@ -134,7 +134,7 @@ describe("3D Workshop controller", () => {
     expect(t.sessions).toHaveLength(1);
 
     const openedDocument = t.document();
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     expect(t.labels).toEqual(["Show in 3D", "Change 3D style"]);
     t.replace(openedDocument);
     expect(t.labels).toHaveLength(2);
@@ -150,24 +150,24 @@ describe("3D Workshop controller", () => {
       ["background", "card"]
     ] as const;
     for (const [key, value] of choices) {
-      t.controller.panel.setSetting(key, value);
+      t.controller.panel.setSetting("m", key, value);
       expect(stored(t).settings[key]).toBe(value);
       expect(t.controller.panel.snapshot().settings[key]).toBe(value);
     }
-    t.controller.panel.beginSetting();
-    t.controller.panel.setSetting("perspective", 0.2);
-    t.controller.panel.setSetting("perspective", 0.7);
+    t.controller.panel.beginSetting("m");
+    t.controller.panel.setSetting("m", "perspective", 0.2);
+    t.controller.panel.setSetting("m", "perspective", 0.7);
     expect(stored(t).settings.perspective).toBe(0.2);
-    t.controller.panel.endSetting();
+    t.controller.panel.endSetting("m");
     expect(stored(t).settings.perspective).toBe(0.7);
     expect(t.labels.filter(label => label === "Change 3D perspective")).toHaveLength(1);
 
     const center = stored(t).view.offset;
-    t.controller.panel.setSize(1.5);
+    t.controller.panel.setSize("m", 1.5);
     expect(stored(t).view.offset).toEqual(center);
     expect(t.controller.panel.snapshot().size).toBe(1.5);
     const beforeUndo = t.document();
-    t.controller.panel.setSetting("style", "wireframe");
+    t.controller.panel.setSetting("m", "style", "wireframe");
     t.replace(beforeUndo);
     expect(t.controller.panel.snapshot().settings.style).toBe("stick");
   });
@@ -428,7 +428,7 @@ describe("3D Workshop when the drawing refuses a change", () => {
     await opened(t);
     const before = t.document();
     t.window.commit = how;
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     expect(t.document()).toBe(before);
     expect(t.statuses.at(-1)).toBe(message);
     expect(t.controller.panel.snapshot().settings.style).toBe("ball-stick");
@@ -570,7 +570,7 @@ describe("3D Workshop while the drawing's own handle is held", () => {
     await opened(t);
     t.window.drawingHeld = true;
     t.sync();
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     expect(t.labels).toEqual(["Show in 3D"]);
     t.window.drawingHeld = false;
     t.sync();
@@ -583,7 +583,7 @@ describe("3D Workshop while the drawing's own handle is held", () => {
     await opened(t);
     t.window.drawingHeld = true;
     t.sync();
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     changeStructure(t);
     t.window.drawingHeld = false;
     t.sync();

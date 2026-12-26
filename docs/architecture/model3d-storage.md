@@ -207,14 +207,25 @@ existing detached-panel native window and its document ownership, utility focus 
 placement and per-panel frame memory. The browser uses the same controls in a draggable in-page
 palette. `WEB_DEMO` keeps both forms off with the Workshop.
 
-The document window sends only a frame-throttled plain snapshot: selection, read state, live phase,
-settings, size and status. The window sends typed show, setting, slider-phase, size and renewal
-messages; no live view, engine session or drawing-view object crosses. Settings redraw immediately.
-A slider's begin/end phases batch its record into one Undo step, and a typed size changes the model
-about its middle (25 to 800 percent) without changing the drawing or restarting the engine. An
-outdated or unreadable record offers **Make a new 3D model**. A native-open failure leaves the model
-usable and is reported once; a later command retries. The empty slot below Size is reserved for the
-separate Draw 3D View command.
+The document window sends only a frame-throttled plain snapshot: active tab, selection, read state, live phase,
+settings, size and Workshop-owned status. Revisions rise for the lifetime of either window; a snapshot request
+carries the panel's highest revision, so reloading the document window cannot make a hidden panel reject newer
+state. A show always requests a fresh snapshot, and unchanged fields send none. The window sends typed show,
+setting, slider-phase, size and renewal messages; every message names the tab and molecule it came from. The
+document applies it only while that tab and molecule are current, and otherwise drops it and answers with fresh
+state. The browser palette calls that targeted handler directly, without the native window event bridge. No live
+view, engine session or drawing-view object crosses. Settings redraw immediately. Controls that change the model
+are disabled in 2D and when no live model exists; the 2D / 3D / Both switch remains available.
+
+A slider's begin/end phases batch its record into one Undo step for one molecule. Pointer release, cancellation,
+capture or focus loss, removal of the slider, selection or tab changes, closing the panel and losing its native
+window all finish that molecule's batch. A size draft belongs to its tab and molecule and is discarded when the
+selection, tab or model size changes. Blur or Enter commits only typed input that differs from the displayed whole
+percent; Escape discards the draft without closing the panel, and a following Escape closes it. A valid size
+changes the model about its middle (25 to 800 percent) without changing the drawing or restarting the engine. An
+outdated or unreadable record offers **Make a new 3D model**. A native-open failure leaves the model usable and is
+reported once; a destroyed window is reported as closed, so the next command opens a replacement directly. The
+empty slot below Size is reserved for the separate Draw 3D View command.
 
 ## Making the first shape
 

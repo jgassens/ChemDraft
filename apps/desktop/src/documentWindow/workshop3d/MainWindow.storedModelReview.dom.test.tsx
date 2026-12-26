@@ -932,6 +932,33 @@ describe("a stored model on the page, the review's faults", () => {
       expect(status()).toBe(MODEL_COVERS_STATUS);
     });
 
+    it("refuses a covered landing even with a visible atom nearby, and still joins a visible end or free paper", async () => {
+      const { model, at, drawing: hidden } = setup();
+      const source = drawingAt({ x: at.x - 260, y: at.y }, "source");
+      const nearby = drawingAt({ x: at.x, y: at.y + 40 }, "nearby");
+      const from = atomPoint(source);
+
+      await mount(pageOf([hidden, source, model, nearby]), "tool.bond");
+      await drag(from, at, wrapper("source"));
+      expect(object("source")).toEqual(source);
+      expect(object("under")).toEqual(hidden);
+      expect(object("nearby")).toEqual(nearby);
+      expect(status()).toBe(MODEL_COVERS_STATUS);
+
+      const front = drawingAt({ x: at.x + 4, y: at.y }, "front");
+      await remount(pageOf([hidden, source, model, front]), "tool.bond");
+      await drag(from, at, wrapper("source"));
+      expect(object("source").atoms.length).toBeGreaterThan(source.atoms.length);
+      expect(object("under")).toEqual(hidden);
+
+      const free = { x: at.x + 80, y: at.y };
+      await remount(pageOf([hidden, source, model, nearby]), "tool.bond");
+      await drag(from, free, wrapper("source"));
+      expect(object("source").atoms.length).toBe(source.atoms.length + 1);
+      expect(object("under")).toEqual(hidden);
+      expect(object("nearby")).toEqual(nearby);
+    });
+
     it("joins the molecule's own atom under its own model, in Both", async () => {
       // Both, with the model left over its own drawing.
       const whole = bare("caffeine", { id: "model" });

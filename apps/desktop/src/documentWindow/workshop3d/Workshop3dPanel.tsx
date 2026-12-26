@@ -1,9 +1,9 @@
 import type { Model3dSettings, Model3dShow } from "@chemdraft/chem-core";
 import {
-  useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent
+  useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent
 } from "react";
 import { detectDesktopShortcutPlatform } from "../../keyboardShortcuts";
-import type { Workshop3dPanelAction } from "./panelBridge";
+import type { Workshop3dPanelAction, Workshop3dPanelActionInput, Workshop3dPanelTargetState } from "./panelBridge";
 import {
   draggedWorkshop3dPanelPlace, firstWorkshop3dPanelPlace, WORKSHOP3D_PANEL_WIDTH, type Workshop3dPanelPoint
 } from "./panelPlace";
@@ -19,16 +19,20 @@ const CHOICES: [
 ];
 const MODES: readonly (readonly [Model3dShow, string])[] = [["2d", "2D"], ["3d", "3D"], ["both", "Both"]];
 const OPTION = detectDesktopShortcutPlatform() === "macos" ? "Option" : "Alt";
+const NO_LIVE_MODEL = "Choose 3D or Both to change how the model looks.";
 
 export interface Workshop3dPanelControlsProps {
-  state: Workshop3dPanelState;
+  state: Workshop3dPanelTargetState;
   onAction(action: Workshop3dPanelAction): void;
 }
 
 /** The same plain-data form renders in the document's browser palette and in the native panel webview. */
 export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelControlsProps) {
-  useEffect(() => () => onAction({ kind: "settingPhase", phase: "end" }), [onAction]);
   const id = state.selectedId;
+  const send = useCallback((action: Workshop3dPanelActionInput) => {
+    if (id) onAction({ ...action, tabId: state.tabId, moleculeId: id } as Workshop3dPanelAction);
+  }, [id, onAction, state.tabId]);
+  const enabled = state.live.phase !== "2d" && state.live.phase !== "closing" && state.size !== undefined;
   return (
     <div className="workshop3d-body">
       {!id ? <p className="workshop3d-hint">Select a molecule</p> : state.modelStatus === "outdated" || state.modelStatus === "unreadable" ? (
@@ -36,31 +40,31 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
           <p className="workshop3d-status" role="status">
             {state.modelStatus === "outdated" ? "This 3D model is out of date." : `This 3D model can't be read${state.modelReason ? `: ${state.modelReason}` : "."}`}
           </p>
-          <button type="button" className="workshop3d-renew" onClick={() => onAction({ kind: "renew" })}>Make a new 3D model</button>
+          <button type="button" className="workshop3d-renew" onClick={() => send({ kind: "renew" })}>Make a new 3D model</button>
         </>
       ) : (
         <>
-          <ShowSwitch value={state.show} onChange={show => onAction({ kind: "show", show })} />
-          <div className="workshop3d-fields">
+          <ShowSwitch value={state.show} onChange={show => send({ kind: "show", show })} />
+          <div className="workshop3d-fields" key={`${state.tabId}:${id}`}>
             {CHOICES.map(([key, title, options]) => (
               <label key={key} className="workshop3d-field">
                 <span>{title}</span>
-                <select data-setting={key} value={String(state.settings[key])}
-                  onChange={event => onAction({ kind: "setting", key, value: event.target.value as never })}>
+                <select data-setting={key} value={String(state.settings[key])} disabled={!enabled}
+                  onChange={event => send({ kind: "setting", key, value: event.target.value as never })}>
                   {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                 </select>
               </label>
             ))}
-            <PercentSlider title="Depth fade" setting="depthFade" value={state.settings.depthFade} onAction={onAction} />
-            <PercentSlider title="Perspective" setting="perspective" value={state.settings.perspective} onAction={onAction} />
+            <PercentSlider title="Depth fade" setting="depthFade" value={state.settings.depthFade} disabled={!enabled} onAction={send} />
+            <PercentSlider title="Perspective" setting="perspective" value={state.settings.perspective} disabled={!enabled} onAction={send} />
             <label className="workshop3d-field">
               <span>Background</span>
-              <select data-setting="background" value={state.settings.background} aria-label="Background"
-                onChange={event => onAction({ kind: "setting", key: "background", value: event.target.value as "none" | "card" })}>
+              <select data-setting="background" value={state.settings.background} aria-label="Background" disabled={!enabled}
+                onChange={event => send({ kind: "setting", key: "background", value: event.target.value as "none" | "card" })}>
                 <option value="none">None</option><option value="card">Card</option>
               </select>
             </label>
-            <SizeField size={state.size} onAction={onAction} />
+            <SizeField size={state.size} enabled={enabled} onAction={send} />
             <div data-workshop3d-draw-view-slot="true" />
             <WorkshopStatus state={state} />
           </div>
@@ -92,40 +96,60 @@ function ShowSwitch({ value, onChange }: { value: Model3dShow; onChange(show: Mo
   );
 }
 
-function PercentSlider({ title, setting, value, onAction }: {
-  title: string; setting: "depthFade" | "perspective"; value: number; onAction: Workshop3dPanelControlsProps["onAction"];
+function PercentSlider({ title, setting, value, disabled, onAction }: {
+  title: string; setting: "depthFade" | "perspective"; value: number; disabled: boolean;
+  onAction(action: Workshop3dPanelActionInput): void;
 }) {
   const held = useRef(false);
-  const begin = () => {
-    if (held.current) return;
+  const begin = useCallback(() => {
+    if (disabled || held.current) return;
     held.current = true;
     onAction({ kind: "settingPhase", phase: "begin" });
-  };
-  const end = () => {
+  }, [disabled, onAction]);
+  const end = useCallback(() => {
     if (!held.current) return;
     held.current = false;
     onAction({ kind: "settingPhase", phase: "end" });
-  };
+  }, [onAction]);
+  useEffect(() => {
+    const hidden = () => { if (document.hidden) end(); };
+    window.addEventListener("blur", end);
+    document.addEventListener("visibilitychange", hidden);
+    if (disabled) end();
+    return () => {
+      window.removeEventListener("blur", end);
+      document.removeEventListener("visibilitychange", hidden);
+      end();
+    };
+  }, [disabled, end]);
   const percent = Math.round(value * 100);
   return (
     <label className="workshop3d-field workshop3d-range">
       <span>{title}<b>{percent}%</b></span>
-      <input type="range" min={0} max={100} value={percent} data-setting={setting} aria-label={title}
-        onPointerDown={begin} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onBlur={end}
+      <input type="range" min={0} max={100} value={percent} data-setting={setting} aria-label={title} disabled={disabled}
+        onPointerDown={event => { if (event.button === 0) begin(); }} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onBlur={end}
         onKeyDown={event => { if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") begin(); }}
         onKeyUp={end}
-        onChange={event => onAction({ kind: "setting", key: setting, value: Number(event.target.value) / 100 })} />
+        onChange={event => { if (!disabled) onAction({ kind: "setting", key: setting, value: Number(event.target.value) / 100 }); }} />
     </label>
   );
 }
 
-function SizeField({ size, onAction }: { size: number | undefined; onAction: Workshop3dPanelControlsProps["onAction"] }) {
+function SizeField({ size, enabled, onAction }: {
+  size: number | undefined; enabled: boolean; onAction(action: Workshop3dPanelActionInput): void;
+}) {
   const shown = size === undefined ? "" : String(Math.round(size * 100));
   const [draft, setDraft] = useState(shown);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { if (!editing) setDraft(shown); }, [shown, editing]);
+  useEffect(() => {
+    // A corner resize, another molecule or another tab owns the next value, not this draft.
+    setDraft(shown);
+    setEditing(false);
+    setError("");
+  }, [size]);
   const commit = () => {
+    if (!editing) return;
     const value = Number(draft);
     if (draft.trim() === "" || !/^\d+(?:\.\d+)?$/.test(draft.trim()) || !Number.isFinite(value) || value < 25 || value > 800) {
       setError("Size is 25 to 800%.");
@@ -135,7 +159,7 @@ function SizeField({ size, onAction }: { size: number | undefined; onAction: Wor
     }
     setError("");
     setEditing(false);
-    onAction({ kind: "size", size: value / 100 });
+    if (value !== Number(shown)) onAction({ kind: "size", size: value / 100 });
   };
   return (
     <div className="workshop3d-size-block">
@@ -143,15 +167,21 @@ function SizeField({ size, onAction }: { size: number | undefined; onAction: Wor
         <label className="workshop3d-field">
           <span>Size</span>
           <span className="workshop3d-size-input"><input type="number" min={25} max={800} step={1} value={draft}
-            disabled={size === undefined} aria-label="Size in percent" inputMode="decimal"
+            disabled={!enabled} aria-label="Size in percent" inputMode="decimal"
             onChange={event => { setDraft(event.target.value); setEditing(true); setError(""); }}
             onBlur={commit} onKeyDown={event => {
               if (event.key === "Enter") { event.preventDefault(); commit(); }
-              if (event.key === "Escape") { setDraft(shown); setEditing(false); setError(""); }
+              if (event.key === "Escape" && editing) {
+                event.preventDefault();
+                event.stopPropagation();
+                setDraft(shown);
+                setEditing(false);
+                setError("");
+              }
             }} /><span>%</span></span>
         </label>
-        <button type="button" className="workshop3d-100" disabled={size === undefined}
-          onClick={() => { setError(""); onAction({ kind: "size", size: 1 }); }}>100%</button>
+        <button type="button" className="workshop3d-100" disabled={!enabled}
+          onClick={() => { setError(""); if (size !== 1) onAction({ kind: "size", size: 1 }); }}>100%</button>
       </div>
       {error ? <p className="workshop3d-status" role="alert">{error}</p> : null}
     </div>
@@ -159,11 +189,12 @@ function SizeField({ size, onAction }: { size: number | undefined; onAction: Wor
 }
 
 function WorkshopStatus({ state }: { state: Workshop3dPanelState }) {
-  const text = state.live.pullRefused ? `Atoms can't be pulled: ${state.live.pullRefused}` :
-    state.live.phase === "preparing" ? "Making the 3D shape…" :
-      state.live.phase === "opening" ? "The 3D shape is opening…" :
-        state.live.phase === "settling" || state.live.renewing ? "The shape is settling…" :
-          state.live.displayOnly ? "This model can be shown but not changed here." : state.status;
+  const noLiveModel = state.live.phase === "2d" || state.live.phase === "closing" || (state.live.phase === "rest" && state.size === undefined);
+  const text = noLiveModel ? NO_LIVE_MODEL :
+    state.live.pullRefused ? `Atoms can't be pulled: ${state.live.pullRefused}` :
+      state.live.phase === "preparing" ? "Making the 3D shape…" :
+        state.live.phase === "opening" ? "The 3D shape is opening…" :
+          state.live.phase === "settling" || state.live.renewing ? "The shape is settling…" : state.status;
   return text ? <p className="workshop3d-status" role="status" data-workshop3d-status="true">{text}</p> : null;
 }
 
@@ -180,7 +211,13 @@ export function Workshop3dBrowserPanel({ state, onAction, onClose }: Workshop3dP
   return (
     <section className="web-floating-palette workshop3d-panel" aria-label="3D Workshop" data-workshop3d-panel="browser"
       style={{ "--palette-x": `${place.x}px`, "--palette-y": `${place.y}px`, "--palette-width": `${WORKSHOP3D_PANEL_WIDTH}px` } as CSSProperties}
-      onPointerDown={stop} onMouseDown={stop} onClick={stop} onDoubleClick={stop} onContextMenu={stop}>
+      onPointerDown={stop} onMouseDown={stop} onClick={stop} onDoubleClick={stop} onContextMenu={stop}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}>
       <div className="palette-title" data-palette-title-drag-surface="true"
         onPointerDown={event => {
           if (event.button !== 0 || (event.target as Element).closest("button")) return;
