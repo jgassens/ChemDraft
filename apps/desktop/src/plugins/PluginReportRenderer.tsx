@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { writeClipboardText } from "../clipboard";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
+import { ScrollBox } from "./ScrollBox";
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
 import { controlBox, useNmrReportBoxes } from "./NmrFigureReport";
 import type { NucleusSwitchProps } from "./nmr/useNucleusChoice";
@@ -145,7 +146,7 @@ export function PluginReportSectionView({ section, copyText = writeClipboardText
       return (
         <section className="plugin-report-section plugin-report-table">
           {section.title && !hideTitle ? <h4>{section.title}</h4> : null}
-          <div className="plugin-report-table-scroll">
+          <ScrollBox className="plugin-report-table-scroll" label={section.title || "Table"}>
             <table>
               <thead>
                 <tr>
@@ -164,7 +165,7 @@ export function PluginReportSectionView({ section, copyText = writeClipboardText
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollBox>
         </section>
       );
     case "svg":

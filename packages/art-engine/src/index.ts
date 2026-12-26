@@ -16,12 +16,15 @@ import { getStroke, type StrokeOptions } from "perfect-freehand";
 import type { PathInfo } from "roughjs/bin/core";
 import rough from "roughjs/bin/rough";
 import SVGPathCommander from "svg-path-commander";
+import { svgPathSamplePoints } from "./svgPathSample";
 import {
   getPathBBox,
   getPointAtLength,
   getTotalLength,
   isValidPath
 } from "svg-path-commander/util";
+
+export { svgPathSamplePoints };
 
 export const arrowAttachmentPoint = (frame: ArrowAttachmentFrame, point: NativeArtPoint): NativeArtPoint => ({
   x: frame.origin.x + frame.tangent.x * point.x + frame.normal.x * point.y,
@@ -3511,40 +3514,6 @@ function svgPathBounds(pathD: string): NativeArtBounds | undefined {
     };
   } catch {
     return undefined;
-  }
-}
-
-/**
- * Points along a path, in path order.
- *
- * This used to append the four corners of the path's bounding box. Callers treat the list as an
- * ordered walk — it drives the visible stroke, the marker terminals, and hit-testing — so those
- * corners were phantom segments: a bent polyline drew its legs and then scribbled its own bounding
- * rectangle, hit-testing reported hits along empty box edges, and the end terminal snapped to
- * whichever corner came last, putting the arrowhead on the wrong end pointing the wrong way. No
- * caller ever wanted them; the two that asked for bounds asked `getPathBBox` directly.
- */
-export function svgPathSamplePoints(pathD: string): NativeArtPoint[] {
-  try {
-    if (!isValidPath(pathD)) {
-      return [];
-    }
-    const length = getTotalLength(pathD);
-    if (!Number.isFinite(length) || length <= 0) {
-      // A zero-length path is a dot: its bounding box collapses to that point.
-      const bounds = getPathBBox(pathD);
-      return [{ x: bounds.x, y: bounds.y }].filter(
-        (point) => Number.isFinite(point.x) && Number.isFinite(point.y)
-      );
-    }
-
-    const steps = Math.max(8, Math.min(96, Math.ceil(length / 8)));
-    return Array.from({ length: steps + 1 }, (_, index) => {
-      const point = getPointAtLength(pathD, length * index / steps);
-      return { x: point.x, y: point.y };
-    }).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
-  } catch {
-    return [];
   }
 }
 
