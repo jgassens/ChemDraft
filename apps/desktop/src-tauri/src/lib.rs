@@ -1780,6 +1780,16 @@ pub fn run() {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .closed(window.label());
             }
+            // A chat window's native close is a new request for it: no pending first reveal,
+            // deferred open or restore shows it again.
+            if is_plugin_overlay_window_label(window.label())
+                && matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                )
+            {
+                plugin_overlay_window::forget(window.label());
+            }
 
             #[cfg(target_os = "linux")]
             if is_input_focus_window_label(window.label()) {
@@ -5247,12 +5257,16 @@ struct OpenPluginPanelRequest {
     /// Set only by Rust: a panel request from the page is always a report window.
     #[serde(skip)]
     kind: PluginPanelWindowKind,
+    /// Set only by Rust: a chat window's open, its id in `plugin_overlay_window::Requests`. It acts
+    /// only while it is the latest request for its label. Unused (0) for a report window.
+    #[serde(skip)]
+    overlay_request: u64,
 }
 
 impl OpenPluginPanelRequest {
     /// A plugin's open canvas overlay (plugin_overlay_window.rs). `window_id` is the label after
     /// `plugin-panel-`; its size comes from the overlay's own remembered frame.
-    fn overlay(window_id: String, title: String, focus: bool) -> Self {
+    fn overlay(window_id: String, title: String, focus: bool, request: u64) -> Self {
         Self {
             panel_id: window_id,
             title,
@@ -5260,6 +5274,7 @@ impl OpenPluginPanelRequest {
             height: None,
             _focus: focus,
             kind: PluginPanelWindowKind::Chat,
+            overlay_request: request,
         }
     }
 }
@@ -5278,6 +5293,15 @@ enum PluginPanelWindowKind {
 impl PluginPanelWindowKind {
     fn focusable(self) -> bool {
         matches!(self, Self::Chat)
+    }
+
+    /// A chat window has no minimize or maximize capability: Windows minimized or maximized it on
+    /// Win+Down and Win+Up and it did not come back. Only the caption buttons' styles go (Windows
+    /// `WS_MINIMIZEBOX` and `WS_MAXIMIZEBOX`, macOS `Miniaturizable` and the zoom button); the resize
+    /// edges come from `resizable(true)` (Windows `WS_SIZEBOX`, macOS `Resizable`), and GTK ignores
+    /// both. A report window keeps them as before.
+    fn minimizable_and_maximizable(self) -> bool {
+        matches!(self, Self::Report)
     }
 
     fn min_size(self) -> (f64, f64) {
@@ -6632,6 +6656,12 @@ fn build_or_show_plugin_panel<R: Runtime>(
     }
     let label = plugin_panel_window_label(&request.panel_id);
     if let Some(window) = app.get_webview_window(&label) {
+        if request.kind == PluginPanelWindowKind::Chat {
+            let target = window.clone();
+            return run_on_main_thread_blocking(&window, move || {
+                plugin_overlay_window::reopen(&target, &request, restoring)
+            })?;
+        }
         if restoring {
             let target = window.clone();
             return run_on_main_thread_blocking(&window, move || {
@@ -6640,22 +6670,18 @@ fn build_or_show_plugin_panel<R: Runtime>(
         }
         let target = window.clone();
         return run_on_main_thread_blocking(&window, move || {
-            if request.kind == PluginPanelWindowKind::Chat
-                && first_paint::waiting_for(target.label())
-            {
-                // Still waiting for its first paint: that reveal shows it.
-                return Ok(());
-            }
             // Read and recover the frame just before revealing the panel. A separate placement
             // task could apply old coordinates after another reveal or move.
             recover_hidden_plugin_panel_frame(&target, Some(&request))?;
-            match request.kind {
-                PluginPanelWindowKind::Report => reveal_plugin_panel(&target),
-                PluginPanelWindowKind::Chat => {
-                    plugin_overlay_window::reveal_existing(&target, request._focus)
-                }
-            }
+            reveal_plugin_panel(&target)
         })?;
+    }
+    // A chat open that a later request (a hide, a close, a document load, a newer open) superseded
+    // builds nothing.
+    if request.kind == PluginPanelWindowKind::Chat
+        && !plugin_overlay_window::take_over(&request, restoring)
+    {
+        return Ok(());
     }
 
     let layout = load_toolset_layout_state(app);
@@ -6694,6 +6720,8 @@ fn build_or_show_plugin_panel<R: Runtime>(
         .focused(false)
         .visible(false)
         .resizable(true)
+        .minimizable(request.kind.minimizable_and_maximizable())
+        .maximizable(request.kind.minimizable_and_maximizable())
         .decorations(false)
         // Overlapping panels need a visible edge, matching the palette popover's native shadow.
         .shadow(true)
@@ -6743,7 +6771,12 @@ fn build_or_show_plugin_panel<R: Runtime>(
 
     let target = window.clone();
     run_on_main_thread_blocking(&window, move || {
-        if restoring {
+        if request.kind == PluginPanelWindowKind::Chat {
+            // Every first open, deferred (`restoring`) or not, is shown after its page's first
+            // paint (or the fallback), never blank; a deferred one without focus.
+            plugin_overlay_window::arm_first_reveal(&target, request);
+            Ok(())
+        } else if restoring {
             // Linux: a panel asked for during a native prompt is built only after the restore pass
             // has restacked the windows it showed, and a reveal asked for during a prompt joins at
             // the top of the stack. Raise it as the pass raised them (queued later, so it ends
@@ -6765,10 +6798,6 @@ fn build_or_show_plugin_panel<R: Runtime>(
             {
                 restore_utility_in_document_group(&target)
             }
-        } else if request.kind == PluginPanelWindowKind::Chat {
-            // Shown after its page's first paint (or the fallback), never blank.
-            plugin_overlay_window::arm_first_reveal(&target, request);
-            Ok(())
         } else {
             reveal_plugin_panel(&target)
         }

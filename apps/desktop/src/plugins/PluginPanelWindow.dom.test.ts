@@ -552,8 +552,13 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
   it("checks a hidden panel's current reachability before reopening or restoring it", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/lib.rs"), "utf8");
     const reuse = source.split("fn build_or_show_plugin_panel<")[1]!.split("let layout =")[0]!;
-    // A plugin overlay (chat) window still waiting for its first paint is left to that reveal.
-    expect(reuse).toMatch(/run_on_main_thread_blocking\(&window, move \|\| \{[\s\S]*recover_hidden_plugin_panel_frame\(&target, Some\(&request\)\)\?;\s*match request\.kind \{\s*PluginPanelWindowKind::Report => reveal_plugin_panel\(&target\),/);
+    expect(reuse).toMatch(/run_on_main_thread_blocking\(&window, move \|\| \{[\s\S]*recover_hidden_plugin_panel_frame\(&target, Some\(&request\)\)\?;\s*reveal_plugin_panel\(&target\)\s*\}\)\?;/);
+    // A plugin overlay (chat) window goes through its own reopen, which recovers the frame the same
+    // way just before its reveal (and leaves a window still waiting for its first paint to that reveal).
+    expect(reuse).toMatch(/if request\.kind == PluginPanelWindowKind::Chat \{[\s\S]*plugin_overlay_window::reopen\(&target, &request, restoring\)/);
+    const overlay = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/plugin_overlay_window.rs"), "utf8");
+    const reopen = overlay.split("pub(super) fn reopen<")[1]!.split("\n}\n")[0]!;
+    expect(reopen).toMatch(/Reopen::Reveal => \{[\s\S]*super::recover_hidden_plugin_panel_frame\(window, Some\(request\)\)\?;\s*reveal\(window, request\._focus\)/);
     const restore = source.split("fn restore_utility_in_document_group<")[1]!.split("fn restore_utility_window<")[0]!;
     expect(restore).toMatch(/if is_plugin_panel_window_label\(window.label\(\)\) \{\s*recover_hidden_plugin_panel_frame\(window, None\)\?;\s*\}\s*restore_utility_window\(/);
     const recovery = source.split("fn recover_hidden_plugin_panel_frame<")[1]!.split("fn current_plugin_panel_geometry<")[0]!;

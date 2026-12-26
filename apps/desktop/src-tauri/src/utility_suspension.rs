@@ -37,6 +37,12 @@ impl UtilitySuspension {
         self.depth != 0 || self.restoring
     }
 
+    /// Whether a native prompt, number box or minimize acquisition is still held, as opposed to
+    /// only restoring after the last one ended.
+    pub(crate) fn prompt_active(&self) -> bool {
+        self.depth != 0
+    }
+
     /// A macOS dialog explicitly opened while its owner is minimized must be able to
     /// restore that owner, even if a completed prompt still has utilities awaiting restore.
     /// Do not release the suspension: palettes retain their own restoration obligations.

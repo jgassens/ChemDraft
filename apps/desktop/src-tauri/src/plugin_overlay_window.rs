@@ -21,9 +21,15 @@
 //! and overlay ids (`window_id`). The page is `/?window=pluginOverlay` (step 3 of the overlay
 //! window work adds it); until its first paint the window stays hidden (`first_paint.rs`), with a
 //! fallback so it is never left invisible.
+//!
+//! One rule decides what may still show a chat window: whatever is pending for it (its first
+//! reveal, a deferred open, a suspension restore) belongs to the latest request for its label
+//! ([`Requests`]). Every open, every hide from the document, every native close and every document
+//! load is a new request, so a window the document hid never comes back by itself.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use tauri::{Manager, Runtime};
 
@@ -50,9 +56,108 @@ const TITLE_MAX_CHARS: usize = 200;
 /// `palette_first_paint::TOOLBAR_FIRST_PAINT_FALLBACK`).
 pub(super) const FIRST_PAINT_FALLBACK: Duration = Duration::from_millis(5000);
 
-/// Counts document page loads. A chat window still waiting for its first paint when the document
-/// page reloads is not revealed afterwards.
-static DOCUMENT_PAGE_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// How long after its open was asked for a first reveal may still take the keyboard. A later
+/// reveal (a slow page, the fallback) shows the window without focus.
+pub(super) const FIRST_REVEAL_FOCUS_LIMIT: Duration = Duration::from_secs(2);
+
+/// The latest open of a chat window, kept while it is still the latest request for its label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Open {
+    pub(super) id: u64,
+    /// Whether this open may take the keyboard. False until the open is carried out without a
+    /// deferral ([`Requests::take_over`]), so a deferred open never takes it.
+    pub(super) focus: bool,
+    /// When the open was asked for (the command), for [`FIRST_REVEAL_FOCUS_LIMIT`].
+    pub(super) asked_at: Instant,
+}
+
+/// The latest request for each chat window label. An open records an [`Open`] with a new id; a hide
+/// from the document, a native close or a document load removes it. A pending first reveal, a
+/// deferred open or a suspension restore acts only while its open is still the latest, so anything
+/// a later request superseded does nothing.
+pub(super) struct Requests {
+    next: u64,
+    latest: BTreeMap<String, Open>,
+}
+
+impl Requests {
+    pub(super) const fn new() -> Self {
+        Self {
+            next: 0,
+            latest: BTreeMap::new(),
+        }
+    }
+
+    /// An open was asked for: it is now the latest request for `label`. Returns its id.
+    pub(super) fn open(&mut self, label: &str, now: Instant) -> u64 {
+        self.next += 1;
+        let open = Open {
+            id: self.next,
+            focus: false,
+            asked_at: now,
+        };
+        self.latest.insert(label.to_owned(), open);
+        open.id
+    }
+
+    /// A hide from the document or a native close: no open is pending for `label` any more.
+    pub(super) fn cancel(&mut self, label: &str) {
+        self.latest.remove(label);
+    }
+
+    /// A document load: no open is pending for any label. Returns the labels that had one.
+    pub(super) fn cancel_all(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.latest).into_keys().collect()
+    }
+
+    pub(super) fn latest(&self, label: &str) -> Option<Open> {
+        self.latest.get(label).copied()
+    }
+
+    /// The open `id` is being carried out (built, reopened or resumed). Whether it is still the
+    /// latest request for `label`; if it is, it now asks for `focus`. A first reveal still pending
+    /// for the window reads the latest open when it fires, so this also hands that reveal over.
+    pub(super) fn take_over(&mut self, label: &str, id: u64, focus: bool) -> bool {
+        match self.latest.get_mut(label) {
+            Some(open) if open.id == id => {
+                open.focus = focus;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+static REQUESTS: Mutex<Requests> = Mutex::new(Requests::new());
+
+fn requests() -> MutexGuard<'static, Requests> {
+    REQUESTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The command: a new open for `label`, the latest request for it from now on. Returns its id.
+fn new_open(label: &str) -> u64 {
+    requests().open(label, Instant::now())
+}
+
+/// Whether the open `request` is still the latest for its window; if so it now asks for the focus
+/// it asked for at the command, or none when it was deferred (`restoring`).
+pub(super) fn take_over(request: &super::OpenPluginPanelRequest, restoring: bool) -> bool {
+    requests().take_over(
+        &super::plugin_panel_window_label(&request.panel_id),
+        request.overlay_request,
+        request._focus && !restoring,
+    )
+}
+
+/// A hide from the document or a native close of the chat window `label`: a new request, so
+/// nothing pending for it (first reveal, deferred open, suspension restore) shows it again.
+pub(super) fn forget(label: &str) {
+    requests().cancel(label);
+    super::UTILITY_SUSPENSION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .closed(label);
+}
 
 /// Only the document window may open a chat window.
 pub(super) fn authorize_open(caller: &str) -> Result<(), String> {
@@ -114,25 +219,74 @@ pub(super) fn takes_keyboard(focus: bool, app_active: bool) -> bool {
 /// What the first reveal does once the page has painted (or the fallback fired).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FirstReveal {
-    /// Quitting, or the document page reloaded since the open: the window stays hidden.
+    /// Quitting, or no open is the latest request any more (hidden by the document, closed, or the
+    /// document page loaded): the window stays hidden.
     Skip,
-    /// A native prompt or number box is up: shown, without focus, when it ends.
-    Defer,
+    /// A native prompt or number box is up, or a restore is waiting for the document window: the
+    /// suspension shows it, without focus, when that ends.
+    Defer(Open),
+    /// Shown now, for this open.
+    Reveal(Open),
+}
+
+/// `latest` is the latest open for the window, if any. `prompt` is a native prompt or number box
+/// being up; `restoring` a suspension still restoring; `owner_ready` the document window shown,
+/// not minimized and (macOS) ChemDraft active, which is what a restore waits for. A suspension that
+/// is only restoring while the owner is ready is the restore pass that built this window: it shows
+/// it now rather than enrolling it in a pass that has already run.
+pub(super) fn first_reveal(
+    quitting: bool,
+    latest: Option<Open>,
+    prompt: bool,
+    restoring: bool,
+    owner_ready: bool,
+) -> FirstReveal {
+    match latest {
+        _ if quitting => FirstReveal::Skip,
+        None => FirstReveal::Skip,
+        Some(open) if prompt || (restoring && !owner_ready) => FirstReveal::Defer(open),
+        Some(open) => FirstReveal::Reveal(open),
+    }
+}
+
+/// Whether a first reveal takes the keyboard: its open asked for it (and was not deferred),
+/// ChemDraft is the active application, the document window is the focused window now (not the
+/// drawing's dialog or another ChemDraft window the user moved to), and at most
+/// [`FIRST_REVEAL_FOCUS_LIMIT`] has passed since the open was asked for.
+pub(super) fn first_reveal_takes_keyboard(
+    open: Open,
+    app_active: bool,
+    document_focused: bool,
+    now: Instant,
+) -> bool {
+    takes_keyboard(open.focus, app_active)
+        && document_focused
+        && now.saturating_duration_since(open.asked_at) <= FIRST_REVEAL_FOCUS_LIMIT
+}
+
+/// What an open does for a chat window that already exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reopen {
+    /// A later request superseded this open, or the window still waits for its first paint (that
+    /// reveal shows it, for the latest open): nothing now.
+    Nothing,
+    /// A deferred open resumed after a suspension: shown through the suspension's restore.
+    Restore,
     /// Shown now.
     Reveal,
 }
 
-pub(super) fn first_reveal(
-    quitting: bool,
-    document_reloaded: bool,
-    suspended: bool,
-) -> FirstReveal {
-    if quitting || document_reloaded {
-        FirstReveal::Skip
-    } else if suspended {
-        FirstReveal::Defer
+pub(super) fn reopen_action(
+    latest: bool,
+    waiting_for_first_paint: bool,
+    restoring: bool,
+) -> Reopen {
+    if !latest || waiting_for_first_paint {
+        Reopen::Nothing
+    } else if restoring {
+        Reopen::Restore
     } else {
-        FirstReveal::Reveal
+        Reopen::Reveal
     }
 }
 
@@ -209,57 +363,89 @@ pub(super) fn fallback_placement<R: Runtime>(
     first_placement(app, size)
 }
 
-/// The document page is loading: chat windows belong to the page that opened them, so hide them
-/// (and let no pending first reveal or suspension restore show one again). The reloaded page opens
-/// them again when the user asks.
+/// The document page is loading: chat windows belong to the page that opened them, so hide them.
+/// A new request for every label, so no pending first reveal, deferred open or suspension restore
+/// shows one again. The reloaded page opens them again when the user asks.
 pub(super) fn hide_all_for_document_load<R: Runtime>(app: &tauri::AppHandle<R>) {
-    DOCUMENT_PAGE_EPOCH.fetch_add(1, Ordering::SeqCst);
-    for (label, window) in app.webview_windows() {
-        if !super::is_plugin_overlay_window_label(&label) {
-            continue;
-        }
-        super::UTILITY_SUSPENSION
+    let mut labels = requests().cancel_all();
+    let windows: Vec<_> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| super::is_plugin_overlay_window_label(label))
+        .collect();
+    labels.extend(windows.iter().map(|(label, _)| label.clone()));
+    {
+        let mut state = super::UTILITY_SUSPENSION
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .closed(&label);
+            .unwrap_or_else(PoisonError::into_inner);
+        for label in &labels {
+            state.closed(label);
+        }
+    }
+    for (label, window) in windows {
         if let Err(error) = window.hide() {
             eprintln!("Could not hide ChemDraft overlay window {label}: {error}");
         }
     }
 }
 
-/// Main thread, once the new window is set up: reveal it after its page's first paint, or after
-/// [`FIRST_PAINT_FALLBACK`] if that never comes.
+/// Whether the document window is shown, not minimized and (macOS) ChemDraft active: what a
+/// suspension restore waits for (`restore_utility_in_document_group`).
+fn owner_ready<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    app.get_webview_window(super::MAIN_WINDOW_LABEL)
+        .is_some_and(|main| {
+            main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(true)
+        })
+        && (!cfg!(target_os = "macos") || super::foreground_belongs_to_app())
+}
+
+fn document_focused<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    app.get_webview_window(super::MAIN_WINDOW_LABEL)
+        .is_some_and(|main| main.is_focused().unwrap_or(false))
+}
+
+/// Main thread, once a new window is set up, deferred or not: reveal it after its page's first
+/// paint, or after [`FIRST_PAINT_FALLBACK`] if that never comes, for the latest open of its label
+/// at that moment (an open that came meanwhile takes the reveal over, with its own focus).
 pub(super) fn arm_first_reveal<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     request: super::OpenPluginPanelRequest,
 ) {
-    let epoch = DOCUMENT_PAGE_EPOCH.load(Ordering::SeqCst);
-    let focus = request._focus;
     super::first_paint::arm_first_paint_reveal_with(
         window,
         FIRST_PAINT_FALLBACK,
         move |window| {
+            let app = window.app_handle();
+            let latest = requests().latest(window.label());
+            let owner_ready = owner_ready(app);
             let mut state = super::UTILITY_SUSPENSION
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(PoisonError::into_inner);
             match first_reveal(
                 super::quit_in_progress(),
-                DOCUMENT_PAGE_EPOCH.load(Ordering::SeqCst) != epoch,
+                latest,
+                state.prompt_active(),
                 state.active(),
+                owner_ready,
             ) {
                 FirstReveal::Skip => Ok(()),
-                FirstReveal::Defer => {
-                    // The suspension's restore reveals it (restore_utility_in_document_group),
-                    // never with focus.
+                FirstReveal::Defer(open) => {
+                    // The suspension's resume reveals it (Reopen::Restore), never with focus.
                     let mut request = request;
+                    request.overlay_request = open.id;
                     request._focus = false;
                     state.defer_panel(window.label().to_owned(), request);
                     Ok(())
                 }
-                FirstReveal::Reveal => {
+                FirstReveal::Reveal(open) => {
                     drop(state);
-                    reveal(window, focus)
+                    let keyboard = first_reveal_takes_keyboard(
+                        open,
+                        super::foreground_belongs_to_app(),
+                        document_focused(app),
+                        Instant::now(),
+                    );
+                    reveal(window, keyboard)
                 }
             }
         },
@@ -275,20 +461,34 @@ pub(super) fn arm_first_reveal<R: Runtime>(
     );
 }
 
-/// Main thread. Reveal an existing chat window for a new open. A window still waiting for its first
-/// paint is left to that reveal, so it never shows blank.
-pub(super) fn reveal_existing<R: Runtime>(
+/// Main thread. An open (or a resumed deferred open) for a chat window that already exists. A
+/// superseded open does nothing; a window still waiting for its first paint is left to that reveal,
+/// which this open has taken over, so it never shows blank; reopening a painted window is immediate.
+pub(super) fn reopen<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
-    focus: bool,
+    request: &super::OpenPluginPanelRequest,
+    restoring: bool,
 ) -> Result<(), String> {
-    if super::first_paint::waiting_for(window.label()) {
-        return Ok(());
+    match reopen_action(
+        take_over(request, restoring),
+        super::first_paint::waiting_for(window.label()),
+        restoring,
+    ) {
+        Reopen::Nothing => Ok(()),
+        Reopen::Restore => super::restore_utility_in_document_group(window),
+        Reopen::Reveal => {
+            // Read and recover the frame just before revealing it. A separate placement task could
+            // apply old coordinates after another reveal or move.
+            super::recover_hidden_plugin_panel_frame(window, Some(request))?;
+            reveal(window, request._focus)
+        }
     }
-    reveal(window, focus)
 }
 
 /// Main thread. Show the chat window above the document's other floating windows, and make it key
-/// only when `focus` was asked for and ChemDraft is the active application.
+/// only when `focus` was asked for and ChemDraft is the active application. A window minimized
+/// anyway (it is built without a minimize or maximize capability) is restored first, without
+/// activation.
 ///
 /// macOS and Windows show it as a panel is shown (`reveal_plugin_panel`: `orderFront` without key,
 /// or `SW_SHOWNOACTIVATE`) and then make it key through the same app-active gate as a palette's
@@ -301,6 +501,9 @@ pub(super) fn reveal<R: Runtime>(
 ) -> Result<(), String> {
     if super::quit_in_progress() {
         return Err(super::QUITTING_WINDOW_REFUSAL.into());
+    }
+    if window.is_minimized().unwrap_or(false) {
+        unminimize_without_activation(window)?;
     }
     let take_keyboard = takes_keyboard(focus, super::foreground_belongs_to_app());
     #[cfg(target_os = "linux")]
@@ -329,6 +532,27 @@ pub(super) fn reveal<R: Runtime>(
     Ok(())
 }
 
+/// Main thread. Windows: `SW_SHOWNOACTIVATE` restores a minimized window to its last frame without
+/// activating it (Tao's `unminimize` is `SW_RESTORE`, which activates). Elsewhere Tao's
+/// `unminimize` (macOS `deminiaturize:`, GTK `deiconify`); the chat window has no minimize
+/// capability there either, so this only meets a window minimized by other means.
+fn unminimize_without_activation<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?.0;
+        // The return value is the previous visibility, not success.
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        window.unminimize().map_err(|error| error.to_string())
+    }
+}
+
 /// Opens (or reveals) the native window of a plugin's open canvas overlay and returns its label.
 /// Only the document window may call it. `focus` asks for the keyboard; it is granted only while
 /// ChemDraft is the active application. Hide it with `hide_plugin_panel_from_main`; its native close
@@ -346,12 +570,14 @@ pub(super) async fn open_plugin_overlay_window(
     let id = window_id(&plugin_id, &overlay_id)?;
     let title = window_title(&title)?;
     let label = super::plugin_panel_window_label(&id);
+    // The latest request for this label from now on, counted from when it was asked for.
+    let request_id = new_open(&label);
     if focus {
         // Linux X11: the user time of the click that asked, before a cold build lets later input
         // through; the reveal asks for the keyboard with it (dialog_focus_linux.rs).
         super::utility_window::record_opening_user_time(&app, &label)?;
     }
-    let request = super::OpenPluginPanelRequest::overlay(id, title, focus);
+    let request = super::OpenPluginPanelRequest::overlay(id, title, focus, request_id);
     let _creation = super::lock_window_creation()?;
     super::dispatch_plugin_panel_open(
         &super::UTILITY_SUSPENSION,
@@ -519,14 +745,296 @@ mod tests {
         assert!(!takes_keyboard(false, false));
     }
 
+    const CHAT: &str = "plugin-panel-v1o61x62";
+
+    fn chat_request(id: u64, focus: bool) -> crate::OpenPluginPanelRequest {
+        crate::OpenPluginPanelRequest::overlay("v1o61x62".into(), "Chat".into(), focus, id)
+    }
+
+    /// The first reveal as `arm_first_reveal` decides it, with the document window ready.
+    fn fires(
+        requests: &Requests,
+        state: &crate::utility_suspension::UtilitySuspension,
+    ) -> FirstReveal {
+        first_reveal(
+            false,
+            requests.latest(CHAT),
+            state.prompt_active(),
+            state.active(),
+            true,
+        )
+    }
+
     #[test]
-    fn the_first_reveal_waits_for_prompts_and_never_follows_a_reload_or_quit() {
-        assert_eq!(first_reveal(false, false, false), FirstReveal::Reveal);
-        assert_eq!(first_reveal(false, false, true), FirstReveal::Defer);
-        assert_eq!(first_reveal(false, true, false), FirstReveal::Skip);
-        assert_eq!(first_reveal(false, true, true), FirstReveal::Skip);
-        assert_eq!(first_reveal(true, false, false), FirstReveal::Skip);
-        assert_eq!(first_reveal(true, false, true), FirstReveal::Skip);
+    fn the_first_reveal_waits_for_prompts_and_never_follows_a_quit() {
+        let open = Open {
+            id: 1,
+            focus: true,
+            asked_at: Instant::now(),
+        };
+        let some = Some(open);
+        assert_eq!(
+            first_reveal(false, some, false, false, true),
+            FirstReveal::Reveal(open)
+        );
+        assert_eq!(
+            first_reveal(false, some, true, true, true),
+            FirstReveal::Defer(open)
+        );
+        // Only restoring, with the owner not ready yet: the restore's retry shows it.
+        assert_eq!(
+            first_reveal(false, some, false, true, false),
+            FirstReveal::Defer(open)
+        );
+        // Only restoring with the owner ready: the pass that built it; shown now (a deferral here
+        // would join a pass that already ran and leave the window hidden).
+        assert_eq!(
+            first_reveal(false, some, false, true, true),
+            FirstReveal::Reveal(open)
+        );
+        // No open is the latest request: hidden by the document, closed, or a document load.
+        for (prompt, restoring) in [(false, false), (true, true), (false, true)] {
+            assert_eq!(
+                first_reveal(false, None, prompt, restoring, true),
+                FirstReveal::Skip
+            );
+        }
+        assert_eq!(
+            first_reveal(true, some, false, false, true),
+            FirstReveal::Skip
+        );
+        assert_eq!(
+            first_reveal(true, some, true, true, true),
+            FirstReveal::Skip
+        );
+    }
+
+    #[test]
+    fn a_hide_during_the_first_paint_wait_keeps_the_window_hidden() {
+        let mut requests = Requests::new();
+        let state = crate::utility_suspension::UtilitySuspension::default();
+        let id = requests.open(CHAT, Instant::now());
+        assert!(requests.take_over(CHAT, id, true));
+        assert!(matches!(fires(&requests, &state), FirstReveal::Reveal(_)));
+        // The document hides it (or it is closed) before the page paints.
+        requests.cancel(CHAT);
+        assert_eq!(fires(&requests, &state), FirstReveal::Skip);
+        // The open being built when the hide came builds nothing.
+        assert!(!requests.take_over(CHAT, id, true));
+        // A later open owns the window again.
+        let again = requests.open(CHAT, Instant::now());
+        assert!(again > id);
+        assert!(matches!(fires(&requests, &state), FirstReveal::Reveal(open) if open.id == again));
+    }
+
+    #[test]
+    fn a_hide_while_suspended_cancels_the_deferred_open_and_the_restore() {
+        let mut requests = Requests::new();
+        let suspension =
+            std::sync::Mutex::new(crate::utility_suspension::UtilitySuspension::default());
+        suspension.lock().unwrap().begin([], None);
+        // An open during a prompt is deferred; a shown chat window the prompt hid awaits restore.
+        let id = requests.open(CHAT, Instant::now());
+        crate::dispatch_plugin_panel_open(&suspension, chat_request(id, true), false, |_| {
+            panic!("a deferred open builds nothing during the prompt")
+        })
+        .unwrap();
+        assert!(suspension.lock().unwrap().has_deferred_panel(CHAT));
+        // The first reveal of a window still painting defers too.
+        assert!(matches!(
+            fires(&requests, &suspension.lock().unwrap()),
+            FirstReveal::Defer(_)
+        ));
+        // The document hides it: `forget`, which is these two.
+        requests.cancel(CHAT);
+        suspension.lock().unwrap().closed(CHAT);
+        assert!(!suspension.lock().unwrap().needs_restore(CHAT));
+        assert_eq!(
+            fires(&requests, &suspension.lock().unwrap()),
+            FirstReveal::Skip
+        );
+        suspension.lock().unwrap().release(false);
+        crate::resume_deferred_plugin_panels(
+            &suspension,
+            || false,
+            |_| panic!("a hidden chat window is never built or restored after the prompt"),
+        )
+        .unwrap();
+        // Even a deferred request that outlived the hide is stale at the build.
+        assert!(!requests.take_over(CHAT, id, false));
+        assert_eq!(reopen_action(false, false, true), Reopen::Nothing);
+        assert!(!suspension.lock().unwrap().active());
+    }
+
+    #[test]
+    fn a_deferred_first_open_waits_for_its_first_paint_and_shows_without_focus() {
+        let mut requests = Requests::new();
+        let mut state = crate::utility_suspension::UtilitySuspension::default();
+        let id = requests.open(CHAT, Instant::now());
+        // Until the open is carried out without a deferral it never takes the keyboard.
+        assert!(!requests.latest(CHAT).unwrap().focus);
+        // Resumed after the prompt (`restoring`, focus cleared by the resume): still the latest,
+        // asks for no focus.
+        assert!(requests.take_over(CHAT, id, false));
+        // A resumed window still waiting for its first paint is left to that reveal.
+        assert_eq!(reopen_action(true, true, true), Reopen::Nothing);
+        assert_eq!(reopen_action(true, false, true), Reopen::Restore);
+        // The page paints while the resume pass is still restoring: shown now, without focus.
+        state.begin([], None);
+        state.release(false);
+        assert!(state.active() && !state.prompt_active());
+        let FirstReveal::Reveal(open) = fires(&requests, &state) else {
+            panic!("shown by the pass that built it");
+        };
+        assert!(!first_reveal_takes_keyboard(
+            open,
+            true,
+            true,
+            open.asked_at
+        ));
+    }
+
+    #[test]
+    fn an_open_after_a_reload_takes_the_pending_first_reveal_over() {
+        let mut requests = Requests::new();
+        let state = crate::utility_suspension::UtilitySuspension::default();
+        let before = Instant::now();
+        let old = requests.open(CHAT, before);
+        assert!(requests.take_over(CHAT, old, false));
+        // The document page reloads while the window waits for its first paint.
+        assert_eq!(requests.cancel_all(), vec![CHAT.to_owned()]);
+        assert_eq!(fires(&requests, &state), FirstReveal::Skip);
+        // The reloaded page opens it again, with focus, before the old reveal fires.
+        let asked = before + Duration::from_millis(300);
+        let new = requests.open(CHAT, asked);
+        // The open finds the window waiting and leaves it to the pending reveal, having taken it
+        // over with its own focus...
+        assert!(requests.take_over(CHAT, new, true));
+        assert_eq!(reopen_action(true, true, false), Reopen::Nothing);
+        // ...which then shows it for the new open, timed from when that open was asked for.
+        assert_eq!(
+            fires(&requests, &state),
+            FirstReveal::Reveal(Open {
+                id: new,
+                focus: true,
+                asked_at: asked,
+            })
+        );
+        // The open asked for before the reload does nothing any more.
+        assert!(!requests.take_over(CHAT, old, true));
+    }
+
+    #[test]
+    fn a_late_first_reveal_never_takes_the_keyboard_from_the_drawing_or_a_dialog() {
+        let asked_at = Instant::now();
+        let open = Open {
+            id: 1,
+            focus: true,
+            asked_at,
+        };
+        let soon = asked_at + Duration::from_millis(400);
+        // The document window is focused, ChemDraft active, within 2 s: the keyboard moves.
+        assert!(first_reveal_takes_keyboard(open, true, true, soon));
+        assert!(first_reveal_takes_keyboard(
+            open,
+            true,
+            true,
+            asked_at + FIRST_REVEAL_FOCUS_LIMIT
+        ));
+        // The user moved to another ChemDraft window (a dialog, a palette's field): shown only.
+        assert!(!first_reveal_takes_keyboard(open, true, false, soon));
+        // After 2 s (a slow page, the fallback): shown only.
+        assert!(!first_reveal_takes_keyboard(
+            open,
+            true,
+            true,
+            asked_at + FIRST_REVEAL_FOCUS_LIMIT + Duration::from_millis(1)
+        ));
+        assert!(!first_reveal_takes_keyboard(
+            open,
+            true,
+            true,
+            asked_at + FIRST_PAINT_FALLBACK
+        ));
+        // Another program in front, or no focus asked for: shown only.
+        assert!(!first_reveal_takes_keyboard(open, false, true, soon));
+        let unfocused = Open {
+            focus: false,
+            ..open
+        };
+        assert!(!first_reveal_takes_keyboard(unfocused, true, true, soon));
+        // Reopening a painted window stays immediate, with the focus asked for.
+        assert_eq!(reopen_action(true, false, false), Reopen::Reveal);
+    }
+
+    fn body<'a>(source: &'a str, signature: &str) -> &'a str {
+        source
+            .split(signature)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{signature}"))
+            .split("\n}\n")
+            .next()
+            .unwrap()
+    }
+
+    fn before(code: &str, first: &str, second: &str) -> bool {
+        match (code.find(first), code.find(second)) {
+            (Some(a), Some(b)) => a < b,
+            _ => panic!("{first:?} or {second:?} missing"),
+        }
+    }
+
+    #[test]
+    fn the_real_paths_go_through_the_latest_request() {
+        let source = include_str!("plugin_overlay_window.rs");
+        let command = body(source, "pub(super) async fn open_plugin_overlay_window(");
+        // The request is made when the open is asked for, before waiting for the creation lock.
+        assert!(before(
+            command,
+            "new_open(&label)",
+            "lock_window_creation()"
+        ));
+        assert!(command.contains("OpenPluginPanelRequest::overlay(id, title, focus, request_id)"));
+        let armed = body(source, "pub(super) fn arm_first_reveal<");
+        assert!(armed.contains("requests().latest(window.label())"));
+        assert!(armed.contains("state.prompt_active()"));
+        assert!(armed.contains("first_reveal_takes_keyboard("));
+        assert!(armed.contains("document_focused(app)"));
+        assert!(armed.contains("request._focus = false;"));
+        assert!(!armed.contains("reveal(window, open.focus)"));
+        let reopen = body(source, "pub(super) fn reopen<");
+        assert!(reopen.contains("take_over(request, restoring)"));
+        assert!(reopen.contains("super::first_paint::waiting_for(window.label())"));
+        let forget = body(source, "pub(super) fn forget(");
+        assert!(forget.contains("requests().cancel(label)") && forget.contains(".closed(label)"));
+        let load = body(source, "pub(super) fn hide_all_for_document_load<");
+        assert!(before(
+            load,
+            "requests().cancel_all()",
+            "state.closed(label)"
+        ));
+        let reveal = body(source, "pub(super) fn reveal<");
+        assert!(before(
+            reveal,
+            "unminimize_without_activation(window)",
+            "reveal_plugin_panel"
+        ));
+
+        let controls = include_str!("panel_window_controls.rs");
+        let from_main = body(controls, "pub(super) async fn hide_plugin_panel_from_main(");
+        // Before the lookup: a first open still being built or deferred has no window yet.
+        assert!(before(
+            from_main,
+            "plugin_overlay_window::forget(&label)",
+            "get_webview_window(&app, &label)"
+        ));
+        let own_close = body(controls, "pub(super) async fn hide_plugin_panel_window(");
+        assert!(own_close.contains("plugin_overlay_window::forget(window.label())"));
+
+        let lib = include_str!("lib.rs");
+        assert!(lib.contains(
+            "if is_plugin_overlay_window_label(window.label())\n                && matches!(\n                    event,\n                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed\n                )\n            {\n                plugin_overlay_window::forget(window.label());"
+        ));
     }
 
     // A 1440 x 875 work area under a 25 pt menu bar; the window is 390 x 540.
@@ -591,6 +1099,23 @@ mod tests {
         // A chat window gets a resize border without the lease's non-activating focus hooks.
         assert!(build.contains("panel_window::install_resize_border(&target)"));
         assert!(build.contains("plugin_overlay_window::arm_first_reveal("));
+        // An existing chat window goes through `reopen`, a new one only while its open is latest.
+        assert!(build.contains("plugin_overlay_window::reopen(&target, &request, restoring)"));
+        assert!(build.contains("!plugin_overlay_window::take_over(&request, restoring)"));
+        // Every first open, deferred or not, waits for its first paint: the chat branch comes before
+        // the `restoring` branch that shows a deferred report at once.
+        let tail = build.split(".and_then(|result| result);").nth(1).unwrap();
+        let chat = tail
+            .find("plugin_overlay_window::arm_first_reveal(")
+            .unwrap();
+        let restoring = tail.find("} else if restoring {").unwrap();
+        assert!(chat < restoring);
+        // No minimize or maximize for a chat window; still resizable.
+        assert!(build.contains(".resizable(true)"));
+        assert!(build.contains(".minimizable(request.kind.minimizable_and_maximizable())"));
+        assert!(build.contains(".maximizable(request.kind.minimizable_and_maximizable())"));
+        assert!(!crate::PluginPanelWindowKind::Chat.minimizable_and_maximizable());
+        assert!(crate::PluginPanelWindowKind::Report.minimizable_and_maximizable());
         assert_eq!(ROUTE, "/?window=pluginOverlay");
     }
 }

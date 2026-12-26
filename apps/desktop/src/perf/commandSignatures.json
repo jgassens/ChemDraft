@@ -1072,6 +1072,14 @@
     "returnType": "Result<(), String>"
   },
   {
+    "file": "plugin_overlay_window.rs",
+    "name": "open_plugin_overlay_window",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow, plugin_id: String, overlay_id: String, title: String, focus: bool,",
+    "returnType": "Result<String, String>"
+  },
+  {
     "file": "plugin_package.rs",
     "name": "read_plugin_package",
     "async": false,
