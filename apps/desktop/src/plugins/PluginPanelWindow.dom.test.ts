@@ -333,8 +333,13 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/lib.rs"), "utf8");
     const command = source.split("async fn set_plugin_panel_input_focus(")[1]!.split("fn set_plugin_panel_activation(")[0]!;
     const mac = command.split('#[cfg(target_os = "macos")]')[1]!.split('#[cfg(windows)]')[0]!;
-    expect(mac).toContain("makeKeyWindow()");
+    // The app-active key-window gate is shared with a plugin overlay window's focused open.
+    expect(mac).toContain("if !make_key_if_app_active(&target, pointer_before.is_none())? {");
     expect(mac).not.toMatch(/\.set_focus\(|activateIgnoringOtherApps|makeKeyAndOrderFront/);
+    const helper = source.split('#[cfg(target_os = "macos")]\nfn make_key_if_app_active<')[1]!.split("\n}\n")[0]!;
+    expect(helper).toMatch(/if !objc2_app_kit::NSApplication::sharedApplication\(marker\)\.isActive\(\) \{\s*return Ok\(false\);/);
+    expect(helper).toContain("makeKeyWindow()");
+    expect(helper).not.toMatch(/\.set_focus\(|activateIgnoringOtherApps|makeKeyAndOrderFront/);
     expect(command).toContain("run_on_main_thread_blocking");
   });
 
@@ -343,8 +348,11 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
     const source = readFileSync(join(nativePath, "lib.rs"), "utf8");
     const command = source.split("async fn set_plugin_panel_input_focus(")[1]!.split("fn set_plugin_panel_activation(")[0]!;
     const windows = command.split('#[cfg(windows)]')[1]?.split('#[cfg(not(any(')[0] ?? "";
-    expect(windows).toContain("if !panel_window::focus_if_app_active(hwnd, pointer_before.is_none())");
+    expect(windows).toContain("if !make_key_if_app_active(&target, pointer_before.is_none())?");
     expect(windows).toContain("return Ok(false)");
+    const helper = source.split("#[cfg(windows)]\nfn make_key_if_app_active<")[1]!.split("\n}\n")[0]!;
+    expect(helper).toContain("panel_window::focus_if_app_active(hwnd, non_pointer_request)");
+    expect(helper).not.toMatch(/set_focus\(|SetForegroundWindow|force_window_active/);
     expect(windows).not.toContain("target.set_focus()");
     expect(command).toContain("WindowsAndMessaging::GetForegroundWindow()");
     // Release now delegates to the shared interaction helper. Guard both the command
@@ -543,8 +551,9 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
 
   it("checks a hidden panel's current reachability before reopening or restoring it", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/lib.rs"), "utf8");
-    const reuse = source.split("fn build_or_show_plugin_panel<")[1]!.split("let saved =")[0]!;
-    expect(reuse).toMatch(/run_on_main_thread_blocking\(&window, move \|\| \{[^}]*recover_hidden_plugin_panel_frame\(&target, Some\(&request\)\)\?;\s*reveal_plugin_panel\(&target\)/);
+    const reuse = source.split("fn build_or_show_plugin_panel<")[1]!.split("let layout =")[0]!;
+    // A plugin overlay (chat) window still waiting for its first paint is left to that reveal.
+    expect(reuse).toMatch(/run_on_main_thread_blocking\(&window, move \|\| \{[\s\S]*recover_hidden_plugin_panel_frame\(&target, Some\(&request\)\)\?;\s*match request\.kind \{\s*PluginPanelWindowKind::Report => reveal_plugin_panel\(&target\),/);
     const restore = source.split("fn restore_utility_in_document_group<")[1]!.split("fn restore_utility_window<")[0]!;
     expect(restore).toMatch(/if is_plugin_panel_window_label\(window.label\(\)\) \{\s*recover_hidden_plugin_panel_frame\(window, None\)\?;\s*\}\s*restore_utility_window\(/);
     const recovery = source.split("fn recover_hidden_plugin_panel_frame<")[1]!.split("fn current_plugin_panel_geometry<")[0]!;
@@ -555,7 +564,7 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
   it("keeps the initial frame off a panel once it can be dragged", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/lib.rs"), "utf8");
     const build = source.split("fn build_or_show_plugin_panel<")[1]!.split("fn reveal_plugin_panel<")[0]!;
-    expect(build).toContain(".focused(false)\n    .visible(false)");
+    expect(build).toMatch(/\.focused\(false\)\s*\.visible\(false\)/);
     expect(build).toMatch(/if !cfg!\(target_os = "macos"\) && utility_window_has_document_parent\(&label\) \{[\s\S]*builder.parent\(&main\)/);
     expect(build).toMatch(/placement\.filter\(\|_\| !target.is_visible\(\)\.unwrap_or\(true\)\)[\s\S]*panel_full_size::apply/);
     const afterInstall = build.split("panel_window::finish_installation")[1]!;
@@ -565,7 +574,7 @@ describe("PluginPanelWindow (unified renderer, ADR-0030)", () => {
   it("shows Windows panels only while hidden and sets focusability after the show", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/lib.rs"), "utf8");
     const reveal = source.split("fn reveal_plugin_panel<")[2]!.split("fn recover_hidden_plugin_panel_frame<")[0]!;
-    expect(reveal).toMatch(/if !window\.is_visible\(\)[^\n]*\{\s*(?:\/\/[^\n]*\n\s*)*#\[cfg\(target_os = "linux"\)\]\s*if let Ok\(native\) = window\.gtk_window\(\) \{\s*panel_window::linux::map_without_activation\(&native\);\s*\}\s*window\.show\(\)[^\n]*\n\s*window\s*\.set_focusable\(false\)/);
+    expect(reveal).toMatch(/if !window\.is_visible\(\)[^\n]*\{\s*(?:\/\/[^\n]*\n\s*)*#\[cfg\(target_os = "linux"\)\]\s*if let Ok\(native\) = window\.gtk_window\(\) \{\s*panel_window::linux::map_without_activation\(&native\);\s*\}\s*window\.show\(\)[^\n]*\n\s*(?:\/\/[^\n]*\n\s*)*if !is_plugin_overlay_window_label\(window\.label\(\)\) \{\s*window\s*\.set_focusable\(false\)/);
   });
 
   it("reattaches visible macOS reports when their document returns", () => {

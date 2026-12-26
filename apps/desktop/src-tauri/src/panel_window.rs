@@ -152,8 +152,9 @@ pub(crate) fn palette_blocks_forwarded_shortcut(
     ctrl: bool,
     alt: bool,
 ) -> bool {
+    // A chat window holds no lease: being the focused window (checked by the caller) is enough.
     #[cfg(target_os = "linux")]
-    if !linux::has_confirmed_focus(label) {
+    if !super::is_plugin_overlay_window_label(label) && !linux::has_confirmed_focus(label) {
         return true;
     }
     #[cfg(not(target_os = "linux"))]
@@ -763,9 +764,22 @@ pub(crate) fn install_input_focus<R: tauri::Runtime>(
 pub(crate) fn install_resize_hit_test<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
 ) -> Result<(), String> {
+    install_resize_border(window)?;
+    install_input_focus(window)
+}
+
+/// The resize edges of an undecorated panel, without the input-focus hooks that make it
+/// non-activating: for a chat window (plugin_overlay_window.rs), an ordinary key window. Linux
+/// resizes through GTK's own edges and needs nothing here.
+#[cfg(not(windows))]
+pub(crate) fn install_resize_border<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     macos::install_resize_hit_test(window)?;
-    install_input_focus(window)
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1046,8 +1060,18 @@ unsafe extern "system" fn focus_subclass(
 pub(crate) fn install_resize_hit_test<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
 ) -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
     install_input_focus(window)?;
+    install_resize_border(window)
+}
+
+/// The panel resize border alone, without `install_input_focus` (WS_EX_NOACTIVATE and the focus
+/// subclass): for a chat window (plugin_overlay_window.rs), an ordinary key window. Taskbar: the
+/// document owner and `skip_taskbar` keep it off the taskbar without WS_EX_TOOLWINDOW.
+#[cfg(windows)]
+pub(crate) fn install_resize_border<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
     let hwnd = window.hwnd().map_err(|error| error.to_string())?.0;
     let parent = hwnd as usize;
     let hide_panel = window.clone();

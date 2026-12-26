@@ -11989,6 +11989,15 @@ mod linux_dialog_keyboard_tests {
             1
         );
         assert_eq!(code_only(LIB).matches("focus_linux::").count(), 1);
+        // And a plugin overlay window's reveal with focus, which takes the keyboard as a dialog.
+        let overlay = include_str!("plugin_overlay_window.rs");
+        let overlay = code_only(&overlay[..position(overlay, "#[cfg(test)]\nmod tests {")]);
+        assert_eq!(
+            overlay
+                .matches("focus_linux::prepare_show(window, &main);")
+                .count(),
+            1
+        );
     }
 
     #[test]

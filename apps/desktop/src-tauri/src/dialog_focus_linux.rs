@@ -10,7 +10,8 @@
 //!
 //! `prepare_show` runs just before a dialog's show: in `show_on_main`, and in the restore after a
 //! native prompt for a dialog the user asked for while the prompt was open (lib.rs
-//! `restore_utility_window`; a dialog the prompt only hid is shown without it). Hidden: it turns
+//! `restore_utility_window`; a dialog the prompt only hid is shown without it), and before a plugin
+//! overlay window's reveal with focus (`plugin_overlay_window.rs`). Hidden: it turns
 //! accept-focus on before the map, so the window manager's own activation moves X focus, and on the
 //! map asks once more for the keyboard in case it did not. Shown already (raised from the menu while
 //! open): it asks at once. A request uses the user time recorded when the dialog was asked for
