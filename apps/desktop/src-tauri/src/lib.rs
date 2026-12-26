@@ -239,6 +239,10 @@ const AGENT_BRIDGE_CLI_ARG: &str = "--chemdraft-agent-bridge";
 const ENGINE3D_PROTOCOL_VERSION: u32 = 3;
 const STRUCTURE_INTERACTIVE3D_COMMAND_ID: &str = "structure.openInteractive3d";
 const STRUCTURE_3D_WORKSHOP_MENU_TITLE: &str = "3D Workshop...";
+/// Draw 3D View: a new drawing from the angle the selected molecule's 3D model stands at. Always enabled here; the
+/// command says on the status line why it can't run, as Clear Isotope does.
+const STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID: &str = "structure.model3d.drawView";
+const STRUCTURE_DRAW_MODEL3D_VIEW_MENU_TITLE: &str = "Draw 3D View";
 /// `CHEMDRAFT_ENGINE3D_LOG=1` turns on the Interactive 3D diagnostic on stderr (`engine3d_log`).
 /// Off by default, and the same on every platform.
 const ENGINE3D_LOG_ENV_VAR: &str = "CHEMDRAFT_ENGINE3D_LOG";
@@ -1101,6 +1105,7 @@ const MENU_COMMAND_IDS: &[&str] = &[
     "analyze.molecularProperties",
     "chemistry.validateSelection",
     STRUCTURE_INTERACTIVE3D_COMMAND_ID,
+    STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID,
     "plugins.manage",
     "plugins.vibeCodeStarter",
     ABOUT_COMMAND_ID,
@@ -11844,6 +11849,13 @@ fn create_app_menu_for_toolsets<R: Runtime>(
             app,
             STRUCTURE_INTERACTIVE3D_COMMAND_ID,
             STRUCTURE_3D_WORKSHOP_MENU_TITLE,
+            true,
+            None::<&str>,
+        )?,
+        &MenuItem::with_id(
+            app,
+            STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID,
+            STRUCTURE_DRAW_MODEL3D_VIEW_MENU_TITLE,
             true,
             None::<&str>,
         )?,
@@ -23810,6 +23822,29 @@ mod tests {
     fn structure_menu_commands_are_routed() {
         expect_true(is_routed_menu_command("structure.cleanup2d"));
         expect_true(is_routed_menu_command("structure.openInteractive3d"));
+        expect_true(is_routed_menu_command("structure.model3d.drawView"));
+    }
+
+    #[test]
+    fn structure_menu_has_draw_3d_view_below_the_workshop_on_every_target() {
+        let source = include_str!("lib.rs");
+        let builder = source
+            .split("fn create_app_menu_for_toolsets<R: Runtime>")
+            .nth(1)
+            .unwrap()
+            .split("/// Close Window")
+            .next()
+            .unwrap();
+        let workshop = builder
+            .find("STRUCTURE_INTERACTIVE3D_COMMAND_ID,")
+            .expect("the Structure menu builds the Workshop item");
+        let draw = builder
+            .find("STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID,")
+            .expect("the Structure menu builds the Draw 3D View item");
+        // In the same unconditional append, right after the Workshop item, under no `cfg`.
+        assert!(workshop < draw);
+        assert!(!builder[workshop..draw].contains("append"));
+        assert!(!builder[workshop..draw].contains("cfg"));
     }
 
     #[test]

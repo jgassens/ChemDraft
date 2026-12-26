@@ -9,6 +9,7 @@ import type {
 } from "@chemdraft/ocl-adapter";
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { PRESERVE_CHEMISTRY, chemistryRefusalStatus, policyChemistryRefusals } from "../commitChemistryGuard";
+import { engineFailureSentence } from "../engineFailureStatus";
 import {
   assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, carryElectronMarksWithMovedAtoms,
   clearElectronMarksOfNewBondsForCommit, committedElectronMarkAtoms, committedNormalForm, flattenSpunMolecule,
@@ -58,9 +59,9 @@ export interface Spin3dFlattenPreparation {
 }
 
 /**
- * Spin 3D's reading of the drawing before a flatten, as MainWindow's `flattenSpinView` does it inline: the
+ * Spin 3D's reading of the drawing before a flatten, used by MainWindow's `flattenSpinView` and Draw 3D View: the
  * perception spelling the read-back uses, the true stereocenters, and axial stereo the flat drawing can't
- * show. Perception is best effort, as there: a failure leaves every drawn wedge counted as a center. Throws
+ * show. Perception is best effort: a failure leaves every drawn wedge counted as a center. Throws
  * `UnknownBondOrderError`, which must refuse.
  */
 export function prepareSpin3dFlatten(shown: MoleculeObject, ocl: Spin3dFlattenOcl | undefined): Spin3dFlattenPreparation {
@@ -171,7 +172,7 @@ export function drawModel3dView(input: DrawModel3dViewInput): DrawModel3dViewRes
   const { document, objectId } = input;
   const molecule = firstMolecule(document, objectId);
   const refuse = (reason: string): DrawModel3dViewResult =>
-    ({ status: "refused", document, reason: molecule ? readableReason(reason, molecule) : reason });
+    ({ status: "refused", document, reason: molecule ? readableModel3dReason(reason, molecule) : reason });
   try {
     return drawView(input, refuse);
   } catch (error) {
@@ -181,17 +182,42 @@ export function drawModel3dView(input: DrawModel3dViewInput): DrawModel3dViewRes
 
 /** A refusal's words: a detail that is a sentence of its own already says what failed; any other gets the prefix once. */
 function cannotDraw(detail: unknown): string {
+  if (unexpectedError(detail)) {
+    // A fault in the app or an engine, not a reason: its own text means nothing to the user, so it goes to the console.
+    console.error(`${COULD_NOT_DRAW}:`, detail);
+    return engineFailureSentence(detail) ?? `${COULD_NOT_DRAW}: something went wrong inside ChemDraft (the details are in the console).`;
+  }
   const text = (detail instanceof Error ? detail.message : String(detail)).trim();
   return /^[A-Z]/.test(text) ? text : `${COULD_NOT_DRAW}: ${text}`;
 }
 
-/** `reason` with the molecule's ids named as the user sees them: an atom by element and number ("C3"), as Spin 3D's stereo messages do. */
-function readableReason(reason: string, molecule: MoleculeObject): string {
+/** A JavaScript fault (a TypeError, say) or an engine's own failure, as opposed to an error thrown on purpose with a reason. */
+export function unexpectedError(error: unknown): boolean {
+  return error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError ||
+    error instanceof SyntaxError || error instanceof EvalError || error instanceof URIError || engineFailureSentence(error) !== undefined;
+}
+
+/**
+ * `reason` with the molecule's ids named as the user sees them: an atom by element and number ("C3"), as Spin 3D's stereo
+ * messages do. Only where an id stands as an id, after "atom" or "bond", quoted or not: ids can be plain words or numbers
+ * ("the", "3"), which are left alone anywhere else.
+ */
+export function readableModel3dReason(reason: string, molecule: MoleculeObject): string {
   const atomNames = new Map(molecule.atoms.map((atom, index) => [atom.id, `${atom.element}${index + 1}`]));
-  const names = new Map<string, string>([[molecule.id, "the molecule"], ...atomNames]);
+  const names = new Map<string, string>(atomNames);
   for (const bond of molecule.bonds) names.set(bond.id, `${atomNames.get(bond.fromAtomId) ?? "?"}–${atomNames.get(bond.toAtomId) ?? "?"}`);
-  return reason.replace(new RegExp(`molecule "${escapeRegExp(molecule.id)}"`, "g"), "the molecule")
-    .replace(/[\w-]+/g, token => names.get(token) ?? token);
+  const text = reason.replace(new RegExp(`molecule "${escapeRegExp(molecule.id)}"`, "g"), "the molecule");
+  if (names.size === 0) return text;
+  // Longest first, so that "a12" is never read as "a1" followed by "2".
+  const ids = [...names.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp).join("|");
+  const id = `(?:"(?:${ids})"|(?:${ids})(?![\\w-]))`;
+  // An id stands as one right after "atom(s)" or "bond(s)", and in the list that follows ("atoms a1, a2 and a3").
+  const list = new RegExp(`\\b(?:[Aa]toms?|[Bb]onds?)\\s+${id}(?:(?:\\s*,\\s*(?:and\\s+|or\\s+)?|\\s+(?:and|or)\\s+)${id})*`, "g");
+  const one = new RegExp(`"(${ids})"|(${ids})(?![\\w-])`, "g");
+  return text.replace(list, found => {
+    const word = /^\S+/.exec(found)![0];
+    return word + found.slice(word.length).replace(one, (match, quoted?: string, bare?: string) => names.get(quoted ?? bare ?? "") ?? match);
+  });
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -263,6 +289,8 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     try {
       return flattenSpunMolecule(document, objectId, coords, viewMatrix, { ...options, placement });
     } catch (error) {
+      // A fault is not a refusal of this view: it is reported as one, plainly, by the outer catch.
+      if (unexpectedError(error)) throw error;
       return error instanceof Error ? error.message : String(error);
     }
   };

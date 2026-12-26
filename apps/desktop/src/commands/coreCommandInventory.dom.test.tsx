@@ -311,6 +311,7 @@ const BASE_IDS: readonly string[] = [
   "structure.model3d.show3d",
   "structure.model3d.showBoth",
   "structure.model3d.makeNew",
+  "structure.model3d.drawView",
   "tool.select",
   "tool.lasso",
   "tool.eraser",

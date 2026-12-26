@@ -126,7 +126,9 @@ describe("the hidden command list", () => {
   it("covers what the demo cannot offer", () => {
     expect(hiddenIds).toEqual(expect.arrayContaining([
       SHOW_TOUR_COMMAND, TOUR_SAMPLE_COMMAND, PLUGIN_MANAGER_COMMAND_ID, PLUGIN_UPDATES_COMMAND_ID,
-      PLUGIN_DIAGNOSTICS_COMMAND_ID, KEYBOARD_PREFERENCES_COMMAND_ID
+      PLUGIN_DIAGNOSTICS_COMMAND_ID, KEYBOARD_PREFERENCES_COMMAND_ID,
+      // The demo opens the old 3D window, which stores no model for Draw 3D View to draw.
+      "structure.model3d.drawView"
     ]));
   });
 

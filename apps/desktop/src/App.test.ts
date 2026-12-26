@@ -2806,9 +2806,12 @@ describe("ChemDraft desktop shell", () => {
     // use the same molfile spelling as flatten's read-back; the pre-spin scan reads the drawing
     // from before the tilt. The plain export writer turns "Ph" into "*", which OpenChemLib reads
     // as carbon. Covered functionally in ocl-adapter; this guards the wiring. Both sites also collect
-    // the spelling's warnings (a guessed tautomer, say) instead of dropping them.
-    expect(mainWindowSource).toContain("const meant = moleculeBeforeTilt(flattenTarget);");
-    expect(mainWindowSource).toContain("stereoPerceptionMolfile(meant, warnings)");
+    // the spelling's warnings (a guessed tautomer, say) instead of dropping them. The flatten's reading is
+    // `prepareSpin3dFlatten`, which Draw 3D View shares.
+    const drawViewSource = readFileSync(new URL("./model3d/drawView.ts", import.meta.url), "utf8");
+    expect(mainWindowSource).toContain("prepareSpin3dFlatten(flattenTarget, ocl)");
+    expect(drawViewSource).toContain("const molecule = moleculeBeforeTilt(shown);");
+    expect(drawViewSource).toContain("stereoPerceptionMolfile(molecule, notes)");
     expect(mainWindowSource).toContain("stereoPerceptionMolfile(molecule, warnings)");
   });
 
