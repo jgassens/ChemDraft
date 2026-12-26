@@ -9876,9 +9876,12 @@ body.file-warnings-window {
 .workshop3d-size-row { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 8px; }
 .workshop3d-size-input { display: flex !important; align-items: center; justify-content: flex-start !important; gap: 4px; color: var(--cd-text-primary) !important; }
 .workshop3d-size-input input { box-sizing: border-box; width: 76px; min-height: var(--cd-control-height); padding: 2px 4px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: inherit; font-size: 12px; }
-.workshop3d-100, .workshop3d-renew { min-height: var(--cd-control-height); padding: 3px 8px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: 11px inherit; }
-.workshop3d-100:hover, .workshop3d-renew:hover { background: var(--cd-bg-hover); }
+.workshop3d-100, .workshop3d-renew, .workshop3d-draw-view { min-height: var(--cd-control-height); padding: 3px 8px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: 11px inherit; }
+.workshop3d-100:hover, .workshop3d-renew:hover, .workshop3d-draw-view:hover:enabled { background: var(--cd-bg-hover); }
 .workshop3d-renew { margin-top: var(--cd-space-3); }
+.workshop3d-draw-view { width: 100%; }
+.workshop3d-renew + .workshop3d-draw-view { margin-top: var(--cd-space-3); }
+.workshop3d-draw-view:disabled { opacity: 0.5; cursor: default; }
 .workshop3d-panel button:focus-visible, .workshop3d-native-shell button:focus-visible,
 .workshop3d-panel select:focus-visible, .workshop3d-native-shell select:focus-visible,
 .workshop3d-panel input:focus-visible, .workshop3d-native-shell input:focus-visible { outline: 2px solid var(--cd-accent); outline-offset: 1px; }

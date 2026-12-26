@@ -6665,7 +6665,8 @@ export function MainWindow({
   workshop3dStoreDueRef.current = workshop3d.storeDue;
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
   const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
-    workshop: workshop3d, tabId: activeDocumentTabId, setStatus
+    workshop: workshop3d, tabId: activeDocumentTabId, setStatus,
+    drawView: () => { void invokeCommandRef.current(structureDrawModel3dViewCommandId); }
   });
 
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
@@ -16680,7 +16681,10 @@ export function MainWindow({
       return;
     }
     // A 3D slider's change still waiting is stored first, and the command runs again on the render that holds it.
-    if (workshop3dStoreDueRef.current()) return invokeCommandRef.current(commandId, options);
+    // Draw 3D View stores its own (`finishLive`), so that it stops when that fails.
+    if (commandId !== structureDrawModel3dViewCommandId && workshop3dStoreDueRef.current()) {
+      return invokeCommandRef.current(commandId, options);
+    }
     const tableDimensions = parseTableInsertCommandId(commandId);
     if (tableDimensions) {
       await insertTableFromDialogRef.current(activeDocumentTabIdRef.current, { ...tableDimensions, preset: "three-line" });

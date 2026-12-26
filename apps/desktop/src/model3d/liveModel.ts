@@ -240,6 +240,8 @@ export class LiveModel3d {
   private lastSeen?: Model3dReadonly<Model3dRecordV1>;
   /** Finished actions whose record waits for the shape to come to rest, in the order they finished. */
   private due: Due[] = [];
+  /** How often a record could not be made (`finish`). */
+  private unrecorded = 0;
   private pull: PullState = "none";
   /**
    * Pulls let go that the engine may still be answering, oldest first, and whether Esc put each back. Only the
@@ -550,9 +552,15 @@ export class LiveModel3d {
     return !this.disposed && (this.phase !== "2d" && this.phase !== "rest" || !this.shapeAtRest());
   }
 
-  /** For a reader of the record (Draw 3D View), on a model at rest: a held press is let go, which stores what it did. */
-  finish(): void {
+  /**
+   * For a reader of the record (Draw 3D View), on a model at rest: a held press is let go and what a slider has due is
+   * stored without its pause. False when no record could be made of it.
+   */
+  finish(): boolean {
+    const before = this.unrecorded;
     if (this.gesture) this.release(this.gesture.pointerId);
+    this.handOut();
+    return this.unrecorded === before;
   }
 
   /**
@@ -1307,6 +1315,7 @@ export class LiveModel3d {
     try {
       record = this.recordOf(model);
     } catch (error) {
+      this.unrecorded += 1;
       this.sayStatus(`The 3D model could not be stored: ${messageOf(error)}.`);
       return;
     }

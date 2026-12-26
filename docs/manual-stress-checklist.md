@@ -3397,8 +3397,9 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   and the model as it was shown; Redo makes the new drawing again; 3D then shows the same angle in the same
   place.
 - Pull an atom hard, let go and at once right-click: Draw 3D View is greyed, and Structure ▸ Draw 3D View says on
-  the status line "The 3D shape is still settling. Choose Draw 3D View again when it has stopped moving." and
-  changes nothing. Once the model stops, choose it again: the settled shape is drawn, the pull its own Undo step
+  the status line "Command failed: The 3D shape is still settling. Choose Draw 3D View again when it has stopped
+  moving." and changes nothing. In the desktop app the open popup stays grey after the model stops: close it and
+  right-click again. Once the model stops, choose it again: the settled shape is drawn, the pull its own Undo step
   before it. The same while a first model opens, on the way from 2D to 3D, and after Esc puts a pull back. A large
   molecule makes these easy to catch. Turn the model and, without waiting, choose Draw 3D View: the turned view is
   drawn.
@@ -3421,6 +3422,17 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   Redo, then Spin 3D again: it opens on the drawing shown.
 - Two document tabs: Draw 3D View in one never changes the other; in a tab with nothing selected it says to
   select one molecule shown as a 3D model.
+- The 3D Workshop panel has Draw 3D View below Size, as wide as the panel. It does what the menu item does, the
+  panel then shows 2D by itself, and one Undo brings back the drawing and the model. Drag the panel to another
+  monitor and use it there. Click it with a mouse, a trackpad, a pen and a finger: one click draws once and the
+  document window keeps the keyboard.
+- While a pulled atom settles, with the model in 2D, and after changing an element (the model is out of date), the
+  panel's button is grey and draws nothing; resting the pointer or pen on it shows the reason (touch has no hover,
+  so no reason shows). It comes back by itself when the model stops, and nothing else in the panel moves.
+- On Windows and Linux the panel window has no menu bar: Alt there does nothing, and a click with Alt held draws as
+  any click does.
+- Drag Depth fade and at once press the panel's button, or right-click and choose Draw 3D View: the new value is
+  kept as its own Undo step before the drawing.
 - The browser demo has no Draw 3D View anywhere.
 
 ## Art toolbar on a selected group (macOS, Windows and Linux)

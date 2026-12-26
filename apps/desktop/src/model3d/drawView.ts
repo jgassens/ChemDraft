@@ -23,6 +23,7 @@ import {
   medianBondLength2d, medianBondLength3d, orientedOverlayScale, overlayScale, projectSpin, type ScreenPlacement
 } from "../interaction/spinOverlay";
 import type { StereoEngine } from "../stereoReadout";
+import { DRAW_MODEL3D_VIEW_LABEL } from "./drawViewLabel";
 import { storedModel3dView } from "./view";
 
 // ---------------------------------------------------------------------------------------------
@@ -32,8 +33,7 @@ import { storedModel3dView } from "./view";
 // only chooses the coordinates, the view and the place, and keeps the model fitted to the new drawing.
 // ---------------------------------------------------------------------------------------------
 
-/** The undo entry's name. */
-export const DRAW_MODEL3D_VIEW_LABEL = "Draw 3D View";
+export { DRAW_MODEL3D_VIEW_LABEL };
 
 /** The OpenChemLib readers Spin 3D's flatten and the commit chemistry guard use; the caller loads the module (§13). */
 export interface Spin3dFlattenOcl extends StereoEngine {

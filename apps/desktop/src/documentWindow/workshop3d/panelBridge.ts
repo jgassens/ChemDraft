@@ -14,7 +14,8 @@ export type Workshop3dPanelActionInput =
   | { kind: "show"; show: Model3dShow }
   | { kind: "setting"; key: keyof Model3dSettings; value: Model3dSettings[keyof Model3dSettings] }
   | { kind: "size"; size: number }
-  | { kind: "renew" };
+  | { kind: "renew" }
+  | { kind: "drawView" };
 
 export type Workshop3dPanelAction = Workshop3dPanelActionInput & { tabId: string; moleculeId: string };
 
@@ -112,7 +113,8 @@ function isSnapshot(payload: unknown): payload is Workshop3dPanelSnapshot {
     record(state.live) && typeof state.live.phase === "string" && isShow(state.live.show) &&
     record(state.settings) && isShow(state.show) && typeof state.modelStatus === "string" &&
     (state.size === undefined || typeof state.size === "number") && typeof state.status === "string" &&
-    typeof state.selectToolActive === "boolean";
+    typeof state.selectToolActive === "boolean" &&
+    (state.drawViewReason === undefined || typeof state.drawViewReason === "string");
 }
 
 function isAction(payload: unknown): payload is Workshop3dPanelAction {
@@ -121,7 +123,7 @@ function isAction(payload: unknown): payload is Workshop3dPanelAction {
     case "show": return isShow(payload.show);
     case "setting": return isSettingKey(payload.key) && isSettingValue(payload.key, payload.value);
     case "size": return typeof payload.size === "number" && Number.isFinite(payload.size);
-    case "renew": return true;
+    case "renew": case "drawView": return true;
     default: return false;
   }
 }

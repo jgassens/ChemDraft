@@ -75,7 +75,8 @@ export interface Model3dViewEngines {
 /** What Draw 3D View needs of the 3D Workshop's controller (`Workshop3dController`). */
 export interface Model3dViewWorkshop {
   unsettled(id: string): boolean;
-  finishLive(id: string): void;
+  /** False when what was due could not be stored; the status line says so already. */
+  finishLive(id: string): boolean;
   foldNewDrawing(id: string): void;
 }
 
@@ -95,7 +96,8 @@ export interface Model3dViewDrawerHost {
   /**
    * `document` as one undo step named `label`, a new drawing of molecule `objectId`: `check` runs on the document the
    * commit is about to write (it throws to refuse), and `stillCurrent` before a write deferred by the page-size
-   * question (false: nothing is written). `committed` is called after the commit and says whether the drawing is there.
+   * question (false: nothing is written, and the status line says why). `committed` is called after the commit and
+   * says whether the drawing is there.
    */
   commit(request: {
     document: ChemDraftDocument; label: string; objectId: string; check: (present: ChemDraftDocument) => void;
@@ -139,9 +141,9 @@ export class Model3dViewDrawer {
     if (host.drawingHeld()) return host.setStatus(DRAW_MODEL3D_VIEW_DRAWING_HELD);
     host.cancelSpin3d();
 
-    // A turn, move or resize held or just let go is stored first. From here on there is one document, and any other
-    // (an edit, Undo, another tab) is never written to.
-    host.workshop()?.finishLive(id);
+    // A turn, move or resize held or just let go is stored first; if it can't be, the older view is not drawn. From
+    // here on there is one document, and any other (an edit, Undo, another tab) is never written to.
+    if (host.workshop()?.finishLive(id) === false) return;
     const source = this.host().document();
     const changed = () => this.host().document() !== source;
     const ready = drawModel3dViewTarget(source, undefined, id);
@@ -161,7 +163,7 @@ export class Model3dViewDrawer {
         if (unsettled(id)) return this.host().setStatus(DRAW_MODEL3D_VIEW_SETTLING);
         if (this.host().drawingHeld()) return this.host().setStatus(DRAW_MODEL3D_VIEW_DRAWING_HELD);
         // A turn taken up meanwhile is stored too, and then the document is not the one read.
-        this.host().workshop()?.finishLive(id);
+        if (this.host().workshop()?.finishLive(id) === false) return;
       }
       if (changed()) return this.host().setStatus(DRAW_MODEL3D_VIEW_CHANGED);
     }
@@ -194,8 +196,11 @@ export class Model3dViewDrawer {
           return true;
         },
         stillCurrent: () => {
-          if (!changed()) return true;
-          this.host().setStatus(DRAW_MODEL3D_VIEW_CHANGED);
+          const why = changed() ? DRAW_MODEL3D_VIEW_CHANGED
+            : unsettled(id) ? DRAW_MODEL3D_VIEW_SETTLING
+              : this.host().drawingHeld() ? DRAW_MODEL3D_VIEW_DRAWING_HELD : undefined;
+          if (why === undefined) return true;
+          this.host().setStatus(why);
           return false;
         }
       });

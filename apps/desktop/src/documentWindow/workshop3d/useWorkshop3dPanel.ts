@@ -16,6 +16,8 @@ export interface UseWorkshop3dPanelOptions {
   workshop: Workshop3dController;
   tabId: string;
   setStatus(message: string): void;
+  /** Runs the Draw 3D View command, as the menus do: on the selected molecule, which the action has just named. */
+  drawView(): void;
 }
 
 /** Open state lives beside the tab's controller; closing it never ends or changes the model. */
@@ -86,6 +88,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
       case "setting": workshop.panel.setSetting(id, action.key, action.value as never); break;
       case "size": workshop.panel.setSize(id, action.size); break;
       case "renew": workshop.panel.renew(id); break;
+      case "drawView": latest.current.drawView(); break;
     }
   }, [close]);
   const actionRef = useRef(action);
@@ -172,7 +175,7 @@ function BrowserPanel({ workshop, tabId, action, close }: {
 function samePanelState(a: Workshop3dPanelTargetState, b: Workshop3dPanelTargetState): boolean {
   return a.tabId === b.tabId && a.selectedId === b.selectedId && a.size === b.size && a.show === b.show &&
     a.modelStatus === b.modelStatus && a.modelReason === b.modelReason && a.status === b.status &&
-    a.selectToolActive === b.selectToolActive &&
+    a.selectToolActive === b.selectToolActive && a.drawViewReason === b.drawViewReason &&
     a.live.phase === b.live.phase && a.live.pullRefused === b.live.pullRefused &&
     a.live.renewing === b.live.renewing && a.live.displayOnly === b.live.displayOnly &&
     sameFields(a.settings, b.settings);

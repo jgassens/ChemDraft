@@ -3,6 +3,7 @@ import {
   useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent
 } from "react";
 import { detectDesktopShortcutPlatform } from "../../keyboardShortcuts";
+import { DRAW_MODEL3D_VIEW_LABEL } from "../../model3d/drawViewLabel";
 import type { Workshop3dPanelAction, Workshop3dPanelActionInput, Workshop3dPanelTargetState } from "./panelBridge";
 import {
   draggedWorkshop3dPanelPlace, firstWorkshop3dPanelPlace, WORKSHOP3D_PANEL_WIDTH, type Workshop3dPanelPoint
@@ -46,6 +47,7 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
             {state.modelStatus === "outdated" ? "This 3D model is out of date." : `This 3D model can't be read${state.modelReason ? `: ${state.modelReason}` : "."}`}
           </p>
           <button type="button" className="workshop3d-renew" onClick={() => send({ kind: "renew" })}>Make a new 3D model</button>
+          <DrawViewButton reason={state.drawViewReason} onAction={send} />
           {state.status ? <p className="workshop3d-status" role="status" data-workshop3d-status="true">{state.status}</p> : null}
         </>
       ) : (
@@ -71,13 +73,20 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
               </select>
             </label>
             <SizeField size={state.size} enabled={enabled} onAction={send} />
-            <div data-workshop3d-draw-view-slot="true" />
+            <DrawViewButton reason={state.drawViewReason} onAction={send} />
             <WorkshopStatus state={state} />
           </div>
         </>
       )}
       <p className="workshop3d-hint">Drag space to turn; drag an atom to pull; corners to resize; {OPTION} to turn from anywhere.</p>
     </div>
+  );
+}
+
+function DrawViewButton({ reason, onAction }: { reason: string | undefined; onAction(action: Workshop3dPanelActionInput): void }) {
+  return (
+    <button type="button" className="workshop3d-draw-view" disabled={reason !== undefined} title={reason}
+      onClick={() => onAction({ kind: "drawView" })}>{DRAW_MODEL3D_VIEW_LABEL}</button>
   );
 }
 

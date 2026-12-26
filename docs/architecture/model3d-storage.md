@@ -262,7 +262,12 @@ did not take, it shows the model's own size. A disabled field holds no draft and
 nothing. A valid size changes the model about its middle (25 to 800 percent) without changing the drawing or
 restarting the engine. An outdated or unreadable record offers **Make a new 3D model**. A native-open failure leaves
 the model usable and is reported once; a destroyed window is reported as closed, so the next command opens a
-replacement directly. The empty slot below Size is reserved for the separate Draw 3D View command.
+replacement directly.
+
+**Draw 3D View** stands below Size, and below **Make a new 3D model** when that is offered. It sends a `drawView`
+message, and the document window runs the [command](#the-draw-3d-view-command) the menus run, on the selected molecule
+the message named. The snapshot carries the command's own disabled reason (`drawViewReason`): with one the button is
+disabled and the reason is its tooltip.
 
 ## Making the first shape
 
@@ -349,7 +354,8 @@ views and refused 38: 32 of them for the specified axes, as required.
 ### The Draw 3D View command
 
 `structure.model3d.drawView` ("Draw 3D View") runs `drawModel3dView` from the molecule's right-click menu
-(below 2D, 3D and Both), from Structure, below 3D Workshop (the native menu too), and from the command registry.
+(below 2D, 3D and Both), from Structure, below 3D Workshop (the native menu too), from the 3D Workshop panel and from
+the command registry.
 It is enabled for one selected molecule whose record is current and shown (3D or Both), with its live model at
 rest. The browser demo leaves it out. Its window side is
 `apps/desktop/src/documentWindow/workshop3d/drawModel3dView.ts` (`Model3dViewDrawer`, one per window).
@@ -357,9 +363,11 @@ rest. The browser demo leaves it out. Its window side is
 Where it can't run:
 
 - The right-click item is disabled. The menu drawn in the page shows the reason as the item's tooltip; the native
-  popup of the desktop app greys the item only.
+  popup of the desktop app greys the item only. That popup is a snapshot: opened while the model settles, the item
+  stays gray until the menu is opened again.
+- The panel's button is disabled, with the reason as its tooltip.
 - The in-page Structure menu (web build) disables it too. The native Structure item stays enabled on macOS,
-  Windows and Linux, and the status line gives the reason. So does the command registry.
+  Windows and Linux, and the status line gives the reason, after "Command failed: ". So does the command registry.
 
 The rules:
 
@@ -367,14 +375,17 @@ The rules:
   optimizing, or settling a pull (one held by the pointer too), nothing happens and the reason is "The 3D shape
   is still settling. Choose Draw 3D View again when it has stopped moving." (`LiveModel3d.unsettled`). It is asked
   before the record, which a first model does not have yet, and the menus are asked again when it changes
-  (`Workshop3dController.unsettledKey`). A turn, move or resize held by the pointer or just let go is finished and
-  stored first, as its own Undo step (`LiveModel3d.finish`).
+  (`Workshop3dController.unsettledKey`). A turn, move or resize held by the pointer or just let go, and a slider's
+  value still waiting for its pause, are finished and stored first, as their own Undo steps (`LiveModel3d.finish`).
+  When one of them can't be stored, nothing is drawn and the status line keeps the reason, so that an older view is
+  never drawn in place of the one on show. The command dispatcher therefore leaves this command's `storeDue` to it.
 - **One document.** After that the command reads one document and writes to no other. RDKit and OpenChemLib
   load as Spin 3D loads them; the status line says so, and a second press starts nothing. If an edit, Undo or a
   tab switch happens while they load, nothing is written and the status line says the document changed. When they
   can't load, the status line says so and nothing changes.
 - The commit is one Undo step, through the page-size question; its check runs `verify` on the document it is
-  about to write. A document changed while the question was open is never written.
+  about to write. Nothing is written when, by the time the question is answered, the document has changed, the
+  model moves or a drawing is held.
 - Once the drawing is written (the molecule holds the record this press made), the Workshop folds the model into it
   as "2D" does (`LiveModel3d.foldFrom`), and Spin 3D's memo of the molecule (`spin3dModelCacheRef`) is dropped, so
   Spin 3D reopens from the model the drawing holds. Undo and Redo treat Spin 3D as they do for any other step.

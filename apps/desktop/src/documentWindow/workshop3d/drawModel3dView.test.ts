@@ -48,7 +48,7 @@ function windowFor(document: ChemDraftDocument, overrides: Partial<Model3dViewDr
 function workshopFor(unsettled: () => boolean = () => false) {
   const asked = { finished: 0, folded: 0 };
   const workshop: Model3dViewWorkshop = {
-    unsettled, finishLive: () => { asked.finished += 1; }, foldNewDrawing: () => { asked.folded += 1; }
+    unsettled, finishLive: () => { asked.finished += 1; return true; }, foldNewDrawing: () => { asked.folded += 1; }
   };
   return { workshop, asked };
 }
@@ -164,6 +164,34 @@ describe("Draw 3D View's drawer", () => {
     await new Model3dViewDrawer(() => host).run(id);
     expect(state.statuses.at(-1)).toBe(DRAW_MODEL3D_VIEW_CHANGED);
     expect(state.document.title).toBe("Changed meanwhile");
+  });
+
+  it("asks, once the page question is answered, whether a drawing is held or the model moves", LIMIT, async () => {
+    const { document, id } = await stored();
+    for (const which of ["held", "moving"] as const) {
+      let later = false;
+      const { workshop } = workshopFor(() => which === "moving" && later);
+      const { host, state } = windowFor(document, {
+        workshop: () => workshop,
+        drawingHeld: () => which === "held" && later,
+        commit: request => {
+          expect(request.stillCurrent()).toBe(true);
+          later = true;
+          expect(request.stillCurrent()).toBe(false);
+        }
+      });
+      await new Model3dViewDrawer(() => host).run(id);
+      expect(state.statuses.at(-1)).toBe(which === "held" ? DRAW_MODEL3D_VIEW_DRAWING_HELD : DRAW_MODEL3D_VIEW_SETTLING);
+    }
+  });
+
+  it("stops, and says nothing over the Workshop's message, when what was due could not be stored", LIMIT, async () => {
+    const { document, id } = await stored();
+    const { workshop } = workshopFor();
+    const { host, state } = windowFor(document, { workshop: () => ({ ...workshop, finishLive: () => false }) });
+    await new Model3dViewDrawer(() => host).run(id);
+    expect(state.statuses).toEqual([]);
+    expect(state.writes).toBe(0);
   });
 
   it("puts a fault of the window's own in the console, and says plainly that something went wrong", LIMIT, async () => {

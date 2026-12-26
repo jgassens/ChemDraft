@@ -27,7 +27,9 @@ import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction
 import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import { WEB_DEMO } from "../../webDemo/flag";
-import { DRAW_MODEL3D_VIEW_LABEL, DRAW_MODEL3D_VIEW_SETTLING, model3dDrawViewReason } from "./drawModel3dView";
+import {
+  DRAW_MODEL3D_VIEW_LABEL, DRAW_MODEL3D_VIEW_SETTLING, drawModel3dViewDisabledReason, model3dDrawViewReason
+} from "./drawModel3dView";
 import { Workshop3dLayer } from "./Workshop3dLayer";
 
 export const WORKSHOP3D_SHOW_2D_COMMAND_ID = "structure.model3d.show2d";
@@ -70,6 +72,8 @@ export interface Workshop3dPanelState {
   modelReason?: string;
   status: string;
   selectToolActive: boolean;
+  /** Why Draw 3D View is disabled: the command's own reason. */
+  drawViewReason?: string;
 }
 
 /** What a panel uses. Its state is worked out only when a subscriber reads it. */
@@ -157,6 +161,8 @@ export class Workshop3dController {
   /** The model being ended, or asked early for what is due: its record goes only onto the molecule it knows. */
   private early?: Entry;
   private storedCount = 0;
+  /** Records that were not kept, so that Draw 3D View never draws an older view than the one on show. */
+  private lostCount = 0;
   /** Messages said while `sync` takes a new state over: they belong to the state at its end. */
   private heard: string[] = [];
   private revision = 0;
@@ -347,6 +353,7 @@ export class Workshop3dController {
     for (const { id, record, label, onto } of this.deferred.splice(0)) {
       const molecule = sync.page.objects.find(object => object.id === id);
       if (molecule?.type !== "molecule" || model3dGraphSignature(molecule) !== record.graphSignature) {
+        this.lostCount += 1;
         this.say(sync, `${label} was not kept: the drawing changed.`, id);
         continue;
       }
@@ -452,15 +459,19 @@ export class Workshop3dController {
 
   // ── Draw 3D View (`drawModel3dView.ts`) ────────────────────────────────
 
-  /** A held turn, move or resize of `id` ends and is stored now, before Draw 3D View reads the record. */
-  readonly finishLive = (id: string): void => {
+  /**
+   * A held turn, move or resize of `id` ends, and it and whatever else is due is stored now, before Draw 3D View reads
+   * the record. False when something could not be stored, which the status line then says.
+   */
+  readonly finishLive = (id: string): boolean => {
     const live = this.entries.get(id)?.live;
     const sync = this.syncState;
-    if (!live || !sync) return;
+    if (!live || !sync) return true;
+    const lost = this.lostCount;
     this.finishing = true;
     try {
       if (this.deferred.length) this.flushDeferred(sync);
-      live.finish();
+      return live.finish() && this.lostCount === lost;
     } finally {
       this.finishing = false;
     }
@@ -492,8 +503,12 @@ export class Workshop3dController {
     const show = molecule ? this.showOf(molecule, read) : "2d";
     const selectToolActive = this.syncState?.selectToolActive ?? false;
     const status = this.panelStatus;
+    const sync = this.syncState;
+    const drawViewReason = id && sync
+      ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectId, this.unsettled) : undefined;
     return {
       ...(id ? { selectedId: id } : {}),
+      ...(drawViewReason ? { drawViewReason } : {}),
       live: live?.state() ?? IDLE,
       settings: live?.settings() ?? (read?.status === "current" || read?.status === "outdated"
         ? { ...read.model.settings } : { ...defaultModel3dSettings }),
@@ -752,6 +767,7 @@ export class Workshop3dController {
       this.storedCount += 1;
       return;
     }
+    this.lostCount += 1;
     this.entries.get(id)?.live?.refused();
     this.say(sync, `${label} was not kept: ${why}.`, id);
   }

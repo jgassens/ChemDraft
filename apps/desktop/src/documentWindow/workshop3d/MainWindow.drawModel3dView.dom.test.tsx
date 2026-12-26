@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// Draw 3D View in the real MainWindow: each way in (Structure menu, command registry, right-click), both ways of showing,
-// the Undo chain, a held turn, a model that is opening or settling a pull, a molecule turned in the page and one tilted
-// before, two tabs, the page-size question, a document that changes while the readers load, readers that can't load, and
-// a refusal.
+// Draw 3D View in the real MainWindow: each way in (Structure menu, command registry, right-click, the button of the real
+// panel window), both ways of showing, the Undo chain, a held turn, a turn that can't be stored, a model that is opening or
+// settling a pull, a molecule turned in the page and one tilted before, two tabs, the page-size question, a document that
+// changes while the readers load, readers that can't load, and a refusal.
 import { invoke } from "@tauri-apps/api/core";
 import { createEmptyDocument, readModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject } from "@chemdraft/chem-core";
 import { isTilted } from "@chemdraft/document-workflow-core";
@@ -13,14 +13,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { MainWindow } from "../../MainWindow";
 import { selectDocumentObject, tiltNativeMoleculeProjectedPlane } from "../../documentWorkflow";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions } from "../../model3d";
+import { pluginPanelWindowLabel } from "../../plugins/panelBridge";
 import { FakeSession, fakeFirstShape, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { installDomRdkitLoader } from "../../testSupport/rdkitIdentity";
 import { commitUserEditForTests } from "../../testing/userEditCommit";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
 import {
   DRAW_MODEL3D_VIEW_CHANGED, DRAW_MODEL3D_VIEW_LABEL, DRAW_MODEL3D_VIEW_LOADING, DRAW_MODEL3D_VIEW_NO_ENGINE,
-  DRAW_MODEL3D_VIEW_SELECT, DRAW_MODEL3D_VIEW_SETTLING, DRAW_MODEL3D_VIEW_STILL_LOADING
+  DRAW_MODEL3D_VIEW_SELECT, DRAW_MODEL3D_VIEW_SETTLING, DRAW_MODEL3D_VIEW_STILL_LOADING, model3dDrawViewReason
 } from "./drawModel3dView";
+import { WORKSHOP3D_PANEL_IDENTITY } from "./panelBridge";
+import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
 
 const host = vi.hoisted(() => ({
   sessions: [] as FakeSession[],
@@ -30,8 +33,34 @@ const host = vi.hoisted(() => ({
   rdkitGate: undefined as Promise<void> | undefined,
   rdkitLoads: 0,
   /** The page-size question, held open until answered. */
-  pageQuestion: undefined as Promise<string> | undefined
+  pageQuestion: undefined as Promise<string> | undefined,
+  /** The panel is then its own native window. */
+  desktop: false,
+  /** Why no record can be written to the document, while set. */
+  writeFails: undefined as string | undefined
 }));
+
+vi.mock("@chemdraft/chem-core", async original => {
+  const actual = await original<typeof import("@chemdraft/chem-core")>();
+  return {
+    ...actual,
+    attachModel3d: (...args: Parameters<typeof actual.attachModel3d>) => {
+      if (host.writeFails) throw new Error(host.writeFails);
+      return actual.attachModel3d(...args);
+    }
+  };
+});
+vi.mock("../../dialogs/dialogTransport", async original => ({
+  ...await original<typeof import("../../dialogs/dialogTransport")>(),
+  nativeDialogTransport: {
+    subscribe: async () => () => undefined,
+    open: async () => ({ hostId: "host", windowLabel: "dialog" }),
+    publish: async () => undefined,
+    close: async () => undefined
+  }
+}));
+vi.mock("../../plugins/pluginPanelInputFocus", () => ({ installPluginPanelInputFocus: () => () => undefined }));
+vi.mock("../../plugins/pluginPanelPointerFeed", () => ({ installPluginPanelPointerFeed: () => () => undefined }));
 
 vi.mock("../../nativePrompt", async original => {
   const actual = await original<typeof import("../../nativePrompt")>();
@@ -72,7 +101,11 @@ vi.mock("../../model3d", async original => {
 });
 vi.mock("../../window-manager", async original => ({
   ...await original<typeof import("../../window-manager")>(),
-  isDesktopRuntime: () => false,
+  isDesktopRuntime: () => host.desktop,
+  listenForQuitFlushRequest: async () => () => undefined,
+  listenForQuitPromptRequest: async () => () => undefined,
+  listenForQuitSettings: async () => () => undefined,
+  setQuitPromptEnabled: async () => undefined,
   loadDocumentSession: async () => undefined,
   saveDocumentSession: async () => {},
   loadToolsetLayoutState: async () => undefined,
@@ -155,6 +188,8 @@ function identity(molecule: MoleculeObject) {
 describe("Draw 3D View in MainWindow", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let nativeContainer: HTMLDivElement | undefined;
+  let nativeRoot: Root | undefined;
   let actEnvironment: { had: boolean; value?: boolean };
   const captureMethods = {
     set: Element.prototype.setPointerCapture, release: Element.prototype.releasePointerCapture,
@@ -165,6 +200,8 @@ describe("Draw 3D View in MainWindow", () => {
     host.sessions.length = host.times.length = host.models.length = 0;
     host.rdkitGate = undefined;
     host.pageQuestion = undefined;
+    host.desktop = false;
+    host.writeFails = undefined;
     actEnvironment = { had: "IS_REACT_ACT_ENVIRONMENT" in globalThis, value: (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT };
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
@@ -172,8 +209,15 @@ describe("Draw 3D View in MainWindow", () => {
     Element.prototype.setPointerCapture = () => {};
     Element.prototype.releasePointerCapture = () => {};
     Element.prototype.hasPointerCapture = () => false;
-    vi.mocked(invoke).mockReset().mockImplementation(async name =>
-      name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
+    vi.mocked(invoke).mockReset().mockImplementation(async (name, args) => {
+      if (name === "plugin_panel_event_forward") {
+        const request = args as { event: string; payload: Record<string, unknown> };
+        const payload = request.event === "chemdraft://workshop3d-panel-action"
+          ? { ...request.payload, sourceLabel: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY) } : request.payload;
+        window.dispatchEvent(new CustomEvent(request.event, { detail: payload }));
+      }
+      return name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined;
+    });
     window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div");
     document.body.append(container);
@@ -181,6 +225,10 @@ describe("Draw 3D View in MainWindow", () => {
   });
 
   afterEach(async () => {
+    if (nativeRoot) await act(async () => nativeRoot!.unmount());
+    nativeRoot = undefined;
+    nativeContainer?.remove();
+    nativeContainer = undefined;
     await act(async () => root.unmount());
     container.remove();
     window.history.replaceState(null, "", "/");
@@ -646,5 +694,288 @@ describe("Draw 3D View in MainWindow", () => {
     expect(status()).not.toMatch(/"a\d"|\ba\d\b/);
     expect(snapshot()).toBe(before);
     expect(stored().show).toBe("3d");
+  });
+
+  // ── The panel's button, in the real panel window ──────────────────────
+
+  const nativePanel = () => nativeContainer!.querySelector<HTMLElement>("[data-workshop3d-panel='native']")!;
+  const button = () => nativePanel().querySelector<HTMLButtonElement>(".workshop3d-draw-view")!;
+  const checkedMode = () => nativePanel().querySelector("[role='radio'][aria-checked='true']")?.textContent;
+  /** The panel is sent one frame after a change. */
+  const published = () => act(async () => { await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined))); });
+  const buttonDisabledWith = (reason: string | undefined) => vi.waitFor(async () => {
+    await published();
+    expect([button().disabled, button().getAttribute("title")]).toEqual([reason !== undefined, reason ?? null]);
+  });
+  const pressButton = () => act(async () => button().click());
+  const pressMode = (mode: string) => act(async () =>
+    nativePanel().querySelector<HTMLButtonElement>(`[data-mode='${mode}']`)!.click());
+  const outdatedReason = model3dDrawViewReason({ status: "outdated" } as Parameters<typeof model3dDrawViewReason>[0])!;
+  const shownAs2dReason = () => model3dDrawViewReason({ status: "current", model: { show: "2d" } } as Parameters<typeof model3dDrawViewReason>[0])!;
+
+  async function mountNativePanel() {
+    nativeContainer = document.createElement("div");
+    // A native webview has its own document: its clicks never become page gestures.
+    for (const type of ["pointerdown", "mousedown", "click", "contextmenu"]) {
+      nativeContainer.addEventListener(type, event => event.stopPropagation());
+    }
+    document.body.append(nativeContainer);
+    nativeRoot = createRoot(nativeContainer);
+    await act(async () => nativeRoot!.render(createElement(Workshop3dPanelWindow)));
+  }
+
+  async function openWithPanel(initial = drawing(), id = "m") {
+    host.desktop = true;
+    await mount(initial);
+    await mountNativePanel();
+    await openWorkshop(id);
+    await buttonDisabledWith(undefined);
+  }
+
+  /** A model open with its panel: the real panel window, or (for the in-page right-click menu) the in-page one. */
+  async function openFor(entry: string) {
+    if (entry !== "the right-click menu") return openWithPanel();
+    await mount();
+    await openWorkshop();
+  }
+  const panelElement = () => container.querySelector<HTMLElement>("[data-workshop3d-panel='browser']") ?? nativePanel();
+
+  /** Alt held on the model and dragged: a turn, not let go. */
+  async function holdTurn(): Promise<() => Promise<void>> {
+    const outline = liveLayer()!.querySelector("[data-live-model3d-outline]")!;
+    const at = {
+      x: Number(outline.getAttribute("x")) + Number(outline.getAttribute("width")) / 2,
+      y: Number(outline.getAttribute("y")) + Number(outline.getAttribute("height")) / 2
+    };
+    const pointer = (type: string, point: { x: number; y: number }) => {
+      const event = new MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: point.x, clientY: point.y, altKey: true
+      });
+      Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+      page().dispatchEvent(event);
+    };
+    await act(async () => pointer("pointerdown", at));
+    await act(async () => {
+      pointer("pointermove", { x: at.x + 30, y: at.y + 15 });
+      host.times.forEach(time => time.frame());
+    });
+    return () => act(async () => pointer("pointerup", { x: at.x + 30, y: at.y + 15 }));
+  }
+
+  /** A depth fade the live model shows and has not stored yet. */
+  async function slideDepthFade(percent: number) {
+    const slider = panelElement().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(percent));
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.models.at(-1)!.hasDue()).toBe(true);
+  }
+
+  for (const shown of ["3d", "both"] as const) {
+    it(`draws the view shown as ${shown === "3d" ? "3D" : "Both"} from the panel's button, shows 2D, and one Undo brings all back`, async () => {
+      await openWithPanel();
+      if (shown === "both") {
+        await pressMode("both");
+        await frames(2);
+        await vi.waitFor(() => expect(stored().show).toBe("both"));
+        await buttonDisabledWith(undefined);
+      }
+      const before = object();
+      const view = stored().view.rotation;
+      expect(button().textContent).toBe(DRAW_MODEL3D_VIEW_LABEL);
+      await pressButton();
+      await drawn(before);
+      expectNewDrawingOf(before, view);
+      expect(status()).toContain("Drew the 3D view");
+      await frames(4);
+      await buttonDisabledWith(shownAs2dReason());
+      expect(checkedMode()).toBe("2D");
+
+      await registryCommand("edit.undo");
+      expect(status()).toContain(`Undid ${DRAW_MODEL3D_VIEW_LABEL}`);
+      expect(object().atoms).toEqual(before.atoms);
+      expect(stored().show).toBe(shown);
+      expect(stored().view.rotation).toEqual(view);
+      await frames(4);
+      await buttonDisabledWith(undefined);
+      expect(checkedMode()).toBe(shown === "3d" ? "3D" : "Both");
+    });
+  }
+
+  it("is disabled with the command's reason while the model settles, in 2D and with an outdated model, and comes back by itself", async () => {
+    await openWithPanel();
+    const rest = () => nativePanel().querySelector(".workshop3d-fields")!.innerHTML.replace(button().outerHTML, "");
+    const enabled = rest();
+    const session = await pullAtom();
+    await buttonDisabledWith(DRAW_MODEL3D_VIEW_SETTLING);
+    // The command says the same words, from wherever it is run.
+    await registryCommand("structure.model3d.drawView");
+    expect(status()).toBe(`Command failed: ${button().title}`);
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    // Esc put the pull back too; only the engine's answer brings the model to rest.
+    await buttonDisabledWith(DRAW_MODEL3D_VIEW_SETTLING);
+    await engineAnswers(session);
+    await buttonDisabledWith(undefined);
+    expect(rest()).toBe(enabled);
+
+    await pressMode("2d");
+    await frames(4);
+    await vi.waitFor(() => expect(stored().show).toBe("2d"));
+    await buttonDisabledWith(shownAs2dReason());
+    await pressMode("3d");
+    await frames(4);
+    await vi.waitFor(() => expect(stored().show).toBe("3d"));
+    await buttonDisabledWith(undefined);
+
+    const oxidized = { ...object(), atoms: object().atoms.map(atom => atom.id === "c" ? { ...atom, element: "N" } : atom) };
+    const edited = { ...snapshot(), pages: [{ ...snapshot().pages[0]!, objects: [oxidized] }] };
+    await act(async () => { commitUserEditForTests(edited, "Change element"); });
+    await vi.waitFor(() => expect(record().status).toBe("outdated"));
+    await buttonDisabledWith(outdatedReason);
+    expect(nativePanel().textContent).toContain("Make a new 3D model");
+    await registryCommand("edit.undo");
+    await frames(4);
+    await buttonDisabledWith(undefined);
+  });
+
+  for (const changed of ["selection", "tab"] as const) {
+    it(`draws nothing from a click that arrives after the ${changed} has changed`, async () => {
+      await openWithPanel(drawing([ethanol(), ethanol("n", 300)], ["n"]), "n");
+      // "n" has a current model on show; "m" gets one too, so a click taken late would have something to draw.
+      await act(async () => { commitUserEditForTests(selectionOf(snapshot(), ["m"]), "Select m"); });
+      await buttonDisabledWith(model3dDrawViewReason({ status: "none" }));
+      await pressMode("3d");
+      await act(async () => { await settle(); });
+      await finishOpening();
+      await frames(4);
+      await vi.waitFor(() => expect(record("m").status, status()).toBe("current"));
+      await buttonDisabledWith(undefined);
+      const originalDispatch = window.dispatchEvent.bind(window);
+      const queued: Event[] = [];
+      const forwarding = vi.spyOn(window, "dispatchEvent").mockImplementation(event => {
+        if (event.type === "chemdraft://workshop3d-panel-action") { queued.push(event); return true; }
+        return originalDispatch(event);
+      });
+      try {
+        await pressButton();
+        expect(queued.length).toBeGreaterThan(0);
+        const first = object("m");
+        if (changed === "selection") {
+          await openWorkshopOn("n");
+        } else {
+          await menuCommand("document.new");
+          const copy = { ...snapshot(), pages: [{ ...snapshot().pages[0]!, id: snapshot().pages[0]!.id, objects: [first] }] };
+          await act(async () => {
+            commitUserEditForTests({ ...copy, selection: { pageId: copy.pages[0]!.id, objectIds: ["m"] } }, "Insert the same");
+          });
+          await act(async () => { await settle(); });
+          await frames(4);
+        }
+        await buttonDisabledWith(undefined);
+        const before = snapshot();
+        await act(async () => { queued.forEach(event => { originalDispatch(event); }); await settle(); });
+        await published();
+        expect(snapshot().pages).toEqual(before.pages);
+        expect(status()).not.toContain("Drew");
+        expect(status()).not.toBe(DRAW_MODEL3D_VIEW_LOADING);
+      } finally {
+        forwarding.mockRestore();
+      }
+    });
+  }
+
+  async function openWorkshopOn(id: string) {
+    await act(async () => { commitUserEditForTests(selectionOf(snapshot(), [id]), `Select ${id}`); });
+    await act(async () => { await settle(); });
+    await frames(4);
+    await vi.waitFor(() => expect(liveLayer(id)).not.toBeNull());
+  }
+
+  const UNSTORABLE = {
+    "the document refuses it": {
+      fail: () => { host.writeFails = "the page is locked"; },
+      message: "Turn 3D model was not kept: the page is locked."
+    },
+    "no record can be made of it": {
+      fail: () => {
+        vi.spyOn(LiveModel3d.prototype as unknown as { recordOf(): unknown }, "recordOf")
+          .mockImplementation(() => { throw new Error("a position is out of range"); });
+      },
+      message: "The 3D model could not be stored: a position is out of range."
+    }
+  };
+
+  for (const [why, { fail, message }] of Object.entries(UNSTORABLE)) {
+    for (const entry of ["the panel's button", "the Structure menu", "the right-click menu"] as const) {
+      it(`draws nothing from ${entry} when a held turn can't be stored because ${why}`, async () => {
+        await openFor(entry);
+        const before = object();
+        const letGo = await holdTurn();
+        fail();
+        if (entry === "the panel's button") await pressButton();
+        else if (entry === "the Structure menu") await menuCommand("structure.model3d.drawView");
+        else await contextDraw();
+        await act(async () => { await settle(); });
+        await letGo();
+        await published();
+        expect(status()).toBe(message);
+        expect(object()).toBe(before);
+        expect(panelElement().textContent).toContain(message);
+      });
+    }
+  }
+
+  for (const entry of ["the panel's button", "the right-click menu"] as const) {
+    it(`stores a slider's waiting value as its own step before drawing from ${entry}`, async () => {
+      await openFor(entry);
+      const before = object();
+      const fade = stored().settings.depthFade;
+      await slideDepthFade(80);
+      if (entry === "the panel's button") await pressButton();
+      else await contextDraw();
+      await drawn(before);
+      await frames(4);
+      expect(stored().show).toBe("2d");
+      expect(stored().settings.depthFade).toBe(0.8);
+      expect(status()).toContain("Drew the 3D view");
+      expect(status()).not.toContain("not kept");
+      expect(host.models.at(-1)!.state().phase).toBe("2d");
+      await registryCommand("edit.undo");
+      expect(stored().show).toBe("3d");
+      expect(stored().settings.depthFade).toBe(0.8);
+      await registryCommand("edit.undo");
+      expect(stored().settings.depthFade).toBe(fade);
+    });
+  }
+
+  it("draws nothing when a slider's waiting value can't be stored, and leaves that message", async () => {
+    await openWithPanel();
+    const before = object();
+    await slideDepthFade(80);
+    host.writeFails = "the page is locked";
+    await menuCommand("structure.model3d.drawView");
+    await act(async () => { await settle(); });
+    expect(status()).toBe("Change 3D depth fade was not kept: the page is locked.");
+    expect(object()).toBe(before);
+  });
+
+  it("writes nothing when the model moves while the page-size question is open", async () => {
+    let answer!: (choice: string) => void;
+    const width = createEmptyDocument({ title: "w", now: "2026-12-26T08:00:00.000Z", pageId: "p" }).pages[0]!.width;
+    await mount(drawing([ethanol("m", width - 30)]));
+    await openWorkshop();
+    const before = object();
+    host.pageQuestion = new Promise<string>(resolve => { answer = resolve; });
+    await menuCommand("structure.model3d.drawView");
+    await act(async () => { await settle(); });
+    const session = await pullAtom();
+    await act(async () => { answer("enlarge"); await settle(); });
+    await vi.waitFor(() => expect(status()).toBe(DRAW_MODEL3D_VIEW_SETTLING));
+    expect(object()).toBe(before);
+    expect(stored().show).toBe("3d");
+    await engineAnswers(session);
+    expect(stored().show).toBe("3d");
+    expect(object().atoms).toEqual(before.atoms);
   });
 });
