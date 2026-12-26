@@ -13831,7 +13831,7 @@ export function MainWindow({
   });
 
   if (WEB_DEMO) useWebDemoHost({
-    activeDocumentTabId, document, fileState, textOpen: Boolean(activeAtomLabelEdit || activeTextEditObjectId),
+    activeDocumentTabId, document, fileState, textOpen: Boolean(activeAtomLabelEdit || activeTextEditObjectId), canUndo, canRedo,
     documentTabsRef, activeDocumentTabIdRef, fileStateRef, savedDocumentsRef, savedOnceTabsRef,
     parkedTab: tabId => {
       const snapshot = documentTabSnapshotsRef.current.get(tabId);
