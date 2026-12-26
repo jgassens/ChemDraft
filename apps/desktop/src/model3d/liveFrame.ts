@@ -130,14 +130,14 @@ export function flatPose(
 ): LivePose {
   const turn = quatNormalize(rotation);
   const back = quatConjugate(turn);
-  const drawing = moleculeBeforeTilt(molecule);
-  const middle = model3dDrawingCenter(drawing);
+  // Only the endpoint pose uses the squeezed picture; shape, view and stereo stay with the flat drawing.
+  const middle = model3dDrawingCenter(molecule);
   const coords = new Float64Array(topology.atoms.length * 3);
   const center = [0, 0, 0];
   topology.atoms.forEach((atom, index) => {
     let point: readonly number[];
     if (atom.id !== undefined) {
-      const drawn = drawing.atoms[topology.engineAtom[index]!]!;
+      const drawn = molecule.atoms[topology.engineAtom[index]!]!;
       point = rotateVectorByQuat(back, [(drawn.x - middle.x) / unitsPerAngstrom, -(drawn.y - middle.y) / unitsPerAngstrom, 0]);
     } else {
       point = [coords[3 * atom.parent]!, coords[3 * atom.parent + 1]!, coords[3 * atom.parent + 2]!];

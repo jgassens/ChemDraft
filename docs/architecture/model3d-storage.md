@@ -90,9 +90,10 @@ with single and double bonds and stored as aromatic does not describe its drawin
 No command rewrites the record when the drawing is turned, flipped or scaled, and the molecule's
 `transform` and `rotation` are not read. `model3dDrawingTurn(model, molecule)` fits `drawnAt` to
 where the same atoms are now in `moleculeBeforeTilt(molecule)` (least squares over the shared ids) and returns
-`{ rotation, scale }`. A tilt alone therefore gives no turn and factor 1. Refitting the picture keeps the
-object's original rotation center enclosed, so a molecule with its own `rotation` does not move the model when
-tilting or tilting back. A whole-molecule move, page turn,
+`{ rotation, scale }`. A tilt alone therefore gives no turn and factor 1. Refitting the picture of one molecule,
+or part of one, keeps the object's original rotation center enclosed, so its own `rotation` does not move the model
+when tilting or tilting back. A group tilt instead moves each rotation center with its picture; keeping the old center
+would turn that move by the object's own rotation. A whole-molecule move, page turn,
 flip or resize carries the flat drawing with it, so the fit carries the model along by the same rule as for an
 untilted molecule:
 
@@ -103,7 +104,10 @@ untilted molecule:
 
 A turned drawing gives that turn about the viewing axis. A drawing flipped as a whole gives a half
 turn about an axis in the page (the drawing seen from behind), taken only when the mirrored fit is
-clearly better. An unequal stretch gives the best single factor. An unmoved or only moved drawing,
+clearly better. An unequal stretch gives the best single factor. For a tilted molecule, the flat drawing itself first
+takes the geometric mean of the X and Y stretch factors (`sqrt(scaleX × scaleY)`) in both directions; the model is then
+fitted to that drawing, so its factor need not equal the best single factor for the same stretch without a tilt. An
+unmoved or only moved drawing,
 fewer than two distinct positions, or a fit without meaning gives no turn and factor 1. Dragging an
 atom of a three-atom drawing across the line of the other two rightly reads as a flip.
 
@@ -201,8 +205,8 @@ was 2 s, for the cesium spots at a load near 12. A 1,000-atom nanotube and a gra
 `firstModel3dShape` uses `moleculeBeforeTilt` for the engine molfile, the opening fit, disconnected-fragment
 placement, bond-length scale and stereo check, as Spin 3D's opening does. The opening view is centered on that
 same drawing at the middle of the picture on the page, with the object's own `rotation` applied only by the page.
-A tilt does not reorient or resize a stored model. The live view's frame records and its flat pose use the same
-untilted positions.
+A tilt does not reorient or resize a stored model. The live view's frame records use the same untilted positions. Its
+flat pose alone uses the squeezed picture, so opening starts there and closing ends there.
 
 ## Drawing the model's view
 
@@ -421,7 +425,8 @@ Nothing rewrites or clears a model when the drawing changes. A read compares the
 with the signature of `moleculeBeforeTilt(molecule)` now, so a tilt and tilting back leave it current and undoing
 an edit makes the model current again. The signature is
 `conformerGraphSignature`, which moved unchanged into chem-core (`conformerSignature.ts`, with
-`doubleBondStereoState`; the desktop app re-exports both under their old names). Saved Spin 3D
+`doubleBondStereoState`; the desktop app re-exports the latter and wraps `conformerGraphSignature` under its old name).
+Saved Spin 3D
 files hold its output, and the bytes are pinned by
 `__fixtures__/model3d/conformerSignatures.json`. After it comes the model's own part, written as
 JSON arrays so that no id or label can pass for another structure:

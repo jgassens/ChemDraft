@@ -490,6 +490,11 @@ describe("storing never changes the drawing", () => {
 });
 
 describe("the model's own part of the signature", () => {
+  it("treats compatibility without an unknown bag as having no flat drawing", () => {
+    const inMemory = { ...methanol, compatibility: { warnings: [] } } as unknown as MoleculeObject;
+    expect(model3dGraphSignature(inMemory)).toBe(model3dGraphSignature(methanol));
+  });
+
   const own = (molecule: MoleculeObject) => model3dGraphSignature(molecule).slice(conformerGraphSignature(molecule).length);
   const atoms = ["a", "b>c", "a>b", "c"].map((id, i) => ({ id, element: "C", x: i * 20, y: 0 }));
   const bonded = (fromAtomId: string, toAtomId: string) => signatureMolecule(atoms, [{ id: "bond", fromAtomId, toAtomId }]);

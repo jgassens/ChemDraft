@@ -87,7 +87,7 @@ interface StoredRecord { positions: Positions; joined: readonly Positions[]; gra
 
 /** The record as stored when its form is right: nothing in a file is trusted. */
 function storedRecord(molecule: MoleculeObject): StoredRecord | undefined {
-  const record = molecule.compatibility?.unknown[flatDrawingKey] as Partial<FlatDrawing> | null | undefined;
+  const record = molecule.compatibility?.unknown?.[flatDrawingKey] as Partial<FlatDrawing> | null | undefined;
   if (typeof record !== "object" || record === null || record.v !== 1 || typeof record.graph !== "string" || typeof record.seen !== "string" ||
       !Array.isArray(record.joined ?? [])) return undefined;
   const [positions, ...joined] = [record.atoms, ...(record.joined ?? [])].map(readPlaces);
@@ -323,7 +323,7 @@ const readPositions = new WeakMap<MoleculeObject, { compatibility: unknown; atom
 
 /** The flat drawing's positions when the molecule has a record, carried over any edit made since it was written. */
 function flatPositions(molecule: MoleculeObject): Positions | undefined {
-  if (molecule.compatibility?.unknown[flatDrawingKey] === undefined) return undefined;
+  if (molecule.compatibility?.unknown?.[flatDrawingKey] === undefined) return undefined;
   const { compatibility, atoms, bonds } = molecule;
   const known = readPositions.get(molecule);
   if (known && known.compatibility === compatibility && known.atoms === atoms && known.bonds === bonds) return known.positions;
@@ -354,7 +354,7 @@ export function withSettledFlatDrawing(molecule: MoleculeObject): MoleculeObject
 
 /** The molecule without the record: the picture is what it means. The same object when it has none. */
 export function withoutFlatDrawing(molecule: MoleculeObject): MoleculeObject {
-  if (molecule.compatibility?.unknown[flatDrawingKey] === undefined) return molecule;
+  if (molecule.compatibility?.unknown?.[flatDrawingKey] === undefined) return molecule;
   const { [flatDrawingKey]: _record, ...unknown } = molecule.compatibility.unknown;
   return { ...molecule, compatibility: { ...molecule.compatibility, unknown } };
 }
@@ -415,8 +415,9 @@ export function moleculeBeforeTilt(molecule: MoleculeObject): MoleculeObject {
  * exact positions, so that rounding is no change to anybody. While there is depth from the tilt the record stays, however
  * small the tilt. Depth a file brought (`fileDepth`) is not from the tilt once the angles are back at 0.
  */
-export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeObject, turnDegrees = 0, fileDepth = false): MoleculeObject {
-  tilted = keepingFrameCenter(before, tilted);
+export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeObject, turnDegrees = 0, fileDepth = false,
+  keepRotationCenter = true): MoleculeObject {
+  if (keepRotationCenter) tilted = keepingFrameCenter(before, tilted);
   const earlier = flatPositions(before);
   let positions = earlier ?? positionsOf(before.atoms);
   if (turnDegrees !== 0) positions = mapped(positions, turnBy(turnDegrees));
@@ -434,7 +435,8 @@ export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeOb
     const [x, y] = positions.get(atom.id)!, own = earlier ? z : untouched.get(atom.id);
     return { ...atom, x: x + dx, y: y + dy, ...(own === undefined ? {} : { z: own }) };
   });
-  return keepingFrameCenter(before, { ...withoutFlatDrawing(tilted), atoms, ...moleculeGeometryFromAtoms(atoms) });
+  const restored = { ...withoutFlatDrawing(tilted), atoms, ...moleculeGeometryFromAtoms(atoms) };
+  return keepRotationCenter ? keepingFrameCenter(before, restored) : restored;
 }
 
 /** Whether an edit left the flat drawing where it was: `after` has one if `before` had, and no atom of both moved in it. */
@@ -485,10 +487,10 @@ export function withJoinedFlatDrawings(host: MoleculeObject, absorbed: MoleculeO
   return withRecord(joined, own.positions, [...own.joined, piece]);
 }
 
-const mapMolecules = (document: ChemDraftDocument, map: (molecule: MoleculeObject) => MoleculeObject): ChemDraftDocument => {
+export const mapMolecules = (document: ChemDraftDocument, map: (molecule: MoleculeObject) => MoleculeObject): ChemDraftDocument => {
   const pages = document.pages.map((page) => {
     const objects = page.objects.map((object): DocumentObject =>
-      object.type === "molecule" && object.compatibility?.unknown[flatDrawingKey] !== undefined ? map(object) : object);
+      object.type === "molecule" && object.compatibility?.unknown?.[flatDrawingKey] !== undefined ? map(object) : object);
     return objects.some((object, index) => object !== page.objects[index]) ? { ...page, objects } : page;
   });
   return pages.some((page, index) => page !== document.pages[index]) ? { ...document, pages } : document;

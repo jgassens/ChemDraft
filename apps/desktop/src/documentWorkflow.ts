@@ -2251,11 +2251,11 @@ function nativeMoleculeAtomsOnPage(molecule: MoleculeObject): MoleculeObject {
   if (molecule.rotation === 0) {
     return molecule;
   }
-  return {
+  return withFlatDrawingMoved(molecule, {
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom) => ({ ...atom, ...transformPointForObject(molecule, atom) }))
-  };
+  }, { turnDegrees: molecule.rotation });
 }
 
 /** Bearings (radians, sorted) from an atom to each bonded neighbour. */
@@ -17586,7 +17586,8 @@ export function tiltNativeMoleculeObjectsProjectedPlane(
       }));
       if (nativeMoleculeGeometryOrTransformChanged(object, tilted)) {
         patches.push({ op: "updateObject", objectId: object.id,
-          changes: withFlatDrawingOfTilt(object, markDrawnDepth(object, tilted), params.turnDegrees) });
+          // A group tilt moves each rotation pivot with its picture; the old pivot would swing it back.
+          changes: withFlatDrawingOfTilt(object, markDrawnDepth(object, tilted), params.turnDegrees, false, false) });
       }
     }
   }

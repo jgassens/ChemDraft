@@ -1,6 +1,6 @@
 import {
-  flatDrawingMatchesOpenedPicture, isTilted, withoutFlatDrawing,
-  type ChemDraftDocument, type DocumentObject, type MoleculeObject
+  flatDrawingKey, flatDrawingMatchesOpenedPicture, isTilted, mapMolecules, withoutFlatDrawing,
+  type ChemDraftDocument, type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { drawsStereo } from "./drawnStereo";
@@ -13,14 +13,6 @@ export {
 
 export const FLAT_DRAWING_DROPPED_CODE = "document.flat_drawing_dropped";
 
-const mapMolecules = (document: ChemDraftDocument, map: (molecule: MoleculeObject) => MoleculeObject): ChemDraftDocument => {
-  const pages = document.pages.map((page) => {
-    const objects = page.objects.map((object): DocumentObject => object.type === "molecule" ? map(object) : object);
-    return objects.some((object, index) => object !== page.objects[index]) ? { ...page, objects } : page;
-  });
-  return pages.some((page, index) => page !== document.pages[index]) ? { ...document, pages } : document;
-};
-
 /**
  * A document as read from a file, without the records that do not describe it: broken ones, and those of a molecule that
  * a release without the record edited, moved or flipped. Only then can the picture have changed unseen, so the stored
@@ -31,7 +23,7 @@ export function openedFlatDrawings(document: ChemDraftDocument, source?: string)
   { document: ChemDraftDocument; warnings: { code: string; message: string; sourceObjectId?: string }[] } {
   const dropped: MoleculeObject[] = [];
   const opened = mapMolecules(document, (molecule) => {
-    if (molecule.compatibility?.unknown.flatDrawing === undefined || flatDrawingMatchesOpenedPicture(molecule)) return molecule;
+    if (molecule.compatibility?.unknown?.[flatDrawingKey] === undefined || flatDrawingMatchesOpenedPicture(molecule)) return molecule;
     dropped.push(molecule);
     return withoutFlatDrawing(molecule);
   });

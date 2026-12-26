@@ -482,8 +482,10 @@ its painted, rotated bounds.
   where the molecule is seen. Change E to Z for real: the stored model becomes out of date and the drawing shows.
 - With a model on a tilted molecule, move it, turn it in the page, Flip Horizontal, resize and stretch it, then
   save and reopen, Copy and Paste, delete an atom, Clean Up and press "Show the flat drawing again". The model
-  follows the whole-molecule operations just as it does without a tilt and stays current or becomes out of date
-  exactly as the same edit gives untilted. Draw a bond from the tilted molecule to a second model-bearing molecule,
+  follows the move, turn, flip and uniform resize just as it does without a tilt and stays current or becomes out of date
+  exactly as the same edit gives untilted. A stretch in one direction scales the flat drawing by the geometric mean of
+  the X and Y factors; check that the model follows a fit to that drawing, which need not be the untilted fit's scale.
+  Draw a bond from the tilted molecule to a second model-bearing molecule,
   then repeat from the second to the first: both flat drawings survive the join, the model is kept and out of date,
   and save/reopen keeps both records. Use Draw 3D View on a tilted model: the new drawing has no tilt record, the
   model is current for it, and switching back to 3D shows the same picture. Check the page, Both, SVG, PDF and PNG
