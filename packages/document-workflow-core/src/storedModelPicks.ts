@@ -80,6 +80,11 @@ function modelsOf(objects: readonly DocumentObject[]): ObjectsModels | undefined
   return found ?? undefined;
 }
 
+/** Whether any molecule in `objects` shows a stored model: without one, nothing on the page covers a drawing. */
+export function pageShowsStoredModels(objects: readonly DocumentObject[]): boolean {
+  return modelsOf(objects) !== undefined;
+}
+
 /** The ids of the molecules in `objects` shown as their model alone. */
 export function hiddenDrawingMoleculeIds(objects: readonly DocumentObject[]): ReadonlySet<string> {
   return modelsOf(objects)?.hiddenDrawingIds ?? NONE;

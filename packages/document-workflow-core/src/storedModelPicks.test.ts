@@ -6,8 +6,8 @@ import { withoutModel3d, type DocumentObject, type ElectronMarkObject, type Mole
 import { layoutStoredModel3d, planPageSvgRender, shownStoredModel3d, storedModel3dOnPage } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule as stored, storedModel3dPage } from "@chemdraft/layout-engine/testing";
 import {
-  hiddenDrawingModelBounds, hiddenDrawingMoleculeIds, holdsStoredModel3d, moleculeDrawingHidden, storedModelAtPoint,
-  storedModelHiddenMarkIds
+  hiddenDrawingModelBounds, hiddenDrawingMoleculeIds, holdsStoredModel3d, moleculeDrawingHidden, pageShowsStoredModels,
+  storedModelAtPoint, storedModelHiddenMarkIds
 } from "./storedModelPicks";
 import { documentObjectInteractionBounds } from "./pageGrowth";
 
@@ -149,5 +149,15 @@ describe("the cost on a page without models", () => {
     // Generous bounds for a busy machine; they catch a per-object walk on every event, not small differences.
     expect(listed).toBeLessThan(100);
     expect(moves).toBeLessThan(50);
+  });
+});
+
+describe("whether a page shows a model", () => {
+  it("is no without a shown model, and yes with one shown alone or beside its drawing", () => {
+    const plain = withoutModel3d(stored("caffeine"));
+    expect(pageShowsStoredModels([])).toBe(false);
+    expect(pageShowsStoredModels([plain])).toBe(false);
+    expect(pageShowsStoredModels([plain, stored("caffeine", { id: "alone" })])).toBe(true);
+    expect(pageShowsStoredModels([plain, stored("caffeine", { id: "beside", show: "both" })])).toBe(true);
   });
 });
