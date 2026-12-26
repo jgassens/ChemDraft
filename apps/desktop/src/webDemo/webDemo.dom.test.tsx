@@ -19,11 +19,13 @@ import { perfProbeRequestedFromWindow, probeRequested } from "../perf/gate";
 import { askToSendCrashReport } from "../problemReports";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { useAutomaticTour } from "../tour/tourState";
+import type { AppMenuSection } from "../appMenu";
 import { DemoBar } from "./DemoBar";
+import { webDemoMenuSections } from "./menuSections";
 import { DemoPaletteTitle } from "./DemoPaletteTitle";
 import { keepMainToolbarInWindow, mainToolbarZoom, measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
-import { openWebDemoIssuePage, webDemoSaveStatus, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
-import { useWebDemoHost, WEB_DEMO_FIRST_OBJECT_EVENT, type WebDemoHost } from "./useWebDemoHost";
+import { detectUndoKeyHost, isSafariUserAgent, openWebDemoIssuePage, webDemoSaveStatus, webDemoUndoTitles, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
+import { useWebDemoHost, WEB_DEMO_COMMAND_EVENT, WEB_DEMO_FIRST_OBJECT_EVENT, WEB_DEMO_HISTORY_EVENT, type WebDemoHost } from "./useWebDemoHost";
 
 const demo = vi.hoisted(() => ({ on: true }));
 vi.mock("./flag", () => ({ get WEB_DEMO() { return demo.on; } }));
@@ -437,6 +439,181 @@ describe("demo.html", () => {
   });
 });
 
+describe("the demo bar's Undo and Redo", () => {
+  const SAFARI = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
+  const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+  const EDGE = `${CHROME} Edg/140.0.0.0`;
+  /** The document window sends its state: a throwaway window that is mounted for it and then unmounted. */
+  const history = async (canUndo: boolean, canRedo: boolean) => {
+    const Sender = () => { useWebDemoHost(hostWith({ canUndo, canRedo })); return null; };
+    const holder = document.createElement("div");
+    const sender = createRoot(holder);
+    await act(async () => sender.render(<Sender />));
+    await act(async () => sender.unmount());
+  };
+  type Doc = { pages: { objects: unknown[] }[] };
+  function hostWith(overrides: Partial<WebDemoHost<Doc>>): WebDemoHost<Doc> {
+    const current: Doc = { pages: [{ objects: [] }] };
+    return {
+      activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false, canUndo: false, canRedo: false,
+      documentTabsRef: { current: [{ id: "one" }] }, activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
+      parkedTab: () => undefined, savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() },
+      interactionSessions: { quitUnsavedBaselineDocument: () => undefined }, documentForFlush: () => current,
+      contentUnchanged: () => true, openPanelIds: [], setToolbarPositions: vi.fn(), ...overrides
+    };
+  }
+  const buttons = (host: HTMLElement) => ({
+    undo: host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')!,
+    redo: host.querySelector<HTMLButtonElement>('button[aria-label="Redo"]')!
+  });
+  const off = (button: HTMLButtonElement) => button.getAttribute("aria-disabled") === "true";
+
+  it.each([
+    ["a Mac in Safari", { mac: true, safari: true }, "Undo (Ctrl+Z)", "Redo (Shift+Ctrl+Z)"],
+    ["a Mac in another browser", { mac: true, safari: false }, "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
+    ["Windows or Linux", { mac: false, safari: false }, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"],
+    ["Windows or Linux in Safari-like agents", { mac: false, safari: true }, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
+  ])("words the tooltips for %s", (_name, host, undo, redo) => {
+    expect(webDemoUndoTitles(host)).toEqual({ undo, redo });
+  });
+
+  it("does not take an iPad, which reports a Mac with a Safari agent, for Safari on a Mac", () => {
+    expect(detectUndoKeyHost("macos", { userAgent: SAFARI, maxTouchPoints: 5 })).toEqual({ mac: true, safari: false });
+    expect(detectUndoKeyHost("macos", { userAgent: SAFARI, maxTouchPoints: 0 })).toEqual({ mac: true, safari: true });
+    expect(detectUndoKeyHost("windows", { userAgent: SAFARI, maxTouchPoints: 0 })).toMatchObject({ mac: false });
+  });
+
+  it("uses that one function for the tooltips and the menu", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(SAFARI);
+    Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 5 });
+    try {
+      await history(true, true);
+      const host = await mount(<DemoBar version="1.2.6" />);
+      expect(buttons(host).undo.title).toBe("Undo (\u2318Z)");
+      expect(webDemoMenuSections(sections())).toEqual(sections());
+    } finally { delete (navigator as { maxTouchPoints?: number }).maxTouchPoints; }
+  });
+  const sections = (): AppMenuSection[] => [{
+    id: "edit", label: "Edit",
+    items: [{ kind: "command", id: "edit.undo", commandId: "edit.undo", label: "Undo", shortcut: "\u2318Z", enabled: true }]
+  }];
+  it("tells Safari from the other browsers by the user agent", () => {
+    expect(isSafariUserAgent(SAFARI)).toBe(true);
+    expect(isSafariUserAgent(CHROME)).toBe(false);
+    expect(isSafariUserAgent(EDGE)).toBe(false);
+    expect(isSafariUserAgent(`${CHROME} Chromium/140`)).toBe(false);
+    expect(isSafariUserAgent("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")).toBe(false);
+  });
+
+  it.each([
+    ["MacIntel", SAFARI, "Undo (Ctrl+Z)", "Redo (Shift+Ctrl+Z)"],
+    ["MacIntel", CHROME, "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
+    ["Win32", EDGE, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
+  ])("shows the tooltips on the buttons (%s, %s)", async (platform, agent, undo, redo) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    expect([buttons(host).undo.title, buttons(host).redo.title]).toEqual([undo, redo]);
+  });
+
+  it("puts the buttons first in the menu row, drawn without text, and unavailable until there is something to do", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const row = host.querySelector(".web-demo-menu-row")!;
+    expect([...row.children].slice(0, 2)).toEqual([buttons(host).undo, buttons(host).redo]);
+    expect(row.children[2]!.className).toBe("web-demo-version");
+    for (const button of Object.values(buttons(host))) {
+      expect(button.querySelector("svg")).not.toBeNull();
+      expect([off(button), button.disabled]).toEqual([true, false]);
+    }
+  });
+
+  it("follows the state the app sends, and a bar that mounts late gets the first state", async () => {
+    await history(true, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([false, true]);
+    await history(false, true);
+    expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([true, false]);
+  });
+
+  it("keeps both on while a text field or text box is open", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const Open = () => { useWebDemoHost(hostWith({ textOpen: true })); return null; };
+    await mount(<Open />);
+    expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([false, false]);
+  });
+
+  it("runs the app's Undo or Redo once per click and keeps the focus where it was", async () => {
+    await history(true, true);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    const sent: unknown[] = [];
+    const listen = (event: Event) => sent.push((event as CustomEvent<{ commandId: string }>).detail.commandId);
+    window.addEventListener(WEB_DEMO_COMMAND_EVENT, listen);
+    try {
+      for (const button of [buttons(host).undo, buttons(host).redo]) {
+        const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+        const pointer = new Event("pointerdown", { bubbles: true, cancelable: true });
+        await act(async () => { button.dispatchEvent(pointer); button.dispatchEvent(down); button.click(); });
+        expect([pointer.defaultPrevented, down.defaultPrevented]).toEqual([true, true]);
+      }
+      expect(sent).toEqual(["edit.undo", "edit.redo"]);
+      expect(document.activeElement).toBe(field);
+    } finally { window.removeEventListener(WEB_DEMO_COMMAND_EVENT, listen); field.remove(); }
+  });
+
+  it("is on while any text field has the focus, and follows the focus out of it", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const field = document.createElement("input");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    document.body.append(field, box);
+    try {
+      await act(async () => { field.focus(); });
+      expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([false, false]);
+      // The element that gets the focus next decides, not the one that is leaving.
+      await act(async () => { box.focus(); });
+      expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([true, true]);
+      await act(async () => { field.focus(); });
+      await act(async () => { field.blur(); });
+      expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([true, true]);
+    } finally { field.remove(); box.remove(); }
+  });
+
+  it("keeps the focus on a button that becomes unavailable, and still runs nothing", async () => {
+    await history(true, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const { undo } = buttons(host);
+    await act(async () => { undo.focus(); });
+    expect(document.activeElement).toBe(undo);
+    await history(false, false);
+    expect(off(undo)).toBe(true);
+    expect(document.activeElement).toBe(undo);
+    expect(demoCss).toMatch(/\.web-demo-history\[aria-disabled="true"\] \{[^}]*cursor: default/);
+    expect(demoCss).toContain(':hover:not([aria-disabled="true"])');
+  });
+
+  it("does not click when unavailable", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const sent = vi.fn();
+    window.addEventListener(WEB_DEMO_COMMAND_EVENT, sent);
+    try { await act(async () => { buttons(host).undo.click(); buttons(host).redo.click(); }); } finally { window.removeEventListener(WEB_DEMO_COMMAND_EVENT, sent); }
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("has a visible focus ring and a place in the narrow row", () => {
+    expect(demoCss).toMatch(/\.web-demo-history:focus-visible \{[^}]*outline: 2px solid/);
+    expect(demoCss).toContain("@media (max-width: 1023px)");
+    expect(WEB_DEMO_HISTORY_EVENT).toBe("chemdraft-web-demo-history");
+  });
+});
+
 describe("the demo bar", () => {
   it("names the build, links to the app in a new tab, and drops the hint for good at the first object", async () => {
     const host = await mount(<DemoBar version="1.2.6" />);
@@ -555,7 +732,7 @@ describe("a panel that opens in the demo window, and a window that is resized", 
     const [placed, setPlaced] = useState(start);
     move = setPlaced;
     useWebDemoHost<Doc>({
-      activeDocumentTabId: "one", document: drawing, fileState: { dirty: false }, textOpen: false,
+      activeDocumentTabId: "one", document: drawing, fileState: { dirty: false }, textOpen: false, canUndo: false, canRedo: false,
       documentTabsRef: { current: [{ id: "one" }] }, activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
       parkedTab: () => undefined, savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() }, interactionSessions: { quitUnsavedBaselineDocument: () => undefined },
       documentForFlush: () => drawing, contentUnchanged: () => true, openPanelIds: open, setToolbarPositions: setPlaced
@@ -880,7 +1057,7 @@ describe("the unsaved-work warning", () => {
   function host(overrides: Partial<WebDemoHost<Doc>> = {}): WebDemoHost<Doc> {
     const current = overrides.document ?? doc("a");
     return {
-      activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false,
+      activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false, canUndo: false, canRedo: false,
       documentTabsRef: { current: [{ id: "one" }, { id: "two" }] },
       activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
       parkedTab: () => ({ document: doc(""), dirty: false }), savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() },

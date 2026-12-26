@@ -110,6 +110,43 @@
   pointer-events: auto;
 }
 
+/* Undo and Redo, first in the row. 20px squares: the row stays as high as the Download button. */
+.web-demo-history {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  margin: 0 -8px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cd-radius-control, 3px);
+  background: transparent;
+  color: var(--cd-text-primary, #20242a);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.web-demo-history:hover:not([aria-disabled="true"]) {
+  background: rgba(32, 36, 42, 0.12);
+}
+
+.web-demo-history[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.web-demo-history:focus-visible {
+  outline: 2px solid var(--cd-text-primary, #20242a);
+  outline-offset: 1px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .web-demo-history { color: var(--cd-text-primary, #e8ecef); }
+  .web-demo-history:hover:not([aria-disabled="true"]) { background: rgba(232, 236, 239, 0.16); }
+  .web-demo-history:focus-visible { outline-color: var(--cd-text-primary, #e8ecef); }
+}
+
 .web-demo-download:hover {
   background: var(--cd-accent-text, #0b5c49);
 }
