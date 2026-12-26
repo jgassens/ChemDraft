@@ -1577,7 +1577,8 @@ let cachedOclAdapter: typeof import("@chemdraft/ocl-adapter") | undefined;
  * nothing, where the drag it may become still starts. `seeded`: the placement document is a bond only to aim, never
  * to commit. `shown`: the status line holds a note of the preview.
  */
-const nativePlacementSayings = new WeakMap<NativePlacementDragState, { note?: string; press?: string; seeded?: boolean; shown?: boolean }>();
+const nativePlacementSayings = new WeakMap<NativePlacementDragState,
+  { note?: string; press?: string; seeded?: boolean; shown?: boolean; covered?: boolean }>();
 function nativePlacementSaying(drag: NativePlacementDragState) {
   let saying = nativePlacementSayings.get(drag);
   if (!saying) nativePlacementSayings.set(drag, saying = {});
@@ -6638,6 +6639,8 @@ export function MainWindow({
     gestureHeld: () => pointerGestureHeld() ||
       pointerGestures().some(gesture => downPointersRef.current.has(gesture.pointerId)),
     selectTool: () => selectToolForWorkshopRef.current(),
+    // The close of a label edit is handled after this hook has seen it cleared, hence both.
+    draftOpen: () => activeAtomLabelEditRef.current !== undefined || previousAtomLabelEditRef.current !== undefined,
     modalDialogOpen: () => hasOpenModalDialog() ||
       (dialogCoordinatorRef.current?.modalDialogOpen(activeDocumentTabIdRef.current) ?? false),
     // A drawing's handle held or its Rotate or stretch box open: a model's record waits, so that change is not cut off.
@@ -17278,6 +17281,7 @@ export function MainWindow({
     const previous = previousAtomLabelEditRef.current;
     previousAtomLabelEditRef.current = activeAtomLabelEdit;
     if (!previous || (activeAtomLabelEdit?.objectId === previous.objectId && activeAtomLabelEdit.atomId === previous.atomId)) return;
+    workshop3dGestureEndedRef.current();
     const cancelled = cancelledAtomLabelEditRef.current;
     cancelledAtomLabelEditRef.current = undefined;
     const finalized = finalizedAtomLabelEditRef.current;
@@ -19768,7 +19772,10 @@ export function MainWindow({
   ) => {
     const previousMolecule = findDocumentObject(sourceDocument, objectId);
     let refusal: string | undefined;
+    let covered = false;
     const { document: nextDocument, refusal: sproutRefusal } = nativeFreeformSingleBondToolAtPoint(sourceDocument, objectId, atomId, point, {
+      modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale,
+      onModelCovers: () => { covered = true; },
       forceCustomLength,
       bondStyle,
       bondOrder,
@@ -19794,7 +19801,8 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     setStatus(
       nextDocument === sourceDocument
-        ? sproutRefusal === "sprout-page-edge"
+        ? covered ? MODEL_COVERS_STATUS
+          : sproutRefusal === "sprout-page-edge"
           ? `Freeform bond not placed: ${nativeBondPageEdgeRefusal}`
           : refusal === nativeHydrogenBondNeedsAtomsSentence ? refusal
           : refusal ? `Freeform bond not placed: ${refusal}` : "Freeform bond not placed"
@@ -19870,7 +19878,8 @@ export function MainWindow({
     const target = overNonMolecule || workshop3d.takesPoint(point, eventTarget) ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
-      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
+      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale)
       : undefined;
     // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
@@ -20047,7 +20056,8 @@ export function MainWindow({
     // Where the drag ends, decided once: the release plans from the same inputs. An end on another
     // molecule's atom merges the two objects and bonds across them, so the rubber band points there.
     const preview = previewNativeMoleculeFreeformBondGrowth(molecule, drag.atomId, point, page.width, page.height,
-      { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey }, page.objects);
+      { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey,
+        modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale }, page.objects);
     // A hydrogen bond joins two atoms already drawn: a drag that ends anywhere else draws nothing, so no band.
     const joinsNothing = drag.bondStyle === "hydrogen" && preview !== undefined &&
       !preview.existingBond && !preview.targetAtomId && !preview.otherMoleculeTarget;
@@ -20080,7 +20090,8 @@ export function MainWindow({
     if (bond && !bond.existingBond && page.objects.some(object => object.type === "electron-mark")) {
       const release = nativeFreeformSingleBondToolAtPoint(selectDocumentObject(sourceDocument, drag.objectId), drag.objectId, drag.atomId,
         point, { forceCustomLength: drag.freeformUnlocked, bondStyle: drag.bondStyle,
-          bondOrder: drag.bondOrder, bondStereo: drag.bondStereo, placementAltKey: drag.altKey }).document;
+          bondOrder: drag.bondOrder, bondStereo: drag.bondStereo, placementAltKey: drag.altKey,
+          modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale }).document;
       const planned = committedMarksOfEdit(sourceDocument, release, structureEditChemistry("draw this bond"));
       if (planned.pages[0] !== page && planned.pages[0]?.id === page.id) marks = { bond, source: sourceDocument, page: planned.pages[0] };
     }
@@ -20173,9 +20184,13 @@ export function MainWindow({
       // pointer sets the head, so length and angle follow the drag (identical to ChemDraw's arrow).
       return applyNativeArtLineToolAtPoint(drag.startDocument, drag.startPoint, point, drag.artLineCommandId);
     }
+    // Asked afresh for every point of the drag.
+    nativePlacementSaying(drag).covered = false;
     if (drag.kind === "single-bond") {
       drag.bondPlacement = nativeSingleBondPlacementDrag(drag.placementDocument, drag.objectId, drag.startPoint, point, drag.altKey, {
         startDocument: drag.startDocument, previous: drag.bondPlacement,
+        modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale,
+        onModelCovers: () => { nativePlacementSaying(drag).covered = true; },
         bondStyle: drag.bondStyle, bondOrder: drag.bondOrder, bondStereo: drag.bondStereo
       });
       // A bond that only stood to be aimed is never what the drag leaves: where nothing was aimed, nothing is drawn.
@@ -20197,6 +20212,8 @@ export function MainWindow({
       saying.note = undefined;
       const onRefusal = (reason: string) => { drag.chainRefusal = reason; };
       const onAdjusted = (reason: string) => { saying.note = reason; };
+      const cover = { modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale,
+        onModelCovers: () => { saying.covered = true; } };
       if (drag.chainFlexible && drag.chainPath) {
         // Accumulate the pointer path (thinned to ~1.5 page px so a slow drag doesn't balloon it).
         // Preview and commit both re-plan from the same full path, so they always agree; the commit
@@ -20210,14 +20227,16 @@ export function MainWindow({
           placementAltKey: drag.altKey,
           pathPoints: [...drag.chainPath, point],
           onRefusal,
-          onAdjusted
+          onAdjusted,
+          ...cover
         });
       }
       return applyNativeChainTool(drag.startDocument, drag.startPoint, point, drag.chainAnchor, {
         preview: options.preview,
         placementAltKey: drag.altKey,
         onRefusal,
-        onAdjusted
+        onAdjusted,
+        ...cover
       });
     }
     return rotateNativeMoleculeObjectAroundPoint(
@@ -20235,7 +20254,8 @@ export function MainWindow({
     if (drag.kind === "chain") {
       // What the release will say, while the chain is drawn: a chain cut short, or none to draw.
       const saying = nativePlacementSaying(drag);
-      const said = frame === drag.startDocument ? drag.chainRefusal : saying.note && nativeChainNoteStatus(saying.note);
+      const said = saying.covered ? MODEL_COVERS_STATUS
+        : frame === drag.startDocument ? drag.chainRefusal : saying.note && nativeChainNoteStatus(saying.note);
       if (said) setStatus(said);
       else if (saying.shown) setStatus("");
       saying.shown = said !== undefined;
@@ -20336,6 +20356,7 @@ export function MainWindow({
       ? changed ? "Placed lone pair on hovered atom" : drag.dragging
         ? "Cannot place the lone pair there: it would fall outside the page. Drag toward the page."
         : "Cannot place a lone pair on this atom: there is no room inside the page."
+      : nativePlacementSayings.get(drag)?.covered ? MODEL_COVERS_STATUS
       : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
       : changed && drag.kind === "chain" && nativePlacementSayings.get(drag)?.note
       ? nativeChainNoteStatus(nativePlacementSayings.get(drag)!.note!)
@@ -22175,7 +22196,8 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, templateTarget) ?? templateTarget;
+      const pressTarget = nativeLabelPressTarget(document.pages[0], point, templateTarget,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget;
       if (pressTarget) {
         applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, pressTarget);
       } else if (!startNativePlacementDrag(event, point, { kind: "template", templateId: activeNativeTemplateId })) {
@@ -22236,7 +22258,8 @@ export function MainWindow({
       // page: it is a press on that atom, handled where the presses on the circle are. So is a press on a bond the
       // hover lights: beside a label the bond's catcher is as short as the line that shows, and the press misses it.
       const target = nativeMoleculeCanvasHoverTarget(document, point, event.target, hitToleranceForScale(viewportRef.current.scale));
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, target) ??
+      const pressTarget = nativeLabelPressTarget(document.pages[0], point, target,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ??
         (target?.kind === "bond" ? target : undefined);
       if (pressTarget) {
         handleObjectPointerDownRef.current(pressTarget.objectId, event);
@@ -23525,7 +23548,8 @@ export function MainWindow({
         ? Math.hypot(point.x - (pressedObject.x + pressedObject.width / 2),
           point.y - (pressedObject.y + pressedObject.height / 2))
         : Infinity;
-      labelPress = drawsFromAtomToolActive ? nativeLabelPressTarget(document.pages[0], point, resolved) : undefined;
+      labelPress = drawsFromAtomToolActive ? nativeLabelPressTarget(document.pages[0], point, resolved,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined;
       // A press the page handed on is captured by its molecule too: the page finishes no bond edit.
       const handedOn = event.currentTarget === pageRef.current;
       // What is found is on or above the front-most model here (`nativeMoleculeCanvasHoverTarget`); with nothing
@@ -23892,7 +23916,8 @@ export function MainWindow({
         viewportRef.current.scale
       );
       applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId,
-        (pressReachesLabels ? nativeLabelPressTarget(document.pages[0], point, templateTarget) : undefined) ?? templateTarget);
+        (pressReachesLabels ? nativeLabelPressTarget(document.pages[0], point, templateTarget,
+          STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined) ?? templateTarget);
       return;
     }
 

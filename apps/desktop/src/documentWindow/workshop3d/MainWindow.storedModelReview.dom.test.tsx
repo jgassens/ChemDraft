@@ -8,15 +8,17 @@ import {
 } from "@chemdraft/chem-core";
 import { layoutStoredModel3d, shownStoredModel3d, storedModel3dOnPage, transformPointForObject } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule as stored, storedModel3dPage } from "@chemdraft/layout-engine/testing";
+import { storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
 import { LIVE_OPEN_MS, type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
+import { createNativeArtGraphicObject, nativeLabelPressTarget } from "../../documentWorkflow";
 import { commitUserEditForTests } from "../../testing/userEditCommit";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
-import { OUTDATED_STATUS } from "./useWorkshop3d";
+import { MODEL_COVERS_STATUS, OUTDATED_STATUS } from "./useWorkshop3d";
 
 const host = vi.hoisted(() => ({ sessions: [] as FakeSession[], times: [] as ReturnType<typeof manualTime>[] }));
 
@@ -314,7 +316,7 @@ describe("a stored model on the page, the review's faults", () => {
     const model = bare("caffeine", { id: "model", show: "both" });
     const at = balls(model)[0]!;
     const drawing = drawingAt(at);
-    for (const tool of ["tool.bond", "tool.eraser", "tool.charge-plus"]) {
+    for (const tool of ["tool.bond", "tool.eraser", "tool.plus", "tool.minus", "tool.lonePair", "tool.benzene"]) {
       await remount(pageOf([drawing, model]), tool);
       await tap(catcher("model"), at);
       expect(objects().map(candidate => candidate.id), tool).toEqual(["drawing", "model"]);
@@ -520,20 +522,42 @@ describe("a stored model on the page, the review's faults", () => {
 
   it("holds another model's record back for a drag whose press redrew the molecule it took the pointer on", async () => {
     const dragged = bare("caffeine");
-    const other = drawingAt({ x: 560, y: 520 }, "other");
+    const other = bare("caffeine", { id: "other", x: 560, y: 520 });
     await mount(pageOf([dragged, other], ["other"]));
-    await command("structure.openInteractive3d");
     await frames();
+    // A record of the other model that is due but not stored: a resize while a pull is still settling.
+    const ball = balls(other)[0]!;
+    await press(catcher("other"), ball);
+    await act(async () => { await settle(); });
+    await moveTo({ x: ball.x + 30, y: ball.y + 20 });
+    await release({ x: ball.x + 30, y: ball.y + 20 });
+    const outline = liveLayer("other")!.querySelector("[data-live-model3d-outline]")!;
+    const corner = {
+      x: Number(outline.getAttribute("x")) + Number(outline.getAttribute("width")) - 2,
+      y: Number(outline.getAttribute("y")) + Number(outline.getAttribute("height")) - 2
+    };
+    await press(page(), corner);
+    await moveTo({ x: corner.x + 60, y: corner.y + 60 });
+    await release({ x: corner.x + 60, y: corner.y + 60 });
+    const kept = () => (record("other") as { model: unknown }).model;
+    const before = kept();
+    expect(before).toEqual((readModel3d(other) as { model: unknown }).model);
     const at = balls(dragged)[0]!;
     // The selecting press redraws the dragged molecule's wrapper, ending the browser's capture, and lets the other
-    // molecule's view go.
+    // molecule's view go, which hands its record out.
     await press(catcher(dragged.id), at);
     await moveTo({ x: at.x + 20, y: at.y + 10 });
     await frames();
+    expect(kept()).toEqual(before);
     await moveTo({ x: at.x + 40, y: at.y + 25 });
     await frame();
     await release({ x: at.x + 40, y: at.y + 25 });
     await frames();
+    expect(object(dragged.id).atoms[0]!.x - dragged.atoms[0]!.x).toBeCloseTo(40, 0);
+    await vi.waitFor(() => expect(kept()).not.toEqual(before));
+    // Each its own Undo step, the record after the move.
+    await command("edit.undo");
+    expect(kept()).toEqual(before);
     expect(object(dragged.id).atoms[0]!.x - dragged.atoms[0]!.x).toBeCloseTo(40, 0);
   });
 
@@ -542,14 +566,14 @@ describe("a stored model on the page, the review's faults", () => {
   it("does one thing for one press on the model picture in Both", async () => {
     const molecule = bare("caffeine", { show: "both" });
     const at = balls(molecule)[0]!;
-    for (const tool of ["tool.charge-plus", "tool.charge-minus", "tool.lone-pair", "tool.radical", "tool.bond",
-      "tool.text", "tool.ring.benzene"]) {
+    for (const tool of ["tool.plus", "tool.minus", "tool.lonePair", "tool.radical", "tool.bond", "tool.text",
+      "tool.benzene"]) {
       await remount(pageOf([molecule]), tool);
       await tap(catcher(molecule.id), at);
       const added = objects().length - 1;
-      expect(added, `${tool}: ${status()}`).toBeLessThanOrEqual(1);
+      expect(added, `${tool}: ${status()}`).toBe(1);
       // (The Text tool's Undo goes to the box it opens for typing.)
-      if (added && tool !== "tool.text") {
+      if (tool !== "tool.text") {
         await command("edit.undo");
         expect(objects(), tool).toHaveLength(1);
       }
@@ -695,5 +719,221 @@ describe("a stored model on the page, the review's faults", () => {
     await key("o");
     await key("Delete");
     atomsKept(molecule);
+  });
+
+  // ── The selected live model's own controls ──
+
+  const outlineOf = (id: string) => {
+    const outline = liveLayer(id)!.querySelector("[data-live-model3d-outline]")!;
+    const [x, y, width, height] = ["x", "y", "width", "height"].map(name => Number(outline.getAttribute(name)));
+    return { x: x!, y: y!, width: width!, height: height! };
+  };
+
+  it.each(["a drawing", "a shape"])("resizes and moves a selected live model where %s lies over its handles", async over => {
+    const model = bare("caffeine", { id: "model" });
+    await mount(pageOf([model], ["model"]));
+    await frames();
+    const box = outlineOf("model");
+    for (const [what, at] of [
+      ["resize", { x: box.x + box.width - 2, y: box.y + box.height - 2 }],
+      ["move", { x: box.x, y: box.y + box.height / 2 }]
+    ] as const) {
+      const front = over === "a drawing" ? drawingAt(at, "front")
+        : { ...createNativeArtGraphicObject(pageOf([]), at, "tool.art.rect")!, id: "front" };
+      await remount(pageOf([model, front], ["model"]));
+      await frames();
+      const before = outlineOf("model");
+      await press(wrapper("front"), at);
+      await moveTo({ x: at.x + 30, y: at.y + 30 });
+      await act(async () => { host.times.forEach(time => time.frame()); });
+      await release({ x: at.x + 30, y: at.y + 30 });
+      await frames();
+      expect(selected(), what).toEqual(["model"]);
+      expect(object("front"), what).toEqual(front);
+      const after = outlineOf("model");
+      if (what === "resize") expect(after.width).toBeGreaterThan(before.width + 10);
+      else expect(after.x - before.x).toBeCloseTo(30, 0);
+    }
+  });
+
+  // ── Out of date, said after the edit ──
+
+  const editor = () => container.querySelector<HTMLInputElement>("[data-atom-label-editor]");
+  async function typeLabel(molecule: MoleculeObject, label: string) {
+    await tap(wrapper(molecule.id), atomPoint(molecule));
+    const input = editor()!;
+    for (let length = 1; length <= label.length; length += 1) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, label.slice(0, length));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(status()).not.toContain(OUTDATED_STATUS);
+    }
+    return input;
+  }
+  const toldOnce = (words: RegExp) => {
+    expect(status()).toMatch(words);
+    expect(status().split(OUTDATED_STATUS)).toHaveLength(2);
+    expect(status().endsWith(OUTDATED_STATUS)).toBe(true);
+  };
+
+  it("says a model is out of date after what a finished edit says: a typed label, a nickname, a charge", async () => {
+    const molecule = bare("caffeine", { show: "both" });
+    for (const close of ["Enter", "click outside"]) {
+      await remount(pageOf([molecule]), "tool.atom");
+      const input = await typeLabel(molecule, "Si");
+      if (close === "Enter") {
+        await act(async () => {
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        });
+      } else {
+        // jsdom moves no focus for a press: the press, then the editor losing it, as in a browser.
+        const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        await tap(page(), { x: 40, y: 40 });
+        await act(async () => { input.focus(); input.blur(); });
+        focused.mockRestore();
+      }
+      expect(editor(), close).toBeNull();
+      toldOnce(/Labeled atom Si/);
+    }
+
+    // A nickname, by its command on the atom under the pointer.
+    await remount(pageOf([molecule]));
+    await hover(wrapper(molecule.id), atomPoint(molecule));
+    await command("atom.setHoveredLabel.Ph");
+    toldOnce(/\S+.*\. /);
+
+    await remount(pageOf([molecule]), "tool.plus");
+    await hover(wrapper(molecule.id), atomPoint(molecule));
+    await tap(wrapper(molecule.id), atomPoint(molecule));
+    toldOnce(/\S+.*\. /);
+  });
+
+  it("says nothing of it when a typed label is given up with Escape", async () => {
+    const molecule = bare("caffeine", { show: "both" });
+    await mount(pageOf([molecule]), "tool.atom");
+    const input = await typeLabel(molecule, "S");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(status()).not.toContain(OUTDATED_STATUS);
+    expect(object(molecule.id).atoms).toEqual(molecule.atoms);
+  });
+
+  // ── The label press at another zoom ──
+
+  it.each([[400, 4, 5], [50, 0.5, 12]])("measures a model's slack over a label in screen pixels at %i%%", async (percent, scale, gap) => {
+    // A point on a drawn label, beyond its atom's circle, with a model's ball `gap` page units to its right.
+    const drawing = drawingAt({ x: 300, y: 300 });
+    const labelled = { ...drawing, atoms: drawing.atoms.map((atom, index) => index === 0 ? { ...atom, element: "COOH" } : atom) };
+    const atom = atomPoint(labelled);
+    const at = [...Array(80).keys()].flatMap(step => [1, -1].map(side => ({ x: atom.x + side * step, y: atom.y })))
+      .find(point => {
+        const found = nativeLabelPressTarget({ objects: [labelled] }, point);
+        return found?.kind === "atom" && found.distanceToPointer > 10;
+      })!;
+    expect(at).toBeDefined();
+    const model = bare("caffeine", { id: "model" });
+    const leftmost = balls(model).reduce((a, b) => a.x - (a.radius ?? 0) < b.x - (b.radius ?? 0) ? a : b);
+    const shifted = (dx: number): MoleculeObject => {
+      const by = { x: at.x - leftmost.x + dx, y: at.y - leftmost.y };
+      return { ...model, x: model.x + by.x, y: model.y + by.y, atoms: model.atoms.map(a => ({ ...a, x: a.x + by.x, y: a.y + by.y })) };
+    };
+    const reaches = (candidate: MoleculeObject, slack: number) => storedModelAtPoint([candidate], at, slack) !== undefined;
+    let dx = 0;
+    while (reaches(shifted(dx), gap)) dx += 0.5;
+    const near = shifted(dx);
+    expect(reaches(near, gap + 1)).toBe(true);
+
+    await mount(pageOf([labelled, near]), "tool.bond");
+    const { width, height } = snapshot().document.pages[0]!;
+    await command(`view.zoomPercent.${percent}`);
+    page().getBoundingClientRect = () => ({
+      x: 0, y: 0, left: 0, top: 0, width: width * scale, height: height * scale,
+      right: width * scale, bottom: height * scale, toJSON: () => ({})
+    });
+    await hover(page(), { x: at.x * scale, y: at.y * scale });
+    // Eight screen pixels are 2 page units at 400% (the model, 5 away, leaves the label) and 16 at 50% (it covers it).
+    expect(wrapper(labelled.id).getAttribute("data-delete-hover-atom-id")).toBe(scale > 1 ? "a0" : null);
+  });
+
+  // ── A drag ends on what a press there would reach ──
+
+  describe("a bond, a chain and a freeform bond let go on a model", () => {
+    /** The drawing's leftmost atom at `at`, so that a drag from its left crosses nothing. */
+    function under(at: Point) {
+      const plain = drawingAt(at, "under");
+      const leftmost = plain.atoms.reduce((a, b) => a.x <= b.x ? a : b);
+      const dx = at.x - leftmost.x, dy = at.y - leftmost.y;
+      return { ...plain, x: plain.x + dx, y: plain.y + dy, atoms: plain.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) };
+    }
+    const setup = () => {
+      const model = bare("caffeine", { id: "model" });
+      const ball = balls(model).reduce((a, b) => a.x <= b.x ? a : b);
+      const at = { x: ball.x, y: ball.y };
+      return { model, at, drawing: under(at) };
+    };
+    async function drag(from: Point, to: Point, target: Element) {
+      await press(target, from);
+      await moveTo({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 });
+      await moveTo(to);
+      await release(to);
+    }
+    const drawn = () => objects().filter(candidate => candidate.id !== "model");
+
+    it.each([["a new bond", "tool.bond"], ["a chain", "tool.chain"]])("does not join %s to a covered atom", async (_, tool) => {
+      const { model, at, drawing } = setup();
+      // Two chain steps along the drag's axis end exactly on `at`.
+      const bond = Math.hypot(drawing.atoms[1]!.x - drawing.atoms[0]!.x, drawing.atoms[1]!.y - drawing.atoms[0]!.y);
+      const start = { x: at.x - (tool === "tool.chain" ? 2 * bond * Math.cos(Math.PI / 6) : 3 * bond), y: at.y };
+
+      await mount(pageOf([drawing]), tool);
+      await drag(start, at, page());
+      expect(drawn(), status()).toHaveLength(1);
+      expect((drawn()[0] as MoleculeObject).atoms.length).toBeGreaterThan(drawing.atoms.length);
+
+      await remount(pageOf([drawing, model]), tool);
+      await drag(start, at, page());
+      expect(object("under")).toEqual(drawing);
+      expect(status()).toBe(MODEL_COVERS_STATUS);
+      // A chain stops short of the atom, as before any atom it can't join; a bond draws nothing.
+      if (tool === "tool.bond") expect(drawn()).toHaveLength(1);
+    });
+
+    it("does not join a bond drawn from an atom to a covered one", async () => {
+      const { model, at, drawing } = setup();
+      const source = drawingAt({ x: at.x - 260, y: at.y }, "source");
+      const from = atomPoint(source);
+
+      await mount(pageOf([drawing, source]), "tool.bond");
+      await drag(from, at, wrapper("source"));
+      expect(drawn(), status()).toHaveLength(1);
+
+      await remount(pageOf([drawing, source, model]), "tool.bond");
+      await press(wrapper("source"), from);
+      await moveTo(at);
+      expect(container.querySelector(".native-freeform-bond-preview")).toBeNull();
+      await release(at);
+      expect(object("under")).toEqual(drawing);
+      expect(object("source")).toEqual(source);
+      expect(status()).toBe(MODEL_COVERS_STATUS);
+    });
+
+    it("joins the molecule's own atom under its own model, in Both", async () => {
+      // Both, with the model left over its own drawing.
+      const whole = bare("caffeine", { id: "model" });
+      const read = readModel3d(whole) as Extract<ReturnType<typeof readModel3d>, { status: "current" }>;
+      const view = { ...structuredClone(read.model.view), offset: { x: 0, y: 0 } };
+      const model = attachModel3d(pageOf([whole]), "model", { ...structuredClone(read.model), show: "both", view } as never)
+        .pages[0]!.objects[0] as MoleculeObject;
+      const at = model.atoms.map((_, index) => atomPoint(model, index))
+        .find(point => storedModelAtPoint([model], point, 1))!;
+      expect(at).toBeDefined();
+      const source = drawingAt({ x: at.x - 260, y: at.y }, "source");
+      await mount(pageOf([source, model]), "tool.bond");
+      await drag(atomPoint(source), at, wrapper("source"));
+      expect(objects(), status()).toHaveLength(1);
+      expect(status()).not.toContain(MODEL_COVERS_STATUS);
+    });
   });
 });
