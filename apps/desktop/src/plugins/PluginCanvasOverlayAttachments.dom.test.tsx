@@ -152,7 +152,7 @@ describe("chips", () => {
     await type("Draw");
     let end!: () => void;
     await act(async () => { end = store!.beginPaste(); });
-    const reason = "Wait until the file has been read.";
+    const reason = "Wait until the clipboard has been read.";
     expect(sendButton().getAttribute("aria-disabled")).toBe("true");
     expect(sendButton().title).toBe(reason);
     await act(async () => sendButton().click());

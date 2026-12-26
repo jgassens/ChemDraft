@@ -363,9 +363,11 @@ export class OverlayAttachments {
       });
     });
     const refusals = this.#refusals.filter(refusal => items.some(item => item.kind === refusal.kind)).map(refusal => refusal.message);
-    const reading = items.filter(item => item.state === "reading").length + this.#pasteReads.size;
+    const files = items.filter(item => item.state === "reading").length;
+    const reading = files + this.#pasteReads.size;
     const blocked = refusals[0] ?? (reading === 0 ? undefined
-      : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
+      : files === 0 ? "Wait until the clipboard has been read."
+        : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
     this.#snapshot = Object.freeze({
       items: Object.freeze(items), notAdded: this.#notAdded, notAddedCount: this.#notAddedCount,
       refusals: Object.freeze(refusals), dropping: this.#dropping,

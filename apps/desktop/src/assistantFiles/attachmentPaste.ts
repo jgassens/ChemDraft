@@ -1,4 +1,4 @@
-import { clipboardSizeRefusalMessage, isMarkupType, isTextLikeType,
+import { clipboardPictureRefusalMessage, clipboardTooLargeSentence, isMarkupType, isTextLikeType,
   type ClipboardImageItem, type ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import { readClipboardPayload } from "../clipboard";
 import { isDesktopRuntime } from "../window-manager";
@@ -20,10 +20,11 @@ function onlyFileNames(text: string, names: readonly string[]): boolean {
   const lines = text.trim().split(/\r\n?|\n/).map(line => line.trim());
   return lines.every(line => {
     if (!line) return true;
-    let path = line;
-    try { path = decodeURIComponent(path); } catch { /* Keep the name as written. */ }
-    const baseName = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-    return names.some(name => line === name || baseName === name);
+    let decoded = line;
+    try { decoded = decodeURIComponent(line); } catch { /* Keep the name as written. */ }
+    // A real name may hold a percent code (`a%20b.png`), so the line counts written and decoded.
+    const baseNames = [line, decoded].map(path => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop());
+    return names.some(name => line === name || decoded === name || baseNames.includes(name));
   });
 }
 
@@ -31,10 +32,13 @@ function onlyFileNames(text: string, names: readonly string[]): boolean {
 export function attachmentPasteDecision({
   plainText, richText, fileCount, fileNames, pictureCount = 0, nativeRead = false
 }: AttachmentClipboardMeaning): AttachmentPasteDecision {
-  const fileList = plainText.trim().length === 0 || (fileNames !== undefined && onlyFileNames(plainText, fileNames));
-  if (plainText.length > 0 && (richText || fileCount === 0 || !fileList)) return "text";
+  const blank = plainText.trim().length === 0;
+  const fileList = blank || (fileNames !== undefined && onlyFileNames(plainText, fileNames));
+  if (!blank && (richText || fileCount === 0 || !fileList)) return "text";
   if (fileCount > 0) return "files";
   if (pictureCount > 0) return "picture";
+  // White space alone never wins over a file or a picture, but is still the system's paste by itself.
+  if (plainText.length > 0) return "text";
   return nativeRead ? "native" : "none";
 }
 
@@ -45,8 +49,20 @@ export interface AttachmentPasteEvent {
 }
 
 const attachmentPastes = new WeakMap<OverlayAttachments, Promise<void>>();
-export const PASTE_NOTHING = "Nothing here can be pasted from the clipboard. Drag the file onto this window instead.";
+export const PASTE_NOTHING = "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window.";
 export const PASTE_READ_FAILURE = "The clipboard couldn't be read. Drag the file onto this window instead.";
+/** A native clipboard read that has not answered by then is given up, and its late answer dropped. */
+export const PASTE_READ_TIMEOUT_MS = 10_000;
+
+/** Queues one paste's effects behind the earlier ones; every link settles well whatever happens. */
+function queuePaste(store: OverlayAttachments, apply: () => void | Promise<void>): Promise<void> {
+  const previous = attachmentPastes.get(store) ?? Promise.resolve();
+  const applied = previous.then(apply).catch((error: unknown) => {
+    console.error("A paste into the request's files failed.", error);
+  });
+  attachmentPastes.set(store, applied);
+  return applied;
+}
 
 function eventMeaning(transfer: DataTransfer | null, nativeRead: boolean): AttachmentClipboardMeaning {
   const types = Array.from(transfer?.types ?? []);
@@ -70,16 +86,39 @@ export function handleAttachmentPaste(
   event.stopPropagation();
   if (decision === "files") {
     const sources = browserDropSources(event.clipboardData!);
-    const previous = attachmentPastes.get(store);
-    if (!previous) store.addPasted(sources);
-    else attachmentPastes.set(store, previous.then(() => { if (!store.disposed) store.addPasted(sources); }));
+    if (!attachmentPastes.has(store)) store.addPasted(sources);
+    else void queuePaste(store, () => { if (!store.disposed) store.addPasted(sources); });
   } else void pasteNativeAttachment(store, field);
   return decision;
 }
 
+/** Single-line text such as SMILES; never XML, JSON or a molfile. */
+function singleLineText({ type, text }: { type: string; text: string }): boolean {
+  if (isMarkupType(type) || /xml|json|mol|rxn|cdx|svg/i.test(type)) return false;
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || /[\r\n]/.test(trimmed) || trimmed.startsWith("<")) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed === null || typeof parsed !== "object";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The native readers drop a plain text item whose bytes equal a chemistry item they read first. When the
+ * clipboard names a plain text type that no item carries, that text is the single-line chemistry item's.
+ */
+function nativePlainText(payload: ClipboardReadPayload): string {
+  const plain = payload.textItems.find(item => isTextLikeType(item.type));
+  if (plain) return plain.text;
+  if (!payload.types.some(isTextLikeType)) return "";
+  return payload.textItems.find(singleLineText)?.text ?? "";
+}
+
 function nativeMeaning(payload: ClipboardReadPayload): AttachmentClipboardMeaning {
   return {
-    plainText: payload.textItems.find(item => isTextLikeType(item.type))?.text ?? "",
+    plainText: nativePlainText(payload),
     richText: payload.types.some(isMarkupType),
     fileCount: 0,
     pictureCount: payload.imageItems?.length ?? 0
@@ -87,10 +126,28 @@ function nativeMeaning(payload: ClipboardReadPayload): AttachmentClipboardMeanin
 }
 
 function nativePasteRefusal(payload: ClipboardReadPayload): string {
-  const picture = payload.skippedImageItems?.[0];
-  if (picture) return `Couldn't paste the picture: ${picture.reason}`;
+  const picture = clipboardPictureRefusalMessage(payload);
+  if (picture) return picture;
   const skipped = payload.skippedItems?.[0];
-  return skipped ? clipboardSizeRefusalMessage(skipped) : PASTE_NOTHING;
+  return skipped ? clipboardTooLargeSentence("What's on the clipboard is", skipped) : PASTE_NOTHING;
+}
+
+type NativeRead = { payload: ClipboardReadPayload } | { payload: undefined };
+
+/** The clipboard's answer, or none when reading fails or takes longer than the time limit. */
+function boundedClipboardRead(onTimeout: () => void): Promise<NativeRead> {
+  return new Promise<NativeRead>(resolve => {
+    const timer = setTimeout(() => {
+      onTimeout();
+      resolve({ payload: undefined });
+    }, PASTE_READ_TIMEOUT_MS);
+    Promise.resolve().then(() => readClipboardPayload()).then(
+      payload => ({ payload }), () => ({ payload: undefined })
+    ).then(result => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+  });
 }
 
 function imageSource(image: ClipboardImageItem) {
@@ -104,11 +161,9 @@ function imageSource(image: ClipboardImageItem) {
 export function pasteNativeAttachment(store: OverlayAttachments, field: HTMLTextAreaElement): Promise<void> {
   if (store.disposed) return Promise.resolve();
   const endPaste = store.beginPaste();
-  const reading = Promise.resolve().then(() => readClipboardPayload()).then(
-    payload => ({ payload }), () => ({ payload: undefined })
-  );
-  const previous = attachmentPastes.get(store) ?? Promise.resolve();
-  const applied = previous.then(async () => {
+  // Send is free again when the time limit passes, even while an earlier paste is still applied.
+  const reading = boundedClipboardRead(endPaste);
+  return queuePaste(store, async () => {
     try {
       const { payload } = await reading;
       if (store.disposed) return;
@@ -128,12 +183,10 @@ export function pasteNativeAttachment(store: OverlayAttachments, field: HTMLText
         || payload.skippedImageItems?.length || payload.skippedItems?.length) {
         store.fail(nativePasteRefusal(payload));
       }
-    } catch {
-      if (!store.disposed) store.fail(PASTE_READ_FAILURE);
+    } finally {
+      endPaste();
     }
-  }).finally(endPaste);
-  attachmentPastes.set(store, applied);
-  return applied;
+  });
 }
 
 /** The store of the focused overlay textarea, if this editable field belongs to one. */

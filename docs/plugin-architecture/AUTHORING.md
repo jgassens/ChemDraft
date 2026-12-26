@@ -1567,15 +1567,17 @@ await context.overlays?.setContent({
 
 The user can add images and documents to a request with a **+** button, by dropping them on the window,
 or by pasting them into the text box. Copied files and pictures become attachments; ordinary text pastes as text,
-including rich text or plain text that carries a picture beside it. Files win only when that text is empty or just
-their names or paths. An unnamed pasted picture, including one named `image.` with a picture extension, is named
+including rich text or plain text that carries a picture beside it. Files win only when that text is empty, white
+space, or just their names or paths. An unnamed pasted picture, including one named `image.` with a picture extension, is named
 **Pasted picture.png** (with its own extension, and a number when that name is already in the draft).
 ChemDraft reads them, holds them in memory, shows them and hands them to the AI. Send waits both for a clipboard
-read and for the files to be prepared, so a pasted picture goes with the request for which it was pasted.
+read and for the files to be prepared, so a pasted picture goes with the request for which it was pasted; a clipboard
+read that has not answered after 10 seconds is given up with a notice, and its late answer is dropped.
 On macOS and Linux, the paste key and **Edit > Paste** both use the web view's paste event. On Windows, Ctrl+V uses
 that event and a file copied in Explorer becomes an attachment; **Edit > Paste** reads the clipboard natively and
-shows a notice for that shell file copy instead. Native clipboard content that cannot be used also shows a notice,
-with the clipboard's reason for a refused picture; an empty clipboard stays silent. **The plugin never receives a
+shows a notice for that shell file copy instead. On macOS with a custom Paste shortcut, **Edit > Paste** also reads
+the clipboard natively, which does not know files, so a copied file there shows that notice too. Native clipboard content that cannot be used also shows a notice,
+with one sentence for a refused picture (too large, with its size and the limit, or unreadable); an empty clipboard stays silent. **The plugin never receives a
 file's contents or path.** Declare `apiVersion: "^0.1.32"`, `ui.canvas`, `assistant.run` and
 `native.execute`, and turn it on in the contribution:
 
