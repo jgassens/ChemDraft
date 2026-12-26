@@ -181,6 +181,9 @@ arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a mole
 (arrow or dashed), nor change the chemistry of a molecule holding one, the direction of an arrow included:
 the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
 Plugins that read or write these should declare `^0.1.31`.
+Molfiles handed to plugins may also leave out one mark at a center drawn with a wedge on one bond and a
+hash on its drawn H (or the reverse), so that readers agree (`readerMolfile` in `chem-core` holds the
+rule); the document keeps both marks.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.

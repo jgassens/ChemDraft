@@ -149,6 +149,10 @@ If the structure cannot be parsed, that molecule reports `chemistryStatus: "unve
 `unspecifiedDoubleBonds`; those nulls are not zero counts or verified chemical identity.
 SMILES-input export commands retain their identity-preserving refusals.
 
+A molecule that was tilted out of the page in the app is drawn as it is on the page. Its `canonicalSmiles`
+and stereo counts are those of the drawing before the tilt, which is what the molecule is, and
+`exportWarnings` holds one `export.written_from_flat_drawing` line of severity `info`.
+
 Render a styled native JSON document or a desktop `.chemdraft` envelope through the same native
 loader and SVG exporter as the app. It supports ring interiors, ring letters supplied as text
 objects, bold/hashed/wedge/wavy bond displays, per-bond/per-atom style maps, sketch visual effects,

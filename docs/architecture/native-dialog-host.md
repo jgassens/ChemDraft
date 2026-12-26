@@ -111,6 +111,13 @@ actions update that tab's own history and atom selection. Opening never writes. 
 No problem after correction/deletion, and tab close/replacement settles the session normally.
 Suppression hides the badge only: validation still supplies the explanation and Restore action.
 
+The same window explains the (!) of a tilted molecule (`tiltMarks.ts`): an atom through the same command,
+a double bond through `bond.problem.open.<object>.<bond>`. Its button "Show the flat drawing again" is
+also the command `molecule.showFlatDrawing.<object>`. The window sends it as `restore`, because the
+native host passes on only the four actions above; "Restore warning" of an atom that has both stays in
+the right-click menu. The marks are read a moment after each edit, so until then the window keeps what
+it shows and refuses its actions.
+
 
 ## Local engine installation
 

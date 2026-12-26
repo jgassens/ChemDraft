@@ -5479,7 +5479,13 @@ async fn set_plugin_panel_input_focus(
         .await;
     }
     if is_plugin_panel_window_label(window.label()) {
-        return set_plugin_panel_activation(window, page_token, editing, generation);
+        return set_plugin_panel_activation(
+            window,
+            page_token,
+            editing,
+            generation,
+            select_interaction.unwrap_or(false),
+        );
     }
     let result: Result<bool, String> = (|| {
         validate_plugin_panel_focus_caller(window.label())?;
@@ -5653,6 +5659,14 @@ async fn set_plugin_panel_input_focus(
     ));
     result
 }
+/// Whether a plugin panel acquisition calls `webview.set_focus()` after the foreground check.
+/// On Windows a press on a dropdown select has already given the web view the keyboard, and
+/// refocusing it dismisses the list that press just opened (the palette branch avoids this the
+/// same way). Everything else keeps the refocus. The platform is a parameter so every host tests both.
+fn plugin_panel_refocuses_webview(windows: bool, select_interaction: bool) -> bool {
+    !(windows && select_interaction)
+}
+
 // Panel releases only clear input bookkeeping. macOS and Windows already observe
 // pointer activation before their panel acquisition runs.
 fn set_plugin_panel_activation(
@@ -5660,6 +5674,7 @@ fn set_plugin_panel_activation(
     page_token: String,
     editing: bool,
     generation: u64,
+    select_interaction: bool,
 ) -> Result<bool, String> {
     validate_plugin_panel_focus_caller(window.label())?;
     // Register the pending generation BEFORE marshalling acquisition to the UI thread.
@@ -5686,8 +5701,10 @@ fn set_plugin_panel_activation(
             if !panel_window::is_active(&target)? {
                 return Ok(false);
             }
-            let webview: &tauri::Webview = target.as_ref();
-            webview.set_focus().map_err(|error| error.to_string())?;
+            if plugin_panel_refocuses_webview(cfg!(windows), select_interaction) {
+                let webview: &tauri::Webview = target.as_ref();
+                webview.set_focus().map_err(|error| error.to_string())?;
+            }
             panel_window::is_active(&target)
         })();
         let held = panel_window::acquired(
@@ -5765,8 +5782,20 @@ fn utility_window_has_document_parent(label: &str) -> bool {
 mod plugin_panel_label_tests {
     use super::{
         choose_analysis_window_position, is_plugin_panel_window_label, is_valid_plugin_storage_id,
-        plugin_panel_window_label, OpenPluginPanelRequest, ScreenRect,
+        plugin_panel_refocuses_webview, plugin_panel_window_label, OpenPluginPanelRequest,
+        ScreenRect,
     };
+
+    #[test]
+    fn plugin_panel_select_press_keeps_the_webview_unrefocused_on_windows_only() {
+        // Windows: a select press must not refocus the web view (it closes the list).
+        assert!(!plugin_panel_refocuses_webview(true, true));
+        // Windows, any other press: unchanged.
+        assert!(plugin_panel_refocuses_webview(true, false));
+        // macOS and Linux: unchanged, even if the flag were sent.
+        assert!(plugin_panel_refocuses_webview(false, true));
+        assert!(plugin_panel_refocuses_webview(false, false));
+    }
 
     #[test]
     fn plugin_panel_action_forward_authenticates_the_injected_caller() {

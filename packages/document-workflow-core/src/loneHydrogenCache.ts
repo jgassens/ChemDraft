@@ -44,7 +44,7 @@ import {
 } from "./atoms";
 import { chemicalIdentitySource } from "./chemicalIdentity";
 import { normalizeNativeMoleculeGeometry } from "./molecule";
-import { moleculeSmilesStereo } from "./moleculeSmiles";
+import { moleculeSmilesStereo } from "./drawnStereo";
 import { tryNativeSingleBondGraphSmiles } from "./smiles";
 import { compareStoredSource } from "./storedSourceMatch";
 

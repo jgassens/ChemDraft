@@ -5,7 +5,7 @@ import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
-  assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput, nativeAnalysisMolfile,
+  assertMolfileExportIdentity, assertTiltedMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput, nativeAnalysisMolfile,
   atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
@@ -61,13 +61,18 @@ import {
 import { projectPoint } from "./interaction/rotation3d";
 import { pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadDrawingSettings } from "./drawingSettings";
-import { marksClearNewBonds, marksFollowAtoms, moleculeAtomChemistryChanges, type CommitChemistryPolicy } from "./commitChemistryGuard";
+import { tiltedPictureWarnings } from "./tiltedPictureReaders";
+import { marksClearNewBonds, marksFollowAtoms, moleculeAtomChemistryChanges, pictureReadsAsMeant, type CommitChemistryPolicy } from "./commitChemistryGuard";
 import type { storedCoordinatesMatchStereo } from "@chemdraft/ocl-adapter";
 import type { DoubleBondStereoReader } from "./interaction/doubleBondStereo";
 import { CLEAN_UP_STEREO_READER_UNAVAILABLE, CleanUpStereoEngineTimeoutError, cleanUpDrawingMayCarryStereo, cleanUpStereoVerdict, type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoVerdict } from "./cleanUpStereoGuard";
 import { pasteOutsideMolText, type OutsideMolPasteKit } from "./outsideMolPaste";
 import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings, plainDativeClipboardFallback,
   writeDativeClipboardSmiles } from "@chemdraft/document-workflow-core";
+import {
+  FLAT_DRAWING_DROPPED_CODE, isTilted, moleculeBeforeTilt, openedFlatDrawings, withCommittedFlatDrawings, withFlatDrawingMoved,
+  withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing, withSettledFlatDrawing, writtenBeforeTiltWarnings
+} from "@chemdraft/document-workflow-core";
 import { objectIdentity, type ObjectIdentity } from "@chemdraft/chem-core";
 import {
   ATOM_MAPS_NOT_KEPT_NOTICE, ATOM_MAPS_NOT_KEPT_OPEN_CODE, atomMapsDroppedMessage, atomMapsNotKeptOpenWarnings, molfileAtomMapNumbers,
@@ -1313,7 +1318,9 @@ export function nativeSingleBondPlacementDrag(
   );
   if (!molecule || molecule.atoms.length !== 2) return { document };
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
-  const endAtom = startDocument && nativeBondEndAtomByLabel(firstPage(startDocument), start, end);
+  // A turned molecule is not joined: the atom added to it would be read in its stored coordinates and move it.
+  const joinPage = startDocument && { objects: firstPage(startDocument).objects.filter((object) => object.type !== "molecule" || object.rotation === 0) };
+  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end);
   const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
     atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end, endAtom,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
@@ -1321,7 +1328,7 @@ export function nativeSingleBondPlacementDrag(
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
     pageBounds: { x: 0, y: 0, width: page.width, height: page.height }
   });
-  const others = startDocument ? otherMoleculeAtomsWithinReach(firstPage(startDocument).objects, molecule, start, end) : [];
+  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end) : [];
   const plan = planAmong(others);
   if (!plan) {
     // Planned without the other atoms, the bond fits: the page edge pushed its end onto one of them.
@@ -1818,7 +1825,8 @@ export function applyNativeChainTool(
     };
     // A click with nothing to draw is refused, which lets the drag it may become start.
     const settled = settleNativeChain(page, [() => sideAFree ? sideA : undefined, ...(flexible ? [] : [sideB])],
-      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click);
+      // A turned molecule's chain is planned in its stored coordinates, which are not the page's: it joins nothing.
+      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click && molecule.rotation === 0);
     if (!settled || !settled.drawable) {
       options.onRefusal?.(nativeChainOverlapRefusal);
       return document;
@@ -9968,7 +9976,7 @@ export function applyNativeBondDisplayStyleTarget(
     // Use the same index-aligned chemical perception as wedge read-back. An unspecified
     // centre still counts; the CIP descriptor need not already be R or S.
     try {
-      const stereo = perceiveStereo(stereoPerceptionMolfile(molecule));
+      const stereo = perceiveStereo(stereoPerceptionMolfile(moleculeBeforeTilt(molecule)));
       const from = stereo[molecule.atoms.findIndex(atom => atom.id === bond.fromAtomId)]?.isStereoCenter;
       const to = stereo[molecule.atoms.findIndex(atom => atom.id === bond.toAtomId)]?.isStereoCenter;
       if (from === false && to === true) directedBond = reversedNativeBond(bond);
@@ -11630,7 +11638,7 @@ export function normalizeCommittedDocument(
   // and plugin inserts re-derive the molecules they bring in themselves; other commits never do.
   if (options.preserveElectronMarks) document = withImpliedRadicalChemistryRederived(document);
   const reconciled = options.preserveElectronMarks ? document : reconcileNativeChargeMarks(document, options);
-  const recorded = withGoneCdxmlBonds(withNativeDocumentLabelBondSides(reconciled));
+  const recorded = withCommittedFlatDrawings(withGoneCdxmlBonds(withNativeDocumentLabelBondSides(reconciled)));
   // Re-admitted to the patch engine's sharing, as `reconcileNativeChargeMarks` does.
   const normalized = recorded === reconciled ? reconciled : adoptDerivedDocument(reconciled, recorded);
   // Idempotent: a document the default normalization produced is its own committed normal form.
@@ -12862,9 +12870,10 @@ function bondStereoSourceHasAtomMapping(molecule: MoleculeObject): boolean {
   return moleculeSourceHasAtomMaps(molecule);
 }
 
+/** The molfile states what the molecule is, so a tilted molecule's is written from its flat drawing. */
 function withStoredBondStereoMolfile(molecule: MoleculeObject): MoleculeObject {
   if (bondStereoSourceHasAtomMapping(molecule)) throw new Error(atomMappedBondStereoDisabledReason);
-  const { molecule: expanded, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  const { molecule: expanded, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
   const molfile = moleculeToMolfileV2000(expanded, {
     fromDocFrame: true, unknownBondOrders: "refuse",
     abbreviations: "rgroup", superatomGroups: expansions, placeholderAtoms,
@@ -13024,7 +13033,6 @@ function applyFlippedMoleculeBondStereo(
   const dx = to.x - from.x, dy = to.y - from.y;
   // The same mirror Clean Up's branch reflection uses (layout-engine, AGENTS.md section 9).
   const reflect = (point: PagePoint): PagePoint => reflectPointAcrossLine(point, from, to);
-  const atoms = molecule.atoms.map(atom => end.has(atom.id) ? { ...atom, ...reflect(atom) } : atom);
   const bonds = molecule.bonds.map(edge => {
     if (edge.id === bond.id) return withoutDoubleBondStereo(edge);
     // Reflection reverses the drawing plane: swap wedges/hashes on the reflected end
@@ -13033,7 +13041,15 @@ function applyFlippedMoleculeBondStereo(
     return end.has(edge.fromAtomId) && end.has(edge.toAtomId) && (style === "wedge" || style === "hashed")
       ? { ...edge, display: { ...edge.display, bondStyle: style === "wedge" ? "hashed" as const : "wedge" as const } } : edge;
   });
-  const changes = withStoredBondStereoMolfile(normalizeNativeMoleculeGeometry({ ...molecule, atoms, bonds }));
+  const flipped = (drawing: MoleculeObject): MoleculeObject => {
+    const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => drawing.atoms.find(atom => atom.id === id)!) as [MoleculeAtom, MoleculeAtom];
+    return normalizeNativeMoleculeGeometry({ ...drawing, bonds,
+      atoms: drawing.atoms.map(atom => end.has(atom.id) ? { ...atom, ...reflectPointAcrossLine(atom, a, b) } : atom) });
+  };
+  // The flat drawing of a tilted molecule is flipped too: it is what the molecule means, whatever its picture shows.
+  const picture = flipped(molecule);
+  const changes = withStoredBondStereoMolfile(isTilted(molecule)
+    ? withFlatDrawingOfTilt(flipped(moleculeBeforeTilt(molecule)), picture) : picture);
   // The end's double-bond atom lies on the mirror line and does not move: its marks stay exactly
   // as they were (owner ruling 2026-11-21), so only the marks of atoms the reflection moves are carried.
   const movedEnd = new Set(molecule.atoms.filter(atom => {
@@ -17062,7 +17078,8 @@ function rotateNativeMoleculeGeometryAroundPointPatches(
     { rotationDeltaDegrees: angleDegrees }
   );
 
-  return [{ op: "updateObject", objectId, changes: nextMolecule }, ...markPatches];
+  const turned = withFlatDrawingMoved(molecule, nextMolecule, { turnDegrees: molecule.rotation + angleDegrees });
+  return [{ op: "updateObject", objectId, changes: turned }, ...markPatches];
 }
 
 
@@ -17250,6 +17267,8 @@ interface ResolvedProjectedPlaneTilt {
   fromTiltVector: ProjectedPlaneTiltVector;
   fromRotationDegrees: number;
   resolvedRotationDegrees: number;
+  /** How far the target orientation is turned in the page, before its tilts. */
+  turnDegrees: number;
   /** True when the target orientation matches the source orientation within tolerance. */
   unchanged: boolean;
   /** True when clamping engaged and the caller asked not to mutate clamped tilts. */
@@ -17279,7 +17298,8 @@ function resolveProjectedPlaneTiltParameters(
   };
   const fromRotationDegrees = normalizeDegrees(options.fromRotationDegrees ?? defaultFromRotationDegrees);
   const resolvedRotationDegrees = normalizeDegrees(options.rotationDegrees ?? fromRotationDegrees);
-  const rotationChanged = Math.abs(normalizedDegreeDelta(resolvedRotationDegrees, fromRotationDegrees)) >= 0.001;
+  const turnDegrees = normalizedDegreeDelta(resolvedRotationDegrees, fromRotationDegrees);
+  const rotationChanged = Math.abs(turnDegrees) >= 0.001;
   const clamped = resolvedTiltVector.clamped || fromTiltVector.clamped;
   const mutateWhenClamped = options.mutateWhenClamped ?? true;
   const unchanged =
@@ -17292,6 +17312,7 @@ function resolveProjectedPlaneTiltParameters(
     fromTiltVector,
     fromRotationDegrees,
     resolvedRotationDegrees,
+    turnDegrees,
     unchanged,
     blockedByClamp: clamped && !mutateWhenClamped,
     retargetAtom: (point, center) =>
@@ -17360,9 +17381,28 @@ export function tiltNativeMoleculeProjectedPlane(
   }
 
   return params.result(
-    applyPatch(document, { op: "updateObject", objectId, changes: markDrawnDepth(molecule, tilted) }, { now: phase4Timestamp }),
+    applyPatch(document, { op: "updateObject", objectId,
+      changes: withoutSpentFlatDrawing(tiltedWithFlatDrawing(molecule, tilted, params.turnDegrees)) }, { now: phase4Timestamp }),
     true
   );
+}
+
+/** `withFlatDrawingOfTilt` of a whole molecule, which knows whether the depth it has came from a file. */
+function tiltedWithFlatDrawing(molecule: MoleculeObject, tilted: MoleculeObject, turnDegrees: number): MoleculeObject {
+  const marked = markDrawnDepth(molecule, tilted);
+  return withFlatDrawingOfTilt(molecule, marked, turnDegrees, withoutDrawnDepth(marked) === marked);
+}
+
+/**
+ * Back at tilt 0/0 with no depth from the tilt, after a part was moved or the molecule was tilted by another route, the
+ * stored drawing has done its work once the picture reads as meant: the molecule is what is drawn.
+ */
+function withoutSpentFlatDrawing(molecule: MoleculeObject): MoleculeObject {
+  const { tiltXDegrees, tiltYDegrees } = nativeMoleculeTransformState(molecule);
+  if (!isTilted(molecule) || tiltXDegrees !== undefined || tiltYDegrees !== undefined) return molecule;
+  const depths = molecule.atoms.map((atom) => atom.z ?? 0);
+  if (Math.max(...depths) - Math.min(...depths) >= 0.005) return molecule;
+  return pictureReadsAsMeant(molecule) ? withoutFlatDrawing(molecule) : molecule;
 }
 
 export function tiltNativeMoleculePartsProjectedPlane(
@@ -17410,7 +17450,8 @@ export function tiltNativeMoleculePartsProjectedPlane(
   }
 
   return params.result(
-    applyPatch(document, { op: "updateObject", objectId: molecule.id, changes: markDrawnDepth(molecule, tilted) }, { now: phase4Timestamp }),
+    applyPatch(document, { op: "updateObject", objectId: molecule.id,
+      changes: withFlatDrawingOfTilt(molecule, markDrawnDepth(molecule, tilted)) }, { now: phase4Timestamp }),
     true
   );
 }
@@ -17460,7 +17501,8 @@ export function tiltNativeMoleculeObjectsProjectedPlane(
         })
       }));
       if (nativeMoleculeGeometryOrTransformChanged(object, tilted)) {
-        patches.push({ op: "updateObject", objectId: object.id, changes: markDrawnDepth(object, tilted) });
+        patches.push({ op: "updateObject", objectId: object.id,
+          changes: withFlatDrawingOfTilt(object, markDrawnDepth(object, tilted), params.turnDegrees) });
       }
     }
   }
@@ -19710,7 +19752,8 @@ function createNativeMoleculeFragmentClipboardPayload(
       keptAtomIds.has(bond.fromAtomId) && keptAtomIds.has(bond.toAtomId)
     );
     // The fragment keeps the molecule's id, so the shared rule keeps exactly the marks on its atoms.
-    const fragmentMolecule = withoutDeletedPartRecords(moleculeWithPrunedRingStyles(refreshNativeSingleBondGraph(molecule, atoms, bonds)));
+    const fragmentMolecule = withSettledFlatDrawing(
+      withoutDeletedPartRecords(moleculeWithPrunedRingStyles(refreshNativeSingleBondGraph(molecule, atoms, bonds))));
     objects.push(fragmentMolecule,
       ...electronMarksCarriedWithMolecules(page, [fragmentMolecule]).map(({ copySource }) => copySource));
   }
@@ -19802,7 +19845,9 @@ export function parseSelectionClipboardPayload(
       ...(payload.ignorableFields !== undefined ? { ignorableFields: payload.ignorableFields } : {}),
       pages: [{ ...empty.pages[0]!, objects: payload.objects }]
     });
-    const objects = read.document.pages[0]!.objects;
+    // The copy may come from a release that does not know the flat drawing of a tilted molecule and flipped its picture.
+    const { document: copied } = openedFlatDrawings(read.document);
+    const objects = copied.pages[0]!.objects;
     if (objects.length === 0 || objects.length !== payload.objects.length) {
       return undefined;
     }
@@ -19811,7 +19856,7 @@ export function parseSelectionClipboardPayload(
       kind: "chemdraft-selection",
       version: 1,
       objects,
-      ...(selectionClipboardNeedsNativeSource(read.document) ? { nativeSource: read.document } : {}),
+      ...(selectionClipboardNeedsNativeSource(copied) ? { nativeSource: copied } : {}),
       ...(Array.isArray(payload.warnings) ? { warnings: payload.warnings.filter((message): message is string => typeof message === "string") } : {}),
       selectionIds: payload.selectionIds.filter((id): id is string => typeof id === "string"),
       bounds: {
@@ -20356,7 +20401,7 @@ function scaleNativeMoleculeObjectAroundPointPatches(
     { scaleX, scaleY }
   );
 
-  return [{ op: "updateObject", objectId, changes: resized }, ...markPatches];
+  return [{ op: "updateObject", objectId, changes: withFlatDrawingMoved(molecule, resized, { scaleX, scaleY }) }, ...markPatches];
 }
 
 
@@ -20612,7 +20657,20 @@ function flipNativeMoleculeObjectAroundPointPatches(
     { flipAxis: axis }
   );
 
-  return [{ op: "updateObject", objectId, changes: withFlippedHiddenGroups(withoutReversedStereoRecords(flipped)) }, ...markPatches];
+  // The flat drawing is mirrored too, or a tilted molecule would still mean the hand from before the flip.
+  const mirrored = withMirroredTilt(withFlatDrawingMoved(molecule, withFlippedHiddenGroups(withoutReversedStereoRecords(flipped)),
+    { mirror: axis }), axis);
+  return [{ op: "updateObject", objectId, changes: mirrored }, ...markPatches];
+}
+
+/**
+ * The stored tilt of a mirrored molecule: a mirror left to right reverses the tilt about Y, one top to bottom that about X,
+ * so that typing 0 and 0 still undoes the tilt. Depth is not changed by a mirror in the page.
+ */
+function withMirroredTilt(molecule: MoleculeObject, axis: DocumentFlipAxis): MoleculeObject {
+  const key = axis === "horizontal" ? "tiltYDegrees" : "tiltXDegrees";
+  const angle = molecule.transform?.[key];
+  return angle ? { ...molecule, transform: { ...molecule.transform!, [key]: -angle } } : molecule;
 }
 
 /** One atom on the page can't show that a closed group was flipped, so its import record says so for CDXML export (hiddenGroupBody.ts). */
@@ -20875,6 +20933,57 @@ function replaceCleanupPage(
   });
 }
 
+/**
+ * `document` with the tilted molecules among `objectIds`, on the selected page, as they were drawn before the tilt; the
+ * same document when none is tilted. Clean Up lays out this drawing: tidying the squeezed picture would keep what the
+ * tilt did to R/S and E/Z. Marks go with their atoms in the commit, as after any other move.
+ */
+function withMoleculesBeforeTilt(document: ChemDraftDocument, objectIds: readonly string[]): ChemDraftDocument {
+  const ids = new Set(objectIds);
+  const page = selectionPage(document);
+  const flat = new Map<DocumentObject, MoleculeObject>(page.objects.flatMap((object) =>
+    object.type === "molecule" && ids.has(object.id) && isTilted(object) && isEditableNativeMoleculeGraph(object)
+      ? [[object, refreshNativeCyclicDoubleBondSides(object, moleculeBeforeTilt(object))] as const] : []));
+  return withObjectsReplaced(document, page, (object) => flat.get(object) ?? object);
+}
+
+function withObjectsReplaced(document: ChemDraftDocument, page: DocumentPage, replacement: (object: DocumentObject) => DocumentObject): ChemDraftDocument {
+  const objects = page.objects.map(replacement);
+  return objects.every((object, index) => object === page.objects[index]) ? document : adoptDerivedDocument(toEngineDocument(document), {
+    ...document, pages: document.pages.map((candidate) => candidate === page ? { ...page, objects } : candidate)
+  });
+}
+
+/**
+ * Show the flat drawing again: the tilted molecule as it was drawn before the tilt, about the middle of its picture. The
+ * same document when the molecule is not tilted.
+ */
+export function showFlatDrawing(document: ChemDraftDocument, objectId: string): ChemDraftDocument {
+  const page = pageContainingObject(document, objectId);
+  return page ? withObjectsReplaced(document, page, (object) => object.id === objectId && object.type === "molecule" && isTilted(object)
+    ? refreshNativeCyclicDoubleBondSides(object, moleculeBeforeTilt(object)) : object) : document;
+}
+
+/**
+ * Run a guarded Clean Up on the flat drawings of its tilted targets. One that Clean Up refuses to change keeps its
+ * tilted picture; one whose flat drawing is clean already becomes that drawing.
+ */
+async function cleanUpFromFlatDrawings(
+  document: ChemDraftDocument, objectIds: readonly string[], stereoGuard: CleanUpStereoGuardOptions,
+  cleanUp: (start: ChemDraftDocument, stereoGuard: CleanUpStereoGuardOptions) => Promise<ChemDraftDocument>
+): Promise<ChemDraftDocument> {
+  const start = withMoleculesBeforeTilt(document, objectIds);
+  if (start === document) return cleanUp(document, stereoGuard);
+  const skipped: CleanUpSkip[] = [];
+  const cleaned = await cleanUp(start, { ...stereoGuard, skipped });
+  stereoGuard.skipped?.push(...skipped);
+  const kept = new Set(skipped.map(({ objectId }) => objectId));
+  const drawn = new Map(selectionPage(document).objects.flatMap((object) => kept.has(object.id) ? [[object.id, object] as const] : []));
+  const page = selectionPage(cleaned);
+  if (page.objects.every((object, index) => (drawn.get(object.id) ?? object) === selectionPage(document).objects[index])) return document;
+  return withObjectsReplaced(cleaned, page, (object) => drawn.get(object.id) ?? object);
+}
+
 /** A drawing's layout defects (`countLayoutDefects`) against its own mean bond length. With
  *  `counts`, only the contacts and crossings touching an atom it accepts are counted, and labels
  *  are not measured; otherwise labels are measured with `labelBoxes` (planned when omitted). */
@@ -20972,6 +21081,7 @@ export function cleanUpNativeMolecules2d(
   document: ChemDraftDocument,
   objectIds: readonly string[]
 ): ChemDraftDocument {
+  document = withMoleculesBeforeTilt(document, objectIds);
   return applyNativeCleanUps(document, proposeNativeCleanUps(document, objectIds, undefined));
 }
 
@@ -20981,13 +21091,15 @@ export async function cleanUpNativeMolecules2dGuarded(
   objectIds: readonly string[],
   stereoGuard: CleanUpStereoGuardOptions
 ): Promise<ChemDraftDocument> {
-  const accepted: { molecule: MoleculeObject; cleaned: MoleculeObject }[] = [];
-  for (const proposal of proposeNativeCleanUps(document, objectIds, stereoGuard.skipped)) {
-    const verdict = await cleanUpStereoVerdict(proposal.molecule, proposal.cleaned, stereoGuard.stereoReader, stereoGuard.verifiedByNativeGraph);
-    if (verdict) stereoGuard.skipped?.push({ objectId: proposal.molecule.id, ...verdict });
-    else accepted.push(proposal);
-  }
-  return applyNativeCleanUps(document, accepted);
+  return cleanUpFromFlatDrawings(document, objectIds, stereoGuard, async (start, guard) => {
+    const accepted: { molecule: MoleculeObject; cleaned: MoleculeObject }[] = [];
+    for (const proposal of proposeNativeCleanUps(start, objectIds, guard.skipped)) {
+      const verdict = await cleanUpStereoVerdict(proposal.molecule, proposal.cleaned, guard.stereoReader, guard.verifiedByNativeGraph);
+      if (verdict) guard.skipped?.push({ objectId: proposal.molecule.id, ...verdict });
+      else accepted.push(proposal);
+    }
+    return applyNativeCleanUps(start, accepted);
+  });
 }
 
 /** Check the drawing before passing it to a layout engine that may throw on unreadable input. */
@@ -21036,6 +21148,17 @@ function cleanUpQueryBondSelection(
  * has no refusal left.
  */
 export async function cleanUpMoleculeSelections2dGuarded(
+  document: ChemDraftDocument,
+  selections: readonly (CleanupMoleculeSelection & { objectId: string })[],
+  engines: ConstrainedCleanupEngines,
+  options: { deferPageOverlapCheck?: boolean },
+  stereoGuard: CleanUpStereoGuardOptions
+): Promise<ChemDraftDocument> {
+  return cleanUpFromFlatDrawings(document, selections.map(({ objectId }) => objectId), stereoGuard, (start, guard) =>
+    cleanUpFlatMoleculeSelections(start, selections, engines, options, guard));
+}
+
+async function cleanUpFlatMoleculeSelections(
   document: ChemDraftDocument,
   selections: readonly (CleanupMoleculeSelection & { objectId: string })[],
   engines: ConstrainedCleanupEngines,
@@ -21358,6 +21481,7 @@ export function applyNativeMoleculeEngineRelayout(
   document: ChemDraftDocument, objectId: string, relayout: NativeMoleculeRelayoutEngine,
   options: NativeEngineRelayoutOptions = {}
 ): ChemDraftDocument {
+  document = withMoleculesBeforeTilt(document, [objectId]);
   // The legacy 3D Cleanup caller preserves the drawing's scale and metal-placement behavior.
   // 2D Cleanup supplies a style length (or uses the asynchronous preparation entry below).
   if (options.targetBondLengthPx === undefined && options.alternateRelayouts === undefined) {
@@ -21388,6 +21512,15 @@ export async function prepareNativeMoleculeEngineRelayout(
 
 /** Compare the selected page's engine re-layout with the drawing as Copy As SMILES exports it. */
 export async function prepareGuardedCleanUpEngineRelayout(
+  document: ChemDraftDocument, objectId: string, relayout: NativeMoleculeRelayoutEngine,
+  loadAlternates: () => Promise<readonly NativeMoleculeRelayoutEngine[]>,
+  options: NativeEngineRelayoutOptions, stereoGuard: CleanUpStereoGuardOptions
+): Promise<ChemDraftDocument> {
+  return cleanUpFromFlatDrawings(document, [objectId], stereoGuard, (start, guard) =>
+    prepareGuardedFlatEngineRelayout(start, objectId, relayout, loadAlternates, options, guard));
+}
+
+async function prepareGuardedFlatEngineRelayout(
   document: ChemDraftDocument, objectId: string, relayout: NativeMoleculeRelayoutEngine,
   loadAlternates: () => Promise<readonly NativeMoleculeRelayoutEngine[]>,
   options: NativeEngineRelayoutOptions, stereoGuard: CleanUpStereoGuardOptions
@@ -23379,7 +23512,7 @@ export function legacyConformerGraphSignature(drawn: MoleculeObject): string {
 // relative sides and wedged-centre neighbour turns are conservative drawing checks, not perception.
 // A conformer is built without hydrogen bonds, so drawing or erasing one keeps it valid.
 export function conformerGraphSignature(drawn: MoleculeObject): string {
-  const molecule = chemicalMolecule(drawn);
+  const molecule = chemicalMolecule(moleculeBeforeTilt(drawn));
   const atoms = molecule.atoms.map((atom) => `${atom.id}:${atom.element}:${atom.formalCharge}`).join(",");
   const doubleStereo = doubleBondStereoState(molecule);
   const bonds = molecule.bonds.map((bond) => `${bond.fromAtomId}>${bond.toAtomId}:${bond.order}` +
@@ -23486,7 +23619,7 @@ function legacySpin3dStereoMatches(
   if (hasWedges && new Set(molecule.atoms.map(atom => atom.element)
     .filter(label => nativeElementFromAtomLabel(label) === undefined)).size > stereoPerceptionDistinctLabelLimit) return false;
 
-  return reader(stereoPerceptionMolfile(molecule), stereoPerceptionMolfile({
+  return reader(stereoPerceptionMolfile(moleculeBeforeTilt(molecule)), stereoPerceptionMolfile({
     ...molecule, bonds: molecule.bonds.map(bond => ({ ...bond, display: undefined }))
   }), coords);
 }
@@ -24127,6 +24260,8 @@ export function flattenSpunMolecule(
     };
   }
   const { page, molecule } = located;
+  // The view must keep what the molecule means, which a tilted picture may not show.
+  const meant = moleculeBeforeTilt(molecule);
   const stereo = options.stereoReference;
   const geometryIssue = stereo?.checkGeometry(coords3d, true) ?? stereo?.checkProjectedDoubleBonds(coords3d, viewMatrix);
   if (geometryIssue) return {
@@ -24136,11 +24271,11 @@ export function flattenSpunMolecule(
   const flatten = (coords: ArrayLike<number>) => {
     const settings = { ...options, bounds: page,
       specifiedDoubleBondIds: stereo?.specifiedDoubleBondIds ?? options.specifiedDoubleBondIds };
-    const attempt = flattenNativeMolecule3d(molecule, coords, viewMatrix, settings);
+    const attempt = flattenNativeMolecule3d(meant, coords, viewMatrix, settings);
     if (!stereo || attempt.status === "committed" || !attempt.stereoCenters.length) return attempt;
     // RDKit has verified the 3D frame. If the usual encoder refuses its markers,
     // use the same projection and require RDKit to verify a replacement below.
-    return flattenNativeMolecule3d(molecule, coords, viewMatrix, {
+    return flattenNativeMolecule3d(meant, coords, viewMatrix, {
       ...settings, stereoCenterAtomIds: new Set(), perceiveStereo: undefined
     });
   };
@@ -24214,7 +24349,9 @@ export function flattenSpunMolecule(
   const committed = {
     atoms: flattened.atoms, bonds: flattened.bonds, x: flattened.x, y: flattened.y,
     width: flattened.width, height: flattened.height, structure: flattened.structure,
-    structureFormat: flattened.structureFormat
+    structureFormat: flattened.structureFormat,
+    // The view is a new drawing, so what the molecule was drawn as before a tilt ends with it.
+    ...(withoutFlatDrawing(molecule) === molecule ? {} : { compatibility: withoutFlatDrawing(molecule).compatibility })
   };
   const patches: DocumentPatch[] = [{ op: "updateObject", objectId, changes: committed }];
   // Carry each mark with its atom (its offset kept, or turned to a free side when the projection
@@ -24601,6 +24738,10 @@ export function assertSpin3dDocumentIdentity(
   const targetIndex = sourceIndex >= 0 ? sourceIndex : sourcePage?.objects.findIndex(object =>
     object.type === "molecule" && object.id === stereo.source.id);
   const nextPages = new Map(after.pages.map(page => [page.id, page]));
+  // The reference holds what the molecule means; its marks sit beside the atoms of the molecule on the page, which for a
+  // tilted molecule stand elsewhere.
+  const drawn = sourcePage?.objects[targetIndex ?? -1];
+  const source = drawn?.type === "molecule" ? drawn : stereo.source;
   let target: MoleculeObject | undefined;
   for (const page of before.pages) {
     const nextPage = nextPages.get(page.id);
@@ -24637,7 +24778,7 @@ export function assertSpin3dDocumentIdentity(
       // Only a mark the operation carries is committed with an atom anchor naming its owner; an
       // older bond- or object-anchored mark the operation does not touch keeps its stored anchor.
       if (owner && page === sourcePage) {
-        carried ??= target ? carriedElectronMarkPlacements(page, stereo.source, target) : new Map();
+        carried ??= target ? carriedElectronMarkPlacements(page, source, target) : new Map();
         if (carried.has(mark.id) &&
             (next.anchor.kind !== "atom" || next.anchor.objectId !== owner.objectId || next.anchor.atomId !== owner.atomId)) {
           throw new Error(`the atom association of the ${mark.markKind} mark ${mark.id} would change`);
@@ -24646,7 +24787,7 @@ export function assertSpin3dDocumentIdentity(
       if (page !== sourcePage || owner?.objectId !== stereo.source.id) continue;
       // The mark must sit where the shared carry rule puts it for the committed atoms: its offset
       // kept, or turned to a free side (the same placement the live overlay painted).
-      carried ??= target ? carriedElectronMarkPlacements(page, stereo.source, target) : new Map();
+      carried ??= target ? carriedElectronMarkPlacements(page, source, target) : new Map();
       const expected = carried.get(mark.id);
       if (!expected || Math.hypot(next.x - expected.x, next.y - expected.y) > 1e-6 ||
           Math.abs(next.width - mark.width) > 1e-9 || Math.abs(next.height - mark.height) > 1e-9 ||
@@ -24953,7 +25094,8 @@ export function flattenNativeMolecule3d(
     refusalReasons: [`flatten would lose or redirect explicit unknown stereo at ${lostWaves.length} bond(s); re-orient and try again`]
   };
 
-  const stagedMolecule: MoleculeObject = { ...spinFlattenedMoleculeFrame(molecule, nextAtoms), bonds: committedBonds };
+  // Read as the new drawing it is, not as what the molecule was drawn as before a tilt.
+  const stagedMolecule: MoleculeObject = { ...withoutFlatDrawing(spinFlattenedMoleculeFrame(molecule, nextAtoms)), bonds: committedBonds };
   // An injected engine reader can exclude non-stereogenic bonds (equivalent ligands).
   // Without perception or explicit ids, conservatively guard every non-zero drawn state.
   // Either markers are always checked, independently of perceived stereogenicity.
@@ -26146,13 +26288,33 @@ export function exportPhase4Cdxml(
  * shows now, and keeps it through every later layout change (`withNativeDocumentLabelBondSides`).
  */
 export function openNativeDocument(contents: string | Uint8Array): ChemDraftOpenResult {
-  const result = typeof contents === "string"
+  const result = withOpenedFlatDrawings(typeof contents === "string"
     ? readNativeDocumentContents(contents, openChemDraftPayload)
-    : readNativeDocumentContents("", () => importCdx(contents));
+    : readNativeDocumentContents("", () => importCdx(contents)));
   // The lone-H cache refresh runs when the read document is committed; a molecule it will keep
   // as stored (its cache is not ChemDraft's own earlier output for the drawing) is named in the open report.
   const notRefreshed = [...openedLoneHydrogenCacheWarnings(result), ...openedAtomMapWarnings(result)];
   return notRefreshed.length ? { ...result, warnings: [...result.warnings, ...notRefreshed] } : result;
+}
+
+/**
+ * Each document this open may install, without the flat drawings that no longer belong to their molecules
+ * (`openedFlatDrawings`): the check that a release without that record did not change the picture is made here only.
+ */
+function withOpenedFlatDrawings(result: ChemDraftOpenResult): ChemDraftOpenResult {
+  const warnings: ChemDraftOpenResult["warnings"] = [];
+  const read = (document: ChemDraftDocument, source?: string): ChemDraftDocument => {
+    const opened = openedFlatDrawings(document, source);
+    warnings.push(...opened.warnings);
+    return opened.document;
+  };
+  const document = result.document && read(result.document);
+  const conflict = result.conflict && { ...result.conflict,
+    embeddedDocument: read(result.conflict.embeddedDocument, embeddedCandidateSource),
+    ...(result.conflict.visibleDocument ? { visibleDocument: read(result.conflict.visibleDocument, visibleCandidateSource) } : {}) };
+  if (document === result.document && conflict?.embeddedDocument === result.conflict?.embeddedDocument &&
+    conflict?.visibleDocument === result.conflict?.visibleDocument) return result;
+  return { ...result, ...(document ? { document } : {}), ...(conflict ? { conflict } : {}), warnings: [...result.warnings, ...warnings] };
 }
 
 /**
@@ -26196,7 +26358,7 @@ function openedLoneHydrogenCacheWarnings(result: ChemDraftOpenResult): ReturnTyp
 /**
  * The open report for the document installed from `result` (`installed`: what MainWindow's
  * `resolveOpenResultDocument` chose, before anything else is done to it): `result.warnings`, less a
- * visible-layer conflict's candidate-specific lone-H, atom-map and typed-Ac warnings about the
+ * visible-layer conflict's candidate-specific lone-H, atom-map, flat-drawing and typed-Ac warnings about the
  * candidate the user did not install. Restore Embedded reports only the embedded document's kept
  * molecules and Import Visible CDXML only the visible subset's, never a warning in the payload it
  * discarded. Any other open reports `result.warnings` as it is.
@@ -26210,7 +26372,7 @@ export function openedDocumentWarnings(result: ChemDraftOpenResult, installed: C
   if (discarded === undefined) return result.warnings;
   const warnings = result.warnings.filter((warning) =>
     (warning.code !== IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE && warning.code !== ATOM_MAPS_NOT_KEPT_OPEN_CODE &&
-      warning.code !== NativeTypedAcReadAsActiniumCode) || !warning.message.startsWith(`${discarded}: `));
+      warning.code !== FLAT_DRAWING_DROPPED_CODE && warning.code !== NativeTypedAcReadAsActiniumCode) || !warning.message.startsWith(`${discarded}: `));
   return warnings.length === result.warnings.length ? result.warnings : warnings;
 }
 
@@ -26687,9 +26849,11 @@ export async function copyAsSmiles(document: ChemDraftDocument, warningsOut?: st
   const dative = molecules.some(mol => mol.bonds.some(isDativeBond));
   // Check the complete dot-separated clipboard value, including any ordinary components.
   if (dative && !molecules.some(mol => moleculeSourceHasAtomMaps(mol) || mol.superatoms.length || mol.rGroups.length)) {
-    const result = await writeDativeClipboardSmiles(copyAsMergedMolecule(molecules)!, dativeClipboardEngines())
+    // Merging gives the atoms new ids, so each flat drawing is taken before it.
+    const result = await writeDativeClipboardSmiles(copyAsMergedMolecule(molecules.map(moleculeBeforeTilt))!, dativeClipboardEngines())
       .catch(() => undefined);
     if (result) {
+      molecules.forEach((mol, index) => warningsOut?.push(...writtenBeforeTiltWarnings(mol, index + 1).map(w => w.message)));
       for (const mol of molecules) warningsOut?.push(...nativeMoleculeExportWarnings(mol).map(w => w.message));
       if (result.warn) warningsOut?.push("Some programs can't read the arrow in this SMILES.");
       return result.text;
@@ -26718,18 +26882,23 @@ export async function copyAsSmiles(document: ChemDraftDocument, warningsOut?: st
  * S-group. Labels spelling one heavy atom and its hydrogens use the element and an explicit valence.
  * `warningsOut` reports labels written as dummy atoms and dative bonds flattened to single in V2000.
  * Clipboard commands use copyAsMolfileForExport to verify the final bytes. External copies default
- * to Angstrom units, and identifier computation requests raw coordinates.
+ * to Angstrom units, and identifier computation requests raw coordinates. A tilted molecule is written
+ * as it is seen, or as it was drawn before the tilt (`flatDrawings`), which is what an identifier reads.
  */
 export function copyAsMolfile(
   document: ChemDraftDocument,
   flavor: "v2000" | "v3000",
   warningsOut?: string[],
   // Raw coordinates are for engines, so they leave hydrogen bonds out unless asked to keep them.
-  options: { coordinateUnits?: "angstrom" | "raw"; hydrogenBonds?: "omit" | "export" } = {}
+  options: { coordinateUnits?: "angstrom" | "raw"; hydrogenBonds?: "omit" | "export"; flatDrawings?: boolean } = {}
+  // Of `flatDrawings`: the check of a copy that also holds molecules that are not tilted reads them at the size written.
 ): string | undefined {
   if (refusePreservedChemistryCopy(document, "MOL", warningsOut)) return undefined;
   const molecules = copyAsScopeMolecules(document);
-  const scoped = copyAsMergedMolecule(molecules);
+  if (options.flatDrawings) {
+    molecules.forEach((molecule, index) => warningsOut?.push(...writtenBeforeTiltWarnings(molecule, index + 1).map(warning => warning.message)));
+  }
+  const scoped = copyAsMergedMolecule(options.flatDrawings ? molecules.map(moleculeBeforeTilt) : molecules);
   if (!scoped) {
     return undefined;
   }
@@ -26768,7 +26937,9 @@ export function copyAsMolfile(
     if (options.coordinateUnits === "raw") {
       return (flavor === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000)(merged, writerOptions).contents;
     }
-    return moleculeToInteropMolfile(merged, flavor, documentDrawingDefaults(document).bondLengthPx, writerOptions).contents;
+    const scaleFrom = options.flatDrawings && !molecules.every(isTilted)
+      ? molfileWriterInput(copyAsMergedMolecule(molecules)!).molecule : merged;
+    return moleculeToInteropMolfile(merged, flavor, documentDrawingDefaults(document).bondLengthPx, writerOptions, scaleFrom).contents;
   } finally {
     warningsOut?.push(...molecules.flatMap(molecule => {
       // Account only for labels the writer actually diagnosed, retaining drawn atom indices.
@@ -26797,12 +26968,24 @@ export async function copyAsMolfileForExport(
   const checked = covalent === document ? contents : copyAsMolfile(covalent, flavor)!;
   const identifiers = computeStructureIdentifiers ?? await (await import("./moleculeSmiles")).loadStructureIdentifiers();
   let verifiedContents = contents;
-  const engine = identifiersWithMolfileStereo(identifiers, (sourceMolfile, reason) => {
-    verifiedContents = covalent === document ? sourceMolfile
+  const engine = identifiersWithMolfileStereo(identifiers, (_checkedSource, reason) => {
+    verifiedContents = covalent === document ? source
       : copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw", hydrogenBonds: "export" })!;
     warningsOut?.push(sourceCoordinateWarnings[reason].message);
   });
-  await assertMolfileExportIdentity(source, checked, engine, flavor === "v2000" ? "Copy as MOL V2000" : "Copy as MOL");
+  const label = flavor === "v2000" ? "Copy as MOL V2000" : "Copy as MOL";
+  const molecules = copyAsScopeMolecules(document);
+  if (!molecules.some(isTilted)) {
+    await assertMolfileExportIdentity(source, checked, engine, label);
+    return verifiedContents;
+  }
+  // The picture of a tilted molecule can read differently at each size, so the stereochemistry is checked on what it
+  // means. A molecule that is not tilted keeps the fallback to drawing coordinates.
+  await assertTiltedMolfileExportIdentity({ source, exported: checked }, {
+    source: copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw", flatDrawings: true })!,
+    exported: copyAsMolfile(covalent, flavor, undefined, { flatDrawings: true })!
+  }, molecules.every(isTilted) ? identifiersWithMolfileStereo(identifiers, () => {}) : engine, label);
+  warningsOut?.push(...(await tiltedPictureWarnings(molecules)).map(warning => warning.message));
   return verifiedContents;
 }
 
@@ -27535,14 +27718,18 @@ function mergeNativeMoleculeObjects(
     return undefined;
   }
 
+  // One frame holds both, so each is first turned as its own frame draws it: a stored rotation left on
+  // the host would turn the absorbed atoms, and one on the absorbed molecule would be lost.
+  host = nativeMoleculeAtomsOnPage(host);
+  absorbed = nativeMoleculeAtomsOnPage(absorbed);
   const { atoms, bonds, atomIdMap, bondIdMap } = mergedNativeGraph(host, absorbed);
   return {
-    molecule: refreshNativeSingleBondGraph(
+    molecule: withJoinedFlatDrawings(host, absorbed, atomIdMap, refreshNativeSingleBondGraph(
       { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
         ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) },
       atoms,
       bonds
-    ),
+    )),
     atomIdMap,
     bondIdMap
   };
@@ -28217,8 +28404,9 @@ function syncMoleculePreviewFromEditorSave(
   delete styleWithoutPrimitive.drawingPrimitive;
 
   return {
+    // The editor hands back a new drawing on the old ids, so what was drawn before a tilt ends with the old one.
     molecule: normalizeNativeMoleculeGeometry({
-      ...saved,
+      ...withoutFlatDrawing(saved),
       style: {
         ...styleWithoutPrimitive,
         source: "ketcher-adapter"
