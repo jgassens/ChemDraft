@@ -418,6 +418,19 @@ describe("the native 3D Workshop panel side", () => {
     expect(actions.at(-1)).toMatchObject({ kind: "size", size: 1 });
   });
 
+  it("asks as a new page first, after a state reached it unasked, and with its revision after that", async () => {
+    const asks = () => native.invoke.mock.calls.flatMap(([name, args]) => {
+      const sent = args as { event?: string; payload?: { after?: number } } | undefined;
+      return name === "plugin_panel_event_forward" && sent?.event === "chemdraft://workshop3d-panel-request" ? [sent.payload!.after] : [];
+    });
+    // The state published in `beforeEach` came before any request of this page.
+    expect(panel().querySelector("[data-setting='style']")).not.toBeNull();
+    expect(asks()).toEqual([]);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(asks()).toEqual([0, revision]);
+  });
+
   it("answers an older document revision with the panel's high-water mark", async () => {
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke: native.invoke });
     await publish(state({ settings: { ...defaultModel3dSettings, style: "stick" } }));

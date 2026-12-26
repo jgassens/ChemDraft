@@ -22,6 +22,8 @@ export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const dragPointer = useRef<number | undefined>(undefined);
+  /** Whether this page has asked for a state yet. */
+  const asked = useRef(false);
   // No control here holds a selection worth keeping, so Undo, Redo and Save on a slider or list mean the drawing.
   // Edit ▸ Undo and Redo from the menu are forwarded by App's SecondaryWindowEditHistory.
   useEffect(() => installPluginPanelInputFocus(document.body, undefined, platform, undefined, undefined, undefined,
@@ -39,7 +41,13 @@ export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform
     };
   }, []);
   useEffect(() => {
-    const request = () => { void requestWorkshop3dPanelSnapshot(snapshotRef.current?.revision ?? 0).catch(() => undefined); };
+    const request = () => {
+      // The first ask says "new page" (0) even when a state the document published unasked came first: only that
+      // answer drops a preview the old page left and starts its stores anew.
+      const after = asked.current ? snapshotRef.current?.revision ?? 0 : 0;
+      asked.current = true;
+      void requestWorkshop3dPanelSnapshot(after).catch(() => undefined);
+    };
     const visible = () => { if (!document.hidden) request(); };
     const subscription = listenForWorkshop3dPanelSnapshots(next => {
       const current = snapshotRef.current;
