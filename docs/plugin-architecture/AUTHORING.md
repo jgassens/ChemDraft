@@ -987,8 +987,10 @@ if (started.method === "browser") {
   sign-in replaced this one.") and waits for it to be gone.
 - A `signInId` belongs to the plugin that started it; another plugin's id, or an unknown one, is refused.
 - `terminal: true` opens the Terminal (macOS) or a console window (Windows) instead (`method:
-  "terminal.command"` or `"newConsole"`, no `signInId`). On Linux it is refused with a message that
-  gives the command to run in a terminal you open yourself, after which you choose "Check again".
+  "terminal.command"` or `"newConsole"`, no `signInId`). On Linux the plugin receives an `Error`
+  whose `message` says that ChemDraft cannot open a terminal. The command for the user to run follows
+  the explanation after a line break. Preserve that line break when showing the message; tell the user
+  to open a terminal, run the command, then choose "Check again".
   Offer it for a user whose browser cannot return to the program and is asked to paste a code; the
   code goes into the program, never to ChemDraft. After `terminal: true`, poll `tools.status` with
   `refresh: true` until `signedIn` changes.

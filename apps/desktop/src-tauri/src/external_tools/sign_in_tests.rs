@@ -1011,7 +1011,7 @@ fn quitting_does_not_wait_for_a_program_the_system_is_slow_to_start_and_it_is_en
                         entered.send(()).unwrap();
                         released.recv().unwrap();
                         ToolRun::spawn_bound(
-                            rendered(&["sleep"], None),
+                            rendered(&["stubborn-sleep"], None),
                             dir,
                             environment,
                             HANG_GUARD * 10,
@@ -1034,8 +1034,74 @@ fn quitting_does_not_wait_for_a_program_the_system_is_slow_to_start_and_it_is_en
         release.send(()).unwrap();
         let id = id(&launch.join().unwrap());
         assert_gone(state, &id);
+        assert!(test_support::finished_runs(dir)
+            .last()
+            .is_some_and(|finished| finished.kill_now));
         assert!(waited < Duration::from_secs(2), "{waited:?}");
     });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_does_not_wait_for_a_sign_in_retry_and_kills_the_late_start() {
+    let temp = TempDir::new();
+    let state = Arc::new(ExternalToolsState::for_tests());
+    let dir = signin_dir(&temp);
+    let (program, mut busy) = super::tests::busy_stub(&dir);
+    let environment = env::child_env(
+        ProbePlatform::current(),
+        &ParentEnv::new(),
+        &program,
+        &dir,
+        false,
+    );
+    let launch = {
+        let (state, dir) = (state.clone(), dir.clone());
+        thread::spawn(move || {
+            let ticket = state.sign_ins.ticket(ToolId::Claude, PLUGIN, None);
+            let _starting = state.sign_ins.begin(&ticket).unwrap();
+            let mut rendered = rendered(&["sleep"], None);
+            rendered.program = program;
+            state.sign_ins.launch(
+                &ticket,
+                &state.probes,
+                |extras| {
+                    ToolRun::spawn_bound(
+                        rendered,
+                        &dir,
+                        &environment,
+                        HANG_GUARD * 10,
+                        None,
+                        None,
+                        extras,
+                    )
+                },
+                never_verified(),
+            )
+        })
+    };
+    test_support::wait_for_spawn_retry(&dir);
+    let (signalled, signal) = std::sync::mpsc::channel();
+    let quitting = {
+        let state = state.clone();
+        thread::spawn(move || {
+            let _quitting = state.sign_ins.quit();
+            signalled.send(()).unwrap();
+        })
+    };
+    let returned = signal.recv_timeout(HANG_GUARD).is_ok();
+    busy.kill().unwrap();
+    busy.wait().unwrap();
+    quitting.join().unwrap();
+    let id = id(&launch.join().unwrap().unwrap());
+    assert_gone(&state, &id);
+    assert!(
+        returned,
+        "quitting waited for the retry's sign-in table lock"
+    );
+    assert!(test_support::finished_runs(&dir)
+        .last()
+        .is_some_and(|finished| finished.kill_now));
 }
 
 /// What makes a start worthless while it is still finding its program.

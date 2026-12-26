@@ -155,6 +155,8 @@ mod linux {
                 let started = Instant::now();
                 ENDING.store(true, Ordering::SeqCst);
                 APP_QUITTING.store(true, Ordering::SeqCst);
+                // Signal children before the flush; the later exit handler only waits and cleans up.
+                crate::external_tools::signal_session_end(app);
                 // Cover a hung GTK main loop and a stalled normal teardown independently.
                 thread::spawn(move || {
                     thread::sleep(exit_budget().saturating_sub(started.elapsed()));

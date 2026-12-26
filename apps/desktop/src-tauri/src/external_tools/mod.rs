@@ -387,22 +387,18 @@ impl ExternalToolsState {
         }
         Ok(entry.run.clone())
     }
-    pub fn shutdown(&self) {
+    fn signal_shutdown(&self, stop: run::AppExitStop) -> (sign_in::Quitting, Vec<Arc<ToolRun>>) {
         self.cancel_install.store(true, Ordering::SeqCst);
-        let stop = run::app_exit_stop(crate::linux_session_end::in_progress());
         // First: they have nothing to save, and the quit waits only briefly for them.
         let sign_ins = self.sign_ins.quit();
-        let (runs, dirs) = {
+        let runs = {
             let mut state = self.inner.lock().unwrap();
             state.shutting_down = true;
-            (
-                state
-                    .runs
-                    .values()
-                    .map(|e| e.run.clone())
-                    .collect::<Vec<_>>(),
-                state.conversations.values().cloned().collect::<Vec<_>>(),
-            )
+            state
+                .runs
+                .values()
+                .map(|e| e.run.clone())
+                .collect::<Vec<_>>()
         };
         for run in &runs {
             match stop {
@@ -410,7 +406,21 @@ impl ExternalToolsState {
                 run::AppExitStop::KillNow => run.kill_now(KillReason::AppExit),
             }
         }
-        self.codex_processes.shutdown(stop);
+        self.codex_processes.signal_shutdown(stop);
+        (sign_ins, runs)
+    }
+    pub fn shutdown(&self) {
+        let stop = run::app_exit_stop(crate::linux_session_end::in_progress());
+        let (sign_ins, runs) = self.signal_shutdown(stop);
+        let dirs = self
+            .inner
+            .lock()
+            .unwrap()
+            .conversations
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        self.codex_processes.wait_shutdown();
         sign_ins.wait();
         for run in &runs {
             run.wait_finished(run::supervision_limit(Duration::from_secs(5)));
@@ -616,20 +626,20 @@ fn status_prepared_impl(
         #[cfg(not(test))]
         if probe_platform.uses_login_shell_path() && !matches!(candidate, probe::Candidate::Runnable(_)) {
             if let Some(shell) = env::get(parent, "SHELL") {
-                if let Ok(path) = state.probes.login_path.capture(Path::new(shell), parent, &run_dir) {
+                if let Ok(path) = state.probes.login_path.capture(Path::new(shell), parent, &run_dir, Some(&state.codex_processes)) {
                     paths = probe::candidate_paths(tool, probe_platform, Path::new(home), parent, Some(&path));
                     candidate = probe::resolve_candidates(&paths, |p| p.is_file());
                 }
             }
         }
         let user = match candidate {
-            probe::Candidate::Runnable(path) => Some(probe::probe_tool(&tool.spec(), &path, parent, &run_dir, false, codex_auth.as_ref())),
+            probe::Candidate::Runnable(path) => Some(probe::probe_tool_tracked(&tool.spec(), &path, parent, &run_dir, false, codex_auth.as_ref(), Some(&state.codex_processes))),
             probe::Candidate::ShimNeedsResolution(_) => Some(Err("A .cmd/.bat shim needs resolution to a native executable; install the vendor's native CLI.".into())),
             probe::Candidate::Missing => None,
         };
         if let Some(Ok(result)) = user.as_ref() { return Ok(result.clone()); }
         if let Some(managed) = status.managed.as_ref() {
-            return probe::probe_tool(&tool.spec(), &managed.path, parent, &run_dir, true, codex_auth.as_ref());
+            return probe::probe_tool_tracked(&tool.spec(), &managed.path, parent, &run_dir, true, codex_auth.as_ref(), Some(&state.codex_processes));
         }
         if matches!(status.source, Some(ToolSource::Managed)) {
             return Err(status.detail.clone().unwrap_or_else(|| "The managed tool needs attention.".into()));
@@ -1513,7 +1523,7 @@ fn conversation_clear_impl(
                 .path
                 .filter(|_| matches!(status.state, ToolState::Installed))
             {
-                let _ = probe::execute(
+                let _ = probe::execute_tracked(
                     &program,
                     &["purge", &dir.to_string_lossy(), "--yes"],
                     parent,
@@ -1521,6 +1531,7 @@ fn conversation_clear_impl(
                     matches!(status.source, Some(ToolSource::Managed)),
                     run::supervision_limit(Duration::from_secs(15)),
                     64 * 1024,
+                    Some(&state.codex_processes),
                 );
             }
         }
@@ -1552,6 +1563,11 @@ pub async fn external_tool_conversation_clear<R: Runtime>(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+pub fn signal_session_end<R: Runtime>(app: &tauri::AppHandle<R>) {
+    app.state::<ExternalToolsState>()
+        .signal_shutdown(run::AppExitStop::KillNow);
 }
 
 pub fn shutdown<R: Runtime>(app: &tauri::AppHandle<R>) {

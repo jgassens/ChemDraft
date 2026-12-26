@@ -169,13 +169,24 @@ pub(super) fn appimage_dir(platform: ProbePlatform, parent: &ParentEnv) -> Optio
 }
 
 pub(super) fn is_appimage_path(path: &Path, appdir: &Path) -> bool {
+    is_appimage_path_with(path, appdir, |path| std::fs::canonicalize(path))
+}
+
+pub(super) fn is_appimage_path_with(
+    path: &Path,
+    appdir: &Path,
+    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
+) -> bool {
     if path.starts_with(appdir) {
         return true;
     }
-    let Ok(path) = std::fs::canonicalize(path) else {
+    if !path.is_absolute() {
+        return false;
+    }
+    let Ok(path) = canonicalize(path) else {
         return false;
     };
-    let Ok(appdir) = std::fs::canonicalize(appdir) else {
+    let Ok(appdir) = canonicalize(appdir) else {
         return false;
     };
     path.starts_with(appdir)

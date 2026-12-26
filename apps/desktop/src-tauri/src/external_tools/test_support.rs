@@ -3,7 +3,7 @@ use super::{env::ParentEnv, run::RunStatus};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     time::Duration,
 };
 
@@ -30,19 +30,42 @@ pub(super) fn timeouts_held(cwd: &Path) -> bool {
     TIMEOUT_HOLDS.lock().unwrap().iter().any(|held| held == cwd)
 }
 
+static SPAWN_RETRIES: (Mutex<Vec<PathBuf>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+pub(super) fn note_spawn_retry(cwd: &Path) {
+    SPAWN_RETRIES.0.lock().unwrap().push(cwd.to_owned());
+    SPAWN_RETRIES.1.notify_all();
+}
+pub(super) fn wait_for_spawn_retry(cwd: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut retries = SPAWN_RETRIES.0.lock().unwrap();
+    while !retries.iter().any(|dir| dir == cwd) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!remaining.is_zero(), "spawn was not retried");
+        let (next, timeout) = SPAWN_RETRIES.1.wait_timeout(retries, remaining).unwrap();
+        retries = next;
+        assert!(!timeout.timed_out(), "spawn was not retried");
+    }
+    retries.retain(|dir| dir != cwd);
+}
+
 /// One finished run, as the watchdog saw it: the timeout it was configured with and the
 /// terminal status it published.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct FinishedRun {
     pub(super) timeout: Duration,
     pub(super) status: RunStatus,
+    pub(super) kill_now: bool,
 }
 static FINISHED_RUNS: Mutex<Vec<(PathBuf, FinishedRun)>> = Mutex::new(Vec::new());
-pub(super) fn record_finished(cwd: &Path, timeout: Duration, status: RunStatus) {
-    FINISHED_RUNS
-        .lock()
-        .unwrap()
-        .push((cwd.to_owned(), FinishedRun { timeout, status }));
+pub(super) fn record_finished(cwd: &Path, timeout: Duration, status: RunStatus, kill_now: bool) {
+    FINISHED_RUNS.lock().unwrap().push((
+        cwd.to_owned(),
+        FinishedRun {
+            timeout,
+            status,
+            kill_now,
+        },
+    ));
 }
 /// Every finished run whose working directory is `cwd`, oldest first.
 pub(super) fn finished_runs(cwd: &Path) -> Vec<FinishedRun> {

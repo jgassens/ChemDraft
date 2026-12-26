@@ -171,9 +171,9 @@ pub(super) struct Ticket {
     token: Option<String>,
 }
 
-/// At most one live sign-in per program. A sign-in is admitted, started and entered in the table
-/// under one hold of `table`, so a withdrawal or a quit either stops it from starting or finds it
-/// to end. Nothing here is held while a status check runs.
+/// At most one live sign-in per program. Admission is checked before and after the spawn, and the
+/// table is free during it, so a withdrawal or quit either stops the start or finds it to end.
+/// Nothing here is held while a status check runs.
 #[derive(Default)]
 pub struct SignIns {
     table: Mutex<Table>,
@@ -258,8 +258,17 @@ impl SignIns {
         let id = super::nonce();
         let outcome = Arc::new(Outcome::default());
         let replaced = Arc::new(AtomicBool::new(false));
-        let mut table = self.admit(ticket)?;
+        drop(self.admit(ticket)?);
+        // Do not hold the table through an ETXTBSY retry: quitting must be able to mark itself.
         let run = spawn(extras).map_err(|_| COULD_NOT_START.to_owned())?;
+        let mut table = match self.admit(ticket) {
+            Ok(table) => table,
+            Err(_) if self.closing.load(Ordering::SeqCst) => self.table.lock().unwrap(),
+            Err(error) => {
+                run.kill_now(KillReason::PluginUnregistered);
+                return Err(error);
+            }
+        };
         prune(&mut table.entries);
         table.entries.push(Entry {
             id: id.clone(),
@@ -269,9 +278,9 @@ impl SignIns {
             outcome: outcome.clone(),
             replaced: replaced.clone(),
         });
-        // Quitting began while the system was starting the program, and did not wait for that.
+        // A start admitted after quitting began has no grace: its process must not outlive the exit.
         if self.closing.load(Ordering::SeqCst) {
-            run.quit_sign_in();
+            run.kill_now(KillReason::AppExit);
         }
         drop(table);
         probes.invalidate(tool);
@@ -387,8 +396,7 @@ impl SignIns {
             .lock()
             .unwrap()
             .get_or_insert_with(|| Instant::now() + QUIT_WAIT);
-        // The table is held while the system starts a program, which can take long. Past the
-        // deadline that start is on its own: `launch` kills what it started.
+        // A start that races with this quit is admitted again after spawning and killed outright.
         let table = loop {
             match self.table.try_lock() {
                 Ok(table) => break Some(table),

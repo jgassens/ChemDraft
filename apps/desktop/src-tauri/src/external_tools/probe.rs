@@ -4,7 +4,7 @@ use super::{
     codex_auth::CodexAuth,
     env::{self, ParentEnv},
     pins::ToolPlatform,
-    run::{CaptureError, RunStatus, ToolRun},
+    run::{CaptureError, CodexProcesses, RunStatus, ToolRun},
 };
 use std::{
     collections::HashMap,
@@ -194,17 +194,18 @@ pub struct LoginShellPath {
     captured: Mutex<Option<Result<String, String>>>,
 }
 impl LoginShellPath {
-    pub fn capture(
+    pub(super) fn capture(
         &self,
         shell: &Path,
         parent: &ParentEnv,
         run_dir: &Path,
+        processes: Option<&Arc<CodexProcesses>>,
     ) -> Result<String, String> {
         let mut captured = self.captured.lock().unwrap();
         if let Some(value) = captured.as_ref() {
             return value.clone();
         }
-        let result = execute(
+        let result = execute_tracked(
             shell,
             &["-l", "-c", "printf '\\n__CHEMDRAFT_PATH__%s\\n' \"$PATH\""],
             parent,
@@ -212,6 +213,7 @@ impl LoginShellPath {
             false,
             super::run::supervision_limit(Duration::from_secs(5)),
             64 * 1024,
+            processes,
         )
         .and_then(|output| parse_login_shell_path(&output.stdout));
         *captured = Some(result.clone());
@@ -429,6 +431,19 @@ pub(super) fn probe_tool(
     managed: bool,
     codex_auth: Option<&CodexAuth>,
 ) -> Result<ProbeResult, String> {
+    probe_tool_tracked(spec, path, parent, run_dir, managed, codex_auth, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn probe_tool_tracked(
+    spec: &ToolSpec,
+    path: &Path,
+    parent: &ParentEnv,
+    run_dir: &Path,
+    managed: bool,
+    codex_auth: Option<&CodexAuth>,
+    processes: Option<&Arc<CodexProcesses>>,
+) -> Result<ProbeResult, String> {
     #[cfg(test)]
     super::test_support::check_path(path)?;
     if matches!(
@@ -445,7 +460,7 @@ pub(super) fn probe_tool(
     if spec.tool == ToolId::Codex {
         require_codex_helper(path, ProbePlatform::current())?;
     }
-    let output = execute_in_home(
+    let output = execute_in_home_tracked(
         path,
         spec.version_args,
         (parent, codex_auth),
@@ -453,6 +468,7 @@ pub(super) fn probe_tool(
         managed,
         super::run::supervision_limit(Duration::from_secs(10)),
         64 * 1024,
+        processes,
     )?;
     if output.code != Some(0) {
         return Err("External tool --version failed.".into());
@@ -467,7 +483,7 @@ pub(super) fn probe_tool(
         ));
     }
     let ask = |args: &[&str]| {
-        execute_in_home(
+        execute_in_home_tracked(
             path,
             args,
             (parent, codex_auth),
@@ -475,6 +491,7 @@ pub(super) fn probe_tool(
             managed,
             super::run::supervision_limit(Duration::from_secs(15)),
             64 * 1024,
+            processes,
         )
         .map(|auth| spec.parse_auth(auth.code, &auth.stdout, &auth.stderr))
     };
@@ -537,7 +554,21 @@ pub(super) fn execute(
     timeout: Duration,
     cap: usize,
 ) -> Result<ProbeOutput, String> {
-    execute_in_home(
+    execute_tracked(program, args, parent, run_dir, managed, timeout, cap, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_tracked(
+    program: &Path,
+    args: &[&str],
+    parent: &ParentEnv,
+    run_dir: &Path,
+    managed: bool,
+    timeout: Duration,
+    cap: usize,
+    processes: Option<&Arc<CodexProcesses>>,
+) -> Result<ProbeOutput, String> {
+    execute_in_home_tracked(
         program,
         args,
         (parent, None),
@@ -545,6 +576,7 @@ pub(super) fn execute(
         managed,
         timeout,
         cap,
+        processes,
     )
 }
 
@@ -556,6 +588,20 @@ pub(super) fn execute_in_home(
     managed: bool,
     timeout: Duration,
     cap: usize,
+) -> Result<ProbeOutput, String> {
+    execute_in_home_tracked(program, args, home, run_dir, managed, timeout, cap, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_in_home_tracked(
+    program: &Path,
+    args: &[&str],
+    home: (&ParentEnv, Option<&CodexAuth>),
+    run_dir: &Path,
+    managed: bool,
+    timeout: Duration,
+    cap: usize,
+    processes: Option<&Arc<CodexProcesses>>,
 ) -> Result<ProbeOutput, String> {
     let (parent, codex_auth) = home;
     let environment = env::child_env(ProbePlatform::current(), parent, program, run_dir, managed);
@@ -571,6 +617,7 @@ pub(super) fn execute_in_home(
         timeout,
         Some(cap),
         codex_auth.cloned(),
+        processes,
     )?;
     let output = run
         .capture_output(cap, || false)

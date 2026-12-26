@@ -36,7 +36,7 @@ pub(super) enum AppExitStop {
     KillNow,
 }
 
-/// A committed Linux session end has only one second after its document flush; an ordinary quit
+/// A committed Linux session end signals every program before its document flush; an ordinary quit
 /// keeps the usual two-second grace.
 pub(super) fn app_exit_stop(linux_session_end: bool) -> AppExitStop {
     if linux_session_end {
@@ -176,7 +176,7 @@ pub struct ToolRun {
     linux_sign_in: bool,
     shared: Arc<Shared>,
 }
-/// Includes short-lived Codex probes, which are not entries in the plugin run table.
+/// Includes short-lived status probes, which are not entries in the plugin run table.
 #[derive(Default)]
 pub(super) struct CodexProcesses(Mutex<CodexProcessList>);
 #[derive(Default)]
@@ -185,19 +185,22 @@ struct CodexProcessList {
     runs: Vec<Arc<ToolRun>>,
 }
 impl CodexProcesses {
-    pub(super) fn shutdown(&self, stop: AppExitStop) {
+    pub(super) fn signal_shutdown(&self, stop: AppExitStop) {
         let runs = {
             let mut list = self.0.lock().unwrap();
             list.shutting_down = true;
-            std::mem::take(&mut list.runs)
+            list.runs.clone()
         };
-        for run in &runs {
+        for run in runs {
             match stop {
                 AppExitStop::InterruptThenKill => run.cancel(KillReason::AppExit),
                 AppExitStop::KillNow => run.kill_now(KillReason::AppExit),
             }
         }
-        for run in &runs {
+    }
+    pub(super) fn wait_shutdown(&self) {
+        let runs = self.0.lock().unwrap().runs.clone();
+        for run in runs {
             run.wait_finished(supervision_limit(Duration::from_secs(5)));
         }
     }
@@ -248,8 +251,8 @@ pub(super) struct RunExtras {
     ///   that group.
     /// - Linux: only the login program itself is signalled. Its `xdg-open` child may be or start
     ///   the browser in the same process group, which must stay alive. Other descendants are left
-    ///   alone, and the group is never swept. On quit the login pid gets SIGINT first and SIGKILL
-    ///   after at most 500 ms if it is still unreaped.
+    ///   alone, and the group is never swept. A sign-in already known at quit gets SIGINT first and
+    ///   SIGKILL after at most 500 ms if it is still unreaped; a late start is killed outright.
     /// - Unix: a process that left the group by itself is left alone on either system.
     ///
     /// A wrapper that does not pass signals on can leave its login running until it ends by itself.
@@ -267,27 +270,19 @@ fn signals_process_group(platform: ProbePlatform, sign_in: bool) -> bool {
     }
 }
 
-fn spawn_retry_delay(
-    kind: std::io::ErrorKind,
-    retries: u32,
-    cancelled: bool,
-    linux: bool,
-) -> Option<Duration> {
-    (linux
-        && !cancelled
-        && retries < SPAWN_RETRIES
-        && kind == std::io::ErrorKind::ExecutableFileBusy)
+fn spawn_retry_delay(kind: std::io::ErrorKind, retries: u32, linux: bool) -> Option<Duration> {
+    (linux && retries < SPAWN_RETRIES && kind == std::io::ErrorKind::ExecutableFileBusy)
         .then_some(SPAWN_RETRY_DELAY)
 }
 
 fn spawn_with_retry(
     command: &mut Command,
     cancel: Option<&AtomicBool>,
+    #[cfg_attr(not(test), allow(unused_variables))] cwd: &Path,
 ) -> std::io::Result<std::process::Child> {
     let mut retries = 0;
     loop {
-        let cancelled = cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst));
-        if cancelled {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "External tool start was cancelled.",
@@ -297,11 +292,13 @@ fn spawn_with_retry(
             Ok(child) => return Ok(child),
             Err(error) => {
                 let Some(delay) =
-                    spawn_retry_delay(error.kind(), retries, cancelled, cfg!(target_os = "linux"))
+                    spawn_retry_delay(error.kind(), retries, cfg!(target_os = "linux"))
                 else {
                     return Err(error);
                 };
                 retries += 1;
+                #[cfg(test)]
+                super::test_support::note_spawn_retry(cwd);
                 thread::sleep(delay);
             }
         }
@@ -328,7 +325,15 @@ impl ToolRun {
         timeout: Duration,
         output_limit: Option<usize>,
     ) -> Result<Arc<Self>, String> {
-        Self::spawn_with_auth(rendered, cwd, environment, timeout, output_limit, None)
+        Self::spawn_with_auth(
+            rendered,
+            cwd,
+            environment,
+            timeout,
+            output_limit,
+            None,
+            None,
+        )
     }
     pub(super) fn spawn_cancellable_with_output_limit(
         rendered: RenderedRun,
@@ -349,6 +354,7 @@ impl ToolRun {
             None,
             RunExtras::default(),
             Some(cancel),
+            None,
         )
     }
     pub(super) fn spawn_with_auth(
@@ -358,7 +364,11 @@ impl ToolRun {
         timeout: Duration,
         output_limit: Option<usize>,
         codex_auth: Option<CodexAuth>,
+        processes: Option<&Arc<CodexProcesses>>,
     ) -> Result<Arc<Self>, String> {
+        let processes = processes
+            .cloned()
+            .or_else(|| codex_auth.as_ref().and_then(|auth| auth.processes.clone()));
         Self::spawn_supervised(
             ProbePlatform::current(),
             rendered,
@@ -370,6 +380,7 @@ impl ToolRun {
             codex_auth,
             RunExtras::default(),
             None,
+            processes,
         )
     }
     pub(super) fn spawn_bound(
@@ -391,6 +402,7 @@ impl ToolRun {
             binding,
             codex_auth,
             extras,
+            None,
             None,
         )
     }
@@ -417,6 +429,7 @@ impl ToolRun {
             codex_auth,
             extras,
             None,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -431,6 +444,7 @@ impl ToolRun {
         codex_auth: Option<CodexAuth>,
         extras: RunExtras,
         spawn_cancel: Option<&AtomicBool>,
+        processes: Option<Arc<CodexProcesses>>,
     ) -> Result<Arc<Self>, String> {
         let RunExtras {
             files,
@@ -447,9 +461,10 @@ impl ToolRun {
             final_environment.extend(rendered.env.clone());
             &super::test_support::isolated_parent(&final_environment, cwd)?
         };
-        let processes = codex_auth.as_ref().and_then(|auth| auth.processes.clone());
-        // Hold through registration so shutdown cannot miss a just-spawned probe.
-        let mut registration = processes.as_ref().map(|p| p.0.lock().unwrap());
+        let processes =
+            processes.or_else(|| codex_auth.as_ref().and_then(|auth| auth.processes.clone()));
+        // Check before preparing a child; the lock is released across ETXTBSY retries below.
+        let registration = processes.as_ref().map(|p| p.0.lock().unwrap());
         if registration.as_ref().is_some_and(|list| list.shutting_down) {
             return Err("External tools are shutting down.".into());
         }
@@ -499,8 +514,18 @@ impl ToolRun {
             };
             command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED);
         }
-        let mut child = spawn_with_retry(&mut command, spawn_cancel)
-            .map_err(|e| format!("Could not start external tool: {e}"))?;
+        drop(registration);
+        let spawned = spawn_with_retry(&mut command, spawn_cancel, cwd);
+        let mut registration = processes.as_ref().map(|p| p.0.lock().unwrap());
+        let mut child = spawned.map_err(|e| format!("Could not start external tool: {e}"))?;
+        if registration.as_ref().is_some_and(|list| list.shutting_down) {
+            if signals_process_group(platform, sign_in) {
+                platform::kill_process_tree(child.id());
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("External tools are shutting down.".into());
+        }
         #[cfg(windows)]
         let job = match WindowsJob::attach(&child, sign_in) {
             Ok(job) => job,
@@ -712,7 +737,7 @@ impl ToolRun {
                 .unwrap_or(status);
             // Recorded before completion is published, so a caller that saw it finish can read it.
             #[cfg(test)]
-            super::test_support::record_finished(&test_cwd, timeout, b.status.clone());
+            super::test_support::record_finished(&test_cwd, timeout, b.status.clone(), b.kill_now);
             b.finished_at = Some(Instant::now());
             shared.changed.notify_all();
         });
@@ -1144,23 +1169,22 @@ mod retention_tests {
     }
 
     #[test]
-    fn only_linux_text_file_busy_is_retried_ten_times_and_cancellation_stops_it() {
+    fn only_linux_text_file_busy_is_retried_ten_times() {
         let busy = std::io::ErrorKind::ExecutableFileBusy;
         for retries in [0, 1, 9] {
             assert_eq!(
-                spawn_retry_delay(busy, retries, false, true),
+                spawn_retry_delay(busy, retries, true),
                 Some(Duration::from_millis(50))
             );
         }
-        assert_eq!(spawn_retry_delay(busy, 10, false, true), None);
-        assert_eq!(spawn_retry_delay(busy, 0, true, true), None);
-        assert_eq!(spawn_retry_delay(busy, 0, false, false), None);
+        assert_eq!(spawn_retry_delay(busy, 10, true), None);
+        assert_eq!(spawn_retry_delay(busy, 0, false), None);
         for kind in [
             std::io::ErrorKind::PermissionDenied,
             std::io::ErrorKind::NotFound,
             std::io::ErrorKind::Interrupted,
         ] {
-            assert_eq!(spawn_retry_delay(kind, 0, false, true), None);
+            assert_eq!(spawn_retry_delay(kind, 0, true), None);
         }
     }
 

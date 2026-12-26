@@ -516,6 +516,106 @@ fn codex_shutdown_waits_for_probe_reconciliation_and_refuses_late_probes() {
     assert!(error.contains("shutting down"));
     assert_no_auth_tokens(&error);
 }
+
+#[test]
+fn session_end_signals_runs_and_tracked_probes_before_shutdown_waits() {
+    if current_platform().is_none() {
+        return;
+    }
+    let temp = TempDir::new();
+    let state = Arc::new(ExternalToolsState::for_tests());
+    let req = request(ToolId::Claude, "conversation_1");
+    let started = state
+        .start(
+            &temp.0,
+            &req,
+            rendered(&["sleep"], None),
+            &ParentEnv::new(),
+            false,
+        )
+        .unwrap();
+    let run = state.run_by_id(&started.run_id).unwrap();
+    let probe_dir = temp.0.join("probe");
+    private_dir(&probe_dir).unwrap();
+    let ready = probe_dir.join("ready");
+    let probe = {
+        let processes = state.codex_processes.clone();
+        let (dir, ready) = (probe_dir.clone(), ready.clone());
+        thread::spawn(move || {
+            probe::execute_tracked(
+                stub(),
+                &["wait-ready", &ready.to_string_lossy()],
+                &ParentEnv::new(),
+                &dir,
+                false,
+                HANG_GUARD * 10,
+                64 * 1024,
+                Some(&processes),
+            )
+        })
+    };
+    wait_for_marker(&ready, || probe.is_finished(), "probe did not start");
+
+    // This is the session-end half: it only signals. The document flush need not wait for reaping.
+    let _signals = state.signal_shutdown(run::AppExitStop::KillNow);
+    assert!(run.wait_finished(HANG_GUARD));
+    assert_eq!(
+        run.status(),
+        RunStatus::Killed {
+            reason: KillReason::AppExit
+        }
+    );
+    assert!(probe.join().unwrap().is_err());
+    assert!(test_support::finished_runs(&probe_dir)
+        .iter()
+        .all(|finished| finished.kill_now));
+    state.shutdown();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_does_not_wait_for_a_probe_retry() {
+    let temp = TempDir::new();
+    let state = Arc::new(ExternalToolsState::for_tests());
+    let probe_dir = temp.0.join("probe");
+    private_dir(&probe_dir).unwrap();
+    let (program, mut busy) = busy_stub(&probe_dir);
+    let probe = {
+        let (state, dir) = (state.clone(), probe_dir.clone());
+        thread::spawn(move || {
+            probe::execute_tracked(
+                &program,
+                &["sleep"],
+                &ParentEnv::new(),
+                &dir,
+                false,
+                HANG_GUARD * 10,
+                64 * 1024,
+                Some(&state.codex_processes),
+            )
+        })
+    };
+    test_support::wait_for_spawn_retry(&probe_dir);
+    let (signalled, signal) = std::sync::mpsc::channel();
+    let quitting = {
+        let state = state.clone();
+        thread::spawn(move || {
+            let _signals = state.signal_shutdown(run::AppExitStop::KillNow);
+            signalled.send(()).unwrap();
+        })
+    };
+    let returned = signal.recv_timeout(HANG_GUARD).is_ok();
+    busy.kill().unwrap();
+    busy.wait().unwrap();
+    quitting.join().unwrap();
+    let error = probe.join().unwrap().unwrap_err();
+    assert!(
+        returned,
+        "quitting waited for the retry's process-list lock"
+    );
+    assert!(error.contains("shutting down"), "{error}");
+}
+
 pub(super) fn inputs(resume_id: Option<&str>) -> ToolRunInputs<'_> {
     ToolRunInputs {
         run_dir: Path::new("/runs/conversation"),
@@ -1444,6 +1544,7 @@ fn linux_sign_in_environment_has_display_and_user_temp_without_appimage_paths() 
     assert_eq!(env::get(&mac, "DBUS_SESSION_BUS_ADDRESS"), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn appimage_entries_are_filtered_by_either_written_or_resolved_path() {
     let temp = TempDir::new();
@@ -1503,6 +1604,28 @@ fn appimage_entries_are_filtered_by_either_written_or_resolved_path() {
         !probe::candidate_dirs(ProbePlatform::Linux, Path::new("ignored"), &parent, None,)
             .contains(&linked_binary_dir)
     );
+}
+
+#[test]
+fn appimage_filter_resolves_neither_written_matches_nor_relative_or_non_path_values() {
+    let appdir = absolute_appdir();
+    assert!(env::is_appimage_path_with(
+        &appdir.join("usr/share"),
+        &appdir,
+        |_| panic!("a written AppDir match must not touch the disk")
+    ));
+    for value in [
+        "linked-appdir/usr/share",
+        "unix:path=/run/user/1000/bus",
+        "https://example.invalid/tool",
+        "wayland-0",
+    ] {
+        assert!(!env::is_appimage_path_with(
+            Path::new(value),
+            &appdir,
+            |_| panic!("{value} must not be resolved on disk")
+        ));
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -2552,6 +2675,11 @@ fn main() {
     }
   },
   "signin-wrapper-child"=>{fs::write(&args[2],"ready").unwrap();thread::sleep(Duration::from_secs(600));},
+  "wait-ready"=>{fs::write(&args[2],"ready").unwrap();thread::sleep(Duration::from_secs(600));},
+  "stubborn-sleep"=>{
+    #[cfg(unix)] unsafe { unsafe extern "C" {fn signal(sig:i32,handler:usize)->usize;} signal(2,1); }
+    thread::sleep(Duration::from_secs(600));
+  },
   // Outlives every test hang guard, so only a kill ends it; an orphan still exits eventually.
   "sleep"=>{thread::sleep(Duration::from_secs(600));},
   // Leaves a reader of stdin outside the process group that never reads, then exits.
@@ -2662,6 +2790,14 @@ fn mcp_live(args: &[String]) {
         binary
     })
 }
+#[cfg(target_os = "linux")]
+pub(super) fn busy_stub(dir: &Path) -> (PathBuf, std::process::Child) {
+    let program = dir.join("busy-stub");
+    fs::copy(stub(), &program).unwrap();
+    let child = Command::new(&program).arg("sleep").spawn().unwrap();
+    (program, child)
+}
+
 pub(super) fn rendered(args: &[&str], stdin: Option<&str>) -> RenderedRun {
     RenderedRun {
         program: stub().to_owned(),
@@ -3747,6 +3883,7 @@ fn codex_probes_and_run_share_prepared_home_and_log_fallback() {
             HANG_GUARD,
             None,
             Some(auth),
+            None,
         )
         .unwrap();
         let output = run
@@ -3788,6 +3925,7 @@ fn probe_timeout_output_cap_and_login_shell_capture() {
             status: RunStatus::Killed {
                 reason: KillReason::Timeout
             },
+            kill_now: false,
         }]
     );
     // Only a hang guard: the probe returned without waiting for the stub.
@@ -3807,7 +3945,7 @@ fn probe_timeout_output_cap_and_login_shell_capture() {
     #[cfg(unix)]
     {
         let path = probe::LoginShellPath::default()
-            .capture(stub(), &ParentEnv::new(), &temp.0)
+            .capture(stub(), &ParentEnv::new(), &temp.0, None)
             .unwrap();
         assert!(!path.is_empty());
         assert!(path.contains("/usr/bin"));
