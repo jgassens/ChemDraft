@@ -37,3 +37,17 @@ export { createSvgLiveModel3dSurface, type LiveModel3dPicture, type LiveModel3dS
 export { moleculeFrameTurn, pageVectorInMoleculeFrame, turnOnScreen } from "./liveGeometry";
 export type { LiveRect } from "./liveBox";
 export { connectLiveModel3dPointer, LIVE_MODEL3D_CURSORS, type LiveModel3dPointerOptions } from "./livePointer";
+export {
+  DRAW_MODEL3D_VIEW_LABEL,
+  drawModel3dView,
+  omittedDashedBondNote,
+  prepareSpin3dFlatten,
+  spin3dFlattenStatus,
+  spin3dFlattenWarningSummary,
+  unrepresentableStereoNote,
+  type DrawModel3dViewInput,
+  type DrawModel3dViewResult,
+  type Spin3dFlattenOcl,
+  type Spin3dFlattenPreparation,
+  type UnrepresentableStereoKind
+} from "./drawView";

@@ -185,6 +185,79 @@ crowding limit and drawn space-filling, took 0.7 to 1.4 s at a load of 5 to 10. 
 was 2 s, for the cesium spots at a load near 12. A 1,000-atom nanotube and a graphite stack took under
 0.25 s.
 
+## Drawing the model's view
+
+"2D" shows the stored drawing again. The other way back is `drawModel3dView` in
+`apps/desktop/src/model3d/drawView.ts`: a new drawing of the molecule from the angle the model stands at
+now, as Spin 3D makes one when it flattens a view. It has no window code. The caller loads RDKit and
+OpenChemLib and hands them in. The result is either one document, to be committed once as one undo step,
+or a refusal with a plain reason and the document untouched. It never throws for a structure it cannot draw.
+
+- **Same as Spin 3D.** The drawing comes from `flattenSpunMolecule`, with the same preparation and checks as
+  Spin 3D's release. The record's drawn atoms are matched by id, never by their place in the list, and the view is
+  `storedModel3dView`: the record's view moved onto the drawing as it is now (turned, flipped, scaled, tilted or
+  moved since). With the same shape at the same angle, the drawing is Spin 3D's to the last digit. The preparation
+  MainWindow writes inline (stereocenters, axial stereo a flat drawing can't show, the dashed-bond note, the
+  warning summary) is exported there for the window to share: `prepareSpin3dFlatten`, `unrepresentableStereoNote`,
+  `omittedDashedBondNote` and `spin3dFlattenStatus`.
+- **Checks.** The result passes what the commit will run: `assertSpin3dDocumentIdentity` and the commit
+  chemistry guard (`policyChemistryRefusals` with the OpenChemLib engine handed in). Spin 3D's own
+  read-back uses RDKit only. The guard also refuses a view that OpenChemLib reads differently, such as an
+  E/Z bond drawn almost straight. `verify(present)` repeats the identity and model checks on the document
+  the commit installs, and throws when either fails.
+- **Bond length.** The new drawing keeps the median bond length the old drawing has now, for `3d` and `both`
+  alike, whatever size the model is shown at: Spin 3D's rule (MainWindow's `spinPlacementFor`). A drawing that
+  is the projection of a Spin 3D model it holds (as every drawing this function made is) is measured as
+  projected at that model's angle (`orientedOverlayScale`), so drawing the same view twice moves nothing; any
+  other drawing is measured as drawn (`overlayScale`). Face-on, a flat molecule's bonds come out the old
+  length; a turned view only shortens them. The model's `unitsPerAngstrom` is used only when the drawing has
+  no bond to measure.
+- **Place.** A model shown alone (`3d`) is replaced where the page paints it: the new drawing's middle lands
+  on the middle of the drawn atoms as `layoutStoredModel3d` places them, perspective included. With `both`
+  or `2d`, or a `3d` model the page does not draw ([limits](#what-is-not-drawn)), the new drawing takes the
+  old drawing's place. A molecule with its own `rotation` turns about the middle of its new frame, so the
+  placement allows for that, and the drawing lands where it is seen.
+- **The model stays** the size it was and where it was on the page. The record is stored again against the
+  new drawing with the same atoms (in the record's own order), bonds, shape, settings, engine and the keys a
+  later version added at the top of the record; the view at the same angle, size and page spot; and
+  `show: "2d"`. Switching to 3D shows the same picture, and `readModel3d` says current. Keys a later version
+  adds inside `view` or inside an atom are not kept: the builder writes those afresh. Spin 3D's record is
+  written as its flatten writes it (`attachSpin3dModelFromConformer`), so its rotate handles go on from this
+  shape.
+- **Radicals** are radical-dot marks on the page with the atom's `markRadicals`, as ChemDraft stores one. Spin
+  3D's flatten carries each mark with its atom, and the commit guard checks the count.
+- **Refused:** no model, an outdated or damaged one, a model handed in that does not fit the drawing; a model
+  of another stereoisomer than the drawing (the enantiomer, a diastereomer, Z for a drawn E), which
+  `Spin3dStereoReference.checkGeometry` finds in the shape itself, so it is refused at every angle with "The
+  3D model doesn't match the drawing" and the note that a new 3D model can be made; a **specified** stereo
+  axis, always (an allene or biaryl axis OpenChemLib finds, with a wedge or hash on an atom that is no
+  stereocenter, which is how a drawing specifies one): every wedge of the new drawing is drawn from the view,
+  and a flat drawing has no way to keep the axis. An axis drawn without such a wedge is drawn, with Spin 3D's
+  note. Also refused is every view Spin 3D or the commit guard refuses (a stereocenter or E/Z bond that would
+  read otherwise from this angle, where turning the model a little helps; a polymer bracket that would
+  enclose other atoms; a changed coordination bond). A reason names atoms by element and number ("C3"),
+  never by an internal id.
+- **Labels** are not moved. The layout engine draws a typed group under automatic alignment the way round its
+  bond reads (`atomDisplayLabelPlacement`: "MeO" with the bond on its right), so the new drawing reads
+  away from its bonds by itself. A recorded side (`labelBondSide`, "SCN"), the ends of an in-chain group,
+  an explicit alignment and a file's label offset stay as stored.
+- **Not drawn as seen:** the projection is orthographic, so a model drawn with `perspective` above 0 shows
+  its near side a little larger than the new drawing does; only the middles agree.
+
+`apps/desktop/src/model3d/drawView.test.ts` proves each point; its helpers and the structures are in
+`drawViewTestKit.ts`, and `drawView.kit.test.ts` checks that each structure is what its name says.
+`drawView.corpus.test.ts` draws 31 structures from 12 to 16 angles each, edge-on ones included. Every drawing
+must read back as the same compound in RDKit and OpenChemLib (SMILES with stereo and CIP labels, radicals, and
+the hydrogen and dative bonds SMILES can't show), and every refusal must leave the document untouched. Each
+structure may have only the refusals it lists, with the reason: none for most; one view each of
+beta-D-glucopyranose and testosterone (a center whose bonds overlap in that view); four of the typed NH3 on a
+dative bond (the guard's OpenChemLib reading of the E bond beside it); and every view of the allene and the
+biaryl with a specified axis. The structures include sugars, steroids, a bridged ring, cages, a spiro center, a
+sulfoxide, charges, an isotope, a radical dot, one center with a wedge and a hashed hydrogen, a specified center
+beside a typed Ph, typed labels, a dative bond, a hydrogen bond, two fragments, E/Z, an open double bond, a meso
+compound (R,S), and an allene and a biaryl with and without a specified axis. On 2026-12-25 the corpus made 450
+views and refused 38: 32 of them for the specified axes, as required.
+
 ## Pictures of the page
 
 Every picture of a page is drawn from its SVG (`planPageSvgRender`), so the page, the SVG, the PDF, PNG
