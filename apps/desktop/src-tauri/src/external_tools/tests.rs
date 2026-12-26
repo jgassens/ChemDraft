@@ -2522,14 +2522,16 @@ fn main() {
    fs::write("models-calls",(calls+1).to_string()).unwrap();
    fs::write("models-started","ready").unwrap();
    let mode=fs::read_to_string("models-mode").unwrap_or_else(|_|"ok".into());
-   if mode=="delay" {
-    let seconds=fs::read_to_string("models-delay").ok().and_then(|s|s.trim().parse::<u64>().ok()).unwrap_or(3);
-    thread::sleep(Duration::from_secs(seconds));
+   if mode=="hold" {
+    // Holds until the test releases it, bounded by the tests' one-minute hang guard and more.
+    for _ in 0..12_000 {if fs::metadata("models-release").is_ok() {break;} thread::sleep(Duration::from_millis(10));}
    }
    match mode.as_str() {
     "garbage"=>println!("not json"),
     "error"=>std::process::exit(7),
-    "too-much"=>print!("{}","x".repeat(8*1024*1024+1024)),
+    // A valid catalog in one line, longer than the 8 MiB catalog bound and than any pipe buffer:
+    // only the bound refuses it, and the program blocks until it is ended.
+    "too-much"=>println!("{{\"models\":[],\"padding\":\"{}\"}}","x".repeat(8*1024*1024+256*1024)),
     "empty"=>println!("{{\"models\":[]}}"),
     _=>{
      let json=fs::read_to_string("models.json").unwrap_or_else(|_|"{\"models\":[]}".into());

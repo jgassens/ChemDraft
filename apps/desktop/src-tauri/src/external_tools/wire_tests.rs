@@ -16,6 +16,7 @@ fn wire_fixtures_are_current() {
         path: None,
         version: None,
         models: None,
+        models_pending: false,
         pinned_version: pins::CLAUDE_VERSION.into(),
         pinned_download_bytes: 274675680,
         free_disk_bytes: Some(4_000_000_000),

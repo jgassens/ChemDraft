@@ -213,7 +213,7 @@ API 0.1.7 adds host-owned `context.chemistry.structureToName`; plugins that use 
 use it should declare `^0.1.6`. API 0.1.5 added command-scoped `context.images.requestImage`, 0.1.4 added
 `context.documents.applyPatch`, and 0.1.3 added the host-owned `context.dialogs.promptText`
 capability. API 0.1.9 adds `context.assistant` for request-scoped tools and MCP sessions.
-Existing `^0.1.0` through `^0.1.31` packages remain compatible, each on a host at or above the version
+Existing `^0.1.0` through `^0.1.32` packages remain compatible, each on a host at or above the version
 it declares.
 
 | API version | Additive capability | Permission |
@@ -1008,13 +1008,17 @@ if (started.method === "browser") {
 
 An installed program's `tools.status` may carry `models`, at most 12 `{ id, label }` entries, best first.
 Claude Code offers Opus, Sonnet, Haiku and Fable. Codex reads its built-in catalog without config, login or
-network; only listed models that accept images and all five efforts appear. A first status waits at most two
-seconds for this catalog and omits `models` if it is not ready; a later status can include it. Failure or an
-unreadable catalog changes nothing else in the status. The answer is cached until the program file changes.
+network; only listed models that accept images and all five efforts appear, and of two with the same id the
+first counts. A first status waits at most two seconds for this catalog and omits `models` if it is not ready; a
+later status can include it. Failure or an unreadable catalog changes nothing else in the status. An answer is
+kept until the program file changes. A catalog that could not be read (it timed out, was too long or could not
+be parsed) is read again on `refresh: true` or when the program file changes; a Codex without the command is
+asked once.
 
 Pass a model's `id` as `model` in `tools.run`. The efforts are `low`, `medium`, `high`, `xhigh` and `max`;
 the last two require 0.1.33. A plugin declaring 0.1.32 or older receives no `models` field and is refused
-`secondSelect`, `xhigh` and `max`, as in ChemDraft 1.2.6.
+`secondSelect`, `xhigh` and `max`, as ChemDraft 1.2.6 refuses them; the refusal now names the API they need
+(`Effort "max" requires plugin API 0.1.33.`).
 
 ## Host-owned image acquisition
 

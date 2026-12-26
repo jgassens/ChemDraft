@@ -47,7 +47,8 @@ API 0.1.33 adds `secondSelect` to `setContent`'s `prompt`, a second list after `
 content's `value`; Send does not carry it. `tools.run` accepts the `effort` levels `"xhigh"` and `"max"`
 beside `"low"`, `"medium"` and `"high"`. An installed program's `tools.status` may also carry up to 12
 `models: { id, label }[]`, best first: Opus, Sonnet, Haiku and Fable for Claude Code, or Codex's filtered
-built-in catalog. Plugins declaring 0.1.32 or older keep the 1.2.6 shapes without these additions. See
+built-in catalog. A plugin declaring 0.1.32 or older receives no `models` and is refused `secondSelect`,
+`xhigh` and `max`, as 1.2.6 refuses them, with a sentence naming API 0.1.33. See
 `docs/plugin-architecture/AUTHORING.md`.
 
 API 0.1.32 also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add

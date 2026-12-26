@@ -80,16 +80,40 @@ describe("ExternalToolsController", () => {
     await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ signedIn: true });
     expect(e.status).toHaveBeenCalledTimes(2);
   });
-  it("checks a model-less Codex status again until its delayed catalog arrives", async () => {
+  it("checks a Codex status again only while its catalog is still being read, and never shows that sign", async () => {
     const e = engine();
-    const pending = { ...status(true), tool: "codex" as const, publisher: "OpenAI" };
-    const ready = { ...pending, models: [{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" }] };
-    vi.mocked(e.status).mockResolvedValueOnce(pending as never).mockResolvedValueOnce(ready as never);
+    const codex = { ...status(true), tool: "codex" as const, publisher: "OpenAI" };
+    const ready = { ...codex, models: [{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" }] };
+    vi.mocked(e.status).mockResolvedValueOnce({ ...codex, modelsPending: true } as never).mockResolvedValueOnce(ready as never);
     const controller = new ExternalToolsController(e);
-    await expect(controller.status(plugin, { tool: "codex" })).resolves.not.toHaveProperty("models");
+    const first = await controller.status(plugin, { tool: "codex" });
+    expect(first).not.toHaveProperty("models");
+    expect(first).not.toHaveProperty("modelsPending");
     await expect(controller.status(plugin, { tool: "codex" })).resolves.toMatchObject({ models: ready.models });
     await expect(controller.status(plugin, { tool: "codex" })).resolves.toMatchObject({ models: ready.models });
     expect(e.status).toHaveBeenCalledTimes(2);
+  });
+  it("answers a Codex status without models from its cache until a refresh", async () => {
+    const e = engine();
+    const codex = { ...status(true), tool: "codex" as const, publisher: "OpenAI" };
+    vi.mocked(e.status).mockResolvedValue(codex as never);
+    const controller = new ExternalToolsController(e);
+    for (let index = 0; index < 3; index += 1) await expect(controller.status(plugin, { tool: "codex" })).resolves.not.toHaveProperty("models");
+    expect(e.status).toHaveBeenCalledTimes(1);
+    await controller.status(plugin, { tool: "codex", refresh: true });
+    expect(e.status).toHaveBeenCalledTimes(2);
+    expect(e.status).toHaveBeenLastCalledWith("codex", true, plugin.id);
+  });
+  it("keeps the still-reading sign of an install's answer to itself", async () => {
+    const e = engine(); vi.mocked(e.status).mockResolvedValue(status(true));
+    const install = vi.fn<ExternalToolsPresenter["install"]>(async () => ({ ...status(true), installId: "installed:a", modelsPending: true }));
+    const controller = new ExternalToolsController(e, { consent: vi.fn(), install });
+    const installed = await controller.install(plugin, { tool: "claude" }, new AbortController().signal);
+    expect(installed).not.toHaveProperty("modelsPending");
+    expect(installed).not.toHaveProperty("installId");
+    vi.mocked(e.status).mockClear();
+    await expect(controller.status(plugin, { tool: "claude" })).resolves.not.toHaveProperty("modelsPending");
+    expect(e.status).toHaveBeenCalledOnce();
   });
   it("shows a grant in the cached status although a check answered while the user was asked", async () => {
     const e = engine(); const asked = deferred<"granted">();

@@ -666,6 +666,7 @@ pub fn managed_status(base: &Path, pin: &ToolPin) -> ExternalToolStatus {
         path: None,
         version: None,
         models: None,
+        models_pending: false,
         pinned_version: pin.version.into(),
         pinned_download_bytes: pin.size,
         free_disk_bytes: base

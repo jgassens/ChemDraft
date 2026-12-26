@@ -131,11 +131,14 @@ struct Buffer {
     finished_at: Option<Instant>,
     captured_bytes: usize,
     output_limit_exceeded: bool,
+    /// Standard output of a run started with `RunExtras::whole_stdout`, kept apart from `lines`.
+    whole_stdout: Vec<u8>,
 }
 struct Shared {
     buffer: Mutex<Buffer>,
     changed: Condvar,
     output_limit: Option<usize>,
+    whole_stdout: Option<usize>,
 }
 impl Shared {
     fn push(&self, stream: OutputStream, bytes: &[u8], truncated: bool) {
@@ -238,6 +241,11 @@ pub(super) struct RunExtras {
     pub(super) stdout_observer: Option<StdoutObserver>,
     /// Output that must never be kept, such as a sign-in's one-time addresses.
     pub(super) output_sink: Option<OutputSink>,
+    /// Reads standard output whole, whatever its lines, into a buffer of its own of at most this
+    /// many bytes, in place of the line buffer, the stdout observer and the sink; more ends the run
+    /// at once. `ToolRun::take_whole_stdout` hands it over. Standard error and every other run keep
+    /// the ordinary limits. Only the Codex model catalog, one long line of JSON, uses it.
+    pub(super) whole_stdout: Option<usize>,
     /// The run is a program's own login, which opens the user's browser. What the program starts
     /// may outlive it, and must not hold up its end:
     ///
@@ -415,6 +423,7 @@ impl ToolRun {
             files,
             stdout_observer,
             output_sink,
+            whole_stdout,
             sign_in,
         } = extras;
         // Armed first: every early return below removes the staged files too.
@@ -513,9 +522,11 @@ impl ToolRun {
                 finished_at: None,
                 captured_bytes: 0,
                 output_limit_exceeded: false,
+                whole_stdout: Vec::new(),
             }),
             changed: Condvar::new(),
             output_limit,
+            whole_stdout,
         });
         let started = Instant::now();
         let run = Arc::new(Self {
@@ -739,6 +750,11 @@ impl ToolRun {
     pub(super) fn output_limit_exceeded(&self) -> bool {
         self.shared.buffer.lock().unwrap().output_limit_exceeded
     }
+    /// Hands over, once, the standard output a `RunExtras::whole_stdout` run read; the run keeps
+    /// none of it. Empty when the output passed its limit.
+    pub(super) fn take_whole_stdout(&self) -> Vec<u8> {
+        std::mem::take(&mut self.shared.buffer.lock().unwrap().whole_stdout)
+    }
     /// Drain a bounded probe/version run, including output buffered before exit.
     pub(super) fn capture_output(
         &self,
@@ -911,6 +927,33 @@ fn observe(observer: &mut Option<StdoutObserver>, shared: &Shared, line: &[u8]) 
     }
 }
 
+/// Reads a stream to its end into `Buffer::whole_stdout`. Past `cap` bytes it drops what it read,
+/// marks the output limit and ends the run at once; closing the pipe also ends a program still
+/// writing.
+fn read_whole(mut input: impl Read, shared: &Shared, cap: usize) {
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let n = match input.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let mut b = shared.buffer.lock().unwrap();
+        if b.whole_stdout.len() + n > cap {
+            b.whole_stdout = Vec::new();
+            b.output_limit_exceeded = true;
+            if b.status.is_running() {
+                b.cancel.get_or_insert(KillReason::Cancelled);
+                b.kill_now = true;
+            }
+            shared.changed.notify_all();
+            break;
+        }
+        b.whole_stdout.extend_from_slice(&chunk[..n]);
+    }
+}
+
 fn reader(
     input: impl Read + Send + 'static,
     stream: OutputStream,
@@ -919,6 +962,12 @@ fn reader(
     sink: Option<OutputSink>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        if let Some(cap) = shared
+            .whole_stdout
+            .filter(|_| stream == OutputStream::Stdout)
+        {
+            return read_whole(input, &shared, cap);
+        }
         let emit = |line: &[u8], truncated: bool| match &sink {
             Some(sink) => sink(line),
             None => shared.push(stream, line, truncated),

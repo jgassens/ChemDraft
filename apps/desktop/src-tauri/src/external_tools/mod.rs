@@ -100,6 +100,11 @@ pub struct ExternalToolStatus {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<catalog::ToolModel>>,
+    /// Codex's model catalog is still being read, so a later status may carry `models`. Otherwise a
+    /// status without models keeps none until a refresh or a changed program. The host keeps this
+    /// to itself: the desktop controller removes it before a status reaches a plugin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub models_pending: bool,
     pub pinned_version: String,
     pub pinned_download_bytes: u64,
     pub free_disk_bytes: Option<u64>,
@@ -524,7 +529,45 @@ fn current_platform() -> Option<pins::ToolPlatform> {
     }
 }
 
+/// A status with the program's models.
 fn status_impl(
+    base: &Path,
+    state: &ExternalToolsState,
+    tool: ToolId,
+    refresh: bool,
+    plugin_id: Option<&str>,
+    parent: &env::ParentEnv,
+) -> Result<ExternalToolStatus, String> {
+    let mut status = status_without_models(base, state, tool, refresh, plugin_id, parent)?;
+    // An install that began meanwhile ends any catalog probe of its copy; never start one beside it.
+    if matches!(status.state, ToolState::Installed) && !state.installing.load(Ordering::SeqCst) {
+        match tool {
+            ToolId::Claude => status.models = Some(catalog::claude_models()),
+            ToolId::Codex => {
+                if let Some(program) = status.path.clone() {
+                    let auth =
+                        codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
+                            .tracked(&state.codex_processes);
+                    let answer = state.probes.models.codex_models(
+                        &program,
+                        parent,
+                        &base.join("probes"),
+                        matches!(status.source, Some(ToolSource::Managed)),
+                        Some(&auth),
+                        refresh,
+                        state.probes.models.first_wait(),
+                    );
+                    status.models = answer.models;
+                    status.models_pending = answer.pending;
+                }
+            }
+        }
+    }
+    Ok(status)
+}
+
+/// A status without the model catalog, for a sign-in, which never waits for it.
+fn status_without_models(
     base: &Path,
     state: &ExternalToolsState,
     tool: ToolId,
@@ -545,25 +588,18 @@ fn status_impl(
             None => notice,
         });
     }
-    if matches!(status.state, ToolState::Installed) {
-        status.models = match tool {
-            ToolId::Claude => Some(catalog::claude_models()),
-            ToolId::Codex => status.path.clone().and_then(|program| {
-                let auth =
-                    codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
-                        .tracked(&state.codex_processes);
-                state.probes.models.codex_models(
-                    &program,
-                    parent,
-                    &base.join("probes"),
-                    matches!(status.source, Some(ToolSource::Managed)),
-                    Some(&auth),
-                    probe::CODEX_MODEL_FIRST_WAIT,
-                )
-            }),
-        };
-    }
     Ok(status)
+}
+
+/// The check after a browser sign-in: a fresh status, without waiting for the model catalog.
+fn sign_in_verified(
+    base: &Path,
+    state: &ExternalToolsState,
+    tool: ToolId,
+    parent: &env::ParentEnv,
+) -> Result<bool, String> {
+    status_without_models(base, state, tool, true, None, parent)
+        .map(|status| status.signed_in == Some(true))
 }
 
 fn status_prepared_impl(
@@ -786,6 +822,13 @@ pub async fn external_tool_install<R: Runtime>(
             .sign_ins
             .stop_tool(tool)
             .map_err(InstallError::failed)?;
+        if tool == ToolId::Codex {
+            state
+                .probes
+                .models
+                .stop_managed()
+                .map_err(InstallError::failed)?;
+        }
         let result = install::install(
             &base,
             pin,
@@ -824,6 +867,9 @@ fn uninstall_impl(base: &Path, state: &ExternalToolsState, tool: ToolId) -> Resu
     }
     state.stop_runs(tool, None)?;
     state.sign_ins.stop_tool(tool)?;
+    if tool == ToolId::Codex {
+        state.probes.models.stop_managed()?;
+    }
     let root = base.join(tool.as_str());
     // Never follow a substituted managed root into a user's installation.
     match fs::symlink_metadata(&root) {
@@ -874,8 +920,7 @@ pub async fn external_tool_sign_in<R: Runtime>(
                     let (app, base, parent) = (app.clone(), base.clone(), parent.clone());
                     Box::new(move || {
                         let state = app.state::<ExternalToolsState>();
-                        status_impl(&base, &state, tool, true, None, &parent)
-                            .map(|status| status.signed_in == Some(true))
+                        sign_in_verified(&base, &state, tool, &parent)
                     })
                 };
                 sign_in_start_impl(
@@ -936,9 +981,9 @@ fn sign_in_start_impl(
     let mut spec = tool.spec();
     spec.login_args = spec.sign_in_args(account)?;
     let platform = probe::ProbePlatform::current();
-    let status = status_impl(base, state, tool, false, None, parent)?;
+    let status = status_without_models(base, state, tool, false, None, parent)?;
     // The run's own Codex home: a login there would never reach the user's. Checked only now that
-    // `status_impl` has created that folder, so that every other name for it resolves.
+    // `status_without_models` has created that folder, so that every other name for it resolves.
     if tool == ToolId::Codex
         && env::real_codex_home(platform, parent)
             .is_some_and(|home| codex_auth::is_own_codex_home(base, &home))

@@ -319,10 +319,12 @@ fn model_label(value: Option<&serde_json::Value>, slug: &str) -> Option<String> 
 }
 
 /// Reads only the bounded stdout of `codex debug models --bundled`. A malformed entry loses its
-/// own place in the list; malformed JSON or a malformed top-level catalog has no usable answer.
+/// own place in the list; malformed JSON or a malformed top-level catalog has no usable answer. Of
+/// usable entries with the same id, the first in the catalog counts.
 pub(crate) fn parse_codex_models(stdout: &str) -> Option<Vec<ToolModel>> {
     let catalog: serde_json::Value = serde_json::from_str(stdout).ok()?;
     let entries = catalog.get("models")?.as_array()?;
+    let mut seen = std::collections::HashSet::new();
     let mut models = entries
         .iter()
         .filter_map(|entry| {
@@ -358,6 +360,7 @@ pub(crate) fn parse_codex_models(stdout: &str) -> Option<Vec<ToolModel>> {
                 },
             ))
         })
+        .filter(|(_, model)| seen.insert(model.id.clone()))
         .collect::<Vec<_>>();
     models.sort_by_key(|(priority, _)| *priority);
     models.truncate(12);

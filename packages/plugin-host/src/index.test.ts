@@ -366,7 +366,7 @@ describe("external tools", () => {
     await expect(host.invokeCommand("plugin.signInold.run")).rejects.toThrow();
   });
 
-  it("keeps the 1.2.6 status and run requests for 0.1.32 and offers model selection from 0.1.33", async () => {
+  it("refuses the 0.1.33 efforts to a 0.1.32 plugin, as 1.2.6 does, and offers model selection from 0.1.33", async () => {
     const models = [{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" }];
     const status = { tool: "codex" as const, publisher: "OpenAI", state: "installed" as const,
       pinnedVersion: "1", pinnedDownloadBytes: 123, freeDiskBytes: null, canInstall: true,
