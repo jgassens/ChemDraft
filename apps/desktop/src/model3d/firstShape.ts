@@ -1,4 +1,6 @@
-import type { Model3dReadonly, Model3dRecordV1, Model3dSettings, Model3dShow, MoleculeObject } from "@chemdraft/chem-core";
+import type {
+  Model3dEngine, Model3dReadonly, Model3dRecordV1, Model3dSettings, Model3dShow, MoleculeObject
+} from "@chemdraft/chem-core";
 import type { ConformerInput, Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
 import { readModel3d } from "@chemdraft/chem-core";
 import { getConformerWorkerClient, type ConformerWorkerClient } from "../conformerClient";
@@ -44,6 +46,8 @@ export interface FirstModel3dShape {
   givenHydrogens?: HydrogenPlacement;
   /** For a new shape of a molecule that has a stored model: why that one was not used. */
   storedNotUsed?: string;
+  /** What made the shape: RDKit's embed for a new one, the stored record's engine for a stored one. */
+  engine?: Model3dEngine;
 }
 
 export type FirstModel3dShapeResult =
@@ -104,7 +108,9 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
       shape: {
         source: "embedded", coords,
         view: model3dDrawingView({ rotation, unitsPerAngstrom: overlayScale(points, coords, chemicalBondPairs), offset: { x: 0, y: 0 } }),
-        ...(storedNotUsed ? { storedNotUsed } : {})
+        ...(storedNotUsed ? { storedNotUsed } : {}),
+        // The embed only: no force field refined it.
+        engine: embedded.engine?.version ? { name: embedded.engine.name, version: embedded.engine.version } : { name: embedded.engine?.name ?? "rdkit" }
       }
     };
   } catch (error) {
@@ -128,7 +134,8 @@ function openStored(
         source: "stored", coords: seed.coords, givenHydrogens: seed.givenHydrogens,
         // Never the stored view itself: the drawing may have been turned, flipped, scaled or moved since.
         view: storedModel3dView(molecule, record),
-        stored: { show: record.show, settings: { ...record.settings }, extra: structuredClone(extra) as Record<string, unknown> }
+        stored: { show: record.show, settings: { ...record.settings }, extra: structuredClone(extra) as Record<string, unknown> },
+        ...(record.engine ? { engine: { ...record.engine } } : {})
       }
     };
   } catch (error) {

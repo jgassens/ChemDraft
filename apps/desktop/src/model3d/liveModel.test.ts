@@ -1,0 +1,1194 @@
+// The live model with a fake clock, fake display frames and a fake engine session: the animations, the pointer in
+// every order, one record per finished action and none otherwise, and nothing left after dispose().
+import {
+  createEmptyDocument, readModel3d, withModel3d, type DocumentPage, type Model3dRecordV1, type MoleculeObject
+} from "@chemdraft/chem-core";
+import { moleculeDrawnBounds, planPageSvgRender, transformPointForObject, type PageSvgFragment } from "@chemdraft/layout-engine";
+import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
+import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { drawSmiles, fakeEngineTransport, manualFrames, relabel } from "../atomPull/atomPullTestKit";
+import { openAtomPull, type AtomPullHydrogenPlacer, type AtomPullOptions } from "../atomPull/atomPullController";
+import type { FirstModel3dShapeOptions } from "./firstShape";
+import { cornerPoint, oppositeCorner, rectsMeet, type LiveCorner, type LiveRect } from "./liveBox";
+import { drawingScale, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords } from "./liveFrame";
+import {
+  LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dOptions, type LiveModel3dPointer
+} from "./liveModel";
+import {
+  FakeSession, fakeFirstShape, fakeOpenPull, manualTime, rdkitHydrogens, recordingOwner, recordingSurface, settle
+} from "./liveModelTestKit";
+import { MODEL3D_ENGINE, model3dSessionSeed } from "./record";
+import { storedModel3dView } from "./view";
+
+const LIMIT = { timeout: 60_000 };
+let alanine: MoleculeObject;
+beforeAll(async () => {
+  installNodeRdkitModuleLoader();
+  alanine = drawSmiles(await ensureRdkit(), "C[C@H](N)C(=O)O");
+}, 60_000);
+afterAll(() => resetRdkitForTesting());
+
+interface Setup {
+  molecule?: MoleculeObject;
+  reduced?: boolean;
+  refuse?: string | (() => string | undefined);
+  hold?: LiveModel3dHold;
+  firstWait?: Promise<void>;
+  openWait?: Promise<void>;
+  reachable?: { x: number; y: number; width: number; height: number };
+  surroundings?: () => { page: LiveRect; taken: readonly LiveRect[] };
+  firstShape?: LiveModel3dOptions["firstShape"];
+  placeHydrogens?: AtomPullHydrogenPlacer;
+}
+
+function setup(options: Setup = {}) {
+  const molecule = options.molecule ?? alanine;
+  const time = manualTime();
+  const drawing = recordingSurface();
+  const owner = recordingOwner();
+  const sessions: FakeSession[] = [];
+  const firstCalls: FirstModel3dShapeOptions[] = [];
+  const pulls: AtomPullOptions[] = [];
+  const openPull = fakeOpenPull(sessions, { refuse: options.refuse, wait: options.openWait });
+  const live = new LiveModel3d({
+    molecule, owner: owner.owner, surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule,
+    reducedMotion: () => options.reduced ?? false, hold: options.hold, pxPerUnit: () => 1,
+    reachable: options.reachable ? () => options.reachable : undefined,
+    ...(options.surroundings ? { surroundings: options.surroundings } : {}),
+    firstShape: options.firstShape ?? fakeFirstShape({ calls: firstCalls, wait: options.firstWait }),
+    openPull: asked => { pulls.push(asked); return openPull(asked); },
+    ...(options.placeHydrogens ? { pullOptions: { placeHydrogens: options.placeHydrogens } } : {}),
+    stereoCheck: async () => () => undefined
+  });
+  return { live, time, drawing, owner, sessions, firstCalls, pulls, molecule };
+}
+type Live = ReturnType<typeof setup>;
+
+/** Opens to 3D and lets Avogadro settle: the opening's one record. */
+async function opened(t: Live, show: "3d" | "both" = "3d"): Promise<Model3dRecordV1> {
+  t.live.setShow(show);
+  await settle();
+  t.time.frame(0);
+  t.time.frame(LIVE_OPEN_MS + 10);
+  t.sessions.at(-1)?.converge();
+  t.time.frame();
+  expect(t.live.state().phase).toBe("rest");
+  return t.owner.records.at(-1)!.record;
+}
+
+/** The record stored in the molecule, as the window does, and the live model told. */
+function store(t: Live, record: Model3dRecordV1): MoleculeObject {
+  const molecule = withModel3d(t.molecule, record);
+  t.molecule = molecule;
+  t.live.update(molecule);
+  t.time.frame();
+  return molecule;
+}
+
+const pointer = (x: number, y: number, extra: Partial<LiveModel3dPointer> = {}): LiveModel3dPointer =>
+  ({ pointerId: 1, x, y, pointerType: "mouse", ...extra });
+
+/** A point inside the box where a press turns. */
+function emptySpot(t: Live): { x: number; y: number } {
+  const box = t.live.box()!;
+  for (let i = 1; i < 20; i += 1) {
+    for (const p of [{ x: box.x + i, y: box.y + i }, { x: box.x + box.width - i, y: box.y + box.height - i }]) {
+      if (t.live.hitTest(pointer(p.x, p.y)) === "space") return p;
+    }
+  }
+  throw new Error("no empty spot in the box");
+}
+
+function atomSpot(t: Live, index: number) {
+  const atom = t.drawing.last()!.atoms.find(candidate => candidate.id === String(index))!;
+  return { x: atom.x, y: atom.y };
+}
+
+function drag(t: Live, from: { x: number; y: number }, by: { x: number; y: number }, steps = 4, extra: Partial<LiveModel3dPointer> = {}) {
+  expect(t.live.press(pointer(from.x, from.y, extra))).toBe("held");
+  for (let step = 1; step <= steps; step += 1) {
+    t.live.move(pointer(from.x + by.x * step / steps, from.y + by.y * step / steps, extra));
+    t.time.frame();
+  }
+}
+
+/** Every number of some fragments, colors aside. */
+function numbersOf(fragments: readonly PageSvgFragment[]) {
+  const numbers: number[] = [];
+  const text = JSON.stringify(fragments).replace(/#[0-9a-f]{3,8}\b|-?\d+(?:\.\d+)?(?:e[-+]?\d+)?/gi, match => {
+    if (match.startsWith("#")) return match;
+    numbers.push(Number(match));
+    return "@";
+  });
+  return { text, numbers };
+}
+
+function expectSamePicture(a: readonly PageSvgFragment[], b: readonly PageSvgFragment[]) {
+  const one = numbersOf(a), two = numbersOf(b);
+  expect(two.text).toBe(one.text);
+  expect(two.numbers).toHaveLength(one.numbers.length);
+  expect(Math.max(0, ...two.numbers.map((value, index) => Math.abs(value - one.numbers[index]!)))).toBeLessThanOrEqual(0.01);
+}
+
+const pageOf = (objects: MoleculeObject[]): DocumentPage =>
+  ({ ...createEmptyDocument({ now: "2026-12-25T08:00:00.000Z", pageId: "page_1" }).pages[0]!, objects });
+
+describe("from the drawing to 3D", () => {
+  it("starts from the drawing exactly as it stands on the page, turned by 40 degrees", LIMIT, async () => {
+    const t = setup({ molecule: { ...alanine, rotation: 40 } });
+    t.live.setShow("3d");
+    await settle();
+    expect(t.live.state()).toMatchObject({ phase: "opening", show: "3d", hidesDrawing: true });
+    t.time.frame(0);
+    const first = t.drawing.last()!;
+    t.molecule.atoms.forEach((atom, index) => {
+      const drawn = first.atoms.find(candidate => candidate.id === String(index))!;
+      const page = transformPointForObject(t.molecule, atom);
+      expect(Math.abs(drawn.x - page.x)).toBeLessThan(1e-6);
+      expect(Math.abs(drawn.y - page.y)).toBeLessThan(1e-6);
+    });
+    // Added hydrogens are inside their atoms at the start, so none shows.
+    expect(first.atoms.every(atom => Number(atom.id) < t.molecule.atoms.length)).toBe(true);
+  });
+
+  it("goes to the shape Avogadro is optimizing meanwhile: every chunk moves the goal", LIMIT, async () => {
+    const t = setup();
+    t.live.setShow("3d");
+    await settle();
+    const session = t.sessions[0]!;
+    expect(session.calls).toEqual(["optimize"]);
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS / 2);
+    const before = atomSpot(t, 0);
+    // A chunk moves one atom: the goal moves, and with it the picture, at the same moment of the animation.
+    session.send({ drawn: session.state.drawn.map((value, index) => index === 0 ? value + 0.8 : value) });
+    t.time.frame(0);
+    const after = atomSpot(t, 0);
+    expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeGreaterThan(1);
+    expect(t.owner.records).toHaveLength(0);
+    // Past the end of the animation the picture is Avogadro's shape itself, as the page would draw it.
+    t.time.frame(LIVE_OPEN_MS);
+    expect(t.live.state().phase).toBe("settling");
+    const shape = { drawn: session.state.drawn, hydrogens: session.state.hydrogens, hydrogenParents: session.state.hydrogenParents, hiddenHydrogens: [] };
+    const first = await fakeFirstShape()({ molecule: t.molecule, checkStereo: () => undefined });
+    if (first.status !== "ready") throw new Error("no shape");
+    const place = placeOf(first.shape.view);
+    const topology = liveTopology(t.molecule, shape, place);
+    const expected = layoutLiveRecord(t.molecule, liveFrameRecord(t.molecule, topology, { ...place, coords: recordCoords(shape, topology) },
+      t.live["model"]!.settings, "3d"), { color: "#ffffff", dark: false })!;
+    expectSamePicture(t.drawing.last()!.model, expected.fragments);
+  });
+
+  it("takes at least 0.75 s, and the settling afterwards belongs to the step that opened it", LIMIT, async () => {
+    const t = setup();
+    t.live.setShow("3d");
+    await settle();
+    const session = t.sessions[0]!;
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS - 50);
+    expect(t.live.state().phase).toBe("opening");
+    t.time.frame(60);
+    expect(t.live.state().phase).toBe("settling");
+    for (let chunk = 0; chunk < 5; chunk += 1) {
+      session.send({ drawn: session.state.drawn.map((value, index) => index === 3 ? value + 0.05 : value) });
+      t.time.frame();
+    }
+    expect(t.owner.records).toHaveLength(0);
+    session.converge();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D"]);
+    const { record } = t.owner.records[0]!;
+    expect(record.show).toBe("3d");
+    expect(record.coords3d.slice(0, session.state.drawn.length)).toEqual(Array.from(session.state.drawn, value => Math.round(value * 1e4) / 1e4));
+    t.time.frame();
+    expect(t.time.waiting()).toBe(0);
+  });
+
+  it("with reduced motion it shows Avogadro's settled shape at once", LIMIT, async () => {
+    const t = setup({ reduced: true });
+    t.live.setShow("both");
+    await settle();
+    t.time.frame();
+    expect(t.live.state()).toMatchObject({ phase: "preparing", hidesDrawing: false });
+    expect(t.drawing.pictures).toHaveLength(0);
+    t.sessions[0]!.converge();
+    expect(t.live.state()).toMatchObject({ phase: "rest", show: "both" });
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show 2D and 3D"]);
+    t.time.frame();
+    const record = t.owner.records[0]!.record;
+    expectSamePicture(t.drawing.last()!.model, layoutLiveRecord(t.molecule, record, { color: "#ffffff", dark: false })!.fragments);
+    t.live.setShow("2d");
+    t.time.frame();
+    expect(t.live.state().phase).toBe("2d");
+  });
+
+  it("goes back to the drawing animated, and 3D again keeps the shape, turn, size and place", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    t.live.setSelected(true);
+    t.time.frame();
+    drag(t, emptySpot(t), { x: 30, y: 12 });
+    t.live.release(1);
+    store(t, t.owner.records.at(-1)!.record);
+    const box = t.live.box()!;
+    drag(t, { x: box.x + box.width - 2, y: box.y + box.height - 2 }, { x: 25, y: 25 });
+    t.live.release(1);
+    store(t, t.owner.records.at(-1)!.record);
+    const before = t.owner.records.at(-1)!.record;
+
+    t.live.setShow("2d");
+    expect(t.live.state()).toMatchObject({ phase: "closing", hidesDrawing: true });
+    t.time.frame(0);
+    t.time.frame(LIVE_CLOSE_MS - 1);
+    const end = t.drawing.last()!;
+    t.molecule.atoms.forEach((atom, index) => {
+      const drawn = end.atoms.find(candidate => candidate.id === String(index))!;
+      expect(Math.hypot(drawn.x - atom.x, drawn.y - atom.y)).toBeLessThan(0.05);
+    });
+    t.time.frame(2);
+    expect(t.live.state()).toMatchObject({ phase: "2d", show: "2d", hidesDrawing: false });
+    expect(t.owner.records.at(-1)!.label).toBe("Show in 2D");
+    store(t, t.owner.records.at(-1)!.record);
+
+    t.live.setShow("3d");
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 1);
+    expect(t.live.state().phase).toBe("rest");
+    const again = t.owner.records.at(-1)!;
+    expect(again.label).toBe("Show in 3D");
+    expect(again.record.coords3d).toEqual(before.coords3d);
+    expect(again.record.view.rotation).toEqual(before.view.rotation);
+    expect(again.record.view.unitsPerAngstrom).toBe(before.view.unitsPerAngstrom);
+    expect(again.record.view.offset).toEqual(before.view.offset);
+    expect(t.firstCalls).toHaveLength(1);
+  });
+});
+
+describe("one record per finished action", () => {
+  it("a turn gives one record when let go, none while turning, none for a click", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    expect(t.owner.records).toHaveLength(1);
+    const spot = emptySpot(t);
+    expect(t.live.cursorAt(pointer(spot.x, spot.y))).toBe("turn");
+    drag(t, spot, { x: 40, y: -10 });
+    expect(t.live.cursorAt()).toBe("turn");
+    expect(t.owner.records).toHaveLength(1);
+    t.live.release(1);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Turn 3D model"]);
+    expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+    t.live.move(pointer(spot.x + 1, spot.y));
+    t.live.release(1);
+    expect(t.owner.records).toHaveLength(2);
+    expect(t.owner.clicks()).toBe(1);
+  });
+
+  it("Option turns from an atom; a lost capture keeps the turn", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const atom = atomSpot(t, 1);
+    expect(t.live.hitTest(pointer(atom.x, atom.y))).toBe("atom");
+    expect(t.live.hitTest(pointer(atom.x, atom.y, { altKey: true }))).toBe("space");
+    drag(t, atom, { x: 0, y: 30 }, 3, { altKey: true });
+    expect(t.sessions[0]!.calls.filter(call => call.startsWith("grab"))).toEqual([]);
+    // The window turns a lost capture or a pointer cancel into a release.
+    expect(t.live.release(1)).toBe(true);
+    expect(t.owner.records.at(-1)!.label).toBe("Turn 3D model");
+  });
+
+  it("a pull lights its atom first, gives one record once Avogadro settles it, and none when it is put back", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const session = t.sessions[0]!;
+    const atom = atomSpot(t, 2);
+    t.live.hoverAt(pointer(atom.x, atom.y));
+    t.time.frame();
+    expect(t.drawing.last()!.lit).toMatchObject({ held: false });
+    expect(t.live.cursorAt(pointer(atom.x, atom.y))).toBe("grab");
+    drag(t, atom, { x: 20, y: 5 });
+    expect(t.live.cursorAt()).toBe("grabbing");
+    expect(session.calls).toContain("grab 2");
+    expect(session.aims.length).toBeGreaterThan(0);
+    expect(t.drawing.last()!.lit).toMatchObject({ held: true });
+    // The atom can't follow: it stays where it is shown and a line runs to the pointer.
+    session.send({ gap: { distance: 0.5, heldBy: "reach" } });
+    t.time.frame();
+    expect(t.drawing.last()!.gap?.to).toEqual({ x: atom.x + 20, y: atom.y + 5 });
+    session.send({ drawn: session.state.drawn.map((value, index) => index === 6 ? value + 0.3 : value) });
+    t.time.frame();
+    expect(t.owner.records).toHaveLength(1);
+    t.live.release(1);
+    expect(session.calls.at(-1)).toBe("release");
+    expect(t.owner.records).toHaveLength(1);
+    session.answer();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Pull atom in 3D"]);
+
+    drag(t, atomSpot(t, 2), { x: -15, y: 0 });
+    session.frame();
+    t.live.release(1);
+    session.answer("put-back");
+    expect(t.owner.records).toHaveLength(2);
+    expect(t.live.escape()).toBe(false);
+  });
+
+  it("Esc puts back a pull and a turn, and nothing is recorded", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 0), { x: 25, y: 0 });
+    session.send({ drawn: session.state.drawn.map((value, index) => index === 0 ? value + 0.5 : value) });
+    expect(t.live.escape()).toBe(true);
+    expect(session.calls.at(-1)).toBe("cancel");
+    t.live.move(pointer(0, 0));
+    t.live.release(1);
+    expect(t.live.escape()).toBe(false);
+    session.answer();
+    expect(t.owner.records).toHaveLength(1);
+
+    t.time.frame();
+    const rest = t.drawing.last()!.model;
+    drag(t, emptySpot(t), { x: 30, y: 30 });
+    expect(t.live.escape()).toBe(true);
+    t.time.frame();
+    expectSamePicture(t.drawing.last()!.model, rest);
+    t.live.release(1);
+    expect(t.owner.records).toHaveLength(1);
+    expect(t.live.escape()).toBe(false);
+  });
+
+  it("a setting is one record; the same setting again is none", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    t.live.setSetting("style", "stick");
+    t.live.setSetting("style", "stick");
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D style"]);
+    expect(t.owner.records[1]!.record.settings.style).toBe("stick");
+    t.live.setShow("3d");
+    t.live.setShow("both");
+    // It travels beside the drawing, and the change is one record once it stands there.
+    t.time.frame(0);
+    expect(t.owner.records).toHaveLength(2);
+    t.time.frame(1000);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D style", "Show 2D and 3D"]);
+  });
+});
+
+describe("pointers", () => {
+  it("a second pointer is ignored, and only one model of a page is held", LIMIT, async () => {
+    const hold: LiveModel3dHold = {};
+    const a = setup({ hold });
+    const b = setup({ hold, molecule: { ...alanine, id: "other", atoms: alanine.atoms.map(atom => ({ ...atom, x: atom.x + 400 })), x: alanine.x + 400 } });
+    await opened(a);
+    await opened(b);
+    const inA = emptySpot(a), inB = emptySpot(b);
+    expect(a.live.press(pointer(inA.x, inA.y))).toBe("held");
+    expect(a.live.press(pointer(inA.x, inA.y, { pointerId: 2 }))).toBe("ignored");
+    expect(b.live.press(pointer(inB.x, inB.y, { pointerId: 2 }))).toBe("ignored");
+    expect(a.live.move(pointer(inA.x + 30, inA.y, { pointerId: 2 }))).toBe(false);
+    expect(a.live.release(2)).toBe(false);
+    a.live.release(1);
+    expect(b.live.press(pointer(inB.x, inB.y, { pointerId: 2 }))).toBe("held");
+    b.live.release(2);
+    expect(a.owner.records).toHaveLength(1);
+    expect(b.owner.records).toHaveLength(1);
+  });
+
+  it("a press during the opening ends it with Avogadro's shape so far, records the opening, and takes hold", LIMIT, async () => {
+    const t = setup();
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS / 3);
+    const spot = emptySpot(t);
+    expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+    expect(t.sessions[0]!.calls).toEqual(["optimize", "cancel"]);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D"]);
+    t.live.move(pointer(spot.x + 30, spot.y));
+    t.live.release(1);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Turn 3D model"]);
+  });
+
+  it("an engine that can't start leaves a model that turns and resizes, and says so once", LIMIT, async () => {
+    const t = setup({ refuse: "this build has no 3D engine" });
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 1);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D"]);
+    expect(t.live.state().pullRefused).toBe("this build has no 3D engine");
+    const atom = atomSpot(t, 1);
+    expect(t.live.hitTest(pointer(atom.x, atom.y))).toBe("space");
+    drag(t, atom, { x: 30, y: 0 });
+    t.live.release(1);
+    t.live.setSelected(true);
+    t.time.frame();
+    const box = t.live.box()!;
+    drag(t, { x: box.x + 2, y: box.y + 2 }, { x: -20, y: -20 });
+    t.live.release(1);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Turn 3D model", "Resize 3D model"]);
+    expect(t.owner.statuses.filter(message => message.startsWith("Pulling atoms isn't available"))).toHaveLength(1);
+  });
+});
+
+describe("records from outside", () => {
+  it("its own record coming back changes nothing; another one replaces what is shown, and is never answered", LIMIT, async () => {
+    const t = setup();
+    const record = await opened(t);
+    const shown = t.drawing.last()!.model;
+    store(t, structuredClone(record));
+    expect(t.owner.records).toHaveLength(1);
+    expectSamePicture(t.drawing.last()!.model, shown);
+    const restyled = { ...structuredClone(record), settings: { ...record.settings, style: "wireframe" as const } };
+    store(t, restyled);
+    expect(t.owner.records).toHaveLength(1);
+    expectSamePicture(t.drawing.last()!.model, layoutLiveRecord(t.molecule, restyled, { color: "#ffffff", dark: false })!.fragments);
+  });
+
+  it("an undo during the animation back to the drawing ends it and shows the record, recording nothing", LIMIT, async () => {
+    const t = setup();
+    const first = await opened(t);
+    store(t, first);
+    drag(t, emptySpot(t), { x: 30, y: 30 });
+    t.live.release(1);
+    store(t, t.owner.records.at(-1)!.record);
+    t.live.setShow("2d");
+    t.time.frame(LIVE_CLOSE_MS / 2);
+    store(t, first);
+    expect(t.live.state()).toMatchObject({ phase: "rest", show: "3d" });
+    t.time.frame(LIVE_CLOSE_MS);
+    expect(t.owner.records).toHaveLength(2);
+    expectSamePicture(t.drawing.last()!.model, layoutLiveRecord(t.molecule, first, { color: "#ffffff", dark: false })!.fragments);
+  });
+
+  it("an undo during the opening animation that brings back a record shows that record, recording nothing", LIMIT, async () => {
+    const t = setup();
+    const old = await opened(t);
+    const other = setup({ molecule: t.molecule });
+    other.live.setShow("3d");
+    await settle();
+    other.time.frame(LIVE_OPEN_MS / 2);
+    store(other, old);
+    expect(other.live.state()).toMatchObject({ phase: "rest", show: "3d" });
+    other.time.frame(LIVE_OPEN_MS);
+    other.sessions[0]?.converge();
+    expect(other.owner.records).toHaveLength(0);
+    expect(other.sessions[0]!.closed).toBe(true);
+  });
+
+  it("the record going away (an undo of the opening) takes the model away at once", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    t.molecule = alanine;
+    t.live.update(alanine);
+    expect(t.live.state()).toMatchObject({ phase: "2d", hidesDrawing: false });
+    expect(t.sessions[0]!.closed).toBe(true);
+    expect(t.owner.records).toHaveLength(1);
+  });
+});
+
+describe("the box", () => {
+  it.each(["se", "nw", "ne", "sw"] as const)("a %s handle resizes with the opposite corner staying; a double click gives exactly 100 %%",
+    LIMIT, async (corner: LiveCorner) => {
+      const t = setup();
+      await opened(t);
+      t.live.setSelected(true);
+      t.time.frame();
+      const before = t.live.box()!;
+      const fixed = cornerPoint(before, oppositeCorner(corner));
+      const at = cornerPoint(before, corner);
+      const inward = { x: corner.endsWith("w") ? 2 : -2, y: corner.startsWith("n") ? 2 : -2 };
+      const grip = { x: at.x + inward.x, y: at.y + inward.y };
+      expect(t.live.hitTest(pointer(grip.x, grip.y))).toBe(corner);
+      drag(t, grip, { x: -inward.x * 12, y: -inward.y * 12 });
+      const grown = t.live.box()!;
+      expect(grown.width).toBeGreaterThan(before.width + 20);
+      const still = cornerPoint(grown, oppositeCorner(corner));
+      expect(Math.hypot(still.x - fixed.x, still.y - fixed.y)).toBeLessThan(0.05);
+      t.live.release(1);
+      expect(t.owner.records.at(-1)!.label).toBe("Resize 3D model");
+      const resizedTo = t.live.box()!;
+      const grabAgain = cornerPoint(resizedTo, corner);
+      expect(t.live.doubleClick(pointer(grabAgain.x + inward.x, grabAgain.y + inward.y))).toBe(true);
+      t.time.frame();
+      expect(t.live.size()).toBe(1);
+      const record = t.owner.records.at(-1)!.record;
+      expect(record.view.unitsPerAngstrom).toBe(drawingScale(t.molecule, t.live["model"]!.shape.drawn));
+      const back = cornerPoint(t.live.box()!, oppositeCorner(corner));
+      const keptCorner = cornerPoint(resizedTo, oppositeCorner(corner));
+      expect(Math.hypot(back.x - keptCorner.x, back.y - keptCorner.y)).toBeLessThan(0.05);
+      const count = t.owner.records.length;
+      t.live.doubleClick(pointer(grabAgain.x + inward.x, grabAgain.y + inward.y));
+      expect(t.owner.records).toHaveLength(count);
+    });
+
+  it("dragging the outline moves the model; the drawing keeps its place; the box stays reachable off the page", LIMIT, async () => {
+    const page = { x: 0, y: 0, width: 600, height: 600 };
+    const t = setup({ reachable: page });
+    await opened(t);
+    t.live.setSelected(true);
+    t.time.frame();
+    const box = t.live.box()!;
+    const edge = { x: box.x, y: box.y + box.height / 2 };
+    expect(t.live.hitTest(pointer(edge.x, edge.y))).toBe("outline");
+    expect(t.live.cursorAt(pointer(edge.x, edge.y))).toBe("move");
+    const by = page.width - (box.x + box.width) + box.width / 2;
+    drag(t, edge, { x: by, y: 0 });
+    t.live.release(1);
+    const { record } = t.owner.records.at(-1)!;
+    expect(t.owner.records.at(-1)!.label).toBe("Move 3D model");
+    expect(record.view.offset.x).toBeCloseTo(by, 6);
+    expect(record.view.offset.y).toBeCloseTo(0, 6);
+    expect(record.view.drawnAt).toEqual(t.owner.records[0]!.record.view.drawnAt);
+    // Partly off the page: the outline and the handles run along the page's edge.
+    const shown = t.live.box()!;
+    expect(shown.x + shown.width).toBeCloseTo(page.width, 6);
+    const handle = cornerPoint(shown, "se");
+    expect(t.live.hitTest(pointer(handle.x - 2, handle.y - 2))).toBe("se");
+    // Never all of it: a move leaves enough on the page to take it back.
+    drag(t, { x: shown.x, y: shown.y + shown.height / 2 }, { x: 2000, y: 3000 });
+    t.live.release(1);
+    const kept = t.live.box()!;
+    expect(kept.x).toBeLessThanOrEqual(page.width - 32 + 1e-6);
+    expect(kept.y).toBeLessThanOrEqual(page.height - 32 + 1e-6);
+    expect(t.live.hitTest(pointer(kept.x + 2, kept.y + 2))).toBe("nw");
+  });
+});
+
+describe("frames and dispose", () => {
+  it("asks for no frame while nothing moves", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    expect(t.time.waiting()).toBe(0);
+    const spot = emptySpot(t);
+    t.live.hoverAt(pointer(spot.x, spot.y));
+    expect(t.time.waiting()).toBe(1);
+    t.time.frame();
+    expect(t.time.waiting()).toBe(0);
+  });
+
+  it("dispose while the first shape is made leaves nothing", LIMIT, async () => {
+    let finish: () => void = () => undefined;
+    const t = setup({ firstWait: new Promise(resolve => { finish = resolve; }) });
+    t.live.setShow("3d");
+    await settle();
+    t.live.dispose();
+    expect(t.firstCalls[0]!.signal?.aborted).toBe(true);
+    finish();
+    await settle();
+    expect(t.sessions).toHaveLength(0);
+    expect(t.time.waiting()).toBe(0);
+    expect(t.owner.records).toHaveLength(0);
+    expect(t.owner.statuses).toHaveLength(0);
+  });
+
+  it("dispose while the engine starts closes the session that comes later", LIMIT, async () => {
+    let finish: () => void = () => undefined;
+    const t = setup({ openWait: new Promise(resolve => { finish = resolve; }) });
+    t.live.setShow("3d");
+    await settle();
+    t.live.dispose();
+    expect(t.pulls[0]!.signal?.aborted).toBe(true);
+    finish();
+    await settle();
+    expect(t.sessions.every(session => session.closed)).toBe(true);
+    expect(t.time.waiting()).toBe(0);
+    expect(t.owner.records).toHaveLength(0);
+  });
+
+  it.each(["opening", "settling", "pulling", "settling a pull", "turning", "closing"] as const)(
+    "dispose while %s leaves no frame, session or hold", LIMIT, async when => {
+      const hold: LiveModel3dHold = {};
+      const t = setup({ hold });
+      if (when === "opening" || when === "settling") {
+        t.live.setShow("3d");
+        await settle();
+        t.time.frame(0);
+        if (when === "settling") t.time.frame(LIVE_OPEN_MS + 1);
+      } else {
+        await opened(t);
+        if (when === "pulling" || when === "settling a pull") drag(t, atomSpot(t, 1), { x: 10, y: 10 });
+        if (when === "settling a pull") t.live.release(1);
+        if (when === "turning") drag(t, emptySpot(t), { x: 10, y: 10 });
+        if (when === "closing") {
+          t.live.setShow("2d");
+          t.time.frame(10);
+        }
+      }
+      const records = t.owner.records.length;
+      t.live.dispose();
+      expect(t.time.waiting()).toBe(0);
+      expect(t.sessions.every(session => session.closed)).toBe(true);
+      expect(hold.holder).toBeUndefined();
+      expect(t.drawing.cleared()).toBeGreaterThan(0);
+      t.sessions[0]?.converge();
+      t.sessions[0]?.answer();
+      t.live.setShow("both");
+      t.live.update({ ...t.molecule });
+      expect(t.live.press(pointer(0, 0))).toBeUndefined();
+      expect(t.time.waiting()).toBe(0);
+      expect(t.owner.records).toHaveLength(records);
+    });
+});
+
+describe("pictures and records", () => {
+  it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)(
+    "at rest the live view draws what the page draws for its record (%s)", LIMIT, async style => {
+      const t = setup({ molecule: { ...alanine, rotation: 25 } });
+      store(t, await opened(t));
+      t.live.setSetting("style", style);
+      drag(t, emptySpot(t), { x: 35, y: -20 });
+      t.live.release(1);
+      const record = t.owner.records.at(-1)!.record;
+      const molecule = store(t, record);
+      expect(readModel3d(molecule).status).toBe("current");
+      const plan = planPageSvgRender(pageOf([molecule]));
+      const group = plan.fragments.find(fragment => fragment.key === `stored-model3d-${molecule.id}`);
+      if (group?.kind !== "element") throw new Error("the page drew no model");
+      expectSamePicture(t.drawing.last()!.model, group.children);
+    });
+
+  it("a fresh shape for an outdated record keeps its settings, show and extra keys", LIMIT, async () => {
+    const t = setup();
+    const record = await opened(t);
+    const changed = { ...alanine, atoms: alanine.atoms.map((atom, index) => index === 0 ? { ...atom, element: "N" } : atom) };
+    const outdated = withModel3d(changed, { ...record, show: "both", settings: { ...record.settings, style: "stick" }, later: { kept: 1 } });
+    expect(readModel3d(outdated).status).toBe("outdated");
+    const fresh = setup({ molecule: outdated });
+    fresh.live.renew();
+    await settle();
+    fresh.time.frame(0);
+    fresh.time.frame(LIVE_OPEN_MS + 1);
+    fresh.sessions[0]!.converge();
+    const made = fresh.owner.records.at(-1)!;
+    expect(made.label).toBe("Update 3D model");
+    expect(made.record).toMatchObject({ show: "both", settings: { style: "stick" }, later: { kept: 1 } });
+    expect(readModel3d(withModel3d(changed, made.record)).status).toBe("current");
+  });
+
+  it("hydrogens a pull presses together are held apart in the picture, never in the record", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    t.live.setSetting("hydrogens", "all");
+    t.time.frame();
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 15, y: 0 });
+    // The first atom's two hydrogens, pressed to 0.1 Å apart by the drag.
+    const hydrogens = session.state.hydrogens.slice();
+    for (let axis = 0; axis < 3; axis += 1) hydrogens[3 + axis] = hydrogens[axis]! + (axis === 0 ? 0.1 : 0);
+    session.send({ hydrogens });
+    t.time.frame();
+    const count = t.molecule.atoms.length;
+    const h = (index: number) => t.drawing.last()!.atoms.find(atom => atom.id === String(index))!;
+    expect(Math.hypot(h(count).x - h(count + 1).x, h(count).y - h(count + 1).y)).toBeGreaterThan(5);
+    t.live.release(1);
+    session.answer();
+    const { record } = t.owner.records.at(-1)!;
+    expect(record.coords3d.slice(3 * count, 3 * count + 6)).toEqual(Array.from(hydrogens.slice(0, 6), value => Math.round(value * 1e4) / 1e4));
+  });
+
+  it("follows the drawing when it is moved or turned on the page, recording nothing", LIMIT, async () => {
+    const t = setup();
+    const record = await opened(t);
+    const molecule = withModel3d({ ...alanine, rotation: 30 }, record);
+    t.molecule = molecule;
+    t.live.update(molecule);
+    t.time.frame();
+    expect(t.owner.records).toHaveLength(1);
+    expect(placeOf(t.live["model"]!.place)).toEqual(placeOf(storedModel3dView(molecule, record)));
+    expectSamePicture(t.drawing.last()!.model, layoutLiveRecord(molecule, record, { color: "#ffffff", dark: false })!.fragments);
+  });
+});
+
+/** The drawn coordinates of a record, the drawn atoms only. */
+const drawnOf = (t: Live, record: Model3dRecordV1) => record.coords3d.slice(0, 3 * t.molecule.atoms.length);
+const atRestOf = (session: FakeSession, t: Live) => Array.from(session.state.drawn.slice(0, 3 * t.molecule.atoms.length), value => Math.round(value * 1e4) / 1e4);
+
+describe("records wait for the shape at rest", () => {
+  it("pull, let go, turn before the settle comes back: one record of both once settled, and Esc is the page's again", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.3);
+    t.live.release(1);
+    expect(session.state.phase).toBe("settling");
+    const spot = emptySpot(t);
+    drag(t, spot, { x: 30, y: 10 });
+    t.live.release(1);
+    // The turn finished while the pull settles: it waits for the settle.
+    expect(t.owner.records).toHaveLength(1);
+    session.answer();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Pull atom in 3D and turn 3D model"]);
+    const record = t.owner.records[1]!.record;
+    expect(drawnOf(t, record)).toEqual(atRestOf(session, t));
+    expect(record.view.rotation).not.toEqual(t.owner.records[0]!.record.view.rotation);
+    expect(t.live.escape()).toBe(false);
+    t.time.frame(1000);
+    expect(t.time.waiting()).toBe(0);
+  });
+
+  it("pull, let go, pull again before the settle comes back: both pulls share one record", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.3);
+    t.live.release(1);
+    drag(t, atomSpot(t, 1), { x: -10, y: 5 });
+    session.answer();
+    expect(session.state.phase).toBe("pulling");
+    session.frame(0.2);
+    expect(t.owner.records).toHaveLength(1);
+    t.live.release(1);
+    expect(t.owner.records).toHaveLength(1);
+    session.answer();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Pull atom in 3D"]);
+    expect(drawnOf(t, t.owner.records[1]!.record)).toEqual(atRestOf(session, t));
+    expect(t.live.escape()).toBe(false);
+  });
+
+  it("the engine drops a pull in the middle of the drag: nothing is recorded, and Esc is the page's again", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.3);
+    session.drop("the engine stopped answering");
+    session.reseed();
+    t.live.release(1);
+    expect(t.live.escape()).toBe(false);
+    expect(t.owner.records).toHaveLength(1);
+    expect(t.owner.statuses.at(-1)).toContain("put back");
+  });
+
+  it("3D to Both while a pull is held stores the shape from before the pull, once the put-back comes", LIMIT, async () => {
+    const t = setup();
+    const first = await opened(t);
+    store(t, first);
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.4);
+    t.live.setShow("both");
+    t.time.frame(0);
+    t.time.frame(1000);
+    expect(t.owner.records).toHaveLength(1);
+    session.answer();
+    const { record, label } = t.owner.records.at(-1)!;
+    expect(label).toBe("Show 2D and 3D");
+    expect(record.coords3d).toEqual(first.coords3d);
+    expect(record.show).toBe("both");
+    t.live.release(1);
+    expect(t.owner.records).toHaveLength(2);
+  });
+
+  it("to 2D with reduced motion while a pull is held: the session stays until the put-back, which is what is stored", LIMIT, async () => {
+    const t = setup({ reduced: true });
+    t.live.setShow("3d");
+    await settle();
+    t.sessions[0]!.converge();
+    t.time.frame();
+    const first = t.owner.records[0]!.record;
+    store(t, first);
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.4);
+    t.live.setShow("2d");
+    t.time.frame();
+    expect(t.live.state().phase).toBe("2d");
+    expect(t.owner.records).toHaveLength(1);
+    expect(session.closed).toBe(false);
+    session.answer();
+    const { record, label } = t.owner.records.at(-1)!;
+    expect(label).toBe("Show in 2D");
+    expect(record.coords3d).toEqual(first.coords3d);
+    expect(session.closed).toBe(true);
+  });
+
+  it("dispose while a pull settles stores the turn done meanwhile with the last shape at rest, and says the pull was lost", LIMIT, async () => {
+    const t = setup();
+    const first = await opened(t);
+    store(t, first);
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.4);
+    t.live.release(1);
+    drag(t, emptySpot(t), { x: 30, y: 10 });
+    t.live.release(1);
+    t.live.dispose();
+    const { record, label } = t.owner.records.at(-1)!;
+    expect(label).toBe("Turn 3D model");
+    expect(record.coords3d).toEqual(first.coords3d);
+    expect(record.view.rotation).not.toEqual(first.view.rotation);
+    expect(t.owner.statuses.at(-1)).toContain("was not kept");
+    expect(session.closed).toBe(true);
+  });
+
+  it("a record from outside while a pull settles is shown; what was due is said to be lost, never stored over it", LIMIT, async () => {
+    const t = setup();
+    const first = await opened(t);
+    store(t, first);
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.4);
+    t.live.release(1);
+    store(t, { ...structuredClone(first), settings: { ...first.settings, style: "stick" } });
+    session.answer();
+    expect(t.owner.records).toHaveLength(1);
+    expect(t.owner.statuses.at(-1)).toContain("was not kept");
+    expect(t.live.escape()).toBe(false);
+  });
+
+  it("two records on their way to an owner that stores later never bring back an older place or end a turn", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    drag(t, emptySpot(t), { x: 30, y: 0 });
+    t.live.release(1);
+    drag(t, emptySpot(t), { x: 0, y: 30 });
+    t.live.release(1);
+    const [, one, two] = t.owner.records;
+    drag(t, emptySpot(t), { x: 20, y: 20 });
+    const turning = placeOf(t.live["model"]!.place);
+    store(t, one!.record);
+    expect(t.live.state().held).toBe(true);
+    expect(placeOf(t.live["model"]!.place)).toEqual(turning);
+    store(t, two!.record);
+    expect(t.live.state().held).toBe(true);
+    t.live.release(1);
+    expect(t.owner.records).toHaveLength(4);
+    expect(t.owner.records[3]!.record.view.rotation).toEqual(turning.rotation);
+  });
+});
+
+describe("what a record holds", () => {
+  it("on a reopened molecule with an OMe label, a click on an atom and a pull put back record nothing", LIMIT, async () => {
+    const anisole = relabel(drawSmiles(await ensureRdkit(), "Oc1ccccc1"), { 0: "OMe" });
+    const t = setup({ molecule: anisole });
+    const record = await opened(t);
+    const reopened = setup({ molecule: withModel3d(anisole, record) });
+    reopened.time.frame();
+    const atom = atomSpot(reopened, 3);
+    expect(reopened.live.press(pointer(atom.x, atom.y))).toBe("held");
+    await settle();
+    const session = reopened.sessions[0]!;
+    expect(session.standInHydrogens.length).toBeGreaterThan(0);
+    reopened.live.release(1);
+    session.answer();
+    expect(reopened.owner.records).toHaveLength(0);
+    drag(reopened, atomSpot(reopened, 3), { x: 15, y: 0 });
+    session.frame(0.3);
+    reopened.live.release(1);
+    session.answer("put-back");
+    expect(reopened.owner.records).toHaveLength(0);
+    expect(reopened.owner.clicks()).toBe(1);
+  });
+
+  it("a new shape where the engine can't start says RDKit made it and holds its hydrogens, so a later engine pulls it", LIMIT, async () => {
+    const placeHydrogens = await rdkitHydrogens();
+    const t = setup({ refuse: "this build has no 3D engine", placeHydrogens });
+    const record = await opened(t);
+    expect(record.engine?.name).toBe("rdkit");
+    expect(record.engine?.forceField).toBeUndefined();
+    const hydrogens = record.atoms.filter(atom => atom.id === undefined);
+    // Alanine's seven: three on the methyl, one on the stereocenter, two on N, one on O.
+    expect(hydrogens.length).toBe(7);
+    const stored = withModel3d(t.molecule, record);
+    // The real session takes the stored hydrogens as they are.
+    const seed = model3dSessionSeed(stored, record);
+    const opening = await openAtomPull({
+      molecule: stored, coords: seed.coords, checkStereo: () => undefined, placeHydrogens, transport: fakeEngineTransport().transport,
+      engineStatus: async () => undefined, scheduleFrame: manualFrames().schedule, givenHydrogens: seed.givenHydrogens
+    });
+    expect(opening.status).toBe("ready");
+    if (opening.status === "ready") opening.session.close();
+    // And the live view of a later opening pulls it, and says the engine made the new shape.
+    const later = setup({ molecule: stored, placeHydrogens });
+    later.time.frame();
+    expect(later.live.state().pullRefused).toBeUndefined();
+    drag(later, atomSpot(later, 1), { x: 0, y: 1 });
+    await settle();
+    const session = later.sessions[0]!;
+    expect(later.pulls[0]!.givenHydrogens?.parents).toHaveLength(7);
+    expect(session.calls).toContain("grab 1");
+    later.live.move(pointer(atomSpot(later, 1).x + 20, atomSpot(later, 1).y));
+    session.frame(0.3);
+    later.live.release(1);
+    session.answer();
+    expect(later.owner.records.at(-1)!.record.engine).toEqual(MODEL3D_ENGINE);
+  });
+});
+
+describe("the box stays on the page", () => {
+  const page = { x: 0, y: 0, width: 600, height: 600 };
+  const keptOnPage = (box: LiveRect) => {
+    const on = rectsMeet(box, page);
+    expect(on).toBeDefined();
+    expect(Math.min(on!.width, on!.height)).toBeGreaterThanOrEqual(32 - 1e-6);
+  };
+
+  async function inTheCorner(t: Live) {
+    await opened(t);
+    t.live.setSelected(true);
+    t.time.frame();
+    const box = t.live.box()!;
+    drag(t, { x: box.x, y: box.y + box.height / 2 }, { x: 2000, y: 2000 });
+    t.live.release(1);
+    t.time.frame();
+  }
+
+  it("a resize can't take the model off the page; elsewhere the opposite corner stays", LIMIT, async () => {
+    const t = setup({ reachable: page });
+    await inTheCorner(t);
+    const box = t.live.box()!;
+    // The nw handle shrinks it toward its se corner, which is off the page.
+    drag(t, { x: box.x + 2, y: box.y + 2 }, { x: 300, y: 300 });
+    keptOnPage(t.live["lastLayout"] ? t.live.box()! : box);
+    t.live.release(1);
+    t.time.frame();
+    keptOnPage(t.live.box()!);
+  });
+
+  it("a double click on a handle can't take the model off the page", LIMIT, async () => {
+    const t = setup({ reachable: page });
+    await opened(t);
+    t.live.setSelected(true);
+    t.time.frame();
+    let box = t.live.box()!;
+    // Four times the size, then into the far corner.
+    drag(t, { x: box.x + box.width - 2, y: box.y + box.height - 2 }, { x: 3 * box.width, y: 3 * box.height });
+    t.live.release(1);
+    t.time.frame();
+    box = t.live.box()!;
+    drag(t, { x: box.x, y: box.y + box.height / 2 }, { x: 2000, y: 2000 });
+    t.live.release(1);
+    t.time.frame();
+    box = t.live.box()!;
+    expect(t.live.doubleClick(pointer(box.x + 2, box.y + 2))).toBe(true);
+    t.time.frame();
+    expect(t.live.size()).toBe(1);
+    keptOnPage(t.live.box()!);
+  });
+});
+
+describe("a record shown but not changed", () => {
+  async function displayOnly() {
+    const t = setup();
+    const record = await opened(t);
+    const odd = {
+      ...structuredClone(record), atoms: [...record.atoms, { element: "C", parent: 0 }],
+      bonds: [...record.bonds, [0, record.atoms.length, "single"]], coords3d: [...record.coords3d, 1, 1, 1]
+    } as Model3dRecordV1;
+    const molecule = withModel3d(alanine, odd);
+    expect(readModel3d(molecule).status).toBe("current");
+    const shown = setup({ molecule });
+    shown.time.frame();
+    expect(shown.owner.statuses.at(-1)).toContain("can be shown but not changed");
+    expect(shown.live.state()).toMatchObject({ phase: "rest", show: "3d" });
+    return { shown, odd };
+  }
+
+  it("goes to 2D and back as it is", LIMIT, async () => {
+    const { shown, odd } = await displayOnly();
+    shown.live.setShow("2d");
+    expect(shown.live.state()).toMatchObject({ phase: "2d", show: "2d", hidesDrawing: false });
+    const { record, label } = shown.owner.records.at(-1)!;
+    expect(label).toBe("Show in 2D");
+    expect({ ...record, show: "3d", updatedAt: "" }).toEqual({ ...odd, updatedAt: "" });
+    store(shown, record);
+    expect(shown.live.state().phase).toBe("2d");
+    shown.live.setShow("3d");
+    expect(shown.owner.records.at(-1)!.record.show).toBe("3d");
+    store(shown, shown.owner.records.at(-1)!.record);
+    expect(shown.live.state()).toMatchObject({ phase: "rest", show: "3d" });
+    expect(shown.drawing.last()?.model.length).toBeGreaterThan(0);
+  });
+
+  it("can be renewed", LIMIT, async () => {
+    const { shown } = await displayOnly();
+    shown.live.renew();
+    await settle();
+    shown.time.frame(0);
+    shown.time.frame(LIVE_OPEN_MS + 1);
+    shown.sessions[0]!.converge();
+    const { record, label } = shown.owner.records.at(-1)!;
+    expect(label).toBe("Update 3D model");
+    expect(record.atoms.every(atom => atom.id !== undefined || atom.element === "H")).toBe(true);
+    expect(record.show).toBe("3d");
+  });
+
+  it("a renewal given up for 2D shows the drawing, and the stored record says so", LIMIT, async () => {
+    const { shown } = await displayOnly();
+    shown.live.renew();
+    expect(shown.live.state().phase).toBe("preparing");
+    shown.live.setShow("2d");
+    await settle();
+    expect(shown.live.state()).toMatchObject({ phase: "2d", show: "2d" });
+    expect(shown.owner.records.map(entry => [entry.label, entry.record.show])).toEqual([["Show in 2D", "2d"]]);
+    expect(shown.sessions).toHaveLength(0);
+  });
+});
+
+describe("renewals and openings", () => {
+  it("a renewal that fails leaves no mark on the next opening's label", LIMIT, async () => {
+    let fail = true;
+    const firstShape = fakeFirstShape();
+    const t = setup({ firstShape: async options => fail ? { status: "unavailable", reason: "no conformer" } : firstShape(options) });
+    t.live.renew();
+    await settle();
+    expect(t.live.state().phase).toBe("2d");
+    fail = false;
+    const record = await opened(t);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D"]);
+    expect(record.show).toBe("3d");
+  });
+
+  it("an abandoned fresh shape is never stored later, and a renewal that ends in 2D closes its session", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 5 });
+    session.frame(0.5);
+    t.live.release(1);
+    session.answer();
+    t.live.setShow("2d");
+    t.time.frame(0);
+    t.time.frame(LIVE_CLOSE_MS + 1);
+    const pulled = t.owner.records.at(-1)!.record;
+    expect(pulled.show).toBe("2d");
+    store(t, pulled);
+    // A renewal of the 2D record, given up while its shape is still being finished.
+    t.live.renew();
+    await settle();
+    expect(t.live.state().phase).toBe("preparing");
+    t.live.setShow("2d");
+    expect(t.sessions.at(-1)!.closed).toBe(true);
+    t.live.setShow("3d");
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 1);
+    await settle();
+    const reopened = t.owner.records.at(-1)!;
+    expect(reopened.label).toBe("Show in 3D");
+    expect(reopened.record.coords3d).toEqual(pulled.coords3d);
+    store(t, reopened.record);
+    t.live.setShow("2d");
+    t.time.frame(0);
+    t.time.frame(LIVE_CLOSE_MS + 1);
+    store(t, t.owner.records.at(-1)!.record);
+    // A renewal that ends in 2D.
+    t.live.renew();
+    await settle();
+    const fresh = t.sessions.at(-1)!;
+    fresh.converge();
+    const renewed = t.owner.records.at(-1)!;
+    expect(renewed.label).toBe("Update 3D model");
+    expect(renewed.record.show).toBe("2d");
+    expect(fresh.closed).toBe(true);
+    expect(t.live.state().phase).toBe("2d");
+  });
+
+  it("pulling is judged anew for a new shape", LIMIT, async () => {
+    let refuse: string | undefined = "this build has no 3D engine";
+    const t = setup({ refuse: () => refuse });
+    store(t, await opened(t));
+    expect(t.live.state().pullRefused).toBe("this build has no 3D engine");
+    t.molecule = alanine;
+    t.live.update({ ...alanine });
+    refuse = undefined;
+    t.live.renew();
+    await settle();
+    expect(t.live.state().pullRefused).toBeUndefined();
+  });
+
+  it("a pull takes its atom from the engine's positions, never from hydrogens the picture holds apart", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    t.live.setSetting("hydrogens", "all");
+    t.time.frame();
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 15, y: 0 });
+    const hydrogens = session.state.hydrogens.slice();
+    for (let axis = 0; axis < 3; axis += 1) hydrogens[3 + axis] = hydrogens[axis]! + (axis === 0 ? 0.1 : 0);
+    session.frame({ hydrogens });
+    t.live.release(1);
+    t.time.frame();
+    const count = t.molecule.atoms.length;
+    // Still settling: the picture holds the pressed hydrogen apart.
+    const shown = atomSpot(t, count + 1);
+    expect(t.live.press(pointer(shown.x, shown.y))).toBe("held");
+    t.live.move(pointer(shown.x + 4, shown.y));
+    const aim = session.aims.at(-1)!;
+    const engine = [hydrogens[3]!, hydrogens[4]!, hydrogens[5]!];
+    expect(Math.hypot(aim[0] - engine[0]!, aim[1] - engine[1]!, aim[2] - engine[2]!)).toBeLessThan(0.3);
+  });
+});
+
+describe("Both stands the model beside its drawing", () => {
+  const page = { x: -1000, y: -1000, width: 4000, height: 4000 };
+  const drawingOf = (t: Live) => moleculeDrawnBounds(t.molecule)!;
+
+  it("right of the drawing, at the first free place, in the one record of that action; back in 3D in the drawing's place", LIMIT, async () => {
+    const t = setup({ surroundings: () => ({ page, taken: [] }) });
+    const opening = await opened(t, "both");
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show 2D and 3D"]);
+    const drawing = drawingOf(t);
+    let box = t.live.box()!;
+    expect(rectsMeet(box, drawing)).toBeUndefined();
+    expect(box.x).toBeGreaterThan(drawing.x + drawing.width);
+    expect(opening.view.offset.x).toBeGreaterThan(0);
+    store(t, opening);
+    t.live.setShow("3d");
+    t.time.frame(0);
+    t.time.frame(1000);
+    const back = t.owner.records.at(-1)!;
+    expect(back.label).toBe("Show in 3D");
+    expect(back.record.view.offset).toEqual({ x: 0, y: 0 });
+    store(t, back.record);
+    box = t.live.box()!;
+    expect(rectsMeet(box, drawing)).toBeDefined();
+  });
+
+  it("below when the right is taken, left when that is too, and where the user put it when that leaves the drawing free", LIMIT, async () => {
+    let taken: LiveRect[] = [];
+    const t = setup({ surroundings: () => ({ page, taken }) });
+    const first = await opened(t);
+    store(t, first);
+    const drawing = drawingOf(t);
+    taken = [{ x: drawing.x + drawing.width + 1, y: drawing.y - 500, width: 2000, height: drawing.height + 1000 }];
+    t.live.setShow("both");
+    t.time.frame(0);
+    t.time.frame(1000);
+    let box = t.live.box()!;
+    expect(box.y).toBeGreaterThan(drawing.y + drawing.height);
+    expect(t.owner.records.at(-1)!.label).toBe("Show 2D and 3D");
+    const tall = box.height;
+    store(t, t.owner.records.at(-1)!.record);
+    t.live.setShow("3d");
+    t.time.frame(0);
+    t.time.frame(1000);
+    store(t, t.owner.records.at(-1)!.record);
+    // Below is taken too, clear of where the model would stand on the left.
+    taken.push({ x: drawing.x - 500, y: drawing.y + drawing.height / 2 + tall, width: 3000, height: 2000 });
+    t.live.setShow("both");
+    t.time.frame(0);
+    t.time.frame(1000);
+    box = t.live.box()!;
+    expect(box.x + box.width).toBeLessThan(drawing.x);
+    store(t, t.owner.records.at(-1)!.record);
+    // Moved by the user to a free spot above, it stays there the next time.
+    t.live.setShow("3d");
+    t.time.frame(0);
+    t.time.frame(1000);
+    store(t, t.owner.records.at(-1)!.record);
+    t.live.setSelected(true);
+    t.time.frame();
+    box = t.live.box()!;
+    drag(t, { x: box.x, y: box.y + box.height / 2 }, { x: 0, y: -(box.y + box.height - drawing.y) - 40 });
+    t.live.release(1);
+    store(t, t.owner.records.at(-1)!.record);
+    const placed = t.live.box()!;
+    t.live.setShow("both");
+    t.time.frame(0);
+    t.time.frame(1000);
+    expect(t.live.box()).toEqual(placed);
+    expect(t.owner.records.at(-1)!.label).toBe("Show 2D and 3D");
+  });
+});
