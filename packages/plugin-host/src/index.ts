@@ -1217,6 +1217,8 @@ export interface RequestToolExecution {
   checkWrite?(document: ChemDraftDocument): void;
   /** Minimum placement size from the desktop compatibility tool's insertion planner. */
   minimumPageSize?(): { pageId: string; width: number; height: number } | undefined;
+  /** Host-derived objects carried by an in-scope transform, pinned when its write begins. */
+  additionalWriteScope?(): readonly PageObjectRef[];
 }
 
 export interface ToolSessionBinding {
@@ -3096,12 +3098,23 @@ export class PluginHost {
     state.writing = true;
     try {
       let growthAnswer = decision?.answer;
+      const baseSelection = [...state.selection, ...state.inserted.values()];
+      const selectedIds = new Set(baseSelection.map(ref => ref.objectId));
+      const carried = (invocation.execution?.additionalWriteScope?.() ?? []).filter(ref => !selectedIds.has(ref.objectId));
+      const current = state.document.read();
+      const carriedPins = new Map<string, PagePin>();
+      for (const ref of carried) {
+        const page = current?.pages.find(candidate => candidate.id === ref.pageId);
+        const object = page?.objects.find(candidate => candidate.id === ref.objectId);
+        if (!page || !object) throw new RequestWriteError("stale", `Carried object "${ref.objectId}" is no longer on its page.`);
+        carriedPins.set(ref.objectId, pinObject(page, object));
+      }
       const binding: BoundRequestWrite = {
         document: state.document,
         history: state.history ??= this.openRequestHistory(state.document, state.label),
         ...(base ? { base } : {}),
-        selection: [...state.selection, ...state.inserted.values()],
-        selectionPins: requestPins(state),
+        selection: [...baseSelection, ...carried],
+        selectionPins: withPins(requestPins(state), carriedPins),
         // A dispatched tool's writeStop follows both the request and that call's cancellation.
         signal: token === state.owner ? state.stop.signal : invocation.writeStop.signal,
         authorize,

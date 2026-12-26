@@ -34,7 +34,7 @@ vi.mock("./normalizedWrite", async importOriginal => {
 });
 
 function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = false, workerRouted = false, platform?: "macos" | "windows",
-  bindDocument = false) {
+  bindDocument = false, apiVersion = "^0.1.21") {
   const fixture = testContext();
   const { context, replace } = fixture;
   replace(toEngineDocument(context.getDocument()!));
@@ -92,7 +92,7 @@ function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = 
   const plugin = { id: context.plugin.id, name: context.plugin.name };
   let commandContext!: PluginCommandContext;
   let release!: () => void;
-  const manifest = parsePluginManifest({ ...plugin, version: "0", apiVersion: "^0.1.21", entry: "worker.js",
+  const manifest = parsePluginManifest({ ...plugin, version: "0", apiVersion, entry: "worker.js",
     permissions: [...AssistantCapabilityPermissions], contributes: { commands: [{ id: "plugin.assistant.submit", title: "Submit" }] }
   });
   const registration = { manifest, onAssistantToolCall, commandHandlers: {
@@ -1543,6 +1543,76 @@ describe("session-scoped plugin assistant tools", () => {
         { result: { tools: expect.not.arrayContaining([EXTRA_TOOL]) } }));
       expect(handler).not.toHaveBeenCalled();
     } finally { await s.finish(); s.host.unregisterPlugin(other.id); }
+  });
+});
+
+describe("limited assistant tool sessions", () => {
+  it("offers and dispatches exactly the selected host and own extra tools, with no shared tools", async () => {
+    const handler = vi.fn(async () => TOOL_OK);
+    const s = setup(handler, false, false, undefined, false, "^0.1.33");
+    vi.spyOn(s.host, "listSharedAssistantTools").mockReturnValue([{
+      owner: { manifest: { id: "org.test.shared", name: "Shared" } },
+      tool: { name: "foreign_shared", description: "Foreign", inputSchema: { type: "object" } }
+    }] as never);
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "limited" });
+      const session = await s.controller.createToolSession(s.plugin, {
+        requestId, tools: ["insert_text", "style_objects"], extraTools: [EXTRA_TOOL]
+      });
+      expect(session.tools).toEqual(["insert_text", "style_objects", EXTRA_TOOL.name]);
+      expect(s.engine.open).toHaveBeenCalledWith(s.plugin, expect.any(Function), { legacy: true, tools: [
+        { name: "insert_text", deadline: "requestWrite" }, { name: "style_objects", deadline: "requestWrite" },
+        { name: EXTRA_TOOL.name, deadline: "readCompute" }
+      ] }, { requestId });
+      s.listeners.get(session.sessionId)!({ sessionId: session.sessionId, requestId: "catalog", method: "tools/list", params: {} });
+      await vi.waitFor(() => expect(s.engine.respond).toHaveBeenCalledWith(session.sessionId, "catalog", expect.anything()));
+      const listing = s.engine.respond.mock.calls.find(call => call[0] === session.sessionId && call[1] === "catalog")![2];
+      const listed = "result" in listing ? listing.result as { tools: { name: string }[] } : { tools: [] };
+      expect(listed.tools.map(tool => tool.name)).toEqual(session.tools);
+      expect(await s.bridge(session.sessionId, "get_document", {})).toMatchObject({ error: { message: expect.stringContaining("limited session") } });
+      expect(await s.bridge(session.sessionId, "foreign_shared", {})).toMatchObject({ error: { message: expect.stringContaining("limited session") } });
+      expect(await s.bridge(session.sessionId, EXTRA_TOOL.name, {})).toEqual({ result: TOOL_OK });
+      expect(handler).toHaveBeenCalledOnce();
+      await expect(s.controller.createToolSession(s.plugin, { requestId, tools: ["not_a_tool"] })).rejects.toThrow("Unknown ChemDraft assistant tool");
+      expect(s.engine.open).toHaveBeenCalledOnce();
+    } finally { await s.finish(); }
+  });
+
+  it("refuses the field for a plugin declared for 0.1.32", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.32");
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "legacy" });
+      await expect(s.controller.createToolSession(s.plugin, { requestId, tools: ["get_document"] }))
+        .rejects.toThrow("plugin API 0.1.33");
+      expect(s.engine.open).not.toHaveBeenCalled();
+      expect((await s.controller.listTools(s.plugin)).some(tool => tool.name === "rotate_objects")).toBe(false);
+    } finally { await s.finish(); }
+  });
+
+  it("shares insertion scope and one exact undo step across two limited sessions", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const before = s.context.getDocument()!;
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "draw and repair" });
+      const drawing = await s.controller.createToolSession(s.plugin, { requestId, tools: ["insert_text", "move_objects"] });
+      const repair = await s.controller.createToolSession(s.plugin, { requestId, tools: ["style_objects", "rotate_objects"] });
+      expect(await s.bridge(drawing.sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 5, dy: 0 } } }))
+        .toMatchObject({ result: { structuredContent: { objectIds: [s.molecule.id] } } });
+      const inserted = await s.bridge(drawing.sessionId, "insert_text", { text: "Inserted in session one" });
+      expect(inserted).toHaveProperty("result");
+      const id = s.context.getDocument()!.pages[0]!.objects.find(object => object.type === "text" && object.id !== s.text.id)!.id;
+      expect(await s.bridge(repair.sessionId, "style_objects", { objectIds: [id], style: { color: "#123456" } }))
+        .toMatchObject({ result: { structuredContent: { objectIds: [id] } } });
+      expect(await s.bridge(repair.sessionId, "rotate_objects", { objectIds: [s.molecule.id], degrees: 30 }))
+        .toMatchObject({ result: { structuredContent: { objectIds: [s.molecule.id] } } });
+      expect(s.history).toHaveLength(1);
+      expect(s.history[0]!.before).toBe(before);
+      await s.controller.endRequest(s.plugin, { requestId });
+      expect(s.history).toHaveLength(1);
+      const restored = undo({ past: [s.history[0]!.before], present: s.history[0]!.after, future: [] });
+      expect(restored.present).toBe(before);
+      expect(restored.present.pages[0]!.objects).toEqual(before.pages[0]!.objects);
+    } finally { await s.finish(); }
   });
 });
 

@@ -51,6 +51,11 @@ built-in catalog. A plugin declaring 0.1.32 or older receives no `models` and is
 `xhigh` and `max`, as 1.2.6 refuses them, with a sentence naming API 0.1.33. See
 `docs/plugin-architecture/AUTHORING.md`.
 
+API 0.1.33 also adds `tools` to `assistant.createToolSession`: 1–16 unique ChemDraft tools whose catalog
+and dispatch are limited to that list plus the call's own `extraTools`. It adds exact-distance `move_objects`
+and whole-molecule `rotate_objects`; the host checks overlaps and chemical identity. Plugins declaring
+0.1.32 or older keep the earlier list and byte-identical schemas and are refused the session field.
+
 API 0.1.32 also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add
 button and file drops, and needs the permissions of `tools.run` (`assistant.run`, `native.execute`). The
 prompt's input then carries `attachments: { id, name, kind, byteSize }[]` (at most 10), whose ids go to

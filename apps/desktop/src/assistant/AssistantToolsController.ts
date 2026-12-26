@@ -1,6 +1,7 @@
 import { applyPatch, type ChemDraftDocument } from "@chemdraft/chem-core";
 import {
   PluginAssistantToolResultSchema, PluginAssistantToolSessionRequestSchema, AssistantCapabilityPermissions,
+  supportsPluginAssistantLayoutTools,
   type PluginAssistantToolDescriptor, type PluginAssistantAPI, type PluginAssistantToolResult, type PluginManifest
 } from "@chemdraft/plugin-api";
 import { assertLegacyWritePages, beginScopedRepeatUnitCleanup, earliestWriteBase, finishScopedRepeatUnitCleanup, insertionPins,
@@ -24,6 +25,7 @@ import { compatibilityDeadline, placementDependencies } from "./compatibilityToo
 import { countNoun } from "./countText";
 import { normalizeCommittedDocument } from "../documentWorkflow";
 import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
+import { assistantLayout } from "../plugins/assistantLayout";
 
 type Plugin = { id: string; name: string; requestOwner?: AbortSignal; send?: AssistantSendCapture;
   readBase?: () => DocumentWriteBase | undefined };
@@ -45,8 +47,10 @@ type SharedTool = ReturnType<PluginHost["listSharedAssistantTools"]>[number];
 interface Session {
   pluginId: string;
   requestId: string;
+  hostTools: ReturnType<typeof listAssistantTools>;
   extraTools: PluginAssistantToolDescriptor[];
   sharedTools: Map<string, SharedTool>;
+  allowedTools?: ReadonlySet<string>;
 }
 interface Request {
   pluginId: string;
@@ -179,7 +183,7 @@ export class AssistantToolsController implements PluginHostAssistant {
   cancelForReplacedDocument(tabId: string): void {
     for (const [id, request] of this.requests) if (request.tabId === tabId) this.cancelReplaced(id, request);
   }
-  async listTools(plugin: Plugin) { this.plugin(plugin); return listAssistantTools(); }
+  async listTools(plugin: Plugin) { return listAssistantTools(this.plugin(plugin).apiVersion); }
 
   hasRequestConflict(owner: AbortSignal): boolean {
     const tabId = this.options.getActiveTabId();
@@ -219,7 +223,7 @@ export class AssistantToolsController implements PluginHostAssistant {
       label: input.label ?? input.prompt, sendSelection: { objectIds: selection } });
     const request: Request = { pluginId: plugin.id, tabId, selection, selectionPages, capturedSelection, binding, repeatUnitCleanup, inserted: new Set(), touched: new Set(), transactions,
       ended: false, cancellations: new Map(), opening: 0, ...(plugin.readBase ? { commandReadBase: plugin.readBase } : {}),
-      context: { ...services, plugin: manifest, tabId, getDocument, getSelectionAtSend: () => selection,
+      context: { ...services, plugin: manifest, tabId, getDocument, layout: assistantLayout, getSelectionAtSend: () => selection,
         getSelectionPagesAtSend: () => request.selectionPages,
         chemistry: { ...services.chemistry, reactionProductAligner: async () => {
           const adapter = await loadRdkitWithAppLoader(() => import("@chemdraft/rdkit-adapter/depiction"));
@@ -309,7 +313,7 @@ export class AssistantToolsController implements PluginHostAssistant {
             if (!abort.signal.aborted) deadline = startDeadline();
           }
         },
-        write: async (patch, signal, checkPreconditions, expectedSmiles) => {
+        write: async (patch, signal, checkPreconditions, expectedSmiles, dependentObjectIds = []) => {
           this.running(plugin, requestId);
           if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
           const plannedDocument = request.context.getDocument()!;
@@ -334,7 +338,14 @@ export class AssistantToolsController implements PluginHostAssistant {
             }
             return applyPageFitDecision(plan, true);
           };
-          const scope = new Set([...request.selection, ...request.inserted]);
+          const scope = new Set([...request.selection, ...request.inserted, ...dependentObjectIds]);
+          let writeScopePages = request.selectionPages;
+          for (const id of dependentObjectIds) {
+            const entries = plannedDocument.pages.flatMap(page => page.objects.filter(object => object.id === id)
+              .map(object => ({ page, object })));
+            if (entries.length !== 1) throw new RequestWriteError("scope", `Carried object "${id}" is not unique on the request page.`);
+            writeScopePages = withPins(writeScopePages, new Map([[id, pinObject(entries[0]!.page, entries[0]!.object)]]));
+          }
           for (const op of writePatchOps(patch)) {
             if (op.op === "addObject" || op.op === "addAnnotation") scope.add(op.op === "addObject" ? op.object.id : op.annotation.id);
           }
@@ -344,9 +355,9 @@ export class AssistantToolsController implements PluginHostAssistant {
             page.objects.filter(object => dependencies.has(object.id)).map(object => ({ pageId: page.id, object })));
           const plannedContent = JSON.stringify(dependencyContent(plannedDocument));
           // Send-time ids are bound to their selection page: never resolve one to a same-id object elsewhere.
-          assertLegacyWritePages(plannedDocument, patch, request.selectionPages);
+          assertLegacyWritePages(plannedDocument, patch, writeScopePages);
           const verified = await verifyNormalizedAssistantWrite(request.context, plannedDocument, patchDocument(plannedDocument), scope,
-            expectedSmiles, request.selectionPages);
+            expectedSmiles, writeScopePages);
           const apply = () => {
             this.running(plugin, requestId);
             if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
@@ -360,8 +371,8 @@ export class AssistantToolsController implements PluginHostAssistant {
             }
             return this.options.host().applyPatchForPlugin(plugin.id, undefined,
               { patch, reason: `Assistant: ${input.name}`, warnings: [], requiresUserApproval: true }, {
-                objectIds: [...request.selection, ...request.inserted],
-                scopePages: request.selectionPages,
+                objectIds: [...request.selection, ...request.inserted, ...dependentObjectIds],
+                scopePages: writeScopePages,
                 getDocument: request.context.getDocument,
                 apply: application => {
                   this.running(plugin, requestId);
@@ -372,9 +383,9 @@ export class AssistantToolsController implements PluginHostAssistant {
                     op.op === "addAnnotation" ? [op.annotation.id] : "objectId" in op ? [op.objectId] : op.op === "setObjectOrder" ? op.objectIds : []);
                   // Recompute after a gesture or concurrent tool call, including every nearby
                   // mark. No await separates this scope/chemistry recheck and the history commit.
-                  assertLegacyWritePages(before, patch, request.selectionPages);
+                  assertLegacyWritePages(before, patch, writeScopePages);
                   const authored = recheckNormalizedAssistantWrite(before, patchDocument(before), scope, verified, plannedDocument,
-                    request.selectionPages);
+                    writeScopePages);
                   const fitted = fitDocument(before, authored);
                   let cleanup: ReturnType<typeof finishScopedRepeatUnitCleanup>;
                   request.transactions.writeAssistantTransaction(requestId, fitted, touched, authored, guardWithWriteBase(base, document => {
@@ -442,24 +453,35 @@ export class AssistantToolsController implements PluginHostAssistant {
   async createToolSession(plugin: Plugin, input: Parameters<PluginAssistantAPI["createToolSession"]>[0]) {
     const parsed = PluginAssistantToolSessionRequestSchema.parse(input);
     const { requestId } = parsed;
+    const request = this.running(plugin, requestId);
+    const manifest = this.plugin(plugin);
+    if (parsed.tools && !supportsPluginAssistantLayoutTools(manifest.apiVersion)) {
+      throw new Error("Limited assistant tool sessions require plugin API 0.1.33.");
+    }
     const extraTools = structuredClone(parsed.extraTools ?? []);
-    const names = new Set<string>(listAssistantTools().map(tool => tool.name));
+    const availableHostTools = listAssistantTools(manifest.apiVersion);
+    const names = new Set<string>(availableHostTools.map(tool => tool.name));
     for (const tool of extraTools) {
       if (names.has(tool.name)) throw new Error(`Extra assistant tool name "${tool.name}" collides with a host tool or another extra tool.`);
       names.add(tool.name);
     }
+    const unknown = parsed.tools?.find(name => !availableHostTools.some(tool => tool.name === name));
+    if (unknown) throw new Error(`Unknown ChemDraft assistant tool "${unknown}".`);
+    const hostTools = parsed.tools
+      ? parsed.tools.map(name => availableHostTools.find(tool => tool.name === name)!)
+      : availableHostTools;
     if (extraTools.length && !this.options.host().hasAssistantToolHandler(plugin.id))
       throw new Error("This plugin registered no assistant tool handler.");
-    const request = this.running(plugin, requestId);
     const count = [...this.sessions.values()].filter(s => s.pluginId === plugin.id).length + request.opening;
     if (count >= 2) throw new Error("At most two MCP sessions per plugin are allowed.");
-    const sharedTools = this.collectSharedTools(plugin.id, names);
+    const sharedTools = parsed.tools ? new Map<string, SharedTool>() : this.collectSharedTools(plugin.id, names);
+    const allowedTools = parsed.tools && new Set([...parsed.tools, ...extraTools.map(tool => tool.name)]);
     request.opening++;
     try {
       // Rust records each shared tool call with the plugin this catalog dispatches it to, and binds the session to
       // this request: an app handoff must name both.
       const session = await this.options.engine.open(plugin, message => { void this.bridge(plugin, requestId, message); }, {
-        legacy: true, tools: [...listAssistantTools().map(tool => ({ name: tool.name, deadline: compatibilityDeadline(tool) })),
+        legacy: true, tools: [...hostTools.map(tool => ({ name: tool.name, deadline: compatibilityDeadline(tool) })),
           ...extraTools.map(tool => ({ name: tool.name, deadline: "readCompute" as const })),
           ...[...sharedTools.values()].map(({ owner, tool }) => ({
             name: tool.name,
@@ -472,8 +494,9 @@ export class AssistantToolsController implements PluginHostAssistant {
         await this.options.engine.close(session.sessionId);
         throw new Error("The assistant request ended while opening its MCP session.");
       }
-      this.sessions.set(session.sessionId, { pluginId: plugin.id, requestId, extraTools, sharedTools });
-      return { ...session, tools: [...names, ...sharedTools.keys()] };
+      this.sessions.set(session.sessionId, { pluginId: plugin.id, requestId, hostTools, extraTools, sharedTools,
+        ...(allowedTools ? { allowedTools } : {}) });
+      return { ...session, tools: [...hostTools.map(tool => tool.name), ...extraTools.map(tool => tool.name), ...sharedTools.keys()] };
     } finally { request.opening--; }
   }
 
@@ -698,13 +721,16 @@ export class AssistantToolsController implements PluginHostAssistant {
         request.cancellations.get(`${message.sessionId}:${message.requestId}`)?.abort();
         return;
       }
-      if (message.method === "tools/list") response = { result: { tools: [...await this.listTools(plugin),
+      if (message.method === "tools/list") response = { result: { tools: [...structuredClone(session.hostTools),
         ...structuredClone(session.extraTools),
         ...[...session.sharedTools.values()].flatMap(({ owner, tool }) => this.options.host().getPlugin(owner.manifest.id) === owner
           ? [{ name: tool.name, description: `[${owner.manifest.name}] ${tool.description}`, inputSchema: structuredClone(tool.inputSchema) }]
           : [])] } };
       else if (message.method === "tools/call") {
         const input = { name: params?.name as string, input: params?.arguments ?? {} };
+        if (session.allowedTools && !session.allowedTools.has(input.name)) {
+          throw new Error(`Assistant tool "${input.name}" is not available in this limited session.`);
+        }
         const callId = `${message.sessionId}:${message.requestId}`;
         const shared = session.sharedTools.get(input.name);
         response = { result: shared || session.extraTools.some(tool => tool.name === input.name)
