@@ -1355,10 +1355,30 @@ fn run_start_impl(
             let _ = private_dir(&run_dir);
             let auth = codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
                 .tracked(&state.codex_processes);
-            state
-                .probes
-                .features
-                .for_run(program, parent, &run_dir, managed, Some(&auth))
+            let answer =
+                state
+                    .probes
+                    .features
+                    .for_run(program, parent, &run_dir, managed, Some(&auth));
+            // Only when the pinned list would stand in for an unread one: the cached status's
+            // version can be old and is not tied to the file, so that very file is asked again.
+            let version = feature_probe::fallback_version(
+                &answer,
+                status.version.as_deref(),
+                program,
+                || {
+                    probe::read_version(
+                        &request.tool.spec(),
+                        program,
+                        parent,
+                        &run_dir,
+                        managed,
+                        Some(&auth),
+                        Some(&state.codex_processes),
+                    )
+                },
+            );
+            (answer, version)
         });
     // Probing may execute vendor code for seconds. Serialize only the commit, and
     // re-check consent and executable availability after taking the mutation lock.
@@ -1409,7 +1429,7 @@ fn run_start_impl(
     // Only the file whose list was read may start, and an unreadable list starts only the pinned
     // version, whose deny list is known; any other Codex is refused and the next request reads again.
     let codex_features = match (request.tool, &codex_features, status.path.as_deref()) {
-        (ToolId::Codex, Some(answer), Some(program)) => {
+        (ToolId::Codex, Some((answer, version)), Some(program)) => {
             if program_cache::ProgramFile::of(program) != answer.file {
                 return Err(ExternalToolRunError::new(
                     RunErrorCode::SpawnFailed,
@@ -1417,7 +1437,7 @@ fn run_start_impl(
                 ));
             }
             Some(
-                feature_probe::run_features(answer, status.version.as_deref())
+                feature_probe::run_features(answer, version.as_deref())
                     .map_err(|m| ExternalToolRunError::new(RunErrorCode::SpawnFailed, m))?,
             )
         }

@@ -751,6 +751,17 @@ fn staged_images_are_removed_when_a_start_fails() {
             })
         })
         .unwrap();
+    // The shim cannot answer `features list` or `--version` either: give it a real list, so the
+    // start gets past it to staging.
+    let probes = h.temp.0.join("probes");
+    fs::create_dir_all(&probes).unwrap();
+    assert!(h
+        .state
+        .probes
+        .features
+        .read_as(&shim, super::tests::stub(), &probes)
+        .features
+        .is_some());
     let mut req = h.request(ToolId::Codex, "spawn_fails", "");
     req.attachments = vec![image_attachment("a.png", ImageType::Png, &png)];
     assert_eq!(h.start(req).unwrap_err().code, RunErrorCode::SpawnFailed);

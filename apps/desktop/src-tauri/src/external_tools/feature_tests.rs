@@ -202,7 +202,7 @@ fn failed_empty_malformed_oversized_and_crashed_lists_have_no_answer_until_a_ref
         assert_eq!(
             calls(&temp.0),
             1,
-            "a status without refresh reads again: {mode}"
+            "a read without refresh read a failed list again: {mode}"
         );
 
         // A refresh reads a failed list again.
@@ -361,6 +361,8 @@ fn an_unreadable_list_keeps_the_pinned_deny_list_only_for_the_pinned_version() {
         let probes = temp.0.join("probes");
         fs::create_dir_all(&probes).unwrap();
         fs::write(probes.join("features-mode"), mode).unwrap();
+        // The file itself says so too: the run asks it again before using the pinned list.
+        pinned_file(&probes);
         cache_codex(&state, &program(&temp.0, "codex"), pins::CODEX_VERSION);
         let args = run_args(
             &temp,
@@ -370,6 +372,170 @@ fn an_unreadable_list_keeps_the_pinned_deny_list_only_for_the_pinned_version() {
         );
         assert_eq!(disabled(&args), pinned_disabled(), "{mode}");
     }
+}
+
+/// Makes the stub report the pinned version when asked `--version` in `probes`.
+fn pinned_file(probes: &Path) {
+    fs::write(
+        probes.join("version.txt"),
+        format!("codex-cli {}\n", pins::CODEX_VERSION),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_pinned_status_whose_file_is_another_version_is_refused() {
+    let temp = TempDir::new();
+    let (state, parent) = installed_state(&temp);
+    let probes = temp.0.join("probes");
+    fs::create_dir_all(&probes).unwrap();
+    fs::write(probes.join("features-mode"), "error").unwrap();
+    // The status still says the pinned version; the file now answers 0.179.0.
+    cache_codex(&state, &program(&temp.0, "codex"), pins::CODEX_VERSION);
+    let error =
+        run_start_impl(&temp.0, &state, echo_request(&temp, "feature_old"), &parent).unwrap_err();
+    assert_eq!(error.code, RunErrorCode::SpawnFailed);
+    assert_eq!(error.message, feature_probe::FEATURES_UNREADABLE);
+    assert!(state.inner.lock().unwrap().runs.is_empty());
+}
+
+#[test]
+fn the_fallback_version_is_read_only_for_a_pinned_status_and_only_from_an_unchanged_file() {
+    let temp = TempDir::new();
+    let binary = program(&temp.0, "codex");
+    copy_program(stub(), &binary);
+    let file = super::program_cache::ProgramFile::of(&binary);
+    let unread = FeatureAnswer {
+        features: None,
+        pending: false,
+        file: file.clone(),
+    };
+    let pinned = || Ok(pins::CODEX_VERSION.to_owned());
+    assert_eq!(
+        feature_probe::fallback_version(&unread, Some(pins::CODEX_VERSION), &binary, pinned)
+            .as_deref(),
+        Some(pins::CODEX_VERSION)
+    );
+    let never =
+        || -> Result<String, String> { panic!("the version was read outside the fallback") };
+    let listed = FeatureAnswer {
+        features: Some(["apps".to_owned()].into()),
+        ..unread.clone()
+    };
+    assert_eq!(
+        feature_probe::fallback_version(&listed, Some(pins::CODEX_VERSION), &binary, never),
+        None
+    );
+    assert_eq!(
+        feature_probe::fallback_version(&unread, Some("0.179.0"), &binary, never),
+        None
+    );
+    assert_eq!(
+        feature_probe::fallback_version(&unread, None, &binary, never),
+        None
+    );
+    // The file changed while its version was read: that version is not the file's.
+    let changed =
+        feature_probe::fallback_version(&unread, Some(pins::CODEX_VERSION), &binary, || {
+            let mut bytes = fs::read(&binary).unwrap();
+            bytes.push(0);
+            fs::write(&binary, bytes).unwrap();
+            Ok(pins::CODEX_VERSION.to_owned())
+        });
+    assert_eq!(changed, None);
+    // The file had already changed since its list was asked for.
+    assert_eq!(
+        feature_probe::fallback_version(&unread, Some(pins::CODEX_VERSION), &binary, never),
+        None
+    );
+}
+
+#[test]
+fn a_slow_list_is_finished_and_used_by_a_later_request() {
+    // The read outlives the run's wait in production; the stub holds until released, so a run
+    // that waits not at all always gives up first, whatever the computer's load.
+    assert!(feature_probe::CODEX_FEATURE_TIMEOUT > feature_probe::CODEX_FEATURE_RUN_WAIT);
+    let temp = TempDir::new();
+    let (state, parent) = installed_state(&temp);
+    let probes = temp.0.join("probes");
+    fs::create_dir_all(&probes).unwrap();
+    fs::write(probes.join("features-mode"), "hold").unwrap();
+    fs::write(probes.join("features.txt"), "apps stable true\n").unwrap();
+    state.probes.features.set_limits(HANG_GUARD, Duration::ZERO);
+    for conversation in ["feature_slow_1", "feature_slow_2"] {
+        let error = run_start_impl(&temp.0, &state, echo_request(&temp, conversation), &parent)
+            .unwrap_err();
+        assert_eq!(error.code, RunErrorCode::SpawnFailed);
+        assert_eq!(error.message, feature_probe::FEATURES_STARTING);
+        assert!(state.inner.lock().unwrap().runs.is_empty());
+    }
+    wait_for(&probes.join("features-started"));
+    assert_eq!(calls(&probes), 1, "a later request started a second read");
+    assert!(!probes.join("features-done").exists());
+
+    fs::write(probes.join("features-release"), "").unwrap();
+    state.probes.features.set_limits(HANG_GUARD, HANG_GUARD);
+    let args = run_args(
+        &temp,
+        &state,
+        echo_request(&temp, "feature_slow_3"),
+        &parent,
+    );
+    assert_eq!(disabled(&args), ["apps"]);
+    assert_eq!(calls(&probes), 1, "the finished list was read again");
+}
+
+#[test]
+fn a_read_ended_at_its_own_limit_is_a_failed_read() {
+    let temp = TempDir::new();
+    let (state, parent) = installed_state(&temp);
+    let probes = temp.0.join("probes");
+    fs::create_dir_all(&probes).unwrap();
+    // Held until released, which never happens: only the read's limit ends it.
+    fs::write(probes.join("features-mode"), "hold").unwrap();
+    state
+        .probes
+        .features
+        .set_limits(Duration::from_millis(50), HANG_GUARD);
+    let error = run_start_impl(
+        &temp.0,
+        &state,
+        echo_request(&temp, "feature_limit"),
+        &parent,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, RunErrorCode::SpawnFailed);
+    assert_eq!(error.message, feature_probe::FEATURES_UNREADABLE);
+    assert!(test_support::finished_runs(&probes)
+        .iter()
+        .any(|run| run.status
+            == RunStatus::Killed {
+                reason: KillReason::Timeout
+            }));
+    assert!(state.inner.lock().unwrap().runs.is_empty());
+}
+
+#[test]
+fn a_windows_crash_is_an_ntstatus_exit_code_and_only_on_windows() {
+    use super::program_cache::crashed;
+    use probe::ProbePlatform;
+    let access_violation = 0xC000_0005_u32 as i32;
+    assert!(crashed(
+        Some(access_violation),
+        None,
+        ProbePlatform::Windows
+    ));
+    assert!(!crashed(Some(7), None, ProbePlatform::Windows));
+    assert!(!crashed(Some(0), None, ProbePlatform::Windows));
+    assert!(!crashed(
+        Some(0xBFFF_FFFF_u32 as i32),
+        None,
+        ProbePlatform::Windows
+    ));
+    assert!(crashed(None, None, ProbePlatform::Windows));
+    assert!(!crashed(Some(access_violation), None, ProbePlatform::Linux));
+    assert!(!crashed(Some(access_violation), None, ProbePlatform::MacOS));
+    assert!(crashed(None, Some(11), ProbePlatform::Linux));
 }
 
 #[test]

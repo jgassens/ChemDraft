@@ -975,6 +975,11 @@ On each platform, stress the assistant's one-box controls:
   start New chat: either takes effect at once, and the withdrawn request never starts. With a Codex newer than
   the pinned copy whose `features list` fails (for example a wrapper script that exits with an error), a
   request is refused with one sentence asking to send it again; it never starts with fewer features off.
+- With a Codex whose `features list` takes longer than 20 seconds but under 90 (for example a wrapper that
+  sleeps 30 seconds first), send a request: it is refused saying Codex is still starting up. Send it again
+  after the list finishes: it starts, and only one `features list` process ever ran. Replace the pinned copy
+  with a newer Codex within 30 seconds of a status and make its list fail: the request is refused, never
+  started with the pinned deny list.
 - Remove ChemDraft's own Codex and open Setup at once (a status during the removal): no `codex` process of
   the removed copy appears, and on Windows the removal completes without a leftover folder.
 - With the Main palette docked at the drawing-area top, drag the chat's top edge and its whole
