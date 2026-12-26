@@ -381,10 +381,27 @@ model ends with something due (`dispose`), it is stored at once with the newest 
 strained one; a pull whose settle had not come back is then said to be lost in the status line. A record
 from outside (undo, redo) or a changed drawing replaces what was due; that is said too, unless it changed
 nothing. A model made where the engine can't start says `rdkit` in its engine field and holds RDKit's
-hydrogens, so a later opening with the engine pulls it. `liveModel.random.test.ts` runs 36 fixed seeds of
-random input, engine answers, window stores and clock steps against a session that reports as the real one
-does, and checks after each that the last record is what is shown, every record held a shape the engine had
-at rest, none repeats the one before, nothing waits, Esc is the page's and no frame is asked for.
+hydrogens, so a later opening with the engine pulls it. A pull that settled while another is held is the
+newest shape at rest, and is what `dispose` stores. Esc is the model's only while it puts something back: not
+after a put-back the engine is still taking up again, and after Esc on a second pull the first one's settle is
+no longer Esc's and finishes as the engine answers it. A setting chosen while a new shape is made goes into that
+shape's record (or, if the new shape is given up, into a record of its own).
+
+Alone (3D), the model stands in its drawing's place unless the user moved it while it was alone; where it
+last stood alone is kept for the life of the view, so Both and back, or Both, 2D and 3D, return it there. A
+record stored in 2D or Both does not say where it stood alone, so it opens to 3D in the drawing's place. Both
+stands it beside its drawing within the reachable page, over other things when no place there is free.
+
+`liveModel.random.test.ts` runs 48 fixed seeds of random input, engine answers, window stores, renewals and
+records from outside (some while the model's own records are still on their way) against a fake session.
+`liveModel.test.ts` checks that the fake answers as the real controller does on the fake engine transport: a
+put-back goes through settling and a new seed, a grab let go before the engine began resolves by itself, a pull
+begins only past `Engine3DPullStartAngstroms`, and an optimization cancelled while a chunk is out reports ready,
+settling, ready. Throughout each run every record holds the newest shape at rest when it is handed out (hydrogens
+included), none repeats the one before, and every finished action goes into exactly one record and is named in
+its label, unless it changed nothing there or a record from outside replaced it. After each run the last record is
+what is shown with the settings last chosen, nothing waits, Esc is the page's and no frame is asked for. It has
+no wall-clock limit.
 
 **Frame times.** Run with `LIVE_MODEL3D_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
 apps/desktop/src/model3d/liveModel.benchmark.real.test.ts --maxWorkers=1 --configLoader runner` (about 15

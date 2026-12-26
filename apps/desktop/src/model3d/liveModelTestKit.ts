@@ -4,6 +4,7 @@
  * was told.
  */
 import type { Model3dRecordV1, MoleculeObject } from "@chemdraft/chem-core";
+import { Engine3DPullStartAngstroms } from "@chemdraft/engine3d-api";
 import { ensureRdkit } from "@chemdraft/rdkit-adapter";
 import type {
   AtomPullHydrogenPlacer, AtomPullOpening, AtomPullOptions, AtomPullSession, AtomPullState, AtomPullVec3
@@ -21,15 +22,23 @@ import { model3dDrawingView } from "./view";
 interface FakeGesture {
   atom: number;
   ending?: "release" | "cancel";
-  /** The whole shape from before the pull, once the engine began it (at its first aim). */
+  /** The whole shape from before the pull, once the engine began it. */
   prePull?: Float64Array;
   target?: AtomPullVec3;
 }
 
 /**
- * A session that reports as `atomPullController`'s does, with the engine's answers given by the test: grab, aim,
- * release and cancel report at once what they change (a release or cancel with no gesture reports nothing), and
- * the shape a settle or a cancel comes to arrives only when the test answers (`answer`). Every call is noted.
+ * A session that reports as `atomPullController`'s does, with the engine's answers given by the test. As there:
+ * - grab, aim, release and cancel report at once what they change (a release or cancel with no gesture reports
+ *   nothing);
+ * - the engine begins a pull only once the pointer wants the atom more than `Engine3DPullStartAngstroms` from where
+ *   it is shown, and only on a shape it holds; a grab let go before that resolves by itself, a moment later, with
+ *   nothing moved;
+ * - the shape a settle or a cancel comes to arrives only when the test answers (`answer`); a put-back of a release
+ *   stays `settling` until the engine took the shape again (`reseed`), as does a failure (`drop`);
+ * - an optimization chunk can be out (`sendChunk`): stopped meanwhile, the session reports ready at once, and when
+ *   the chunk comes back (`chunk`) settling until `reseed`, then ready, the shape unchanged throughout.
+ * Every call is noted.
  */
 export class FakeSession implements AtomPullSession {
   readonly drawnAtomCount: number;
@@ -48,8 +57,10 @@ export class FakeSession implements AtomPullSession {
   private readonly parents: readonly number[];
   private engineHoldsShown = true;
   private optimizing = false;
+  /** An optimization chunk the engine has not answered yet. */
+  private chunkOut = false;
   private extra: { -readonly [K in keyof AtomPullState]?: AtomPullState[K] } = {};
-  private readonly observe?: (state: AtomPullState) => void;
+  private readonly observe?: (state: AtomPullState, atRest: boolean) => void;
 
   constructor(drawn: Float64Array, hydrogens: Float64Array, parents: readonly number[], options: FakeSessionOptions = {}) {
     this.drawnAtomCount = drawn.length / 3;
@@ -62,11 +73,15 @@ export class FakeSession implements AtomPullSession {
     this.shown.set(drawn);
     this.shown.set(hydrogens, drawn.length);
     this.state = this.snapshot(0);
-    this.observe?.(this.state);
   }
 
+  /** Someone listens to it. */
+  get listened(): boolean {
+    return this.listeners.size > 0;
+  }
   subscribe(listener: (state: AtomPullState) => void) {
     this.listeners.add(listener);
+    if (!this.closed) this.observe?.(this.state, this.atRest());
     return () => { this.listeners.delete(listener); };
   }
   grab(atom: number) {
@@ -81,6 +96,7 @@ export class FakeSession implements AtomPullSession {
     this.gestures.push({ atom });
     delete this.extra.putBack;
     this.report();
+    this.later();
     return true;
   }
   aim(point: AtomPullVec3) {
@@ -89,7 +105,7 @@ export class FakeSession implements AtomPullSession {
     const gesture = this.gestures.at(-1);
     if (!gesture || gesture.ending) return;
     gesture.target = point;
-    this.begin();
+    this.advance();
     this.report();
   }
   release() {
@@ -98,6 +114,7 @@ export class FakeSession implements AtomPullSession {
     if (!gesture || gesture.ending) return;
     gesture.ending = "release";
     this.report();
+    this.later();
   }
   cancel() {
     this.calls.push("cancel");
@@ -112,6 +129,7 @@ export class FakeSession implements AtomPullSession {
     if (gesture.ending === "cancel") return;
     gesture.ending = "cancel";
     this.report();
+    this.later();
   }
   optimize() {
     this.calls.push("optimize");
@@ -133,20 +151,29 @@ export class FakeSession implements AtomPullSession {
 
   // ── The engine's side, as the test drives it ──
 
-  /** The engine is still answering something: a pull, a settle, an optimization, or a new seed. */
+  /** The engine is still answering something: a pull, a settle, an optimization, a chunk, or a new seed. */
   busy(): boolean {
-    return !this.closed && (this.gestures.length > 0 || this.optimizing || !this.engineHoldsShown);
+    return !this.closed && (this.gestures.length > 0 || this.optimizing || this.chunkOut || !this.engineHoldsShown);
   }
-  /** The engine answers the oldest gesture that was let go: kept or put back, a cancel always put back. False when none waits. */
+  /** A cancel would put something back: the newest gesture is still the engine's and not cancelled. */
+  cancellable(): boolean {
+    const newest = this.gestures.at(-1);
+    return !this.closed && newest !== undefined && newest.ending !== "cancel";
+  }
+  /** The engine answers the oldest gesture it began that was let go: kept or put back, a cancel always put back. False when none waits. */
   answer(outcome: "kept" | "put-back" = "kept"): boolean {
     const gesture = this.gestures[0];
-    if (this.closed || !gesture?.ending) return false;
-    if (gesture.prePull && (gesture.ending === "cancel" || outcome === "put-back")) {
+    if (this.closed || !gesture?.ending || !gesture.prePull) return false;
+    if (gesture.ending === "cancel") {
       this.shown = gesture.prePull;
-      if (gesture.ending === "release") this.extra.putBack = "the test put it back";
+    } else if (outcome === "put-back") {
+      // The engine settled elsewhere: it must take the shape from before the pull again.
+      this.shown = gesture.prePull;
+      this.engineHoldsShown = false;
+      this.extra.putBack = "the test put it back";
     }
     this.gestures.shift();
-    this.begin();
+    this.advance();
     this.report();
     return true;
   }
@@ -158,9 +185,23 @@ export class FakeSession implements AtomPullSession {
     this.report();
     return true;
   }
-  /** One optimization chunk. */
+  /** A chunk of the optimization goes out; `chunk` or `converge` answers it. */
+  sendChunk(): boolean {
+    if (this.closed || !this.optimizing || this.chunkOut) return false;
+    this.chunkOut = true;
+    return true;
+  }
+  /** One optimization chunk. One that comes back after the optimization stopped is never shown: the engine is reseeded. */
   chunk(change: number | Partial<Pick<AtomPullState, "drawn" | "hydrogens">> = 0.05): boolean {
-    if (this.closed || !this.optimizing) return false;
+    if (this.closed) return false;
+    if (this.chunkOut && !this.optimizing) {
+      this.chunkOut = false;
+      this.engineHoldsShown = false;
+      this.report();
+      return true;
+    }
+    if (!this.optimizing) return false;
+    this.chunkOut = false;
     this.reshape(change);
     this.report();
     return true;
@@ -169,6 +210,7 @@ export class FakeSession implements AtomPullSession {
   converge(): boolean {
     if (this.closed || !this.optimizing) return false;
     this.optimizing = false;
+    this.chunkOut = false;
     this.report();
     return true;
   }
@@ -187,11 +229,11 @@ export class FakeSession implements AtomPullSession {
     this.report();
     return true;
   }
-  /** The engine took the shape again after a failure. */
+  /** The engine took the shape again after a put-back, a failure or a late chunk. */
   reseed(): boolean {
-    if (this.closed || this.engineHoldsShown) return false;
+    if (this.closed || this.engineHoldsShown || this.chunkOut) return false;
     this.engineHoldsShown = true;
-    this.begin();
+    this.advance();
     this.report();
     return true;
   }
@@ -220,10 +262,37 @@ export class FakeSession implements AtomPullSession {
     this.send(change);
   }
 
-  private begin(): void {
-    const gesture = this.gestures[0];
-    if (gesture && !gesture.prePull && gesture.target && gesture.ending !== "cancel" && this.engineHoldsShown) {
-      gesture.prePull = this.shown.slice();
+  /** The shape shown is one the engine has at rest: nothing let go waits, nothing optimizes, nothing held moved it. */
+  private atRest(): boolean {
+    if (this.closed) return true;
+    if (this.optimizing || this.gestures.some(gesture => gesture.ending)) return false;
+    const held = this.gestures[0];
+    return !held?.prePull || sameNumbers(held.prePull, this.shown);
+  }
+
+  /** As the controller's own steps run a moment after the call that asked for them. */
+  private later(): void {
+    queueMicrotask(() => {
+      if (this.closed) return;
+      const before = this.gestures.length;
+      this.advance();
+      if (this.gestures.length !== before) this.report();
+    });
+  }
+
+  /** Begins the oldest gesture the engine can take, or drops those let go before they began. */
+  private advance(): void {
+    for (let gesture = this.gestures[0]; gesture && !gesture.prePull; gesture = this.gestures[0]) {
+      if (!this.engineHoldsShown || this.chunkOut) return;
+      const at = this.shown.subarray(3 * gesture.atom, 3 * gesture.atom + 3);
+      const far = gesture.target && Math.hypot(gesture.target[0] - at[0]!, gesture.target[1] - at[1]!, gesture.target[2] - at[2]!) >
+        Engine3DPullStartAngstroms;
+      if (gesture.ending !== "cancel" && far) {
+        gesture.prePull = this.shown.slice();
+        return;
+      }
+      if (!gesture.ending) return;
+      this.gestures.shift();
     }
   }
 
@@ -244,6 +313,7 @@ export class FakeSession implements AtomPullSession {
     this.closed = true;
     this.gestures = [];
     this.optimizing = false;
+    this.chunkOut = false;
     this.extra.closedReason = reason;
     this.report();
     this.listeners.clear();
@@ -271,16 +341,23 @@ export class FakeSession implements AtomPullSession {
   private report(): void {
     if (this.state.phase === "closed") return;
     this.state = this.snapshot(this.state.revision + 1);
-    this.observe?.(this.state);
+    // Only what someone listens to: a session closed unused never showed its shape.
+    if (this.listeners.size) this.observe?.(this.state, this.atRest());
     for (const listener of [...this.listeners]) listener(this.state);
   }
+}
+
+function sameNumbers(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 export interface FakeSessionOptions {
   /** Drawn atoms the engine has as stand-ins: their added hydrogens are hidden. */
   standInAtoms?: readonly number[];
-  /** Sees every state before any listener does. */
-  observe?: (state: AtomPullState) => void;
+  /** Sees every state of the session while it is listened to, before any listener does, and whether its shape is at rest. */
+  observe?: (state: AtomPullState, atRest: boolean) => void;
 }
 
 /** A clock and display frames the test runs: `frame(ms)` moves the clock on and runs what waits for the next frame. */
@@ -358,7 +435,7 @@ export function fakeFirstShape(options: { calls?: FirstModel3dShapeOptions[]; wa
  */
 export function fakeOpenPull(sessions: FakeSession[], options: {
   refuse?: string | (() => string | undefined); wait?: Promise<void> | (() => Promise<void> | undefined);
-  observe?: (state: AtomPullState) => void;
+  observe?: (state: AtomPullState, atRest: boolean) => void;
 } = {}) {
   return async (asked: AtomPullOptions): Promise<AtomPullOpening> => {
     await (typeof options.wait === "function" ? options.wait() : options.wait);
