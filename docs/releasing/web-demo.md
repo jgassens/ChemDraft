@@ -366,8 +366,7 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
      before this deploy, so there is nothing to go back to. Treat this deploy as a first time, and skip
      `deployments list`, whatever it would show.
    - `200` and a title that starts with "ChemDraft in your browser": it was live before this deploy. Open
-     `https://chemdraft.ai/demo/?window=about` and write down the build code on its version line (`build` and 8
-     characters; write down that there is none if so). Then run
+     `https://chemdraft.ai/demo/?window=about` and write down its whole version line, label and build code. Then run
      `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` and write down the id of the version that
      has all the traffic. That is what goes back if the deploy is undone. If that command fails, or shows no version
      with all the traffic, stop: do not deploy without knowing what to go back to.
@@ -420,8 +419,9 @@ After undoing an **update** (case 2), the status and the title are the same for 
 one is served. Also check that the version you put back is the one served:
 
 - `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` shows the noted id with all the traffic;
-- the build code at `https://chemdraft.ai/demo/?window=about` (reload it, after a minute) is the old one written down in
-  step 3, not the new build's.
+- the whole version line at `https://chemdraft.ai/demo/?window=about` (reload it, after a minute) is the old one
+  written down in step 3, not the new build's. If both builds have the same line, only the version id above tells them
+  apart.
 
 (Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
 Workers.)

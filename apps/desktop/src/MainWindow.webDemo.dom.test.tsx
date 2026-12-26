@@ -637,12 +637,14 @@ describe("the floating panels in the demo window", () => {
     expect(panels().map(shown => shown.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
   });
 
-  it("ends the tall panels above the status line, and gives Text and Art the app's own limit", async () => {
+  it("ends the tall panels above the status line, and moves Art, Rings and Text up whole", async () => {
     const css = readFileSync("apps/desktop/src/webDemo/webDemo.css", "utf8");
-    const selector = /^(.*) \{ max-height: calc\(100vh - var\(--palette-y\) - 28px\); \}$/m.exec(css)![1]!;
+    const tall = /^(.*) \{ max-height: calc\(100vh - var\(--palette-y\) - 28px\); \}$/m.exec(css)![1]!;
+    const whole = /^(.*) \{ max-height: none; translate: .*; \}$/m.exec(css)![1]!;
     await mountWithAllPanels();
-    const rows = panels().filter(shown => !shown.matches(selector)).map(shown => shown.dataset.toolsetId).sort();
-    expect(rows).toEqual(["core.art", "core.main", "core.text"]);
+    const ids = (shown: HTMLElement[]) => shown.map(item => item.dataset.toolsetId).sort();
+    expect(ids(panels().filter(shown => !shown.matches(tall)))).toEqual(["core.art", "core.main", "core.ringInspector", "core.text"]);
+    expect(ids(panels().filter(shown => shown.matches(whole)))).toEqual(["core.art", "core.ringInspector", "core.text"]);
   });
 
   it("puts a close button at the right end of every title bar but Main's", async () => {

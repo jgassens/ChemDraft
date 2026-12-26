@@ -661,12 +661,38 @@ describe("the panel title bar and its close button", () => {
     expect(host.querySelector<HTMLElement>(".palette-title-label")!.title).toBe("Molecular Inspector");
   });
 
-  it("ends the tall panels above the status line, and leaves Main and a toolbar in a row alone", () => {
+  it("ends the tall panels above the status line", () => {
     const panels = '.app-shell .web-floating-palette:not([data-toolset-id="core.main"])';
-    const tall = ":has(.tool-palette:is(:not(.horizontal), .molecular-inspector-palette, .molecule-inspector-palette, .ring-inspector-palette))";
+    const tall = ":has(.tool-palette:is(:not(.horizontal), .molecular-inspector-palette, .molecule-inspector-palette))";
     expect(demoCss).toContain(`${panels}${tall} { max-height: calc(100vh - var(--palette-y) - 28px); }`);
     expect(demoCss.match(/var\(--palette-y\) - 28px/g)).toHaveLength(1);
     expect(demoCss).toContain(`${panels} .tool-palette.floating:not(.horizontal) { max-height: calc(100vh - var(--palette-y) - 58px); }`);
+  });
+
+  it("keeps Art, Text and Rings whole above the status line without matching the other panels", () => {
+    const selector = '.app-shell .web-floating-palette:not([data-toolset-id="core.main"]):has(> .tool-palette:is(.art-style-palette, .text-style-palette, .ring-inspector-palette))';
+    expect(demoCss).toContain(`${selector} { max-height: none; translate: 0 max(44px - var(--palette-y), min(0px, 100vh - var(--palette-y) - 100% - 28px)); }`);
+
+    const shell = document.createElement("div");
+    shell.className = "app-shell";
+    const frame = document.createElement("div");
+    frame.className = "web-floating-palette";
+    const palette = document.createElement("div");
+    shell.append(frame);
+    frame.append(palette);
+
+    for (const className of ["art-style-palette", "text-style-palette", "ring-inspector-palette"]) {
+      palette.className = `tool-palette ${className}`;
+      expect(frame.matches(selector), className).toBe(true);
+    }
+    for (const className of ["molecular-inspector-palette", "molecule-inspector-palette"]) {
+      palette.className = `tool-palette ${className}`;
+      expect(frame.matches(selector), className).toBe(false);
+    }
+    palette.className = "tool-palette art-style-palette";
+    frame.dataset.toolsetId = "core.main";
+    expect(frame.matches(selector)).toBe(false);
+    shell.remove();
   });
 
   it("has a hover style and a keyboard focus style", () => {
