@@ -238,7 +238,7 @@ fn assert_conflict(home: &env::CodexHome) {
         .to_string()
         .starts_with("Codex home isolation unavailable;"));
     let card = reason.card_text().expect("the user is told of a conflict");
-    assert!(card.contains("two different Codex sign-ins"));
+    assert!(card.contains("two different copies of your Codex sign-in"));
 }
 
 #[test]

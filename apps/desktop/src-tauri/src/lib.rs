@@ -1751,6 +1751,15 @@ pub fn run() {
                 return;
             }
 
+            // Files dragged onto or dropped on a plugin's chat window: their paths and the drag's
+            // phase go to the document window with this window's label, never to the chat's page
+            // (file_drop.rs). tauri-plugin-fs has already added the paths to its scope.
+            if let WindowEvent::DragDrop(drag) = event {
+                if is_plugin_overlay_window_label(window.label()) {
+                    file_drop::on_chat_drag(window, drag);
+                }
+            }
+
             if window.label().starts_with("toolset-popover-")
                 && matches!(event, WindowEvent::Destroyed)
             {

@@ -1122,8 +1122,31 @@ build keeps it in the page. With the Assistant or the Overlay Demo, on each plat
 - Make the document answer a Send slowly (a busy machine or a debugger pause over 10 s): the window says it
   did not answer and keeps the draft; the plugin never receives that Send later, and a Send accepted just
   before the limit clears the draft and the error once the answer arrives.
-- Files are not taken in the window yet (a later step): check that a file dropped on it neither replaces
-  the page nor reaches the drawing.
+- Files in the window (the Overlay Demo; macOS, Windows at 150%, Linux on X11 and on Wayland, native Wayland
+  with `CHEMDRAFT_NATIVE_WAYLAND=1` too):
+  - Press +: the system's file window opens in front (it belongs to the document window; the chat window hides
+    while it is up and comes back). Choose files: their chips appear and the keyboard is back in the text box.
+    Cancel: nothing changes and the keyboard is back in the text box. Press + and close the chat window before
+    choosing: the chosen files are there when it opens again.
+  - Drag files from the file manager over any part of the window: it all says "Drop to add to your request";
+    drag out again, press Escape during a drag: the message ends. Drop them anywhere on the window, quickly
+    after the pointer stops too (Linux X11): they become chips; the chat page does not change, no tab opens and
+    nothing lands in the drawing. A folder, a .zip and 12 files: the same sentences as in the box. Kill the
+    program the files are dragged from during a drag (Windows, Linux): moving the pointer over the window
+    ends the message. A palette or panel over the chat window takes no drop there (on native Wayland the
+    palettes let it through, as over the page).
+  - Paste text with Cmd/Ctrl+V, Edit > Paste (macOS, Linux) and the text box's context menu: it is typed at the
+    caret. Paste a screenshot and a picture copied from a browser: one chip each, the draft unchanged. A file
+    copied in the file manager is not added (the window has no file bytes of its own): "Nothing on the clipboard
+    can be pasted here. To add a file, drag it onto this window.", and dropping it there works. Bind Paste to another shortcut in
+    Preferences and use it in the text box: it pastes the same way, and never into the drawing. Copy, Cut and
+    Select All by their keys, the menu and a rebound shortcut act on the text box only.
+  - Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard
+    has been read.") until the text is in the box or the picture's chip is there, then sends it. Paste twice
+    quickly: both land in order. Click outside ChemDraft during a slow text paste: nothing is typed, and Send
+    is free again.
+  - Send with files, then "Show a problem": the text and the files come back. Stop during a request with files:
+    they come back as in the box.
 
 ## Plugin panel input and canvas overlay (macOS and Windows)
 

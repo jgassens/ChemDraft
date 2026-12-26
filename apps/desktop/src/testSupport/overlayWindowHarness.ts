@@ -68,6 +68,10 @@ export type Published = { label: string; event: string; payload: Record<string, 
 export function overlayBridgeHarness(overlays: { pluginId: string; overlay: PluginCanvasOverlayContribution }[]) {
   const runtime = fakeOverlayRuntime([...overlays]);
   const hostListeners = new Map<string, Set<(payload: unknown) => void>>();
+  /** What Rust evaluates in the document's page alone (a chat window's drop and drag). */
+  const pageListeners = new Map<string, Set<(payload: unknown) => void>>();
+  /** While set, an open waits for the promise it returns (an open that never returns). */
+  let openGate: (() => Promise<void> | undefined) | undefined;
   const chatListeners = new Map<string, Map<string, Set<(payload: unknown) => void>>>();
   const published: Published[] = [];
   const forwarded: { label: string; event: string; payload: Record<string, unknown> }[] = [];
@@ -94,8 +98,13 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
       for (const handler of chatListeners.get(label)?.get(event) ?? []) handler(copy(payload));
     },
     listen: (event, handler) => add(hostListeners, event, handler),
-    open: async (identity, title, focus, fromPlugin) => { opened.push({ identity, title, focus, fromPlugin }); },
-    hide: async label => { hidden.push(label); }
+    open: async (identity, title, focus, fromPlugin) => {
+      opened.push({ identity, title, focus, fromPlugin });
+      const held = openGate?.();
+      if (held) await held;
+    },
+    hide: async label => { hidden.push(label); },
+    listenPage: (event, handler) => add(pageListeners, event, handler)
   };
   const context: OverlayHostContext & { pending: boolean; textEditing: boolean; key: number } = {
     runtime,
@@ -109,6 +118,12 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
     openPanel: vi.fn(),
     initialize: vi.fn(() => undefined),
     finishRestore: vi.fn(),
+    attachments: vi.fn(() => undefined),
+    pickAttachments: vi.fn(async () => []),
+    pasteAttachments: vi.fn(async () => undefined),
+    pasteText: vi.fn(async () => undefined),
+    droppedAttachments: vi.fn((paths: readonly string[]) => paths.map(path => ({ name: path.split(/[\\/]/).pop() ?? path,
+      size: async () => 0, read: async () => new Uint8Array() }))),
     focusDrawing: vi.fn(),
     canvasTextEditing: () => context.textEditing
   };
@@ -128,6 +143,9 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
   };
   /** Delivers into the host as the native layer would (a native close, a forged message). */
   const toHost = (event: string, payload: unknown) => { for (const handler of hostListeners.get(event) ?? []) handler(payload); };
-  return { runtime, host, context, published, forwarded, opened, hidden, chatTransport, toHost,
-    setDrop: (next: typeof drop) => { drop = next; }, setGate: (next: typeof gate) => { gate = next; } };
+  /** Delivers into the document's page as Rust's evaluated script does (file_drop.rs `chat_event_script`). */
+  const toPage = (event: string, payload: unknown) => { for (const handler of pageListeners.get(event) ?? []) handler(copy(payload)); };
+  return { runtime, host, context, published, forwarded, opened, hidden, chatTransport, toHost, toPage,
+    setDrop: (next: typeof drop) => { drop = next; }, setGate: (next: typeof gate) => { gate = next; },
+    setOpenGate: (next: typeof openGate) => { openGate = next; } };
 }

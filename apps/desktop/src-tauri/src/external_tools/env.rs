@@ -43,7 +43,7 @@ impl FallbackReason {
     pub fn card_text(&self) -> Option<&'static str> {
         match self {
             Self::Routine(_) => None,
-            Self::SignInConflict(_) => Some("ChemDraft could not safely combine two different Codex sign-ins, so Codex now uses only your own (sign in again if asked), and earlier ChemDraft conversations may not continue."),
+            Self::SignInConflict(_) => Some("ChemDraft could not safely combine two different copies of your Codex sign-in, so Codex now uses only your own (sign in again if asked), and earlier ChemDraft conversations may not continue."),
         }
     }
 }

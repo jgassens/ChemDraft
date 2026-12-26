@@ -615,7 +615,11 @@ export function installPluginPanelInputFocus(
   wrapTab: () => boolean = () => false,
   /** Keys this window keeps from the drawing whatever they resolve to (a plugin's chat window, `overlayChatKeys`);
    * plugin panel windows pass none. */
-  keepsKey?: (event: KeyboardEvent, commandId: string | undefined) => boolean
+  keepsKey?: (event: KeyboardEvent, commandId: string | undefined) => boolean,
+  /** A shortcut pressed in a focused editable control, by the command it is bound to: true when the window carried
+   * it out itself (a plugin's chat window: a user's own Paste, Copy, Cut or Select All). Plugin panel windows pass
+   * none, and their controls keep every key as before. */
+  controlCommand?: (event: KeyboardEvent, commandId: string, control: HTMLElement) => boolean
 ): () => void {
   if (requestFocus === requestNativeInputFocus && isDesktopRuntime()) {
     void registerNativeInputFocus().catch((error: unknown) =>
@@ -765,6 +769,13 @@ export function installPluginPanelInputFocus(
       (platform === "windows" && event.altKey && event.key === "F4")) return;
     if (menu) return;
     if (control) {
+      if (controlCommand && event.isTrusted) {
+        const commandId = shortcutHandler.resolve(event);
+        if (commandId && controlCommand(event, commandId, control as HTMLElement)) {
+          event.preventDefault();
+          return;
+        }
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

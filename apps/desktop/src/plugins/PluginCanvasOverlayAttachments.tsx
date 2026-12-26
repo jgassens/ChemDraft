@@ -185,7 +185,7 @@ function AddFilesButton({ store, focusText }: { store: OverlayAttachmentsPort; f
         const files = Array.from(event.target.files ?? []);
         // The same file can be chosen again after it was removed.
         event.target.value = "";
-        store.addFiles(files);
+        store.addFiles?.(files);
         focusText();
       }} />}
   </>;

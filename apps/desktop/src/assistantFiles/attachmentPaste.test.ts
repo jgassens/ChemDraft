@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
-import { attachmentPasteDecision, handleAttachmentPaste, PASTE_NOTHING, PASTE_PICTURE_FAILURE, PASTE_READ_FAILURE, PASTE_READ_TIMEOUT_MS, PASTE_READ_TOO_SLOW, pasteNativeAttachment } from "./attachmentPaste";
+import { attachmentPasteDecision, handleAttachmentPaste, insertPastedText, PASTE_NOTHING, PASTE_PICTURE_FAILURE, PASTE_READ_FAILURE, PASTE_READ_TIMEOUT_MS, PASTE_READ_TOO_SLOW, pasteNativeAttachment, readNativeAttachmentPaste, takeAttachmentPaste } from "./attachmentPaste";
 import { DAMAGED_PNG_PASTE_REASON } from "../clipboardPngIntegrity";
 import { assistantFileKind, type AssistantFile } from "./assistantFileTypes";
 import type { AttachmentSource } from "./attachmentSources";
@@ -517,5 +517,90 @@ describe("the native clipboard", () => {
     expect(store.getSnapshot().blocked).toBeUndefined();
     await pasteNativeAttachment(store, field);
     expect(document.execCommand).toHaveBeenLastCalledWith("insertText", false, "words");
+  });
+});
+
+describe("the native read in two parts, for a text box in another window", () => {
+  let store: OverlayAttachments;
+  beforeEach(() => { store = new OverlayAttachments({ kinds, prepare: prepareAll }); });
+
+  it("returns text without typing it anywhere, and holds Send until the read is applied", async () => {
+    const read = deferred<ClipboardReadPayload>();
+    clipboard.read.mockReturnValueOnce(read.promise);
+    const found = readNativeAttachmentPaste(store);
+    expect(store.getSnapshot().blocked).toBe("Wait until the clipboard has been read.");
+    read.resolve(payload([], "CCO"));
+    await expect(found).resolves.toEqual({ kind: "text", text: "CCO" });
+    expect(store.getSnapshot().blocked).toBeUndefined();
+    expect(document.execCommand).not.toHaveBeenCalled();
+    expect(names(store)).toEqual([]);
+  });
+
+  it("gives a picture to the store and says so, and a refusal with its sentence", async () => {
+    clipboard.read.mockResolvedValueOnce(payload([png()]));
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(names(store)).toEqual(["Pasted picture.png"]);
+    clipboard.read.mockRejectedValueOnce(new Error("no clipboard"));
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_READ_FAILURE });
+    expect(store.getSnapshot().notice).toBe(PASTE_READ_FAILURE);
+    // A file copied in the file manager: dropping it on the window works, and the sentence says so.
+    clipboard.read.mockResolvedValueOnce({ types: ["text/uri-list", "text/plain"],
+      textItems: [{ type: "text/uri-list", text: "file:///Users/me/mol.png" }, { type: "text/plain", text: "mol.png" }] });
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_NOTHING });
+    clipboard.read.mockResolvedValueOnce(payload());
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "none" });
+  });
+
+  it("answers nothing for a store that is gone", async () => {
+    store.dispose();
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "none" });
+    expect(clipboard.read).not.toHaveBeenCalled();
+  });
+
+  it("returns two reads' text in call order when they finish in the wrong order", async () => {
+    const first = deferred<ClipboardReadPayload>();
+    const second = deferred<ClipboardReadPayload>();
+    clipboard.read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const order: string[] = [];
+    const one = readNativeAttachmentPaste(store).then(found => { order.push(found?.kind === "text" ? found.text : "?"); });
+    const two = readNativeAttachmentPaste(store).then(found => { order.push(found?.kind === "text" ? found.text : "?"); });
+    second.resolve(payload([], "two"));
+    await Promise.resolve();
+    first.resolve(payload([], "one"));
+    await Promise.all([one, two]);
+    expect(order).toEqual(["one", "two"]);
+  });
+
+  it("types text into the box only while it has the focus, and nothing for anything else", () => {
+    const field = document.createElement("textarea");
+    const other = document.createElement("input");
+    document.body.append(field, other);
+    field.focus();
+    insertPastedText(field, { kind: "text", text: "CCO" });
+    expect(document.execCommand).toHaveBeenCalledWith("insertText", false, "CCO");
+    insertPastedText(field, { kind: "files" });
+    insertPastedText(field, undefined);
+    expect(document.execCommand).toHaveBeenCalledTimes(1);
+    other.focus();
+    insertPastedText(field, { kind: "text", text: "late" });
+    expect(document.execCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a paste event only for files and the native fallback, as the box in the page does", () => {
+    const event = (data: DataTransfer) => {
+      const paste = new Event("paste", { cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(paste, "clipboardData", { value: data });
+      return paste;
+    };
+    const text = event(transfer({ text: "CCO", types: ["text/plain"] }));
+    expect(takeAttachmentPaste(text, true)).toBe("text");
+    expect(text.defaultPrevented).toBe(false);
+    const files = event(transfer({ files: [new File(["x"], "a.png", { type: "image/png" })], types: ["Files"] }));
+    expect(takeAttachmentPaste(files, true)).toBe("files");
+    expect(files.defaultPrevented).toBe(true);
+    const empty = event(transfer());
+    expect(takeAttachmentPaste(empty, true)).toBe("native");
+    expect(empty.defaultPrevented).toBe(true);
+    expect(takeAttachmentPaste(event(transfer()), false)).toBe("none");
   });
 });

@@ -17,9 +17,22 @@
  * Chat → document: one event for actions with an id and one for "send me everything", both through
  * `plugin_panel_event_forward`, which stamps the caller's label. The document accepts them only from the
  * label of a registered overlay, and answers every action with its id, also on an error.
+ *
+ * Files: the document window keeps the request's files (`OverlayAttachments`) and reads every file and the
+ * clipboard. The chat gets their snapshot (names, kinds, states, small previews, notices, the drop look) as one
+ * more part of the state message, sent only when it changed, and asks for changes by actions (`files`). A file
+ * dropped on the chat window goes from Rust to the document's page only, with the chat's label stamped by Rust
+ * (file_drop.rs). No file bytes, paths or clipboard content reach the chat, except the text a paste found.
  */
 
 import type { PluginCanvasOverlayContribution, PluginOverlayTranscriptEntry } from "@chemdraft/plugin-api";
+import type { AssistantFileKind } from "../assistantFiles/assistantFileTypes";
+import type { NativeAttachmentPaste } from "../assistantFiles/attachmentPaste";
+import type { AttachmentSource } from "../assistantFiles/attachmentSources";
+import {
+  PICK_FAILURE, type OverlayAttachmentItem, type OverlayAttachments, type OverlayAttachmentsSnapshot
+} from "../assistantFiles/overlayAttachments";
+import type { OverlayAttachmentsAnswer, OverlayAttachmentsRequest } from "../assistantFiles/overlayAttachmentsPort";
 import { safeTauriListen } from "../window-manager/tauriEvents";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT } from "./panelBridge";
 import { OVERLAY_INITIALIZATION_ERROR, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
@@ -31,21 +44,29 @@ export const OVERLAY_RESULT_EVENT = "chemdraft://plugin-overlay-result";
 /** Chat → document (`plugin_panel_event_forward`, which adds `sourceLabel`). */
 export const OVERLAY_ACTION_EVENT = "chemdraft://plugin-overlay-action";
 export const OVERLAY_SYNC_EVENT = "chemdraft://plugin-overlay-sync";
+/** Rust → the document's page only (file_drop.rs `chat_event_script`): a drop on a chat window, and its drag. */
+export const OVERLAY_FILE_DROP_EVENT = "chemdraft://plugin-overlay-file-drop";
+export const OVERLAY_FILE_DRAG_EVENT = "chemdraft://plugin-overlay-file-drag";
 
 /** The least time between two state messages to one window. */
 export const OVERLAY_STATE_INTERVAL_MS = 50;
 /** How long the chat waits for an answer, except for a button's (answered when its command ends). */
 export const OVERLAY_ANSWER_TIMEOUT_MS = 10_000;
+/** A state publication or an open that has not returned by then is taken as lost: a complete state follows. */
+export const OVERLAY_PUBLISH_TIMEOUT_MS = 4_000;
 
 export const OVERLAY_NO_ANSWER = "ChemDraft did not answer. Your message is still in the box; try again.";
 export const OVERLAY_NOT_RECEIVED = "ChemDraft could not receive this action; try again.";
 export const OVERLAY_RELOADED = "The drawing window reloaded before it answered; try again.";
 export const OVERLAY_GONE = "This overlay is no longer available.";
 export const OVERLAY_TOO_LATE = "This message reached ChemDraft after the chat had stopped waiting, so it was not sent. Send it again.";
+export const OVERLAY_NO_FILES = "This chat does not take files.";
 
 const PANEL_LABEL_PREFIX = "plugin-panel-";
 const MAX_ACTION_ID = 200;
 const MAX_ID = 256;
+const MAX_FILE_KEY = 64;
+const MAX_PATH = 32_768;
 
 export type OverlayIdentity = { pluginId: string; overlayId: string };
 /** A draft restore crosses as a token, so the chat can report which one it took. */
@@ -68,11 +89,15 @@ export type OverlayChatRest = {
 export type OverlayChatRestUpdate = Omit<OverlayChatRest, "overlay"> & {
   overlay: Omit<PluginCanvasOverlayContribution, "icon"> & { icon?: string };
 };
+/** The request's files as the chat shows them: no bytes and no paths. */
+export type OverlayChatAttachments = { kinds: readonly AssistantFileKind[]; snapshot: OverlayAttachmentsSnapshot };
 export type OverlayChatParts = {
   status?: string;
   transcript?: readonly PluginOverlayTranscriptEntry[];
   content?: readonly CanvasOverlayContentSection[];
   rest?: OverlayChatRestUpdate;
+  /** Null: the overlay takes no files. A partial message leaves it out when it did not change. */
+  attachments?: OverlayChatAttachments | null;
 };
 export type OverlayStateMessage = OverlayIdentity & {
   epoch: number;
@@ -87,10 +112,14 @@ export type OverlayAction =
   | { kind: "stop" }
   | { kind: "collapse" }
   | { kind: "openPanel" }
-  | { kind: "draftRestored"; token: number; applied: boolean };
+  | { kind: "draftRestored"; token: number; applied: boolean }
+  /** The chat put the keyboard in its text box for the message of this revision. */
+  | { kind: "focusTaken"; revision: number }
+  | { kind: "files"; request: OverlayAttachmentsRequest };
 /** `sentAt`: when the chat sent it (ms since the epoch), so the document refuses a Send the chat gave up on. */
 export type OverlayActionMessage = OverlayIdentity & { id: string; epoch: number; sentAt: number; action: OverlayAction };
-export type OverlayResultMessage = OverlayIdentity & { id: string; epoch: number; result: PluginPanelActionResult };
+/** `text`: what a paste found, for the chat to type into its text box. */
+export type OverlayResultMessage = OverlayIdentity & { id: string; epoch: number; result: PluginPanelActionResult; text?: string };
 
 // ---------------------------------------------------------------------------------------------------
 // Labels: the same as `plugin_overlay_window::window_id` in Rust.
@@ -137,16 +166,34 @@ function isRest(value: unknown): value is OverlayChatRestUpdate {
     && (draftRestore === undefined || (isRecord(draftRestore) && isCount(draftRestore.token) && typeof draftRestore.text === "string"));
 }
 
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
+const ITEM_STATES = new Set(["reading", "ready"]);
+
+function isAttachmentItem(value: unknown): value is OverlayAttachmentItem {
+  return isRecord(value) && typeof value.key === "string" && typeof value.name === "string" && optionalString(value.kind)
+    && typeof value.state === "string" && ITEM_STATES.has(value.state) && typeof value.refused === "boolean"
+    // Shown as an image source: a picture's `data:` URI only.
+    && (value.thumbnail === undefined || (typeof value.thumbnail === "string" && value.thumbnail.startsWith("data:image/")));
+}
+
+function isChatAttachments(value: unknown): value is OverlayChatAttachments {
+  if (!isRecord(value) || !isStringList(value.kinds) || !isRecord(value.snapshot)) return false;
+  const { items, notAdded, notAddedCount, notice, refusals, blocked, dropping } = value.snapshot;
+  return Array.isArray(items) && items.every(isAttachmentItem) && isStringList(notAdded) && isCount(notAddedCount)
+    && optionalString(notice) && isStringList(refusals) && optionalString(blocked) && typeof dropping === "boolean";
+}
+
 export function parseOverlayStateMessage(payload: unknown): OverlayStateMessage | undefined {
   if (!isRecord(payload) || !isRecord(payload.parts)) return undefined;
   const identity = readIdentity(payload);
   const { epoch, revision, complete, focus, parts } = payload;
   if (!identity || typeof epoch !== "number" || !Number.isFinite(epoch) || !isCount(revision) || revision < 1
     || typeof complete !== "boolean" || (focus !== undefined && typeof focus !== "boolean")) return undefined;
-  const { status, transcript, content, rest } = parts;
+  const { status, transcript, content, rest, attachments } = parts;
   if (!optionalString(status) || (transcript !== undefined && !(Array.isArray(transcript) && transcript.every(isRecord)))
     || (content !== undefined && !(Array.isArray(content) && content.every(section => isRecord(section) && typeof section.kind === "string")))
-    || (rest !== undefined && !isRest(rest))) return undefined;
+    || (rest !== undefined && !isRest(rest))
+    || (attachments !== undefined && attachments !== null && !isChatAttachments(attachments))) return undefined;
   if (complete && (status === undefined || transcript === undefined || content === undefined || rest === undefined
     || typeof rest.overlay.icon !== "string")) return undefined;
   return payload as OverlayStateMessage;
@@ -158,12 +205,23 @@ function isActionRequest(value: unknown): value is PluginPanelActionRequest {
     && value.reportRevision === undefined;
 }
 
+function isFilesRequest(value: unknown): value is OverlayAttachmentsRequest {
+  if (!isRecord(value)) return false;
+  switch (value.op) {
+    case "pick": case "dismissNotice": case "paste": case "dropEnd": return true;
+    case "remove": return typeof value.key === "string" && value.key.length > 0 && value.key.length <= MAX_FILE_KEY;
+    default: return false;
+  }
+}
+
 function isAction(value: unknown): value is OverlayAction {
   if (!isRecord(value)) return false;
   switch (value.kind) {
     case "request": return isActionRequest(value.request);
     case "stop": case "collapse": case "openPanel": return true;
     case "draftRestored": return isCount(value.token) && typeof value.applied === "boolean";
+    case "focusTaken": return isCount(value.revision);
+    case "files": return isFilesRequest(value.request);
     default: return false;
   }
 }
@@ -179,6 +237,18 @@ export function parseOverlayActionMessage(payload: unknown): { message: OverlayA
     sourceLabel: payload.sourceLabel };
 }
 
+/** A drop on a chat window, as Rust sends it to the document's page with the chat's label. */
+export function parseOverlayFileDrop(payload: unknown): { sourceLabel: string; paths: string[] } | undefined {
+  if (!isRecord(payload) || typeof payload.sourceLabel !== "string" || !isStringList(payload.paths)
+    || payload.paths.some(path => path.length === 0 || path.length > MAX_PATH)) return undefined;
+  return { sourceLabel: payload.sourceLabel, paths: payload.paths };
+}
+
+export function parseOverlayFileDrag(payload: unknown): { sourceLabel: string; over: boolean } | undefined {
+  if (!isRecord(payload) || typeof payload.sourceLabel !== "string" || (payload.phase !== "over" && payload.phase !== "end")) return undefined;
+  return { sourceLabel: payload.sourceLabel, over: payload.phase === "over" };
+}
+
 export function parseOverlaySyncMessage(payload: unknown): { identity: OverlayIdentity; sourceLabel: string } | undefined {
   if (!isRecord(payload) || typeof payload.sourceLabel !== "string") return undefined;
   const identity = readIdentity(payload);
@@ -188,9 +258,9 @@ export function parseOverlaySyncMessage(payload: unknown): { identity: OverlayId
 export function parseOverlayResultMessage(payload: unknown): OverlayResultMessage | undefined {
   if (!isRecord(payload) || !isRecord(payload.result)) return undefined;
   const identity = readIdentity(payload);
-  const { id, epoch, result } = payload;
-  if (!identity || typeof id !== "string" || typeof epoch !== "number") return undefined;
-  if (result.ok === true) return { ...identity, id, epoch, result: { ok: true } };
+  const { id, epoch, result, text } = payload;
+  if (!identity || typeof id !== "string" || typeof epoch !== "number" || !optionalString(text)) return undefined;
+  if (result.ok === true) return { ...identity, id, epoch, result: { ok: true }, ...(typeof text === "string" ? { text } : {}) };
   if (result.ok === false && typeof result.message === "string") return { ...identity, id, epoch, result: { ok: false, message: result.message } };
   return undefined;
 }
@@ -205,6 +275,8 @@ export type OverlayChatState = {
   transcript: readonly PluginOverlayTranscriptEntry[];
   content: readonly CanvasOverlayContentSection[];
   rest: OverlayChatRest;
+  /** Undefined while the overlay takes no files. */
+  attachments?: OverlayChatAttachments;
   /** The revision of the last message that asked for the keyboard. */
   focusRevision?: number;
 };
@@ -220,16 +292,20 @@ export function applyOverlayState(current: OverlayChatState | undefined, message
     // A complete message of another epoch is the new document page's and replaces everything.
     if (current && current.epoch === message.epoch && message.revision <= current.revision) return { state: current, outcome: "stale" };
     return { outcome: "applied", state: { epoch: message.epoch, revision: message.revision, status: parts.status!,
-      transcript: parts.transcript!, content: parts.content!, rest: parts.rest as OverlayChatRest, focusRevision } };
+      transcript: parts.transcript!, content: parts.content!, rest: parts.rest as OverlayChatRest, focusRevision,
+      ...(parts.attachments ? { attachments: parts.attachments } : {}) } };
   }
   if (!current || current.epoch !== message.epoch) return { state: current, outcome: "resync" };
   if (message.revision <= current.revision) return { state: current, outcome: "stale" };
   if (message.revision !== current.revision + 1) return { state: current, outcome: "resync" };
-  return { outcome: "applied", state: { ...current, revision: message.revision, focusRevision,
+  const next: OverlayChatState = { ...current, revision: message.revision, focusRevision,
     ...(parts.status !== undefined ? { status: parts.status } : {}),
     ...(parts.transcript ? { transcript: parts.transcript } : {}),
     ...(parts.content ? { content: parts.content } : {}),
-    ...(parts.rest ? { rest: { ...parts.rest, overlay: { ...parts.rest.overlay, icon: parts.rest.overlay.icon ?? current.rest.overlay.icon } } } : {}) } };
+    ...(parts.rest ? { rest: { ...parts.rest, overlay: { ...parts.rest.overlay, icon: parts.rest.overlay.icon ?? current.rest.overlay.icon } } } : {}) };
+  if (parts.attachments === null) delete next.attachments;
+  else if (parts.attachments) next.attachments = parts.attachments;
+  return { outcome: "applied", state: next };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -252,7 +328,7 @@ const realTimers: Timers = {
 export class OverlayWindowClient {
   private state: OverlayChatState | undefined;
   private readonly listeners = new Set<() => void>();
-  private readonly pending = new Map<string, { settle: (result: PluginPanelActionResult) => void }>();
+  private readonly pending = new Map<string, { settle: (result: PluginPanelActionResult, text?: string) => void }>();
   /** Actions the chat gave up on: an answer that still comes goes to the `late` promise of their result. */
   private readonly late = new Map<string, (result: PluginPanelActionResult) => void>();
   private nextId = 0;
@@ -296,29 +372,40 @@ export class OverlayWindowClient {
       this.late.clear();
     }
     this.notify();
+    // The keyboard wish reached a living page: the document ends it (a later complete message moves nothing).
+    if (message.focus) void this.action({ kind: "focusTaken", revision: message.revision });
   };
 
   private receiveResult(payload: unknown) {
     const message = parseOverlayResultMessage(payload);
     if (!message || message.pluginId !== this.identity.pluginId || message.overlayId !== this.identity.overlayId) return;
-    this.pending.get(message.id)?.settle(message.result);
+    this.pending.get(message.id)?.settle(message.result, message.text);
     const late = this.late.get(message.id);
     if (late) { this.late.delete(message.id); late(message.result); }
   }
 
-  /** Sends `action` and waits for its answer. Only a button's answer may take longer than 10 s. */
-  action = (action: OverlayAction): Promise<PluginPanelActionResult> => {
+  /** Sends `action` and waits for its answer. Only a button's answer, and the file window's, may take longer than
+   * 10 s. */
+  action = (action: OverlayAction): Promise<PluginPanelActionResult> => this.send(action).then(({ result }) => result);
+
+  /** A request about the files, which the document keeps. A paste's answer carries the text it found. */
+  filesRequest = (request: OverlayAttachmentsRequest): Promise<OverlayAttachmentsAnswer> =>
+    this.send({ kind: "files", request }).then(({ result, text }) => result.ok ? { ok: true, ...(text !== undefined ? { text } : {}) }
+      : { ok: false, message: result.message, ...(result.late ? { timedOut: true } : {}) });
+
+  private send(action: OverlayAction): Promise<{ result: PluginPanelActionResult; text?: string }> {
     const epoch = this.state?.epoch;
-    if (epoch === undefined) return Promise.resolve({ ok: false, message: OVERLAY_NOT_RECEIVED });
+    if (epoch === undefined) return Promise.resolve({ result: { ok: false, message: OVERLAY_NOT_RECEIVED } });
     const id = `overlay-action-${++this.nextId}-${Math.random().toString(36).slice(2, 10)}`;
-    const unlimited = action.kind === "request" && action.request.control === "button";
+    const unlimited = (action.kind === "request" && action.request.control === "button")
+      || (action.kind === "files" && action.request.op === "pick");
     return new Promise(resolve => {
       let timer: unknown;
-      const settle = (result: PluginPanelActionResult) => {
+      const settle = (result: PluginPanelActionResult, text?: string) => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
         if (timer !== undefined) this.timers.clearTimeout(timer);
-        resolve(result);
+        resolve({ result, ...(text !== undefined ? { text } : {}) });
       };
       this.pending.set(id, { settle });
       if (!unlimited) timer = this.timers.setTimeout(() => {
@@ -329,7 +416,7 @@ export class OverlayWindowClient {
       const message: OverlayActionMessage = { ...this.identity, id, epoch, sentAt: this.now(), action };
       this.transport.forward(OVERLAY_ACTION_EVENT, message).catch(() => settle({ ok: false, message: OVERLAY_NOT_RECEIVED }));
     });
-  };
+  }
 
   // Sources for PluginOverlayChat. Arrow properties: the chat passes them on unbound.
   getCanvasOverlayStatuses = (): ReadonlyMap<string, string> =>
@@ -406,6 +493,16 @@ export interface OverlayHostContext {
   initialize(pluginId: string, overlayId: string): Promise<void> | undefined;
   /** The files' half of a draft restore (`OverlayAttachments.finishRestore`). */
   finishRestore(overlayId: string, applied: boolean): void;
+  /** The request's files of an overlay that takes files (the registry's store); undefined for any other. */
+  attachments(pluginId: string, overlayId: string): OverlayAttachments | undefined;
+  /** The system's file window (`pickAttachmentSources`), owned by the document window. */
+  pickAttachments(kinds: readonly AssistantFileKind[]): Promise<readonly AttachmentSource[]>;
+  /** A native clipboard read into `store` (`readNativeAttachmentPaste`): files go to the store, text comes back. */
+  pasteAttachments(store: OverlayAttachments): Promise<NativeAttachmentPaste | undefined>;
+  /** The clipboard's plain text, read natively, for a user's own Paste shortcut in a chat that takes no files. */
+  pasteText(): Promise<string | undefined>;
+  /** Paths dropped on a chat window, as sources the store reads (`nativeAttachmentSource`). */
+  droppedAttachments(paths: readonly string[]): readonly AttachmentSource[];
   focusDrawing(): void;
   /** A text edit is open in the drawing: a plugin's open does not take the keyboard from it. */
   canvasTextEditing(): boolean;
@@ -418,6 +515,8 @@ export interface OverlayHostTransport {
    * or this chat window (the icon's click is not). */
   open(identity: OverlayIdentity, title: string, focus: boolean, fromPlugin: boolean): Promise<unknown>;
   hide(label: string): Promise<unknown>;
+  /** Events Rust evaluates in this page alone (file_drop.rs `chat_event_script`). */
+  listenPage(event: string, handler: (payload: unknown) => void): () => void;
 }
 
 type HostWindow = OverlayIdentity & {
@@ -425,8 +524,9 @@ type HostWindow = OverlayIdentity & {
   label: string;
   open: boolean;
   revision: number;
-  /** What the last state message carried: the rest without its icon, and the icon. */
-  sent?: { status: string; transcript: unknown; content: unknown; rest: string; icon: string };
+  /** What the last state message carried: the rest without its icon, the icon, and the files' snapshot (the store's
+   * object, and as text). */
+  sent?: { status: string; transcript: unknown; content: unknown; rest: string; icon: string; files: FilesSent };
   sentAt: number;
   timer?: unknown;
   /** Opens and hides to one window go out in order; an open also waits for the state messages before it. */
@@ -436,14 +536,53 @@ type HostWindow = OverlayIdentity & {
   queued?: "complete" | "changes";
   /** Waiting for no state message on its way and no complete one queued. */
   drained: (() => void)[];
-  /** An open asked for the keyboard. Every complete message carries it until one that answered the page's request
-   * for everything has (the page may not have existed when the open's own message went out). Closing drops it. */
+  /** An open asked for the keyboard. Every complete message carries it until a living page has it: the page says so
+   * (`focusTaken`), or one that answered the page's request for everything carried it (the page may not have existed
+   * when the open's own message went out). Closing drops it. */
   wantsFocus: boolean;
+  /** The revision before the open that set the wish: only a message after it carried that wish. */
+  focusAskedAt: number;
+  /** The record went away (plugin disabled or uninstalled): it publishes nothing more. */
+  removed: boolean;
+  /** The store whose changes this record follows. */
+  files?: { store: OverlayAttachments; stop: () => void };
+  /** Each state message on its way, so a late return of one that was taken as lost does nothing. */
+  sendToken: number;
   /** The next complete message answers the page's request for everything. */
   answeringSync: boolean;
   initializing: boolean;
   initializationError?: string;
 };
+
+type FilesSent = { snapshot?: OverlayAttachmentsSnapshot; text: string };
+const NO_FILES: FilesSent = { text: "null" };
+
+/** The store's snapshot as it crosses: listed fields only, so nothing else of a file ever does. */
+function chatAttachments(store: OverlayAttachments): OverlayChatAttachments {
+  const { items, notAdded, notAddedCount, notice, refusals, blocked, dropping } = store.getSnapshot();
+  return { kinds: [...store.kinds], snapshot: {
+    items: items.map(({ key, name, kind, state, thumbnail, refused }) =>
+      ({ key, name, ...(kind ? { kind } : {}), state, ...(thumbnail ? { thumbnail } : {}), refused })),
+    notAdded: [...notAdded], notAddedCount, ...(notice !== undefined ? { notice } : {}), refusals: [...refusals],
+    ...(blocked !== undefined ? { blocked } : {}), dropping } };
+}
+
+/** What the files' part says now, compared without serializing while the store's snapshot is the same object. */
+function filesSent(store: OverlayAttachments | undefined, previous: FilesSent | undefined): { sent: FilesSent; part: OverlayChatAttachments | null } {
+  if (!store) return { sent: NO_FILES, part: null };
+  const snapshot = store.getSnapshot();
+  const part = chatAttachments(store);
+  if (previous?.snapshot === snapshot) return { sent: previous, part };
+  return { sent: { snapshot, text: JSON.stringify(part) }, part };
+}
+
+function withTimeout<T>(promise: Promise<T>, timers: Timers, ms: number): Promise<T | typeof TIMED_OUT> {
+  return new Promise((resolve, reject) => {
+    const timer = timers.setTimeout(() => resolve(TIMED_OUT), ms);
+    promise.then(value => { timers.clearTimeout(timer); resolve(value); }, (error: unknown) => { timers.clearTimeout(timer); reject(error); });
+  });
+}
+const TIMED_OUT = Symbol("timed out");
 
 const emptyTranscript: readonly PluginOverlayTranscriptEntry[] = Object.freeze([]);
 const emptyContent: readonly CanvasOverlayContentSection[] = Object.freeze([]);
@@ -484,13 +623,19 @@ export class OverlayWindowHost {
       runtime.subscribeCanvasOverlayOpen(() => this.openRequested()),
       this.transport.listen(OVERLAY_ACTION_EVENT, payload => void this.receiveAction(payload)),
       this.transport.listen(OVERLAY_SYNC_EVENT, payload => this.receiveSync(payload)),
-      this.transport.listen(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, payload => this.nativeClosed(payload))
+      this.transport.listen(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, payload => this.nativeClosed(payload)),
+      this.transport.listenPage(OVERLAY_FILE_DROP_EVENT, payload => this.receiveDrop(payload)),
+      this.transport.listenPage(OVERLAY_FILE_DRAG_EVENT, payload => this.receiveDrag(payload))
     ];
     // An open the plugin asked for before this page was ready opens now, as the box in the page did.
     this.openRequested();
     return () => {
       for (const stop of stops) stop();
-      for (const window of this.windows.values()) if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
+      for (const window of this.windows.values()) {
+        if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
+        window.files?.stop();
+        window.files = undefined;
+      }
     };
   };
 
@@ -505,10 +650,16 @@ export class OverlayWindowHost {
     const live = new Set(overlays.map(entry => keyOf({ pluginId: entry.pluginId, overlayId: entry.overlay.id })));
     let closed = false;
     for (const [key, window] of this.windows) {
-      if (live.has(key)) continue;
+      if (live.has(key)) { this.watchFiles(window); continue; }
       // Plugin disabled or uninstalled: its window is hidden, as the box in the page went away.
       if (window.open) { closed = true; void this.transport.hide(window.label).catch(() => undefined); }
       if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
+      window.timer = undefined;
+      // A state message still on its way, or queued behind it, publishes nothing more for this record.
+      window.removed = true;
+      window.queued = undefined;
+      window.files?.stop();
+      window.files = undefined;
       this.lastRevisions.set(key, window.revision);
       this.windows.delete(key);
     }
@@ -546,25 +697,40 @@ export class OverlayWindowHost {
     if (!window) {
       window = { pluginId: identity.pluginId, overlayId: identity.overlayId, key, label: overlayWindowLabel(identity),
         open: false, revision: this.lastRevisions.get(key) ?? 0, sentAt: -Infinity, chain: Promise.resolve(), sending: false,
-        drained: [], wantsFocus: false, answeringSync: false, initializing: false };
+        drained: [], wantsFocus: false, focusAskedAt: 0, removed: false, sendToken: 0, answeringSync: false, initializing: false };
       this.windows.set(key, window);
+      this.watchFiles(window);
     }
     return window;
+  }
+
+  /** Follows the overlay's store, if it takes files: a change goes out as the files' part. */
+  private watchFiles(window: HostWindow): OverlayAttachments | undefined {
+    const store = window.removed ? undefined : this.context().attachments(window.pluginId, window.overlayId);
+    if (store === window.files?.store) return store;
+    window.files?.stop();
+    window.files = store ? { store, stop: store.subscribe(() => this.schedule(window)) } : undefined;
+    return store;
   }
 
   private open(window: HostWindow, focus: boolean, fromPlugin: boolean) {
     const title = this.declaration(window)?.title ?? "";
     if (!window.open) { window.open = true; this.notify(); }
     // An open without focus (the plugin's opener right after the icon's click) keeps the icon's wish.
-    if (focus) window.wantsFocus = true;
+    if (focus) { window.wantsFocus = true; window.focusAskedAt = window.revision; }
     // The complete state goes first, so a window shown again never shows an older conversation.
     this.sendComplete(window);
     window.chain = window.chain.then(() => this.statesSent(window))
-      .then(() => this.transport.open(window, title, focus, fromPlugin)).then(() => undefined, () => {
-      if (!window.open) return;
-      window.open = false;
-      this.notify();
-    });
+      .then(() => window.removed ? undefined : withTimeout(this.transport.open(window, title, focus, fromPlugin), this.timers, OVERLAY_PUBLISH_TIMEOUT_MS))
+      .then(outcome => {
+        // An open that never returns does not hold up the window's later opens and hides; what it showed gets
+        // everything again.
+        if (outcome === TIMED_OUT && window.open) this.sendComplete(window);
+      }, () => {
+        if (!window.open) return;
+        window.open = false;
+        this.notify();
+      });
   }
 
   private openRequested() {
@@ -600,7 +766,7 @@ export class OverlayWindowHost {
     return token;
   }
 
-  private parts(window: HostWindow): Required<Omit<OverlayChatParts, "rest">> & { rest: OverlayChatRest } {
+  private parts(window: HostWindow): Required<Omit<OverlayChatParts, "rest" | "attachments">> & { rest: OverlayChatRest } {
     const context = this.context();
     const { runtime } = context;
     const overlay = this.declaration(window)!;
@@ -618,13 +784,22 @@ export class OverlayWindowHost {
    * next slot, each built from what is newest then. */
   private sendState(window: HostWindow, message: OverlayStateMessage) {
     window.sending = true;
-    void this.transport.publish(window.label, OVERLAY_STATE_EVENT, message).catch(() => undefined).then(() => {
+    const token = ++window.sendToken;
+    const through = (lost: boolean) => {
+      if (window.sendToken !== token || !window.sending) return;
       window.sending = false;
-      const queued = window.queued;
+      // Taken as lost after OVERLAY_PUBLISH_TIMEOUT_MS: the next message is complete, so the page is right again
+      // whatever became of this one.
+      const queued = window.removed ? undefined : lost ? (window.open ? "complete" : undefined) : window.queued;
       window.queued = undefined;
       if (queued === "complete") this.sendComplete(window);
       else if (queued === "changes") this.schedule(window);
       if (!window.sending) for (const resolve of window.drained.splice(0)) resolve();
+    };
+    const timer = this.timers.setTimeout(() => through(true), OVERLAY_PUBLISH_TIMEOUT_MS);
+    void this.transport.publish(window.label, OVERLAY_STATE_EVENT, message).catch(() => undefined).then(() => {
+      this.timers.clearTimeout(timer);
+      through(false);
     });
   }
 
@@ -635,34 +810,36 @@ export class OverlayWindowHost {
   }
 
   private sendComplete(window: HostWindow) {
-    if (!this.declaration(window)) return;
+    if (window.removed || !this.declaration(window)) return;
     if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
     window.timer = undefined;
     if (window.sending) { window.queued = "complete"; return; }
     const parts = this.parts(window);
+    const files = filesSent(this.watchFiles(window), undefined);
     const focus = window.wantsFocus;
     // The page asked for everything, so it exists and gets this one: the wish has been carried.
     if (window.answeringSync) { window.answeringSync = false; window.wantsFocus = false; }
-    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, ...restKey(parts.rest) };
+    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, ...restKey(parts.rest), files: files.sent };
     window.sentAt = this.now();
     const message: OverlayStateMessage = { pluginId: window.pluginId, overlayId: window.overlayId, epoch: this.epoch,
-      revision: ++window.revision, complete: true, ...(focus ? { focus: true } : {}), parts };
+      revision: ++window.revision, complete: true, ...(focus ? { focus: true } : {}), parts: { ...parts, attachments: files.part } };
     this.sendState(window, message);
   }
 
   private scheduleAll() { for (const window of this.windows.values()) this.schedule(window); }
 
   private schedule(window: HostWindow) {
-    if (!window.open || window.timer !== undefined) return;
+    if (!window.open || window.removed || window.timer !== undefined) return;
     const wait = Math.max(0, window.sentAt + OVERLAY_STATE_INTERVAL_MS - this.now());
     window.timer = this.timers.setTimeout(() => { window.timer = undefined; this.flush(window); }, wait);
   }
 
   /** Only the parts that changed since the last message; nothing when none did. */
   private flush(window: HostWindow) {
-    if (!window.open || !window.sent || !this.declaration(window)) return;
+    if (!window.open || window.removed || !window.sent || !this.declaration(window)) return;
     if (window.sending) { window.queued ??= "changes"; return; }
     const parts = this.parts(window);
+    const files = filesSent(this.watchFiles(window), window.sent.files);
     const { rest, icon } = restKey(parts.rest);
     const { icon: _icon, ...overlayWithoutIcon } = parts.rest.overlay;
     const changed: OverlayChatParts = {
@@ -671,10 +848,12 @@ export class OverlayWindowHost {
       ...(parts.content !== window.sent.content ? { content: parts.content } : {}),
       // The icon (often a large data URL) only when it changed itself.
       ...(rest !== window.sent.rest || icon !== window.sent.icon
-        ? { rest: icon !== window.sent.icon ? parts.rest : { ...parts.rest, overlay: overlayWithoutIcon } } : {})
+        ? { rest: icon !== window.sent.icon ? parts.rest : { ...parts.rest, overlay: overlayWithoutIcon } } : {}),
+      // The files' snapshot only when it changed: a drag over the window, a file read, a notice.
+      ...(files.sent.text !== window.sent.files.text ? { attachments: files.part } : {})
     };
     if (Object.keys(changed).length === 0) return;
-    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, rest, icon };
+    window.sent = { status: parts.status, transcript: parts.transcript, content: parts.content, rest, icon, files: files.sent };
     window.sentAt = this.now();
     const message: OverlayStateMessage = { pluginId: window.pluginId, overlayId: window.overlayId, epoch: this.epoch,
       revision: ++window.revision, complete: false, parts: changed };
@@ -701,8 +880,9 @@ export class OverlayWindowHost {
     if (!parsed || !parsed.sourceLabel.startsWith(`${PANEL_LABEL_PREFIX}v1o`)) return;
     const { message, sourceLabel } = parsed;
     // Straight to the window: an answer never waits behind state messages.
-    const answer = (result: PluginPanelActionResult) => {
-      const reply: OverlayResultMessage = { pluginId: message.pluginId, overlayId: message.overlayId, id: message.id, epoch: this.epoch, result };
+    const answer = (result: PluginPanelActionResult, text?: string) => {
+      const reply: OverlayResultMessage = { pluginId: message.pluginId, overlayId: message.overlayId, id: message.id, epoch: this.epoch,
+        result, ...(text !== undefined ? { text } : {}) };
       void this.transport.publish(sourceLabel, OVERLAY_RESULT_EVENT, reply).catch(() => undefined);
     };
     const window = this.registered(message, sourceLabel);
@@ -716,14 +896,23 @@ export class OverlayWindowHost {
       return answer({ ok: false, message: OVERLAY_TOO_LATE });
     }
     let result: PluginPanelActionResult;
-    try { result = await this.perform(window, message.action); }
-    catch { result = { ok: false, message: "The action could not be completed." }; }
-    answer(result);
+    let text: string | undefined;
+    try {
+      const performed = await this.perform(window, message.action);
+      if ("text" in performed) { result = { ok: true }; text = performed.text; }
+      else result = performed;
+    } catch { result = { ok: false, message: "The action could not be completed." }; }
+    answer(result, text);
   }
 
-  private async perform(window: HostWindow, action: OverlayAction): Promise<PluginPanelActionResult> {
+  private async perform(window: HostWindow, action: OverlayAction): Promise<PluginPanelActionResult | { ok: true; text: string }> {
     const context = this.context();
     switch (action.kind) {
+      case "focusTaken":
+        // Only a message sent after the open that set the wish carried it.
+        if (action.revision > window.focusAskedAt) window.wantsFocus = false;
+        return { ok: true };
+      case "files": return this.files(window, action.request);
       case "request": return context.dispatch(window.pluginId, window.overlayId, action.request);
       case "stop":
         if (context.describe(window.pluginId, window.overlayId).requestPending) context.stop(window.pluginId, window.overlayId);
@@ -740,6 +929,58 @@ export class OverlayWindowHost {
         return { ok: true };
       }
     }
+  }
+
+  /** The chat's request about the files of its overlay; every limit and refusal is the store's, as in the page. */
+  private async files(window: HostWindow, request: OverlayAttachmentsRequest): Promise<PluginPanelActionResult | { ok: true; text: string }> {
+    const store = this.watchFiles(window);
+    const context = this.context();
+    // A chat that takes no files may still paste text through a user's own Paste shortcut, as a field of the page does.
+    if (!store && request.op === "paste") {
+      const text = await context.pasteText();
+      return text !== undefined ? { ok: true, text } : { ok: true };
+    }
+    if (!store) return { ok: false, message: OVERLAY_NO_FILES };
+    switch (request.op) {
+      case "remove": store.remove(request.key); return { ok: true };
+      case "dismissNotice": store.dismissNotice(); return { ok: true };
+      case "dropEnd": store.setDropping(false); return { ok: true };
+      case "pick": {
+        // Files chosen after the window was closed are kept: they are there when it opens again.
+        try { store.add(await context.pickAttachments(store.kinds)); }
+        catch { store.fail(PICK_FAILURE); }
+        // The file window belonged to the document window: the keyboard goes back to the chat's text box.
+        if (window.open && !window.removed) this.open(window, true, false);
+        return { ok: true };
+      }
+      case "paste": {
+        const found = await context.pasteAttachments(store);
+        return found?.kind === "text" ? { ok: true, text: found.text } : { ok: true };
+      }
+    }
+  }
+
+  /** The chat window a Rust-stamped label names, only while its overlay is registered. */
+  private chatWindow(label: string): HostWindow | undefined {
+    if (!label.startsWith(`${PANEL_LABEL_PREFIX}v1o`)) return undefined;
+    const identity = parseOverlayWindowId(label.slice(PANEL_LABEL_PREFIX.length));
+    return identity && this.registered(identity, label);
+  }
+
+  /** Files dropped on a chat window: only for a registered overlay that takes files. */
+  private receiveDrop(payload: unknown) {
+    const drop = parseOverlayFileDrop(payload);
+    const window = drop && this.chatWindow(drop.sourceLabel);
+    const store = window && this.watchFiles(window);
+    if (!drop || !store) return;
+    store.setDropping(false);
+    store.add(this.context().droppedAttachments(drop.paths));
+  }
+
+  private receiveDrag(payload: unknown) {
+    const drag = parseOverlayFileDrag(payload);
+    const window = drag && this.chatWindow(drag.sourceLabel);
+    if (drag && window) this.watchFiles(window)?.setDropping(drag.over);
   }
 }
 
@@ -773,7 +1014,13 @@ export function tauriOverlayHostTransport(): OverlayHostTransport {
     publish: async (targetLabel, event, payload) => { await invoke("open_plugin_panel_window", { publication: { targetLabel, event, payload } }); },
     listen: listenNative,
     open: ({ pluginId, overlayId }, title, focus, fromPlugin) => invoke("open_plugin_overlay_window", { pluginId, overlayId, title, focus, fromPlugin }),
-    hide: label => invoke("hide_plugin_panel_from_main", { label })
+    hide: label => invoke("hide_plugin_panel_from_main", { label }),
+    // Rust evaluates these in this page only, as a DOM event: no other window can hear them.
+    listenPage: (event, handler) => {
+      const listener = (domEvent: Event) => handler((domEvent as CustomEvent<unknown>).detail);
+      window.addEventListener(event, listener);
+      return () => window.removeEventListener(event, listener);
+    }
   };
 }
 

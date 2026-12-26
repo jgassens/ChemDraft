@@ -175,13 +175,34 @@ describe("the chat window's keys", () => {
   });
 
   it("states the rule in one place", () => {
+    const key = (event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey?: boolean; shiftKey?: boolean }) =>
+      ({ altKey: false, shiftKey: false, ...event });
     expect(overlayChatKeys.keepsCommand("clipboard.copy")).toBe(true);
     expect(overlayChatKeys.keepsCommand("edit.undo")).toBe(false);
-    expect(overlayChatKeys.keepsKey({ key: "q", metaKey: false, ctrlKey: false }, "tool.bond")).toBe(true);
-    expect(overlayChatKeys.keepsKey({ key: "Escape", metaKey: true, ctrlKey: false }, undefined)).toBe(true);
+    expect(overlayChatKeys.keepsKey(key({ key: "q", metaKey: false, ctrlKey: false }), "tool.bond")).toBe(true);
+    expect(overlayChatKeys.keepsKey(key({ key: "Escape", metaKey: true, ctrlKey: false }), undefined)).toBe(true);
     // A Copy rebound to another chord is still the window's.
-    expect(overlayChatKeys.keepsKey({ key: "k", metaKey: true, ctrlKey: true }, "clipboard.copy")).toBe(true);
-    expect(overlayChatKeys.keepsKey({ key: "g", metaKey: false, ctrlKey: true }, "layout.group")).toBe(false);
-    expect(overlayChatKeys.keepsKey({ key: "z", metaKey: true, ctrlKey: false }, "edit.undo")).toBe(false);
+    expect(overlayChatKeys.keepsKey(key({ key: "k", metaKey: true, ctrlKey: true }), "clipboard.copy")).toBe(true);
+    expect(overlayChatKeys.keepsKey(key({ key: "g", metaKey: false, ctrlKey: true }), "layout.group")).toBe(false);
+    expect(overlayChatKeys.keepsKey(key({ key: "z", metaKey: true, ctrlKey: false }), "edit.undo")).toBe(false);
+  });
+
+  it("keeps only the system's own C, X, V and A chords: with Alt or Shift they go to the drawing as from a panel", () => {
+    const chord = (key: string, extra: { altKey?: boolean; shiftKey?: boolean; metaKey?: boolean } = {}) =>
+      ({ key, ctrlKey: !extra.metaKey, metaKey: false, altKey: false, shiftKey: false, ...extra });
+    for (const key of ["c", "x", "v", "a", "C", "V"]) {
+      expect(overlayChatKeys.keepsKey(chord(key), undefined), key).toBe(true);
+      expect(overlayChatKeys.keepsKey(chord(key, { metaKey: true }), undefined), key).toBe(true);
+    }
+    // Windows and Linux: Ctrl+Alt+C, Ctrl+Alt+Shift+C and Ctrl+Alt+Shift+V are other shortcuts.
+    expect(overlayChatKeys.keepsKey(chord("c", { altKey: true }), "layout.centre")).toBe(false);
+    expect(overlayChatKeys.keepsKey(chord("C", { altKey: true, shiftKey: true }), "layout.centre")).toBe(false);
+    expect(overlayChatKeys.keepsKey(chord("V", { altKey: true, shiftKey: true }), "view.something")).toBe(false);
+    expect(overlayChatKeys.keepsKey(chord("A", { shiftKey: true }), "edit.selectNone")).toBe(false);
+    // Ctrl/Shift+Insert stay the system's.
+    expect(overlayChatKeys.keepsKey(chord("Insert"), undefined)).toBe(true);
+    expect(overlayChatKeys.keepsKey({ ...chord("Insert"), ctrlKey: false, shiftKey: true }, undefined)).toBe(true);
+    // A command bound to one of those chords that is the chat's own stays the chat's.
+    expect(overlayChatKeys.keepsKey(chord("v", { altKey: true }), "clipboard.paste")).toBe(true);
   });
 });

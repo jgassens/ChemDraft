@@ -78,15 +78,23 @@ function eventMeaning(transfer: DataTransfer | null, nativeRead: boolean): Attac
   };
 }
 
+/** What a paste event into an overlay text box means. For "files" and "native" the event is taken (its default
+ * prevented): those are handled by the caller; "text" stays the system's own paste. */
+export function takeAttachmentPaste(event: AttachmentPasteEvent, nativeRead: boolean): AttachmentPasteDecision {
+  const decision = attachmentPasteDecision(eventMeaning(event.clipboardData, nativeRead));
+  if (decision === "text" || decision === "none" || decision === "picture") return decision;
+  event.preventDefault();
+  event.stopPropagation();
+  return decision;
+}
+
 /** Handles only files and the native fallback; ordinary text remains the system's own paste. */
 export function handleAttachmentPaste(
   event: AttachmentPasteEvent, store: OverlayAttachments, field: HTMLTextAreaElement,
   nativeRead = isDesktopRuntime()
 ): AttachmentPasteDecision {
-  const decision = attachmentPasteDecision(eventMeaning(event.clipboardData, nativeRead));
+  const decision = takeAttachmentPaste(event, nativeRead);
   if (decision === "text" || decision === "none" || decision === "picture") return decision;
-  event.preventDefault();
-  event.stopPropagation();
   if (decision === "files") {
     const sources = browserDropSources(event.clipboardData!);
     if (!attachmentPastes.has(store)) store.addPasted(sources);

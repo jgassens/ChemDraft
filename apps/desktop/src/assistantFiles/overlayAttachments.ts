@@ -75,6 +75,11 @@ interface Submitted {
   answered: boolean;
 }
 
+/** Why Send waits while the clipboard is read for a paste. */
+export const PASTE_WAIT = "Wait until the clipboard has been read.";
+/** Said when the system's file window could not be opened. */
+export const PICK_FAILURE = "The file window couldn't be opened. Drag the files onto this window instead.";
+
 /** Refusals kept word for word; a user can drop thousands of files. */
 export const MAX_LISTED_REFUSALS = 100;
 const NO_REFUSALS: readonly string[] = Object.freeze([]);
@@ -366,7 +371,7 @@ export class OverlayAttachments {
     const files = items.filter(item => item.state === "reading").length;
     const reading = files + this.#pasteReads.size;
     const blocked = refusals[0] ?? (reading === 0 ? undefined
-      : files === 0 ? "Wait until the clipboard has been read."
+      : files === 0 ? PASTE_WAIT
         : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
     this.#snapshot = Object.freeze({
       items: Object.freeze(items), notAdded: this.#notAdded, notAddedCount: this.#notAddedCount,
