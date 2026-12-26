@@ -14,6 +14,7 @@
 
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
 import { distanceToSegment, inverseTransformPointForObject, nativeMoleculeRingAtPoint } from "@chemdraft/layout-engine";
+import { moleculeDrawingHidden } from "@chemdraft/document-workflow-core";
 import {
   findNativeMoleculeDeleteHit,
   findNativeMoleculeTemplateHit,
@@ -71,7 +72,8 @@ export function contextStereoHits(
   // Walk from the front so exact ties follow the paint order.
   for (let index = objects.length - 1; index >= 0; index--) {
     const molecule = objects[index]!;
-    if (molecule.type !== "molecule") continue;
+    // A drawing the page shows as its 3D model alone has no parts to pick.
+    if (molecule.type !== "molecule" || moleculeDrawingHidden(molecule)) continue;
     const localPoint = inverseTransformPointForObject(molecule, point);
     const objectId = molecule.id;
     for (const atom of molecule.atoms) {
@@ -210,7 +212,7 @@ export function nativeMoleculeCanvasHoverTarget(
   const page = document.pages[0];
   const candidates = page.objects
     .map((object, layerIndex) => {
-      if (object.type !== "molecule") {
+      if (object.type !== "molecule" || moleculeDrawingHidden(object)) {
         return undefined;
       }
 
@@ -249,7 +251,7 @@ export function nativeMoleculeTemplateHoverTarget(
   const page = document.pages[0];
   const candidates = page.objects
     .map((object, layerIndex) => {
-      if (object.type !== "molecule") {
+      if (object.type !== "molecule" || moleculeDrawingHidden(object)) {
         return undefined;
       }
       const hit = findNativeMoleculeTemplateHit(object, point, tolerance);
@@ -297,7 +299,7 @@ export function templateTargetStillExists(
   const molecule = document.pages[0]?.objects.find(
     (object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule"
   );
-  if (!molecule) {
+  if (!molecule || moleculeDrawingHidden(molecule)) {
     return false;
   }
   return target.kind === "atom"
@@ -397,7 +399,7 @@ export function resolveSelectionHit(
   const page = document.pages[0];
   const candidates = page.objects
     .flatMap((object, layerIndex) => {
-      if (object.type !== "molecule") {
+      if (object.type !== "molecule" || moleculeDrawingHidden(object)) {
         return [];
       }
       const ring = nativeMoleculeRingAtPoint(object, point);

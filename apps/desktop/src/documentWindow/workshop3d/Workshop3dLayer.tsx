@@ -25,7 +25,8 @@ function Workshop3dModel({ controller, model }: { controller: Workshop3dControll
   return (
     <svg className="page-svg-visual-layer" data-workshop3d-live={model.id}
       viewBox={pageViewBox(controller)} aria-hidden="true"
-      style={{ zIndex: model.layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET, pointerEvents: "none" }}>
+      style={{ zIndex: model.layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET, pointerEvents: "none",
+        ...(model.moving ? { visibility: "hidden" as const } : {}) }}>
       <g ref={attach} />
     </svg>
   );

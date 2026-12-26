@@ -6,6 +6,7 @@ import {
   type SelectionBounds, documentObjectVisualBounds, nativeMoleculePartBounds, promoteDocumentObjectIdsToSelectableGroups,
   resolveGroupedDocumentObjectIds
 } from "../../documentWorkflow";
+import { moleculeDrawingHidden } from "@chemdraft/document-workflow-core";
 import { degreesToRadians } from "../canvasPrimitives";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import type { ClientPoint } from "../types/canvasTypes";
@@ -124,7 +125,8 @@ export function contextMenuSelectionAtPoint(
     const object = objects[layer]!;
     const part = partsByObjectId.get(object.id);
     if (!part && !selectedIds.has(object.id)) continue;
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
+    // A molecule shown as its 3D model alone takes the point by its model's bounds, as other objects do by theirs.
+    if (object.type === "molecule" && isNativeMoleculeGraph(object) && !moleculeDrawingHidden(object)) {
       const localPoint = inverseTransformPointForObject(object, point);
       const rings = nativeRingSelectionItems(part);
       if (rings.length > 0) {
@@ -244,7 +246,8 @@ export function nativeMoleculeObjectAtPoint(
 ): MoleculeObject | undefined {
   for (let index = objects.length - 1; index >= 0; index -= 1) {
     const object = objects[index];
-    if (object.type === "molecule" && isNativeMoleculeGraph(object) && pointInsideObjectBounds(point, object, 4)) {
+    if (object.type === "molecule" && isNativeMoleculeGraph(object) && !moleculeDrawingHidden(object) &&
+      pointInsideObjectBounds(point, object, 4)) {
       return object;
     }
   }

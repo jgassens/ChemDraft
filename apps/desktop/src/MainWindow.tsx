@@ -26,6 +26,9 @@ import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
 import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
+import {
+  STORED_MODEL_HIT_SCREEN_PX, moleculeDrawingHidden, storedModelAtPoint, storedModelHiddenMarkIds
+} from "@chemdraft/document-workflow-core";
 import { applyNativeAtomProblemFix } from "./documentWorkflow";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
@@ -1196,7 +1199,7 @@ import {
 } from "./documentWindow/atomLabelEditSession";
 import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldUseLegacyInteractive3dWorkspace } from "./documentWindow/browserGates";
 import {
-  useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID,
+  MODEL_ONLY_EDIT_STATUS, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID,
   WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./documentWindow/workshop3d/useWorkshop3d";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
@@ -3670,6 +3673,11 @@ export function MainWindow({
   const drawsFromAtomToolActive = bondToolActive || chainToolActive || activeNativeTemplateId !== undefined;
   const activeChargeToolValue = chargeValueForToolCommand(activeToolState.activeCommandId);
   const activeMechanismArrowKind = mechanismArrowKindForToolCommand(activeToolState.activeCommandId);
+  // Tools that change a drawing's atoms, bonds or marks: over a drawing shown as its 3D model alone they only say how
+  // to edit it. Text, shapes, reaction arrows and the Select tool work there as anywhere.
+  const toolEditsDrawingsActive = drawsFromAtomToolActive || activeChargeToolValue !== undefined ||
+    activeMechanismArrowKind !== undefined || activeToolState.activeCommandId === "tool.atom" ||
+    activeToolState.activeCommandId === "tool.eraser";
   const activeNativeArtTool = nativeArtToolForCommand(activeToolState.activeCommandId);
   // An arrow-editing art tool (line/arrow, or a curved/fishhook arrow arc) is active: the arrow under
   // the pointer (or just drawn) keeps its direct-edit dot handles.
@@ -6555,7 +6563,11 @@ export function MainWindow({
     setStatus, cancelSpin3d: cancelSpin3dForWorkshop,
     selectTool: () => selectToolForWorkshopRef.current(),
     modalDialogOpen: () => hasOpenModalDialog() ||
-      (dialogCoordinatorRef.current?.modalDialogOpen(activeDocumentTabIdRef.current) ?? false)
+      (dialogCoordinatorRef.current?.modalDialogOpen(activeDocumentTabIdRef.current) ?? false),
+    // A drawing's handle held or its Rotate or stretch box open: a model's record waits, so that change is not cut off.
+    drawingHeld: Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
+      objectResizeReadout || projectedPlaneTiltReadout),
+    movingIds: objectTransformPreview?.objectIds
   });
   workshop3dEndRef.current = workshop3d.end;
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
@@ -21801,6 +21813,25 @@ export function MainWindow({
       return;
     }
 
+    // A stored 3D model is an object of the page: the Select tool takes it whole, and a tool that edits drawings has
+    // nothing to edit where the drawing is hidden. Its drawn shape decides, not its box.
+    {
+      const modelSlack = STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale;
+      const pageObjects = document.pages[0].objects;
+      if (activeToolState.activeCommandId === "tool.select") {
+        const model = storedModelAtPoint(pageObjects, point, modelSlack);
+        if (model) {
+          handleObjectPointerDownRef.current(model.objectId, event);
+          return;
+        }
+      } else if (toolEditsDrawingsActive && storedModelAtPoint(pageObjects, point, modelSlack, true)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setStatus(MODEL_ONLY_EDIT_STATUS);
+        return;
+      }
+    }
+
     if (activeToolState.activeKind === "selection") {
       if (activeToolState.activeCommandId === "tool.lasso") {
         if (selectionChromeConsumesPointerTarget(event.target)) {
@@ -22025,6 +22056,7 @@ export function MainWindow({
       }
     }
   }, [
+    toolEditsDrawingsActive,
     activeChargeToolValue,
     activeMechanismArrowKind,
     startMechanismArrowDrag,
@@ -23220,6 +23252,8 @@ export function MainWindow({
     let captureElement: Element = event.currentTarget;
     const pressedObject = findDocumentObject(document, objectId);
     const electronGrabArea = pointerIsOnElectronMarkGrabArea(event.target, pressedObject);
+    const modelSlack = STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale;
+    // A model's press is resolved too: a drawing in front of it keeps its parts (a hidden drawing has none to offer).
     const pressReachesLabels = pressedObject?.type === "molecule" && isNativeMoleculeGraph(pressedObject) || electronGrabArea;
     // What a drawing tool pressed on a label's letters acts on.
     let labelPress: NativeMoleculeDeleteTarget | undefined;
@@ -23237,7 +23271,17 @@ export function MainWindow({
       labelPress = drawsFromAtomToolActive ? nativeLabelPressTarget(document.pages[0], point, resolved) : undefined;
       // A press the page handed on is captured by its molecule too: the page finishes no bond edit.
       const handedOn = event.currentTarget === pageRef.current;
-      if (labelPress || (resolved && resolved.distanceToPointer < markDistance && (handedOn || resolved.objectId !== objectId))) {
+      // A stored model drawn over the part found (or over a frame with no part under the pointer) is hit first.
+      const pageObjects = document.pages[0].objects;
+      const model = storedModelAtPoint(pageObjects, point, modelSlack);
+      const partTarget = labelPress ?? resolved;
+      const partLayer = partTarget ? pageObjects.findIndex(candidate => candidate.id === partTarget.objectId) : -1;
+      if (model && model.layerIndex > partLayer && (model.objectId !== objectId || !partTarget)) {
+        objectId = model.objectId;
+        labelPress = undefined;
+        const modelWrapper = pageRef.current?.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`);
+        if (modelWrapper) captureElement = modelWrapper;
+      } else if (labelPress || (resolved && resolved.distanceToPointer < markDistance && (handedOn || resolved.objectId !== objectId))) {
         objectId = (labelPress ?? resolved)!.objectId;
         const resolvedWrapper = pageRef.current?.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`);
         if (resolvedWrapper) {
@@ -23255,7 +23299,9 @@ export function MainWindow({
       ? groupedDragObjectIdsForPointer(currentDocument, objectId)
       : undefined;
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
-    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point
+    // Shown as its 3D model alone: its drawing is not there to pick or edit.
+    const drawingHidden = object !== undefined && moleculeDrawingHidden(object);
+    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point && !drawingHidden
       ? nativeMoleculeHitFromPointerTarget(
           object,
           point,
@@ -23263,13 +23309,29 @@ export function MainWindow({
           hitToleranceForScale(viewportRef.current.scale)
         )
       : undefined);
-    const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit
+    const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
       ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
       : undefined;
+    // A press on the model the page draws (alone, or beside the drawing in Both) takes the molecule as a whole object.
+    const modelPress = object?.type === "molecule" && point !== undefined && (drawingHidden ||
+      (!nativeMoleculeHit && !nativeMoleculeRingHit &&
+        storedModelAtPoint(currentDocument.pages[0].objects, point, modelSlack)?.objectId === objectId));
     const selectionShiftActive = event.shiftKey || event.getModifierState("Shift") || shiftKeyPressedRef.current;
 
     if (activeToolState.activeCommandId === "tool.art.measure" && point) {
       startTapeMeasureDrag(event, point);
+      return;
+    }
+
+    if (modelPress && activeToolState.activeCommandId !== "tool.select") {
+      if (drawingHidden && toolEditsDrawingsActive) {
+        event.preventDefault();
+        event.stopPropagation();
+        setStatus(MODEL_ONLY_EDIT_STATUS);
+        return;
+      }
+      // Text, shapes and the other tools draw over a model as they do over the page.
+      handlePagePointerDown(event);
       return;
     }
 
@@ -23711,7 +23773,7 @@ export function MainWindow({
       }
     }
 
-    if (activeToolState.activeKind === "selection" && object?.type === "molecule" && isNativeMoleculeGraph(object) && point) {
+    if (activeToolState.activeKind === "selection" && object?.type === "molecule" && isNativeMoleculeGraph(object) && point && !modelPress) {
       event.preventDefault();
       const pressPartKey = nativeMoleculeHit
         ? `${nativeMoleculeHit.kind}:${nativeMoleculeHit.kind === "atom" ? nativeMoleculeHit.atomId : nativeMoleculeHit.bondId}`
@@ -23911,7 +23973,7 @@ export function MainWindow({
       return;
     }
 
-    if (object?.type === "molecule" && isNativeMoleculeGraph(object) && point && !nativeMoleculeHit) {
+    if (object?.type === "molecule" && isNativeMoleculeGraph(object) && point && !nativeMoleculeHit && !modelPress) {
       return;
     }
 
@@ -24165,6 +24227,8 @@ export function MainWindow({
     startSelectionLasso,
     startTapeMeasureDrag,
     toggleDocumentObjectSelection,
+    toolEditsDrawingsActive,
+    handlePagePointerDown,
     updateBondGrowthPreview
   ]);
   handleObjectPointerDownRef.current = handleObjectPointerDown;
@@ -25215,11 +25279,24 @@ export function MainWindow({
     const scale = viewportRef.current.scale;
     const tolerance = hitToleranceForScale(scale);
     let normalHit: { object: DocumentObject; layer: number; part?: NativeMoleculeDeleteHit } | undefined;
+    // A stored model is the whole molecule's, on its layer; a hidden drawing has no part to offer.
+    const modelHit = point ? storedModelAtPoint(objects, point, STORED_MODEL_HIT_SCREEN_PX / scale) : undefined;
+    const hiddenMarks = storedModelHiddenMarkIds(objects);
     // Check the drawing front to back. Atom and bond geometry also works when a transparent
     // control or an empty molecule wrapper receives the event.
     for (let layer = objects.length - 1; layer >= 0; layer--) {
       const object = objects[layer]!;
+      if (modelHit?.layerIndex === layer) {
+        // A drawn part in front of the model (Both) still wins on the same molecule.
+        const part = !modelHit.hidesDrawing && point && object.type === "molecule" && isNativeMoleculeGraph(object)
+          ? nativeMoleculeHitFromPointerTarget(object, point, event.target, tolerance)
+          : undefined;
+        normalHit = part ? { object, layer, part } : { object, layer };
+        break;
+      }
+      if (hiddenMarks.has(object.id)) continue;
       if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
+        if (moleculeDrawingHidden(object)) continue;
         const part = point && nativeMoleculeHitFromPointerTarget(object, point, event.target, tolerance);
         if (!part) continue;
         normalHit = { object, layer, part };
@@ -25235,7 +25312,8 @@ export function MainWindow({
     if (!normalHit && clickedId !== undefined && point) {
       for (let layer = objects.length - 1; layer >= 0; layer--) {
         const object = objects[layer]!;
-        if (object.type === "molecule" || object.type === "group" || !contextMenuObjectOccupiesPoint(object, objects, point)) continue;
+        if (object.type === "molecule" || object.type === "group" || hiddenMarks.has(object.id) ||
+          !contextMenuObjectOccupiesPoint(object, objects, point)) continue;
         normalHit = { object, layer };
         break;
       }
@@ -27180,6 +27258,8 @@ export function MainWindow({
                   // The transform preview re-renders every animation frame during a group rotate or
                   // resize, so its membership test must not scan the preview's ids per object either.
                   const transformPreviewIdSet = new Set(objectTransformPreview?.objectIds ?? []);
+                  // Marks hidden with their molecule's drawing are neither drawn nor pickable.
+                  const modelHiddenMarkIds = storedModelHiddenMarkIds(labelDisplayPage.objects);
                   const selectedPartByObjectId = new Map<string, (typeof selectedNativeMoleculeParts)[number]>();
                   for (const part of selectedNativeMoleculeParts) {
                     if (!selectedPartByObjectId.has(part.objectId)) {
@@ -27193,6 +27273,7 @@ export function MainWindow({
                   // atom has turned to; its view here would leave the box at the old spot. The overlay
                   // takes every pointer event during the spin, so nothing is lost by dropping it.
                   if (spinCarriedMarkIds?.has(object.id)) return null;
+                  if (modelHiddenMarkIds.has(object.id)) return null;
                   // An Eraser sweep shows its own preview; leftover selection chrome (a whole chain
                   // highlighted by the chain tool) would read as "all of this will be erased".
                   const selectionChromeActive = activeToolState.activeKind === "selection" && eraserSweepPreview === undefined;

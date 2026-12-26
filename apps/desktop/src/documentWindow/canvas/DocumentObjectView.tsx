@@ -35,6 +35,8 @@ import type { BondStereoBadgeRequest } from "../../useBondStereoPopover";
 import { type AtomLabelEditState, type AtomLabelFinishReason, inlineEditorBlurEndsEdit } from "../atomLabelEditSession";
 import { DOCUMENT_OBJECT_LAYER_OFFSET, cssEscapeIdentifier, formatSvgNumber, pageScaledCssPx } from "../canvasPrimitives";
 import { graphicObjectIsFreehandPath, isNativeMoleculeGraph } from "../documentLookup";
+import { STORED_MODEL_HIT_SCREEN_PX, holdsStoredModel3d } from "@chemdraft/document-workflow-core";
+import { shownStoredModel3d, storedModel3dDrawnBounds, storedModel3dHitShapes, type StoredModel3dRecord } from "@chemdraft/layout-engine";
 import {
   nativeMoleculeSelectionHasVisibleTargets, nativeRingSelectionItems, nativeSelectionIncludesAtom, nativeSelectionIncludesBond,
   nativeTransformableSelectionPart
@@ -716,12 +718,18 @@ function DocumentObjectViewContent({
 
   if (object.type === "molecule") {
     if (isNativeMoleculeGraph(object)) {
+      // A stored 3D model the page draws: alone (`3d`), the drawing is hidden and only the model is there to pick.
+      const shownModel = holdsStoredModel3d(object) ? shownStoredModel3d(object) : undefined;
+      const modelOnly = shownModel?.show === "3d";
+      const modelFragments = shownModel ? nativeMoleculeSvgFragments?.filter(isStoredModelFragment) : undefined;
+      const drawingFragments = modelFragments?.length
+        ? nativeMoleculeSvgFragments!.filter(fragment => !isStoredModelFragment(fragment)) : nativeMoleculeSvgFragments;
       const drawingStyle = nativeDrawingStyleFromObjectStyle(object.style);
       const atomLabelPlanByAtomId = new Map(planMoleculeAtomLabels(object).map((plan) => [plan.atom.id, plan]));
       // Charge-mark chemistry is reconciled INTO atom.formalCharge on commit, so validity and
       // labels read the molecule directly; atoms whose charge came from a mark carry markCharge.
       const invalidAtomStates = nativeMoleculeInvalidAtomStates(object);
-      const invalidAtomIds = new Set(invalidAtomStates.filter((state) => !state.warningSuppressed).map((state) => state.atomId));
+      const invalidAtomIds = new Set(modelOnly ? [] : invalidAtomStates.filter((state) => !state.warningSuppressed).map((state) => state.atomId));
       const invalidReasonByAtomId = new Map(invalidAtomStates.map((state) => [state.atomId, state.invalidReason]));
       // Each badge sits clear of its atom's label (charge, isotope and hydrogen marks included) and
       // of any electron mark beside it, on a side free of bonds where there is one.
@@ -765,7 +773,8 @@ function DocumentObjectViewContent({
       const selectedFragmentBounds = transformableSelectedPart && hasVisibleSelectionTargets
         ? nativeMoleculePartBounds(object, transformableSelectedPart)
         : undefined;
-      const transformFrame = transformHandlesEnabled && !showGraphicGradientHandles && hasVisibleSelectionTargets && !inGroupSelection && (selected || selectedFragmentBounds)
+      // A model alone carries its own box (the live model's); the hidden drawing shows no frame of its own.
+      const transformFrame = !modelOnly && transformHandlesEnabled && !showGraphicGradientHandles && hasVisibleSelectionTargets && !inGroupSelection && (selected || selectedFragmentBounds)
         ? moleculeTransformFrameForSelection(object, selectedFragmentBounds, selectedAtomIds)
         : undefined;
       const transformTargetLabel = selectedFragmentBounds ? "selected molecule fragment" : "selected molecule";
@@ -778,7 +787,13 @@ function DocumentObjectViewContent({
       } as CSSProperties : undefined;
       // A molecule selected with its own marks shows the group frame, yet Rotate Molecule turns it as
       // one molecule (`singleMoleculeTransformSelection`): its angle entry still opens on the molecule's frame.
-      const entryFrame = transformFrame ?? (rotationInput && selected && inGroupSelection && transformHandlesEnabled &&
+      // A model alone opens its typed entry on the model it shows (page bounds, in the frame's own units).
+      const modelBounds = modelOnly && selected && (rotationInput || resizeInput) && transformHandlesEnabled
+        ? storedModel3dDrawnBounds(object) : undefined;
+      const modelEntryFrame = modelBounds
+        ? { x: modelBounds.x - object.x, y: modelBounds.y - object.y, width: modelBounds.width, height: modelBounds.height }
+        : undefined;
+      const entryFrame = transformFrame ?? modelEntryFrame ?? (rotationInput && selected && inGroupSelection && transformHandlesEnabled &&
         hasVisibleSelectionTargets ? moleculeTransformFrameForSelection(object, undefined, selectedAtomIds) : undefined);
       const entryFrameStyle = entryFrame === transformFrame ? transformFrameStyle : entryFrame ? {
         left: `calc(${entryFrame.x}px * var(--page-scale))`,
@@ -786,7 +801,7 @@ function DocumentObjectViewContent({
         width: `calc(${entryFrame.width}px * var(--page-scale))`,
         height: `calc(${entryFrame.height}px * var(--page-scale))`
       } as CSSProperties : undefined;
-      const selectionBlob = selectedBondIds.size > 0 || selectedAtomIds.size > 0 ? (
+      const selectionBlob = !modelOnly && (selectedBondIds.size > 0 || selectedAtomIds.size > 0) ? (
         <g
           className={[
             "native-molecule-selection-blob",
@@ -857,7 +872,7 @@ function DocumentObjectViewContent({
           ))}
         </g>
       ) : null;
-      const selectedRingBlobs = selectedRings.map((ring) => (
+      const selectedRingBlobs = (modelOnly ? [] : selectedRings).map((ring) => (
         <path
           className="native-molecule-selected-ring"
           data-selected-ring-key={ring.ringKey}
@@ -973,7 +988,7 @@ function DocumentObjectViewContent({
           viewBox={`0 0 ${object.width} ${object.height}`}
           style={spinning ? { opacity: 0.1 } : undefined}
         >
-          <BondStereoBadges molecule={object} onOpen={onBondStereoBadgeOpen} />
+          {modelOnly ? null : <BondStereoBadges molecule={object} onOpen={onBondStereoBadgeOpen} />}
         </svg>
       );
       const moleculeHandles = moleculeHandleChrome ? <>{bondStereoBadgeLayer}{moleculeHandleChrome}</> : null;
@@ -987,8 +1002,11 @@ function DocumentObjectViewContent({
             moleculeDrawingPrimitive(object) === "single-bond" ? "native-single-bond" : "native-carbon-chain",
             selected ? "native-molecule-selected" : ""
           ].filter(Boolean).join(" ")}
-          style={style}
+          // A hidden drawing's frame takes no press: what lies under it stays reachable, and the model's own
+          // catchers below route presses on the model here.
+          style={modelOnly ? { ...style, pointerEvents: "none" } : style}
           data-object-id={object.id}
+          data-model3d-only={modelOnly ? "true" : undefined}
           data-layer-index={layerIndex}
           data-structure={object.structure}
           data-atom-count={object.atoms.length}
@@ -1030,7 +1048,7 @@ function DocumentObjectViewContent({
             // and the live 3D overlay read; the transform frame (sibling) stays full opacity.
             style={spinning ? { opacity: 0.1 } : undefined}
           >
-            {nativeMoleculeSvgFragments && nativeMoleculeSvgFragments.length > 0 ? (
+            {drawingFragments && drawingFragments.length > 0 ? (
               <g
                 className="native-molecule-overlay-visual"
                 data-native-molecule-overlay-visual="true"
@@ -1039,19 +1057,25 @@ function DocumentObjectViewContent({
                 style={spinning ? { visibility: "hidden" } : undefined}
               >
                 {(editingAtomLabel
-                  ? nativeMoleculeSvgFragments
+                  ? drawingFragments
                       .filter((fragment) => fragment.key !== `label-${object.id}-${editingAtomLabel.previewAtomId ?? editingAtomLabel.atomId}`)
                       .map((fragment) => stripPageSvgFragmentByKey(fragment, `label-${object.id}-${editingAtomLabel.previewAtomId ?? editingAtomLabel.atomId}`))
-                  : nativeMoleculeSvgFragments
+                  : drawingFragments
                 ).map((fragment) => renderStaticPageSvgFragment(fragment))}
               </g>
             ) : null}
           </svg>
+          {shownModel && modelFragments?.length ? (
+            <StoredModelLayer object={object} record={shownModel} fragments={modelFragments} spinning={spinning}
+              turned={!objectTransformPreview && Math.abs(object.rotation) >= 0.001} />
+          ) : null}
           {chrome(<>
           <svg
             className="native-molecule-overlay native-molecule-interaction-overlay"
             viewBox={`0 0 ${object.width} ${object.height}`}
             style={spinning ? { opacity: 0.1 } : undefined}
+            // A hidden drawing lights up nothing: no hover, preview or problem badge on atoms that aren't shown.
+            visibility={modelOnly ? "hidden" : undefined}
           >
             {selectionBlob}
             {selectedRingBlobs}
@@ -1722,4 +1746,50 @@ function moleculeAriaLabel(object: MoleculeObject): string {
   }
 
   return `Molecule ${object.structureFormat}`;
+}
+
+const isStoredModelFragment = (fragment: PageSvgElementFragment) => fragment.attrs["data-model3d-style"] !== undefined;
+
+/**
+ * A stored 3D model as the page plans it, and transparent catchers on its drawn shape (balls, sticks, a card whole) with
+ * the screen slack other objects have, so a press on the model reaches its molecule and one beside it reaches what lies
+ * under. The model is placed in page units already, turned with its molecule, so this layer undoes the turn the
+ * molecule's frame is given.
+ */
+function StoredModelLayer({ object, record, fragments, spinning, turned }: {
+  object: MoleculeObject;
+  record: StoredModel3dRecord;
+  fragments: readonly PageSvgElementFragment[];
+  spinning: boolean;
+  turned: boolean;
+}) {
+  const shapes = storedModel3dHitShapes(object, record);
+  const slack = STORED_MODEL_HIT_SCREEN_PX * 2;
+  const catcher = { fill: "transparent", stroke: "transparent", pointerEvents: "all" as const, "data-model3d-hit": object.id };
+  const screenSlack = { strokeWidth: slack, vectorEffect: "non-scaling-stroke" as const };
+  return (
+    <svg className="native-molecule-overlay native-model3d-layer" data-model3d-layer={object.id}
+      viewBox={`0 0 ${object.width} ${object.height}`} aria-hidden="true"
+      style={{ position: "absolute", left: 0, top: 0, ...(turned ? { transform: `rotate(${-object.rotation}deg)` } : {}),
+        ...(spinning ? { visibility: "hidden" as const } : {}) }}>
+      <g transform={`translate(${formatSvgNumber(-object.x)} ${formatSvgNumber(-object.y)})`}>
+        <g className="native-molecule-overlay-visual">{fragments.map((fragment) => renderStaticPageSvgFragment(fragment))}</g>
+        {shapes ? (
+          <g data-model3d-hit-targets={object.id}>
+            {shapes.card ? <rect {...catcher} {...screenSlack} x={shapes.card.x} y={shapes.card.y}
+              width={shapes.card.width} height={shapes.card.height} /> : null}
+            {shapes.sticks.map(({ a, b, half }, index) => (
+              <g key={`stick-${index}`}>
+                <line {...catcher} x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={2 * half} strokeLinecap="round" />
+                <line {...catcher} {...screenSlack} x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeLinecap="round" />
+              </g>
+            ))}
+            {shapes.atoms.map(({ x, y, radius }, index) => (
+              <circle key={`atom-${index}`} {...catcher} {...screenSlack} cx={x} cy={y} r={radius} />
+            ))}
+          </g>
+        ) : null}
+      </g>
+    </svg>
+  );
 }

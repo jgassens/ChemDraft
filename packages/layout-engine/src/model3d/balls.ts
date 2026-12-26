@@ -55,12 +55,17 @@ export function drawStandInHalf(paint: Paint, key: string, ball: Ball, a: { x: n
   // Thin, so that it reads as a line and not as a stick of some element; dashes start at the middle,
   // since a dash offset is rounded to whole units on the way to PDF.
   const w = Math.min(width, 3 * paint.line);
-  const pitch = 4.5 * Math.max(w, paint.line);
+  const pitch = standInDashPitch(paint, width);
   paint.add(svg(key, "line", { x1: b.x, y1: b.y, x2: a.x, y2: a.y, stroke: hex(paint.base(standInInk, depth)),
     "stroke-width": w, "stroke-linecap": "butt", "stroke-dasharray": fmt(0.55 * pitch) + " " + fmt(0.45 * pitch) }), depth, 0, opacity);
   paint.include(a, w / 2);
   paint.include(b, w / 2);
   paint.own(ball, a, b, w / 2, depth);
+}
+
+/** One dash and one gap of a stand-in's half (`drawStandInHalf`), for a half `width` wide before it is thinned. */
+export function standInDashPitch(paint: Paint, width: number): number {
+  return 4.5 * Math.max(Math.min(width, 3 * paint.line), paint.line);
 }
 
 /** One dash of a dashed bond (hydrogen, ionic, dative, aromatic) on a stand-in's side: plain ink. */

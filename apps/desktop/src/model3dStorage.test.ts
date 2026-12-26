@@ -209,7 +209,8 @@ describe("never current on a molecule it was not made for", () => {
   const join = (hostHas: boolean, absorbedHas: boolean) => {
     const other = plainMolecule("other", 300);
     const { plain, model } = documentWithModel([other]);
-    const second = { ...modelFor(other), show: "3d" as const };
+    // Shown beside its drawing: a drawing shown as its model alone is not there for a bond to join.
+    const second = { ...modelFor(other), show: "both" as const };
     let document = hostHas ? attachModel3d(plain, "mol", model) : plain;
     if (absorbedHas) document = attachModel3d(document, "other", second);
     const joined = applyFreeformSingleBondToolAtPoint(document, "mol", "c1", { x: 400, y: 100 });

@@ -14,6 +14,7 @@ import {
   storedModel3dOnPage, tableVisualBoundsForArrangement, textVisualBoundsForPageFit, transformPointForObject, unionLayoutBounds, type LayoutBounds
 } from "@chemdraft/layout-engine";
 import type { PagePoint } from "./shared";
+import { hiddenDrawingModelBounds } from "./storedModelPicks";
 
 /** The margin an export frame keeps around its content: Copy As and Content crop fit the page to the content with
  *  it, and a page export whose content has outgrown the page grows by it (`exportPageGrownToContent`). */
@@ -104,6 +105,9 @@ export function documentObjectInteractionBounds(object: DocumentObject, objects:
     snapshot.bounds.set(object, bounds);
     return bounds;
   }
+  // A molecule shown as its model alone is measured by the model, not by the drawing it hides.
+  const model = object.type === "molecule" ? hiddenDrawingModelBounds(object) : undefined;
+  if (model) return model;
   return { x: object.x, y: object.y, width: object.width, height: object.height };
 }
 
