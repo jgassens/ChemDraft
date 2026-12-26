@@ -40,6 +40,7 @@ import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
 import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
   storedModelAtPoint } from "@chemdraft/document-workflow-core";
+import { withModel3dRecordOnPage } from "./model3d/view";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
@@ -2246,16 +2247,16 @@ function nativeOrbitalAtomAtPoint(
   return atom ? { molecule, atom } : undefined;
 }
 
-/** The molecule with its atoms where they are drawn on the page: turned with its frame, unchanged at rotation 0. */
+/** Atoms and model view where the page draws them, with the frame turn baked in; unchanged at rotation 0. */
 function nativeMoleculeAtomsOnPage(molecule: MoleculeObject): MoleculeObject {
   if (molecule.rotation === 0) {
     return molecule;
   }
-  return {
+  return withModel3dRecordOnPage(molecule, {
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom) => ({ ...atom, ...transformPointForObject(molecule, atom) }))
-  };
+  });
 }
 
 /** Bearings (radians, sorted) from an atom to each bonded neighbour. */
@@ -21046,7 +21047,7 @@ function withObjectsReplaced(document: ChemDraftDocument, page: DocumentPage, re
 export function showFlatDrawing(document: ChemDraftDocument, objectId: string): ChemDraftDocument {
   const page = pageContainingObject(document, objectId);
   return page ? withObjectsReplaced(document, page, (object) => object.id === objectId && object.type === "molecule" && isTilted(object)
-    ? refreshNativeCyclicDoubleBondSides(object, moleculeBeforeTilt(object)) : object) : document;
+    ? refreshNativeCyclicDoubleBondSides(object, withFlatDrawingOfTilt(object, moleculeBeforeTilt(object))) : object) : document;
 }
 
 /**

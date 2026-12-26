@@ -4,6 +4,7 @@ import {
   createEmptyDocument, readModel3d, withModel3d, type DocumentPage, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeDrawnBounds, planPageSvgRender, transformPointForObject, type PageSvgFragment } from "@chemdraft/layout-engine";
+import { normalizeNativeMoleculeGeometry, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -150,6 +151,42 @@ describe("from the drawing to 3D", () => {
     });
     // Added hydrogens are inside their atoms at the start, so none shows.
     expect(first.atoms.every(atom => Number(atom.id) < t.molecule.atoms.length)).toBe(true);
+  });
+
+  it("opens from and closes to the squeezed picture at 88 degrees", LIMIT, async () => {
+    const before = { ...alanine, rotation: 37 };
+    const middle = { x: before.atoms.reduce((sum, atom) => sum + atom.x, 0) / before.atoms.length,
+      y: before.atoms.reduce((sum, atom) => sum + atom.y, 0) / before.atoms.length };
+    const angle = 88 * Math.PI / 180;
+    const molecule = withFlatDrawingOfTilt(before, normalizeNativeMoleculeGeometry({ ...before,
+      transform: { scaleX: 1, scaleY: 1, rotationDegrees: 0, tiltXDegrees: 88, tiltYDegrees: 0 },
+      atoms: before.atoms.map(atom => ({ ...atom, y: middle.y + (atom.y - middle.y) * Math.cos(angle),
+        z: (atom.y - middle.y) * Math.sin(angle) })) }));
+    const t = setup({ molecule });
+    const expectPagePicture = (tolerance = 1e-6) => {
+      const frame = t.drawing.last()!;
+      molecule.atoms.forEach((atom, index) => {
+        const drawn = frame.atoms.find(candidate => candidate.id === String(index))!;
+        const page = transformPointForObject(molecule, atom);
+        expect(Math.abs(drawn.x - page.x)).toBeLessThan(tolerance);
+        expect(Math.abs(drawn.y - page.y)).toBeLessThan(tolerance);
+      });
+    };
+
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    expectPagePicture();
+    t.time.frame(LIVE_OPEN_MS + 10);
+    t.sessions.at(-1)?.converge();
+    t.time.frame();
+    expect(t.live.state().phase).toBe("rest");
+    store(t, t.owner.records.at(-1)!.record);
+
+    t.live.setShow("2d");
+    t.time.frame(0);
+    t.time.frame(LIVE_CLOSE_MS - 1);
+    expectPagePicture(0.05);
   });
 
   it("goes to the shape Avogadro is optimizing meanwhile: every chunk moves the goal", LIMIT, async () => {

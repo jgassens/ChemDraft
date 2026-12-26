@@ -474,6 +474,25 @@ its painted, rotated bounds.
 - With a charge or lone-pair mark on the molecule, open the model: no mark floats alone while it
   grows. With a faded molecule, the live model is as faded as the still picture.
 - Both beside other objects covers none of them where there is room on any side.
+- Make a model of E-but-2-ene, a wedged center with a typed label and charge mark, and two disconnected
+  fragments. Tilt each by X and Y 20, 60, 88, 120 and 180 degrees, then back to 0 and 0. The model stays
+  current and its picture does not turn, flip, shrink or jump; the live opening and closing animations end at
+  that same picture. Repeat with the molecule's own page rotation at 37 degrees. At 88 degrees, a new model
+  opens from the untilted drawing, with disconnected fragments placed as they are drawn and the model centered
+  where the molecule is seen. With a lopsided nine-atom molecule at 0, 37, 90 and 180 degrees, repeat a whole,
+  partial and group tilt, then a 0.1-degree group tilt, 1% resize, Flip Horizontal and an E/Z flip: no later edit
+  makes the drawing jump, and the model follows it at every step. Change E to Z for real: the stored model becomes
+  out of date and the drawing shows.
+- With a model on a tilted molecule, move it, turn it in the page, Flip Horizontal, resize and stretch it, then
+  save and reopen, Copy and Paste, delete an atom, Clean Up and press "Show the flat drawing again". The model
+  follows the move, turn, flip and uniform resize just as it does without a tilt and stays current or becomes out of date
+  exactly as the same edit gives untilted. A stretch in one direction scales the flat drawing by the geometric mean of
+  the X and Y factors; check that the model follows a fit to that drawing, which need not be the untilted fit's scale.
+  Draw a bond from the tilted molecule to a second model-bearing molecule,
+  then repeat from the second to the first: both flat drawings survive the join, the model is kept and out of date,
+  and save/reopen keeps both records. Use Draw 3D View on a tilted model: the new drawing has no tilt record, the
+  model is current for it, and switching back to 3D shows the same picture. Check the page, Both, SVG, PDF and PNG
+  at 25%, 100% and 400% zoom on macOS, Windows and Linux.
 
 ## Spin 3D (macOS and Windows)
 

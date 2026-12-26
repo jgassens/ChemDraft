@@ -2,6 +2,7 @@
 // one conversion between them against what the page itself draws, for a molecule turned by 40 degrees.
 import { defaultModel3dSettings, model3dDrawingCenter, type MoleculeObject } from "@chemdraft/chem-core";
 import { transformPointForObject } from "@chemdraft/layout-engine";
+import { normalizeNativeMoleculeGeometry, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -81,6 +82,30 @@ describe("turning on the screen, stored in the molecule's frame", () => {
     molecule.atoms.forEach((atom, index) => {
       const drawn = layout.atoms.find(candidate => candidate.id === String(index))!;
       const page = transformPointForObject(molecule, atom);
+      expect(Math.abs(drawn.x - page.x)).toBeLessThan(1e-9);
+      expect(Math.abs(drawn.y - page.y)).toBeLessThan(1e-9);
+    });
+  });
+
+  it("the opening and closing endpoint is the squeezed picture at 88 degrees", LIMIT, () => {
+    const middle = model3dDrawingCenter(molecule), angle = 88 * Math.PI / 180;
+    const tilted = withFlatDrawingOfTilt(molecule, normalizeNativeMoleculeGeometry({ ...molecule,
+      transform: { scaleX: 1, scaleY: 1, rotationDegrees: 0, tiltXDegrees: 88, tiltYDegrees: 0 },
+      atoms: molecule.atoms.map(atom => ({ ...atom, y: middle.y + (atom.y - middle.y) * Math.cos(angle),
+        z: (atom.y - middle.y) * Math.sin(angle) })) }));
+    const rotation = quatFromAxisAngle([0.4, 1, 0.2], 1.1);
+    const coords = Float64Array.from(tilted.atoms.flatMap((_, index) => [index, -index / 2, index % 3]));
+    const shape: LiveShape = {
+      drawn: coords, hydrogens: Float64Array.from([1, 1, 1, 2, 2, 2]), hydrogenParents: [0, 0], hiddenHydrogens: []
+    };
+    const topology = liveTopology(tilted, shape, { rotation, unitsPerAngstrom: 28, offset: { x: 0, y: 0 } });
+    // startMorph uses this one pose for the opening's first frame and the closing's last.
+    const flat = flatPose(tilted, topology, rotation, 28);
+    const record = liveFrameRecord(tilted, topology, flat, { ...defaultModel3dSettings, perspective: 1 }, "3d");
+    const layout = layoutLiveRecord(tilted, record, { color: "#ffffff", dark: false })!;
+    tilted.atoms.forEach((atom, index) => {
+      const drawn = layout.atoms.find(candidate => candidate.id === String(index))!;
+      const page = transformPointForObject(tilted, atom);
       expect(Math.abs(drawn.x - page.x)).toBeLessThan(1e-9);
       expect(Math.abs(drawn.y - page.y)).toBeLessThan(1e-9);
     });

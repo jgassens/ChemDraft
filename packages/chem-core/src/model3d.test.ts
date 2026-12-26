@@ -173,7 +173,7 @@ describe("3D model record", () => {
 
   it("gives the middle of the drawing from atom positions only", () => {
     expect(model3dDrawingCenter(methanol)).toEqual({ x: 111, y: 100 });
-    expect(model3dDrawingCenter({ atoms: [] })).toEqual({ x: 0, y: 0 });
+    expect(model3dDrawingCenter({ ...methanol, atoms: [] })).toEqual({ x: 0, y: 0 });
   });
 });
 
@@ -490,6 +490,11 @@ describe("storing never changes the drawing", () => {
 });
 
 describe("the model's own part of the signature", () => {
+  it("treats compatibility without an unknown bag as having no flat drawing", () => {
+    const inMemory = { ...methanol, compatibility: { warnings: [] } } as unknown as MoleculeObject;
+    expect(model3dGraphSignature(inMemory)).toBe(model3dGraphSignature(methanol));
+  });
+
   const own = (molecule: MoleculeObject) => model3dGraphSignature(molecule).slice(conformerGraphSignature(molecule).length);
   const atoms = ["a", "b>c", "a>b", "c"].map((id, i) => ({ id, element: "C", x: i * 20, y: 0 }));
   const bonded = (fromAtomId: string, toAtomId: string) => signatureMolecule(atoms, [{ id: "bond", fromAtomId, toAtomId }]);
@@ -619,8 +624,8 @@ describe("how the drawing has turned since the model was stored", () => {
 
   it("gives nothing when there is nothing to fit", () => {
     const none = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
-    expect(model3dDrawingTurn(model, { atoms: [] })).toEqual(none);
-    expect(model3dDrawingTurn(model, { atoms: molecule.atoms.slice(0, 1).map(atom => ({ ...atom, x: 9 })) })).toEqual(none);
+    expect(model3dDrawingTurn(model, { ...methanol, atoms: [] })).toEqual(none);
+    expect(model3dDrawingTurn(model, { ...molecule, atoms: molecule.atoms.slice(0, 1).map(atom => ({ ...atom, x: 9 })) })).toEqual(none);
     expect(model3dDrawingTurn(model, mapped(() => [5, 5]))).toEqual(none);
   });
 });

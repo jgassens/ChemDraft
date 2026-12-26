@@ -3,12 +3,13 @@ import {
   MODEL3D_KEY, buildModel3dRecord, readModel3d, withModel3d, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
+import { isTilted, moleculeBeforeTilt, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, generate3DConformerProgressive, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConformerStageHandlers, ConformerWorkerClient } from "../conformerClient";
 import { openAtomPull } from "../atomPull/atomPullController";
-import { directHydrogenPlacer, drawSmiles, fakeEngineTransport, strictStereoCheck } from "../atomPull/atomPullTestKit";
+import { directHydrogenPlacer, drawSmiles, fakeEngineTransport, relabel, strictStereoCheck } from "../atomPull/atomPullTestKit";
 import { conformerWorkerEmbed, firstModel3dShape, type Model3dEmbed } from "./firstShape";
 import { buildModel3dRecordFromSession } from "./record";
 
@@ -44,6 +45,25 @@ async function stored(molecule: MoleculeObject): Promise<{ molecule: MoleculeObj
 
 const withRaw = (molecule: MoleculeObject, raw: unknown): MoleculeObject =>
   ({ ...molecule, compatibility: { warnings: [], unknown: { ...molecule.compatibility?.unknown, [MODEL3D_KEY]: raw } } });
+
+function tilt(molecule: MoleculeObject, axis: "x" | "y", degrees: number): MoleculeObject {
+  const middle = moleculeBeforeTilt(molecule).atoms.reduce((sum, atom) => ({ x: sum.x + atom.x / molecule.atoms.length,
+    y: sum.y + atom.y / molecule.atoms.length }), { x: 0, y: 0 });
+  const angle = degrees * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+  return withFlatDrawingOfTilt(molecule, {
+    ...molecule, transform: { scaleX: 1, scaleY: 1, rotationDegrees: 0, ...molecule.transform,
+      tiltXDegrees: axis === "x" ? degrees : 0, tiltYDegrees: axis === "y" ? degrees : 0 },
+    atoms: molecule.atoms.map(atom => {
+      const distance = axis === "x" ? atom.y - middle.y : atom.x - middle.x;
+      return { ...atom, ...(axis === "x" ? { y: middle.y + distance * cos } : { x: middle.x + distance * cos }), z: distance * sin };
+    })
+  });
+}
+
+function untilt(molecule: MoleculeObject): MoleculeObject {
+  const flat = moleculeBeforeTilt(molecule);
+  return withFlatDrawingOfTilt(molecule, { ...flat, atoms: flat.atoms.map(atom => ({ ...atom, z: 0 })) });
+}
 
 describe("a stored model that can't be used", () => {
   it("a damaged one is refused as such, and a fresh shape can be asked for instead", LIMIT, async () => {
@@ -106,6 +126,51 @@ describe("a stored model that can't be used", () => {
     expect(result.shape.stored).toEqual({ show: "3d", settings: { ...record.settings, style: "stick" }, extra: { later: { kept: true } } });
     expect(result.shape).not.toHaveProperty("record");
   });
+});
+
+describe("a fresh shape of a tilted drawing", () => {
+  it("uses the untilted drawing for the opening fit, fragment placement, size and stereo at every tilt", async () => {
+    const rdkit = await ensureRdkit();
+    const charged = relabel(drawSmiles(rdkit, "CC(=O)[O-]"), { 2: "OMe" });
+    const fixtures: [string, MoleculeObject][] = [
+      ["E-but-2-ene", drawSmiles(rdkit, "C/C=C/C")], ["Z-but-2-ene", drawSmiles(rdkit, "C/C=C\\C")],
+      ["wedged center with object rotation", { ...drawSmiles(rdkit, "C[C@H](N)C(=O)O"), rotation: 37 }],
+      ["label and charge", charged], ["two fragments", drawSmiles(rdkit, "CCO.CC")]
+    ];
+    for (const [name, drawing] of fixtures) {
+      const raw = Float64Array.from(moleculeBeforeTilt(drawing).atoms.flatMap((atom, index) => {
+        const middle = drawing.atoms.reduce((sum, other) => ({ x: sum.x + other.x / drawing.atoms.length,
+          y: sum.y + other.y / drawing.atoms.length }), { x: 0, y: 0 });
+        return [(atom.x - middle.x) / 22, -(atom.y - middle.y) / 22, (index % 3) * 0.2];
+      }));
+      const fakeEmbed: Model3dEmbed = async input => ({
+        embed: { status: "ok" }, mapping: { coords3dByOriginalAtom: raw,
+          originalToEngineAtom: Array.from({ length: input.originalAtomCount }, (_, index) => index),
+          engineToOriginalAtom: Array.from({ length: input.originalAtomCount }, (_, index) => index), generatedHydrogenEngineAtoms: [] },
+        warnings: [], unsupportedFeatures: [],
+        engine: { name: "test", version: "1", parameters: {} }, generatedAtomCount: 0,
+        hydrogens: { added: false, explicitInputHydrogensPreserved: true }, originalAtomCount: input.originalAtomCount
+      }) as Generate3DConformerResult;
+      const open = async (molecule: MoleculeObject) => {
+        const checked: Float64Array[] = [];
+        const result = await firstModel3dShape({ molecule, checkStereo: coords => { checked.push(coords); return undefined; }, embed: fakeEmbed, fresh: true });
+        if (result.status !== "ready") throw new Error(`${name}: ${result.reason}`);
+        expect(checked).toHaveLength(1);
+        return result.shape;
+      };
+      const before = await open(drawing);
+      for (const axis of ["x", "y"] as const) for (const degrees of [20, 60, 88, 120, 180]) {
+        const tilted = tilt(drawing, axis, degrees);
+        expect(isTilted(tilted), `${name} ${axis} ${degrees}`).toBe(true);
+        const shape = await open(tilted);
+        expect(shape.coords, `${name} ${axis} ${degrees}`).toEqual(before.coords);
+        expect(shape.view, `${name} ${axis} ${degrees}`).toEqual(before.view);
+        const back = untilt(tilted);
+        expect(isTilted(back)).toBe(false);
+        expect((await open(back)).view).toEqual(before.view);
+      }
+    }
+  }, 120_000);
 });
 
 describe("the embed in the shared conformer worker", () => {

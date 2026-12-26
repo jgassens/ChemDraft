@@ -1,5 +1,6 @@
 import { chemicalMolecule, isDativeBond } from "./bondGraph";
 import { conformerGraphSignature } from "./conformerSignature";
+import { moleculeBeforeTilt } from "./flatDrawing";
 import { atomicNumberForElementSymbol } from "./elements";
 import { readsAsTypedGroupLabel } from "./hydrogenHints";
 import { applyPatch, type ApplyPatchOptions } from "./patches";
@@ -69,8 +70,8 @@ export interface Model3dView {
   unitsPerAngstrom: number;
   /** Page units from the middle of the drawing (`model3dDrawingCenter`) to the middle of the model. */
   offset: { x: number; y: number };
-  /** Flat [x, y, ...]: where each record atom with an `id` was drawn, in record order, in page
-   *  units (y down) from the middle of the drawing; 2 decimals. */
+  /** Flat [x, y, ...]: where each record atom with an `id` stood in `moleculeBeforeTilt`, in record
+   *  order, in page units (y down) from the middle of the drawing; 2 decimals. */
   drawnAt: number[];
 }
 
@@ -117,14 +118,15 @@ const SIGNATURE_PART = "|model3d:\n";
 const RENAMED_MARK = "|renamed";
 
 /**
- * What a model was made from: `conformerGraphSignature` (atoms, labels, charges, bonds, orders,
- * wedges, "either" marks and double-bond sides; never hydrogen bonds), then, as JSON so no id or
+ * What a model was made from: `conformerGraphSignature` of `moleculeBeforeTilt` (atoms, labels, charges, bonds,
+ * orders, wedges, "either" marks and double-bond sides; never hydrogen bonds), then, as JSON so no id or
  * label can pass for another structure: atoms with what a label stands for, radicals and stated
  * hydrogens; bonds with dative and wavy; groups; and whether each closed CDXML group is mirrored.
  * Isotopes, colors, fonts, meaningless bond styles and positions (beyond the stereo checks) are
  * left out.
  */
-export function model3dGraphSignature(molecule: MoleculeObject): string {
+export function model3dGraphSignature(drawn: MoleculeObject): string {
+  const molecule = moleculeBeforeTilt(drawn);
   const chemical = chemicalMolecule(molecule);
   const atoms = chemical.atoms.map(atom => [atom.id, atom.element, atom.formalCharge, atom.labelAsGroup === true,
     atom.schemeAbbreviation ?? null, atom.labelLiteral === true, atom.hydrogenCount ?? null, atom.markRadicals ?? 0,
@@ -150,9 +152,10 @@ function closedGroups(molecule: MoleculeObject): unknown[] {
   });
 }
 
-/** The middle of the drawing the view is measured from: the mean of the atoms' page positions, which
- *  stays on the same spot of the drawing however it is turned, flipped or scaled. */
-export function model3dDrawingCenter(molecule: Pick<MoleculeObject, "atoms">): { x: number; y: number } {
+/** The middle the view is measured from: the mean atom position in `moleculeBeforeTilt`, which a tilt
+ *  leaves alone and a move, turn, flip or scale carries with the drawing. */
+export function model3dDrawingCenter(drawn: MoleculeObject): { x: number; y: number } {
+  const molecule = moleculeBeforeTilt(drawn);
   if (molecule.atoms.length === 0) return { x: 0, y: 0 };
   let x = 0, y = 0;
   for (const atom of molecule.atoms) { x += atom.x; y += atom.y; }
@@ -179,7 +182,8 @@ export interface Model3dDrawingTurn {
  * drawing seen from behind). No turn and factor 1 when nothing moved or there is nothing to fit.
  */
 export function model3dDrawingTurn(model: Model3dReadonly<Pick<Model3dRecordV1, "atoms" | "view">>,
-  molecule: Pick<MoleculeObject, "atoms">): Model3dDrawingTurn {
+  shown: MoleculeObject): Model3dDrawingTurn {
+  const molecule = moleculeBeforeTilt(shown);
   const none = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
   const drawn = new Map(molecule.atoms.map(atom => [atom.id, atom]));
   // [x then, y then, x now, y now], y turned up as in the model frame.
@@ -399,10 +403,11 @@ export function readModel3d(molecule: MoleculeObject): Model3dReadResult {
     const parsed = parseModel3dRecord(unknown[MODEL3D_KEY]);
     if (!parsed.ok) return { status: "unreadable", reason: `The 3D model could not be read: ${parsed.reason}.` };
     model = parsed.value;
-    const outdated = model3dOutdatedReason(model, molecule);
+    const meant = moleculeBeforeTilt(molecule);
+    const outdated = model3dOutdatedReason(model, meant);
     if (outdated) return { status: "outdated", model, reason: outdated };
     // Signed for this drawing and yet not of it: the record is damaged.
-    const damage = model3dMismatch(model, molecule);
+    const damage = model3dMismatch(model, meant);
     return damage ? { status: "unreadable", reason: `The 3D model is damaged: ${damage}` } : { status: "current", model };
   } catch {
     return model
@@ -533,17 +538,18 @@ export interface BuildModel3dInput {
  * this.
  */
 export function buildModel3dRecord(input: BuildModel3dInput): Model3dRecordV1 {
-  if (input.molecule.bonds.some(bond => bond.order === "unknown")) {
+  const molecule = moleculeBeforeTilt(input.molecule);
+  if (molecule.bonds.some(bond => bond.order === "unknown")) {
     throw new RangeError("A 3D model cannot be stored for a drawing with a bond of unknown order.");
   }
   const reserved = new Set(["kind", "graphSignature", "atoms", "bonds", "coords3d", "show", "settings", "view", "engine", "updatedAt"]);
   const extra = Object.fromEntries(Object.entries(input.extra ?? {}).filter(([key]) => !reserved.has(key)));
-  const center = model3dDrawingCenter(input.molecule);
-  const drawn = new Map(input.molecule.atoms.map(atom => [atom.id, atom]));
+  const center = model3dDrawingCenter(molecule);
+  const drawn = new Map(molecule.atoms.map(atom => [atom.id, atom]));
   const record: Model3dRecordV1 = {
     ...extra,
     kind: MODEL3D_KEY,
-    graphSignature: model3dGraphSignature(input.molecule),
+    graphSignature: model3dGraphSignature(molecule),
     atoms: input.atoms.map(atom => ({
       element: atom.element,
       ...(atom.formalCharge ? { formalCharge: atom.formalCharge } : {}),
@@ -569,7 +575,7 @@ export function buildModel3dRecord(input: BuildModel3dInput): Model3dRecordV1 {
   };
   const parsed = parseModel3dRecord(record);
   if (!parsed.ok) throw new RangeError(`The 3D model cannot be stored: ${parsed.reason}.`);
-  const mismatch = model3dMismatch(record, input.molecule);
+  const mismatch = model3dMismatch(record, molecule);
   if (mismatch) throw new RangeError(`The 3D model cannot be stored: ${mismatch}`);
   return jsonCopy(record);
 }

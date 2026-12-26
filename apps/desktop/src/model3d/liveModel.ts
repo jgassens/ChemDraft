@@ -14,7 +14,7 @@
  * - No frame is asked for while nothing moves. Nothing it starts outlives `dispose()`.
  */
 import {
-  defaultModel3dSettings, model3dDrawingCenter, model3dGraphSignature, readModel3d,
+  defaultModel3dSettings, model3dDrawingCenter, model3dGraphSignature, moleculeBeforeTilt, readModel3d,
   type Model3dEngine, type Model3dReadonly, type Model3dRecordV1, type Model3dSettings, type Model3dShow, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeDrawnBounds, transformPointForObject, type Model3dPaper } from "@chemdraft/layout-engine";
@@ -745,6 +745,7 @@ export class LiveModel3d {
     // A new shape is judged anew.
     this.pullRefused = undefined;
     const molecule = this.molecule;
+    const meant = moleculeBeforeTilt(molecule);
     this.openingSignature = model3dGraphSignature(molecule);
     // A fresh shape for an outdated or unusable record keeps that record's choices.
     // This model's newest record first: the molecule may not hold it yet.
@@ -769,7 +770,7 @@ export class LiveModel3d {
         this.sayStatus(`A new 3D shape was made: ${shape.storedNotUsed}.`);
       }
       const opening = await live(ownedOpening(this.openPull({
-        ...this.options.pullOptions, molecule, coords: shape.coords, checkStereo, signal,
+        ...this.options.pullOptions, molecule: meant, coords: shape.coords, checkStereo, signal,
         scheduleFrame: this.scheduleFrame, ...(shape.givenHydrogens ? { givenHydrogens: shape.givenHydrogens } : {})
       }), signal));
       const place = placeOf(shape.view);
@@ -785,7 +786,7 @@ export class LiveModel3d {
         this.refusePull(opening.reason);
         // Without the engine the record still holds the hydrogens, so that a later opening with one can pull it.
         const own = shape.givenHydrogens ? { placement: shape.givenHydrogens, hidden: [] }
-          : await live(this.ownHydrogens(molecule, shape.coords, signal));
+          : await live(this.ownHydrogens(meant, shape.coords, signal));
         liveShape = {
           drawn: shape.coords, hydrogens: own?.placement.coords ?? new Float64Array(),
           hydrogenParents: own?.placement.parents ?? [], hiddenHydrogens: own?.hidden ?? []
@@ -856,7 +857,7 @@ export class LiveModel3d {
     molecule: MoleculeObject, coords: Float64Array, signal: AbortSignal
   ): Promise<{ placement: HydrogenPlacement; hidden: number[] } | undefined> {
     try {
-      const standIn = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, []));
+      const standIn = atomPullStandIns(moleculeBeforeTilt(molecule), serializeEngine3dMolfile(molecule, []));
       const place = this.options.pullOptions?.placeHydrogens ?? workerHydrogens;
       const outcome = await place(standIn.molfile, coords.slice(), signal);
       if (outcome.status !== "placed") return undefined;
@@ -1450,7 +1451,7 @@ export class LiveModel3d {
     if (!model || this.pullRefused || this.engineMissing) return;
     const abort = new AbortController();
     this.sessionOpening = abort;
-    const molecule = this.molecule;
+    const molecule = moleculeBeforeTilt(this.molecule);
     const shape = model.shape;
     const hidden = new Set(shape.hiddenHydrogens);
     const given = { coords: [] as number[], parents: [] as number[] };
@@ -1808,8 +1809,9 @@ export class LiveModel3d {
 /** Spin 3D's preflight for a caller that places hydrogens itself, so that no hydrogen worker is needed. */
 function withOwnHydrogens(molecule: MoleculeObject): string | undefined {
   try {
-    return engine3dMoleculeSizeLimitReason(molecule) ??
-      void assertPullableAtoms(molecule, atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile);
+    const drawing = moleculeBeforeTilt(molecule);
+    return engine3dMoleculeSizeLimitReason(drawing) ??
+      void assertPullableAtoms(drawing, atomPullStandIns(drawing, serializeEngine3dMolfile(drawing, [])).molfile);
   } catch (error) {
     return messageOf(error);
   }
@@ -1989,7 +1991,7 @@ const defaultStereoCheck: LiveModel3dStereoCheck = molecule => {
         import("../plugins/rdkitAppLoader"), import("../interaction/spin3dStereo")
       ]);
       const { ensureRdkit } = await loadRdkitWithAppLoader(() => import("@chemdraft/rdkit-adapter"));
-      const reference = new Spin3dStereoReference(await ensureRdkit(), molecule);
+      const reference = new Spin3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
       return (drawn: Float64Array) => reference.checkGeometry(drawn, true);
     })();
     check.catch(() => stereoChecks.delete(molecule));

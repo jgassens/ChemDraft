@@ -7,19 +7,13 @@
  * reflections can untangle the layout without bending anything. Pure geometry: indices refer to
  * the supplied atom order; which bonds and atoms may take part is the caller's (chemical) call.
  */
+import { reflectPointAcrossLine } from "@chemdraft/chem-core";
 import {
   atomNearBond, atomPairOverlaps, bondPairOverlap, evaluateLayoutGeometry, LayoutSpatialGrid, prepareLayoutLabelEvaluator,
   type LayoutBond, type LayoutLabelBox, type LayoutPoint
 } from "./layoutQuality";
 
-/** Mirror image of `point` in the line through `a` and `b`: its projection onto the line, doubled
- *  back. `point` itself when `a` and `b` coincide (there is no line). */
-export function reflectPointAcrossLine(point: LayoutPoint, a: LayoutPoint, b: LayoutPoint): LayoutPoint {
-  const dx = b.x - a.x, dy = b.y - a.y, length2 = dx * dx + dy * dy;
-  if (!(length2 > 0)) return { x: point.x, y: point.y };
-  const along = ((point.x - a.x) * dx + (point.y - a.y) * dy) / length2;
-  return { x: 2 * (a.x + along * dx) - point.x, y: 2 * (a.y + along * dy) - point.y };
-}
+export { reflectPointAcrossLine } from "@chemdraft/chem-core";
 
 /** A branch that can be reflected across the bond that carries it. */
 export interface LayoutBranch {

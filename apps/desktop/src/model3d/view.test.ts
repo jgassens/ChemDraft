@@ -5,6 +5,7 @@ import {
   type DocumentPage, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { layoutStoredModel3d, planPageSvgRender, transformPointForObject, type LayoutPoint } from "@chemdraft/layout-engine";
+import { isTilted, moleculeBeforeTilt, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, generate3DConformerProgressive, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -32,7 +33,7 @@ const embed: Model3dEmbed = async input => {
 const noEmbed: Model3dEmbed = async () => { throw new Error("a current record must not be embedded again"); };
 
 async function shapeOf(molecule: MoleculeObject, fresh = true): Promise<FirstModel3dShape> {
-  const result = await firstModel3dShape({ molecule, checkStereo: await strictStereoCheck(molecule), embed: fresh ? embed : noEmbed });
+  const result = await firstModel3dShape({ molecule, checkStereo: await strictStereoCheck(moleculeBeforeTilt(molecule)), embed: fresh ? embed : noEmbed });
   if (result.status !== "ready") throw new Error(result.reason);
   expect(result.shape.source).toBe(fresh ? "embedded" : "stored");
   return result.shape;
@@ -41,7 +42,7 @@ async function shapeOf(molecule: MoleculeObject, fresh = true): Promise<FirstMod
 /** Opens a session on `shape` and stores what it holds, as the Workshop's save does. */
 async function save(molecule: MoleculeObject, shape: FirstModel3dShape): Promise<Model3dRecordV1> {
   const opening = await openAtomPull({
-    molecule, coords: shape.coords, checkStereo: await strictStereoCheck(molecule), placeHydrogens,
+    molecule: moleculeBeforeTilt(molecule), coords: shape.coords, checkStereo: await strictStereoCheck(moleculeBeforeTilt(molecule)), placeHydrogens,
     transport: fakeEngineTransport().transport, engineStatus: async () => undefined, scheduleFrame: manualFrames().schedule,
     givenHydrogens: shape.givenHydrogens
   });
@@ -91,6 +92,17 @@ const flippedX = (m: MoleculeObject) => { const c = model3dDrawingCenter(m); ret
 const flippedY = (m: MoleculeObject) => { const c = model3dDrawingCenter(m); return mapped(m, p => ({ x: p.x, y: 2 * c.y - p.y })); };
 const scaled = (m: MoleculeObject) => { const c = model3dDrawingCenter(m); return mapped(m, p => ({ x: c.x + 1.7 * (p.x - c.x), y: c.y + 1.7 * (p.y - c.y) })); };
 const moved = (m: MoleculeObject) => mapped(m, p => ({ x: p.x + 120, y: p.y - 45 }));
+function tilted(molecule: MoleculeObject, axis: "x" | "y", degrees: number): MoleculeObject {
+  const middle = model3dDrawingCenter(molecule), angle = degrees * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+  return withFlatDrawingOfTilt(molecule, {
+    ...molecule, transform: { scaleX: 1, scaleY: 1, rotationDegrees: 0, ...molecule.transform,
+      tiltXDegrees: axis === "x" ? degrees : 0, tiltYDegrees: axis === "y" ? degrees : 0 },
+    atoms: molecule.atoms.map(atom => {
+      const distance = axis === "x" ? atom.y - middle.y : atom.x - middle.x;
+      return { ...atom, ...(axis === "x" ? { y: middle.y + distance * cos } : { x: middle.x + distance * cos }), z: distance * sin };
+    })
+  });
+}
 
 // Paracetamol: no wedge, so a flip keeps its model current.
 const SMILES = "CC(=O)Nc1ccc(O)cc1";
@@ -189,5 +201,23 @@ describe("a fresh model of a turned molecule", () => {
     const onModel = drawn.atoms.map((_atom, index) => layout.atoms.find(atom => atom.id === String(index))!);
     const onPage = drawn.atoms.map(atom => transformPointForObject(drawn, atom));
     expect(Math.abs(turnBetween(onModel, onPage))).toBeLessThan(5);
+  });
+
+  it("opens a real conformer from the drawing before an 88-degree tilt, in the turned frame", LIMIT, async () => {
+    const drawing = { ...drawSmiles(await ensureRdkit(), "C[C@H](N)C(=O)O"), rotation: 40 };
+    const tiltedDrawing = tilted(drawing, "x", 88);
+    expect(isTilted(tiltedDrawing)).toBe(true);
+    const shape = await shapeOf(tiltedDrawing);
+    const flatShape = await shapeOf(drawing);
+    expect(shape.coords).toEqual(flatShape.coords);
+    expect(shape.view).toEqual(flatShape.view);
+    const record = await save(tiltedDrawing, shape), flatRecord = await save(drawing, flatShape);
+    expect(readModel3d(withModel3d(tiltedDrawing, record)).status).toBe("current");
+    expect(record.view).toEqual(flatRecord.view);
+    const before = layoutStoredModel3d(withModel3d(drawing, flatRecord), flatRecord)!;
+    const after = layoutStoredModel3d(withModel3d(tiltedDrawing, record), record)!;
+    const onModel = drawing.atoms.map((_atom, index) => after.atoms.find(atom => atom.id === String(index))!);
+    const onPage = drawing.atoms.map((_atom, index) => before.atoms.find(atom => atom.id === String(index))!);
+    expect(Math.abs(turnBetween(onModel, onPage))).toBeLessThan(0.01);
   });
 });
