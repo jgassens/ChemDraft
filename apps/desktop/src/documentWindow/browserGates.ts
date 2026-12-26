@@ -36,8 +36,9 @@ export function shouldEnableArtStyleQaLayer(): boolean {
   }
 }
 
+/** For tests and development builds only: the build replaces `DEV`, so a released app has no way to the old window. */
 export function shouldUseLegacyInteractive3dWorkspace(): boolean {
-  if (typeof window === "undefined") return false;
+  if (!import.meta.env.DEV || typeof window === "undefined") return false;
   try {
     return new URLSearchParams(window.location.search).get("legacyInteractive3d") === "1" ||
       window.localStorage.getItem("chemdraft.legacyInteractive3d") === "enabled";

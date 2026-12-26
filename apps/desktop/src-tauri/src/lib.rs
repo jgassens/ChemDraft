@@ -23764,22 +23764,31 @@ mod tests {
     }
 
     #[test]
-    fn workshop_menu_keeps_its_command_id_and_name_on_every_target() {
-        expect_eq(
-            STRUCTURE_INTERACTIVE3D_COMMAND_ID,
-            "structure.openInteractive3d",
-        );
-        expect_eq(STRUCTURE_3D_WORKSHOP_MENU_TITLE, "3D Workshop...");
-        for target in [
-            "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-        ] {
-            let engine = engine3d_rules::interactive3d_available_for_target(target);
-            expect_eq(engine, target != "aarch64-unknown-linux-gnu");
-        }
+    fn structure_menu_has_the_workshop_on_every_target() {
+        // The rule: the item is appended unconditionally, since a model turns without the engine.
+        let source = include_str!("lib.rs");
+        let builder = source
+            .split("fn create_app_menu_for_toolsets<R: Runtime>")
+            .nth(1)
+            .unwrap()
+            .split("/// Close Window")
+            .next()
+            .unwrap();
+        let item = builder
+            .find("STRUCTURE_INTERACTIVE3D_COMMAND_ID,")
+            .expect("the Structure menu builds the Workshop item");
+        let append = builder[..item]
+            .rfind("structure_menu.append_items(&[")
+            .expect("the item goes into the Structure menu");
+        // At the function's own indent, so inside no `if`, `match` or block, and under no `cfg`.
+        assert!(builder[..append].ends_with("\n    "));
+        assert!(!builder[..append]
+            .trim_end()
+            .lines()
+            .next_back()
+            .unwrap()
+            .contains("cfg"));
+        assert!(!builder[append..item].contains("cfg"));
     }
 
     #[test]

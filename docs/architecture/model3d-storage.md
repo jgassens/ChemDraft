@@ -261,6 +261,10 @@ JSON arrays so that no id or label can pass for another structure:
 - groups: label, atom ids, expansion and attachment points (not their page positions);
 - for every closed group of an imported CDXML file, whether it is mirrored, and which group it is.
 
+The molecule's menu offers "Make a new 3D model" for an outdated or unreadable record, and its 3D and
+Both entries say so instead of making one. The 3D Workshop command itself opens such a molecule with
+a new shape.
+
 A model is **outdated** after a change to any of these:
 
 - atoms, elements or labels, and what a label stands for;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createEmptyDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { act, createElement } from "react";
+import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Workshop3dLayer } from "./Workshop3dLayer";
@@ -25,13 +25,15 @@ describe("3D Workshop with no model", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("adds no pointer work over a page of 5,000 molecules", async () => {
+  it.each([["as released", false], ["under StrictMode", true]] as const)(
+    "adds no pointer work over a page of 5,000 molecules, %s", async (_, strict) => {
     const empty = createEmptyDocument({ pageId: "p" });
     const document = { ...empty, pages: [{ ...empty.pages[0]!, objects: Array.from({ length: 5000 }, (_, i) => smallMolecule(i)) }] };
     const controller = new Workshop3dController();
     controller.sync({
-      document, page: document.pages[0]!, enabled: true, paper: { color: "#ffffff", dark: false }, pxPerUnit: 1,
-      commit: () => true, setStatus: () => undefined, cancelSpin3d: () => undefined
+      document, page: document.pages[0]!, selectToolActive: true, paper: { color: "#ffffff", dark: false }, pxPerUnit: 1,
+      commit: () => true, setStatus: () => undefined, cancelSpin3d: () => undefined, selectTool: () => true,
+      modalDialogOpen: () => false
     });
     const page = window.document.createElement("div");
     window.document.body.append(page);
@@ -53,16 +55,15 @@ describe("3D Workshop with no model", () => {
     const host = window.document.createElement("div");
     window.document.body.append(host);
     root = createRoot(host);
-    await act(async () => root!.render(createElement(Workshop3dLayer, {
-      controller, pageElement: { current: page }, pxPerUnit: 1
-    })));
+    const layer = createElement(Workshop3dLayer, { controller, pageElement: { current: page }, pxPerUnit: 1 });
+    await act(async () => root!.render(strict ? createElement(StrictMode, null, layer) : layer));
     const after = move(1000);
     console.info(`[workshop3d] 1,000 moves over 5,000 molecules: before ${before.toFixed(2)} ms, after ${after.toFixed(2)} ms`);
     expect(controller.models()).toHaveLength(0);
     expect(added).toEqual([]);
     // The new path installs no listener at all; this generous bound only catches an accidental per-object walk.
     expect(after).toBeLessThanOrEqual(before * 2 + 10);
-    controller.dispose();
+    controller.release();
     host.remove();
     page.remove();
   });

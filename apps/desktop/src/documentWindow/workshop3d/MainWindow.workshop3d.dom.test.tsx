@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   applyPatch, createEmptyDocument, readModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { act, createElement } from "react";
+import { pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
+import { structureTemplates } from "@chemdraft/template-library";
+import { act, createElement, Profiler, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
@@ -11,11 +13,18 @@ import {
   attachSpin3dModelFromConformer, openNativeDocument, selectDocumentObject
 } from "../../documentWorkflow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
+import { DialogCoordinator, DIALOG_HOLDS_DOCUMENT } from "../../dialogs/DialogCoordinator";
+import { engineInstallFixture } from "../../dialogs/engineInstallTestFixtures";
+import { exportFixture } from "../../dialogs/exportTestFixtures";
+import { toolInstallFixture } from "../../dialogs/toolInstallTestFixtures";
+import type { DialogKind } from "../../dialogs/dialogProtocol";
 import { saveAskToSaveBeforeQuit } from "../../quitSettings";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { commitUserEditForTests } from "../../testing/userEditCommit";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
+import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
+import { Workshop3dController } from "./useWorkshop3d";
 
 const host = vi.hoisted(() => ({
   desktop: false,
@@ -26,8 +35,60 @@ const host = vi.hoisted(() => ({
   readFile: vi.fn<(path: string) => Promise<string>>(),
   saveDialog: vi.fn<() => Promise<string | null>>(),
   openDialog: vi.fn<() => Promise<string | null>>(),
-  quit: undefined as undefined | ((id: number) => void | Promise<void>)
+  quit: undefined as undefined | ((id: number) => void | Promise<void>),
+  coordinators: [] as unknown[],
+  dialogOpens: 0,
+  commandSyncs: 0,
+  recordReads: 0
 }));
+
+vi.mock("@chemdraft/chem-core", async original => {
+  const actual = await original<typeof import("@chemdraft/chem-core")>();
+  return {
+    ...actual,
+    readModel3d: (...args: Parameters<typeof actual.readModel3d>) => {
+      host.recordReads += 1;
+      return actual.readModel3d(...args);
+    }
+  };
+});
+vi.mock("../../commands/coreCommandRegistrar", async original => {
+  const actual = await original<typeof import("../../commands/coreCommandRegistrar")>();
+  return {
+    ...actual,
+    createCoreCommandRegistrar: (...args: Parameters<typeof actual.createCoreCommandRegistrar>) => {
+      const sync = actual.createCoreCommandRegistrar(...args);
+      return (...bindings: Parameters<typeof sync>) => {
+        host.commandSyncs += 1;
+        return sync(...bindings);
+      };
+    }
+  };
+});
+vi.mock("../../dialogs/dialogTransport", async original => ({
+  ...await original<typeof import("../../dialogs/dialogTransport")>(),
+  nativeDialogTransport: {
+    subscribe: async () => () => undefined,
+    open: async () => {
+      host.dialogOpens += 1;
+      return { hostId: `host${host.dialogOpens}`, windowLabel: `dialog-${host.dialogOpens}` };
+    },
+    publish: async () => undefined,
+    close: async () => undefined
+  }
+}));
+vi.mock("../../dialogs/DialogCoordinator", async original => {
+  const actual = await original<typeof import("../../dialogs/DialogCoordinator")>();
+  return {
+    ...actual,
+    DialogCoordinator: class extends actual.DialogCoordinator {
+      constructor(...args: ConstructorParameters<typeof actual.DialogCoordinator>) {
+        super(...args);
+        host.coordinators.push(this);
+      }
+    }
+  };
+});
 
 vi.mock("../../model3d", async original => {
   const actual = await original<typeof import("../../model3d")>();
@@ -56,7 +117,7 @@ vi.mock("../../window-manager", async original => ({
   setToolbarsMenu: async () => {},
   listenForQuitPromptRequest: async (listener: (id: number) => void | Promise<void>) => {
     host.quit = listener;
-    return () => { host.quit = undefined; };
+    return () => { if (host.quit === listener) host.quit = undefined; };
   },
   listenForQuitSettings: async () => () => undefined,
   loadAskToSaveBeforeQuit: () => true,
@@ -128,7 +189,77 @@ function rectFor(document: ChemDraftDocument): DOMRect {
   return { x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) };
 }
 
-describe("3D Workshop in MainWindow", () => {
+/**
+ * One way to open each kind of dialog, returning the tab it is filed under. The record's type and the walk over
+ * the coordinator's own list below leave no kind out.
+ */
+const OPEN_DIALOG: Record<DialogKind, ((coordinator: DialogCoordinator, tabId: string) => string) | undefined> = {
+  pageEnlargement: (c, tab) => { void c.confirmPageEnlargement(tab); return tab; },
+  pageSize: (c, tab) => { void c.openPageSize(tab, { title: "Custom Page Size", width: 8.5, height: 11, unit: "inch" }); return tab; },
+  pluginTextPrompt: (c, tab) => {
+    void c.promptPluginText(tab, {
+      title: "Structure from Name", label: "Chemical name", placeholder: "", initialValue: "", submitLabel: "Insert",
+      maxLength: 500, pluginName: "Test", pluginId: "org.chemdraft.test"
+    });
+    return tab;
+  },
+  arrangementSpacing: (c, tab) => {
+    void c.openArrangementSpacing(tab, { title: "Adjust arrangement spacing", minPercent: 25, maxPercent: 150 });
+    return tab;
+  },
+  reactionConditions: (c, tab) => {
+    void c.openReactionConditions(tab, {
+      title: "Workshop test", arrowId: "arrow", draft: { side: "above", spans: [{ text: "THF", script: "normal" }] }
+    });
+    return tab;
+  },
+  export: (c, tab) => { void c.openExport(tab, { title: "Export", options: exportFixture() }); return tab; },
+  engineInstall: (c, tab) => {
+    void c.openEngineInstall(tab, engineInstallFixture(), { action: () => undefined, closed: () => undefined });
+    return tab;
+  },
+  toolInstall: (c, tab) => {
+    void c.openToolInstall(tab, toolInstallFixture(), { action: () => undefined, closed: () => undefined });
+    return tab;
+  },
+  customColor: (c, tab) => {
+    void c.openCustomColor(tab, { title: "Custom Color 1, Slot 1", swatch: 1, slot: 1, color: null });
+    return tab;
+  },
+  insertTable: (c, tab) => {
+    void c.openInsertTable(tab, { title: "Insert Table", rows: 2, columns: 2, headerRows: 1, preset: "grid" });
+    return tab;
+  },
+  structureTemplates: (c, tab) => {
+    void c.openStructureTemplates(tab, { title: "Templates", templateIds: [structureTemplates[0]!.id] });
+    return tab;
+  },
+  atomProblem: (c, tab) => {
+    void c.openAtomProblem(tab, {
+      title: "Atom problem", explanation: "Test", targetVersion: 1, fixes: [{ action: "ignore", label: "Ignore" }]
+    });
+    return tab;
+  },
+  vibeCodeGuide: c => { void c.openVibeCodeGuide(); return "vibeCodeGuide"; },
+  guidedTour: c => { void c.openGuidedTour(false); return "guidedTour"; },
+  about: c => { void c.openAbout("1.0.0", "test"); return "about"; },
+  // The native side opens this window itself, so the coordinator never holds one.
+  appHandoff: undefined
+};
+
+/** Whether a rule of the Workshop's hides this element, or something it is inside. */
+function hiddenByWorkshop(element: Element): boolean {
+  const rules = (document.querySelector("style[data-workshop3d-hidden]")?.textContent ?? "").split("\n")
+    .map(rule => rule.slice(0, rule.indexOf("{"))).filter(Boolean);
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (rules.some(selector => node!.matches(selector))) return true;
+  }
+  return false;
+}
+
+// Development builds render under StrictMode, which runs effects twice and refs attach, detach, attach.
+describe.each([["as released", false], ["under StrictMode", true]] as const)("3D Workshop in MainWindow %s", (_, strict) => {
+  let renders = 0;
   let container: HTMLDivElement;
   let root: Root;
   let actEnvironment: { had: boolean; value?: boolean };
@@ -139,7 +270,7 @@ describe("3D Workshop in MainWindow", () => {
 
   beforeEach(() => {
     host.desktop = false;
-    host.sessions.length = host.times.length = host.options.length = 0;
+    host.sessions.length = host.times.length = host.options.length = host.coordinators.length = 0;
     host.writeFile.mockReset().mockResolvedValue();
     host.readFile.mockReset();
     host.saveDialog.mockReset().mockResolvedValue("/tmp/workshop.chemdraft");
@@ -182,10 +313,12 @@ describe("3D Workshop in MainWindow", () => {
     window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })));
 
   async function mount(initial = drawing()) {
-    await act(async () => root.render(createElement(MainWindow, {
+    const main = createElement(MainWindow, {
       initialDocument: initial, initialActiveToolCommandId: "tool.select", initialPaletteMode: "hidden",
       initialRulersVisible: false, initialCrosshairsVisible: false, nativePalette: true, shortcutPlatform: "linux"
-    })));
+    });
+    const counted = createElement(Profiler, { id: "main", onRender: () => { renders += 1; } }, main);
+    await act(async () => root.render(strict ? createElement(StrictMode, null, counted) : counted));
     page().getBoundingClientRect = () => rectFor(initial);
     await act(async () => { await Promise.resolve(); });
   }
@@ -195,7 +328,7 @@ describe("3D Workshop in MainWindow", () => {
       await settle();
       host.times.forEach(time => time.frame(0));
       host.times.forEach(time => time.frame(LIVE_OPEN_MS + 1));
-      host.sessions.forEach(session => session.send({ phase: "ready" }));
+      host.sessions.forEach(session => session.converge());
       host.times.forEach(time => time.frame());
       await settle();
     });
@@ -350,7 +483,7 @@ describe("3D Workshop in MainWindow", () => {
       await settle();
       host.times.forEach(time => time.frame(0));
       host.times.forEach(time => time.frame(LIVE_OPEN_MS + 1));
-      host.sessions.at(-1)?.send({ phase: "ready" });
+      host.sessions.at(-1)?.converge();
       host.times.forEach(time => time.frame());
     });
     await vi.waitFor(() => expect(record("m").status).toBe("current"));
@@ -368,7 +501,7 @@ describe("3D Workshop in MainWindow", () => {
       await settle();
       host.times.forEach(time => time.frame(0));
       host.times.forEach(time => time.frame(LIVE_OPEN_MS + 1));
-      host.sessions.at(-1)?.send({ phase: "ready" });
+      host.sessions.at(-1)?.converge();
       host.times.forEach(time => time.frame());
     });
     expect(record("secondTab").status).toBe("current");
@@ -388,6 +521,8 @@ describe("3D Workshop in MainWindow", () => {
     expect(container.querySelector("[aria-label='Object layer options']")?.textContent).toContain("3D Workshop");
     const both = [...container.querySelectorAll("button")].find(button => button.textContent === "Both")!;
     await act(async () => both.click());
+    // Both moves the model beside its drawing before it stores where it stands.
+    for (let frame = 0; frame < 2; frame += 1) await act(async () => host.times.forEach(time => time.frame(1_000)));
     await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.show).toBe("both"));
 
     const changed = applyPatch(snapshot(), { op: "updateObject", objectId: "m", changes: {
@@ -404,7 +539,7 @@ describe("3D Workshop in MainWindow", () => {
       await settle();
       host.times.forEach(time => time.frame(0));
       host.times.forEach(time => time.frame(LIVE_OPEN_MS + 1));
-      host.sessions.at(-1)?.send({ phase: "ready" });
+      host.sessions.at(-1)?.converge();
       host.times.forEach(time => time.frame());
     });
     await vi.waitFor(() => expect(record().status).toBe("current"));
@@ -450,5 +585,209 @@ describe("3D Workshop in MainWindow", () => {
     await command("structure.spin3d");
     await vi.waitFor(() => expect(container.querySelector("[data-spin3d-overlay]")).not.toBeNull());
     expect(liveLayer()).toBeNull();
+  });
+
+  /** The move beside the drawing takes a frame to start and one to end. */
+  const moveBeside = async () => {
+    for (let frame = 0; frame < 2; frame += 1) await act(async () => host.times.forEach(time => time.frame(1_000)));
+  };
+  const rightClick = async () => {
+    const target = container.querySelector("[data-object-id='m']") ?? page();
+    await act(async () => target.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, clientX: 120, clientY: 100, button: 2
+    })));
+  };
+  const menuItem = (label: string) =>
+    [...container.querySelectorAll("button")].find(button => button.textContent === label);
+
+  it("says why while an in-page modal dialog is open", async () => {
+    await mount();
+    await openWorkshop();
+    await command("export.open");
+    await command("structure.openInteractive3d");
+    expect(liveLayer()).toBeNull();
+    expect(status()).toBe("Answer the open dialog first, then use 3D Workshop");
+  });
+
+  it("puts Both clear of the drawing and of what stands beside it", async () => {
+    const initial = drawing([molecule("m", 100), molecule("other", 170)], ["m"]);
+    await mount(initial);
+    await openWorkshop();
+    await rightClick();
+    await act(async () => menuItem("Both")!.click());
+    await moveBeside();
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.show).toBe("both"));
+    const outline = liveLayer()!.querySelector("[data-live-model3d-outline]")!;
+    const [x, y, width, height] = ["x", "y", "width", "height"].map(name => Number(outline.getAttribute(name))) as
+      [number, number, number, number];
+    // The molecule's own page bounds now take in its model, so measure the drawing by its atoms.
+    const drawn = { x: 100, y: 100, width: 52, height: 26 };
+    const neighbor = pageFitObjectVisualBounds(object("other"), snapshot().pages[0]!.objects);
+    // Right of the drawing, the first choice, would cover the neighbor.
+    expect(drawn.x + drawn.width + width).toBeGreaterThan(neighbor.x);
+    for (const frame of [drawn, neighbor]) {
+      expect(x < frame.x + frame.width && frame.x < x + width && y < frame.y + frame.height && frame.y < y + height)
+        .toBe(false);
+    }
+  });
+
+  it("opens from any tool and changes to the Select tool", async () => {
+    await mount();
+    await command("tool.bond");
+    await openWorkshop();
+    await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+    expect(record().status).toBe("current");
+    await command("tool.bond");
+    expect(liveLayer()).toBeNull();
+    await command("structure.openInteractive3d");
+    await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+  });
+
+  const kinds = Object.keys(DIALOG_HOLDS_DOCUMENT) as DialogKind[];
+  it.each(kinds)("works after a %s dialog, and only a modal one of this tab holds it back", async kind => {
+    expect(kind in OPEN_DIALOG).toBe(true);
+    const open = OPEN_DIALOG[kind];
+    if (!open) return;
+    host.desktop = true;
+    await mount();
+    await openWorkshop();
+    const coordinator = host.coordinators.at(-1) as DialogCoordinator;
+    const tabId = container.querySelector("[data-document-tab-id]")!.getAttribute("data-document-tab-id")!;
+    const opens = host.dialogOpens;
+    let filedUnder = "";
+    await act(async () => { filedUnder = open(coordinator, tabId); await settle(); });
+    await vi.waitFor(() => expect(host.dialogOpens).toBeGreaterThan(opens));
+
+    if (DIALOG_HOLDS_DOCUMENT[kind]) {
+      expect(liveLayer()).toBeNull();
+      await command("structure.openInteractive3d");
+      expect(liveLayer()).toBeNull();
+      expect(status()).toBe("Answer the open dialog first, then use 3D Workshop");
+    } else {
+      expect(liveLayer()).not.toBeNull();
+      await command("tool.bond");
+      await command("structure.openInteractive3d");
+      await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+      await command("tool.bond");
+    }
+
+    await act(async () => { await coordinator.closeTab(filedUnder); });
+    if (!DIALOG_HOLDS_DOCUMENT[kind]) await command("tool.select");
+    await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+  });
+
+  it("is not held back by a modal dialog of another tab", async () => {
+    host.desktop = true;
+    await mount();
+    const coordinator = host.coordinators.at(-1) as DialogCoordinator;
+    await act(async () => { void coordinator.confirmPageEnlargement("some-other-tab"); await settle(); });
+    await openWorkshop();
+    expect(liveLayer()).not.toBeNull();
+    await act(async () => { await coordinator.closeTab("some-other-tab"); });
+  });
+
+  it("hides only what belongs to a hidden drawing, and the Rotate box never", async () => {
+    await mount();
+    const parts = () => ({
+      paint: container.querySelector("[data-object-id='m'], [data-page-svg-object-visual='m']")!,
+      handles: container.querySelector("[data-object-chrome='m'] .object-transform-frame, [data-object-controls='m'] .object-transform-frame")!
+    });
+    const rotateBoxIsUsable = async () => {
+      await rightClick();
+      await act(async () => menuItem("Rotate molecule\u2026")!.click());
+      const layer = container.querySelector(".object-transform-input-layer")!;
+      expect(layer).not.toBeNull();
+      const field = layer.querySelector("input")!;
+      expect(hiddenByWorkshop(field)).toBe(false);
+      const before = object().atoms.map(atom => `${atom.x},${atom.y}`);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "90");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      await vi.waitFor(() => expect(object().atoms.map(atom => `${atom.x},${atom.y}`)).not.toEqual(before));
+      await command("edit.undo");
+    };
+
+    await command("structure.openInteractive3d");
+    await act(async () => { await settle(); });
+    expect(liveLayer()).not.toBeNull();
+    // Preparing: the drawing is all there is to see.
+    expect(hiddenByWorkshop(parts().paint)).toBe(false);
+    expect(hiddenByWorkshop(parts().handles)).toBe(false);
+    await finishOpening();
+
+    // The model alone.
+    expect(hiddenByWorkshop(parts().paint)).toBe(true);
+    expect(hiddenByWorkshop(parts().handles)).toBe(true);
+    await rotateBoxIsUsable();
+
+    await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+    await rightClick();
+    await act(async () => menuItem("Both")!.click());
+    await moveBeside();
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.show).toBe("both"));
+    expect(hiddenByWorkshop(parts().paint)).toBe(false);
+    expect(hiddenByWorkshop(parts().handles)).toBe(false);
+    await rotateBoxIsUsable();
+  });
+
+  it("keeps an Alt that turned a model away from the menu bar, and no other Alt", async () => {
+    await mount();
+    await openWorkshop();
+    const release = async () => {
+      const event = new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true });
+      await act(async () => { document.body.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(await release()).toBe(false);
+    await turnModel();
+    expect(await release()).toBe(true);
+    expect(await release()).toBe(false);
+  });
+
+  it("does nothing on renders that change nothing", async () => {
+    await mount(drawing([molecule("m", 100), molecule("other", 400)], ["m"]));
+    await openWorkshop();
+    await act(async () => { await settle(); host.times.forEach(time => time.frame()); });
+    const sync = vi.spyOn(Workshop3dController.prototype, "sync");
+    const panel = vi.spyOn(Workshop3dController.prototype, "panelState");
+    const paper = vi.spyOn(LiveModel3d.prototype, "setPaper");
+    const drawn = liveLayer()!.innerHTML;
+    const counts = { renders, commands: host.commandSyncs, reads: host.recordReads };
+    // Across the other molecule, whose atoms take the window's hover; nowhere near the model.
+    for (let step = 0; step < 40; step += 1) {
+      await act(async () => pointer("pointermove", { x: 390 + step * 2, y: 100 }));
+    }
+    // A theme attribute that leaves the paper's color as it was.
+    await act(async () => { document.body.classList.add("unrelated"); await Promise.resolve(); });
+    document.body.classList.remove("unrelated");
+    expect(renders).toBeGreaterThan(counts.renders);
+    expect(host.commandSyncs).toBe(counts.commands);
+    expect(host.recordReads).toBe(counts.reads);
+    expect(sync).not.toHaveBeenCalled();
+    expect(panel).not.toHaveBeenCalled();
+    expect(paper).not.toHaveBeenCalled();
+    expect(host.times.every(time => time.waiting() === 0)).toBe(true);
+    expect(liveLayer()!.innerHTML).toBe(drawn);
+    vi.restoreAllMocks();
+  });
+});
+
+describe("the old 3D window", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    window.history.replaceState(null, "", "/");
+    window.localStorage.removeItem("chemdraft.legacyInteractive3d");
+  });
+
+  it("can be switched on only in tests and development builds", () => {
+    window.history.replaceState(null, "", "/?legacyInteractive3d=1");
+    window.localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
+    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(true);
+    vi.stubEnv("DEV", false);
+    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(false);
   });
 });

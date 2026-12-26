@@ -460,6 +460,20 @@ its painted, rotated bounds.
   the selected one is live. Check 2D, 3D and Both in the molecule context menu, and Make a new 3D
   model after changing the structure. Opening and closing a model without an action makes no Undo
   step and does not dirty the file. A turn, pull, move, resize or display choice makes exactly one.
+- Choose a bond tool, then open 3D Workshop: the Select tool takes over and the model opens. Then
+  open and close each of Templates, Custom Color, About, the guided tour, Export, Insert Table, a
+  plugin's one-line question and an engine install window, and use the Workshop with each open and
+  after it closes. Only the page-enlarge question of the active tab holds it back, and says so.
+- Repeat opening, closing, Undo and "Make a new 3D model" in a development build, which runs
+  effects and refs twice.
+- With several objects selected the molecule menu has no Workshop entries. On an out-of-date model
+  2D is checked, and 3D or Both say to make a new one.
+- With the model alone the drawing's handles and stereo badges are gone; in Both and while the model
+  is being prepared they stay. "Rotate molecule…" opens a box that can be typed in, in all three.
+  The stretch box opens from a resize handle, so in 3D choose 2D or Both first.
+- With a charge or lone-pair mark on the molecule, open the model: no mark floats alone while it
+  grows. With a faded molecule, the live model is as faded as the still picture.
+- Both beside other objects covers none of them where there is room on any side.
 
 ## Spin 3D (macOS and Windows)
 
@@ -2243,9 +2257,11 @@ Run under KDE Plasma (Wayland session, so the app uses XWayland) from a terminal
   and records one Pull atom in 3D step. stderr shows the engine's pull requests and answers, never a
   raw phase name in the status line. Save while the opening animation and while a pull are moving:
   saving succeeds immediately with the last finished record, without waiting for either to settle.
-- Alt-drag turns from anywhere in the box, including over an atom. On Windows and Linux, releasing
-  Alt may open or focus the document menu bar; Esc or a click on the canvas returns focus, and the
-  completed turn stays. A trackpad pinch or wheel over the model zooms or scrolls the page.
+- Alt-drag turns from anywhere in the box, including over an atom. Releasing Alt after that drag
+  must not open or focus the document menu bar, on Windows or Linux (check both, with Alt released
+  before and after the button); Alt pressed by itself still does what the system does. A window
+  manager that moves windows on Alt-drag takes the drag before the app sees it. A trackpad pinch or
+  wheel over the model zooms or scrolls the page.
 - Deselect the model: the live view becomes the page's identical still picture. Select it again: only
   its box returns, with no new Undo step. Switch tabs, choose another tool, open a dialog, delete or
   cut the molecule, and open a file over it: each ends the live view with nothing left running.

@@ -2253,7 +2253,7 @@ export function MainWindow({
   // Flatten's own commit is exempt by the exact document it approved (`spinFlattenDocumentsRef`).
   const closeSpin3dForEditRef = useRef<(drawingChanged: boolean) => void>(() => undefined);
   const workshop3dEndRef = useRef<() => void>(() => undefined);
-  const workshop3dDialogOpenRef = useRef(false);
+  const workshop3dDialogsChangedRef = useRef<() => void>(() => undefined);
   const spinFlattenDocumentsRef = useRef(new WeakSet<ChemDraftDocument>());
   const palettePreviewSettlingRef = useRef(false);
   const palettePreviewHandlersRef = useRef<{
@@ -6544,15 +6544,21 @@ export function MainWindow({
     spinAtomPull.end();
     cancelSpin3dSession();
   }, [cancelSpin3dSession, spinAtomPull]);
-  const workshop3d = useWorkshop3d({
+  // Assigned where the tool switch and the drag refs exist, further down.
+  const selectToolForWorkshopRef = useRef<() => boolean>(() => false);
+  const { layer: workshop3dLayer, workshop: workshop3d } = useWorkshop3d({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
-    nativePartObjectId: selectedNativeMoleculePart?.objectId, activeToolCommandId: activeToolState.activeCommandId,
-    suspended: workshop3dDialogOpenRef.current || hasOpenModalDialog(),
+    nativePartObjectId: selectedNativeMoleculePart?.objectId,
+    selectToolActive: activeToolState.activeCommandId === "tool.select",
     pageElement: pageRef, pxPerUnit: viewport.scale,
     commit: (update, label) => commitDocumentChange(update, label),
-    setStatus, cancelSpin3d: cancelSpin3dForWorkshop
+    setStatus, cancelSpin3d: cancelSpin3dForWorkshop,
+    selectTool: () => selectToolForWorkshopRef.current(),
+    modalDialogOpen: () => hasOpenModalDialog() ||
+      (dialogCoordinatorRef.current?.modalDialogOpen(activeDocumentTabIdRef.current) ?? false)
   });
   workshop3dEndRef.current = workshop3d.end;
+  workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
 
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
   // shows (the tug rides the Spin 3D overlay); otherwise it is Spin 3D. Read when Esc or Undo closes it.
@@ -12775,10 +12781,7 @@ export function MainWindow({
       previewArrangementSpacing: (tabId, percent) => previewSpacingRef.current(tabId, percent),
       applyArrangementSpacing: (tabId, percent) => applySpacingRef.current(tabId, percent),
       onSpacingSettled: tabId => { nativeSpacingSourcesRef.current.delete(tabId); }, onError: setStatus,
-      onOpen: () => {
-        workshop3dDialogOpenRef.current = true;
-        workshop3dEndRef.current();
-      },
+      onDialogsChanged: () => workshop3dDialogsChangedRef.current(),
       onPageEnlargementClosed: tabId => {
         if (activeDocumentTabIdRef.current === tabId) canvasRegionRef.current?.focus({ preventScroll: true });
       },
@@ -12789,7 +12792,6 @@ export function MainWindow({
       previewExport: (tabId, options, live) => previewExportRef.current(tabId, options, live),
       chooseExportDestination: (tabId, options, live) => chooseExportDestinationRef.current(tabId, options, live),
       onSettled: (tabId, _reason, kind) => {
-        workshop3dDialogOpenRef.current = coordinator.hasOpenDialog();
         if (kind === "guidedTour" && _reason === "deferred") deferTourRef.current();
         if (kind === "export") exportGrantsRef.current.delete(tabId);
         if (kind === "atomProblem" && atomProblemTargetRef.current?.tabId === tabId) atomProblemTargetRef.current = undefined;
@@ -14232,6 +14234,20 @@ export function MainWindow({
     if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
     if (openObjectRotateInput(objectId, true) && ask) rotationToFocusRef.current = rotationInputRef.current;
   }, [effectiveNativePalette, openObjectRotateInput, paletteCommitHold, snapshotDragRefs, switchToSelectTool]);
+
+  selectToolForWorkshopRef.current = () => {
+    // Switching tools would leave a drag running.
+    if (snapshotDragRefs.some(ref => ref.current)) {
+      setStatus("Finish the drag first, then use 3D Workshop");
+      return false;
+    }
+    setActiveTextEditObjectId(undefined);
+    setActiveAtomLabelEdit(undefined);
+    toolBeforeTextPlacementRef.current = undefined;
+    toolBeforeEyedropperRef.current = undefined;
+    switchToSelectTool();
+    return true;
+  };
 
   const coreCommandBindingsRef = useRef<Map<string, { spec: CommandSpec; run: () => Promise<void> }>>(
     new Map()
@@ -26984,7 +27000,7 @@ export function MainWindow({
                   editingTextObjectId={activeTextEditObjectId}
                   editingTableCell={tableCellEdit && !("kind" in tableCellEdit) ? tableCellEdit : undefined}
                 />
-                {workshop3d.layer}
+                {workshop3dLayer}
                 <PageInteractionPortal target={interactionLayer}>
                 {(() => {
                   const table = selectedTable(document);
@@ -27595,6 +27611,7 @@ export function MainWindow({
             canvasRegionRef.current?.focus({ preventScroll: true });
             const menu = objectContextMenu;
             setObjectContextMenu(undefined);
+            if (menu && workshop3d.invoke(commandId, menu.objectId)) return;
             if (menu && commandId.startsWith("arrow.")) arrowCommandTargetRef.current = menu.objectId;
             if (commandId === "atom.toggleWarningSuppression" && menu?.atomWarning) {
               const { scope, suppressed, count } = menu.atomWarning;

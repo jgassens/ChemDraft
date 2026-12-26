@@ -421,6 +421,28 @@ export class LiveModel3d {
     this.requestDraw();
   }
 
+  /** The window did not store the record just handed out: show what the molecule holds again. Says nothing. */
+  refused(): void {
+    if (this.disposed) return;
+    this.pending = [];
+    this.due = [];
+    const read = readModel3d(this.molecule);
+    if (read.status === "current") this.adopt(read.model);
+    else this.toDrawing("the change was refused");
+    this.requestDraw();
+    this.report();
+  }
+
+  /** The record the model would have if it showed only itself, for the page's rules about stored models. */
+  standInRecord(): Model3dRecordV1 | undefined {
+    if (!this.model) return undefined;
+    try {
+      return this.recordOf({ ...this.snapshot(), show: "3d" });
+    } catch {
+      return undefined;
+    }
+  }
+
   // ── The pointer ──────────────────────────────────────────────────────────
 
   /** What of the model is under the pointer, or undefined where it is not. */
