@@ -49,8 +49,11 @@ without git has none.
   that opens, and every panel when the window is resized, moves left until all of it is inside the window (never
   closer than 8 pixels to the left edge), by its measured width, before the first paint. Main keeps its own rule, and
   a drag keeps its limits.
-- Save starts a download. A browser never tells the page whether the file was kept, so a drawing counts as saved once
-  its download starts: leaving the page then does not warn about it.
+- Save starts a download. A browser never tells the page whether the file was kept, so a drawing that was saved with a
+  download still asks before it is lost: closing or reloading the page asks while any tab saved in this visit has an
+  object on a page, and closing that tab asks "Close this drawing?" (Cancel, Close, Save again), also when it has no
+  unsaved changes. A drawing opened from a file and not changed, an empty page, and a tab never saved keep the
+  ordinary rules.
 - A window narrower than 900 pixels gets a short page, and the app's code is not loaded.
 - Drawings never leave the computer. See [Connections the page makes](#connections-the-page-makes).
 
@@ -259,7 +262,8 @@ It checks:
   molecule) must open a menu with items, the molecule's with a "Cut" (the blank page's menu has none, so it cannot be
   mistaken for it), and its submenus are opened and read too. "Drawn Structure Settings" is a
   panel that works.
-- **Leaving:** the browser's warning on reloading with unsaved work, and none on a page with nothing to lose.
+- **Leaving:** the browser's warning on reloading with unsaved work, and none on a page with nothing to lose; after a
+  Save, closing the tab asks, Cancel keeps it, and a reload asks.
 - **Closed doors:** the automation bridge off with `?agentBridge=1` and with the localStorage flag.
 - **Sizes:** every Main toolbar button inside the window and the demo bar over no menu or tab at 1440×780, 1280×640
   and 1024×700; at 390×844 the small-window page, with none of the app's files requested.
@@ -327,6 +331,15 @@ files never change meaning, so a command does the same from any commit: the prev
 reach `chemdraft.ai`, and the live file always does.
 
 ### Preview
+
+For an update only, save the live build once before step 2 replaces it. First make sure the folder is the live build:
+`node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/` (without `--release` when the live
+build's label is `preview`) must pass its first check, "the address serves the files of dist/web-demo-site" (a rejected
+preview may be there instead). Then copy `dist/web-demo-site` and `dist/web-demo-site.build.json` somewhere safe so
+[Undo it](#undo-it) can restore them, and write down beside the copy the id of the version that has all the traffic
+(`npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc`), because the copy belongs to that
+version. If the live version has changed since, save the copy again. If the live build is no longer at hand, build its
+commit again.
 
 1. `git checkout <the release commit>`
 2. `node scripts/build-web-demo.mjs --release` (without `--release` while that version is not out)
@@ -418,10 +431,15 @@ check that both show what they showed before the deploy.
 After undoing an **update** (case 2), the status and the title are the same for both versions, so they do not show which
 one is served. Also check that the version you put back is the one served:
 
-- `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` shows the noted id with all the traffic;
+- `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` shows the noted id with all the traffic:
+  that is the version set to get the traffic;
 - the whole version line at `https://chemdraft.ai/demo/?window=about` (reload it, after a minute) is the old one
-  written down in step 3, not the new build's. If both builds have the same line, only the version id above tells them
-  apart.
+  written down in step 3, not the new build's: that is what is really served. If both builds have the same line, it cannot
+  tell them apart. Move the new build's folder and record away, then put the old ones back at `dist/web-demo-site` and
+  `dist/web-demo-site.build.json`. Run `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
+  (without `--release` when the build's label is `preview`) from a checkout of the old build's commit, because the
+  check takes the expected app version and the header rules from the checkout. It checks the folder against its
+  record, then compares every served file, which does not include `_headers`.
 
 (Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
 Workers.)

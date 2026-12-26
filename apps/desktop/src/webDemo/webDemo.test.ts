@@ -26,7 +26,8 @@ import {
 import { webDemoMenuBarInvoke } from "./menuBarPaste";
 import { SHOW_TOUR_COMMAND, TOUR_SAMPLE_COMMAND } from "../tour/tourCommands";
 import { WEB_DEMO_HIDDEN_COMMAND_IDS, withWebDemoHiddenCommandIds, withoutHiddenMenuItems } from "./hiddenCommands";
-import { webDemoStamp, webDemoVersionText } from "./text";
+import { webDemoAsksAfterDownload } from "./closeAfterDownload";
+import { webDemoKeptDialogWords, webDemoStamp, webDemoVersionText } from "./text";
 
 const demo = vi.hoisted(() => ({ on: false }));
 vi.mock("./flag", () => ({ get WEB_DEMO() { return demo.on; } }));
@@ -346,5 +347,27 @@ describe("Paste from the menu bar", () => {
 
   it("leaves the pointer alone for every other command", () => {
     expect(choose("clipboard.copy", 32)).toEqual({ during: { x: 100, y: 40 }, after: { x: 100, y: 40 } });
+  });
+});
+
+describe("asking after a download", () => {
+  const drawn = { pages: [{ objects: [] }, { objects: [{}] }] };
+  const empty = { pages: [{ objects: [] }] };
+
+  it("asks only for a tab that was saved with a download and has an object on some page", () => {
+    expect(webDemoAsksAfterDownload(new Set(["a"]), "a", drawn)).toBe(true);
+    expect(webDemoAsksAfterDownload(new Set(["a"]), "a", empty)).toBe(false);
+    expect(webDemoAsksAfterDownload(new Set(["a"]), "b", drawn)).toBe(false);
+    expect(webDemoAsksAfterDownload(new Set(), "a", drawn)).toBe(false);
+    expect(webDemoAsksAfterDownload(new Set(["a"]), "a", undefined)).toBe(false);
+  });
+
+  it("says that the page cannot tell, and names the file the download had", () => {
+    const words = webDemoKeptDialogWords("Caffeine.chemdraft");
+    expect(words).toEqual({
+      title: "Close this drawing?",
+      text: "ChemDraft cannot tell whether your browser kept Caffeine.chemdraft. Check your downloads before you close it.",
+      saveAgain: "Save again", close: "Close"
+    });
   });
 });

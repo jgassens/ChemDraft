@@ -381,14 +381,15 @@ describe("closing the page with unsaved work", () => {
     expect(closing()).toBe(false);
   });
 
-  it("asks for the open tab, not once Save has started the download, and again after the next change", async () => {
+  it("asks for the open tab, also once Save has started the download, and after the next change", async () => {
     await mount();
     await command("edit.selectAll");
     await command("layout.duplicate");
     expect(objectCount()).toBeGreaterThan(0);
     expect(closing()).toBe(true);
     await command("document.save");
-    expect(closing()).toBe(false);
+    // The page cannot tell whether the visitor kept the download.
+    expect(closing()).toBe(true);
     await command("layout.duplicate");
     expect(closing()).toBe(true);
   });
@@ -437,7 +438,7 @@ describe("closing the page with unsaved work", () => {
     expect(closing()).toBe(false);
   });
 
-  it("does not ask for a tab in the background whose saved drawing is back, and asks for one that really changed", async () => {
+  it("asks for a saved tab in the background whose saved drawing is back, as for one that really changed", async () => {
     await mount();
     await command("document.save");
     await command("edit.selectAll");
@@ -450,8 +451,9 @@ describe("closing the page with unsaved work", () => {
       asked = closing();
     });
     expect(tabs()).toHaveLength(2);
-    expect(asked).toBe(false);
-    expect(closing()).toBe(false);
+    // Nothing is unsaved in it any more, but it was saved with a download and holds objects.
+    expect(asked).toBe(true);
+    expect(closing()).toBe(true);
     // Back in the first tab, Redo makes the same change again, and then that tab is the one in the background.
     await act(async () => tabs()[0]!.click());
     await command("edit.redo");
@@ -459,7 +461,7 @@ describe("closing the page with unsaved work", () => {
     expect(closing()).toBe(true);
   });
 
-  it("does not ask right after Undo back to the saved drawing, before React draws it", async () => {
+  it("asks right after Undo back to the saved drawing too, before React draws it, because of the download", async () => {
     await mount();
     await command("document.save");
     await command("edit.selectAll");
@@ -474,8 +476,8 @@ describe("closing the page with unsaved work", () => {
     });
     expect(shown).toBeGreaterThan(saved);
     expect(objectCount()).toBe(saved);
-    expect(asked).toBe(false);
-    expect(closing()).toBe(false);
+    expect(asked).toBe(true);
+    expect(closing()).toBe(true);
     await command("edit.redo");
     expect(closing()).toBe(true);
   });
@@ -521,7 +523,7 @@ describe("closing the page with unsaved work", () => {
     expect(cell().value).toBe("5 mol%");
   });
 
-  it("does not ask once the old text is back in a table cell that is still open", async () => {
+  it("asks for a saved table whose old text is back in a cell that is still open, because of the download", async () => {
     await mount(table());
     await command("document.save");
     await command("edit.selectAll");
@@ -533,7 +535,7 @@ describe("closing the page with unsaved work", () => {
     await type(cell(), old);
     // The app's own mark still says unsaved: typing sets it, whatever is typed.
     expect(mark()).not.toBeNull();
-    expect(closing()).toBe(false);
+    expect(closing()).toBe(true);
     expect(cell().value).toBe(old);
   });
 
@@ -549,12 +551,206 @@ describe("closing the page with unsaved work", () => {
     await act(async () => pointer(container.querySelector(`[data-object-id="${object.id}"]`)!, "pointerdown", object.atoms[0]!.x, object.atoms[0]!.y));
     const editor = () => container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')!;
     expect(editor()).not.toBeNull();
-    expect(closing()).toBe(false);
+    // After a Save the download alone asks, with nothing typed yet.
+    expect(closing()).toBe(saved);
     await type(editor(), "OH");
     expect(mark()).toBeNull();
     expect(closing()).toBe(true);
     expect(editor().value).toBe("OH");
     expect(mark()).toBeNull();
+  });
+});
+
+describe("closing after a download", () => {
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const closeButtons = () => [...container.querySelectorAll<HTMLButtonElement>(".document-tab-close")];
+  const question = () => container.querySelector<HTMLElement>('[role="dialog"]');
+  const button = (name: string) => [...question()!.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent === name)!;
+  const downloads = () => vi.mocked(HTMLAnchorElement.prototype.click).mock.calls.length;
+  const KEPT = "Close this drawing?";
+  const UNSAVED = "Save changes before closing?";
+  const KEPT_TEXT = "ChemDraft cannot tell whether your browser kept Untitled.chemdraft. Check your downloads before you close it.";
+  const press = async (target: HTMLElement) => { await act(async () => target.click()); await act(async () => { await vi.dynamicImportSettled(); }); };
+  const deleteAll = async () => {
+    await command("edit.selectAll");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true })); });
+  };
+
+  describe("the page", () => {
+    it("asks after Save, and again after a tab switch", async () => {
+      await mount();
+      expect(closing()).toBe(false);
+      await command("document.save");
+      expect(objectCount()).toBeGreaterThan(0);
+      expect(closing()).toBe(true);
+      // The saved tab is now parked, with nothing unsaved in it.
+      await command("document.new");
+      expect(tabs()).toHaveLength(2);
+      expect(closing()).toBe(true);
+    });
+
+    it("does not ask for a saved drawing once every object is gone and that is saved too", async () => {
+      await mount();
+      await command("document.save");
+      await deleteAll();
+      expect(objectCount()).toBe(0);
+      // The file the visitor may not have kept still holds the drawing, and the page differs from it.
+      expect(closing()).toBe(true);
+      await command("document.save");
+      expect(closing()).toBe(false);
+    });
+
+    it("keeps today's rules for a drawing opened from a file and not changed, in front or parked", async () => {
+      await mount();
+      expect(closing()).toBe(false);
+      await command("document.new");
+      expect(tabs()).toHaveLength(2);
+      expect(closing()).toBe(false);
+    });
+
+    it("does not ask about a tab that was closed after its download", async () => {
+      await mount();
+      await command("document.save");
+      await command("document.new");
+      expect(closing()).toBe(true);
+      await press(closeButtons()[0]!);
+      expect(question()?.getAttribute("aria-label")).toBe(KEPT);
+      await press(button("Close"));
+      expect(tabs()).toHaveLength(1);
+      expect(closing()).toBe(false);
+    });
+  });
+
+  describe("a tab", () => {
+    it("asks in words of its own, with Cancel focused, and Cancel leaves everything as it was", async () => {
+      await mount();
+      await command("document.save");
+      await press(closeButtons()[0]!);
+      expect(question()!.getAttribute("aria-label")).toBe(KEPT);
+      expect(question()!.querySelector("h2")!.textContent).toBe(KEPT);
+      expect(question()!.querySelector("p")!.textContent).toBe(KEPT_TEXT);
+      // The dialog keeps its places: "Don't Save" becomes Close, and Save, on the right, becomes Save again.
+      expect([...question()!.querySelectorAll("button")].map(candidate => candidate.textContent)).toEqual(["Cancel", "Close", "Save again"]);
+      expect(document.activeElement).toBe(button("Cancel"));
+      await press(button("Cancel"));
+      expect(question()).toBeNull();
+      expect(tabs()).toHaveLength(1);
+      expect(objectCount()).toBeGreaterThan(0);
+      expect(closing()).toBe(true);
+    });
+
+    it("keeps its focus inside, and Escape cancels", async () => {
+      await mount();
+      await command("document.save");
+      await press(closeButtons()[0]!);
+      const dialogKeys = async (init: KeyboardEventInit) => act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+      });
+      await dialogKeys({ key: "Tab", shiftKey: true });
+      expect(document.activeElement).toBe(button("Save again"));
+      await dialogKeys({ key: "Tab" });
+      expect(document.activeElement).toBe(button("Cancel"));
+      await dialogKeys({ key: "Escape" });
+      expect(question()).toBeNull();
+      expect(tabs()).toHaveLength(1);
+    });
+
+    it("downloads again on Save again and stays open", async () => {
+      await mount();
+      await command("document.save");
+      await press(closeButtons()[0]!);
+      const before = downloads();
+      await press(button("Save again"));
+      expect(downloads()).toBe(before + 1);
+      expect(question()!.getAttribute("aria-label")).toBe(KEPT);
+      expect(question()!.querySelector("p")!.textContent).toBe(KEPT_TEXT);
+      expect(tabs()).toHaveLength(1);
+      expect(document.activeElement).toBe(button("Cancel"));
+    });
+
+    it("closes on Close", async () => {
+      await mount();
+      await command("document.new");
+      await command("document.save");
+      // Two tabs; the saved one is empty, so only the first one has anything to keep. Save the first too.
+      await press(tabs()[0]!);
+      await command("document.save");
+      await press(closeButtons()[0]!);
+      await press(button("Close"));
+      expect(question()).toBeNull();
+      expect(tabs()).toHaveLength(1);
+    });
+
+    it("turns the question for unsaved changes into this one after Save, and does not close", async () => {
+      await mount();
+      await command("edit.selectAll");
+      await command("layout.duplicate");
+      await press(closeButtons()[0]!);
+      expect(question()!.getAttribute("aria-label")).toBe(UNSAVED);
+      expect([...question()!.querySelectorAll("button")].map(candidate => candidate.textContent)).toEqual(["Cancel", "Don't Save", "Save"]);
+      const before = downloads();
+      await press(button("Save"));
+      expect(downloads()).toBe(before + 1);
+      expect(tabs()).toHaveLength(1);
+      expect(question()!.getAttribute("aria-label")).toBe(KEPT);
+      expect(question()!.querySelector("h2")!.textContent).toBe(KEPT);
+      expect(question()!.querySelector("p")!.textContent).toBe(KEPT_TEXT);
+      expect(question()!.querySelector('[role="status"]')).toBeNull();
+      expect(document.activeElement).toBe(button("Cancel"));
+      await press(button("Close"));
+      expect(question()).toBeNull();
+      expect(closing()).toBe(false);
+    });
+
+    it("leaves Cancel and Don't Save in the question for unsaved changes as they were", async () => {
+      await mount();
+      await command("edit.selectAll");
+      await command("layout.duplicate");
+      await press(closeButtons()[0]!);
+      await press(button("Cancel"));
+      expect(question()).toBeNull();
+      expect(tabs()).toHaveLength(1);
+      await press(closeButtons()[0]!);
+      await press(button("Don't Save"));
+      expect(question()).toBeNull();
+      expect(closing()).toBe(false);
+    });
+
+    it("asks for a tab in the background too, bringing it to the front", async () => {
+      await mount();
+      await command("document.save");
+      await command("document.new");
+      expect(tabs()[1]!.getAttribute("aria-selected")).toBe("true");
+      await press(closeButtons()[0]!);
+      expect(question()!.getAttribute("aria-label")).toBe(KEPT);
+      expect(tabs()[0]!.getAttribute("aria-selected")).toBe("true");
+      await press(button("Close"));
+      expect(tabs()).toHaveLength(1);
+    });
+
+    it("closes an empty page at once", async () => {
+      await mount(createPhase4Document());
+      await command("document.new");
+      await command("document.save");
+      expect(objectCount()).toBe(0);
+      await press(closeButtons()[1]!);
+      expect(question()).toBeNull();
+      expect(tabs()).toHaveLength(1);
+    });
+
+    it("closes at once in the ordinary build", async () => {
+      demo.on = false;
+      window.history.replaceState(null, "", "/");
+      localStorage.removeItem("chemdraft.agentBridge");
+      await mount();
+      await command("document.save");
+      expect(status()).toBe("Saved Untitled.chemdraft");
+      await command("document.new");
+      expect(tabs()).toHaveLength(2);
+      await press(closeButtons()[0]!);
+      expect(question()).toBeNull();
+      expect(tabs()).toHaveLength(1);
+    });
   });
 });
 
