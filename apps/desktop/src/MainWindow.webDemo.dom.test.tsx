@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 // The document window in the browser demo: what is gone, what asks before closing, and what it says.
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
 import packageInfo from "../package.json";
 import { MainWindow } from "./MainWindow";
 import { atomProblemCommandId, atomProblemSnapshot } from "./atomProblemCommands";
@@ -15,7 +17,9 @@ import { MemoryStorage } from "./testSupport/memoryStorage";
 import { commitUserEditForTests } from "./testing/userEditCommit";
 import { defaultVisibleToolsetIds, getToolbarsMenuModel } from "./toolsets";
 import { DOM_COMMAND_EVENT } from "./window-manager";
+import * as clipboard from "./clipboard";
 import { writeClipboardItems } from "./clipboard";
+import * as depictionClient from "./depiction2d/client";
 import { WEB_DEMO_HIDDEN_COMMAND_IDS } from "./webDemo/hiddenCommands";
 import { WEB_DEMO_COPY_STATUS, WEB_DEMO_ISSUE_URL } from "./webDemo/text";
 import { WEB_DEMO_FIRST_OBJECT_EVENT } from "./webDemo/useWebDemoHost";
@@ -254,33 +258,91 @@ describe("Paste from the menu bar", () => {
   }
   /** Where each object on the page is drawn, in the order they were added. */
   const places = () => [...container.querySelectorAll<HTMLElement>("[data-object-id]")].map(element => element.getAttribute("style"));
-  /** A window with its one molecule copied, laid out so that the middle of the visible page is at 396, 306. */
-  async function copied() {
+  /** A window with its one molecule copied. The drawing area shows `view`, by default the whole page. */
+  async function copied(view = { width: 792, height: 612 }) {
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount();
     layOutPage();
     const canvas = container.querySelector(".canvas-region")!;
-    Object.defineProperties(canvas, { clientWidth: { value: 792 }, clientHeight: { value: 612 } });
+    Object.defineProperties(canvas, { clientWidth: { value: view.width }, clientHeight: { value: view.height } });
     await command("edit.selectAll");
     await command("clipboard.copy");
   }
 
-  it("lands in the middle of the page, as with no pointer, not under the open menu; the second beside the first", async () => {
-    await copied();
-    await pasteFromMenuBar();
-    await pasteFromMenuBar();
-    const unpointed = places();
-    expect(unpointed).toHaveLength(3);
-    expect(new Set(unpointed).size).toBe(3);
+  const PAGE = createPhase4Document().pages[0]!;
+  /** A small drawing area, scrolled so that it shows these page coordinates. The molecule, at 300, 300, is outside. */
+  const SHOWN = { x: 450, y: 350, width: 300, height: 200 };
+  const SHOWN_MIDDLE = { x: SHOWN.x + SHOWN.width / 2, y: SHOWN.y + SHOWN.height / 2 };
+  function scrollAway() {
+    const x = -SHOWN.x, y = -SHOWN.y;
+    container.querySelector<HTMLElement>(".page")!.getBoundingClientRect = () => ({ x, y, left: x, top: y,
+      right: x + PAGE.width, bottom: y + PAGE.height, width: PAGE.width, height: PAGE.height, toJSON: () => ({}) }) as DOMRect;
+  }
+  /** Each object's frame on the page, in the order they were added. */
+  const frames = () => [...container.querySelectorAll<HTMLElement>("[data-object-id]")].map(({ style }) => ({
+    x: parseFloat(style.left) * PAGE.width / 100, y: parseFloat(style.top) * PAGE.height / 100,
+    width: parseFloat(style.width) * PAGE.width / 100, height: parseFloat(style.height) * PAGE.height / 100
+  }));
+  function expectShown(frame: ReturnType<typeof frames>[number]) {
+    expect(frame.x).toBeGreaterThanOrEqual(SHOWN.x);
+    expect(frame.y).toBeGreaterThanOrEqual(SHOWN.y);
+    expect(frame.x + frame.width).toBeLessThanOrEqual(SHOWN.x + SHOWN.width);
+    expect(frame.y + frame.height).toBeLessThanOrEqual(SHOWN.y + SHOWN.height);
+  }
 
-    await copied();
-    await hover(MENU);
+  it("puts a copy made in the app in the part of the page that shows, also after scrolling away from its source", async () => {
+    await copied(SHOWN);
+    scrollAway();
+    await hover({ x: 40, y: 10 });
     await pasteFromMenuBar();
-    await hover(MENU);
-    await pasteFromMenuBar();
-    expect(places()).toEqual(unpointed);
+    const [source, copy] = frames();
+    expectShown(copy!);
+    expect(copy!.x + copy!.width / 2).toBeCloseTo(SHOWN_MIDDLE.x, 0);
+    expect(copy!.y + copy!.height / 2).toBeCloseTo(SHOWN_MIDDLE.y, 0);
+    expect(source!.x + source!.width).toBeLessThan(SHOWN.x);
   });
+
+  it("sets a second and a third paste beside the first, all in view, wherever the pointer was", async () => {
+    await copied(SHOWN);
+    scrollAway();
+    await pasteFromMenuBar();
+    await pasteFromMenuBar();
+    await pasteFromMenuBar();
+    const unpointed = frames().slice(1);
+    expect(unpointed).toHaveLength(3);
+    unpointed.forEach(expectShown);
+    expect(new Set(unpointed.map(({ x, y }) => `${x},${y}`)).size).toBe(3);
+
+    await copied(SHOWN);
+    scrollAway();
+    for (let paste = 0; paste < 3; paste += 1) {
+      await hover({ x: 100 + paste * 20, y: 40 });
+      await pasteFromMenuBar();
+    }
+    expect(frames().slice(1)).toEqual(unpointed);
+  });
+
+  it("puts pasted SMILES in the middle of the part of the page that shows", async () => {
+    await ensureOclResources();
+    vi.spyOn(depictionClient, "depictSmilesOffThread")
+      .mockImplementation(async smiles => ({ depiction: depictSmiles2D(smiles), stereoCount: 0 }));
+    await copied(SHOWN);
+    scrollAway();
+    vi.spyOn(clipboard, "readClipboardPayload")
+      .mockResolvedValue({ types: ["text/plain"], textItems: [{ type: "text/plain", text: "CCO" }] });
+    await hover({ x: 40, y: 10 });
+    await pasteFromMenuBar();
+    // The structure is drawn after the click returns.
+    for (let turn = 0; turn < 500 && frames().length < 2; turn += 1) {
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 10)));
+    }
+    expect(frames(), status()).toHaveLength(2);
+    const pasted = frames()[1]!;
+    expectShown(pasted);
+    expect(pasted.x + pasted.width / 2).toBeCloseTo(SHOWN_MIDDLE.x, 0);
+    expect(pasted.y + pasted.height / 2).toBeCloseTo(SHOWN_MIDDLE.y, 0);
+  }, 30_000);
 
   it("leaves Paste by key and from a right click where the pointer is", async () => {
     await copied();
@@ -573,6 +635,14 @@ describe("the floating panels in the demo window", () => {
     await mountWithAllPanels();
     expect(others).toEqual(expect.arrayContaining([molecularInspectorToolsetId, "core.drawnStructureSettings", "core.structure"]));
     expect(panels().map(shown => shown.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
+  });
+
+  it("ends the tall panels above the status line, and gives Text and Art the app's own limit", async () => {
+    const css = readFileSync("apps/desktop/src/webDemo/webDemo.css", "utf8");
+    const selector = /^(.*) \{ max-height: calc\(100vh - var\(--palette-y\) - 28px\); \}$/m.exec(css)![1]!;
+    await mountWithAllPanels();
+    const rows = panels().filter(shown => !shown.matches(selector)).map(shown => shown.dataset.toolsetId).sort();
+    expect(rows).toEqual(["core.art", "core.main", "core.text"]);
   });
 
   it("puts a close button at the right end of every title bar but Main's", async () => {

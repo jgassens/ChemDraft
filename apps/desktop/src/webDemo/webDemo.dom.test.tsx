@@ -661,9 +661,11 @@ describe("the panel title bar and its close button", () => {
     expect(host.querySelector<HTMLElement>(".palette-title-label")!.title).toBe("Molecular Inspector");
   });
 
-  it("ends the floating panels above the status line, and leaves Main and a toolbar in a row alone", () => {
+  it("ends the tall panels above the status line, and leaves Main and a toolbar in a row alone", () => {
     const panels = '.app-shell .web-floating-palette:not([data-toolset-id="core.main"])';
-    expect(demoCss).toContain(`${panels} { max-height: calc(100vh - var(--palette-y) - 28px); }`);
+    const tall = ":has(.tool-palette:is(:not(.horizontal), .molecular-inspector-palette, .molecule-inspector-palette, .ring-inspector-palette))";
+    expect(demoCss).toContain(`${panels}${tall} { max-height: calc(100vh - var(--palette-y) - 28px); }`);
+    expect(demoCss.match(/var\(--palette-y\) - 28px/g)).toHaveLength(1);
     expect(demoCss).toContain(`${panels} .tool-palette.floating:not(.horizontal) { max-height: calc(100vh - var(--palette-y) - 58px); }`);
   });
 

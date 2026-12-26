@@ -26643,7 +26643,7 @@ export function MainWindow({
         onChange={handleMoleculeTemplateFile}
       />
 
-      {showAppMenuBar ? <MenuBar sections={appMenuSections} onInvoke={WEB_DEMO ? webDemoMenuBarInvoke(invoke, lastCanvasPointerClientPointRef) : invoke} /> : null}
+      {showAppMenuBar ? <MenuBar sections={appMenuSections} onInvoke={WEB_DEMO ? webDemoMenuBarInvoke(invoke, lastCanvasPointerClientPointRef, canvasRegionRef, rulersVisible ? RULER_THICKNESS : 0) : invoke} /> : null}
 
       {pluginManagerOpen ? (
         <PluginManagerDialog
