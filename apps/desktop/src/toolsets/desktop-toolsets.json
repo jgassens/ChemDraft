@@ -1842,19 +1842,20 @@
             },
             {
               "commandId": "structure.openInteractive3d",
-              "title": "Interactive 3D Workspace",
+              "title": "3D Workshop",
               "icon": "palette",
+              "assetName": "Custom_3D_Workshop",
               "category": "structure",
               "id": "structure.openInteractive3d",
               "kind": "button",
-              "label": "Interactive 3D Workspace",
+              "label": "3D Workshop",
               "primary": {
                 "type": "command",
                 "commandId": "structure.openInteractive3d"
               },
               "submenu": null,
               "tooltip": {
-                "title": "Interactive 3D Workspace",
+                "title": "3D Workshop",
                 "shortcut": null
               },
               "layout": {
@@ -2061,19 +2062,20 @@
             },
             {
               "commandId": "structure.openInteractive3d",
-              "title": "Interactive 3D Workspace",
+              "title": "3D Workshop",
               "icon": "palette",
+              "assetName": "Custom_3D_Workshop",
               "category": "structure",
               "id": "structure.openInteractive3d",
               "kind": "button",
-              "label": "Interactive 3D Workspace",
+              "label": "3D Workshop",
               "primary": {
                 "type": "command",
                 "commandId": "structure.openInteractive3d"
               },
               "submenu": null,
               "tooltip": {
-                "title": "Interactive 3D Workspace",
+                "title": "3D Workshop",
                 "shortcut": null
               },
               "layout": {

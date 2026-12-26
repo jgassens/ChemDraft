@@ -323,7 +323,7 @@ import type { PluginPanelActionRequest, PluginPanelActionResult } from "./plugin
 import { handleSpectrumWindowAction, saveBinaryFileHere, saveTextFileHere, spectrumToPdf } from "./plugins/spectrumExport";
 import type { QueuedProposedPatch, RequestDocument } from "@chemdraft/plugin-host";
 import type { AssistantDocumentBinding } from "./assistant/AssistantToolsController";
-import { hoverKeyFromEvent, isBlockedByModalDialog, resolveHoverKey, shouldIgnoreShortcutTarget, subscribeToModalDialogChanges, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import { hasOpenModalDialog, hoverKeyFromEvent, isBlockedByModalDialog, resolveHoverKey, shouldIgnoreShortcutTarget, subscribeToModalDialogChanges, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
   atomLabelAnchorOffset,
   atomLabelHaloWidthPx,
@@ -1194,7 +1194,11 @@ import {
   type AtomLabelEditOptions, type AtomLabelEditState, type AtomLabelFinishReason, atomLabelEditKeepsStartingText, atomLabelEditOpeningText,
   atomLabelEditUntouched, atomLabelEditWriteStart, atomLabelUndoLabel, documentHasAtomLabelDraft, finishedAtomLabelDraft
 } from "./documentWindow/atomLabelEditSession";
-import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
+import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldUseLegacyInteractive3dWorkspace } from "./documentWindow/browserGates";
+import {
+  useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID,
+  WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
+} from "./documentWindow/workshop3d/useWorkshop3d";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
 import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
 import { type Spin3dState, type SpinCarriedMark, SpinOverlay } from "./documentWindow/canvas/Spin3dOverlayView";
@@ -2248,6 +2252,8 @@ export function MainWindow({
   // the view closes without flattening (`closeSpin3dForEditRef`, assigned beside `cancelSpin3dSession`).
   // Flatten's own commit is exempt by the exact document it approved (`spinFlattenDocumentsRef`).
   const closeSpin3dForEditRef = useRef<(drawingChanged: boolean) => void>(() => undefined);
+  const workshop3dEndRef = useRef<() => void>(() => undefined);
+  const workshop3dDialogOpenRef = useRef(false);
   const spinFlattenDocumentsRef = useRef(new WeakSet<ChemDraftDocument>());
   const palettePreviewSettlingRef = useRef(false);
   const palettePreviewHandlersRef = useRef<{
@@ -3670,6 +3676,7 @@ export function MainWindow({
   const activeArtLineDrawToolActive = activeNativeArtTool !== undefined &&
     nativeArtToolSupportsArrowHoverEdit(activeNativeArtTool.commandId);
   const activePage = document.pages[0];
+  const model3dPaper = useWorkshop3dPaper(pageRef);
   // Drafts stay on the original atom in history. Render the plan Enter commits (`finishedAtomLabelDraft`),
   // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
   // same function on the same inputs: the draft baseline restored first, then the attachment judged at
@@ -3723,7 +3730,8 @@ export function MainWindow({
   // Move previews retain this plan and translate the paint/hits; crossing gaps stay at
   // their start geometry until the real document is rendered once on release.
   const pageSvgRenderPlan = useMemo(() =>
-    markFrame("planPageSvgRender", () => planPageSvgRender(plannedDisplayPage, { directElectronMarkEditing })), [plannedDisplayPage, directElectronMarkEditing]);
+    markFrame("planPageSvgRender", () => planPageSvgRender(plannedDisplayPage, { directElectronMarkEditing, paper: model3dPaper })),
+  [plannedDisplayPage, directElectronMarkEditing, model3dPaper]);
   const previousOverlayFragmentsRef = useRef<ReadonlyMap<string, readonly PageSvgElementFragment[]> | undefined>(undefined);
   const baseObjectOverlayFragments = useMemo(() => {
     const next = reuseUnchangedFragments(
@@ -4267,6 +4275,7 @@ export function MainWindow({
   // copy-and-reparse `toEngineDocument` would make — 150–200 ms per open of a 5,000-molecule file.
   // A caller holding a document it still uses must pass `toEngineDocument(document)` instead.
   const resetDocumentHistory = useCallback((nextDocument: ChemDraftDocument, nextFileState: NativeFileState = { dirty: false }, openedFromFile = false) => {
+    workshop3dEndRef.current();
     savedDocumentsRef.current.delete(activeDocumentTabIdRef.current);
     if (nextDocument.selection.objectIds.length === 0) {
       toolbarStyleTargetRef.current = undefined;
@@ -6530,6 +6539,20 @@ export function MainWindow({
     }
     return cancelled;
   }, [applySpin]);
+
+  const cancelSpin3dForWorkshop = useCallback(() => {
+    spinAtomPull.end();
+    cancelSpin3dSession();
+  }, [cancelSpin3dSession, spinAtomPull]);
+  const workshop3d = useWorkshop3d({
+    tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
+    nativePartObjectId: selectedNativeMoleculePart?.objectId, activeToolCommandId: activeToolState.activeCommandId,
+    suspended: workshop3dDialogOpenRef.current || hasOpenModalDialog(),
+    pageElement: pageRef, pxPerUnit: viewport.scale,
+    commit: (update, label) => commitDocumentChange(update, label),
+    setStatus, cancelSpin3d: cancelSpin3dForWorkshop
+  });
+  workshop3dEndRef.current = workshop3d.end;
 
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
   // shows (the tug rides the Spin 3D overlay); otherwise it is Spin 3D. Read when Esc or Undo closes it.
@@ -11900,6 +11923,7 @@ export function MainWindow({
     installDocumentHistory, openSpin3dViewCanceledStatus, snapshotDragRefs, spin3dRotationHeld]);
 
   const cancelDocumentTabSessions = useCallback(() => {
+    workshop3dEndRef.current();
     // Whether any preview is in the document now: the dirty rule then settles the flag after the rollback.
     const previewing = interactionSessions.flushBaseDocument() !== undefined;
     // Roll back any chooser preview still open (a live drag, a system Colors value not yet committed) first,
@@ -11979,6 +12003,7 @@ export function MainWindow({
     clearObjectTransformReadouts, reconcileSavedDocumentDirtyState, releaseGesturePointer, replacePresentDocument, updateObjectResizeInput, updateRotationInput]);
 
   const clearDocumentInteractionState = useCallback((options: { clearSpin3dModelCache?: boolean } = {}) => {
+    workshop3dEndRef.current();
     cancelSpin3dSession(undefined, { clearModelCache: options.clearSpin3dModelCache });
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
@@ -12750,6 +12775,10 @@ export function MainWindow({
       previewArrangementSpacing: (tabId, percent) => previewSpacingRef.current(tabId, percent),
       applyArrangementSpacing: (tabId, percent) => applySpacingRef.current(tabId, percent),
       onSpacingSettled: tabId => { nativeSpacingSourcesRef.current.delete(tabId); }, onError: setStatus,
+      onOpen: () => {
+        workshop3dDialogOpenRef.current = true;
+        workshop3dEndRef.current();
+      },
       onPageEnlargementClosed: tabId => {
         if (activeDocumentTabIdRef.current === tabId) canvasRegionRef.current?.focus({ preventScroll: true });
       },
@@ -12760,6 +12789,7 @@ export function MainWindow({
       previewExport: (tabId, options, live) => previewExportRef.current(tabId, options, live),
       chooseExportDestination: (tabId, options, live) => chooseExportDestinationRef.current(tabId, options, live),
       onSettled: (tabId, _reason, kind) => {
+        workshop3dDialogOpenRef.current = coordinator.hasOpenDialog();
         if (kind === "guidedTour" && _reason === "deferred") deferTourRef.current();
         if (kind === "export") exportGrantsRef.current.delete(tabId);
         if (kind === "atomProblem" && atomProblemTargetRef.current?.tabId === tabId) atomProblemTargetRef.current = undefined;
@@ -14978,6 +15008,13 @@ export function MainWindow({
 
     const objectStyleCommandIds = new Set(objectStyleActions.map((action) => action.id));
 
+    for (const [id, title] of [
+      [WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D"], [WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D"],
+      [WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both"], [WORKSHOP3D_RENEW_COMMAND_ID, "Make a new 3D model"]
+    ] as const) {
+      register({ id, title, icon: "style", source: "core" }, () => { workshop3d.invoke(id); });
+    }
+
     toolCommandSpecs.forEach((tool) => {
       if (
         // `toolCommandSpecs` is derived from the CUSTOMIZABLE toolset registry, so a command the user
@@ -15010,6 +15047,7 @@ export function MainWindow({
         }
 
         if (tool.id === structureSpin3dCommandId) {
+          workshop3dEndRef.current();
           // A plain Spin 3D never inherits an Interactive 3D request that did not open (its conformer was
           // refused, or it was abandoned): with no overlay and no workspace up for the armed molecule, the
           // arm is stale and would attach a session the user did not ask for.
@@ -15023,7 +15061,8 @@ export function MainWindow({
         }
 
         if (tool.id === structureInteractive3dCommandId) {
-          void openInteractive3dWorkspace();
+          if (shouldUseLegacyInteractive3dWorkspace()) void openInteractive3dWorkspace();
+          else workshop3d.open();
           return;
         }
 
@@ -15300,6 +15339,7 @@ export function MainWindow({
     insertTemplateToTab,
     inspectorSubject,
     openInteractive3dWorkspace,
+    workshop3d,
     openDocumentFromNativePicker,
     openCustomPageSizeDialog,
     pasteClipboard,
@@ -26944,6 +26984,7 @@ export function MainWindow({
                   editingTextObjectId={activeTextEditObjectId}
                   editingTableCell={tableCellEdit && !("kind" in tableCellEdit) ? tableCellEdit : undefined}
                 />
+                {workshop3d.layer}
                 <PageInteractionPortal target={interactionLayer}>
                 {(() => {
                   const table = selectedTable(document);
@@ -27513,6 +27554,7 @@ export function MainWindow({
         }} /> : null}
       {objectContextMenu ? (
         <ObjectLayerContextMenu
+          model3dActions={workshop3d.contextCommands(objectContextMenu.objectId)}
           rotateMoleculeAction={objectContextMenu.targetKind === "object" && selectedNativeMoleculeParts.length === 0
             ? layerActions.find(action => action.id === "layout.rotateMolecule") : undefined}
           bracketActions={findDocumentObject(document, objectContextMenu.objectId)?.type === "bracket" ? bracketActions

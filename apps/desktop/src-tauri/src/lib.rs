@@ -238,6 +238,7 @@ const AGENT_BRIDGE_ENV_VAR: &str = "CHEMDRAFT_AGENT_BRIDGE";
 const AGENT_BRIDGE_CLI_ARG: &str = "--chemdraft-agent-bridge";
 const ENGINE3D_PROTOCOL_VERSION: u32 = 3;
 const STRUCTURE_INTERACTIVE3D_COMMAND_ID: &str = "structure.openInteractive3d";
+const STRUCTURE_3D_WORKSHOP_MENU_TITLE: &str = "3D Workshop...";
 /// `CHEMDRAFT_ENGINE3D_LOG=1` turns on the Interactive 3D diagnostic on stderr (`engine3d_log`).
 /// Off by default, and the same on every platform.
 const ENGINE3D_LOG_ENV_VAR: &str = "CHEMDRAFT_ENGINE3D_LOG";
@@ -10419,13 +10420,7 @@ fn engine3d_status(diagnostic: Option<String>) -> Engine3dStatus {
     }
 }
 
-/// Interactive 3D runs on the built-in WebAssembly module, offered on every build target but the
-/// ones `interactive3d_available_for_target` leaves out. Such a build cannot gain it while it runs,
-/// so the Structure menu leaves the item out instead of showing it disabled (AGENTS.md §10). The
-/// webview applies the same answer to toolbars and the gallery (`sessionUnavailableCommandIds`).
-fn interactive3d_menu_item_shown() -> bool {
-    engine3d_rules::interactive3d_available_for_target(engine3d_target_triple())
-}
+// The Workshop remains in every Structure menu: models turn without the engine, which only pulls atoms.
 
 fn engine3d_log_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -11794,18 +11789,16 @@ fn create_app_menu_for_toolsets<R: Runtime>(
             )?,
         ],
     )?;
-    if interactive3d_menu_item_shown() {
-        structure_menu.append_items(&[
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(
-                app,
-                STRUCTURE_INTERACTIVE3D_COMMAND_ID,
-                "Interactive 3D Workspace...",
-                true,
-                None::<&str>,
-            )?,
-        ])?;
-    }
+    structure_menu.append_items(&[
+        &PredefinedMenuItem::separator(app)?,
+        &MenuItem::with_id(
+            app,
+            STRUCTURE_INTERACTIVE3D_COMMAND_ID,
+            STRUCTURE_3D_WORKSHOP_MENU_TITLE,
+            true,
+            None::<&str>,
+        )?,
+    ])?;
     let structure_plugin_items = plugin_menu_items_in(plugin_items, "structure");
     if !structure_plugin_items.is_empty() {
         structure_menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -23768,6 +23761,25 @@ mod tests {
     fn structure_menu_commands_are_routed() {
         expect_true(is_routed_menu_command("structure.cleanup2d"));
         expect_true(is_routed_menu_command("structure.openInteractive3d"));
+    }
+
+    #[test]
+    fn workshop_menu_keeps_its_command_id_and_name_on_every_target() {
+        expect_eq(
+            STRUCTURE_INTERACTIVE3D_COMMAND_ID,
+            "structure.openInteractive3d",
+        );
+        expect_eq(STRUCTURE_3D_WORKSHOP_MENU_TITLE, "3D Workshop...");
+        for target in [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+        ] {
+            let engine = engine3d_rules::interactive3d_available_for_target(target);
+            expect_eq(engine, target != "aarch64-unknown-linux-gnu");
+        }
     }
 
     #[test]

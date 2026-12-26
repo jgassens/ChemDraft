@@ -133,7 +133,7 @@ describe("Spin 3D on the canvas", () => {
     Element.prototype.hasPointerCapture = () => false;
     vi.mocked(invoke).mockReset();
     vi.mocked(writeClipboardText).mockReset().mockResolvedValue(true);
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

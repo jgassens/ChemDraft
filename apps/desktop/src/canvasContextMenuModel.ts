@@ -7,6 +7,7 @@ export type CanvasMenuItem =
   | { kind: "submenu"; id: string; label: string; ariaLabel: string; enabled: boolean; items: readonly CanvasMenuItem[] };
 
 export interface ObjectCanvasMenuInput {
+  model3dActions?: readonly CommandSpec[];
   rotateMoleculeAction?: CommandSpec;
   arrowActions?: readonly CommandSpec[];
   bracketActions?: readonly CommandSpec[];
@@ -29,7 +30,7 @@ const command = (commandId: string, label: string, enabled = true, disabledReaso
   ({ kind: "command", commandId, label, enabled, disabledReason, checked });
 // Context menus have never displayed CommandSpec shortcuts; do not introduce native accelerators.
 const actionItem = (action: CommandSpec, label = action.title, enabled = action.enabled !== false): CanvasMenuItem =>
-  command(action.id, label, enabled, action.disabledReason);
+  command(action.id, label, enabled, action.disabledReason, action.checked);
 const submenu = (id: string, label: string, ariaLabel: string, items: readonly CanvasMenuItem[],
   enabled = items.some(item => item.kind === "command" && item.enabled)): CanvasMenuItem =>
   ({ kind: "submenu", id, label, ariaLabel, enabled, items });
@@ -46,6 +47,11 @@ export function buildObjectCanvasMenu(input: ObjectCanvasMenuInput): readonly Ca
     "table.column.insertLeft", "table.column.insertRight", "table.column.delete"];
   const align = tableActions.filter(action => action.id.startsWith("table.column.align."));
   const items: CanvasMenuItem[] = [
+    ...(input.model3dActions?.length ? [
+      { kind: "title" as const, label: "3D Workshop" },
+      ...input.model3dActions.map(action => actionItem(action)),
+      separator
+    ] : []),
     ...(input.rotateMoleculeAction?.enabled ? [actionItem(input.rotateMoleculeAction, "Rotate molecule…")] : []),
     ...bracketActions.map(action => actionItem(action)),
     ...tableActions.filter(action => rowColumnIds.includes(action.id)).map(action => actionItem(action))

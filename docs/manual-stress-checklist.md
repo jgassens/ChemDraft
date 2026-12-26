@@ -429,17 +429,19 @@ switch tabs while it opens and verify that a late action cannot affect the new s
 Ring bonds refuse the flip with a reason. If retained isotope/radical properties cannot be mapped
 through a label expansion, both geometry choices refuse rather than discarding those properties.
 
-## Interactive 3D availability (macOS, Windows and Linux)
+## 3D Workshop availability (macOS, Windows and Linux)
 
-- In an aarch64 Linux build (the one target that leaves Interactive 3D out): Interactive 3D
-  Workspace is absent from the Structure menu, from every toolbar (Main and Structure), from
-  Customize Toolbars and the Main toolbar's Customize gallery, and from the palette flyouts. There
-  is no greyed-out copy anywhere, and no empty separator at the end of the Structure menu. Spin 3D
-  is still on its toolbar and works. A saved toolbar layout that holds Interactive 3D keeps it: in
-  any other build the button is back in the same spot.
-- In every other build (macOS, Windows, x86_64 Linux), Interactive 3D runs on the built-in
-  WebAssembly module: it shows in the Structure menu and on its toolbar, enabled, and opens on a
-  selected molecule.
+- On every build, 3D Workshop is in the Structure menu, both toolbars, Customize Toolbars, the Main
+  toolbar's Customize gallery and the palette flyouts. Open it on a selected molecule: the drawing
+  grows into a model on the page, which turns, moves and resizes. This includes the browser build and
+  aarch64 Linux. A saved toolbar layout keeps the same `structure.openInteractive3d` button.
+- On macOS, Windows and x86_64 Linux, dragging an atom pulls it with the built-in WebAssembly
+  module's UFF. On aarch64 Linux or in a browser without the engine, the model still turns, moves and
+  resizes; an atom press explains that pulling is unavailable instead. Spin 3D keeps its own behavior.
+- Select a second molecule with a stored model: the first becomes the page's still picture and only
+  the selected one is live. Check 2D, 3D and Both in the molecule context menu, and Make a new 3D
+  model after changing the structure. Opening and closing a model without an action makes no Undo
+  step and does not dirty the file. A turn, pull, move, resize or display choice makes exactly one.
 
 ## Spin 3D (macOS and Windows)
 
@@ -463,8 +465,8 @@ molecule, not the mark). The moment the overlay opens, before any drag, the mark
 carboxylate O, never beside the ester O or on a bond, and stays beside it, with its selection box
 when it is selected, through a long drag in several directions; no box is left behind at the old
 spot. Click outside: it is committed where the overlay drew it. Then check it is still beside that O
-after typed X, Y and Z rotations of the stored model, after Interactive 3D (tug the O, click
-outside), after 3D Clean Up, in a transparent PNG/TIFF and an SVG export, and after Save As, close
+after typed X, Y and Z rotations of the stored model, after 3D Workshop (tug the O and release),
+  after 3D Clean Up, in a transparent PNG/TIFF and an SVG export, and after Save As, close
 and reopen. Throughout, each variant's chemistry stays its own: Copy As SMILES and the formula stay
 exactly what they were right after its mark was placed (for the `-` charge, `...C(=O)[O-]`; the
 radical dot, lone pair and radical anion each keep whatever their own copy gave then, never another
@@ -2211,34 +2213,26 @@ Run under KDE Plasma (Wayland session, so the app uses XWayland) and on GNOME.
   where Main keeps its old spot. Then move Main elsewhere, quit and relaunch: it opens where you
   left it, not at the default.
 
-## Linux Interactive 3D (1.2.2)
+## Linux 3D Workshop
 
 Run under KDE Plasma (Wayland session, so the app uses XWayland) from a terminal, with
 `CHEMDRAFT_ENGINE3D_LOG=1` set, using the x86_64 package.
 
-- Paste `CCO` (ethanol), select it and open Interactive 3D from the Main toolbar's 3D button and
-  again from Structure ▸ Interactive 3D Workspace…. The status line reads "Drag empty space to
-  rotate · click outside to flatten · Drag an atom to change the shape. On release, it relaxes to
-  a realistic shape, so atoms may move back. · Esc to close" (a force-field readout may follow
-  the ready label). It never shows a raw name such as `tug-ready`,
-  `attaching`, `beginDrag`, `updateDrag`, `endDrag` or "3 atoms · coord rev 2".
-- Drag in empty space inside the selection box, away from the atoms: the molecule
-  rotates with the drag and stays rotated after release; drag again to keep rotating. stderr shows
-  `[engine3d] webview: press 1 at …: rotate` and `release 1: rotate ended after N moves` with N
-  above 0. If the view does not turn, keep that log: `press` lines missing means the press never
-  reached the 3D view; `rotate ended after 0 moves` means no pointer moves arrived during the drag.
-- Drag an atom: while dragging, the status reads "Pulling the atom · release to let the structure
-  settle" and the atom follows the cursor; after release it reads the instructions again. stderr
-  shows `press … pull atom …`, then the engine lines `-> beginDrag`, `-> updateDrag`,
-  `<- event coordinatesChanged reason=drag`, `-> endDrag` and
-  `<- event coordinatesChanged reason=settle`, each answered by `<- response ok`.
-- Arrow keys and typing a number (for example "90" then Enter) with the canvas focused do not
-  rotate the 3D view: Interactive 3D has no keyboard rotation on any platform. They must not
-  change the drawing either; Esc still closes the view with "Spin canceled" and the original 2D
-  drawing.
-- Click outside the selection box: the view flattens to the rotated perspective as one undo step.
-  Repeat with `C[C@H](O)CC` ((S)-butan-2-ol, one wedged stereocenter): rotate, pull and flatten,
-  and the Molecular Inspector still reports (S) afterwards.
+- Paste `CCO` (ethanol), select it and open 3D Workshop from the Main toolbar and from Structure ▸
+  3D Workshop…. The drawing grows into a model on the page. Drag empty space in its box to turn;
+  release records one Turn 3D model Undo step. Repeat with a pen and a one-finger touch drag.
+- Drag an atom: it follows the pointer while UFF moves the rest of the molecule. Release settles it
+  and records one Pull atom in 3D step. stderr shows the engine's pull requests and answers, never a
+  raw phase name in the status line. Save while the opening animation and while a pull are moving:
+  saving succeeds immediately with the last finished record, without waiting for either to settle.
+- Alt-drag turns from anywhere in the box, including over an atom. On Windows and Linux, releasing
+  Alt may open or focus the document menu bar; Esc or a click on the canvas returns focus, and the
+  completed turn stays. A trackpad pinch or wheel over the model zooms or scrolls the page.
+- Deselect the model: the live view becomes the page's identical still picture. Select it again: only
+  its box returns, with no new Undo step. Switch tabs, choose another tool, open a dialog, delete or
+  cut the molecule, and open a file over it: each ends the live view with nothing left running.
+- Open Spin 3D on the same molecule: the Workshop ends first. Open the Workshop again: Spin 3D ends
+  first. Repeat with `C[C@H](O)CC` ((S)-butan-2-ol): the Molecular Inspector still reports (S).
 - Without `CHEMDRAFT_ENGINE3D_LOG`, the same session writes no `[engine3d]` lines.
 
 ## Linux palette tooltips, work-area changes and the Save dialog (1.2.3)
@@ -2531,7 +2525,7 @@ restarted. Nothing was changed."
    copies, or says in one plain sentence why it cannot.
 7. Open the Molecular Inspector on the sheet, then select caffeine: the Inspector shows caffeine
    (C8H10N4O2).
-8. Select caffeine, open Interactive 3D, tug an atom and click outside to flatten: it accepts. Then
+8. Select caffeine, open 3D Workshop, tug an atom and release: it keeps the settled record. Then
    Clean Up a drawn chiral molecule (L-alanine with its wedge): the wedge and its stereocenter stay.
 9. If a Validate does fail with an engine message, the Validation Result window says "Not checked"
    with that sentence, shows no formula or masses, the tab is not marked changed, and Edit > Undo has
@@ -3011,7 +3005,7 @@ closing the window saves the session as before and the relaunch restores it.
   atoms and empty space in that moment: nothing starts.
 - On a dark page, and with light bond colors, the ring, the dashed line and the pointer's hand are readable.
 - A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
-- Open Interactive 3D while an atom is lit: the ring goes at once, and Interactive 3D behaves as before.
+- Open 3D Workshop while an atom is lit: Spin 3D ends first, and the Workshop model has its own box.
 - Linux on aarch64 (no 3D engine): no atom lights and no press pulls; Spin 3D turns and flattens.
 
 ## Pictures of a stored 3D model (macOS, Windows and Linux)
