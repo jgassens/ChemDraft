@@ -2,8 +2,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname } from "node:path";
 import { exportDocumentToCdxml } from "@chemdraft/cdx-compat";
 import { isEngineDocument, NativeDocumentBaselineAppVersion, parseDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { assertMolfileHasKnownBondOrders, committedElectronMarkAssignments, exportPageGrownToContent, nativeMoleculeExportWarnings,
-  stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { assertMolfileHasKnownBondOrders, committedElectronMarkAssignments, exportPageGrownToContent, moleculeBeforeTilt, nativeMoleculeExportWarnings,
+  stereoPerceptionMolfile, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg, type ExportWarning } from "@chemdraft/export-engine";
 import { DocumentStyleScale } from "@chemdraft/layout-engine";
 import { perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
@@ -47,13 +47,13 @@ async function moleculeResults(document: ChemDraftDocument, warnings: ExportWarn
   const molecules = document.pages.flatMap((page) => page.objects.filter(
     (object): object is MoleculeObject => object.type === "molecule"));
   const results = [];
-  for (const molecule of molecules) {
+  for (const [index, molecule] of molecules.entries()) {
     const diagnostics = nativeMoleculeExportWarnings(molecule);
     if (diagnostics.length > 0) {
       // Rendering and native saves preserve the authored graph, including invalid drawings.
       // Never claim canonical identity or stereo counts for a graph we have not verified.
       // Keep the existing unknown-order refusal rather than guessing its chemistry.
-      const molfile = stereoPerceptionMolfile(molecule);
+      const molfile = stereoPerceptionMolfile(moleculeBeforeTilt(molecule));
       assertMolfileHasKnownBondOrders(molfile);
       let parseable = true;
       try { await canonicalSmiles(molfile, `molecule ${molecule.id}`); }
@@ -77,6 +77,7 @@ async function moleculeResults(document: ChemDraftDocument, warnings: ExportWarn
     const canonical = await canonicalSmiles(molfile, `molecule ${molecule.id}`);
     const centers = stereoCenterCounts(perceiveStereoCentersFromMolfile(molfile));
     const doubleBonds = await perceiveDoubleBondStereo(molfile);
+    warnings.push(...writtenBeforeTiltWarnings(molecule, index + 1));
     results.push({ objectId: molecule.id, canonicalSmiles: canonical,
       ...centers,
       unspecifiedDoubleBonds: doubleBonds.filter((bond) => bond.descriptor === "unspecified").length });

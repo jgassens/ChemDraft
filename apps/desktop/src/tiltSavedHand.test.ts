@@ -10,7 +10,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload } from "@chemdraft/cdx-compat";
-import { stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { flatDrawingKey, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
@@ -244,8 +244,9 @@ describe("two molecules joined by a bond", () => {
 
 // ---- opened with depth: as before ------------------------------------------------------------------------------
 
-/** A document of a version before the marker: `tilted` without it. */
-const older = (document: ChemDraftDocument): ChemDraftDocument => JSON.parse(JSON.stringify(document).replace(/"cdxmlFileDepth":\{"drawn":true\}/, ""));
+/** A document of a version before the marker and the stored flat drawing: `tilted` without them. */
+const older = (document: ChemDraftDocument): ChemDraftDocument =>
+  JSON.parse(JSON.stringify(document, (key, value) => key === "cdxmlFileDepth" || key === flatDrawingKey ? undefined : value));
 // The warnings a row can name: the changed bond lengths of a stretch, and a hidden R/S or E/Z beside depth.
 const STYLE = "cdxml.molecule_style_not_document_style", HIDDEN = "cdxml.hidden_group_hand_not_written";
 /** A change, the xyz and the warning of both files, and the xyz of the CDX file where it differs. */

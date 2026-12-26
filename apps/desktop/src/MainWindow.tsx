@@ -13,6 +13,7 @@ import { CONTEXT_STEREO_DEADLINE_MS, resolveContextStereo, stereoReadoutRequest 
 import { cleanUpNativeIdentityRefusal, cleanUpSkipStatus, loadCleanUpStereoReader, waitForCleanUpStereoEngine, type CleanUpSkip, type CleanUpStereoReader } from "./cleanUpStereoGuard";
 import { RequestWriteError } from "@chemdraft/plugin-host";
 import { createRequestHistory } from "./plugins/requestWrites/requestHistory";
+import { isNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
 import "./electronMarkInteraction";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { BracketLabelEditor, type BracketLabelEditorHandle } from "./BracketLabelEditor";
@@ -24,16 +25,16 @@ import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmi
   stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
 import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
-import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
+import { atomProblemCommandId, atomProblemSnapshot, tiltMarkAt, type ProblemTarget } from "./atomProblemCommands";
 import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
-import { applyNativeAtomProblemFix } from "./documentWorkflow";
+import { knownTiltMarks, missingReaderNote, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
 import { chemistryEditRefusalText, deleteCommitChemistry, keptReusedIdMarkRefusal, reusedTargetIdRefusal } from "./electronMarkDeleteScope";
 import {
   CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals,
-  flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
+  flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, tiltChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
   type CommitChemistryPolicy, type IndependentMarkMoves
 } from "./commitChemistryGuard";
 import { nativeBenzeneHotkeyAtAtomTarget, nativeFragmentSproutTarget, nativeDieneFuseTarget, nativeOxoHotkeyTarget, nativeBranchedHotkeyTarget, type FragmentSproutKind } from "./sproutHotkeys";
@@ -56,7 +57,7 @@ import { installMainWindowOrderDiagnostics, paletteFocusDiagnostic, paletteOrder
 import { createPaletteCommitHold, paletteTargetsExist } from "./paletteCommitHold";
 import { installMainWindowPalettePendingKeys } from "./palettePendingKeys";
 import { installNativeFlyoutKeyboard } from "./nativeFlyoutKeyboard";
-import { assertNoNewCleanupMoleculeOverlaps, cleanupSelectionAtomIds, nextObjectId, structureTemplateLayoutMessage, type PagePoint } from "@chemdraft/document-workflow-core";
+import { assertNoNewCleanupMoleculeOverlaps, cleanupSelectionAtomIds, moleculeBeforeTilt, nextObjectId, structureTemplateLayoutMessage, writtenBeforeTiltWarnings, type PagePoint } from "@chemdraft/document-workflow-core";
 import { insertStructureTemplate } from "./structureTemplateInsertion";
 import { pageOcclusionRects, readCanvasOcclusion } from "./window-manager/canvasOcclusion";
 import { commitWithPageFit, PageEnlargementConsent, planDocumentPageFit, planRequestPageFit } from "./pageEnlargement";
@@ -85,6 +86,7 @@ import { loadStartWithFreshDocument } from "./startupSettings";
 import { scheduleMacos14Notice } from "./macos14Notice";
 import { scheduleLinuxUntestedNotice } from "./linuxUntestedNotice";
 import { nativePrompt, useNativePrompt } from "./nativePrompt";
+import { onOwnPictureCopy } from "./ownPictureCopy";
 import { collapseRepeatedFileExtension, DOCUMENT_SAVE_EXTENSIONS, type RepeatedExtensionSaveTarget } from "./repeatedSaveExtension";
 import { resolveNativeAppendedExtensionPath, resolveNativeSavePanelPath, resolveNativeSavePanelTarget, writeNativeSavePanelGrant } from "./nativeSavePanelPath";
 import { notifyNativeDocumentCompatibility } from "./nativeDocumentNotice";
@@ -814,10 +816,12 @@ import {
   resizeNativeTextObjectBox,
   resolveToolbarColorSelection,
   selectedGraphicObjectIds,
+  graphicObjectIdsUnderSelection,
   selectedLayerObjectIds,
   selectedMoleculeObjectIds,
   selectedVisualEffectObjectIds,
   pasteSelectionClipboardPayload,
+  fitSpectrumSelectionToPage,
   rotateNativeMoleculeParts,
   rotateDocumentObject,
   rotateNativeMoleculeObjectAroundPoint,
@@ -1035,6 +1039,7 @@ import { useAttachmentDrops } from "./assistantFiles/attachmentDrop";
 import { attachmentStoreForField, pasteNativeAttachment } from "./assistantFiles/attachmentPaste";
 import { pickAttachmentSources } from "./assistantFiles/attachmentSources";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
+import { documentMolecules, tiltedCdxmlWarnings } from "./tiltedPictureReaders";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { recordHistoryEntry } from "./documentHistoryBudget";
@@ -1154,7 +1159,7 @@ import {
 } from "./interaction/hitTest";
 import { createArtInspectorModel, selectedVisualObjectsForArtInspector } from "./artInspectorModel";
 import { createMoleculeInspectorModel, representativeMoleculeBondLengthPx, type MoleculeInspectorTargets } from "./moleculeInspectorModel";
-import { BondStereoBadges, bondStereoBadgeAtPointer } from "./BondStereoBadges";
+import { BondStereoBadges, statusBadgeAtPointer } from "./BondStereoBadges";
 import { useBondStereoPopover, type BondStereoBadgeRequest } from "./useBondStereoPopover";
 import {
   moleculeInspectorTemplateFilename,
@@ -1238,7 +1243,7 @@ import {
 import { guardedClipboardPasteDecision } from "./documentWindow/clipboard/clipboardPasteDecision";
 import { cutDeleteFromCopiedDrawing } from "./documentWindow/clipboard/cutDeleteScope";
 import {
-  type SelectionClipboardPasteState, clearSelectionClipboardPastePoint, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
+  type SelectionClipboardPasteState, clearSelectionClipboardPastePoint, freeSpectrumPastePoint, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
   selectionClipboardPastePoint, selectionClipboardPayloadKey, selectionClipboardTextItems, shouldLetSystemClipboardHandleCommand
 } from "./documentWindow/clipboard/selectionClipboardPlacement";
 import { alignModeForCommandId, distributeAxisForCommandId, isLayerCommandId } from "./documentWindow/commands/layoutCommandIds";
@@ -1376,7 +1381,7 @@ import type {
   SelectionLassoState, SelectionMarqueeState, ToolbarStyleTargetSnapshot
 } from "./documentWindow/types/selectionTypes";
 import {
-  registerAtomProblemCommands, registerBracketCommands, registerInspectorBondCommands, registerOpenWarningsCommands,
+  problemFixed, registerAtomProblemCommands, registerBracketCommands, registerInspectorBondCommands, registerOpenWarningsCommands,
   registerPageCommands, registerStylePresetCommands, registerTableCommands, registerTemplateInsertCommands,
   registerToolbarCustomizationCommands, registerViewCommands
 } from "./commands/bindings";
@@ -1642,7 +1647,8 @@ async function loadSpin3dRdkit(): Promise<RdkitMinimalModule> {
 function spin3dStereoReference(molecule: MoleculeObject, rdkit: RdkitMinimalModule): Spin3dStereoReference {
   const cached = spin3dStereoReferences.get(molecule);
   if (cached) return cached;
-  const reference = new Spin3dStereoReference(rdkit, molecule);
+  // Spin 3D starts from what the molecule means: the drawing from before a tilt, not the tilted picture.
+  const reference = new Spin3dStereoReference(rdkit, moleculeBeforeTilt(molecule));
   spin3dStereoReferences.set(molecule, reference);
   return reference;
 }
@@ -1717,7 +1723,7 @@ function commitChemistryRefusal(
 ): string | undefined {
   if (policy.kind !== "preserve" || before === after) return undefined;
   const messages = policyChemistryRefusals(policy, {
-    before, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms
+    before, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, marksShown: knownTiltMarks
   }, typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined);
   return messages.length > 0 ? chemistryRefusalStatus(messages) : undefined;
 }
@@ -2316,6 +2322,9 @@ export function MainWindow({
   }>({ changeInterpretation: () => undefined });
   const selectionClipboardPayloadRef = useRef<ReturnType<typeof createSelectionClipboardPayload>>(undefined);
   const selectionClipboardPasteStateRef = useRef<SelectionClipboardPasteState | undefined>(undefined);
+  // A picture ChemDraft copies (the plugin panel's spectrum) replaces the selection on the clipboard, so a paste
+  // that reads nothing must say so instead of pasting that older selection.
+  useEffect(() => onOwnPictureCopy(() => { selectionClipboardPayloadRef.current = undefined; }), []);
   // Each copy or cut takes the next number. The newest one whose write succeeded has the clipboard: an older one
   // that comes to its write later (it took longer to render) must not write. One that failed stops nobody.
   const clipboardCopyCountRef = useRef(0);
@@ -2446,7 +2455,8 @@ export function MainWindow({
         setAnalysisSubject(subjectKey);
         setAnalysisInterpretation(interpretationOverride);
         const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels, uncountedLabels);
-        setStatus(`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`);
+        setStatus([`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`,
+          ...writtenBeforeTiltWarnings(molecule, 1).map((warning) => warning.message)].join(". "));
       } finally {
         if (!superseded) setAnalysisBusy(false);
       }
@@ -2518,7 +2528,7 @@ export function MainWindow({
   const tourPluginCommandsRef = useRef<readonly TourPluginCommand[]>([]);
   const deferTourRef = useRef<() => void>(() => {});
   const tourSampleRef = useRef<{ tabId: string; moleculeId: string } | undefined>(undefined);
-  const atomProblemTargetRef = useRef<{ tabId: string; target: AtomProblemTarget; source: ChemDraftDocument; version: number } | undefined>(undefined);
+  const atomProblemTargetRef = useRef<{ tabId: string; target: ProblemTarget; source: ChemDraftDocument; version: number; mark?: string } | undefined>(undefined);
   const atomProblemVersionRef = useRef(0);
   const fixAtomProblemRef = useRef<(tabId: string, action: AtomProblemAction, version: number) => void>(() => {});
   const refreshAtomProblemRef = useRef<(afterIgnore?: boolean) => void>(() => {});
@@ -3392,6 +3402,10 @@ export function MainWindow({
   rotationInputRef.current = rotationInput;
   objectResizeInputRef.current = objectResizeInput;
   interactive3dWorkspaceRef.current = interactive3dWorkspace;
+  // The (!) marks of tilted molecules. A gesture and a typed preview hold them back, as `isSnapshotSessionActive` holds writes.
+  const holdsDrawing = () => nativeBondDragRef.current !== null || interactionSessions.blocksForeignWrites();
+  const tiltMarks = useTiltMarks(document, holdsDrawing);
+  const tiltMarksOf = tiltMarks.marksOf, tiltMarksVersion = tiltMarks.version();
   const workspaceStatusText = interactive3dWorkspace ? interactive3dWorkspaceStatusText({
     status: interactive3dWorkspace.status, energyLabel: interactive3dWorkspace.energyLabel,
     warnings: interactive3dWorkspace.session?.warnings ?? []
@@ -3920,6 +3934,7 @@ export function MainWindow({
         availability: { canUndo, canRedo, hasMultipleTabs: documentTabs.length > 1, hasOpenWarnings: openWarnings !== undefined,
           hasMoleculeFragmentSelection: selectedNativeMoleculeParts.length > 0 },
         registry: toolsetRegistry,
+        tiltMarksOf,
         paletteCommands: baseToolbarCommands,
         compoundLayoutsEnabled, compoundLayoutSettings,
         structureSearchEnabled,
@@ -3928,7 +3943,7 @@ export function MainWindow({
       }).map(command => customSwatchActions.find(action => action.id === command.id) ?? command).filter(command => command.id !== "arrow.conditions" || isDesktopRuntime()),
       shortcutOverrides, shortcutPlatform
     ),
-    [shortcutOverrides, shortcutPlatform, baseToolbarCommands, customSwatches, customSwatchActions, activeTableCell?.tableId, activeTableCell?.rowId, activeTableCell?.columnId, canRedo, canUndo, document, documentTabs.length, openWarnings, selectedMolecule, selectedNativeMoleculeParts, toolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings, structureSearchEnabled, hasSearchableStructure, unavailableCommandIds]
+    [shortcutOverrides, shortcutPlatform, baseToolbarCommands, customSwatches, customSwatchActions, activeTableCell?.tableId, activeTableCell?.rowId, activeTableCell?.columnId, canRedo, canUndo, document, tiltMarksOf, tiltMarksVersion, documentTabs.length, openWarnings, selectedMolecule, selectedNativeMoleculeParts, toolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings, structureSearchEnabled, hasSearchableStructure, unavailableCommandIds]
   );
   const shellCommandsById = useMemo(
     () => createShellCommandMap(shellCommandSpecs),
@@ -5086,13 +5101,14 @@ export function MainWindow({
   }, [interactionSessions]);
   // Typed rotation and stretch entries record their live preview. A transform must not change
   // chemistry, so a refused preview is withdrawn (the start document comes back) and not recorded.
-  const commitLiveInputPreview = useCallback((startDocument: ChemDraftDocument, undoLabel?: string): boolean => {
+  const commitLiveInputPreview = useCallback((startDocument: ChemDraftDocument, undoLabel?: string, tilt = false): boolean => {
     const previewDocument = documentRef.current;
     // The marks the last preview moved by itself (`IndependentMarkMoves`), when it is this preview.
     const independent = liveInputMarkMovesRef.current?.startDocument === startDocument ? liveInputMarkMovesRef.current.markIds : undefined;
     liveInputMarkMovesRef.current = undefined;
+    const chemistry = selectionTransformChemistry(undefined, independent);
     const refusal = commitChemistryRefusal(startDocument, previewDocument, previewDocument,
-      selectionTransformChemistry(undefined, independent), undoLabel);
+      tilt ? tiltChemistry(chemistry) : chemistry, undoLabel);
     if (refusal) {
       withNumericInputWrite(() => installDocumentHistory((history) => history.present === startDocument ? history : { ...history, present: startDocument }));
       // A Save at the refused preview recorded the preview, not the start document restored here.
@@ -6498,7 +6514,7 @@ export function MainWindow({
                       atom.isotope !== next.isotope || atom.formalCharge !== next.formalCharge ||
                       (atom.markRadicals ?? 0) !== (next.markRadicals ?? 0);
                   })) throw new Error("Native atom identity changed.");
-                  ocl!.assertConstrainedLayoutIdentity(stereoPerceptionMolfile(before), stereoPerceptionMolfile(after));
+                  ocl!.assertConstrainedLayoutIdentity(stereoPerceptionMolfile(moleculeBeforeTilt(before)), stereoPerceptionMolfile(after));
                 } catch {
                   throw new Error(`Clean Up Selection refused: final commit normalization would change chemistry in structure ${before.id}. The drawing was kept unchanged.`);
                 }
@@ -6644,9 +6660,11 @@ export function MainWindow({
       try {
         // The same spelling flatten uses for its read-back, so the centers found here are the
         // centers the guard can hold to (abbreviated labels as R-groups, not dummy carbons).
+        // From what the molecule means: the drawing from before a tilt, not the tilted picture.
+        const meant = moleculeBeforeTilt(flattenTarget);
         const warnings: string[] = [];
-        const molfile = stereoPerceptionMolfile(flattenTarget, warnings);
-        dropKeptDashedSingleWarning(flattenTarget, warnings);
+        const molfile = stereoPerceptionMolfile(meant, warnings);
+        dropKeptDashedSingleWarning(meant, warnings);
         if (warnings.length) setStatus(warnings.join(" "));
         const { perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo } = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
         perceiveStereo = perceiveStereoCentersFromMolfile;
@@ -6809,8 +6827,9 @@ export function MainWindow({
     perceiveDoubleBondStereo?: NonNullable<typeof cachedOclAdapter>["perceiveDoubleBondStereoFromMolfile"];
     stereoReference: Spin3dStereoReference } => {
     const perceive = spin3dStereoPerceiverRef.current;
-    const molecule = findDocumentObject(sourceDocument, objectId);
-    if (molecule?.type !== "molecule" || !isNativeMoleculeGraph(molecule)) throw new Error("the rotated molecule is missing");
+    const drawn = findDocumentObject(sourceDocument, objectId);
+    if (drawn?.type !== "molecule" || !isNativeMoleculeGraph(drawn)) throw new Error("the rotated molecule is missing");
+    const molecule = moleculeBeforeTilt(drawn);
     // Perception spelling (abbreviated labels as R-groups): a "Ph" must not read as a carbon.
     const options = {
       ...buildSpin3dFlattenStereoOptions(molecule, perceive, () => {
@@ -9057,7 +9076,7 @@ export function MainWindow({
   // Record the committed snapshot only after insertion; async SMILES preparation must not
   // clear the preceding paste's placement while loading/verifying its depiction.
   const commitClipboardPaste = useCallback((nextDocument: ChemDraftDocument, anchor: ReturnType<typeof captureClipboardPasteAnchor>, label?: string,
-    nativePayload?: ChemDraftSelectionClipboardPayload, options?: { replaceRadicalDots?: boolean }): boolean => {
+    nativePayload?: ChemDraftSelectionClipboardPayload, options?: { replaceRadicalDots?: boolean; spectrumNarrowed?: boolean }): boolean => {
     if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return false;
     const before = documentRef.current;
     if (nextDocument === before) return false;
@@ -9072,16 +9091,33 @@ export function MainWindow({
     }
     const existingIds = new Set(page.objects.map(object => object.id));
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
-    const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
+    // A copied spectrum goes where its picture would, the middle of the view, pointer or not, and between the margins
+    // when it was narrowed to them, if nothing is there. Else it goes to the nearest free space above or below, so a
+    // second paste lands beside the first and neither covers the drawing.
+    const spectrum = nativePayload !== undefined && isNmrSpectrumSelection(nativePayload);
+    const placement = spectrum ? undefined : nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
+    let point = placement?.point ?? { x: payload.bounds.centerX, y: payload.bounds.centerY };
+    if (spectrum) {
+      const { width, height } = payload.bounds;
+      const between = page.width - page.margin.left - page.margin.right;
+      const usual = {
+        x: options?.spectrumNarrowed ? (between > 0 ? page.margin.left : 0) + width / 2
+          : clamp(anchor.imagePoint.x, width / 2, Math.max(width / 2, page.width - width / 2)),
+        y: clamp(anchor.imagePoint.y, height / 2, Math.max(height / 2, page.height - height / 2))
+      };
+      point = freeSpectrumPastePoint({ objects: inserted, bounds: payload.bounds }, page, usual, {
+        view: anchor.view, margins: options?.spectrumNarrowed && between > 0 ? page.margin : undefined
+      });
+    }
     const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
-      placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
+      point.x - payload.bounds.centerX, point.y - payload.bounds.centerY, options);
     // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
     const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
-    selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
+    if (placement) selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
   }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteAfterTabChange, refusePasteDuringHeldGesture, refuseStalePaste]);
 
@@ -9102,7 +9138,9 @@ export function MainWindow({
         const page = before.pages[0]!;
         const picture = result.document.pages[0]!.objects.find(object => object.id === result.selectedObjectId)!;
         const { x, y, width, height } = picture;
-        const usual = anchor.imagePoint;
+        // A picture narrowed to fit sits between the margins, which need not be the middle of the view.
+        const usual = Math.abs(x + width / 2 - anchor.imagePoint.x) < 1e-6
+          ? anchor.imagePoint : { x: x + width / 2, y: anchor.imagePoint.y };
         const point = width > page.width || height > page.height ? usual : clearSelectionClipboardPastePoint(
           { objects: [picture], bounds: { x, y, width, height, centerX: usual.x, centerY: usual.y } }, page, usual,
           { view: anchor.view });
@@ -9454,11 +9492,13 @@ export function MainWindow({
     applySyncClipboardPayload(detectedPayload, anchor);
   }, [applySyncClipboardPayload, applyTableClipboardResult, refusePasteAfterTabChange, refusePasteDuringHeldGesture, renderPastedSmiles, renderPastedSmilesList]);
 
-  const applySelectionClipboardPayload = useCallback((payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
+  const applySelectionClipboardPayload = useCallback((pasted: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     smilesListPasteAbortRef.current?.abort();
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
     if (refusePasteDuringHeldGesture()) return;
     const warnings: string[] = [];
+    // A copied spectrum is fitted to this page's width before anything is placed.
+    const payload = fitSpectrumSelectionToPage(pasted, documentRef.current.pages[0]!);
     const nextDocument = pasteSelectionClipboardPayload(
       documentRef.current,
       payload,
@@ -9470,7 +9510,7 @@ export function MainWindow({
       return;
     }
 
-    if (!commitClipboardPaste(nextDocument, anchor, undefined, payload)) return;
+    if (!commitClipboardPaste(nextDocument, anchor, undefined, payload, { spectrumNarrowed: payload !== pasted })) return;
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
@@ -9779,8 +9819,10 @@ export function MainWindow({
         return;
       }
       case "clipboard.copyAs.cdxml": {
-        const result = exportPhase4Cdxml(copyAsScopedDocument(current));
-        await writeText(result.contents, "CDXML text", result.warnings.map(warning => warning.message));
+        const scoped = copyAsScopedDocument(current);
+        const result = exportPhase4Cdxml(scoped);
+        const warnings = [...result.warnings, ...await tiltedCdxmlWarnings(documentMolecules(scoped))];
+        await writeText(result.contents, "CDXML text", warnings.map(warning => warning.message));
         return;
       }
       case "clipboard.copyAs.svg": {
@@ -9801,7 +9843,7 @@ export function MainWindow({
         const label = commandId === "clipboard.copyAs.inchi" ? "InChI" : "InChI Key";
         const warnings: string[] = [];
         try {
-          const molfile = serializeCopyAsMolfile(current, "v2000", warnings, { coordinateUnits: "raw" });
+          const molfile = serializeCopyAsMolfile(current, "v2000", warnings, { coordinateUnits: "raw", flatDrawings: true });
           if (!molfile) {
             setStatus(warnings.length ? warnings.join("; ") : `Nothing to copy as ${label}`);
             return;
@@ -9841,6 +9883,8 @@ export function MainWindow({
               })).bytes
             : await rasterizeSvgInBrowser(svgResult.contents, 4, CSS_PX_PER_INCH, 8192);
           const didWrite = await writeClipboardImage(pngBytes);
+          // A refused paste must not fall back to a selection copied before this picture.
+          if (didWrite) selectionClipboardPayloadRef.current = undefined;
           setStatus(didWrite ? "Copied PNG to clipboard" : "Copy as PNG failed: clipboard unavailable");
         } catch (error) {
           setStatus(`Copy as PNG failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -10598,7 +10642,11 @@ export function MainWindow({
       }
     }
 
+    // Arrow ends, waves and the no-reaction mark act on the directly selected graphics only.
     const graphicObjectIds = selectedGraphicObjectIds(currentDocument);
+    // The paint, width, dash, cap, join and opacity controls also reach the art parts inside a
+    // selected group; the toolbar reads its values from the same list.
+    const styleGraphicObjectIds = graphicObjectIdsUnderSelection(currentDocument);
     // Any molecule with a selected PART is styled through the part path, so exclude EVERY part-host
     // molecule from whole-molecule styling — not just the primary slot. Otherwise a non-primary
     // selected-part molecule (e.g. A while B is primary) would be styled as a whole object.
@@ -10610,26 +10658,26 @@ export function MainWindow({
       excludeMoleculeObjectIds: nativePartHostObjectIds
     });
     const gradientObjectIds = target === "fill"
-      ? [...graphicObjectIds, ...moleculeObjectIds]
-      : graphicObjectIds;
+      ? [...styleGraphicObjectIds, ...moleculeObjectIds]
+      : styleGraphicObjectIds;
 
     const noneCommand = objectStyleNoneCommands.find((command) => command.id === commandId);
     if (noneCommand) {
-      let nextDocument = applyGraphicObjectNoneToSelection(currentDocument, noneCommand.target, graphicObjectIds);
+      let nextDocument = applyGraphicObjectNoneToSelection(currentDocument, noneCommand.target, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectNoneToSelection(nextDocument, noneCommand.target, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || (noneCommand.target === "fill" && moleculeObjectIds.length > 0),
+        targeted: styleGraphicObjectIds.length > 0 || (noneCommand.target === "fill" && moleculeObjectIds.length > 0),
         message: noneCommand.target === "fill" ? "Removed selected fill" : "Removed selected graphic stroke"
       }, noneCommand.target === "fill" ? moleculeObjectIds : [], ringOverrideMode);
     }
 
     if (commandId === objectStyleSwapCommand.id) {
       return {
-        document: swapGraphicObjectFillAndStroke(currentDocument, graphicObjectIds),
+        document: swapGraphicObjectFillAndStroke(currentDocument, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Swapped selected graphic fill and stroke"
       };
     }
@@ -10735,12 +10783,12 @@ export function MainWindow({
 
     const paintType = objectPaintTypeForCommand(commandId);
     if (paintType) {
-      let nextDocument = applyGraphicObjectPaintTypeToSelection(currentDocument, target, paintType, graphicObjectIds);
+      let nextDocument = applyGraphicObjectPaintTypeToSelection(currentDocument, target, paintType, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectPaintTypeToSelection(nextDocument, target, paintType, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || (target === "fill" && moleculeObjectIds.length > 0),
+        targeted: styleGraphicObjectIds.length > 0 || (target === "fill" && moleculeObjectIds.length > 0),
         message: paintType === "gloss"
           ? "Applied selected gloss fill"
           : `Updated selected ${target} paint`
@@ -10749,12 +10797,12 @@ export function MainWindow({
 
     const opacity = objectOpacityForCommand(commandId);
     if (opacity) {
-      let nextDocument = applyGraphicObjectOpacityToSelection(currentDocument, opacity.key, opacity.value, graphicObjectIds);
+      let nextDocument = applyGraphicObjectOpacityToSelection(currentDocument, opacity.key, opacity.value, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectOpacityToSelection(nextDocument, opacity.key, opacity.value, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || moleculeObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0 || moleculeObjectIds.length > 0,
         message: "Updated selected object opacity"
       }, moleculeObjectIds, ringOverrideMode);
     }
@@ -10878,9 +10926,9 @@ export function MainWindow({
     const strokeWidth = objectStrokeWidthCommands.find((command) => command.id === commandId);
     if (strokeWidth) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeWidth: strokeWidth.strokeWidth }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeWidth: strokeWidth.strokeWidth }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic stroke width"
       };
     }
@@ -10892,9 +10940,9 @@ export function MainWindow({
         ...("strokeLineCap" in strokeDash && strokeDash.strokeLineCap ? { strokeLineCap: strokeDash.strokeLineCap } : {})
       };
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, strokeStyle, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, strokeStyle, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic dash"
       };
     }
@@ -10902,9 +10950,9 @@ export function MainWindow({
     const strokeCap = objectStrokeLineCapCommands.find((command) => command.id === commandId);
     if (strokeCap) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineCap: strokeCap.strokeLineCap }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineCap: strokeCap.strokeLineCap }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic cap"
       };
     }
@@ -10912,9 +10960,9 @@ export function MainWindow({
     const strokeJoin = objectStrokeLineJoinCommands.find((command) => command.id === commandId);
     if (strokeJoin) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineJoin: strokeJoin.strokeLineJoin }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineJoin: strokeJoin.strokeLineJoin }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic join"
       };
     }
@@ -10924,8 +10972,8 @@ export function MainWindow({
       return { document: currentDocument, handled: false, targeted: false, message: "" };
     }
 
-    if (graphicObjectIds.length > 0 || moleculeObjectIds.length > 0) {
-      let nextDocument = applyGraphicObjectColorToSelection(currentDocument, target, selectedColor, graphicObjectIds);
+    if (styleGraphicObjectIds.length > 0 || moleculeObjectIds.length > 0) {
+      let nextDocument = applyGraphicObjectColorToSelection(currentDocument, target, selectedColor, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectColorToSelection(nextDocument, target, selectedColor, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
@@ -12684,14 +12732,29 @@ export function MainWindow({
     if (!target) return;
     const source = target.tabId === activeDocumentTabIdRef.current ? documentHistoryRef.current.present
       : documentTabSnapshotsRef.current.get(target.tabId)?.history.present;
-    if (!source || source === target.source) return;
-    target.source = source;
-    target.version = ++atomProblemVersionRef.current;
-    const data = atomProblemSnapshot(source, target.target, target.version);
+    if (!source) return;
+    const molecule = findDocumentObject(source, target.target.objectId);
     // Suppressed warnings can still offer chemical fixes alongside Restore. After Ignore,
-    // none is outstanding; reopening the warning still exposes all of its actions.
-    const refreshed = afterIgnore && data.fixes.some(fix => fix.action === "restore") ? { ...data, fixes: [] } : data;
-    void dialogCoordinatorRef.current?.updateAtomProblem(target.tabId, refreshed)
+    // none is outstanding; reopening the warning still exposes all of its actions. Asked of the atom's own fixes:
+    // the window's flat-drawing button goes by the same action name, and marks are read only a moment later.
+    if (afterIgnore && molecule?.type === "molecule" && "atomId" in target.target &&
+        atomProblem(molecule, target.target.atomId)?.fixes.some(fix => fix.action === "restore")) {
+      target.source = source;
+      target.version = ++atomProblemVersionRef.current;
+      void dialogCoordinatorRef.current?.updateAtomProblem(target.tabId,
+        { ...atomProblemSnapshot(source, target.target, target.version, tiltMarksOf), fixes: [] })
+        .catch(error => setStatus(`Atom problem could not update: ${String(error)}`));
+      return;
+    }
+    // A tilted molecule is read a moment after each edit. Until then the window keeps what it shows; its actions are refused.
+    if (target.tabId === activeDocumentTabIdRef.current && molecule?.type === "molecule" && target.mark !== undefined && !tiltMarks.reading(molecule)) return;
+    const mark = molecule?.type === "molecule" ? tiltMarkAt(molecule, target.target, tiltMarksOf)?.message : undefined;
+    if (source === target.source && mark === target.mark) return;
+    target.source = source;
+    target.mark = mark;
+    target.version = ++atomProblemVersionRef.current;
+    const data = atomProblemSnapshot(source, target.target, target.version, tiltMarksOf);
+    void dialogCoordinatorRef.current?.updateAtomProblem(target.tabId, data)
       .catch(error => setStatus(`Atom problem could not update: ${String(error)}`));
   };
   fixAtomProblemRef.current = (tabId, action, version) => {
@@ -12702,23 +12765,22 @@ export function MainWindow({
     const source = active ? documentHistoryRef.current.present : snapshot?.history.present;
     if (!source || source !== target.source) throw new Error("The drawing changed. Use the current window actions.");
     if (active && isSnapshotSessionActive()) throw new Error("Finish the current drawing gesture before fixing the atom.");
-    const result = applyNativeAtomProblemFix(source, target.target.objectId, target.target.atomId, action);
+    const result = problemFixed(source, target.target, action, tiltMarksOf);
     if (!result) throw new Error("This fix no longer applies to the atom.");
     if (active) {
-      // Scoped to the problem atom's molecule: a fix changes no other molecule.
-      commitDocumentChange(result.document, result.label, false, undefined, chemistryEditOf([target.target.objectId]));
-      setSelectedNativeMoleculePart({ kind: "atom", ...target.target });
+      commitDocumentChange(result.document, result.label, false, undefined, result.chemistry);
+      setSelectedNativeMoleculePart(result.part);
       setStatus(result.status);
     } else if (snapshot) {
-      const present = normalizeCommittedDocument(result.document);
+      const present = normalizeCommittedDocument(committedMarksOfEdit(source, result.document, result.chemistry));
       claimDocumentUndoLabel(present, result.label);
       requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, {
-        parts: [{ kind: "atom", ...target.target }], status: result.status
+        parts: result.part ? [result.part] : [], status: result.status
       }, DIALOG_PARKED_WRITE));
     }
     refreshAtomProblemRef.current(action === "ignore");
   };
-  useEffect(() => { refreshAtomProblemRef.current(); }, [document, documentTabs, activeDocumentTabId]);
+  useEffect(() => { refreshAtomProblemRef.current(); }, [document, documentTabs, activeDocumentTabId, tiltMarksVersion]);
   applyConditionsRef.current = (tabId, arrowId, draft) => {
     const reason = compoundLayoutCommandDisabledReason("arrow.conditions", compoundLayoutSettingsRef.current);
     if (reason) throw new Error(reason);
@@ -13590,6 +13652,31 @@ export function MainWindow({
     return false;
   }, keptDrawingsPromptReady ? keptDrawingsPrompt : undefined, true, async () => "cancel");
 
+  // What the status line says of a tilt or a save is finished when the marks are known, while it is still that message.
+  const tiltStatusRef = useRef<TiltStatus & { shown: string }>(undefined);
+  const missingReaderToldRef = useRef(false);
+  const followTiltStatus = useCallback((base: string, kind: TiltStatus["kind"], molecules = documentMolecules(documentRef.current)
+    .filter(molecule => tiltMarks.reading(molecule) === undefined)) => {
+    const said = { base, kind, molecules };
+    const shown = tiltStatusText(said, tiltMarks);
+    tiltStatusRef.current = molecules.some(molecule => !tiltMarks.reading(molecule)?.settled) ? { ...said, shown } : undefined;
+    setStatus(shown);
+  }, [tiltMarks]);
+  useEffect(() => {
+    const said = tiltStatusRef.current;
+    const live = said !== undefined && statusRef.current === said.shown;
+    // A tilt's own message says it each time (`tiltStatusText`); otherwise the window says it once.
+    const saidByTilt = live && said.kind === "tilted" && said.molecules.some(molecule => missingReaderNote(tiltMarks.reading(molecule)));
+    const note = missingReaderToldRef.current || saidByTilt ? undefined
+      : documentMolecules(documentRef.current).map(molecule => missingReaderNote(tiltMarks.reading(molecule))).find(Boolean);
+    if (note || saidByTilt) missingReaderToldRef.current = true;
+    if (!live) tiltStatusRef.current = undefined;
+    const text = live ? tiltStatusText(said, tiltMarks) : statusRef.current;
+    const shown = sentences(text, note);
+    if (live) tiltStatusRef.current = said.molecules.some(molecule => !tiltMarks.reading(molecule)?.settled) ? { ...said, shown } : undefined;
+    if (shown !== statusRef.current) setStatus(shown);
+  }, [tiltMarks, tiltMarksVersion]);
+
   // Puts a save's message over the open Interactive 3D workspace's text, as that text reads now.
   const showSaveStatusOverWorkspace = useCallback(() => {
     const workspace = interactive3dWorkspaceRef.current;
@@ -13642,14 +13729,14 @@ export function MainWindow({
         setOpenWarningsListOpen(false);
         const saveStatus = formatSaveStatus(displayName, payload.warnings);
         if (objectDragRef.current) objectDragSaveStatusRef.current = { drag: objectDragRef.current, status: saveStatus };
-        setStatus(saveStatus);
+        followTiltStatus(saveStatus, "saved", documentMolecules(savedDocument));
         showSaveStatusOverWorkspace();
       } else {
         const snapshot = documentTabSnapshotsRef.current.get(savingTabId);
         if (snapshot) documentTabSnapshotsRef.current.set(savingTabId, {
           ...snapshot, file: nextFileState, warnings: clearTableDraftRecoveryWarnings(snapshot.warnings),
           saveWarnings: warningsReport,
-          status: formatSaveStatus(displayName, payload.warnings)
+          status: tiltStatusText({ base: formatSaveStatus(displayName, payload.warnings), kind: "saved", molecules: documentMolecules(savedDocument) }, tiltMarks)
         });
       }
       const tabs = documentTabsRef.current.map((tab) => tab.id === savingTabId
@@ -14370,7 +14457,8 @@ export function MainWindow({
       atomProblemVersionRef,
       isSnapshotSessionActive,
       commitDocumentChange,
-      setSelectedNativeMoleculePart
+      setSelectedNativeMoleculePart,
+      tiltMarksOf
     });
 
     registerTableCommands(register, {
@@ -14727,7 +14815,8 @@ export function MainWindow({
                 ? applyAnalysisToSelectedMolecule(present, analysis) : present, "Validate Selected Structure");
             } finally { markValidationResultBasis(); }
             const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels);
-            setStatus(placeholderNote ? `Validated with ${placeholderNote}` : formatAnalysisStatus(analysis));
+            setStatus([placeholderNote ? `Validated with ${placeholderNote}` : formatAnalysisStatus(analysis),
+              ...writtenBeforeTiltWarnings(molecule, 1).map((warning) => warning.message)].join(". "));
             return;
           }
 
@@ -15270,7 +15359,7 @@ export function MainWindow({
 
     return bindings;
   }, [
-    isSnapshotSessionActive, replacePresentDocument, selectedNativeMoleculeParts,
+    isSnapshotSessionActive, replacePresentDocument, selectedNativeMoleculeParts, tiltMarksOf, tiltMarksVersion,
     customSwatchActions, tableActions, activeTableCell, bracketActions, clearScheduledTextEditorFocus,
     activateDocumentTab,
     newDocumentTab,
@@ -16395,7 +16484,12 @@ export function MainWindow({
           case "saveBinaryFile":
           case "saveTextFile":
             void handleSpectrumWindowAction(action, {
-              writeClipboard: writeClipboardItems,
+              writeClipboard: async (items) => {
+                const result = await writeClipboardItems(items);
+                // As `onOwnPictureCopy` above, for a picture the desktop's plugin panel window copied.
+                if (result.ok) selectionClipboardPayloadRef.current = undefined;
+                return result;
+              },
               saveBinary: saveBinaryFileHere,
               saveText: saveTextFileHere,
               pdf: spectrumToPdf,
@@ -20373,7 +20467,7 @@ export function MainWindow({
     try {
       specifiedDoubleBondIds = spin3dRdkit
         ? spin3dStereoReference(molecule, spin3dRdkit).specifiedDoubleBondIds
-        : specifiedDoubleBondIdsForFlatten(molecule, cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile);
+        : specifiedDoubleBondIdsForFlatten(moleculeBeforeTilt(molecule), cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile);
     } catch {
       // Leave this undefined so flattening uses its conservative fail-closed guard.
     }
@@ -20742,7 +20836,7 @@ export function MainWindow({
       return false;
     }
 
-    return commitDocumentHistoryFrom(drag.startDocument, result.document, undefined, undefined, preserveChemistry("tilt"));
+    return commitDocumentHistoryFrom(drag.startDocument, result.document, undefined, undefined, tiltChemistry(preserveChemistry("tilt")));
   }, [commitDocumentHistoryFrom, projectedPlaneTiltFromDrag, replacePresentDocument, showProjectedPlaneTiltReadout, spin3dFlattenStereoOptions]);
 
   const rotationInputDocumentFromDraft = useCallback((input: RotationInputState, warnings: string[]): RotationInputDraftDocumentResult | undefined => {
@@ -20970,15 +21064,18 @@ export function MainWindow({
     const rotatedType = findDocumentObject(session.startDocument, session.objectId)?.type;
     const rotateLabel = rotatedType === "electron-mark" ? "Rotate electron mark" : rotatedType === "molecule" ? "Rotate molecule" : "Rotate art object";
     const changed = !session.rotationRefusal &&
-      commitLiveInputPreview(session.startDocument, rotatedType === "electron-mark" ? "Rotate electron mark" : undefined);
+      commitLiveInputPreview(session.startDocument, rotatedType === "electron-mark" ? "Rotate electron mark" : undefined,
+        session.kind === "xy");
     if (changed) {
       claimDocumentUndoLabel(documentHistoryRef.current.present, rotateLabel);
     }
     updateRotationInput(undefined);
     setObjectRotateReadout(undefined);
     setProjectedPlaneTiltReadout(undefined);
-    setStatus(session.rotationRefusal ??
-      [changed ? "Rotation applied" : "Rotation unchanged", ...new Set(session.warnings ?? [])].join(" "));
+    const rotated = session.rotationRefusal ??
+      [changed ? "Rotation applied" : "Rotation unchanged", ...new Set(session.warnings ?? [])].join(" ");
+    if (changed && session.kind === "xy") followTiltStatus(rotated, "tilted");
+    else setStatus(rotated);
     return changed;
   }, [claimDocumentUndoLabel, commitLiveInputPreview, updateRotationInput]);
   handleRotationInputKeepRef.current = handleRotationInputKeep;
@@ -22534,19 +22631,19 @@ export function MainWindow({
         if (edit.document !== before) {
           const label = groupTransform.mode === "rotate" ? "Rotate selection"
             : groupTransform.mode === "resize" ? "Resize selection" : "3D rotate";
+          const chemistry = selectionTransformChemistry(undefined, edit.independentlyMovedMarkIds);
           commitDocumentHistoryFrom(before, edit.document, chargeAssociationUndoLabel(before, edit.document, label), undefined,
-            selectionTransformChemistry(undefined, edit.independentlyMovedMarkIds));
+            groupTransform.mode === "projected-plane-tilt" ? tiltChemistry(chemistry) : chemistry);
         } else {
           replacePresentDocument(before);
         }
-        setStatus(
+        if (groupTransform.mode === "projected-plane-tilt" && !edit.status) followTiltStatus("3D rotate applied", "tilted");
+        else setStatus(
           edit.status ?? (groupTransform.mode === "rotate"
             ? "Rotated selection"
-            : groupTransform.mode === "projected-plane-tilt"
-              ? "3D rotate applied"
-              : groupTransform.objectIds.some(id =>
-                findDocumentObject(groupTransform.startDocument, id)?.type === "table")
-                ? "Tables keep their size when scaled" : "Resized selection")
+            : groupTransform.objectIds.some(id =>
+              findDocumentObject(groupTransform.startDocument, id)?.type === "table")
+              ? "Tables keep their size when scaled" : "Resized selection")
         );
       }
       groupTransformDragRef.current = null;
@@ -22625,9 +22722,8 @@ export function MainWindow({
         clientPointDistance(projectedPlaneTiltDrag.startPoint, point) >= DRAG_THRESHOLDS["projected-plane-tilt"];
       if (projectedPlaneTiltDrag.dragging || movedOnRelease) {
         const changed = commitProjectedPlaneTilt(projectedPlaneTiltDrag, point);
-        setStatus(changed
-          ? "3D rotate applied"
-          : projectedPlaneTiltDrag.rotationRefusal ?? "3D rotate canceled");
+        if (changed) followTiltStatus("3D rotate applied", "tilted");
+        else setStatus(projectedPlaneTiltDrag.rotationRefusal ?? "3D rotate canceled");
       } else {
         if (!projectedPlaneTiltDrag.spin3dModel) replacePresentDocument(projectedPlaneTiltDrag.startDocument);
         setProjectedPlaneTiltReadout(undefined);
@@ -23129,6 +23225,7 @@ export function MainWindow({
       placementMachineRef.current = initialInteractionState();
       replacePresentDocument(nativePlacementDrag.startDocument);
       clearNativePlacementDrag(event);
+      if (nativePlacementSayings.get(nativePlacementDrag)?.shown) setStatus("");
     }
 
     const freehandArtDrag = freehandArtDragRef.current;
@@ -23589,7 +23686,10 @@ export function MainWindow({
         return;
       }
 
-      const selectedGraphicIds = selectedGraphicObjectIds(currentDocument);
+      // The art parts the style controls act on: the selected graphics and the graphics inside a
+      // selected group. A click always lands on a part (a group draws nothing of its own), so a
+      // clicked graphic inside the selected group is one of several selected parts.
+      const selectedGraphicIds = graphicObjectIdsUnderSelection(currentDocument);
       if (selectedGraphicIds.length === 0) {
         replacePresentDocument((current) => selectDocumentObject(current, objectId));
         clearTransientInteractionChrome();
@@ -25868,6 +25968,7 @@ export function MainWindow({
       placementMachineRef.current = initialInteractionState();
       replacePresentDocument(nativePlacementDrag.startDocument);
       clearNativePlacementDrag(event);
+      if (nativePlacementSayings.get(nativePlacementDrag)?.shown) setStatus("");
     }
 
     if (textDragOutPressRef.current?.pointerId === event.pointerId) endTextDragOut();
@@ -26810,7 +26911,7 @@ export function MainWindow({
             const primaryPress = event.button === 0 && event.isPrimary !== false && !macContextPress;
             if (primaryPress) {
               badgePressRef.current = undefined;
-              const badge = bondStereoBadgeAtPointer(canvas, event);
+              const badge = statusBadgeAtPointer(canvas, event);
               if (badge) {
                 // Handles can be the browser's topmost target. Claim the badge by
                 // coordinates before any resize, selection, move or marquee handler.
@@ -26907,10 +27008,12 @@ export function MainWindow({
             if (!press || event.button !== 0) return;
             badgePressRef.current = undefined;
             event.preventDefault(); event.stopPropagation();
-            if (bondStereoBadgeAtPointer(event.currentTarget, event) !== press.badge) return;
+            if (statusBadgeAtPointer(event.currentTarget, event) !== press.badge) return;
             const objectId = press.badge.closest("[data-object-chrome], [data-object-controls], [data-object-id]");
             const ownerId = objectId?.getAttribute("data-object-chrome") ?? objectId?.getAttribute("data-object-controls") ??
               objectId?.getAttribute("data-object-id");
+            const tiltCommandId = press.badge.hasAttribute("data-tilt-mark") ? press.badge.getAttribute("data-command-id") : null;
+            if (tiltCommandId) { void invokeCommandRef.current(tiltCommandId); return; }
             const bondId = press.badge.getAttribute("data-unspecified-bond-id");
             if (ownerId && bondId) openBondStereoPopover({ objectId: ownerId, bondId,
               rect: press.badge.getBoundingClientRect(), keyboard: false });
@@ -26937,7 +27040,7 @@ export function MainWindow({
                 return;
               }
             }
-            if (event.button === 0 && bondStereoBadgeAtPointer(event.currentTarget, event)) {
+            if (event.button === 0 && statusBadgeAtPointer(event.currentTarget, event)) {
               event.preventDefault(); event.stopPropagation();
             }
           }}
@@ -27221,6 +27324,7 @@ export function MainWindow({
                       // A molecule's problem badges clear its labels by the ring's non-scaling stroke at
                       // this zoom; bucketed so the memoized view re-renders only at 25%, 50% and 100%.
                       atomProblemBadgeZoom={object.type === "molecule" ? atomProblemBadgePlacementZoom(viewport.scale) : undefined}
+                      tiltMarks={object.type === "molecule" && tiltMarksOf(object).length > 0 ? tiltMarksOf(object) : undefined}
                       shortcutPlatform={shortcutPlatform}
                       key={objectRenderKey}
                       {...objectViewHandlers}
@@ -27256,7 +27360,8 @@ export function MainWindow({
                       graphicEyedropperTargetActive={
                         activeToolState.activeCommandId === "tool.art.eyedropper" &&
                         object.type === "graphic" &&
-                        selectedObjectIdSet.has(object.id)
+                        // A click styles the parts of a selected group too, so they are marked as well.
+                        resolvedSelectionIdSet.has(object.id)
                       }
                       activeArtPaintTarget={effectiveArtPaintTarget}
                       selectedGraphicPathNodeIndex={

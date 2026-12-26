@@ -1,12 +1,15 @@
 import type { StructureInspection } from "../plugins/requestWrites/structureIdentity";
 import type { RdkitJson } from "@chemdraft/rdkit-adapter";
+import type { DrawnStereoReading } from "@chemdraft/rdkit-adapter/identifiers";
 
 export type StructureInspectionDetails = "stereochemistry" | "topology" | "graphSize" | "writeIdentity" |
-  "dativeClipboard" | "dativeClipboardStereo" |
+  "dativeClipboard" | "dativeClipboardStereo" | "drawnStereo" | "drawnStereoLetters" |
   { connectionPointAtomIndices: readonly number[] };
 
 export type WorkerInspection = StructureInspection & {
   dativeClipboard?: { graph: RdkitJson; atomOrder: number[] };
+  /** For the details "drawnStereo", and "drawnStereoLetters" with the CIP letters. */
+  drawnStereo?: DrawnStereoReading;
 };
 
 export type StructureInspector = (

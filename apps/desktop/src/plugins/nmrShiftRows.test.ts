@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { peakIdForShiftRow, type NamedFigure } from "./nmrShiftRows";
+import { atomNamesOf, peakIdForShiftRow, splitNamesOfPeaks, type NamedFigure } from "./nmrShiftRows";
 
 function figure(peaks: readonly { id: string; ppm: number; atomIndices: number[] }[], key = "f1", nucleus = "1H"): NamedFigure {
   return { key, spectrum: { nucleus, peaks: peaks.map((peak) => ({ ...peak, label: String(peak.ppm) })) } } as unknown as NamedFigure;
@@ -39,5 +39,29 @@ describe("the peak a Shifts row is about", () => {
   it("links nothing without a nucleus or atoms", () => {
     expect(peakIdForShiftRow([twoOnOneCarbon], undefined, [3, 4], "1.81")).toBeUndefined();
     expect(peakIdForShiftRow([twoOnOneCarbon], "¹H", [], "1.81")).toBeUndefined();
+  });
+});
+
+describe("the splitting each peak's label says", () => {
+  const columns = ["Nucleus", "δ (ppm)", "Equiv.", "Mult. (est.)", "Confidence", "Atoms"];
+  const figures = [figure([
+    { id: "a", ppm: 1.81, atomIndices: [3] }, { id: "b", ppm: 1.56, atomIndices: [3] }, { id: "c", ppm: 3.5, atomIndices: [7] },
+    { id: "d", ppm: 4.2, atomIndices: [2] }, { id: "e", ppm: 7.1, atomIndices: [9] }
+  ])];
+  const row = (shift: string, split: string, atom: string) => ["¹H", shift, "1", split, "high", atom];
+  const namesFor = (rows: string[][], headers = columns) =>
+    [...splitNamesOfPeaks(figures, [{ columns: headers, rows }], atomNamesOf(figures), "1H").get("f1") ?? []];
+
+  it("is the Mult. (est.) cell of the row about the peak, also for two shifts on one atom", () => {
+    expect(namesFor([row("1.81", "dt", "3"), row("1.56", "m", "3"), row("3.50", "br s", "7")])).toEqual([["a", "dt"], ["b", "m"], ["c", "br s"]]);
+  });
+
+  it("is none for a peak without a row, with two rows, or with an empty or dashed cell", () => {
+    expect(namesFor([row("3.50", "t", "7"), row("3.52", "q", "7"), row("4.20", "—", "2"), row("7.10", " ", "9")])).toEqual([]);
+    expect(namesFor([row("4.20", "-", "2"), row("7.10", "–", "9")])).toEqual([]);
+  });
+
+  it("is none from a table without the expected columns", () => {
+    expect(namesFor([row("3.50", "t", "7")], columns.map((column) => (column === "Mult. (est.)" ? "Split" : column)))).toEqual([]);
   });
 });

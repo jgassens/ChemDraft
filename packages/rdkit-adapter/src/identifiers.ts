@@ -148,3 +148,86 @@ export async function computeSmilesAtomStates(smiles: string): Promise<SmilesAto
     molecule.delete();
   }
 }
+
+/**
+ * What RDKit reads of the stereochemistry of one drawing, place by place, in the molfile's own atom order. Two drawings
+ * of one graph, written in the same order, can be compared: each hand is relative to that order, never to CIP rank.
+ */
+export interface DrawnStereoReading {
+  /**
+   * Canonical isomeric SMILES. The molecule reads differently only when this does: in a symmetric ring both hands can turn
+   * over while the molecule stays the same.
+   */
+  smiles: string;
+  /** Atom index and the hand it holds. */
+  centers: readonly (readonly [atom: number, hand: "cw" | "ccw"])[];
+  /** The two ends, lower index first, and how the lowest-numbered neighbors of both ends lie. */
+  doubleBonds: readonly (readonly [from: number, to: number, side: "cis" | "trans"])[];
+  /** CIP letters, when asked for: R, S (r, s where the hand depends on other centers), E or Z. */
+  letters?: {
+    centers: readonly (readonly [atom: number, letter: string])[];
+    doubleBonds: readonly (readonly [from: number, to: number, letter: string])[];
+  };
+}
+
+/**
+ * The reading with an engine that is already loaded (the identity worker holds one). Undefined when RDKit cannot read
+ * the structure, or when a bond order is unknown to it.
+ */
+export function drawnStereoReading(
+  module: Pick<RdkitMinimalModule, "get_mol">, molblock: string, options: { letters?: boolean } = {}
+): DrawnStereoReading | undefined {
+  const molecule = module.get_mol(molblock, JSON.stringify({ removeHs: false })) as
+    (IdentifierCapableMol & { get_stereo_tags?(): string }) | null;
+  if (!molecule) return undefined;
+  try {
+    if (isEmptyMolecule(molecule) || !molecule.get_json || !molecule.get_smiles) return undefined;
+    const json = JSON.parse(molecule.get_json()) as RdkitJson;
+    const graph = json.molecules[0];
+    if (!graph || rdkitHasIndeterminateBonds(json)) return undefined;
+    const smiles = molecule.get_smiles();
+    if (!smiles) return undefined;
+    const reading: DrawnStereoReading = {
+      smiles,
+      centers: graph.atoms.flatMap(({ stereo }, atom) => stereo === "cw" || stereo === "ccw" ? [[atom, stereo] as const] : []),
+      doubleBonds: graph.bonds.flatMap((bond) => {
+        const side = doubleBondSide(bond, graph.bonds);
+        return side ? [[Math.min(...bond.atoms), Math.max(...bond.atoms), side] as const] : [];
+      })
+    };
+    if (!options.letters || !molecule.get_stereo_tags) return reading;
+    const tags = JSON.parse(molecule.get_stereo_tags()) as {
+      CIP_atoms?: [number, string][]; CIP_bonds?: [number, number, string][];
+    };
+    const letter = (tag: string): string => tag.replace(/[()]/g, "");
+    const known = (tag: string): boolean => /^[RSrsEZ]$/.test(letter(tag));
+    return { ...reading, letters: {
+      centers: (tags.CIP_atoms ?? []).filter(([, tag]) => known(tag)).map(([atom, tag]) => [atom, letter(tag)] as const),
+      doubleBonds: (tags.CIP_bonds ?? []).filter(([, , tag]) => known(tag))
+        .map(([a, b, tag]) => [Math.min(a, b), Math.max(a, b), letter(tag)] as const)
+    } };
+  } finally {
+    molecule.delete();
+  }
+}
+
+/** RDKit names a side for two neighbors of its own choice. Name it for the lowest-numbered ones, so two readings compare. */
+function doubleBondSide(
+  bond: RdkitJson["molecules"][number]["bonds"][number], bonds: RdkitJson["molecules"][number]["bonds"]
+): "cis" | "trans" | undefined {
+  const { stereo, stereoAtoms } = bond;
+  if ((stereo !== "cis" && stereo !== "trans") || stereoAtoms?.length !== 2) return undefined;
+  const swaps = bond.atoms.filter((end, index) => {
+    const other = bond.atoms[1 - index]!;
+    const neighbors = bonds.flatMap(({ atoms: [a, b] }) => a === end && b !== other ? [b] : b === end && a !== other ? [a] : []);
+    return !stereoAtoms.includes(Math.min(...neighbors));
+  }).length;
+  return swaps % 2 === 0 ? stereo : stereo === "cis" ? "trans" : "cis";
+}
+
+/** `drawnStereoReading` with the shared engine, which this loads when it is asked for the first time. */
+export async function computeDrawnStereoReading(
+  molblock: string, options: { letters?: boolean } = {}
+): Promise<DrawnStereoReading | undefined> {
+  return drawnStereoReading(await ensureRdkit(), molblock, options);
+}

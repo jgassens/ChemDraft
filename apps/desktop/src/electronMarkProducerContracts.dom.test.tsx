@@ -1151,7 +1151,9 @@ describe.each(ELECTRON_MARK_ANGLES)("rotate-model at %d°: numeric X 31°, Y 0°
     // start, preview and committed documents it compared, and no refusal.
     expect(notes.keepGuardChecks).toHaveLength(1);
     const guard = required(notes.keepGuardChecks[0], "Keep's commit guard");
-    expect(guard.policy).toStrictEqual({ kind: "preserve" });
+    // An X rotation is a tilt, so Keep's guard is told so (`tiltChemistry`): the flag only leaves out the check of a
+    // squeezed picture. The same edit passes without it too (`editGuardRefusals` above, on the plain policy).
+    expect(guard.policy).toStrictEqual({ kind: "preserve", tilt: true });
     expect(guard.check.before).toBe(edit.before);
     expect(guard.check.next).toBe(edit.next);
     expect(guard.check.after).toBe(edit.next);

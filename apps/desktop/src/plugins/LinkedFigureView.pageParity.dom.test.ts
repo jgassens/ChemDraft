@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { labelInkShapesOnPage, pointShapeGap } from "../../../../packages/layout-engine/src/chargeSignBondInk.fixture";
 
 import { pageInk, toPoints, type Ink } from "./nativePageInk.testUtils";
-import { LETTER_CASES, pageLabelTexts, reportOfMolecule } from "./nmrDocumentFigure.testUtils";
+import { drawnMolecule, LETTER_CASES, pageLabelTexts, reportOfMolecule } from "./nmrDocumentFigure.testUtils";
 import { moleculeHydrogenCounts } from "./nmrDocumentHydrogens";
 import { layoutStructure, StructureDrawing, structureFrame, type StructureLayout } from "./linkedFigureStructure";
 import { parseReportedAtomLabel } from "./reportStructureGeometry";
@@ -513,7 +513,11 @@ describe("the letters at charged, labelled and isotope atoms, as the NMR window 
     const structure = (report.sections[0] as unknown as { structure: HostLinkedFigureStructure }).structure;
     const counts = moleculeHydrogenCounts(molecule, report);
     const layout = layoutStructure(structure, new Map(), false, 400, {
-      fontSize: FONT, besideAtoms: true, ...(counts ? { hydrogens: new Map(counts) } : {})
+      fontSize: FONT, besideAtoms: true,
+      ...(counts ? {
+        hydrogens: new Map(counts.map(([index, count]) => [index, count] as const)),
+        typedLabels: new Map(counts.flatMap(([index, , text]) => (text === undefined ? [] : [[index, text] as const])))
+      } : {})
     });
     return { layout, report };
   }
@@ -538,6 +542,34 @@ describe("the letters at charged, labelled and isotope atoms, as the NMR window 
     });
   });
 
+  // A label typed as text stands as typed (OH at the left end of a chain stays OH); an atom drawn without typing turns to
+  // the free side. Both ends, as the page writes each.
+  const written = (text: string, side: "left" | "right", typed: boolean, charge = 0) => {
+    const molecule = drawnMolecule(
+      [{ element: "C", x: 100, y: 100 }, { element: text, x: side === "right" ? 145 : 55, y: 100, charge, literal: typed }], [[0, 1]]
+    );
+    return { page: pageLabelTexts(molecule, FONT)[1], window: windowFigure(molecule).layout.atoms[1]!.hetero!.runs.map((run) => run.text).join("") };
+  };
+
+  it.each([
+    ["OH", "left", "OH"], ["NH2", "left", "NH2"], ["SH", "left", "SH"], ["PH2", "left", "PH2"],
+    ["HO", "right", "HO"], ["OH", "right", "OH"], ["HO", "left", "HO"]
+  ] as const)("keeps a typed %s at the %s end as typed (%s), as the page does", (text, side, shown) => {
+    const { page, window } = written(text, side, true);
+    expect(page).toBe(shown);
+    expect(window).toBe(page);
+  });
+
+  it("turns a typed charged NH3 as the page does, and an atom drawn without typing to the free side", () => {
+    for (const side of ["left", "right"] as const) {
+      const ammonium = written("NH3", side, true, 1);
+      expect(ammonium.window).toBe(ammonium.page);
+      for (const element of ["O", "N", "S", "P"]) expect(written(element, side, false).window, `${element} ${side}`).toBe(written(element, side, false).page);
+    }
+    expect(written("O", "left", false).window).toBe("HO");
+    expect(written("N", "left", false).window).toBe("H2N");
+  });
+
   it("draws the dot of a radical once, beside the label and never in its letters", async () => {
     const { molecule } = LETTER_CASES.find((candidate) => candidate.name === "a methyl radical")!;
     const { layout } = windowFigure(molecule);
@@ -553,5 +585,17 @@ describe("the letters at charged, labelled and isotope atoms, as the NMR window 
     expect(written(right.molecule)).toBe(pageLabelTexts(right.molecule, FONT)[1]);
     expect(written(left.molecule)).toBe(pageLabelTexts(left.molecule, FONT)[1]);
     expect([written(right.molecule), written(left.molecule)].sort()).toEqual(["H3N+", "NH3+"]);
+  });
+});
+
+describe("a plain bond at a label with a mass number", () => {
+  const labels: LabelCase[] = [{ name: "15NH2", element: "15N", hydrogens: 2 }, { name: "13CH3", element: "13C", hydrogens: 3 }];
+
+  it.each(labels)("ends before the $name letters where the page ends it", (label) => {
+    for (const degrees of DIRECTIONS) for (const length of [25, 64]) {
+      const { structure, layout } = layOutAtScreenLength(label, undefined, length, degrees);
+      const object = pageMolecule(structure, layout, label, undefined, { ...nativeFigureDrawingStyle(45 * layout.fitScale, FONT) });
+      expectSameInk(windowInk(layout), pageInk(object, "b3"), `${label.name} plain ${length} px ${degrees} degrees`);
+    }
   });
 });

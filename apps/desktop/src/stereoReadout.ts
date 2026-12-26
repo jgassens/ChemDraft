@@ -1,5 +1,5 @@
 import { elementSymbols, type MoleculeObject } from "@chemdraft/chem-core";
-import { liveStereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { liveStereoPerceptionMolfile, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
 import type {
   assertConstrainedLayoutIdentity,
   perceiveDoubleBondStereoFromMolfile,
@@ -117,7 +117,9 @@ function madeUpPieces(
   return declined;
 }
 
-function stereoLabelsForMolecule(molecule: MoleculeObject, engine: StereoEngine) {
+function stereoLabelsForMolecule(drawn: MoleculeObject, engine: StereoEngine) {
+  // The menu names the molecule, which a tilt does not change. The (!) names what the picture shows.
+  const molecule = moleculeBeforeTilt(drawn);
   let input: ReturnType<typeof stereoReadoutInput>;
   try {
     input = stereoReadoutInput(molecule);

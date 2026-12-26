@@ -7,8 +7,9 @@ import type { PluginLinkedFigurePeak } from "@chemdraft/plugin-api";
 import type { DisplaySpectrumPeak } from "./spectrumExport";
 import type { NmrGeometryExtras } from "./nmrSpectrumGeometry";
 import { NMR_EXPORT_SPECTRUM_GEOMETRY } from "./nmrSpectrumGeometry";
-import { NmrSpectrumBody } from "./NmrSpectrumBody";
-import { planNmrSpectrum, type NmrPlan } from "./nmrSpectrumPlan";
+import { NmrSpectrumBody, type NmrSpectrumBodyProps, type SpectrumPoint } from "./NmrSpectrumBody";
+import { confidenceTier, estimateRange, stripLabelParts, stripLabelText } from "./nmrLook";
+import { planNmrSpectrum, rulerMarks, type NmrPlan } from "./nmrSpectrumPlan";
 
 /** The one text size of a plugin report on the screen, in CSS pixels, for the code that measures
  * text. App.css has the same number as `--plugin-report-text-size`; a test ties the two. */
@@ -130,6 +131,8 @@ export interface SpectrumDrawingProps {
   /** The line above the spectrum, for a geometry that has a place for it. */
   note: string;
   activePeakIds: ReadonlySet<string>;
+  /** The splitting each peak's label says, by the peak's key, as the Shifts table names it (the NMR look only). */
+  splitNames?: ReadonlyMap<string, string>;
 }
 
 interface SpectrumInteraction {
@@ -149,8 +152,12 @@ export function peakText(peak: Pick<DisplaySpectrumPeak, "variant" | "label" | "
 
 /** The spectrum, for the screen and for the export: only `geometry` differs between them. */
 export function SpectrumDrawing({
-  nucleus, peaks: renderPeaks, view, reversed, observeMHz, alternativeSuffix, note, activePeakIds, geometry: requested, interaction
-}: SpectrumDrawingProps & { geometry: SpectrumGeometry; interaction?: SpectrumInteraction }) {
+  nucleus, peaks: renderPeaks, view, reversed, observeMHz, alternativeSuffix, note, activePeakIds, splitNames, geometry: requested, interaction, onPlan
+}: SpectrumDrawingProps & {
+  geometry: SpectrumGeometry; interaction?: SpectrumInteraction;
+  /** Told what the NMR look draws, as the values `NmrSpectrumBody` takes. A copy as objects reads the plan from here. */
+  onPlan?: (body: NmrSpectrumBodyProps) => void;
+}) {
   // The sampled curve depends on the plot's width alone; the height may grow below to give labels rows.
   const geometry = requested;
   const { margin } = geometry;
@@ -226,7 +233,7 @@ export function SpectrumDrawing({
   }, [nmrLook, renderPeakLayouts, envelope, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
   const { labels: peakLabels, apexes, geometry: drawn, leftOut } = labelPlan;
   const leftOutNote = leftOutEstimatesNote(leftOut);
-  const ticks = placeTicks(view, xOf, drawn);
+  const { ticks, step: tickStep } = placeTicks(view, xOf, drawn);
   // The span of each signal, worked out once for the plan and for the drawing.
   const spans = useMemo(
     () => new Map(renderPeakLayouts.map(({ peak, lines }) => [peak.key, signalSpan(xOf(peak.ppm), lines.map((line) => xOf(line.ppm)))])),
@@ -240,13 +247,13 @@ export function SpectrumDrawing({
       if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
       const { minX, maxX } = spans.get(peak.key)!;
       return [{
-        key: peak.key, x, minX, maxX, text: peakText(peak, alternativeSuffix, true), estimated: peak.estimated === true,
+        key: peak.key, x, minX, maxX, text: peakText(peak, alternativeSuffix, true), split: splitNames?.get(peak.key), estimated: peak.estimated === true,
         ppm: peak.ppm, marker: peak.variant === "alternative" ? alternativeSuffix : ""
       }];
     });
     return planNmrSpectrum({ geometry, peaks, xs: sampled.xs, totals: sampled.totals, normalizationMax, ticks });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nmrLook, renderPeakLayouts, spans, sampled, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
+  }, [nmrLook, renderPeakLayouts, spans, sampled, normalizationMax, alternativeSuffix, splitNames, view.min, view.max, reversed, geometry]);
   const plotHeight = nmrPlan ? nmrPlan.baseY - nmrPlan.plotTop : drawn.height - margin.top - margin.bottom;
   const baseY = nmrPlan ? nmrPlan.baseY : margin.top + plotHeight;
   const heightScale = nmrPlan ? nmrPlan.heightScale : (plotHeight - LABEL_HEADROOM) / normalizationMax;
@@ -268,25 +275,34 @@ export function SpectrumDrawing({
     const peaks = renderPeakLayouts.map(({ peak }) => {
       const centerX = xOf(peak.ppm);
       const { minX, maxX } = spans.get(peak.key)!;
+      const estimated = peak.estimated === true;
+      const text = peakText(peak, alternativeSuffix, true);
+      const split = stripLabelParts(text, estimated, splitNames?.get(peak.key)).split;
       return {
-        key: peak.key, sourceId: peak.sourceId, variant: peak.variant, estimated: peak.estimated === true,
-        text: peakText(peak, alternativeSuffix, true),
-        minX, maxX, inPlot: centerX >= margin.left - 1 && centerX <= margin.left + plotWidth + 1
+        key: peak.key, sourceId: peak.sourceId, variant: peak.variant, estimated, text,
+        // An estimate's range is read with its text, which the short label leaves out.
+        spoken: !split ? text : estimateRange(text) ? `${text}, ${split}` : stripLabelText(text, estimated, split),
+        tier: peak.variant === "primary" ? confidenceTier(peak) : undefined,
+        x: centerX, minX, maxX, inPlot: centerX >= margin.left - 1 && centerX <= margin.left + plotWidth + 1
       };
     });
-    const total = sampled.xs.length > 0 ? spectrumPathFrom(sampled.xs, sampled.totals, heightScale, baseY) : "";
-    const fillPath = total ? `${total}L${round(sampled.xs[sampled.xs.length - 1]!)} ${round(baseY)}L${round(sampled.xs[0]!)} ${round(baseY)}` : "";
-    return (
-      <NmrSpectrumBody
-        geometry={drawn} plan={nmrPlan} peaks={peaks} activePeakIds={activePeakIds}
-        curvePaths={spectrumCurvePaths.map(({ key, style, d }) => ({ key, className: curveClassName(style), d }))}
-        activeCurvePath={activeCurvePath} fillPath={fillPath} curveWidth={curveWidth}
-        svgLabel={`Predicted ${formatNucleus(nucleus)} spectrum; scroll to zoom, drag to pan`}
-        observeFrequency={observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz)}
-        svgRef={interaction?.svgRef} onHoverPeak={interaction?.onHoverPeak} onPointerDown={interaction?.onPointerDown}
-        onPointerMove={interaction?.onPointerMove} onPointerEnd={interaction?.onPointerEnd}
-      />
-    );
+    const totalPoints = spectrumPointsFrom(sampled.xs, sampled.totals, heightScale, baseY);
+    // The area under the curve: along it, then back along the baseline.
+    const fillPoints = totalPoints.length > 0
+      ? [...totalPoints, { x: round(sampled.xs[sampled.xs.length - 1]!), y: round(baseY) }, { x: round(sampled.xs[0]!), y: round(baseY) }]
+      : [];
+    const fillPath = spectrumPathOf(fillPoints);
+    const body: NmrSpectrumBodyProps = {
+      geometry: drawn, plan: nmrPlan, axisTicks: rulerMarks(view, tickStep, xOf), peaks, activePeakIds,
+      curvePaths: spectrumCurvePaths.map(({ key, style, d, points }) => ({ key, className: curveClassName(style), d, points })),
+      activeCurvePath, fillPath, fillPoints, curveWidth,
+      svgLabel: `Predicted ${formatNucleus(nucleus)} spectrum; scroll to zoom, drag to pan`,
+      observeFrequency: observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz),
+      svgRef: interaction?.svgRef, onHoverPeak: interaction?.onHoverPeak, onPointerDown: interaction?.onPointerDown,
+      onPointerMove: interaction?.onPointerMove, onPointerEnd: interaction?.onPointerEnd
+    };
+    onPlan?.(body);
+    return <NmrSpectrumBody {...body} />;
   }
   return (
     <svg
@@ -392,12 +408,21 @@ export function drawNmrSpectrumAtExportSize(props: SpectrumDrawingProps): SVGSVG
   return drawSpectrumForExport(props, NMR_EXPORT_SPECTRUM_GEOMETRY);
 }
 
+/** The same drawing, with what it was drawn from: the values `NmrSpectrumBody` took, which a copy as objects is made of. */
+export function drawNmrSpectrumForCopy(props: SpectrumDrawingProps): { svg: SVGSVGElement; plan: NmrSpectrumBodyProps | undefined } {
+  let plan: NmrSpectrumBodyProps | undefined;
+  const svg = drawSpectrumForExport(props, NMR_EXPORT_SPECTRUM_GEOMETRY, (body) => { plan = body; });
+  return { svg, plan };
+}
+
 /** The spectrum drawn for the clipboard or a file. It is made at once, inside the click: a browser
  * accepts a clipboard write only then. */
-export function drawSpectrumForExport(props: SpectrumDrawingProps, geometry: SpectrumGeometry = EXPORT_SPECTRUM_GEOMETRY): SVGSVGElement {
+export function drawSpectrumForExport(
+  props: SpectrumDrawingProps, geometry: SpectrumGeometry = EXPORT_SPECTRUM_GEOMETRY, onPlan?: (body: NmrSpectrumBodyProps) => void
+): SVGSVGElement {
   const host = document.createElement("div");
   const root = createRoot(host);
-  flushSync(() => root.render(<SpectrumDrawing {...props} geometry={geometry} />));
+  flushSync(() => root.render(<SpectrumDrawing {...props} geometry={geometry} onPlan={onPlan} />));
   const svg = host.querySelector("svg")!.cloneNode(true) as SVGSVGElement;
   root.unmount();
   return svg;
@@ -800,7 +825,7 @@ function styledSpectrumPaths(
   sampled: StyledEnvelopeSample,
   heightScale: number,
   baseY: number
-): { key: string; style: CurveStyle; d: string }[] {
+): { key: string; style: CurveStyle; d: string; points: SpectrumPoint[] }[] {
   if (sampled.xs.length === 0) return [];
   const dominantStyleAt = (index: number): CurveStyle => {
     let dominant: CurveStyle = "trusted";
@@ -814,35 +839,34 @@ function styledSpectrumPaths(
     return dominant;
   };
 
-  const paths: { key: string; style: CurveStyle; d: string }[] = [];
+  const paths: { key: string; style: CurveStyle; d: string; points: SpectrumPoint[] }[] = [];
   let style = dominantStyleAt(0);
   let start = 0;
   for (let index = 1; index < sampled.xs.length; index += 1) {
     const nextStyle = dominantStyleAt(index);
     if (nextStyle === style) continue;
-    paths.push({
-      key: `${style}-${paths.length}`,
-      style,
-      d: spectrumPathFrom(sampled.xs.slice(start, index + 1), sampled.totals.slice(start, index + 1), heightScale, baseY)
-    });
+    const points = spectrumPointsFrom(sampled.xs.slice(start, index + 1), sampled.totals.slice(start, index + 1), heightScale, baseY);
+    paths.push({ key: `${style}-${paths.length}`, style, d: spectrumPathOf(points), points });
     start = index;
     style = nextStyle;
   }
-  paths.push({
-    key: `${style}-${paths.length}`,
-    style,
-    d: spectrumPathFrom(sampled.xs.slice(start), sampled.totals.slice(start), heightScale, baseY)
-  });
+  const lastPoints = spectrumPointsFrom(sampled.xs.slice(start), sampled.totals.slice(start), heightScale, baseY);
+  paths.push({ key: `${style}-${paths.length}`, style, d: spectrumPathOf(lastPoints), points: lastPoints });
   return paths;
 }
 
 /** Build an SVG polyline `d` from sampled heights at a given value→pixel `scale`, along the baseline. */
 function spectrumPathFrom(xs: readonly number[], totals: readonly number[], scale: number, baseY: number): string {
-  let d = "";
-  for (let i = 0; i < xs.length; i += 1) {
-    d += `${i === 0 ? "M" : "L"}${round(xs[i])} ${round(baseY - totals[i] * scale)}`;
-  }
-  return d;
+  return spectrumPathOf(spectrumPointsFrom(xs, totals, scale, baseY));
+}
+
+/** The points of a path as it is written, with one decimal. A copy of the spectrum as objects takes these same points. */
+function spectrumPointsFrom(xs: readonly number[], totals: readonly number[], scale: number, baseY: number): SpectrumPoint[] {
+  return xs.map((x, i) => ({ x: round(x), y: round(baseY - totals[i]! * scale) }));
+}
+
+function spectrumPathOf(points: readonly SpectrumPoint[]): string {
+  return points.map(({ x, y }, i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join("");
 }
 
 function axisTicks(min: number, max: number, step = niceStep((max - min) / 6)): number[] {
@@ -858,9 +882,10 @@ function axisTicks(min: number, max: number, step = niceStep((max - min) / 6)): 
 
 interface PlacedTick { tick: number; x: number; labelX: number }
 
-/** The ppm numbers of the axis. Where the geometry fits them, the step grows until no two numbers
- * touch, and a number at the end of the axis moves in rather than being cut off. */
-function placeTicks(view: { min: number; max: number }, xOf: (ppm: number) => number, geometry: SpectrumGeometry): PlacedTick[] {
+/** The ppm numbers of the axis, and the step between them. Where the geometry fits them, the step
+ * grows until no two numbers touch, and a number at the end of the axis moves in rather than being
+ * cut off. */
+function placeTicks(view: { min: number; max: number }, xOf: (ppm: number) => number, geometry: SpectrumGeometry): { ticks: PlacedTick[]; step: number } {
   const { margin, tickText, tickGap } = geometry;
   const plotWidth = plotWidthOf(geometry);
   const place = (ticks: readonly number[]): PlacedTick[] => ticks.flatMap((tick) => {
@@ -870,23 +895,25 @@ function placeTicks(view: { min: number; max: number }, xOf: (ppm: number) => nu
     const half = estimateAnnotationTextWidth(String(tick), tickText.size) / 2 + EDGE_CLEARANCE;
     return [{ tick, x, labelX: clamp(x, half, geometry.width - half) }];
   });
-  if (tickGap === undefined) return place(axisTicks(view.min, view.max));
+  if (tickGap === undefined) return { ticks: place(axisTicks(view.min, view.max)), step: niceStep((view.max - view.min) / 6) };
   const span = view.max - view.min;
   const intervals = clamp(Math.floor(plotWidth / 110), 6, 10);
   let step = niceStep(span / intervals);
   let ticks: PlacedTick[] = [];
+  let ticksStep = step;
   for (let attempt = 0; attempt < 12; attempt += 1) {
     // Numbers have at most two decimals, so a finer step would not be a round one.
     if (Math.abs(step * 100 - Math.round(step * 100)) < 1e-6) {
       ticks = place(axisTicks(view.min, view.max, step));
+      ticksStep = step;
       const byX = [...ticks].sort((a, b) => a.labelX - b.labelX);
       const room = (a: PlacedTick, b: PlacedTick): number => b.labelX - a.labelX -
         (estimateAnnotationTextWidth(String(a.tick), tickText.size) + estimateAnnotationTextWidth(String(b.tick), tickText.size)) / 2;
-      if (byX.every((tick, index) => index === 0 || room(byX[index - 1], tick) >= tickGap)) return ticks;
+      if (byX.every((tick, index) => index === 0 || room(byX[index - 1], tick) >= tickGap)) return { ticks, step };
     }
     step = niceStep(step * 1.01);
   }
-  return ticks.slice(0, 1);
+  return { ticks: ticks.slice(0, 1), step: ticksStep };
 }
 
 function niceStep(rough: number): number {

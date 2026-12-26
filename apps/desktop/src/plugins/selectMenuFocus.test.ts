@@ -18,7 +18,7 @@ describe("a select whose list is opening keeps its focus", () => {
     expect(opensDropdownMenu(null)).toBe(false);
   });
 
-  it("protects the select from the blur of a refused acquisition, on Linux only, just after its press", () => {
+  it("protects the select from the blur of a refused acquisition, on Linux and Windows, just after its press", () => {
     const active = select();
     expect(keepsSelectMenuOpen("linux", active, 1_000, 1_000 + 40)).toBe(true);
     expect(keepsSelectMenuOpen("linux", active, 1_000, 1_000 + SELECT_MENU_GRACE_MS - 1)).toBe(true);
@@ -26,7 +26,10 @@ describe("a select whose list is opening keeps its focus", () => {
     expect(keepsSelectMenuOpen("linux", active, 1_000, 1_000 + SELECT_MENU_GRACE_MS)).toBe(false);
     expect(keepsSelectMenuOpen("linux", active, undefined, 1_040)).toBe(false);
     expect(keepsSelectMenuOpen("macos", active, 1_000, 1_040)).toBe(false);
-    expect(keepsSelectMenuOpen("windows", active, 1_000, 1_040)).toBe(false);
+    expect(keepsSelectMenuOpen("windows", active, 1_000, 1_040)).toBe(true);
+    expect(keepsSelectMenuOpen("windows", active, 1_000, 1_000 + SELECT_MENU_GRACE_MS)).toBe(false);
+    expect(keepsSelectMenuOpen("windows", active, undefined, 1_040)).toBe(false);
+    expect(keepsSelectMenuOpen("windows", document.createElement("input"), 1_000, 1_040)).toBe(false);
     expect(keepsSelectMenuOpen("linux", document.createElement("input"), 1_000, 1_040)).toBe(false);
     expect(keepsSelectMenuOpen("linux", null, 1_000, 1_040)).toBe(false);
   });

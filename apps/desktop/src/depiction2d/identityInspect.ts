@@ -2,6 +2,7 @@ import { inspectHydrogenNormalizedIdentity, unverifiableStereoReason } from "@ch
 import { detectMolfileFormat, parseMolfileGraph } from "@chemdraft/clipboard-adapter";
 import { compositionFromRdkitJson, rdkitHasIndeterminateBonds, stereochemistryLabels,
   type RdkitMinimalModule, type RdkitJson } from "@chemdraft/rdkit-adapter";
+import { drawnStereoReading } from "@chemdraft/rdkit-adapter/identifiers";
 import { PluginRequestLimits } from "@chemdraft/plugin-api";
 import type { StereoTags, StructureInspection } from "../plugins/requestWrites/structureIdentity";
 import type { StructureInspectionDetails, WorkerInspection } from "./identityProtocol";
@@ -62,6 +63,7 @@ export function inspectStructureInWorker(
   if (typeof details === "object" && !detectMolfileFormat(value)) {
     return { valid: false, code: "unsupported", reason: "Connection-point verification requires a molfile." };
   }
+  const readsDrawnStereo = details === "drawnStereo" || details === "drawnStereoLetters";
   const writeIdentity = details === "writeIdentity" || typeof details === "object";
   const identity = !details || writeIdentity ? inspectHydrogenNormalizedIdentity(module, value, stereoReference) : undefined;
   if (identity?.valid === false) return identity;
@@ -80,7 +82,8 @@ export function inspectStructureInWorker(
     }).length, 0);
     const atomCount = graph.molecules.reduce((count, mol) => count + mol.atoms.length, 0);
     const bondCount = graph.molecules.reduce((count, mol) => count + mol.bonds.length, 0);
-    if (details && (heavyAtoms > PluginRequestLimits.heavyAtoms || atomCount > PluginRequestLimits.atomsPerMolecule ||
+    // The user's own drawing is read at any size; the limits are for what a plugin or an assistant hands in.
+    if (details && !readsDrawnStereo && (heavyAtoms > PluginRequestLimits.heavyAtoms || atomCount > PluginRequestLimits.atomsPerMolecule ||
         bondCount > PluginRequestLimits.bondsPerMolecule)) {
       return { valid: false, code: "limit", reason: `Structure exceeds inspection limits (${heavyAtoms} heavy atoms, ${atomCount} atoms, ${bondCount} bonds).` };
     }
@@ -104,6 +107,10 @@ export function inspectStructureInWorker(
       warnings: details === "stereochemistry" && composition.presentElements.includes("*")
         ? ["The formula contains a placeholder (*) with unspecified elemental composition."] : []
     };
+    if (readsDrawnStereo) {
+      const drawnStereo = drawnStereoReading(module, value, { letters: details === "drawnStereoLetters" });
+      return drawnStereo ? { ...result, drawnStereo } : { valid: false, reason: "RDKit could not read the drawing's stereochemistry." };
+    }
     if (details === "dativeClipboard") {
       const atomOrder = JSON.parse(molecule.get_prop?.("_smilesAtomOutputOrder") ?? "null");
       if (!Array.isArray(atomOrder) || atomOrder.length !== atomCount || new Set(atomOrder).size !== atomCount ||

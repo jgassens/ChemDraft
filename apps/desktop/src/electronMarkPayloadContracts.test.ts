@@ -1430,36 +1430,6 @@ function mergeOwners(result: ElectronMarkEditResult): Map<string, ElectronMarkOw
   return ownersAfter(result, { pair: ownedBy(ownerTriple(PAGE, "S", requiredSuccessors(result).q1)) });
 }
 
-// Ledger entry merge-into-rotated-molecule-moves-atoms (stage to be assigned): merging into a turned
-// molecule moves S's atoms on the page. mergeNativeMoleculeObjects copies Q's raw coordinates into S
-// and refreshNativeSingleBondGraph recomputes S's frame (documentWorkflow.ts), so at 37° and 180°
-// S's p0 and p1 and Q's absorbed q0 and q1 are drawn away from where they were. At 0° the check
-// stays ordinary; at 90° the merge does not absorb Q (merge-onto-rotated-molecule-hits-wrong-atom).
-const MERGE_MOVES_DEFECT = "merge-into-rotated-molecule-moves-atoms";
-
-/** The largest page distance S's own atoms and Q's absorbed atoms moved in the merge. */
-interface MergeMoves {
-  /** S's p0 and p1. */
-  readonly host: number;
-  /** Q's q0 and q1, against their successors in S. */
-  readonly absorbed: number;
-}
-
-/** Today's measured movement at the angles where the defect shows (two runs agreed). */
-const MERGE_MOVES_PINS: Partial<Record<ElectronMarkAngle, MergeMoves>> = {
-  37: { host: 13.961404881824096, absorbed: 13.961404881824096 },
-  180: { host: 44, absorbed: 44 }
-};
-
-function mergeMoves(result: ElectronMarkEditResult): MergeMoves {
-  const { q0, q1 } = requiredSuccessors(result);
-  const S = moleculeOf(result.after, "S"), hostBefore = moleculeOf(result.before, "S"), Q = moleculeOf(result.before, "Q");
-  return {
-    host: largestMiss([drawnOf(S, "p0"), drawnOf(S, "p1")], [drawnOf(hostBefore, "p0"), drawnOf(hostBefore, "p1")]),
-    absorbed: largestMiss([drawnOf(S, q0), drawnOf(S, q1)], [drawnOf(Q, "q0"), drawnOf(Q, "q1")])
-  };
-}
-
 function mergeTests(angle: ElectronMarkAngle) {
   const label = `merge | ${angle}° | applyFreeformSingleBondToolAtPoint`;
   const pinned = mergeDefectAt(angle);
@@ -1482,32 +1452,14 @@ function mergeTests(angle: ElectronMarkAngle) {
       const result = edit();
       expect(markAtomLink(markOf(result.after, "pair"))).toStrictEqual({ objectId: "S", atomId: requiredSuccessors(result).q1 });
     });
-    const movedPin = MERGE_MOVES_PINS[angle];
-    if (!movedPin) {
-      it(`${label} | S's own atoms and Q's absorbed q0 and q1 stay drawn where they were`, () => {
-        const result = edit();
-        const { q0, q1 } = requiredSuccessors(result);
-        const S = moleculeOf(result.after, "S"), hostBefore = moleculeOf(result.before, "S"), Q = moleculeOf(result.before, "Q");
-        expect(largestMiss([drawnOf(S, "p0"), drawnOf(S, "p1")], [drawnOf(hostBefore, "p0"), drawnOf(hostBefore, "p1")]), "S's p0 and p1")
-          .toBeLessThanOrEqual(EXACT);
-        expect(largestMiss([drawnOf(S, q0), drawnOf(S, q1)], [drawnOf(Q, "q0"), drawnOf(Q, "q1")]), "Q's q0 and q1").toBeLessThanOrEqual(EXACT);
-      });
-    } else {
-      let moved: MergeMoves | undefined;
-      beforeAll(() => { moved = mergeMoves(edit()); });
-      const observedMoves = () => {
-        if (!moved) throw new TypeError(`${label}: the merge movement observation was not built`);
-        return moved;
-      };
-      it.fails(`${MERGE_MOVES_DEFECT} | merge | ${angle}° | (${STAGE_TO_BE_ASSIGNED}) | S's own atoms and Q's absorbed q0 and q1 stay drawn where they were`, () => {
-        expect(Math.max(observedMoves().host, observedMoves().absorbed)).toBeLessThanOrEqual(EXACT);
-      });
-      // Ledger merge-into-rotated-molecule-moves-atoms: today's measured movement at this angle. This pin is removed when the defect is fixed.
-      it(`${MERGE_MOVES_DEFECT} | merge | ${angle}° | (${STAGE_TO_BE_ASSIGNED}) | S's p0 and p1 and Q's q0 and q1 each move ${movedPin.host} px | defect, pinned`, () => {
-        expect(observedMoves().host, "S's p0 and p1").toBeCloseTo(movedPin.host, 6);
-        expect(observedMoves().absorbed, "Q's q0 and q1").toBeCloseTo(movedPin.absorbed, 6);
-      });
-    }
+    it(`${label} | S's own atoms and Q's absorbed q0 and q1 stay drawn where they were`, () => {
+      const result = edit();
+      const { q0, q1 } = requiredSuccessors(result);
+      const S = moleculeOf(result.after, "S"), hostBefore = moleculeOf(result.before, "S"), Q = moleculeOf(result.before, "Q");
+      expect(largestMiss([drawnOf(S, "p0"), drawnOf(S, "p1")], [drawnOf(hostBefore, "p0"), drawnOf(hostBefore, "p1")]), "S's p0 and p1")
+        .toBeLessThanOrEqual(EXACT);
+      expect(largestMiss([drawnOf(S, q0), drawnOf(S, q1)], [drawnOf(Q, "q0"), drawnOf(Q, "q1")]), "Q's q0 and q1").toBeLessThanOrEqual(EXACT);
+    });
   }
   if (!pinned) {
     it(`${label} | the new bond joins S/p1 and the absorbed q0, the endpoint it was dropped on`, () => {

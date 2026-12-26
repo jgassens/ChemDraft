@@ -8,6 +8,7 @@ import type { ExportWarning } from "@chemdraft/export-engine";
 import type { RdkitJson } from "@chemdraft/rdkit-adapter";
 import { moleculeSourceHasAtomMaps, smilesAtomSymbol, smilesGraph } from "./atomMaps";
 import { expandNativeMoleculeLabelGroups, nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence } from "./atoms";
+import { moleculeBeforeTilt, writtenBeforeTiltWarnings } from "./flatDrawing";
 import { createSmilesMolecule, type PastedStructureDepiction } from "./molecule";
 import { liveStereoPerceptionMolfile } from "./liveStereoPerception";
 import { moleculeSmiles, smilesHydrogenWarning, type ComputeStructureIdentifiers } from "./moleculeSmiles";
@@ -455,6 +456,7 @@ function stereoDifferences(drawn: Awaited<ReturnType<typeof drawnStereo>>, tags:
 }
 
 export async function writeDativeClipboardSmiles(mol: MoleculeObject, engines: DativeClipboardEngines) {
+  mol = moleculeBeforeTilt(mol);
   const drawing = drawingGraph(mol);
   const read = await inspectDrawing(drawing, engines);
   const text = arrowText(read, drawing.arrows);
@@ -504,6 +506,8 @@ export async function plainDativeClipboardFallback(
   mol: MoleculeObject, index: number, warnings: ExportWarning[], compute?: ComputeStructureIdentifiers,
   engines?: DativeClipboardEngines
 ) {
+  warnings.push(...writtenBeforeTiltWarnings(mol, index + 1));
+  mol = moleculeBeforeTilt(mol);
   let written: Awaited<ReturnType<ComputeStructureIdentifiers>>;
   let reparsed = false;
   const plain: ComputeStructureIdentifiers | undefined = compute && (async (value, options) => {

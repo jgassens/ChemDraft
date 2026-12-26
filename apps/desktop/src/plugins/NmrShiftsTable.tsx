@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import type { PluginPanelSection } from "@chemdraft/plugin-api";
 
 import { compactShifts, peakIdForShiftRow, type AtomNames, type NamedFigure } from "./nmrShiftRows";
+import { ScrollBox } from "./ScrollBox";
 import type { NmrFigureHover } from "./types";
 
 type TableSection = Extract<PluginPanelSection, { kind: "table" }>;
@@ -28,7 +29,7 @@ export function NmrShiftsTable({ section, names, fallbackNucleus, figures, hover
   if (!compact) return <>{renderTable(section)}</>;
   return (
     <div className="nmr-shifts">
-      <div className="nmr-shifts-scroll">
+      <ScrollBox className="nmr-shifts-scroll" label={section.title || "Shifts"}>
       <table className="nmr-shifts-table">
         <thead>
           <tr>
@@ -63,7 +64,7 @@ export function NmrShiftsTable({ section, names, fallbackNucleus, figures, hover
           })}
         </tbody>
       </table>
-      </div>
+      </ScrollBox>
       <button type="button" className="nmr-more" aria-expanded={more} aria-controls={fullId} onClick={() => setMore((open) => !open)}>
         {more ? "Fewer columns" : "More columns"}
       </button>

@@ -385,8 +385,9 @@ export async function respondToSaveTextFile(requestId: string, result: SaveTextF
 }
 
 /** Detached panels never receive clipboard or filesystem permission. Subscribe before forwarding. */
-export function requestCopySpectrumFromMain(pngBase64: string, svg: string): Promise<boolean> {
-  return requestSpectrumWindowAction({ kind: "copySpectrum", pngBase64, svg }, false, isCopyResult, (reply) => reply.ok, 10_000);
+export function requestCopySpectrumFromMain(pngBase64: string, svg: string, selection?: string): Promise<boolean> {
+  return requestSpectrumWindowAction({ kind: "copySpectrum", pngBase64, svg, ...(selection === undefined ? {} : { selection }) },
+    false, isCopyResult, (reply) => reply.ok, 10_000);
 }
 
 export function requestSaveBinaryFileFromMain(

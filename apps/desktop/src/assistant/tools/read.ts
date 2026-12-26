@@ -1,4 +1,5 @@
-import { stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { readerMolfile } from "@chemdraft/chem-core";
+import { moleculeBeforeTilt, stereoPerceptionMolfile, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
 import { requireDocument, type AssistantToolContext } from "../AssistantToolContext";
 import { documentSummary } from "../documentSummary";
 import { findObject, inspectMolecule } from "../writeBuilder";
@@ -15,12 +16,13 @@ export function getSelection(context: AssistantToolContext) {
 export async function getStructure(context: AssistantToolContext, input: ToolInput<"get_structure">) {
   const { object } = findObject(context, requireDocument(context), input.objectId);
   if (object.type !== "molecule") throw new Error(`${object.id} is not a molecule.`);
+  const tilted = writtenBeforeTiltWarnings(object, 1).map(warning => warning.message);
   if (input.format === "molfile") {
-    const warnings: string[] = [];
-    return { ...input, structure: stereoPerceptionMolfile(object, warnings), warnings };
+    const warnings: string[] = [...tilted];
+    return { ...input, structure: readerMolfile(stereoPerceptionMolfile(moleculeBeforeTilt(object), warnings)), warnings };
   }
   const result = await inspectMolecule(context, object);
-  return { ...input, structure: result.canonicalSmiles, warnings: result.warnings };
+  return { ...input, structure: result.canonicalSmiles, warnings: [...tilted, ...result.warnings] };
 }
 function base64(bytes: Uint8Array): string {
   let binary = "";

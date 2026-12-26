@@ -4,7 +4,7 @@ import { nativeElementFromAtomLabel, parseCondensedLabelFormula } from "@chemdra
 import type { PluginPanelReport, PluginSelectionSnapshot } from "@chemdraft/plugin-api";
 
 import { captureDocumentFigureDetails, knownDocumentFigureDetails } from "./nmrDocumentFigure";
-import { NMR_PREDICTOR_PLUGIN_ID, RUN_AGAIN_ADVICE } from "./pluginReportWording";
+import { NMR_PREDICTOR_PLUGIN_ID, OTHER_TAB_REASON, RUN_AGAIN_ADVICE } from "./pluginReportWording";
 import { buildPluginSelectionSnapshot, sameChemistry, selectedMoleculeSource } from "./selectionSnapshot";
 import {
   isSwitchNucleus, limitSwitchError, MOST_ERROR_CHARACTERS, nucleusFromPanelAction, reportHasFigure, shownNucleus, SWITCH_NUCLEI,
@@ -12,7 +12,7 @@ import {
 } from "./nucleusSwitchView";
 
 export * from "./nucleusSwitchView";
-export { NMR_PREDICTOR_PLUGIN_ID };
+export { NMR_PREDICTOR_PLUGIN_ID, OTHER_TAB_REASON };
 
 /**
  * Switching the nucleus inside the NMR Prediction window, and running it again.
@@ -186,7 +186,6 @@ export type NucleusSwitchStart =
 
 export const MOLECULE_GONE_REASON = `The molecule of this spectrum is no longer in the open document. ${RUN_AGAIN_ADVICE}`;
 export const MOLECULE_CHANGED_REASON = `This molecule has changed since the spectrum was predicted. ${RUN_AGAIN_ADVICE}`;
-export const OTHER_TAB_REASON = "Open the document tab this spectrum came from, then choose again.";
 export const MOLECULE_UNCLEAR_REASON = `The document has more than one molecule this spectrum could belong to. ${RUN_AGAIN_ADVICE}`;
 export const WRONG_FIGURE_REASON =
   "The predictor answered with a spectrum of another nucleus or another molecule, so it is not shown.";
@@ -391,10 +390,16 @@ export class NucleusSwitchController {
       captureDocumentFigureDetails(original, report);
     }
     const details = knownDocumentFigureDetails(report);
+    // The line for another tab is only true while that tab is in front; it goes with the bar's sentence.
+    if (state?.error === limitSwitchError(OTHER_TAB_REASON) && !this.inAnotherTab(state)) {
+      delete state.error;
+      delete state.errorNumber;
+    }
     return {
       options,
       selected: state?.running?.nucleus ?? shown,
       busy: state?.running !== undefined,
+      ...(this.inAnotherTab(state) ? { otherTab: true } : {}),
       ...(state?.error ? { error: state.error, ...(state.errorNumber ? { errorNumber: state.errorNumber } : {}) } : {}),
       ...(details?.hydrogens ? { hydrogens: details.hydrogens } : {}),
       ...(details?.bondStyles ? { bondStyles: details.bondStyles } : {})

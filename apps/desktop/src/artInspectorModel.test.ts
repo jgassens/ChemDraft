@@ -7,6 +7,7 @@ import {
   type DocumentObject,
   type ElectronMarkObject,
   type GraphicObject,
+  type GroupObject,
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
@@ -506,6 +507,31 @@ describe("ArtInspectorModel", () => {
     expect(selectedGraphicObjectsForArtInspector(document)).toEqual([circle]);
   });
 
+  it("reads the art parts inside a selected group, once each, and never a molecule in it", () => {
+    const line = pathGraphic("line", "line");
+    const circle = ellipseGraphic("circle");
+    const molecule = moleculeObject("mol_in_group");
+    const inner = groupObject("group_inner", ["circle"]);
+    const outer = groupObject("group_outer", ["mol_in_group", "line", "group_inner", "group_outer"]);
+    const document = documentWithSelectedObjects([molecule, line, circle, inner, outer], ["group_outer", "line"]);
+
+    expect(selectedGraphicObjectsForArtInspector(document)).toEqual([line, circle]);
+    expect(selectedVisualObjectsForArtInspector(document)).toEqual([line, circle]);
+    const model = createArtInspectorModel({ document, selectedGraphicObjects: [], selectedVisualObjects: selectedVisualObjectsForArtInspector(document) });
+    expect(model.selectedGraphicIds).toEqual(["line", "circle"]);
+    // The line is selected itself, so it keeps the arrow-end controls; the circle, reached only through the group, has none.
+    expect(model.markersSupportedCount).toBe(1);
+  });
+
+  it("reads nothing from a group of molecules only, and a molecule selected itself still counts", () => {
+    const molecule = moleculeObject("mol_a");
+    const group = groupObject("group_a", ["mol_a"]);
+    const document = documentWithSelectedObjects([molecule, group], ["group_a"]);
+    expect(selectedVisualObjectsForArtInspector(document)).toEqual([]);
+    expect(createArtInspectorModel({ document, selectedGraphicObjects: [], selectedVisualObjects: [] }).selectedCount).toBe(0);
+    expect(selectedVisualObjectsForArtInspector(documentWithSelectedObjects([molecule, group], ["mol_a"]))).toEqual([molecule]);
+  });
+
   it("models selected molecules as art fill/stroke targets from the Art toolbar", () => {
     const molecule = moleculeObject("mol_effect", {
       style: {
@@ -734,6 +760,10 @@ function rectGraphic(id: string, overrides: Partial<GraphicObject> = {}): Graphi
       ...overrides.data
     }
   };
+}
+
+function groupObject(id: string, childObjectIds: string[]): GroupObject {
+  return { id, type: "group", x: 0, y: 0, width: 10, height: 10, rotation: 0, style: {}, childObjectIds };
 }
 
 function moleculeObject(id: string, overrides: Partial<MoleculeObject> = {}): MoleculeObject {

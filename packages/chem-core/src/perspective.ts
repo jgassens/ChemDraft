@@ -66,6 +66,7 @@ import type {
   MoleculeObject
 } from "./schemas";
 import { chemicalBonds } from "./bondGraph";
+import { readerOmittedMarkBondIds } from "./readerStereoMarks";
 import {
   diffChemicalIdentity,
   snapshotChemicalIdentity,
@@ -391,11 +392,14 @@ export function flattenPerspectiveFrom3D(
   // bond in document order wins for the drawn-parity pre-check. That is safe: the
   // check can only become more conservative (a real contradiction still refuses),
   // and all original markers are stripped before re-encoding regardless.
+  // A mark every stereo reader leaves out is left out here too, so the check reads what the
+  // conformer engine read.
+  const omittedMarks = readerOmittedMarkBondIds(mol2dOriginal);
   const originalMarkerByCenter = new Map<string, { neighborId: string; style: StereoMarkerStyle }>();
   const unknownCenters = new Set(bonds.filter(bond => bond.display?.bondStyle === "wavy").map(bond => bond.fromAtomId));
   for (const bond of bonds) {
     if (isStereoStyle(bond.display?.bondStyle)) {
-      if (unknownCenters.has(bond.fromAtomId)) continue;
+      if (unknownCenters.has(bond.fromAtomId) || omittedMarks.has(bond.id)) continue;
       // narrow end (stereocenter) is fromAtomId by ChemDraft convention.
       // A wedge/hash only encodes stereo at an ACTUAL stereocenter. When the caller supplies the
       // perceived stereocenter set, ignore markers on non-centers: they are graphic "toward/away"

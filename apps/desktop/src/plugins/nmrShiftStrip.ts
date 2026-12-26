@@ -27,9 +27,9 @@ export interface StripLabelRequest {
   key: string;
   /** Where the peak is, on the page. */
   x: number;
-  /** The text as shown. Used for the order of omission. */
+  /** The text without its splitting. Used for the order of omission, which the splittings must not change. */
   text: string;
-  /** Length of the text along the upright direction, in pixels. */
+  /** Length of the text as shown, along the upright direction, in pixels. */
   length: number;
   estimated: boolean;
 }
@@ -81,7 +81,7 @@ const SLANT = 1.4;
 const LEADER_GAP = 2.5;
 const LEAST_CHANNEL = 6;
 const LEAST_BEND_ZONE = 12;
-const MOST_ROWS = 18;
+export const MOST_ROWS = 18;
 /** Beyond this many labels the order of omission is computed once, not after every removal. */
 const MOST_FOR_EXACT_OMISSION = 400;
 

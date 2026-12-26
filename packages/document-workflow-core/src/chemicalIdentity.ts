@@ -2,6 +2,7 @@ import { chemicalMolecule, moleculeToMolfileV2000, moleculeToMolfileV3000, warni
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "./atoms";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import { moleculeBeforeTilt } from "./flatDrawing";
 import { markV2000UnspecifiedDoubleBonds, sourceBondSemantics } from "./sourceBondSemantics";
 import { smilesAtomMapNumbers } from "./atomMaps";
 
@@ -243,10 +244,13 @@ export function chemicalIdentityMolfile(drawn: MoleculeObject, warnings: string[
   return chemicalIdentitySource(drawn, warnings, "v2000").molfile;
 }
 
-/** Also retain the graph in CTAB order for callers that map engine indices to drawn IDs. */
+/**
+ * Also retain the graph in CTAB order for callers that map engine indices to drawn IDs. A tilted molecule is what it was
+ * drawn as before the tilt.
+ */
 export function chemicalIdentitySource(drawn: MoleculeObject, warnings: string[], version: "v2000" | "v3000") {
   // The graph returned is the one written, in CTAB order: no hydrogen bonds.
-  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(chemicalMolecule(drawn));
+  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(chemicalMolecule(moleculeBeforeTilt(drawn)));
   const write = version === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000;
   const molfile = write(molecule, { fromDocFrame: true, unknownBondOrders: "refuse", warnings,
     abbreviations: "rgroup", placeholderAtoms, spellLabel: nativeSingleHeavyElementLabelValence,

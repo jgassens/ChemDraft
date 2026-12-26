@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { atomLabelAtPoint, distanceToSegment, nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
+import { atomLabelAtPoint, distanceToSegment, nativeAtomLabelPressBoxes, transformPointForObject } from "@chemdraft/layout-engine";
 import { plannedBondStrokes } from "@chemdraft/layout-engine/testing";
 import { nativeMoleculeCanvasHoverTarget } from "./interaction/hitTest";
 import {
@@ -1226,6 +1226,54 @@ describe("chains and bonds beside the atoms and bonds of other molecules", () =>
         for (const eye of seen) expect(Math.hypot(atom.x - eye.x, atom.y - eye.y), `${degrees}, ${length}`).toBeGreaterThan(hiddenWithin);
       }
     }
+  });
+
+  /** Two ethanes on one line, each turned by its stored rotation: what a file can hold, though no rotate command does. */
+  const turnedPair = (sourceRotation: number, targetRotation: number) => {
+    const both = ethane({ x: 298.21, y: 300 }, { x: 320.21, y: 300 }, ethane({ x: 200, y: 300 }, { x: 222, y: 300 }));
+    const [source, target] = molecules(both);
+    const document = applyPatch(applyPatch(both, { op: "updateObject", objectId: source!.id, changes: { rotation: sourceRotation } }),
+      { op: "updateObject", objectId: target!.id, changes: { rotation: targetRotation } });
+    return { document, source: source!, anchor: source!.atoms[1]! };
+  };
+  /** Where each atom is seen, molecule by molecule and atom by atom in order. */
+  const seenAtoms = (document: ReturnType<typeof createPhase4Document>) =>
+    molecules(document).flatMap(molecule => molecule.atoms.map(atom => transformPointForObject(molecule, atom)));
+  const expectStayed = (result: ReturnType<typeof createPhase4Document>, before: ReturnType<typeof createPhase4Document>, label: string) => {
+    const after = seenAtoms(result);
+    for (const atom of seenAtoms(before)) {
+      expect(Math.min(...after.map(other => Math.hypot(other.x - atom.x, other.y - atom.y))), label).toBeLessThan(1e-6);
+    }
+  };
+
+  it("a bond joining two molecules leaves every atom where it is seen, whichever of them holds a rotation", () => {
+    for (const [sourceRotation, targetRotation] of [[90, 0], [37, 0], [0, 90], [37, 90]] as const) {
+      const { document, source, anchor } = turnedPair(sourceRotation, targetRotation);
+      const release = nativeFreeformSingleBondToolAtPoint(document, source.id, anchor.id, { x: 298.21, y: 300 }, { placementAltKey: false }).document;
+      expect(molecules(release), `${sourceRotation}, ${targetRotation}`).toHaveLength(1);
+      expectStayed(release, document, `${sourceRotation}, ${targetRotation}`);
+    }
+  });
+
+  it("a chain from a turned molecule joins no other molecule, whose atoms stay where they are", () => {
+    for (const rotation of [90, 37]) {
+      const { document, source, anchor } = turnedPair(rotation, 0);
+      const target = molecules(document)[1]!;
+      const result = applyNativeChainTool(document, anchor, { x: 298.21, y: 300 }, { objectId: source.id, atomId: anchor.id });
+      expect(result, `${rotation}`).not.toBe(document);
+      expect(molecules(result), `${rotation}`).toHaveLength(2);
+      expect(molecules(result)[1], `${rotation}`).toEqual(target);
+    }
+  });
+
+  it("a bond begun on empty page joins no turned molecule, which stays as it is", () => {
+    const { document } = turnedPair(0, 90);
+    const target = molecules(document)[1]!;
+    const press = { x: 298.21, y: 250 };
+    const placed = applySingleBondToolAtPoint({ ...document, selection: { ...document.selection, objectIds: [] } }, press);
+    const drag = nativeSingleBondPlacementDrag(placed, getSelectedMolecule(placed)!.id, press, target.atoms[0]!, false, { startDocument: document });
+    expect(drag.target).toBeUndefined();
+    expect(molecules(drag.document).find(molecule => molecule.id === target.id)).toEqual(target);
   });
 
   it("point 3: a bond tool click on an atom takes the next free direction beside another molecule's atom", () => {

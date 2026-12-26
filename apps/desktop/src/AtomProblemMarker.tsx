@@ -1,13 +1,16 @@
 import { atomProblemBadgeRadiusPx } from "@chemdraft/layout-engine";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
-import { atomProblemCommandId, type AtomProblemTarget } from "./atomProblemCommands";
+import { atomProblemCommandId, type ProblemTarget } from "./atomProblemCommands";
 import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
-export function AtomProblemMarker({ target, x, y, explanation, invoke, platform = detectDesktopShortcutPlatform() }: {
-  target: AtomProblemTarget; x: number; y: number; explanation?: string; invoke(id: string): void; platform?: ShortcutPlatform;
+/** `tilted`: a place that a tilt made unreadable. Its badge lies above the transform handles, as that of an open double bond does. */
+export function AtomProblemMarker({ target, x, y, explanation, invoke, tilted = false, platform = detectDesktopShortcutPlatform() }: {
+  target: ProblemTarget; x: number; y: number; explanation?: string; invoke(id: string): void; tilted?: boolean; platform?: ShortcutPlatform;
 }) {
   const commandId = atomProblemCommandId(target);
-  return <g className="native-atom-invalid-marker" data-invalid-atom-id={target.atomId} data-command-id={commandId}
-    role="button" tabIndex={0} aria-label={`Atom problem: ${explanation ?? "Check atom"}`} aria-haspopup="dialog"
+  const place = "atomId" in target ? { "data-invalid-atom-id": target.atomId } : { "data-tilted-bond-id": target.bondId };
+  return <g className={tilted ? "native-atom-invalid-marker native-bond-stereo-marker" : "native-atom-invalid-marker"} {...place}
+    data-tilt-mark={tilted ? "true" : undefined} data-command-id={commandId}
+    role="button" tabIndex={0} aria-label={`${"atomId" in target ? "Atom" : "Double bond"} problem: ${explanation ?? "Check atom"}`} aria-haspopup="dialog"
     onPointerDown={event => { event.preventDefault(); event.stopPropagation(); event.currentTarget.closest<HTMLElement>(".canvas-region")?.focus({ preventScroll: true }); }}
     onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
     onClick={event => { event.stopPropagation(); invoke(commandId); }}

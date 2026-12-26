@@ -171,6 +171,105 @@ export function clearSelectionClipboardPastePoint(
   return best;
 }
 
+/**
+ * Where a copied spectrum goes. A spot is free when one rectangle, the frame of the whole copy (its bounds and its
+ * drawing frame together), overlaps no frame on the page: those of its objects (a picture only as far as it is on the
+ * page) and of its groups. The usual spot (`usual`) when it is free. Else the nearest free spot in view straight above
+ * or below: the frames in the copy's column give the stretches of the page they take up, and the gaps between those
+ * stretches are the only places to look; in a gap that is tall enough the copy goes as near the usual spot as it can,
+ * 24 px from what bounds the gap where that fits, else as far from both sides as fits. Then a free spot in view from the
+ * fixed list (`selectionClipboardPasteSpots`); then the same two out of view but on the page. With none free it is the
+ * result of `clearSelectionClipboardPastePoint`. A spectrum narrowed to the margins (`margins`) keeps to them: straight
+ * above, below or in place it keeps its x, and no spot beside or past it leaves them.
+ */
+export function freeSpectrumPastePoint(
+  pasted: PastedObjects,
+  page: DocumentPage,
+  usual: ClientPoint,
+  { view, margins }: { view?: PasteRect; margins?: { left: number; right: number } } = {}
+): ClientPoint {
+  if (page.objects.length === 0) return usual;
+  const { width, height } = pasted.bounds;
+  const minX = margins ? margins.left + width / 2 : -Infinity;
+  const maxX = margins ? page.width - margins.right - width / 2 : Infinity;
+  const betweenMargins = (point: ClientPoint) => point.x >= minX - 1e-6 && point.x <= maxX + 1e-6;
+
+  // The frame of the whole copy, which may reach a little past its drawing, relative to the spot of its centre.
+  const drawing = pastedDrawingFrame(pasted);
+  const own = frameAt(drawing, pasted, { x: 0, y: 0 });
+  const left = Math.min(-width / 2, own.x);
+  const top = Math.min(-height / 2, own.y);
+  const copy: PasteRect = { x: left, y: top, width: Math.max(width / 2, own.x + own.width) - left,
+    height: Math.max(height / 2, own.y + own.height) - top };
+  const copyAt = (point: ClientPoint): PasteRect => ({ x: point.x + copy.x, y: point.y + copy.y, width: copy.width, height: copy.height });
+  // The page's rectangles, read once.
+  const rectangles: PasteRect[] = [...existingPasteFrames(page),
+    ...page.objects.filter(object => object.type === "group")
+      .map(group => pasteFrame(documentObjectInteractionBounds(group, page.objects)))];
+  const free = (point: ClientPoint) => {
+    const frame = copyAt(point);
+    return !rectangles.some(other => overlapsBoth(frame, other));
+  };
+  if (free(usual)) return usual;
+
+  const visible = view ? frameOverlap(view, pageFrame(page)) : pageFrame(page);
+  const inView = (point: ClientPoint) =>
+    2 * frameArea(frameOverlap(frameAt(drawing, pasted, point), visible)) >= frameArea(drawing);
+
+  // Straight above or below: the stretches of the copy's column that are taken, sorted and merged, and the gaps between.
+  const column = copyAt(usual);
+  const taken = rectangles
+    .filter(other => axisOverlap(column.x, column.width, other.x, other.width) > 1e-6)
+    .map(other => ({ start: Math.max(0, other.y), end: Math.min(page.height, other.y + other.height) }))
+    .filter(({ start, end }) => end > start)
+    .sort((a, b) => a.start - b.start);
+  const gaps: { start: number; end: number; startBounded: boolean; endBounded: boolean }[] = [];
+  let cursor = 0;
+  let cursorBounded = false;
+  for (const { start, end } of taken) {
+    if (start > cursor) gaps.push({ start: cursor, end: start, startBounded: cursorBounded, endBounded: true });
+    if (end > cursor) { cursor = end; cursorBounded = true; }
+  }
+  if (page.height > cursor) gaps.push({ start: cursor, end: page.height, startBounded: cursorBounded, endBounded: false });
+  const usualTop = column.y;
+  const vertical: ClientPoint[] = [];
+  for (const gap of gaps) {
+    const slack = gap.end - gap.start - column.height;
+    if (slack < -1e-9) continue;
+    const before = gap.startBounded ? SELECTION_CLIPBOARD_PASTE_OFFSET_PX : 0;
+    const after = gap.endBounded ? SELECTION_CLIPBOARD_PASTE_OFFSET_PX : 0;
+    // 24 px from what bounds the gap where that fits, else the same distance from both sides.
+    const placedTop = slack >= before + after
+      ? clamp(usualTop, gap.start + before, gap.end - column.height - after)
+      : gap.start + Math.max(slack, 0) / 2;
+    vertical.push({ x: usual.x, y: placedTop - copy.y });
+  }
+  vertical.sort((a, b) => Math.abs(a.y - usual.y) - Math.abs(b.y - usual.y));
+  const listed = selectionClipboardPasteSpots({ ...pasted.bounds, centerX: usual.x, centerY: usual.y }, page, usual)
+    .slice(1).filter(betweenMargins);
+
+  // In view first, then on the page; straight above or below before the fixed list.
+  const tiers: ClientPoint[][] = [[], [], [], []];
+  for (const point of vertical) tiers[inView(point) ? 0 : 2]!.push(point);
+  for (const point of listed) tiers[inView(point) ? 1 : 3]!.push(point);
+  for (const tier of tiers) {
+    const spot = tier.find(free);
+    if (spot) return spot;
+  }
+  const fallback = clearSelectionClipboardPastePoint(pasted, page, usual, { view });
+  return margins ? { ...fallback, x: clamp(fallback.x, Math.min(minX, maxX), Math.max(minX, maxX)) } : fallback;
+}
+
+/** How far two stretches of one axis lie over each other. */
+function axisOverlap(startA: number, lengthA: number, startB: number, lengthB: number): number {
+  return Math.min(startA + lengthA, startB + lengthB) - Math.max(startA, startB);
+}
+
+/** Two rectangles overlap when they share more than rounding on both axes; touching is not overlapping. */
+function overlapsBoth(a: PasteRect, b: PasteRect): boolean {
+  return axisOverlap(a.x, a.width, b.x, b.width) > 1e-6 && axisOverlap(a.y, a.height, b.y, b.height) > 1e-6;
+}
+
 /** The spots a paste may try, in order, all but `usual` kept on the page. The list never grows with the page's content. */
 export function selectionClipboardPasteSpots(
   bounds: SelectionBounds, page: DocumentPage, usual: ClientPoint, offsetIndex = 0
@@ -199,20 +298,30 @@ type PasteCrowding = "free" | "clear" | "crowded" | "exact";
 /** Everything a paste adds; its spot is the center of `bounds`. */
 type PastedObjects = { objects: readonly DocumentObject[]; bounds: SelectionBounds };
 
-/** Reads the page once; the returned check is then cheap for each spot. */
-function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: ClientPoint) => PasteCrowding {
-  // A group has no drawing of its own: its members are on the page's list themselves.
-  const frames = (objects: readonly DocumentObject[]): PasteFrame[] => objects.filter(object => object.type !== "group")
+/** A group has no drawing of its own: its members are on the page's list themselves. */
+function objectFrames(objects: readonly DocumentObject[]): PasteFrame[] {
+  return objects.filter(object => object.type !== "group")
     .map(object => ({ ...pasteFrame(documentObjectInteractionBounds(object, objects)), solid: object.type !== "molecule",
       kind: object.type === "text" ? "text" : object.type === "graphic" && object.graphicKind === "image" ? "picture" : undefined }));
-  // A picture may hang over the page's edge; only its part on the page shows.
-  const shown = (frame: PasteFrame): PasteFrame => {
-    if (frame.kind !== "picture") return frame;
-    const onPage = frameOverlap(frame, pageFrame(page));
-    return frameArea(onPage) > 0 ? { ...frame, ...onPage } : frame;
-  };
-  const existingFrames = frames(page.objects).map(shown);
-  const pastedFrames = [...(pasted.objects.length > 1 ? [pastedDrawingFrame(pasted)] : []), ...frames(pasted.objects)];
+}
+
+/** A picture may hang over the page's edge; only its part on the page shows. */
+function shownOnPage(frame: PasteFrame, page: DocumentPage): PasteFrame {
+  if (frame.kind !== "picture") return frame;
+  const onPage = frameOverlap(frame, pageFrame(page));
+  return frameArea(onPage) > 0 ? { ...frame, ...onPage } : frame;
+}
+
+/** The frames of what is on the page. */
+function existingPasteFrames(page: DocumentPage): PasteFrame[] {
+  return objectFrames(page.objects).map(frame => shownOnPage(frame, page));
+}
+
+/** Reads the page once; the returned check is then cheap for each spot. */
+function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: ClientPoint) => PasteCrowding {
+  const existingFrames = existingPasteFrames(page);
+  const shown = (frame: PasteFrame) => shownOnPage(frame, page);
+  const pastedFrames = [...(pasted.objects.length > 1 ? [pastedDrawingFrame(pasted)] : []), ...objectFrames(pasted.objects)];
   const pastedMolecules = pasted.objects.flatMap(object => object.type === "molecule" ? [object.atoms] : []);
   // Existing atoms by cell, so that a check looks at an atom's neighbors and not at the whole page.
   const cell = (value: number) => Math.floor(value / PASTE_ATOM_CLEARANCE_PX);

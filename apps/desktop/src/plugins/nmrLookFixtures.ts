@@ -44,7 +44,7 @@ export function butanolFigure(extra: { alternatives?: boolean } = {}): PluginPan
 
 const SHIFT_COLUMNS = ["Nucleus", "δ (ppm)", "Method", "Equiv.", "Mult. (est.)", "J est. (Hz)", "± σ (ppm)", "Confidence", "Atoms", "Environment"];
 export const SHIFT_ROWS: string[][] = [
-  ["¹H", "≈4.2", "Rule estimate", "1", "s", "—", "—", "est. · low · range 1.8 to 10.4 ppm", "2", "Typical-value estimate. Source: nmrexp."],
+  ["¹H", "≈4.2", "Rule estimate", "1", "—", "—", "—", "est. · low · range 1.8 to 10.4 ppm", "2", "Typical-value estimate. Source: nmrexp."],
   ["¹H", "3.64", "GNN prediction", "1", "m", "—", "0.31", "medium · HOSE 3.7 (s4, n=12)", "1", "C-O"],
   ["¹H", "≈1.52", "GNN prediction", "1", "m", "7.0, 7.0", "—", "est. · mean medium", "3", "rule-estimated (rule)"],
   ["¹H", "≈1.32", "GNN prediction", "1", "m", "7.0, 7.0", "—", "est. · mean medium", "3", "rule-estimated (rule)"],

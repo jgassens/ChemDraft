@@ -11,6 +11,7 @@ import {
   type ArrowObject, type DocumentObject, type MoleculeObject, type TextObject, nativeDrawingStyleFromObjectStyle,
   nativeTextStyleFromObjectStyle
 } from "@chemdraft/chem-core";
+import type { TiltedPictureMark } from "@chemdraft/document-workflow-core";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
   type NativeTextCssMetrics, type PageSvgElementFragment, atomLabelAnchorOffset, measureNativeTextSpanLineWidth, nativeMoleculeRings,
@@ -31,6 +32,7 @@ import {
 import { detectDesktopShortcutPlatform } from "../../keyboardShortcuts";
 import { atomLabelEditorWidth } from "../../atomLabelEditorWidth";
 import { BondStereoBadges } from "../../BondStereoBadges";
+import { tiltBadgeCentres } from "../../problemBadgePlacement";
 import type { BondStereoBadgeRequest } from "../../useBondStereoPopover";
 import { type AtomLabelEditState, type AtomLabelFinishReason, inlineEditorBlurEndsEdit } from "../atomLabelEditSession";
 import { DOCUMENT_OBJECT_LAYER_OFFSET, cssEscapeIdentifier, formatSvgNumber, pageScaledCssPx } from "../canvasPrimitives";
@@ -76,6 +78,7 @@ function DocumentObjectViewContent({
   directElectronMarkEditing = false,
   electronMarkFrames,
   atomProblemBadgeZoom,
+  tiltMarks,
   shortcutPlatform,
   object,
   layerIndex,
@@ -163,6 +166,8 @@ function DocumentObjectViewContent({
   electronMarkFrames?: readonly AtomProblemBadgeMark[];
   /** The zoom a molecule's atom-problem badges are placed for (`atomProblemBadgePlacementZoom`). */
   atomProblemBadgeZoom?: number;
+  /** Where a tilted molecule's picture reads as another molecule (`useTiltMarks`). */
+  tiltMarks?: readonly TiltedPictureMark[];
   inlineEditorReadOnly: boolean;
   shortcutPlatform?: ShortcutPlatform;
   onBondStereoBadgeOpen(request: BondStereoBadgeRequest): void;
@@ -728,6 +733,11 @@ function DocumentObjectViewContent({
       const problemLabelBoxes = invalidAtomIds.size > 0 ? moleculeLayoutLabelBoxes(object) : [];
       const problemBadgeCentreByAtomId = new Map([...invalidAtomIds].map((atomId) => [atomId,
         atomProblemBadgeCentre(object, atomId, { marks: electronMarkFrames, labelBoxes: problemLabelBoxes, zoom: atomProblemBadgeZoom })]));
+      // One (!) at an atom: a tilt mark carries the atom's other problem too, and lies where the handles cannot cover it.
+      const tiltedAtomIds = new Set(tiltMarks?.flatMap((mark) => "atomId" in mark ? [mark.atomId] : []));
+      const tiltBadgeCentreByMark = tiltMarks && tiltMarks.length > 0 ? tiltBadgeCentres(object, tiltMarks, { electronMarks: electronMarkFrames,
+        zoom: atomProblemBadgeZoom, taken: [...problemBadgeCentreByAtomId].flatMap(([atomId, centre]) => centre && !tiltedAtomIds.has(atomId) ? [centre] : []) })
+        : undefined;
       const resolvedChargeAtomIds = object.atoms
         .filter((atom) => (atom.markCharge ?? 0) !== 0)
         .map((atom) => atom.id);
@@ -974,6 +984,21 @@ function DocumentObjectViewContent({
           style={spinning ? { opacity: 0.1 } : undefined}
         >
           <BondStereoBadges molecule={object} onOpen={onBondStereoBadgeOpen} />
+          {tiltBadgeCentreByMark ? [...tiltBadgeCentreByMark].map(([mark, centre]) => {
+            const own = "atomId" in mark && invalidAtomIds.has(mark.atomId) ? invalidReasonByAtomId.get(mark.atomId) : undefined;
+            return (
+              <AtomProblemMarker
+                tilted
+                target={"atomId" in mark ? { objectId: object.id, atomId: mark.atomId } : { objectId: object.id, bondId: mark.bondId }}
+                key={"atomId" in mark ? `tilted-atom-${mark.atomId}` : `tilted-bond-${mark.bondId}`}
+                explanation={own ? `${mark.message} ${own}` : mark.message}
+                platform={shortcutPlatform}
+                x={centre.x - object.x}
+                y={centre.y - object.y}
+                invoke={onAtomProblemInvoke}
+              />
+            );
+          }) : null}
         </svg>
       );
       const moleculeHandles = moleculeHandleChrome ? <>{bondStereoBadgeLayer}{moleculeHandleChrome}</> : null;
@@ -1056,7 +1081,7 @@ function DocumentObjectViewContent({
             {selectionBlob}
             {selectedRingBlobs}
             {object.atoms
-              .filter((atom) => invalidAtomIds.has(atom.id))
+              .filter((atom) => invalidAtomIds.has(atom.id) && !tiltedAtomIds.has(atom.id))
               .map((atom) => (
                 <AtomProblemMarker
                   target={{ objectId: object.id, atomId: atom.id }}

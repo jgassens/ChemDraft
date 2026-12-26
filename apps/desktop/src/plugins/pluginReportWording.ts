@@ -22,11 +22,17 @@ export const NMR_PREDICTOR_PLUGIN_ID = "org.chemdraft.nmr.predictor";
 /** The one advice of the NMR window's red messages, where its spectrum and the document no longer agree. */
 export const RUN_AGAIN_ADVICE = "Select the molecule and click Run again.";
 
-/** The line over a report whose structure has changed. `runAgain`: whether the window has that button. */
-export function staleReportText(pluginId: string, runAgain: boolean): string {
+/** Said by the line over the report, by Run again and by the nucleus menu while the spectrum's own document tab is
+ * open and another is in front: nothing there can be predicted into this spectrum. */
+export const OTHER_TAB_REASON = "Open the document tab this spectrum came from, then try again.";
+
+/** The line over a report whose structure is not the one in front. `runAgain`: whether the window has that button.
+ * `otherTab`: the spectrum's own document tab is open and another is in front. */
+export function staleReportText(pluginId: string, runAgain: boolean, otherTab = false): string {
   if (pluginId !== NMR_PREDICTOR_PLUGIN_ID) {
     return "This result may be out of date — the structure changed since it was computed. Run again to refresh.";
   }
+  if (otherTab) return OTHER_TAB_REASON;
   const text = "This result may be out of date: the structure changed since it was computed.";
   return runAgain ? `${text} ${RUN_AGAIN_ADVICE}` : text;
 }

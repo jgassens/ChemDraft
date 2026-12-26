@@ -54,7 +54,7 @@ describe("while another nucleus is being predicted", () => {
     expect(cssRules(".nmr-switching")[0]).toContain("white-space: nowrap");
     page.show(reportOf(carbonFigure([20, 40, 120])), menu({ selected: "13C" }));
     expect(page.find(".nmr-switching")).toBeNull();
-    expect(text(".nmr-predicted")).toBe("Predicted, in CDCl₃ · observe 75.43 MHz");
+    expect(text(".nmr-predicted")).toBe("Predicted, in CDCl₃ · observe 25.14 MHz");
   });
 
   it("keeps the CF3 limit beside the working line while the 19F spectrum stays on screen", () => {
@@ -331,4 +331,88 @@ describe("the room above the shift labels", () => {
 
 it("the fixture's Shifts table states the range of its estimate", () => {
   expect(SHIFT_ROWS[0]).toContain("est. · low · range 1.8 to 10.4 ppm");
+});
+
+describe("the splitting after a shift in the spectrum", () => {
+  const COLUMNS = ["Nucleus", "δ (ppm)", "Equiv.", "Mult. (est.)", "Confidence", "Atoms"];
+  const row = (shift: string, split: string, atom: string) => ["¹H", shift, "1", split, "medium", atom];
+  // The typical O-H estimate has a dash. The names are the table's own, whatever the couplings would give.
+  const ROWS = [row("≈4.2", "—", "2"), row("3.64", "m", "1"), row("≈1.52", "dq", "3"), row("≈1.32", "m", "3"), row("1.15", "quint", "0"), row("0.95", "t", "4")];
+  const table = (rows = ROWS) => ({ kind: "table", title: "Predicted shifts", columns: COLUMNS, rows });
+  const labels = (variant = "primary") => [...page.container.querySelectorAll(`g.lf-peak[data-variant="${variant}"] .nmr-strip-label`)]
+    .sort((a, b) => Number(a.getAttribute("data-strip-x")) - Number(b.getAttribute("data-strip-x")));
+  const words = (variant?: string) => labels(variant).map((label) => label.textContent);
+  const NAMED = ["4.2 est.", "3.64 (m)", "1.52 (dq) est.", "1.32 (m) est.", "1.15 (quint)", "0.95 (t)"];
+  const BARE = ["4.2 est.", "3.64", "1.52 est.", "1.32 est.", "1.15", "0.95"];
+
+  it("is the Shifts table's own name, seen and spoken, in the color of the confidence", () => {
+    page.show(reportOf(butanolFigure(), table()));
+    expect(words()).toEqual(NAMED);
+    expect(page.find('[data-peak-id="p1"]')!.getAttribute("aria-label")).toBe("1.15 (quint) ppm");
+    expect(page.find('[data-peak-id="p3"]')!.getAttribute("aria-label")).toBe("1.52 (dq) est. ppm");
+    expect(labels().map((label) => ["is-good", "is-medium", "is-rough"].find((tier) => label.classList.contains(tier))))
+      .toEqual(["is-rough", "is-medium", "is-rough", "is-rough", "is-medium", "is-medium"]);
+    expect(labels()[1]!.querySelector(".nmr-strip-split")!.textContent).toBe(" (m)");
+  });
+
+  it("is not there for a peak that two rows fit, or in a report without a table", () => {
+    page.show(reportOf(butanolFigure(), table([...ROWS, row("3.64", "d", "1")])));
+    expect(words()).toEqual(NAMED.map((word) => (word === "3.64 (m)" ? "3.64" : word)));
+    page.show(reportOf(butanolFigure()));
+    expect(words()).toEqual(BARE);
+  });
+
+  it("is not there on the second value of Show both, which the table does not name and no confidence colors", () => {
+    page.show(reportOf(butanolFigure({ alternatives: true }), table()));
+    page.choose("Values", "both");
+    expect(words()).toEqual(NAMED);
+    expect(words("alternative").join(" ")).not.toContain("(");
+    for (const label of labels("alternative")) expect(label.getAttribute("class")).not.toMatch(/is-(good|medium|rough)/);
+  });
+});
+
+describe("the spectrometer field", () => {
+  const options = () => [...page.find<HTMLSelectElement>('select[aria-label="Field strength"]')!.options].map((option) => option.value);
+  const fluorine = () => {
+    const figure = carbonFigure([-62.7]) as unknown as { spectrum: { nucleus: string; domain: object } };
+    Object.assign(figure.spectrum, { nucleus: "19F", domain: { min: -80, max: -40 } });
+    return reportOf(figure);
+  };
+
+  it("starts at 100 MHz in the NMR window, and the observe frequency follows", () => {
+    page.show(butanolReport());
+    expect(options().slice(0, 3)).toEqual(["100", "300", "400"]);
+    expect(page.find<HTMLSelectElement>('select[aria-label="Field strength"]')!.value).toBe("100");
+    page.show(reportOf(carbonFigure([20, 40])));
+    expect(text(".nmr-predicted")).toContain("observe 25.14 MHz");
+    expect(page.find(".nmr-spectrum")!.getAttribute("data-observe-frequency-mhz")).toBe("25.14");
+    page.show(fluorine());
+    expect(text(".nmr-predicted")).toContain("observe 94.09 MHz");
+  });
+
+  it("spreads a multiplet three times as wide as at 300 MHz, pointer area and label line with it", () => {
+    // The doublet alone: beside its neighbors its pointer area ends halfway to them.
+    const alone = butanolFigure() as unknown as { spectrum: { peaks: { id: string }[] } };
+    alone.spectrum.peaks = alone.spectrum.peaks.filter(({ id }) => id === "p1");
+    page.show(reportOf(alone));
+    // The pointer area is the signal's width with 6 px at each side; the label's line stops above the curve in that width.
+    const doublet = () => {
+      const hit = page.find('[data-peak-id="p1"] .lf-hit')!;
+      const from = Number(hit.getAttribute("x")) + 6, span = Number(hit.getAttribute("width")) - 12;
+      const end = page.find('[data-peak-id="p1"] .nmr-leader')!.getAttribute("points")!.split(" ").at(-1)!.split(",").map(Number)[1]!;
+      const curve = [...page.container.querySelectorAll("path.lf-curve")].flatMap((path) => [...path.getAttribute("d")!.matchAll(/[ML]([\d.]+) ([\d.]+)/g)]);
+      const under = curve.filter((point) => Number(point[1]) >= from && Number(point[1]) <= from + span).map((point) => Number(point[2]));
+      expect(end).toBeLessThan(Math.min(...under));
+      return span;
+    };
+    const at100 = doublet();
+    page.choose("Field strength", "300");
+    expect(at100 / doublet()).toBeCloseTo(3, 0);
+  });
+
+  it("stays at 300 MHz first for another plugin's figure", () => {
+    page.show(butanolReport(), { pluginId: "org.example.other" });
+    const select = [...page.container.querySelectorAll("select")].find((candidate) => candidate.options[0]!.textContent!.includes("MHz"))!;
+    expect([select.options[0]!.value, select.value]).toEqual(["300", "300"]);
+  });
 });

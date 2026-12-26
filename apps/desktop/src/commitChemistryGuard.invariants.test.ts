@@ -507,27 +507,27 @@ describe("a tilt of a molecule with unknown bond orders (PR #528 fix round 3)", 
     }
   });
 
-  it("still refuses the tilt when an unknown bond could be a stereo double bond or an axis (both ends substituted)", () => {
-    // C-C?C-C: the unknown middle bond may be an E/Z double bond, which the read-back cannot check.
+  it("commits the tilt when an unknown bond could be a stereo double bond or an axis (both ends substituted)", () => {
+    // C-C?C-C: no reader can say whether the unknown middle bond is E or Z, and a tilt keeps the drawing that would tell.
     const before = withMolecule(
       [atom("a0", "C", 300, 300), atom("a1", "C", 319, 311), atom("a2", "C", 338, 300), atom("a3", "C", 357, 311)],
       [bond("b1", "a0", "a1", "single"), bond("b2", "a1", "a2", "unknown"), bond("b3", "a2", "a3", "single")]);
     const tilted = tilt(before, 25);
-    const [refusal, ...rest] = check(before, tilted);
-    expect(rest).toEqual([]);
-    expect(refusal).toContain(`molecule "${U}"`);
-    expect(refusal).toContain("unknown bond order");
-    expect(check(before, tilted, STEREO_ENGINE_LOADING)).toHaveLength(1);
+    expect(check(before, tilted)).toEqual([]);
+    expect(check(before, tilted, STEREO_ENGINE_LOADING)).toEqual([]);
   });
 
-  it("still refuses the tilt of a molecule with unknown orders and a wedge", () => {
+  it("commits the tilt of a molecule with unknown orders and a wedge, and still refuses what is not a tilt", () => {
     const before = withMolecule(
       [atom("c1", "C", 300, 300), atom("f", "F", 300, 278), atom("cl", "Cl", 281, 311), atom("o", "O", 319, 311)],
       [bond("b1", "c1", "f", "single", "wedge"), bond("b2", "c1", "cl", "single"), bond("b3", "c1", "o", "unknown")]);
     const tilted = tilt(before, 25);
-    const [refusal, ...rest] = check(before, tilted);
+    expect(check(before, tilted)).toEqual([]);
+    expect(check(before, tilted, STEREO_ENGINE_LOADING)).toEqual([]);
+    const squashed = workflow.scaleDocumentObjectsAroundPoint(before, [U], { x: 300, y: 300 }, 1, 0.5);
+    const [refusal, ...rest] = check(before, squashed);
     expect(rest).toEqual([]);
+    expect(refusal).toContain(`molecule "${U}"`);
     expect(refusal).toContain("unknown bond order");
-    expect(check(before, tilted, STEREO_ENGINE_LOADING)).toHaveLength(1);
   });
 });

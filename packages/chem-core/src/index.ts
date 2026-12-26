@@ -322,6 +322,7 @@ export { dativeBondsUnchanged, isDativeBond, isV2000DativeBondWarning, molfileWr
 export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
 export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";
 export { molfileWithoutHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
+export { readerMolfile, readerOmittedMarkBondIds } from "./readerStereoMarks";
 export {
   bondKeepsDashedSecondLine,
   bondKeepsDashedSingle,

@@ -14,7 +14,8 @@ measurement. (Revised twice after external review — wedging is a constrained s
 identity is a mandatory layered service; phases front-load safety before UI.)
 
 **Current contract.** Flattening, placement, reopening, and rotation share the
-`ScreenPlacement` contract in AGENTS.md §9, “Shared rendering math and Spin 3D.”
+`ScreenPlacement` contract in AGENTS.md §9, “Shared rendering math and Spin 3D.” The stereochemistry a
+spin starts from, and is checked against, is that of `moleculeBeforeTilt`, not of a tilted picture.
 
 ## Context
 
@@ -161,6 +162,15 @@ Key implementation notes:
   wedge bond.
 - **Wedge narrow-end convention:** `bondStyle:"wedge"` → stereocenter at `fromAtomId`
   (narrow tip). To place a wedge AT center C, bond must have `fromAtomId === C`.
+- **A wedge on one bond and a hash on the drawn H (or the reverse)** can contradict each other, so every
+  reader is given only one of the two: the H's mark is left out where the other marked bond is the middle
+  one of three that leave a gap of more than 186 degrees (a bridge or substituent drawn inside its ring),
+  and otherwise the other bond's mark is left out where the two lie opposite each other. From about 186
+  degrees on, the drawing without the H is already decided, and an H opposite the wedge must not change that
+  answer. So near a straight cross the letter turns over at a bend of about 3 degrees (both plain bonds
+  toward the marked one). `readerMolfile` (`packages/chem-core/src/readerStereoMarks.ts`) holds the rule and
+  its limits. It is applied where a molfile enters RDKit or OpenChemLib or is handed to a plugin or an
+  assistant, never by the writers: a saved or copied file keeps both marks.
 - **`diffChemicalIdentity` role:** graph backstop only (atom/bond/charge/connectivity),
   NOT marker-level — flatten legitimately moves a wedge to a different bond.
 

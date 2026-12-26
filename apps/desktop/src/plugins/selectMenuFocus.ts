@@ -1,12 +1,14 @@
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 
 /**
- * Linux plugin panel: a select's list is a popup window of the application, opened as the press
- * that asked for it is still being handled. The native side holds that loss back while this same
- * popup is open (`held_step` in palette_key_guard_state.rs). The page's part: a refused acquisition
+ * Linux and Windows plugin panel: a select's list is a popup opened as the press that asked for it
+ * is still being handled. On Linux it is a popup window of the application, and the native side holds
+ * that loss back while it is open (`held_step` in palette_key_guard_state.rs). On Windows (WebView2)
+ * the native side also skips refocusing the web view for a select press
+ * (`plugin_panel_refocuses_webview` in lib.rs). The page's part, on both: a refused acquisition
  * (`clearInteraction`) blurs the focused control, and blurring a select closes its list, so a
  * select pressed a moment ago is left focused. Nothing here changes who owns the keyboard; the
- * refusal stands, and the next press asks again.
+ * refusal stands, and the next press asks again. macOS is not protected: AppKit tracks its own menu.
  */
 export const SELECT_MENU_GRACE_MS = 2_000;
 
@@ -19,6 +21,6 @@ export function opensDropdownMenu(control: Element | null | undefined): control 
 export function keepsSelectMenuOpen(
   platform: ShortcutPlatform, active: Element | null, pressedAt: number | undefined, now: number
 ): boolean {
-  return platform === "linux" && pressedAt !== undefined && opensDropdownMenu(active) &&
+  return (platform === "linux" || platform === "windows") && pressedAt !== undefined && opensDropdownMenu(active) &&
     now - pressedAt < SELECT_MENU_GRACE_MS;
 }

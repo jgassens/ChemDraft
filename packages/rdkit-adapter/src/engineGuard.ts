@@ -33,6 +33,8 @@
  * the 8 MB WASM stack once a chain is a little under 3,000 atoms deep, so a structure whose longest
  * chain can exceed `RDKIT_CHAIN_ATOM_LIMIT` atoms is refused for those calls with a plain sentence.
  */
+import { readerMolfile } from "@chemdraft/chem-core";
+
 import type { RdkitMinimalModule, RdkitModuleLoader } from "./conformer";
 
 export const RDKIT_ENGINE_FAILURE_MESSAGE =
@@ -379,6 +381,11 @@ function isHandle(value: unknown): value is { delete(): void } {
 
 type AnyFunction = (...args: unknown[]) => unknown;
 
+/** Every molfile RDKit reads, drawn, stored or pasted, passes chem-core's one rule for contradicting marks. */
+function readerArguments(args: unknown[]): unknown[] {
+  return typeof args[0] === "string" ? [readerMolfile(args[0]), ...args.slice(1)] : args;
+}
+
 class EngineInstance {
   readonly slot: EngineSlot;
   readonly raw: RdkitMinimalModule;
@@ -432,7 +439,7 @@ class EngineInstance {
   private guardFunction(fn: AnyFunction, thisArg: unknown, call: string): unknown {
     return new Proxy(fn, {
       apply: (target, _thisArg, args: unknown[]) =>
-        this.invoke(call, () => Reflect.apply(target, thisArg, this.unwrap(args))),
+        this.invoke(call, () => Reflect.apply(target, thisArg, this.unwrap(call === "get_mol" ? readerArguments(args) : args))),
       construct: (target, args: unknown[]) =>
         this.invoke(call, () => Reflect.construct(target, this.unwrap(args)) as object)
     });

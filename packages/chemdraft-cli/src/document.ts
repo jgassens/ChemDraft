@@ -62,6 +62,7 @@ import {
   structureTemplateForSmiles,
   structureTemplateMolecule,
   insertSmilesMolecule,
+  moleculeBeforeTilt,
   pastedStructureDepictionFromMolfile,
   verifyRadicalMarks,
   type PastedStructureDepiction
@@ -578,9 +579,11 @@ export function externalIdentityMolfile(built: BuiltSmilesDocument): string {
 
 /** Regenerate the current graph, preserving legacy stored-only unknown E/Z flags only when the
  * regenerated connection table matches the stored one. Trusting the stored molfile without this
- * comparison would hide agent chemical edits. Native either flags take precedence.
+ * comparison would hide agent chemical edits. Native either flags take precedence. A tilted
+ * molecule is what was drawn before the tilt, so that drawing is written, not the picture.
  */
-function uncheckedCurrentMoleculeIdentityMolfile(molecule: MoleculeObject, warnings: string[] = []) {
+function uncheckedCurrentMoleculeIdentityMolfile(drawn: MoleculeObject, warnings: string[] = []) {
+  const molecule = moleculeBeforeTilt(drawn);
   // Positions among the bonds identityMolfile writes, which leave hydrogen bonds out.
   const currentDativeIndices = chemicalBonds(molecule.bonds).flatMap((bond, index) => isDativeBond(bond) ? [index] : []);
   const storedSemantics = sourceBondSemantics(molecule.structure);
@@ -651,7 +654,7 @@ export async function documentWithPhysicalStyle(document: ChemDraftDocument, war
   for (const page of styled.pages) for (const molecule of page.objects) {
     if (molecule.type !== "molecule") continue;
     const source = sources.get(molecule.id)!;
-    const serialized = identityMolfile(molecule, source.semantics);
+    const serialized = identityMolfile(moleculeBeforeTilt(molecule), source.semantics);
     await assertCanonicalIdentity(source.canonical, serialized.contents);
     styled = replaceMolecule(styled, { ...molecule, structure: serialized.contents, structureFormat: serialized.format });
   }

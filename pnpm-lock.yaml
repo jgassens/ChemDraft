@@ -421,16 +421,15 @@ importers:
 
   packages/ocl-adapter:
     dependencies:
+      '@chemdraft/chem-core':
+        specifier: workspace:*
+        version: link:../chem-core
       '@chemdraft/chemistry-adapter':
         specifier: workspace:*
         version: link:../chemistry-adapter
       openchemlib:
         specifier: ^9.22.1
         version: 9.22.1
-    devDependencies:
-      '@chemdraft/chem-core':
-        specifier: workspace:*
-        version: link:../chem-core
 
   packages/plugin-api:
     dependencies:

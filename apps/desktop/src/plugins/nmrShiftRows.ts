@@ -76,6 +76,29 @@ export function peakIdForShiftRow(figures: readonly NamedFigure[], nucleus: stri
   return matches.length <= 1 ? single(matches) : single(matches.filter((match) => isRowsPeak(match.peak, shift, atoms)));
 }
 
+/**
+ * The splitting each peak's label says, by figure key and peak id: the "Mult. (est.)" cell of the one row of a Shifts
+ * table that is about the peak (`peakIdForShiftRow`, as the table's own rows are linked). A peak without such a row,
+ * with two, or with an empty or dashed cell has none. The name is never worked out from the couplings.
+ */
+export function splitNamesOfPeaks(
+  figures: readonly NamedFigure[], tables: readonly { columns: readonly string[]; rows: readonly (readonly string[])[] }[],
+  names: AtomNames, fallbackNucleus: string | undefined
+): Map<string, Map<string, string>> {
+  const found = new Map<string, Map<string, string[]>>();
+  for (const table of tables) {
+    for (const row of compactShifts(table.columns, table.rows, names, fallbackNucleus)?.rows ?? []) {
+      const peak = peakIdForShiftRow(figures, row.nucleus, row.atomIndices, row.shift);
+      if (!peak) continue;
+      const ofFigure = found.get(peak.figureKey) ?? new Map<string, string[]>();
+      ofFigure.set(peak.peakId, [...(ofFigure.get(peak.peakId) ?? []), row.split.trim()]);
+      found.set(peak.figureKey, ofFigure);
+    }
+  }
+  return new Map([...found].map(([figureKey, peaks]) => [figureKey,
+    new Map([...peaks].flatMap(([peakId, cells]) => (cells.length === 1 && !/^[-\u2012-\u2015\u2212]*$/.test(cells[0]!) ? [[peakId, cells[0]!] as const] : [])))]));
+}
+
 /** Whether a peak is the one a row is about: the same shift, to the row's decimals, on the same atoms. */
 function isRowsPeak(peak: PluginLinkedFigureSpectrum["peaks"][number], shift: string, atoms: readonly number[]): boolean {
   const decimals = shift.split(".")[1]?.length ?? 0;

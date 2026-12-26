@@ -1,6 +1,6 @@
 import { graphicWaveSettings, graphicMarkerRenderedSizeFloorPx, graphicMarkerRenderedSizePx, planNativeArtVisual, visualEffectsForStyle } from "@chemdraft/art-engine";
 import type { ChemDraftDocument, GraphicMarker, GraphicObject, GraphicPaint, MoleculeObject, VisualEffect } from "@chemdraft/chem-core";
-import { graphicObjectHasShaftMark, graphicObjectSupportsMarkersWithPlan, nativeArrowToolIdForGraphic } from "./documentWorkflow";
+import { graphicObjectHasShaftMark, graphicObjectsUnderSelection, graphicObjectSupportsMarkersWithPlan, nativeArrowToolIdForGraphic } from "./documentWorkflow";
 import type { MoleculeInspectorRingsModel } from "./moleculeInspectorModel";
 
 export type ArtInspectorPaintTarget = "fill" | "stroke";
@@ -193,11 +193,20 @@ export function createArtInspectorModel({
   const supportsCorners = planned.map((entry) => entry.plan?.capabilities.supportsLineJoin === true);
   // From the plan computed above, not a second planNativeArtVisual call — see the note on
   // `graphicObjectSupportsMarkersWithPlan`. This model is rebuilt every pointermove frame.
-  const supportsMarkers = planned.map(
-    (entry) => entry.object.type === "graphic" && entry.plan !== undefined && graphicObjectSupportsMarkersWithPlan(entry.object, entry.plan)
+  // Arrow ends, the no-reaction mark and the arrow style stay with the directly selected objects; a
+  // graphic reached only through a selected group takes the paint, width, dash, cap and join controls.
+  const directIds = new Set(document.selection.objectIds);
+  const groupOnlyIds = new Set(
+    graphicObjectsUnderSelection(document).map((object) => object.id).filter((id) => !directIds.has(id))
   );
-  const supportsShaftMark = planned.map((entry) => entry.object.type === "graphic" && graphicObjectHasShaftMark(entry.object));
-  const arrowToolIdByEntry = planned.map((entry) => entry.object.type === "graphic" ? nativeArrowToolIdForGraphic(entry.object) : undefined);
+  const supportsMarkers = planned.map(
+    (entry) => !groupOnlyIds.has(entry.object.id) && entry.object.type === "graphic" && entry.plan !== undefined &&
+      graphicObjectSupportsMarkersWithPlan(entry.object, entry.plan)
+  );
+  const supportsShaftMark = planned.map((entry) =>
+    !groupOnlyIds.has(entry.object.id) && entry.object.type === "graphic" && graphicObjectHasShaftMark(entry.object));
+  const arrowToolIdByEntry = planned.map((entry) =>
+    !groupOnlyIds.has(entry.object.id) && entry.object.type === "graphic" ? nativeArrowToolIdForGraphic(entry.object) : undefined);
   const arrowCount = arrowToolIdByEntry.filter((toolId) => toolId !== undefined).length;
   const fillSupportedCount = countSupported(supportsFill);
   const strokeSupportedCount = countSupported(supportsStroke);
@@ -243,7 +252,7 @@ export function createArtInspectorModel({
     sketch: effectModelForKind(planned, "sketch", selectedCount)
   } satisfies Record<ArtInspectorEffectKind, ArtInspectorEffectModel>;
 
-  const waves = graphics.filter((object) => object.graphicKind === "path" && object.data.artPathKind === "wavy");
+  const waves = graphics.filter((object) => !groupOnlyIds.has(object.id) && object.graphicKind === "path" && object.data.artPathKind === "wavy");
   const waveValues = (key: "smoothness" | "height" | "width") => {
     const values = waves.map((object) => graphicWaveSettings(object)[key]);
     const mixed = values.some((value) => value !== values[0]);
@@ -395,17 +404,9 @@ export function createMoleculeRingArtInspectorModel(
   };
 }
 
+/** The art parts the toolbar reads: selected graphics plus graphics inside selected groups. */
 export function selectedGraphicObjectsForArtInspector(document: ChemDraftDocument): GraphicObject[] {
-  const selectedIds = new Set(document.selection.objectIds);
-  if (selectedIds.size === 0) {
-    return [];
-  }
-
-  return document.pages.flatMap((page) =>
-    page.objects.filter((object): object is GraphicObject =>
-      object.type === "graphic" && selectedIds.has(object.id)
-    )
-  );
+  return graphicObjectsUnderSelection(document);
 }
 
 export function selectedVisualObjectsForArtInspector(
@@ -417,10 +418,12 @@ export function selectedVisualObjectsForArtInspector(
     return [];
   }
 
+  // The same list the style commands act on. A molecule counts only when selected itself.
+  const groupedGraphicIds = new Set(graphicObjectsUnderSelection(document).map((object) => object.id));
   return document.pages.flatMap((page) =>
     page.objects.filter((object): object is ArtInspectorStyleObject =>
       (object.type === "graphic" || object.type === "molecule") &&
-      selectedIds.has(object.id) &&
+      (selectedIds.has(object.id) || groupedGraphicIds.has(object.id)) &&
       !options.excludeMoleculeObjectIds?.has(object.id)
     )
   );

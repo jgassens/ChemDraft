@@ -2,6 +2,7 @@ import type { MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem
 import { nativeFigureDrawingStyle, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import type { PluginPanelReport } from "@chemdraft/plugin-api";
 
+import type { HydrogenCounts } from "./nmrDocumentHydrogens";
 import { pluginFacingStructure, pluginHandedDrawing } from "./selectionSnapshot";
 
 /** One atom of a document molecule, as a user draws it (document frame, y down). */
@@ -76,18 +77,20 @@ export interface LetterCase {
   name: string;
   molecule: MoleculeObject;
   /** Hydrogens at each atom the page writes, `[atom number, count]`; atoms not listed write none. */
-  hydrogens: readonly (readonly [number, number])[];
+  hydrogens: HydrogenCounts;
 }
 
 const at = (index: number, count: number) => [index, count] as const;
+/** A typed label hands on its text too. */
+const typedAt = (index: number, count: number, text: string) => [index, count, text] as const;
 const C = (x: number, y: number, more: Partial<DrawnAtom> = {}): DrawnAtom => ({ element: "C", x, y, ...more });
 
 /** Every case has its first carbon at (100, 100) and bonds 45 px long. */
 export const LETTER_CASES: LetterCase[] = [
   { name: "an ammonium N+ to the right of one carbon", molecule: drawnMolecule([C(100, 100), { element: "N", x: 145, y: 100, charge: 1 }], [[0, 1]]), hydrogens: [at(1, 3)] },
   { name: "an ammonium N+ to the left of one carbon", molecule: drawnMolecule([C(100, 100), { element: "N", x: 55, y: 100, charge: 1 }], [[0, 1]]), hydrogens: [at(1, 3)] },
-  { name: "an ammonium typed as NH3 with charge +1", molecule: drawnMolecule([C(100, 100), { element: "NH3", x: 145, y: 100, charge: 1, literal: true }], [[0, 1]]), hydrogens: [at(1, 3)] },
-  { name: "an ammonium typed as NH3 with charge +1, bonded from the right", molecule: drawnMolecule([C(100, 100), { element: "NH3", x: 55, y: 100, charge: 1, literal: true }], [[0, 1]]), hydrogens: [at(1, 3)] },
+  { name: "an ammonium typed as NH3 with charge +1", molecule: drawnMolecule([C(100, 100), { element: "NH3", x: 145, y: 100, charge: 1, literal: true }], [[0, 1]]), hydrogens: [typedAt(1, 3, "NH3")] },
+  { name: "an ammonium typed as NH3 with charge +1, bonded from the right", molecule: drawnMolecule([C(100, 100), { element: "NH3", x: 55, y: 100, charge: 1, literal: true }], [[0, 1]]), hydrogens: [typedAt(1, 3, "NH3")] },
   {
     name: "N+ with four carbons",
     molecule: drawnMolecule([{ element: "N", x: 100, y: 100, charge: 1 }, C(145, 100), C(55, 100), C(100, 55), C(100, 145)], [[0, 1], [0, 2], [0, 3], [0, 4]]),

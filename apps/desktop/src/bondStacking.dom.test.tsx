@@ -102,7 +102,7 @@ describe("bond-tool drags match bond clicks", () => {
     }
   }
 
-  async function pointer(type: "pointerdown" | "pointermove" | "pointerup", point: Point, target: Element, altKey = false) {
+  async function pointer(type: "pointerdown" | "pointermove" | "pointerup" | "pointercancel", point: Point, target: Element, altKey = false) {
     await act(async () => {
       const event = new MouseEvent(type, {
         bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: point.x, clientY: point.y, altKey
@@ -868,6 +868,31 @@ describe("bond-tool drags match bond clicks", () => {
   });
 
   describe("the chain tool", () => {
+    it("a canceled drag takes its preview's note off the status line, off an atom and on empty page", async () => {
+      // A second ethane, one atom of which lies where either zigzag of a chain along y = 300 has its third atom.
+      const blocked = (end: number) => {
+        const inserted = insertSmilesMolecule(drawing("CC", [{ x: end - 22, y: 300 }, { x: end, y: 300 }]),
+          { x: 300, y: 300 }, oclAdapter.depictSmiles2D("CC"), "CC");
+        const added = getSelectedMolecule(inserted)!;
+        return normalizeCommittedDocument(applyPatch(inserted, { op: "updateObject", objectId: added.id, changes: {
+          atoms: added.atoms.map((atom, index) => ({ ...atom, x: 238.1, y: 300 + index * 22 }))
+        } }));
+      };
+      for (const from of ["atom", "page"] as const) {
+        // The first ethane ends on the press where the chain grows from its atom, and well clear of it on empty page.
+        await mount("tool.chain", blocked(from === "atom" ? 200 : 100), `chain-cancel-${from}`);
+        const before = molecules(current());
+        const target = container.querySelector<HTMLElement>(from === "atom" ? `[data-object-id="${before[0]!.id}"]` : ".page")!;
+        const press = from === "atom" ? before[0]!.atoms[1]! : { x: 200, y: 300 };
+        await pointer("pointerdown", press, target);
+        await pointer("pointermove", { x: 290, y: 300 }, target);
+        expect(status(), from).toBe("The chain stops before an atom it would lie on.");
+        await pointer("pointercancel", { x: 290, y: 300 }, target);
+        expect(molecules(current()), from).toEqual(before);
+        expect(status(), from).toBe("");
+      }
+    });
+
     // The neighbor sits where a chain's first segment lands: 30 degrees to one side of a horizontal axis.
     const crowded = () => drawing("CC", [{ x: 300, y: 300 }, polar({ x: 300, y: 300 }, -30, 22)]);
 

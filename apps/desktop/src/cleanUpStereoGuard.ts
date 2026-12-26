@@ -1,6 +1,6 @@
 import { chemicalBonds, isDativeBond, molfileWritableBonds, tetrahedralParity, v3000DativeBondEnds, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  expandNativeMoleculeLabelGroups, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
+  expandNativeMoleculeLabelGroups, moleculeBeforeTilt, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
   nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, type ComputeStructureIdentifiers
 } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
@@ -114,7 +114,8 @@ export function createCleanUpStereoReader(
   acceptorElementIsMiscounted: (element: string) => boolean
 ): CleanUpStereoReader {
   const cache = new WeakMap<MoleculeObject, Promise<CleanUpStereoReadResult>>();
-  return molecule => {
+  return drawn => {
+    const molecule = moleculeBeforeTilt(drawn);
     let result = cache.get(molecule);
     if (!result) {
       const reading = readCleanUpStereo(molecule, compute, parse, acceptorElementIsMiscounted);

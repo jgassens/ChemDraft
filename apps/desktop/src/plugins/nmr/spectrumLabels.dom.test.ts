@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
+import { estimateAnnotationTextWidth, measureTextRun } from "@chemdraft/layout-engine";
 import { describe, expect, it } from "vitest";
 
 import { createSpectrumEnvelope, drawNmrSpectrumAtExportSize, drawSpectrumForExport, multipletLines, traceResolution } from "../LinkedFigureSpectrum";
 import { NMR_MOST_STRIP_HEIGHT_PX, NMR_STRIP_LABEL_SIZE_PX, NMR_TEXT_SIZE_PX } from "../nmrLook";
 import type { PlacedStripLabel } from "../nmrShiftStrip";
 import { NMR_EXPORT_SPECTRUM_GEOMETRY, nmrSpectrumGeometry } from "../nmrSpectrumGeometry";
-import { estimateListLines, ESTIMATE_LINE_MEASURE_SHARE, ESTIMATE_LINE_PITCH, highestCurveBetween, MOST_ESTIMATE_LINES } from "../nmrSpectrumPlan";
+import { estimateListLines, ESTIMATE_LINE_MEASURE_SHARE, ESTIMATE_LINE_PITCH, highestCurveBetween, MOST_ESTIMATE_LINES, rulerMarks } from "../nmrSpectrumPlan";
 import { stripProblems } from "../nmrStripChecks";
 import { spectrumPeaksForMode } from "../spectrumExport";
 
@@ -498,5 +498,158 @@ describe("the picture names the estimates it leaves without a label", () => {
     }
     // The comparison values carry their marker, as on the labels.
     expect(lines.map((line) => line.textContent).join(" ")).toContain("ₕ");
+  });
+});
+
+describe("the ticks under the axis", () => {
+  const lengths = (view: { min: number; max: number }, step: number, pxPerStep: number) =>
+    rulerMarks(view, step, (ppm) => (ppm - view.min) / step * pxPerStep).map((mark) => mark.length);
+
+  it("leaves out the quarters, then the halves, where they would be closer than 4 px (a zoomed view)", () => {
+    const view = { min: 1, max: 1.04 };
+    expect(lengths(view, 0.02, 16)).toEqual([12, 3, 6, 3, 12, 3, 6, 3, 12]);
+    expect(lengths(view, 0.02, 15)).toEqual([12, 6, 12, 6, 12]);
+    expect(lengths(view, 0.02, 7)).toEqual([12, 12, 12]);
+  });
+
+  it.each(["1H", "13C"])("hang from the axis at the numbers, halves and quarters, up to its ends and no grid line (%s)", (nucleus) => {
+    const view = nucleus === "1H" ? { min: 0.5, max: 4.7 } : { min: 3, max: 207 };
+    const { svg } = draw(carbons([view.min + 1]), view, 400, nucleus);
+    const axis = svg.querySelector(".lf-axis")!;
+    const baseY = Number(axis.getAttribute("y1"));
+    const ticks = [...svg.querySelectorAll(".nmr-axis-tick")].map((line) => ({
+      x: Number(line.getAttribute("x1")), y: Number(line.getAttribute("y1")), length: Number(line.getAttribute("y2")) - Number(line.getAttribute("y1")),
+      upright: line.getAttribute("x1") === line.getAttribute("x2")
+    }));
+    expect(svg.querySelectorAll(".nmr-grid")).toHaveLength(0);
+    expect(ticks.every((tick) => tick.upright && tick.y === baseY && tick.x >= 12 && tick.x <= 388)).toBe(true);
+    expect([...new Set(ticks.map((tick) => tick.length))].sort((a, b) => a - b)).toEqual([3, 6, 12]);
+    const numbers = [...svg.querySelectorAll(".nmr-tick-label")];
+    for (const number of numbers) {
+      expect(ticks.find((tick) => Math.abs(tick.x - Number(number.getAttribute("x"))) < 0.11)?.length, number.textContent!).toBe(12);
+      expect(Number(number.getAttribute("y")) - baseY).toBe(27);
+    }
+    // Ticks go on beyond the outermost numbers, as far as the axis does.
+    const xs = numbers.map((number) => Number(number.getAttribute("x")));
+    expect(Math.min(...ticks.map((tick) => tick.x))).toBeLessThan(Math.min(...xs));
+    expect(Math.max(...ticks.map((tick) => tick.x))).toBeGreaterThan(Math.max(...xs));
+  });
+});
+
+describe("the room for a long label", () => {
+  const peaks: Peak[] = [{ id: "a", ppm: 7.26, label: "7.26 est.", estimated: true }, { id: "b", ppm: 7.2, label: "7.20" }, { id: "c", ppm: 1.1, label: "1.10" }];
+  const at = (width: number, splitNames?: ReadonlyMap<string, string>) => drawSpectrumForExport({
+    nucleus: "1H", peaks: spectrumPeaksForMode(peaks.map((peak) => ({ intensity: 1, atomIndices: [0], ...peak })), "primary"), view: { min: 0, max: 8 },
+    reversed: true, observeMHz: 100, alternativeSuffix: "", note: "", activePeakIds: new Set(), splitNames
+  }, nmrSpectrumGeometry(width));
+
+  it.each(Object.values(plotWidths))("makes the strip taller and not the plot shorter at %s px", (width) => {
+    const bare = at(width), named = at(width, new Map([["a", "dddd"], ["b", "dddd"]]));
+    const label = named.querySelector('[data-peak-id="a"] .nmr-strip-label')!;
+    expect(label.textContent).toBe("7.26 (dddd) est.");
+    const hit = (svg: SVGSVGElement, name: string) => Number(svg.querySelector('[data-peak-id="a"] .lf-hit')!.getAttribute(name));
+    expect(hit(named, "height")).toBe(hit(bare, "height"));
+    expect(hit(named, "y")).toBeGreaterThan(hit(bare, "y"));
+    expect(Number(named.getAttribute("height")) - Number(bare.getAttribute("height"))).toBeCloseTo(hit(named, "y") - hit(bare, "y"), 5);
+    for (const text of named.querySelectorAll(".nmr-strip-label")) {
+      const length = Number(text.getAttribute("data-strip-length"));
+      expect(length).toBeGreaterThanOrEqual(measureTextRun(text.textContent!, { fontSizePx: NMR_STRIP_LABEL_SIZE_PX, fontWeight: 600 }));
+      expect(Number(text.getAttribute("data-strip-bottom")) - length).toBeGreaterThanOrEqual(6 - 0.01);
+    }
+    const placed = [...named.querySelectorAll("g.lf-peak")].map((group): PlacedStripLabel => {
+      const text = group.querySelector(".nmr-strip-label")!;
+      const number = (name: string) => Number(text.getAttribute(`data-strip-${name}`));
+      const leader = group.querySelector(".nmr-leader")!.getAttribute("points")!.split(" ").map((pair) => { const [x, y] = pair.split(",").map(Number); return { x: x!, y: y! }; });
+      return { key: group.getAttribute("data-peak-id")!, x: number("x"), bottom: number("bottom"), length: number("length"), row: number("row"), leader, endX: leader.at(-1)!.x };
+    });
+    const places = new Map(peaks.map((peak) => [peak.id, 12 + (8 - peak.ppm) / 8 * (width - 24)]));
+    expect(stripProblems(placed, places, { left: 12, right: width - 12, labelWidth: NMR_STRIP_LABEL_SIZE_PX * 1.2, pitch: 22, topPad: 6, maxHeight: NMR_MOST_STRIP_HEIGHT_PX }, Number(named.getAttribute("height")))).toEqual([]);
+  });
+});
+
+/** A 1H drawing in the NMR look with the splitting each peak's label says. */
+function drawWithSplits(peaks: readonly Peak[], geometry: ReturnType<typeof nmrSpectrumGeometry>, splitNames?: ReadonlyMap<string, string>) {
+  return drawSpectrumForExport({
+    nucleus: "1H", peaks: spectrumPeaksForMode(peaks.map((peak) => ({ intensity: 1, atomIndices: [0], ...peak })), "primary"), view: { min: 0, max: 8 },
+    reversed: true, observeMHz: 100, alternativeSuffix: "", note: "", activePeakIds: new Set(), splitNames
+  }, geometry);
+}
+
+describe("a splitting takes no label away", () => {
+  const labeled = (svg: Element) => new Set([...svg.querySelectorAll("g.lf-peak")]
+    .filter((group) => group.querySelector(".nmr-strip-label")).map((group) => group.getAttribute("data-peak-id")!));
+  const spread = (count: number, estimated: boolean, ppmOf = (index: number) => 0.5 + index * 7 / count): Peak[] =>
+    Array.from({ length: count }, (_, index) => ({ id: `s${index}`, ppm: ppmOf(index), label: ppmOf(index).toFixed(2), estimated }));
+  // Every third number stands twice, with splittings that tell the two apart.
+  const twins = (index: number) => 0.5 + (index - (index % 3 === 1 ? 1 : 0)) * 0.03;
+
+  it.each([
+    ["70 signals in a window of 380 px", spread(70, false), nmrSpectrumGeometry(342)],
+    ["90 estimates in the exported picture", spread(90, true, (index) => 0.5 + index * 2 / 90), NMR_EXPORT_SPECTRUM_GEOMETRY],
+    ["more than fit even without, some numbers twice", spread(200, false, twins), nmrSpectrumGeometry(342)]
+  ])("%s", (_, peaks, geometry) => {
+    for (const split of ["m", "dddd"]) {
+      const names = new Map(peaks.map((peak, index) => [peak.id, index % 2 ? split : "d"]));
+      const named = labeled(drawWithSplits(peaks, geometry, names));
+      expect([...labeled(drawWithSplits(peaks, geometry))].filter((id) => !named.has(id)), split).toEqual([]);
+    }
+  });
+});
+
+describe("the pointer areas of signals that overlap", () => {
+  const quintet = [{ jHz: 7, partnerCount: 4 }];
+  const signal = (id: string, ppm: number, couplings: Peak["couplings"] = quintet): Peak => ({ id, ppm, label: ppm.toFixed(2), couplings });
+  const WIDTH = 342;
+  const xOf = (ppm: number) => 12 + (8 - ppm) / 8 * (WIDTH - 24);
+  function areas(peaks: readonly Peak[]) {
+    const rects = [...drawWithSplits(peaks, nmrSpectrumGeometry(WIDTH)).querySelectorAll(".lf-hit")].map((rect) => {
+      const from = Number(rect.getAttribute("x"));
+      return { id: rect.parentElement!.getAttribute("data-peak-id")!, from, to: from + Number(rect.getAttribute("width")) };
+    });
+    // What is drawn later lies on top.
+    const at = (x: number) => rects.filter((rect) => x >= rect.from && x <= rect.to).at(-1)?.id;
+    const of = (id: string) => rects.filter((rect) => rect.id === id);
+    return { at, of };
+  }
+  const alone = (peak: Peak) => areas([peak]).of(peak.id);
+
+  it("meet in the middle between the two centers", () => {
+    const { at, of } = areas([signal("a", 1.52), signal("b", 1.32)]);
+    const middle = (xOf(1.52) + xOf(1.32)) / 2;
+    expect([at(xOf(1.52)), at(xOf(1.32)), at(middle - 0.2), at(middle + 0.2)]).toEqual(["a", "b", "a", "b"]);
+    // High shifts are at the left. Only the sides that overlapped moved.
+    expect(of("a")[0]!.from).toBe(alone(signal("a", 1.52))[0]!.from);
+    expect(of("b")[0]!.to).toBeCloseTo(alone(signal("b", 1.32))[0]!.to, 6);
+  });
+
+  it.each([
+    ["three in a row", [signal("a", 1.52), signal("b", 1.42), signal("c", 1.32)]],
+    ["a single line inside a wide multiplet", [signal("a", 1.5, [{ jHz: 14, partnerCount: 6 }]), signal("b", 1.45, [])]],
+    ["the wide one drawn last", [signal("b", 1.45, []), signal("a", 1.5, [{ jHz: 14, partnerCount: 6 }])]],
+    ["centers less than a tenth of a pixel apart", [signal("a", 1.5), signal("b", 1.501)]]
+  ])("leave every center to its own signal: %s", (_, peaks) => {
+    const { at, of } = areas(peaks);
+    for (const peak of peaks) expect(at(xOf(peak.ppm)), peak.id).toBe(peak.id);
+    // The outer ends of the whole group stay where they were.
+    for (const peak of peaks) {
+      const [own] = alone(peak);
+      for (const x of [own!.from + 0.01, own!.to - 0.01]) expect(at(x), `${peak.id} ${x}`).toBeDefined();
+    }
+  });
+
+  it("keep the wide signal's far side, beyond a narrow one inside it", () => {
+    const wide = signal("a", 1.5, [{ jHz: 14, partnerCount: 6 }]), narrow = signal("b", 1.45, []);
+    const { at, of } = areas([wide, narrow]);
+    const [whole] = alone(wide), [inside] = alone(narrow);
+    expect(of("a")).toHaveLength(2);
+    expect([at(inside!.to + 0.2), at(whole!.to - 0.2)]).toEqual(["a", "a"]);
+  });
+
+  it("stay as they are for equal shifts, where the later one is on top, and where nothing overlaps", () => {
+    const same = [signal("a", 1.5), signal("b", 1.5)];
+    for (const peak of same) expect(areas(same).of(peak.id)).toEqual(alone(peak));
+    expect(areas(same).at(xOf(1.5))).toBe("b");
+    const apart = [signal("a", 6), signal("b", 2)];
+    for (const peak of apart) expect(areas(apart).of(peak.id)).toEqual(alone(peak));
   });
 });

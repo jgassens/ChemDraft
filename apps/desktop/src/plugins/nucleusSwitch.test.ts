@@ -839,7 +839,7 @@ describe("the hydrogens of the figure's letters", () => {
 
   it("are the ones a typed label spells: one for OH, none for a typed O", () => {
     const typed = (label: string) => drawn((atoms) => atoms.map((entry) => (entry.id === "a3" ? { ...entry, element: label, labelLiteral: true } : entry)));
-    expect(hydrogens(typed("OH"))).toEqual([[2, 1]]);
+    expect(hydrogens(typed("OH"))).toEqual([[2, 1, "OH"]]);
     expect(hydrogens(typed("O"))).toBeUndefined();
   });
 
@@ -895,6 +895,12 @@ describe("the hydrogens of the figure's letters", () => {
     for (const wrong of [[], [[2]], [[2, 0]], [[2, "1"]], [[-1, 1]], [[2, 1], [2, 1]], "2:1", { 2: 1 }]) {
       expect(parseNucleusSwitchView({ ...menu, hydrogens: wrong }), JSON.stringify(wrong)).toEqual(menu);
     }
+    // The text of a typed label travels as a third entry; anything else in its place drops the list.
+    expect(parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1, "OH"], [5, 2]] })).toEqual({ ...menu, hydrogens: [[2, 1, "OH"], [5, 2]] });
+    for (const wrong of [[[2, 1, 1]], [[2, 1, ""]], [[2, 1, "O H"]], [[2, 1, "<b>"]], [[2, 1, "OH", 1]], [[2, 1, "A".repeat(13)]], [[2, 1, null]]]) {
+      expect(parseNucleusSwitchView({ ...menu, hydrogens: wrong }), JSON.stringify(wrong)).toEqual(menu);
+    }
+    expect(sameNucleusSwitchView(parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1, "OH"]] }), parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1, "HO"]] }))).toBe(false);
     const one = parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1]] });
     expect(sameNucleusSwitchView(one, parseNucleusSwitchView({ ...menu, hydrogens: [[2, 1]] }))).toBe(true);
     expect(sameNucleusSwitchView(one, parseNucleusSwitchView(menu))).toBe(false);
@@ -960,6 +966,27 @@ describe("Run again in the window", () => {
     expect(sameNucleusSwitchView(first, view(h))).toBe(false);
     expect(parseNucleusSwitchView(view(h))).toEqual(view(h));
     expect(h.invocations).toHaveLength(1);
+  });
+
+  it("drops the other-tab line as soon as the spectrum's own tab is in front, and keeps every other line", () => {
+    const h = harness();
+    const own = h.state.document!;
+    h.state.tabs.set("tab-1", own);
+    h.state.tab = "tab-2";
+    h.state.document = documentOf(labelled("m9", undefined));
+    expect(again(h)).toBe(true);
+    expect(view(h)).toMatchObject({ error: OTHER_TAB_REASON, otherTab: true });
+    h.state.tab = "tab-1";
+    h.state.document = own;
+    expect(view(h)?.error).toBeUndefined();
+    // Leaving again does not bring back a line nobody asked for.
+    h.state.tab = "tab-2";
+    h.state.document = documentOf(labelled("m9", undefined));
+    expect(view(h)?.error).toBeUndefined();
+    h.state.tab = "tab-1";
+    h.state.document = own;
+    h.controller.runAgainFailed(NMR_PREDICTOR_PLUGIN_ID, PANEL, h.state.report, "Select one molecule.");
+    expect(view(h)?.error).toBe("Select one molecule.");
   });
 
   it("shows why the plain command failed only while the window still draws the report that was clicked", () => {

@@ -46,13 +46,14 @@ function renumbering(removed: ReadonlySet<number>, total: number): BondRenumberi
   return old => numbers.get(old) ?? (old > total ? old - removed.size : undefined);
 }
 
-interface V3000Record {
+/** One V3000 record: its physical lines, and its text with the continued lines joined. */
+export interface V3000Record {
   first: number;
   last: number;
   body: string;
 }
 
-function v3000Records(lines: readonly string[]): V3000Record[] {
+export function v3000Records(lines: readonly string[]): V3000Record[] {
   const records: V3000Record[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     if (!lines[index]!.startsWith("M  V30 ")) continue;

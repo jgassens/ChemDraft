@@ -1,5 +1,5 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
-import { expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
+import { expandNativeMoleculeLabelGroups, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
 import { renderedDoubleBondSide } from "@chemdraft/layout-engine";
 import type { PluginLinkedFigureStructure, PluginPanelReport } from "@chemdraft/plugin-api";
 
@@ -75,7 +75,7 @@ export function documentBondStyles(molecule: MoleculeObject, report: PluginPanel
     const drawing = pluginHandedDrawing(molecule, facing.structure);
     const mapping = drawing && mapReportedStructure(drawing, structure);
     if (!drawing || !mapping) return undefined;
-    const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
+    const { molecule: expanded } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
     if (expanded.atoms.length !== drawing.atoms.length) return undefined;
     const styled = expanded.bonds.some((bond) =>
       bond.display?.bondStyle === "bold" || bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ||

@@ -9,6 +9,7 @@ import {
   fixedTextAnnotationWidth,
   layoutAnnotationSkeleton,
   layoutAtomAnnotationLabels,
+  nativeSingleHeavyElementLabelValence,
   nativeFigureDrawingStyle,
   orientAnnotationAtoms,
   placeAnnotationsBesideAtoms,
@@ -76,6 +77,9 @@ export interface StructureLayoutOptions {
   /** The hydrogens each atom carries, by atom index, where the caller is certain of them. Every atom whose letters are
    * drawn shows its count; a bare carbon vertex draws no letters, so none. */
   hydrogens?: ReadonlyMap<number, number>;
+  /** The text of an atom the user typed as a label ("OH"), by atom index: written as typed, as the page writes it, where
+   * it spells the stated hydrogens. Atoms not listed turn their hydrogens to the free side. */
+  typedLabels?: ReadonlyMap<number, string>;
   /** A molecule that would have to shrink to fit the width stands upright instead, if that keeps its bonds longer. */
   allowUpright?: boolean;
   /** Each label stands right beside its atom, without a line, wherever there is room (`placeAnnotationsBesideAtoms`). */
@@ -147,12 +151,14 @@ function nativeFigureMolecule(atoms: readonly LaidOutAtom[], bonds: readonly Hos
     const hydrogens = drawnHydrogens(atom, options);
     // A D or T is the atom the page names by that symbol, not hydrogen with a mass number.
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
+    const typed = options.typedLabels?.get(atom.index);
+    const asTyped = typed !== undefined && hydrogens !== undefined && nativeSingleHeavyElementLabelValence(typed)?.hydrogens === hydrogens;
     return {
-      id: `a${atom.index}`, element: heavyHydrogen ? atom.element : identity?.element ?? atom.element, x: atom.sx, y: atom.sy,
+      id: `a${atom.index}`, element: asTyped ? typed : heavyHydrogen ? atom.element : identity?.element ?? atom.element, x: atom.sx, y: atom.sy,
       formalCharge: identity?.charge ?? 0, ...(identity?.mass !== undefined && !heavyHydrogen ? { isotope: identity.mass } : {}),
       ...(identity?.radical ? { markRadicals: identity.radical } : {}),
       labelVisible: atom.element !== "C",
-      ...(hydrogens !== undefined ? { hydrogenCount: hydrogens } : { labelLiteral: true })
+      ...(hydrogens !== undefined && !asTyped ? { hydrogenCount: hydrogens } : { labelLiteral: true })
     };
   });
   const nativeBonds: MoleculeBond[] = bonds.map((bond, index) => ({
@@ -232,6 +238,7 @@ export function layoutStructure(
     };
   });
   const byIndex = new Map(atoms.map((atom) => [atom.index, atom]));
+  const massNumbered = new Set(native.atoms.flatMap((atom) => atom.isotope === undefined ? [] : [atom.id]));
   const bondLinesOf = new Map<HostLinkedFigureStructure["bonds"][number], LaidOutBond["lines"]>();
   const collisionPoints: { x: number; y: number }[] = [];
   const bonds: LaidOutBond[] = structure.bonds.flatMap((bond, bondIndex) => {
@@ -251,7 +258,10 @@ export function layoutStructure(
       const pieces = visibleIntervals(line, backgrounds);
       return pieces.length === 1 && pieces[0]![1] - pieces[0]![0] >= 2;
     });
-    if (!whole && planned) {
+    // A mass number stands raised before its letter, outside the areas behind the label that the plain line is
+    // checked against: the line would run on under it. Such a bond takes the page's own ink too.
+    const atMassNumber = massNumbered.has(`a${bond.from}`) || massNumbered.has(`a${bond.to}`);
+    if ((!whole || atMassNumber) && planned) {
       const { laidOut, outline } = laidOutBondFromPlan(bond, planned, nativeStyle.bondStrokeWidthPx);
       bondLinesOf.set(bond, outline);
       for (const line of outline) collisionPoints.push({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 });
