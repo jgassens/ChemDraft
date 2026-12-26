@@ -173,7 +173,7 @@ describe("3D model record", () => {
 
   it("gives the middle of the drawing from atom positions only", () => {
     expect(model3dDrawingCenter(methanol)).toEqual({ x: 111, y: 100 });
-    expect(model3dDrawingCenter({ atoms: [] })).toEqual({ x: 0, y: 0 });
+    expect(model3dDrawingCenter({ ...methanol, atoms: [] })).toEqual({ x: 0, y: 0 });
   });
 });
 
@@ -619,8 +619,8 @@ describe("how the drawing has turned since the model was stored", () => {
 
   it("gives nothing when there is nothing to fit", () => {
     const none = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
-    expect(model3dDrawingTurn(model, { atoms: [] })).toEqual(none);
-    expect(model3dDrawingTurn(model, { atoms: molecule.atoms.slice(0, 1).map(atom => ({ ...atom, x: 9 })) })).toEqual(none);
+    expect(model3dDrawingTurn(model, { ...methanol, atoms: [] })).toEqual(none);
+    expect(model3dDrawingTurn(model, { ...molecule, atoms: molecule.atoms.slice(0, 1).map(atom => ({ ...atom, x: 9 })) })).toEqual(none);
     expect(model3dDrawingTurn(model, mapped(() => [5, 5]))).toEqual(none);
   });
 });

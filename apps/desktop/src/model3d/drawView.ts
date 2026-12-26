@@ -2,7 +2,7 @@ import {
   UnknownBondOrderError, attachModel3d, buildModel3dRecord, model3dDrawingCenter, readModel3d, withModel3d,
   type ChemDraftDocument, type FlattenWarning, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { moleculeBeforeTilt, moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { inverseTransformPointForObject, layoutStoredModel3d, storedModel3dOnPage, transformPointForObject } from "@chemdraft/layout-engine";
 import type {
   perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo, storedCoordinatesMatchStereo
@@ -63,7 +63,8 @@ export interface Spin3dFlattenPreparation {
  * show. Perception is best effort, as there: a failure leaves every drawn wedge counted as a center. Throws
  * `UnknownBondOrderError`, which must refuse.
  */
-export function prepareSpin3dFlatten(molecule: MoleculeObject, ocl: Spin3dFlattenOcl | undefined): Spin3dFlattenPreparation {
+export function prepareSpin3dFlatten(shown: MoleculeObject, ocl: Spin3dFlattenOcl | undefined): Spin3dFlattenPreparation {
+  const molecule = moleculeBeforeTilt(shown);
   const notes: string[] = [];
   const prepared: Spin3dFlattenPreparation = {
     unrepresentableStereoKinds: [], notes, perceiveDoubleBondStereo: ocl?.perceiveDoubleBondStereoFromMolfile
@@ -200,6 +201,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   // A patch writes the first object with the id, so that is the molecule or there is none.
   const molecule = firstMolecule(document, objectId);
   if (!molecule) return refuse("There is no molecule to draw.");
+  const meant = moleculeBeforeTilt(molecule);
 
   const shown = input.record ? withModel3d(molecule, input.record) : molecule;
   const read = readModel3d(shown);
@@ -225,12 +227,12 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   let prepared: Spin3dFlattenPreparation;
   let stereoReference: Spin3dStereoReference;
   try {
-    prepared = prepareSpin3dFlatten(molecule, input.ocl);
-    stereoReference = new Spin3dStereoReference(input.rdkit, molecule);
+    prepared = prepareSpin3dFlatten(meant, input.ocl);
+    stereoReference = new Spin3dStereoReference(input.rdkit, meant);
   } catch (error) {
     return refuse(cannotDraw(error));
   }
-  const axes = specifiedStereoAxes(molecule, prepared);
+  const axes = specifiedStereoAxes(meant, prepared);
   if (axes.length > 0) {
     return refuse(`${COULD_NOT_DRAW}: the drawing specifies the stereochemistry of ${axes.map(kind => AXIS_WORDS[kind]).join(" and ")
     }, which a new flat drawing can't keep.`);
@@ -244,8 +246,8 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   const view = storedModel3dView(molecule, record);
   const quat: Quaternion = quatNormalize({ ...view.rotation });
   const viewMatrix = quatToViewMatrix(quat);
-  const { chemicalBondPairs } = spinBondPairs(molecule);
-  const scale = spinDrawingScale(molecule, coords, chemicalBondPairs, input.ocl, view.unitsPerAngstrom);
+  const { chemicalBondPairs } = spinBondPairs(meant);
+  const scale = spinDrawingScale(meant, coords, chemicalBondPairs, input.ocl, view.unitsPerAngstrom);
   const middle = model3dDrawingCenter(molecule);
   const modelMiddle = { x: middle.x + view.offset.x, y: middle.y + view.offset.y };
   // Alone, the model is replaced where it stands: the drawn atoms' middle as the page paints it. Beside the

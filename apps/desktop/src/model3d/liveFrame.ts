@@ -1,7 +1,7 @@
 // What the live view draws, one frame: a record-shaped value handed to the page's own `layoutStoredModel3d`, so
 // that the live view and the page share one input to `layoutModel3D` and a model at rest looks the same in both.
 import {
-  model3dDrawingCenter,
+  model3dDrawingCenter, moleculeBeforeTilt,
   type Model3dAtom, type Model3dBond, type Model3dQuaternion, type Model3dRecordV1, type Model3dSettings, type Model3dShow,
   type MoleculeObject
 } from "@chemdraft/chem-core";
@@ -86,8 +86,9 @@ const drawnAts = new WeakMap<MoleculeObject, number[]>();
 function drawnAtNow(molecule: MoleculeObject): number[] {
   let drawnAt = drawnAts.get(molecule);
   if (!drawnAt) {
-    const middle = model3dDrawingCenter(molecule);
-    drawnAt = molecule.atoms.flatMap(atom => [atom.x - middle.x, atom.y - middle.y]);
+    const drawing = moleculeBeforeTilt(molecule);
+    const middle = model3dDrawingCenter(drawing);
+    drawnAt = drawing.atoms.flatMap(atom => [atom.x - middle.x, atom.y - middle.y]);
     drawnAts.set(molecule, drawnAt);
   }
   return drawnAt;
@@ -115,7 +116,8 @@ export function layoutLiveRecord(
 
 /** The scale at which the model's bonds are as long as the drawing's ("100 %"). */
 export function drawingScale(molecule: MoleculeObject, drawn: Float64Array): number {
-  return overlayScale(molecule.atoms.map(({ x, y }) => ({ x, y })), drawn, spinBondPairs(molecule).chemicalBondPairs);
+  const drawing = moleculeBeforeTilt(molecule);
+  return overlayScale(drawing.atoms.map(({ x, y }) => ({ x, y })), drawn, spinBondPairs(drawing).chemicalBondPairs);
 }
 
 /**
@@ -128,13 +130,14 @@ export function flatPose(
 ): LivePose {
   const turn = quatNormalize(rotation);
   const back = quatConjugate(turn);
-  const middle = model3dDrawingCenter(molecule);
+  const drawing = moleculeBeforeTilt(molecule);
+  const middle = model3dDrawingCenter(drawing);
   const coords = new Float64Array(topology.atoms.length * 3);
   const center = [0, 0, 0];
   topology.atoms.forEach((atom, index) => {
     let point: readonly number[];
     if (atom.id !== undefined) {
-      const drawn = molecule.atoms[topology.engineAtom[index]!]!;
+      const drawn = drawing.atoms[topology.engineAtom[index]!]!;
       point = rotateVectorByQuat(back, [(drawn.x - middle.x) / unitsPerAngstrom, -(drawn.y - middle.y) / unitsPerAngstrom, 0]);
     } else {
       point = [coords[3 * atom.parent]!, coords[3 * atom.parent + 1]!, coords[3 * atom.parent + 2]!];

@@ -32,10 +32,16 @@ record order, in page units (y down) from the middle of the drawing, rounded to 
 `buildModel3dRecord` takes it from the molecule.
 
 `view` and `drawnAt` are in the molecule's own frame: that of its atoms' stored positions, before the
-object's `rotation` turns it on the page. `view.rotation` is the model's turn and `view.offset` its
-place as they would be with `rotation` at 0. Drawing then adds that angle (clockwise on the page) to
-the model and moves its middle about the middle of the object's frame. So code that stores a model
-for a turned molecule takes the object's turn back out of what it shows on the page.
+object's `rotation` turns it on the page. For a tilted molecule they are in the drawing from before its
+first tilt, moved to the middle of the present picture. The record reader and `moleculeBeforeTilt` live in
+chem-core (`flatDrawing.ts`), below both the model and layout-engine; document-workflow-core re-exports them and
+keeps only the export-warning wording. This gives the model, the page, the CLI and the MCP the same semantic
+drawing without a second reader or another caller argument. With no `flatDrawing` record,
+`moleculeBeforeTilt` returns the molecule itself, so saved signatures of untilted molecules keep their exact bytes.
+`view.rotation` is the model's turn and `view.offset` its place as they would be with `rotation` at 0.
+Drawing then adds that angle (clockwise on the page) to the model and moves its middle about the middle of the
+object's frame. So code that stores a model for a turned molecule takes the object's turn back out of what it
+shows on the page.
 
 Functions: `buildModel3dRecord` signs the record against the drawing and returns a copy that shares
 nothing with its input. It throws a `RangeError` rather than store a record it could not read back,
@@ -83,7 +89,12 @@ with single and double bonds and stored as aromatic does not describe its drawin
 
 No command rewrites the record when the drawing is turned, flipped or scaled, and the molecule's
 `transform` and `rotation` are not read. `model3dDrawingTurn(model, molecule)` fits `drawnAt` to
-where the same atoms are now (least squares over the shared ids) and returns `{ rotation, scale }`:
+where the same atoms are now in `moleculeBeforeTilt(molecule)` (least squares over the shared ids) and returns
+`{ rotation, scale }`. A tilt alone therefore gives no turn and factor 1. Refitting the picture keeps the
+object's original rotation center enclosed, so a molecule with its own `rotation` does not move the model when
+tilting or tilting back. A whole-molecule move, page turn,
+flip or resize carries the flat drawing with it, so the fit carries the model along by the same rule as for an
+untilted molecule:
 
 - `rotation` is a unit quaternion in the view frame (y up, z toward the viewer). The model is shown
   with `rotation × view.rotation`: `view.rotation` acts first, then the drawing's turn.
@@ -185,6 +196,14 @@ crowding limit and drawn space-filling, took 0.7 to 1.4 s at a load of 5 to 10. 
 was 2 s, for the cesium spots at a load near 12. A 1,000-atom nanotube and a graphite stack took under
 0.25 s.
 
+## Making the first shape
+
+`firstModel3dShape` uses `moleculeBeforeTilt` for the engine molfile, the opening fit, disconnected-fragment
+placement, bond-length scale and stereo check, as Spin 3D's opening does. The opening view is centered on that
+same drawing at the middle of the picture on the page, with the object's own `rotation` applied only by the page.
+A tilt does not reorient or resize a stored model. The live view's frame records and its flat pose use the same
+untilted positions.
+
 ## Drawing the model's view
 
 "2D" shows the stored drawing again. The other way back is `drawModel3dView` in
@@ -220,7 +239,8 @@ or a refusal with a plain reason and the document untouched. It never throws for
 - **The model stays** the size it was and where it was on the page. The record is stored again against the
   new drawing with the same atoms (in the record's own order), bonds, shape, settings, engine and the keys a
   later version added at the top of the record; the view at the same angle, size and page spot; and
-  `show: "2d"`. Switching to 3D shows the same picture, and `readModel3d` says current. Keys a later version
+  `show: "2d"`. Switching to 3D shows the same picture, and `readModel3d` says current. Spin 3D's flatten has
+  already removed any `flatDrawing` record from the new drawing. Keys a later version
   adds inside `view` or inside an atom are not kept: the builder writes those afresh. Spin 3D's record is
   written as its flatten writes it (`attachSpin3dModelFromConformer`), so its rotate handles go on from this
   shape.
@@ -321,7 +341,8 @@ frame around it, and every frame holds the model whole:
 ## When a model is outdated
 
 Nothing rewrites or clears a model when the drawing changes. A read compares the stored signature
-with the drawing's signature now, so undoing an edit makes the model current again. The signature is
+with the signature of `moleculeBeforeTilt(molecule)` now, so a tilt and tilting back leave it current and undoing
+an edit makes the model current again. The signature is
 `conformerGraphSignature`, which moved unchanged into chem-core (`conformerSignature.ts`, with
 `doubleBondStereoState`; the desktop app re-exports both under their old names). Saved Spin 3D
 files hold its output, and the bytes are pinned by

@@ -1,5 +1,5 @@
 import {
-  MODEL3D_KEY, drawnLabelBondSide, model3dDrawingCenter, model3dDrawingTurn, nativeDrawingStyleFromObjectStyle, readModel3d,
+  MODEL3D_KEY, drawnLabelBondSide, model3dDrawingCenter, model3dDrawingTurn, moleculeBeforeTilt, nativeDrawingStyleFromObjectStyle, readModel3d,
   type DocumentObject, type DocumentPage, type ElectronMarkObject, type Model3dQuaternion, type Model3dReadonly,
   type Model3dRecordV1, type MoleculeAtom, type MoleculeObject
 } from "@chemdraft/chem-core";
@@ -177,9 +177,10 @@ interface StandInLabel { text: string; charge?: string; anchor?: AtomLabelAnchor
 const standInLabelMaps = new WeakMap<MoleculeObject, { record: StoredModel3dRecord; labels: ReadonlyMap<string, StandInLabel> }>();
 
 /** The drawing's label for each atom the engine could only simulate by another element. */
-function standInLabels(molecule: MoleculeObject, record: StoredModel3dRecord): ReadonlyMap<string, StandInLabel> {
-  const cached = standInLabelMaps.get(molecule);
+function standInLabels(shown: MoleculeObject, record: StoredModel3dRecord): ReadonlyMap<string, StandInLabel> {
+  const cached = standInLabelMaps.get(shown);
   if (cached?.record === record) return cached.labels;
+  const molecule = moleculeBeforeTilt(shown);
   const simulated = new Map(record.atoms.flatMap(atom => atom.id === undefined ? [] : [[atom.id, atom] as const]));
   const recordedHydrogens = new Map<string, number>();
   for (const atom of record.atoms) {
@@ -222,7 +223,7 @@ function standInLabels(molecule: MoleculeObject, record: StoredModel3dRecord): R
     if (text) found.set(atom.id, { text, ...(placement?.charge ? { charge: placement.charge } : {}),
       ...(placement?.anchor ? { anchor: placement.anchor } : {}), unknown: standIn === "unknown" });
   }
-  standInLabelMaps.set(molecule, { record, labels: found });
+  standInLabelMaps.set(shown, { record, labels: found });
   return found;
 }
 
