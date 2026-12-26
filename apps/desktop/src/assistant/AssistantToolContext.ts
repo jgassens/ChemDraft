@@ -1,4 +1,4 @@
-import type { ChemDraftDocument, DocumentObject, DocumentPage, DocumentPatch, MoleculeObject } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, DocumentObject, DocumentPatch, MoleculeObject } from "@chemdraft/chem-core";
 import type { ReactionSchemeLayoutOptions } from "@chemdraft/document-workflow-core";
 import type {
   PluginManifest, PluginNameToStructureRequest, PluginNameToStructureResult,
@@ -14,8 +14,6 @@ export interface AssistantLayout {
   rotateMolecule(document: ChemDraftDocument, objectId: string, center: { x: number; y: number }, degrees: number): ChemDraftDocument;
   moleculeCenter(molecule: MoleculeObject): { x: number; y: number };
   groupedObjectIds(objects: readonly DocumentObject[], ids: readonly string[]): string[];
-  /** The request-bound path's repeat-unit check (`repeatUnitChanges`): each unit whose chemistry or membership differs. */
-  repeatUnitChanges(before: DocumentPage, after: DocumentPage): { pairId: string; bracketIds: string[]; message: string }[];
 }
 export const PAGE_GROWTH_UNANSWERED = "declined: no answer to the enlarge-page question within 5 minutes";
 export interface AssistantPageGrowth {

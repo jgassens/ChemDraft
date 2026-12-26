@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyPatch, createEmptyDocument, toEngineDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
+import { applyPatch, createEmptyDocument, toEngineDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { isTilted } from "@chemdraft/document-workflow-core";
 import {
   AssistantCapabilityPermissions, parsePluginManifest, runPluginWorker, SharedAssistantToolPermission,
   type PluginAssistantToolHandler, type PluginManifest, type PluginPermission, type PluginWorkerHandle,
@@ -7,6 +8,8 @@ import {
 } from "@chemdraft/plugin-api";
 import { PluginHost, type RegisterPluginOptions } from "@chemdraft/plugin-host";
 import { deferred } from "../testSupport/deferred";
+import { drawing, moleculeOf, tiltedTo } from "../testSupport/tiltDrawings";
+import { normalizeCommittedDocument } from "../documentWorkflow";
 import { createTauriAppHandoffTransport } from "../appHandoff/transport";
 import { createPluginRuntime } from "../plugins/createPluginRuntime";
 import { PluginWorkerBridge } from "../plugins/PluginWorkerBridge";
@@ -172,6 +175,36 @@ describe("shared assistant tools", () => {
       expect(s.tabs.get(s.tabId)!.pages[0]!.objects.map(object => object.id)).toContain("shared_caption");
     } finally { s.finish(); }
   });
+
+  it("lets a shared tool move a whole tilted molecule, its flat drawing going along", async () => {
+    const s = setup();
+    const tilted = toEngineDocument(normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120)));
+    const molecule = moleculeOf(tilted);
+    s.tabs.set(s.tabId, applyPatch(tilted, { op: "setSelection", pageId: tilted.pages[0]!.id, objectIds: [molecule.id] }));
+    const outcomes: string[] = [];
+    try {
+      register(s.host, { id: "org.test.writer", name: "Writer" }, [tool("write_shared")], () => ({
+        execution: "worker",
+        onAssistantToolCall: async context => {
+          try {
+            await context.documents.applyPatch!({ patch: { op: "updateObject", objectId: molecule.id,
+              changes: { y: molecule.y + 30, atoms: molecule.atoms.map(atom => ({ ...atom, y: atom.y + 30 })) } }, reason: "Move" });
+            outcomes.push("written");
+          } catch (error) { outcomes.push((error as Error).message); }
+          return result;
+        }
+      }), ["document.read", "selection.read", "document.write", "chemistry.compute"]);
+      const { sessionId } = await s.open();
+      const call = s.call(sessionId, "write_shared");
+      // The real chemistry engine loads for this write, which takes longer than `response` waits.
+      await vi.waitFor(() => expect(outcomes).toHaveLength(1), { timeout: 30_000 });
+      await call.response();
+      expect(outcomes).toEqual(["written"]);
+      const after = s.tabs.get(s.tabId)!.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject;
+      expect(after.atoms[0]!.y).toBeCloseTo(molecule.atoms[0]!.y + 30, 9);
+      expect(isTilted(after)).toBe(true);
+    } finally { s.finish(); }
+  }, 60_000);
 
   it("refuses unconfigured and mid-setup calls before arming, then allows the same session after setup", async () => {
     const arming = { armAssistantToolHandoff: vi.fn(async () => {}), disarmAssistantToolHandoff: vi.fn(async () => {}) };

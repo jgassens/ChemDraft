@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { applyPatch, createEmptyDocument, type BracketObject, type ChemDraftDocument, type DocumentObject, type MechanismArrowObject, type MoleculeObject } from "@chemdraft/chem-core";
-import { carriesFlatDrawing, isTilted, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
-import { normalizeCommittedDocument } from "../../documentWorkflow";
-import { verifyDesktopRequestWrite } from "../requestWrites/normalizedWrite";
+import { isTilted, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
+import { insertNativeBracket, normalizeCommittedDocument } from "../../documentWorkflow";
+import { toggleBracketRepeatUnit } from "../../bracketCommands";
+import { createRequestHistory } from "../requestWrites/requestHistory";
 import { desktopWriteInspectionContext, inspectMolecule } from "../requestWrites/structureIdentity";
 import { drawing, moleculeOf, tiltedTo } from "../../testSupport/tiltDrawings";
 import {
@@ -33,7 +34,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" | "keep">) {
+function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" | "keep">,
+  { desktopHistory = false } = {}) {
   const { context: services } = testContext();
   const channels = new Map<string, (message: McpBridgeRequest) => void>();
   const replies = new Map<string, (response: McpBridgeResponse) => void>();
@@ -61,9 +63,11 @@ function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" |
       const key = active;
       return { key, read: () => docs.get(key) };
     },
-    // As the desktop's request history: a whole tilted molecule moved or turned carries its flat drawing along.
-    openRequestHistory: doc => ({ run: async commit => commit(), verify, carriedStoredChemistry: carriesFlatDrawing,
-      write: (after, _, guard) => { guard(after); docs.set(doc.key, after); } })
+    // `desktopHistory` is the desktop's own request history, with its real checks and wiring.
+    openRequestHistory: (doc, label) => desktopHistory
+      ? createRequestHistory(doc, { run: async commit => commit(), onEdit: () => () => {},
+        commit: (after, _label, _amend, guard) => { guard(after); docs.set(doc.key, after); } }, label)
+      : { run: async commit => commit(), verify, write: (after, _, guard) => { guard(after); docs.set(doc.key, after); } }
   });
   function mcp(id: string, method: string, params: unknown, requestId: string = crypto.randomUUID()): Promise<McpBridgeResponse> {
     return new Promise(resolve => {
@@ -483,6 +487,67 @@ describe("tidying moves and turns on the request-bound path", () => {
     } finally { await request.finish(); }
   });
 
+  it.each([
+    ["move_objects", { to: { by: { dx: 0, dy: 20 } } }],
+    ["rotate_objects", { degrees: 90 }]
+  ] as const)("never asks about the page: %s of a molecule already off it", async (name, args) => {
+    const confirm = vi.fn(async () => "enlarge" as const);
+    const f = fixture(confirm);
+    const { molecule } = testContext();
+    const left = Math.min(...molecule.atoms.map(atom => atom.x)) + 100;
+    const off: MoleculeObject = { ...molecule, x: molecule.x - left, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x - left })) };
+    place(f, [off.id], off);
+    const page = f.docs.get("a")!.pages[0]!;
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], [name]);
+      const response = await call(f, session.sessionId, name, { objectIds: [off.id], ...args });
+      expect(failed(response), JSON.stringify(response)).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(f.docs.get("a")!.pages[0]).toMatchObject({ width: page.width, height: page.height });
+    } finally { await request.finish(); }
+  });
+
+  it("keeps its own bracket rule: a stray pair refuses a restyle, and a noted polymer is not moved", async () => {
+    const f = fixture(undefined, { desktopHistory: true });
+    const { molecule } = testContext();
+    const xs = molecule.atoms.map(atom => atom.x), ys = molecule.atoms.map(atom => atom.y);
+    place(f, [], molecule);
+    const framed = normalizeCommittedDocument(toggleBracketRepeatUnit(insertNativeBracket(f.docs.get("a")!,
+      { x: Math.min(...xs) - 20, y: Math.min(...ys) - 30 }, "square", { x: Math.max(...xs) + 20, y: Math.max(...ys) + 30 })));
+    const brackets = framed.pages[0]!.objects.filter(object => object.type === "bracket").map(object => object.id);
+    const ids = [molecule.id, ...brackets];
+    f.docs.set("a", applyPatch(framed, { op: "setSelection", pageId: framed.pages[0]!.id, objectIds: ids }));
+    const before = f.docs.get("a");
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["move_objects"]);
+      for (const objectIds of [[molecule.id], ids]) {
+        const response = await call(f, session.sessionId, "move_objects", { objectIds, to: { by: { dx: 0, dy: -100 } } });
+        expect(failed(response)).toBe(true);
+        expect(text(response)).toBe(`These tools can't move or turn a structure in polymer brackets (${brackets.join(", ")}). Leave it where it is.`);
+      }
+      expect(f.docs.get("a")).toBe(before);
+    } finally { await request.finish(); }
+  });
+
+  it("refuses a restyle beside a pair it can't work out, as before", async () => {
+    const f = fixture(undefined, { desktopHistory: true });
+    const { molecule } = testContext();
+    const open: BracketObject = { id: "open", type: "bracket", bracketKind: "square", pairId: "pair", side: "open", repeatUnit: true,
+      bracketUsage: "sru", x: 30, y: 30, width: 6, height: 60, rotation: 0, style: {}, containedObjectIds: [] };
+    place(f, [molecule.id], molecule, open, { ...open, id: "close", side: "close", x: 110, rotation: 15 });
+    const before = f.docs.get("a");
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["style_objects"]);
+      const response = await call(f, session.sessionId, "style_objects", { objectIds: [molecule.id], style: { color: "#112233" } });
+      expect(failed(response)).toBe(true);
+      expect(text(response)).toMatch(/Cannot verify repeat unit "pair"/);
+      expect(f.docs.get("a")).toBe(before);
+    } finally { await request.finish(); }
+  });
+
   it("refuses moving part of a curved arrow's molecules and moving a polymer without its brackets", async () => {
     const f = fixture();
     const { molecule } = testContext();
@@ -506,7 +571,7 @@ describe("tidying moves and turns on the request-bound path", () => {
       const part = await call(f, session.sessionId, "move_objects", { objectIds: [molecule.id], to: { by: { dx: 0, dy: -100 } } });
       expect(text(part)).toContain("curved arrow curved points at");
       const bracketed = await call(f, session.sessionId, "move_objects", { objectIds: [open.id, "close"], to: { by: { dx: 0, dy: -100 } } });
-      expect(text(bracketed)).toMatch(/repeat unit between brackets open, close/);
+      expect(text(bracketed)).toContain("structure in polymer brackets (open, close)");
       const turned = await call(f, session.sessionId, "rotate_objects", { objectIds: [molecule.id], degrees: 20 });
       expect(text(turned)).toContain("curved arrow curved is attached to it");
       expect(f.verify).not.toHaveBeenCalled();
@@ -519,13 +584,10 @@ describe("tidying moves and turns on the request-bound path", () => {
     ["move_objects", { to: { by: { dx: 40, dy: 30 } } }],
     ["rotate_objects", { degrees: 90 }]
   ] as const)("%s on a tilted molecule passes the real checks and keeps what was drawn", async (name, args) => {
-    const f = fixture();
+    const f = fixture(undefined, { desktopHistory: true });
     const tilted = normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120));
     const molecule = moleculeOf(tilted);
     f.docs.set("a", applyPatch(tilted, { op: "setSelection", pageId: tilted.pages[0]!.id, objectIds: [molecule.id] }));
-    // The fixture's mock names two of the history's arguments; the host passes them all through.
-    const realVerify = verifyDesktopRequestWrite as unknown as (...args: unknown[]) => Promise<ChemDraftDocument>;
-    f.verify.mockImplementation((...args: unknown[]) => realVerify(...args));
     const request = await f.start("layout");
     try {
       const session = await request.openSession([], [name]);

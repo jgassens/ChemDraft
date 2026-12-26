@@ -1,6 +1,6 @@
 import { objectAnchors, RequestWriteError, resolveScopedObject, type PageObjectLocation } from "@chemdraft/plugin-host";
 import {
-  applyPatch, bracketPairs, DocumentObjectSchema, resolveRepeatUnitAtomMembership, type Anchor, type ChemDraftDocument,
+  applyPatch, bracketPairs, bracketPairUsage, DocumentObjectSchema, resolveRepeatUnitAtomMembership, type Anchor, type ChemDraftDocument,
   type DocumentObject, type DocumentPatch, type MoleculeObject, type NativeTextStyle
 } from "@chemdraft/chem-core";
 import {
@@ -21,7 +21,7 @@ import {
   type AssistantToolContext, type AssistantPageGrowth
 } from "./AssistantToolContext";
 import {
-  ASSISTANT_MARGIN, RELATIVE_GAP, choosePagePlacements, objectRect, pageContentRect, relativeRect, unionRects,
+  ASSISTANT_MARGIN, RELATIVE_GAP, choosePagePlacements, objectRect, overlaps, pageContentRect, relativeRect, unionRects,
   type RelativeSide, type PagePlacements
 } from "./placement";
 import { toolSchemas, type ToolInput } from "./tools/schemas";
@@ -553,10 +553,39 @@ function pageEdgeRefusal(before: ChemDraftDocument, after: ChemDraftDocument, ch
   return undefined;
 }
 
+/** `to.by` and rotate_objects leave polymers alone. Only pairs that mean a repeat unit count (plain brackets, as around
+ * an ion, do not), resolvable or not: they, the molecules they mark and those in or touching the area between them stay
+ * put, and nothing is moved into that area. */
+function refusePolymerBrackets(before: ChemDraftDocument, after: ChemDraftDocument, changedIds: ReadonlySet<string>,
+  kind: "move" | "rotate"): void {
+  for (const page of after.pages) {
+    const previous = before.pages.find(candidate => candidate.id === page.id);
+    if (!previous || previous.objects === page.objects) continue;
+    const pairs = [...bracketPairs(previous.objects).values()].filter(pair => bracketPairUsage(pair) !== "generic").map(pair => ({
+      ids: pair.map(bracket => bracket.id), area: unionRects(pair.map(objectRect)),
+      marked: resolveRepeatUnitAtomMembership(pair, previous.objects, { atomPosition: transformPointForObject }).referencedObjectIds
+    }));
+    const changed = (objects: readonly DocumentObject[]) => objects.filter(object => object.type === "molecule" && changedIds.has(object.id));
+    const inside = (molecule: DocumentObject, pair: (typeof pairs)[number]) => overlaps(objectRect(molecule), pair.area, 1e-6);
+    const listed = (some: typeof pairs) => some.flatMap(pair => pair.ids).join(", ");
+    const held = pairs.filter(pair => pair.ids.some(id => changedIds.has(id)) ||
+      changed(previous.objects).some(molecule => pair.marked.has(molecule.id) || inside(molecule, pair)));
+    if (held.length) {
+      throw new Error(`These tools can't move or turn a structure in polymer brackets (${listed(held)}). Leave it where it is.`);
+    }
+    for (const molecule of changed(page.objects)) {
+      const into = pairs.filter(pair => inside(molecule, pair));
+      if (into.length) {
+        throw new Error(`This ${kind === "move" ? "move" : "turn"} would put ${molecule.id} into the polymer brackets ${listed(into)}. ` +
+          (kind === "move" ? "Choose another distance." : "Leave it as it is."));
+      }
+    }
+  }
+}
+
 function transformWrite(document: ChemDraftDocument, transformed: ChemDraftDocument, context: AssistantToolContext,
   requestedIds: readonly string[], summary: string, transform:
     { kind: "move"; dx: number; dy: number } | { kind: "rotate"; degrees: number; unitOf: ReadonlyMap<string, string> }): AssistantWrite {
-  const layout = requiredLayout(context);
   const changed = changedObjectIds(document, transformed);
   const action = transform.kind === "move" ? "move objects by that distance" : "rotate those molecules";
   const patches = objectUpdatePatches(document, transformed);
@@ -569,18 +598,8 @@ function transformWrite(document: ChemDraftDocument, transformed: ChemDraftDocum
     throw new Error(`Cannot ${action}: this call would change ${patches.length} objects, counting the charges, labels and arrows ` +
       "carried along, and one call may change at most 256. Split it into smaller calls.");
   }
-  for (const page of transformed.pages) {
-    const previous = document.pages.find(candidate => candidate.id === page.id);
-    if (!previous || previous.objects === page.objects) continue;
-    const changes = layout.repeatUnitChanges(previous, page);
-    if (!changes.length) continue;
-    const brackets = [...new Set(changes.flatMap(change => change.bracketIds))].join(", ");
-    throw new Error(transform.kind === "move"
-      ? `Cannot move these objects by that distance: it would change which atoms belong to the repeat unit between brackets ${brackets}. ` +
-        `Move the bracketed molecule and its brackets ${brackets} together in one call, or leave them all where they are.`
-      : `Cannot rotate those molecules: it would change the repeat unit between brackets ${brackets}, and a bracketed structure can't be turned with rotate_objects.`);
-  }
   const moved = new Set(changed);
+  refusePolymerBrackets(document, transformed, moved, transform.kind);
   const edge = pageEdgeRefusal(document, transformed, moved);
   if (edge) {
     const where = `${edge.object.type} ${edge.object.id} would end ${units(edge.amount)} units past the ${SIDE_NAMES[edge.side]} edge of page ${edge.pageId}`;
@@ -606,15 +625,16 @@ function requiredLayout(context: AssistantToolContext): NonNullable<AssistantToo
   return context.layout;
 }
 
-/** The objects other than marks that point at atoms or objects: a curved arrow's ends, a legacy superatom's or
- * R-group label's attachment points. Their own geometry does not follow what they point at. */
+/** The objects other than marks that point at atoms or objects: a curved or reaction arrow's ends, a legacy
+ * superatom's or R-group label's attachment points. Their own geometry does not follow what they point at. */
 function anchoredTargets(object: DocumentObject): string[] | undefined {
-  if (object.type !== "mechanism-arrow" && object.type !== "superatom" && object.type !== "r-group-label") return undefined;
+  if (object.type !== "mechanism-arrow" && object.type !== "reaction-arrow" && object.type !== "superatom" &&
+    object.type !== "r-group-label") return undefined;
   const targets = objectAnchors(object).flatMap(anchor => anchor.kind !== "point" && anchor.objectId !== undefined ? [anchor.objectId] : []);
   return targets.length ? [...new Set(targets)] : undefined;
 }
 const anchoredName = (object: DocumentObject) => object.type === "mechanism-arrow" ? `curved arrow ${object.id}`
-  : `${object.type === "superatom" ? "superatom" : "R-group label"} ${object.id}`;
+  : object.type === "reaction-arrow" ? `reaction arrow ${object.id}` : `${object.type === "superatom" ? "superatom" : "R-group label"} ${object.id}`;
 
 /** What the canvas cannot move safely on its own: a reaction's invisible frame without its parts, and a legacy path
  * without editable geometry (its stored path may be in page coordinates and would stay behind). */
@@ -655,15 +675,15 @@ function buildExactMove(context: AssistantToolContext, input: ToolInput<"move_ob
     }
   };
   carryMarks();
-  // A curved arrow (or legacy attachment) pointing at what moves comes along whole when everything it points at
-  // moves by the same distance; when only part of it would move, its curve would bend: refuse, naming what else must move.
+  // An arrow (or legacy attachment) pointing at what moves comes along whole when everything it points at moves by
+  // the same distance; when only part of that would move, it would bend or tilt: refuse, naming what else must move.
   for (let grew = true; grew;) {
     grew = false;
     movedIds = new Set(withArrowAttachmentIds(page.objects, [...movedIds]));
     for (const object of page.objects) {
       const targets = anchoredTargets(object);
       if (!targets || (!movedIds.has(object.id) && !targets.some(id => movedIds.has(id)))) continue;
-      if (object.type !== "mechanism-arrow") {
+      if (object.type !== "mechanism-arrow" && object.type !== "reaction-arrow") {
         throw new Error(`Cannot move these objects by that distance: ${anchoredName(object)} is attached to ${targets.join(", ")} ` +
           "and its stored attachment points can't be moved with it here; use the canvas tools.");
       }
@@ -671,7 +691,8 @@ function buildExactMove(context: AssistantToolContext, input: ToolInput<"move_ob
       if (staying.length) {
         const moving = targets.filter(id => movedIds.has(id));
         throw new Error(`Cannot move these objects by that distance: ${anchoredName(object)} points at ` +
-          `${moving.length ? `${moving.join(", ")}, which would move, and at ` : ""}${staying.join(", ")}, which would not, so it would bend. ` +
+          `${moving.length ? `${moving.join(", ")}, which would move, and at ` : ""}${staying.join(", ")}, which would not, so it would ` +
+          `${object.type === "reaction-arrow" ? "tilt" : "bend"}. ` +
           `Move ${object.id} together with ${[...moving, ...staying].join(", ")} in one call, or leave them all where they are.`);
       }
       if (!movedIds.has(object.id)) { movedIds.add(object.id); grew = true; }
@@ -711,18 +732,6 @@ export function buildRotateObjects(context: AssistantToolContext, input: ToolInp
     throw new Error(`A turn of ${input.degrees} degrees is too small to change anything; the smallest turn is ${SMALLEST_TURN_DEGREES} degrees.`);
   }
   const page = entries[0]!.page;
-  for (const { object } of entries) {
-    if (object.type !== "molecule") continue;
-    for (const [, pair] of bracketPairs(page.objects)) {
-      const membership = resolveRepeatUnitAtomMembership(pair, page.objects, { atomPosition: transformPointForObject });
-      if (membership.members.some(member => member.molecule.id === object.id) ||
-          membership.structureOnlyMembers.some(member => member.id === object.id) ||
-          pair.some(bracket => bracket.containedObjectIds.includes(object.id))) {
-        throw new Error(`Cannot rotate molecule ${object.id}: it is inside brackets ${pair.map(bracket => bracket.id).join(", ")}, ` +
-          "and a bracketed structure can't be turned with rotate_objects.");
-      }
-    }
-  }
   let transformed = document;
   const unitOf = new Map<string, string>();
   for (const { object } of entries) {
@@ -731,13 +740,14 @@ export function buildRotateObjects(context: AssistantToolContext, input: ToolInp
     transformed = layout.rotateMolecule(transformed, object.id, layout.moleculeCenter(object), input.degrees);
     for (const id of changedObjectIds(before, transformed)) unitOf.set(id, object.id);
   }
-  // A curved arrow's ends follow the atoms it points at but its curve would not turn with them.
+  // An arrow's anchored ends follow what they point at, but the rest of the arrow would not turn with them.
   for (const object of page.objects) {
     const targets = anchoredTargets(object);
     const turned = targets?.find(id => unitOf.has(id));
     if (turned) {
-      throw new Error(`Cannot rotate molecule ${unitOf.get(turned)}: ${anchoredName(object)} is attached to it and its curve would not turn with it. ` +
-        "rotate_objects turns only molecules without curved arrows or attachments pointing at them.");
+      const harm = object.type === "reaction-arrow" ? "would tilt, its other end not turning with it" : "its curve would not turn with it";
+      throw new Error(`Cannot rotate molecule ${unitOf.get(turned)}: ${anchoredName(object)} is attached to it and ${harm}. ` +
+        "rotate_objects turns only molecules without arrows or attachments pointing at them.");
     }
   }
   return transformWrite(document, transformed, context, requestedIds,
