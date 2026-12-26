@@ -57,10 +57,14 @@ It also signs in through the browser. `tools.signIn({ tool, terminal?, account? 
 login in the background and returns `method: "browser"` with a `signInId`; `tools.signInPoll({ tool, signInId })`
 answers at once with `state` `waiting`, `done`, `failed`, `cancelled` or `timedOut` and an optional plain
 `detail`; `tools.signInCancel({ tool, signInId })` stops it. `terminal: true` opens the Terminal or a console
-instead (no id); `account: "api"` starts Claude Code's own API key sign-in and is refused for Codex. A plugin
+instead (no id); on Linux it is refused with a message that gives the command to run yourself, after
+which you choose "Check again". `account: "api"` starts Claude Code's own API key sign-in and is
+refused for Codex. A plugin
 declaring an older API (`supportsPluginBrowserSignIn` is false) gets the older result
 (`PluginExternalToolLegacySignInResultSchema`) for the same browser sign-in. `tools.status` reports
-`signedIn` only for a login a ChemDraft run can use and names its kind in `authMethod`.
+`signedIn` only for a login a ChemDraft run can use and names its kind in `authMethod`. Claude Code
+and Codex are available on macOS, Windows and Linux x64 (both `.deb` and AppImage); the Linux x64
+support has not yet been verified by hand on Linux.
 
 API 0.1.32 also adds `changed` to `assistant.endRequest`'s answer (true when the request wrote anything,
 deletions included; absent on older hosts) and `storage.loadState()`, which answers `"failed"` when the plugin's

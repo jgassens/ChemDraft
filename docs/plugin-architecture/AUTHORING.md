@@ -937,7 +937,8 @@ both `assistant.run` and `native.execute`, and `apiVersion: "^0.1.8"`. The capab
 without either permission, and every method re-checks both when called. Manifest validation refuses
 `assistant.run` without `native.execute` because external tools spawn processes. The
 host obtains consent separately for each plugin and each tool, so a plugin must be prepared for
-install or run to be declined.
+install or run to be declined. Claude Code and Codex are available on macOS, Windows and Linux x64
+(both `.deb` and AppImage); the Linux x64 support has not yet been verified by hand on Linux.
 
 Plugins send typed tool requests, never argv, environment variables, or file paths. Files the user added to
 an overlay request go by id (see [Files in an overlay request](#files-in-an-overlay-request-0132)). The host renders
@@ -985,9 +986,11 @@ if (started.method === "browser") {
   sign-in replaced this one.") and waits for it to be gone.
 - A `signInId` belongs to the plugin that started it; another plugin's id, or an unknown one, is refused.
 - `terminal: true` opens the Terminal (macOS) or a console window (Windows) instead (`method:
-  "terminal.command"` or `"newConsole"`, no `signInId`). Offer it for a user whose browser cannot return
-  to the program and is asked to paste a code; the code goes into the program, never to ChemDraft. After
-  `terminal: true`, poll `tools.status` with `refresh: true` until `signedIn` changes.
+  "terminal.command"` or `"newConsole"`, no `signInId`). On Linux it is refused with a message that
+  gives the command to run in a terminal you open yourself, after which you choose "Check again".
+  Offer it for a user whose browser cannot return to the program and is asked to paste a code; the
+  code goes into the program, never to ChemDraft. After `terminal: true`, poll `tools.status` with
+  `refresh: true` until `signedIn` changes.
 - `account: "api"` starts Claude Code's own API key sign-in (`claude auth login --console`), which creates
   the key and keeps it itself. Codex refuses it with a plain message: Codex takes a key only from the user
   typing it into Codex (`codex login --with-api-key`), which ChemDraft never collects.

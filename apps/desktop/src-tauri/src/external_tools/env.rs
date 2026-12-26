@@ -4,9 +4,24 @@ use super::probe::ProbePlatform;
 use std::ffi::OsStr;
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     path::{Path, PathBuf},
 };
 pub type ParentEnv = BTreeMap<String, String>;
+
+pub(super) fn parent_env_from(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+) -> ParentEnv {
+    variables
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
+/// The process environment without entries that are not valid UTF-8.
+pub fn parent_env() -> ParentEnv {
+    parent_env_from(std::env::vars_os())
+}
 
 /// Sessions remain in this stable home; refreshed credentials reconcile to the user’s login.
 #[derive(Debug)]
@@ -54,7 +69,9 @@ pub fn real_codex_home(platform: ProbePlatform, parent: &ParentEnv) -> Option<Pa
 /// as status checks and runs resolve it, and not against the sign-in's own directory.
 /// On Windows the login program may start the browser as its child, which lives on with this
 /// environment: it keeps the user's own TEMP and TMP and gets the Program Files variables. Linux
-/// likewise keeps the user's temporary and display variables, which an AI run never receives.
+/// likewise keeps the user's temporary and display variables. An AI run does not receive DISPLAY,
+/// WAYLAND_DISPLAY or XAUTHORITY, but it does receive XDG_RUNTIME_DIR, which the login's keyring may
+/// need and through which a program could find the display.
 pub fn sign_in_env(
     platform: ProbePlatform,
     parent: &ParentEnv,
@@ -151,6 +168,19 @@ pub(super) fn appimage_dir(platform: ProbePlatform, parent: &ParentEnv) -> Optio
     }
 }
 
+pub(super) fn is_appimage_path(path: &Path, appdir: &Path) -> bool {
+    if path.starts_with(appdir) {
+        return true;
+    }
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(appdir) = std::fs::canonicalize(appdir) else {
+        return false;
+    };
+    path.starts_with(appdir)
+}
+
 fn scrub_appimage_environment(environment: &mut ParentEnv, appdir: Option<&Path>) {
     let Some(appdir) = appdir else {
         return;
@@ -160,12 +190,12 @@ fn scrub_appimage_environment(environment: &mut ParentEnv, appdir: Option<&Path>
         if upper.starts_with("XDG_") && upper.ends_with("_DIRS") {
             *value = value
                 .split(':')
-                .filter(|entry| !Path::new(entry).starts_with(appdir))
+                .filter(|entry| !is_appimage_path(Path::new(entry), appdir))
                 .collect::<Vec<_>>()
                 .join(":");
         }
     }
-    environment.retain(|_, value| !value.is_empty() && !Path::new(value).starts_with(appdir));
+    environment.retain(|_, value| !value.is_empty() && !is_appimage_path(Path::new(value), appdir));
 }
 
 pub fn tool_overrides(managed: bool) -> Vec<(String, String)> {

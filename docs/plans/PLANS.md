@@ -293,17 +293,19 @@ and the assistant tools and local tool server with #192. This section holds only
 - **Plugin release.** An Assistant plugin built for API 0.1.32 is still to be released from its own
   repository.
 - **Documentation and closeout.** The README and the agent skill do not describe the Assistant.
+- **Linux x64 external tools.** Claude Code and Codex support is built for the `.deb` and AppImage;
+  its automated checks and a hands-on test on a real Linux computer are still waiting.
 - **Hand checks.** Browser sign-in; Windows, all of it (the window; files in a request, also at 150%
   scaling; Undo from the text box; the two lists; probe, install, sign-in and cancel, with no console
-  window or flash; quitting during a run leaves no child processes); Linux (the window, files in a
-  request, Undo from the text box, the two lists); and macOS on Apple silicon. The steps are in
-  `docs/manual-stress-checklist.md`.
+  window or flash; quitting during a run leaves no child processes); Linux x64 (the window, files in
+  a request, Undo from the text box, the two lists; probe, install, sign-in and cancel for both
+  programs; browser lifetime; and logout during a run leaving no child processes); and macOS on
+  Apple silicon. The steps are in `docs/manual-stress-checklist.md`.
 
 ## Next
 
 No dates are promised.
 
-- Claude Code and Codex on Linux.
 - Pasting pictures into a request, and choosing the AI model.
 - A separate check of drawings, and a warning for unbalanced reactions.
 - A card in Setup says that credits from Inat, a nonprofit, through OpenRouter are coming; a button

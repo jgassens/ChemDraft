@@ -205,6 +205,44 @@ fn cancel_ends_the_sign_in_and_its_process() {
 }
 
 #[cfg(unix)]
+struct ChildGuard {
+    pid_file: PathBuf,
+    signal_on_drop: bool,
+}
+
+#[cfg(unix)]
+impl ChildGuard {
+    fn new(pid_file: PathBuf, signal_on_drop: bool) -> Self {
+        Self {
+            pid_file,
+            signal_on_drop,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.signal_on_drop = false;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if !self.signal_on_drop {
+            return;
+        }
+        let pid = fs::read_to_string(&self.pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<libc::pid_t>().ok());
+        if let Some(pid) = pid.filter(|pid| *pid > 1) {
+            // SAFETY: only a surviving child started by this test is signalled.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn linux_sign_in_endings_leave_a_browser_child_alive_but_macos_endings_do_not() {
     #[derive(Clone, Copy)]
@@ -213,15 +251,8 @@ fn linux_sign_in_endings_leave_a_browser_child_alive_but_macos_endings_do_not() 
         Cancel,
         Quit,
     }
-    struct ChildGuard(libc::pid_t);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            // SAFETY: this is the descendant this test started, still protected by its pid file.
-            unsafe {
-                libc::kill(self.0, libc::SIGKILL);
-            }
-        }
-    }
+    // Only Linux expects the child to survive. macOS has already ended it with the group, so its
+    // old pid must never be signalled during cleanup.
     for platform in [ProbePlatform::MacOS, ProbePlatform::Linux] {
         for ending in [Ending::Exit, Ending::Cancel, Ending::Quit] {
             let temp = TempDir::new();
@@ -242,6 +273,8 @@ fn linux_sign_in_endings_leave_a_browser_child_alive_but_macos_endings_do_not() 
                 args.push("wait".into());
             }
             let args: Vec<_> = args.iter().map(String::as_str).collect();
+            // Arm cleanup before the launch, readiness wait, file reads and assertions can panic.
+            let child = ChildGuard::new(pid_file.clone(), platform == ProbePlatform::Linux);
             let launch = start_on(
                 platform,
                 &state,
@@ -254,12 +287,6 @@ fn linux_sign_in_endings_leave_a_browser_child_alive_but_macos_endings_do_not() 
             .unwrap();
             let id = id(&launch);
             wait_for(&ready);
-            let pid: libc::pid_t = fs::read_to_string(&pid_file)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            let child = ChildGuard(pid);
             let run = state.sign_ins.run_of(&id);
             match ending {
                 Ending::Exit => {}
@@ -279,6 +306,54 @@ fn linux_sign_in_endings_leave_a_browser_child_alive_but_macos_endings_do_not() 
             drop(child);
             state.shutdown();
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linux_wrapper_forwards_cancel_and_quit_to_its_login_in_the_same_group() {
+    for quit in [false, true] {
+        let temp = TempDir::new();
+        let state = ExternalToolsState::for_tests();
+        let dir = signin_dir(&temp);
+        let ready = dir.join("ready");
+        let pid_file = dir.join("pid");
+        let child_ready = dir.join("child-ready");
+        let child_done = dir.join("child-done");
+        let args = [
+            "signin-wrapper".to_owned(),
+            ready.to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            child_ready.to_string_lossy().into_owned(),
+            child_done.to_string_lossy().into_owned(),
+        ];
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        // If forwarding fails, clean up the descendant even when launch or an assertion panics.
+        let mut child = ChildGuard::new(pid_file, true);
+        let launch = start_on(
+            ProbePlatform::Linux,
+            &state,
+            &dir,
+            (ToolId::Codex, PLUGIN),
+            &args,
+            HANG_GUARD * 10,
+            never_verified(),
+        )
+        .unwrap();
+        let id = id(&launch);
+        wait_for(&ready);
+        let run = state.sign_ins.run_of(&id);
+        if quit {
+            state.shutdown();
+        } else {
+            state.sign_ins.cancel(ToolId::Codex, PLUGIN, &id).unwrap();
+        }
+        assert!(run.wait_finished(HANG_GUARD));
+        // The wrapper writes this only after wait(2) has reaped the real login. A group kill would
+        // end the wrapper without it, and a surviving login would keep it from appearing.
+        wait_for(&child_done);
+        child.disarm();
+        state.shutdown();
     }
 }
 

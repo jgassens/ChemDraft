@@ -891,7 +891,10 @@ it and turning as the bond swings to its other side (the overlay opens on the co
 not the drawing's layout); SVG and PDF export matching the canvas; the label editor still opening
 centered on the atom.
 
-## External tools (macOS and Windows)
+## External tools (macOS, Windows and Linux x64)
+
+Linux x64 covers both the `.deb` and AppImage; neither has yet been verified by hand on a real Linux
+computer.
 
 Install Claude Code and Codex from the dialog: confirm download progress, cancel part way through,
 then retry successfully. Confirm the consent dialog names Anthropic or OpenAI and says the page
@@ -899,7 +902,7 @@ leaves the computer. Probe must find Homebrew, npm, WinGet, and `~/.local/bin` i
 running a `.cmd` shim. Quit during a run and confirm no `claude`, `codex`, or `node` process
 remains. On Windows, confirm no console flash and that the Job Object kills child processes.
 
-Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting signed out:
+Sign-in, on macOS, Windows and Linux x64, for each of Claude Code and Codex, starting signed out:
 
 - Sign in from Setup: no Terminal or console window appears (on Windows not even a flash); the default
   browser opens on the publisher's own page. Finish there: Setup shows signed in within a few seconds,
@@ -910,8 +913,15 @@ Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting si
   signed in. Repeat by quitting ChemDraft during a sign-in, and by uninstalling the plugin.
 - Start a second sign-in while the first waits: the first ends, the second opens a new page, and Codex
   does not report its local port in use. Leave one waiting 10 minutes: it ends as timed out.
+- On Linux x64, repeat the sign-in, Stop and quit checks above for Claude Code and Codex with both
+  the `.deb` and AppImage. The browser stays open with all its windows after the sign-in ends, after
+  it is cancelled, and after ChemDraft quits;
+  repeat each ending once with the browser closed before the sign-in. During an AI run, log out of
+  the Linux session: after ChemDraft exits, no `claude` or `codex` process remains.
 - The Terminal fallback (Setup's code option, `terminal: true`): Terminal opens on macOS and a titled
-  console on Windows, running the program's own login; paste the code there. ChemDraft never asks for it.
+  console on Windows, running the program's own login; paste the code there. On Linux it is refused
+  with the command to run: open a terminal, run that command, then choose "Check again". ChemDraft
+  never asks for the code.
 - Claude Code with an API key: "Use an API account instead" opens the Anthropic Console in the browser, and
   Setup then reports signed in with `api_key`. With only an `apiKeyHelper` in `~/.claude/settings.json`,
   Setup stays signed out and says what to do; with a stored login as well, it reports signed in. With only
@@ -937,9 +947,9 @@ Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting si
 - Nowhere (Setup, plugin panels, the log, `~/Library/Logs` or `%LOCALAPPDATA%` logs) shows a sign-in
   address or code.
 
-## ChemDraft Assistant tools (macOS and Windows)
+## ChemDraft Assistant tools (macOS, Windows and Linux x64)
 
-On both platforms, stress the assistant's one-box controls:
+On each platform, stress the assistant's one-box controls:
 
 - Upgrade from a Codex installed by an older ChemDraft: Setup offers Update; it installs and works.
 - With the Main palette docked at the drawing-area top, drag the chat's top edge and its whole

@@ -25,6 +25,34 @@ pub const MAX_LINES: usize = 20_000;
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
 /// How long the end of a sign-in waits for output still held open by something it started.
 const SIGN_IN_READER_WAIT: Duration = Duration::from_secs(1);
+const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+const LINUX_SIGN_IN_QUIT_GRACE: Duration = Duration::from_millis(500);
+const SPAWN_RETRIES: u32 = 10;
+const SPAWN_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppExitStop {
+    InterruptThenKill,
+    KillNow,
+}
+
+/// A committed Linux session end has only one second after its document flush; an ordinary quit
+/// keeps the usual two-second grace.
+pub(super) fn app_exit_stop(linux_session_end: bool) -> AppExitStop {
+    if linux_session_end {
+        AppExitStop::KillNow
+    } else {
+        AppExitStop::InterruptThenKill
+    }
+}
+
+fn interrupt_grace(platform: ProbePlatform, sign_in: bool, reason: KillReason) -> Duration {
+    if platform == ProbePlatform::Linux && sign_in && reason == KillReason::AppExit {
+        LINUX_SIGN_IN_QUIT_GRACE
+    } else {
+        INTERRUPT_GRACE
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KillReason {
@@ -145,6 +173,7 @@ pub struct ToolRun {
     pub pid: u32,
     pub cwd: PathBuf,
     pub started_at: String,
+    linux_sign_in: bool,
     shared: Arc<Shared>,
 }
 /// Includes short-lived Codex probes, which are not entries in the plugin run table.
@@ -156,14 +185,17 @@ struct CodexProcessList {
     runs: Vec<Arc<ToolRun>>,
 }
 impl CodexProcesses {
-    pub(super) fn shutdown(&self) {
+    pub(super) fn shutdown(&self, stop: AppExitStop) {
         let runs = {
             let mut list = self.0.lock().unwrap();
             list.shutting_down = true;
             std::mem::take(&mut list.runs)
         };
         for run in &runs {
-            run.cancel(KillReason::AppExit);
+            match stop {
+                AppExitStop::InterruptThenKill => run.cancel(KillReason::AppExit),
+                AppExitStop::KillNow => run.kill_now(KillReason::AppExit),
+            }
         }
         for run in &runs {
             run.wait_finished(supervision_limit(Duration::from_secs(5)));
@@ -216,9 +248,11 @@ pub(super) struct RunExtras {
     ///   that group.
     /// - Linux: only the login program itself is signalled. Its `xdg-open` child may be or start
     ///   the browser in the same process group, which must stay alive. Other descendants are left
-    ///   alone, and the group is never swept.
+    ///   alone, and the group is never swept. On quit the login pid gets SIGINT first and SIGKILL
+    ///   after at most 500 ms if it is still unreaped.
     /// - Unix: a process that left the group by itself is left alone on either system.
     ///
+    /// A wrapper that does not pass signals on can leave its login running until it ends by itself.
     /// A survivor may have inherited an output pipe, which then stays open as long as it lives. Once
     /// the program has exited, the readers get `SIGN_IN_READER_WAIT` and are then left behind: such
     /// a thread holds only its end of the pipe and no lock, keeps draining it so the survivor never
@@ -230,6 +264,47 @@ fn signals_process_group(platform: ProbePlatform, sign_in: bool) -> bool {
     match platform {
         ProbePlatform::MacOS | ProbePlatform::Windows => true,
         ProbePlatform::Linux => !sign_in,
+    }
+}
+
+fn spawn_retry_delay(
+    kind: std::io::ErrorKind,
+    retries: u32,
+    cancelled: bool,
+    linux: bool,
+) -> Option<Duration> {
+    (linux
+        && !cancelled
+        && retries < SPAWN_RETRIES
+        && kind == std::io::ErrorKind::ExecutableFileBusy)
+        .then_some(SPAWN_RETRY_DELAY)
+}
+
+fn spawn_with_retry(
+    command: &mut Command,
+    cancel: Option<&AtomicBool>,
+) -> std::io::Result<std::process::Child> {
+    let mut retries = 0;
+    loop {
+        let cancelled = cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst));
+        if cancelled {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "External tool start was cancelled.",
+            ));
+        }
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(error) => {
+                let Some(delay) =
+                    spawn_retry_delay(error.kind(), retries, cancelled, cfg!(target_os = "linux"))
+                else {
+                    return Err(error);
+                };
+                retries += 1;
+                thread::sleep(delay);
+            }
+        }
     }
 }
 
@@ -255,6 +330,27 @@ impl ToolRun {
     ) -> Result<Arc<Self>, String> {
         Self::spawn_with_auth(rendered, cwd, environment, timeout, output_limit, None)
     }
+    pub(super) fn spawn_cancellable_with_output_limit(
+        rendered: RenderedRun,
+        cwd: &Path,
+        environment: &ParentEnv,
+        timeout: Duration,
+        output_limit: Option<usize>,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<Self>, String> {
+        Self::spawn_supervised(
+            ProbePlatform::current(),
+            rendered,
+            cwd,
+            environment,
+            timeout,
+            output_limit,
+            None,
+            None,
+            RunExtras::default(),
+            Some(cancel),
+        )
+    }
     pub(super) fn spawn_with_auth(
         rendered: RenderedRun,
         cwd: &Path,
@@ -273,6 +369,7 @@ impl ToolRun {
             None,
             codex_auth,
             RunExtras::default(),
+            None,
         )
     }
     pub(super) fn spawn_bound(
@@ -294,6 +391,7 @@ impl ToolRun {
             binding,
             codex_auth,
             extras,
+            None,
         )
     }
     #[cfg(test)]
@@ -318,6 +416,7 @@ impl ToolRun {
             binding,
             codex_auth,
             extras,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -331,6 +430,7 @@ impl ToolRun {
         binding: Option<RunBinding>,
         codex_auth: Option<CodexAuth>,
         extras: RunExtras,
+        spawn_cancel: Option<&AtomicBool>,
     ) -> Result<Arc<Self>, String> {
         let RunExtras {
             files,
@@ -399,8 +499,7 @@ impl ToolRun {
             };
             command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED);
         }
-        let mut child = command
-            .spawn()
+        let mut child = spawn_with_retry(&mut command, spawn_cancel)
             .map_err(|e| format!("Could not start external tool: {e}"))?;
         #[cfg(windows)]
         let job = match WindowsJob::attach(&child, sign_in) {
@@ -443,6 +542,7 @@ impl ToolRun {
             pid: child.id(),
             cwd: cwd.to_owned(),
             started_at: chrono::Utc::now().to_rfc3339(),
+            linux_sign_in: platform == ProbePlatform::Linux && sign_in,
             shared: shared.clone(),
         });
         if let Some(list) = registration.as_mut() {
@@ -510,8 +610,10 @@ impl ToolRun {
                     }
                     interrupt_at = Some(Instant::now());
                 }
-                if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
-                {
+                let grace = reason.map_or(INTERRUPT_GRACE, |reason| {
+                    interrupt_grace(platform, sign_in, reason)
+                });
+                if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= grace) {
                     // A Windows tree kill would also end the browser a sign-in opened.
                     if signal_group && (cfg!(unix) || !sign_in) {
                         platform::kill_process_tree(pid);
@@ -708,6 +810,19 @@ impl ToolRun {
         if b.status.is_running() && b.cancel.is_none() {
             b.cancel = Some(reason);
             self.shared.changed.notify_all();
+        }
+    }
+    /// Gives a Linux wrapper time to forward SIGINT to its login; every other sign-in ends at once.
+    pub(super) fn quit_sign_in(&self) {
+        if self.linux_sign_in {
+            let mut b = self.shared.buffer.lock().unwrap();
+            if b.status.is_running() {
+                // A quit also shortens a cancellation already in progress to the quit grace.
+                b.cancel = Some(KillReason::AppExit);
+                self.shared.changed.notify_all();
+            }
+        } else {
+            self.kill_now(KillReason::AppExit);
         }
     }
     /// Ends a process that has nothing to save at once, also one already being stopped politely.
@@ -992,6 +1107,61 @@ mod retention_tests {
         }
         assert!(signals_process_group(ProbePlatform::Linux, false));
         assert!(!signals_process_group(ProbePlatform::Linux, true));
+    }
+
+    #[test]
+    fn only_linux_session_end_skips_the_ordinary_quit_grace() {
+        assert_eq!(
+            app_exit_stop(false),
+            AppExitStop::InterruptThenKill,
+            "an ordinary quit keeps its two seconds"
+        );
+        assert_eq!(app_exit_stop(true), AppExitStop::KillNow);
+    }
+
+    #[test]
+    fn only_a_linux_sign_in_quit_has_a_half_second_forwarding_grace() {
+        for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+            for sign_in in [false, true] {
+                assert_eq!(
+                    interrupt_grace(platform, sign_in, KillReason::AppExit),
+                    INTERRUPT_GRACE
+                );
+            }
+        }
+        assert_eq!(
+            interrupt_grace(ProbePlatform::Linux, false, KillReason::AppExit),
+            INTERRUPT_GRACE
+        );
+        assert_eq!(
+            interrupt_grace(ProbePlatform::Linux, true, KillReason::AppExit),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            interrupt_grace(ProbePlatform::Linux, true, KillReason::Cancelled),
+            INTERRUPT_GRACE
+        );
+    }
+
+    #[test]
+    fn only_linux_text_file_busy_is_retried_ten_times_and_cancellation_stops_it() {
+        let busy = std::io::ErrorKind::ExecutableFileBusy;
+        for retries in [0, 1, 9] {
+            assert_eq!(
+                spawn_retry_delay(busy, retries, false, true),
+                Some(Duration::from_millis(50))
+            );
+        }
+        assert_eq!(spawn_retry_delay(busy, 10, false, true), None);
+        assert_eq!(spawn_retry_delay(busy, 0, true, true), None);
+        assert_eq!(spawn_retry_delay(busy, 0, false, false), None);
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            assert_eq!(spawn_retry_delay(kind, 0, false, true), None);
+        }
     }
 
     #[test]

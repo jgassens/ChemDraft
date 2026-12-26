@@ -139,7 +139,7 @@ pub(super) fn prepare_codex_home_with_link(
             return Err(format!("Unresolved Codex auth reconciliation conflict in {}. Review the quarantined auth file before re-enabling isolation.", isolated.display()));
         }
         let requested = real_home.join("auth.json");
-        // Logout leaves a dangling symlink on macOS but a readable hard link on Windows.
+        // Logout leaves a dangling symlink on macOS and Linux but a readable hard link on Windows.
         // Neither is evidence of a conflicting refresh. Leave it unused and retry isolation
         // after the user's login is available again, without resurrecting it via write-back.
         if !requested.is_file() {

@@ -19,8 +19,8 @@ use std::{
 };
 
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How long quitting waits for sign-ins, all of them together. They are killed outright, so this
-/// is only the time the system needs.
+/// How long quitting waits for sign-ins, all of them together. Linux gets half a second to forward
+/// SIGINT through a wrapper; the others are killed outright.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
 /// How many withdrawn request tokens are remembered for starts that have not arrived yet.
 const WITHDRAWN_TOKENS: usize = 32;
@@ -271,7 +271,7 @@ impl SignIns {
         });
         // Quitting began while the system was starting the program, and did not wait for that.
         if self.closing.load(Ordering::SeqCst) {
-            run.kill_now(KillReason::AppExit);
+            run.quit_sign_in();
         }
         drop(table);
         probes.invalidate(tool);
@@ -378,8 +378,8 @@ impl SignIns {
         SignInPoll::new(SignInState::Cancelled, None)
     }
 
-    /// Quitting: refuses every new sign-in and kills all live ones at once; they have nothing to
-    /// save. [`Quitting::wait`] then waits for them.
+    /// Quitting: refuses every new sign-in and ends all live ones; they have nothing to save.
+    /// [`Quitting::wait`] then waits for them.
     pub(super) fn quit(&self) -> Quitting {
         self.closing.store(true, Ordering::SeqCst);
         let deadline = *self
@@ -404,7 +404,7 @@ impl SignIns {
             .map(|e| e.run.clone())
             .collect();
         for run in &live {
-            run.kill_now(KillReason::AppExit);
+            run.quit_sign_in();
         }
         Quitting { live, deadline }
     }

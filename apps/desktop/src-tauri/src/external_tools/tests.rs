@@ -29,6 +29,16 @@ fn map(pairs: &[(&str, &str)]) -> ParentEnv {
         .map(|(k, v)| ((*k).into(), (*v).into()))
         .collect()
 }
+
+fn absolute_appdir() -> PathBuf {
+    if cfg!(windows) {
+        // A UNC path is absolute on Windows and has no drive colon to conflict with Linux's PATH
+        // separator when that platform is parameterized in these tests.
+        PathBuf::from(r"\\chemdraft-test\share\mount\AppDir")
+    } else {
+        PathBuf::from("/mount/AppDir")
+    }
+}
 fn auth_json(at: &str, token: &str) -> String {
     serde_json::json!({"last_refresh": at, "tokens": {"refresh_token": token}}).to_string()
 }
@@ -1303,10 +1313,10 @@ fn a_windows_sign_in_keeps_the_users_temp_folders_and_program_files() {
 
 #[test]
 fn linux_sign_in_environment_has_display_and_user_temp_without_appimage_paths() {
-    let appdir = "/mount/AppDir";
-    let parent = map(&[
+    let appdir = absolute_appdir();
+    assert!(appdir.is_absolute());
+    let mut parent = map(&[
         ("APPIMAGE", "/home/user/ChemDraft.AppImage"),
-        ("APPDIR", appdir),
         ("HOME", "/home/user"),
         ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
         ("DISPLAY", ":0"),
@@ -1317,19 +1327,30 @@ fn linux_sign_in_environment_has_display_and_user_temp_without_appimage_paths() 
         ("TMPDIR", "/home/user/temp-dir"),
         ("TEMP", "/home/user/temp"),
         ("TMP", "/home/user/tmp"),
-        (
-            "XDG_DATA_DIRS",
-            "/usr/share:/mount/AppDir/usr/share:/opt/share",
-        ),
-        ("XDG_CONFIG_DIRS", "/mount/AppDir/etc/xdg"),
-        ("XDG_DATA_HOME", "/mount/AppDir/home/.local/share"),
-        ("SSL_CERT_FILE", "/mount/AppDir/etc/cert.pem"),
-        ("LD_LIBRARY_PATH", "/mount/AppDir/usr/lib"),
         ("GTK_MODULES", "untrusted"),
         ("GDK_BACKEND", "x11"),
-        ("GIO_MODULE_DIR", "/mount/AppDir/usr/lib/gio"),
-        ("PYTHONHOME", "/mount/AppDir/usr"),
     ]);
+    parent.insert("APPDIR".into(), appdir.to_string_lossy().into_owned());
+    parent.insert(
+        "XDG_DATA_DIRS".into(),
+        format!(
+            "/usr/share:{}:/opt/share",
+            appdir.join("usr/share").to_string_lossy()
+        ),
+    );
+    for (key, entry) in [
+        ("XDG_CONFIG_DIRS", "etc/xdg"),
+        ("XDG_DATA_HOME", "home/.local/share"),
+        ("SSL_CERT_FILE", "etc/cert.pem"),
+        ("LD_LIBRARY_PATH", "usr/lib"),
+        ("GIO_MODULE_DIR", "usr/lib/gio"),
+        ("PYTHONHOME", "usr"),
+    ] {
+        parent.insert(
+            key.into(),
+            appdir.join(entry).to_string_lossy().into_owned(),
+        );
+    }
     let binary = Path::new("/tools/codex");
     let run = env::child_env(
         ProbePlatform::Linux,
@@ -1389,7 +1410,7 @@ fn linux_sign_in_environment_has_display_and_user_temp_without_appimage_paths() 
     for environment in [&run, &login] {
         assert!(!environment
             .values()
-            .any(|value| Path::new(value).starts_with(appdir)));
+            .any(|value| Path::new(value).starts_with(&appdir)));
     }
     let without_temp = env::sign_in_env(
         ProbePlatform::Linux,
@@ -1421,6 +1442,92 @@ fn linux_sign_in_environment_has_display_and_user_temp_without_appimage_paths() 
         assert_eq!(env::get(&mac, key), Some("run"));
     }
     assert_eq!(env::get(&mac, "DBUS_SESSION_BUS_ADDRESS"), None);
+}
+
+#[test]
+fn appimage_entries_are_filtered_by_either_written_or_resolved_path() {
+    let temp = TempDir::new();
+    let appdir = temp.0.join("mounted").join("AppDir");
+    let data = appdir.join("usr/share");
+    let binary_dir = appdir.join("usr/bin");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&binary_dir).unwrap();
+    let resolved = fs::canonicalize(&appdir).unwrap();
+    let link = temp.0.join("linked-appdir");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&appdir, &link).unwrap();
+    // A directory junction needs no privilege on Windows.
+    #[cfg(windows)]
+    assert!(Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&appdir)
+        .status()
+        .unwrap()
+        .success());
+    let linked_data = link.join("usr/share");
+    let linked_binary_dir = link.join("usr/bin");
+    assert!(env::is_appimage_path(&binary_dir, &resolved));
+    assert!(env::is_appimage_path(&linked_binary_dir, &resolved));
+    assert!(!env::is_appimage_path(&temp.0, &resolved));
+
+    let mut parent = ParentEnv::new();
+    parent.insert(
+        "APPIMAGE".into(),
+        temp.0
+            .join("ChemDraft.AppImage")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    parent.insert("APPDIR".into(), resolved.to_string_lossy().into_owned());
+    parent.insert(
+        "XDG_DATA_DIRS".into(),
+        linked_data.to_string_lossy().into_owned(),
+    );
+    parent.insert(
+        "PATH".into(),
+        linked_binary_dir.to_string_lossy().into_owned(),
+    );
+    let child = env::child_env(
+        ProbePlatform::Linux,
+        &parent,
+        Path::new("codex"),
+        Path::new("run"),
+        false,
+    );
+    assert_eq!(env::get(&child, "XDG_DATA_DIRS"), None);
+    // Windows drive colons are not valid in a Linux PATH list; the helper above covers that entry
+    // there. On a Unix host also exercise discovery's PATH filtering end to end.
+    #[cfg(unix)]
+    assert!(
+        !probe::candidate_dirs(ProbePlatform::Linux, Path::new("ignored"), &parent, None,)
+            .contains(&linked_binary_dir)
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn process_parent_environment_omits_non_utf8_names_and_values() {
+    #[cfg(unix)]
+    let invalid = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![b'X', 0xFF])
+    };
+    #[cfg(windows)]
+    let invalid = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[b'X' as u16, 0xD800])
+    };
+    let parent = env::parent_env_from([
+        (
+            std::ffi::OsString::from("HOME"),
+            std::ffi::OsString::from("/home/user"),
+        ),
+        (invalid.clone(), std::ffi::OsString::from("bad-name")),
+        (std::ffi::OsString::from("BAD_VALUE"), invalid),
+    ]);
+    assert_eq!(parent.len(), 1);
+    assert_eq!(env::get(&parent, "HOME"), Some("/home/user"));
 }
 
 // Deliberately opt-in: release checks must use the pins, not whichever CLI happens to be on PATH.
@@ -2152,11 +2259,14 @@ fn discovery_every_platform_and_batch_shims() {
         ]
         .map(PathBuf::from)
     );
-    let linux_parent = map(&[
-        ("APPIMAGE", "/home/a/ChemDraft.AppImage"),
-        ("APPDIR", "/mount/AppDir"),
-        ("PATH", "/mount/AppDir/usr/bin:/opt/custom"),
-    ]);
+    let appdir = absolute_appdir();
+    assert!(appdir.is_absolute());
+    let mut linux_parent = map(&[("APPIMAGE", "/home/a/ChemDraft.AppImage")]);
+    linux_parent.insert("APPDIR".into(), appdir.to_string_lossy().into_owned());
+    linux_parent.insert(
+        "PATH".into(),
+        format!("{}:/opt/custom", appdir.join("usr/bin").to_string_lossy()),
+    );
     let linux = probe::candidate_paths(
         ToolId::Claude,
         ProbePlatform::Linux,
@@ -2384,6 +2494,7 @@ fn main() {
     let mut command=Command::new(env::current_exe().unwrap());
     command.args(["signin-group-child",&args[2],&args[4],&args[5]]).stdin(Stdio::null());
     let child=command.spawn().unwrap();fs::write(&args[3],child.id().to_string()).unwrap();
+    await_file(&args[2]);
     if args.iter().any(|arg|arg=="wait") {
       #[cfg(unix)] unsafe { unsafe extern "C" {fn signal(sig:i32,handler:usize)->usize;} signal(2,1); }
       thread::sleep(Duration::from_secs(600));
@@ -2392,6 +2503,27 @@ fn main() {
   "signin-group-child"=>{
     fs::write(&args[2],"ready").unwrap();await_file(&args[4]);fs::write(&args[3],"survived").unwrap();thread::sleep(Duration::from_secs(600));
   },
+  "signin-wrapper"=>{
+    #[cfg(unix)] {
+      use std::sync::atomic::{AtomicI32,Ordering};
+      static CHILD:AtomicI32=AtomicI32::new(0);
+      unsafe extern "C" {fn kill(pid:i32,sig:i32)->i32;fn signal(sig:i32,handler:usize)->usize;}
+      unsafe extern "C" fn forward(sig:i32) {
+        let pid=CHILD.load(Ordering::SeqCst);
+        if pid>1 {unsafe {kill(pid,sig);}}
+      }
+      // The real login stays in this wrapper's process group, as npm's script wrapper does.
+      let mut command=Command::new(env::current_exe().unwrap());
+      command.args(["signin-wrapper-child",&args[4]]).stdin(Stdio::null());
+      let mut child=command.spawn().unwrap();
+      CHILD.store(child.id() as i32,Ordering::SeqCst);
+      for sig in [1,2,15] {unsafe {signal(sig,forward as usize);}}
+      fs::write(&args[3],child.id().to_string()).unwrap();
+      await_file(&args[4]);fs::write(&args[2],"ready").unwrap();
+      child.wait().unwrap();fs::write(&args[5],"child-ended").unwrap();
+    }
+  },
+  "signin-wrapper-child"=>{fs::write(&args[2],"ready").unwrap();thread::sleep(Duration::from_secs(600));},
   // Outlives every test hang guard, so only a kill ends it; an orphan still exits eventually.
   "sleep"=>{thread::sleep(Duration::from_secs(600));},
   // Leaves a reader of stdin outside the process group that never reads, then exits.
@@ -3222,20 +3354,23 @@ fn terminal_scripts_and_windows_command_are_injectable() {
     .unwrap_err();
     assert_eq!(
         error,
-        r#"ChemDraft can't open a terminal on Linux. Open one yourself, run "'/Tools/a'\''b/claude' auth login", then choose "Check again"."#
+        r#"ChemDraft can't open a terminal on Linux. Open one yourself and run the command below, then choose "Check again".
+'/Tools/a'\''b/claude' auth login"#
     );
     assert!(!linux_temp.exists());
     spec.program = PathBuf::from("/usr/bin/claude");
-    assert!(terminal::launch_sign_in(
-        ProbePlatform::Linux,
-        &spec,
-        &linux_temp,
-        &ParentEnv::new(),
-        false,
-        |_| panic!("Linux must not start a terminal"),
-    )
-    .unwrap_err()
-    .contains("run \"/usr/bin/claude auth login\""));
+    assert_eq!(
+        terminal::launch_sign_in(
+            ProbePlatform::Linux,
+            &spec,
+            &linux_temp,
+            &ParentEnv::new(),
+            false,
+            |_| panic!("Linux must not start a terminal"),
+        )
+        .unwrap_err(),
+        "ChemDraft can't open a terminal on Linux. Open one yourself and run the command below, then choose \"Check again\".\n/usr/bin/claude auth login"
+    );
     spec.program = PathBuf::from("/Tools/a'b/claude");
     terminal::launch_sign_in(
         ProbePlatform::MacOS,

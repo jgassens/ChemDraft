@@ -76,7 +76,7 @@ fn linux_terminal_message(spec: &ToolSpec) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "ChemDraft can't open a terminal on Linux. Open one yourself, run \"{command}\", then choose \"Check again\"."
+        "ChemDraft can't open a terminal on Linux. Open one yourself and run the command below, then choose \"Check again\".\n{command}"
     )
 }
 pub fn command_script(spec: &ToolSpec, environment: &ParentEnv) -> String {

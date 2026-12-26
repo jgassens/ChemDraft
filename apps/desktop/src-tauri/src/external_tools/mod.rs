@@ -385,7 +385,8 @@ impl ExternalToolsState {
     }
     pub fn shutdown(&self) {
         self.cancel_install.store(true, Ordering::SeqCst);
-        // First and at once: they have nothing to save, and the quit waits only briefly for them.
+        let stop = run::app_exit_stop(crate::linux_session_end::in_progress());
+        // First: they have nothing to save, and the quit waits only briefly for them.
         let sign_ins = self.sign_ins.quit();
         let (runs, dirs) = {
             let mut state = self.inner.lock().unwrap();
@@ -400,9 +401,12 @@ impl ExternalToolsState {
             )
         };
         for run in &runs {
-            run.cancel(KillReason::AppExit);
+            match stop {
+                run::AppExitStop::InterruptThenKill => run.cancel(KillReason::AppExit),
+                run::AppExitStop::KillNow => run.kill_now(KillReason::AppExit),
+            }
         }
-        self.codex_processes.shutdown();
+        self.codex_processes.shutdown(stop);
         sign_ins.wait();
         for run in &runs {
             run.wait_finished(run::supervision_limit(Duration::from_secs(5)));
@@ -664,7 +668,7 @@ pub async fn external_tool_status<R: Runtime>(
             tool,
             refresh.unwrap_or(false),
             plugin_id.as_deref(),
-            &std::env::vars().collect(),
+            &env::parent_env(),
         )
     })
     .await
@@ -753,7 +757,7 @@ pub async fn external_tool_install<R: Runtime>(
         let result = install::install(
             &base,
             pin,
-            &std::env::vars().collect(),
+            &env::parent_env(),
             &state.cancel_install,
             &install::SystemSignatureChecker,
             |progress| {
@@ -833,7 +837,7 @@ pub async fn external_tool_sign_in<R: Runtime>(
                 request_token,
             } => {
                 let base = base_dir(&app)?;
-                let parent: env::ParentEnv = std::env::vars().collect();
+                let parent = env::parent_env();
                 let verify: sign_in::Verify = {
                     let (app, base, parent) = (app.clone(), base.clone(), parent.clone());
                     Box::new(move || {
@@ -1425,7 +1429,7 @@ pub async fn external_tool_run_start<R: Runtime>(
             base_dir(&app).map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e))?;
         let state = prepared_state(&app)
             .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e))?;
-        run_start_impl(&base, &state, request, &std::env::vars().collect())
+        run_start_impl(&base, &state, request, &env::parent_env())
     })
     .await
     .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e.to_string()))?
@@ -1521,7 +1525,7 @@ pub async fn external_tool_conversation_clear<R: Runtime>(
             tool,
             &plugin_id,
             &conversation_id,
-            &std::env::vars().collect(),
+            &env::parent_env(),
         )
     })
     .await

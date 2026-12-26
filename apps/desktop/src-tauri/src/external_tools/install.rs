@@ -501,7 +501,7 @@ fn verify_version(
     parent: &ParentEnv,
     cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
-    let run = ToolRun::spawn_with_output_limit(
+    let run = ToolRun::spawn_cancellable_with_output_limit(
         RenderedRun {
             program: binary.to_owned(),
             args: vec!["--version".into()],
@@ -512,8 +512,15 @@ fn verify_version(
         &env::child_env(ProbePlatform::current(), parent, binary, cwd, true),
         Duration::from_secs(20),
         Some(64 * 1024),
+        cancel,
     )
-    .map_err(InstallError::failed)?;
+    .map_err(|error| {
+        if cancel.load(Ordering::SeqCst) {
+            crate::local_engine::download::cancelled()
+        } else {
+            InstallError::failed(error)
+        }
+    })?;
     let output = match run.capture_output(64 * 1024, || cancel.load(Ordering::SeqCst)) {
         Ok(output) => output,
         Err(CaptureError::Cancelled) => return Err(crate::local_engine::download::cancelled()),
