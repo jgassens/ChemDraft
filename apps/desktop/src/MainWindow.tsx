@@ -1210,9 +1210,10 @@ import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtT
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
-import { openWebDemoIssuePage, webDemoAboutText, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
+import { openWebDemoIssuePage, webDemoAboutText, webDemoKeptDialogWords, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
+import { webDemoAsksAfterDownload } from "./webDemo/closeAfterDownload";
 import { webDemoMenuBarInvoke } from "./webDemo/menuBarPaste";
-import { useWebDemoHost } from "./webDemo/useWebDemoHost";
+import { useWebDemoDownloads, useWebDemoHost, useWebDemoKeptFocus } from "./webDemo/useWebDemoHost";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
 import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
 import { type Spin3dState, type SpinCarriedMark, SpinOverlay } from "./documentWindow/canvas/Spin3dOverlayView";
@@ -3097,6 +3098,7 @@ export function MainWindow({
   const documentSaveRevisionsRef = useRef(new Map<string, number>());
   // Tabs saved at least once, to a desktop path or as a browser download (which leaves no path).
   const savedOnceTabsRef = useRef(new Set<string>());
+  const webDemoDownloads = WEB_DEMO ? useWebDemoDownloads() : undefined;
   // Keep the actual saved contents: open drafts can be saved without ending their history session.
   const savedDocumentsRef = useRef(new Map<string, ChemDraftDocument>());
   // The inputs the dirty rule last saw: the showing tab, its written document, the preview registry's flush
@@ -12332,14 +12334,16 @@ export function MainWindow({
     settlePalettePreviewRef.current("close");
     if (closeTabPrompt) return;
     if (!documentTabsRef.current.some((tab) => tab.id === id)) return;
-    if (id !== activeDocumentTabIdRef.current && !documentTabSnapshotsRef.current.get(id)?.file.dirty) {
+    if (id !== activeDocumentTabIdRef.current && (WEB_DEMO
+      ? !(documentTabSnapshotsRef.current.get(id)?.file.dirty || webDemoAsksAfterDownload(savedOnceTabsRef.current, id, documentTabSnapshotsRef.current.get(id)?.history.present))
+      : !documentTabSnapshotsRef.current.get(id)?.file.dirty)) {
       removeDocumentTab(id);
       return;
     }
     activateDocumentTab(id);
     if (activeDocumentTabIdRef.current !== id || !snapshotDocumentTab()) return;
     setCloseTabSaveMessage(undefined);
-    if (fileStateRef.current.dirty) setCloseTabPrompt(id);
+    if (WEB_DEMO ? fileStateRef.current.dirty || webDemoAsksAfterDownload(savedOnceTabsRef.current, id, documentRef.current) : fileStateRef.current.dirty) setCloseTabPrompt(id);
     else removeDocumentTab(id);
   }, [activateDocumentTab, cancelMoleculeInspectorPreview, cancelObjectStylePreview, closeTabPrompt, removeDocumentTab, snapshotDocumentTab]);
 
@@ -13716,6 +13720,7 @@ export function MainWindow({
       savedDocumentsRef.current.set(savingTabId, savedDocument);
       documentSaveRevisionsRef.current.set(savingTabId, (documentSaveRevisionsRef.current.get(savingTabId) ?? 0) + 1);
       savedOnceTabsRef.current.add(savingTabId);
+      if (WEB_DEMO) webDemoDownloads?.set(savingTabId, destination?.displayName ?? payload.filename);
       nonPristineTabsRef.current.add(savingTabId);
       const savingShowing = savingTabId === activeDocumentTabIdRef.current;
       // The dirty rule: compared with the flush base now, not with what the tab shows. A Save during a held
@@ -13827,7 +13832,7 @@ export function MainWindow({
 
   if (WEB_DEMO) useWebDemoHost({
     activeDocumentTabId, document, fileState, textOpen: Boolean(activeAtomLabelEdit || activeTextEditObjectId),
-    documentTabsRef, activeDocumentTabIdRef, fileStateRef, savedDocumentsRef,
+    documentTabsRef, activeDocumentTabIdRef, fileStateRef, savedDocumentsRef, savedOnceTabsRef,
     parkedTab: tabId => {
       const snapshot = documentTabSnapshotsRef.current.get(tabId);
       return snapshot && { document: snapshot.history.present, dirty: snapshot.file.dirty };
@@ -13952,6 +13957,13 @@ export function MainWindow({
       if (await saveCurrentDocument(false)) {
         const file = id === activeDocumentTabIdRef.current ? fileStateRef.current :
           documentTabSnapshotsRef.current.get(id)?.file;
+        // In the demo a download is not proof the file was kept: the dialog stays and asks the other question.
+        if (WEB_DEMO) {
+          if (file && !file.dirty && webDemoAsksAfterDownload(savedOnceTabsRef.current, id, documentRef.current)) {
+            setCloseTabSaveMessage(undefined);
+            return false;
+          }
+        }
         if (file && !file.dirty) { removeDocumentTab(id); return true; }
         else setCloseTabSaveMessage("The document changed while saving. Save again to close this tab.");
       }
@@ -13979,6 +13991,10 @@ export function MainWindow({
       return await saveAndCloseDocumentTab() ? undefined : false;
     }
   }, closeTabPrompt, true);
+  // In the demo, a tab with no unsaved changes that was saved with a download asks another question in this dialog.
+  const keptWords = WEB_DEMO ? (closeTabPrompt && !fileState.dirty
+    ? webDemoKeptDialogWords(webDemoDownloads?.get(closeTabPrompt) ?? documentTabs.find((tab) => tab.id === closeTabPrompt)?.title ?? "this drawing") : undefined) : undefined;
+  if (WEB_DEMO) useWebDemoKeptFocus(keptWords !== undefined && closePrompt.visible, closeTabSaving);
 
   const openExportDialog = useCallback(() => {
     const tabId = activeDocumentTabIdRef.current;
@@ -26865,7 +26881,7 @@ export function MainWindow({
         </div>
       ) : null}
       {closeTabPrompt && closePrompt.visible ? (
-        <div role="dialog" aria-modal="true" aria-label="Save changes before closing?" style={exportDialogBackdropStyle}
+        <div role="dialog" aria-modal="true" aria-label={WEB_DEMO && keptWords ? keptWords.title : "Save changes before closing?"} style={exportDialogBackdropStyle}
           onKeyDown={(event) => {
             if (event.key === "Escape" && !closeTabSaving) {
               event.preventDefault();
@@ -26880,13 +26896,14 @@ export function MainWindow({
             }
           }}>
           <section style={exportDialogPanelStyle}>
-            <h2 style={exportDialogTitleStyle}>Save changes before closing?</h2>
-            <p style={exportDialogHintStyle}>Save the changes to {documentTabs.find((tab) => tab.id === closeTabPrompt)?.title}?</p>
+            <h2 style={exportDialogTitleStyle}>{WEB_DEMO && keptWords ? keptWords.title : "Save changes before closing?"}</h2>
+            {WEB_DEMO && keptWords ? <p style={exportDialogHintStyle}>{keptWords.text}</p> :
+            <p style={exportDialogHintStyle}>Save the changes to {documentTabs.find((tab) => tab.id === closeTabPrompt)?.title}?</p>}
             {closeTabSaveMessage ? <p role="status" style={exportDialogWarningStyle}>{closeTabSaveMessage}</p> : null}
             <div style={exportDialogFooterStyle}>
               <button type="button" autoFocus disabled={closeTabSaving} onClick={() => closePrompt.choose("cancel")}>Cancel</button>
-              <button type="button" disabled={closeTabSaving} onClick={() => closePrompt.choose("discard")}>Don't Save</button>
-              <button type="button" disabled={closeTabSaving} onClick={() => closePrompt.choose("save")}>Save</button>
+              <button type="button" disabled={closeTabSaving} onClick={() => closePrompt.choose("discard")}>{WEB_DEMO && keptWords ? keptWords.close : "Don't Save"}</button>
+              <button type="button" disabled={closeTabSaving} onClick={() => closePrompt.choose("save")}>{WEB_DEMO && keptWords ? keptWords.saveAgain : "Save"}</button>
             </div>
           </section>
         </div>

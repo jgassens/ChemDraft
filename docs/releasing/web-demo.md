@@ -49,8 +49,11 @@ without git has none.
   that opens, and every panel when the window is resized, moves left until all of it is inside the window (never
   closer than 8 pixels to the left edge), by its measured width, before the first paint. Main keeps its own rule, and
   a drag keeps its limits.
-- Save starts a download. A browser never tells the page whether the file was kept, so a drawing counts as saved once
-  its download starts: leaving the page then does not warn about it.
+- Save starts a download. A browser never tells the page whether the file was kept, so a drawing that was saved with a
+  download still asks before it is lost: closing or reloading the page asks while any tab saved in this visit has an
+  object on a page, and closing that tab asks "Close this drawing?" (Cancel, Close, Save again), also when it has no
+  unsaved changes. A drawing opened from a file and not changed, an empty page, and a tab never saved keep the
+  ordinary rules.
 - A window narrower than 900 pixels gets a short page, and the app's code is not loaded.
 - Drawings never leave the computer. See [Connections the page makes](#connections-the-page-makes).
 
@@ -259,7 +262,8 @@ It checks:
   molecule) must open a menu with items, the molecule's with a "Cut" (the blank page's menu has none, so it cannot be
   mistaken for it), and its submenus are opened and read too. "Drawn Structure Settings" is a
   panel that works.
-- **Leaving:** the browser's warning on reloading with unsaved work, and none on a page with nothing to lose.
+- **Leaving:** the browser's warning on reloading with unsaved work, and none on a page with nothing to lose; after a
+  Save, closing the tab asks, Cancel keeps it, and a reload asks.
 - **Closed doors:** the automation bridge off with `?agentBridge=1` and with the localStorage flag.
 - **Sizes:** every Main toolbar button inside the window and the demo bar over no menu or tab at 1440×780, 1280×640
   and 1024×700; at 390×844 the small-window page, with none of the app's files requested.

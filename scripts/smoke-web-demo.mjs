@@ -1040,6 +1040,30 @@ async function main() {
       await page.waitFor(appDrawn, { timeout: 90_000, what: "the page after the reload" });
       return asked ? "the browser warned about a page with nothing to lose" : true;
     });
+    await check("after a Save, closing the tab asks whether the file was kept, Cancel keeps the tab, and a reload asks", async () => {
+      await closeInspector(page);
+      await clickControl(page, "Benzene Template");
+      const [width, height] = await page.evaluate("[innerWidth, innerHeight]");
+      await page.click(Math.round(width * 0.7), Math.round(height * 0.55));
+      await page.waitFor("!!document.querySelector('.page-stage [data-object-id]')", { timeout: 20_000, what: "a drawn object" });
+      // An earlier Save left a file of the same name; the browser would overwrite it and none would look new.
+      for (const name of readdirSync(downloads)) if (name.endsWith(".chemdraft")) rmSync(path.join(downloads, name), { force: true });
+      const since = before();
+      await chooseMenu(page, "File", "Save");
+      await waitForFile(downloads, ".chemdraft", since);
+      const close = await page.centerOf(".document-tab-close");
+      if (!close) return "the tab has no close button";
+      await page.click(...close);
+      await page.waitFor("!!document.querySelector('[role=dialog][aria-label=\"Close this drawing?\"]')", { timeout: 10_000, what: "the question about the saved drawing" });
+      const cancel = await page.centerOf("[role=dialog] button", "element => element.textContent.trim() === 'Cancel'");
+      if (!cancel) return "the question has no Cancel button";
+      await page.click(...cancel);
+      await page.sleep(300);
+      if (await page.evaluate("!!document.querySelector('[role=dialog]') || !document.querySelector('.page-stage [data-object-id]')")) return "Cancel closed the tab or left the question open";
+      const asked = await page.reloadAndSeeDialog();
+      await page.waitFor(appDrawn, { timeout: 90_000, what: "the page after the reload" });
+      return asked ? true : "the browser showed no warning for a drawing saved with a download";
+    });
 
     // ---- the automation bridge
     await check("the automation bridge stays off with ?agentBridge=1", async () => {
