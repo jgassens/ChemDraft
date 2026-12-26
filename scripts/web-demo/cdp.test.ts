@@ -139,7 +139,8 @@ describe("browser shutdown", () => {
     const ended = new Promise<void>(resolve => child.once("exit", () => resolve()));
     try {
       await vi.waitFor(() => expect(child.exitCode).toBe(0), { timeout: 20_000, interval: 50 });
-      expect(alive(test.entries().find(item => item.role === "first")!.pid)).toBe(true);
+      // On Windows, Node puts a child it did not start detached into a job object that ends with the Node parent.
+      if (process.platform !== "win32") expect(alive(test.entries().find(item => item.role === "first")!.pid)).toBe(true);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       await ended;

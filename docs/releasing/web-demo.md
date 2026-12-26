@@ -332,7 +332,10 @@ For an update only, save the live build once before step 2 replaces it. First ma
 `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/` (without `--release` when the live
 build's label is `preview`) must pass its first check, "the address serves the files of dist/web-demo-site" (a rejected
 preview may be there instead). Then copy `dist/web-demo-site` and `dist/web-demo-site.build.json` somewhere safe so
-[Undo it](#undo-it) can restore them. If the live build is no longer at hand, build its commit again.
+[Undo it](#undo-it) can restore them, and write down beside the copy the id of the version that has all the traffic
+(`npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc`), because the copy belongs to that
+version. If the live version has changed since, save the copy again. If the live build is no longer at hand, build its
+commit again.
 
 1. `git checkout <the release commit>`
 2. `node scripts/build-web-demo.mjs --release` (without `--release` while that version is not out)
@@ -430,8 +433,9 @@ one is served. Also check that the version you put back is the one served:
   written down in step 3, not the new build's: that is what is really served. If both builds have the same line, it cannot
   tell them apart. Move the new build's folder and record away, then put the old ones back at `dist/web-demo-site` and
   `dist/web-demo-site.build.json`. Run `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
-  (without `--release` when the build's label is `preview`). It checks the folder against its record, then compares
-  every served file, which does not include `_headers`.
+  (without `--release` when the build's label is `preview`) from a checkout of the old build's commit, because the
+  check takes the expected app version and the header rules from the checkout. It checks the folder against its
+  record, then compares every served file, which does not include `_headers`.
 
 (Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
 Workers.)
