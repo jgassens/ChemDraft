@@ -436,7 +436,7 @@ export class Workshop3dController {
 
   /**
    * A held turn, move or resize of `id` ends and is stored now, before Draw 3D View reads the record. False when it
-   * could not be stored, which the status line then says.
+   * could not be stored: the status line says so, and the model is back at its stored view.
    */
   readonly finishLive = (id: string): boolean => {
     const live = this.entries.get(id)?.live;
@@ -480,7 +480,7 @@ export class Workshop3dController {
     const status = this.panelStatus;
     const sync = this.syncState;
     const drawViewReason = id && sync
-      ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectId, this.unsettled) : undefined;
+      ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectId, this.unsettled, molecule => this.readOf(molecule)) : undefined;
     return {
       ...(id ? { selectedId: id } : {}),
       ...(drawViewReason ? { drawViewReason } : {}),

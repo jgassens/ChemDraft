@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { drawSmiles } from "../../atomPull/atomPullTestKit";
 import { OCL, axisTurn, storedDocument, storedShape } from "../../model3d/drawViewTestKit";
 import {
-  DRAW_MODEL3D_VIEW_CHANGED, DRAW_MODEL3D_VIEW_DRAWING_HELD, DRAW_MODEL3D_VIEW_FAILED, DRAW_MODEL3D_VIEW_SETTLING,
+  DRAW_MODEL3D_VIEW_CHANGED, DRAW_MODEL3D_VIEW_DRAWING_HELD, DRAW_MODEL3D_VIEW_FAILED, DRAW_MODEL3D_VIEW_LOADING,
+  DRAW_MODEL3D_VIEW_SETTLING,
   Model3dViewDrawer, type Model3dViewDrawerHost, type Model3dViewWorkshop
 } from "./drawModel3dView";
 
@@ -25,6 +26,7 @@ async function stored(): Promise<{ document: ChemDraftDocument; id: string }> {
 function windowFor(document: ChemDraftDocument, overrides: Partial<Model3dViewDrawerHost> = {}) {
   const state = { document, statuses: [] as string[], writes: 0 };
   const host: Model3dViewDrawerHost = {
+    tabId: () => "tab",
     document: () => state.document,
     nativePartObjectId: () => undefined,
     drawingHeld: () => false,
@@ -182,6 +184,40 @@ describe("Draw 3D View's drawer", () => {
       });
       await new Model3dViewDrawer(() => host).run(id);
       expect(state.statuses.at(-1)).toBe(which === "held" ? DRAW_MODEL3D_VIEW_DRAWING_HELD : DRAW_MODEL3D_VIEW_SETTLING);
+    }
+  });
+
+  it("stores a turn held when the page question is answered, and then writes nothing over the document it changed", LIMIT, async () => {
+    const { document, id } = await stored();
+    for (const stores of [true, false]) {
+      const { workshop } = workshopFor();
+      let later = false;
+      const { host, state } = windowFor(document, {
+        workshop: () => ({
+          ...workshop,
+          finishLive: () => {
+            if (!later) return true;
+            if (stores) state.document = { ...state.document, title: "Turn 3D model" };
+            return stores;
+          }
+        }),
+        commit: request => {
+          later = true;
+          expect(request.stillCurrent()).toBe(false);
+        }
+      });
+      await new Model3dViewDrawer(() => host).run(id);
+      // Stored: the document changed, and that is said. Not stored: the Workshop's own message stands.
+      expect(state.statuses.filter(line => line !== DRAW_MODEL3D_VIEW_LOADING)).toEqual(stores ? [DRAW_MODEL3D_VIEW_CHANGED] : []);
+    }
+  });
+
+  it("takes a press for the selected molecule of a tab only while that tab and selection are still current", LIMIT, async () => {
+    const { document, id } = await stored();
+    for (const [tab, chosen, draws] of [["tab", id, true], ["other", id, false], ["tab", "elsewhere", false]] as const) {
+      const { host, state } = windowFor(selected(document, chosen), { tabId: () => tab });
+      await new Model3dViewDrawer(() => host).run(id, { tabId: "tab" });
+      expect([state.writes, state.statuses.length > 0]).toEqual([draws ? 1 : 0, draws]);
     }
   });
 

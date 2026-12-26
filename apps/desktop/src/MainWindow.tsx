@@ -6663,7 +6663,8 @@ export function MainWindow({
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
   const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
     workshop: workshop3d, tabId: activeDocumentTabId, setStatus,
-    drawView: () => { void invokeCommandRef.current(structureDrawModel3dViewCommandId); }
+    // As the right-click item: the molecule the panel showed, not whichever the newest document selects.
+    drawView: (id, tabId) => { void drawModel3dView.run(id, { tabId }); }
   });
 
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
@@ -6920,6 +6921,7 @@ export function MainWindow({
   const drawModel3dViewDrawingHeld = Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
     objectResizeReadout || projectedPlaneTiltReadout);
   drawModel3dViewHostRef.current = {
+    tabId: () => activeDocumentTabIdRef.current,
     document: () => documentRef.current,
     nativePartObjectId: () => selectedNativeMoleculePartsRef.current.at(-1)?.objectId,
     drawingHeld: () => drawModel3dViewDrawingHeld,

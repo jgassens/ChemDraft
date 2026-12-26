@@ -265,9 +265,12 @@ the model usable and is reported once; a destroyed window is reported as closed,
 replacement directly.
 
 **Draw 3D View** stands below Size, and below **Make a new 3D model** when that is offered. It sends a `drawView`
-message, and the document window runs the [command](#the-draw-3d-view-command) the menus run, on the selected molecule
-the message named. The snapshot carries the command's own disabled reason (`drawViewReason`): with one the button is
-disabled and the reason is its tooltip.
+message, and the document window runs the [command](#the-draw-3d-view-command) the menus run on the molecule the
+message named, as the right-click item does (`Model3dViewDrawer.run(id, { tabId })`). The panel's check runs on the
+state last drawn; the drawer checks again on the newest document and does nothing when that tab is no longer in
+front or that molecule is no longer the one selected (a commit not yet drawn). The snapshot carries the command's own
+disabled reason (`drawViewReason`, from the Workshop's cached record reads): with one the button is disabled and the
+reason is its tooltip.
 
 ## Making the first shape
 
@@ -376,15 +379,19 @@ The rules:
   is still settling. Choose Draw 3D View again when it has stopped moving." (`LiveModel3d.unsettled`). It is asked
   before the record, which a first model does not have yet, and the menus are asked again when it changes
   (`Workshop3dController.unsettledKey`). A turn, move or resize held by the pointer or just let go is finished and
-  stored first, as its own Undo step (`LiveModel3d.finish`). When it can't be stored, nothing is drawn and the status
-  line keeps the reason, so that an older view is never drawn in place of the one on show.
+  stored first (`LiveModel3d.finish`): what is due is one record and one Undo step before the drawing, and things
+  that are due together share it, their names joined ("Pull atom in 3D and turn 3D model"). When no record can be
+  made of it, or the document refuses it, the model goes back to its stored view, as it does whenever the document
+  refuses a record (`LiveModel3d.refused`); the status line says what was not kept, and nothing is drawn by that
+  press. The screen then shows what the document holds, so a later press draws the view on show.
 - **One document.** After that the command reads one document and writes to no other. RDKit and OpenChemLib
   load as Spin 3D loads them; the status line says so, and a second press starts nothing. If an edit, Undo or a
   tab switch happens while they load, nothing is written and the status line says the document changed. When they
   can't load, the status line says so and nothing changes.
 - The commit is one Undo step, through the page-size question; its check runs `verify` on the document it is
-  about to write. Nothing is written when, by the time the question is answered, the document has changed, the
-  model moves or a drawing is held.
+  about to write. When the question is answered, a turn, move or resize held at that moment is stored first, as
+  above. Nothing is written when, by then, the document has changed (that stored turn among the changes), the model
+  moves or a drawing is held; the status line says which.
 - Once the drawing is written (the molecule holds the record this press made), the Workshop folds the model into it
   as "2D" does (`LiveModel3d.foldFrom`), and Spin 3D's memo of the molecule (`spin3dModelCacheRef`) is dropped, so
   Spin 3D reopens from the model the drawing holds. Undo and Redo treat Spin 3D as they do for any other step.

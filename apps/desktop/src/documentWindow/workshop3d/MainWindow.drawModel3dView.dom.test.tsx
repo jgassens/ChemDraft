@@ -916,6 +916,109 @@ describe("Draw 3D View in MainWindow", () => {
     }
   }
 
+  it("puts a turn whose record can't be made back on the screen, so that the button draws only what is shown", async () => {
+    await openWithPanel();
+    const before = object();
+    const first = stored().view.rotation;
+    const shown = () => host.models.at(-1)!.standInRecord()!.view.rotation;
+    // While held, a record would hold where the turn started; only its release would store the turn.
+    const letGo = await holdTurn();
+    const recordOf = vi.spyOn(LiveModel3d.prototype as unknown as { recordOf(): unknown }, "recordOf")
+      .mockImplementation(() => { throw new Error("a position is out of range"); });
+    await letGo();
+    recordOf.mockRestore();
+    await frames(2);
+    expect(status()).toBe(UNSTORABLE["no record can be made of it"].message);
+    expect(object()).toBe(before);
+    // Back where the record says: the screen and the document agree again.
+    expect(shown()).toEqual(first);
+    await pressButton();
+    await pressButton();
+    await drawn(before);
+    expectNewDrawingOf(before, first);
+    await frames(4);
+    await registryCommand("edit.undo");
+    expect(status()).toContain(`Undid ${DRAW_MODEL3D_VIEW_LABEL}`);
+    expect(object().atoms).toEqual(before.atoms);
+    expect(stored().show).toBe("3d");
+    expect(stored().view.rotation).toEqual(first);
+  });
+
+  for (const changed of ["selection", "tab"] as const) {
+    it(`draws nothing from a click that arrives between a commit that changes the ${changed} and its render`, async () => {
+      await openWithPanel(drawing([ethanol(), ethanol("n", 300)], ["n"]), "n");
+      // "m" gets a model on show too, so a click taken for the wrong molecule would have something to draw.
+      await act(async () => { commitUserEditForTests(selectionOf(snapshot(), ["m"]), "Select m"); });
+      await buttonDisabledWith(model3dDrawViewReason({ status: "none" }));
+      await pressMode("3d");
+      await act(async () => { await settle(); });
+      await finishOpening();
+      await frames(4);
+      await vi.waitFor(() => expect(record("m").status, status()).toBe("current"));
+      await openWorkshopOn("n");
+      await buttonDisabledWith(undefined);
+      const n = object("n");
+      const originalDispatch = window.dispatchEvent.bind(window);
+      const queued: Event[] = [];
+      const forwarding = vi.spyOn(window, "dispatchEvent").mockImplementation(event => {
+        if (event.type === "chemdraft://workshop3d-panel-action") { queued.push(event); return true; }
+        return originalDispatch(event);
+      });
+      try {
+        await pressButton();
+        expect(queued.length).toBeGreaterThan(0);
+        let committed: ChemDraftDocument["pages"] | undefined;
+        await act(async () => {
+          if (changed === "selection") {
+            expect(commitUserEditForTests(selectionOf(snapshot(), ["m"]), "Select m")).toBe(true);
+          } else {
+            // The File menu's New, without waiting for the window to render the new tab.
+            window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "document.new" } }));
+            for (let tries = 0; tries < 50 && snapshot().pages[0]!.objects.length > 0; tries += 1) await Promise.resolve();
+            expect(snapshot().pages[0]!.objects).toEqual([]);
+            const page = snapshot().pages[0]!;
+            expect(commitUserEditForTests({
+              ...snapshot(), pages: [{ ...page, objects: [n] }], selection: { pageId: page.id, objectIds: ["n"] }
+            }, "Insert the same")).toBe(true);
+          }
+          committed = snapshot().pages;
+          // Not rendered yet: the panel still shows "n" in the first tab, so the click passes its own check.
+          queued.forEach(event => { originalDispatch(event); });
+          await settle();
+        });
+        await frames(2);
+        expect(snapshot().pages).toEqual(committed);
+        expect(status()).not.toContain("Drew");
+        expect(status()).not.toBe(DRAW_MODEL3D_VIEW_LOADING);
+      } finally {
+        forwarding.mockRestore();
+      }
+    });
+  }
+
+  it("stores a turn held while the page-size question is answered, and says the document changed instead of drawing", async () => {
+    let answer!: (choice: string) => void;
+    const width = createEmptyDocument({ title: "w", now: "2026-12-26T08:00:00.000Z", pageId: "p" }).pages[0]!.width;
+    await mount(drawing([ethanol("m", width - 30)]));
+    await openWorkshop();
+    const before = object();
+    const first = stored().view.rotation;
+    host.pageQuestion = new Promise<string>(resolve => { answer = resolve; });
+    await menuCommand("structure.model3d.drawView");
+    await act(async () => { await settle(); });
+    const letGo = await holdTurn();
+    await act(async () => { answer("enlarge"); await settle(); });
+    await vi.waitFor(() => expect(status()).toBe(DRAW_MODEL3D_VIEW_CHANGED));
+    await letGo();
+    // The turn is kept, as its own step, and nothing was drawn from the view before it.
+    expect(stored().show).toBe("3d");
+    expect(stored().view.rotation).not.toEqual(first);
+    expect(object().atoms).toEqual(before.atoms);
+    await registryCommand("edit.undo");
+    expect(status()).toContain("Undid Turn 3D model");
+    expect(stored().view.rotation).toEqual(first);
+  });
+
   it("writes nothing when the model moves while the page-size question is open", async () => {
     let answer!: (choice: string) => void;
     const width = createEmptyDocument({ title: "w", now: "2026-12-26T08:00:00.000Z", pageId: "p" }).pages[0]!.width;

@@ -16,8 +16,11 @@ export interface UseWorkshop3dPanelOptions {
   workshop: Workshop3dController;
   tabId: string;
   setStatus(message: string): void;
-  /** Runs the Draw 3D View command, as the menus do: on the selected molecule, which the action has just named. */
-  drawView(): void;
+  /**
+   * Runs Draw 3D View on molecule `id`, which the action named as selected in tab `tabId`: the drawer checks both again
+   * against the newest document, which may not have been drawn yet.
+   */
+  drawView(id: string, tabId: string): void;
 }
 
 /** Open state lives beside the tab's controller; closing it never ends or changes the model. */
@@ -90,7 +93,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
       case "preview": workshop.panel.preview(id, action.key, action.value); break;
       case "size": workshop.panel.setSize(id, action.size); break;
       case "renew": workshop.panel.renew(id); break;
-      case "drawView": latest.current.drawView(); break;
+      case "drawView": latest.current.drawView(id, tabId); break;
     }
   }, [close]);
   const actionRef = useRef(action);

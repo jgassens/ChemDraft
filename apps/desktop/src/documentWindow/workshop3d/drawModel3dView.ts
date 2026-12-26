@@ -40,30 +40,33 @@ export function model3dDrawViewReason(read: Model3dReadResult): string | undefin
 
 /** Whether the live model of a molecule is not at rest (`Workshop3dController.unsettled`). */
 type Unsettled = (id: string) => boolean;
+/** How a molecule's record reads; a caller with a cache of its own passes it in. */
+type ReadRecord = (molecule: MoleculeObject) => Model3dReadResult;
+
+/** The one molecule selected, or undefined. */
+function selectedMoleculeId(document: ChemDraftDocument, nativePartObjectId?: string): string | undefined {
+  const selection = singleMoleculeSelection(document, nativePartObjectId ? [nativePartObjectId] : []);
+  return selection.objectIds.length === 1 ? selection.objectIds[0] : undefined;
+}
 
 /** The molecule Draw 3D View acts on: the one selected, or `target` (the molecule right-clicked). */
 export function drawModel3dViewTarget(
-  document: ChemDraftDocument, nativePartObjectId?: string, target?: string, unsettled?: Unsettled
+  document: ChemDraftDocument, nativePartObjectId?: string, target?: string, unsettled?: Unsettled, read: ReadRecord = readModel3d
 ): { molecule: MoleculeObject } | { reason: string } {
-  let id = target;
-  if (id === undefined) {
-    const selection = singleMoleculeSelection(document, nativePartObjectId ? [nativePartObjectId] : []);
-    if (selection.objectIds.length !== 1) return { reason: DRAW_MODEL3D_VIEW_SELECT };
-    id = selection.objectIds[0];
-  }
-  const molecule = moleculeIn(document, id!);
+  const id = target ?? selectedMoleculeId(document, nativePartObjectId);
+  const molecule = id === undefined ? undefined : moleculeIn(document, id);
   if (!molecule) return { reason: DRAW_MODEL3D_VIEW_SELECT };
   // Before the record: a first model that is still opening has none yet.
   if (unsettled?.(molecule.id)) return { reason: DRAW_MODEL3D_VIEW_SETTLING };
-  const reason = model3dDrawViewReason(readModel3d(molecule));
+  const reason = model3dDrawViewReason(read(molecule));
   return reason ? { reason } : { molecule };
 }
 
 /** Why Draw 3D View is disabled for the selection now, or undefined when it is enabled. */
 export function drawModel3dViewDisabledReason(
-  document: ChemDraftDocument, nativePartObjectId?: string, unsettled?: Unsettled
+  document: ChemDraftDocument, nativePartObjectId?: string, unsettled?: Unsettled, read?: ReadRecord
 ): string | undefined {
-  const target = drawModel3dViewTarget(document, nativePartObjectId, undefined, unsettled);
+  const target = drawModel3dViewTarget(document, nativePartObjectId, undefined, unsettled, read);
   return "reason" in target ? target.reason : undefined;
 }
 
@@ -82,6 +85,8 @@ export interface Model3dViewWorkshop {
 
 /** The window, asked for afresh after a wait: the tab, its document and its Workshop may all have changed. */
 export interface Model3dViewDrawerHost {
+  /** The tab whose document `document()` is. */
+  tabId(): string;
   document(): ChemDraftDocument;
   nativePartObjectId(): string | undefined;
   /** A drawing's handle is held, or its Rotate or stretch box is open. */
@@ -114,7 +119,11 @@ export class Model3dViewDrawer {
   /** Whether a press is waiting for the readers now. */
   get running(): boolean { return this.busy; }
 
-  async run(target?: string): Promise<void> {
+  /**
+   * On `target` (the molecule right-clicked), else on the one selected. With `selectedIn` (the panel's button), `target`
+   * is the molecule the caller saw selected in that tab, and a press that arrives after either changed does nothing.
+   */
+  async run(target?: string, selectedIn?: { tabId: string }): Promise<void> {
     const host = this.host();
     if (this.busy) {
       host.setStatus(DRAW_MODEL3D_VIEW_STILL_LOADING);
@@ -122,7 +131,7 @@ export class Model3dViewDrawer {
     }
     this.busy = true;
     try {
-      await this.draw(target);
+      await this.draw(target, selectedIn);
     } catch (error) {
       // A fault of the window's own: never shown as it is.
       console.error("Draw 3D View failed:", error);
@@ -132,8 +141,11 @@ export class Model3dViewDrawer {
     }
   }
 
-  private async draw(target: string | undefined): Promise<void> {
+  private async draw(target: string | undefined, selectedIn: { tabId: string } | undefined): Promise<void> {
     const host = this.host();
+    // As the panel's own check: a click meant for another tab or molecule is not taken; the panel shows the new one.
+    if (selectedIn && (host.tabId() !== selectedIn.tabId ||
+      selectedMoleculeId(host.document(), host.nativePartObjectId()) !== target)) return;
     const unsettled: Unsettled = id => this.host().workshop()?.unsettled(id) === true;
     const first = drawModel3dViewTarget(host.document(), host.nativePartObjectId(), target, unsettled);
     if ("reason" in first) return host.setStatus(first.reason);
@@ -196,6 +208,9 @@ export class Model3dViewDrawer {
           return true;
         },
         stillCurrent: () => {
+          // A turn, move or resize held while the page-size question was answered is stored first, so it is not lost;
+          // then the document is not the one read, and that is said.
+          if (this.host().workshop()?.finishLive(id) === false) return false;
           const why = changed() ? DRAW_MODEL3D_VIEW_CHANGED
             : unsettled(id) ? DRAW_MODEL3D_VIEW_SETTLING
               : this.host().drawingHeld() ? DRAW_MODEL3D_VIEW_DRAWING_HELD : undefined;

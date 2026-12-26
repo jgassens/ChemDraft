@@ -236,8 +236,6 @@ export class LiveModel3d {
   private lastSeen?: Model3dReadonly<Model3dRecordV1>;
   /** Finished actions whose record waits for the shape to come to rest, in the order they finished. */
   private due: Due[] = [];
-  /** How often a record could not be made (`finish`). */
-  private unrecorded = 0;
   private pull: PullState = "none";
   /**
    * Pulls let go that the engine may still be answering, oldest first, and whether Esc put each back. Only the
@@ -523,13 +521,18 @@ export class LiveModel3d {
   /** The window did not store the record just handed out: show what the molecule holds again. Says nothing. */
   refused(): void {
     if (this.disposed) return;
+    this.backToStored();
+    this.requestDraw();
+    this.report();
+  }
+
+  /** What the molecule holds is shown again, and nothing is due: the page and Draw 3D View never disagree. */
+  private backToStored(): void {
     this.pending = [];
     this.due = [];
     const read = readModel3d(this.molecule);
     if (read.status === "current") this.adopt(read.model);
     else this.toDrawing("the change was refused");
-    this.requestDraw();
-    this.report();
   }
 
   /** The record the model would have if it showed only itself, for the page's rules about stored models. */
@@ -552,12 +555,12 @@ export class LiveModel3d {
 
   /**
    * For a reader of the record (Draw 3D View), on a model at rest: a held press is let go, which stores what it did.
-   * False when no record could be made of it.
+   * False when it could not be stored: the model went back to its stored view (`backToStored`) and is a new one.
    */
   finish(): boolean {
-    const before = this.unrecorded;
+    const shown = this.model;
     if (this.gesture) this.release(this.gesture.pointerId);
-    return this.unrecorded === before;
+    return this.model === shown;
   }
 
   /**
@@ -1314,7 +1317,10 @@ export class LiveModel3d {
     try {
       record = this.recordOf(model);
     } catch (error) {
-      this.unrecorded += 1;
+      // Not left turned on the screen with nothing due: the next Draw 3D View would draw an older view than is shown.
+      this.backToStored();
+      this.requestDraw();
+      this.report();
       this.sayStatus(`The 3D model could not be stored: ${messageOf(error)}.`);
       return;
     }

@@ -3401,8 +3401,8 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
 - Pull an atom hard, let go and at once right-click: Draw 3D View is greyed, and Structure ▸ Draw 3D View says on
   the status line "Command failed: The 3D shape is still settling. Choose Draw 3D View again when it has stopped
   moving." and changes nothing. In the desktop app the open popup stays grey after the model stops: close it and
-  right-click again. Once the model stops, choose it again: the settled shape is drawn, the pull its own Undo step
-  before it. The same while a first model opens, on the way from 2D to 3D, and after Esc puts a pull back. A large
+  right-click again. Once the model stops, choose it again: the settled shape is drawn, the pull one Undo step
+  before it (a turn made while the pull settled shares that step, named "Pull atom in 3D and turn 3D model"). The same while a first model opens, on the way from 2D to 3D, and after Esc puts a pull back. A large
   molecule makes these easy to catch. Turn the model and, without waiting, choose Draw 3D View: the turned view is
   drawn.
 - On Windows and Linux, Alt alone opens the menu bar as usual; an Alt held to turn a model is kept from it, so
@@ -3413,7 +3413,12 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   the document changed.
 - Drag a molecule to hang off the page's edge and draw it: the page-size question appears. Choosing Draw 3D View
   again behind it (where the menu still can) says to finish that question first; answering it then draws, and the
-  model folds into the drawing.
+  model folds into the drawing. Again, and where the system lets the page take a press while the question is open,
+  turn the model and answer with the keyboard while the turn is still held: the turn is kept as its own Undo step,
+  nothing is drawn, and the status line says the document changed; choosing Draw 3D View again draws the turned view.
+- A turn that can't be stored (a locked page in a test build, or a record that can't be made): on letting go the
+  model goes back to its stored view and the status line says the turn was not kept. Press Draw 3D View twice: what
+  is drawn is the view on the screen, never one the model no longer shows.
 - Turn a molecule 37 degrees on the page, and tilt another, then draw each: it stays where it was, the right way
   up, the turn kept.
 - The allene with its wedge: refused, the document untouched, and the reason names atoms as "C2", never an
@@ -3433,6 +3438,9 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   so no reason shows). It comes back by itself when the model stops, and nothing else in the panel moves.
 - On Windows and Linux the panel window has no menu bar: Alt there does nothing, and a click with Alt held draws as
   any click does.
+- Click the panel's button and, before the page redraws, change the selection by keyboard or switch tabs by
+  shortcut (a busy computer or a large document makes the gap wide enough): nothing is drawn, in either tab, and the
+  panel then shows the new selection.
 - Drag Depth fade, let go and at once press the panel's button, or right-click and choose Draw 3D View: the new
   value is kept as its own Undo step before the drawing.
 - The browser demo has no Draw 3D View anywhere.
