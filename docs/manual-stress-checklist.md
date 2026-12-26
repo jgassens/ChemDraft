@@ -638,6 +638,16 @@ and Windows x64 (WebView2). Record the build, platform, probe results and any er
   Verify that its commands and listener disappear. Switch tabs and re-enable the probe. Verify
   that **Probe: Print active-document events** shows a fresh worker log. With a host-authorized
   client, verify separately that subsequent calls to the original session fail.
+- Tidying tools (API 0.1.33, on macOS, Windows and Linux): through a limited session with
+  `move_objects` and `rotate_objects`, move a molecule carrying a charge and a lone pair by
+  `to.by` `{dx: 96, dy: 0}`. It moves one inch right, the marks come along, no page prompt appears and
+  one Undo restores it. Turn an unsymmetrical molecule by 30 degrees: it turns clockwise on the
+  screen. Each of these must be refused with a sentence and leave the document unchanged: a move past
+  the page edge (the sentence gives how far it can go), a turn of 0.01 degrees, moving a bracketed
+  molecule without its brackets, turning a bracketed molecule, moving one end of a curved arrow's
+  targets, and turning a molecule a curved arrow points at. Tilt a molecule with its 3D-tilt handle,
+  then move and turn it through the session: both succeed, and tilting it back flat gives the drawing
+  from before the tilt.
 
 Plugin panel shape: on macOS, confirm rounded corners with one thin border and no light or dark
 slivers. After resizing from every edge and corner, using Full size and back, closing and reopening,

@@ -123,8 +123,10 @@ function nativePlainText(payload: ClipboardReadPayload): string {
   return left.length === 1 ? left[0]!.text : "";
 }
 
-/** A file copied in the file manager: a file URL, with no plain text but that file's name or path. */
+/** A file copied in the file manager: a file URL, with no plain text but that file's name or path. A copied
+ * file's plain text is its name; plain text that is itself a `file:` address is text the user copied. */
 function isFileCopy(payload: ClipboardReadPayload, plainText: string): boolean {
+  if (plainText.trim().startsWith("file:")) return false;
   const names = payload.textItems.filter(item => isUrlType(item.type))
     .flatMap(item => item.text.split(/[\r\n]+/))
     .filter(line => line.startsWith("file:"))

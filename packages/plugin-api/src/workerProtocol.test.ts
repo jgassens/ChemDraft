@@ -482,6 +482,37 @@ describe("runPluginWorker", () => {
     expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true, value: expect.stringContaining("plugin API 0.1.33") });
     expect(endpoint.sent.some(message => message.kind === "capabilityRequest")).toBe(false);
   });
+  it("refuses the 0.1.32 limited session with a rejected promise, never a throw", async () => {
+    const endpoint = new ControlledEndpoint();
+    runPluginWorker({ manifest: { ...manifest([...AssistantCapabilityPermissions]), apiVersion: "^0.1.32" }, commandHandlers: {
+      [commandId]: context => {
+        let returned: unknown;
+        try { returned = context.assistant!.createToolSession({ requestId: "request", tools: ["get_document"] }); }
+        catch { return "threw"; }
+        if (!(returned instanceof Promise)) return "no promise";
+        return returned.then(() => "resolved", (error: Error) => `rejected: ${error.message}`);
+      }
+    } }, endpoint);
+    endpoint.deliver({ kind: "invokeCommand", commandRequestId: 1, commandId });
+    await flush();
+    expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true,
+      value: "rejected: Limited assistant tool sessions require plugin API 0.1.33." });
+  });
+  it.each(["^0.1.32", "^0.1.33"])("sends a createToolSession call without an argument to the host as 1.2.6 did (%s)", async apiVersion => {
+    const endpoint = new ControlledEndpoint();
+    let threw = false;
+    runPluginWorker({ manifest: { ...manifest([...AssistantCapabilityPermissions]), apiVersion }, commandHandlers: {
+      [commandId]: context => {
+        try {
+          void (context.assistant!.createToolSession as (request?: unknown) => Promise<unknown>)().catch(() => undefined);
+        } catch { threw = true; }
+      }
+    } }, endpoint);
+    endpoint.deliver({ kind: "invokeCommand", commandRequestId: 1, commandId });
+    await flush();
+    expect(threw).toBe(false);
+    expect(endpoint.sent).toContainEqual(expect.objectContaining({ kind: "capabilityRequest", namespace: "assistant", method: "createToolSession" }));
+  });
   it.each<{ permissions: PluginManifest["permissions"]; present: boolean }>([
     { permissions: [], present: false },
     { permissions: ["assistant.run"], present: false },

@@ -60,9 +60,20 @@ const textItem = z.object({ kind: z.literal("text"), text, style: textStyleSchem
 const legacyMoveObjectsSchema = z.object({ objectIds: ids, to: z.union([
   z.object({ relativeTo: id, side }).strict(), z.object({ arrange: z.enum(["row", "grid"]) }).strict()
 ]) }).strict();
+/** What the model is told about an exact move and a turn (API 0.1.33); the 1.2.6 schema above stays as it was. */
+export const MOVE_BY_DESCRIPTION = "Move by an exact distance, in the same page units as x and y in get_document " +
+  "(96 per inch, not points). Positive dx moves right, positive dy moves down. Charges, radicals and lone pairs move with " +
+  "their molecule. Never asks to enlarge the page: a move that would overlap other objects, or take an object further " +
+  "off its page, is refused and says how far it can go.";
+export const ROTATE_DEGREES_DESCRIPTION = "Degrees to turn each molecule, -180 to 180. Positive turns clockwise on the page, " +
+  "negative counterclockwise, about the middle of the molecule's atoms (their average position). The smallest turn is 0.05 degrees. " +
+  "A turn that would overlap other objects or take a molecule off its page is refused; the page is never enlarged.";
 const moveBy = z.object({ by: z.object({
-  dx: z.number().finite().min(-2000).max(2000), dy: z.number().finite().min(-2000).max(2000)
-}).strict().refine(({ dx, dy }) => dx !== 0 || dy !== 0, "dx and dy cannot both be 0") }).strict();
+  dx: z.number().finite().min(-2000).max(2000)
+    .describe("Horizontal distance in page units (96 per inch, as x in get_document); positive is right."),
+  dy: z.number().finite().min(-2000).max(2000)
+    .describe("Vertical distance in page units (96 per inch, as y in get_document); positive is down.")
+}).strict().refine(({ dx, dy }) => dx !== 0 || dy !== 0, "dx and dy cannot both be 0").describe(MOVE_BY_DESCRIPTION) }).strict();
 
 export const toolSchemas = {
   get_document: z.object({ includeSmiles: z.boolean().default(true), maxObjects: z.number().int().min(1).max(500).default(200) }).strict(),
@@ -104,7 +115,8 @@ export const toolSchemas = {
     z.object({ relativeTo: id, side }).strict(), z.object({ arrange: z.enum(["row", "grid"]) }).strict(), moveBy
   ]) }).strict(),
   rotate_objects: z.object({ objectIds: ids,
-    degrees: z.number().finite().min(-180).max(180).refine(value => value !== 0, "degrees cannot be 0") }).strict()
+    degrees: z.number().finite().min(-180).max(180).refine(value => value !== 0, "degrees cannot be 0")
+      .describe(ROTATE_DEGREES_DESCRIPTION) }).strict()
 };
 export type AssistantToolName = keyof typeof toolSchemas;
 export type ToolInput<N extends AssistantToolName> = z.output<(typeof toolSchemas)[N]>;

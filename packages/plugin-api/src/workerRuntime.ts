@@ -406,10 +406,12 @@ export function runPluginWorker(
       beginRequest: r => callAssistant("beginRequest", [r]) as ReturnType<PluginAssistantAPI["beginRequest"]>,
       endRequest: r => callAssistant("endRequest", [r]) as ReturnType<PluginAssistantAPI["endRequest"]>,
       createToolSession: r => {
-        if (Object.prototype.hasOwnProperty.call(r, "tools") &&
+        // Refused as 1.2.6 refuses: a rejected promise, never a throw. A missing or malformed request goes to the
+        // host as before, which refuses it there.
+        if (r !== null && typeof r === "object" && Object.prototype.hasOwnProperty.call(r, "tools") &&
             !supportsPluginAssistantLayoutTools(registration.manifest.apiVersion)) {
-          throw new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.MalformedMessage,
-            message: "Limited assistant tool sessions require plugin API 0.1.33." });
+          return Promise.reject(new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.MalformedMessage,
+            message: "Limited assistant tool sessions require plugin API 0.1.33." }));
         }
         return callAssistant("createToolSession", [r]) as ReturnType<PluginAssistantAPI["createToolSession"]>;
       },

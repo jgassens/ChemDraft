@@ -1,4 +1,5 @@
 import { adoptDerivedDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
+import { carriesFlatDrawing } from "@chemdraft/document-workflow-core";
 import { RequestWriteError, type RequestDocument, type RequestHistory } from "@chemdraft/plugin-host";
 import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "./normalizedWrite";
 import { normalizeCommittedDocument } from "../../documentWorkflow";
@@ -34,6 +35,7 @@ export function createRequestHistory(document: RequestDocument, port: RequestHis
     checkFinal: assertNormalizedWriteScope,
     run: apply => port.run(apply),
     verify: verifyDesktopRequestWrite,
+    carriedStoredChemistry: carriesFlatDrawing,
     normalize: normalizeCommittedDocument,
     write: (after, ids, guard) => {
       check();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  FLAT_DRAWING_DROPPED_CODE, WRITTEN_BEFORE_TILT_CODE, flatDrawingKey, isTilted, moleculeBeforeTilt, openedFlatDrawings,
+  FLAT_DRAWING_DROPPED_CODE, WRITTEN_BEFORE_TILT_CODE, carriesFlatDrawing, flatDrawingKey, isTilted, moleculeBeforeTilt, openedFlatDrawings,
   withCommittedFlatDrawings, withFlatDrawingMoved, withFlatDrawingOfTilt, withJoinedFlatDrawings, withSettledFlatDrawing, moleculeGraphText, writtenBeforeTiltWarnings
 } from "./flatDrawing";
 import { statesStereo } from "./drawnStereo";
@@ -102,6 +102,35 @@ describe("what an operation does to the flat drawing", () => {
     expect(after({ scaleX: 4, scaleY: 1 }).f).toEqual([216, 172]);
     const plain = chiral();
     expect(withFlatDrawingMoved(plain, plain, { mirror: "horizontal" })).toBe(plain);
+  });
+
+  it("a move or turn of the whole molecule carries it exactly; nothing else does", () => {
+    const start = withSettledFlatDrawing(tilted());
+    const shifted = withSettledFlatDrawing({ ...start, atoms: start.atoms.map((entry) => ({ ...entry, x: entry.x + 40, y: entry.y - 25 })) });
+    expect(recordOf(shifted).seen).not.toBe(recordOf(start).seen);
+    expect(carriesFlatDrawing(start, shifted)).toBe(true);
+    const turn = (degrees: number, centre = { x: 100, y: 100 }) => {
+      const angle = degrees * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+      const atoms = start.atoms.map((entry) => ({ ...entry, x: centre.x + (entry.x - centre.x) * cos - (entry.y - centre.y) * sin,
+        y: centre.y + (entry.x - centre.x) * sin + (entry.y - centre.y) * cos }));
+      return withSettledFlatDrawing(withFlatDrawingMoved(start, { ...start, atoms }, { turnDegrees: degrees }));
+    };
+    expect(carriesFlatDrawing(start, turn(90))).toBe(true);
+    expect(carriesFlatDrawing(start, turn(-37.5, { x: 300, y: 40 }))).toBe(true);
+    // The picture turned, the drawing left behind; the drawing mirrored; one atom moved on its own; the record edited.
+    const turnedPictureOnly = withSettledFlatDrawing({ ...start, atoms: turn(90).atoms });
+    expect(carriesFlatDrawing(start, turnedPictureOnly)).toBe(false);
+    const mirrored = withSettledFlatDrawing(withFlatDrawingMoved(start, { ...start, atoms: start.atoms.map((entry) => ({ ...entry, x: 200 - entry.x })) },
+      { mirror: "horizontal" }));
+    expect(carriesFlatDrawing(start, mirrored)).toBe(false);
+    expect(carriesFlatDrawing(start, withSettledFlatDrawing({ ...start, atoms: start.atoms.map((entry, index) => index === 1 ? { ...entry, x: entry.x + 3 } : entry) })))
+      .toBe(false);
+    const record = recordOf(start) as unknown as { atoms: Record<string, [number, number]> };
+    expect(carriesFlatDrawing(start, { ...start, compatibility: { warnings: [], unknown: { [flatDrawingKey]: { ...record,
+      atoms: { ...record.atoms, f: [record.atoms.f![0], record.atoms.f![1] + 1] } } } } })).toBe(false);
+    expect(carriesFlatDrawing(start, { ...shifted, compatibility: { ...shifted.compatibility!, unknown: { ...shifted.compatibility!.unknown, other: 1 } } }))
+      .toBe(false);
+    expect(carriesFlatDrawing(chiral(), chiral())).toBe(false);
   });
 
   it("a part keeps its part of it", () => {

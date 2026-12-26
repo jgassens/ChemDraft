@@ -32,14 +32,27 @@ pass its `sessionId` to `tools.run` as `mcpSessionId`. The server is named `chem
 deadlines, and unregistering the plugin prevent late writes.
 
 From API 0.1.33, `createToolSession({ requestId, tools })` accepts 1–16 unique ChemDraft tool names.
-The catalog, returned names, and dispatch are limited to that list plus any `extraTools` supplied in the
-same call; shared tools are excluded, and an unknown name refuses the whole call. The request's Send
-selection and insertions remain the write scope across both sessions, with one undo entry for the request.
-`move_objects` also accepts `to: { by: { dx, dy } }`, an exact page-space translation in points (right and
-down positive), and `rotate_objects({ objectIds, degrees })` rotates whole molecules clockwise about their
-own centres. Carried marks and attached labels follow the desktop transform. New or growing overlaps with
-stationary objects are refused; existing overlaps may shrink. Atom labels stay upright and the host verifies
-unchanged chemistry before writing. Plugins declaring 0.1.32 or older keep the previous catalog and schemas.
+The limit holds for that MCP session only: its catalog, returned names, and dispatch are that list plus any
+`extraTools` supplied in the same call; shared tools are excluded, and an unknown name refuses the whole call.
+`listTools()` and `callTool()` are not limited by it and keep the full catalog. The request's Send selection and
+insertions remain the write scope across both sessions, with one undo entry for the request.
+
+`move_objects` also accepts `to: { by: { dx, dy } }`, an exact move. `dx` and `dy` are in the same page units
+as `x` and `y` in `get_document`: 96 per inch, not points. Positive `dx` moves right and positive `dy` moves
+down. `rotate_objects({ objectIds, degrees })` turns whole molecules: positive degrees turn clockwise on the
+page, about the middle of each molecule's atoms (their average position); a turn under 0.05 degrees is refused as too
+small. Charges, radicals and lone pairs move and turn with their molecule, and condition labels with their
+arrow. A curved (mechanism) arrow moves along whole when everything it points at moves by the same distance;
+a move that would move only part of what it points at is refused, naming the arrow and what else must move,
+and a molecule with a curved arrow attached is not turned. A move or turn that would change which atoms stand
+between a polymer's brackets is refused: move the molecule and its brackets together, and a bracketed
+structure is not turned. A reaction's invisible frame moves only with all its parts, and a legacy path without
+editable geometry is refused. These two never ask about page space and never enlarge the page: a move or turn
+that would take a changed object further off its page is refused, and the refusal says how far it can go. New
+or growing overlaps, with stationary objects or between objects changed by the same call, are refused (groups
+and reactions have invisible frames and never count); existing overlaps may shrink. One call may change at
+most 256 objects, counting what is carried along. Atom labels stay upright and the host verifies unchanged
+chemistry before writing. Plugins declaring 0.1.32 or older keep the 1.2.6 catalog, schemas and descriptions.
 
 Always call `endRequest({ requestId })` in a `finally` block before the submit command returns.
 This closes its sessions and finishes one undo entry, leaving the changed objects selected. It
