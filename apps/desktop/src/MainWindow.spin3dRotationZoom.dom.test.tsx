@@ -119,7 +119,7 @@ describe("Spin 3D gain rotation and Shift roll", () => {
     Element.prototype.hasPointerCapture = () => false;
     vi.mocked(invoke).mockReset();
     vi.mocked(projectSpin).mockClear();
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

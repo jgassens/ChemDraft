@@ -3099,9 +3099,7 @@ describe("ChemDraft desktop shell", () => {
   });
 
   it("keeps palette buttons backed by command ids", () => {
-    // The desktop build (a Tauri global, as other renders here use) keeps every palette button and
-    // title, Interactive 3D included, while its sidecar status is pending (a static render never
-    // runs the effect that reads it).
+    // Every build keeps the 3D Workshop because its models can turn without the engine.
     const tauriGlobal = globalThis as { __TAURI_INTERNALS__?: unknown };
     tauriGlobal.__TAURI_INTERNALS__ = {};
     const desktopMarkup = (() => {
@@ -3118,12 +3116,10 @@ describe("ChemDraft desktop shell", () => {
     }
 
     const markup = renderToStaticMarkup(createElement(PaletteWindow));
-    // paletteGroups is the shipped registry. The palette leaves out the commands this session
-    // cannot provide (AGENTS.md §10): this test host has no desktop bridge, so, like the browser
-    // build, it has no 3D sidecar and omits Interactive 3D. commands.test.ts ("Interactive 3D
-    // availability") covers the desktop build with a runnable sidecar keeping it.
+    // paletteGroups is the shipped registry. This browser host keeps the Workshop too; only atom
+    // pulling needs the engine. commands.test.ts ("3D Workshop availability") covers both hosts.
     const unavailable = sessionUnavailableCommandIds(undefined);
-    expect(unavailable).toEqual(new Set([structureInteractive3dCommandId]));
+    expect(unavailable).toEqual(new Set());
 
     for (const command of paletteGroups.flat()) {
       if (unavailable.has(command.id)) {
@@ -3932,9 +3928,7 @@ describe("ChemDraft desktop shell", () => {
     expect([...assetNamesByCommandId.get("layout.group") ?? []]).toEqual(["Custom_Group"]);
     expect([...assetNamesByCommandId.get("layout.ungroup") ?? []]).toEqual(["Custom_Ungroup"]);
     expect([...assetNamesByCommandId.get(structureSpin3dCommandId) ?? []]).toEqual(["Custom_Spin_3D"]);
-    // Interactive 3D Workspace no longer shares Spin 3D's asset — it renders a title-generated "3D"
-    // monogram so the two 3D buttons are visually distinct.
-    expect(assetNamesByCommandId.has(structureInteractive3dCommandId)).toBe(false);
+    expect([...assetNamesByCommandId.get(structureInteractive3dCommandId) ?? []]).toEqual(["Custom_3D_Workshop"]);
   });
 
   it("keeps sparse floating toolsets compact", () => {
@@ -4432,9 +4426,12 @@ describe("ChemDraft desktop shell", () => {
       assetName: "Custom_Spin_3D",
       category: "structure"
     });
-    // Interactive 3D Workspace is asset-less now (title-generated "3D" monogram), so it isn't among
-    // the asset-backed commands.
-    expect(assetCommands.find((command) => command.id === structureInteractive3dCommandId)).toBeUndefined();
+    expect(assetCommands.find((command) => command.id === structureInteractive3dCommandId)).toMatchObject({
+      id: structureInteractive3dCommandId,
+      title: "3D Workshop",
+      assetName: "Custom_3D_Workshop",
+      category: "structure"
+    });
     expect(assetCommands.find((command) => command.id === structureCleanup3dCommandId)).toMatchObject({
       id: structureCleanup3dCommandId,
       title: "3D Cleanup",
@@ -4788,7 +4785,7 @@ describe("ChemDraft desktop shell", () => {
     );
     expect(ellipseMarkup).toContain('data-graphic-kind="ellipse"');
     expect(ellipseMarkup).not.toContain('data-graphic-corner-radius-handle="true"');
-    expect(mainWindowSource).toContain("planPageSvgRender(plannedDisplayPage, { directElectronMarkEditing })");
+    expect(mainWindowSource).toContain("planPageSvgRender(plannedDisplayPage, { directElectronMarkEditing, paper: model3dPaper })");
     expect(mainWindowSource).toContain('return object.type !== "molecule" || !isNativeMoleculeGraph(object);');
     expect(mainWindowSource).toContain('planNativeArtVisual(object, { coordinateSpace: "local" })');
     expect(mainWindowSource).toContain("left: pageScaledCssPx(plan.frameBounds.x)");

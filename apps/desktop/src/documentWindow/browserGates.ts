@@ -36,6 +36,16 @@ export function shouldEnableArtStyleQaLayer(): boolean {
   }
 }
 
+export function shouldUseLegacyInteractive3dWorkspace(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return new URLSearchParams(window.location.search).get("legacyInteractive3d") === "1" ||
+      window.localStorage.getItem("chemdraft.legacyInteractive3d") === "enabled";
+  } catch {
+    return false;
+  }
+}
+
 export function openBrowserUtilityWindow(windowKind: string, section = ""): boolean {
   if (typeof window === "undefined") {
     return false;

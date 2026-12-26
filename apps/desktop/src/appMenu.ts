@@ -375,7 +375,7 @@ export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
         ]),
         ...(context.unavailableCommandIds?.has(structureInteractive3dCommandId) ? [] : [
           separator(),
-          command(structureInteractive3dCommandId, "Interactive 3D Workspace…")
+          command(structureInteractive3dCommandId, "3D Workshop…")
         ])
       ]
     },

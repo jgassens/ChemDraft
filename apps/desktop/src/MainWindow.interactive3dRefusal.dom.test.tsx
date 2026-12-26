@@ -157,7 +157,7 @@ describe("a refused commit while Spin 3D or Interactive 3D is open", () => {
     Element.prototype.releasePointerCapture = () => {};
     Element.prototype.hasPointerCapture = () => false;
     vi.mocked(invoke).mockReset();
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

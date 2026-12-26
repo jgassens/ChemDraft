@@ -4990,7 +4990,7 @@ const TITLE_GLYPH_STOPWORDS = new Set([
 ]);
 
 /** 1–2 char monogram from a title. A dimension token ("3D", "2D") reads far clearer as the whole
- *  glyph than its initial, so it wins ("Interactive 3D Workspace" → "3D"); otherwise the initials of
+ *  glyph than its initial, so it wins ("3D Workshop" → "3D"); otherwise the initials of
  *  the first two meaningful words ("Drawn Structure Settings" → "DS"), or the first two letters of a lone
  *  word ("Rings" → "Ri"). */
 export function titleMonogram(title: string): string {

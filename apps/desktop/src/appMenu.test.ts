@@ -121,11 +121,13 @@ describe("Structure ▸ Clear Isotope", () => {
   });
 });
 
-describe("Interactive 3D in the app menu", () => {
-  it.each(["macos", "windows", "linux"] as const)("is left out, not disabled, when the build cannot run it on %s", platform => {
+describe("3D Workshop in the app menu", () => {
+  it.each(["macos", "windows", "linux"] as const)("uses its name on %s and only an explicit session filter removes it", platform => {
     const ids = (unavailableCommandIds?: ReadonlySet<string>) =>
       flattenAppMenuCommands(buildAppMenuModel({ ...EMPTY_CONTEXT, platform, unavailableCommandIds })).map(item => item.commandId);
     expect(ids()).toContain("structure.openInteractive3d");
+    expect(flattenAppMenuCommands(buildAppMenuModel({ ...EMPTY_CONTEXT, platform })).find(item =>
+      item.commandId === "structure.openInteractive3d")).toMatchObject({ label: "3D Workshop…" });
     expect(ids(new Set())).toEqual(ids());
     const without = ids(new Set(["structure.openInteractive3d"]));
     expect(without).not.toContain("structure.openInteractive3d");

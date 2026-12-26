@@ -96,6 +96,7 @@ export class DialogCoordinator {
     onError(message: string): void;
     onPageEnlargementClosed?(tabId: string): void;
     onPluginTextPromptClosed?(tabId: string): void;
+    onOpen?(tabId: string, kind: DialogKind): void;
     onSettled?(tabId: string, reason: DialogCloseReason, kind?: DialogKind): void;
   }, private options: { readyTimeoutMs?: number } = {}) {}
 
@@ -288,6 +289,7 @@ export class DialogCoordinator {
       frameKey: snapshot.dialogKind === "export" ? JSON.stringify(snapshot.data.frame) : undefined,
       timer: setTimeout(() => { this.owner.onError(`${title} did not become ready. Open it again to try again.`); void this.settle(session, "error"); }, this.options.readyTimeoutMs ?? 10000) };
     this.sessions.set(key, session);
+    this.owner.onOpen?.(tabId, kind);
     if (pluginTextPrompt) pluginTextPrompt.session = session;
     const question = pageEnlargement ?? pluginTextPrompt;
     if (question?.signal) {
