@@ -595,7 +595,28 @@ const MEASURE = `(() => {
     const a = rect(item), b = rect(other);
     if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) covered.push(label(item) + ' covers ' + label(other));
   }
-  return { width, height, buttons: buttons.length, outside, covered, barItems: bar.length };
+  const historyButtons = [...document.querySelectorAll('.web-demo-history-group button')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const titles = [...document.querySelectorAll('.menu-bar .menu-section:last-of-type .menu-section-button')];
+  const lastTitle = titles.length ? rect(titles[titles.length - 1]) : null;
+  const rightPart = [...document.querySelectorAll('.web-demo-version, .web-demo-download')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const placeProblems = [];
+  if (!lastTitle) placeProblems.push('no last menu title');
+  for (const [index, button] of historyButtons.entries()) {
+    const r = rect(button);
+    if (lastTitle) {
+      // Undo, first in document order, stands after the last title; Redo stands after Undo.
+      const before = index === 0 ? lastTitle : rect(historyButtons[index - 1]);
+      const gap = r.left - before.right;
+      const from = index === 0 ? 'the last menu title' : label(historyButtons[index - 1]);
+      if (gap < -0.5 || gap > 24) placeProblems.push(label(button) + ' is ' + Math.round(gap) + 'px right of ' + from + ', not 0 to 24');
+      if (r.top < lastTitle.top - 0.5 || r.bottom > lastTitle.bottom + 0.5) placeProblems.push(label(button) + ' is not on the menu bar row');
+    }
+    for (const other of rightPart) {
+      const o = rect(other);
+      if (r.left < o.right - 0.5 && r.right > o.left + 0.5 && r.top < o.bottom - 0.5 && r.bottom > o.top + 0.5) placeProblems.push(label(button) + ' overlaps ' + label(other));
+    }
+  }
+  return { width, height, buttons: buttons.length, outside, covered, barItems: bar.length, historyButtons: historyButtons.length, placeProblems };
 })()`;
 
 async function main() {
@@ -1148,7 +1169,7 @@ async function main() {
 
     // ---- window sizes
     for (const [width, height] of SIZES) {
-      await check(`at ${width}x${height} every Main toolbar button is inside the window and the demo bar covers no menu or tab`, async () => {
+      await check(`at ${width}x${height} every Main toolbar button is inside the window and the demo bar covers no menu or tab, and Undo and Redo sit right of Help`, async () => {
         await loadFresh(page, url, { width, height });
         const measured = await page.evaluate(MEASURE);
         await shot(`size-${width}x${height}`);
@@ -1158,6 +1179,8 @@ async function main() {
         if (measured.barItems < 2) return `only ${measured.barItems} items of the demo bar were found`;
         if (!barOnly && measured.outside.length) return `${measured.outside.length} outside the ${measured.width}x${measured.height} window: ${measured.outside.slice(0, 4).join("; ")}`;
         if (measured.covered.length) return measured.covered.slice(0, 4).join("; ");
+        if (measured.historyButtons !== 2) return `${measured.historyButtons} of the 2 Undo and Redo buttons are showing`;
+        if (measured.placeProblems.length) return measured.placeProblems.slice(0, 4).join("; ");
         return true;
       });
     }

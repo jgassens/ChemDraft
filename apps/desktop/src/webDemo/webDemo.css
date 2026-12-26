@@ -110,14 +110,25 @@
   pointer-events: auto;
 }
 
-/* Undo and Redo, first in the row. 20px squares: the row stays as high as the Download button. */
+/* Undo and Redo: their own fixed group, placed by DemoBar.tsx from the right edge of the last menu title. 20px
+   squares: the group is as high as the Download button. Until there is a measurement the group is hidden. */
+.web-demo-history-group {
+  position: fixed;
+  top: 0;
+  z-index: calc(var(--cd-z-menu, 1300) + 1);
+  display: flex;
+  align-items: center;
+  height: 27px;
+  pointer-events: none;
+}
+
 .web-demo-history {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 22px;
   height: 20px;
-  margin: 0 -8px 0 0;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: var(--cd-radius-control, 3px);

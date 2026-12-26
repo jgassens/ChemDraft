@@ -483,6 +483,58 @@ describe("the demo bar's Undo and Redo", () => {
     expect(detectUndoKeyHost("windows", { userAgent: SAFARI, maxTouchPoints: 0 })).toMatchObject({ mac: false });
   });
 
+  it("draws Redo as the mirror of Undo without a transform on the outer svg", async () => {
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const { undo, redo } = buttons(host);
+    const undoSvg = undo.querySelector<SVGSVGElement>("svg")!;
+    const redoSvg = redo.querySelector<SVGSVGElement>("svg")!;
+    // Safari ignores a transform on an outer svg, so only an inner group may carry the mirror.
+    expect(undoSvg.hasAttribute("transform")).toBe(false);
+    expect(redoSvg.hasAttribute("transform")).toBe(false);
+    expect(undoSvg.innerHTML).not.toBe(redoSvg.innerHTML);
+    expect(undoSvg.querySelector("g")?.getAttribute("transform")).toBeNull();
+    expect(redoSvg.querySelector("g")?.getAttribute("transform")).toBe("translate(14 0) scale(-1 1)");
+  });
+
+  describe("their place", () => {
+    const group = (host: HTMLElement) => host.querySelector<HTMLElement>(".web-demo-history-group")!;
+    let right = 300;
+    const addMenuBar = () => {
+      const bar = document.createElement("header");
+      bar.className = "menu-bar";
+      bar.innerHTML = '<nav><div class="menu-section"><button class="menu-section-button">File</button></div>' +
+        '<div class="menu-section"><button class="menu-section-button">Help</button></div></nav>';
+      document.body.append(bar);
+      const title = bar.querySelector<HTMLElement>(".menu-section:last-of-type .menu-section-button")!;
+      title.getBoundingClientRect = () => ({ left: right - 40, right, top: 0, bottom: 27, width: 40, height: 27, x: right - 40, y: 0, toJSON: () => ({}) });
+      return bar;
+    };
+    afterEach(() => { document.querySelector(".menu-bar")?.remove(); vi.unstubAllGlobals(); right = 300; });
+
+    it("is hidden while there is no menu bar, then follows the last title", async () => {
+      const host = await mount(<DemoBar version="1.2.6" />);
+      expect(group(host).style.visibility).toBe("hidden");
+      expect(group(host).style.left).toBe("");
+      await act(async () => { addMenuBar(); await Promise.resolve(); });
+      expect(group(host).style.visibility).toBe("");
+      expect(group(host).style.left).toBe("308px");
+    });
+
+    it("is measured at once when the menu bar is already there, and again when the window or a title changes", async () => {
+      const callbacks: (() => void)[] = [];
+      vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { callbacks.push(callback); } observe() {} disconnect() {} });
+      addMenuBar();
+      const host = await mount(<DemoBar version="1.2.6" />);
+      expect(group(host).style.left).toBe("308px");
+      right = 420;
+      await act(async () => { callbacks.forEach((callback) => callback()); });
+      expect(group(host).style.left).toBe("428px");
+      right = 500;
+      await act(async () => { window.dispatchEvent(new Event("resize")); });
+      expect(group(host).style.left).toBe("508px");
+    });
+  });
+
   it("uses that one function for the tooltips and the menu", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(SAFARI);
@@ -517,12 +569,12 @@ describe("the demo bar's Undo and Redo", () => {
     expect([buttons(host).undo.title, buttons(host).redo.title]).toEqual([undo, redo]);
   });
 
-  it("puts the buttons first in the menu row, drawn without text, and unavailable until there is something to do", async () => {
+  it("puts the buttons in their own group, apart from the version text and the download link, drawn without text, and unavailable until there is something to do", async () => {
     await history(false, false);
     const host = await mount(<DemoBar version="1.2.6" />);
     const row = host.querySelector(".web-demo-menu-row")!;
-    expect([...row.children].slice(0, 2)).toEqual([buttons(host).undo, buttons(host).redo]);
-    expect(row.children[2]!.className).toBe("web-demo-version");
+    expect([...host.querySelector(".web-demo-history-group")!.children]).toEqual([buttons(host).undo, buttons(host).redo]);
+    expect([...row.children].map((child) => child.className)).toEqual(["web-demo-version", "web-demo-download"]);
     for (const button of Object.values(buttons(host))) {
       expect(button.querySelector("svg")).not.toBeNull();
       expect([off(button), button.disabled]).toEqual([true, false]);

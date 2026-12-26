@@ -54,14 +54,16 @@ without git has none.
   object on a page, and closing that tab asks "Close this drawing?" (Cancel, Close, Save again), also when it has no
   unsaved changes. A drawing opened from a file and not changed, an empty page, and a tab never saved keep the
   ordinary rules.
-- The demo bar has Undo and Redo buttons, first in its row. They run the app's own Edit > Undo and Redo, never take the
+- The demo bar has Undo and Redo buttons, directly right of the Help menu. `DemoBar.tsx` places them from the measured
+  right edge of the last menu title and hides them until it is measured. Redo's arrow is mirrored on an inner group
+  because Safari ignores a transform on the outer svg. They run the app's own Edit > Undo and Redo, never take the
   focus from the drawing or an open text field, and are unavailable (`aria-disabled`, so a focused button keeps its
-  focus) when there is nothing to do; any text field with the focus keeps them on, since text has its own undo. On a Mac,
-  Ctrl+Z and Shift+Ctrl+Z outside a text field also undo and redo,
-  because Safari takes Cmd+Z for itself (it reopens the closed tab) unless a text field has the focus, while Ctrl+Z
-  reaches the page. Safari's tooltips name the Ctrl keys (`webDemo/text.ts`), and so do the Undo and Redo items
-  of the Edit menu there; no other menu item changes. An iPad, which reports itself as a Mac in Safari, is left out:
-  the Safari finding is from a Mac only, so an iPad keeps the usual key names (not tested there).
+  focus) when there is nothing to do; any text field with the focus keeps them on, since text has its own undo. On a
+  Mac, Ctrl+Z and Shift+Ctrl+Z outside a text field also undo and redo, because Safari takes Cmd+Z for itself (it
+  reopens the closed tab) unless a text field has the focus, while Ctrl+Z reaches the page. Safari's tooltips name the
+  Ctrl keys (`webDemo/text.ts`), and so do the Undo and Redo items of the Edit menu there; no other menu item changes.
+  An iPad, which reports itself as a Mac in Safari, is left out: the Safari finding is from a Mac only, so an iPad
+  keeps the usual key names (not tested there).
 - A window narrower than 900 pixels gets a short page, and the app's code is not loaded.
 - Drawings never leave the computer. See [Connections the page makes](#connections-the-page-makes).
 
