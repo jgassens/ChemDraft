@@ -78,24 +78,73 @@ describe("browser shutdown", () => {
       await test.cleanup();
     }
   }, 120_000);
-  it("follows a replacement and leaves a bystander running", async () => {
+  const handovers = [
+    { name: "an early end", flags: [] as string[], late: false },
+    { name: "a late end", flags: ["--fake-handover-ms=60000"], late: true }
+  ];
+  it("follows a replacement and leaves a bystander running with a late end", async () => {
     const other = setup();
-    const test = setup(["--fake-relaunch"]);
+    const test = setup(["--fake-relaunch", "--fake-handover-ms=60000"], { closeMs: 300 });
     let bystander: Awaited<ReturnType<typeof launchBrowser>> | undefined;
     let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
     try {
       bystander = await launchBrowser(other.options);
       browser = await launchBrowser(test.options);
+      const first = test.entries().find(item => item.role === "first")!;
+      const second = test.entries().find(item => item.role === "second")!;
+      expect(second.profile).toBe(browser.profile);
+      expect(await browser.send("Test.ping", { n: 1 })).toEqual({ method: "Test.ping", params: { n: 1 } });
+      expect(alive(first.pid)).toBe(true);
+      const lines = await stderr(() => browser!.close());
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(browser.profile);
+      await until(() => !alive(second.pid));
+      expect(existsSync(browser.profile)).toBe(true);
+      expect(alive(first.pid)).toBe(true);
+      expect(alive(other.entries()[0]!.pid)).toBe(true);
+    } finally {
+      await browser?.close(); await bystander?.close();
+      await other.cleanup(); await test.cleanup();
+    }
+  }, 120_000);
+
+  it.each([0, 2000])("follows a replacement when the first process ends %i ms late", async handoverMs => {
+    const other = setup();
+    const test = setup(["--fake-relaunch", `--fake-handover-ms=${handoverMs}`]);
+    let bystander: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+    let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+    try {
+      bystander = await launchBrowser(other.options);
+      browser = await launchBrowser(test.options);
+      const first = test.entries().find(item => item.role === "first")!;
       const second = test.entries().find(item => item.role === "second")!;
       expect(second.profile).toBe(browser.profile);
       expect(await browser.send("Test.ping", { n: 1 })).toEqual({ method: "Test.ping", params: { n: 1 } });
       expect(await stderr(() => browser!.close())).toEqual([]);
       await until(() => !alive(second.pid));
+      expect(alive(first.pid)).toBe(false);
       expect(existsSync(browser.profile)).toBe(false);
       expect(alive(other.entries()[0]!.pid)).toBe(true);
     } finally {
       await browser?.close(); await bystander?.close();
       await other.cleanup(); await test.cleanup();
+    }
+  }, 120_000);
+
+  it("lets Node exit after close while the replacement's first process stays alive", async () => {
+    const test = setup(["--fake-relaunch", "--fake-handover-ms=60000", "--fake-lifetime-ms=60000"], { closeMs: 300 });
+    const modulePath = path.join(path.dirname(fixture), "..", "cdp.mjs");
+    const script = `import { launchBrowser } from ${JSON.stringify(pathToFileURL(modulePath).href)}; const browser = await launchBrowser(${JSON.stringify(test.options)}); await browser.close();`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
+    const ended = new Promise<void>(resolve => child.once("exit", () => resolve()));
+    try {
+      await vi.waitFor(() => expect(child.exitCode).toBe(0), { timeout: 20_000, interval: 50 });
+      // On Windows, Node puts a child it did not start detached into a job object that ends with the Node parent.
+      if (process.platform !== "win32") expect(alive(test.entries().find(item => item.role === "first")!.pid)).toBe(true);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await ended;
+      await test.cleanup();
     }
   }, 120_000);
 
@@ -110,10 +159,12 @@ describe("browser shutdown", () => {
     } finally { await test.cleanup(); }
   }, 120_000);
 
-  it("leaves a replacement that ignores close and names its profile", async () => {
-    const test = setup(["--fake-relaunch", "--fake-ignore-close"], { closeMs: 300 });
+  it.each(handovers)("leaves a replacement that ignores close and names its profile with $name", async ({ flags, late }) => {
+    const test = setup(["--fake-relaunch", "--fake-ignore-close", ...flags], { closeMs: 300 });
     try { const browser = await launchBrowser(test.options);
+    const first = test.entries().find(item => item.role === "first")!;
     const second = test.entries().find(item => item.role === "second")!;
+    if (late) expect(alive(first.pid)).toBe(true);
     const lines = await stderr(() => browser.close());
     expect(alive(second.pid)).toBe(true);
     expect(existsSync(browser.profile)).toBe(true);
@@ -130,12 +181,14 @@ describe("browser shutdown", () => {
     } finally { await test.cleanup(); }
   }, 120_000);
 
-  it("warns when a replacement drops the connection and stays running", async () => {
-    const test = setup(["--fake-relaunch", "--fake-drop-close"], { closeMs: 300 });
+  it.each(handovers)("warns when a replacement drops the connection and stays running with $name", async ({ flags, late }) => {
+    const test = setup(["--fake-relaunch", "--fake-drop-close", ...flags], { closeMs: 300 });
     let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
     try {
       browser = await launchBrowser(test.options);
+      const first = test.entries().find(item => item.role === "first")!;
       const second = test.entries().find(item => item.role === "second")!;
+      if (late) expect(alive(first.pid)).toBe(true);
       const lines = await stderr(() => browser!.close());
       expect(alive(second.pid)).toBe(true);
       expect(existsSync(browser.profile)).toBe(true);
@@ -144,6 +197,60 @@ describe("browser shutdown", () => {
       if (browser) await browser.close();
       await test.cleanup();
     }
+  }, 120_000);
+
+  it("keeps a replacement when its process number is unknown and the first process ends late", async () => {
+    const test = setup(["--fake-relaunch", "--fake-ignore-close", "--fake-process-info-error", "--fake-handover-ms=60000"], { closeMs: 300 });
+    let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+    try {
+      browser = await launchBrowser(test.options);
+      const first = test.entries().find(item => item.role === "first")!;
+      const second = test.entries().find(item => item.role === "second")!;
+      expect(alive(first.pid)).toBe(true);
+      const lines = await stderr(() => browser!.close());
+      expect(alive(second.pid)).toBe(true);
+      expect(existsSync(browser.profile)).toBe(true);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(browser.profile);
+    } finally {
+      if (browser) await browser.close();
+      await test.cleanup();
+    }
+  }, 120_000);
+
+  it("closes an ordinary browser that does not answer for its process number", async () => {
+    const test = setup(["--fake-no-process-info"], { processInfoMs: 100 });
+    try {
+      const browser = await launchBrowser(test.options);
+      const lines = await stderr(() => browser.close());
+      expect(lines).toEqual([]);
+      expect(alive(test.entries()[0]!.pid)).toBe(false);
+      expect(existsSync(browser.profile)).toBe(false);
+    } finally { await test.cleanup(); }
+  }, 120_000);
+
+  it("uses process information that arrives after the launch wait", async () => {
+    const test = setup(["--fake-process-info-ms=300", "--fake-ignore-close"], { processInfoMs: 10, closeMs: 3000 });
+    try {
+      const browser = await launchBrowser(test.options);
+      await sleep(400);
+      const lines = await stderr(() => browser.close());
+      expect(lines).toEqual([]);
+      expect(alive(test.entries()[0]!.pid)).toBe(false);
+      expect(existsSync(browser.profile)).toBe(false);
+    } finally { await test.cleanup(); }
+  }, 120_000);
+
+  it.each(["--fake-ignore-close", "--fake-hang-close"])("stops an ordinary browser without process information when close does not close it (%s)", async flag => {
+    const test = setup(["--fake-no-process-info", flag], { processInfoMs: 100, quitMs: 100, closeMs: 300 });
+    try {
+      const browser = await launchBrowser(test.options);
+      const lines = await stderr(() => browser.close());
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(browser.profile);
+      expect(alive(test.entries()[0]!.pid)).toBe(false);
+      expect(existsSync(browser.profile)).toBe(true);
+    } finally { await test.cleanup(); }
   }, 120_000);
 
   it("stops an ordinary browser that ignores close", async () => {
@@ -180,35 +287,55 @@ describe("browser shutdown", () => {
     } finally { await test.cleanup(); }
   }, 120_000);
 
-  it("rejects pending and later calls after the connection drops", async () => {
+  it("closes a browser that ended before close and rejects its pending and later calls", async () => {
     const test = setup(); try { const browser = await launchBrowser(test.options);
     const pending = expect(browser.send("Fake.hang")).rejects.toThrow(/connection was closed/);
     const quitting = expect(browser.send("Fake.quit")).rejects.toThrow(/connection was closed/);
     await Promise.all([pending, quitting]);
     await expect(browser.send("Test.ping")).rejects.toThrow(/connection was closed/);
-    await browser.close();
+    expect(await stderr(() => browser.close())).toEqual([]);
+    expect(existsSync(browser.profile)).toBe(false);
     } finally { await test.cleanup(); }
   }, 120_000);
 
-  it("cleans a running browser with no port", async () => {
+  it("stops a running browser with no port and leaves its profile", async () => {
     const test = setup(["--fake-no-port"], { startMs: 10_000 });
     try {
-    const launch = expect(launchBrowser(test.options)).rejects.toThrow(/did not start listening/);
-    await until(() => test.entries().length > 0);
-    await launch;
+    const lines = await stderr(async () => { await expect(launchBrowser(test.options)).rejects.toThrow(/did not start listening/); });
     const entry = test.entries()[0]!;
     expect(alive(entry.pid)).toBe(false);
-    expect(existsSync(entry.profile)).toBe(false);
+    expect(existsSync(entry.profile)).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(entry.profile);
     } finally { await test.cleanup(); }
   }, 120_000);
 
-  it("cleans a running browser when the debugging connection times out", async () => {
+  it("stops a running browser when the debugging connection times out and leaves its profile", async () => {
     const test = setup(["--fake-stall-upgrade"], { connectMs: 500 });
     try {
-    await expect(launchBrowser(test.options)).rejects.toThrow(/timed out connecting/);
+    const lines = await stderr(async () => { await expect(launchBrowser(test.options)).rejects.toThrow(/timed out connecting/); });
     const entry = test.entries()[0]!;
     expect(alive(entry.pid)).toBe(false);
-    expect(existsSync(entry.profile)).toBe(false);
+    expect(existsSync(entry.profile)).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(entry.profile);
+    } finally { await test.cleanup(); }
+  }, 120_000);
+
+  it("leaves a late replacement after a failed launch", async () => {
+    const test = setup(["--fake-relaunch", "--fake-handover-ms=60000", "--fake-no-port"], { startMs: 10_000 });
+    try {
+    const lines = await stderr(async () => {
+    const launch = expect(launchBrowser(test.options)).rejects.toThrow(/did not start listening/);
+    await until(() => test.entries().some(item => item.role === "second"));
+    expect(test.entries().some(item => item.role === "second")).toBe(true);
+    await launch;
+    });
+    const second = test.entries().find(item => item.role === "second")!;
+    expect(alive(second.pid)).toBe(true);
+    expect(existsSync(second.profile)).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(second.profile);
     } finally { await test.cleanup(); }
   }, 120_000);
 
