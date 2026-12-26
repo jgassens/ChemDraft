@@ -30,8 +30,8 @@ import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
 import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
 import {
-  requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelActionInput,
-  type Workshop3dPanelSnapshot
+  requestWorkshop3dPanelSnapshot, restartWorkshop3dPanelActions, sendWorkshop3dPanelAction, WORKSHOP3D_PANEL_IDENTITY,
+  type Workshop3dPanelActionInput, type Workshop3dPanelSnapshot
 } from "./panelBridge";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT, pluginPanelWindowLabel } from "../../plugins/panelBridge";
 
@@ -1354,6 +1354,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
         await act(async () => window.dispatchEvent(new Event("pagehide")));
         await later(10);
       }
+      const opened = publishedStates().at(-1)!.state.opened!;
       // A reload runs no cleanup of the old page and starts with nothing.
       await act(async () => nativeRoot!.unmount());
       nativeContainer!.remove();
@@ -1362,6 +1363,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       await act(async () => window.dispatchEvent(new Event("focus")));
       await later(10);
       const stored = pagehide === "with" ? 0.8 : 0.3;
+      await answeredNewPage(opened);
       await vi.waitFor(() => expect(slider().value).toBe(String(stored * 100)));
       expect(model().settings.depthFade).toBe(stored);
       expect(previewOf(live)).toEqual({});
@@ -1389,12 +1391,14 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       await pointerDrag(55, 80);
       const live = host.models.at(-1)!;
       expect(held).toHaveLength(1);
+      const opened = publishedStates().at(-1)!.state.opened!;
       // The page reloads without its pagehide, and the new page asks for its first state before the old preview arrives.
       await act(async () => nativeRoot!.unmount());
       nativeContainer!.remove();
       await mountNativePanel();
       await act(async () => window.dispatchEvent(new Event("focus")));
       await later(10);
+      await answeredNewPage(opened);
       await vi.waitFor(() => expect(slider().value).toBe("30"));
       holding = false;
       await act(async () => { held.splice(0).forEach(arrive => arrive()); });
@@ -1404,6 +1408,82 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       expect(model().settings.depthFade).toBe(0.3);
       await command("edit.undo");
       expect(record().status).toBe("none");
+    } finally {
+      holding = false;
+      held.splice(0).forEach(arrive => arrive());
+      vi.mocked(invoke).mockImplementation(forward);
+    }
+  });
+
+  /**
+   * The document has dealt with the new page's first request: it opened the panel anew. The slider may show the stored
+   * value sooner, from a state the document published unasked.
+   */
+  async function answeredNewPage(opened: number) {
+    await vi.waitFor(() => expect(publishedStates().at(-1)!.state.opened).toBeGreaterThan(opened));
+  }
+
+  it("starts a reloaded panel anew when a state the document published reaches it before its first request", async () => {
+    await openWithPanel();
+    const forward = vi.mocked(invoke).getMockImplementation()!;
+    let holding = true;
+    const held: (() => void)[] = [];
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      const request = args as { event?: string; payload?: { kind?: string } } | undefined;
+      if (holding && name === "plugin_panel_event_forward" && request?.event === "chemdraft://workshop3d-panel-action" &&
+          request.payload?.kind === "preview") {
+        return new Promise(resolve => { held.push(() => resolve(forward(name, args))); });
+      }
+      return forward(name, args);
+    });
+    try {
+      await pointerDrag(55);
+      holding = false;
+      held.splice(0).forEach(arrive => arrive());
+      await later(10);
+      holding = true;
+      await drag(80);
+      const live = host.models.at(-1)!;
+      expect(previewOf(live)).toEqual({ depthFade: 0.55 });
+      expect(held).toHaveLength(1);
+      const published = publishedStates().at(-1)!;
+      // A reload without its pagehide; the new page's listener is attached and it has not asked yet.
+      await act(async () => nativeRoot!.unmount());
+      nativeContainer!.remove();
+      // A new page has its own line of sends: the old page's held preview holds up nothing of it.
+      restartWorkshop3dPanelActions();
+      await mountNativePanel();
+      // What the document published reaches the new page first, as a native event still on its way does.
+      await act(async () => window.dispatchEvent(new CustomEvent("chemdraft://workshop3d-panel-snapshot", { detail: published })));
+      expect(slider().value).toBe("30");
+      // Done on that state before the page asks: the document holds this opening still, and keeps it.
+      await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+      await later(10);
+      expect(model().settings.style).toBe("wireframe");
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await later(10);
+      expect(previewOf(live)).toEqual({});
+      const requests = vi.mocked(invoke).mock.calls.flatMap(([name, args]) => {
+        const sent = args as { event?: string; payload?: { after?: number } } | undefined;
+        return name === "plugin_panel_event_forward" && sent?.event === "chemdraft://workshop3d-panel-request" ? [sent.payload!.after] : [];
+      });
+      expect(requests.at(-1)).toBe(0);
+      await answeredNewPage(published.state.opened!);
+      // The old page's last preview, late, is not drawn.
+      holding = false;
+      await act(async () => { held.splice(0).forEach(arrive => arrive()); });
+      await later(10);
+      expect(previewOf(live)).toEqual({});
+      expect(slider().value).toBe("30");
+      expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("wireframe");
+      expect(model().settings).toMatchObject({ depthFade: 0.3, style: "wireframe" });
+      // The new page's own drag is answered and is one step.
+      await pointerDrag(60);
+      await letGo();
+      await vi.waitFor(() => expect(slider().value).toBe("60"));
+      expect(model().settings.depthFade).toBe(0.6);
+      await command("edit.undo");
+      expect(model().settings).toMatchObject({ depthFade: 0.3, style: "wireframe" });
     } finally {
       holding = false;
       held.splice(0).forEach(arrive => arrive());
