@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import { detectDesktopShortcutPlatform } from "../../keyboardShortcuts";
 import { installPluginPanelInputFocus, listenPanelDeactivation } from "../../plugins/pluginPanelInputFocus";
 import { installPluginPanelPointerFeed } from "../../plugins/pluginPanelPointerFeed";
 import { hideCurrentPanelWindow } from "../../plugins/panelWindowControls";
@@ -14,12 +16,15 @@ import { Workshop3dPanelControls, WORKSHOP3D_PANEL_STORE_EVENT } from "./Worksho
 export const WORKSHOP3D_PANEL_CLOSE_WAIT_MS = 500;
 
 /** A messenger only: the document window owns the model, selection, settings and history. */
-export function Workshop3dPanelWindow() {
+export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform() }: { platform?: ShortcutPlatform } = {}) {
   const [snapshot, setSnapshot] = useState<Workshop3dPanelSnapshot>();
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const dragPointer = useRef<number | undefined>(undefined);
-  useEffect(() => installPluginPanelInputFocus(document.body), []);
+  // No control here holds a selection worth keeping, so Undo, Redo and Save on a slider or list mean the drawing.
+  // Edit ▸ Undo and Redo from the menu are forwarded by App's SecondaryWindowEditHistory.
+  useEffect(() => installPluginPanelInputFocus(document.body, undefined, platform, undefined, undefined, undefined,
+    { nonTextControlShortcuts: true }), [platform]);
   // The window lost activation natively (another app, a click away): what a slider holds is stored.
   useEffect(() => listenPanelDeactivation(() => { window.dispatchEvent(new Event(WORKSHOP3D_PANEL_STORE_EVENT)); }), []);
   useEffect(() => installPluginPanelPointerFeed(pluginPanelWindowId(

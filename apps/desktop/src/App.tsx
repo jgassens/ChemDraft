@@ -10,6 +10,7 @@ import {
 import { installSecondaryWindowEditHistory } from "./editHistoryRouting";
 import { installBrowserReloadGuard } from "./browserReloadGuard";
 import { parsePluginPanelWindowId } from "./plugins/panelBridge";
+import { forwardPluginPanelEditHistoryCommand } from "./plugins/panelShortcutForward";
 import { acknowledgeFirstPaintOnce } from "./paletteFirstPaint";
 import { runShortcutDefaultMigration } from "./shortcutDefaultMigration";
 import { WEB_DEMO } from "./webDemo/flag";
@@ -59,7 +60,8 @@ export function App({ listenForAppHandoff }: { listenForAppHandoff?: ListenForAp
   if (secondaryWindow) {
     return (
       <Suspense fallback={null}>
-        <SecondaryWindowEditHistory />
+        <SecondaryWindowEditHistory
+          forwardToMain={isWorkshop3dPanelRoute() ? forwardPluginPanelEditHistoryCommand : routeToolsetCommand} />
         {secondaryWindow}
       </Suspense>
     );
@@ -70,11 +72,15 @@ export function App({ listenForAppHandoff }: { listenForAppHandoff?: ListenForAp
 
 /**
  * Edit ▸ Undo / Redo reach whichever window is key. Here that is a secondary window: undo its own
- * focused text field, or hand the command to the main window's document history.
+ * focused text field, or hand the command to the main window's document history. Panel windows may
+ * not route toolset commands: the 3D Workshop's window forwards over its panel shortcut event instead,
+ * and other plugin panels forward nothing (their selected report keeps the keys).
  */
-function SecondaryWindowEditHistory({ dialog = false }: { dialog?: boolean }): null {
+function SecondaryWindowEditHistory({ dialog = false, forwardToMain = routeToolsetCommand }: {
+  dialog?: boolean; forwardToMain?: (commandId: string) => Promise<void>;
+}): null {
   useEffect(() => installBrowserReloadGuard(), []);
-  useEffect(() => installSecondaryWindowEditHistory({ forwardToMain: dialog ? () => {} : routeToolsetCommand }), [dialog]);
+  useEffect(() => installSecondaryWindowEditHistory({ forwardToMain: dialog ? () => {} : forwardToMain }), [dialog, forwardToMain]);
   return null;
 }
 
@@ -127,14 +133,18 @@ function secondaryWindowContent(): ReactElement | undefined {
 
   const pluginPanelId = pluginPanelRouteId();
   if (pluginPanelId) {
-    const identity = parsePluginPanelWindowId(pluginPanelId);
-    if (!WEB_DEMO && identity?.pluginId === "core.workshop3d" && identity.panelId === "settings") {
-      return <Workshop3dPanelWindow />;
-    }
+    if (isWorkshop3dPanelRoute()) return <Workshop3dPanelWindow />;
     return <PluginPanelWindow panelId={pluginPanelId} />;
   }
 
   return undefined;
+}
+
+/** The 3D Workshop's settings window: a core panel in a plugin-panel window, with that window's capability. */
+function isWorkshop3dPanelRoute(): boolean {
+  const pluginPanelId = pluginPanelRouteId();
+  const identity = pluginPanelId ? parsePluginPanelWindowId(pluginPanelId) : undefined;
+  return !WEB_DEMO && identity?.pluginId === "core.workshop3d" && identity.panelId === "settings";
 }
 
 function pluginPanelRouteId(): string | undefined {
