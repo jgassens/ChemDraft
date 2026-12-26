@@ -1,4 +1,5 @@
 import { nativePrompt } from "./nativePrompt";
+import { WEB_DEMO } from "./webDemo/flag";
 /**
  * Bug and crash reports, sent as an email the user reviews in their own mail client.
  *
@@ -234,6 +235,13 @@ export async function currentReportEnvironment(
 
 /** Asks before drafting a crash report using the shared native/web prompt. */
 export async function askToSendCrashReport(_isDesktop: boolean, brief: string, earlierRun: boolean): Promise<boolean> {
+  // The browser demo opens the public issue page (`openWebDemoIssuePage`); it drafts no email.
+  if (WEB_DEMO) return await nativePrompt({
+    title: "Report this error?",
+    message: `ChemDraft ran into an error (${brief}).\n\nWould you like to report it? The ChemDraft issue page on GitHub opens in a new tab. Nothing from your drawing is sent. Saving your work first is a good idea.`,
+    kind: "warning",
+    choices: [{ id: "report", label: "Open Issue Page" }, { id: "cancel", label: "Cancel", cancel: true }]
+  }) === "report";
   const text = earlierRun
     ? `ChemDraft ran into a serious error last time (${brief}).\n\nWould you like to email a crash report? Your email program will open with the report so you can read it before sending.`
     : `ChemDraft ran into an error (${brief}).\n\nWould you like to email a crash report? Your email program will open with the report so you can read it before sending. Saving your work first is a good idea.`;

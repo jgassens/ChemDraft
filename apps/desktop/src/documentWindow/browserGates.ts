@@ -1,4 +1,7 @@
+import { WEB_DEMO } from "../webDemo/flag";
+
 export function shouldEnableArtTransformQaLayer(): boolean {
+  if (WEB_DEMO) return false;
   if (typeof window === "undefined") {
     return false;
   }
@@ -19,6 +22,7 @@ export function shouldEnableArtTransformQaLayer(): boolean {
 }
 
 export function shouldEnableArtStyleQaLayer(): boolean {
+  if (WEB_DEMO) return false;
   if (typeof window === "undefined") {
     return false;
   }

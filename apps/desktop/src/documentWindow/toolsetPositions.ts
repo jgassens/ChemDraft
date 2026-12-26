@@ -1,5 +1,6 @@
 import type { DesktopToolsetRegistry } from "../toolsets";
 import type { PalettePosition } from "./types/canvasTypes";
+import { WEB_DEMO } from "../webDemo/flag";
 
 export function updateVisibleToolsets(current: ReadonlySet<string>, toolsetId: string, visible: boolean): Set<string> {
   const next = new Set(current);
@@ -25,12 +26,14 @@ export function createDefaultToolsetPositions(registry: DesktopToolsetRegistry):
   return Object.fromEntries(
     registry.listToolsets().map((toolset, index) => [
       toolset.id,
-      { x: 34 + index * TOOLSET_STAGGER_STEP_PX, y: 116 + index * TOOLSET_STAGGER_STEP_PX }
+      // The demo's Main toolbar is wide: it starts at the left edge, below the ruler.
+      WEB_DEMO && toolset.id === "core.main" ? { x: 8, y: 104 } : { x: 34 + index * TOOLSET_STAGGER_STEP_PX, y: 116 + index * TOOLSET_STAGGER_STEP_PX }
     ])
   );
 }
 
 export function defaultToolsetPosition(toolsetId: string, registry: DesktopToolsetRegistry): PalettePosition {
+  if (WEB_DEMO && toolsetId === "core.main") return { x: 8, y: 104 };
   const offset = toolsetStaggerIndex(toolsetId, registry) * TOOLSET_STAGGER_STEP_PX;
   return { x: 34 + offset, y: 116 + offset };
 }

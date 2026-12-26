@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { isDesktopRuntime } from "../window-manager";
 import { desktopPreferences } from "../desktopPreferences";
+import { WEB_DEMO } from "../webDemo/flag";
 
 const WEB_SEEN_KEY = "chemdraft.guidedTourSeen";
 const IDLE_DELAY_MS = 800;
@@ -27,7 +28,8 @@ export function useAutomaticTour(options: {
 }): void {
   const current = useRef(options);
   current.current = options;
-  const mode = options.mode ?? (import.meta.env.MODE === "test" ? "suppress" : "automatic");
+  // The browser demo has no tour.
+  const mode = WEB_DEMO ? "suppress" : options.mode ?? (import.meta.env.MODE === "test" ? "suppress" : "automatic");
   useEffect(() => {
     if (mode === "suppress") return;
     let stopped = false;

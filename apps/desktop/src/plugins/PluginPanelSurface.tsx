@@ -9,6 +9,7 @@ import { nucleusMenuUnderLine, type NucleusSwitchView } from "./nucleusSwitchVie
 import { requestPluginPanelAction } from "./panelBridge";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import type { OpenPluginPanel, PluginDiagnostic } from "./types";
+import { WEB_DEMO } from "../webDemo/flag";
 
 export interface PluginPanelSurfaceProps {
   openPanel: OpenPluginPanel | undefined;
@@ -81,7 +82,8 @@ function clampPanelOffset(
   // The report body may extend below a short viewport, but the complete header must remain visible
   // so the panel can always be dragged or closed again.
   const visibleHeaderHeight = Math.min(geometry.headerHeight, viewportHeight);
-  const minY = -geometry.top;
+  // In the browser demo the panel also stops below the demo bar's two rows (webDemo.css), which would hide its header.
+  const minY = WEB_DEMO ? 58 - geometry.top : -geometry.top;
   const maxY = viewportHeight - geometry.top - visibleHeaderHeight;
   const y = Math.min(Math.max(offset.y, minY), maxY);
 

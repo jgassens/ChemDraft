@@ -28,6 +28,7 @@ import type { CommandSpec } from "./commands";
 import { renamedCommandId } from "./renamedCommands";
 import type { IconName } from "./icons";
 import type { ToolbarAssetName } from "./toolbarAssets";
+import { WEB_DEMO } from "./webDemo/flag";
 
 export type DesktopToolsetDefinition = ToolsetDefinition<IconName, ToolbarAssetName>;
 export type DesktopToolsetRegistry = ToolsetRegistry<IconName, ToolbarAssetName>;
@@ -120,7 +121,8 @@ function paletteItemLayout(item: NormalizedToolsetItem): ToolbarPaletteItemModel
 
 export const desktopToolsets = parseToolsetManifest<IconName, ToolbarAssetName>(manifest);
 export const desktopToolsetRegistry = createDesktopToolsetRegistry();
-export const defaultVisibleToolsetIds = createDefaultVisibleToolsetIds(desktopToolsetRegistry);
+// The browser demo opens with the Main toolbar only; the others are in View > Toolbars.
+export const defaultVisibleToolsetIds = WEB_DEMO ? new Set(["core.main"]) : createDefaultVisibleToolsetIds(desktopToolsetRegistry);
 export const PLUGIN_COMMAND_WITHOUT_HANDLER = "Plugin command has no registered handler";
 
 /** Filter only the displayed catalog; saved customization keeps disabled feature entries intact. */

@@ -735,7 +735,7 @@ async function isPng(bytes: Uint8Array): Promise<boolean> {
     const end = offset + 12 + length;
     if (end > bytes.length) return false;
     const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
-    if (!["IHDR", "IDAT", "IEND", "pHYs", "sRGB", "sBIT", "eXIf", "gAMA", "cHRM", "iCCP"].includes(type) ||
+    if (!["IHDR", "IDAT", "IEND", "pHYs", "sRGB", "sBIT", "eXIf", "gAMA", "cHRM", "iCCP", "deBG"].includes(type) ||
         (offset === 8 && type !== "IHDR") || (type !== "IDAT" && seen.has(type))) return false;
     let crc = 0xffffffff;
     for (let index = offset + 4; index < end - 4; index += 1) {
@@ -771,6 +771,9 @@ async function isPng(bytes: Uint8Array): Promise<boolean> {
       if (seen.has("IDAT") || length !== 32) return false;
     } else if (type === "iCCP") {
       if (seen.has("IDAT") || length < 4 || length > 16 * 1024 * 1024) return false;
+    } else if (type === "deBG") {
+      // Firefox adds this private block, just before IEND, to every PNG made from a canvas, so it is allowed only there.
+      if (!seen.has("IDAT") || length > 1024 || String.fromCharCode(...bytes.subarray(end + 4, end + 8)) !== "IEND") return false;
     } else if (type === "IDAT") {
       dataChunks.push(bytes.subarray(offset + 8, end - 4));
       dataSize += length;

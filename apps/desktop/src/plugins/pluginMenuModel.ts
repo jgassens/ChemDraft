@@ -2,6 +2,7 @@ import type { PluginMenuContribution } from "@chemdraft/plugin-api";
 import type { RegisteredContribution } from "@chemdraft/plugin-host";
 
 import type { AppMenuCommand, PluginAppMenuItem } from "../appMenu";
+import { WEB_DEMO } from "../webDemo/flag";
 
 /**
  * Desktop-runtime pseudo-command that opens the bundled-plugin diagnostics view. It is not a plugin
@@ -27,7 +28,8 @@ export function pluginMenuContributionToAppMenuCommand(
 
 /**
  * Build the plugin-runtime items appended to the app menu: every registered menu contribution in its
- * declared location, plus the always-available "Bundled Plugins…" diagnostics opener under Analyze.
+ * declared location, plus the always-available "Bundled Plugins…" diagnostics opener under Analyze
+ * (which the browser demo leaves out: it has no plugin manager).
  */
 export function buildPluginMenuItems(
   menuContributions: readonly RegisteredContribution<PluginMenuContribution>[],
@@ -37,6 +39,8 @@ export function buildPluginMenuItems(
     location: entry.contribution.location,
     command: pluginMenuContributionToAppMenuCommand(entry, isCommandEnabled(entry.contribution.commandId))
   }));
+
+  if (WEB_DEMO) return items;
 
   items.push({
     location: "analyze",

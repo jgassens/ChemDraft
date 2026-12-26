@@ -294,6 +294,48 @@ describe("document-window spectrum actions", () => {
     expect(dependencies.respondSave).toHaveBeenCalledWith("save-1", "failed");
   });
 
+  // Real 2 x 2 pictures made from a canvas by Firefox 158, each with its private deBG block.
+  const firefoxWhite = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2P8////fwYGBgZGGAMAV9UH+8NxzmcAAAAQZGVCRzlFNjkzODg2RDRCMDYzRkFunv2iAAAAAElFTkSuQmCC";
+  const firefoxRed = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2P8z8Dwn4GBgYERxgAALAED/2kXMP8AAAAQZGVCR0E3RkY0NjI4MzdFNzUzMjndtK1BAAAAAElFTkSuQmCC";
+  const debg = (length = 16) => chunk("deBG", new Uint8Array(length));
+
+  it.each([
+    ["Firefox white", firefoxWhite],
+    ["Firefox red", firefoxRed],
+    ["1024-byte deBG", base64(png(header, imageData, debg(1024), imageEnd))]
+  ])("copies and saves a PNG with a trailing deBG block, unchanged (%s)", async (_name, data) => {
+    const bytes = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
+    const dependencies = fakes();
+    await handleSpectrumWindowAction({ ...copy, pngBase64: data }, dependencies);
+    await handleSpectrumWindowAction({ ...save, bytesBase64: data }, dependencies);
+    expect(dependencies.respondCopy).toHaveBeenCalledWith("copy-1", true);
+    expect(dependencies.respondSave).toHaveBeenCalledWith("save-1", "saved");
+    const item = dependencies.writeClipboard.mock.calls[0]![0][0]!;
+    expect("bytes" in item && item.bytes).toEqual(bytes);
+    expect(dependencies.saveBinary.mock.calls[0]![1]).toEqual(bytes);
+  });
+
+  it.each([
+    ["1025 bytes", png(header, imageData, debg(1025), imageEnd)],
+    ["two blocks", png(header, imageData, debg(), debg(), imageEnd)],
+    ["before the image data", png(header, debg(), imageData, imageEnd)],
+    ["between image data blocks", png(header, chunk("IDAT", imageData.slice(8, 13)), debg(),
+      chunk("IDAT", imageData.slice(13, -4)), imageEnd)],
+    ["another block before IEND", png(header, imageData, debg(), chunk("eXIf", new Uint8Array(8)), imageEnd)],
+    ["image data before IEND", png(header, imageData, debg(), chunk("IDAT", new Uint8Array()), imageEnd)],
+    ["no IEND", png(header, imageData, debg())],
+    ["wrong checksum", png(header, imageData, debg().map((byte, index) => index === 8 ? byte ^ 1 : byte), imageEnd)],
+    ["another unknown name", png(header, imageData, chunk("deBH", new Uint8Array(16)), imageEnd)]
+  ] as const)("refuses a deBG block that is not as Firefox writes it (%s)", async (_name, bytes) => {
+    const dependencies = fakes();
+    await handleSpectrumWindowAction({ ...copy, pngBase64: base64(bytes) }, dependencies);
+    await handleSpectrumWindowAction({ ...save, bytesBase64: base64(bytes) }, dependencies);
+    expect(dependencies.writeClipboard).not.toHaveBeenCalled();
+    expect(dependencies.saveBinary).not.toHaveBeenCalled();
+    expect(dependencies.respondCopy).toHaveBeenCalledWith("copy-1", false);
+    expect(dependencies.respondSave).toHaveBeenCalledWith("save-1", "failed");
+  });
+
   it("preserves rasterizer PNG chunks, split IDATs, RGB and print density", async () => {
     const dependencies = fakes();
     const exif = new Uint8Array([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);

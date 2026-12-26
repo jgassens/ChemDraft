@@ -1,0 +1,130 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
+import { keepUndoKeysInPage } from "./undoKeys";
+
+/** Sent on `window` once, when the drawing gets its first object. The demo bar drops its hint. */
+export const WEB_DEMO_FIRST_OBJECT_EVENT = "chemdraft-web-demo-first-object";
+
+interface Ref<T> { readonly current: T }
+interface FileState { readonly dirty: boolean }
+interface Drawing { readonly pages: readonly { readonly objects: readonly unknown[] }[] }
+
+export interface WebDemoHost<D extends Drawing> {
+  /** The open tab, its drawing and its file state, all three as rendered. They always change together. */
+  readonly activeDocumentTabId: string;
+  readonly document: D;
+  readonly fileState: FileState;
+  /** An atom label or text box is open: its letters are in `document` before any unsaved flag counts them. */
+  readonly textOpen: boolean;
+  readonly documentTabsRef: Ref<readonly { readonly id: string }[]>;
+  readonly activeDocumentTabIdRef: Ref<string>;
+  readonly fileStateRef: Ref<FileState>;
+  readonly savedDocumentsRef: Ref<ReadonlyMap<string, D>>;
+  /** A reader of one parked tab's stored drawing and flag, not the snapshot map itself: only the document window may hold that map. */
+  parkedTab(tabId: string): { readonly document: D; readonly dirty: boolean } | undefined;
+  readonly interactionSessions: { quitUnsavedBaselineDocument(): D | undefined };
+  /** What Save would write now, open text included. Reads only; reports a draft it had to leave out. */
+  documentForFlush(onDroppedDraft: () => void): D;
+  contentUnchanged(before: D, after: D): boolean;
+  /** The toolsets whose floating toolbar or panel is open, by id. A panel that opens is brought inside the window. */
+  readonly openPanelIds: readonly string[];
+  setToolbarPositions(update: (current: ToolbarPositions) => ToolbarPositions): void;
+}
+
+const hasObjects = (drawing: Drawing) => drawing.pages.some(page => page.objects.length > 0);
+
+/**
+ * One rule for every tab, the rule of the app's own quit check (`lockCommittedQuit` in MainWindow.tsx): the tab's
+ * drawing is compared with its saved drawing, else with the drawing it had when last shown without unsaved changes.
+ * The unsaved flag is asked only when there is nothing to compare with, because it can lag (a commit or an Undo
+ * changes the drawing at once, but sets the flag when React next renders) and it can stay set with nothing to lose.
+ */
+function tabHasUnsavedWork<D extends Drawing>(
+  host: WebDemoHost<D>, cleanDocuments: ReadonlyMap<string, D>, tabId: string, drawing: D, flagSaysUnsaved: () => boolean
+): boolean {
+  const baseline = host.savedDocumentsRef.current.get(tabId) ?? cleanDocuments.get(tabId);
+  if (baseline) return baseline !== drawing && !host.contentUnchanged(baseline, drawing);
+  // Nothing to compare with, as in a tab that was never shown without unsaved changes: its flag, or any object on its page.
+  return flagSaysUnsaved() || hasObjects(drawing);
+}
+
+/** Whether closing the page now would lose work, in any tab. Reads the refs as they are at the call, and only reads. */
+function hasUnsavedWork<D extends Drawing>(host: WebDemoHost<D>, cleanDocuments: ReadonlyMap<string, D>): boolean {
+  try {
+    const activeId = host.activeDocumentTabIdRef.current;
+    let dropped = false;
+    const flushed = host.documentForFlush(() => { dropped = true; });
+    // A draft that had to be left out is not in the drawing, so it is work that nothing else shows.
+    if (dropped || tabHasUnsavedWork(host, cleanDocuments, activeId, flushed, () => host.fileStateRef.current.dirty)) return true;
+    return host.documentTabsRef.current.some(tab => {
+      if (tab.id === activeId) return false;
+      const parked = host.parkedTab(tab.id);
+      return parked !== undefined && tabHasUnsavedWork(host, cleanDocuments, tab.id, parked.document, () => parked.dirty);
+    });
+  } catch {
+    // Something could not be read. Asking once too often is better than losing it.
+    return true;
+  }
+}
+
+/** The demo's only hook in the document window: the unsaved-work warning, the first-object event, the toolbars' place, and the Undo keys. */
+export function useWebDemoHost<D extends Drawing>(host: WebDemoHost<D>): void {
+  const hostRef = useRef(host);
+  hostRef.current = host;
+
+  useEffect(() => keepUndoKeysInPage(), []);
+
+  // Per tab, the drawing as it was when the tab was last on the screen without unsaved changes. A never-saved tab
+  // has nothing else to compare with. A held drag or an open preview is not in it: it is not work until it ends,
+  // and then it is. Nor are letters typed into an open label or text box.
+  const cleanDocuments = useRef(new Map<string, D>());
+  const beforePreview = host.interactionSessions.quitUnsavedBaselineDocument();
+  useLayoutEffect(() => {
+    const known = cleanDocuments.current;
+    const openTabs = new Set(host.documentTabsRef.current.map(tab => tab.id));
+    for (const tabId of known.keys()) if (!openTabs.has(tabId)) known.delete(tabId);
+    if (host.fileState.dirty || (host.textOpen && known.has(host.activeDocumentTabId))) return;
+    known.set(host.activeDocumentTabId, beforePreview ?? host.document);
+  });
+
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!hasUnsavedWork(hostRef.current, cleanDocuments.current)) return;
+      event.preventDefault();
+      event.returnValue = "unsaved";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  useEffect(() => {
+    // The panels' widths are read from the page as it is at the resize: a panel wider than the drag's margin
+    // (the Inspector is about 830 px) has to come back until all of it is inside.
+    const pullIn = () => hostRef.current.setToolbarPositions(current =>
+      toolbarPositionsInWindow(current, window.innerWidth, window.innerHeight, measuredPanelWidths(document)));
+    window.addEventListener("resize", pullIn);
+    return () => window.removeEventListener("resize", pullIn);
+  }, []);
+
+  // A panel that opens is measured and brought inside before the first paint (a layout effect: the position it is
+  // moved to is in the same frame as the panel), and only that panel: the others stay where a drag left them.
+  const openPanels = host.openPanelIds.join("\n");
+  const shownPanels = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const now = new Set(hostRef.current.openPanelIds);
+    const opened = new Set([...now].filter(toolsetId => !shownPanels.current.has(toolsetId)));
+    shownPanels.current = now;
+    const widths = measuredPanelWidths(document, opened);
+    if (Object.keys(widths).length === 0) return;
+    hostRef.current.setToolbarPositions(current =>
+      openedPanelPositionsInWindow(current, window.innerWidth, window.innerHeight, widths));
+  }, [openPanels]);
+
+  const announced = useRef(false);
+  const drawn = hasObjects(host.document);
+  useEffect(() => {
+    if (!drawn || announced.current) return;
+    announced.current = true;
+    window.dispatchEvent(new CustomEvent(WEB_DEMO_FIRST_OBJECT_EVENT));
+  }, [drawn]);
+}
