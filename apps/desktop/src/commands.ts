@@ -216,6 +216,8 @@ export const structureCleanupCommandId = "structure.cleanup2d";
 export const convertTextToAtomLabelCommandId = "text.convertToAtomLabel";
 export const structureSpin3dCommandId = "structure.spin3d";
 export const structureInteractive3dCommandId = "structure.openInteractive3d";
+/** Draw 3D View: a new drawing from the angle the selected molecule's stored 3D model stands at now. */
+export const structureDrawModel3dViewCommandId = "structure.model3d.drawView";
 export const structureCleanup3dCommandId = "structure.cleanup3d";
 export const structureRotate3dCommandId = "structure.rotate3d";
 export const ringInspectorToolsetId = "core.ringInspector";

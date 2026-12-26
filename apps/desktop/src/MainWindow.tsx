@@ -498,6 +498,7 @@ import {
   structureCleanup3dCommandId,
   structureCleanupCommandId,
   structureInteractive3dCommandId,
+  structureDrawModel3dViewCommandId,
   structureSpin3dCommandId,
   textScriptForCommand,
   textStylePatchForCommand,
@@ -1128,7 +1129,11 @@ import { bondDepthWeights, drawingFittedViewQuaternion, projectSpin, orientedOve
 import { applySpinFragmentArrangement, computeSpinFragmentArrangement, spinBondPairs, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
-import { hasSpin3dStereoCandidates, omittedDativeContactStorageWarning, Spin3dStereoReference, dropKeptDashedSingleWarning } from "./interaction/spin3dStereo";
+import { hasSpin3dStereoCandidates, Spin3dStereoReference, dropKeptDashedSingleWarning } from "./interaction/spin3dStereo";
+import {
+  omittedDashedBondNote, prepareSpin3dFlatten, spin3dFlattenStatus, unrepresentableStereoNote,
+  type Spin3dFlattenOcl, type Spin3dFlattenPreparation
+} from "./model3d/drawView";
 import { outOfPageEntryRefusal, outOfPageTurnRefusal, pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import {
@@ -1214,6 +1219,9 @@ import {
   MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID,
   WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./documentWindow/workshop3d/useWorkshop3d";
+import {
+  DRAW_MODEL3D_VIEW_LABEL, Model3dViewDrawer, drawModel3dViewDisabledReason, type Model3dViewDrawerHost
+} from "./documentWindow/workshop3d/drawModel3dView";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
@@ -6627,7 +6635,7 @@ export function MainWindow({
     return gesturePagePreview.page.objects.filter(object => !before.has(object)).map(object => object.id);
   }, [gesturePagePreview, document]);
   const { layer: workshop3dLayer, workshop: workshop3d, standInKey: workshop3dStandIns,
-    gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
+    unsettledKey: workshop3dUnsettled, gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
     nativePartObjectId: selectedNativeMoleculePart?.objectId,
     selectToolActive: activeToolState.activeCommandId === "tool.select",
@@ -6693,17 +6701,10 @@ export function MainWindow({
     // Capture the session token: the stereo perception below is async, and a cancel-and-restart on
     // the same molecule during that await must not let this stale continuation commit old coords.
     const sessionGeneration = spin3dSessionGenerationRef.current;
-    // Perceive which atoms are ACTUAL stereocenters so graphic wedge/hash bonds on non-chiral
-    // atoms (a common "projects toward/away" depiction cue) are dropped on flatten instead of
-    // being mistaken for specified stereo and refusing the whole commit. OCL is lazy-loaded and
-    // perception is best-effort — any failure falls back to the legacy "every drawn wedge is a
-    // center" behavior.
-    let stereoCenterAtomIds: ReadonlySet<string> | undefined;
-    // Injected into flatten so it can READ ITS OWN wedge output back with the real CIP engine and
-    // repair (or refuse) any center that would otherwise commit a different stereoisomer.
-    let perceiveStereo: StereoPerceiver | undefined;
-    // Axial stereochemistry (allene / atropisomer) has no 2D wedge encoding — warn on commit.
-    let unrepresentableStereoKinds: string[] | undefined;
+    // Which atoms are ACTUAL stereocenters (a wedge on another atom is a depth cue, not stereo), the reader flatten
+    // checks its own wedges with, and axial stereo a flat drawing can't show: `prepareSpin3dFlatten`, which Draw 3D
+    // View uses too. OCL is lazy-loaded and perception is best-effort: without it every drawn wedge is a center.
+    let prepared: Spin3dFlattenPreparation | undefined;
     let flattenTarget: MoleculeObject | undefined;
     for (const page of documentRef.current.pages) {
       const found = page.objects.find(
@@ -6720,37 +6721,22 @@ export function MainWindow({
         return;
       }
       try {
-        // The same spelling flatten uses for its read-back, so the centers found here are the
-        // centers the guard can hold to (abbreviated labels as R-groups, not dummy carbons).
-        // From what the molecule means: the drawing from before a tilt, not the tilted picture.
-        const meant = moleculeBeforeTilt(flattenTarget);
-        const warnings: string[] = [];
-        const molfile = stereoPerceptionMolfile(meant, warnings);
-        dropKeptDashedSingleWarning(meant, warnings);
-        if (warnings.length) setStatus(warnings.join(" "));
-        const { perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo } = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
-        perceiveStereo = perceiveStereoCentersFromMolfile;
-        const perAtom = perceiveStereoCentersFromMolfile(molfile);
-        if (perAtom.length === flattenTarget.atoms.length) {
-          const ids = new Set<string>();
-          flattenTarget.atoms.forEach((atom, index) => {
-            if (perAtom[index]?.isStereoCenter) ids.add(atom.id);
-          });
-          stereoCenterAtomIds = ids;
-        }
-        const unrepresentable = perceiveUnrepresentableStereo(molfile);
-        const kinds: string[] = [];
-        if (unrepresentable.alleneAtoms.length > 0) kinds.push("allene");
-        if (unrepresentable.atropisomerBonds.length > 0) kinds.push("atropisomer");
-        if (kinds.length > 0) unrepresentableStereoKinds = kinds;
+        // First without OCL: the perception spelling's notes, and an unknown bond order refused, before anything waits.
+        const spelled = prepareSpin3dFlatten(flattenTarget, undefined);
+        if (spelled.notes.length) setStatus(spelled.notes.join(" "));
       } catch (error) {
-        if (error instanceof UnknownBondOrderError) {
-          reportSpin3dError(`Cannot flatten this view: ${error.message}`);
-          applySpin({ ...state, dragging: false, lastClient: undefined });
-          return;
-        }
+        // Only an unknown bond order is thrown (`prepareSpin3dFlatten`).
+        reportSpin3dError(`Cannot flatten this view: ${error instanceof Error ? error.message : String(error)}`);
+        applySpin({ ...state, dragging: false, lastClient: undefined });
+        return;
+      }
+      let ocl: Spin3dFlattenOcl | undefined;
+      try {
+        ocl = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
+      } catch {
         /* best-effort: fall back to legacy behavior (treat every drawn wedge as a center) */
       }
+      prepared = prepareSpin3dFlatten(flattenTarget, ocl);
       // The async perception yielded the event loop; abort if the spin session was replaced
       // (ended, switched molecule, or cancelled-and-restarted) while we awaited OCL.
       if (spin3dSessionGenerationRef.current !== sessionGeneration) return;
@@ -6778,9 +6764,9 @@ export function MainWindow({
     try {
       outcome = flattenSpunMolecule(sourceDocument, state.objectId, state.coords3d, viewMatrix, {
         placement: state.placement,
-        stereoCenterAtomIds,
-        perceiveStereo,
-        perceiveDoubleBondStereo: cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile,
+        stereoCenterAtomIds: prepared?.stereoCenterAtomIds,
+        perceiveStereo: prepared?.perceiveStereo,
+        perceiveDoubleBondStereo: prepared?.perceiveDoubleBondStereo ?? cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile,
         stereoReference
       });
     } catch (error) {
@@ -6806,26 +6792,12 @@ export function MainWindow({
     const committedDocument = attachSpin3dModelFromConformer(outcome.document, objectId, {
       coords3d, orientation: quat, engine
     });
-    const meaningful = outcome.warnings.filter((warning) => warning.code !== "perspective-cleanup");
-    // A dense polycyclic structure can emit the SAME benign warning (e.g. degenerate-drawn-parity)
-    // for many centers at once; listing the code 23× reads like 23 distinct problems. Collapse to
-    // one entry per code with a count so the status conveys "one kind of caveat, N centers".
-    const codeCounts = new Map<string, number>();
-    for (const warning of meaningful) codeCounts.set(warning.code, (codeCounts.get(warning.code) ?? 0) + 1);
-    const codeSummary = [...codeCounts.entries()]
-      .map(([code, count]) => (count > 1 ? `${code} ×${count}` : code))
-      .join(", ");
-    const baseStatus =
-      meaningful.length > 0
-        ? `Flattened perspective with ${meaningful.length} warning(s): ${codeSummary}`
-        : "Flattened to a 2D perspective";
-    // Axial stereochemistry has no 2D wedge encoding: the spun 3D model kept it, but the flat
-    // drawing can't show it and it will not survive an export or a structural edit.
-    const stereoNote = unrepresentableStereoKinds
-      ? ` — note: ${unrepresentableStereoKinds.join(" & ")} stereochemistry isn't captured by the flat drawing (kept in the 3D model; lost on export or a structural edit)`
-      : "";
-    const omittedDashedBondNote = stereoReference.omittedContact
-      ? ` — ${omittedDativeContactStorageWarning(flattenTarget, stereoReference.omittedContact)}` : "";
+    // One entry per warning code with a count, and the notes for axial stereo the flat drawing can't show and a dashed
+    // bond the stored copy leaves out: the words Draw 3D View shares (`spin3dFlattenStatus`).
+    const flattenStatus = spin3dFlattenStatus(outcome.warnings, [
+      unrepresentableStereoNote(prepared?.unrepresentableStereoKinds ?? []),
+      omittedDashedBondNote(flattenTarget, stereoReference)
+    ]);
     try {
       commitDocumentChangeWithPageFit(committedDocument, historyLabel, () => {
         const flattened = findDocumentObject(documentRef.current, objectId);
@@ -6833,7 +6805,7 @@ export function MainWindow({
           spin3dModelCacheRef.current.set(objectId, { signature: conformerGraphSignature(flattened), coords3d, quat, engine });
         }
         if (spin3dSessionGenerationRef.current === sessionGeneration) applySpin(undefined);
-        setStatus(baseStatus + stereoNote + omittedDashedBondNote);
+        setStatus(flattenStatus);
       }, present => {
         try {
           assertSpin3dDocumentIdentity(sourceDocument, present, stereoReference);
@@ -6937,6 +6909,31 @@ export function MainWindow({
   const spin3dModelCacheRef = useRef<Map<string, { signature: string; coords3d: Float64Array; quat: Quaternion; engine?: Spin3dEngineProvenance }>>(
     new Map()
   );
+  // Draw 3D View (`structure.model3d.drawView`, documentWindow/workshop3d/drawModel3dView.ts): one Undo step. Once it is
+  // written Spin 3D's memo of the molecule goes, so Spin 3D goes on from the model the drawing holds.
+  const drawModel3dViewHostRef = useRef<Model3dViewDrawerHost | undefined>(undefined);
+  const drawModel3dViewDrawingHeld = Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
+    objectResizeReadout || projectedPlaneTiltReadout);
+  drawModel3dViewHostRef.current = {
+    document: () => documentRef.current,
+    nativePartObjectId: () => selectedNativeMoleculePartsRef.current.at(-1)?.objectId,
+    drawingHeld: () => drawModel3dViewDrawingHeld,
+    loadedEngines: () => spin3dRdkit && cachedOclAdapter ? { rdkit: spin3dRdkit, ocl: cachedOclAdapter } : undefined,
+    // As Spin 3D loads them (§13: on first use, never at startup).
+    loadEngines: async () => {
+      const [rdkit, ocl] = await Promise.all([loadSpin3dRdkit(), cachedOclAdapter ?? import("@chemdraft/ocl-adapter")]);
+      cachedOclAdapter = ocl;
+      return { rdkit, ocl };
+    },
+    workshop: () => workshop3d,
+    cancelSpin3d: cancelSpin3dForWorkshop,
+    setStatus,
+    commit: ({ document: next, label, objectId, check, committed, stillCurrent }) =>
+      void commitDocumentChangeWithPageFit(next, label, () => {
+        if (committed()) spin3dModelCacheRef.current.delete(objectId);
+      }, check, PRESERVE_CHEMISTRY, stillCurrent)
+  };
+  const [drawModel3dView] = useState(() => new Model3dViewDrawer(() => drawModel3dViewHostRef.current!));
   // The generation currently awaited (no overlay yet): repeated Spin 3D clicks for
   // the same structure are absorbed instead of stacking engine jobs in the worker.
   const spin3dPendingRef = useRef<{ molecule: MoleculeObject; objectId: string; cancel: () => void } | undefined>(undefined);
@@ -12011,7 +12008,6 @@ export function MainWindow({
       return;
     }
     if (steppedFrom) userEditsRef.current.record(tabId, steppedFrom, nextHistory.present);
-
     const repeatUnitSelection = repeatUnitHistorySelectionsRef.current.get(nextHistory.present);
     if (markSelection) setSelectedNativeMoleculeParts(markSelection);
     else if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
@@ -15221,6 +15217,12 @@ export function MainWindow({
     ] as const) {
       register({ id, title, icon: "style", source: "core" }, () => { workshop3d.invoke(id); });
     }
+    const drawViewDisabledReason =
+      drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled);
+    register({
+      id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
+      enabled: drawViewDisabledReason === undefined, disabledReason: drawViewDisabledReason
+    }, () => drawModel3dView.run());
 
     toolCommandSpecs.forEach((tool) => {
       if (
@@ -15548,6 +15550,7 @@ export function MainWindow({
     inspectorSubject,
     openInteractive3dWorkspace,
     workshop3d,
+    workshop3dUnsettled,
     openDocumentFromNativePicker,
     openCustomPageSizeDialog,
     pasteClipboard,
@@ -26603,6 +26606,8 @@ export function MainWindow({
         hasSearchableStructure,
         canConvertTextToAtomLabel: quickActions.find((action) => action.id === convertTextToAtomLabelCommandId)?.enabled === true,
         canClearIsotope: clearSelectedAtomIsotopesDisabledReason(document, nativeMoleculeFragmentSelections(selectedNativeMoleculeParts)) === undefined,
+        canDrawModel3dView:
+          drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled) === undefined,
         toolbars: getToolbarsMenuModel(visibleToolsetIds, toolsetRegistry),
         pluginMenuItems: [...bracketMenuItems, ...pluginRuntime.pluginMenuItems],
         availablePluginUpdateCount,
@@ -26629,7 +26634,9 @@ export function MainWindow({
       structureSearchEnabled,
       hasSearchableStructure,
       bracketMenuItems,
-      unavailableCommandIds
+      unavailableCommandIds,
+      workshop3d,
+      workshop3dUnsettled
     ]
   );
 
@@ -28005,6 +28012,7 @@ export function MainWindow({
             const menu = objectContextMenu;
             setObjectContextMenu(undefined);
             if (menu && workshop3d.invoke(commandId, menu.objectId)) return;
+            if (menu && commandId === structureDrawModel3dViewCommandId) { void drawModel3dView.run(menu.objectId); return; }
             if (menu && commandId.startsWith("arrow.")) arrowCommandTargetRef.current = menu.objectId;
             if (commandId === "atom.toggleWarningSuppression" && menu?.atomWarning) {
               const { scope, suppressed, count } = menu.atomWarning;

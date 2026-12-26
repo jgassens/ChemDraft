@@ -271,6 +271,8 @@ export class LiveModel3d {
   private placeBeforeOpening?: LivePlace;
   /** The fold into the drawing gives up the opening it interrupted. */
   private abandoning = false;
+  /** The fold into a new drawing of this model's view (Draw 3D View), whose record shows 2D already: nothing is due at its end. */
+  private folding = false;
   private opening?: AbortController;
   private openingSignature?: string;
   private session?: AtomPullSession;
@@ -493,6 +495,35 @@ export class LiveModel3d {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Not at rest: being made or shown, folding, optimizing, or a pull held or settling. A turn, move or resize under
+   * way is not counted: `finish` ends it at once.
+   */
+  unsettled(): boolean {
+    return !this.disposed && (this.phase !== "2d" && this.phase !== "rest" || !this.shapeAtRest());
+  }
+
+  /** For a reader of the record (Draw 3D View), on a model at rest: a held press is let go, which stores what it did. */
+  finish(): void {
+    if (this.gesture) this.release(this.gesture.pointerId);
+  }
+
+  /**
+   * The molecule's record shows 2D now because a new drawing was made from this model's view (Draw 3D View). The model,
+   * as it stood a moment ago in `shown`, folds into the new drawing as "2D" folds it, and hands out no record.
+   */
+  foldFrom(shown: Model3dShow): void {
+    const model = this.model;
+    if (this.disposed || shown === "2d" || this.phase !== "2d" || !model || !this.committed) return;
+    model.show = shown;
+    if (shown === "3d") this.aloneOffset = { ...model.place.offset };
+    else this.rememberBeside(model);
+    this.folding = true;
+    this.target = "2d";
+    this.startMorph("close", model);
+    this.report();
   }
 
   // ── The pointer ──────────────────────────────────────────────────────────
@@ -957,6 +988,8 @@ export class LiveModel3d {
   private reopen(show: Model3dShow): void {
     const model = this.model;
     if (!model) return;
+    // Back out of a fold into a new drawing: the record shows 2D, so this opening is recorded as any other.
+    this.folding = false;
     if (!this.abandoning) {
       // The fold was from rest: this opening only changes what is shown, from where the model was.
       this.opensFresh = false;
@@ -997,6 +1030,14 @@ export class LiveModel3d {
     this.surface.clear();
     this.lastLayout = undefined;
     this.lastPose = undefined;
+    if (this.folding) {
+      // The record says 2D already (`foldFrom`).
+      this.folding = false;
+      if (model) model.show = "2d";
+      this.restIsCommitted = this.matchesCommitted();
+      if (this.session && this.due.length === 0) this.closeSession();
+      return;
+    }
     if (!model || !this.committed || (abandoned && this.opensFresh)) {
       // A new shape given up before its first step is never stored, now or later.
       this.dropDue("the new 3D shape was given up");
@@ -1049,7 +1090,7 @@ export class LiveModel3d {
     this.pending = [];
     this.lastSeen = undefined;
     this.rest = undefined;
-    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = false;
+    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = this.folding = false;
     this.placeBeforeOpening = undefined;
     this.openingSignature = undefined;
     this.freshSettings = {};
@@ -1334,7 +1375,7 @@ export class LiveModel3d {
     this.cancelGesture();
     this.morph = undefined;
     this.ease = undefined;
-    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = false;
+    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = this.folding = false;
     this.placeBeforeOpening = undefined;
     this.openingSignature = undefined;
     let model: ModelState | undefined;
@@ -1585,6 +1626,7 @@ export class LiveModel3d {
     if (this.pull === "settling" && state.phase === "ready") this.pull = "none";
     this.handOut();
     this.requestDraw();
+    this.report();
   }
 
   /** The engine's newest shape. One it moved is its own; one it put back is what it was at rest. */
@@ -1798,8 +1840,7 @@ export class LiveModel3d {
   /** Tells the owner when what `state()` answers has changed. */
   private report(): void {
     if (this.disposed) return;
-    const state = this.state();
-    const key = JSON.stringify(state);
+    const key = JSON.stringify([this.state(), this.unsettled()]);
     if (key === this.reported) return;
     this.reported = key;
     this.owner.changed?.();

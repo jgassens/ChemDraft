@@ -23,9 +23,10 @@ import {
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
-import type { CommandSpec } from "../../commands";
+import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import { WEB_DEMO } from "../../webDemo/flag";
+import { DRAW_MODEL3D_VIEW_LABEL, DRAW_MODEL3D_VIEW_SETTLING, model3dDrawViewReason } from "./drawModel3dView";
 import { Workshop3dLayer } from "./Workshop3dLayer";
 
 export const WORKSHOP3D_SHOW_2D_COMMAND_ID = "structure.model3d.show2d";
@@ -52,6 +53,10 @@ interface Entry {
   marks?: { page: DocumentPage; ids: readonly string[] };
   /** 3D or Both asked while a renewal waits for its live model: the renewal opens to it. */
   joinShow?: Model3dShow;
+  /** Draw 3D View wrote a new drawing: the model on show, as it was, folds into it at the next sync. */
+  fold?: Model3dShow;
+  /** That fold is under way. */
+  folding?: boolean;
 }
 
 export interface Workshop3dPanelState {
@@ -143,6 +148,8 @@ export class Workshop3dController {
   /** Records handed out while a drawing's handle was held, stored in order once it is let go. */
   private deferred: { id: string; record: Model3dRecordV1; label: string }[] = [];
   private revision = 0;
+  /** Draw 3D View is finishing a live model: its records are stored at once, even under a held pointer. */
+  private finishing = false;
   private ended = false;
   private enabled = false;
   private blocked = false;
@@ -159,6 +166,10 @@ export class Workshop3dController {
   readonly snapshot = (): number => this.revision;
   /** Changes when a live view hides or gives back a drawing the record does not: picks are asked again. */
   readonly standInKey = (): string => this.standInIds;
+  /** Whether the live model of `id` is not at rest, so that its record is not yet what is on show. */
+  readonly unsettled = (id: string): boolean => this.entries.get(id)?.live?.unsettled() === true;
+  /** Changes when a live model starts or stops moving: the window asks its menus again. */
+  readonly unsettledKey = (): string => [...this.entries.keys()].filter(this.unsettled).join(" ");
 
   /** Something waits for the gesture now held to end. */
   get waiting(): boolean {
@@ -202,6 +213,7 @@ export class Workshop3dController {
       const redrawn = entry.molecule !== molecule;
       entry.molecule = molecule;
       entry.live?.update(molecule);
+      if (entry.fold && redrawn) this.foldIntoNewDrawing(entry);
       // A committed move takes its preview off in this frame: the live picture is there with it.
       if (redrawn) entry.live?.drawNow();
       if (previous && previous.paper !== next.paper) entry.live?.setPaper(next.paper);
@@ -350,6 +362,7 @@ export class Workshop3dController {
       action(WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D", "2d"),
       action(WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D", "3d"),
       action(WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both", "both"),
+      drawViewAction(read, this.unsettled(id)),
       ...(read.status === "outdated" || read.status === "unreadable" || this.displayOnly(id, object, read) ? [{
         id: WORKSHOP3D_RENEW_COMMAND_ID, title: "Make a new 3D model", icon: "style" as const, source: "core" as const
       }] : [])
@@ -368,6 +381,38 @@ export class Workshop3dController {
     else this.request(target, show);
     return true;
   };
+
+  // ── Draw 3D View (`drawModel3dView.ts`) ────────────────────────────────
+
+  /** A held turn, move or resize of `id` ends and is stored now, before Draw 3D View reads the record. */
+  readonly finishLive = (id: string): void => {
+    const live = this.entries.get(id)?.live;
+    const sync = this.syncState;
+    if (!live || !sync) return;
+    this.finishing = true;
+    try {
+      if (this.deferred.length) this.flushDeferred(sync);
+      live.finish();
+    } finally {
+      this.finishing = false;
+    }
+  };
+
+  /** Draw 3D View has written a new drawing of `id`: the model still on show folds into it, as "2D" folds it. */
+  readonly foldNewDrawing = (id: string): void => {
+    const entry = this.entries.get(id);
+    const state = entry?.live?.state();
+    if (entry && state && state.phase !== "2d" && state.show !== "2d") entry.fold = state.show;
+  };
+
+  private foldIntoNewDrawing(entry: Entry): void {
+    const shown = entry.fold!;
+    entry.fold = undefined;
+    const read = this.readOf(entry.molecule);
+    if (read.status !== "current" || read.model.show !== "2d") return;
+    entry.live?.foldFrom(shown);
+    entry.folding = true;
+  }
 
   panelState(): Workshop3dPanelState {
     const id = this.selectedId;
@@ -571,7 +616,9 @@ export class Workshop3dController {
   }
 
   private wanted(entry: Entry): boolean {
-    if (entry.ask !== undefined) return true;
+    if (entry.ask !== undefined || entry.fold !== undefined) return true;
+    if (entry.folding && entry.live?.state().phase === "closing") return true;
+    entry.folding = false;
     const read = readModel3d(entry.molecule);
     return read.status === "current" && read.model.show !== "2d";
   }
@@ -589,7 +636,7 @@ export class Workshop3dController {
     if (!sync || this.entries.get(entry.id) !== entry) return;
     entry.ask = undefined;
     // The gesture's own change lands first; this record, made for the drawing as it was, turns with it (drawnAt).
-    if (this.held()) {
+    if (this.held() && !this.finishing) {
       this.deferred.push({ id: entry.id, record, label });
       return;
     }
@@ -741,6 +788,15 @@ export const MODEL_ONLY_EDIT_STATUS = "This molecule is shown as its 3D model. T
 /** Said when a drawing tool presses a model that lies over another drawing. */
 export const MODEL_COVERS_STATUS = "A 3D model lies over the drawing here. Move the model to edit what is under it.";
 
+/** Draw 3D View in the molecule's menu: enabled for a current model on show and at rest, else disabled with the reason. */
+function drawViewAction(read: Model3dReadResult, unsettled: boolean): CommandSpec {
+  const disabledReason = unsettled ? DRAW_MODEL3D_VIEW_SETTLING : model3dDrawViewReason(read);
+  return {
+    id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
+    enabled: disabledReason === undefined, ...(disabledReason ? { disabledReason } : {})
+  };
+}
+
 /** Why this object can't have a model, or undefined when it can. */
 function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] | undefined): string | undefined {
   if (object?.type !== "molecule" || !isNativeMoleculeGraph(object) || object.atoms.length < 2) return NOT_EDITABLE;
@@ -818,6 +874,8 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   workshop: Workshop3dController;
   /** Changes when a live view hides or shows a drawing the record does not: the window filters its picks again. */
   standInKey: string;
+  /** `Workshop3dController.unsettledKey`: what is enabled for a model at rest is asked again when it changes. */
+  unsettledKey: string;
   /** A held gesture ended: what waited for it goes on. */
   gestureEnded(): void;
 } {
@@ -825,6 +883,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   latest.current = options;
   const controller = useMemo(() => new Workshop3dController(latest.current.createLive), [options.tabId]);
   const standInKey = useSyncExternalStore(controller.subscribe, controller.standInKey, controller.standInKey);
+  const unsettledKey = useSyncExternalStore(controller.subscribe, controller.unsettledKey, controller.unsettledKey);
   const [gesturesEnded, setGesturesEnded] = useState(0);
   const waiting = useRef(controller);
   waiting.current = controller;
@@ -868,5 +927,5 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   const layer = useMemo(
     () => createElement(Workshop3dLayer, { controller, pageElement: options.pageElement, pxPerUnit: options.pxPerUnit }),
     [controller, options.pageElement, options.pxPerUnit]);
-  return { layer, workshop: controller, standInKey, gestureEnded };
+  return { layer, workshop: controller, standInKey, unsettledKey, gestureEnded };
 }
