@@ -224,8 +224,14 @@ export class LiveModel3d {
   /** Finished actions whose record waits for the shape to come to rest, in the order they finished. */
   private due: Due[] = [];
   private pull: PullState = "none";
-  /** The settle under way is a cancel already: Esc has nothing more to put back. */
-  private settleCancelled = false;
+  /**
+   * Pulls let go that the engine may still be answering, oldest first, and whether Esc put each back. Only the
+   * newest can still be put back (the session's cancel reaches its newest gesture alone), and only while the
+   * engine has not answered it: a put-back it reports ends the oldest pull it can belong to.
+   */
+  private letGo: { cancelled: boolean }[] = [];
+  /** The engine put back the pull the pointer holds (it failed in the middle): its release leaves nothing to answer. */
+  private heldPutBack = false;
   /**
    * The newest shape that was at rest and what made it: what a record made at once (at `dispose`) holds while a
    * pull is unsettled, and the engine a pull put back to it keeps.
@@ -237,6 +243,13 @@ export class LiveModel3d {
   private renewing = false;
   /** The opening under way brings a new shape (its record is the whole model), not only a show. */
   private opensFresh = false;
+  /** Settings changed while a new shape is prepared or opens: the new model gets them, or the old one if it is given up. */
+  private freshSettings: Partial<Model3dSettings> = {};
+  /**
+   * Where the model last stood alone (3D) in this view, in its own frame: alone it stands in its drawing's place
+   * unless the user put it elsewhere, and Both and back do not lose that.
+   */
+  private aloneOffset?: { x: number; y: number };
   /** Where the model sat before an opening that only changes what it shows: a given-up opening goes back there. */
   private placeBeforeOpening?: LivePlace;
   /** The fold into the drawing gives up the opening it interrupted. */
@@ -402,7 +415,9 @@ export class LiveModel3d {
     if (this.disposed || this.pull !== "none" || this.due.length > 0) return;
     if (this.phase !== "2d" && !(this.displayOnly && !this.model && this.phase === "rest")) return;
     const read = readModel3d(this.molecule);
-    const show = read.status === "outdated" || read.status === "current" ? read.model.show : "both";
+    // This model's newest record, which may still be on its way to the molecule, else the stored one.
+    const stored = this.committed?.record ?? (read.status === "outdated" || read.status === "current" ? read.model : undefined);
+    const show = stored?.show ?? "both";
     this.renewing = true;
     this.open(show, true);
     this.requestDraw();
@@ -410,9 +425,16 @@ export class LiveModel3d {
   }
 
   setSetting<K extends keyof Model3dSettings>(key: K, value: Model3dSettings[K]): void {
-    if (this.disposed || !this.model || this.model.settings[key] === value) return;
+    if (this.disposed) return;
+    if (this.phase === "preparing") {
+      // No new model yet: it gets the setting when it is made, in its record.
+      this.freshSettings = { ...this.freshSettings, [key]: value };
+      return;
+    }
+    if (!this.model || this.model.settings[key] === value) return;
     this.model.settings = { ...this.model.settings, [key]: value };
     this.restIsCommitted = false;
+    if (this.opensFresh) this.freshSettings = { ...this.freshSettings, [key]: value };
     // A new shape's opening hands out the whole model; anything else is its own step.
     if (this.committed && !this.opensFresh) {
       this.due.push({ label: settingLabel(key), aspect: key });
@@ -555,7 +577,7 @@ export class LiveModel3d {
         this.session.release();
         if (gesture.moved) this.due.push({ label: "Pull atom in 3D", aspect: "shape" });
       }
-      this.settleCancelled = gesture.cancelled;
+      this.noteLetGo(gesture);
       this.pull = this.sessionBusy() ? "settling" : "none";
     } else if (!gesture.cancelled && gesture.moved) {
       this.due.push({ label: { turn: "Turn 3D model", move: "Move 3D model", resize: "Resize 3D model" }[gesture.kind], aspect: "place" });
@@ -567,7 +589,11 @@ export class LiveModel3d {
     return true;
   }
 
-  /** Esc: puts back what the press is doing (a pull, its settle, a turn, a move, a resize). False when there is none. */
+  /**
+   * Esc: puts back what the press is doing (a pull, its settle, a turn, a move, a resize). False when there is none:
+   * a put-back the engine is still taking up again has nothing left to put back. Esc reaches the newest pull only:
+   * after Esc on a second pull, the first one's settle is no longer Esc's and finishes as the engine answers it.
+   */
   escape(): boolean {
     if (this.disposed) return false;
     const gesture = this.gesture;
@@ -583,8 +609,9 @@ export class LiveModel3d {
       this.requestDraw();
       return true;
     }
-    if (this.pull === "settling" && !this.settleCancelled && this.session) {
-      this.settleCancelled = true;
+    const newest = this.letGo.at(-1);
+    if (this.pull === "settling" && newest && !newest.cancelled && this.session) {
+      newest.cancelled = true;
       this.session.cancel();
       this.requestDraw();
       return true;
@@ -629,9 +656,10 @@ export class LiveModel3d {
     this.gesture = undefined;
     this.morph = undefined;
     this.ease = undefined;
-    this.due = [];
+    this.due.length = 0;
     this.pending = [];
     this.pull = "none";
+    this.letGo = [];
     this.surface.clear();
   }
 
@@ -666,7 +694,8 @@ export class LiveModel3d {
     const molecule = this.molecule;
     this.openingSignature = model3dGraphSignature(molecule);
     // A fresh shape for an outdated or unusable record keeps that record's choices.
-    const old = read.status === "current" || read.status === "outdated" ? read.model : undefined;
+    // This model's newest record first: the molecule may not hold it yet.
+    const old = this.committed?.record ?? (read.status === "current" || read.status === "outdated" ? read.model : undefined);
     const kept = old ? { settings: { ...old.settings }, extra: extraOf(old) } : undefined;
     this.report();
     const signal = abort.signal;
@@ -691,8 +720,10 @@ export class LiveModel3d {
         scheduleFrame: this.scheduleFrame, ...(shape.givenHydrogens ? { givenHydrogens: shape.givenHydrogens } : {})
       }), signal));
       const place = placeOf(shape.view);
-      const settings = shape.stored?.settings ?? kept?.settings ?? { ...defaultModel3dSettings };
-      const extra = shape.stored?.extra ?? kept?.extra ?? {};
+      // Settings changed meanwhile are the user's newest choice.
+      const base = this.committed ? kept : shape.stored ?? kept;
+      const settings = { ...(base?.settings ?? defaultModel3dSettings), ...this.freshSettings };
+      const extra = base?.extra ?? {};
       let liveShape: LiveShape;
       if (opening.status === "ready") {
         this.attachSession(opening.session);
@@ -716,6 +747,8 @@ export class LiveModel3d {
       this.rest = { shape: liveShape, ...(engine ? { engine } : {}) };
       this.restIsCommitted = false;
       this.opening = undefined;
+      // A stored 3D record taken up again stands alone where it was stored.
+      if (shape.stored && old?.show === "3d") this.aloneOffset ??= { ...place.offset };
       if (this.target !== "2d") this.placeFor(this.model, "2d", this.target);
       // A new shape is finished by Avogadro, chunk by chunk, while it opens; a stored one is already finished.
       if (this.session && shape.source === "embedded") {
@@ -738,13 +771,29 @@ export class LiveModel3d {
     this.report();
   }
 
-  /** The new shape could not be made: what was there before stays. */
+  /** The new shape could not be made: what was there before stays, with the settings changed meanwhile. */
   private openingFailed(): void {
     this.opening = undefined;
     this.openingSignature = undefined;
     this.renewing = false;
     this.opensFresh = false;
     this.phase = !this.model && this.displayOnly && this.displayOnly.show !== "2d" ? "rest" : "2d";
+    this.keepFreshSettings();
+  }
+
+  /** Settings changed during a new shape that is not kept go to the model there is, each its own step. */
+  private keepFreshSettings(): void {
+    const settings = this.freshSettings;
+    this.freshSettings = {};
+    for (const [key, value] of Object.entries(settings) as [keyof Model3dSettings, never][]) this.setSetting(key, value);
+  }
+
+  /** A half-made new shape never stays to be opened or stored later: the stored model is shown again. */
+  private revertToCommitted(): void {
+    this.closeSession();
+    this.model = this.committed ? cloneModel(this.committed.model) : undefined;
+    this.rest = this.restOf(this.model);
+    this.restIsCommitted = this.model !== undefined;
   }
 
   /** RDKit's hydrogens on a shape the engine never took, as the engine would have them; undefined where they can't be placed. */
@@ -807,6 +856,7 @@ export class LiveModel3d {
     const aspect: Aspect = this.opensFresh ? "model" : "show";
     this.renewing = false;
     this.opensFresh = false;
+    this.freshSettings = {};
     this.placeBeforeOpening = undefined;
     if (this.phase === "2d") {
       this.surface.clear();
@@ -833,6 +883,7 @@ export class LiveModel3d {
 
   private close(abandoning: boolean): void {
     if (!this.model) return;
+    if ((this.phase === "rest" ? this.model.show : this.target) === "3d") this.aloneOffset = { ...this.model.place.offset };
     this.cancelGesture();
     this.abandoning = abandoning;
     if (abandoning && this.optimizing) {
@@ -890,14 +941,12 @@ export class LiveModel3d {
     this.lastPose = undefined;
     if (!model || !this.committed || (abandoned && this.opensFresh)) {
       // A new shape given up before its first step is never stored, now or later.
-      this.due = [];
-      this.closeSession();
-      this.model = this.committed ? cloneModel(this.committed.model) : undefined;
-      this.rest = this.restOf(this.model);
-      this.restIsCommitted = this.model !== undefined;
+      this.dropDue("the new 3D shape was given up");
+      this.revertToCommitted();
       this.openingSignature = undefined;
       this.renewing = false;
       this.opensFresh = false;
+      this.keepFreshSettings();
       return;
     }
     if (abandoned && this.placeBeforeOpening) model.place = this.placeBeforeOpening;
@@ -920,11 +969,9 @@ export class LiveModel3d {
     this.renewing = false;
     this.opensFresh = false;
     this.placeBeforeOpening = undefined;
-    // A half-made new shape never stays to be opened or stored later.
-    this.model = this.committed ? cloneModel(this.committed.model) : undefined;
-    this.rest = this.restOf(this.model);
-    this.restIsCommitted = this.model !== undefined;
+    this.revertToCommitted();
     if (!this.model && this.displayOnly && this.displayOnly.show !== "2d") this.phase = "rest";
+    this.keepFreshSettings();
   }
 
   /** The record went from the drawing, or no longer describes it: the model goes, with no animation and no record. */
@@ -945,6 +992,8 @@ export class LiveModel3d {
     this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = false;
     this.placeBeforeOpening = undefined;
     this.openingSignature = undefined;
+    this.freshSettings = {};
+    this.aloneOffset = undefined;
     this.phase = "2d";
     this.target = "2d";
     this.lastLayout = undefined;
@@ -954,16 +1003,22 @@ export class LiveModel3d {
 
   // ── Where the model stands ───────────────────────────────────────────────
 
-  /** Going to Both stands the model beside its drawing; going back to 3D puts it in the drawing's place. */
+  /**
+   * Going to Both stands the model beside its drawing. Alone (3D) it stands where it last stood alone in this view,
+   * which is the drawing's place unless the user moved it there; what that is can't be known of a record stored in
+   * 2D or Both, so such a record opens to 3D in the drawing's place.
+   */
   private placeFor(model: ModelState, from: Model3dShow, to: Model3dShow): void {
-    if (to === "both" && from !== "both") this.standBeside(model);
-    else if (to === "3d" && from === "both") model.place = { ...model.place, offset: { x: 0, y: 0 } };
+    if (from === to) return;
+    if (from === "3d") this.aloneOffset = { ...model.place.offset };
+    if (to === "both") this.standBeside(model);
+    else if (to === "3d") model.place = { ...model.place, offset: { ...this.aloneOffset ?? { x: 0, y: 0 } } };
   }
 
   /**
    * Where the user put the model if that leaves the drawing free; else right of the drawing, below, left or above,
-   * at the first place that is wholly on the page and covers no other object and no other model; else the first on
-   * the page; else right of it.
+   * at the first place that is wholly on the reachable page and covers no other object and no other model; else the
+   * first such place over other things; else right of it, pulled onto the reachable page.
    */
   private standBeside(model: ModelState): void {
     const box = this.restBox(model);
@@ -971,6 +1026,9 @@ export class LiveModel3d {
     const drawing = drawingBox(this.molecule);
     if (!rectsMeet(box, drawing)) return;
     const around = this.options.surroundings?.();
+    const reachable = this.options.reachable?.();
+    // Where the user can take it back: the page as far as it can be reached.
+    const area = around && reachable ? rectsMeet(around.page, reachable) ?? reachable : reachable ?? around?.page;
     const middle = { x: drawing.x + drawing.width / 2 - box.x - box.width / 2, y: drawing.y + drawing.height / 2 - box.y - box.height / 2 };
     const shifts: LivePoint[] = [
       { x: drawing.x + drawing.width + BESIDE_GAP - box.x, y: middle.y },
@@ -979,8 +1037,10 @@ export class LiveModel3d {
       { x: middle.x, y: drawing.y - BESIDE_GAP - box.y - box.height }
     ];
     const at = (shift: LivePoint): LiveRect => ({ ...box, x: box.x + shift.x, y: box.y + shift.y });
-    const onPage = around ? shifts.filter(shift => rectInside(at(shift), around.page)) : shifts;
-    const shift = onPage.find(candidate => (around?.taken ?? []).every(other => !rectsMeet(at(candidate), other))) ?? onPage[0] ?? shifts[0]!;
+    const inside = area ? shifts.filter(shift => rectInside(at(shift), area)) : shifts;
+    const free = inside.find(candidate => (around?.taken ?? []).every(other => !rectsMeet(at(candidate), other)));
+    // Infinite keep: wholly inside where it fits, else covering all of it, never out of reach.
+    const shift = free ?? inside[0] ?? (area ? keptReachable(box, shifts[0]!, area, Infinity) : shifts[0]!);
     const by = pageVectorInMoleculeFrame(this.molecule, shift);
     model.place = { ...model.place, offset: { x: model.place.offset.x + by.x, y: model.place.offset.y + by.y } };
   }
@@ -1087,7 +1147,7 @@ export class LiveModel3d {
       else delete snapshot.engine;
     }
     this.store(snapshot, due);
-    if (!atRest && due.some(entry => entry.aspect === "shape")) {
+    if (!atRest && this.letGo.some(entry => !entry.cancelled) && due.some(entry => entry.aspect === "shape")) {
       this.sayStatus("The last pull in 3D was not kept: the 3D engine had not settled it.");
     }
   }
@@ -1180,7 +1240,8 @@ export class LiveModel3d {
       this.closeSession();
     }
     this.pull = "none";
-    this.settleCancelled = false;
+    this.letGo = [];
+    this.freshSettings = {};
     // A new shape is judged anew; a session that stopped refused only its own shape.
     this.pullRefused = undefined;
     this.model = model;
@@ -1231,7 +1292,7 @@ export class LiveModel3d {
       scale: drawnAtom?.scale ?? model.place.unitsPerAngstrom
     };
     this.pull = "held";
-    this.settleCancelled = false;
+    this.heldPutBack = false;
     this.lastPutBack = undefined;
     if (this.session) this.grab();
     else if (!this.sessionOpening) this.openSession();
@@ -1333,6 +1394,7 @@ export class LiveModel3d {
     this.session = undefined;
     // A settle that can no longer come back ends here; a pull still held ends at its release.
     this.pull = this.gesture?.kind === "pull" ? "held" : "none";
+    this.letGo = [];
   }
 
   private sessionState(session: AtomPullSession, state: AtomPullState): void {
@@ -1346,6 +1408,9 @@ export class LiveModel3d {
       this.refusePull(state.closedReason ?? "the 3D engine stopped");
       if (this.gesture?.kind === "pull") this.gesture.cancelled = true;
       if (model && !sameShape(state, model.shape)) this.takeShape(model, session, state);
+      // The engine closed on a shape at rest: a model ended before the pointer lets go stores it.
+      if (model) this.rest = this.restOf(model);
+      this.letGo = [];
       this.pull = this.gesture?.kind === "pull" ? "held" : "none";
       this.optimizingEnded();
       this.handOut();
@@ -1358,13 +1423,21 @@ export class LiveModel3d {
       if (settle && this.lastPose) this.ease = { from: this.lastPose.coords, start: this.clock() };
       this.takeShape(model, session, state);
     }
-    if (state.putBack && state.putBack !== this.lastPutBack) this.sayStatus(`The pull was put back: ${state.putBack}.`);
-    this.lastPutBack = state.putBack;
-    if (this.optimizing && state.phase !== "optimizing") this.optimizingEnded();
-    if (this.pull === "settling" && state.phase === "ready") {
-      this.pull = "none";
-      this.settleCancelled = false;
+    if (state.putBack && state.putBack !== this.lastPutBack) {
+      this.sayStatus(`The pull was put back: ${state.putBack}.`);
+      // A cancel is never reported as put back: pulls cancelled before the first kept one were answered too.
+      const first = this.letGo.findIndex(entry => !entry.cancelled);
+      if (first >= 0) this.letGo.splice(0, first + 1);
+      else if (this.pull === "held") this.heldPutBack = true;
     }
+    this.lastPutBack = state.putBack;
+    if (state.phase !== "settling") {
+      // Every pull let go has its answer. One that settled while another is held is the newest shape at rest.
+      if (state.phase === "pulling" && this.letGo.length && model && this.pull === "held") this.rest = this.restOf(model);
+      this.letGo = [];
+    }
+    if (this.optimizing && state.phase !== "optimizing") this.optimizingEnded();
+    if (this.pull === "settling" && state.phase === "ready") this.pull = "none";
     this.handOut();
     this.requestDraw();
   }
@@ -1400,6 +1473,12 @@ export class LiveModel3d {
     }
   }
 
+  /** A pull the pointer let go: the engine answers it later, unless it never had it or already put it back. */
+  private noteLetGo(gesture: { grabbed: boolean; cancelled: boolean }): void {
+    if (gesture.grabbed && this.session && !this.heldPutBack) this.letGo.push({ cancelled: gesture.cancelled });
+    this.heldPutBack = false;
+  }
+
   private refusePull(reason: string): void {
     if (this.pullRefused !== undefined) return;
     this.pullRefused = reason;
@@ -1421,7 +1500,7 @@ export class LiveModel3d {
     if (this.hold.holder === this) this.hold.holder = undefined;
     if (gesture.kind === "pull") {
       if (gesture.grabbed && !gesture.cancelled) this.session?.cancel();
-      this.settleCancelled = true;
+      this.noteLetGo({ ...gesture, cancelled: true });
       this.pull = this.sessionBusy() ? "settling" : "none";
     } else if (this.model) {
       this.model.place = gesture.start;
