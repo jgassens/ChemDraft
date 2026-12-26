@@ -143,11 +143,10 @@ function SizeField({ size, enabled, onAction }: {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    // A corner resize, another molecule or another tab owns the next value, not this draft.
+    // Settling sizes and a refused commit leave the model's value, never an unfinished draft.
+    if (editing) return;
     setDraft(shown);
-    setEditing(false);
-    setError("");
-  }, [size]);
+  }, [shown, editing]);
   const commit = () => {
     if (!editing) return;
     const value = Number(draft);
@@ -190,11 +189,13 @@ function SizeField({ size, enabled, onAction }: {
 
 function WorkshopStatus({ state }: { state: Workshop3dPanelState }) {
   const noLiveModel = state.live.phase === "2d" || state.live.phase === "closing" || (state.live.phase === "rest" && state.size === undefined);
-  const text = noLiveModel ? NO_LIVE_MODEL :
-    state.live.pullRefused ? `Atoms can't be pulled: ${state.live.pullRefused}` :
-      state.live.phase === "preparing" ? "Making the 3D shape…" :
-        state.live.phase === "opening" ? "The 3D shape is opening…" :
-          state.live.phase === "settling" || state.live.renewing ? "The shape is settling…" : state.status;
+  const text = state.live.phase === "preparing" ? "Making the 3D shape…" :
+    state.live.phase === "opening" ? "The 3D shape is opening…" :
+      state.live.phase === "settling" || state.live.renewing ? "The shape is settling…" :
+        state.live.pullRefused ? `Atoms can't be pulled: ${state.live.pullRefused}` :
+          state.live.displayOnly ? "This model can be shown but not changed here." : state.status ||
+            (noLiveModel && !state.selectToolActive && state.show !== "2d" ? "Choose the Select tool to change how the model looks." :
+              noLiveModel ? NO_LIVE_MODEL : "");
   return text ? <p className="workshop3d-status" role="status" data-workshop3d-status="true">{text}</p> : null;
 }
 

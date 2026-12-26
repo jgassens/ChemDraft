@@ -208,24 +208,32 @@ placement and per-panel frame memory. The browser uses the same controls in a dr
 palette. `WEB_DEMO` keeps both forms off with the Workshop.
 
 The document window sends only a frame-throttled plain snapshot: active tab, selection, read state, live phase,
-settings, size and Workshop-owned status. Revisions rise for the lifetime of either window; a snapshot request
-carries the panel's highest revision, so reloading the document window cannot make a hidden panel reject newer
-state. A show always requests a fresh snapshot, and unchanged fields send none. The window sends typed show,
-setting, slider-phase, size and renewal messages; every message names the tab and molecule it came from. The
-document applies it only while that tab and molecule are current, and otherwise drops it and answers with fresh
-state. The browser palette calls that targeted handler directly, without the native window event bridge. No live
-view, engine session or drawing-view object crosses. Settings redraw immediately. Controls that change the model
-are disabled in 2D and when no live model exists; the 2D / 3D / Both switch remains available.
+settings, size, Select-tool state and Workshop-owned status. Revisions rise for the lifetime of either window; a
+snapshot request carries the panel's highest revision, so reloading the document window cannot make a hidden panel
+reject newer state. A show always requests a fresh snapshot, and unchanged fields send none. If the reloaded
+document holds the panel closed, a request or action from the surviving native window hides that window; the
+command then opens it afresh. The window sends typed show, setting, slider-phase, size and renewal messages; every
+message names the tab and molecule it came from. The document applies it only while that tab and molecule are
+current, and otherwise drops it and answers with fresh state. The browser palette calls that targeted handler
+directly, without the native window event bridge. No live view, engine session or drawing-view object crosses.
+Settings redraw immediately. Controls that change the model are disabled in 2D and when no live model exists; the
+2D / 3D / Both switch remains available. The status names live work or a pull refusal first, then a display-only
+model, then the Workshop's own latest refusal or failure. Only then does it ask for the Select tool when a drawing
+tool hides the live controls, or for 3D or Both when the molecule is shown in 2D.
 
 A slider's begin/end phases batch its record into one Undo step for one molecule. Pointer release, cancellation,
 capture or focus loss, removal of the slider, selection or tab changes, closing the panel and losing its native
-window all finish that molecule's batch. A size draft belongs to its tab and molecule and is discarded when the
-selection, tab or model size changes. Blur or Enter commits only typed input that differs from the displayed whole
-percent; Escape discards the draft without closing the panel, and a following Escape closes it. A valid size
-changes the model about its middle (25 to 800 percent) without changing the drawing or restarting the engine. An
-outdated or unreadable record offers **Make a new 3D model**. A native-open failure leaves the model usable and is
-reported once; a destroyed window is reported as closed, so the next command opens a replacement directly. The
-empty slot below Size is reserved for the separate Draw 3D View command.
+window all finish that molecule's batch. An outside record from Undo, Redo or an edit ends the batch instead; the
+rest of that drag changes and stores nothing until release and a new begin. A single setting change without a
+begin still commits normally. A size draft belongs to its tab and molecule and is discarded when the selection or
+tab changes. While it is being typed, changes in the model's raw size do not replace it. Blur or Enter commits only
+typed input that differs from the displayed whole percent; Escape discards the draft for the model's latest size
+without closing the panel, and a following Escape closes it. Whenever the field is not being edited, including
+immediately after a commit the model did not take, it shows the model's own size. A valid size changes the model
+about its middle (25 to 800 percent) without changing the drawing or restarting the engine. An outdated or
+unreadable record offers **Make a new 3D model**. A native-open failure leaves the model usable and is reported
+once; a destroyed window is reported as closed, so the next command opens a replacement directly. The empty slot
+below Size is reserved for the separate Draw 3D View command.
 
 ## Making the first shape
 
@@ -470,7 +478,9 @@ its 3D and Both entries say so instead of making one. 3D or Both chosen while a 
 joins it. The 3D Workshop command itself opens such a molecule with a new shape. When an edit (from the
 drawing in Both, an agent, a plugin, or Undo) leaves out of date a model that was shown, the drawing
 shows and the status line says so once, after the edit's own words, with how to update it
-(`OUTDATED_STATUS`). A molecule shown in 2D says nothing.
+(`OUTDATED_STATUS`). A molecule shown in 2D adds no canvas status. A change of the selected molecule object still
+advances the controller revision, so an open panel reads the record again and offers renewal; with the panel
+closed, that revision notification builds and sends no panel snapshot.
 
 A model is **outdated** after a change to any of these:
 

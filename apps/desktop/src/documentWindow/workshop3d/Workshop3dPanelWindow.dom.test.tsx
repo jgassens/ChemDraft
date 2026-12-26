@@ -21,7 +21,7 @@ vi.mock("../../window-manager", async original => ({
 function state(overrides: Partial<Workshop3dPanelTargetState> = {}): Workshop3dPanelTargetState {
   return {
     tabId: "tab", selectedId: "m", live: { phase: "rest", show: "3d", hidesDrawing: true, held: false },
-    settings: { ...defaultModel3dSettings }, size: 1, show: "3d", modelStatus: "current", status: "", ...overrides
+    settings: { ...defaultModel3dSettings }, size: 1, show: "3d", modelStatus: "current", status: "", selectToolActive: true, ...overrides
   };
 }
 
@@ -97,6 +97,7 @@ describe("the native 3D Workshop panel side", () => {
     await change(input, "150");
     await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
     expect(actions.at(-1)).toMatchObject({ kind: "size", size: 1.5 });
+    expect(input.value).toBe("100");
     await publish(state({ size: 1.5 }));
     await act(async () => panel().querySelector<HTMLButtonElement>(".workshop3d-100")!.click());
     expect(actions.at(-1)).toMatchObject({ kind: "size", size: 1 });
@@ -113,6 +114,47 @@ describe("the native 3D Workshop panel side", () => {
     expect(native.invoke.mock.calls.some(([name, args]) => name === "plugin_panel_event_forward" &&
       (args as { event?: string; payload?: { after?: number } }).event === "chemdraft://workshop3d-panel-request" &&
       (args as { payload: { after: number } }).payload.after === current)).toBe(true);
+  });
+
+  it("keeps a typed size through settling sizes and discards it to the latest model size", async () => {
+    const input = () => panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
+    await change(input(), "150");
+    await publish(state({ size: 1.01 }));
+    expect(input().value).toBe("150");
+    await publish(state({ size: 1.02 }));
+    expect(input().value).toBe("150");
+    await act(async () => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(input().value).toBe("102");
+    expect(actions.filter(action => action.kind === "size")).toEqual([]);
+  });
+
+  it("puts live work, display-only and Workshop reasons before tool and 2D guidance", async () => {
+    await publish(state({
+      live: { phase: "preparing", show: "2d", hidesDrawing: false, held: false }, status: "Answer the open dialog first."
+    }));
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("Making the 3D shape…");
+    await publish(state({
+      live: { phase: "rest", show: "3d", hidesDrawing: true, held: false, displayOnly: true, pullRefused: "no engine" },
+      size: undefined, status: "This 3D model can be shown but not changed here: detail."
+    }));
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("Atoms can't be pulled: no engine");
+    await publish(state({
+      live: { phase: "rest", show: "3d", hidesDrawing: true, held: false, displayOnly: true },
+      size: undefined, status: "This 3D model can be shown but not changed here: detail."
+    }));
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("This model can be shown but not changed here.");
+    await publish(state({
+      live: { phase: "2d", show: "2d", hidesDrawing: false, held: false }, size: undefined, show: "3d", status: "Answer the open dialog first."
+    }));
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("Answer the open dialog first.");
+    await publish(state({
+      live: { phase: "2d", show: "2d", hidesDrawing: false, held: false }, size: undefined, show: "3d", status: "", selectToolActive: false
+    }));
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("Choose the Select tool to change how the model looks.");
+    await publish(state({
+      live: { phase: "2d", show: "2d", hidesDrawing: false, held: false }, size: undefined, show: "2d", selectToolActive: false
+    }));
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("Choose 3D or Both to change how the model looks.");
   });
 
   it("shows selection, unreadable, settling, and no-engine states", async () => {

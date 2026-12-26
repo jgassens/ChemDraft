@@ -913,9 +913,11 @@ describe("a stored model on the page, the review's faults", () => {
       expect(status()).not.toBe(MODEL_COVERS_STATUS);
     });
 
-    it("does not join a bond drawn from an atom to a covered one", async () => {
+    it.each([0, 5, 7, 22])("does not join a bond drawn from an atom to a covered one at %i degrees", async degrees => {
       const { model, at, drawing } = setup();
-      const source = drawingAt({ x: at.x - 260, y: at.y }, "source");
+      const angle = degrees * Math.PI / 180;
+      const sourceAt = (end: Point) => ({ x: end.x - 260 * Math.cos(angle), y: end.y - 260 * Math.sin(angle) });
+      const source = drawingAt(sourceAt(at), "source");
       const from = atomPoint(source);
 
       await mount(pageOf([drawing, source]), "tool.bond");
@@ -930,6 +932,13 @@ describe("a stored model on the page, the review's faults", () => {
       expect(object("under")).toEqual(drawing);
       expect(object("source")).toEqual(source);
       expect(status()).toBe(MODEL_COVERS_STATUS);
+
+      const free = { x: at.x + 100, y: at.y };
+      const freeSource = drawingAt(sourceAt(free), "source");
+      await remount(pageOf([drawing, freeSource, model]), "tool.bond");
+      await drag(atomPoint(freeSource), free, wrapper("source"));
+      expect(object("source").atoms.length).toBe(freeSource.atoms.length + 1);
+      expect(object("under")).toEqual(drawing);
     });
 
     it("refuses a covered landing even with a visible atom nearby, and still joins a visible end or free paper", async () => {

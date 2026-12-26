@@ -292,6 +292,7 @@ export class LiveModel3d {
   private lastLayout?: Model3DLayout;
   private lastPose?: LivePose;
   private settingBatch = false;
+  private settingCancelled = false;
   private readonly pressedHydrogens = new PressedHydrogens();
   private disposed = false;
   private readonly lifetime = new AbortController();
@@ -357,13 +358,17 @@ export class LiveModel3d {
 
   /** A slider paints every movement, but its finished drag is one record. */
   beginSetting(): void {
-    if (!this.disposed) this.settingBatch = true;
+    if (this.disposed) return;
+    this.settingCancelled = false;
+    this.settingBatch = true;
   }
 
   endSetting(): void {
-    if (this.disposed || !this.settingBatch) return;
+    if (this.disposed || !this.settingBatch && !this.settingCancelled) return;
+    const cancelled = this.settingCancelled;
     this.settingBatch = false;
-    this.handOut();
+    this.settingCancelled = false;
+    if (!cancelled) this.handOut();
   }
 
   /** Sets the model's size about its own middle, leaving the drawing's size alone. */
@@ -492,7 +497,7 @@ export class LiveModel3d {
   }
 
   setSetting<K extends keyof Model3dSettings>(key: K, value: Model3dSettings[K]): void {
-    if (this.disposed) return;
+    if (this.disposed || this.settingCancelled) return;
     if (this.phase === "preparing") {
       // No new model yet: it gets the setting when it is made, in its record.
       this.freshSettings = { ...this.freshSettings, [key]: value };
@@ -1073,6 +1078,8 @@ export class LiveModel3d {
 
   /** The record went from the drawing, or no longer describes it: the model goes, with no animation and no record. */
   private toDrawing(why: string): void {
+    if (this.settingBatch) this.settingCancelled = true;
+    this.settingBatch = false;
     this.dropDue(why);
     this.opening?.abort();
     this.opening = undefined;
@@ -1363,6 +1370,8 @@ export class LiveModel3d {
 
   /** A record from outside replaces what is shown. Nothing else moves, and it is never answered. */
   private adopt(record: Model3dReadonly<Model3dRecordV1>): void {
+    // An outside record ends the drag; only a later begin lets its slider change the model again.
+    if (this.settingBatch) this.settingCancelled = true;
     this.settingBatch = false;
     // Settings chosen while a new shape was made were meant for it; the record from outside replaces both.
     const chosen = (Object.keys(this.freshSettings) as (keyof Model3dSettings)[]).map(settingLabel);

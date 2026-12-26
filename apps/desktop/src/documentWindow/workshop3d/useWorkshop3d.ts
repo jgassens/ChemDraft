@@ -63,6 +63,7 @@ export interface Workshop3dPanelState {
   modelStatus: Model3dReadResult["status"];
   modelReason?: string;
   status: string;
+  selectToolActive: boolean;
 }
 
 /** What a panel uses. Its state is worked out only when a subscriber reads it. */
@@ -155,6 +156,7 @@ export class Workshop3dController {
   private blocked = false;
   private syncing = false;
   private selectedId?: string;
+  private selectedObject?: MoleculeObject;
   private settingId?: string;
   private panelStatus = "";
   private panelStatusId?: string;
@@ -196,6 +198,8 @@ export class Workshop3dController {
     this.enabled = next.selectToolActive && !blocked;
     const selected = selectedMolecule(next);
     const selectedChanged = selected?.id !== this.selectedId;
+    const selectedObjectChanged = selectedChanged || selected !== this.selectedObject && selected !== undefined && holdsStoredModel3d(selected);
+    this.selectedObject = selected;
     if (selectedChanged) {
       if (this.settingId) this.endSetting(this.settingId);
       this.panelStatus = "";
@@ -242,7 +246,7 @@ export class Workshop3dController {
       this.statusSeen = next.statusSerial?.();
     }
     if (!this.held() && this.deferred.length) this.flushDeferred(next);
-    if (selectedChanged || had > 0 || this.entries.size > 0) this.bump();
+    if (selectedObjectChanged || had > 0 || this.entries.size > 0) this.bump();
   }
 
   private say(sync: Workshop3dSync, message: string, id?: string): void {
@@ -432,7 +436,8 @@ export class Workshop3dController {
       show: live && live.state().phase !== "2d" ? live.state().show : read?.status === "current" ? read.model.show : "2d",
       modelStatus: read?.status ?? "none",
       ...(read?.status === "unreadable" || read?.status === "outdated" ? { modelReason: read.reason } : {}),
-      status: id !== undefined && this.panelStatusId === id ? this.panelStatus : ""
+      status: id !== undefined && this.panelStatusId === id ? this.panelStatus : "",
+      selectToolActive: this.syncState?.selectToolActive ?? false
     };
   }
 

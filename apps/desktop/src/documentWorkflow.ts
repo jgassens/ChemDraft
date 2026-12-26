@@ -14406,7 +14406,8 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
     options.onModelCovers?.();
     return undefined;
   }
-  if (!ending && nativeModelCoversNewAtom(pageObjects, molecule.id, extension.newAtomPoint, options.modelSlack)) {
+  if (!ending && (nativeModelCoversNewAtom(pageObjects, molecule.id, point, options.modelSlack) ||
+      nativeModelCoversNewAtom(pageObjects, molecule.id, extension.newAtomPoint, options.modelSlack))) {
     options.onModelCovers?.();
     return undefined;
   }

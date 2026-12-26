@@ -77,7 +77,11 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
 
   const action = useCallback((action: Workshop3dPanelAction, sourceLabel?: string) => {
     if (isDesktopRuntime() && sourceLabel !== pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)) return;
-    if (!openRef.current) return;
+    if (!openRef.current) {
+      // A detached window can outlive its document window; its next message retires the stale panel.
+      close();
+      return;
+    }
     const { workshop, tabId } = latest.current;
     if (action.tabId !== tabId || action.moleculeId !== workshop.panel.snapshot().selectedId) {
       publishRef.current(true);
@@ -100,7 +104,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
       case "size": workshop.panel.setSize(id, action.size); break;
       case "renew": workshop.panel.renew(id); break;
     }
-  }, [endDrag]);
+  }, [close, endDrag]);
   const actionRef = useRef(action);
   actionRef.current = action;
 
@@ -109,6 +113,10 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     const workshop = options.workshop;
     const actions = listenForWorkshop3dPanelActions((next, source) => actionRef.current(next, source));
     const requests = listenForWorkshop3dPanelRequests(request => {
+      if (!openRef.current) {
+        close();
+        return;
+      }
       // The detached window may have survived a document reload with a higher counter.
       revision.current = Math.max(revision.current, request.after);
       publishRef.current(true);
@@ -183,6 +191,7 @@ function BrowserPanel({ workshop, tabId, action, close }: {
 function samePanelState(a: Workshop3dPanelTargetState, b: Workshop3dPanelTargetState): boolean {
   return a.tabId === b.tabId && a.selectedId === b.selectedId && a.size === b.size && a.show === b.show &&
     a.modelStatus === b.modelStatus && a.modelReason === b.modelReason && a.status === b.status &&
+    a.selectToolActive === b.selectToolActive &&
     a.live.phase === b.live.phase && a.live.pullRefused === b.live.pullRefused &&
     a.live.renewing === b.live.renewing && a.live.displayOnly === b.live.displayOnly &&
     sameFields(a.settings, b.settings);

@@ -112,7 +112,8 @@ function isSnapshot(payload: unknown): payload is Workshop3dPanelSnapshot {
   return typeof state.tabId === "string" && (state.selectedId === undefined || typeof state.selectedId === "string") &&
     record(state.live) && typeof state.live.phase === "string" && isShow(state.live.show) &&
     record(state.settings) && isShow(state.show) && typeof state.modelStatus === "string" &&
-    (state.size === undefined || typeof state.size === "number") && typeof state.status === "string";
+    (state.size === undefined || typeof state.size === "number") && typeof state.status === "string" &&
+    typeof state.selectToolActive === "boolean";
 }
 
 function isAction(payload: unknown): payload is Workshop3dPanelAction {

@@ -26,7 +26,7 @@ import { DOM_COMMAND_EVENT } from "../../window-manager";
 import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
 import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
-import { sendWorkshop3dPanelAction, WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelActionInput } from "./panelBridge";
+import { requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelActionInput } from "./panelBridge";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT, pluginPanelWindowLabel } from "../../plugins/panelBridge";
 import { installPluginPanelPointerFeed } from "../../plugins/pluginPanelPointerFeed";
 
@@ -530,6 +530,13 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount(drawing());
+    const hides = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "hide_plugin_panel_from_main").length;
+    const closedHides = hides();
+    await act(async () => { await requestWorkshop3dPanelSnapshot(before); });
+    expect(hides()).toBeGreaterThan(closedHides);
+    const requestedHides = hides();
+    await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "setting", key: "style", value: "stick" })); });
+    expect(hides()).toBeGreaterThan(requestedHides);
     await command("structure.openInteractive3d");
     await vi.waitFor(() => expect(snapshotRevisions().at(-1)!).toBeGreaterThan(before));
     expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("ball-stick");

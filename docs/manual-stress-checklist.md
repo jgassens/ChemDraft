@@ -504,25 +504,33 @@ its painted, rotated bounds.
 - Check 2D / 3D / Both, every Style, Look, Hydrogens, Atom labels and Background choice, Depth fade
   and Perspective, and Size / 100%. The live picture changes at once and each finished choice is one
   Undo step. Drag each slider slowly through many values: the picture follows throughout, with one
-  Undo step on release. Undo and Redo while the panel is focused update its controls; drawing-tool
-  and history status does not appear as Workshop status. Size grows and shrinks
+  Undo step on release. Undo and Redo while the panel is focused update its controls. Undo, Redo and an outside
+  edit in the middle of a drag each end its batch; repeat each with and without changing the selection. The rest
+  of that drag changes and stores nothing, release adds no Undo step, and a fresh drag or a single keyboard change
+  works. Drawing-tool and history status does not appear as Workshop status. Size grows and shrinks
   about the model's middle without resizing the drawing or restarting the engine. Type 0, an empty
   value, 5000 and text: each is refused without a model change. Type 150 and use 100%: each valid
   change is one Undo step. After a corner resize to a fractional percent, clicking into Size and out
   again changes nothing and adds no Undo step. Enter without typing also changes nothing. Type a new
   value and press Escape: the draft is discarded and the panel stays open; press Escape again to
-  close it. Change the selection, tab or model size while a draft or slider drag is open: the draft
-  or drag ends with that molecule, never the next one.
+  close it. While a draft is being typed, corner-resize and settling updates leave it alone; Enter, leaving the
+  field and Escape use the latest model size, and a size the model refuses never remains displayed. Change the
+  selection or tab while a draft or slider drag is open: the draft or drag ends with that molecule, never the next
+  one.
 - In 2D, and with no model, every settings control and Size is disabled with the explanation
-  **Choose 3D or Both to change how the model looks.** The 2D / 3D / Both switch stays enabled.
+  **Choose 3D or Both to change how the model looks.** The 2D / 3D / Both switch stays enabled. With a drawing
+  tool active and a stored model shown, the explanation asks for Select instead. Live preparation, opening,
+  settling and pull refusals, a display-only model, and Workshop refusals or failures each take precedence over
+  those two hints.
 - Switch tabs and selections, select several molecules, delete the selected molecule during a slider
   drag, close its document, and reopen the panel. It follows the active selection and says **Select
   a molecule** where appropriate; a delayed action from the old tab or molecule changes nothing.
   End a slider by pointer release, pointer cancellation, lost pointer capture and focus loss. Close
   the panel or destroy its native window during a drag: the batch ends and one command reopens the
-  panel with current values. Change the structure of a stored model and damage a record in a test
-  document: the panel says the model is out of date or unreadable and **Make a new 3D model**
-  renews it. With no engine, the model still turns and the status explains why atoms cannot be
+  panel with current values. Change the structure of a selected stored model shown in 2D and damage a record in a
+  test document: the open panel says the model is out of date or unreadable and **Make a new 3D model** renews it.
+  Reload the document window while the native panel is open: its next snapshot request or action hides the stale
+  window, and one command opens a current panel. With no engine, the model still turns and the status explains why atoms cannot be
   pulled. If native creation fails, the model remains usable and the document status names the
   failure once; the command can open the panel again after a lost window.
 - Repeat the controls with mouse, trackpad, pen and touch. On macOS, keep the page's keyboard focus
@@ -530,9 +538,9 @@ its painted, rotated bounds.
   and Linux, Alt opens the menu bar as usual; Alt used to turn a model is consumed for that turn and
   its following release does not also open the menu bar.
 - With one molecule partly covered by another molecule's model, release a bond and a chain on its
-  covered atom, on a visible atom beside it, and on free paper beside both. The covered landing is
-  refused with the model-cover message, the visible atom is joined, and free paper gets an ordinary
-  new atom.
+  covered atom, on a visible atom beside it, and on free paper beside both. Repeat the bond from an existing atom
+  at 0, 5, 7 and 22 degrees. The covered landing is refused with the model-cover message at every angle, the
+  visible atom is joined, and free paper gets an ordinary new atom at every angle.
 - Move the native window to another monitor, close and reopen it, and check its remembered position
   and clamping to an existing work area. It hides and restores with the other utility windows and
   closes with the document window. On Windows, verify document ownership, no taskbar or Alt-Tab
