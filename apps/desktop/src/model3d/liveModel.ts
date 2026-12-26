@@ -97,6 +97,10 @@ export interface LiveModel3dState {
   held: boolean;
   /** Why atoms can't be pulled here, once known. */
   pullRefused?: string;
+  /** The stored model is shown as stored and can't be changed here: only a new one ("Make a new 3D model") changes it. */
+  displayOnly?: true;
+  /** A new shape for an outdated or unusable record is being made: 3D or Both asked meanwhile joins it. */
+  renewing?: true;
 }
 
 export interface LiveModel3dOwner {
@@ -232,6 +236,10 @@ export class LiveModel3d {
   private letGo: { cancelled: boolean }[] = [];
   /** The engine put back the pull the pointer holds (it failed in the middle): its release leaves nothing to answer. */
   private heldPutBack = false;
+  /** The session's count of ended pulls when its last state was read (`AtomPullState.endedPulls`). */
+  private endedSeen = 0;
+  /** A pull let go was answered since the session last left settling (with `endedPulls`, `letGo` empties as they end). */
+  private letGoAnswered = false;
   /**
    * The newest shape that was at rest and what made it: what a record made at once (at `dispose`) holds while a
    * pull is unsettled, and the engine a pull put back to it keeps.
@@ -311,7 +319,9 @@ export class LiveModel3d {
         : this.model?.show ?? this.displayOnly?.show ?? "2d";
     return {
       phase: this.phase, show, hidesDrawing: this.drawsModel() && show === "3d", held: this.gesture !== undefined,
-      ...(this.pullRefused ? { pullRefused: this.pullRefused } : {})
+      ...(this.pullRefused ? { pullRefused: this.pullRefused } : {}),
+      ...(!this.model && this.displayOnly ? { displayOnly: true as const } : {}),
+      ...(this.renewing ? { renewing: true as const } : {})
     };
   }
 
@@ -334,7 +344,10 @@ export class LiveModel3d {
   /** The molecule as it is now (after an edit, undo or redo). Never produces a record. */
   update(molecule: MoleculeObject): void {
     if (this.disposed || molecule === this.molecule) return;
+    const before = this.molecule;
     this.molecule = molecule;
+    // A new shape has no record yet to carry it with the drawing: it is moved, turned and scaled here.
+    if (this.model && this.opensFresh) this.rebase(this.model, before, molecule);
     const read = readModel3d(molecule);
     if (read.status === "current") {
       this.readBack(read.model);
@@ -682,6 +695,7 @@ export class LiveModel3d {
     this.pending = [];
     this.pull = "none";
     this.letGo = [];
+    this.letGoAnswered = false;
     this.surface.clear();
   }
 
@@ -766,6 +780,8 @@ export class LiveModel3d {
         ...(engine ? { engine } : {})
       };
       this.displayOnly = undefined;
+      // The shape was placed on the drawing as it was when this began; it may have been turned, scaled or moved since.
+      if (this.molecule !== molecule) this.rebase(this.model, molecule, this.molecule);
       this.rest = { shape: liveShape, ...(engine ? { engine } : {}) };
       this.restIsCommitted = false;
       this.opening = undefined;
@@ -972,6 +988,8 @@ export class LiveModel3d {
       return;
     }
     if (abandoned && this.placeBeforeOpening) model.place = this.placeBeforeOpening;
+    // From Both the 2D record keeps where the model stood alone, so a reopened document shows it there.
+    else if (model.show === "both") model.place = { ...model.place, offset: { ...this.aloneOffset ?? { x: 0, y: 0 } } };
     this.placeBeforeOpening = undefined;
     this.renewing = false;
     model.show = "2d";
@@ -1026,15 +1044,16 @@ export class LiveModel3d {
   // ── Where the model stands ───────────────────────────────────────────────
 
   /**
-   * Going to Both stands the model beside its drawing. Alone (3D) it stands where it last stood alone in this view,
-   * which is the drawing's place unless the user moved it there; what that is can't be known of a record stored in
-   * 2D or Both, so such a record opens to 3D in the drawing's place.
+   * Going to Both stands the model beside its drawing. Alone (3D) it stands where it last stood alone, which is the
+   * drawing's place unless the user moved it there. A record in 2D holds that place (Both to 2D stores it), so 2D to
+   * 3D keeps the record's place; a record stored in Both alone can't say it, so Both to 3D then takes the drawing's.
    */
   private placeFor(model: ModelState, from: Model3dShow, to: Model3dShow): void {
     if (from === to) return;
-    if (from === "3d") this.aloneOffset = { ...model.place.offset };
+    // In 2D a record keeps where the model stood alone (`toFlat`), so 2D to 3D keeps the record's place.
+    if (from === "3d" || from === "2d") this.aloneOffset = { ...model.place.offset };
     if (to === "both") this.standBeside(model);
-    else if (to === "3d") model.place = { ...model.place, offset: { ...this.aloneOffset ?? { x: 0, y: 0 } } };
+    else if (to === "3d" && from !== "2d") model.place = { ...model.place, offset: { ...this.aloneOffset ?? { x: 0, y: 0 } } };
   }
 
   /**
@@ -1065,6 +1084,33 @@ export class LiveModel3d {
     const shift = free ?? inside[0] ?? (area ? keptReachable(box, shifts[0]!, area, Infinity) : shifts[0]!);
     const by = pageVectorInMoleculeFrame(this.molecule, shift);
     model.place = { ...model.place, offset: { x: model.place.offset.x + by.x, y: model.place.offset.y + by.y } };
+  }
+
+  /**
+   * `model`'s place, taken against the drawing `from`, moved onto the drawing `to` as the page would carry a stored
+   * model: turned, flipped and scaled with it (`storedModel3dView`). Kept as it was when the two can't be compared.
+   */
+  private rebase(model: ModelState, from: MoleculeObject, to: MoleculeObject): void {
+    if (from === to || from.atoms === to.atoms) return;
+    try {
+      const record = buildModel3dRecordFromSession({
+        molecule: from, session: { standInAtoms: [], standInHydrogens: model.shape.hiddenHydrogens }, state: model.shape,
+        view: model3dDrawingView(placeOf(model.place)), show: "3d", settings: model.settings, extra: {},
+        engine: model.engine ?? MODEL3D_ENGINE
+      });
+      const place = placeOf(storedModel3dView(to, record));
+      if (this.placeBeforeOpening) this.placeBeforeOpening = placeOf(storedModel3dView(to, { ...record, view: {
+        ...model3dDrawingView(placeOf(this.placeBeforeOpening)), drawnAt: record.view.drawnAt } }));
+      if (this.aloneOffset) {
+        const alone = storedModel3dView(to, { ...record, view: { ...record.view, offset: { ...this.aloneOffset } } });
+        this.aloneOffset = { ...alone.offset };
+      }
+      model.place = place;
+      if (this.gesture && this.gesture.kind !== "pull") this.cancelGesture();
+      this.restIsCommitted = false;
+    } catch {
+      // Not comparable (another structure): `update` takes the model away.
+    }
   }
 
   /** The box of `model` at rest where it stands, in page units. */
@@ -1175,15 +1221,19 @@ export class LiveModel3d {
   }
 
   /** What is due can't be stored any more: said, unless it changed nothing. */
-  private dropDue(why: string): void {
+  private dropDue(why: string, alsoLost: readonly string[] = []): void {
     const due = this.due.splice(0);
-    if (!due.length || !this.model || !this.committed) return;
-    try {
-      if (sameStored(this.committed.record, this.recordOf(this.snapshot()))) return;
-    } catch {
-      // Not storable either way.
+    let lost = due.map(entry => entry.label);
+    if (!due.length || !this.model || !this.committed) lost = [];
+    else {
+      try {
+        if (sameStored(this.committed.record, this.recordOf(this.snapshot()))) lost = [];
+      } catch {
+        // Not storable either way.
+      }
     }
-    this.sayStatus(`${joinLabels([...new Set(due.map(entry => entry.label))])} was not kept: ${why}.`);
+    const labels = [...new Set([...lost, ...alsoLost])];
+    if (labels.length) this.sayStatus(`${joinLabels(labels)} was not kept: ${why}.`);
   }
 
   /** The draw shows the committed record itself only when nothing moves and it is what is shown. */
@@ -1228,7 +1278,9 @@ export class LiveModel3d {
 
   /** A record from outside replaces what is shown. Nothing else moves, and it is never answered. */
   private adopt(record: Model3dReadonly<Model3dRecordV1>): void {
-    this.dropDue("another change replaced the 3D model");
+    // Settings chosen while a new shape was made were meant for it; the record from outside replaces both.
+    const chosen = (Object.keys(this.freshSettings) as (keyof Model3dSettings)[]).map(settingLabel);
+    this.dropDue("another change replaced the 3D model", chosen);
     this.opening?.abort();
     this.opening = undefined;
     this.cancelGesture();
@@ -1263,6 +1315,7 @@ export class LiveModel3d {
     }
     this.pull = "none";
     this.letGo = [];
+    this.letGoAnswered = false;
     this.freshSettings = {};
     // A new shape is judged anew; a session that stopped refused only its own shape.
     this.pullRefused = undefined;
@@ -1404,6 +1457,8 @@ export class LiveModel3d {
   private attachSession(session: AtomPullSession): void {
     this.closeSession();
     this.session = session;
+    this.endedSeen = session.state.endedPulls ?? 0;
+    this.letGoAnswered = false;
     this.unsubscribe = session.subscribe(state => this.sessionState(session, state));
   }
 
@@ -1417,6 +1472,7 @@ export class LiveModel3d {
     // A settle that can no longer come back ends here; a pull still held ends at its release.
     this.pull = this.gesture?.kind === "pull" ? "held" : "none";
     this.letGo = [];
+    this.letGoAnswered = false;
   }
 
   private sessionState(session: AtomPullSession, state: AtomPullState): void {
@@ -1433,6 +1489,7 @@ export class LiveModel3d {
       // The engine closed on a shape at rest: a model ended before the pointer lets go stores it.
       if (model) this.rest = this.restOf(model);
       this.letGo = [];
+      this.letGoAnswered = false;
       this.pull = this.gesture?.kind === "pull" ? "held" : "none";
       this.optimizingEnded();
       this.handOut();
@@ -1445,7 +1502,22 @@ export class LiveModel3d {
       if (settle && this.lastPose) this.ease = { from: this.lastPose.coords, start: this.clock() };
       this.takeShape(model, session, state);
     }
-    if (state.putBack && state.putBack !== this.lastPutBack) {
+    if (state.endedPulls !== undefined) {
+      // Pulls end in the order they were grabbed: the oldest let go first, then the one held. A put-back reported with
+      // them ends the newest of them, not the oldest still waiting.
+      const ended = state.endedPulls - this.endedSeen;
+      this.endedSeen = state.endedPulls;
+      let last: { cancelled: boolean } | "held" | undefined;
+      for (let count = 0; count < ended; count += 1) {
+        last = this.letGo.shift() ?? (this.pull === "held" ? "held" : undefined);
+        if (last && last !== "held") this.letGoAnswered = true;
+      }
+      if (ended > 0 && state.putBack) {
+        if (last === "held") this.heldPutBack = true;
+        // A pull Esc put back goes back anyway: the engine failing on its settle is not news, nor the held pull's.
+        if (last === "held" || (last && !last.cancelled)) this.sayStatus(`The pull was put back: ${state.putBack}.`);
+      }
+    } else if (state.putBack && state.putBack !== this.lastPutBack) {
       this.sayStatus(`The pull was put back: ${state.putBack}.`);
       // A cancel is never reported as put back: pulls cancelled before the first kept one were answered too.
       const first = this.letGo.findIndex(entry => !entry.cancelled);
@@ -1455,8 +1527,11 @@ export class LiveModel3d {
     this.lastPutBack = state.putBack;
     if (state.phase !== "settling") {
       // Every pull let go has its answer. One that settled while another is held is the newest shape at rest.
-      if (state.phase === "pulling" && this.letGo.length && model && this.pull === "held") this.rest = this.restOf(model);
+      if (state.phase === "pulling" && (this.letGo.length || this.letGoAnswered) && model && this.pull === "held") {
+        this.rest = this.restOf(model);
+      }
       this.letGo = [];
+      this.letGoAnswered = false;
     }
     if (this.optimizing && state.phase !== "optimizing") this.optimizingEnded();
     if (this.pull === "settling" && state.phase === "ready") this.pull = "none";

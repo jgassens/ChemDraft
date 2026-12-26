@@ -1,10 +1,12 @@
 import {
-  attachModel3d, defaultModel3dSettings, model3dGraphSignature, readModel3d, withModel3d,
+  attachModel3d, defaultModel3dSettings, model3dGraphSignature, readModel3d, withModel3d, withoutModel3d,
   type ChemDraftDocument, type DocumentPage, type Model3dReadResult, type Model3dRecordV1, type Model3dSettings, type Model3dShow,
   type MoleculeObject
 } from "@chemdraft/chem-core";
-import { pageContentObjects, pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
-import { planPageSvgRender, storedModel3dOnPage, type Model3dPaper } from "@chemdraft/layout-engine";
+import { holdsStoredModel3d, pageContentObjects, pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
+import {
+  nativeMoleculeObjectOpacity, storedModel3dOnPage, type Model3dPaper
+} from "@chemdraft/layout-engine";
 import { subscribeToModalDialogChanges } from "@chemdraft/shortcut-engine";
 import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { engine3dMoleculeSizeLimitReason } from "../../engine3dSidecar";
@@ -12,7 +14,7 @@ import {
   formatElementList, nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal
 } from "../../documentWorkflow";
 import {
-  LiveModel3d, createSvgLiveModel3dSurface,
+  LiveModel3d, createSvgLiveModel3dSurface, model3dSessionSeed,
   type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
 import type { CommandSpec } from "../../commands";
@@ -41,6 +43,8 @@ interface Entry {
   paintVisible: boolean;
   /** The marks the page's rule leaves out while the model stands in for the drawing, per page. */
   marks?: { page: DocumentPage; ids: readonly string[] };
+  /** 3D or Both asked while a renewal waits for its live model: the renewal opens to it. */
+  joinShow?: Model3dShow;
 }
 
 export interface Workshop3dPanelState {
@@ -74,6 +78,13 @@ export interface Workshop3dSync {
   selectTool(): boolean;
   /** A dialog that holds this tab's document is open now. */
   modalDialogOpen(): boolean;
+  /**
+   * A handle of a drawing is held, or its Rotate or stretch box is open: a record stored now would cut that gesture
+   * off and lose its change, so records wait until it ends.
+   */
+  drawingHeld?: boolean;
+  /** Objects whose move, turn or resize is being previewed: their live models give way to the page's picture. */
+  movingIds?: readonly string[];
 }
 
 export interface Workshop3dLayerModel {
@@ -83,6 +94,8 @@ export interface Workshop3dLayerModel {
   hidesDrawing: boolean;
   hidesStoredModel: boolean;
   hiddenMarkIds: readonly string[];
+  /** The molecule is being moved, turned or resized: the page's own picture moves with it, the live one waits. */
+  moving: boolean;
 }
 
 const IDLE: LiveModel3dState = { phase: "2d", show: "2d", hidesDrawing: false, held: false };
@@ -96,8 +109,12 @@ export class Workshop3dController {
   private syncState?: Workshop3dSync;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
-  private readonly opacities = new WeakMap<object, number>();
   private readonly menus = new WeakMap<MoleculeObject, Model3dReadResult>();
+  /** What each molecule with a record read last time, to say once that an edit left its model out of date. */
+  private readonly readsSeen = new Map<string, { molecule: MoleculeObject; status: Model3dReadResult["status"] }>();
+  private seenObjects?: readonly DocumentPage["objects"][number][];
+  /** Records handed out while a drawing's handle was held, stored in order once it is let go. */
+  private deferred: { id: string; record: Model3dRecordV1; label: string }[] = [];
   private revision = 0;
   private ended = false;
   private enabled = false;
@@ -152,17 +169,58 @@ export class Workshop3dController {
       entry.live?.update(molecule);
       if (previous && previous.paper !== next.paper) entry.live?.setPaper(next.paper);
       if (previous && previous.pxPerUnit !== next.pxPerUnit) entry.live?.viewportChanged();
-      if (!this.wanted(entry)) {
-        this.remove(entry);
-        if (graphChanged) next.setStatus("The molecule changed, so its 3D model was closed");
-      }
+      if (!this.wanted(entry)) this.remove(entry);
     }
 
     if (this.enabled && !this.ended && selected && !this.entries.has(selected.id)) {
       const read = readModel3d(selected);
       if (read.status === "current" && read.model.show !== "2d") this.ensure(selected);
     }
+    const outdated = this.newlyOutdated(next.page);
+    if (outdated) next.setStatus(OUTDATED_STATUS);
+    if (!next.drawingHeld && this.deferred.length) this.flushDeferred(next);
     if (selectedChanged || had > 0 || this.entries.size > 0) this.bump();
+  }
+
+  /**
+   * Whether an edit (from the drawing in Both, an agent, a plugin, Undo) just left some molecule's model out of date. A
+   * page without models walks its object list once per change, one key lookup per molecule.
+   */
+  private newlyOutdated(page: DocumentPage): boolean {
+    if (page.objects === this.seenObjects) return false;
+    const first = this.seenObjects === undefined;
+    this.seenObjects = page.objects;
+    let found = false;
+    const present = new Set<string>();
+    for (const object of page.objects) {
+      if (!holdsStoredModel3d(object)) continue;
+      present.add(object.id);
+      const seen = this.readsSeen.get(object.id);
+      if (seen?.molecule === object) continue;
+      const status = this.readOf(object).status;
+      if (!first && seen?.status === "current" && status === "outdated") found = true;
+      this.readsSeen.set(object.id, { molecule: object, status });
+    }
+    for (const id of this.readsSeen.keys()) if (!present.has(id)) this.readsSeen.delete(id);
+    return found;
+  }
+
+  private readOf(molecule: MoleculeObject): Model3dReadResult {
+    let read = this.menus.get(molecule);
+    if (!read) this.menus.set(molecule, read = readModel3d(molecule));
+    return read;
+  }
+
+  /** Records that waited for a drawing's handle, stored now, each its own Undo step, unless the structure changed. */
+  private flushDeferred(sync: Workshop3dSync): void {
+    for (const { id, record, label } of this.deferred.splice(0)) {
+      const molecule = sync.page.objects.find(object => object.id === id);
+      if (molecule?.type !== "molecule" || model3dGraphSignature(molecule) !== record.graphSignature) {
+        sync.setStatus(`${label} was not kept: the drawing changed.`);
+        continue;
+      }
+      this.store(id, record, label);
+    }
   }
 
   /** A dialog opened or closed: the same view, judged again. */
@@ -222,8 +280,7 @@ export class Workshop3dController {
       const single = singleMoleculeSelection(sync.document, sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
       if (single.objectIds.length !== 1 || single.objectIds[0] !== id || single.uncarriedMarkIds.length > 0) return [];
     }
-    let read = this.menus.get(object);
-    if (!read) this.menus.set(object, read = readModel3d(object));
+    const read = this.readOf(object);
     const live = this.entries.get(id)?.live?.state();
     // The check mark is at what the page shows: an outdated record shows the drawing, whatever it says.
     const show = live && live.phase !== "2d" ? live.show : read.status === "current" ? read.model.show : "2d";
@@ -234,7 +291,7 @@ export class Workshop3dController {
       action(WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D", "2d"),
       action(WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D", "3d"),
       action(WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both", "both"),
-      ...(read.status === "outdated" || read.status === "unreadable" ? [{
+      ...(read.status === "outdated" || read.status === "unreadable" || this.displayOnly(id, object, read) ? [{
         id: WORKSHOP3D_RENEW_COMMAND_ID, title: "Make a new 3D model", icon: "style" as const, source: "core" as const
       }] : [])
     ];
@@ -279,14 +336,17 @@ export class Workshop3dController {
   layerModels(): readonly Workshop3dLayerModel[] {
     const page = this.syncState?.page;
     if (!page || !this.enabled) return [];
+    const moving = new Set(this.syncState?.movingIds ?? []);
     return [...this.entries.values()].map(entry => {
       const state = entry.live?.state() ?? IDLE;
       const hidesDrawing = entry.paintVisible && state.hidesDrawing;
+      const isMoving = moving.has(entry.id);
       return {
         id: entry.id, molecule: entry.molecule, layerIndex: page.objects.findIndex(object => object.id === entry.id),
         hidesDrawing,
-        hidesStoredModel: entry.paintVisible && state.show !== "2d",
-        hiddenMarkIds: hidesDrawing ? this.hiddenMarks(entry, page) : []
+        hidesStoredModel: entry.paintVisible && state.show !== "2d" && !isMoving,
+        hiddenMarkIds: hidesDrawing ? this.hiddenMarks(entry, page) : [],
+        moving: isMoving
       };
     });
   }
@@ -368,7 +428,8 @@ export class Workshop3dController {
     if (what === "open") {
       ask = current ?? "3d";
     } else if (what === "renew") {
-      if (read.status !== "outdated" && read.status !== "unreadable") {
+      // A model shown as stored that can't be changed here reads as current, and only a new one changes it.
+      if (read.status !== "outdated" && read.status !== "unreadable" && !this.displayOnly(id, molecule, read)) {
         sync.setStatus(read.status === "none" ? "This molecule has no 3D model yet" : "This 3D model is up to date");
         return;
       }
@@ -376,6 +437,14 @@ export class Workshop3dController {
     } else {
       // Already the drawing alone.
       if (what === "2d" && !live && !current) return;
+      // A new model is already being made: 3D or Both goes with it.
+      const entry = this.entries.get(id);
+      if (what !== "2d" && entry && (entry.ask === "renew" || live?.state().renewing)) {
+        if (live?.state().renewing) live.setShow(what);
+        else entry.joinShow = what;
+        this.bump();
+        return;
+      }
       // An update is offered, never made unasked (docs/architecture/model3d-storage.md).
       if (what !== "2d" && (read.status === "outdated" || read.status === "unreadable")) {
         sync.setStatus(read.status === "outdated"
@@ -398,8 +467,13 @@ export class Workshop3dController {
     const { live, ask } = entry;
     if (!live || ask === undefined) return;
     entry.asked = false;
-    if (ask === "renew") live.renew();
-    else live.setShow(ask);
+    if (ask === "renew") {
+      live.renew();
+      if (entry.joinShow) live.setShow(entry.joinShow);
+    } else {
+      live.setShow(ask);
+    }
+    entry.joinShow = undefined;
     entry.asked = true;
     this.used(entry);
   }
@@ -428,16 +502,41 @@ export class Workshop3dController {
     const sync = this.syncState;
     if (!sync || this.entries.get(entry.id) !== entry) return;
     entry.ask = undefined;
+    // The handle's own change lands first; this record, made for the drawing as it was, turns with it (drawnAt).
+    if (sync.drawingHeld) {
+      this.deferred.push({ id: entry.id, record, label });
+      return;
+    }
+    this.flushDeferred(sync);
+    this.store(entry.id, record, label);
+  }
+
+  private store(id: string, record: Model3dRecordV1, label: string): void {
+    const sync = this.syncState;
+    if (!sync) return;
     let stored = false;
     let why = "the drawing couldn\u2019t be changed";
     try {
-      stored = sync.commit(current => attachModel3d(current, entry.id, record), label);
+      stored = sync.commit(current => attachModel3d(current, id, record), label);
     } catch (error) {
       why = error instanceof Error ? error.message.replace(/\.$/, "") : String(error);
     }
     if (stored) return;
-    entry.live?.refused();
+    this.entries.get(id)?.live?.refused();
     sync.setStatus(`${label} was not kept: ${why}.`);
+  }
+
+  /** Whether the stored model of `molecule` is shown as stored but can't be changed here (`LiveModel3d` display-only). */
+  private displayOnly(id: string, molecule: MoleculeObject, read: Model3dReadResult): boolean {
+    if (read.status !== "current") return false;
+    const live = this.entries.get(id)?.live?.state();
+    if (live) return live.displayOnly === true;
+    try {
+      model3dSessionSeed(molecule, read.model);
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   private surroundings(id: string): { page: LiveRect; taken: readonly LiveRect[] } {
@@ -460,21 +559,9 @@ export class Workshop3dController {
     return ids;
   }
 
-  /** The molecule's opacity as the page puts it on a stored model: read off the page's own plan, not worked out here. */
+  /** The molecule's opacity as the page puts it on a stored model: the page's own rule (layout-engine). */
   private opacity(entry: Entry): number {
-    const known = this.opacities.get(entry.molecule.style);
-    if (known !== undefined) return known;
-    const read = readModel3d(entry.molecule);
-    const record = entry.live?.standInRecord() ??
-      (read.status === "current" ? { ...(read.model as Model3dRecordV1), show: "3d" as const } : undefined);
-    const page = this.syncState?.page;
-    if (!record || !page) return 1;
-    const model = planPageSvgRender({ ...page, objects: [withModel3d(entry.molecule, record)] })
-      .fragments.find(fragment => fragment.attrs["data-model3d-style"] !== undefined);
-    if (!model) return 1;
-    const opacity = Number(model.attrs.opacity ?? 1);
-    this.opacities.set(entry.molecule.style, opacity);
-    return opacity;
+    return nativeMoleculeObjectOpacity(entry.molecule);
   }
 
   private drop(entry: Entry): void {
@@ -503,11 +590,16 @@ export function workshop3dSurroundings(
   moleculeId: string,
   live: readonly { id: string; box: LiveRect }[] = []
 ): { page: LiveRect; taken: readonly LiveRect[] } {
-  // The page's own measure: turned objects, arrows and stored models as painted, hidden marks left out.
+  // The page's own measure: turned objects, arrows and stored models as painted, hidden marks left out. A molecule in
+  // Both takes its drawing and its model, two areas: the gap between them is free.
+  const models = storedModel3dOnPage(page)?.models;
+  const finite = (frame: LiveRect) => [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite);
   const taken: LiveRect[] = pageContentObjects(page).flatMap(object => {
     if (object.id === moleculeId) return [];
-    const frame = pageFitObjectVisualBounds(object, page.objects);
-    return [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite) ? [frame] : [];
+    const model = object.type === "molecule" ? models?.get(object) : undefined;
+    const frames = model && !model.hidesDrawing ? [pageFitObjectVisualBounds(withoutModel3d(object as MoleculeObject), page.objects), model.bounds]
+      : [pageFitObjectVisualBounds(object, page.objects)];
+    return frames.filter(finite);
   });
   for (const model of live) if (model.id !== moleculeId) taken.push(model.box);
   return { page: { x: 0, y: 0, width: page.width, height: page.height }, taken };
@@ -520,6 +612,13 @@ export function workshop3dSizeLimitStatus(reason: string): string {
 }
 
 const NOT_EDITABLE = "3D Workshop needs an editable native molecule";
+/** Said once when an edit leaves a stored model out of date: the drawing shows, and the molecule's menu updates it. */
+export const OUTDATED_STATUS = "The 3D model is out of date: the structure changed, so the drawing is shown. " +
+  "To update it, right-click the molecule and choose \u201cMake a new 3D model\u201d.";
+
+/** Said when a drawing tool presses a molecule shown as its 3D model alone: its drawing is hidden, so nothing is edited. */
+export const MODEL_ONLY_EDIT_STATUS = "This molecule is shown as its 3D model. To edit its drawing, show it in 2D first: " +
+  "right-click the molecule and choose 2D.";
 
 /** Why this object can't have a model, or undefined when it can. */
 function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] | undefined): string | undefined {
@@ -598,9 +697,9 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): { layer: ReactNode
   latest.current = options;
   const controller = useMemo(() => new Workshop3dController(latest.current.createLive), [options.tabId]);
   useLayoutEffect(() => {
-    const { document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit } = latest.current;
+    const { document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
     controller.sync({
-      document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit,
+      document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
       commit: (update, label) => latest.current.commit(update, label),
       setStatus: message => latest.current.setStatus(message),
       cancelSpin3d: () => latest.current.cancelSpin3d(),
@@ -608,7 +707,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): { layer: ReactNode
       modalDialogOpen: () => latest.current.modalDialogOpen()
     });
   }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.paper,
-    options.pxPerUnit]);
+    options.pxPerUnit, options.drawingHeld, options.movingIds]);
   useEffect(() => subscribeToModalDialogChanges(controller.dialogsChanged), [controller]);
   useEffect(() => controller.release, [controller]);
   const layer = useMemo(

@@ -7,6 +7,7 @@ import {
   documentObjectInteractionBounds, documentObjectVisualBounds, nativeMoleculePartDeletePatch, promoteDocumentObjectIdsToSelectableGroups,
   withOwnedElectronMarksRemoved
 } from "../../documentWorkflow";
+import { hiddenDrawingMoleculeIds, storedModelHiddenMarkIds } from "@chemdraft/document-workflow-core";
 import { clientPointDistance } from "../canvasPrimitives";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import type { ClientPoint } from "../types/canvasTypes";
@@ -39,13 +40,14 @@ export function selectionInSelectionRect(
   const rect = normalizedRect(startPoint, latestPoint);
   const objectIds: string[] = [];
   let nativeSelection: NativeMoleculeSelectionPart | undefined;
+  const { drawings, marks } = hiddenByModels(objects);
 
   for (const object of objects) {
-    if (object.type === "group") {
+    if (object.type === "group" || marks.has(object.id)) {
       continue;
     }
 
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
+    if (object.type === "molecule" && isNativeMoleculeGraph(object) && !drawings.has(object.id)) {
       const moleculeSelection = nativeMoleculeSelectionInRect(object, rect);
       if (!moleculeSelection) {
         continue;
@@ -91,9 +93,11 @@ export function eraserSweepInSelectionRect(
   const rect = normalizedRect(startPoint, latestPoint);
   const objectIds: string[] = [];
   const moleculeParts: EraserMoleculePart[] = [];
+  // The eraser edits drawings: one shown as its 3D model alone, and the marks hidden with it, are not there to erase.
+  const { drawings, marks } = hiddenByModels(objects);
 
   for (const object of objects) {
-    if (object.type === "group") {
+    if (object.type === "group" || drawings.has(object.id) || marks.has(object.id)) {
       continue;
     }
 
@@ -213,13 +217,14 @@ export function selectionInSelectionLasso(
 
   const objectIds: string[] = [];
   let nativeSelection: NativeMoleculeSelectionPart | undefined;
+  const { drawings, marks } = hiddenByModels(objects);
 
   for (const object of objects) {
-    if (object.type === "group") {
+    if (object.type === "group" || marks.has(object.id)) {
       continue;
     }
 
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
+    if (object.type === "molecule" && isNativeMoleculeGraph(object) && !drawings.has(object.id)) {
       const moleculeSelection = nativeMoleculeSelectionInPolygon(object, points);
       if (!moleculeSelection) {
         continue;
@@ -282,9 +287,11 @@ export function selectionInSelectionPolygon(
 
   const objectIds: string[] = [];
   let nativeSelection: NativeMoleculeSelectionPart | undefined;
+  const { drawings, marks } = hiddenByModels(objects);
 
   for (const object of objects) {
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
+    if (marks.has(object.id)) continue;
+    if (object.type === "molecule" && isNativeMoleculeGraph(object) && !drawings.has(object.id)) {
       const moleculeSelection = nativeMoleculeSelectionInPolygon(object, polygon);
       if (!moleculeSelection) {
         continue;
@@ -310,6 +317,14 @@ export function selectionInSelectionPolygon(
   }
 
   return { objectIds, nativeSelection };
+}
+
+/**
+ * What a drawing shown as its 3D model alone hides: the drawing, taken as a whole object measured by its model
+ * (`objectBounds`), and the electron marks left out with it, which a region never takes.
+ */
+function hiddenByModels(objects: readonly DocumentObject[]): { drawings: ReadonlySet<string>; marks: ReadonlySet<string> } {
+  return { drawings: hiddenDrawingMoleculeIds(objects), marks: storedModelHiddenMarkIds(objects) };
 }
 
 function nativeMoleculeSelectionCoversWholeObject(

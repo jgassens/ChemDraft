@@ -75,7 +75,10 @@ import {
 } from "@chemdraft/chem-core";
 export * from "./arrowAttachments";
 export * from "./reactionConditionsLayout";
-export { layoutStoredModel3d, modelInput, storedModel3dOnPage, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
+export {
+  layoutStoredModel3d, modelInput, shownStoredModel3d, storedModel3dDrawnBounds, storedModel3dHidesDrawing, storedModel3dHitShapes,
+  storedModel3dOnPage, storedModel3dShapeHit, type Model3dPaper, type StoredModel3dRecord
+} from "./storedModel3d";
 import { hiddenByStoredModels, layoutStoredModel3d, pageStoredModels, whiteModel3dPaper, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
 import { resolveArrowAttachments } from "./arrowAttachments";
 import {
@@ -147,7 +150,7 @@ export {
 export * from "./textEditorLayout";
 import { nativeTextScriptFontScale, nativeTextSubscriptOffsetEm } from "./textMetrics";
 import {
-  atomLabelParts, nativeAtomLabelReading as readAtomLabel, nativeGroupLabelDisplay,
+  atomLabelParts, atomLabelRunIsChargeSign, nativeAtomLabelReading as readAtomLabel, nativeGroupLabelDisplay,
   nativeSingleHeavyElementLabelValence as singleHeavyElementLabelValence, splitDrawnAtomLabelCharge,
   type AtomLabelAnchor, type AtomLabelRun, type AtomLabelScript
 } from "./labelGrammar";
@@ -182,6 +185,7 @@ export {
 
 export {
   atomLabelParts,
+  atomLabelRunIsChargeSign,
   splitDrawnAtomLabelCharge,
   type AtomLabelAnchor,
   type AtomLabelRun,
@@ -14493,11 +14497,6 @@ function atomLabelChargeSignInkX(baseRun: AtomLabelRun, chargeRun: AtomLabelRun,
   return letterInkRight + gap - sansSerifLabelFontInk[first]![0] * signSize;
 }
 
-/** Whether a label run is its charge sign ("+", "-", "2+", "3-"): a superscript holding a sign. A mass number's
- * superscript holds digits only. */
-export function atomLabelRunIsChargeSign(run: AtomLabelRun): boolean {
-  return run.script === "superscript" && /[+\-\u2212]/.test(run.text);
-}
 
 /**
  * The `y` a charge sign's run (`text`) takes in its label's layout before any move off a bond: its baseline (0.35 em
@@ -17648,7 +17647,8 @@ function nativeMoleculeStrokeOpacity(object: MoleculeObject): number {
   return clamp(metadataNumber(object.style.strokeOpacity) ?? 1, 0, 1);
 }
 
-function nativeMoleculeObjectOpacity(object: MoleculeObject): number {
+/** The molecule's own opacity, which the page puts on its drawing and on its stored 3D model as a whole. */
+export function nativeMoleculeObjectOpacity(object: MoleculeObject): number {
   return clamp(metadataNumber(object.style.opacity) ?? 1, 0, 1);
 }
 
