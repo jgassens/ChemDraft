@@ -3461,6 +3461,16 @@ fn restore_utility_labels<R: Runtime>(
         if window.is_minimized().unwrap_or(true) {
             continue;
         }
+        if plugin_overlay_window::restore_leaves_to_first_reveal(
+            &label,
+            first_paint::waiting_for(&label),
+        ) {
+            UTILITY_SUSPENSION
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .restored(&label);
+            continue;
+        }
         if let Some(toolset_id) = toolset_id_for_window_label(app, &label) {
             buffer_utility_recovery_position(&window);
             let resizable = toolset_is_resizable(&toolset_id);
@@ -5359,7 +5369,7 @@ fn authenticated_plugin_panel_action(
     label: &str,
     request: PluginPanelActionForwardRequest,
 ) -> Result<serde_json::Value, String> {
-    if !is_plugin_panel_window_label(label) {
+    if !is_plugin_panel_window_label(label) || is_plugin_overlay_window_label(label) {
         return Err("Only a ChemDraft panel window may forward panel actions.".into());
     }
     Ok(serde_json::json!({
@@ -5453,7 +5463,19 @@ fn validate_plugin_panel_event(
     if !is_plugin_panel_window_label(label) {
         return Err("Only a ChemDraft panel window may forward panel events.".into());
     }
+    let overlay = is_plugin_overlay_window_label(label);
     match event {
+        // A chat window's actions and its "send me everything" (overlayWindowBridge.ts): only a chat window
+        // sends them, with its stamped label, and the document compares that label with the overlay's.
+        PLUGIN_OVERLAY_ACTION_EVENT | PLUGIN_OVERLAY_SYNC_EVENT
+            if overlay && payload.is_object() =>
+        {
+            Ok(())
+        }
+        // The shortcut bridge is shared; every panel event below is a panel's own.
+        "chemdraft://toolset-command-specs-request" if payload == &serde_json::json!({}) => Ok(()),
+        "chemdraft://plugin-panel-shortcut" => PluginPanelShortcut::parse(payload).map(|_| ()),
+        _ if overlay => Err("This event cannot be forwarded by an overlay window.".into()),
         "chemdraft://plugin-panel-request"
         | "chemdraft://plugin-panel-rerun"
         | "chemdraft://plugin-panel-closed" => {
@@ -5465,8 +5487,6 @@ fn validate_plugin_panel_event(
             Ok(())
         }
         "chemdraft://analysis-window-action" if payload.is_object() => Ok(()),
-        "chemdraft://toolset-command-specs-request" if payload == &serde_json::json!({}) => Ok(()),
-        "chemdraft://plugin-panel-shortcut" => PluginPanelShortcut::parse(payload).map(|_| ()),
         _ => Err("This event cannot be forwarded by a panel window.".into()),
     }
 }
@@ -5477,7 +5497,12 @@ fn authenticated_plugin_panel_event(
     mut payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     validate_plugin_panel_event(label, event, &payload)?;
-    if event == "chemdraft://analysis-window-action" {
+    if matches!(
+        event,
+        "chemdraft://analysis-window-action"
+            | PLUGIN_OVERLAY_ACTION_EVENT
+            | PLUGIN_OVERLAY_SYNC_EVENT
+    ) {
         payload["sourceLabel"] = serde_json::Value::String(label.into());
     }
     Ok(payload)
@@ -6174,6 +6199,99 @@ mod plugin_panel_label_tests {
     }
 
     #[test]
+    fn plugin_overlay_events_belong_to_chat_windows_only() {
+        use super::{
+            authenticated_plugin_panel_action, authenticated_plugin_panel_event,
+            plugin_panel_publication_script, validate_plugin_panel_event,
+            PluginPanelActionForwardRequest, PluginPanelPublication,
+        };
+        let chat = super::plugin_overlay_window::window_label("a", "chat").unwrap();
+        let other_chat = super::plugin_overlay_window::window_label("b", "chat").unwrap();
+        let panel = plugin_panel_window_label("v1x61x62");
+        let action = serde_json::json!({"pluginId": "a", "overlayId": "chat", "id": "1"});
+        let identity = serde_json::json!({"pluginId": "a", "panelId": "b"});
+        // Chat → document: a chat window's two events, stamped with its own label.
+        for event in [
+            "chemdraft://plugin-overlay-action",
+            "chemdraft://plugin-overlay-sync",
+        ] {
+            let stamped = authenticated_plugin_panel_event(&chat, event, action.clone()).unwrap();
+            assert_eq!(stamped["sourceLabel"], chat.as_str());
+            let mut forged = action.clone();
+            forged["sourceLabel"] = other_chat.clone().into();
+            let stamped = authenticated_plugin_panel_event(&chat, event, forged).unwrap();
+            assert_eq!(stamped["sourceLabel"], chat.as_str());
+            assert!(validate_plugin_panel_event(&chat, event, &serde_json::json!("x")).is_err());
+            // A panel, the document or a palette may not send them.
+            for label in [panel.as_str(), "main", "toolset-core-main"] {
+                assert!(validate_plugin_panel_event(label, event, &action).is_err());
+            }
+        }
+        // A chat window may not use the panel events, but shares the shortcut bridge.
+        for event in [
+            "chemdraft://plugin-panel-request",
+            "chemdraft://plugin-panel-rerun",
+            "chemdraft://plugin-panel-closed",
+            "chemdraft://analysis-window-action",
+            "chemdraft://plugin-panel-action",
+        ] {
+            assert!(validate_plugin_panel_event(&chat, event, &identity).is_err());
+        }
+        assert!(validate_plugin_panel_event(
+            &chat,
+            "chemdraft://plugin-panel-shortcut",
+            &serde_json::json!({"commandId": "edit.undo"})
+        )
+        .is_ok());
+        assert!(validate_plugin_panel_event(
+            &chat,
+            "chemdraft://toolset-command-specs-request",
+            &serde_json::json!({})
+        )
+        .is_ok());
+        let request = PluginPanelActionForwardRequest {
+            id: "1".into(),
+            request: serde_json::json!({"panelId": "p"}),
+        };
+        assert!(authenticated_plugin_panel_action(&chat, request).is_err());
+        // Document → chat: only the overlay's two events, only into a chat window.
+        let state = std::sync::Mutex::new(super::utility_suspension::UtilitySuspension::default());
+        let publication = |target: &str, event: &str| PluginPanelPublication {
+            target_label: target.into(),
+            event: event.into(),
+            payload: serde_json::json!({}),
+        };
+        for event in [
+            "chemdraft://plugin-overlay-state",
+            "chemdraft://plugin-overlay-result",
+        ] {
+            assert!(
+                plugin_panel_publication_script("main", &publication(&chat, event), &state).is_ok()
+            );
+            assert!(
+                plugin_panel_publication_script("main", &publication(&panel, event), &state)
+                    .is_err()
+            );
+            assert!(plugin_panel_publication_script(
+                &chat,
+                &publication(&other_chat, event),
+                &state
+            )
+            .is_err());
+        }
+        for event in [
+            "chemdraft://plugin-panel-report",
+            "chemdraft://plugin-panel-action-result",
+            "chemdraft://analysis-window-snapshot",
+        ] {
+            assert!(
+                plugin_panel_publication_script("main", &publication(&chat, event), &state)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn plugin_panel_private_tombstones_cancel_suspended_restores() {
         use super::{
             dispatch_plugin_panel_open, plugin_panel_publication_script,
@@ -6454,6 +6572,13 @@ mod plugin_panel_label_tests {
     }
 }
 
+/// Document → chat window (private publications) and chat window → document (`plugin_panel_event_forward`).
+/// Mirrors `overlayWindowBridge.ts`.
+const PLUGIN_OVERLAY_STATE_EVENT: &str = "chemdraft://plugin-overlay-state";
+const PLUGIN_OVERLAY_RESULT_EVENT: &str = "chemdraft://plugin-overlay-result";
+const PLUGIN_OVERLAY_ACTION_EVENT: &str = "chemdraft://plugin-overlay-action";
+const PLUGIN_OVERLAY_SYNC_EVENT: &str = "chemdraft://plugin-overlay-sync";
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PluginPanelPublication {
@@ -6470,7 +6595,11 @@ fn plugin_panel_publication_script(
     if source != MAIN_WINDOW_LABEL || !is_plugin_panel_window_label(&publication.target_label) {
         return Err("Only the document window may publish to a panel.".into());
     }
+    let overlay = is_plugin_overlay_window_label(&publication.target_label);
     match publication.event.as_str() {
+        // A chat window takes its own two events only, and a panel never takes them.
+        PLUGIN_OVERLAY_STATE_EVENT | PLUGIN_OVERLAY_RESULT_EVENT if overlay => {}
+        _ if overlay => return Err("This event cannot be published to an overlay window.".into()),
         "chemdraft://plugin-panel-report"
         | "chemdraft://plugin-panel-report-cleared"
         | "chemdraft://plugin-panel-staleness"

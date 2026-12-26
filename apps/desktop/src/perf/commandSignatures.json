@@ -1076,7 +1076,7 @@
     "name": "open_plugin_overlay_window",
     "async": true,
     "generics": "",
-    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow, plugin_id: String, overlay_id: String, title: String, focus: bool,",
+    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow, plugin_id: String, overlay_id: String, title: String, focus: bool, from_plugin: bool,",
     "returnType": "Result<String, String>"
   },
   {
