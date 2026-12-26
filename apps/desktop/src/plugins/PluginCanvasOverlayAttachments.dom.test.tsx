@@ -148,6 +148,21 @@ describe("chips", () => {
     expect(sendButton().hasAttribute("aria-describedby")).toBe(false);
   });
 
+  it("shows the same Send hold while the clipboard is read for a paste", async () => {
+    await type("Draw");
+    let end!: () => void;
+    await act(async () => { end = store!.beginPaste(); });
+    const reason = "Wait until the clipboard has been read.";
+    expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+    expect(sendButton().title).toBe(reason);
+    await act(async () => sendButton().click());
+    expect(action).not.toHaveBeenCalled();
+    expect(query('[role="alert"]')!.textContent).toBe(reason);
+    await act(async () => end());
+    expect(sendButton().getAttribute("aria-disabled")).toBeNull();
+    expect(query('[role="alert"]')).toBeNull();
+  });
+
   it("pass focus to the next remove button, and to the text box after the last", async () => {
     await add("a.txt", "b.txt", "c.txt");
     const remove = (name: string) => act(async () => { const button = query<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!; button.focus(); button.click(); });

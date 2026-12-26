@@ -1093,9 +1093,30 @@ Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scalin
 - Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
 - Paste a screenshot, a picture copied from a browser or PDF, and a file copied in the file manager, each by
   Cmd/Ctrl+V and by Edit > Paste: one action adds one chip, never two, and the draft, caret and page stay unchanged.
-  Two unnamed pictures are "Pasted picture.png", "Pasted picture 2.png" and so on. A copied file keeps its name even
-  though the clipboard also carries that name as text. Text copied from a word processor or spreadsheet with a picture
-  beside it pastes as text. Check the screenshot and browser-picture paths on macOS, Windows, Linux X11 and Wayland.
+  On Windows, a file copied in Explorer pastes with Ctrl+V; Edit > Paste shows "Nothing on the clipboard can be pasted
+  here. To add a file, drag it onto this window." On macOS and Linux both routes add the file, except on macOS with a
+  custom Paste shortcut, where Edit > Paste also reads the clipboard natively, takes no files and shows that notice
+  instead of pasting the file's name. Two unnamed pictures
+  are "Pasted picture.png", "Pasted picture 2.png" and so on; generic `image.jpg`, `image.jpeg`, `image.gif`,
+  `image.tif`, `image.tiff`, `image.bmp` and `image.webp` names keep their own extensions too. A copied file keeps its
+  name even though the clipboard also carries that name or path as text, also when the real name holds a percent
+  code such as `a%20b.png`. Text copied from a word processor or spreadsheet with a picture beside it pastes as text;
+  text of white space only does not win over a picture or a file (on the desktop the key then reads the system
+  clipboard, which inserts the white space if there is nothing else). ChemDraft writes no SMILES: a structure copied in
+  ChemDraft attaches its picture, and only copied text and annotations carry plain text, which pastes as text, not
+  the picture beside it. SMILES copied from another program as a chemistry type with the same plain text and a
+  picture pastes as text. Check these paths on macOS, Windows, Linux X11 and Wayland.
+- Start a slow clipboard read with a large picture and press Send at once: Send waits with the same reason as a file
+  being added ("Wait until the clipboard has been read." while only the clipboard is read), then that picture goes
+  with the request. A clipboard read that never answers frees Send after 10 seconds and shows "The clipboard couldn't
+  be read in time. Drag the file onto this window instead."; a later paste is tried afresh, though on macOS and Windows
+  a read that hangs in the system can also block later reads. A read that fails shows "The clipboard couldn't be read.
+  Drag the file onto this window instead.", and a picture that fails while it is added shows "The pasted picture
+  couldn't be added." Paste once with the key and once with Edit > Paste in quick
+  succession, in both orders: their chips keep the actions' order. A clipboard with only HTML or RTF, a damaged or
+  oversized picture, or an unreadable clipboard shows a notice of one sentence that names no clipboard format (an
+  oversized one: "This picture is too large to paste (26 MB; the limit is 25 MB)."; a clipboard too large in total:
+  "What's on the clipboard is too large to paste (1034 MB; the limit is 1024 MB)."); an empty clipboard stays silent.
 - With 10 chips, shrink the window to its smallest size: the chips scroll, and the text box and Send stay visible.
 - Add a large TIFF and press Send at once: Send waits and says why. Remove the chip while it is read.
 - In Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says why and

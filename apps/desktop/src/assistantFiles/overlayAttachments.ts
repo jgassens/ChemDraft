@@ -109,6 +109,7 @@ export class OverlayAttachments {
   #notice: string | undefined;
   #refusals: readonly { kind: AssistantFileKind; message: string }[] = [];
   #dropping = false;
+  #pasteReads = new Set<object>();
   #disposed = false;
   #nextKey = 1;
   #snapshot: OverlayAttachmentsSnapshot = Object.freeze({ items: [], notAdded: NO_REFUSALS, notAddedCount: 0, refusals: [], dropping: false });
@@ -142,6 +143,17 @@ export class OverlayAttachments {
   addPasted(sources: readonly AttachmentSource[]): void {
     const names = new Set([...this.#entries, ...this.#waiting].map(entry => entry.name));
     this.add(pastedAttachmentSources(sources, names));
+  }
+
+  /** Holds Send from the start of a native paste until its clipboard read has been applied. */
+  beginPaste(): () => void {
+    if (this.#disposed) return () => undefined;
+    const reading = {};
+    this.#pasteReads.add(reading);
+    this.#publish();
+    return () => {
+      if (this.#pasteReads.delete(reading)) this.#publish();
+    };
   }
 
   remove(key: string): void {
@@ -261,6 +273,7 @@ export class OverlayAttachments {
     this.#submitted = undefined;
     this.#clearNotices();
     this.#dropping = false;
+    this.#pasteReads.clear();
     this.#publish();
   }
 
@@ -350,9 +363,11 @@ export class OverlayAttachments {
       });
     });
     const refusals = this.#refusals.filter(refusal => items.some(item => item.kind === refusal.kind)).map(refusal => refusal.message);
-    const reading = items.filter(item => item.state === "reading").length;
+    const files = items.filter(item => item.state === "reading").length;
+    const reading = files + this.#pasteReads.size;
     const blocked = refusals[0] ?? (reading === 0 ? undefined
-      : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
+      : files === 0 ? "Wait until the clipboard has been read."
+        : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
     this.#snapshot = Object.freeze({
       items: Object.freeze(items), notAdded: this.#notAdded, notAddedCount: this.#notAddedCount,
       refusals: Object.freeze(refusals), dropping: this.#dropping,
