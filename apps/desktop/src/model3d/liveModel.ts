@@ -879,10 +879,6 @@ export class LiveModel3d {
         scheduleFrame: this.scheduleFrame, ...(shape.givenHydrogens ? { givenHydrogens: shape.givenHydrogens } : {})
       }), signal));
       const place = placeOf(shape.view);
-      // Settings changed meanwhile are the user's newest choice.
-      const base = this.committed ? kept : shape.stored ?? kept;
-      const settings = { ...(base?.settings ?? defaultModel3dSettings), ...this.freshSettings };
-      const extra = base?.extra ?? {};
       let liveShape: LiveShape;
       if (opening.status === "ready") {
         this.attachSession(opening.session);
@@ -897,6 +893,10 @@ export class LiveModel3d {
           hydrogenParents: own?.placement.parents ?? [], hiddenHydrogens: own?.hidden ?? []
         };
       }
+      // Read after the last wait: a setting chosen during any of them is the user's newest choice.
+      const base = this.committed ? kept : shape.stored ?? kept;
+      const settings = { ...(base?.settings ?? defaultModel3dSettings), ...this.freshSettings };
+      const extra = base?.extra ?? {};
       const engine = shape.engine ?? (shape.source === "embedded" ? EMBED_ENGINE : undefined);
       this.model = {
         shape: liveShape, topology: liveTopology(molecule, liveShape, place), place, settings, show: "2d", extra,

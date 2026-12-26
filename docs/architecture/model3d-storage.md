@@ -208,11 +208,12 @@ placement and per-panel frame memory. The browser uses the same controls in a dr
 palette. `WEB_DEMO` keeps both forms off with the Workshop.
 
 The document window sends only a frame-throttled plain snapshot: active tab, selection, read state, live phase,
-settings, size, Select-tool state and Workshop-owned status. Revisions rise for the lifetime of either window; a
-snapshot request carries the panel's highest revision, so reloading the document window cannot make a hidden panel
-reject newer state. A show always requests a fresh snapshot, and unchanged fields send none. If the reloaded
-document holds the panel closed, a request or action from the surviving native window hides that window; the
-command then opens it afresh. The window sends typed show, setting, preview, size and renewal messages; every
+settings, size, Select-tool state and Workshop-owned status. Revisions rise only within one document window's
+lifetime: a reloaded one may repeat a revision the panel has seen. Its openings are numbered from the clock (`opened`),
+so a surviving panel meets a new number, compares it before the revision, and takes the new state. A show always
+requests a fresh snapshot, and unchanged fields send none. If the reloaded document holds the panel closed, a
+request or action from the surviving native window hides that window; the command then opens it afresh. The
+window sends typed show, setting, preview, size and renewal messages; every
 message names the tab and molecule it came from. The document applies it only while that tab and molecule are
 current, and otherwise drops it and answers with fresh state. The browser palette calls that targeted handler
 directly, without the native window event bridge. No live view, engine session or drawing-view object crosses.

@@ -567,18 +567,20 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await vi.waitFor(() => expect(nativePanel().querySelector("[data-mode='3d']")).not.toBeNull());
   });
 
-  it("keeps revisions rising when the document window reloads beneath the native panel", async () => {
+  it("shows the new document's state in the native panel that survives a reload of the document window, and takes its next action", async () => {
     host.desktop = true;
     await mount();
     await mountNativePanel();
     await openWorkshop();
-    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
-    await vi.waitFor(() => expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("wireframe"));
+    const style = () => nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!;
+    await changeNative(style(), "wireframe");
+    await vi.waitFor(() => expect(style().value).toBe("wireframe"));
     const before = snapshotRevisions().at(-1)!;
 
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount(drawing());
+    // The reloaded document holds the panel closed: a request or action from the surviving window hides it and changes nothing.
     const hides = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "hide_plugin_panel_from_main").length;
     const closedHides = hides();
     await act(async () => { await requestWorkshop3dPanelSnapshot(before); });
@@ -586,9 +588,16 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     const requestedHides = hides();
     await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "setting", key: "style", value: "stick" })); });
     expect(hides()).toBeGreaterThan(requestedHides);
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(snapshotRevisions().at(-1)!).toBeGreaterThan(before));
-    expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("ball-stick");
+    expect(record().status).toBe("none");
+
+    // Opened again, the same panel shows the new document's model, not the style it showed before the reload.
+    await openWorkshop();
+    await vi.waitFor(() => expect(style().value).toBe("ball-stick"));
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("ball-stick");
+    // And its next action, named for the new opening, reaches that model.
+    await changeNative(style(), "space-filling");
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("space-filling"));
+    await vi.waitFor(() => expect(style().value).toBe("space-filling"));
   });
 
   it("drops a native click whose molecule changed before its arrival and refreshes the panel", async () => {

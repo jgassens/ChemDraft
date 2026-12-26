@@ -1483,6 +1483,37 @@ describe("no finished action is lost", () => {
     expect(renewed.record.show).toBe("2d");
   });
 
+  it("a style and a depth fade chosen while the engine-less opening places its own hydrogens are in the model, its record and the panel's state", LIMIT, async () => {
+    // A molecule with a metal (or a build without the engine) waits for RDKit's hydrogens after everything else.
+    const rdkit = await rdkitHydrogens();
+    let open = () => undefined as void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    let waiting = false;
+    const t = setup({
+      refuse: "this build has no 3D engine",
+      placeHydrogens: async (molfile, shape, signal) => { waiting = true; await gate; return rdkit(molfile, shape, signal); }
+    });
+    t.live.setShow("3d");
+    await settle();
+    expect(waiting).toBe(true);
+    expect(t.live.state().phase).toBe("preparing");
+    t.live.setSetting("style", "stick");
+    const fade = t.live.settings()!.depthFade;
+    t.live.setSetting("depthFade", 0.6, fade);
+    // The panel shows them as taken at once.
+    expect(t.live.settings()).toMatchObject({ style: "stick", depthFade: 0.6 });
+    open();
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 10);
+    expect(t.live.state().phase).toBe("rest");
+    // The model (what the panel reads once it exists) and the opening's one record keep them.
+    expect(t.live.settings()).toMatchObject({ style: "stick", depthFade: 0.6 });
+    expect(t.owner.records).toHaveLength(1);
+    expect(t.owner.records[0]!.record.settings).toMatchObject({ style: "stick", depthFade: 0.6 });
+    expect(t.owner.records[0]!.record.show).toBe("3d");
+  });
+
   it("a renewal while the model's own records are on their way keeps what they hold; one given up keeps the setting as its own step", LIMIT, async () => {
     let gate: Promise<void> | undefined;
     let open = () => undefined as void;
