@@ -377,15 +377,6 @@ function offsetToPicture(atoms: readonly MoleculeAtom[], positions: Positions): 
 
 const flatMolecules = new WeakMap<MoleculeObject, { atoms: unknown; positions: Positions; flat: MoleculeObject }>();
 
-/** Refitting a picture must not move the object's rotation pivot: stored 3D views turn about it. */
-function keepingFrameCenter(before: MoleculeObject, moved: MoleculeObject): MoleculeObject {
-  if (before.rotation % 360 === 0) return moved;
-  const center = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
-  const halfWidth = Math.max(center.x - moved.x, moved.x + moved.width - center.x);
-  const halfHeight = Math.max(center.y - moved.y, moved.y + moved.height - center.y);
-  return { ...moved, x: center.x - halfWidth, y: center.y - halfHeight, width: 2 * halfWidth, height: 2 * halfHeight };
-}
-
 /**
  * The molecule as it was drawn before it was tilted, about the middle of its present picture, with no depth and no
  * record: what every reading of its stereochemistry reads, and what Clean Up starts from. A molecule that is not
@@ -415,9 +406,7 @@ export function moleculeBeforeTilt(molecule: MoleculeObject): MoleculeObject {
  * exact positions, so that rounding is no change to anybody. While there is depth from the tilt the record stays, however
  * small the tilt. Depth a file brought (`fileDepth`) is not from the tilt once the angles are back at 0.
  */
-export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeObject, turnDegrees = 0, fileDepth = false,
-  keepRotationCenter = true): MoleculeObject {
-  if (keepRotationCenter) tilted = keepingFrameCenter(before, tilted);
+export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeObject, turnDegrees = 0, fileDepth = false): MoleculeObject {
   const earlier = flatPositions(before);
   let positions = earlier ?? positionsOf(before.atoms);
   if (turnDegrees !== 0) positions = mapped(positions, turnBy(turnDegrees));
@@ -435,8 +424,7 @@ export function withFlatDrawingOfTilt(before: MoleculeObject, tilted: MoleculeOb
     const [x, y] = positions.get(atom.id)!, own = earlier ? z : untouched.get(atom.id);
     return { ...atom, x: x + dx, y: y + dy, ...(own === undefined ? {} : { z: own }) };
   });
-  const restored = { ...withoutFlatDrawing(tilted), atoms, ...moleculeGeometryFromAtoms(atoms) };
-  return keepRotationCenter ? keepingFrameCenter(before, restored) : restored;
+  return { ...withoutFlatDrawing(tilted), atoms, ...moleculeGeometryFromAtoms(atoms) };
 }
 
 /** Whether an edit left the flat drawing where it was: `after` has one if `before` had, and no atom of both moved in it. */
@@ -487,7 +475,7 @@ export function withJoinedFlatDrawings(host: MoleculeObject, absorbed: MoleculeO
   return withRecord(joined, own.positions, [...own.joined, piece]);
 }
 
-export const mapMolecules = (document: ChemDraftDocument, map: (molecule: MoleculeObject) => MoleculeObject): ChemDraftDocument => {
+export const mapMoleculesWithFlatDrawings = (document: ChemDraftDocument, map: (molecule: MoleculeObject) => MoleculeObject): ChemDraftDocument => {
   const pages = document.pages.map((page) => {
     const objects = page.objects.map((object): DocumentObject =>
       object.type === "molecule" && object.compatibility?.unknown?.[flatDrawingKey] !== undefined ? map(object) : object);
@@ -497,7 +485,7 @@ export const mapMolecules = (document: ChemDraftDocument, map: (molecule: Molecu
 };
 
 /** What a commit does to the records: each is written for the molecule as it is now (`withSettledFlatDrawing`). */
-export const withCommittedFlatDrawings = (document: ChemDraftDocument): ChemDraftDocument => mapMolecules(document, withSettledFlatDrawing);
+export const withCommittedFlatDrawings = (document: ChemDraftDocument): ChemDraftDocument => mapMoleculesWithFlatDrawings(document, withSettledFlatDrawing);
 
 /** Whether an opened file holds this molecule's flat drawing and the picture it was last committed with. */
 export function flatDrawingMatchesOpenedPicture(molecule: MoleculeObject): boolean {

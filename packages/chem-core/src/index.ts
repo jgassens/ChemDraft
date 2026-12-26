@@ -322,7 +322,7 @@ export { dativeBondsUnchanged, isDativeBond, isV2000DativeBondWarning, molfileWr
 export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
 export { conformerGraphSignature, doubleBondStereoState, legacyConformerGraphSignature } from "./conformerSignature";
 export {
-  flatDrawingKey, flatDrawingMatchesOpenedPicture, isTilted, keepsFlatDrawing, mapMolecules, moleculeBeforeTilt, moleculeGraphText, withCommittedFlatDrawings,
+  flatDrawingKey, flatDrawingMatchesOpenedPicture, isTilted, keepsFlatDrawing, mapMoleculesWithFlatDrawings, moleculeBeforeTilt, moleculeGraphText, withCommittedFlatDrawings,
   withFlatDrawingMoved, withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing, withSettledFlatDrawing,
   type FlatDrawing, type WholeMoleculeMotion
 } from "./flatDrawing";

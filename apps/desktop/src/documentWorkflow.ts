@@ -40,6 +40,7 @@ import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
 import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
   storedModelAtPoint } from "@chemdraft/document-workflow-core";
+import { withModel3dRecordOnPage } from "./model3d/view";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
@@ -2246,16 +2247,16 @@ function nativeOrbitalAtomAtPoint(
   return atom ? { molecule, atom } : undefined;
 }
 
-/** The molecule with its atoms where they are drawn on the page: turned with its frame, unchanged at rotation 0. */
+/** Atoms and model view where the page draws them, with the frame turn baked in; unchanged at rotation 0. */
 function nativeMoleculeAtomsOnPage(molecule: MoleculeObject): MoleculeObject {
   if (molecule.rotation === 0) {
     return molecule;
   }
-  return withFlatDrawingMoved(molecule, {
+  return withModel3dRecordOnPage(molecule, {
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom) => ({ ...atom, ...transformPointForObject(molecule, atom) }))
-  }, { turnDegrees: molecule.rotation });
+  });
 }
 
 /** Bearings (radians, sorted) from an atom to each bonded neighbour. */
@@ -17586,8 +17587,7 @@ export function tiltNativeMoleculeObjectsProjectedPlane(
       }));
       if (nativeMoleculeGeometryOrTransformChanged(object, tilted)) {
         patches.push({ op: "updateObject", objectId: object.id,
-          // A group tilt moves each rotation pivot with its picture; the old pivot would swing it back.
-          changes: withFlatDrawingOfTilt(object, markDrawnDepth(object, tilted), params.turnDegrees, false, false) });
+          changes: withFlatDrawingOfTilt(object, markDrawnDepth(object, tilted), params.turnDegrees) });
       }
     }
   }

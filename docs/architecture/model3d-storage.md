@@ -90,12 +90,10 @@ with single and double bonds and stored as aromatic does not describe its drawin
 No command rewrites the record when the drawing is turned, flipped or scaled, and the molecule's
 `transform` and `rotation` are not read. `model3dDrawingTurn(model, molecule)` fits `drawnAt` to
 where the same atoms are now in `moleculeBeforeTilt(molecule)` (least squares over the shared ids) and returns
-`{ rotation, scale }`. A tilt alone therefore gives no turn and factor 1. Refitting the picture of one molecule,
-or part of one, keeps the object's original rotation center enclosed, so its own `rotation` does not move the model
-when tilting or tilting back. A group tilt instead moves each rotation center with its picture; keeping the old center
-would turn that move by the object's own rotation. A whole-molecule move, page turn,
-flip or resize carries the flat drawing with it, so the fit carries the model along by the same rule as for an
-untilted molecule:
+`{ rotation, scale }`. A tilt alone therefore gives no turn and factor 1. The model's page place comes from the
+drawing's mean atom position and the object's current frame, so it follows the picture through single, partial and
+group tilts. A whole-molecule move, page turn, flip or resize carries the flat drawing with it, so the fit carries the
+model along by the same rule as for an untilted molecule:
 
 - `rotation` is a unit quaternion in the view frame (y up, z toward the viewer). The model is shown
   with `rotation × view.rotation`: `view.rotation` acts first, then the drawing's turn.
@@ -457,7 +455,9 @@ It is also outdated after a flip of a drawing with wedges or a closed CDXML grou
 image), and on any molecule it was not made for: joined, split or partly copied. A join keeps the
 host's model, or the absorbed molecule's when the host has none, so that an update can be offered.
 The join gives the absorbed atoms new ids, and `renameModel3dAtoms` passes the record's atom ids
-through the same map, so that the model still turns with its own atoms. An atom the absorbed molecule
+through the same map, so that the model still turns with its own atoms. When the join bakes an object's
+rotation into the picture, `withModel3dRecordOnPage` bakes it into the model's view and `drawnAt` too;
+the flat-drawing record keeps its main-branch coordinates. An atom the absorbed molecule
 had already lost gets a short id that no drawing has. The signature still spells the old ids, so
 `renameModel3dAtoms` ends it with a mark that no drawing's signature has: a model carried from the
 absorbed molecule stays outdated, whatever is deleted or undone later, until it is stored again

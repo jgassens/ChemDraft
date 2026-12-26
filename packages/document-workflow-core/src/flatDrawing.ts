@@ -1,5 +1,5 @@
 import {
-  flatDrawingKey, flatDrawingMatchesOpenedPicture, isTilted, mapMolecules, withoutFlatDrawing,
+  flatDrawingKey, flatDrawingMatchesOpenedPicture, isTilted, mapMoleculesWithFlatDrawings, withoutFlatDrawing,
   type ChemDraftDocument, type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
@@ -22,7 +22,7 @@ export const FLAT_DRAWING_DROPPED_CODE = "document.flat_drawing_dropped";
 export function openedFlatDrawings(document: ChemDraftDocument, source?: string):
   { document: ChemDraftDocument; warnings: { code: string; message: string; sourceObjectId?: string }[] } {
   const dropped: MoleculeObject[] = [];
-  const opened = mapMolecules(document, (molecule) => {
+  const opened = mapMoleculesWithFlatDrawings(document, (molecule) => {
     if (molecule.compatibility?.unknown?.[flatDrawingKey] === undefined || flatDrawingMatchesOpenedPicture(molecule)) return molecule;
     dropped.push(molecule);
     return withoutFlatDrawing(molecule);

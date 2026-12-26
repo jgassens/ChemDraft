@@ -479,7 +479,10 @@ its painted, rotated bounds.
   current and its picture does not turn, flip, shrink or jump; the live opening and closing animations end at
   that same picture. Repeat with the molecule's own page rotation at 37 degrees. At 88 degrees, a new model
   opens from the untilted drawing, with disconnected fragments placed as they are drawn and the model centered
-  where the molecule is seen. Change E to Z for real: the stored model becomes out of date and the drawing shows.
+  where the molecule is seen. With a lopsided nine-atom molecule at 0, 37, 90 and 180 degrees, repeat a whole,
+  partial and group tilt, then a 0.1-degree group tilt, 1% resize, Flip Horizontal and an E/Z flip: no later edit
+  makes the drawing jump, and the model follows it at every step. Change E to Z for real: the stored model becomes
+  out of date and the drawing shows.
 - With a model on a tilted molecule, move it, turn it in the page, Flip Horizontal, resize and stretch it, then
   save and reopen, Copy and Paste, delete an atom, Clean Up and press "Show the flat drawing again". The model
   follows the move, turn, flip and uniform resize just as it does without a tilt and stays current or becomes out of date

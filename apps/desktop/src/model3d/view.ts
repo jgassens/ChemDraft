@@ -1,6 +1,8 @@
 import {
-  model3dDrawingTurn, type Model3dQuaternion, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
+  MODEL3D_KEY, model3dDrawingCenter, model3dDrawingTurn, moleculeBeforeTilt, parseModel3dRecord,
+  type Model3dQuaternion, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
+import { transformPointForObject } from "@chemdraft/layout-engine";
 import { quatMultiply, rotateVectorByQuat } from "../interaction/rotation3d";
 
 declare const onDrawingNow: unique symbol;
@@ -70,4 +72,31 @@ export function storedModel3dView(
     // `0 -` keeps an unmoved offset +0, as it was stored.
     offset: { x: scale * right, y: 0 - scale * up }
   });
+}
+
+/** A join bakes the object's turn into the picture; bake it into the model too, not the flat drawing. */
+export function withModel3dRecordOnPage(before: MoleculeObject, after: MoleculeObject): MoleculeObject {
+  const raw = before.compatibility?.unknown[MODEL3D_KEY];
+  if (raw === undefined) return after;
+  const parsed = parseModel3dRecord(raw);
+  if (!parsed.ok) return after;
+  const record = parsed.value;
+  const oldMiddle = model3dDrawingCenter(before), newMiddle = model3dDrawingCenter(after);
+  const modelAt = transformPointForObject(before, {
+    x: oldMiddle.x + record.view.offset.x, y: oldMiddle.y + record.view.offset.y
+  });
+  const half = -before.rotation * Math.PI / 360;
+  const frame = { w: Math.cos(half), x: 0, y: 0, z: Math.sin(half) };
+  const drawing = moleculeBeforeTilt(after), atoms = new Map(drawing.atoms.map(atom => [atom.id, atom]));
+  const round = (value: number) => Object.is(Math.round(value * 100) / 100, -0) ? 0 : Math.round(value * 100) / 100;
+  return { ...after, compatibility: { warnings: [], ...after.compatibility, unknown: { ...after.compatibility?.unknown,
+    [MODEL3D_KEY]: { ...record, view: {
+      rotation: quatMultiply(frame, record.view.rotation), unitsPerAngstrom: record.view.unitsPerAngstrom,
+      offset: { x: modelAt.x - newMiddle.x, y: modelAt.y - newMiddle.y },
+      drawnAt: record.atoms.flatMap(atom => {
+        if (atom.id === undefined) return [];
+        const at = atoms.get(atom.id);
+        return at ? [round(at.x - newMiddle.x), round(at.y - newMiddle.y)] : [0, 0];
+      })
+    } } } } };
 }
