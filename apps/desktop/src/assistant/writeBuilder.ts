@@ -710,8 +710,35 @@ function buildExactMove(context: AssistantToolContext, input: ToolInput<"move_ob
       { clampToPage: false, translateAnchoredGeometry: object.type === "mechanism-arrow" });
   }
   return transformWrite(document, transformed, context, requestedIds,
-    `Moved ${countNoun(movedIds.size, "object")} by dx ${dx}, dy ${dy} page units (96 per inch; positive dx is right, positive dy is down)`,
+    `Moved ${countNoun(movedIds.size, "object")} ${moveDistanceWords(dx, dy)}`,
     { kind: "move", dx, dy });
+}
+
+/** A number with at most two decimals and no trailing zeros. */
+function twoDecimals(value: number): string {
+  return String(Math.round(value * 100) / 100);
+}
+
+/** One direction of an exact move in inches, for the user: "1 inch down", "less than 0.01 inches left". */
+function inchesWords(pageUnits: number, positive: string, negative: string): string {
+  const inches = Math.abs(pageUnits) / 96;
+  const amount = twoDecimals(inches);
+  const direction = pageUnits > 0 ? positive : negative;
+  if (amount === "0") return `less than 0.01 inches ${direction}`;
+  return `${amount} ${amount === "1" ? "inch" : "inches"} ${direction}`;
+}
+
+/** Page units (96 per inch, positive dx right, positive dy down) in plain words. */
+export function moveDistanceWords(dx: number, dy: number): string {
+  return [
+    ...(dx !== 0 ? [inchesWords(dx, "right", "left")] : []),
+    ...(dy !== 0 ? [inchesWords(dy, "down", "up")] : [])
+  ].join(" and ");
+}
+
+/** Degrees (positive clockwise on the page) in plain words: "90° clockwise". */
+export function turnWords(degrees: number): string {
+  return `${twoDecimals(Math.abs(degrees))}° ${degrees > 0 ? "clockwise" : "counterclockwise"}`;
 }
 
 /** The smallest turn the canvas's rotation makes; a smaller one leaves the molecule as it was. */
@@ -751,7 +778,7 @@ export function buildRotateObjects(context: AssistantToolContext, input: ToolInp
     }
   }
   return transformWrite(document, transformed, context, requestedIds,
-    `Rotated ${countNoun(entries.length, "molecule")} by ${input.degrees} degrees (positive is clockwise on the page) about the middle of each molecule's atoms (their average position)`,
+    `Turned ${countNoun(entries.length, "molecule")} ${turnWords(input.degrees)}${entries.length > 1 ? ", each about its own center" : ""}`,
     { kind: "rotate", degrees: input.degrees, unitOf });
 }
 
