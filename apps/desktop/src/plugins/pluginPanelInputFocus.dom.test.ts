@@ -141,7 +141,10 @@ describe.each(["macos", "windows"] as const)("persistent panel focus (%s)", (pla
     native("activated");
     shell.append(document.createElement("p"));
     await flush();
-    expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number));
+    // Only a Windows press on a dropdown select adds the flag (see the Windows select block below).
+    if (platform === "windows" && html.startsWith("<select>")) {
+      expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number), undefined, true);
+    } else expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number));
     press(shell);
     await flush();
     expect(request.mock.calls.map(([active]) => active)).toEqual([true, true]);
@@ -1178,15 +1181,17 @@ describe("palette lease generations", () => {
   });
 });
 
-describe("a refused acquisition and the list of a select (Linux)", () => {
-  // The refusal itself stands on every platform; only a Linux plugin panel's select pressed a
+describe("a refused acquisition and the list of a select (Linux, Windows)", () => {
+  // The refusal itself stands on every platform; only a Linux or Windows plugin panel's select pressed a
   // moment ago keeps its DOM focus, because blurring a select closes its list while it opens.
   it.each([
     ["linux", "<select><option>One</option></select>", true],
     ["linux", '<select multiple><option>One</option></select>', false],
     ["linux", "<input>", false],
     ["macos", "<select><option>One</option></select>", false],
-    ["windows", "<select><option>One</option></select>", false]
+    ["windows", "<select><option>One</option></select>", true],
+    ["windows", '<select multiple><option>One</option></select>', false],
+    ["windows", "<input>", false]
   ] as const)("panel on %s, %s: control keeps focus %s", async (platform, html, kept) => {
     const { shell, request, press } = mount(html, platform);
     const control = shell.querySelector("select, input")! as HTMLElement;
@@ -1251,5 +1256,102 @@ describe("a window loss on a plugin panel's select", () => {
     expect(document.activeElement).not.toBe(field);
     expect(request.mock.calls.at(-1)?.[0]).toBe(false);
     expect(key(field, "x").defaultPrevented).toBe(false);
+  });
+});
+
+describe("a Windows press on a dropdown select asks native code not to refocus the web view", () => {
+  const select = "<select><option>One</option><option>Two</option></select>";
+
+  it("sends selectInteraction with the acquisition: no pointer time, the flag fourth", async () => {
+    const { shell, request, press } = mount(select, "windows");
+    press(shell.querySelector("select")!);
+    await flush();
+    expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number), undefined, true);
+  });
+
+  it.each([
+    ["an input", "<input>", "input"],
+    ["a button", "<button>Go</button>", "button"],
+    ["a disabled select", "<select disabled><option>One</option></select>", "select"],
+    ["a select multiple", "<select multiple><option>One</option></select>", "select"],
+    ["a list box", '<select size="4"><option>One</option></select>', "select"],
+    ["a textarea", "<textarea></textarea>", "textarea"],
+    ["the shell", "<p>text</p>", "p"]
+  ])("does not send it for %s", async (_name, html, selector) => {
+    const { shell, request, press } = mount(html, "windows");
+    press(shell.querySelector(selector)!);
+    await flush();
+    expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number));
+  });
+
+  it("does not send it for label text that belongs to a select", async () => {
+    const { shell, request, press } = mount(`<label><span>Solvent</span>${select}</label>`, "windows");
+    press(shell.querySelector("span")!);
+    await flush();
+    expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number));
+    press(shell.querySelector("select")!);
+    await flush();
+    expect(request).toHaveBeenLastCalledWith(true, expect.any(Number), undefined, true);
+  });
+
+  it.each(["macos", "linux"] as const)("never sends it on %s, with the arguments of before", async (platform) => {
+    const { shell, request, press } = mount(select, platform);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_234);
+    press(shell.querySelector("select")!);
+    await flush();
+    clock.mockRestore();
+    if (platform === "linux") expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number), 1_234);
+    else expect(request).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number));
+  });
+
+  it("a refusal leaves the just-pressed select focused, but blurs an input", async () => {
+    const { shell, request, press } = mount(`${select}<input>`, "windows");
+    const field = shell.querySelector("select")!;
+    const input = shell.querySelector("input")!;
+    request.mockResolvedValueOnce(false);
+    press(field); field.focus();
+    await flush();
+    expect(document.activeElement).toBe(field);
+    request.mockResolvedValueOnce(false);
+    press(input); input.focus();
+    await flush();
+    expect(document.activeElement).not.toBe(input);
+  });
+
+  it("a refusal after the grace time blurs the select", async () => {
+    const { shell, request, press } = mount(select, "windows");
+    const field = shell.querySelector("select")!;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    request.mockImplementationOnce(async () => { clock.mockReturnValue(5_000); return false; });
+    press(field); field.focus();
+    await flush();
+    expect(document.activeElement).not.toBe(field);
+  });
+
+  it("a real deactivation still blurs the select and ends the interaction", async () => {
+    const { shell, request, press, native } = mount(select, "windows");
+    const field = shell.querySelector("select")!;
+    press(field); field.focus();
+    await flush();
+    expect(document.activeElement).toBe(field);
+    native("deactivated", undefined, "window");
+    await flush();
+    expect(document.activeElement).not.toBe(field);
+    expect(request.mock.calls.at(-1)?.[0]).toBe(false);
+  });
+
+  // Keys belong to the panel with a select focused, granted or refused, once its list has closed.
+  it.each([true, false])("keys on the select never reach the drawing (acquisition granted: %s)", async (granted) => {
+    const { shell, request, press, key, forward } = mount(select, "windows");
+    const field = shell.querySelector("select")!;
+    request.mockResolvedValueOnce(granted);
+    press(field); field.focus();
+    await flush();
+    expect(document.activeElement).toBe(field);
+    for (const value of ["Delete", "Backspace", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "b", "d", "z"]) {
+      key(field, value);
+      key(field, value, { ctrlKey: value === "z" });
+    }
+    expect(forward).not.toHaveBeenCalled();
   });
 });
