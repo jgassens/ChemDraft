@@ -293,7 +293,7 @@ export class LiveModel3d {
   private frameCancel?: () => void;
   private lastLayout?: Model3DLayout;
   private lastPose?: LivePose;
-  /** Where a moving slider is: drawn and reported by `settings()`, never part of the model or a record. */
+  /** Where a moving slider is: only drawn, never reported by `settings()`, part of the model or a record. */
   private previewed: Partial<Model3dSettings> = {};
   private readonly pressedHydrogens = new PressedHydrogens();
   private disposed = false;
@@ -352,9 +352,9 @@ export class LiveModel3d {
     return full > 0 ? model.place.unitsPerAngstrom / full : undefined;
   }
 
-  /** Plain values for a settings window; the live view itself never crosses to it. */
+  /** The stored values for a settings window, without a slider's preview: a preview is never shown as stored. */
   settings(): Model3dSettings | undefined {
-    const settings = this.model ? this.shownSettings(this.model) : this.displayOnly?.settings;
+    const settings = this.model ? this.model.settings : this.displayOnly?.settings;
     return settings ? { ...settings } : undefined;
   }
 
@@ -368,6 +368,13 @@ export class LiveModel3d {
   /** The settings window is closing and can no longer let its slider go: what is shown is stored. */
   storePreview(): void {
     for (const [key, value] of Object.entries(this.previewed)) this.setSetting(key as "depthFade" | "perspective", value as number);
+  }
+
+  /** A settings window that starts afresh (new or reloaded) holds no slider: a preview it left behind goes. */
+  dropPreview(): void {
+    if (this.disposed || Object.keys(this.previewed).length === 0) return;
+    this.previewed = {};
+    this.requestDraw();
   }
 
   /** Sets the model's size about its own middle, leaving the drawing's size alone. */
@@ -1261,7 +1268,7 @@ export class LiveModel3d {
   /** The box of `model` at rest where it stands, in page units. */
   private restBox(model: ModelState): LiveRect | undefined {
     const pose = { ...placeOf(model.place), coords: recordCoords(model.shape, model.topology) };
-    const layout = layoutLiveRecord(this.molecule, liveFrameRecord(this.molecule, model.topology, pose, model.settings, "3d"), this.paper ?? WHITE);
+    const layout = layoutLiveRecord(this.molecule, liveFrameRecord(this.molecule, model.topology, pose, model.settings, this.shownMode()), this.paper ?? WHITE);
     return layout && liveModelBox(layout.bounds, this.px());
   }
 
@@ -1427,6 +1434,7 @@ export class LiveModel3d {
 
   /** A record from outside replaces what is shown. Nothing else moves, and it is never answered. */
   private adopt(record: Model3dReadonly<Model3dRecordV1>): void {
+    const settingsBefore = this.model?.settings;
     // Settings chosen while a new shape was made were meant for it; the record from outside replaces both.
     const chosen = (Object.keys(this.freshSettings) as (keyof Model3dSettings)[]).map(settingLabel);
     this.dropDue("another change replaced the 3D model", chosen);
@@ -1469,7 +1477,8 @@ export class LiveModel3d {
     // A new shape is judged anew; a session that stopped refused only its own shape.
     this.pullRefused = undefined;
     this.model = model;
-    this.previewed = {};
+    // The slider keeps its preview unless this setting's stored value changed (it drops its own on the same rule).
+    this.previewed = previewsKept(this.previewed, settingsBefore, model?.settings);
     this.rest = this.restOf(model);
     this.committed = model ? { model: cloneModel(model), record } : undefined;
     this.pending = [];
@@ -1809,7 +1818,7 @@ export class LiveModel3d {
       if (this.phase === "rest" && asStored && !this.ease && this.committed) record = this.committed.record;
     }
     if (!model) record = this.displayOnly;
-    else if (!record && pose) record = liveFrameRecord(this.molecule, model.topology, pose, this.shownSettings(model), "3d");
+    else if (!record && pose) record = liveFrameRecord(this.molecule, model.topology, pose, this.shownSettings(model), this.shownMode());
     const layout = record ? layoutLiveRecord(this.molecule, record, this.paper ?? WHITE) : undefined;
     this.lastLayout = layout;
     this.lastPose = pose;
@@ -1853,6 +1862,15 @@ export class LiveModel3d {
 
   private shownSettings(model: ModelState): Model3dSettings {
     return { ...model.settings, ...this.previewed };
+  }
+
+  /**
+   * The mode on show, as the window hides marks by it: in Both a visible mark keeps its own charge, so a moving
+   * frame drawn as if shown alone would put that charge on the model a second time.
+   */
+  private shownMode(): Model3dShow {
+    const show = this.state().show;
+    return show === "2d" ? "3d" : show;
   }
 
   /** What `model` looks like now: its shape as the engine has it, hydrogens a pull pressed together held apart. */
@@ -2106,3 +2124,15 @@ const defaultStereoCheck: LiveModel3dStereoCheck = molecule => {
   }
   return check;
 };
+
+/** The previews of settings whose stored value `before` and `after` share; none without both. */
+function previewsKept(
+  previewed: Partial<Model3dSettings>, before: Model3dSettings | undefined, after: Model3dSettings | undefined
+): Partial<Model3dSettings> {
+  if (!before || !after) return {};
+  const kept: Partial<Model3dSettings> = {};
+  for (const key of Object.keys(previewed) as ("depthFade" | "perspective")[]) {
+    if (before[key] === after[key]) kept[key] = previewed[key];
+  }
+  return kept;
+}

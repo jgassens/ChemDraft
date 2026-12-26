@@ -50,7 +50,9 @@ const host = vi.hoisted(() => ({
   coordinators: [] as unknown[],
   dialogOpens: 0,
   commandSyncs: 0,
-  recordReads: 0
+  recordReads: 0,
+  /** The panel's listeners for its native deactivation. */
+  deactivations: new Set<() => void>()
 }));
 
 vi.mock("@chemdraft/chem-core", async original => {
@@ -105,7 +107,13 @@ vi.mock("../../dialogs/DialogCoordinator", async original => {
   };
 });
 
-vi.mock("../../plugins/pluginPanelInputFocus", () => ({ installPluginPanelInputFocus: () => () => undefined }));
+vi.mock("../../plugins/pluginPanelInputFocus", () => ({
+  installPluginPanelInputFocus: () => () => undefined,
+  listenPanelDeactivation: (listener: () => void) => {
+    host.deactivations.add(listener);
+    return () => { host.deactivations.delete(listener); };
+  }
+}));
 vi.mock("../../plugins/pluginPanelPointerFeed", () => ({ installPluginPanelPointerFeed: () => () => undefined }));
 vi.mock("../../model3d", async original => {
   const actual = await original<typeof import("../../model3d")>();
@@ -487,6 +495,12 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("wireframe");
 
     const slider = panel()!.querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    const press = (type: string) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerdown" ? 1 : 0 });
+      Object.defineProperties(event, { pointerId: { value: 3 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+      return event;
+    };
+    await act(async () => slider.dispatchEvent(press("pointerdown")));
     for (const value of [10, 40, 80]) {
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
@@ -495,7 +509,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
       expect(slider.value).toBe(String(value));
     }
-    await act(async () => slider.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    await act(async () => slider.dispatchEvent(press("pointerup")));
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.8);
     await command("edit.undo");
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
@@ -643,6 +657,8 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
 
   const drawingWrites = () => host.writeFile.mock.calls.filter(([path]) => path === "/tmp/workshop.chemdraft");
   const model = (id = "m") => (record(id) as { model: Model3dReadonly<Model3dRecordV1> }).model;
+  /** What a slider only previews on a live model: drawn there and nowhere else. */
+  const previewOf = (live: LiveModel3d) => (live as unknown as { previewed: Record<string, number> }).previewed;
   const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const slider = (setting: Slid = "depthFade") => nativePanel().querySelector<HTMLInputElement>(`[data-setting='${setting}']`)!;
   const painted = () => act(async () => { await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined))); });
@@ -671,10 +687,10 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await later(10);
   }
 
-  async function onSlider(type: string, setting?: Slid) {
+  async function onSlider(type: string, setting?: Slid, { pointerId = 7, isPrimary = true, buttons = type === "pointerdown" ? 1 : 0 } = {}) {
     await act(async () => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerdown" ? 1 : 0 });
-      Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "touch" }, isPrimary: { value: true } });
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, clientX: -40, clientY: 20 });
+      Object.defineProperties(event, { pointerId: { value: pointerId }, pointerType: { value: "touch" }, isPrimary: { value: isPrimary } });
       slider(setting).dispatchEvent(event);
     });
     await later(10);
@@ -811,6 +827,9 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     });
     await later(1_000);
     expect(model().settings).toMatchObject({ depthFade: 0.1, perspective: 0.9, style: "wireframe" });
+    // The slider drops its own value once the new stored one reaches it, and the picture has dropped it too.
+    await vi.waitFor(() => expect(slider().value).toBe("10"));
+    expect(previewOf(host.models.at(-1)!)).toEqual({});
     await drag(80);
     await letGo();
     expect(model().settings).toMatchObject({ depthFade: 0.8, perspective: 0.9, style: "wireframe" });
@@ -858,9 +877,20 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     "pointer up": async () => { await onSlider("pointerup"); },
     "lost capture": async () => { await onSlider("lostpointercapture"); },
     "pointer cancel": async () => { await onSlider("pointercancel"); },
-    "key up": async () => { await sliderKey("keyup", "Shift"); },
+    "a movement with no button down": async () => { await onSlider("pointermove"); },
     "blur": async () => { await act(async () => slider().blur()); await later(10); },
-    "a change with no key down": async () => { await sliderChange(); },
+    "the window's blur": async () => { await act(async () => window.dispatchEvent(new Event("blur"))); await later(10); },
+    "pagehide": async () => { await act(async () => window.dispatchEvent(new Event("pagehide"))); await later(10); },
+    "a hidden document": async () => {
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      hidden.mockRestore();
+      await later(10);
+    },
+    "the panel's native deactivation": async () => {
+      await act(async () => host.deactivations.forEach(listener => listener()));
+      await later(10);
+    },
     "Escape": async () => { await sliderKey("keydown", "Escape"); },
     "the close button": async () => {
       await act(async () => nativePanel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
@@ -872,8 +902,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
         detail: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)
       })));
       await later(10);
-    },
-    "the slider being removed": async () => { await act(async () => nativeRoot!.unmount()); nativeRoot = undefined; await later(10); }
+    }
   };
 
   it.each(Object.keys(WAYS) as (keyof typeof WAYS)[])("stores once by %s", async way => {
@@ -924,6 +953,241 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(snapshot()).toBe(before);
     await sliderKey("keyup", "ArrowRight");
     await expectOneStepTo(0.34);
+  });
+
+  it("ends a drag only by its own pointer: neither the browser's change nor an unrelated key-up does", async () => {
+    await openWithPanel();
+    const before = snapshot();
+    await act(async () => slider().focus());
+    await pointerDrag(55);
+    await sliderChange();
+    await sliderKey("keyup", "Shift");
+    await sliderKey("keyup", "ArrowRight");
+    await sliderKey("keydown", "Shift");
+    await drag(65);
+    await sliderKey("keyup", "Shift");
+    expect(snapshot()).toBe(before);
+    await drag(80);
+    expect(snapshot()).toBe(before);
+    await letGo();
+    await expectOneStepTo(0.8);
+  });
+
+  it("stores a release outside the window once, and a second finger neither starts nor ends anything", async () => {
+    await openWithPanel();
+    const before = snapshot();
+    await pointerDrag(40);
+    await onSlider("pointerdown", undefined, { pointerId: 8, isPrimary: false });
+    await drag(60);
+    await onSlider("pointerup", undefined, { pointerId: 8, isPrimary: false });
+    await onSlider("lostpointercapture", undefined, { pointerId: 8, isPrimary: false });
+    expect(snapshot()).toBe(before);
+    await drag(80);
+    // Released outside the window: the captured slider still hears its own pointer's release there.
+    await onSlider("pointerup");
+    expect(model().settings.depthFade).toBe(0.8);
+    const after = snapshot();
+    await onSlider("lostpointercapture");
+    await sliderChange();
+    await later(1_000);
+    expect(snapshot()).toBe(after);
+    await expectOneStepTo(0.8);
+  });
+
+  it("ends a drag whose release was lost at the next movement with no button down", async () => {
+    await openWithPanel();
+    await pointerDrag(45, 70);
+    // A movement with the button still down is the drag going on.
+    await onSlider("pointermove", undefined, { buttons: 1 });
+    expect(model().settings.depthFade).toBe(0.3);
+    await onSlider("pointermove");
+    expect(model().settings.depthFade).toBe(0.7);
+    const after = snapshot();
+    await onSlider("pointermove");
+    await onSlider("pointerup");
+    expect(snapshot()).toBe(after);
+    await expectOneStepTo(0.7);
+  });
+
+  it.each(["with", "without"] as const)("stores at the window's blur in mid-drag, %s more movement after it", async more => {
+    await openWithPanel();
+    await pointerDrag(55, 60);
+    await act(async () => window.dispatchEvent(new Event("blur")));
+    await later(10);
+    expect(model().settings.depthFade).toBe(0.6);
+    const blurred = snapshot();
+    if (more === "with") {
+      // The pointer is still down: what it moves now previews, and its release stores that once.
+      await drag(70);
+      await drag(85);
+      expect(snapshot()).toBe(blurred);
+      await letGo();
+      expect(model().settings.depthFade).toBe(0.85);
+      await command("edit.undo");
+    } else {
+      await letGo();
+      expect(snapshot()).toBe(blurred);
+    }
+    await expectOneStepTo(0.6);
+  });
+
+  it("stores a change with no pointer or key (assistive technology) at once, one step each", async () => {
+    await openWithPanel();
+    for (const value of [40, 50]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), String(value));
+        slider().dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await later(10);
+      expect(model().settings.depthFade).toBe(value / 100);
+    }
+    await command("edit.undo");
+    await expectOneStepTo(0.4);
+  });
+
+  it("drops its own value at an Undo in mid-drag: letting go without moving stores nothing", async () => {
+    await openWithPanel();
+    await pointerDrag(60);
+    await letGo();
+    expect(model().settings.depthFade).toBe(0.6);
+    await pointerDrag(80);
+    await command("edit.undo");
+    await painted();
+    await later(10);
+    expect(model().settings.depthFade).toBe(0.3);
+    // The slider and the picture both show the stored value again.
+    expect(slider().value).toBe("30");
+    expect(previewOf(host.models.at(-1)!)).toEqual({});
+    const undone = snapshot();
+    await letGo();
+    await later(1_000);
+    expect(snapshot()).toBe(undone);
+    // Nothing new was stored: Redo still has the step.
+    await command("edit.redo");
+    expect(model().settings.depthFade).toBe(0.6);
+  });
+
+  it("stores nothing old after the panel is hidden in mid-drag, Undo, opened again and clicked", async () => {
+    await openWithPanel();
+    await pointerDrag(55, 80);
+    // Hidden by the document: its native window hears no release, the document stores what it shows.
+    await command("structure.openInteractive3d");
+    await later(10);
+    expect(model().settings.depthFade).toBe(0.8);
+    await command("edit.undo");
+    expect(model().settings.depthFade).toBe(0.3);
+    await command("structure.openInteractive3d");
+    await later(10);
+    await vi.waitFor(() => expect(slider().value).toBe("30"));
+    const reopened = snapshot();
+    await onSlider("pointermove");
+    await onSlider("pointerdown");
+    await onSlider("pointerup");
+    await onSlider("lostpointercapture");
+    await sliderChange();
+    await act(async () => slider().blur());
+    await later(1_000);
+    expect(snapshot()).toBe(reopened);
+    await command("edit.redo");
+    expect(model().settings.depthFade).toBe(0.8);
+  });
+
+  it.each(["without", "with"] as const)(
+    "agrees in panel, picture and document when the panel reloads in mid-drag, %s its pagehide", async pagehide => {
+      await openWithPanel();
+      await pointerDrag(55, 80);
+      const live = host.models.at(-1)!;
+      expect(previewOf(live)).toEqual({ depthFade: 0.8 });
+      if (pagehide === "with") {
+        await act(async () => window.dispatchEvent(new Event("pagehide")));
+        await later(10);
+      }
+      // A reload runs no cleanup of the old page and starts with nothing.
+      await act(async () => nativeRoot!.unmount());
+      nativeContainer!.remove();
+      await mountNativePanel();
+      // The new page asks for its first state (as it does when its listener is ready or its window gains focus).
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await later(10);
+      const stored = pagehide === "with" ? 0.8 : 0.3;
+      await vi.waitFor(() => expect(slider().value).toBe(String(stored * 100)));
+      expect(model().settings.depthFade).toBe(stored);
+      expect(previewOf(live)).toEqual({});
+      if (pagehide === "with") await expectOneStepTo(0.8);
+      else {
+        await command("edit.undo");
+        expect(record().status).toBe("none");
+      }
+    });
+
+  it.each(["slow", "stuck"] as const)("sends the last value before closing with %s sends, and never hangs", async sends => {
+    await openWithPanel();
+    const forward = vi.mocked(invoke).getMockImplementation()!;
+    const order: string[] = [];
+    const stuck: (() => void)[] = [];
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      const request = args as { event?: string; payload?: { kind?: string } } | undefined;
+      if (name === "plugin_panel_event_forward" && request?.event === "chemdraft://workshop3d-panel-action") {
+        if (sends === "stuck") return new Promise(resolve => { stuck.push(() => resolve(undefined)); });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        order.push(request.payload!.kind!);
+      } else if (name === "hide_plugin_panel_window") order.push("hide");
+      return forward(name, args);
+    });
+    await onSlider("pointerdown");
+    await drag(55);
+    await drag(70);
+    await drag(80);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    if (sends === "slow") {
+      await later(150);
+      expect(order).toEqual(["preview"]);
+      await later(200);
+      // The preview of 70 and 80 that the stored 80 replaced were never sent.
+      expect(order).toEqual(["preview", "setting", "hide"]);
+      await expectOneStepTo(0.8);
+    } else {
+      await later(400);
+      expect(order).toEqual([]);
+      await later(200);
+      expect(order).toEqual(["hide"]);
+      // The panel's queue lives as long as its page: let the next test start with it empty.
+      while (stuck.length) {
+        stuck.splice(0).forEach(resolve => resolve());
+        await later(10);
+      }
+    }
+  });
+
+  it("hears an action sent directly after a tab change on listeners attached once", async () => {
+    await openWithPanel();
+    const attach = vi.spyOn(window, "addEventListener");
+    const actionListeners = () => attach.mock.calls.filter(([type]) => type === "chemdraft://workshop3d-panel-action").length;
+    await command("document.new");
+    await command("document.previousTab");
+    await act(async () => {
+      await sendWorkshop3dPanelAction(targeted({ kind: "setting", key: "style", value: "stick" }));
+    });
+    await later(10);
+    expect(actionListeners()).toBe(0);
+    await vi.waitFor(() => expect(model().settings.style).toBe("stick"));
+  });
+
+  it("draws a mark's charge once in Both while a slider moves", async () => {
+    await openWithPanel(markedDrawing());
+    await command("structure.model3d.showBoth");
+    await act(async () => { for (let frame = 0; frame < 3; frame += 1) host.times.forEach(time => time.frame(5_000)); });
+    await later(1_000);
+    await vi.waitFor(() => expect(model().show).toBe("both"));
+    await act(async () => host.times.forEach(time => time.frame()));
+    const charges = () => [...liveLayer()!.querySelectorAll("text")].map(text => text.textContent ?? "").join(" ");
+    const atRest = charges();
+    await pointerDrag(80);
+    await act(async () => host.times.forEach(time => time.frame()));
+    expect(previewOf(host.models.at(-1)!)).toEqual({ depthFade: 0.8 });
+    expect(charges()).toBe(atRest);
+    await letGo();
+    expect(model()).toMatchObject({ show: "both", settings: { depthFade: 0.8 } });
   });
 
   it.each(["with", "without"] as const)(

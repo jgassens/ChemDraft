@@ -221,29 +221,52 @@ Settings redraw immediately. Controls that change the model are disabled in 2D a
 model, then the Workshop's own latest refusal or failure. Only then does it ask for the Select tool when a drawing
 tool hides the live controls, or for 3D or Both when the molecule is shown in 2D.
 
-While a slider (depth fade, perspective) moves, its value is only shown; the document changes once, when it is let
-go. So nothing waits to be stored, and nothing that reads the document (autosave, Save, export, copy, Undo, quit)
-knows about sliders.
+While a slider (depth fade, perspective) moves, its value is only previewed; the document changes once, when the
+gesture ends. So nothing waits to be stored, and nothing that reads the document (autosave, Save, export, copy, Undo,
+quit) knows about sliders. No message says that a drag began or ended, and no timer stores.
 
-- Each movement sends `preview`. The live model keeps the value apart from its settings: it is drawn and reported by
-  `settings()` (so the panel's slider does not jump), and no record holds it. A turn or pull that finishes meanwhile
-  stores the settings without it.
-- `setting` of that key, a record from outside (Undo and Redo among them), a new model and the end of the live model
-  take the preview away.
-- The slider keeps the value not yet stored in one variable and sends `setting` once, the same message a drop-down
-  list sends, at the first of: pointer up, lost capture, pointer cancel, key up (any key), blur, the browser's own
-  `change` event while no key is down (assistive technology), the panel closing, or the slider being removed or
-  disabled. A pointer press sends a value still waiting too, so that a key-up that never came stays its own step.
-  There is no message for the start of a drag.
+- Each movement sends `preview`. The live model keeps the value apart from its settings: it is only drawn. Neither
+  `settings()` nor the panel's state reports it, and the controller publishes nothing for it, so a preview is never
+  shown as stored. A turn or pull that finishes meanwhile stores the settings without it.
+- `setting` of that key, a record from outside that changes that key's stored value (Undo and Redo among them), a new
+  model and the end of the live model take the preview away. A record from outside that leaves the key's value as it
+  was keeps it, as the slider does.
+- A panel that asks for its first state (a request with `after` 0: new or reloaded) holds no slider, so the document
+  drops any preview left behind (`dropPreview`). A request from a panel that already has the newest revision gets no
+  copy.
+- The slider (`PercentSlider`) owns its gesture: the primary pointer pressed on it (its id remembered and captured), or
+  the arrow, Page Up/Down, Home or End key that began moving it, without Ctrl, Alt or Meta. Only up, cancel or lost
+  capture of that pointer, a movement of it with no button down (its release was lost, outside the window say), or the
+  key-up of that key ends it; then it sends `setting` once, the same message a drop-down list sends. The browser's
+  `change` in the middle of a drag, a second finger, and the key-up of any other key change nothing. React's
+  `onChange` hears both `input` and `change`: during a gesture it previews; with no pointer or key (assistive
+  technology) each change is stored at once, one step each.
+- What is not stored yet is also stored, once, at the slider's blur, the window's blur, `pagehide`, a hidden document,
+  the panel's native deactivation (`listenPanelDeactivation`), the panel closing and the slider being disabled. A
+  pointer still held then stays the gesture: its further movement previews, and its release stores once more. A press
+  stores what a key-up or a release that never came left behind, as its own step. Removing the slider stores nothing.
+- A new stored value of its setting that arrives while the slider holds one not stored (Undo, an outside change) drops
+  the slider's own; the next movement starts a new preview, and letting go without moving stores nothing. After
+  storing, the slider shows the value it sent until the next state arrives, so the thumb never jumps back. A panel
+  opened anew (`opened` in its state) holds nothing of a gesture from before it was hidden.
+- The panel sends its actions one after another in one queue (`sendWorkshop3dPanelAction`), so a preview never
+  overtakes its setting. A waiting preview that a newer value of the same setting replaced is left out, and a failed
+  send does not stop the queue. Closing waits for the queue, at most half a second
+  (`WORKSHOP3D_PANEL_CLOSE_WAIT_MS`), before it reports the closing and hides the window.
 - A native panel window that the command hides may never hear its slider let go, so closing also has the live model
   store what it only shows (`storePreview`).
 - A `setting` for another tab or molecule is dropped like any action: a slider that was not let go before the
-  selection, tab or tool changed writes nothing.
+  selection, tab or tool changed writes nothing. The document window attaches its panel listeners once and reads the
+  Workshop of the tab shown; only its subscription follows the Workshop, so an action that arrives during a tab
+  change is not lost.
 
-A key-up of another key in the middle of a drag stores one more step, never one per movement. A key-up that never
-comes leaves a preview until the next of those events, and blocks nothing. Undo in the middle of a drag runs on the
-stored value; letting go then makes one new step. Like any change to the document, the step made on letting go also
+"Finished" means that the document has received the change; the slider's own picture of it is not the measure. A
+key-up that never comes leaves the gesture open until the next press, blur or deactivation, and blocks nothing. Undo in
+the middle of a drag runs on the stored value. Like any change to the document, the step made on letting go also
 commits a color preview still open in another window, as its own step before it.
+
+While a slider moves in Both, each live frame is drawn in the mode on show, so the charge of a visible mark stays
+beside the drawing and does not appear a second time on the model.
 
 A Workshop status message belongs to the molecule object, the 2D / 3D / Both choice and the Select-tool state it was
 made with. It disappears when any of those changes and does not return on its own; there is no timer. A refusal thus

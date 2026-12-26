@@ -3,14 +3,19 @@ import { defaultModel3dSettings } from "@chemdraft/chem-core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listenForWorkshop3dPanelActions, publishWorkshop3dPanelSnapshot, type Workshop3dPanelAction, type Workshop3dPanelTargetState } from "./panelBridge";
+import {
+  listenForWorkshop3dPanelActions, publishWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, workshop3dPanelActionsSent,
+  type Workshop3dPanelAction, type Workshop3dPanelTargetState
+} from "./panelBridge";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const native = vi.hoisted(() => ({ invoke: vi.fn(async (_name: string, _args?: unknown) => undefined) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
-vi.mock("../../plugins/pluginPanelInputFocus", () => ({ installPluginPanelInputFocus: () => () => undefined }));
+vi.mock("../../plugins/pluginPanelInputFocus", () => ({
+  installPluginPanelInputFocus: () => () => undefined, listenPanelDeactivation: () => () => undefined
+}));
 vi.mock("../../plugins/pluginPanelPointerFeed", () => ({ installPluginPanelPointerFeed: () => () => undefined }));
 vi.mock("../../window-manager", async original => ({
   ...await original<typeof import("../../window-manager")>(),
@@ -102,6 +107,46 @@ describe("the native 3D Workshop panel side", () => {
     await move("70");
     await act(async () => panel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
     expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.7 });
+  });
+
+  it("sends actions one after another, leaves out a waiting preview a newer value replaced, and goes on after a failure", async () => {
+    const forwarded: unknown[] = [];
+    let release = () => {};
+    native.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      const payload = (args as { payload?: Workshop3dPanelAction } | undefined)?.payload;
+      if (name !== "plugin_panel_event_forward" || !payload) return undefined;
+      forwarded.push(payload.kind === "preview" || payload.kind === "setting" ? `${payload.kind} ${payload.key} ${payload.value}` : payload.kind);
+      if (forwarded.length === 1) await new Promise<void>(resolve => { release = resolve; });
+      if (payload.kind === "renew") throw new Error("the window went away");
+      return undefined;
+    });
+    try {
+      const target = { tabId: "tab", moleculeId: "m" };
+      const first = sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.1 });
+      await act(async () => { await Promise.resolve(); });
+      const sends = [
+        first,
+        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.2 }),
+        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "perspective", value: 0.5 }),
+        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.3 }),
+        sendWorkshop3dPanelAction({ ...target, kind: "renew" }),
+        sendWorkshop3dPanelAction({ ...target, kind: "setting", key: "depthFade", value: 0.4 })
+      ];
+      let drained = false;
+      void workshop3dPanelActionsSent().then(() => { drained = true; });
+      await act(async () => { await Promise.resolve(); });
+      // The first is on its way: nothing overtakes it.
+      expect(forwarded).toEqual(["preview depthFade 0.1"]);
+      expect(drained).toBe(false);
+      await act(async () => { release(); await Promise.allSettled(sends); });
+      expect(forwarded).toEqual(["preview depthFade 0.1", "preview perspective 0.5", "renew", "setting depthFade 0.4"]);
+      expect((await Promise.allSettled(sends)).map(result => result.status))
+        .toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected", "fulfilled"]);
+      expect(drained).toBe(true);
+    } finally {
+      release();
+      native.invoke.mockImplementation(async () => undefined);
+    }
   });
 
   it("sends a slider that another molecule replaces with the old molecule's name", async () => {

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
-import { installPluginPanelInputFocus } from "../../plugins/pluginPanelInputFocus";
+import { installPluginPanelInputFocus, listenPanelDeactivation } from "../../plugins/pluginPanelInputFocus";
 import { installPluginPanelPointerFeed } from "../../plugins/pluginPanelPointerFeed";
 import { hideCurrentPanelWindow } from "../../plugins/panelWindowControls";
 import { notifyPluginPanelClosed, pluginPanelWindowId } from "../../plugins/panelBridge";
 import { startPaletteWindowDrag } from "../../window-manager";
 import {
-  listenForWorkshop3dPanelSnapshots, requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction,
+  listenForWorkshop3dPanelSnapshots, requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, workshop3dPanelActionsSent,
   WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelAction, type Workshop3dPanelSnapshot
 } from "./panelBridge";
-import { Workshop3dPanelControls, WORKSHOP3D_PANEL_CLOSING_EVENT } from "./Workshop3dPanel";
+import { Workshop3dPanelControls, WORKSHOP3D_PANEL_STORE_EVENT } from "./Workshop3dPanel";
+
+/** How long closing waits for the panel's last actions to be sent: never longer, so closing never hangs. */
+export const WORKSHOP3D_PANEL_CLOSE_WAIT_MS = 500;
 
 /** A messenger only: the document window owns the model, selection, settings and history. */
 export function Workshop3dPanelWindow() {
@@ -17,6 +20,8 @@ export function Workshop3dPanelWindow() {
   snapshotRef.current = snapshot;
   const dragPointer = useRef<number | undefined>(undefined);
   useEffect(() => installPluginPanelInputFocus(document.body), []);
+  // The window lost activation natively (another app, a click away): what a slider holds is stored.
+  useEffect(() => listenPanelDeactivation(() => { window.dispatchEvent(new Event(WORKSHOP3D_PANEL_STORE_EVENT)); }), []);
   useEffect(() => installPluginPanelPointerFeed(pluginPanelWindowId(
     WORKSHOP3D_PANEL_IDENTITY.pluginId, WORKSHOP3D_PANEL_IDENTITY.panelId)), []);
   useEffect(() => {
@@ -49,9 +54,15 @@ export function Workshop3dPanelWindow() {
     };
   }, []);
   const close = useCallback(() => {
-    window.dispatchEvent(new Event(WORKSHOP3D_PANEL_CLOSING_EVENT));
-    void notifyPluginPanelClosed(WORKSHOP3D_PANEL_IDENTITY).catch(() => undefined);
-    void hideCurrentPanelWindow().catch(() => undefined);
+    window.dispatchEvent(new Event(WORKSHOP3D_PANEL_STORE_EVENT));
+    // The last setting reaches the document before the closing, which would store a preview still drawn there.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<void>(resolve => { timer = setTimeout(resolve, WORKSHOP3D_PANEL_CLOSE_WAIT_MS); });
+    void Promise.race([workshop3dPanelActionsSent(), waited]).then(() => {
+      clearTimeout(timer);
+      void notifyPluginPanelClosed(WORKSHOP3D_PANEL_IDENTITY).catch(() => undefined);
+      void hideCurrentPanelWindow().catch(() => undefined);
+    });
   }, []);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -84,7 +95,7 @@ export function Workshop3dPanelWindow() {
         <span className="palette-title-label">3D Workshop</span>
       </div>
       <div className="workshop3d-native-content">
-        {snapshot ? <Workshop3dPanelControls state={snapshot.state} onAction={action} /> : <p className="workshop3d-hint">Opening 3D Workshop…</p>}
+        {snapshot ? <Workshop3dPanelControls state={snapshot.state} revision={snapshot.revision} onAction={action} /> : <p className="workshop3d-hint">Opening 3D Workshop…</p>}
       </div>
     </aside>
   );

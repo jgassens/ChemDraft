@@ -157,11 +157,14 @@ describe("3D Workshop controller", () => {
       expect(t.controller.panel.snapshot().settings[key]).toBe(value);
     }
     const moving = t.document();
+    const shown = t.controller.panel.snapshot();
     t.controller.panel.preview("m", "perspective", 0.3);
     t.controller.panel.preview("m", "perspective", 0.7);
     t.controller.panel.preview("other", "perspective", 0.9);
     expect(t.document()).toBe(moving);
-    expect(t.controller.panel.snapshot().settings.perspective).toBe(0.7);
+    // A preview only draws: the panel's state is the stored one, the same object, and nothing is published.
+    expect(t.controller.panel.snapshot()).toBe(shown);
+    expect(t.controller.panel.snapshot().settings.perspective).toBe(stored(t).settings.perspective);
     t.controller.panel.setSetting("m", "perspective", 0.7);
     expect(stored(t).settings.perspective).toBe(0.7);
     expect(t.labels.filter(label => label === "Change 3D perspective")).toHaveLength(1);

@@ -59,7 +59,9 @@ vi.mock("../../dialogs/dialogTransport", async original => ({
     close: async () => undefined
   }
 }));
-vi.mock("../../plugins/pluginPanelInputFocus", () => ({ installPluginPanelInputFocus: () => () => undefined }));
+vi.mock("../../plugins/pluginPanelInputFocus", () => ({
+  installPluginPanelInputFocus: () => () => undefined, listenPanelDeactivation: () => () => undefined
+}));
 vi.mock("../../plugins/pluginPanelPointerFeed", () => ({ installPluginPanelPointerFeed: () => () => undefined }));
 
 vi.mock("../../nativePrompt", async original => {

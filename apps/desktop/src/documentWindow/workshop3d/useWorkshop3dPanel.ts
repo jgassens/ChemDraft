@@ -35,6 +35,8 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
   const openRef = useRef(open);
   openRef.current = open;
   const opening = useRef(0);
+  /** Counts the openings, so that a panel shown again drops what a slider kept while it was hidden. */
+  const openings = useRef(0);
   const revision = useRef(0);
   const frame = useRef<number | undefined>(undefined);
   const sent = useRef<Workshop3dPanelTargetState | undefined>(undefined);
@@ -58,7 +60,9 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
       window.cancelAnimationFrame(frame.current);
       frame.current = undefined;
     }
-    const state: Workshop3dPanelTargetState = { ...latest.current.workshop.panel.snapshot(), tabId: latest.current.tabId };
+    const state: Workshop3dPanelTargetState = {
+      ...latest.current.workshop.panel.snapshot(), tabId: latest.current.tabId, opened: openings.current
+    };
     if (!force && sent.current && samePanelState(sent.current, state)) return;
     sent.current = state;
     void publishWorkshop3dPanelSnapshot({ revision: ++revision.current, state }).catch(() => undefined);
@@ -99,15 +103,19 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
   const actionRef = useRef(action);
   actionRef.current = action;
 
+  // Attached once: listeners attached anew at a tab change lose what arrives in between. They read the Workshop now shown.
   useEffect(() => {
     if (WEB_DEMO || !isDesktopRuntime()) return;
-    const workshop = options.workshop;
     const actions = listenForWorkshop3dPanelActions((next, source) => actionRef.current(next, source));
     const requests = listenForWorkshop3dPanelRequests(request => {
       if (!openRef.current) {
         close();
         return;
       }
+      // A panel new or reloaded holds no slider: a preview it left behind would be drawn as if it were stored.
+      if (request.after === 0) latest.current.workshop.panel.dropPreview();
+      // A panel that has the newest state needs no copy, which would only end what it shows as sent.
+      if (request.after !== 0 && request.after === revision.current) return;
       // The detached window may have survived a document reload with a higher counter.
       revision.current = Math.max(revision.current, request.after);
       publishRef.current(true);
@@ -116,15 +124,20 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
       identity.pluginId === WORKSHOP3D_PANEL_IDENTITY.pluginId && identity.panelId === WORKSHOP3D_PANEL_IDENTITY.panelId;
     const closed = listenForPluginPanelCloses(identity => { if (isMine(identity)) close(); });
     const nativeClosed = listenForNativePanelWindowCloses(identity => { if (isMine(identity)) close(); });
-    const unsubscribe = workshop.subscribe(queue);
     return () => {
-      actions(); requests(); closed(); nativeClosed(); unsubscribe();
+      actions(); requests(); closed(); nativeClosed();
       if (frame.current !== undefined) {
         window.cancelAnimationFrame(frame.current);
         frame.current = undefined;
       }
     };
-  }, [close, options.workshop, queue]);
+  }, [close]);
+
+  // Only the subscription follows the Workshop of the tab shown.
+  useEffect(() => {
+    if (WEB_DEMO || !isDesktopRuntime()) return;
+    return options.workshop.subscribe(queue);
+  }, [options.workshop, queue]);
 
   useEffect(() => {
     sent.current = undefined;
@@ -159,6 +172,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     }
     if (state.modelStatus === "none" || state.modelStatus === "current") workshop.open();
     sent.current = undefined;
+    openings.current += 1;
     openRef.current = true;
     setOpen(true);
   }, [close]);
@@ -178,7 +192,7 @@ function BrowserPanel({ workshop, tabId, action, close }: {
 }
 
 function samePanelState(a: Workshop3dPanelTargetState, b: Workshop3dPanelTargetState): boolean {
-  return a.tabId === b.tabId && a.selectedId === b.selectedId && a.size === b.size && a.show === b.show &&
+  return a.tabId === b.tabId && a.opened === b.opened && a.selectedId === b.selectedId && a.size === b.size && a.show === b.show &&
     a.modelStatus === b.modelStatus && a.modelReason === b.modelReason && a.status === b.status &&
     a.selectToolActive === b.selectToolActive && a.drawViewReason === b.drawViewReason &&
     a.live.phase === b.live.phase && a.live.pullRefused === b.live.pullRefused &&

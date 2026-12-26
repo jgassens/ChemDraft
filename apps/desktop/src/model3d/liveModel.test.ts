@@ -1,7 +1,8 @@
 // The live model with a fake clock, fake display frames and a fake engine session: the animations, the pointer in
 // every order, one record per finished action and none otherwise, and nothing left after dispose().
 import {
-  createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type DocumentPage, type Model3dRecordV1, type MoleculeObject
+  createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type DocumentPage, type Model3dRecordV1, type Model3dSettings,
+  type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeDrawnBounds, planPageSvgRender, transformPointForObject, type PageSvgFragment } from "@chemdraft/layout-engine";
 import { normalizeNativeMoleculeGeometry, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
@@ -23,6 +24,8 @@ import { MODEL3D_ENGINE, model3dSessionSeed } from "./record";
 import { storedModel3dView } from "./view";
 
 const LIMIT = { timeout: 60_000 };
+/** What a slider only previews on `live`: drawn, and never reported by `settings()`. */
+const previewOf = (live: LiveModel3d) => (live as unknown as { previewed: Partial<Model3dSettings> }).previewed;
 let alanine: MoleculeObject;
 beforeAll(async () => {
   installNodeRdkitModuleLoader();
@@ -418,7 +421,9 @@ describe("one record per finished action", () => {
     for (const value of [0.1, 0.4, 0.8]) {
       t.live.preview("depthFade", value);
       t.time.frame();
-      expect(t.live.settings()?.depthFade).toBe(value);
+      // A preview is never shown as stored: the panel keeps the stored value, only the picture changes.
+      expect(t.live.settings()?.depthFade).toBe(before.settings.depthFade);
+      expect(previewOf(t.live)).toEqual({ depthFade: value });
       expect(t.owner.records).toHaveLength(1);
     }
     expect(t.drawing.last()!.model).not.toEqual(atRest);
@@ -450,11 +455,13 @@ describe("one record per finished action", () => {
     expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Turn 3D model"]);
     expect(t.owner.records[1]!.record.settings.depthFade).toBe(fade);
     store(t, t.owner.records[1]!.record);
-    expect(t.live.settings()?.depthFade).toBe(0.9);
+    expect(t.live.settings()?.depthFade).toBe(fade);
+    expect(previewOf(t.live)).toEqual({ depthFade: 0.9 });
   });
 
   it.each([
-    "the same setting set", "an outside record", "a new model", "the record taken away", "the end"
+    "the same setting set", "an outside record of that setting", "a new model", "the record taken away", "the end",
+    "a settings window that starts afresh"
   ] as const)("takes a slider's shown value away with %s", LIMIT, async how => {
     const t = setup();
     const opening = await opened(t);
@@ -464,7 +471,9 @@ describe("one record per finished action", () => {
     t.time.frame();
     const handed = t.owner.records.length;
     if (how === "the same setting set") t.live.setSetting("depthFade", fade);
-    else if (how === "an outside record") store(t, { ...structuredClone(opening), settings: { ...opening.settings, style: "stick" } });
+    else if (how === "an outside record of that setting") {
+      store(t, { ...structuredClone(opening), settings: { ...opening.settings, depthFade: 0.1, style: "stick" } });
+    } else if (how === "a settings window that starts afresh") t.live.dropPreview();
     else if (how === "a new model") {
       t.live.setShow("2d");
       t.time.frame(0);
@@ -478,11 +487,23 @@ describe("one record per finished action", () => {
     } else if (how === "the record taken away") t.live.update(withoutModel3d(t.molecule));
     else t.live.dispose();
     t.time.frame();
-    expect(t.live.settings()?.depthFade ?? fade).toBe(fade);
+    expect(previewOf(t.live)).toEqual({});
     if (how === "the same setting set") {
       expect(t.owner.records).toHaveLength(handed);
       expect(t.live.settings()?.depthFade).toBe(fade);
     }
+  });
+
+  it("keeps a slider's preview through an outside record (Undo) that leaves its setting as it was", LIMIT, async () => {
+    const t = setup();
+    const opening = await opened(t);
+    store(t, opening);
+    t.live.preview("depthFade", 0.9);
+    t.live.preview("perspective", 0.6);
+    store(t, { ...structuredClone(opening), settings: { ...opening.settings, perspective: 0.1, style: "stick" } });
+    // The slider drops its own on the same rule: only where the stored value of its setting changed.
+    expect(previewOf(t.live)).toEqual({ depthFade: 0.9 });
+    expect(t.live.settings()).toMatchObject({ depthFade: opening.settings.depthFade, perspective: 0.1, style: "stick" });
   });
 
   it("stores what is only shown when its settings window closes, once", LIMIT, async () => {

@@ -510,17 +510,35 @@ its painted, rotated bounds.
   on letting go, once, and never in the middle of a drag (watch WebKitGTK and WKWebView in particular, and a finger
   drag that wanders up or down). Hold an Arrow key, then Home and End: a held key is one step. With a screen reader
   (VoiceOver, Narrator, Orca), raise and lower the slider: each change is stored.
-- Hold a slider and, without letting go: switch to another app; press Escape; close the panel by its button and by
-  the command (each keeps the value shown, as one step); choose 2D; Undo and Redo by shortcut (they act on the stored
-  value, and letting go then adds one step); Save, Export and Copy (they hold the stored value); wait for autosave;
-  click another molecule, another tab or another tool (nothing is written, unless the value was already stored by the
-  panel window losing the keyboard). Afterwards nothing is stuck: the slider, Undo and Redo work, and reopening the
-  panel and clicking a slider adds no step of its own.
+- Each of these is exactly one Undo step, and an unchanged drag none: drag a slider and release the button outside the
+  panel window, outside the document window, and on another monitor; drag, keep the button down, leave the window,
+  release there and move back over the slider with no button down; hold an Arrow key until it repeats, then release
+  it; press and release Shift (and on Windows and Linux Alt) in the middle of a pointer drag and keep dragging; drag
+  with a finger on a touch screen at a slant, and touch a second finger down and lift it again mid-drag (the page
+  never scrolls and the first finger keeps the gesture); with a pen, drag and lift. Check that the thumb follows the
+  pointer during the drag on every system (the slider captures its pointer) and that it does not jump back after
+  letting go.
+- Hold a slider and, without letting go: switch to another app (Cmd+Tab, Alt+Tab, a click on another app's window:
+  the value so far is stored once; moving on before releasing previews, and the release stores once more); press
+  Escape (the slider keeps the key and stores; a second Escape closes the panel); close the panel by its button and
+  by the command (each keeps the value shown, as one step); choose 2D; Undo and Redo by shortcut (an Undo that
+  changes this slider's value drops the slider's own, the thumb shows the stored value, and letting go without moving
+  stores nothing; an Undo of another setting leaves the drag going); Save, Export and Copy (they hold the stored
+  value); wait for autosave; click another molecule, another tab or another tool (nothing is written, unless the value
+  was already stored by the panel window losing the keyboard). Afterwards nothing is stuck: the slider, Undo and Redo
+  work, and hiding the panel, Undo, reopening the panel and clicking a slider adds no step of its own beyond the
+  click's own value.
+- Reload the panel window in the middle of a drag (in a development build): the panel, the picture and the document
+  show the same value, the stored one, or the value so far when the page could still send it on leaving. Close the
+  panel right after the last movement while the computer is busy: the last value is stored and closing never takes
+  longer than half a second.
 - Let an agent or plugin replace the model while a slider is held: its values stay, and letting go changes only that
   slider's setting. Open the system Colors panel, pick without confirming, then drag a slider: the pick is not
   committed while the slider moves; letting go commits it as its own step, as a drop-down choice does.
-- On Windows and Linux, tap Alt while dragging a slider: the panel window has no menu bar, so nothing opens; the
-  release of any key, Alt included, stores the value so far as one step, and the drag goes on to a second.
+- On Windows and Linux, tap Alt while dragging a slider: the panel window has no menu bar, so nothing opens, and the
+  drag goes on as one step. If the system takes the keyboard for its window menu instead (the slider loses the focus),
+  the value so far is stored once and the drag goes on to a second. Alt with an arrow key is never a slider gesture:
+  if the slider moves, each such change is its own step. On macOS, Option with an arrow behaves the same.
 - With the Rotate or stretch box open, change the style in the panel, and separately change it while a pull settles;
   Save and change tabs at that moment: the file opens with the drawing and the last stored model, and the drawing is
   unchanged; only the waiting 3D change may be missing.

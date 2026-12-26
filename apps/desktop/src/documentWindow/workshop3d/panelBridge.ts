@@ -27,6 +27,8 @@ export interface Workshop3dPanelRequest {
 
 export interface Workshop3dPanelTargetState extends Workshop3dPanelState {
   tabId: string;
+  /** Counts the panel's openings: a panel opened anew holds nothing a slider left from before. */
+  opened?: number;
 }
 
 export interface Workshop3dPanelSnapshot {
@@ -65,12 +67,53 @@ export function listenForWorkshop3dPanelRequests(handler: (request: Workshop3dPa
     record(payload) && Number.isInteger(payload.after) && (payload.after as number) >= 0, handler);
 }
 
-export async function sendWorkshop3dPanelAction(action: Workshop3dPanelAction): Promise<void> {
+interface QueuedAction { action: Workshop3dPanelAction; done(error?: unknown): void }
+const queuedActions: QueuedAction[] = [];
+let sending: Promise<void> | undefined;
+
+/**
+ * Sends one action after another, so that none overtakes an earlier one (a preview its slider's setting, say). A
+ * waiting preview that a newer value of the same setting replaces is left out; a failed send does not stop the rest.
+ */
+export function sendWorkshop3dPanelAction(action: Workshop3dPanelAction): Promise<void> {
   // Browser palettes call their document handler directly, never a page-global action event.
-  if (!isDesktopRuntime()) return;
-  window.dispatchEvent(new CustomEvent(ACTION_EVENT, { detail: action }));
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("plugin_panel_event_forward", { event: ACTION_EVENT, payload: action });
+  if (!isDesktopRuntime()) return Promise.resolve();
+  if (action.kind === "preview" || action.kind === "setting") {
+    for (let index = queuedActions.length - 1; index >= 0; index -= 1) {
+      const waiting = queuedActions[index]!.action;
+      if (waiting.kind === "preview" && waiting.key === action.key && waiting.tabId === action.tabId &&
+          waiting.moleculeId === action.moleculeId) queuedActions.splice(index, 1)[0]!.done();
+    }
+  }
+  const sent = new Promise<void>((resolve, reject) => {
+    queuedActions.push({ action, done: error => error === undefined ? resolve() : reject(error) });
+  });
+  sending ??= sendQueuedActions();
+  return sent;
+}
+
+/** Resolves once every action handed to `sendWorkshop3dPanelAction` so far has been sent or has failed. */
+export function workshop3dPanelActionsSent(): Promise<void> {
+  return sending ?? Promise.resolve();
+}
+
+async function sendQueuedActions(): Promise<void> {
+  // Runs once `sending` holds this run: a send from inside a listener joins it instead of starting a second one.
+  await Promise.resolve();
+  try {
+    for (let next = queuedActions.shift(); next; next = queuedActions.shift()) {
+      try {
+        window.dispatchEvent(new CustomEvent(ACTION_EVENT, { detail: next.action }));
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("plugin_panel_event_forward", { event: ACTION_EVENT, payload: next.action });
+        next.done();
+      } catch (error) {
+        next.done(error ?? new Error("The 3D Workshop action was not sent."));
+      }
+    }
+  } finally {
+    sending = undefined;
+  }
 }
 
 export function listenForWorkshop3dPanelActions(
@@ -114,7 +157,7 @@ function isSnapshot(payload: unknown): payload is Workshop3dPanelSnapshot {
     record(state.live) && typeof state.live.phase === "string" && isShow(state.live.show) &&
     record(state.settings) && isShow(state.show) && typeof state.modelStatus === "string" &&
     (state.size === undefined || typeof state.size === "number") && typeof state.status === "string" &&
-    typeof state.selectToolActive === "boolean" &&
+    typeof state.selectToolActive === "boolean" && (state.opened === undefined || Number.isInteger(state.opened)) &&
     (state.drawViewReason === undefined || typeof state.drawViewReason === "string");
 }
 
