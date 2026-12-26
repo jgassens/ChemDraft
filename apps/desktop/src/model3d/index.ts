@@ -20,3 +20,20 @@ export {
   storedModel3dView,
   type Model3dDrawingView
 } from "./view";
+export {
+  LIVE_CLOSE_MS,
+  LIVE_OPEN_MS,
+  LiveModel3d,
+  type LiveModel3dCursor,
+  type LiveModel3dHold,
+  type LiveModel3dOptions,
+  type LiveModel3dOwner,
+  type LiveModel3dPart,
+  type LiveModel3dPhase,
+  type LiveModel3dPointer,
+  type LiveModel3dState
+} from "./liveModel";
+export { createSvgLiveModel3dSurface, type LiveModel3dPicture, type LiveModel3dSurface } from "./livePaint";
+export { moleculeFrameTurn, pageVectorInMoleculeFrame, turnOnScreen } from "./liveGeometry";
+export type { LiveRect } from "./liveBox";
+export { connectLiveModel3dPointer, LIVE_MODEL3D_CURSORS, type LiveModel3dPointerOptions } from "./livePointer";
