@@ -52,15 +52,15 @@ export const ASSISTANT_TOOLS: readonly AssistantToolDefinition[] = [
 const ROTATE_OBJECTS = define("rotate_objects", "Rotate up to 100 in-scope whole molecules by degrees: positive turns " +
   "clockwise on the page, about the middle of each molecule's atoms (their average position). Chemistry, carried charges and " +
   "upright labels are kept. Refused, with the reason, when a turn would overlap other objects or take a molecule off its " +
-  "page (the page is never enlarged), for a molecule inside brackets or with an arrow attached to it, and for a turn under " +
-  "0.05 degrees. At most 256 objects may change in one call.", WRITE, false, write.rotateObjects);
+  "page (the page is never enlarged), for a molecule with an arrow attached to it, and for a turn under 0.05 degrees. " +
+  "Polymers are left alone: a structure in polymer brackets is not turned, and nothing is turned into them. At most 256 objects may change in one call.", WRITE, false, write.rotateObjects);
 /** The 0.1.33 description of move_objects; plugins declaring 0.1.32 or older keep the 1.2.6 one above. */
 const MOVE_OBJECTS_DESCRIPTION = "Move up to 100 in-scope objects beside another object, into a row/grid, or by an exact " +
   "distance with to.by { dx, dy }. dx and dy are in the same page units as x and y in get_document (96 per inch, not " +
   "points); positive dx is right, positive dy is down. An exact move never asks to enlarge the page: it is refused, " +
   "saying how far it can go, when it would overlap other objects or take an object further off its page. Curved arrows, " +
-  "attached reaction arrows and brackets must move together with what they point at or enclose; a refusal says when a " +
-  "bracketed structure can't be moved. At most 256 objects may change in one call.";
+  "attached reaction arrows must move together with what they point at. Polymers are left alone: an exact move does not " +
+  "move polymer brackets or a structure in them, and moves nothing into them. At most 256 objects may change in one call.";
 export function assistantToolDefinitions(declaredRange?: string): readonly AssistantToolDefinition[] {
   const extended = supportsPluginAssistantLayoutTools(declaredRange ?? "");
   return [...ASSISTANT_TOOLS.map(tool => tool.name === "move_objects" && extended

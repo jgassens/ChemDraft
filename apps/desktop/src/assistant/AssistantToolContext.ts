@@ -1,4 +1,4 @@
-import type { ChemDraftDocument, DocumentObject, DocumentPage, DocumentPatch, MoleculeObject } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, DocumentObject, DocumentPatch, MoleculeObject } from "@chemdraft/chem-core";
 import type { ReactionSchemeLayoutOptions } from "@chemdraft/document-workflow-core";
 import type {
   PluginManifest, PluginNameToStructureRequest, PluginNameToStructureResult,
@@ -8,25 +8,12 @@ import type {
 import type { PluginWriteScopePages } from "@chemdraft/plugin-host";
 
 export interface AssistantRect { x: number; y: number; width: number; height: number }
-/** One repeat unit a write would change: its pair, the brackets drawing it, and the refusal sentence. */
-export interface RepeatUnitChange {
-  pairId: string;
-  bracketIds: string[];
-  message: string;
-  /** Set when what the unit holds can't be worked out, before the write or after it. */
-  unresolved?: string;
-  /** What would have to move as one for this unit to stay as it is, read from the page before the write: the
-   * molecules it holds and its brackets, with those of every pair that holds one of the same molecules. */
-  structure: { bracketIds: string[]; moleculeIds: string[] };
-}
 export interface AssistantLayout {
   moveObject(document: ChemDraftDocument, objectId: string, position: { x: number; y: number },
     options: { clampToPage: false; translateAnchoredGeometry?: boolean }): ChemDraftDocument;
   rotateMolecule(document: ChemDraftDocument, objectId: string, center: { x: number; y: number }, degrees: number): ChemDraftDocument;
   moleculeCenter(molecule: MoleculeObject): { x: number; y: number };
   groupedObjectIds(objects: readonly DocumentObject[], ids: readonly string[]): string[];
-  /** The tool sessions' repeat-unit check (`toolSessionRepeatUnitChanges`): each unit the write would change. */
-  repeatUnitChanges(before: DocumentPage, after: DocumentPage): RepeatUnitChange[];
 }
 export const PAGE_GROWTH_UNANSWERED = "declined: no answer to the enlarge-page question within 5 minutes";
 export interface AssistantPageGrowth {
@@ -72,9 +59,6 @@ export interface AssistantToolContext {
   labelEditWriteFailure?(error: unknown): unknown;
   /** Host-injected desktop transforms; the tool layer never imports app workflows. */
   layout?: AssistantLayout;
-  /** Writes are checked by the request-bound path, which refuses any change of place to a molecule that carries
-   * the bracket-multiplier note, its brackets moving with it or not. */
-  requestBound?: true;
   chemistry: {
     /** Host loads the existing chemistry adapter; tool builders remain engine-independent. */
     reactionProductAligner?(): Promise<NonNullable<ReactionSchemeLayoutOptions["alignProduct"]>>;

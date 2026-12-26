@@ -18,10 +18,10 @@ export { assertCanonical, inspectMolecule, inspectSmiles } from "../plugins/requ
 import { RESERVED_PLUGIN_OBJECT_IDS } from "../plugins/reservedObjectIds";
 import {
   assistantScope, recordAssistantInsertions, requireDocument, PAGE_GROWTH_UNANSWERED,
-  type AssistantToolContext, type AssistantPageGrowth, type RepeatUnitChange
+  type AssistantToolContext, type AssistantPageGrowth
 } from "./AssistantToolContext";
 import {
-  ASSISTANT_MARGIN, RELATIVE_GAP, choosePagePlacements, objectRect, pageContentRect, relativeRect, unionRects,
+  ASSISTANT_MARGIN, RELATIVE_GAP, choosePagePlacements, objectRect, overlaps, pageContentRect, relativeRect, unionRects,
   type RelativeSide, type PagePlacements
 } from "./placement";
 import { toolSchemas, type ToolInput } from "./tools/schemas";
@@ -553,99 +553,32 @@ function pageEdgeRefusal(before: ChemDraftDocument, after: ChemDraftDocument, ch
   return undefined;
 }
 
-type Page = ChemDraftDocument["pages"][number];
-type BracketedStructure = RepeatUnitChange["structure"] & { unresolved?: string };
-
-/** Whether the molecule's chemistry record says it is inside a repeat unit, which keeps both write checks from
- * reading it at a new place. A lone typed group is never read, so it moves like anything else. */
-function notedInBrackets(page: Page, id: string): boolean {
-  const object = page.objects.find(candidate => candidate.id === id);
-  if (object?.type !== "molecule" || (object.atoms.length === 1 && object.atoms[0]!.labelLiteral && !object.bonds.length)) return false;
-  return !!object.chemistry?.warnings.some(warning => warning.code === "chemistry.bracket_multiplier");
-}
-
-/** The pairs marking `moleculeIds`, every molecule those pairs mark, and so on: what keeps its meaning only as a
- * whole. A pair the canvas made names its molecule, so moving one of the two is no change of membership. */
-function markedStructure(page: Page, moleculeIds: readonly string[]): BracketedStructure {
-  const pairs = [...bracketPairs(page.objects).values()]
-    .filter(pair => bracketPairUsage(pair) !== "generic")
-    .map(pair => ({ pair, membership: resolveRepeatUnitAtomMembership(pair, page.objects, { atomPosition: transformPointForObject }) }));
-  const molecules = new Set(moleculeIds), brackets = new Set<string>();
-  let unresolved: string | undefined;
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const { pair, membership } of pairs) {
-      if (brackets.has(pair[0]!.id) || ![...membership.referencedObjectIds].some(id => molecules.has(id))) continue;
-      pair.forEach(bracket => brackets.add(bracket.id));
-      for (const id of membership.referencedObjectIds) {
-        if (page.objects.some(object => object.id === id && object.type === "molecule")) molecules.add(id);
-      }
-      if (membership.reason !== "its atom membership is empty") unresolved ??= membership.reason;
-      grew = true;
-    }
-  }
-  return { moleculeIds: [...molecules], bracketIds: [...brackets], ...(unresolved !== undefined && { unresolved }) };
-}
-
-const listed = (ids: Iterable<string>) => [...new Set(ids)].join(", ");
-const unknownUnit = (action: string, brackets: readonly string[], reason: string, turn: boolean) =>
-  `Cannot ${action}: ChemDraft can't work out what the repeat unit between brackets ${listed(brackets)} holds (${reason}), ` +
-  `and this ${turn ? "turn" : "move"} would change those brackets or what is at them. Leave them as they are.`;
-
-/** Why a move that would take apart or disturb a bracketed structure is refused. It advises moving the structure as
- * one only where that call would be accepted. */
-function bracketedMoveRefusal(context: AssistantToolContext, page: Page, structure: BracketedStructure, why: string,
-  moved: ReadonlySet<string>): string {
-  const action = "move these objects by that distance";
-  if (structure.unresolved !== undefined) return unknownUnit(action, structure.bracketIds, structure.unresolved, false);
-  const refused = `Cannot ${action}: ${why}.`;
-  const molecules = structure.moleculeIds, brackets = structure.bracketIds, all = [...molecules, ...brackets];
-  const leave = `leave ${listed(all)} where ${all.length > 1 ? "they are" : "it is"}`;
-  if (context.requestBound && molecules.some(id => notedInBrackets(page, id))) {
-    return `${refused} These tools can't move a bracketed structure; ${leave}.`;
-  }
-  if (all.every(id => moved.has(id))) {
-    return `${refused} All of the bracketed structure moves, so at that place the brackets would take in or lose atoms. Choose another distance.`;
-  }
-  const allowed = assistantScope(context);
-  const outside = all.filter(id => !allowed.has(id));
-  if (outside.length) {
-    return `${refused} The bracketed structure moves only as a whole, and ${listed(outside)} ${outside.length > 1 ? "are" : "is"} ` +
-      "not among the objects this request may change, so leave it where it is.";
-  }
-  return `${refused} Move ${molecules.length ? `${molecules.length > 1 ? "molecules" : "molecule"} ${listed(molecules)} and ` : ""}` +
-    `brackets ${listed(brackets)} together in one call, or leave them all where they are.`;
-}
-
-/** Refuses a move or turn that would disturb a repeat unit, or move a noted molecule without its whole structure. */
-function refuseDisturbedBrackets(context: AssistantToolContext, before: ChemDraftDocument, after: ChemDraftDocument,
-  moved: ReadonlySet<string>, kind: "move" | "rotate"): void {
-  const layout = requiredLayout(context);
+/** `to.by` and rotate_objects leave polymers alone. Only pairs that mean a repeat unit count (plain brackets, as around
+ * an ion, do not), resolvable or not: they, the molecules they mark and those in or touching the area between them stay
+ * put, and nothing is moved into that area. */
+function refusePolymerBrackets(before: ChemDraftDocument, after: ChemDraftDocument, changedIds: ReadonlySet<string>,
+  kind: "move" | "rotate"): void {
   for (const page of after.pages) {
     const previous = before.pages.find(candidate => candidate.id === page.id);
     if (!previous || previous.objects === page.objects) continue;
-    const changes = layout.repeatUnitChanges(previous, page);
-    if (changes.length) {
-      const unknown = changes.find(change => change.unresolved !== undefined);
-      const brackets = unknown?.bracketIds ?? changes.flatMap(change => change.bracketIds);
-      if (kind === "rotate") {
-        throw new Error(unknown ? unknownUnit("rotate those molecules", brackets, unknown.unresolved!, true)
-          : `Cannot rotate those molecules: it would change the repeat unit between brackets ${listed(brackets)}, and a bracketed structure can't be turned with rotate_objects.`);
-      }
-      const structure = unknown ? { bracketIds: brackets, moleculeIds: [], unresolved: unknown.unresolved } : {
-        bracketIds: [...new Set(changes.flatMap(change => change.structure.bracketIds))],
-        moleculeIds: [...new Set(changes.flatMap(change => change.structure.moleculeIds))]
-      };
-      throw new Error(bracketedMoveRefusal(context, previous, structure,
-        `it would change which atoms belong to the repeat unit between brackets ${listed(brackets)}`, moved));
+    const pairs = [...bracketPairs(previous.objects).values()].filter(pair => bracketPairUsage(pair) !== "generic").map(pair => ({
+      ids: pair.map(bracket => bracket.id), area: unionRects(pair.map(objectRect)),
+      marked: resolveRepeatUnitAtomMembership(pair, previous.objects, { atomPosition: transformPointForObject }).referencedObjectIds
+    }));
+    const changed = (objects: readonly DocumentObject[]) => objects.filter(object => object.type === "molecule" && changedIds.has(object.id));
+    const inside = (molecule: DocumentObject, pair: (typeof pairs)[number]) => overlaps(objectRect(molecule), pair.area, 1e-6);
+    const listed = (some: typeof pairs) => some.flatMap(pair => pair.ids).join(", ");
+    const held = pairs.filter(pair => pair.ids.some(id => changedIds.has(id)) ||
+      changed(previous.objects).some(molecule => pair.marked.has(molecule.id) || inside(molecule, pair)));
+    if (held.length) {
+      throw new Error(`These tools can't move or turn a structure in polymer brackets (${listed(held)}). Leave it where it is.`);
     }
-    const noted = [...moved].filter(id => notedInBrackets(previous, id));
-    if (kind !== "move" || !noted.length) continue;
-    const structure = markedStructure(previous, noted);
-    if (!structure.bracketIds.length) continue;
-    if (context.requestBound || [...structure.moleculeIds, ...structure.bracketIds].some(id => !moved.has(id))) {
-      throw new Error(bracketedMoveRefusal(context, previous, structure,
-        `molecule ${listed(noted)} is the repeat unit between brackets ${listed(structure.bracketIds)}`, moved));
+    for (const molecule of changed(page.objects)) {
+      const into = pairs.filter(pair => inside(molecule, pair));
+      if (into.length) {
+        throw new Error(`This ${kind === "move" ? "move" : "turn"} would put ${molecule.id} into the polymer brackets ${listed(into)}. ` +
+          (kind === "move" ? "Choose another distance." : "Leave it as it is."));
+      }
     }
   }
 }
@@ -666,7 +599,7 @@ function transformWrite(document: ChemDraftDocument, transformed: ChemDraftDocum
       "carried along, and one call may change at most 256. Split it into smaller calls.");
   }
   const moved = new Set(changed);
-  refuseDisturbedBrackets(context, document, transformed, moved, transform.kind);
+  refusePolymerBrackets(document, transformed, moved, transform.kind);
   const edge = pageEdgeRefusal(document, transformed, moved);
   if (edge) {
     const where = `${edge.object.type} ${edge.object.id} would end ${units(edge.amount)} units past the ${SIDE_NAMES[edge.side]} edge of page ${edge.pageId}`;
@@ -799,18 +732,6 @@ export function buildRotateObjects(context: AssistantToolContext, input: ToolInp
     throw new Error(`A turn of ${input.degrees} degrees is too small to change anything; the smallest turn is ${SMALLEST_TURN_DEGREES} degrees.`);
   }
   const page = entries[0]!.page;
-  for (const { object } of entries) {
-    if (object.type !== "molecule") continue;
-    for (const [, pair] of bracketPairs(page.objects)) {
-      const membership = resolveRepeatUnitAtomMembership(pair, page.objects, { atomPosition: transformPointForObject });
-      if (membership.members.some(member => member.molecule.id === object.id) ||
-          membership.structureOnlyMembers.some(member => member.id === object.id) ||
-          pair.some(bracket => bracket.containedObjectIds.includes(object.id))) {
-        throw new Error(`Cannot rotate molecule ${object.id}: it is inside brackets ${pair.map(bracket => bracket.id).join(", ")}, ` +
-          "and a bracketed structure can't be turned with rotate_objects.");
-      }
-    }
-  }
   let transformed = document;
   const unitOf = new Map<string, string>();
   for (const { object } of entries) {

@@ -643,12 +643,14 @@ and Windows x64 (WebView2). Record the build, platform, probe results and any er
   `to.by` `{dx: 96, dy: 0}`. It moves one inch right, the marks come along, no page prompt appears and
   one Undo restores it. Turn an unsymmetrical molecule by 30 degrees: it turns clockwise on the
   screen. Each of these must be refused with a sentence and leave the document unchanged: a move past
-  the page edge (the sentence gives how far it can go), a turn of 0.01 degrees, moving a bracketed
-  molecule without its brackets, turning a bracketed molecule, moving one end of a curved arrow's
+  the page edge (the sentence gives how far it can go), a turn of 0.01 degrees, moving or turning a
+  polymer (with or without its brackets), moving only one of its brackets, moving or turning another
+  molecule into them, moving one end of a curved arrow's
   targets, turning a molecule a curved arrow points at, and moving or turning one of two molecules
-  joined by a reaction arrow attached to their atoms. Select a polymer and both its brackets and move
-  them by one `to.by`: all three move together. With a stray or unfinished bracket pair elsewhere on
-  the page, restyling and moving an ordinary molecule away from it still work. Tilt a molecule with its 3D-tilt handle,
+  joined by a reaction arrow attached to their atoms. Restyling a polymer still works. Select an ion and
+  its plain brackets and move them by one `to.by`: all three move together. With a polymer and a stray or
+  unfinished bracket pair elsewhere on the page, restyling and moving an ordinary molecule away from them
+  still work. Tilt a molecule with its 3D-tilt handle,
   then move and turn it through the session: both succeed, and tilting it back flat gives the drawing
   from before the tilt.
 

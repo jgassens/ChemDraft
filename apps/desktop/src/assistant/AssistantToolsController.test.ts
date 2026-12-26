@@ -2327,64 +2327,145 @@ describe("tidying moves and turns through a limited session, with the real write
     return { open: open!, close: close! };
   }
 
-  it("refuses moving a polymer without its brackets, and the move it advises is accepted", async () => {
+  const ionMark = (s: Setup) => {
+    const atom = (find(s, s.molecule.id) as MoleculeObject).atoms[0]!;
+    const offset = nativeDrawingStyleFromObjectStyle(s.molecule.style).bondLengthPx * 0.6;
+    s.replace(toEngineDocument(normalizeCommittedDocument(applyChargeToolAtPoint(s.context.getDocument()!, 1,
+      { x: atom.x - offset, y: atom.y }))));
+    const mark = objects(s).find(object => object.type === "electron-mark")!;
+    expect(mark).toBeDefined();
+    return mark;
+  };
+  /** Brackets that mean no repeat unit, as drawn around an ion. */
+  function plainBrackets(s: Setup): [BracketObject, BracketObject] {
+    const { minX, maxX, minY, maxY } = box(find(s, s.molecule.id) as MoleculeObject);
+    s.replace(toEngineDocument(normalizeCommittedDocument(insertNativeBracket(s.context.getDocument()!,
+      { x: minX - 40, y: minY - 30 }, "square", { x: maxX + 40, y: maxY + 30 }))));
+    const [open, close] = objects(s).filter((object): object is BracketObject => object.type === "bracket");
+    return [open!, close!];
+  }
+
+  it.each([
+    ["a polymer", (s: Setup) => Object.values(polymer(s))],
+    ["a molecule with a charge mark in polymer brackets", (s: Setup) => {
+      const mark = ionMark(s);
+      const brackets = Object.values(polymer(s));
+      s.replace(toEngineDocument(applyPatch(s.context.getDocument()!, { op: "batch", patches: brackets.map(bracket => ({
+        op: "updateObject" as const, objectId: bracket.id, changes: { containedObjectIds: [s.molecule.id, mark.id] } })) })));
+      return brackets;
+    }],
+    ["a molecule next to a stray bracket", (s: Setup) => {
+      const { minX, minY } = box(s.molecule);
+      return strayPair(s, minX - 20, minY - 30);
+    }],
+    ["an ion in plain brackets", (s: Setup) => { ionMark(s); return plainBrackets(s); }]
+  ] as const)("restyles %s", async (_name, arrange) => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const ids = [s.molecule.id, ...arrange(s).map(bracket => bracket.id)];
+      const { sessionId } = await session(s, ids, ["style_objects"]);
+      const response = await s.bridge(sessionId, "style_objects", { objectIds: ids, style: { color: "#112233" } });
+      expect(failed(response), JSON.stringify(response)).toBe(false);
+      for (const id of ids) expect(find(s, id).style).toMatchObject({ color: "#112233" });
+    } finally { await s.finish(); }
+  });
+
+  it("leaves a polymer where it is, alone or with its brackets, and lets it be deleted", async () => {
     const s = setup(undefined, false, false, undefined, false, "^0.1.33");
     try {
       const { open, close } = polymer(s);
-      const molecule = find(s, s.molecule.id) as MoleculeObject;
+      const id = s.molecule.id;
       const before = s.context.getDocument()!;
-      const { requestId, sessionId } = await session(s, [molecule.id, open.id, close.id], ["move_objects", "rotate_objects", "delete_objects"]);
-      const by = { dx: 0.1, dy: -120.3 };
-      const alone = await s.bridge(sessionId, "move_objects", { objectIds: [molecule.id], to: { by } });
-      expect(failed(alone)).toBe(true);
-      expect(text(alone)).toContain(`Move molecule ${molecule.id} and brackets ${open.id}, ${close.id} together in one call`);
-      const turned = await s.bridge(sessionId, "rotate_objects", { objectIds: [molecule.id], degrees: 30 });
-      expect(failed(turned)).toBe(true);
-      expect(text(turned)).toMatch(/inside brackets .*can't be turned/);
+      const { requestId, sessionId } = await session(s, [id, open.id, close.id], ["move_objects", "rotate_objects", "delete_objects"]);
+      const by = { dx: 0, dy: -120 };
+      for (const [name, args] of [
+        ["move_objects", { objectIds: [id], to: { by } }],
+        ["move_objects", { objectIds: [id, open.id, close.id], to: { by } }],
+        ["move_objects", { objectIds: [open.id], to: { by } }],
+        ["rotate_objects", { objectIds: [id], degrees: 30 }]
+      ] as const) {
+        const response = await s.bridge(sessionId, name, args);
+        expect(failed(response), name).toBe(true);
+        expect(text(response), name).toBe(`These tools can't move or turn a structure in polymer brackets (${open.id}, ${close.id}). Leave it where it is.`);
+      }
       expect(s.context.getDocument()).toBe(before);
-      const together = await s.bridge(sessionId, "move_objects", { objectIds: [molecule.id, open.id, close.id], to: { by } });
-      expect(failed(together), JSON.stringify(together)).toBe(false);
-      expect(find(s, open.id)).toMatchObject({ x: open.x + by.dx, y: open.y + by.dy });
-      const moved = find(s, molecule.id) as MoleculeObject;
-      expect(moved.atoms[0]!.y).toBeCloseTo(molecule.atoms[0]!.y + by.dy, 9);
-      expect(moved.chemistry).toEqual(molecule.chemistry);
       // A deletion keeps its 1.2.6 behaviour: the member goes and its orphaned brackets are tidied at commit.
-      const deleted = await s.bridge(sessionId, "delete_objects", { objectIds: [molecule.id] });
+      const deleted = await s.bridge(sessionId, "delete_objects", { objectIds: [id] });
       expect(failed(deleted), JSON.stringify(deleted)).toBe(false);
       await s.controller.endRequest(s.plugin, { requestId });
       expect(s.history).toHaveLength(1);
     } finally { await s.finish(); }
   });
 
-  it("lets through only a polymer and brackets that went exactly the same way", async () => {
+  it("moves and turns nothing into polymer brackets", async () => {
     const s = setup(undefined, false, false, undefined, false, "^0.1.33");
     try {
+      const { minX, maxX, minY } = box(s.molecule);
       const { open, close } = polymer(s);
-      const molecule = find(s, s.molecule.id) as MoleculeObject;
+      // A long bond lying level above the brackets: turned upright, it reaches down between them.
+      const x = (minX + maxX) / 2, y = minY - 90;
+      const long: MoleculeObject = { ...s.molecule, id: "long", x: x - 100, y, width: 200, height: 0,
+        atoms: s.molecule.atoms.map((atom, index) => ({ ...atom, x: x - 100 + index * 200, y })) };
+      add(s, long);
       const before = s.context.getDocument()!;
-      s.select([molecule.id, open.id, close.id]);
-      await s.controller.beginRequest(s.plugin, { prompt: "move it" });
-      vi.mocked(callAssistantTool).mockImplementationOnce(async context => {
-        await context.write({ op: "batch", patches: [
-          { op: "updateObject", objectId: molecule.id, changes: { y: molecule.y - 119, atoms: molecule.atoms.map(atom => ({ ...atom, y: atom.y - 119 })) } },
-          ...[open, close].map(bracket => ({ op: "updateObject" as const, objectId: bracket.id, changes: { y: bracket.y - 120 } }))
-        ] });
-        return { content: [{ type: "text", text: "Moved" }] };
-      });
-      await expect(s.controller.callTool(s.plugin, { name: "style_objects", input: { objectIds: [molecule.id], style: {} } }))
-        .rejects.toThrow("is inside a repeat unit");
+      const { sessionId } = await session(s, [long.id], ["move_objects", "rotate_objects"]);
+      const moved = await s.bridge(sessionId, "move_objects", { objectIds: [long.id], to: { by: { dx: 0, dy: 90 } } });
+      expect(text(moved)).toBe(`This move would put long into the polymer brackets ${open.id}, ${close.id}. Choose another distance.`);
+      const turned = await s.bridge(sessionId, "rotate_objects", { objectIds: [long.id], degrees: 90 });
+      expect(text(turned)).toBe(`This turn would put long into the polymer brackets ${open.id}, ${close.id}. Leave it as it is.`);
       expect(s.context.getDocument()).toBe(before);
     } finally { await s.finish(); }
   });
 
-  it("advises no move of brackets that this request may not change", async () => {
+  it("moves and turns an ion in plain brackets", async () => {
     const s = setup(undefined, false, false, undefined, false, "^0.1.33");
     try {
-      const { open, close } = polymer(s);
-      const { sessionId } = await session(s, [s.molecule.id], ["move_objects"]);
-      const alone = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 0, dy: -120 } } });
-      expect(text(alone)).toContain(`${open.id}, ${close.id} are not among the objects this request may change, so leave it where it is`);
-      expect(text(alone)).not.toContain("together in one call");
+      ionMark(s);
+      const [open, close] = plainBrackets(s);
+      const molecule = find(s, s.molecule.id) as MoleculeObject;
+      const { sessionId } = await session(s, [molecule.id, open.id, close.id], ["move_objects", "rotate_objects"]);
+      const moved = await s.bridge(sessionId, "move_objects", { objectIds: [molecule.id, open.id, close.id], to: { by: { dx: 12, dy: 96 } } });
+      expect(failed(moved), JSON.stringify(moved)).toBe(false);
+      expect(find(s, open.id)).toMatchObject({ x: open.x + 12, y: open.y + 96 });
+      expect((find(s, molecule.id) as MoleculeObject).atoms[0]!.y).toBeCloseTo(molecule.atoms[0]!.y + 96, 9);
+      const turned = await s.bridge(sessionId, "rotate_objects", { objectIds: [molecule.id], degrees: 30 });
+      expect(failed(turned), JSON.stringify(turned)).toBe(false);
+    } finally { await s.finish(); }
+  });
+
+  it("moves and turns an unrelated molecule on a page with polymer and stray brackets", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      polymer(s);
+      strayPair(s, 30, 30);
+      add(s, shifted(s.molecule, "far", 200, -120));
+      const { sessionId } = await session(s, ["far"], ["move_objects", "rotate_objects"]);
+      for (const [name, args] of [["move_objects", { to: { by: { dx: 12, dy: 24 } } }], ["rotate_objects", { degrees: 30 }]] as const) {
+        const response = await s.bridge(sessionId, name, { objectIds: ["far"], ...args });
+        expect(failed(response), `${name}: ${JSON.stringify(response)}`).toBe(false);
+      }
+    } finally { await s.finish(); }
+  });
+
+  it("refuses an older move that changes a repeat unit, and makes one that does not as 1.2.6 did", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      // A pair that names no members holds what stands between it, so 1.2.6 read the molecule alone and let it go.
+      const { minX, maxX, minY, maxY } = box(s.molecule);
+      const open: BracketObject = { id: "repeat_open", type: "bracket", bracketKind: "square", pairId: "repeat_pair", side: "open",
+        repeatUnit: true, bracketUsage: "sru", x: minX - 20, y: minY - 30, width: 6, height: maxY - minY + 60, rotation: 0, style: {},
+        containedObjectIds: [] };
+      add(s, open, { ...open, id: "repeat_close", side: "close", x: maxX + 14, label: "n" });
+      add(s, shifted(s.molecule, "far", 200, -120));
+      const before = s.context.getDocument()!;
+      const { sessionId } = await session(s, [s.molecule.id, "far"], ["move_objects"]);
+      const out = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id], to: { relativeTo: "far", side: "below" } });
+      expect(failed(out)).toBe(true);
+      expect(text(out)).toContain('would change the chemistry or membership of repeat unit "repeat_pair"');
+      expect(s.context.getDocument()).toBe(before);
+      const beside = await s.bridge(sessionId, "move_objects", { objectIds: ["far"], to: { relativeTo: s.text.id, side: "below" } });
+      expect(failed(beside), JSON.stringify(beside)).toBe(false);
+      expect(find(s, "far")).not.toEqual(before.pages[0]!.objects.find(object => object.id === "far"));
     } finally { await s.finish(); }
   });
 
@@ -2413,25 +2494,16 @@ describe("tidying moves and turns through a limited session, with the real write
     } finally { await s.finish(); }
   });
 
-  it("refuses a write that reaches an unresolvable pair, saying so and advising no joint move", async () => {
+  it("does not move or turn a molecule between brackets whose contents can't be worked out", async () => {
     const s = setup(undefined, false, false, undefined, false, "^0.1.33");
     try {
       const { minX, minY } = box(s.molecule);
-      // The molecule lies between this pair's glyphs.
       const [open, close] = strayPair(s, minX - 20, minY - 30);
       const before = s.context.getDocument()!;
-      const { sessionId } = await session(s, [s.molecule.id, open.id, close.id], ["style_objects", "move_objects", "rotate_objects"]);
-      for (const [name, args] of [
-        ["style_objects", { objectIds: [s.molecule.id], style: { color: "#112233" } }],
-        ["style_objects", { objectIds: [open.id], style: { color: "#112233" } }],
-        ["move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 0, dy: 200 } } }],
-        ["move_objects", { objectIds: [s.molecule.id, open.id, close.id], to: { by: { dx: 0, dy: 200 } } }],
-        ["rotate_objects", { objectIds: [s.molecule.id], degrees: 30 }]
-      ] as const) {
-        const response = await s.bridge(sessionId, name, args);
-        expect(failed(response), name).toBe(true);
-        expect(text(response), name).toMatch(/(Cannot verify repeat unit "stray_pair" because|can't work out what the repeat unit between brackets stray_open, stray_close holds).*rotation frame/);
-        expect(text(response), name).not.toContain("together");
+      const { sessionId } = await session(s, [s.molecule.id], ["move_objects", "rotate_objects"]);
+      for (const [name, args] of [["move_objects", { to: { by: { dx: 0, dy: 200 } } }], ["rotate_objects", { degrees: 30 }]] as const) {
+        const response = await s.bridge(sessionId, name, { objectIds: [s.molecule.id], ...args });
+        expect(text(response), name).toBe(`These tools can't move or turn a structure in polymer brackets (${open.id}, ${close.id}). Leave it where it is.`);
       }
       expect(s.context.getDocument()).toBe(before);
     } finally { await s.finish(); }

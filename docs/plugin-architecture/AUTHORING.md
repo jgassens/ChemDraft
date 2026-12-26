@@ -45,19 +45,20 @@ small. Charges, radicals and lone pairs move and turn with their molecule, and c
 arrow. A curved (mechanism) arrow, or a reaction arrow with an end attached to a molecule or atom, moves along
 whole when everything it is attached to moves by the same distance; a move that would move only part of that is
 refused, naming the arrow and what else must move, and a molecule with such an arrow attached is not turned.
-(`insert_reaction` draws its arrows with free ends, so they are not attached to anything.) A move or turn that would
-change which atoms stand between a polymer's brackets is refused, and a bracketed structure is not turned. Through
-`createToolSession`, moving the molecules and their brackets together by the same distance is accepted and the
-refusal names what to move. Through `toolSessions.open` host tools, a molecule whose stored chemistry record notes
-the repeat unit can't be moved at all, and the refusal says so. A bracket pair whose contents can't be worked out is
-refused with that reason; through `createToolSession` it only stands in the way of a write that changes its brackets
-or a molecule in or touching the area between them. A reaction's invisible frame moves only with all its parts, and a legacy path without
-editable geometry is refused. These two never ask about page space and never enlarge the page: a move or turn
-that would take a changed object further off its page is refused, and the refusal says how far it can go. New
-or growing overlaps, with stationary objects or between objects changed by the same call, are refused (groups
-and reactions have invisible frames and never count); existing overlaps may shrink. One call may change at
-most 256 objects, counting what is carried along. Atom labels stay upright and the host verifies unchanged
-chemistry before writing. Plugins declaring 0.1.32 or older keep the 1.2.6 catalog, schemas and descriptions.
+(`insert_reaction` draws its arrows with free ends, so they are not attached to anything.) These two tools leave
+polymers alone. For brackets that mean a repeat unit, `to.by` and `rotate_objects` never move or turn the brackets,
+a molecule they mark, or a molecule in or touching the area between them, together or not, and never move or turn
+another molecule into that area. Plain brackets, as around an ion, don't count. Any other write that moves
+something is refused if it changes what a repeat unit is (through `createToolSession`); through `toolSessions.open`
+host tools the request-bound repeat-unit check applies, as before. A restyle moves nothing: through
+`createToolSession` brackets never stand in its way. A reaction's invisible frame moves only with all its parts,
+and a legacy path without editable geometry is refused. These two never ask about page space and never enlarge the
+page: a move or turn that would take a changed object further off its page is refused, and the refusal says how far
+it can go. New or growing overlaps, with stationary objects or between objects changed by the same call, are
+refused (groups and reactions have invisible frames and never count); existing overlaps may shrink. One call may
+change at most 256 objects, counting what is carried along. Atom labels stay upright and the host verifies
+unchanged chemistry before writing. Plugins declaring 0.1.32 or older keep the 1.2.6 catalog, schemas and
+descriptions.
 
 Always call `endRequest({ requestId })` in a `finally` block before the submit command returns.
 This closes its sessions and finishes one undo entry, leaving the changed objects selected. It

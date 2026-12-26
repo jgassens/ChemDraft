@@ -525,8 +525,7 @@ describe("tidying moves and turns on the request-bound path", () => {
       for (const objectIds of [[molecule.id], ids]) {
         const response = await call(f, session.sessionId, "move_objects", { objectIds, to: { by: { dx: 0, dy: -100 } } });
         expect(failed(response)).toBe(true);
-        expect(text(response)).not.toContain("together in one call");
-        expect(text(response)).toContain("These tools can't move a bracketed structure");
+        expect(text(response)).toBe(`These tools can't move or turn a structure in polymer brackets (${brackets.join(", ")}). Leave it where it is.`);
       }
       expect(f.docs.get("a")).toBe(before);
     } finally { await request.finish(); }
@@ -572,7 +571,7 @@ describe("tidying moves and turns on the request-bound path", () => {
       const part = await call(f, session.sessionId, "move_objects", { objectIds: [molecule.id], to: { by: { dx: 0, dy: -100 } } });
       expect(text(part)).toContain("curved arrow curved points at");
       const bracketed = await call(f, session.sessionId, "move_objects", { objectIds: [open.id, "close"], to: { by: { dx: 0, dy: -100 } } });
-      expect(text(bracketed)).toMatch(/repeat unit between brackets open, close/);
+      expect(text(bracketed)).toContain("structure in polymer brackets (open, close)");
       const turned = await call(f, session.sessionId, "rotate_objects", { objectIds: [molecule.id], degrees: 20 });
       expect(text(turned)).toContain("curved arrow curved is attached to it");
       expect(f.verify).not.toHaveBeenCalled();
