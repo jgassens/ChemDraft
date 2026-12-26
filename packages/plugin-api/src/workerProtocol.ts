@@ -345,6 +345,11 @@ export function supportsPluginModelCatalog(declaredRange: string): boolean {
   return declaresAtLeast(declaredRange, 33);
 }
 
+/** Limited assistant sessions and exact layout tools belong to 0.1.33. */
+export function supportsPluginAssistantLayoutTools(declaredRange: string): boolean {
+  return declaresAtLeast(declaredRange, 33);
+}
+
 /** Whether the plugin opted into the command's drawn atom selection. */
 export function supportsPluginHandoffSelection(declaredRange: string): boolean {
   return declaresAtLeast(declaredRange, 29);

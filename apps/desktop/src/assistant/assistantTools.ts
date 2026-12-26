@@ -1,9 +1,9 @@
-import type { PluginPermission } from "@chemdraft/plugin-api";
+import { supportsPluginAssistantLayoutTools, type PluginPermission } from "@chemdraft/plugin-api";
 import { isLabelEditWriteRefusal, LABEL_EDIT_WRITE_REFUSAL_FIELDS } from "@chemdraft/plugin-host";
 import {
   assistantScope, recordAssistantInsertions, requireDocument, type AssistantToolContext
 } from "./AssistantToolContext";
-import { toolJsonSchema, toolSchemas, type AssistantToolName, type ToolInput } from "./tools/schemas";
+import { moveObjectsSchemaFor, toolJsonSchema, toolSchemas, type AssistantToolName, type ToolInput } from "./tools/schemas";
 import * as read from "./tools/read";
 import * as chemistry from "./tools/chemistry";
 import * as write from "./tools/write";
@@ -28,7 +28,8 @@ const CHEM_WRITE: PluginPermission[] = [...WRITE, "chemistry.compute"];
 function define<N extends AssistantToolName>(name: N, description: string, permissions: PluginPermission[],
   readOnly: boolean, handler: (context: AssistantToolContext, input: ToolInput<N>) => unknown, timeoutMs = 30_000): AssistantToolDefinition {
   return { name, description, inputSchema: toolJsonSchema(name), permissions, timeoutMs, readOnly,
-    handler: async (context, input) => handler(context, toolSchemas[name].parse(input) as ToolInput<N>) };
+    handler: async (context, input) => handler(context, (name === "move_objects"
+      ? moveObjectsSchemaFor(context.plugin.apiVersion) : toolSchemas[name]).parse(input) as ToolInput<N>) };
 }
 // Four reads, three chemistry tools, and eight writes.
 export const ASSISTANT_TOOLS: readonly AssistantToolDefinition[] = [
@@ -48,8 +49,15 @@ export const ASSISTANT_TOOLS: readonly AssistantToolDefinition[] = [
   define("style_objects", "Change only style on up to 100 in-scope objects; atoms and bonds stay unchanged.", WRITE, false, write.styleObjects),
   define("move_objects", "Move up to 100 in-scope objects beside another object or into a row/grid, using host coordinates.", WRITE, false, write.moveObjects)
 ];
-export function listAssistantTools() {
-  return ASSISTANT_TOOLS.map(({ name, description, inputSchema, readOnly }) => ({ name, description,
+const ROTATE_OBJECTS = define("rotate_objects", "Rotate up to 100 in-scope whole molecules clockwise about their own centres, preserving chemistry and upright labels.", WRITE, false, write.rotateObjects);
+export function assistantToolDefinitions(declaredRange?: string): readonly AssistantToolDefinition[] {
+  const extended = supportsPluginAssistantLayoutTools(declaredRange ?? "");
+  return [...ASSISTANT_TOOLS.map(tool => tool.name === "move_objects" && extended
+    ? { ...tool, description: "Move up to 100 in-scope objects beside another object, into a row/grid, or by an exact page-space distance.", inputSchema: toolJsonSchema(tool.name, declaredRange) }
+    : tool), ...(extended ? [ROTATE_OBJECTS] : [])];
+}
+export function listAssistantTools(declaredRange?: string) {
+  return assistantToolDefinitions(declaredRange).map(({ name, description, inputSchema, readOnly }) => ({ name, description,
     inputSchema: structuredClone(inputSchema), annotations: { readOnlyHint: readOnly, idempotentHint: readOnly } }));
 }
 export function toolResult(value: unknown): AssistantToolResult {
@@ -72,7 +80,7 @@ export async function callAssistantTool(context: AssistantToolContext, name: str
   let writing = false;
   try {
     abort.signal.throwIfAborted();
-    const tool = ASSISTANT_TOOLS.find(tool => tool.name === name);
+    const tool = assistantToolDefinitions(context.plugin.apiVersion).find(tool => tool.name === name);
     if (!tool) throw new Error(`Unknown assistant tool "${name}".`);
     // A writing tool is refused whole while the user types an atom label: before it reads the draft,
     // builds or verifies a structure, or asks about page space. Nothing is queued.
@@ -90,14 +98,14 @@ export async function callAssistantTool(context: AssistantToolContext, name: str
         try { return await context.confirmPageGrowth(growth, abort.signal); }
         finally { resumePreparation?.(); }
       },
-      write: async (patch, _signal, checkPreconditions, expectedSmiles) => {
+      write: async (patch, _signal, checkPreconditions, expectedSmiles, dependentObjectIds) => {
         if (!active) throw new Error(`Assistant tool ${name} timed out.`);
         // Preparation awaited chemistry and page questions: refuse if a label edit opened meanwhile.
         context.admitWrite?.();
         requireDocument(context);
         const beforeIds = new Set(context.getDocument()!.pages.flatMap(page => page.objects.map(object => object.id)));
         waitForWrite?.();
-        const written = await context.write(patch, abort.signal, checkPreconditions, expectedSmiles);
+        const written = await context.write(patch, abort.signal, checkPreconditions, expectedSmiles, dependentObjectIds);
         recordAssistantInsertions(context, written.objectIds.filter(id => !beforeIds.has(id)));
         return written;
       }

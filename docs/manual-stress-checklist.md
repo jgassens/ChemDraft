@@ -1011,6 +1011,12 @@ making another provider/tool call. Select one existing object, then ask to edit,
 delete it: each is allowed; a request targeting an unselected object is refused. Repeat with nothing
 selected: insertions work, while edits, restyles, moves, and deletes are refused.
 
+With an Assistant built for API 0.1.33, let it draw and then run its layout-repair pass in a second limited
+session. Check that only the named repair tools are available, a charged molecule and its marks move together
+by the requested distance, and two molecules rotate about their own centres with wedges, E/Z geometry,
+isotopes and upright labels intact. Try a move or rotation into a stationary object and confirm it is refused
+by name. One Undo restores the exact page from before both sessions; an older Assistant has no repair tools.
+
 Ask for an esterification with the alcohol left out: the result warns which product atoms other than
 hydrogen have no drawn source. Writing a reagent on the arrow does not clear that warning; it only changes
 its last sentence to ask whether the arrow text supplies them. Only drawing the missing reactant clears it.

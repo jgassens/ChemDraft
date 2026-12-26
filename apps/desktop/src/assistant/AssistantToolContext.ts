@@ -1,4 +1,4 @@
-import type { ChemDraftDocument, DocumentPatch } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, DocumentObject, DocumentPatch, MoleculeObject } from "@chemdraft/chem-core";
 import type { ReactionSchemeLayoutOptions } from "@chemdraft/document-workflow-core";
 import type {
   PluginManifest, PluginNameToStructureRequest, PluginNameToStructureResult,
@@ -8,6 +8,13 @@ import type {
 import type { PluginWriteScopePages } from "@chemdraft/plugin-host";
 
 export interface AssistantRect { x: number; y: number; width: number; height: number }
+export interface AssistantLayout {
+  moveObject(document: ChemDraftDocument, objectId: string, position: { x: number; y: number },
+    options: { clampToPage: false; translateAnchoredGeometry?: boolean }): ChemDraftDocument;
+  rotateMolecule(document: ChemDraftDocument, objectId: string, center: { x: number; y: number }, degrees: number): ChemDraftDocument;
+  moleculeCenter(molecule: MoleculeObject): { x: number; y: number };
+  groupedObjectIds(objects: readonly DocumentObject[], ids: readonly string[]): string[];
+}
 export const PAGE_GROWTH_UNANSWERED = "declined: no answer to the enlarge-page question within 5 minutes";
 export interface AssistantPageGrowth {
   pageId: string; width: number; height: number; description: string; itemCount: number;
@@ -18,7 +25,7 @@ export type { StructureInspection as AssistantStructureInspection } from "../plu
 
 /** All hooks are bound to the run's tab, never the currently active tab. */
 export interface AssistantToolContext {
-  plugin: Pick<PluginManifest, "id" | "name" | "permissions">;
+  plugin: Pick<PluginManifest, "id" | "name" | "permissions"> & { apiVersion?: string };
   tabId: string;
   /** Undefined means the pinned tab closed: every tool fails closed. */
   getDocument(): ChemDraftDocument | undefined;
@@ -43,13 +50,15 @@ export interface AssistantToolContext {
    * expectedSmiles comes only from the typed insert/edit builders; other writes preserve identity.
    * The host verifies the fully normalized desktop document before committing. */
   write(patch: DocumentPatch, signal?: AbortSignal, checkPreconditions?: (document: ChemDraftDocument) => void,
-    expectedSmiles?: ReadonlyMap<string, string>): Promise<{ objectIds: string[]; pageSpaceUnanswered?: true }>;
+    expectedSmiles?: ReadonlyMap<string, string>, dependentObjectIds?: readonly string[]): Promise<{ objectIds: string[]; pageSpaceUnanswered?: true }>;
   /** The host's write admission (`PluginHost.admitDocumentWrite`): throws while the user types an atom
    * label, so a writing tool is refused before it reads, plans or verifies anything. */
   admitWrite?(): void;
   /** The host's one mapping for a late label edit (`PluginHost.labelEditWriteFailure`): a writing tool that
    * failed while the user types an atom label is reported as the label refusal, whatever ended it. */
   labelEditWriteFailure?(error: unknown): unknown;
+  /** Host-injected desktop transforms; the tool layer never imports app workflows. */
+  layout?: AssistantLayout;
   chemistry: {
     /** Host loads the existing chemistry adapter; tool builders remain engine-independent. */
     reactionProductAligner?(): Promise<NonNullable<ReactionSchemeLayoutOptions["alignProduct"]>>;

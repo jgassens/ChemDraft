@@ -1,7 +1,7 @@
 import { requireDocument, type AssistantToolContext } from "../AssistantToolContext";
 import {
   applyAssistantWrite, buildEditStructure, buildInsertReaction, buildInsertStructures,
-  buildInsertText, buildInsertTable, buildMoveObjects, buildStyleObjects, scopeRefusal, captureWritePreconditions, type AssistantWrite
+  buildInsertText, buildInsertTable, buildMoveObjects, buildRotateObjects, buildStyleObjects, scopeRefusal, captureWritePreconditions, type AssistantWrite
 } from "../writeBuilder";
 import type { ToolInput } from "./schemas";
 import { countNoun } from "../countText";
@@ -40,4 +40,7 @@ export async function styleObjects(context: AssistantToolContext, input: ToolInp
 }
 export async function moveObjects(context: AssistantToolContext, input: ToolInput<"move_objects">) {
   return scopedWrite(context, input.objectIds, () => buildMoveObjects(context, input));
+}
+export async function rotateObjects(context: AssistantToolContext, input: ToolInput<"rotate_objects">) {
+  return scopedWrite(context, input.objectIds, () => buildRotateObjects(context, input));
 }

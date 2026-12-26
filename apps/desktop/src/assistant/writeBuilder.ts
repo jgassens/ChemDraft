@@ -9,7 +9,7 @@ import {
   nativeAtomLabelReading, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles,
   normalizeNativeMoleculeGeometry, defaultNativeMoleculeTransform, type ReactionAlignmentWarning
 } from "@chemdraft/document-workflow-core";
-import { nativeMoleculeRings } from "@chemdraft/layout-engine";
+import { nativeMoleculeRings, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import { assistantDocumentContentUnchanged } from "./historyPort";
 import { countList, countNoun } from "./countText";
 import { reactionBalanceWarning, type ReactionBalanceStructure } from "./reactionBalance";
@@ -34,6 +34,8 @@ export interface AssistantWrite {
   /** Input SMILES keyed by the actual new molecule id, checked again after patch normalization. */
   expectedSmiles?: ReadonlyMap<string, string>;
   smilesInspections?: ReadonlyMap<string, SmilesInspection>;
+  /** Host-derived objects carried by an authorized transform, never model-supplied scope. */
+  dependentObjectIds?: string[];
   /** Captured before preparation; also checked inside the desktop write gate. */
   checkPreconditions?: (document: ChemDraftDocument) => void;
   pageGrowth?: AssistantPageGrowth & { items: { objectIds: string[]; label: string }[] };
@@ -160,7 +162,8 @@ export async function applyAssistantWrite(context: AssistantToolContext, built: 
   if (latest !== document && !assistantDocumentContentUnchanged(document, latest)) {
     throw new RequestWriteError("stale", "The document changed while the assistant prepared this write; read it again and retry.");
   }
-  const result = patch.patches.length ? await context.write(patch, context.signal, built.checkPreconditions, built.expectedSmiles) : { objectIds: [] };
+  const result = patch.patches.length ? await context.write(patch, context.signal, built.checkPreconditions, built.expectedSmiles,
+    built.dependentObjectIds) : { objectIds: [] };
   if (result.pageSpaceUnanswered) {
     declined = ["This content"];
     declineReason = PAGE_GROWTH_UNANSWERED;
@@ -450,7 +453,123 @@ export function buildStyleObjects(context: AssistantToolContext, input: ToolInpu
   });
   return { patch: { op: "batch", patches }, summary: `Restyled ${countNoun(patches.length, "object")}`, warnings: [], checkPreconditions };
 }
+function changedObjectIds(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
+  return after.pages.flatMap((page, pageIndex) => {
+    const previous = new Map(before.pages[pageIndex]?.objects.map(object => [object.id, object]));
+    return page.objects.filter(object => JSON.stringify(object) !== JSON.stringify(previous.get(object.id))).map(object => object.id);
+  });
+}
+
+function objectUpdatePatches(before: ChemDraftDocument, after: ChemDraftDocument): DocumentPatch[] {
+  return after.pages.flatMap((page, pageIndex) => {
+    const previous = new Map(before.pages[pageIndex]?.objects.map(object => [object.id, object]));
+    return page.objects.flatMap(object => {
+      const original = previous.get(object.id);
+      if (!original || JSON.stringify(object) === JSON.stringify(original)) return [];
+      const changes: Partial<DocumentObject> = {};
+      for (const key of Object.keys(object) as (keyof DocumentObject)[]) {
+        if (JSON.stringify(object[key]) !== JSON.stringify(original[key])) Object.assign(changes, { [key]: object[key] });
+      }
+      return [{ op: "updateObject", objectId: object.id, changes }];
+    });
+  });
+}
+
+function overlapArea(a: ReturnType<typeof objectRect>, b: ReturnType<typeof objectRect>): number {
+  return Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
+    Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+}
+
+function refuseNewOrGrowingOverlaps(before: ChemDraftDocument, after: ChemDraftDocument, movedIds: ReadonlySet<string>, action: string): void {
+  const blockers = new Set<string>();
+  for (const [pageIndex, page] of after.pages.entries()) {
+    const previousPage = before.pages[pageIndex]!;
+    const previousById = new Map(previousPage.objects.map(object => [object.id, object]));
+    for (const object of page.objects) {
+      if (movedIds.has(object.id)) continue;
+      const previous = previousById.get(object.id) ?? object;
+      for (const moved of page.objects) {
+        if (!movedIds.has(moved.id)) continue;
+        const oldMoved = previousById.get(moved.id)!;
+        const oldArea = overlapArea(objectRect(oldMoved), objectRect(previous));
+        const newArea = overlapArea(objectRect(moved), objectRect(object));
+        if (newArea > 0 && newArea > oldArea + 1e-7) blockers.add(object.id);
+      }
+    }
+  }
+  if (blockers.size) {
+    throw new Error(`Cannot ${action}: it would newly overlap or increase an overlap with stationary objects ${[...blockers].join(", ")}. Choose a different layout.`);
+  }
+}
+
+function transformWrite(document: ChemDraftDocument, transformed: ChemDraftDocument, requestedIds: readonly string[],
+  summary: string, action: string): AssistantWrite {
+  const changed = changedObjectIds(document, transformed);
+  const moved = new Set(changed);
+  refuseNewOrGrowingOverlaps(document, transformed, moved, action);
+  const patches = objectUpdatePatches(document, transformed);
+  return { patch: { op: "batch", patches }, summary, warnings: [],
+    dependentObjectIds: changed.filter(id => !requestedIds.includes(id)),
+    checkPreconditions: captureWritePreconditions(document, [...requestedIds, ...changed]) };
+}
+
+function requiredLayout(context: AssistantToolContext): NonNullable<AssistantToolContext["layout"]> {
+  if (!context.layout) throw new Error("Desktop layout transforms are unavailable in this host.");
+  return context.layout;
+}
+
+function buildExactMove(context: AssistantToolContext, input: ToolInput<"move_objects"> & { to: { by: { dx: number; dy: number } } }): AssistantWrite {
+  const document = requireDocument(context);
+  const layout = requiredLayout(context);
+  const { dx, dy } = input.to.by;
+  const requestedIds = [...new Set(input.objectIds)];
+  const entries = requestedIds.map(id => findObject(context, document, id));
+  if (entries.some(entry => entry.page.id !== entries[0]!.page.id)) throw new Error("Move objects must be on one page.");
+  const page = entries[0]!.page;
+  let movedIds = new Set(withArrowAttachmentIds(page.objects, layout.groupedObjectIds(page.objects, requestedIds)));
+  const carriedMarkIds = new Set<string>();
+  for (const object of page.objects) {
+    if (object.type !== "molecule" || !movedIds.has(object.id)) continue;
+    const moved = layout.moveObject(document, object.id, { x: object.x + dx, y: object.y + dy }, { clampToPage: false });
+    for (const id of changedObjectIds(document, moved)) {
+      movedIds.add(id);
+      if (id !== object.id) carriedMarkIds.add(id);
+    }
+  }
+  movedIds = new Set(withArrowAttachmentIds(page.objects, [...movedIds]));
+  let transformed = document;
+  for (const object of page.objects) {
+    if (!movedIds.has(object.id) || carriedMarkIds.has(object.id)) continue;
+    const translateAnchoredGeometry = object.type === "mechanism-arrow" && [object.source, object.target]
+      .every(anchor => anchor.kind === "point" || (anchor.objectId !== undefined && movedIds.has(anchor.objectId)));
+    transformed = layout.moveObject(transformed, object.id, { x: object.x + dx, y: object.y + dy },
+      { clampToPage: false, translateAnchoredGeometry });
+  }
+  return transformWrite(document, transformed, requestedIds, `Moved ${countNoun(movedIds.size, "object")} by ${dx}, ${dy} points`, "move objects by that distance");
+}
+
+export function buildRotateObjects(context: AssistantToolContext, input: ToolInput<"rotate_objects">): AssistantWrite {
+  const document = requireDocument(context);
+  const layout = requiredLayout(context);
+  const requestedIds = [...new Set(input.objectIds)];
+  const entries = requestedIds.map(id => findObject(context, document, id));
+  for (const { object } of entries) {
+    if (object.type !== "molecule") {
+      throw new Error(`Cannot rotate ${object.type} ${object.id}: rotate_objects accepts whole molecules only; text, arrows, tables and groups are refused.`);
+    }
+  }
+  if (entries.some(entry => entry.page.id !== entries[0]!.page.id)) throw new Error("Rotate objects must be on one page.");
+  let transformed = document;
+  for (const { object } of entries) {
+    if (object.type !== "molecule") continue;
+    transformed = layout.rotateMolecule(transformed, object.id, layout.moleculeCenter(object), input.degrees);
+  }
+  return transformWrite(document, transformed, requestedIds,
+    `Rotated ${countNoun(entries.length, "molecule")} by ${input.degrees} degrees`, "rotate those molecules");
+}
+
 export function buildMoveObjects(context: AssistantToolContext, input: ToolInput<"move_objects">): AssistantWrite {
+  if ("by" in input.to) return buildExactMove(context, input as ToolInput<"move_objects"> & { to: { by: { dx: number; dy: number } } });
   const document = requireDocument(context);
   const checkPreconditions = captureWritePreconditions(document, input.objectIds, "move",
     "relativeTo" in input.to ? [input.to.relativeTo] : []);

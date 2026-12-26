@@ -31,6 +31,16 @@ pass its `sessionId` to `tools.run` as `mcpSessionId`. The server is named `chem
 `closeToolSession({ sessionId })` releases one session. Ended requests, closed tabs, cancellation,
 deadlines, and unregistering the plugin prevent late writes.
 
+From API 0.1.33, `createToolSession({ requestId, tools })` accepts 1–16 unique ChemDraft tool names.
+The catalog, returned names, and dispatch are limited to that list plus any `extraTools` supplied in the
+same call; shared tools are excluded, and an unknown name refuses the whole call. The request's Send
+selection and insertions remain the write scope across both sessions, with one undo entry for the request.
+`move_objects` also accepts `to: { by: { dx, dy } }`, an exact page-space translation in points (right and
+down positive), and `rotate_objects({ objectIds, degrees })` rotates whole molecules clockwise about their
+own centres. Carried marks and attached labels follow the desktop transform. New or growing overlaps with
+stationary objects are refused; existing overlaps may shrink. Atom labels stay upright and the host verifies
+unchanged chemistry before writing. Plugins declaring 0.1.32 or older keep the previous catalog and schemas.
+
 Always call `endRequest({ requestId })` in a `finally` block before the submit command returns.
 This closes its sessions and finishes one undo entry, leaving the changed objects selected. It
 returns `{ touchedIds, summary, split, changed }`; `split` reports that a user edit interrupted the run's
@@ -191,6 +201,7 @@ and browser sign-in (see [Signing in](#signing-in-0132)). It also adds `changed`
 (see the assistant request lifecycle above) and `storage.loadState()` (see [Plugin storage](#plugin-storage)).
 API 0.1.33 adds a second list in the overlay's text box, `prompt.secondSelect` in `overlays.setContent` (see the live prompt
 below), the `xhigh` and `max` effort levels in `tools.run`, and `models` in an installed program's `tools.status`.
+It also adds limited assistant sessions, exact-distance `move_objects`, and whole-molecule `rotate_objects`.
 Plugins using any of them should declare `^0.1.33`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
@@ -225,6 +236,7 @@ it declares.
 | 0.1.33 | `secondSelect` in `overlays.setContent`'s `prompt`, a second list with its own command | `ui.canvas`, as before |
 | 0.1.33 | `effort: "xhigh"` and `"max"` in `tools.run`, beside `"low"`, `"medium"` and `"high"` | `assistant.run` and `native.execute`, as `tools.run` |
 | 0.1.33 | `models` in an installed program's `tools.status` | `assistant.run` and `native.execute`, as `tools.status` |
+| 0.1.33 | Limited assistant sessions, exact-distance moves and whole-molecule rotations | Existing assistant permissions |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |

@@ -124,6 +124,12 @@ API 0.1.33 also adds the `xhigh` and `max` efforts and optional `models` in an i
 For a plugin declaring 0.1.32 or older the host refuses the two efforts and `secondSelect`, and removes
 `models` from status and install answers. The worker runtime and desktop bridge apply the same gates.
 
+API 0.1.33 limited assistant sessions snapshot 1–16 ChemDraft tool names plus their own extra tools. The
+desktop excludes shared tools and refuses every unlisted dispatch. Exact moves and whole-molecule rotations
+derive carried-object scope from the desktop transform, pin those objects at write time, refuse new or
+growing stationary overlaps, and pass the existing normalized chemistry verification before history.
+Older plugins are refused `createToolSession.tools` and retain the legacy catalog and schemas.
+
 For sign-in, the host validates `tools.signIn`'s `{ tool, terminal?, account? }` and adds `tools.signInPoll`
 and `tools.signInCancel`, each behind the same `assistant.run` and `native.execute` checks, forwarded to the
 embedder's `externalTools.signInPoll` and `signInCancel`. The embedder refuses an id that is unknown or that

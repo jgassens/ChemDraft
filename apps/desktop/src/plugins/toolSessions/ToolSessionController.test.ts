@@ -146,6 +146,33 @@ describe("request tool sessions", () => {
     } finally { await request.finish(); vi.useRealTimers(); }
   });
 
+  it("carries an in-scope molecule's explicit mark through an exact move", async () => {
+    const f = fixture();
+    const { molecule } = testContext();
+    const charged = { ...molecule, atoms: molecule.atoms.map(atom => ({ ...atom, markCharge: 1 })) };
+    const mark = { id: "charge", type: "electron-mark" as const, markKind: "charge" as const, charge: 1,
+      anchor: { kind: "atom" as const, objectId: molecule.id, atomId: molecule.atoms[0]!.id }, atomAssociation: "explicit" as const,
+      x: 260, y: 220, width: 12, height: 12, rotation: 0, style: {} };
+    const page = f.docs.get("a")!.pages[0]!;
+    f.docs.set("a", applyPatch(f.docs.get("a")!, { op: "batch", patches: [
+      { op: "addObject", pageId: page.id, object: charged }, { op: "addObject", pageId: page.id, object: mark },
+      { op: "setSelection", pageId: page.id, objectIds: [molecule.id] }
+    ] }));
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["move_objects"]);
+      const response = await f.mcp(session.sessionId, "tools/call", { name: "move_objects",
+        arguments: { objectIds: [molecule.id], to: { by: { dx: 7, dy: -4 } } } });
+      expect("result" in response && (response.result as { isError?: boolean }).isError, JSON.stringify(response)).not.toBe(true);
+      const objects = f.docs.get("a")!.pages[0]!.objects;
+      expect(objects.find(object => object.id === mark.id)).toMatchObject({ x: 267, y: 216 });
+      const moved = objects.find(object => object.id === molecule.id)!;
+      if (moved.type !== "molecule") throw new Error("molecule required");
+      expect(moved.atoms[0]!.x - molecule.atoms[0]!.x).toBeCloseTo(7, 12);
+      expect(moved.atoms[0]!.y - molecule.atoms[0]!.y).toBeCloseTo(-4, 12);
+    } finally { await request.finish(); }
+  });
+
   it("replaces all 15 default names and dispatches only the snapshotted definitions", async () => {
     const f = fixture();
     const seen: string[] = [];

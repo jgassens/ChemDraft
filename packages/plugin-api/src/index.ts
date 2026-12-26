@@ -87,7 +87,8 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * included) and storage.loadState(), which says when a plugin's saved file could not be read or parsed.
  * 0.1.33 adds `secondSelect` to the overlay prompt in overlays.setContent, a second list beside `select`
  * whose choice runs its own command, the `xhigh` and `max` effort levels in tools.run, and the optional
- * `models` list in an installed external tool's status. Older plugins keep the 1.2.6 request and result shapes.
+ * `models` list in an installed external tool's status. It also adds limited assistant tool sessions,
+ * exact-distance moves and whole-molecule rotations. Older plugins keep the 1.2.6 request and result shapes.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -2267,7 +2268,10 @@ export const PluginAssistantExtraToolSchema = z.object({
     "Extra tool inputSchema must be a JSON Schema object of at most 16 KiB")
 }).strict();
 export const PluginAssistantToolSessionRequestSchema = z.object({
-  requestId: z.string().min(1), extraTools: z.array(PluginAssistantExtraToolSchema).max(8).optional()
+  requestId: z.string().min(1), extraTools: z.array(PluginAssistantExtraToolSchema).max(8).optional(),
+  /** API 0.1.33: exactly these ChemDraft tools, plus any extraTools supplied here. */
+  tools: z.array(z.string().min(1).max(48)).min(1).max(16)
+    .refine(names => new Set(names).size === names.length, "Assistant tool names must be unique").optional()
 }).strict();
 export type PluginAssistantToolSessionRequest = z.infer<typeof PluginAssistantToolSessionRequestSchema>;
 export interface PluginAssistantToolCall { sessionId: string; name: string; input: unknown }
@@ -2524,6 +2528,7 @@ export {
   supportsPluginSecondSelect,
   supportsPluginExtendedEfforts,
   supportsPluginModelCatalog,
+  supportsPluginAssistantLayoutTools,
   isPinnedRequestToolCapability,
   checkWorkerHandshake,
   type PluginWorkerCapabilityNamespace,

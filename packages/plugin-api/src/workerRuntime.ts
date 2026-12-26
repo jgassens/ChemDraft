@@ -52,7 +52,7 @@ import {
   PLUGIN_WORKER_PROTOCOL_VERSION,
   supportsPluginStorageLoadState, supportsPluginTableInsertion,
   supportsPluginRequestTools, supportsPluginSecondSelect, supportsPluginExtendedEfforts,
-  supportsPluginModelCatalog,
+  supportsPluginModelCatalog, supportsPluginAssistantLayoutTools,
   PluginWorkerErrorCodes,
   asHostToWorkerMessage,
   isPinnedRequestToolCapability,
@@ -405,7 +405,14 @@ export function runPluginWorker(
       callTool: r => callAssistant("callTool", [r]) as ReturnType<PluginAssistantAPI["callTool"]>,
       beginRequest: r => callAssistant("beginRequest", [r]) as ReturnType<PluginAssistantAPI["beginRequest"]>,
       endRequest: r => callAssistant("endRequest", [r]) as ReturnType<PluginAssistantAPI["endRequest"]>,
-      createToolSession: r => callAssistant("createToolSession", [r]) as ReturnType<PluginAssistantAPI["createToolSession"]>,
+      createToolSession: r => {
+        if (Object.prototype.hasOwnProperty.call(r, "tools") &&
+            !supportsPluginAssistantLayoutTools(registration.manifest.apiVersion)) {
+          throw new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.MalformedMessage,
+            message: "Limited assistant tool sessions require plugin API 0.1.33." });
+        }
+        return callAssistant("createToolSession", [r]) as ReturnType<PluginAssistantAPI["createToolSession"]>;
+      },
       closeToolSession: r => callAssistant("closeToolSession", [r]) as ReturnType<PluginAssistantAPI["closeToolSession"]>
     } : undefined;
 

@@ -12,7 +12,10 @@ emptied text box undoes the answer on the page. Plugin authors get header button
 actions, a live AI list, hint and placeholder, files in a request (names, kinds and sizes, never
 contents or paths), background sign-in, whether a request changed the document, and whether saved
 settings could be read. The effort list, the levels `xhigh` and `max`, and the programs' model lists
-belong to plugin API 0.1.33 and are planned for 1.3.
+belong to plugin API 0.1.33 and are planned for 1.3. API 0.1.33 also limits an assistant session to 1–16
+named ChemDraft tools plus its own extra tools, adds exact-distance moves and whole-molecule rotations, and
+keeps both sessions of a request in the same write scope and undo step. The host refuses new or growing
+overlaps and verifies unchanged chemistry. Plugins for 0.1.32 or older retain the legacy catalog and schemas.
 
 The code is in `apps/desktop/src/plugins/`, `apps/desktop/src/assistantFiles/`,
 `apps/desktop/src/externalTools/`, `apps/desktop/src-tauri/src/external_tools/` and

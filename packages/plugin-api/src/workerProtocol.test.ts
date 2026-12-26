@@ -467,6 +467,21 @@ describe("runPluginWorker", () => {
       "listTools", "callTool", "beginRequest", "endRequest", "createToolSession", "closeToolSession"
     ]);
   });
+  it("refuses a limited assistant session inside a 0.1.32 worker before contacting the host", async () => {
+    const endpoint = new ControlledEndpoint();
+    runPluginWorker({ manifest: { ...manifest([...AssistantCapabilityPermissions]), apiVersion: "^0.1.32" }, commandHandlers: {
+      [commandId]: async context => {
+        try {
+          await context.assistant!.createToolSession({ requestId: "request", tools: ["get_document"] });
+          return "unexpected";
+        } catch (error) { return (error as Error).message; }
+      }
+    } }, endpoint);
+    endpoint.deliver({ kind: "invokeCommand", commandRequestId: 1, commandId });
+    await flush();
+    expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true, value: expect.stringContaining("plugin API 0.1.33") });
+    expect(endpoint.sent.some(message => message.kind === "capabilityRequest")).toBe(false);
+  });
   it.each<{ permissions: PluginManifest["permissions"]; present: boolean }>([
     { permissions: [], present: false },
     { permissions: ["assistant.run"], present: false },
