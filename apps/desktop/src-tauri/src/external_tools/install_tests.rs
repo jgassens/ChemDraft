@@ -293,11 +293,41 @@ fn version_verification_uses_its_injected_unpacked_program_starter() {
         &AtomicBool::new(false),
         |command| {
             starts += 1;
-            command.spawn()
+            // Through the install's own start: this process just wrote the program, and on Linux a
+            // child another test thread forks can hold it open for writing for a moment.
+            start_unpacked(command, &AtomicBool::new(false), || {
+                thread::sleep(Duration::from_millis(50))
+            })
         },
     )
     .unwrap();
     assert_eq!(starts, 1, "the injected starter did not launch the program");
+}
+
+#[test]
+fn an_install_checks_the_unpacked_version_through_start_unpacked() {
+    let base = Temp::new();
+    let body = stub().to_vec();
+    let pin = pin(
+        &body,
+        ArchiveKind::Raw,
+        "https://downloads.claude.ai/fixture",
+    );
+    let before = UNPACKED_STARTS.with(|starts| starts.get());
+    install_with_download(
+        &base.0,
+        &pin,
+        &super::test_support::fake_parent(&base.0),
+        &AtomicBool::new(false),
+        &Signature(true),
+        |_| {},
+        |path, _| {
+            fs::write(path, &body).unwrap();
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(UNPACKED_STARTS.with(|starts| starts.get()), before + 1);
 }
 
 #[test]

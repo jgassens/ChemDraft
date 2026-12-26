@@ -18,6 +18,7 @@ mod install_tests;
 mod model_tests;
 pub mod pins;
 pub mod probe;
+mod program_cache;
 pub mod run;
 pub mod sign_in;
 #[cfg(test)]
@@ -240,6 +241,9 @@ pub struct ExternalToolsState {
     /// Tests opt into specific temporary candidates; default discovery can never see host installs.
     #[cfg(test)]
     test_candidates: Mutex<Vec<PathBuf>>,
+    /// Runs inside an uninstall once it has blocked the managed copy's reads, before the deletion.
+    #[cfg(test)]
+    uninstall_pause: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     codex_processes: Arc<run::CodexProcesses>,
     sign_ins: sign_in::SignIns,
     installing: AtomicBool,
@@ -542,7 +546,8 @@ fn status_impl(
     parent: &env::ParentEnv,
 ) -> Result<ExternalToolStatus, String> {
     let mut status = status_without_models(base, state, tool, refresh, plugin_id, parent)?;
-    // An install that began meanwhile ends any catalog probe of its copy; never start one beside it.
+    // An install or removal of the managed copy blocks every read of it (`block_managed_reads`);
+    // this check only spares the work while an install is known to be under way.
     if matches!(status.state, ToolState::Installed) && !state.installing.load(Ordering::SeqCst) {
         match tool {
             ToolId::Claude => status.models = Some(catalog::claude_models()),
@@ -551,28 +556,29 @@ fn status_impl(
                     let auth =
                         codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
                             .tracked(&state.codex_processes);
+                    let managed = matches!(status.source, Some(ToolSource::Managed));
+                    // Runs need the feature list. Start it beside the model read, before it, and
+                    // never make a status wait for it; a run that needs it joins the same process.
+                    let _ = state.probes.features.codex_features(
+                        &program,
+                        parent,
+                        &base.join("probes"),
+                        managed,
+                        Some(&auth),
+                        refresh,
+                        Duration::ZERO,
+                    );
                     let answer = state.probes.models.codex_models(
                         &program,
                         parent,
                         &base.join("probes"),
-                        matches!(status.source, Some(ToolSource::Managed)),
+                        managed,
                         Some(&auth),
                         refresh,
                         state.probes.models.first_wait(),
                     );
                     status.models = answer.models;
                     status.models_pending = answer.pending;
-                    // Runs need this answer too. Start it beside the model read, but never make a
-                    // status wait for it; a run that needs it immediately joins the same process.
-                    let _ = state.probes.features.codex_features(
-                        &program,
-                        parent,
-                        &base.join("probes"),
-                        matches!(status.source, Some(ToolSource::Managed)),
-                        Some(&auth),
-                        refresh,
-                        Duration::ZERO,
-                    );
                 }
             }
         }
@@ -836,18 +842,11 @@ pub async fn external_tool_install<R: Runtime>(
             .sign_ins
             .stop_tool(tool)
             .map_err(InstallError::failed)?;
-        if tool == ToolId::Codex {
-            state
-                .probes
-                .models
-                .stop_managed()
-                .map_err(InstallError::failed)?;
-            state
-                .probes
-                .features
-                .stop_managed()
-                .map_err(InstallError::failed)?;
-        }
+        // No read of the managed copy starts until the install is over, failed or not.
+        let _reads = (tool == ToolId::Codex)
+            .then(|| state.probes.block_managed_reads())
+            .transpose()
+            .map_err(InstallError::failed)?;
         let result = install::install(
             &base,
             pin,
@@ -886,9 +885,14 @@ fn uninstall_impl(base: &Path, state: &ExternalToolsState, tool: ToolId) -> Resu
     }
     state.stop_runs(tool, None)?;
     state.sign_ins.stop_tool(tool)?;
-    if tool == ToolId::Codex {
-        state.probes.models.stop_managed()?;
-        state.probes.features.stop_managed()?;
+    // No read of the managed copy starts until the removal is over, failed or not: on Windows an
+    // open codex.exe would make the deletion fail halfway.
+    let _reads = (tool == ToolId::Codex)
+        .then(|| state.probes.block_managed_reads())
+        .transpose()?;
+    #[cfg(test)]
+    if let Some(pause) = state.uninstall_pause.lock().unwrap().as_ref() {
+        pause();
     }
     let root = base.join(tool.as_str());
     // Never follow a substituted managed root into a user's installation.
@@ -1339,6 +1343,23 @@ fn run_start_impl(
     // it must never force rediscovery and silently switch executables for this run.
     let status = status_prepared_impl(base, state, request.tool, false, None, parent)
         .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e))?;
+    let managed = matches!(status.source, Some(ToolSource::Managed));
+    // Codex's feature list decides the run's `--disable` names. Wait for it here, never under the
+    // mutation lock: a list that hangs must not hold up a withdrawal, a removal or another start.
+    let codex_features = status
+        .path
+        .as_deref()
+        .filter(|_| request.tool == ToolId::Codex && matches!(status.state, ToolState::Installed))
+        .map(|program| {
+            let run_dir = base.join("probes");
+            let _ = private_dir(&run_dir);
+            let auth = codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
+                .tracked(&state.codex_processes);
+            state
+                .probes
+                .features
+                .for_run(program, parent, &run_dir, managed, Some(&auth))
+        });
     // Probing may execute vendor code for seconds. Serialize only the commit, and
     // re-check consent and executable availability after taking the mutation lock.
     let _mutation = state.mutation.lock().unwrap();
@@ -1385,6 +1406,29 @@ fn run_start_impl(
             "This tool already has an active run.",
         ));
     }
+    // Only the file whose list was read may start, and an unreadable list starts only the pinned
+    // version, whose deny list is known; any other Codex is refused and the next request reads again.
+    let codex_features = match (request.tool, &codex_features, status.path.as_deref()) {
+        (ToolId::Codex, Some(answer), Some(program)) => {
+            if program_cache::ProgramFile::of(program) != answer.file {
+                return Err(ExternalToolRunError::new(
+                    RunErrorCode::SpawnFailed,
+                    feature_probe::FEATURES_FILE_CHANGED,
+                ));
+            }
+            Some(
+                feature_probe::run_features(answer, status.version.as_deref())
+                    .map_err(|m| ExternalToolRunError::new(RunErrorCode::SpawnFailed, m))?,
+            )
+        }
+        (ToolId::Codex, _, _) => {
+            return Err(ExternalToolRunError::new(
+                RunErrorCode::SpawnFailed,
+                feature_probe::FEATURES_UNREADABLE,
+            ))
+        }
+        (ToolId::Claude, _, _) => None,
+    };
     let cwd = conversation_dir(base, &request.plugin_id, &request.conversation_id)
         .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e.to_string()))?;
     // A conversation that carried a file, or resumes a session that saw one, may search the web
@@ -1465,22 +1509,6 @@ fn run_start_impl(
             "External tool executable is missing.",
         )
     })?;
-    let managed = matches!(status.source, Some(ToolSource::Managed));
-    let codex_features = (request.tool == ToolId::Codex).then(|| {
-        let auth = codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
-            .tracked(&state.codex_processes);
-        state
-            .probes
-            .features
-            .for_run(
-                &spec.program,
-                parent,
-                &base.join("probes"),
-                managed,
-                Some(&auth),
-            )
-            .features
-    });
     let rendered = catalog::render_run_with_features(
         &spec,
         catalog::ToolRunInputs {

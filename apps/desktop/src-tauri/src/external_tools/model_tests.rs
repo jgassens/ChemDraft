@@ -534,7 +534,7 @@ fn a_sign_in_and_the_check_after_it_do_not_wait_for_the_catalog() {
 
 #[test]
 fn codex_catalog_failures_change_nothing_else_and_empty_is_a_real_answer() {
-    for mode in ["garbage", "error", "too-much", "empty"] {
+    for mode in ["garbage", "error", "too-much", "empty", "crash"] {
         let temp = TempDir::new();
         let (state, parent) = installed_state(&temp, ToolId::Codex);
         let run_dir = temp.0.join("probes");
@@ -556,7 +556,8 @@ fn codex_catalog_failures_change_nothing_else_and_empty_is_a_real_answer() {
         assert_eq!(calls(&run_dir), 1, "{mode}");
         // Only a catalog that could not be read is read again, and only on an explicit refresh.
         status_impl(&temp.0, &state, ToolId::Codex, true, None, &parent).unwrap();
-        let retried = matches!(mode, "garbage" | "too-much");
+        // A crash or signal is a failed read; only a normal error exit means "no such command".
+        let retried = matches!(mode, "garbage" | "too-much" | "crash");
         assert_eq!(calls(&run_dir), if retried { 2 } else { 1 }, "{mode}");
     }
 }

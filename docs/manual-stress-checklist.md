@@ -961,6 +961,12 @@ On each platform, stress the assistant's one-box controls:
   status and then resume it: neither run reports an unknown feature flag. Repeat with the pinned copy
   and confirm its requests still start. Update or remove the pinned copy while a status is reading its
   feature list, then check that the next status and request succeed.
+- While a request waits for Codex's feature list (a slow first start), withdraw the plugin's permission or
+  start New chat: either takes effect at once, and the withdrawn request never starts. With a Codex newer than
+  the pinned copy whose `features list` fails (for example a wrapper script that exits with an error), a
+  request is refused with one sentence asking to send it again; it never starts with fewer features off.
+- Remove ChemDraft's own Codex and open Setup at once (a status during the removal): no `codex` process of
+  the removed copy appears, and on Windows the removal completes without a leftover folder.
 - With the Main palette docked at the drawing-area top, drag the chat's top edge and its whole
   header upward to the limit: the header stays at least 72 px below the drawing-area top. Shrink
   the window, quit/relaunch, and verify the saved height fits the current cap. Drag down to shrink;

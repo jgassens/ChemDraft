@@ -35,7 +35,8 @@ pub(super) enum AppExitStop {
 }
 
 /// A committed Linux session end kills runs and probes at once, beside its document flush. An
-/// ordinary quit keeps the usual two-second grace, shortened to 500 ms for Linux sign-ins.
+/// ordinary quit keeps the usual two-second grace for runs and probes. Sign-ins are ended at once
+/// on macOS and Windows whenever the app quits (`quit_sign_in`); a Linux sign-in gets 500 ms.
 pub(super) fn app_exit_stop(linux_session_end: bool) -> AppExitStop {
     if linux_session_end {
         AppExitStop::KillNow

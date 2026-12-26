@@ -504,11 +504,13 @@ pub(super) fn install_with_download(
 /// for writing (ETXTBSY), and a child another thread forks while the install writes it can hold
 /// that handle for some milliseconds. So on Linux a busy start is tried again, at most
 /// `BUSY_RETRIES` times with `pause` between tries; a set cancel flag prevents every further try.
-fn start_unpacked(
+pub(super) fn start_unpacked(
     command: &mut Command,
     cancel: &AtomicBool,
     mut pause: impl FnMut(),
 ) -> std::io::Result<Child> {
+    #[cfg(test)]
+    UNPACKED_STARTS.with(|starts| starts.set(starts.get() + 1));
     let mut tries = 0;
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -520,6 +522,12 @@ fn start_unpacked(
         }
         tries += 1;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread went through [`start_unpacked`]: the install's version check does.
+    pub(super) static UNPACKED_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn retries_busy(kind: std::io::ErrorKind, tries: u32, linux: bool) -> bool {

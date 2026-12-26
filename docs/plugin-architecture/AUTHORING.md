@@ -959,9 +959,12 @@ install or run to be declined. Claude Code and Codex are available on macOS, Win
 Plugins send typed tool requests, never argv, environment variables, or file paths. Files the user added to
 an overlay request go by id (see [Files in an overlay request](#files-in-an-overlay-request-0132)). The host renders
 the fixed command line and owns installation, sign-in, process lifecycle, and output limits. For
-Codex it reads the selected executable's feature list once per program file and disables only the
-host-denied features that executable lists; if the list cannot be read, it keeps the pinned-version
-deny list. A long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
+Codex it reads the selected executable's feature list and disables only the host-denied features that
+executable lists, whatever stage the list gives them (`deprecated` included). A list that was read is kept
+until the program file changes; a read that failed is repeated by the next request, by `refresh: true`, or
+when the program file changes. If the list cannot be read, only ChemDraft's pinned Codex version starts,
+with the pinned-version deny list; any other Codex version is refused with a sentence asking the user to
+send the request again, and that next request reads the list again. A long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
 try to cancel by ending the submitting command. Refusals from `tools.run`, `tools.poll`, `tools.cancel` and
 `tools.clearConversation` arrive as Errors: read `message`, and `code` where the refusal has one.
@@ -1026,11 +1029,13 @@ if (started.method === "browser") {
 An installed program's `tools.status` may carry `models`, at most 12 `{ id, label }` entries, best first.
 Claude Code offers Opus, Sonnet, Haiku and Fable. Codex reads its built-in catalog without config, login or
 network; only listed models that accept images and all five efforts appear, and of two with the same id the
-first counts. A first status waits at most two seconds for this catalog and omits `models` if it is not ready; a
-later status can include it. Failure or an unreadable catalog changes nothing else in the status. An answer is
-kept until the program file changes. A catalog that could not be read (it timed out, was too long or could not
-be parsed) is read again on `refresh: true` or when the program file changes; a Codex without the command is
-asked once.
+first counts. Every status waits up to two seconds while this catalog is being read and omits `models` if it is
+not ready then; a later status can include it. Failure or an unreadable catalog changes nothing else in the
+status. An answer is kept until the program file changes. A catalog that could not be read (it timed out, was
+too long, could not be parsed, or the program ended by a signal or crashed) is read again on `refresh: true` or
+when the program file changes; a Codex that exits normally with an error code has no such command and is asked
+once. While ChemDraft installs, updates or removes its own Codex, neither the catalog nor the feature list of
+that copy is read.
 
 Pass a model's `id` as `model` in `tools.run`. The efforts are `low`, `medium`, `high`, `xhigh` and `max`;
 the last two require 0.1.33. A plugin declaring 0.1.32 or older receives no `models` field and is refused

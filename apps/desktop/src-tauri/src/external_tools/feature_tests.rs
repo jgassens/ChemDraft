@@ -5,19 +5,19 @@ use super::{
     },
     consent, feature_probe,
     feature_probe::{FeatureAnswer, FeatureCatalogCache},
-    identity,
+    identity, install, pins, probe,
     run::{KillReason, RunStatus},
-    run_start_impl, status_impl, test_support,
+    run_start_impl, save_consent_in, status_impl, test_support,
     tests::{
         cached_stub, copy_program, inputs, pinned_disabled, request, stub, TempDir, HANG_GUARD,
     },
-    uninstall_impl, ExternalToolsState,
+    uninstall_impl, ExternalToolsState, RunErrorCode,
 };
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Barrier},
     thread,
     time::{Duration, Instant},
 };
@@ -89,13 +89,25 @@ fn feature_rows_and_rendering_use_only_names_this_codex_lists() {
         "not a feature row\n",
         "BAD-NAME stable true\n",
         "unclassified experimental true\n",
+        "multi_agent   deprecated   true\n",
+        "plugins a stage no codex has yet false\n",
+        "Feature Stage Default\n",
+        "two_fields true\n",
+        "no_default stable maybe\n",
     );
     let available = feature_probe::parse_codex_features(output).unwrap();
     assert_eq!(
         available,
-        ["apps", "collaboration_modes", "pets", "unclassified"]
-            .map(str::to_owned)
-            .into()
+        [
+            "apps",
+            "collaboration_modes",
+            "multi_agent",
+            "pets",
+            "plugins",
+            "unclassified"
+        ]
+        .map(str::to_owned)
+        .into()
     );
     assert!(feature_probe::parse_codex_features("no rows here\n").is_none());
     assert!(feature_probe::parse_codex_features("").is_none());
@@ -111,6 +123,14 @@ fn feature_rows_and_rendering_use_only_names_this_codex_lists() {
     assert!(expected.contains(&"apps"));
     assert!(expected.contains(&"collaboration_modes"));
     assert!(expected.contains(&"pets"));
+    assert!(
+        expected.contains(&"multi_agent"),
+        "a deprecated feature is still switched off"
+    );
+    assert!(
+        expected.contains(&"plugins"),
+        "a feature of an unknown stage is still switched off"
+    );
     assert!(!rendered
         .args
         .windows(2)
@@ -148,9 +168,13 @@ fn feature_probe_is_shared_and_a_changed_executable_is_read_again() {
     );
     assert_eq!(calls(&temp.0), 2);
 
+    // Written beside it and copied over it: a program this process wrote itself may still be held
+    // open for writing by a child another test thread forks, and Linux then refuses to start it.
+    let larger = program(&temp.0, "codex-larger");
     let mut changed = fs::read(&copied).unwrap();
     changed.push(0);
-    fs::write(&copied, changed).unwrap();
+    fs::write(&larger, changed).unwrap();
+    copy_program(&larger, &copied);
     fs::write(
         temp.0.join("features.txt"),
         "code_mode stable true\nunknown_new experimental true\n",
@@ -164,20 +188,32 @@ fn feature_probe_is_shared_and_a_changed_executable_is_read_again() {
 }
 
 #[test]
-fn failed_empty_malformed_oversized_and_hanging_lists_have_no_answer() {
-    for mode in ["error", "garbage", "empty", "too-much", "hold"] {
+fn failed_empty_malformed_oversized_and_crashed_lists_have_no_answer_until_a_refresh() {
+    // Every supported Codex has `features list`: an error exit is a failed read too.
+    for mode in ["error", "garbage", "empty", "too-much", "crash"] {
         let temp = TempDir::new();
         fs::write(temp.0.join("features-mode"), mode).unwrap();
         let cache = FeatureCatalogCache::default();
-        if mode == "hold" {
-            cache.set_timeout(Duration::from_millis(25));
-        }
         let answer = read(&cache, stub(), &temp.0, false);
-        assert_eq!(answer, FeatureAnswer::default(), "{mode}");
+        assert_eq!(answer.features, None, "{mode}");
         assert!(!answer.pending, "{mode}");
         assert_eq!(calls(&temp.0), 1, "{mode}");
         assert_eq!(read(&cache, stub(), &temp.0, false), answer, "{mode}");
-        assert_eq!(calls(&temp.0), 1, "a failed read is cached: {mode}");
+        assert_eq!(
+            calls(&temp.0),
+            1,
+            "a status without refresh reads again: {mode}"
+        );
+
+        // A refresh reads a failed list again.
+        fs::write(temp.0.join("features-mode"), "ok").unwrap();
+        fs::write(temp.0.join("features.txt"), "apps stable true\n").unwrap();
+        assert_eq!(
+            listed(&read(&cache, stub(), &temp.0, true)),
+            ["apps".to_owned()].into(),
+            "{mode}"
+        );
+        assert_eq!(calls(&temp.0), 2, "{mode}");
     }
 }
 
@@ -263,7 +299,7 @@ fn a_run_right_after_status_joins_discovery_and_resume_reuses_it() {
     fs::write(probes.join("features-mode"), "hold").unwrap();
     fs::write(
         probes.join("features.txt"),
-        "apps stable true\npets under development true\n",
+        "apps stable true\npets under development true\nmulti_agent deprecated true\n",
     )
     .unwrap();
     let mut req = request(ToolId::Codex, "feature_fresh");
@@ -281,28 +317,110 @@ fn a_run_right_after_status_joins_discovery_and_resume_reuses_it() {
         fs::write(probes.join("features-release"), "").unwrap();
         starter.join().unwrap()
     });
-    assert_eq!(disabled(&args), ["apps", "pets"]);
+    assert_eq!(disabled(&args), ["apps", "multi_agent", "pets"]);
 
     req.resume_id = Some("thread_123".into());
     req.conversation_id = "feature_resume".into();
     let resumed = run_args(&temp, &state, req, &parent);
-    assert_eq!(disabled(&resumed), ["apps", "pets"]);
+    assert_eq!(disabled(&resumed), ["apps", "multi_agent", "pets"]);
     assert_eq!(calls(&probes), 1, "resume read the feature list again");
 }
 
+/// Makes the cached status say that `program` is Codex `version`.
+fn cache_codex(state: &ExternalToolsState, program: &Path, version: &str) {
+    state
+        .probes
+        .get_or_probe(ToolId::Codex, true, || {
+            Ok(probe::ProbeResult {
+                path: program.to_owned(),
+                version: version.into(),
+                auth: super::catalog::AuthStatus {
+                    signed_in: true,
+                    auth_method: Some("chatgpt".into()),
+                    detail: None,
+                },
+                probed_at: "2026-12-26T00:00:00Z".into(),
+            })
+        })
+        .unwrap();
+}
+
+fn echo_request(temp: &TempDir, conversation: &str) -> super::ExternalToolRunRequest {
+    let mut req = request(ToolId::Codex, conversation);
+    req.mcp_session_id.clear();
+    req.system_prompt = "echo-run".into();
+    grant(temp, &req);
+    req
+}
+
 #[test]
-fn a_run_with_an_unreadable_list_keeps_the_pinned_deny_list() {
+fn an_unreadable_list_keeps_the_pinned_deny_list_only_for_the_pinned_version() {
+    for mode in ["error", "crash", "garbage"] {
+        let temp = TempDir::new();
+        let (state, parent) = installed_state(&temp);
+        let probes = temp.0.join("probes");
+        fs::create_dir_all(&probes).unwrap();
+        fs::write(probes.join("features-mode"), mode).unwrap();
+        cache_codex(&state, &program(&temp.0, "codex"), pins::CODEX_VERSION);
+        let args = run_args(
+            &temp,
+            &state,
+            echo_request(&temp, "feature_pinned"),
+            &parent,
+        );
+        assert_eq!(disabled(&args), pinned_disabled(), "{mode}");
+    }
+}
+
+#[test]
+fn an_unreadable_list_refuses_a_newer_codex_and_the_next_request_reads_again() {
     let temp = TempDir::new();
     let (state, parent) = installed_state(&temp);
     let probes = temp.0.join("probes");
     fs::create_dir_all(&probes).unwrap();
     fs::write(probes.join("features-mode"), "error").unwrap();
-    let mut req = request(ToolId::Codex, "feature_fallback");
-    req.mcp_session_id.clear();
-    req.system_prompt = "echo-run".into();
-    grant(&temp, &req);
+    let req = echo_request(&temp, "feature_refused");
+    let error = run_start_impl(&temp.0, &state, req.clone(), &parent).unwrap_err();
+    assert_eq!(error.code, RunErrorCode::SpawnFailed);
+    assert_eq!(error.message, feature_probe::FEATURES_UNREADABLE);
+    assert!(state.inner.lock().unwrap().runs.is_empty());
+    assert_eq!(calls(&probes), 1);
+
+    fs::write(probes.join("features-mode"), "ok").unwrap();
+    fs::write(probes.join("features.txt"), "apps stable true\n").unwrap();
     let args = run_args(&temp, &state, req, &parent);
-    assert_eq!(disabled(&args), pinned_disabled());
+    assert_eq!(disabled(&args), ["apps"]);
+    assert_eq!(calls(&probes), 2, "the next request read the list again");
+}
+
+#[test]
+fn a_run_waiting_for_a_hanging_list_does_not_hold_up_a_withdrawal_and_never_starts() {
+    let temp = TempDir::new();
+    let (state, parent) = installed_state(&temp);
+    let probes = temp.0.join("probes");
+    fs::create_dir_all(&probes).unwrap();
+    fs::write(probes.join("features-mode"), "hold").unwrap();
+    let req = echo_request(&temp, "feature_withdrawn");
+    let error = thread::scope(|scope| {
+        let starter = scope.spawn(|| run_start_impl(&temp.0, &state, req.clone(), &parent));
+        wait_for(&probes.join("features-started"));
+        // The withdrawal takes the mutation lock; the run waiting for its list must not hold it.
+        save_consent_in(&temp.0, &state, ToolId::Codex, &req.plugin_id, None, false).unwrap();
+        assert!(
+            !probes.join("features-done").exists(),
+            "the list ended before the withdrawal"
+        );
+        fs::write(probes.join("features-release"), "").unwrap();
+        starter.join().unwrap().unwrap_err()
+    });
+    assert_eq!(error.code, RunErrorCode::NotConsented);
+    assert!(state.inner.lock().unwrap().runs.is_empty());
+    assert!(!temp
+        .0
+        .join("runs")
+        .join(&req.plugin_id)
+        .join(&req.conversation_id)
+        .exists());
 }
 
 #[test]
@@ -383,6 +501,129 @@ fn uninstall_ends_only_the_managed_feature_read_and_the_next_status_reads_it_aga
         ["apps".to_owned()].into()
     );
     assert_eq!(calls(&user_dir), 1);
+}
+
+/// A managed copy as an install leaves it, with its receipt, and a status that already knows it.
+fn managed_install(temp: &TempDir, state: &ExternalToolsState) -> PathBuf {
+    let pin = pins::pin_for(ToolId::Codex, super::current_platform().unwrap());
+    let dir = temp.0.join("codex").join(pin.version);
+    fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join(pin.binary);
+    copy_program(stub(), &binary);
+    copy_program(
+        stub(),
+        &dir.join(probe::codex_helper_name(probe::ProbePlatform::current())),
+    );
+    let receipt = install::InstallReceipt {
+        receipt_version: 1,
+        tool: pin.tool,
+        version: pin.version.into(),
+        platform: pin.platform,
+        url: pin.url.into(),
+        size: pin.size,
+        sha256: pin.sha256.into(),
+        installed_at: "2026-12-26T00:00:00Z".into(),
+    };
+    fs::write(
+        dir.join("install.json"),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    cache_codex(state, &binary, pin.version);
+    binary
+}
+
+#[test]
+fn a_status_during_uninstall_starts_no_read_and_reads_start_again_after_it() {
+    if super::current_platform().is_none() {
+        return;
+    }
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let parent = test_support::fake_parent(&temp.0);
+    let managed = managed_install(&temp, &state);
+    let probes = temp.0.join("probes");
+    fs::create_dir_all(&probes).unwrap();
+    let paused = Arc::new(Barrier::new(2));
+    {
+        let paused = paused.clone();
+        *state.uninstall_pause.lock().unwrap() = Some(Box::new(move || {
+            paused.wait();
+            paused.wait();
+        }));
+    }
+    thread::scope(|scope| {
+        let uninstall = scope.spawn(|| uninstall_impl(&temp.0, &state, ToolId::Codex));
+        paused.wait();
+        // Not a refresh, which would run the copy's `--version` again.
+        let status = status_impl(&temp.0, &state, ToolId::Codex, false, None, &parent).unwrap();
+        assert_eq!(status.path.as_deref(), Some(managed.as_path()));
+        assert_eq!(status.models, None);
+        assert!(status.models_pending);
+        let refreshed = state
+            .probes
+            .features
+            .codex_features(&managed, &parent, &probes, true, None, true, HANG_GUARD);
+        assert!(refreshed.pending && refreshed.features.is_none());
+        paused.wait();
+        uninstall.join().unwrap().unwrap();
+    });
+    assert!(!probes.join("features-started").exists());
+    assert!(!probes.join("models-started").exists());
+    assert_eq!(state.probes.features.len(), 0);
+    assert_eq!(state.probes.models.len(), 0);
+    assert!(!managed.exists());
+
+    // Once the removal is over, a managed copy is read again.
+    let again = program(&temp.0, "codex-again");
+    copy_program(stub(), &again);
+    let answer = state
+        .probes
+        .features
+        .codex_features(&again, &parent, &probes, true, None, false, HANG_GUARD);
+    assert!(answer.features.is_some());
+    assert_eq!(calls(&probes), 1);
+}
+
+#[test]
+fn a_block_stops_only_managed_reads_and_a_dropped_block_lets_them_start() {
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let parent = Default::default();
+    let managed_dir = temp.0.join("managed");
+    let user_dir = temp.0.join("user");
+    for dir in [&managed_dir, &user_dir] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let managed_program = program(&temp.0, "codex-managed");
+    copy_program(stub(), &managed_program);
+    let features = &state.probes.features;
+    let block = state.probes.block_managed_reads().unwrap();
+    let blocked = features.codex_features(
+        &managed_program,
+        &parent,
+        &managed_dir,
+        true,
+        None,
+        true,
+        HANG_GUARD,
+    );
+    assert!(blocked.pending && blocked.features.is_none());
+    assert!(!managed_dir.join("features-calls").exists());
+    assert!(read(features, stub(), &user_dir, false).features.is_some());
+    // An install or removal that fails drops its block the same way.
+    drop(block);
+    let answer = features.codex_features(
+        &managed_program,
+        &parent,
+        &managed_dir,
+        true,
+        None,
+        false,
+        HANG_GUARD,
+    );
+    assert!(answer.features.is_some());
+    assert_eq!(calls(&managed_dir), 1);
 }
 
 #[test]
