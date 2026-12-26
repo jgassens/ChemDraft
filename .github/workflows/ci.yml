@@ -229,12 +229,12 @@ jobs:
 
       - run: cargo clippy --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings
 
-      # external_tools and naming_engine report themselves unsupported on Linux
-      # (local_engine::platform has no Linux implementation yet), so their tests cannot run here.
-      # Remove a --skip when its feature gains a Linux platform. (ocsr_engine passes since 1.2.)
+      # naming_engine reports itself unsupported on Linux (local_engine::platform has no Linux
+      # implementation), so its tests cannot run here. external_tools has its own Linux platform.
+      # (ocsr_engine passes since 1.2.)
       - run: >-
           cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --
-          --skip external_tools:: --skip naming_engine::
+          --skip naming_engine::
 
   build-stamp:
     name: Build stamp bumped

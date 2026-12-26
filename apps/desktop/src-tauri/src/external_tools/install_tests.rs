@@ -130,6 +130,8 @@ fn pin(body: &[u8], archive: ArchiveKind, url: &str) -> ToolPin {
         tool: ToolId::Claude,
         platform: if cfg!(windows) {
             ToolPlatform::WindowsX64
+        } else if cfg!(target_os = "linux") {
+            ToolPlatform::LinuxX64
         } else {
             ToolPlatform::DarwinArm64
         },
@@ -373,6 +375,76 @@ fn tampering_signature_failure_and_version_mismatch_discard_staging() {
             assert!(error.message.contains("9.9.999"));
         }
         assert_clean(&base.0);
+    }
+}
+
+#[test]
+fn checksum_failure_never_reaches_extraction_or_signature_verification() {
+    struct NoSignature;
+    impl SignatureChecker for NoSignature {
+        fn verify(&self, _: &Path) -> Result<(), String> {
+            panic!("an unverified archive reached signature verification")
+        }
+    }
+    let base = Temp::new();
+    let body = tar_gz(stub());
+    let pin = pin(&body, ArchiveKind::TarGz, "unused");
+    let mut tampered = body;
+    tampered[0] ^= 1;
+    let (url, server) = serve(&tampered, true);
+    let mut pinned = pin;
+    pinned.url = leak(url);
+    let error = install_with_client(
+        &base.0,
+        &pinned,
+        &ParentEnv::new(),
+        &AtomicBool::new(false),
+        &NoSignature,
+        |_| {},
+        &client(),
+    )
+    .unwrap_err();
+    server.join().unwrap();
+    assert_eq!(error.code, InstallErrorCode::ChecksumMismatch);
+    assert_clean(&base.0);
+}
+
+#[test]
+fn linux_executable_verification_requires_a_regular_x86_64_elf_file() {
+    let temp = Temp::new();
+    let binary = temp.0.join("tool");
+    let mut valid = [0_u8; 20];
+    valid[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1]);
+    valid[16..20].copy_from_slice(&[2, 0, 62, 0]);
+    for file_type in [2_u8, 3] {
+        valid[16] = file_type;
+        fs::write(&binary, valid).unwrap();
+        verify_linux_executable(&binary).unwrap();
+    }
+    for (offset, value) in [(0, 0), (4, 1), (5, 2), (6, 0), (16, 1), (18, 3)] {
+        let mut invalid = valid;
+        invalid[offset] = value;
+        fs::write(&binary, invalid).unwrap();
+        assert!(verify_linux_executable(&binary).is_err(), "offset {offset}");
+    }
+    fs::write(&binary, b"short").unwrap();
+    assert!(verify_linux_executable(&binary)
+        .unwrap_err()
+        .contains("truncated header"));
+    fs::remove_file(&binary).unwrap();
+    fs::create_dir(&binary).unwrap();
+    assert!(verify_linux_executable(&binary)
+        .unwrap_err()
+        .contains("regular file"));
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&binary).unwrap();
+        let target = temp.0.join("target");
+        fs::write(&target, valid).unwrap();
+        std::os::unix::fs::symlink(&target, &binary).unwrap();
+        assert!(verify_linux_executable(&binary)
+            .unwrap_err()
+            .contains("regular file"));
     }
 }
 
@@ -630,7 +702,7 @@ fn managed_status_windows_pins_require_case_insensitive_exe_extension() {
 }
 
 #[test]
-fn managed_status_darwin_pins_preserve_unix_execute_permission_check() {
+fn managed_status_unix_pins_preserve_unix_execute_permission_check() {
     for pin in PINS
         .iter()
         .filter(|p| p.platform != ToolPlatform::WindowsX64)
@@ -935,6 +1007,7 @@ fn codex_package_installs_only_two_binaries_and_requires_both_signatures() {
         ToolPlatform::DarwinArm64,
         ToolPlatform::DarwinX64,
         ToolPlatform::WindowsX64,
+        ToolPlatform::LinuxX64,
     ] {
         for fail_helper in [false, true] {
             let base = Temp::new();
@@ -1105,6 +1178,7 @@ fn check_stale_managed_replacement(loopback: bool) {
         ToolPlatform::DarwinArm64,
         ToolPlatform::DarwinX64,
         ToolPlatform::WindowsX64,
+        ToolPlatform::LinuxX64,
     ] {
         for scenario in ["old-version", "old-archive", "corrupt", "missing-helper"] {
             let temp = Temp::new();

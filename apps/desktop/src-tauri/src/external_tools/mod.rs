@@ -501,6 +501,7 @@ fn current_platform() -> Option<pins::ToolPlatform> {
         ("macos", "aarch64") => Some(pins::ToolPlatform::DarwinArm64),
         ("macos", "x86_64") => Some(pins::ToolPlatform::DarwinX64),
         ("windows", "x86_64") => Some(pins::ToolPlatform::WindowsX64),
+        ("linux", "x86_64") => Some(pins::ToolPlatform::LinuxX64),
         _ => None,
     }
 }
@@ -587,7 +588,7 @@ fn status_prepared_impl(
         #[cfg(test)]
         let candidate = probe::resolve_candidates(&paths, |p| p.is_file());
         #[cfg(not(test))]
-        if probe_platform == probe::ProbePlatform::MacOS && !matches!(candidate, probe::Candidate::Runnable(_)) {
+        if probe_platform.uses_login_shell_path() && !matches!(candidate, probe::Candidate::Runnable(_)) {
             if let Some(shell) = env::get(parent, "SHELL") {
                 if let Ok(path) = state.probes.login_path.capture(Path::new(shell), parent, &run_dir) {
                     paths = probe::candidate_paths(tool, probe_platform, Path::new(home), parent, Some(&path));

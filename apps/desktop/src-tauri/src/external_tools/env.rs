@@ -1,5 +1,7 @@
 //! Construct from an explicit parent map; never inherit a shell environment wholesale.
 use super::probe::ProbePlatform;
+#[cfg(any(target_os = "linux", test))]
+use std::ffi::OsStr;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -40,7 +42,7 @@ pub fn real_codex_home(platform: ProbePlatform, parent: &ParentEnv) -> Option<Pa
     }
     // Parameterized Windows paths must also be testable on a Unix host.
     Some(match platform {
-        ProbePlatform::MacOS => Path::new(home).join(".codex"),
+        ProbePlatform::MacOS | ProbePlatform::Linux => Path::new(home).join(".codex"),
         ProbePlatform::Windows => {
             PathBuf::from(format!("{}\\.codex", home.trim_end_matches(['\\', '/'])))
         }
@@ -51,7 +53,8 @@ pub fn real_codex_home(platform: ProbePlatform, parent: &ParentEnv) -> Option<Pa
 /// Codex home a run uses. A relative CODEX_HOME is resolved against ChemDraft's working directory,
 /// as status checks and runs resolve it, and not against the sign-in's own directory.
 /// On Windows the login program may start the browser as its child, which lives on with this
-/// environment: it keeps the user's own TEMP and TMP and gets the Program Files variables.
+/// environment: it keeps the user's own TEMP and TMP and gets the Program Files variables. Linux
+/// likewise keeps the user's temporary and display variables, which an AI run never receives.
 pub fn sign_in_env(
     platform: ProbePlatform,
     parent: &ParentEnv,
@@ -67,26 +70,53 @@ pub fn sign_in_env(
             }
         }
     }
-    if platform == ProbePlatform::Windows {
-        let temp = get(parent, "TEMP").filter(|value| !value.is_empty());
-        let tmp = get(parent, "TMP").filter(|value| !value.is_empty());
-        for (key, value) in [("TEMP", temp.or(tmp)), ("TMP", tmp.or(temp))] {
-            if let Some(value) = value {
-                environment.insert(key.into(), value.into());
+    match platform {
+        ProbePlatform::Windows => {
+            let temp = get(parent, "TEMP").filter(|value| !value.is_empty());
+            let tmp = get(parent, "TMP").filter(|value| !value.is_empty());
+            for (key, value) in [("TEMP", temp.or(tmp)), ("TMP", tmp.or(temp))] {
+                if let Some(value) = value {
+                    environment.insert(key.into(), value.into());
+                }
+            }
+            for key in [
+                "ProgramFiles(x86)",
+                "ProgramW6432",
+                "CommonProgramFiles",
+                "CommonProgramFiles(x86)",
+                "CommonProgramW6432",
+            ] {
+                if let Some(value) = get(parent, key) {
+                    environment.insert(key.into(), value.into());
+                }
             }
         }
-        for key in [
-            "ProgramFiles(x86)",
-            "ProgramW6432",
-            "CommonProgramFiles",
-            "CommonProgramFiles(x86)",
-            "CommonProgramW6432",
-        ] {
-            if let Some(value) = get(parent, key) {
-                environment.insert(key.into(), value.into());
+        ProbePlatform::Linux => {
+            for key in [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XAUTHORITY",
+                "DESKTOP_SESSION",
+                "BROWSER",
+            ] {
+                if let Some(value) = get(parent, key) {
+                    environment.insert(key.into(), value.into());
+                }
+            }
+            environment.retain(|key, _| {
+                !["TMPDIR", "TEMP", "TMP"]
+                    .iter()
+                    .any(|name| key.eq_ignore_ascii_case(name))
+            });
+            for key in ["TMPDIR", "TEMP", "TMP"] {
+                if let Some(value) = get(parent, key).filter(|value| !value.is_empty()) {
+                    environment.insert(key.into(), value.into());
+                }
             }
         }
+        ProbePlatform::MacOS => {}
     }
+    scrub_appimage_environment(&mut environment, appimage_dir(platform, parent).as_deref());
     environment
 }
 
@@ -100,6 +130,44 @@ pub fn get<'a>(parent: &'a ParentEnv, key: &str) -> Option<&'a str> {
         .find(|(k, _)| k.eq_ignore_ascii_case(key))
         .map(|(_, v)| v.as_str())
 }
+
+pub(super) fn appimage_dir(platform: ProbePlatform, parent: &ParentEnv) -> Option<PathBuf> {
+    if platform != ProbePlatform::Linux {
+        return None;
+    }
+    #[cfg(any(target_os = "linux", test))]
+    {
+        let cwd = std::env::current_dir().ok();
+        crate::linux_startup::appimage_root(
+            get(parent, "APPIMAGE").map(OsStr::new),
+            get(parent, "APPDIR").map(OsStr::new),
+            cwd.as_deref(),
+        )
+    }
+    #[cfg(not(any(target_os = "linux", test)))]
+    {
+        let _ = parent;
+        None
+    }
+}
+
+fn scrub_appimage_environment(environment: &mut ParentEnv, appdir: Option<&Path>) {
+    let Some(appdir) = appdir else {
+        return;
+    };
+    for (key, value) in environment.iter_mut() {
+        let upper = key.to_ascii_uppercase();
+        if upper.starts_with("XDG_") && upper.ends_with("_DIRS") {
+            *value = value
+                .split(':')
+                .filter(|entry| !Path::new(entry).starts_with(appdir))
+                .collect::<Vec<_>>()
+                .join(":");
+        }
+    }
+    environment.retain(|_, value| !value.is_empty() && !Path::new(value).starts_with(appdir));
+}
+
 pub fn tool_overrides(managed: bool) -> Vec<(String, String)> {
     let mut pairs = [
         "DISABLE_AUTOUPDATER",
@@ -161,6 +229,8 @@ pub fn child_env(
             common.iter().any(|k| key.eq_ignore_ascii_case(k))
                 || upper.starts_with("LC_")
                 || upper.starts_with("XDG_")
+                || (platform == ProbePlatform::Linux
+                    && key.eq_ignore_ascii_case("DBUS_SESSION_BUS_ADDRESS"))
                 || (platform == ProbePlatform::Windows
                     && windows.iter().any(|k| key.eq_ignore_ascii_case(k)))
         })
@@ -168,7 +238,7 @@ pub fn child_env(
         .collect();
     let binary = binary.to_string_lossy();
     let parent_dir = match platform {
-        ProbePlatform::MacOS => Path::new(binary.as_ref())
+        ProbePlatform::MacOS | ProbePlatform::Linux => Path::new(binary.as_ref())
             .parent()
             .unwrap_or(Path::new("/usr/bin"))
             .to_string_lossy()
@@ -180,6 +250,9 @@ pub fn child_env(
     };
     let path = match platform {
         ProbePlatform::MacOS => format!("{parent_dir}:/usr/bin:/bin:/usr/sbin:/sbin"),
+        ProbePlatform::Linux => {
+            format!("{parent_dir}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+        }
         ProbePlatform::Windows => {
             // Winsock needs SystemRoot even when the caller supplies an empty parent.
             let root = get(parent, "SystemRoot").unwrap_or(r"C:\Windows");
@@ -200,6 +273,7 @@ pub fn child_env(
     result.insert("TERM".into(), "dumb".into());
     result.insert("NO_COLOR".into(), "1".into());
     result.extend(tool_overrides(managed));
+    scrub_appimage_environment(&mut result, appimage_dir(platform, parent).as_deref());
     result
 }
 

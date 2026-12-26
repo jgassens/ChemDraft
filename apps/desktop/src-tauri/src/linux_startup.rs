@@ -200,7 +200,7 @@ fn absolute_path(path: &Path, base: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-fn appimage_root(
+pub(crate) fn appimage_root(
     image: Option<&OsStr>,
     root: Option<&OsStr>,
     cwd: Option<&Path>,

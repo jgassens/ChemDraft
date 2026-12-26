@@ -3,6 +3,7 @@ use super::{
     catalog::RenderedRun,
     codex_auth::{CodexAuth, CodexAuthCleanup},
     env::ParentEnv,
+    probe::ProbePlatform,
 };
 use crate::{assistant_mcp::session::RunBinding, local_engine::platform, WithoutConsoleWindow};
 use serde::{Deserialize, Serialize};
@@ -211,14 +212,25 @@ pub(super) struct RunExtras {
     ///   that is what opens the browser, or the browser itself, and closing the user's browser is
     ///   not acceptable. ChemDraft only runs native programs, never script shims, so the login
     ///   itself is never one of the processes that leave.
-    /// - Unix: the process group is ended as for any run. Only a browser survives, which the system
-    ///   starts outside the group, or a process that left the group by itself.
+    /// - macOS: the process group is ended as for any run. The system starts the browser outside
+    ///   that group.
+    /// - Linux: only the login program itself is signalled. Its `xdg-open` child may be or start
+    ///   the browser in the same process group, which must stay alive. Other descendants are left
+    ///   alone, and the group is never swept.
+    /// - Unix: a process that left the group by itself is left alone on either system.
     ///
     /// A survivor may have inherited an output pipe, which then stays open as long as it lives. Once
     /// the program has exited, the readers get `SIGN_IN_READER_WAIT` and are then left behind: such
     /// a thread holds only its end of the pipe and no lock, keeps draining it so the survivor never
     /// blocks on it, and ends when the survivor does.
     pub(super) sign_in: bool,
+}
+
+fn signals_process_group(platform: ProbePlatform, sign_in: bool) -> bool {
+    match platform {
+        ProbePlatform::MacOS | ProbePlatform::Windows => true,
+        ProbePlatform::Linux => !sign_in,
+    }
 }
 
 impl ToolRun {
@@ -252,6 +264,7 @@ impl ToolRun {
         codex_auth: Option<CodexAuth>,
     ) -> Result<Arc<Self>, String> {
         Self::spawn_supervised(
+            ProbePlatform::current(),
             rendered,
             cwd,
             environment,
@@ -272,6 +285,31 @@ impl ToolRun {
         extras: RunExtras,
     ) -> Result<Arc<Self>, String> {
         Self::spawn_supervised(
+            ProbePlatform::current(),
+            rendered,
+            cwd,
+            environment,
+            timeout,
+            None,
+            binding,
+            codex_auth,
+            extras,
+        )
+    }
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_bound_on(
+        platform: ProbePlatform,
+        rendered: RenderedRun,
+        cwd: &Path,
+        environment: &ParentEnv,
+        timeout: Duration,
+        binding: Option<RunBinding>,
+        codex_auth: Option<CodexAuth>,
+        extras: RunExtras,
+    ) -> Result<Arc<Self>, String> {
+        Self::spawn_supervised(
+            platform,
             rendered,
             cwd,
             environment,
@@ -284,6 +322,7 @@ impl ToolRun {
     }
     #[allow(clippy::too_many_arguments)]
     fn spawn_supervised(
+        platform: ProbePlatform,
         rendered: RenderedRun,
         cwd: &Path,
         environment: &ParentEnv,
@@ -347,6 +386,9 @@ impl ToolRun {
             .stderr(Stdio::piped())
             .without_console_window();
         // Apply AFTER WithoutConsoleWindow: Windows creation_flags replaces, rather than ORs.
+        #[cfg(unix)]
+        platform::configure_unix_child(&mut command);
+        #[cfg(windows)]
         platform::current()?.configure_child(&mut command);
         // Contain the process before it can execute vendor code or create descendants.
         #[cfg(windows)]
@@ -442,6 +484,7 @@ impl ToolRun {
         };
         #[cfg(not(test))]
         let timeout_armed = || true;
+        let signal_group = signals_process_group(platform, sign_in);
         thread::spawn(move || {
             let pid = child.id();
             let mut interrupt_at = None;
@@ -456,16 +499,21 @@ impl ToolRun {
                 };
                 if reason.is_some() && interrupt_at.is_none() {
                     #[cfg(unix)]
-                    // SAFETY: the child has not been reaped and owns this process group.
+                    // SAFETY: the child has not been reaped. Ordinary runs and macOS sign-ins own
+                    // the group; a Linux sign-in signals only the login pid, never its browser.
                     unsafe {
-                        libc::killpg(pid as libc::pid_t, libc::SIGINT);
+                        if signal_group {
+                            libc::killpg(pid as libc::pid_t, libc::SIGINT);
+                        } else {
+                            libc::kill(pid as libc::pid_t, libc::SIGINT);
+                        }
                     }
                     interrupt_at = Some(Instant::now());
                 }
                 if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
                 {
                     // A Windows tree kill would also end the browser a sign-in opened.
-                    if cfg!(unix) || !sign_in {
+                    if signal_group && (cfg!(unix) || !sign_in) {
                         platform::kill_process_tree(pid);
                     }
                     #[cfg(windows)]
@@ -474,17 +522,22 @@ impl ToolRun {
                 }
                 // Never reap a Unix leader before sweeping its process group: PID reuse would
                 // make a later kill unsafe, and descendants can retain the stdout pipe forever.
-                let ready = match platform::sweep_exited_process_group(pid, false) {
-                    Ok(ready) => ready,
-                    Err(error) if error.kind() == std::io::ErrorKind::Unsupported => true,
-                    Err(error) => {
-                        platform::kill_process_tree(pid);
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break RunStatus::Failed {
-                            message: format!("Could not supervise external tool: {error}"),
-                        };
+                // A Linux sign-in instead reaps only its login pid and never sweeps the group.
+                let ready = if signal_group {
+                    match platform::sweep_exited_process_group(pid, false) {
+                        Ok(ready) => ready,
+                        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => true,
+                        Err(error) => {
+                            platform::kill_process_tree(pid);
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break RunStatus::Failed {
+                                message: format!("Could not supervise external tool: {error}"),
+                            };
+                        }
                     }
+                } else {
+                    true
                 };
                 if ready {
                     match child.try_wait() {
@@ -509,9 +562,13 @@ impl ToolRun {
                         }
                         Ok(None) => (),
                         Err(error) => {
-                            platform::kill_process_tree(pid);
+                            if signal_group {
+                                platform::kill_process_tree(pid);
+                            }
                             let _ = child.kill();
-                            let _ = platform::sweep_exited_process_group(pid, true);
+                            if signal_group {
+                                let _ = platform::sweep_exited_process_group(pid, true);
+                            }
                             let _ = child.wait();
                             break RunStatus::Failed {
                                 message: format!("Could not wait for external tool: {error}"),
@@ -926,6 +983,16 @@ impl Drop for WindowsJob {
 #[cfg(test)]
 mod retention_tests {
     use super::*;
+
+    #[test]
+    fn only_linux_sign_ins_leave_the_process_group_unsignalled() {
+        for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+            assert!(signals_process_group(platform, false));
+            assert!(signals_process_group(platform, true));
+        }
+        assert!(signals_process_group(ProbePlatform::Linux, false));
+        assert!(!signals_process_group(ProbePlatform::Linux, true));
+    }
 
     #[test]
     fn long_poll_wait_is_capped_at_one_second() {

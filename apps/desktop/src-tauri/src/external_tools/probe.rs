@@ -3,6 +3,7 @@ use super::{
     catalog::{AuthStatus, RenderedRun, ToolId, ToolSpec},
     codex_auth::CodexAuth,
     env::{self, ParentEnv},
+    pins::ToolPlatform,
     run::{CaptureError, RunStatus, ToolRun},
 };
 use std::{
@@ -16,19 +17,34 @@ use std::{
 pub enum ProbePlatform {
     MacOS,
     Windows,
+    Linux,
 }
 impl ProbePlatform {
     pub fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else {
-            Self::MacOS
+        match std::env::consts::OS {
+            "macos" => Self::MacOS,
+            "windows" => Self::Windows,
+            "linux" => Self::Linux,
+            _ => Self::MacOS,
+        }
+    }
+    pub fn from_tool_platform(platform: ToolPlatform) -> Self {
+        match platform {
+            ToolPlatform::DarwinArm64 | ToolPlatform::DarwinX64 => Self::MacOS,
+            ToolPlatform::WindowsX64 => Self::Windows,
+            ToolPlatform::LinuxX64 => Self::Linux,
+        }
+    }
+    pub fn uses_login_shell_path(self) -> bool {
+        match self {
+            Self::MacOS | Self::Linux => true,
+            Self::Windows => false,
         }
     }
 }
 fn join(platform: ProbePlatform, base: &str, child: &str) -> PathBuf {
     match platform {
-        ProbePlatform::MacOS => Path::new(base).join(child),
+        ProbePlatform::MacOS | ProbePlatform::Linux => Path::new(base).join(child),
         ProbePlatform::Windows => PathBuf::from(format!(
             "{}\\{}",
             base.trim_end_matches(['\\', '/']),
@@ -51,6 +67,13 @@ pub fn candidate_dirs(
             join(platform, &home, ".codex/bin"),
             join(platform, &home, ".npm-global/bin"),
         ],
+        ProbePlatform::Linux => vec![
+            join(platform, &home, ".local/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            join(platform, &home, ".codex/bin"),
+            join(platform, &home, ".npm-global/bin"),
+        ],
         ProbePlatform::Windows => {
             let home = env::get(parent, "USERPROFILE").unwrap_or(&home);
             let mut dirs = vec![join(platform, home, ".local/bin")];
@@ -66,11 +89,12 @@ pub fn candidate_dirs(
             dirs
         }
     };
-    let tail = match platform {
-        ProbePlatform::MacOS => login_path,
-        ProbePlatform::Windows => env::get(parent, "PATH"),
+    let tails: Vec<Option<&str>> = match platform {
+        ProbePlatform::MacOS => vec![login_path],
+        ProbePlatform::Linux => vec![env::get(parent, "PATH"), login_path],
+        ProbePlatform::Windows => vec![env::get(parent, "PATH")],
     };
-    if let Some(tail) = tail {
+    for tail in tails.iter().flatten() {
         for dir in tail.split(if platform == ProbePlatform::Windows {
             ';'
         } else {
@@ -86,6 +110,9 @@ pub fn candidate_dirs(
             }
         }
     }
+    if let Some(appdir) = env::appimage_dir(platform, parent) {
+        dirs.retain(|path| !path.starts_with(&appdir));
+    }
     dirs
 }
 pub fn candidate_paths(
@@ -97,28 +124,31 @@ pub fn candidate_paths(
 ) -> Vec<PathBuf> {
     let mut result = Vec::new();
     for dir in candidate_dirs(platform, home, parent, login_path) {
-        if platform == ProbePlatform::MacOS {
-            result.push(dir.join(tool.as_str()));
-            continue;
-        }
-        let mut extensions = vec![".exe".to_owned()];
-        for ext in env::get(parent, "PATHEXT")
-            .unwrap_or(".EXE;.COM;.CMD;.BAT")
-            .split(';')
-        {
-            let ext = ext.to_ascii_lowercase();
-            if [".exe", ".com", ".cmd", ".bat"].contains(&ext.as_str())
-                && !extensions.contains(&ext)
-            {
-                extensions.push(ext);
+        match platform {
+            ProbePlatform::MacOS | ProbePlatform::Linux => {
+                result.push(dir.join(tool.as_str()));
             }
-        }
-        for ext in extensions {
-            result.push(join(
-                platform,
-                &dir.to_string_lossy(),
-                &format!("{}{ext}", tool.as_str()),
-            ));
+            ProbePlatform::Windows => {
+                let mut extensions = vec![".exe".to_owned()];
+                for ext in env::get(parent, "PATHEXT")
+                    .unwrap_or(".EXE;.COM;.CMD;.BAT")
+                    .split(';')
+                {
+                    let ext = ext.to_ascii_lowercase();
+                    if [".exe", ".com", ".cmd", ".bat"].contains(&ext.as_str())
+                        && !extensions.contains(&ext)
+                    {
+                        extensions.push(ext);
+                    }
+                }
+                for ext in extensions {
+                    result.push(join(
+                        platform,
+                        &dir.to_string_lossy(),
+                        &format!("{}{ext}", tool.as_str()),
+                    ));
+                }
+            }
         }
     }
     result
@@ -337,7 +367,7 @@ pub(super) fn probe_tool(
 
 pub(super) fn codex_helper_name(platform: ProbePlatform) -> &'static str {
     match platform {
-        ProbePlatform::MacOS => "codex-code-mode-host",
+        ProbePlatform::MacOS | ProbePlatform::Linux => "codex-code-mode-host",
         ProbePlatform::Windows => "codex-code-mode-host.exe",
     }
 }

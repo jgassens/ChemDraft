@@ -137,7 +137,43 @@ fn verify_signature(binary: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+fn verify_signature(binary: &Path) -> Result<(), String> {
+    // Linux has no system-wide program signature here. The pinned size and SHA-256 have already
+    // been verified before unpacking or execution; this only confirms the expected executable form.
+    verify_linux_executable(binary)
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn verify_linux_executable(binary: &Path) -> Result<(), String> {
+    use std::io::Read;
+
+    let metadata = fs::symlink_metadata(binary)
+        .map_err(|error| format!("Could not inspect the Linux executable: {error}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("The Linux tool is not a regular file.".into());
+    }
+    let mut header = [0_u8; 20];
+    fs::File::open(binary)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|_| "The Linux tool is not a 64-bit x86-64 ELF executable (truncated header).")?;
+    if header[..4] != [0x7f, b'E', b'L', b'F'] {
+        return Err("The Linux tool is not an ELF executable.".into());
+    }
+    if header[4] != 2 || header[5] != 1 || header[6] != 1 {
+        return Err("The Linux tool is not a little-endian 64-bit ELF executable.".into());
+    }
+    let file_type = u16::from_le_bytes([header[16], header[17]]);
+    if ![2, 3].contains(&file_type) {
+        return Err("The Linux ELF file is not an executable.".into());
+    }
+    if u16::from_le_bytes([header[18], header[19]]) != 62 {
+        return Err("The Linux ELF executable is not for x86-64.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn verify_signature(_binary: &Path) -> Result<(), String> {
     Err("External tool signature verification is unsupported on this platform.".into())
 }
@@ -165,10 +201,9 @@ fn validate_pin(pin: &ToolPin) -> Result<(), InstallError> {
         }
     }
     if pin.tool == ToolId::Codex {
-        let expected = if pin.platform == ToolPlatform::WindowsX64 {
-            "codex.exe"
-        } else {
-            "codex"
+        let expected = match ProbePlatform::from_tool_platform(pin.platform) {
+            ProbePlatform::Windows => "codex.exe",
+            ProbePlatform::MacOS | ProbePlatform::Linux => "codex",
         };
         if pin.archive != ArchiveKind::TarGz
             || pin.binary != expected
@@ -337,12 +372,8 @@ pub(super) fn install_with_download(
     match pin.archive {
         ArchiveKind::Raw => ops.rename(&archive, &binary).map_err(|e| ops.failed(e))?,
         ArchiveKind::TarGz if pin.tool == ToolId::Codex => {
-            let helper_name =
-                super::probe::codex_helper_name(if pin.platform == ToolPlatform::WindowsX64 {
-                    ProbePlatform::Windows
-                } else {
-                    ProbePlatform::MacOS
-                });
+            let probe_platform = ProbePlatform::from_tool_platform(pin.platform);
+            let helper_name = super::probe::codex_helper_name(probe_platform);
             let helper = partial.join(helper_name);
             let helper_entry = format!("bin/{helper_name}");
             extract_tar_entries_with_ops(
@@ -351,15 +382,8 @@ pub(super) fn install_with_download(
                 ops,
             )?;
             make_executable_with_ops(&helper, ops)?;
-            super::probe::require_codex_helper(
-                &binary,
-                if pin.platform == ToolPlatform::WindowsX64 {
-                    ProbePlatform::Windows
-                } else {
-                    ProbePlatform::MacOS
-                },
-            )
-            .map_err(InstallError::failed)?;
+            super::probe::require_codex_helper(&binary, probe_platform)
+                .map_err(InstallError::failed)?;
             check_cancel(cancel)?;
             signature.verify(&helper).map_err(|detail| {
                 InstallError::failed(format!(
@@ -594,6 +618,7 @@ impl Drop for Staged {
 
 /// Status checks the receipt and executable metadata; it deliberately does not rehash binaries.
 pub fn managed_status(base: &Path, pin: &ToolPin) -> ExternalToolStatus {
+    let probe_platform = ProbePlatform::from_tool_platform(pin.platform);
     let tool_root = base.join(pin.tool.as_str());
     let mut root = tool_root.join(pin.version);
     let mut status = ExternalToolStatus {
@@ -656,15 +681,8 @@ pub fn managed_status(base: &Path, pin: &ToolPin) -> ExternalToolStatus {
             return Err("The managed tool executable is not a regular file.".into());
         }
         if pin.tool == ToolId::Codex {
-            super::probe::require_codex_helper(
-                &path,
-                if pin.platform == ToolPlatform::WindowsX64 {
-                    ProbePlatform::Windows
-                } else {
-                    ProbePlatform::MacOS
-                },
-            )
-            .map_err(|_| managed_update_detail(pin.tool))?;
+            super::probe::require_codex_helper(&path, probe_platform)
+                .map_err(|_| managed_update_detail(pin.tool))?;
         }
         #[cfg(unix)]
         {
@@ -675,7 +693,7 @@ pub fn managed_status(base: &Path, pin: &ToolPin) -> ExternalToolStatus {
         }
         #[cfg(not(unix))]
         let _ = metadata;
-        if pin.platform == ToolPlatform::WindowsX64
+        if probe_platform == ProbePlatform::Windows
             && !path
                 .extension()
                 .and_then(|e| e.to_str())

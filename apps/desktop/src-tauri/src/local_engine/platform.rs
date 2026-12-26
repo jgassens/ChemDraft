@@ -25,7 +25,9 @@ impl EngineTarget {
     }
 }
 
-/// Shared process platform without the individual engines' package restrictions.
+/// Local-engine process platform without the individual engines' package restrictions. External
+/// tools configure Unix process groups directly with [`configure_unix_child`].
+#[allow(dead_code)] // Engine platform selection stays separate from external-tool process setup.
 pub fn current() -> Result<Box<dyn EnginePlatform>, String> {
     for_target(EngineTarget::current()).map_err(|_| {
         format!(
@@ -61,6 +63,14 @@ pub trait EnginePlatform: Send + Sync {
     /// Prepares a child the engine starts (uv, the sidecar) so that [`kill_process_tree`] can
     /// take down it and everything it started.
     fn configure_child(&self, command: &mut Command);
+}
+
+/// Puts a child in its own process group (pgid = its pid), shared by local engines and external
+/// tools on every Unix host.
+#[cfg(unix)]
+pub(crate) fn configure_unix_child(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
 }
 
 #[derive(Debug)]
@@ -118,10 +128,7 @@ impl EnginePlatform for MacPlatform {
     /// Its own process group (pgid = its pid), which `kill_process_tree` signals as a whole.
     fn configure_child(&self, command: &mut Command) {
         #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
+        configure_unix_child(command);
         #[cfg(not(unix))]
         let _ = command;
     }
@@ -177,9 +184,9 @@ fn configure_windows_child(_command: &mut Command) {}
 /// Callers pass only the id of a child they have not reaped yet (they hold the lock that reaps
 /// it), so the id cannot have been reused by an unrelated process.
 ///
-/// Unix: SIGKILL to the process group the child leads (`MacPlatform::configure_child` makes it a
-/// group leader), and to the child itself in case it is not one. A child forked at the moment of
-/// the kill can escape it; [`sweep_exited_process_group`] catches it before the leader is reaped.
+/// Unix: SIGKILL to the process group the child leads (`configure_unix_child` makes it a group
+/// leader), and to the child itself in case it is not one. A child forked at the moment of the kill
+/// can escape it; [`sweep_exited_process_group`] catches it before the leader is reaped.
 #[cfg(unix)]
 pub fn kill_process_tree(pid: u32) {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -219,7 +226,7 @@ pub fn kill_process_tree(_pid: u32) {}
 /// whatever is left of the process group it led. `block` waits for the exit instead of returning
 /// `Ok(false)` while it is still running.
 ///
-/// [`kill_process_tree`] alone is not enough on macOS: a group kill that lands while the leader is
+/// [`kill_process_tree`] alone is not enough on Unix: a group kill that lands while the leader is
 /// forking misses the new child, which joins the group just after the signal went out and lives
 /// on, holding the leader's stdout open (measured: a killed `sh` lost its `sleep` in 11 of 15 runs
 /// when the kill landed ~100 µs into the fork). Once the leader has exited it cannot fork again,
