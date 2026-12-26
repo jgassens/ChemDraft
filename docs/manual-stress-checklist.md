@@ -3289,6 +3289,9 @@ with a mouse, a trackpad, a pen and touch.
   it opens in 3D.
 - Turn, resize or move the drawing with its handles, or type in the Rotate box, while the model is being
   made or opened: the model ends up in the drawing's new place, and the handle's change is kept.
+- Tilt a molecule with a wedge (3D rotate, Y 120) until a (!) appears, then choose 3D: the (!) goes with the
+  drawing. Choose 2D: it is back. Shift-select it with a second molecule: the group frame has no 3D-rotate
+  handle while one of them is shown as its model alone, and has it in 2D and in Both.
 - A page of a few thousand molecules without models: hovering and clicking feel as before.
 - A model in front of a drawing, a ball over one of its atoms: hover lights nothing under the ball, and press,
   double click and right click take the model. Do the same while the model is live (its own box shows).

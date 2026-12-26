@@ -1,4 +1,5 @@
 import type { ChemDraftDocument, DocumentHistory, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
+import { moleculeDrawingHidden } from "@chemdraft/document-workflow-core";
 import { placementAimDegrees } from "@chemdraft/layout-engine";
 import { projectedPlaneTiltMaxRadians, wrapProjectedPlaneTiltVectorRadians } from "../../documentWorkflow";
 import { recordHistoryEntry } from "../../documentHistoryBudget";
@@ -29,7 +30,8 @@ export function nativeMoleculeObjectIdsForGroupProjectedPlaneTilt(
   if (molecules.length !== objectIds.length) {
     return [];
   }
-  return molecules.every((object) => isNativeMoleculeGraph(object) && object.atoms.length > 0)
+  // A tilt would change a hidden drawing with no visible sign, so a model-only molecule refuses the group tilt.
+  return molecules.every((object) => isNativeMoleculeGraph(object) && object.atoms.length > 0 && !moleculeDrawingHidden(object))
     ? molecules.map((object) => object.id)
     : [];
 }

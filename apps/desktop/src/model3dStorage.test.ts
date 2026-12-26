@@ -477,15 +477,17 @@ describe("a join keeps the stored model painted in place", () => {
   };
 
   it.each(["host", "absorbed"] as const)("keeps the %s model through every rotation, tilt and later edit", owner => {
-    for (const rotation of [0, 37, 90, 180]) for (const tilted of [false, true]) for (const [name, edit] of Object.entries(edits)) {
-      const modelOnHost = owner === "host", modelId = modelOnHost ? "host" : "other";
+    for (const rotation of [0, 37, 90, 180]) for (const tilted of ["none", "model", "partner"] as const) for (const [name, edit] of Object.entries(edits)) {
+      const modelOnHost = owner === "host", modelId = modelOnHost ? "host" : "other", partnerId = modelOnHost ? "other" : "host";
       const host = normalizeNativeMoleculeGeometry({ ...plainMolecule("host"), rotation });
       const other = normalizeNativeMoleculeGeometry({ ...plainMolecule("other", 300), rotation });
       const empty = createPhase4Document("Painted join");
       let document = applyPatches(empty, [host, other].map(object => ({ op: "addObject" as const, pageId: empty.pages[0]!.id,
         object: (object.id === modelId ? stored : withoutUnknown)(object) })));
-      if (tilted) document = applyPatches(document, [{ op: "updateObject", objectId: modelId,
-        changes: tilt(moleculeOf(document, modelId), "x", 60) }]);
+      // Either the molecule with the model is tilted, or only its partner is.
+      const tiltedId = tilted === "model" ? modelId : partnerId;
+      if (tilted !== "none") document = applyPatches(document, [{ op: "updateObject", objectId: tiltedId,
+        changes: tilt(moleculeOf(document, tiltedId), "x", 60) }]);
       document = edit(document, modelId);
       const before = moleculeOf(document, modelId), target = moleculeOf(document, "other").atoms[0]!;
       const joined = normalizeCommittedDocument(applyFreeformSingleBondToolAtPoint(document, "host",
@@ -494,7 +496,8 @@ describe("a join keeps the stored model painted in place", () => {
       expect(molecules(joined), label).toHaveLength(1);
       const joinedModel = moleculeOf(joined, "host");
       expect((recordOf(joinedModel) as Model3dRecordV1).view, label).toEqual((recordOf(before) as Model3dRecordV1).view);
-      if (statusOf(joinedModel) === "current") expectSamePaintedModel(before, joinedModel, `${label}, joined`);
+      // A join always makes the model out of date: it is never painted until a new one is made.
+      expect(statusOf(joinedModel), label).toBe("outdated");
       const atomIds = (modelOnHost ? joinedModel.atoms.slice(atoms.length) : joinedModel.atoms.slice(0, atoms.length)).map(({ id }) => id);
       const deleted = applyNativeMoleculePartDeleteTarget(joined, { objectId: "host", kind: "parts", atomIds, bondIds: [] });
       expectSamePaintedModel(before, moleculeOf(deleted, "host"), `${label}, joined atoms deleted`);
