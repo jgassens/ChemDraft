@@ -26,6 +26,7 @@ export {
   LiveModel3d,
   type LiveModel3dCursor,
   type LiveModel3dHold,
+  type LiveModel3dMemory,
   type LiveModel3dOptions,
   type LiveModel3dOwner,
   type LiveModel3dPart,

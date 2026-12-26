@@ -3240,6 +3240,52 @@ glossy, with and without the card, with the model shown alone and over its drawi
   the frame. Change an atom of the drawing so the model is outdated: the preview lists the warning, and the
   status and the notice name it after export.
 
+## A stored 3D model as a page object (macOS, Windows and Linux)
+
+Use a document with a molecule shown as its model alone (3D), one shown with its drawing (Both), two models
+drawn over each other, a model over another molecule's drawing, and a molecule turned 30 degrees. Try each
+with a mouse, a trackpad, a pen and touch.
+
+- Select tool: a click on a ball or stick selects the whole molecule and makes it live, with only its box
+  added to the picture. A click on the paper between the balls, or where the hidden drawing is, selects
+  nothing. Press on the model and drag: the molecule moves at once, and its drawing comes along (show it in
+  2D to check). With the card on, the whole card takes the click.
+- Shift-click a second model, then marquee, lasso, Select All and Tab through the page: each model counts as
+  one molecule, measured by the model you see. A marquee around only the hidden drawing selects nothing.
+- Right-click the model: the molecule's menu, with the 3D Workshop entries. Delete, Cut, Copy, Paste,
+  Duplicate, the arrow keys, Align, Distribute, Group and Bring to Front treat it as one molecule.
+- Two models over each other: the front one is picked. A drawing drawn in front of a model keeps its atoms
+  and bonds; the model wins on its balls elsewhere. In Both, the drawing behaves as always, and a click on the
+  model picture selects the molecule.
+- The bond, atom, chain, ring, charge, eraser and mechanism-arrow tools over a model alone: nothing lights up,
+  nothing changes, and the status line says to show the molecule in 2D to edit it. A bond dragged onto a
+  hidden atom does not join it. Text, shapes and plain arrows are still drawn over the model. On Windows and
+  Linux, Alt alone still opens the menu bar unless it turned a live model.
+- A lone pair or charge on a molecule shown alone as its model is not drawn, and a click or marquee there
+  finds nothing. A mechanism arrow from such a molecule starts on the model; drag one of its curve handles:
+  the curve stays where it was dropped.
+- Change an atom of a molecule in Both (or Undo the model's update, or let an agent or plugin change it):
+  the drawing shows, and the status line says once that the model is out of date and how to update it. The
+  molecule's menu offers "Make a new 3D model", which works. Choose 3D while the new model is being made:
+  it opens in 3D.
+- Turn, resize or move the drawing with its handles, or type in the Rotate box, while the model is being
+  made or opened: the model ends up in the drawing's new place, and the handle's change is kept.
+- A page of a few thousand molecules without models: hovering and clicking feel as before.
+- A model in front of a drawing, a ball over one of its atoms: hover lights nothing under the ball, and press,
+  double click and right click take the model. Do the same while the model is live (its own box shows).
+- Press on an unselected model and drag at once, slowly and then fast enough to leave the molecule behind: the
+  picture follows every frame and does not jump at press or release. Repeat with a live model, in Both, and
+  with several molecules selected. Keep the button down for a second mid-drag: the drag is not cut off.
+- Start a drag while another molecule's model is still opening: both changes are kept, each its own Undo step.
+- With an atom selected or hovered, or its label editor or menu open, choose 3D (also Undo, Redo, and switching
+  tabs back): the whole molecule is selected, and Delete and element keys change no atom.
+- Both: drag the model to another spot, choose 2D, then Both: it is where you left it.
+- With the charge, lone pair or radical tool, one press on the model picture in Both places at most one mark.
+- A selected model while a dialog is open or another tool is active has a selection frame around the model.
+  Drag its corner and its rotate handle: the molecule changes size and turns, and Undo restores it.
+- A mechanism arrow from a molecule shown as its model: the handles sit on the painted curve, and dragging one
+  moves the curve under the pointer.
+
 ## Art toolbar on a selected group (macOS, Windows and Linux)
 
 - Draw a molecule, an arrow and a rectangle, select all and choose Group. With the group selected,

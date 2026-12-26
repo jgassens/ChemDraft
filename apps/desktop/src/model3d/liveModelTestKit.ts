@@ -60,6 +60,8 @@ export class FakeSession implements AtomPullSession {
   /** An optimization chunk the engine has not answered yet. */
   private chunkOut = false;
   private extra: { -readonly [K in keyof AtomPullState]?: AtomPullState[K] } = {};
+  /** As the real session counts them: every gesture that left its list. */
+  private ended = 0;
   private readonly observe?: (state: AtomPullState, atRest: boolean) => void;
 
   constructor(drawn: Float64Array, hydrogens: Float64Array, parents: readonly number[], options: FakeSessionOptions = {}) {
@@ -173,6 +175,7 @@ export class FakeSession implements AtomPullSession {
       this.extra.putBack = "the test put it back";
     }
     this.gestures.shift();
+    this.ended += 1;
     this.advance();
     this.report();
     return true;
@@ -223,6 +226,7 @@ export class FakeSession implements AtomPullSession {
       return true;
     }
     this.gestures.shift();
+    this.ended += 1;
     this.shown = gesture.prePull;
     this.engineHoldsShown = false;
     this.extra.putBack = reason;
@@ -293,6 +297,7 @@ export class FakeSession implements AtomPullSession {
       }
       if (!gesture.ending) return;
       this.gestures.shift();
+      this.ended += 1;
     }
   }
 
@@ -334,6 +339,7 @@ export class FakeSession implements AtomPullSession {
     return {
       ...this.extra,
       phase: this.phase(), revision, drawn: this.shown.slice(0, n), hydrogens: this.shown.slice(n), hydrogenParents: this.parents,
+      endedPulls: this.ended,
       ...(held ? { heldAtom: held.atom } : {}), ...(held?.target ? { target: held.target } : {})
     };
   }

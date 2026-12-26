@@ -38,6 +38,8 @@ import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
+import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
+  storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
@@ -1424,7 +1426,8 @@ function nativeAtomCoverNear(
   const within = (point: PagePoint) => point.x >= area.left && point.x <= area.right && point.y >= area.top && point.y <= area.bottom;
   const cover: NativeAtomCover = { atoms: [], bonds: [] };
   for (const object of objects) {
-    if (object.type !== "molecule") continue;
+    // A drawing shown as its 3D model alone neither covers a new atom nor is joined.
+    if (object.type !== "molecule" || moleculeDrawingHidden(object)) continue;
     const joinable = isEditableNativeMoleculeGraph(object) && object.rotation === 0;
     const seen = (atom: PagePoint): PagePoint => object.id === storedFrameId ? atom : transformPointForObject(object, atom);
     const atomsById = new Map(object.atoms.map((atom) => [atom.id, seen(atom)]));
@@ -11861,12 +11864,32 @@ export function createMechanismArrowBetween(
   );
 }
 
-/** The draggable Bezier handle positions for a selected mechanism arrow. */
+/**
+ * The page an arrow is painted against: one whose end is on a drawing shown as its 3D model alone ends on the model
+ * (`storedModel3dOnPage`), so its handles and stored controls are read where it is painted.
+ */
+function mechanismArrowPaintPage(page: DocumentPage, object: MechanismArrowObject): DocumentPage {
+  const onModel = (end: MechanismArrowObject["source"]) => end.kind !== "point" && end.objectId !== undefined &&
+    page.objects.some(candidate => candidate.id === end.objectId &&
+      (holdsStoredModel3d(candidate) || candidate.type === "electron-mark"));
+  if (!onModel(object.source) && !onModel(object.target)) return page;
+  return storedModel3dOnPage(page)?.anchorPage ?? page;
+}
+
+/** The draggable Bezier handle positions for a selected mechanism arrow, on the arrow as painted. */
 export function mechanismArrowHandlePoints(
   page: DocumentPage,
   object: MechanismArrowObject
 ): PagePoint[] {
-  return mechanismArrowGeometry(page, object)?.controls ?? [];
+  return mechanismArrowGeometry(mechanismArrowPaintPage(page, object), object)?.controls ?? [];
+}
+
+/**
+ * The handles of an arrow painted somewhere its stored control points do not say (it ends on a stored 3D model, or has
+ * none and ends there). Undefined for any other arrow, whose stored points are its handles.
+ */
+export function mechanismArrowModelHandlePoints(page: DocumentPage, object: MechanismArrowObject): PagePoint[] | undefined {
+  return mechanismArrowPaintPage(page, object) === page ? undefined : mechanismArrowHandlePoints(page, object);
 }
 
 /** Drags one Bezier handle: the user snakes the arrow around whatever is in the way. */
@@ -11884,7 +11907,8 @@ export function applyMechanismArrowControlPoint(
     return document;
   }
 
-  const geometry = mechanismArrowGeometry(page, object);
+  // Controls are stored as painted: on the page whose hidden atoms stand where their model draws them.
+  const geometry = mechanismArrowGeometry(mechanismArrowPaintPage(page, object), object);
   if (!geometry || controlIndex < 0 || controlIndex >= geometry.controls.length) {
     return document;
   }
@@ -12085,6 +12109,8 @@ export function findNativeMoleculeAtomHit(
 export interface NativeMoleculeHitTolerance {
   atomHitRadius?: number;
   bondHitRadius?: number;
+  /** The slack around a stored 3D model, which covers what is drawn under it. */
+  modelHitRadius?: number;
 }
 
 export function findNativeMoleculeDeleteHit(
@@ -12232,7 +12258,8 @@ function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMolecule
 function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
   let nearest: NativeAtomPressTarget | undefined;
   for (const molecule of page.objects) {
-    if (molecule.type !== "molecule") continue;
+    // A drawing the page shows as its 3D model alone has no atom to press.
+    if (molecule.type !== "molecule" || moleculeDrawingHidden(molecule)) continue;
     const hit = findNearestAtomAtPoint({
       atoms: takesPart ? molecule.atoms.filter(takesPart) : molecule.atoms,
       point: inverseTransformPointForObject(molecule, point), hitRadius: atomHitRadius
@@ -12250,7 +12277,7 @@ function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart
 function nativeLabelAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean) {
   let label: (AtomLabelHit & { objectId: string }) | undefined;
   for (const molecule of page.objects) {
-    if (molecule.type !== "molecule" || molecule.rotation !== 0) continue;
+    if (molecule.type !== "molecule" || molecule.rotation !== 0 || moleculeDrawingHidden(molecule)) continue;
     const hit = atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)), point, takesPart);
     if (!hit || (label && !isBetterAtomLabelHit(hit, label)) || !isEditableNativeMoleculeGraph(molecule)) continue;
     label = { ...hit, objectId: molecule.id };
@@ -12287,7 +12314,11 @@ export function nativeLabelPressTarget(
 ): NativeMoleculeDeleteTarget | undefined {
   // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
-  const atom = nativeAtomAtLabel(page, point);
+  const found = nativeAtomAtLabel(page, point);
+  // A label under a stored 3D model is not there to press (`storedModelAtPoint`).
+  const cover = found && storedModelAtPoint(page.objects, point, STORED_MODEL_HIT_SCREEN_PX);
+  const atom = found && cover && page.objects.findIndex(object => object.id === found.objectId) < cover.layerIndex
+    ? undefined : found;
   // Inside its round target the atom has every point, the middle of a short bond too.
   if (!atom || atom.distanceToPointer <= atomHitRadius || target?.kind !== "bond") return atom;
   if (!nativeLabelAt(page, point)?.drawn) return target;
@@ -14233,7 +14264,8 @@ function otherMoleculeAtomsWithinReach(
   // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
   const reach = Math.max(distance(source, point), bondLength) + Math.max(atomHitRadius, bondLength * atomOverlapFraction);
   return pageObjects.flatMap((object) => {
-    if (object.type !== "molecule" || object.id === molecule.id) return [];
+    // A drawing shown as its 3D model alone is not there to join.
+    if (object.type !== "molecule" || object.id === molecule.id || moleculeDrawingHidden(object)) return [];
     const near = object.atoms.filter((atom) => Math.abs(atom.x - source.x) <= reach && Math.abs(atom.y - source.y) <= reach);
     return near.length > 0 && isEditableNativeMoleculeGraph(object)
       ? near.map(({ id, x, y }) => ({ moleculeId: object.id, id, x, y }))
@@ -19370,11 +19402,12 @@ function arrangementItem(pageObjects: readonly DocumentObject[], ids: readonly s
       .filter((object): object is DocumentObject => object !== undefined && object.type !== "group");
     const visibleMembers = members.length > 0 ? members : [objects.get(ids[0])!];
     const boxes = visibleMembers.map((object) =>
-      object.type === "molecule" ? moleculeVisualBoundsForArrangement(object) :
+      object.type === "molecule" ? hiddenDrawingModelBounds(object) ?? moleculeVisualBoundsForArrangement(object) :
         object.type === "text" ? textVisualBoundsForArrangement(object) : documentObjectVisualBounds(object, pageObjects)
     );
     const x = Math.min(...boxes.map((b) => b.x)), y = Math.min(...boxes.map((b) => b.y));
-    const moleculeMembers=visibleMembers.filter((object):object is MoleculeObject=>object.type==="molecule");
+    // A molecule shown as its model alone is placed by its box: its hidden drawing has no anchor to show.
+    const moleculeMembers=visibleMembers.filter((object):object is MoleculeObject=>object.type==="molecule" && !moleculeDrawingHidden(object));
     const anchors=moleculeMembers.map(moleculeAnchorForArrangement);
     const anchor=anchors.length ? {x:anchors.reduce((sum,p)=>sum+p.x,0)/anchors.length,
       y:anchors.reduce((sum,p)=>sum+p.y,0)/anchors.length} : undefined;

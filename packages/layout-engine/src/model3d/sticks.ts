@@ -1,6 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { formatNumber as fmt } from "../formatNumber";
-import { drawBall, drawStandInDash, drawStandInHalf, wireColor, type Ball } from "./balls";
+import { drawBall, drawStandInDash, drawStandInHalf, standInDashPitch, wireColor, type Ball } from "./balls";
 import { element, stickRadius } from "./elements";
 import type { Occluders } from "./occlusion";
 import type { Neighbors } from "./rails";
@@ -120,12 +120,6 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
   const multiple = style === "stick" && rail.radius < stickRadius;
   const sortDepth = (z: number) => style === "ball-stick" && !front ? Math.min(z, ball.page.depth) : z;
   const depth = sortDepth((a.depth + b.depth) / 2);
-  if (ball.atom.neutral) {
-    // Drawn whole: a dash pattern restarted at each depth cut would not line up.
-    drawStandInHalf(paint, key, ball, a, b, rail.radius * (a.scale + b.scale), depth, opacity);
-    return;
-  }
-  const base = paint.base(ball.color, depth);
   // Split sloping bonds at intervening atom depths only where their projections overlap.
   const cuts: number[] = [];
   const halfWidth = rail.radius * Math.max(a.scale, b.scale);
@@ -143,6 +137,12 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
     }
     cuts.sort((x, y) => x - y);
   }
+  if (ball.atom.neutral) {
+    standInPieces(paint, key, ball, a, b, cuts.map(t => camera.projectView(offset(start, v, t))),
+      rail.radius * (a.scale + b.scale), sortDepth, opacity);
+    return;
+  }
+  const base = paint.base(ball.color, depth);
   const wire = style === "wireframe";
   const width = rail.radius * (a.scale + b.scale);
   if (wire && length(rail.shift) > 0) {
@@ -183,6 +183,32 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
     }
     prev = next;
   }
+}
+
+/**
+ * A stand-in's dashed half, cut where the other halves are so that each piece sorts by its own depth. Each cut moves to
+ * the nearest dash boundary counted from the middle, so every piece starts its pattern there and the dashes run on
+ * across the pieces with no dash offset (which the PDF converter would round).
+ */
+function standInPieces(paint: Paint, key: string, ball: Ball, a: Point, b: Point, cutPoints: readonly Point[],
+  width: number, sortDepth: (z: number) => number, opacity: number) {
+  const total = Math.hypot(a.x - b.x, a.y - b.y);
+  if (total < 1e-6) return;
+  const pitch = standInDashPitch(paint, width);
+  const stops = [...new Set(cutPoints.map(point => Math.round(Math.hypot(point.x - b.x, point.y - b.y) / pitch) * pitch))]
+    .filter(stop => stop > 1e-6 && stop < total - 1e-6).sort((x, y) => x - y);
+  // From the middle outward; depth taken along the screen line, which is as straight as the bond.
+  const at = (distance: number): Point => {
+    const t = distance / total;
+    return { x: b.x + (a.x - b.x) * t, y: b.y + (a.y - b.y) * t, scale: b.scale + (a.scale - b.scale) * t,
+      depth: b.depth + (a.depth - b.depth) * t };
+  };
+  let near = 0;
+  [...stops, total].forEach((far, index) => {
+    const p = at(far), q = at(near);
+    drawStandInHalf(paint, index === 0 ? key : key + "-part" + index, ball, p, q, width, sortDepth((p.depth + q.depth) / 2), opacity);
+    near = far;
+  });
 }
 
 function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candidates: Occluders,

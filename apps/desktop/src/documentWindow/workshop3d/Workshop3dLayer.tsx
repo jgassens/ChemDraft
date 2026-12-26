@@ -25,7 +25,8 @@ function Workshop3dModel({ controller, model }: { controller: Workshop3dControll
   return (
     <svg className="page-svg-visual-layer" data-workshop3d-live={model.id}
       viewBox={pageViewBox(controller)} aria-hidden="true"
-      style={{ zIndex: model.layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET, pointerEvents: "none" }}>
+      style={{ zIndex: model.layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET, pointerEvents: "none",
+        ...(model.moving ? { visibility: "hidden" as const } : {}) }}>
       <g ref={attach} />
     </svg>
   );
@@ -44,6 +45,7 @@ function Workshop3dPointer({ controller, pageElement, pxPerUnit }: {
     const stop = connectLiveModel3dPointer({
       target,
       models: () => controller.models(),
+      covered: (model, at, eventTarget) => controller.covered(model, at, eventTarget),
       toPage: (clientX, clientY) => pagePointFromRenderedPageRect(
         target.getBoundingClientRect(), scale.current, { x: clientX, y: clientY }),
       setCursor: cursor => {

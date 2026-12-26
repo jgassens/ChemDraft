@@ -1,3 +1,4 @@
+import { moleculeDrawingHidden } from "@chemdraft/document-workflow-core";
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
 import type { NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { type HoverShortcutTables, defaultHoverShortcuts } from "../../keybindingScheme";
@@ -63,7 +64,8 @@ export function nativeDeleteTargetFromSelectionPart(
   }
 
   const object = findDocumentObject(document, part.objectId);
-  if (object?.type !== "molecule") {
+  // A hidden drawing has no part to act on, though a key may still hold one from before it was hidden.
+  if (object?.type !== "molecule" || moleculeDrawingHidden(object)) {
     return undefined;
   }
 

@@ -98,9 +98,10 @@ it.each(["stick", "wireframe"] as const)("draws an unknown stand-in in %s as das
     const all = shapes(layout.fragments);
     expect(all.some(shape => shape.key === "atom-0" || shape.key.startsWith("atom-0-"))
       && !all.some(shape => shape.key === "atom-0")).toBe(true);
-    // Ethanol's first carbon has four bonds: to the other carbon and three hydrogens.
+    // Ethanol's first carbon has four bonds: to the other carbon and three hydrogens. A half split at depth crossings
+    // keeps one key and adds "-part" pieces.
     const halves = all.filter(shape => shape.attrs["stroke-dasharray"] !== undefined);
-    expect(halves).toHaveLength(4);
+    expect(new Set(halves.map(half => half.key.replace(/-part\d+$/, ""))).size).toBe(4);
     for (const half of halves) {
       expect(half.tag).toBe("line");
       expect(half.attrs.stroke).toBe(ink);
@@ -114,8 +115,41 @@ it.each(["stick", "wireframe"] as const)("draws an unknown stand-in in %s as das
     expect(Math.min(...xs)).toBeLessThan(at.x);
     expect(Math.max(...xs)).toBeGreaterThan(at.x);
     // No other shape takes the stand-in's ink.
-    expect(all.filter(shape => shape.attrs.stroke === ink || shape.attrs.fill === ink)).toHaveLength(4);
+    expect(all.filter(shape => shape.attrs.stroke === ink || shape.attrs.fill === ink)).toHaveLength(halves.length);
   }
+});
+
+it.each(["stick", "wireframe"] as const)("splits a sloping stand-in half like any other, its dashes running on across the pieces in %s", style => {
+  // A long sloping bond from a stand-in, passing behind another bond near its far end (layout.test.ts's crossing).
+  const base = fixture("ethanol");
+  const at = (id: string, x: number, y: number, z: number, more = {}) => ({ id, element: "C", position: { x, y, z }, ...more });
+  const atoms = [at("a", -4, 0, -4, { label: "R", neutral: true }), at("b", 4, 0, 4), at("c", -3, -2, -2.2), at("d", -3, 2, -2.2)];
+  const layout = layoutModel3D({ ...base, atoms, bonds: [{ a: "a", b: "b", order: "single" }, { a: "c", b: "d", order: "single" }],
+    settings: { style, atomLabels: "none", depthFade: 0, perspective: 0 } });
+  const pieces = shapes(layout.fragments).filter(shape => shape.attrs["stroke-dasharray"] !== undefined);
+  // The plain atom's half is split here too, so the stand-in's is split as any half would be.
+  expect(pieces.length).toBeGreaterThan(1);
+  const first = pieces.find(piece => !/-part\d+$/.test(piece.key))!;
+  expect(pieces.every(piece => piece.key.replace(/-part\d+$/, "") === first.key)).toBe(true);
+  const [dash, gap] = String(first.attrs["stroke-dasharray"]).split(" ").map(Number);
+  const pitch = dash! + gap!;
+  const point = (piece: PageSvgElementFragment, end: 1 | 2) => ({ x: Number(piece.attrs["x" + end]), y: Number(piece.attrs["y" + end]) });
+  const middle = point(first, 1);
+  let reach = Math.hypot(point(first, 2).x - middle.x, point(first, 2).y - middle.y);
+  for (const piece of pieces) {
+    if (piece === first) continue;
+    const start = point(piece, 1);
+    // Each piece starts where another ends, a whole number of dash pitches from the middle, so the pattern runs on.
+    expect(pieces.some(other => Math.hypot(point(other, 2).x - start.x, point(other, 2).y - start.y) < 2e-3), piece.key).toBe(true);
+    const steps = Math.hypot(start.x - middle.x, start.y - middle.y) / pitch;
+    expect(steps, piece.key).toBeGreaterThan(0.5);
+    expect(Math.abs(steps - Math.round(steps)), piece.key).toBeLessThan(0.01);
+    reach = Math.max(reach, Math.hypot(point(piece, 2).x - middle.x, point(piece, 2).y - middle.y));
+  }
+  // Together the pieces cover the half from the middle to the stand-in.
+  const ends = layout.atoms.filter(atom => atom.id === "a" || atom.id === "b");
+  const halfLength = Math.hypot(ends[0]!.x - ends[1]!.x, ends[0]!.y - ends[1]!.y) / 2;
+  expect(reach).toBeCloseTo(halfLength, 1);
 });
 
 it("fades the stand-in's ink with depth, as every other color", () => {

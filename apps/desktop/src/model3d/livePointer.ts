@@ -10,6 +10,8 @@ export interface LiveModel3dPointerOptions {
   models: () => readonly LiveModel3d[];
   /** A client point in page units. */
   toPage: (clientX: number, clientY: number) => { x: number; y: number };
+  /** Whether something drawn over `model` takes the pointer there, so the model must not. */
+  covered?: (model: LiveModel3d, at: { x: number; y: number }, eventTarget: EventTarget | null) => boolean;
   /** Sets the cursor over the page; undefined gives the page its own back. */
   setCursor?: (cursor: string | undefined) => void;
 }
@@ -44,7 +46,10 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     cursor = css;
     options.setCursor?.(css);
   };
-  const topAt = (pointer: LiveModel3dPointer) => [...options.models()].reverse().find(model => model.hitTest(pointer) !== undefined);
+  const covered = (model: LiveModel3d, pointer: LiveModel3dPointer, event: Event) =>
+    options.covered?.(model, pointer, event.target) === true;
+  const topAt = (pointer: LiveModel3dPointer, event: Event) =>
+    [...options.models()].reverse().find(model => model.hitTest(pointer) !== undefined && !covered(model, pointer, event));
   const eat = (event: Event) => {
     event.stopPropagation();
     event.preventDefault();
@@ -56,7 +61,7 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     const pointer = pointerOf(event);
     if (held && held.pointerId !== pointer.pointerId) {
       // A second pointer never takes the first one's hold, whether or not the models share one.
-      if (topAt(pointer)) eat(event);
+      if (topAt(pointer, event)) eat(event);
       return;
     }
     if (held) {
@@ -66,6 +71,7 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
       model.release(pointerId);
     }
     for (const model of [...options.models()].reverse()) {
+      if (covered(model, pointer, event)) continue;
       const answer = model.press(pointer);
       if (answer === undefined) continue;
       eat(event);
@@ -91,7 +97,7 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
       return;
     }
     if (held) return;
-    const top = topAt(pointer);
+    const top = topAt(pointer, event);
     for (const model of options.models()) model.hoverAt(model === top ? pointer : undefined);
     showCursor(top?.cursorAt(pointer));
   };
@@ -121,7 +127,7 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
   };
   const double = (event: MouseEvent) => {
     const pointer = pointerOf(event);
-    const top = topAt(pointer);
+    const top = topAt(pointer, event);
     if (top?.doubleClick(pointer)) eat(event);
   };
   const key = (event: KeyboardEvent) => {

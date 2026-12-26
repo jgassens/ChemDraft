@@ -105,6 +105,11 @@ export interface AtomPullState {
   readonly gap?: AtomPullGap;
   /** Why the last pull was put back, until the next grab. */
   readonly putBack?: string;
+  /**
+   * Goes up by one with every pull that ended (kept, cancelled, put back, or let go before it began): pulls end in the
+   * order they were grabbed, so a `putBack` reported with a rise belongs to the newest pull that rise ended.
+   */
+  readonly endedPulls?: number;
   /** The engine's own end for the last optimization. */
   readonly optimizationStopReason?: Engine3DOptimizeStopReason;
   /** Why an optimization ended early, or why it could not start. Undefined after convergence. */
@@ -446,6 +451,7 @@ class Controller implements AtomPullSession {
   private undoneInARow = 0;
   private putBack?: string;
   private closedReason?: string;
+  private endedPulls = 0;
 
   constructor(private readonly init: ControllerInit) {
     this.drawnAtomCount = init.drawnCount;
@@ -592,7 +598,7 @@ class Controller implements AtomPullSession {
         return () => this.begin(gesture);
       }
       // Let go before the pointer passed the start distance: nothing is sent, nothing moves.
-      return ending ? () => { this.gestures.shift(); } : undefined;
+      return ending ? () => { this.gestures.shift(); this.endedPulls += 1; } : undefined;
     }
     // A release lands where the pointer was last: its newest position goes out once first.
     if (gesture.targetSerial !== gesture.sentSerial && gesture.ending !== "cancel") return () => this.frame(gesture);
@@ -608,6 +614,7 @@ class Controller implements AtomPullSession {
     const gesture = this.gestures[0];
     if (!gesture?.prePull) return this.closeWith(`the 3D engine stopped: ${reason}`);
     this.gestures.shift();
+    this.endedPulls += 1;
     this.stopReasking();
     this.link.stop();
     this.shown = gesture.prePull;
@@ -695,6 +702,7 @@ class Controller implements AtomPullSession {
     this.engineHoldsShown = sameShape(settled, this.shown);
     if (reason) this.putBack = reason;
     this.gestures.shift();
+    this.endedPulls += 1;
     tell(this.init.options, { kind: "settle", ms: performance.now() - started,
       outcome: !keep ? "cancelled" : reason ? "put-back" : "kept", ...(reason ? { reason } : {}) });
   }
@@ -874,6 +882,7 @@ class Controller implements AtomPullSession {
       ...(held?.target ? { target: held.target } : {}),
       ...(gap ? { gap } : {}),
       ...(this.putBack ? { putBack: this.putBack } : {}),
+      endedPulls: this.endedPulls,
       ...(this.optimizationStopReason ? { optimizationStopReason: this.optimizationStopReason } : {}),
       ...(this.optimizationReason ? { optimizationReason: this.optimizationReason } : {}),
       ...(this.closedReason ? { closedReason: this.closedReason } : {})

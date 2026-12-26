@@ -24,7 +24,7 @@ import { FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, settl
 import { commitUserEditForTests } from "../../testing/userEditCommit";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
 import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
-import { Workshop3dController } from "./useWorkshop3d";
+import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
 
 const host = vi.hoisted(() => ({
   desktop: false,
@@ -543,8 +543,10 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       host.times.forEach(time => time.frame());
     });
     await vi.waitFor(() => expect(record().status).toBe("current"));
+    // Undo brings back the outdated record: the drawing shows, and the status says how to update the model.
     await command("edit.undo");
-    expect(status()).toContain("Update 3D model");
+    expect(record().status).toBe("outdated");
+    expect(status()).toBe(`Undid Update 3D model. ${OUTDATED_STATUS}`);
   });
 
   it("ends on cut and on the quit save question", async () => {
@@ -719,9 +721,9 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(hiddenByWorkshop(parts().handles)).toBe(false);
     await finishOpening();
 
-    // The model alone.
+    // The model alone: the drawing's handles are not drawn at all, the live box stands for them.
     expect(hiddenByWorkshop(parts().paint)).toBe(true);
-    expect(hiddenByWorkshop(parts().handles)).toBe(true);
+    expect(parts().handles === null || hiddenByWorkshop(parts().handles)).toBe(true);
     await rotateBoxIsUsable();
 
     await vi.waitFor(() => expect(liveLayer()).not.toBeNull());

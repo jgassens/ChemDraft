@@ -305,6 +305,85 @@ function storedModel3dBounds(molecule: MoleculeObject, record: StoredModel3dReco
   return known?.record === record ? known.bounds : layoutStoredModel3d(molecule, record)!.bounds;
 }
 
+/** The record a page draws for `molecule` (current, shown as `3d` or `both`), else undefined: one key lookup without one. */
+export function shownStoredModel3d(molecule: MoleculeObject): StoredModel3dRecord | undefined {
+  const record = storedModel3d(molecule)?.record;
+  return record && record.show !== "2d" ? record : undefined;
+}
+
+/** Whether the page draws `molecule` as its stored model alone, its drawing hidden. */
+export function storedModel3dHidesDrawing(molecule: MoleculeObject): boolean {
+  return shownStoredModel3d(molecule)?.show === "3d";
+}
+
+/** The bounds of the model the page draws for `molecule`, in page units, or undefined when it draws none. */
+export function storedModel3dDrawnBounds(molecule: MoleculeObject): LayoutBounds | undefined {
+  const record = shownStoredModel3d(molecule);
+  return record && storedModel3dBounds(molecule, record);
+}
+
+interface HitShape { record: StoredModel3dRecord; card: boolean; bounds: LayoutBounds;
+  atoms: readonly { x: number; y: number; radius: number }[];
+  sticks: readonly { a: LayoutPoint; b: LayoutPoint; half: number }[] }
+const hitShapes = new WeakMap<MoleculeObject, HitShape>();
+/** A stick's half width, in Å: the drawn sticks are thinner, so this errs toward a hit. */
+const STICK_HIT_ANGSTROM = 0.25;
+
+/** The drawn shape of a model as circles and sticks, from whichever layout of it is kept (the paper only colors it). */
+function hitShape(molecule: MoleculeObject, record: StoredModel3dRecord): HitShape | undefined {
+  const known = hitShapes.get(molecule);
+  if (known?.record === record) return known;
+  const kept = layouts.get(molecule);
+  const layout = kept?.record === record ? kept.layout : layoutStoredModel3d(molecule, record);
+  if (!layout) return undefined;
+  const byIndex = new Map(layout.atoms.map(atom => [Number(atom.id), atom]));
+  const stick = (a: number, b: number) => {
+    const from = byIndex.get(a), to = byIndex.get(b);
+    return from && to ? [{ a: from, b: to, half: STICK_HIT_ANGSTROM * Math.min(from.scale, to.scale) }] : [];
+  };
+  const shape: HitShape = {
+    record, card: record.settings.background === "card", bounds: layout.bounds,
+    atoms: layout.atoms.map(({ x, y, radius }) => ({ x, y, radius })),
+    sticks: [...record.bonds.flatMap(([a, b]) => stick(a, b)),
+      ...record.atoms.flatMap((atom, index) => atom.parent !== undefined && isHydrogen(atom.element) ? stick(index, atom.parent) : [])]
+  };
+  hitShapes.set(molecule, shape);
+  return shape;
+}
+
+/**
+ * Whether `point` (page units) is on what the page draws of the model `record` of `molecule`, within `slack` page
+ * units: its balls, its sticks, and its card whole when it has one. Not its whole box, which holds paper.
+ */
+export function storedModel3dShapeHit(molecule: MoleculeObject, record: StoredModel3dRecord, point: LayoutPoint, slack: number): boolean {
+  const known = drawnBounds.get(molecule);
+  // Cheap first: the box, from the kept bounds when there are any.
+  const bounds = known?.record === record ? known.bounds : storedModel3dBounds(molecule, record);
+  if (point.x < bounds.x - slack || point.x > bounds.x + bounds.width + slack ||
+      point.y < bounds.y - slack || point.y > bounds.y + bounds.height + slack) return false;
+  const shape = hitShape(molecule, record);
+  if (!shape) return false;
+  if (shape.card) return true;
+  for (const atom of shape.atoms) if (Math.hypot(point.x - atom.x, point.y - atom.y) <= atom.radius + slack) return true;
+  for (const { a, b, half } of shape.sticks) if (pointToSegment(point, a, b) <= half + slack) return true;
+  return false;
+}
+
+function pointToSegment(point: LayoutPoint, a: LayoutPoint, b: LayoutPoint): number {
+  const dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy;
+  const t = length > 0 ? Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length)) : 0;
+  return Math.hypot(point.x - a.x - t * dx, point.y - a.y - t * dy);
+}
+
+/** The circles and sticks `storedModel3dShapeHit` tests, for a page that routes presses by its own hit areas. */
+export function storedModel3dHitShapes(molecule: MoleculeObject, record: StoredModel3dRecord): {
+  card?: LayoutBounds; atoms: readonly { x: number; y: number; radius: number }[];
+  sticks: readonly { a: LayoutPoint; b: LayoutPoint; half: number }[];
+} | undefined {
+  const shape = hitShape(molecule, record);
+  return shape && (shape.card ? { card: shape.bounds, atoms: [], sticks: [] } : { atoms: shape.atoms, sticks: shape.sticks });
+}
+
 /**
  * The 3D models to draw on a page (current, and shown), or undefined when there is none. An outdated or
  * unreadable one is left out with a warning, so its drawing stays: an old shape must not pass for the

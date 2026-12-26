@@ -1210,22 +1210,25 @@ const wholeBox = (t: Live): LiveRect => t.live["restBox"](t.live["model"]!)!;
 describe("alone, the model stands in its drawing's place unless the user put it elsewhere", () => {
   const page = { x: -1000, y: -1000, width: 4000, height: 4000 };
 
-  it("Both, then 2D, then 3D: in the drawing's place; so does a record stored in 2D beside its drawing, in a new view", LIMIT, async () => {
+  it("Both, then 2D: the record keeps the place alone, the drawing's; 2D then 3D keeps the record's place, in a new view too", LIMIT, async () => {
     const t = setup({ surroundings: () => ({ page, taken: [] }) });
     store(t, await opened(t, "both"));
     const drawing = moleculeDrawnBounds(t.molecule)!;
     expect(rectsMeet(t.live.box()!, drawing)).toBeUndefined();
     const flat = showAndStore(t, "2d");
     expect(flat.label).toBe("Show in 2D");
-    expect(flat.record.view.offset.x).toBeGreaterThan(0);
+    // Stored in 2D, the record holds where the model stands alone, not the place beside the drawing.
+    expect(flat.record.view.offset).toEqual({ x: 0, y: 0 });
     const alone = showAndStore(t, "3d");
     expect(alone.label).toBe("Show in 3D");
     expect(alone.record.view.offset).toEqual({ x: 0, y: 0 });
     expect(rectsMeet(t.live.box()!, drawing)).toBeDefined();
 
-    const later = setup({ molecule: withModel3d(alanine, flat.record), surroundings: () => ({ page, taken: [] }) });
+    // A record stored in 2D at a place of its own opens there in 3D.
+    const placed = { ...flat.record, view: { ...flat.record.view, offset: { x: 37, y: -11 } } };
+    const later = setup({ molecule: withModel3d(alanine, placed), surroundings: () => ({ page, taken: [] }) });
     later.time.frame();
-    expect(showAndStore(later, "3d").record.view.offset).toEqual({ x: 0, y: 0 });
+    expect(showAndStore(later, "3d").record.view.offset).toEqual({ x: 37, y: -11 });
   });
 
   it("moved while alone, it comes back there after Both, and after Both, 2D and 3D", LIMIT, async () => {
@@ -1245,7 +1248,7 @@ describe("alone, the model stands in its drawing's place unless the user put it 
     expect(showAndStore(t, "3d").record.view.offset).toEqual(moved.record.view.offset);
     expect(t.live.box()).toEqual(placed);
     showAndStore(t, "both");
-    showAndStore(t, "2d");
+    expect(showAndStore(t, "2d").record.view.offset).toEqual(moved.record.view.offset);
     expect(showAndStore(t, "3d").record.view.offset).toEqual(moved.record.view.offset);
   });
 
@@ -1488,5 +1491,119 @@ describe("the fake session answers as the real one does", () => {
     expect(t.traces.fake).toEqual(t.traces.real);
     expect(t.traces.real).toEqual(["optimizing", "ready", "settling", "ready"]);
     t.real.close();
+  });
+});
+
+describe("pulls end in the order they were grabbed", () => {
+  it("two pulls let go, the first kept and the second put back: the first is recorded, and Esc has nothing to take", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 0 });
+    session.frame(0.3);
+    t.live.release(1);
+    t.time.frame();
+    drag(t, atomSpot(t, 0), { x: -20, y: 0 });
+    t.live.release(1);
+    expect(session.answer("kept")).toBe(true);
+    const kept = [...session.state.drawn, ...session.state.hydrogens];
+    await settle();
+    expect(session.answer("put-back")).toBe(true);
+    session.reseed();
+    await settle();
+    t.time.frame();
+    // The put-back is the second pull's: said once, and the first pull's shape is what is stored.
+    expect(t.owner.statuses.filter(status => status.startsWith("The pull was put back"))).toHaveLength(1);
+    const last = t.owner.records.at(-1)!;
+    expect(last.label).toBe("Pull atom in 3D");
+    expect(keyOf(last.record.coords3d)).toBe(keyOf(kept));
+    expect(t.live.escape()).toBe(false);
+  });
+
+  it("an engine failure on a cancelled pull's settle is not taken for the held pull's", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    const session = t.sessions[0]!;
+    drag(t, atomSpot(t, 2), { x: 20, y: 0 });
+    session.frame(0.3);
+    expect(t.live.escape()).toBe(true);
+    t.live.release(1);
+    t.time.frame();
+    drag(t, atomSpot(t, 0), { x: -20, y: 0 });
+    // The engine fails while putting the cancelled pull back.
+    expect(session.drop("the engine failed")).toBe(true);
+    session.reseed();
+    await settle();
+    // Nothing is said about a pull Esc already put back, and the held pull goes on.
+    expect(t.owner.statuses.some(status => status.startsWith("The pull was put back"))).toBe(false);
+    for (let step = 1; step <= 3; step += 1) {
+      t.live.move(pointer(atomSpot(t, 0).x - 4 * step, atomSpot(t, 0).y));
+      t.time.frame();
+    }
+    session.frame(0.2);
+    t.live.release(1);
+    expect(session.answer()).toBe(true);
+    await settle();
+    t.time.frame();
+    expect(t.owner.records.at(-1)!.label).toBe("Pull atom in 3D");
+  });
+});
+
+describe("settings chosen for a new shape that an outside record replaces", () => {
+  it("are named in the status", LIMIT, async () => {
+    let gate: Promise<void> | undefined;
+    let open = () => undefined as void;
+    const first = fakeFirstShape();
+    const t = setup({ firstShape: async asked => { await gate; return first(asked); } });
+    const record = await opened(t);
+    store(t, record);
+    showAndStore(t, "2d");
+    gate = new Promise<void>(resolve => { open = resolve; });
+    t.live.renew();
+    expect(t.live.state().phase).toBe("preparing");
+    t.live.setSetting("style", "stick");
+    t.live.setSetting("look", "flat");
+    // Another change (an undo, an agent) stores a record meanwhile.
+    store(t, { ...record, settings: { ...record.settings, background: "card" } });
+    open();
+    await settle();
+    expect(t.owner.statuses.at(-1)).toBe("Change 3D style and change 3D look was not kept: another change replaced the 3D model.");
+  });
+});
+
+describe("a drawing changed while its model is made", () => {
+  it.each(["preparing", "opening"] as const)("the first record stands where the turned and moved drawing now is (%s)", LIMIT, async phase => {
+    let gate: Promise<void> | undefined;
+    let open = () => undefined as void;
+    const first = fakeFirstShape();
+    gate = new Promise<void>(resolve => { open = resolve; });
+    const t = setup({ firstShape: async asked => { await gate; return first(asked); } });
+    t.live.setShow("3d");
+    const changed = { ...alanine, rotation: 30, atoms: alanine.atoms.map(atom => ({ ...atom, x: atom.x + 40, y: atom.y + 15 })),
+      x: alanine.x + 40, y: alanine.y + 15 };
+    if (phase === "preparing") {
+      expect(t.live.state().phase).toBe("preparing");
+      t.molecule = changed;
+      t.live.update(changed);
+      open();
+      await settle();
+      t.time.frame(0);
+    } else {
+      open();
+      await settle();
+      t.time.frame(0);
+      expect(t.live.state().phase).toBe("opening");
+      t.molecule = changed;
+      t.live.update(changed);
+    }
+    t.time.frame(LIVE_OPEN_MS + 10);
+    t.sessions.at(-1)?.converge();
+    t.time.frame();
+    expect(t.live.state().phase).toBe("rest");
+    const { record } = t.owner.records.at(-1)!;
+    // Alone, in the drawing's place as it is now: no offset, and the model where the stored record puts it.
+    expect(Math.hypot(record.view.offset.x, record.view.offset.y)).toBeLessThan(1e-6);
+    expect(placeOf(t.live["model"]!.place)).toEqual(placeOf(storedModel3dView(changed, record)));
+    expect(rectsMeet(t.live.box()!, moleculeDrawnBounds(changed)!)).toBeDefined();
   });
 });
