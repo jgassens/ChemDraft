@@ -236,15 +236,19 @@ export function clipboardSizeRefusalMessage(item: ClipboardSkippedItem): string 
 
 const pictureFlavors = new Set(["public.png", "public.tiff", "public.svg", "public.svg-image", "png", "cf_dib", "cf_dibv5"]);
 
-function isPictureFlavor(type: string): boolean {
+export function isPictureFlavor(type: string): boolean {
   const normalized = type.trim().toLowerCase();
   return normalized.startsWith("image/") || pictureFlavors.has(normalized);
 }
 
-/** One sentence for a size refusal, with no flavor name: `${subject} too large to paste (26 MB; the limit is 25 MB).` */
+/**
+ * One sentence for a size refusal, with no flavor name: `${subject} too large to paste (26 MB; the limit is 25 MB).`
+ * A refused total is the whole clipboard's size, so the sentence is about the clipboard whatever the subject.
+ */
 export function clipboardTooLargeSentence(subject: string, item: ClipboardSkippedItem): string {
   const byteLength = item.reason === "total" ? item.totalByteLength ?? item.byteLength : item.byteLength;
-  return `${subject} too large to paste (${clipboardMegabytes(byteLength).replace(/\.0$/, "")} MB; the limit is ${item.limitBytes / (1024 * 1024)} MB).`;
+  const about = item.reason === "total" ? "What's on the clipboard is" : subject;
+  return `${about} too large to paste (${clipboardMegabytes(byteLength).replace(/\.0$/, "")} MB; the limit is ${Math.floor(item.limitBytes / (1024 * 1024))} MB).`;
 }
 
 /**

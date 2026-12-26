@@ -137,7 +137,7 @@ describe("Edit > Paste in an overlay that takes files", () => {
     read.mockResolvedValue({ types: ["Shell IDList Array", "FileNameW", "FileContents", "Preferred DropEffect"], textItems: [] });
     textarea().focus();
     await choosePaste();
-    expect(store.getSnapshot().notice).toBe("Nothing here can be pasted from the clipboard. Drag the file onto this window instead.");
+    expect(store.getSnapshot().notice).toBe("Nothing on the clipboard can be pasted here. To add a file, drag it onto this window.");
     expect(added).not.toHaveBeenCalled();
   });
 

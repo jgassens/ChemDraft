@@ -1,4 +1,4 @@
-import { clipboardPictureRefusalMessage, clipboardTooLargeSentence, isMarkupType, isTextLikeType,
+import { clipboardPictureRefusalMessage, clipboardTooLargeSentence, isMarkupType, isPictureFlavor, isTextLikeType,
   type ClipboardImageItem, type ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import { readClipboardPayload } from "../clipboard";
 import { isDesktopRuntime } from "../window-manager";
@@ -37,9 +37,9 @@ export function attachmentPasteDecision({
   if (!blank && (richText || fileCount === 0 || !fileList)) return "text";
   if (fileCount > 0) return "files";
   if (pictureCount > 0) return "picture";
-  // White space alone never wins over a file or a picture, but is still the system's paste by itself.
-  if (plainText.length > 0) return "text";
-  return nativeRead ? "native" : "none";
+  // The web view may not show a picture beside white space, so the desktop asks the system clipboard.
+  if (nativeRead) return "native";
+  return plainText.length > 0 ? "text" : "none";
 }
 
 export interface AttachmentPasteEvent {
@@ -51,6 +51,8 @@ export interface AttachmentPasteEvent {
 const attachmentPastes = new WeakMap<OverlayAttachments, Promise<void>>();
 export const PASTE_NOTHING = "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window.";
 export const PASTE_READ_FAILURE = "The clipboard couldn't be read. Drag the file onto this window instead.";
+export const PASTE_READ_TOO_SLOW = "The clipboard couldn't be read in time. Drag the file onto this window instead.";
+export const PASTE_PICTURE_FAILURE = "The pasted picture couldn't be added.";
 /** A native clipboard read that has not answered by then is given up, and its late answer dropped. */
 export const PASTE_READ_TIMEOUT_MS = 10_000;
 
@@ -105,15 +107,32 @@ function singleLineText({ type, text }: { type: string; text: string }): boolean
   }
 }
 
+const isUrlType = (type: string) => /ur[il]/i.test(type);
+
 /**
  * The native readers drop a plain text item whose bytes equal a chemistry item they read first. When the
- * clipboard names a plain text type that no item carries, that text is the single-line chemistry item's.
+ * clipboard names a plain text type that no item carries and no text was refused, the only single-line
+ * item left is that text.
  */
 function nativePlainText(payload: ClipboardReadPayload): string {
   const plain = payload.textItems.find(item => isTextLikeType(item.type));
   if (plain) return plain.text;
   if (!payload.types.some(isTextLikeType)) return "";
-  return payload.textItems.find(singleLineText)?.text ?? "";
+  if (payload.skippedItems?.some(item => !isPictureFlavor(item.type))) return "";
+  const left = payload.textItems.filter(item => !isUrlType(item.type) && singleLineText(item));
+  return left.length === 1 ? left[0]!.text : "";
+}
+
+/** A file copied in the file manager: a file URL, with no plain text but that file's name or path. */
+function isFileCopy(payload: ClipboardReadPayload, plainText: string): boolean {
+  const names = payload.textItems.filter(item => isUrlType(item.type))
+    .flatMap(item => item.text.split(/[\r\n]+/))
+    .filter(line => line.startsWith("file:"))
+    .map(url => {
+      const name = url.replace(/\/+$/, "").split("/").pop()!;
+      try { return decodeURIComponent(name); } catch { return name; }
+    });
+  return names.length > 0 && plainText.trim().length > 0 && onlyFileNames(plainText, names);
 }
 
 function nativeMeaning(payload: ClipboardReadPayload): AttachmentClipboardMeaning {
@@ -132,17 +151,17 @@ function nativePasteRefusal(payload: ClipboardReadPayload): string {
   return skipped ? clipboardTooLargeSentence("What's on the clipboard is", skipped) : PASTE_NOTHING;
 }
 
-type NativeRead = { payload: ClipboardReadPayload } | { payload: undefined };
+type NativeRead = { payload: ClipboardReadPayload } | { failure: string };
 
-/** The clipboard's answer, or none when reading fails or takes longer than the time limit. */
+/** The clipboard's answer, or why there is none: reading failed or passed the time limit. */
 function boundedClipboardRead(onTimeout: () => void): Promise<NativeRead> {
   return new Promise<NativeRead>(resolve => {
     const timer = setTimeout(() => {
       onTimeout();
-      resolve({ payload: undefined });
+      resolve({ failure: PASTE_READ_TOO_SLOW });
     }, PASTE_READ_TIMEOUT_MS);
     Promise.resolve().then(() => readClipboardPayload()).then(
-      payload => ({ payload }), () => ({ payload: undefined })
+      payload => ({ payload }), () => ({ failure: PASTE_READ_FAILURE })
     ).then(result => {
       clearTimeout(timer);
       resolve(result);
@@ -165,20 +184,28 @@ export function pasteNativeAttachment(store: OverlayAttachments, field: HTMLText
   const reading = boundedClipboardRead(endPaste);
   return queuePaste(store, async () => {
     try {
-      const { payload } = await reading;
+      const read = await reading;
       if (store.disposed) return;
-      if (!payload) {
-        store.fail(PASTE_READ_FAILURE);
+      if ("failure" in read) {
+        store.fail(read.failure);
         return;
       }
+      const { payload } = read;
       const meaning = nativeMeaning(payload);
       const decision = attachmentPasteDecision(meaning);
-      if (decision === "text") {
+      if (isFileCopy(payload, meaning.plainText)) {
+        store.fail(PASTE_NOTHING);
+      } else if (decision === "text") {
         if (field === field.ownerDocument.activeElement) field.ownerDocument.execCommand("insertText", false, meaning.plainText);
       } else if (decision === "picture") {
         const images = payload.imageItems!;
         const image = images.find(item => item.type === "image/png") ?? images[0]!;
-        store.addPasted([imageSource(image)]);
+        try {
+          store.addPasted([imageSource(image)]);
+        } catch (error) {
+          store.fail(PASTE_PICTURE_FAILURE);
+          throw error;
+        }
       } else if (payload.types.length > 0 || payload.textItems.length > 0
         || payload.skippedImageItems?.length || payload.skippedItems?.length) {
         store.fail(nativePasteRefusal(payload));

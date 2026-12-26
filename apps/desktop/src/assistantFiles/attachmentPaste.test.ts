@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
-import { attachmentPasteDecision, handleAttachmentPaste, PASTE_NOTHING, PASTE_READ_FAILURE, PASTE_READ_TIMEOUT_MS, pasteNativeAttachment } from "./attachmentPaste";
+import { attachmentPasteDecision, handleAttachmentPaste, PASTE_NOTHING, PASTE_PICTURE_FAILURE, PASTE_READ_FAILURE, PASTE_READ_TIMEOUT_MS, PASTE_READ_TOO_SLOW, pasteNativeAttachment } from "./attachmentPaste";
 import { DAMAGED_PNG_PASTE_REASON } from "../clipboardPngIntegrity";
 import { assistantFileKind, type AssistantFile } from "./assistantFileTypes";
 import type { AttachmentSource } from "./attachmentSources";
@@ -62,7 +62,8 @@ describe("the clipboard decision", () => {
     ["white space beside a file", { plainText: " \n\t", richText: false, fileCount: 1, fileNames: ["picture.png"] }, "files"],
     ["white space in rich text beside a file", { plainText: "  ", richText: true, fileCount: 1 }, "files"],
     ["white space beside a native picture", { plainText: "\r\n ", richText: false, fileCount: 0, pictureCount: 1 }, "picture"],
-    ["white space alone", { plainText: "  ", richText: false, fileCount: 0, nativeRead: true }, "text"],
+    ["white space alone on desktop", { plainText: "  ", richText: false, fileCount: 0, nativeRead: true }, "native"],
+    ["white space alone in a browser", { plainText: "  ", richText: false, fileCount: 0 }, "text"],
     ["a percent code in a real name", { plainText: "a%20b.png", richText: false, fileCount: 1, fileNames: ["a%20b.png"] }, "files"],
     ["a percent code in a real name's path", { plainText: "/Users/me/a%20b.png", richText: false, fileCount: 1, fileNames: ["a%20b.png"] }, "files"],
     ["a percent code in a real name's file URL", { plainText: "file:///Users/me/a%2520b.png", richText: false, fileCount: 1, fileNames: ["a%20b.png"] }, "files"],
@@ -157,6 +158,19 @@ describe("a paste event", () => {
     await vi.waitFor(() => expect(clipboard.read).toHaveBeenCalledOnce());
     await Promise.resolve();
     expect(names(store)).toEqual([]);
+  });
+
+  it.each([
+    ["the picture", [png()], ["Pasted picture.png"], 0],
+    ["the white space when there is nothing else", [], [], 1]
+  ] as const)("asks the system clipboard about white space, and takes %s", async (_name, images, added, inserted) => {
+    clipboard.read.mockResolvedValue(payload([...images], "  "));
+    const { event, decision } = pasteEvent(store, field, transfer({ text: "  " }));
+    expect(decision).toBe("native");
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(store.getSnapshot().blocked).toBeUndefined());
+    await vi.waitFor(() => expect(names(store)).toEqual(added));
+    expect(document.execCommand).toHaveBeenCalledTimes(inserted);
   });
 
   it("has no native fallback in a browser build", () => {
@@ -309,6 +323,61 @@ describe("the native clipboard", () => {
     expect(names(store)).toEqual(["Pasted picture.png"]);
   });
 
+  it.each([
+    ["no single-line item", [{ type: "chemical/x-mdl-molfile", text: "a\nb" }], []],
+    ["several single-line items", [{ type: "chemical/x-daylight-smiles", text: "CCO" }, { type: "chemical/x-inchi", text: "InChI=1S/CH4/h1H4" }], []],
+    ["a refused text", [{ type: "chemical/x-daylight-smiles", text: "CCO" }],
+      [{ type: "public.utf8-plain-text", byteLength: 2, limitBytes: 1, reason: "flavor" as const }]]
+  ])("has no plain text to stand in with %s", async (_name, textItems, skippedItems) => {
+    clipboard.read.mockResolvedValue({ types: ["public.utf8-plain-text"], textItems, skippedItems });
+    await pasteNativeAttachment(store, field);
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("leaves URLs and a refused picture out of the stand-in", async () => {
+    clipboard.read.mockResolvedValue({ types: ["public.utf8-plain-text"],
+      textItems: [{ type: "public.url", text: "https://example.org" }, { type: "chemical/x-daylight-smiles", text: "CCO" }],
+      skippedItems: [{ type: "public.tiff", byteLength: 2, limitBytes: 1, reason: "flavor" }] });
+    await pasteNativeAttachment(store, field);
+    expect(document.execCommand).toHaveBeenCalledExactlyOnceWith("insertText", false, "CCO");
+  });
+
+  it.each([
+    ["public.file-url", "file:///Users/me/My%20File.png", "public.utf8-plain-text", "My File.png"],
+    ["text/uri-list", "file:///home/me/a.png\r\nfile:///home/me/b.png\r\n", "text/plain", "/home/me/a.png\n/home/me/b.png"]
+  ])("never pastes the name of a copied file: %s", async (urlType, url, textType, text) => {
+    clipboard.read.mockResolvedValue({ types: [urlType, textType, "public.png"],
+      textItems: [{ type: urlType, text: url }, { type: textType, text }], imageItems: [png()] });
+    await pasteNativeAttachment(store, field);
+    expect(store.getSnapshot().notice).toBe(PASTE_NOTHING);
+    expect(document.execCommand).not.toHaveBeenCalled();
+    expect(names(store)).toEqual([]);
+  });
+
+  it("pastes text that is more than the name of the file beside it", async () => {
+    clipboard.read.mockResolvedValue({ types: ["public.file-url", "text/plain"],
+      textItems: [{ type: "public.file-url", text: "file:///Users/me/a.png" }, { type: "text/plain", text: "see a.png" }] });
+    await pasteNativeAttachment(store, field);
+    expect(document.execCommand).toHaveBeenCalledExactlyOnceWith("insertText", false, "see a.png");
+  });
+
+  it("says a refused total is about the clipboard, also for a picture", async () => {
+    const mb = 1024 * 1024;
+    clipboard.read.mockResolvedValue({ types: ["public.png"], textItems: [], skippedItems: [{ type: "public.png",
+      byteLength: 10 * mb, limitBytes: 1024 * mb, reason: "total", totalByteLength: 1034 * mb }] });
+    await pasteNativeAttachment(store, field);
+    expect(store.getSnapshot().notice).toBe("What's on the clipboard is too large to paste (1034 MB; the limit is 1024 MB).");
+  });
+
+  it("says when the pasted picture couldn't be added", async () => {
+    clipboard.read.mockResolvedValue(payload([png()]));
+    vi.spyOn(store, "addPasted").mockImplementationOnce(() => { throw new Error("broken"); });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await pasteNativeAttachment(store, field);
+    expect(store.getSnapshot().notice).toBe(PASTE_PICTURE_FAILURE);
+    expect(store.getSnapshot().blocked).toBeUndefined();
+  });
+
   it("lets a picture win over white space", async () => {
     clipboard.read.mockResolvedValue(payload([png()], " \n"));
     await pasteNativeAttachment(store, field);
@@ -380,7 +449,7 @@ describe("the native clipboard", () => {
       await vi.advanceTimersByTimeAsync(1);
       await pending;
       expect(store.getSnapshot().blocked).toBeUndefined();
-      expect(store.getSnapshot().notice).toBe(PASTE_READ_FAILURE);
+      expect(store.getSnapshot().notice).toBe(PASTE_READ_TOO_SLOW);
 
       clipboard.read.mockResolvedValueOnce(payload([png(2)]));
       await pasteNativeAttachment(store, field);

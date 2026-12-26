@@ -1572,12 +1572,14 @@ space, or just their names or paths. An unnamed pasted picture, including one na
 **Pasted picture.png** (with its own extension, and a number when that name is already in the draft).
 ChemDraft reads them, holds them in memory, shows them and hands them to the AI. Send waits both for a clipboard
 read and for the files to be prepared, so a pasted picture goes with the request for which it was pasted; a clipboard
-read that has not answered after 10 seconds is given up with a notice, and its late answer is dropped.
+read that has not answered after 10 seconds is given up with a notice, and its late answer is dropped (on macOS and
+Windows a read that hangs in the system can also block later reads).
 On macOS and Linux, the paste key and **Edit > Paste** both use the web view's paste event. On Windows, Ctrl+V uses
 that event and a file copied in Explorer becomes an attachment; **Edit > Paste** reads the clipboard natively and
 shows a notice for that shell file copy instead. On macOS with a custom Paste shortcut, **Edit > Paste** also reads
-the clipboard natively, which does not know files, so a copied file there shows that notice too. Native clipboard content that cannot be used also shows a notice,
-with one sentence for a refused picture (too large, with its size and the limit, or unreadable); an empty clipboard stays silent. **The plugin never receives a
+the clipboard natively, which takes no files, so a copied file there shows that notice too, never its name. Native clipboard content that cannot be used also shows a notice,
+with one sentence for a refused picture (too large, with its size and the limit, or unreadable) or for a clipboard
+too large in total; an empty clipboard stays silent. **The plugin never receives a
 file's contents or path.** Declare `apiVersion: "^0.1.32"`, `ui.canvas`, `assistant.run` and
 `native.execute`, and turn it on in the contribution:
 
