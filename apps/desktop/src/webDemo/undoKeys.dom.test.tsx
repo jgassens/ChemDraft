@@ -205,6 +205,129 @@ describe("Undo and Redo keys in the document window", () => {
     }
   });
 
+  /** A control outside the app's own markup, as a page's dropdown or slider is. Removed after the test. */
+  const added: HTMLElement[] = [];
+  afterEach(() => { for (const node of added.splice(0)) node.remove(); });
+  function control(kind: string): HTMLElement {
+    const node = kind === "select" ? document.createElement("select") : document.createElement("input");
+    if (node instanceof HTMLInputElement) node.type = kind;
+    document.body.append(node); added.push(node);
+    return node;
+  }
+  /** Keys that reach the page body from a script, not from the browser: the copies the page passes on. */
+  function bodyKeys(): { seen: KeyboardEvent[]; stop: () => void } {
+    const seen: KeyboardEvent[] = [];
+    const listener = (event: Event) => { if (event.target === document.body && event instanceof KeyboardEvent) seen.push(event); };
+    document.body.addEventListener("keydown", listener);
+    return { seen, stop: () => document.body.removeEventListener("keydown", listener) };
+  }
+  async function twoSteps(platform: Platform) {
+    const source = molecules();
+    await mount(platform, selectDocumentObjects(source, source.pages[0]!.id, [source.pages[0]!.objects.at(-1)!.id]));
+    await press(document.body, { key: "Backspace", code: "Backspace" });
+    await command("edit.selectAll");
+    await press(document.body, { key: "Backspace", code: "Backspace" });
+    expect(objects()).toBe(0);
+  }
+  const PLAIN = ["select", "checkbox", "radio", "range", "color"];
+
+  it.each(PLATFORMS)("work from a dropdown, checkbox, radio button, slider and color well on %s, one step per press", async platform => {
+    await twoSteps(platform);
+    const keys = bodyKeys();
+    try {
+      for (const kind of PLAIN) {
+        for (const undo of undoKeys(platform)) {
+          for (const redo of redoKeys(platform)) {
+            const target = control(kind);
+            keys.seen.length = 0;
+            expect((await press(target, undo.init)).defaultPrevented, `${undo.name} in ${kind}`).toBe(true);
+            expect([objects(), can("undo"), can("redo")], `${undo.name} in ${kind}`).toEqual([1, "true", "true"]);
+            // One copy of the key, with the same key, code, modifiers and repeat, from the page.
+            expect(keys.seen, `${undo.name} in ${kind}`).toHaveLength(1);
+            expect(keys.seen[0]).toMatchObject({ key: undo.init.key, code: undo.init.code, repeat: false,
+              metaKey: !!undo.init.metaKey, ctrlKey: !!undo.init.ctrlKey, shiftKey: !!undo.init.shiftKey, altKey: false });
+            keys.seen.length = 0;
+            expect((await press(target, { ...redo.init, repeat: true })).defaultPrevented, `${redo.name} in ${kind}`).toBe(true);
+            expect([objects(), can("undo"), can("redo")], `${redo.name} in ${kind}`).toEqual([0, "true", "false"]);
+            expect(keys.seen).toHaveLength(1);
+            expect(keys.seen[0]!.repeat).toBe(true);
+          }
+        }
+      }
+    } finally { keys.stop(); }
+  });
+
+  it.each(["text", "number", "date"])("leaves a %s field to its own undo", async kind => {
+    await twoSteps("macos");
+    const keys = bodyKeys();
+    try {
+      const target = control(kind);
+      for (const { init } of [...MAC_UNDO, ...MAC_REDO]) expect((await press(target, init)).defaultPrevented).toBe(false);
+      expect(keys.seen).toHaveLength(0);
+      expect(objects()).toBe(0);
+      expect(can("redo")).toBe("false");
+    } finally { keys.stop(); }
+  });
+
+  it("leaves a textarea and editable content to their own undo", async () => {
+    await twoSteps("macos");
+    const keys = bodyKeys();
+    try {
+      const area = document.createElement("textarea");
+      const editable = document.createElement("div");
+      editable.setAttribute("contenteditable", "true");
+      document.body.append(area, editable); added.push(area, editable);
+      for (const target of [area, editable]) {
+        expect((await press(target, MAC_UNDO[0]!.init)).defaultPrevented).toBe(false);
+      }
+      expect(keys.seen).toHaveLength(0);
+      expect(objects()).toBe(0);
+    } finally { keys.stop(); }
+  });
+
+  it.each(PLAIN)("does nothing from a %s while a modal dialog is open", async kind => {
+    await twoSteps("macos");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog); added.push(dialog);
+    const target = control(kind);
+    // The observer that tracks open dialogs reports in a microtask.
+    await act(async () => { await Promise.resolve(); });
+    expect((await press(target, MAC_UNDO[0]!.init)).defaultPrevented).toBe(true);
+    expect([objects(), can("undo"), can("redo")]).toEqual([0, "true", "false"]);
+    dialog.remove();
+    await act(async () => { await Promise.resolve(); });
+    await press(target, MAC_UNDO[0]!.init);
+    expect(objects()).toBe(1);
+  });
+
+  it.each(PLAIN)("passes nothing on from a %s when a handler already canceled the key", async kind => {
+    await twoSteps("macos");
+    const keys = bodyKeys();
+    const target = control(kind);
+    const cancel = (event: Event) => event.preventDefault();
+    target.addEventListener("keydown", cancel);
+    try {
+      expect((await press(target, MAC_UNDO[0]!.init)).defaultPrevented).toBe(true);
+      expect(keys.seen).toHaveLength(0);
+      expect([objects(), can("redo")]).toEqual([0, "false"]);
+    } finally { keys.stop(); target.removeEventListener("keydown", cancel); }
+  });
+
+  it("passes a key on once, never in a loop, and undoes exactly one step", async () => {
+    await twoSteps("macos");
+    const target = control("select");
+    let total = 0;
+    const count = (event: Event) => { if (event instanceof KeyboardEvent && event.key === "z") total += 1; };
+    window.addEventListener("keydown", count);
+    try {
+      await press(target, MAC_UNDO[0]!.init);
+      // The original and one copy, nothing more.
+      expect(total).toBe(2);
+      expect(objects()).toBe(1);
+    } finally { window.removeEventListener("keydown", count); }
+  });
+
   it("are left to the browser outside the demo, as before", async () => {
     demo.on = false;
     await mount("macos", molecules());

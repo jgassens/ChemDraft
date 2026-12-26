@@ -180,22 +180,12 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
   zoom: var(--web-demo-toolbar-zoom, 1);
 }
 
-/* The other floating toolbars and panels spilled out of their frames in a browser: at 1440x780 the Inspector and
-   Drawn Structure Settings ran 125px past the bottom of the window, and most small toolbars were 2 to 29px wider than
-   their frame. These keep each frame as wide as its content and inside the window. Main is scaled above instead. */
-.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) { width: max-content; max-width: calc(100vw - 16px); grid-template-rows: auto minmax(0, 1fr); }
+/* Panels ran past the bottom of a low window: at 1440x780 the Inspector and Drawn Structure Settings ran 125px past
+   it. These keep each panel inside its frame. Main is scaled above instead. */
+.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) { grid-template-rows: auto minmax(0, 1fr); }
 .app-shell .web-floating-palette .molecular-inspector-pane { max-height: 100%; }
 .app-shell .web-floating-palette .molecule-inspector-palette, .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-tab-panel { grid-template-rows: minmax(0, 1fr); }
 .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-panel-body { height: 100%; max-height: 100%; }
-
-/* Measured in Firefox 158: the Molecular Inspector's frame was 6px narrower than in Chrome, and its content (two thin
-   lines) stuck out at the right edge. With this rule the frames are the same in both. Nothing was cut off.
-   Inferred, not measured: the drag strip (.palette-content-drag-grip in App.css) is `flex: 0 0 7px` and has no width,
-   and Firefox probably leaves out that flex basis when it works out `width: max-content`, so it counts only the
-   strip's 1px border (7 - 1 = 6). A smallest width equal to the flex basis makes up the difference. Where an engine
-   already counts the 7px, a smallest width of 7px changes nothing; Edge and Safari were not looked at. Keep 7px equal
-   to the strip's flex basis in App.css (a test reads both). Main is covered: its frame is `max-content` as well. */
-.app-shell .web-floating-palette .tool-palette.horizontal .palette-content-drag-grip { min-width: 7px; }
 
 /* The close button at the right end of a panel's title bar (DemoPaletteTitle.tsx). Main has none. The red is the
    Windows close convention, the same as the app's own close control there. The title leaves room for it. */

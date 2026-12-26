@@ -197,6 +197,73 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
 }
 
 /**
+ * Holds back the requests whose address matches `urlPattern` (the Fetch domain's pattern: `*` stands for any text) on
+ * every session in `sessions` (a Map of session id to a label, which may grow: pass a session that appears later to
+ * `watch`). A held request neither arrives nor fails until `release` lets it go or `fail` fails it, so a check can
+ * rely on a download that is as slow as it needs to be. `stop` lets everything go and turns the hold off: call it in a
+ * finally. A request that is no longer there (its worker has ended) is skipped without an error.
+ * `browser` needs `send(method, params, sessionId)` and `onEvent(listener)`, as the object from launchBrowser has.
+ */
+export async function holdRequests(browser, { urlPattern, sessions }) {
+  const paused = [], watched = new Set(), problems = [];
+  let letGo = false, stopped = false;
+  const settle = (entry, method, params = {}) => {
+    entry.done = true;
+    return browser.send(method, { requestId: entry.requestId, ...params }, entry.sessionId).catch(() => undefined);
+  };
+  const unlisten = browser.onEvent(event => {
+    if (event.method !== "Fetch.requestPaused" || !watched.has(event.sessionId)) return;
+    const entry = { sessionId: event.sessionId, requestId: event.params.requestId, url: event.params.request.url, done: false };
+    paused.push(entry);
+    if (letGo) void settle(entry, "Fetch.continueRequest");
+  });
+  /** Starts holding on one more session. Call it before that session's first line runs. */
+  const watch = async sessionId => {
+    if (stopped || watched.has(sessionId)) return;
+    watched.add(sessionId);
+    try {
+      await browser.send("Fetch.enable", { patterns: [{ urlPattern, requestStage: "Request" }] }, sessionId);
+    } catch (error) {
+      watched.delete(sessionId);
+      problems.push(`${sessions.get(sessionId) ?? sessionId}: ${error.message}`);
+    }
+  };
+  await Promise.all([...sessions.keys()].map(watch));
+  const settleAll = async (method, params) => {
+    const waiting = paused.filter(entry => !entry.done);
+    letGo = true;
+    await Promise.all(waiting.map(entry => settle(entry, method, params)));
+    return waiting.map(entry => entry.url);
+  };
+  return {
+    watch,
+    /** The addresses held so far, in the order they were asked for. */
+    requests: () => paused.map(entry => entry.url),
+    /** Why a session could not be watched (a worker that was already gone, say). */
+    problems: () => [...problems],
+    /** Waits until at least one request is held. Says whether it was, within `ms`. */
+    async arrived(ms) {
+      const deadline = Date.now() + ms;
+      while (paused.length === 0 && Date.now() < deadline) await sleep(50);
+      return paused.length > 0;
+    },
+    /** Lets the held requests go on, and every later one that matches. Returns the addresses it released. */
+    release: () => settleAll("Fetch.continueRequest"),
+    /** Fails the held requests as a dropped connection would, and lets every later one that matches go on. */
+    fail: () => settleAll("Fetch.failRequest", { errorReason: "ConnectionFailed" }),
+    /** Lets everything go and turns the hold off on every session. Safe to call twice. */
+    async stop() {
+      if (stopped) return;
+      await settleAll("Fetch.continueRequest");
+      stopped = true;
+      unlisten();
+      await Promise.allSettled([...watched].map(sessionId => browser.send("Fetch.disable", {}, sessionId)));
+      watched.clear();
+    }
+  };
+}
+
+/**
  * A tab: opens one, attaches to it and to every worker it starts, and gathers what a check needs to see
  * (requests, console errors, policy blocks, downloads, dialogs, worker scripts). Returns the page object.
  */
@@ -208,6 +275,7 @@ export async function openPage(browser, { width = 1440, height = 900, downloadDi
   const seen = { requests: [], problems: [], blocked: [], workers: [], downloads: [], dialogs: [], failedRequests: [] };
   const sessions = new Map([[sessionId, "page"]]);
   const requestSessions = new Map();
+  let holding;
 
   const describe = (args = []) => args.map(arg => arg.value ?? arg.description ?? arg.type).join(" ");
   const POLICY_WORDS = /content security policy|violates the following|refused to (?:load|connect|create|execute|apply)|blocked by csp|permissions policy|permissions-policy/i;
@@ -268,6 +336,8 @@ export async function openPage(browser, { width = 1440, height = 900, downloadDi
         seen.workers.push(info.url);
         // Listen before its first line runs, then let it run. Whatever fails, it must be let go: it waits for us.
         (async () => {
+          // A worker that starts while requests are held is watched before its first line runs.
+          await Promise.resolve(holding).then(started => started?.watch(child), () => undefined);
           await Promise.allSettled(["Runtime.enable", "Log.enable", "Network.enable"].map(method => browser.send(method, {}, child)));
           await browser.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, child).catch(() => undefined);
           await browser.send("Runtime.runIfWaitingForDebugger", {}, child).catch(() => undefined);
@@ -368,6 +438,18 @@ export async function openPage(browser, { width = 1440, height = 900, downloadDi
     async screenshot(file, writeFile) {
       const { data } = await call("Page.captureScreenshot", { format: "png" });
       writeFile(file, Buffer.from(data, "base64"));
+    },
+    /**
+     * Holds back every request for an address that matches `urlPattern` (`*` is any text), in the page and in every
+     * worker of it, those that start later too. See holdRequests. Only one hold at a time; call `stop()` on it.
+     */
+    async holdRequests(urlPattern) {
+      if (holding) throw new Error("requests are already being held");
+      // Set before the first await: a worker that attaches meanwhile waits for it and is watched too.
+      const starting = holding = holdRequests(browser, { urlPattern, sessions });
+      let started;
+      try { started = await starting; } catch (error) { holding = undefined; throw error; }
+      return { ...started, stop: async () => { try { await started.stop(); } finally { if (holding === starting) holding = undefined; } } };
     },
     /** Forgets what was seen so far (the lists are emptied in place). */
     forget() {

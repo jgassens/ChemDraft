@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
-import { launchBrowser } from "./cdp.mjs";
+import { holdRequests, launchBrowser } from "./cdp.mjs";
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-browser.mjs");
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -241,5 +241,108 @@ describe("browser shutdown", () => {
     const source = readFileSync(path.join(path.dirname(fixture), "..", "cdp.mjs"), "utf8");
     for (const forbidden of ["taskkill", "powershell", "process.kill", "Win32_Process"]) expect(source).not.toContain(forbidden);
     expect(source).not.toMatch(/spawn(?:Sync)?\s*\(\s*["']ps["']/);
+  });
+});
+
+describe("holding requests back", () => {
+  type Call = { method: string; params: Record<string, unknown>; sessionId: string | undefined };
+  /** A stand-in for the browser connection: records calls, and lets a test send events. */
+  function connection(failOn: (call: Call) => boolean = () => false) {
+    const calls: Call[] = [];
+    const listeners = new Set<(event: unknown) => void>();
+    return {
+      calls,
+      browser: {
+        send: async (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+          const call = { method, params, sessionId };
+          calls.push(call);
+          if (failOn(call)) throw new Error(`${method}: gone`);
+          return {};
+        },
+        onEvent(listener: (event: unknown) => void) { listeners.add(listener); return () => listeners.delete(listener); }
+      },
+      listeners: () => listeners.size,
+      pause: (sessionId: string, requestId: string, url: string) => {
+        for (const listener of [...listeners]) listener({ method: "Fetch.requestPaused", sessionId, params: { requestId, request: { url } } });
+      }
+    };
+  }
+  const named = (...ids: string[]) => new Map(ids.map(id => [id, `session ${id}`]));
+  const of = (connected: ReturnType<typeof connection>, method: string) => connected.calls.filter(call => call.method === method);
+
+  it("watches every session, holds a matching request, and fails it on request", async () => {
+    const connected = connection();
+    const hold = await holdRequests(connected.browser, { urlPattern: "*/1H.*.onnx", sessions: named("page", "worker") });
+    expect(of(connected, "Fetch.enable").map(call => [call.sessionId, call.params])).toEqual([
+      ["page", { patterns: [{ urlPattern: "*/1H.*.onnx", requestStage: "Request" }] }],
+      ["worker", { patterns: [{ urlPattern: "*/1H.*.onnx", requestStage: "Request" }] }]
+    ]);
+    expect(await hold.arrived(60)).toBe(false);
+    connected.pause("worker", "r1", "https://example.test/1H.fp16-a.onnx");
+    expect(await hold.arrived(1000)).toBe(true);
+    expect(hold.requests()).toEqual(["https://example.test/1H.fp16-a.onnx"]);
+    // Held: nothing was continued or failed yet.
+    expect(of(connected, "Fetch.continueRequest")).toHaveLength(0);
+    expect(of(connected, "Fetch.failRequest")).toHaveLength(0);
+    expect(await hold.fail()).toEqual(["https://example.test/1H.fp16-a.onnx"]);
+    expect(of(connected, "Fetch.failRequest").map(call => [call.sessionId, call.params.requestId])).toEqual([["worker", "r1"]]);
+    await hold.stop();
+  });
+
+  it("lets a request go on, and a later one at once", async () => {
+    const connected = connection();
+    const hold = await holdRequests(connected.browser, { urlPattern: "*.onnx", sessions: named("worker") });
+    connected.pause("worker", "r1", "https://example.test/a.onnx");
+    expect(await hold.release()).toEqual(["https://example.test/a.onnx"]);
+    connected.pause("worker", "r2", "https://example.test/b.onnx");
+    await sleep(20);
+    expect(of(connected, "Fetch.continueRequest").map(call => call.params.requestId)).toEqual(["r1", "r2"]);
+    await hold.stop();
+  });
+
+  it("ignores a request on a session it does not watch, and one that arrives after stop", async () => {
+    const connected = connection();
+    const hold = await holdRequests(connected.browser, { urlPattern: "*.onnx", sessions: named("worker") });
+    connected.pause("other", "r1", "https://example.test/a.onnx");
+    expect(hold.requests()).toEqual([]);
+    await hold.stop();
+    connected.pause("worker", "r2", "https://example.test/b.onnx");
+    expect(hold.requests()).toEqual([]);
+    expect(connected.listeners()).toBe(0);
+  });
+
+  it("watches a session that starts later", async () => {
+    const connected = connection();
+    const hold = await holdRequests(connected.browser, { urlPattern: "*.onnx", sessions: named("page") });
+    await hold.watch("later");
+    await hold.watch("later");
+    expect(of(connected, "Fetch.enable").map(call => call.sessionId)).toEqual(["page", "later"]);
+    connected.pause("later", "r1", "https://example.test/a.onnx");
+    expect(hold.requests()).toHaveLength(1);
+    await hold.stop();
+  });
+
+  it("stop continues what is still held, turns the hold off everywhere, and can be called twice", async () => {
+    const connected = connection();
+    const hold = await holdRequests(connected.browser, { urlPattern: "*.onnx", sessions: named("page", "worker") });
+    connected.pause("worker", "r1", "https://example.test/a.onnx");
+    await hold.stop();
+    await hold.stop();
+    expect(of(connected, "Fetch.continueRequest").map(call => call.params.requestId)).toEqual(["r1"]);
+    expect(of(connected, "Fetch.disable").map(call => call.sessionId).sort()).toEqual(["page", "worker"]);
+    expect(connected.listeners()).toBe(0);
+  });
+
+  it("skips a session that is gone, and says why it could not watch it", async () => {
+    const connected = connection(call => call.sessionId === "ended");
+    const hold = await holdRequests(connected.browser, { urlPattern: "*.onnx", sessions: named("ended", "worker") });
+    expect(hold.problems()).toEqual(["session ended: Fetch.enable: gone"]);
+    connected.pause("worker", "r1", "https://example.test/a.onnx");
+    // A request whose worker has ended cannot be continued: that is no error, and the rest is still let go.
+    const failing = connection(call => call.method === "Fetch.continueRequest");
+    const other = await holdRequests(failing.browser, { urlPattern: "*.onnx", sessions: named("worker") });
+    failing.pause("worker", "r1", "https://example.test/a.onnx");
+    await expect(other.stop()).resolves.toBeUndefined();
+    await hold.stop();
   });
 });

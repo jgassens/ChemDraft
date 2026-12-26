@@ -41,7 +41,7 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
 - One plugin is built in and ready to use: the NMR Shift Predictor, with its four commands in the Analyze menu
   ([The built-in plugin](#the-built-in-plugin)).
 - Every floating toolbar and panel but Main has a close button at the right end of its title bar (the desktop's are
-  native windows with their own), and its frame fits its content and the window (`webDemo/webDemo.css`). A panel
+  native windows with their own), and a tall panel stays inside its frame in a low window (`webDemo/webDemo.css`). A panel
   that opens, and every panel when the window is resized, moves left until all of it is inside the window (never
   closer than 8 pixels to the left edge), by its measured width, before the first paint. Main keeps its own rule, and
   a drag keeps its limits.
@@ -90,7 +90,8 @@ shown is the build that goes live.
    - a file is over 25 MiB, or there are more than 20,000 files (Cloudflare's limits; 20,000 files is the limit on the
      free plan), or a `.map` file is present;
    - a text file holds the checkout's folder name or branch name, the home folder path, the checkout's path, or the
-     current `CURRENT_BUILD_STAMP` and its suffix. A folder or branch name that is a plain word (`site`, `main`,
+     current `CURRENT_BUILD_STAMP` and its suffix. (A suffix that is an ordinary word can turn up in the app's own text
+     by chance, so choose a suffix that is not one.) A folder or branch name that is a plain word (`site`, `main`,
      `chemdraw`) is searched only where it is part of a path or of the `name [branch]` window label, because the
      app's own text holds such words everywhere; the default branch is not searched, nor is a folder named
      `ChemDraft` (any case, what a plain `git clone` makes; the full path is still searched). A binary file with such
@@ -132,7 +133,9 @@ in a browser.
 The four commands share that panel, so they run one after another, each on what was selected when it was asked for.
 Closing the panel cancels the running one and all that wait, and ends the plugin's worker when one runs. So closing the
 panel stops a prediction that hangs, such as one whose model download stalled: the next prediction starts a new worker
-and loads its files again, without a reload of the page. When nothing runs, the worker stays for the next prediction.
+and loads its files again, without a reload of the page. This holds only once the panel is open: the plugin's first
+file is fetched before any panel opens, so there is nothing to close, and a hang there ends by itself after 60 seconds.
+When nothing runs, the worker stays for the next prediction.
 
 **When a file does not arrive.** The rest of the app works, and the next prediction tries again:
 
@@ -141,7 +144,8 @@ and loads its files again, without a reload of the page. When nothing runs, the 
   on the atom and the nucleus: a value from the lookup table, an estimate, or no shift at all. The report labels each
   value with its method. The demo then ends the plugin's worker, because that worker would never ask for the file again;
   the next prediction starts a new one.
-- A file that neither arrives nor fails: close the panel and predict again.
+- A model file that neither arrives nor fails: close the panel and predict again. For the plugin's first file there is no
+  panel to close yet, so wait for its 60 seconds to end and predict again.
 
 **Its policy.** A worker takes its rules from its own script's response, so `cloudflare/demo-headers.txt` gives
 `/demo/plugins/*` the policy that the desktop app gives installed plugins (`INSTALLED_PLUGIN_WORKER_CSP`), not the page's
@@ -222,8 +226,9 @@ It checks:
   that it is loading (the line is in the window, not hidden and not covered), then opens a panel in which all nine of
   aspirin's carbons are GNN predictions, where aspirin's are, with no notice that the model was unavailable or failed; the
   panel is inside the window and off the demo bar, scrolls, moves, copies a PNG, downloads SVG, PNG, PDF and JCAMP-DX, and
-  closes; a ¹H prediction whose panel is closed while it still loads leaves no panel and no loading line two seconds later,
-  and the ¹³C prediction after it is made by the model again; "Predict ¹H NMR Shifts" passes the same check with its own
+  closes; a ¹H prediction whose panel is closed while it still loads (its model file is held back over the browser's
+  debugging connection until then, and the check fails if no such request was held) leaves no panel and no loading line
+  two seconds later, and the ¹³C prediction after it is made by the model again; "Predict ¹H NMR Shifts" passes the same check with its own
   model file (at least five GNN predictions; only the model's predictions are counted, so the value of the acid's proton
   is not checked); each plugin file they loaded has a usable content type and exactly one policy, the
   installed plugins', in the 200 and in the 304, and a missing plugin file has it in its 404; About shows each license file.
@@ -306,7 +311,8 @@ reach `chemdraft.ai`, and the live file always does.
 2. `node scripts/build-web-demo.mjs --release` (without `--release` while that version is not out)
 3. `node scripts/smoke-web-demo.mjs --release` (the same)
 4. `npx wrangler@4 deploy --config cloudflare/demo-preview.wrangler.jsonc`. It prints the address,
-   `https://chemdraft-demo-preview.<account>.workers.dev`.
+   `https://chemdraft-demo-preview.<account>.workers.dev`. Wait a minute before the next step: the new version does not
+   reach every one of Cloudflare's servers at once.
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft-demo-preview.<account>.workers.dev/demo/`, with
    the address it printed (without `--release` while that version is not out).
 6. Give the owner that address and the `commit` and `filesSha256` from `dist/web-demo-site.build.json`, and wait for
@@ -338,7 +344,8 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
      with all the traffic, stop: do not deploy without knowing what to go back to.
    - Anything else: stop and find out why. That includes a `200` with another title, a `404` with another title or
      none (a broken demo can answer `404` too), and no output at all.
-4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
+4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`. Wait a minute before the next step: the new
+   version does not reach every one of Cloudflare's servers at once.
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
 6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`
 7. The first time only (the answer in step 3 was `404` and the website's title), look at what the check cannot:

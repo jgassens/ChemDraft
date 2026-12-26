@@ -430,24 +430,6 @@ async function predictionProblem(page, { item, nucleus, least, ranges, picture }
   return true;
 }
 
-/**
- * Closes the NMR panel with its own button in the first frame that has the panel, which is when the plugin says that it
- * is predicting. A click from outside the page could come too late. `problem` says why when that frame was not in time.
- */
-const closeNmrPanelWhileLoading = `(() => {
-  const state = window.smokeClose = { done: false, problem: '' };
-  const look = () => {
-    const panel = document.querySelector('${NMR_PANEL}');
-    if (!panel) return requestAnimationFrame(look);
-    const close = panel.querySelector('button[aria-label="Close panel"]');
-    if (!document.querySelector('${PLUGIN_LOADING}') || panel.querySelector('.lf-peak')) state.problem = 'the prediction was over before its panel could be closed';
-    else if (!close) state.problem = 'the panel has no "Close panel" button';
-    else close.click();
-    state.done = true;
-  };
-  requestAnimationFrame(look);
-})()`;
-
 /** The result panel: its place, and the demo bar's items it covers. */
 const measureNmrPanel = `(() => {
   const panel = document.querySelector('${NMR_PANEL}');
@@ -915,17 +897,31 @@ async function main() {
       await page.waitFor(`!document.querySelector('${NMR_PANEL}')`, { timeout: 5000, what: "the panel to close" });
       return true;
     });
-    // ¹H has not run yet, so its model still has to load and there is time to close the panel. That ends the plugin's
-    // worker, so ¹³C, which had worked, has to load again, and so has ¹H itself in the check after this one.
+    // The ¹H model file is held back, so the prediction cannot end before the panel is closed, whatever the connection's
+    // speed. Closing the panel ends the plugin's worker, so ¹³C, which had worked, has to load again, and so has ¹H
+    // itself in the check after this one: both need their files to arrive normally, so the hold is always taken off.
     await check("a prediction whose panel is closed while it loads stays closed, and the next one is made by the model", async () => {
-      await page.evaluate(closeNmrPanelWhileLoading);
-      await chooseMenu(page, "Analyze", "Predict ¹H NMR Shifts");
-      await page.waitFor("window.smokeClose.done", { timeout: 60_000, what: "the NMR panel to open" });
-      const { problem: tooLate } = await page.evaluate("window.smokeClose");
-      if (tooLate) return tooLate;
-      await page.sleep(2000);
-      if (await page.evaluate(`!!document.querySelector('${NMR_PANEL}')`)) return "the panel is on the page two seconds after it was closed";
-      if (await page.evaluate(`!!document.querySelector('${PLUGIN_LOADING}')`)) return "the loading line is still there two seconds after the panel was closed";
+      const hold = await page.holdRequests("*/1H.*.onnx");
+      try {
+        await chooseMenu(page, "Analyze", "Predict ¹H NMR Shifts");
+        await page.waitFor(`!!document.querySelector('${NMR_PANEL}')`, { timeout: 60_000, what: "the NMR panel to open" });
+        // The file is fetched in the plugin's worker, so only a hold on that worker's connection sees the request.
+        if (!await hold.arrived(30_000)) {
+          const why = hold.problems();
+          return `no request for the ¹H model file was held, so closing the panel was not tested${why.length ? ` (${why.slice(0, 2).join("; ")})` : ""}; model files the page asked for: ${pluginFilesAsked(page, origin).filter(name => name.endsWith(".onnx")).map(name => name.split("/").at(-1)).join(", ") || "none"}`;
+        }
+        info(`held for the close: ${hold.requests().map(name => name.split("/").at(-1)).join(", ")}`);
+        const state = await page.evaluate(`({ loading: !!document.querySelector('${PLUGIN_LOADING}'), peaks: document.querySelectorAll('${NMR_PANEL} .lf-peak').length })`);
+        if (!state.loading || state.peaks) return "the prediction was over before its panel could be closed, though its model file was held";
+        await clickInNmrPanel("Close panel");
+        await page.sleep(2000);
+        if (await page.evaluate(`!!document.querySelector('${NMR_PANEL}')`)) return "the panel is on the page two seconds after it was closed";
+        if (await page.evaluate(`!!document.querySelector('${PLUGIN_LOADING}')`)) return "the loading line is still there two seconds after the panel was closed";
+        // Let the file fail late, as a hanging download does in the end. Nothing may come back from it.
+        await hold.fail();
+      } finally {
+        await hold.stop();
+      }
       const problem = await predictionProblem(page, { ...carbon, picture: () => shot("nmr-after-close") });
       if (problem !== true) return `after the close: ${problem}`;
       await clickInNmrPanel("Close panel");

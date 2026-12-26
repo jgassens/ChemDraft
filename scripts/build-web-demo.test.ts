@@ -1206,7 +1206,9 @@ describe("the scripts' own wiring", () => {
     expect(app("appMenu.ts")).toContain('"Interactive 3D');
     const loading = /PLUGIN_LOADING = "\.([^"]+)"/.exec(smoke)![1]!;
     expect(app("webDemo", "demoPluginLoading.tsx")).toContain(`className="${loading}">Loading the NMR predictor…`);
-    expect(app("plugins", "LinkedFigureView.tsx")).toContain("`lf-peak${");
+    // The NMR panel's spectrum is drawn by NmrSpectrumBody, which LinkedFigureSpectrum renders for the NMR look.
+    expect(app("plugins", "NmrSpectrumBody.tsx")).toContain("`lf-peak${");
+    expect(app("plugins", "LinkedFigureSpectrum.tsx")).toContain("return <NmrSpectrumBody {...body} />;");
     for (const name of ["plugin-report-table", "plugin-report-kv-row"]) {
       expect(smoke).toContain(`.${name}`);
       expect(app("plugins", "PluginReportRenderer.tsx")).toContain(name);
