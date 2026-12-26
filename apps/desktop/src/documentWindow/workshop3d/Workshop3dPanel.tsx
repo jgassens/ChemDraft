@@ -115,7 +115,7 @@ function ShowSwitch({ value, onChange }: { value: Model3dShow; onChange(show: Mo
 
 /**
  * Previews while a gesture holds it and stores once when that gesture ends, so one drag is one Undo step whatever
- * events are missing or doubled. The gesture is the primary pointer pressed on it and the key that began moving it.
+ * events are missing or doubled. The gesture is the first pointer pressed on it, or a key of its own.
  */
 function PercentSlider({ title, setting, value, revision, opened, disabled, onAction }: {
   title: string; setting: "depthFade" | "perspective"; value: number; revision: number | undefined;
@@ -127,6 +127,8 @@ function PercentSlider({ title, setting, value, revision, opened, disabled, onAc
   const unstored = useRef<number | undefined>(undefined);
   /** Stored, and shown until the next state arrives, so that the thumb never jumps back while the document answers. */
   const sent = useRef<number | undefined>(undefined);
+  /** Stored last and not yet come back in a state: the document holds it before any preview sent after it. */
+  const echo = useRef<number | undefined>(undefined);
   const seen = useRef({ value, revision, opened });
   const latestAction = useRef(onAction);
   latestAction.current = onAction;
@@ -134,10 +136,10 @@ function PercentSlider({ title, setting, value, revision, opened, disabled, onAc
   const last = seen.current;
   if (last.opened !== opened) {
     // A panel opened anew: whatever a hidden window kept of a gesture is over, and nothing old is stored.
-    pointer.current = key.current = unstored.current = sent.current = undefined;
-  } else if (last.value !== value && sent.current !== undefined && Math.round(value * 100) === sent.current) {
-    // The slider's own value came back: a drag begun since keeps its preview.
-    sent.current = undefined;
+    pointer.current = key.current = unstored.current = sent.current = echo.current = undefined;
+  } else if ((last.value !== value || last.revision !== revision) && Math.round(value * 100) === echo.current) {
+    // The slider's own value came back, whatever arrived before it: a drag begun since keeps its preview.
+    sent.current = echo.current = undefined;
   } else if (last.value !== value) {
     // A new stored value (Undo, an outside change) replaces the slider's own; the next movement previews afresh.
     unstored.current = sent.current = undefined;
@@ -150,7 +152,7 @@ function PercentSlider({ title, setting, value, revision, opened, disabled, onAc
     const moved = unstored.current;
     if (moved === undefined) return;
     unstored.current = undefined;
-    sent.current = moved;
+    sent.current = echo.current = moved;
     redraw();
     latestAction.current({ kind: "setting", key: setting, value: moved / 100 });
   }, [setting]);
@@ -164,20 +166,28 @@ function PercentSlider({ title, setting, value, revision, opened, disabled, onAc
     pointer.current = undefined;
     if (key.current === undefined) store();
   };
+  /**
+   * A key's gesture ends at blur (its key-up goes elsewhere). WebView2 and WebKit also blur the slider or its window
+   * for a moment in mid-click, so a held pointer stores at its own end, never here.
+   */
+  const blurred = useCallback(() => {
+    if (pointer.current === undefined) flush();
+    else key.current = undefined;
+  }, [flush]);
   useEffect(() => { if (disabled) flush(); }, [disabled, flush]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) flush(); };
     window.addEventListener(WORKSHOP3D_PANEL_STORE_EVENT, flush);
-    window.addEventListener("blur", flush);
+    window.addEventListener("blur", blurred);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", hidden);
     return () => {
       window.removeEventListener(WORKSHOP3D_PANEL_STORE_EVENT, flush);
-      window.removeEventListener("blur", flush);
+      window.removeEventListener("blur", blurred);
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [flush]);
+  }, [blurred, flush]);
   const percent = unstored.current ?? sent.current ?? Math.round(value * 100);
   return (
     <label className="workshop3d-field workshop3d-range">
@@ -194,10 +204,13 @@ function PercentSlider({ title, setting, value, revision, opened, disabled, onAc
             return;
           }
           redraw();
-          onAction({ kind: "preview", key: setting, value: next / 100 });
+          // From the value the document holds by the time this arrives: the slider's last store, else the state's.
+          onAction({ kind: "preview", key: setting, value: next / 100, from: echo.current === undefined ? value : echo.current / 100 });
         }}
         onPointerDown={event => {
-          if (!event.isPrimary || event.button !== 0) return;
+          // Any finger, primary or not (a palm may rest elsewhere), while no other holds it. A primary press (or the held
+          // pointer's own) means the held one's release was lost.
+          if (event.button !== 0 || (pointer.current !== undefined && !event.isPrimary && event.pointerId !== pointer.current)) return;
           // A press also stores, as its own step, what a key-up or a release that never came left behind.
           pointer.current = key.current = undefined;
           store();
@@ -213,15 +226,18 @@ function PercentSlider({ title, setting, value, revision, opened, disabled, onAc
         onPointerUp={event => endPointer(event.pointerId)} onPointerCancel={event => endPointer(event.pointerId)}
         onLostPointerCapture={event => endPointer(event.pointerId)}
         onKeyDown={event => {
+          // Escape stores what is held: the blur the panel then gives the slider stores nothing while a pointer is down.
+          if (event.key === "Escape") flush();
           if (!SLIDER_KEYS.has(event.key) || event.ctrlKey || event.altKey || event.metaKey) return;
           key.current ??= event.key;
         }}
         onKeyUp={event => {
-          if (event.key !== key.current) return;
+          // Any of its keys: with Fn let go first, PageUp comes up as ArrowUp.
+          if (key.current === undefined || !SLIDER_KEYS.has(event.key)) return;
           key.current = undefined;
           if (pointer.current === undefined) store();
         }}
-        onBlur={flush} />
+        onBlur={blurred} />
     </label>
   );
 }

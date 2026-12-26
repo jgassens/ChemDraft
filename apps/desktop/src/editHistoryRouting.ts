@@ -22,8 +22,8 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
  * secondary window (palette, popover, preferences, plugin panel) answers with its own field's text
  * undo, or forwards to the main window's document history when no text draft is focused
  * (`installSecondaryWindowEditHistory`). A plugin panel window may not route toolset commands: the
- * 3D Workshop's window forwards over the panel shortcut event (`forwardPluginPanelEditHistoryCommand`),
- * and the command does nothing in other plugin panels.
+ * 3D Workshop's window forwards over the panel shortcut event (`forwardPluginPanelEditHistoryCommand`);
+ * other plugin panels call the toolset route, which refuses them, so the command does nothing there.
  */
 export type EditHistoryDirection = "undo" | "redo";
 
@@ -178,6 +178,12 @@ export function performTextFieldHistory(
   return doc.execCommand(direction);
 }
 
+/** A single drop-down list, slider, check box or radio button: a control that holds no text to edit. */
+export function isNoTextControl(element: Element | null | undefined): boolean {
+  return (element instanceof HTMLSelectElement && !element.multiple) ||
+    (element instanceof HTMLInputElement && ["range", "checkbox", "radio"].includes(element.type));
+}
+
 /**
  * Select the focused editor's contents without changing document object selection. Returns true
  * when the command is handled and must not reach the drawing: also while a native file panel is
@@ -208,6 +214,8 @@ export function installSecondaryWindowEditHistory(options: {
   target?: Window;
   forwardToMain(commandId: string): void | Promise<void>;
   platform?: ShortcutPlatform;
+  /** Select All on a slider, list, check box or radio button means that control, never the drawing. */
+  controlsKeepSelectAll?: boolean;
 }): () => void {
   const target = options.target ?? window;
   const forward = (commandId: string) => {
@@ -233,7 +241,7 @@ export function installSecondaryWindowEditHistory(options: {
     if (doc.querySelector('[data-palette-input-focus="pending"]')) return;
     if (commandId === "edit.selectAll") {
       if (!performFocusedFieldSelectAll(doc) && !doc.querySelector("[data-palette-input-focus]") &&
-        !(doc.activeElement instanceof HTMLSelectElement)) {
+        !(doc.activeElement instanceof HTMLSelectElement) && !(options.controlsKeepSelectAll && isNoTextControl(doc.activeElement))) {
         void Promise.resolve(options.forwardToMain(forceDocumentHistoryCommandId(commandId)))
           .catch((error: unknown) => console.error("Could not forward Select All to the document window.", error));
       }

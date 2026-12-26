@@ -23,6 +23,9 @@ const host = vi.hoisted(() => ({
     { id: "edit.undo", title: "Undo", icon: "undo", shortcut: "CmdOrCtrl+Z" },
     { id: "edit.redo", title: "Redo", icon: "redo", shortcut: "CmdOrCtrl+Shift+Z" },
     { id: "edit.selectAll", title: "Select All", icon: "select", shortcut: "CmdOrCtrl+A" },
+    { id: "clipboard.cut", title: "Cut", icon: "cut", shortcut: "CmdOrCtrl+X" },
+    { id: "clipboard.copy", title: "Copy", icon: "copy", shortcut: "CmdOrCtrl+C" },
+    { id: "clipboard.paste", title: "Paste", icon: "paste", shortcut: "CmdOrCtrl+V" },
     { id: "document.save", title: "Save", icon: "save", shortcut: "CmdOrCtrl+S" },
     { id: "tool.bond", title: "Bond", icon: "bond", shortcut: "b" }
   ] as CommandSpec[]
@@ -213,6 +216,26 @@ describe.each(PLATFORMS)("the 3D Workshop's own window on %s", (platform) => {
     expect((await panel.press(target, "s")).defaultPrevented).toBe(true);
     expect(panel.delivered()).toEqual(["document.save"]);
     expect(panel.execCommand).not.toHaveBeenCalled();
+    expect(host.route).not.toHaveBeenCalled();
+  });
+
+  it.each(places)("keeps Cut, Copy, Paste and Select All on %s from the drawing, unless no control is focused", async (_name, selector) => {
+    const panel = await mountPanelWindow(platform);
+    const target = selector === "body" ? document.body : panel.q(selector);
+    await panel.point(selector === "body" ? panel.q(".workshop3d-hint") : target);
+    for (const [key, commandId] of [["x", "clipboard.cut"], ["c", "clipboard.copy"], ["v", "clipboard.paste"], ["a", "edit.selectAll"]]) {
+      host.invoke.mockClear();
+      const event = await panel.press(target, key!);
+      if (selector === "body") {
+        // With nothing focused the drawing's shortcuts work as they always have, once each.
+        expect(event.defaultPrevented).toBe(true);
+        expect(panel.delivered()).toEqual([commandId]);
+      } else {
+        // The key stays with the control; on macOS the menu's Select All reaches this window and stops there.
+        expect(event.defaultPrevented).toBe(false);
+        expect(panel.delivered()).toEqual([]);
+      }
+    }
     expect(host.route).not.toHaveBeenCalled();
   });
 

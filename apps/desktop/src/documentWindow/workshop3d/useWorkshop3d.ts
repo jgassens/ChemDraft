@@ -83,8 +83,8 @@ export interface Workshop3dPanel {
   setShow(id: string, show: Model3dShow): void;
   setSetting<K extends keyof Model3dSettings>(id: string, key: K, value: Model3dSettings[K]): void;
   setSize(id: string, size: number): void;
-  /** Only drawn: the panel's state keeps the stored value, so nothing is published. */
-  preview(id: string, key: "depthFade" | "perspective", value: number): void;
+  /** Only drawn: the panel's state keeps the stored value, so nothing is published. Ignored unless `from` is stored. */
+  preview(id: string, key: "depthFade" | "perspective", value: number, from?: number): void;
   /** What a moving slider only shows is stored: the panel is closing. */
   storePreview(): void;
   /** What a moving slider only shows is dropped: the panel starts afresh and holds no slider. */
@@ -365,9 +365,9 @@ export class Workshop3dController {
     this.bump();
   };
 
-  readonly preview = (id: string, key: "depthFade" | "perspective", value: number): void => {
+  readonly preview = (id: string, key: "depthFade" | "perspective", value: number, from?: number): void => {
     if (id !== this.selectedId) return;
-    this.entries.get(id)?.live?.preview(key, value);
+    this.entries.get(id)?.live?.preview(key, value, from);
   };
 
   readonly storePreview = (): void => {

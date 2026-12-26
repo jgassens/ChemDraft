@@ -100,9 +100,9 @@ export interface Model3dViewDrawerHost {
   setStatus(message: string): void;
   /**
    * `document` as one undo step named `label`, a new drawing of molecule `objectId`: `check` runs on the document the
-   * commit is about to write (it throws to refuse), and `stillCurrent` before a write deferred by the page-size
-   * question (false: nothing is written, and the status line says why). `committed` is called after the commit and
-   * says whether the drawing is there.
+   * commit is about to write (it throws to refuse), and `stillCurrent` once the page-size question is answered, before
+   * the write it deferred (false: nothing is written, and the status line says why); never when no answer came, whose
+   * message stays. `committed` is called after the commit and says whether the drawing is there.
    */
   commit(request: {
     document: ChemDraftDocument; label: string; objectId: string; check: (present: ChemDraftDocument) => void;
@@ -157,7 +157,8 @@ export class Model3dViewDrawer {
     // here on there is one document, and any other (an edit, Undo, another tab) is never written to.
     if (host.workshop()?.finishLive(id) === false) return;
     const source = this.host().document();
-    const changed = () => this.host().document() !== source;
+    const tabId = this.host().tabId();
+    const changed = () => this.host().document() !== source || this.host().tabId() !== tabId;
     const ready = drawModel3dViewTarget(source, undefined, id);
     if ("reason" in ready) return host.setStatus(ready.reason);
 
@@ -208,9 +209,9 @@ export class Model3dViewDrawer {
           return true;
         },
         stillCurrent: () => {
-          // A turn, move or resize held while the page-size question was answered is stored first, so it is not lost;
-          // then the document is not the one read, and that is said.
-          if (this.host().workshop()?.finishLive(id) === false) return false;
+          // Asked first, so that nothing is stored into another document or tab. Then a turn, move or resize held while
+          // the page-size question was answered is stored, so it is not lost, and the document is not the one read.
+          if (!changed() && this.host().workshop()?.finishLive(id) === false) return false;
           const why = changed() ? DRAW_MODEL3D_VIEW_CHANGED
             : unsettled(id) ? DRAW_MODEL3D_VIEW_SETTLING
               : this.host().drawingHeld() ? DRAW_MODEL3D_VIEW_DRAWING_HELD : undefined;

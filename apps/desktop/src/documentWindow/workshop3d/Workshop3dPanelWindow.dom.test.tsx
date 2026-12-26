@@ -109,6 +109,31 @@ describe("the native 3D Workshop panel side", () => {
     expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.7 });
   });
 
+  it("keeps a drag begun before its own last value came back, whatever state arrived first", async () => {
+    const slider = () => panel().querySelector<HTMLInputElement>("[data-setting='perspective']")!;
+    const move = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), value);
+      slider().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const stored = (perspective: number, status = "") => state({ settings: { ...defaultModel3dSettings, perspective }, status });
+    await publish(stored(0.3));
+    await act(async () => { slider().dispatchEvent(sliderPointer("pointerdown")); });
+    await move("60");
+    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.6, from: 0.3 });
+    await act(async () => { slider().dispatchEvent(sliderPointer("pointerup")); });
+    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.6 });
+    // A state the document sent before it had stored 60.
+    await publish(stored(0.3, "Something else changed."));
+    await act(async () => { slider().dispatchEvent(sliderPointer("pointerdown")); });
+    await move("80");
+    // By the time this preview arrives, the document holds the 60 sent before it.
+    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.8, from: 0.6 });
+    await publish(stored(0.6, "Something else changed."));
+    expect(slider().value).toBe("80");
+    await act(async () => { slider().dispatchEvent(sliderPointer("pointerup")); });
+    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.8 });
+  });
+
   it("sends actions one after another, leaves out a waiting preview a newer value replaced, and goes on after a failure", async () => {
     const forwarded: unknown[] = [];
     let release = () => {};
@@ -122,13 +147,13 @@ describe("the native 3D Workshop panel side", () => {
     });
     try {
       const target = { tabId: "tab", moleculeId: "m" };
-      const first = sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.1 });
+      const first = sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.1, from: 0.3 });
       await act(async () => { await Promise.resolve(); });
       const sends = [
         first,
-        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.2 }),
-        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "perspective", value: 0.5 }),
-        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.3 }),
+        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.2, from: 0.3 }),
+        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "perspective", value: 0.5, from: 0.3 }),
+        sendWorkshop3dPanelAction({ ...target, kind: "preview", key: "depthFade", value: 0.3, from: 0.3 }),
         sendWorkshop3dPanelAction({ ...target, kind: "renew" }),
         sendWorkshop3dPanelAction({ ...target, kind: "setting", key: "depthFade", value: 0.4 })
       ];

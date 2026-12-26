@@ -878,8 +878,6 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     "lost capture": async () => { await onSlider("lostpointercapture"); },
     "pointer cancel": async () => { await onSlider("pointercancel"); },
     "a movement with no button down": async () => { await onSlider("pointermove"); },
-    "blur": async () => { await act(async () => slider().blur()); await later(10); },
-    "the window's blur": async () => { await act(async () => window.dispatchEvent(new Event("blur"))); await later(10); },
     "pagehide": async () => { await act(async () => window.dispatchEvent(new Event("pagehide"))); await later(10); },
     "a hidden document": async () => {
       const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
@@ -1009,26 +1007,133 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await expectOneStepTo(0.7);
   });
 
-  it.each(["with", "without"] as const)("stores at the window's blur in mid-drag, %s more movement after it", async more => {
+  it.each(["with", "without"] as const)("stores nothing at a blur in mid-click, and once at the end, %s a later release", async release => {
     await openWithPanel();
+    await act(async () => slider().focus());
     await pointerDrag(55, 60);
-    await act(async () => window.dispatchEvent(new Event("blur")));
+    const before = snapshot();
+    // WebView2 and WebKit blur the slider and its window for a moment in the middle of a click.
+    await act(async () => { slider().blur(); window.dispatchEvent(new Event("blur")); });
     await later(10);
-    expect(model().settings.depthFade).toBe(0.6);
-    const blurred = snapshot();
-    if (more === "with") {
-      // The pointer is still down: what it moves now previews, and its release stores that once.
-      await drag(70);
-      await drag(85);
-      expect(snapshot()).toBe(blurred);
-      await letGo();
-      expect(model().settings.depthFade).toBe(0.85);
-      await command("edit.undo");
-    } else {
-      await letGo();
-      expect(snapshot()).toBe(blurred);
+    expect(snapshot()).toBe(before);
+    await act(async () => slider().focus());
+    await drag(70);
+    expect(snapshot()).toBe(before);
+    if (release === "with") await letGo();
+    else {
+      // No release comes: the window's native deactivation stores, and a late release adds nothing.
+      await act(async () => host.deactivations.forEach(listener => listener()));
+      await later(10);
     }
-    await expectOneStepTo(0.6);
+    expect(model().settings.depthFade).toBe(0.7);
+    const after = snapshot();
+    if (release === "without") await letGo();
+    await later(1_000);
+    expect(snapshot()).toBe(after);
+    await expectOneStepTo(0.7);
+  });
+
+  it.each(["the slider's", "the window's"] as const)("stores a held key at %s blur", async which => {
+    await openWithPanel();
+    await act(async () => slider().focus());
+    await sliderKey("keydown", "ArrowRight");
+    await drag(31);
+    if (which === "the slider's") await act(async () => slider().blur());
+    else await act(async () => window.dispatchEvent(new Event("blur")));
+    await later(10);
+    expect(model().settings.depthFade).toBe(0.31);
+    const after = snapshot();
+    await sliderKey("keyup", "ArrowRight");
+    await later(1_000);
+    expect(snapshot()).toBe(after);
+    await expectOneStepTo(0.31);
+  });
+
+  it("makes one step of a drag by a finger that is not the primary pointer", async () => {
+    await openWithPanel();
+    const before = snapshot();
+    // A palm rests elsewhere and is the primary pointer.
+    await onSlider("pointerdown", undefined, { pointerId: 8, isPrimary: false });
+    await drag(45);
+    await drag(65);
+    expect(snapshot()).toBe(before);
+    await onSlider("pointerup", undefined, { pointerId: 8, isPrimary: false });
+    await expectOneStepTo(0.65);
+  });
+
+  it("ends a key gesture at the key-up of any of its keys: PageUp goes down, ArrowUp comes up", async () => {
+    await openWithPanel();
+    await act(async () => slider().focus());
+    const before = snapshot();
+    await sliderKey("keydown", "PageUp");
+    await drag(40);
+    expect(snapshot()).toBe(before);
+    // Fn let go first turns the held PageUp into ArrowUp.
+    await sliderKey("keyup", "ArrowUp");
+    await expectOneStepTo(0.4);
+  });
+
+  it("never draws or stores a preview that an Undo overtook in the panel's queue, through letting go and closing", async () => {
+    await openWithPanel();
+    await pointerDrag(60);
+    await letGo();
+    expect(model().settings.depthFade).toBe(0.6);
+    await painted();
+    await later(10);
+    const forward = vi.mocked(invoke).getMockImplementation()!;
+    const waiting: (() => void)[] = [];
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      const request = args as { event?: string } | undefined;
+      if (name === "plugin_panel_event_forward" && request?.event === "chemdraft://workshop3d-panel-action") {
+        await new Promise<void>(resolve => { waiting.push(resolve); });
+      }
+      return forward(name, args);
+    });
+    await pointerDrag(80);
+    expect(waiting).toHaveLength(1);
+    // Undo goes its own way and arrives first.
+    await command("edit.undo");
+    await painted();
+    await later(10);
+    expect(model().settings.depthFade).toBe(0.3);
+    vi.mocked(invoke).mockImplementation(forward);
+    await act(async () => { waiting.splice(0).forEach(resolve => resolve()); });
+    await later(10);
+    expect(previewOf(host.models.at(-1)!)).toEqual({});
+    const undone = snapshot();
+    await letGo();
+    await act(async () => nativePanel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
+    await later(1_000);
+    expect(snapshot()).toBe(undone);
+    await command("edit.redo");
+    expect(model().settings.depthFade).toBe(0.6);
+  });
+
+  it("drops what a slider held when a reloaded document window opens its surviving panel again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    host.desktop = true;
+    // The clock as each document window starts.
+    const mountAt = async (time: number) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(time);
+      try { await mount(drawing()); } finally { now.mockRestore(); }
+    };
+    await mountAt(1_000);
+    await mountNativePanel();
+    await openWorkshop();
+    await later(1_000);
+    await pointerDrag(70);
+    // The document window reloads with the slider still held in the panel, which survives.
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mountAt(2_000);
+    await openWorkshop();
+    await later(10);
+    await vi.waitFor(() => expect(slider().disabled).toBe(false));
+    await letGo();
+    await later(1_000);
+    expect(model().settings.depthFade).toBe(0.3);
+    await command("edit.undo");
+    expect(record().status).toBe("none");
   });
 
   it("stores a change with no pointer or key (assistive technology) at once, one step each", async () => {

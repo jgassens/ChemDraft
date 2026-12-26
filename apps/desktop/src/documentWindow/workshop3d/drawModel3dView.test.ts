@@ -155,17 +155,26 @@ describe("Draw 3D View's drawer", () => {
     expect(asked.folded).toBe(0);
   });
 
-  it("writes nothing when the page question is answered after the document changed", LIMIT, async () => {
+  it("writes and stores nothing when the page question is answered after the document or the tab changed", LIMIT, async () => {
     const { document, id } = await stored();
-    const { host, state } = windowFor(document, {
-      commit: request => {
-        state.document = { ...state.document, title: "Changed meanwhile" };
-        expect(request.stillCurrent()).toBe(false);
-      }
-    });
-    await new Model3dViewDrawer(() => host).run(id);
-    expect(state.statuses.at(-1)).toBe(DRAW_MODEL3D_VIEW_CHANGED);
-    expect(state.document.title).toBe("Changed meanwhile");
+    for (const changed of ["document", "tab"] as const) {
+      const { workshop, asked } = workshopFor();
+      let tab = "tab";
+      const { host, state } = windowFor(document, {
+        tabId: () => tab, workshop: () => workshop,
+        commit: request => {
+          if (changed === "document") state.document = { ...state.document, title: "Changed meanwhile" };
+          else tab = "other";
+          const finished = asked.finished;
+          expect(request.stillCurrent()).toBe(false);
+          // Nothing held is stored into the document or tab now in front.
+          expect(asked.finished).toBe(finished);
+        }
+      });
+      await new Model3dViewDrawer(() => host).run(id);
+      expect(state.statuses.at(-1)).toBe(DRAW_MODEL3D_VIEW_CHANGED);
+      expect(state.writes).toBe(0);
+    }
   });
 
   it("asks, once the page question is answered, whether a drawing is held or the model moves", LIMIT, async () => {

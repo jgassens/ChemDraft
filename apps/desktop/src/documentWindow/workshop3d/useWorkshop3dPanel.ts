@@ -35,8 +35,11 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
   const openRef = useRef(open);
   openRef.current = open;
   const opening = useRef(0);
-  /** Counts the openings, so that a panel shown again drops what a slider kept while it was hidden. */
-  const openings = useRef(0);
+  /**
+   * Numbers the openings, so that a panel shown again drops what a slider kept while it was hidden. From the clock: a
+   * reloaded document window never repeats a number a surviving panel has seen.
+   */
+  const openings = useRef(Date.now());
   const revision = useRef(0);
   const frame = useRef<number | undefined>(undefined);
   const sent = useRef<Workshop3dPanelTargetState | undefined>(undefined);
@@ -94,7 +97,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     switch (action.kind) {
       case "show": workshop.panel.setShow(id, action.show); break;
       case "setting": workshop.panel.setSetting(id, action.key, action.value as never); break;
-      case "preview": workshop.panel.preview(id, action.key, action.value); break;
+      case "preview": workshop.panel.preview(id, action.key, action.value, action.from); break;
       case "size": workshop.panel.setSize(id, action.size); break;
       case "renew": workshop.panel.renew(id); break;
       case "drawView": latest.current.drawView(id, tabId); break;

@@ -537,8 +537,17 @@ its painted, rotated bounds.
   committed while the slider moves; letting go commits it as its own step, as a drop-down choice does.
 - On Windows and Linux, tap Alt while dragging a slider: the panel window has no menu bar, so nothing opens, and the
   drag goes on as one step. If the system takes the keyboard for its window menu instead (the slider loses the focus),
-  the value so far is stored once and the drag goes on to a second. Alt with an arrow key is never a slider gesture:
+  the drag still goes on as one step, stored at the release; only if the window loses activation is the value so far
+  stored, and the release stores a second step. Alt with an arrow key is never a slider gesture:
   if the slider moves, each such change is its own step. On macOS, Option with an arrow behaves the same.
+- Click and drag a slider many times quickly with mouse, trackpad and pen (WebView2 and WebKit can blur it for a
+  moment in mid-click): each click or drag is one Undo step, never two. With a palm or a second finger resting on the
+  screen, drag a slider with another finger: one step, not one per movement. With Fn held, press Up (PageUp) and let
+  Fn go before Up: one step. Hold a slider and press Undo while the computer is busy: the picture shows the undone
+  value, and letting go and closing the panel store nothing of that drag.
+- With a slider, list, check box or radio button of the panel focused, Ctrl or Cmd with X, C, V and A changes nothing
+  in the drawing; Undo, Redo and Save act on the drawing once each. With no control focused, they all act on the
+  drawing as before.
 - With the Rotate or stretch box open, change the style in the panel, and separately change it while a pull settles;
   Save and change tabs at that moment: the file opens with the drawing and the last stored model, and the drawing is
   unchanged; only the waiting 3D change may be missing.
@@ -3435,7 +3444,8 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   turn the model and answer with the keyboard while the turn is still held: the turn is kept as its own Undo step,
   nothing is drawn, and the status line says the document changed; choosing Draw 3D View again draws the turned view.
 - A turn that can't be stored (a locked page in a test build, or a record that can't be made): on letting go the
-  model goes back to its stored view and the status line says the turn was not kept. Press Draw 3D View twice: what
+  model goes back to its stored view and the status line says the turn was not kept (the locked page), or only that
+  the 3D model could not be stored (no record). Press Draw 3D View twice: what
   is drawn is the view on the screen, never one the model no longer shows.
 - Turn a molecule 37 degrees on the page, and tilt another, then draw each: it stays where it was, the right way
   up, the turn kept.

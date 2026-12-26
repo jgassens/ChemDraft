@@ -61,7 +61,8 @@ export function App({ listenForAppHandoff }: { listenForAppHandoff?: ListenForAp
     return (
       <Suspense fallback={null}>
         <SecondaryWindowEditHistory
-          forwardToMain={isWorkshop3dPanelRoute() ? forwardPluginPanelEditHistoryCommand : routeToolsetCommand} />
+          forwardToMain={isWorkshop3dPanelRoute() ? forwardPluginPanelEditHistoryCommand : routeToolsetCommand}
+          controlsKeepSelectAll={isWorkshop3dPanelRoute()} />
         {secondaryWindow}
       </Suspense>
     );
@@ -73,14 +74,16 @@ export function App({ listenForAppHandoff }: { listenForAppHandoff?: ListenForAp
 /**
  * Edit ▸ Undo / Redo reach whichever window is key. Here that is a secondary window: undo its own
  * focused text field, or hand the command to the main window's document history. Panel windows may
- * not route toolset commands: the 3D Workshop's window forwards over its panel shortcut event instead,
- * and other plugin panels forward nothing (their selected report keeps the keys).
+ * not route toolset commands: the 3D Workshop's window forwards over its panel shortcut event instead
+ * (its sliders, lists and check boxes keep Select All); other plugin panels call the toolset route, which
+ * refuses a panel window, so there the command does nothing.
  */
-function SecondaryWindowEditHistory({ dialog = false, forwardToMain = routeToolsetCommand }: {
-  dialog?: boolean; forwardToMain?: (commandId: string) => Promise<void>;
+function SecondaryWindowEditHistory({ dialog = false, forwardToMain = routeToolsetCommand, controlsKeepSelectAll = false }: {
+  dialog?: boolean; forwardToMain?: (commandId: string) => Promise<void>; controlsKeepSelectAll?: boolean;
 }): null {
   useEffect(() => installBrowserReloadGuard(), []);
-  useEffect(() => installSecondaryWindowEditHistory({ forwardToMain: dialog ? () => {} : forwardToMain }), [dialog, forwardToMain]);
+  useEffect(() => installSecondaryWindowEditHistory({ forwardToMain: dialog ? () => {} : forwardToMain, controlsKeepSelectAll }),
+    [dialog, forwardToMain, controlsKeepSelectAll]);
   return null;
 }
 

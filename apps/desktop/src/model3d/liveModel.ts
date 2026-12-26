@@ -358,9 +358,12 @@ export class LiveModel3d {
     return settings ? { ...settings } : undefined;
   }
 
-  /** A slider that is still moving: its value is only shown, until `setSetting` stores one. */
-  preview(key: "depthFade" | "perspective", value: number): void {
-    if (this.disposed || !this.model) return;
+  /**
+   * A slider that is still moving: its value is only shown, until `setSetting` stores one. `from` is the stored value
+   * the slider moved from: a preview that an Undo overtook names an older one, and is never drawn or stored.
+   */
+  preview(key: "depthFade" | "perspective", value: number, from?: number): void {
+    if (this.disposed || !this.model || (from !== undefined && this.model.settings[key] !== from)) return;
     this.previewed = { ...this.previewed, [key]: value };
     this.requestDraw();
   }

@@ -4671,15 +4671,21 @@ export function MainWindow({
         return false;
       }
       const tabId = activeDocumentTabIdRef.current;
+      /** Set once the question is answered. Without an answer its message stays, and `stillCurrent` is not asked. */
+      let answered = false;
       const pending = commitWithPageFit(before, proposed, document => commitDocumentChange(document, label, true, assertFinalDocument, chemistry, write), {
         onCommit,
         consent: new PageEnlargementConsent(shortcutPlatform),
-        isCurrent: () => mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
-          assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.() !== false
+        isCurrent: () => {
+          answered = true;
+          return mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
+            assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.() !== false;
+        }
       });
       if (pending) {
         pageFitPendingRef.current += 1;
-        void pending.catch(error => { if (stillCurrent?.() !== false) setStatus(String(error)); }).finally(() => { pageFitPendingRef.current -= 1; });
+        void pending.catch(error => { if (!answered || stillCurrent?.() !== false) setStatus(String(error)); })
+          .finally(() => { pageFitPendingRef.current -= 1; });
       }
       return true;
     } finally { resumeTextEdit?.(); }
@@ -6663,8 +6669,17 @@ export function MainWindow({
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
   const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
     workshop: workshop3d, tabId: activeDocumentTabId, setStatus,
-    // As the right-click item: the molecule the panel showed, not whichever the newest document selects.
-    drawView: (id, tabId) => { void drawModel3dView.run(id, { tabId }); }
+    // Through the registry, as the menu item, so that what refuses a command (the quit question, the question about
+    // kept drawings, a held gesture) refuses this too. The registry calls the handler at once, which reads the target:
+    // the molecule the panel showed, not whichever the newest document selects.
+    drawView: (id, tabId) => {
+      drawModel3dViewPanelTargetRef.current = { id, tabId };
+      try {
+        void invokeCommandRef.current(structureDrawModel3dViewCommandId);
+      } finally {
+        drawModel3dViewPanelTargetRef.current = undefined;
+      }
+    }
   });
 
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
@@ -6918,6 +6933,8 @@ export function MainWindow({
   // Draw 3D View (`structure.model3d.drawView`, documentWindow/workshop3d/drawModel3dView.ts): one Undo step. Once it is
   // written Spin 3D's memo of the molecule goes, so Spin 3D goes on from the model the drawing holds.
   const drawModel3dViewHostRef = useRef<Model3dViewDrawerHost | undefined>(undefined);
+  /** Set only while the panel's button runs the command: the tab and molecule it was pressed for. */
+  const drawModel3dViewPanelTargetRef = useRef<{ id: string; tabId: string } | undefined>(undefined);
   const drawModel3dViewDrawingHeld = Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
     objectResizeReadout || projectedPlaneTiltReadout);
   drawModel3dViewHostRef.current = {
@@ -15229,7 +15246,10 @@ export function MainWindow({
     register({
       id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
       enabled: drawViewDisabledReason === undefined, disabledReason: drawViewDisabledReason
-    }, () => drawModel3dView.run());
+    }, () => {
+      const panel = drawModel3dViewPanelTargetRef.current;
+      return drawModel3dView.run(panel?.id, panel && { tabId: panel.tabId });
+    });
 
     toolCommandSpecs.forEach((tool) => {
       if (

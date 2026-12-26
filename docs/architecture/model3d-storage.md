@@ -405,8 +405,9 @@ The rules:
   stored first (`LiveModel3d.finish`): what is due is one record and one Undo step before the drawing, and things
   that are due together share it, their names joined ("Pull atom in 3D and turn 3D model"). When no record can be
   made of it, or the document refuses it, the model goes back to its stored view, as it does whenever the document
-  refuses a record (`LiveModel3d.refused`); the status line says what was not kept, and nothing is drawn by that
-  press. The screen then shows what the document holds, so a later press draws the view on show.
+  refuses a record (`LiveModel3d.refused`), and nothing is drawn by that press. When the document refuses it, the
+  status line names what was not kept ("Turn 3D model was not kept: …"); when no record can be made, it says only
+  that the 3D model could not be stored ("The 3D model could not be stored: …"). The screen then shows what the document holds, so a later press draws the view on show.
 - **One document.** After that the command reads one document and writes to no other. RDKit and OpenChemLib
   load as Spin 3D loads them; the status line says so, and a second press starts nothing. If an edit, Undo or a
   tab switch happens while they load, nothing is written and the status line says the document changed. When they

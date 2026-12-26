@@ -37,7 +37,9 @@ const host = vi.hoisted(() => ({
   /** The panel is then its own native window. */
   desktop: false,
   /** Why no record can be written to the document, while set. */
-  writeFails: undefined as string | undefined
+  writeFails: undefined as string | undefined,
+  /** Asks the document window the quit question, as the native side does. */
+  quit: undefined as undefined | ((id: number) => void | Promise<void>)
 }));
 
 vi.mock("@chemdraft/chem-core", async original => {
@@ -105,9 +107,17 @@ vi.mock("../../window-manager", async original => ({
   ...await original<typeof import("../../window-manager")>(),
   isDesktopRuntime: () => host.desktop,
   listenForQuitFlushRequest: async () => () => undefined,
-  listenForQuitPromptRequest: async () => () => undefined,
+  listenForQuitPromptRequest: async (listener: (id: number) => void | Promise<void>) => {
+    host.quit = listener;
+    return () => { if (host.quit === listener) host.quit = undefined; };
+  },
   listenForQuitSettings: async () => () => undefined,
   setQuitPromptEnabled: async () => undefined,
+  loadAskToSaveBeforeQuit: () => true,
+  prepareQuitPrompt: async () => true,
+  resumeQuitAfterPrompt: async () => true,
+  reportQuitPromptShowing: async () => true,
+  cancelQuit: async () => "cancelled",
   loadDocumentSession: async () => undefined,
   saveDocumentSession: async () => {},
   loadToolsetLayoutState: async () => undefined,
@@ -1019,6 +1029,48 @@ describe("Draw 3D View in MainWindow", () => {
     await registryCommand("edit.undo");
     expect(status()).toContain("Undid Turn 3D model");
     expect(stored().view.rotation).toEqual(first);
+  });
+
+  it("keeps the message of a page-size question that got no answer, and leaves a held turn to its release", async () => {
+    let fail!: (error: Error) => void;
+    const width = createEmptyDocument({ title: "w", now: "2026-12-26T08:00:00.000Z", pageId: "p" }).pages[0]!.width;
+    await mount(drawing([ethanol("m", width - 30)]));
+    await openWorkshop();
+    const before = object();
+    const first = stored().view.rotation;
+    host.pageQuestion = new Promise<string>((_, reject) => { fail = reject; });
+    await menuCommand("structure.model3d.drawView");
+    await act(async () => { await settle(); });
+    const letGo = await holdTurn();
+    await act(async () => { fail(new Error("the question could not be shown")); await settle(); });
+    await vi.waitFor(() => expect(status()).toContain("the question could not be shown"));
+    // Nothing was stored for a question that got no answer: the turn is still held.
+    expect(stored().view.rotation).toEqual(first);
+    expect(object().atoms).toEqual(before.atoms);
+    await letGo();
+    expect(stored().view.rotation).not.toEqual(first);
+    expect(object().atoms).toEqual(before.atoms);
+    await registryCommand("edit.undo");
+    expect(status()).toContain("Undid Turn 3D model");
+    expect(stored().view.rotation).toEqual(first);
+  });
+
+  it("draws nothing from the panel's button while the quit question is open, as from the menu", async () => {
+    await openWithPanel();
+    await vi.waitFor(() => expect(host.quit).toBeTypeOf("function"));
+    await act(async () => { await host.quit?.(1); });
+    expect(container.querySelector("[aria-modal='true']")).not.toBeNull();
+    await published();
+    expect(button().disabled).toBe(false);
+    const before = snapshot();
+    const loads = host.rdkitLoads;
+    await pressButton();
+    await act(async () => { await settle(); });
+    await frames(2);
+    expect(snapshot().pages).toEqual(before.pages);
+    expect(host.rdkitLoads).toBe(loads);
+    expect(status()).not.toContain("Drew");
+    expect(status()).not.toBe(DRAW_MODEL3D_VIEW_LOADING);
   });
 
   it("writes nothing when the model moves while the page-size question is open", async () => {

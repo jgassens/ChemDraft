@@ -3,7 +3,7 @@ import { listenCurrentWindowEvent } from "../window-manager/tauriEvents";
 import { isScrollOwnerPress } from "../window-manager/scrollOwnerPress";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { createDesktopShortcutRegistry, detectDesktopShortcutPlatform } from "../keyboardShortcuts";
-import { isTextEditingElement } from "../editHistoryRouting";
+import { isNoTextControl, isTextEditingElement } from "../editHistoryRouting";
 import { isDocumentWindowCommandId } from "../windowCommands";
 import { isDisabledPaletteTypingKey, isPendingPaletteEditingKey, listenPaletteClickPending } from "../palettePendingKeys";
 import { keepsSelectMenuOpen, opensDropdownMenu } from "./selectMenuFocus";
@@ -601,21 +601,21 @@ function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
 
 export interface PluginPanelInputFocusOptions {
   /**
-   * A Ctrl or Cmd shortcut pressed on a slider, single drop-down list, check box or radio button is
-   * resolved as if pressed beside it. Only the 3D Workshop's window sets this: in a plugin panel, a
-   * selection in the report owns the keys on purpose, and those panels keep their behavior.
+   * Undo, Redo and Save pressed on a slider, single drop-down list, check box or radio button go to the
+   * drawing; every other key stays with the control. Only the 3D Workshop's window sets this: in a plugin
+   * panel, a selection in the report owns the keys on purpose, and those panels keep their behavior.
    */
   nonTextControlShortcuts?: boolean;
 }
 
 const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "AltGraph", "OS"];
+/** What a control that holds no text hands to the drawing. Cut, Copy, Paste and Select All mean the control. */
+const BESIDE_CONTROL_COMMANDS = new Set(["edit.undo", "edit.redo", "document.save"]);
 
-/** The control holds no text, so no Ctrl or Cmd chord edits it: Undo, Redo and Save mean the drawing. */
+/** A Ctrl or Cmd chord on a control that holds no text, so that no chord edits it. */
 function isShortcutBesideControl(control: HTMLElement, event: KeyboardEvent): boolean {
-  const noText = (control instanceof HTMLSelectElement && !control.multiple) ||
-    (control instanceof HTMLInputElement && ["range", "checkbox", "radio"].includes(control.type));
   // AltGr reports Ctrl+Alt on Windows; it types a character and is never a shortcut.
-  return noText && (event.ctrlKey || event.metaKey) && !event.getModifierState?.("AltGraph") &&
+  return isNoTextControl(control) && (event.ctrlKey || event.metaKey) && !event.getModifierState?.("AltGraph") &&
     !MODIFIER_KEYS.includes(event.key) && !["Escape", "Enter", "Tab"].includes(event.key);
 }
 
@@ -780,8 +780,10 @@ export function installPluginPanelInputFocus(
     const menu = shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]');
     const reload = event.key === "F5" || event.key === "BrowserRefresh" ||
       (!event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r");
-    // Such a key goes on below like one pressed beside the control, and is forwarded at most once there.
-    const besideControl = !!control && !!options.nonTextControlShortcuts && isShortcutBesideControl(control, event);
+    // Undo, Redo or Save goes on below like a key pressed beside the control, and is forwarded at most once there.
+    const besideCommand = control && options.nonTextControlShortcuts && isShortcutBesideControl(control, event)
+      ? shortcutHandler.resolve(besideControlEvent(event)) : undefined;
+    const besideControl = besideCommand !== undefined && BESIDE_CONTROL_COMMANDS.has(besideCommand);
     if (reload && ((control && !besideControl) || menu || hasReportSelection())) {
       event.preventDefault();
       return;
@@ -853,7 +855,7 @@ export function installPluginPanelInputFocus(
       if (reload) event.preventDefault();
       return;
     }
-    const commandId = shortcutHandler.resolve(besideControl ? besideControlEvent(event) : event);
+    const commandId = besideControl ? besideCommand : shortcutHandler.resolve(event);
     if (commandId && commandId !== "document.closeTab" && !commandId.startsWith("document.closeTab.")) {
       event.preventDefault();
       if (shortcuts) shortcuts.forward(commandId);
