@@ -370,6 +370,22 @@ for the few frames it lasts the atom's bonds turn too little for the held hydrog
 changes only what is drawn: records, the engine and the stereo checks always get the engine's own
 positions, and every settle parted the hydrogens again.
 
+**Records wait for the shape at rest.** A pull is held, settling (let go, or put back by Esc, and the
+engine's answer not back yet) or neither, and one place hands out records: once no pull is held or settling
+and no optimization runs, what finished meanwhile goes out as one record, in order. A turn, move, resize,
+setting or show finished while a pull settles shares that settle's record, its labels joined ("Pull atom in
+3D and turn 3D model"); an action whose part of the record did not change loses its label, and a record
+that holds what the last one holds is not handed out at all. Records are compared as stored, four decimals,
+without a label's hidden stand-in hydrogens, so a click on an OMe or Ph molecule records nothing. When the
+model ends with something due (`dispose`), it is stored at once with the newest shape at rest, never a
+strained one; a pull whose settle had not come back is then said to be lost in the status line. A record
+from outside (undo, redo) or a changed drawing replaces what was due; that is said too, unless it changed
+nothing. A model made where the engine can't start says `rdkit` in its engine field and holds RDKit's
+hydrogens, so a later opening with the engine pulls it. `liveModel.random.test.ts` runs 36 fixed seeds of
+random input, engine answers, window stores and clock steps against a session that reports as the real one
+does, and checks after each that the last record is what is shown, every record held a shape the engine had
+at rest, none repeats the one before, nothing waits, Esc is the page's and no frame is asked for.
+
 **Frame times.** Run with `LIVE_MODEL3D_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
 apps/desktop/src/model3d/liveModel.benchmark.real.test.ts --maxWorkers=1 --configLoader runner` (about 15
 seconds). Each molecule opens from its drawing (RDKit's embedded shape, the real engine module, hydrogens

@@ -90,12 +90,40 @@ export function resizedFrom(start: LiveResizeStart, by: LivePoint, px: number, l
 
 /** The middle at which a model of scale `units` has the corner `fixed` of its box where it was at the start. */
 export function centerKeeping(start: Omit<LiveResizeStart, "corner">, units: number, fixed: LiveCorner, px: number): LivePoint {
-  const { center, bounds } = start;
-  const k = units / start.units;
-  const from = cornerPoint(liveModelBox(bounds, px), fixed);
-  const scaled = {
-    x: center.x + (bounds.x - center.x) * k, y: center.y + (bounds.y - center.y) * k, width: bounds.width * k, height: bounds.height * k
-  };
-  const to = cornerPoint(liveModelBox(scaled, px), fixed);
+  const { center } = start;
+  const from = cornerPoint(liveModelBox(start.bounds, px), fixed);
+  const to = cornerPoint(boxAtScale(start, units, center, px), fixed);
   return { x: center.x + from.x - to.x, y: center.y + from.y - to.y };
+}
+
+/** The box of the model at scale `units` with its middle at `center`, from its drawn bounds at the start. */
+export function boxAtScale(start: Omit<LiveResizeStart, "corner">, units: number, center: LivePoint, px: number): LiveRect {
+  const { bounds } = start;
+  const k = units / start.units;
+  return liveModelBox({
+    x: center.x + (bounds.x - start.center.x) * k, y: center.y + (bounds.y - start.center.y) * k,
+    width: bounds.width * k, height: bounds.height * k
+  }, px);
+}
+
+/**
+ * `by`, shortened so that `box` moved by it still has `keep` of each side on `reachable`; with `by` zero, the least
+ * shift that brings it back there. A model can always be taken back.
+ */
+export function keptReachable(box: LiveRect, by: LivePoint, reachable: LiveRect, keep: number): LivePoint {
+  const limit = (start: number, size: number, low: number, span: number, shift: number) => {
+    const least = Math.min(keep, size, span);
+    return Math.min(low + span - least - start, Math.max(low + least - start - size, shift));
+  };
+  return {
+    x: limit(box.x, box.width, reachable.x, reachable.width, by.x),
+    y: limit(box.y, box.height, reachable.y, reachable.height, by.y)
+  };
+}
+
+/** Whether `box` lies within `outer`, give or take a thousandth of its size. */
+export function rectInside(box: LiveRect, outer: LiveRect): boolean {
+  const slack = 1e-3 * Math.max(box.width, box.height);
+  return box.x >= outer.x - slack && box.y >= outer.y - slack &&
+    box.x + box.width <= outer.x + outer.width + slack && box.y + box.height <= outer.y + outer.height + slack;
 }

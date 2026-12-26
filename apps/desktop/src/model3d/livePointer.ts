@@ -49,7 +49,20 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
   };
 
   const down = (event: PointerEvent) => {
+    // A touch or pen drag sends no click after its release: a click to swallow belongs to that press only.
+    swallowClick = false;
     const pointer = pointerOf(event);
+    if (held && held.pointerId !== pointer.pointerId) {
+      // A second pointer never takes the first one's hold, whether or not the models share one.
+      if (topAt(pointer)) eat(event);
+      return;
+    }
+    if (held) {
+      // The same pointer pressed again: its release was lost somewhere.
+      const { model, pointerId } = held;
+      held = undefined;
+      model.release(pointerId);
+    }
     for (const model of [...options.models()].reverse()) {
       const answer = model.press(pointer);
       if (answer === undefined) continue;

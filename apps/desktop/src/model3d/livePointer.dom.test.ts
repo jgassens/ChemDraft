@@ -80,4 +80,35 @@ describe("the page's pointer and its live models", () => {
     expect(cursors.at(-1)).toBeUndefined();
     page.remove();
   });
+
+  it("a second pointer never takes the first one's hold, even on a model that shares no hold; a click to swallow ends at the next press", () => {
+    const calls: string[] = [];
+    const page = document.createElement("div");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    page.append(svg);
+    document.body.append(page);
+    const heard: string[] = [];
+    page.addEventListener("click", () => heard.push("page click"));
+    // Two models with holds of their own: each would take a press.
+    const left = fakeModel("left", { x: 0, width: 100 }, calls);
+    const right = fakeModel("right", { x: 200, width: 100 }, calls);
+    const stop = connectLiveModel3dPointer({ target: svg, models: () => [left, right], toPage: x => ({ x, y: 0 }) });
+
+    svg.dispatchEvent(pointerEvent("pointerdown", 10, { pointerType: "touch" }));
+    svg.dispatchEvent(pointerEvent("pointerdown", 250, { pointerId: 2, pointerType: "touch" }));
+    expect(calls.filter(call => call.includes("press"))).toEqual(["left press 1 touch 10"]);
+    svg.dispatchEvent(pointerEvent("pointermove", 20, { pointerType: "touch" }));
+    svg.dispatchEvent(pointerEvent("pointermove", 260, { pointerId: 2, pointerType: "touch" }));
+    expect(calls.filter(call => call.includes("move"))).toEqual(["left move 20"]);
+    // A touch drag ends with no click after it.
+    svg.dispatchEvent(pointerEvent("pointerup", 20, { pointerType: "touch" }));
+    expect(calls).toContain("left release 1");
+    // The next press is on the page: its click is the page's.
+    svg.dispatchEvent(pointerEvent("pointerdown", 150));
+    svg.dispatchEvent(pointerEvent("pointerup", 150));
+    svg.dispatchEvent(pointerEvent("click", 150));
+    expect(heard).toEqual(["page click"]);
+    stop();
+    page.remove();
+  });
 });
