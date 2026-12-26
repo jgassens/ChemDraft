@@ -125,7 +125,7 @@ describe("PluginCanvasOverlay", () => {
     maxLength = 20; contentSource = undefined; requestPending = false; documentState = {}; overlayExtra = {};
     showPanelLink = undefined; attachments = undefined;
     contentRuntime = createPluginRuntime({ getActiveDocument: () => undefined });
-    contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "0", apiVersion: "^0.1.12", entry: "test.js",
+    contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "0", apiVersion: "^0.1.33", entry: "test.js",
       permissions: ["ui.canvas"], contributes: { canvasOverlays: [overlay],
         commands: [{ id: overlay.commandId, title: "Open" }, { id: effortCommandId, title: "Effort" }] }
     }, { commandHandlers: { [overlay.commandId]: ctx => ctx.overlays!.open({ overlayId: overlay.id, focus: ctx.input?.text === "focus" }),
@@ -2244,7 +2244,7 @@ describe("PluginCanvasOverlay", () => {
       await choose(effort(), "max");
       await act(async () => {
         contentRuntime.unregisterPlugin("widget");
-        contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "1", apiVersion: "^0.1.32", entry: "test.js",
+        contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "1", apiVersion: "^0.1.33", entry: "test.js",
           permissions: ["ui.canvas"], contributes: { canvasOverlays: [overlay],
             commands: [{ id: overlay.commandId, title: "Open" }, { id: effortCommandId, title: "Effort" }] }
         }, { commandHandlers: { [overlay.commandId]: () => undefined, [effortCommandId]: () => undefined } });
@@ -2322,7 +2322,7 @@ describe("PluginCanvasOverlay", () => {
       let late!: ReturnType<typeof api>;
       await act(async () => {
         contentRuntime.unregisterPlugin("widget");
-        contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "0", apiVersion: "^0.1.32", entry: "test.js",
+        contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "0", apiVersion: "^0.1.33", entry: "test.js",
           permissions: ["ui.canvas"], contributes: { canvasOverlays: [overlay],
             commands: [{ id: overlay.commandId, title: "Open" }, { id: effortCommandId, title: "Effort" }] }
         }, { commandHandlers: { [overlay.commandId]: async ctx => {

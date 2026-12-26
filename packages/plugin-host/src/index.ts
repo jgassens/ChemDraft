@@ -862,6 +862,9 @@ import {
   PluginExternalToolSignInCancelRequestSchema,
   PluginExternalToolSignInStateSchema,
   supportsPluginBrowserSignIn,
+  supportsPluginSecondSelect,
+  supportsPluginExtendedEfforts,
+  supportsPluginModelCatalog,
   PluginExternalToolPollRequestSchema,
   PluginExternalToolCancelRequestSchema,
   PluginExternalToolClearConversationRequestSchema,
@@ -2490,6 +2493,10 @@ export class PluginHost {
             const snapshot = snapshotPanelReport(request, { serializedBytes: 2 * 1024 * 1024 });
             if (!snapshot.ok) throw new PluginHostError(snapshot.issue.message);
             const parsed = PluginOverlayContentRequestSchema.parse(snapshot.data);
+            if (parsed.prompt && Object.prototype.hasOwnProperty.call(parsed.prompt, "secondSelect") &&
+                !supportsPluginSecondSelect(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) {
+              throw new PluginHostError("The second overlay select requires plugin API 0.1.33.");
+            }
             const overlay = requireOwnOverlay(parsed.overlayId);
             // Content control ids must also be distinct from the permanent composer, the live
             // selects and the header actions.
@@ -3753,7 +3760,14 @@ export class PluginHost {
   ): Promise<PluginExternalToolStatus> {
     const plugin = this.externalToolsFor(pluginId);
     const parsed = PluginExternalToolStatusRequestSchema.parse(request);
-    return PluginExternalToolStatusSchema.parse(await this.externalTools!.status(plugin, parsed));
+    return this.externalToolStatusForApi(pluginId, await this.externalTools!.status(plugin, parsed));
+  }
+
+  private externalToolStatusForApi(pluginId: string, value: unknown): PluginExternalToolStatus {
+    const status = PluginExternalToolStatusSchema.parse(value);
+    if (supportsPluginModelCatalog(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) return status;
+    const { models: _models, ...legacy } = status;
+    return legacy;
   }
 
   private async externalToolInstallForPlugin(
@@ -3768,7 +3782,7 @@ export class PluginHost {
         `Plugin "${pluginId}" may call tools.install only while one of its own commands is executing.`
       );
     }
-    return PluginExternalToolStatusSchema.parse(await this.whileCommandRuns(invocationToken,
+    return this.externalToolStatusForApi(pluginId, await this.whileCommandRuns(invocationToken,
       signal => this.externalTools!.install(plugin, parsed, signal)));
   }
 
@@ -3819,6 +3833,10 @@ export class PluginHost {
       throw issue ? invalidAttachments("Pass at most 10 different attachment ids, as the command's input gave them.") : result.error;
     }
     const parsed = result.data;
+    if ((parsed.effort === "xhigh" || parsed.effort === "max") &&
+        !supportsPluginExtendedEfforts(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) {
+      throw new PluginHostError(`Effort "${parsed.effort}" requires plugin API 0.1.33.`);
+    }
     if (parsed.attachmentIds?.length) {
       const invocation = invocationToken && this.#activeCommandInvocations.get(invocationToken);
       const given = invocation && invocation.pluginId === pluginId ? invocation.attachmentIds : undefined;

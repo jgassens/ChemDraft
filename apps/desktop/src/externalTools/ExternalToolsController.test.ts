@@ -80,6 +80,17 @@ describe("ExternalToolsController", () => {
     await expect(controller.status(plugin, { tool: "claude" })).resolves.toMatchObject({ signedIn: true });
     expect(e.status).toHaveBeenCalledTimes(2);
   });
+  it("checks a model-less Codex status again until its delayed catalog arrives", async () => {
+    const e = engine();
+    const pending = { ...status(true), tool: "codex" as const, publisher: "OpenAI" };
+    const ready = { ...pending, models: [{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" }] };
+    vi.mocked(e.status).mockResolvedValueOnce(pending as never).mockResolvedValueOnce(ready as never);
+    const controller = new ExternalToolsController(e);
+    await expect(controller.status(plugin, { tool: "codex" })).resolves.not.toHaveProperty("models");
+    await expect(controller.status(plugin, { tool: "codex" })).resolves.toMatchObject({ models: ready.models });
+    await expect(controller.status(plugin, { tool: "codex" })).resolves.toMatchObject({ models: ready.models });
+    expect(e.status).toHaveBeenCalledTimes(2);
+  });
   it("shows a grant in the cached status although a check answered while the user was asked", async () => {
     const e = engine(); const asked = deferred<"granted">();
     const consent = vi.fn<ExternalToolsPresenter["consent"]>(() => asked.promise);
@@ -571,7 +582,7 @@ describe("ExternalToolsController sign-in", () => {
     });
     it("uses the cache again after ten minutes, and for the other program throughout", async () => {
       const { e, controller } = await start();
-      const codex = { ...signedIn, signedIn: false, tool: "codex" as const };
+      const codex = { ...signedIn, signedIn: false, tool: "codex" as const, models: [] };
       vi.mocked(e.status).mockResolvedValue(codex as never);
       await controller.status(plugin, { tool: "codex" });
       await controller.status(plugin, { tool: "codex" });

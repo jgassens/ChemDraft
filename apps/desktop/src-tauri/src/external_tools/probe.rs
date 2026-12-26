@@ -1,6 +1,6 @@
 //! Platform-parameterized discovery and bounded CLI probes. Batch shims are never executable.
 use super::{
-    catalog::{AuthStatus, RenderedRun, ToolId, ToolSpec},
+    catalog::{parse_codex_models, AuthStatus, RenderedRun, ToolId, ToolModel, ToolSpec},
     codex_auth::CodexAuth,
     env::{self, ParentEnv},
     pins::ToolPlatform,
@@ -9,8 +9,9 @@ use super::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::{Duration, Instant},
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,7 +229,135 @@ pub struct ProbeResult {
 pub struct ProbeCache {
     entries: Mutex<ProbeEntries>,
     pub login_path: LoginShellPath,
+    pub models: ModelCatalogCache,
 }
+
+pub(super) const CODEX_MODEL_FIRST_WAIT: Duration = Duration::from_secs(2);
+const CODEX_MODEL_TIMEOUT: Duration = Duration::from_secs(10);
+const CODEX_MODEL_OUTPUT_CAP: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ModelFile {
+    size: u64,
+    modified: SystemTime,
+}
+#[derive(Clone)]
+enum ModelProbeState {
+    Running,
+    Ready(Option<Vec<ToolModel>>),
+}
+#[derive(Clone)]
+struct ModelProbeEntry {
+    file: ModelFile,
+    state: ModelProbeState,
+}
+#[derive(Default)]
+struct ModelCatalogInner {
+    entries: Mutex<std::collections::HashMap<PathBuf, ModelProbeEntry>>,
+    changed: Condvar,
+}
+/// Unlike the short health-probe cache, a completed catalog lives until the executable changes.
+#[derive(Clone, Default)]
+pub struct ModelCatalogCache {
+    inner: Arc<ModelCatalogInner>,
+}
+impl ModelCatalogCache {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn codex_models(
+        &self,
+        program: &Path,
+        parent: &ParentEnv,
+        run_dir: &Path,
+        managed: bool,
+        codex_auth: Option<&CodexAuth>,
+        wait: Duration,
+    ) -> Option<Vec<ToolModel>> {
+        let metadata = std::fs::metadata(program).ok()?;
+        let file = ModelFile {
+            size: metadata.len(),
+            modified: metadata.modified().ok()?,
+        };
+        let spawn = {
+            let mut entries = self.inner.entries.lock().unwrap();
+            match entries.get(program) {
+                Some(entry) if entry.file == file => match &entry.state {
+                    ModelProbeState::Ready(models) => return models.clone(),
+                    ModelProbeState::Running => false,
+                },
+                _ => {
+                    entries.insert(
+                        program.to_owned(),
+                        ModelProbeEntry {
+                            file: file.clone(),
+                            state: ModelProbeState::Running,
+                        },
+                    );
+                    true
+                }
+            }
+        };
+        if spawn {
+            let inner = self.inner.clone();
+            let program = program.to_owned();
+            let parent = parent.clone();
+            let run_dir = run_dir.to_owned();
+            let codex_auth = codex_auth.cloned();
+            let completion_file = file.clone();
+            thread::spawn(move || {
+                // The catalog can contain long instructions. It is parsed here and never logged or
+                // returned; only the small, filtered id/label list crosses the status boundary.
+                let models = execute_in_home(
+                    &program,
+                    &["debug", "models", "--bundled"],
+                    (&parent, codex_auth.as_ref()),
+                    &run_dir,
+                    managed,
+                    super::run::supervision_limit(CODEX_MODEL_TIMEOUT),
+                    CODEX_MODEL_OUTPUT_CAP,
+                )
+                .ok()
+                .filter(|output| output.code == Some(0))
+                .and_then(|output| parse_codex_models(&output.stdout));
+                let mut entries = inner.entries.lock().unwrap();
+                if entries.get(&program).is_some_and(|entry| {
+                    entry.file == completion_file && matches!(entry.state, ModelProbeState::Running)
+                }) {
+                    entries.insert(
+                        program,
+                        ModelProbeEntry {
+                            file: completion_file,
+                            state: ModelProbeState::Ready(models),
+                        },
+                    );
+                }
+                drop(entries);
+                inner.changed.notify_all();
+            });
+        }
+
+        let deadline = Instant::now() + wait;
+        let mut entries = self.inner.entries.lock().unwrap();
+        loop {
+            let entry = entries.get(program)?;
+            if entry.file != file {
+                return None;
+            }
+            match &entry.state {
+                ModelProbeState::Ready(models) => return models.clone(),
+                ModelProbeState::Running => {
+                    let remaining = deadline.checked_duration_since(Instant::now())?;
+                    let (next, timeout) =
+                        self.inner.changed.wait_timeout(entries, remaining).unwrap();
+                    entries = next;
+                    if timeout.timed_out() {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Probes are numbered as they begin, so one that began earlier never replaces a later one,
 /// whichever finishes last.
 #[derive(Default)]

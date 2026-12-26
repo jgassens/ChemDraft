@@ -104,7 +104,8 @@ export class ExternalToolsController implements PluginHostExternalTools {
     // Nobody reports the end of a sign-in in a terminal window: neither this cache nor the native one may answer.
     const refresh = this.awaitsTerminal(tool) || request.refresh;
     const cached = this.statuses.get(key);
-    if (!refresh && cached) return cached.status;
+    const catalogPending = tool === "codex" && cached?.status.state === "installed" && cached.status.models === undefined;
+    if (!refresh && cached && !catalogPending) return cached.status;
     for (let attempt = 1; ; attempt += 1) {
       const read = await this.read(plugin.id, tool, refresh);
       if (this.keep(key, read)) return read.status;

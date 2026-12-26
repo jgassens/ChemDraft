@@ -365,6 +365,48 @@ describe("external tools", () => {
     externalTools.signIn.mockImplementation(async () => browser);
     await expect(host.invokeCommand("plugin.signInold.run")).rejects.toThrow();
   });
+
+  it("keeps the 1.2.6 status and run requests for 0.1.32 and offers model selection from 0.1.33", async () => {
+    const models = [{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" }];
+    const status = { tool: "codex" as const, publisher: "OpenAI", state: "installed" as const,
+      pinnedVersion: "1", pinnedDownloadBytes: 123, freeDiskBytes: null, canInstall: true,
+      consented: true, probedAt: timestamp, models };
+    const handle = { runId: "run", pid: 1, cwd: "/tmp", startedAt: timestamp };
+    const externalTools = {
+      status: vi.fn(async () => status), install: vi.fn(async () => status),
+      run: vi.fn(async () => handle), cancelAllForPlugin: vi.fn()
+    };
+    const host = new PluginHost({ externalTools: externalTools as never });
+    const results: Record<string, unknown> = {};
+    for (const [apiVersion, name] of [["^0.1.32", "old"], ["^0.1.33", "new"]] as const) {
+      const id = `org.test.models-${name}`;
+      const commandId = `plugin.models${name}.run`;
+      host.registerPlugin({ id, name, version: "0", apiVersion, entry: "x",
+        permissions: ["assistant.run", "native.execute"],
+        contributes: { commands: [{ id: commandId, title: "Run" }] }
+      }, { commandHandlers: { [commandId]: async context => {
+        const statusResult = await context.tools!.status({ tool: "codex" });
+        const installResult = await context.tools!.install({ tool: "codex" });
+        const efforts: Record<string, string> = {};
+        for (const effort of ["xhigh", "max"] as const) {
+          try {
+            await context.tools!.run({ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s", effort });
+            efforts[effort] = "accepted";
+          } catch (error) {
+            efforts[effort] = error instanceof Error ? error.message : String(error);
+          }
+        }
+        results[name] = { status: statusResult, install: installResult, efforts };
+      } } });
+      await host.invokeCommand(commandId);
+    }
+    expect(results.old).toEqual({
+      status: { ...status, models: undefined }, install: { ...status, models: undefined },
+      efforts: { xhigh: 'Effort "xhigh" requires plugin API 0.1.33.', max: 'Effort "max" requires plugin API 0.1.33.' }
+    });
+    expect(results.new).toEqual({ status, install: status, efforts: { xhigh: "accepted", max: "accepted" } });
+    expect(externalTools.run).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("PluginHost", () => {

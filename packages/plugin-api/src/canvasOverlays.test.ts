@@ -186,7 +186,7 @@ describe("canvas overlay schemas (API 0.1.32)", () => {
     }
   });
 
-  describe("the second list", () => {
+  describe("the second list (0.1.33)", () => {
     const options = [{ value: "high", label: "High" }, { value: "xhigh", label: "Extra high effort" }];
     const first = { id: "ai", label: "AI", value: "a", options: [{ value: "a", label: "A" }] };
     const secondSelect = { id: "effort", label: "Effort", value: "high", options, commandId: otherId };

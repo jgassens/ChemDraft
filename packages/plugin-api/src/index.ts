@@ -80,13 +80,14 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * It also adds files the user attaches to an overlay request: `attachments` on the overlay contribution, on
  * the prompt's command input and in overlays.setContent, `attachmentIds` in tools.run, and `files` on user
  * transcript entries. The host keeps the files; a plugin sees only their names, kinds and sizes.
- * It also adds `secondSelect` to the overlay prompt in overlays.setContent, a second list beside `select`
- * whose choice runs its own command, and the `xhigh` and `max` effort levels in tools.run.
  * It also signs in through the browser: tools.signIn runs the program's own login in the background
  * (`method: "browser"` with a `signInId`), takes `terminal` and `account`, and adds tools.signInPoll and
  * tools.signInCancel. A plugin declaring an older API gets the older result shape for the same sign-in.
  * It also adds `changed` to assistant.endRequest's answer (true when the request wrote anything, deletions
  * included) and storage.loadState(), which says when a plugin's saved file could not be read or parsed.
+ * 0.1.33 adds `secondSelect` to the overlay prompt in overlays.setContent, a second list beside `select`
+ * whose choice runs its own command, the `xhigh` and `max` effort levels in tools.run, and the optional
+ * `models` list in an installed external tool's status. Older plugins keep the 1.2.6 request and result shapes.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -96,7 +97,7 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * local structure recognition, `^0.1.7` for structure naming, `^0.1.8` for external tools), which this host satisfies and an
  * older one correctly does not.
  */
-export const PluginApiVersion = "0.1.32" as const;
+export const PluginApiVersion = "0.1.33" as const;
 
 // The public manifest extends the original handoff grammar. The native host compiles the
 // declarations and re-checks every request against the installed manifest before showing consent.
@@ -605,7 +606,7 @@ export interface PluginOverlaysAPI {
   /** Replace the overlay's content; [] clears it. Requires ui.canvas and owned commands.
    * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends.
    * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration.
-   * prompt.secondSelect (0.1.32) draws a second list after it, whose commandId is required and may not be the
+   * prompt.secondSelect (0.1.33) draws a second list after it, whose commandId is required and may not be the
    * overlay's own; it is never declared, so omitted or null means none. A pick shows while its command runs,
    * then the list shows the latest content's value. Send does not carry that value.
    * prompt.attachments.refuse (0.1.32) names kinds that cannot be sent now; omitted means none. */
@@ -1179,7 +1180,7 @@ export const PluginOverlayContentRequestSchema = z.object({
     restoreDraft: z.string().max(20000).optional(),
     /** 0.1.32: replaces the declared select for this content; null removes it. */
     select: PromptSelectSchema.nullable().optional(),
-    /** 0.1.32: a second list after `select`, with its own command (never the overlay's `commandId`, which the
+    /** 0.1.33: a second list after `select`, with its own command (never the overlay's `commandId`, which the
      * host refuses); null or omitted means none. */
     secondSelect: PromptSelectSchema.extend({ commandId: PluginCommandIdSchema }).nullable().optional(),
     hint: PluginPanelPromptSectionSchema.shape.hint,
@@ -2095,6 +2096,11 @@ export const PluginExternalToolInstallProgressSchema = z.object({
   bytesDone: z.number().int().nonnegative().optional(),
   bytesTotal: z.number().int().nonnegative().optional()
 }).strict();
+export const PluginExternalToolModelSchema = z.object({
+  id: z.string().regex(/^[a-z0-9.-]{1,64}$/),
+  label: z.string().min(1).max(120).refine(label => [...label].length <= 60 && !/[\p{Cc}]/u.test(label),
+    "Model labels are plain text of at most 60 characters.")
+}).strict();
 export const PluginExternalToolStatusSchema = z
   .object({
     tool: PluginExternalToolIdSchema,
@@ -2103,6 +2109,8 @@ export const PluginExternalToolStatusSchema = z
     source: z.enum(["user", "managed"]).optional(),
     path: z.string().optional(),
     version: z.string().optional(),
+    /** API 0.1.33: the installed program's available models, best first. */
+    models: z.array(PluginExternalToolModelSchema).max(12).optional(),
     pinnedVersion: z.string(),
     pinnedDownloadBytes: z.number().int().nonnegative(),
     freeDiskBytes: z.number().int().nonnegative().nullable(),
@@ -2205,6 +2213,7 @@ export const PluginExternalToolClearConversationRequestSchema = z
   .strict();
 
 export type PluginExternalToolId = z.infer<typeof PluginExternalToolIdSchema>;
+export type PluginExternalToolModel = z.infer<typeof PluginExternalToolModelSchema>;
 export type PluginExternalToolStatus = z.infer<typeof PluginExternalToolStatusSchema>;
 export type PluginExternalToolRunRequest = z.infer<typeof PluginExternalToolRunRequestSchema>;
 export type PluginExternalToolRunHandle = z.infer<typeof PluginExternalToolRunHandleSchema>;
@@ -2512,6 +2521,9 @@ export {
   supportsPluginHandoffSelection,
   supportsPluginRefusalFields,
   supportsPluginBrowserSignIn,
+  supportsPluginSecondSelect,
+  supportsPluginExtendedEfforts,
+  supportsPluginModelCatalog,
   isPinnedRequestToolCapability,
   checkWorkerHandshake,
   type PluginWorkerCapabilityNamespace,

@@ -103,8 +103,8 @@ and live select uses the plugin's own command, and that ids are unique across th
 header actions and content. Registration refuses a header action that uses the overlay's own `commandId`:
 Send runs that command, so the button could not work while a request runs. Omitted prompt fields fall back to the declaration; the embedding host merges them.
 
-The prompt argument also carries `secondSelect`, a second list after `select`. It is never declared, so an omitted
-or `null` one means none. The host refuses one whose `commandId` is not the plugin's own or is the overlay's own
+API 0.1.33 also carries `secondSelect` in the prompt argument, a second list after `select`. It is never
+declared, so an omitted or `null` one means none. The host refuses one whose `commandId` is not the plugin's own or is the overlay's own
 (Send runs it), and one whose id is already taken or is `header`. An embedding host shows the user's pick only while
 that command runs, then the latest content's `value`, and does not send that value with the prompt.
 
@@ -119,6 +119,10 @@ A `tools.run` or `tools.install` still waiting when its command ends, or when th
 `stopExternalToolRequests(commandId)` for the user's Stop, is refused with code `cancelled`; a plugin should treat
 that as stopped, not as a failure. A Stop that finds the program already started does not refuse `tools.run`: it
 answers with its handle and the run ends as cancelled.
+
+API 0.1.33 also adds the `xhigh` and `max` efforts and optional `models` in an installed program's status.
+For a plugin declaring 0.1.32 or older the host refuses the two efforts and `secondSelect`, and removes
+`models` from status and install answers. The worker runtime and desktop bridge apply the same gates.
 
 For sign-in, the host validates `tools.signIn`'s `{ tool, terminal?, account? }` and adds `tools.signInPoll`
 and `tools.signInCancel`, each behind the same `assistant.run` and `native.execute` checks, forwarded to the

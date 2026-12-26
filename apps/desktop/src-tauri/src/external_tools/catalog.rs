@@ -276,6 +276,94 @@ pub struct AuthStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolModel {
+    pub id: String,
+    pub label: String,
+}
+
+pub const CLAUDE_MODELS: &[(&str, &str)] = &[
+    ("opus", "Opus"),
+    ("sonnet", "Sonnet"),
+    ("haiku", "Haiku"),
+    ("fable", "Fable"),
+];
+
+pub fn claude_models() -> Vec<ToolModel> {
+    CLAUDE_MODELS
+        .iter()
+        .map(|(id, label)| ToolModel {
+            id: (*id).into(),
+            label: (*label).into(),
+        })
+        .collect()
+}
+
+pub(crate) fn valid_model_id(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
+}
+
+fn model_label(value: Option<&serde_json::Value>, slug: &str) -> Option<String> {
+    let display = value.and_then(|value| value.as_str()).map(str::trim);
+    let label = match display {
+        Some("") | None => slug,
+        Some(label) => label,
+    };
+    (label.chars().count() <= 60 && !label.chars().any(char::is_control)).then(|| label.to_owned())
+}
+
+/// Reads only the bounded stdout of `codex debug models --bundled`. A malformed entry loses its
+/// own place in the list; malformed JSON or a malformed top-level catalog has no usable answer.
+pub(crate) fn parse_codex_models(stdout: &str) -> Option<Vec<ToolModel>> {
+    let catalog: serde_json::Value = serde_json::from_str(stdout).ok()?;
+    let entries = catalog.get("models")?.as_array()?;
+    let mut models = entries
+        .iter()
+        .filter_map(|entry| {
+            let slug = entry.get("slug")?.as_str()?;
+            if !valid_model_id(slug)
+                || entry.get("visibility")?.as_str()? != "list"
+                || entry.get("priority")?.as_i64().is_none()
+                || !entry
+                    .get("input_modalities")?
+                    .as_array()?
+                    .iter()
+                    .any(|kind| kind.as_str() == Some("image"))
+            {
+                return None;
+            }
+            let efforts: std::collections::HashSet<_> = entry
+                .get("supported_reasoning_levels")?
+                .as_array()?
+                .iter()
+                .filter_map(|level| level.get("effort")?.as_str())
+                .collect();
+            if !["low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .all(|effort| efforts.contains(effort))
+            {
+                return None;
+            }
+            Some((
+                entry.get("priority")?.as_i64()?,
+                ToolModel {
+                    id: slug.to_owned(),
+                    label: model_label(entry.get("display_name"), slug)?,
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    models.sort_by_key(|(priority, _)| *priority);
+    models.truncate(12);
+    Some(models.into_iter().map(|(_, model)| model).collect())
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -327,14 +415,7 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
     if input
         .resume_id
         .is_some_and(|s| !identifier(s, 1, 128) || s.starts_with('-'))
-        || input.model.is_some_and(|s| {
-            s.is_empty()
-                || s.starts_with('-')
-                || s.len() > 64
-                || !s
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
-        })
+        || input.model.is_some_and(|s| !valid_model_id(s))
     {
         return Err("Invalid resume id or model.".into());
     }

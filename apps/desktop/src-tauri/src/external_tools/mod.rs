@@ -11,6 +11,8 @@ pub(crate) mod identity;
 pub mod install;
 #[cfg(test)]
 mod install_tests;
+#[cfg(test)]
+mod model_tests;
 pub mod pins;
 pub mod probe;
 pub mod run;
@@ -96,6 +98,8 @@ pub struct ExternalToolStatus {
     pub path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<catalog::ToolModel>>,
     pub pinned_version: String,
     pub pinned_download_bytes: u64,
     pub free_disk_bytes: Option<u64>,
@@ -530,6 +534,24 @@ fn status_impl(
             Some(detail) => format!("{detail} {notice}"),
             None => notice,
         });
+    }
+    if matches!(status.state, ToolState::Installed) {
+        status.models = match tool {
+            ToolId::Claude => Some(catalog::claude_models()),
+            ToolId::Codex => status.path.clone().and_then(|program| {
+                let auth =
+                    codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
+                        .tracked(&state.codex_processes);
+                state.probes.models.codex_models(
+                    &program,
+                    parent,
+                    &base.join("probes"),
+                    matches!(status.source, Some(ToolSource::Managed)),
+                    Some(&auth),
+                    probe::CODEX_MODEL_FIRST_WAIT,
+                )
+            }),
+        };
     }
     Ok(status)
 }

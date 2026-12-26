@@ -290,7 +290,7 @@ and the assistant tools and local tool server with #192. This section holds only
 
 - **Official catalog.** `org.chemdraft.assistant`, from its own repository, is not in the host's
   plugin catalog, and its release URLs are not in `capabilities/plugin-updates.json`.
-- **Plugin release.** An Assistant plugin built for API 0.1.32 is still to be released from its own
+- **Plugin release.** An Assistant plugin built for API 0.1.33 is still to be released from its own
   repository.
 - **Documentation and closeout.** The README and the agent skill do not describe the Assistant.
 - **Linux x64 external tools.** Claude Code and Codex support is built for the `.deb` and AppImage;
@@ -306,7 +306,7 @@ and the assistant tools and local tool server with #192. This section holds only
 
 No dates are promised.
 
-- Pasting pictures into a request, and choosing the AI model.
+- Pasting pictures into a request.
 - A separate check of drawings, and a warning for unbalanced reactions.
 - A card in Setup says that credits from Inat, a nonprofit, through OpenRouter are coming; a button
   follows only once the server for it exists.

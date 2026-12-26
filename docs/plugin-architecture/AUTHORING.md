@@ -144,7 +144,7 @@ into core — e.g. `import type { ChemDraftDocument, DocumentPatch } from "@chem
 ```
 
 `apiVersion` in your manifest declares the SDK contract you target (`PluginApiVersion`, currently
-`0.1.32`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
+`0.1.33`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
 loaded and registers nothing; Plugin Manager lists it with the reason and an Uninstall button. API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
 API 0.1.22 adds optional name-to-structure `source`, `matchedName` and `matchedCas` provenance for the offline name dictionary (#318).
 API 0.1.23 adds native wavy single bonds (#327).
@@ -185,13 +185,13 @@ arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a mole
 the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
 Plugins that read or write these should declare `^0.1.31`.
 API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, cards, and
-list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132)),
+list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-01320133)),
 files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132)),
 and browser sign-in (see [Signing in](#signing-in-0132)). It also adds `changed` to `assistant.endRequest`'s answer
 (see the assistant request lifecycle above) and `storage.loadState()` (see [Plugin storage](#plugin-storage)).
-It adds a second list in the overlay's text box, `prompt.secondSelect` in `overlays.setContent` (see the live prompt
-below), and the `xhigh` and `max` effort levels in `tools.run`.
-Plugins using any of them should declare `^0.1.32`.
+API 0.1.33 adds a second list in the overlay's text box, `prompt.secondSelect` in `overlays.setContent` (see the live prompt
+below), the `xhigh` and `max` effort levels in `tools.run`, and `models` in an installed program's `tools.status`.
+Plugins using any of them should declare `^0.1.33`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -222,8 +222,9 @@ it declares.
 | 0.1.32 | Files in an overlay request: `attachments` on the overlay contribution, on prompt input and in `setContent`'s `prompt`; `attachmentIds` in `tools.run`; `files` on user transcript entries | `assistant.run` and `native.execute`, which `tools.run` needs already |
 | 0.1.32 | Browser sign-in: `tools.signIn` takes `terminal` and `account` and returns `method: "browser"` with a `signInId`; `tools.signInPoll` and `tools.signInCancel` (see [Signing in](#signing-in-0132)). A plugin declaring an older API gets the older result for the same sign-in | `assistant.run` and `native.execute`, as `tools.signIn` |
 | 0.1.32 | `changed` in `assistant.endRequest`'s answer; `storage.loadState()` | As `assistant` and `storage` need already |
-| 0.1.32 | `secondSelect` in `overlays.setContent`'s `prompt`, a second list with its own command | `ui.canvas`, as before |
-| 0.1.32 | `effort: "xhigh"` and `"max"` in `tools.run`, beside `"low"`, `"medium"` and `"high"` | `assistant.run` and `native.execute`, as `tools.run` |
+| 0.1.33 | `secondSelect` in `overlays.setContent`'s `prompt`, a second list with its own command | `ui.canvas`, as before |
+| 0.1.33 | `effort: "xhigh"` and `"max"` in `tools.run`, beside `"low"`, `"medium"` and `"high"` | `assistant.run` and `native.execute`, as `tools.run` |
+| 0.1.33 | `models` in an installed program's `tools.status` | `assistant.run` and `native.execute`, as `tools.status` |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -1001,6 +1002,18 @@ if (started.method === "browser") {
   shape (`method: "terminal.command"` on macOS, `"newConsole"` on Windows, with a `detail` saying to continue
   in the browser, and no `signInId`). Its `tools.status` notices when the sign-in ends, without a refresh.
 
+### Models and effort (0.1.33)
+
+An installed program's `tools.status` may carry `models`, at most 12 `{ id, label }` entries, best first.
+Claude Code offers Opus, Sonnet, Haiku and Fable. Codex reads its built-in catalog without config, login or
+network; only listed models that accept images and all five efforts appear. A first status waits at most two
+seconds for this catalog and omits `models` if it is not ready; a later status can include it. Failure or an
+unreadable catalog changes nothing else in the status. The answer is cached until the program file changes.
+
+Pass a model's `id` as `model` in `tools.run`. The efforts are `low`, `medium`, `high`, `xhigh` and `max`;
+the last two require 0.1.33. A plugin declaring 0.1.32 or older receives no `models` field and is refused
+`secondSelect`, `xhigh` and `max`, as in ChemDraft 1.2.6.
+
 ## Host-owned image acquisition
 
 A plugin declaring `image.read` may request a user-selected image only while one of its own commands
@@ -1307,7 +1320,7 @@ Every result records this method contract: **RDKit MinimalLib Release_2026_03_3 
 energies rank starting geometries only and are not binding energies; a local minimum, not an
 equilibrium structure.** A plugin must never present the energy to users as meaningful.
 
-## Panel input and canvas overlays (0.1.10–0.1.32)
+## Panel input and canvas overlays (0.1.10–0.1.33)
 
 API 0.1.10 lets a report contain interactive, host-rendered sections. Declare
 `apiVersion: "^0.1.10"`; add `ui.panel` for a panel and `ui.canvas` for a canvas overlay. Panels
@@ -1389,7 +1402,8 @@ panel is optional; a plugin can use its canvas overlay as its complete chat UI.
 Declare `apiVersion: "^0.1.13"` to use
 `overlays.setContent({ overlayId, sections, prompt: { disabled: true } })` while a request runs.
 The optional `prompt` object is strict: it accepts optional boolean `disabled`, since 0.1.14 optional
-string `restoreDraft`, and since 0.1.32 `select`, `hint`, `placeholder` and `attachments`; other keys are rejected.
+string `restoreDraft`, since 0.1.32 `select`, `hint`, `placeholder` and `attachments`, and since 0.1.33
+`secondSelect`; other keys are rejected.
 Every `setContent` call replaces this state: `prompt.disabled` overrides the declared overlay prompt,
 and omitting `prompt` or `disabled` means not disabled. Send and Enter refuse submission with an
 inline hint while busy; the textarea remains editable. The existing `ui.canvas`, ownership, section
@@ -1454,10 +1468,10 @@ await context.overlays?.open({ overlayId: "overlay.prompt.main", focus: true });
 // After setup: await context.overlays?.setContent({ overlayId: "overlay.prompt.main", sections: [] });
 ```
 
-### Overlay header actions, cards and live prompt (0.1.32)
+### Overlay header actions, cards and live prompt (0.1.32–0.1.33)
 
-Declare `apiVersion: "^0.1.32"` to use any of these. All are optional, and a plugin that uses none keeps
-its earlier behavior.
+Declare `apiVersion: "^0.1.32"` for the header actions, cards and first live list, or `^0.1.33` to include
+the second list. All are optional, and a plugin that uses none keeps its earlier behavior.
 
 **Header actions.** `canvasOverlays[].headerActions` lists at most three `{ id, label, icon, commandId }`
 entries. `icon` is `"new"` or `"settings"`, drawn by the host; `label` (1–40 characters) is the accessible
@@ -1473,7 +1487,7 @@ id `header`.
 `null` to remove it), `hint` and `placeholder`. Like `disabled`, they last until the next `setContent`; an
 omitted field uses the declaration. The host accepts only values the live `select` offers.
 
-**Second list.** `prompt.secondSelect` draws a second list right after the first, in the same text box row, for a
+**Second list (0.1.33).** `prompt.secondSelect` draws a second list right after the first, in the same text box row, for a
 choice that goes with it, such as how hard the chosen AI thinks. It has the shape of `select`, but its `commandId`
 is required, must be your plugin's own, and may not be the overlay's own `commandId`: Send runs that command, so
 the list could not work while a request runs. Its `label` is its accessible name. Only `setContent` has it (not

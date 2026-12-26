@@ -11,8 +11,8 @@ from one button and sign in through the browser; their own programs keep the log
 emptied text box undoes the answer on the page. Plugin authors get header buttons, cards, list-style
 actions, a live AI list, hint and placeholder, files in a request (names, kinds and sizes, never
 contents or paths), background sign-in, whether a request changed the document, and whether saved
-settings could be read. The effort list and the levels `xhigh` and `max` follow in a pull request of
-their own right after it, still in 0.1.32.
+settings could be read. The effort list, the levels `xhigh` and `max`, and the programs' model lists
+belong to plugin API 0.1.33 and are planned for 1.3.
 
 The code is in `apps/desktop/src/plugins/`, `apps/desktop/src/assistantFiles/`,
 `apps/desktop/src/externalTools/`, `apps/desktop/src-tauri/src/external_tools/` and

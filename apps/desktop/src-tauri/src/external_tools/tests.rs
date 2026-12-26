@@ -2446,11 +2446,39 @@ fn main() {
  match args.get(1).map(String::as_str).unwrap_or("") {
   "exec"=>{println!("cached-codex-stub-ok");println!("{}",env::var("CODEX_HOME").unwrap());},
   "-l"=>{println!("__CHEMDRAFT_PATH__/usr/bin:/bin");},
-  "--version"=>{println!("2.1.296 (Claude Code)");},
+  "--version"=>{
+   if env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().starts_with("codex") {
+    println!("codex-cli 0.179.0");
+   } else {
+    println!("2.1.296 (Claude Code)");
+   }
+  },
   "codex-version"=>{println!("codex-cli 0.163.0");},
   "codex-home-version"=>{fs::write("version-home",env::var("CODEX_HOME").unwrap()).unwrap();println!("codex-cli 0.163.0");},
   "codex-home-login"=>{fs::write("login-home",env::var("CODEX_HOME").unwrap()).unwrap();eprintln!("Logged in using ChatGPT");},
   "codex-home-run"=>{println!("{}",env::var("CODEX_HOME").unwrap());},
+  "debug"=>{
+   assert_eq!(&args[1..],["debug","models","--bundled"]);
+   let calls=fs::read_to_string("models-calls").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0);
+   fs::write("models-calls",(calls+1).to_string()).unwrap();
+   fs::write("models-started","ready").unwrap();
+   let mode=fs::read_to_string("models-mode").unwrap_or_else(|_|"ok".into());
+   if mode=="delay" {
+    let seconds=fs::read_to_string("models-delay").ok().and_then(|s|s.trim().parse::<u64>().ok()).unwrap_or(3);
+    thread::sleep(Duration::from_secs(seconds));
+   }
+   match mode.as_str() {
+    "garbage"=>println!("not json"),
+    "error"=>std::process::exit(7),
+    "too-much"=>print!("{}","x".repeat(8*1024*1024+1024)),
+    "empty"=>println!("{{\"models\":[]}}"),
+    _=>{
+     let json=fs::read_to_string("models.json").unwrap_or_else(|_|"{\"models\":[]}".into());
+     println!("{json}");
+    }
+   }
+   fs::write("models-done","ready").unwrap();
+  },
   "codex-refresh"|"codex-refresh-probe"=>{
     let home=std::path::PathBuf::from(env::var("CODEX_HOME").unwrap());
     let refreshed=if args[1]=="codex-refresh-probe" {

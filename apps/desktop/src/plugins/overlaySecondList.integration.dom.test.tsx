@@ -50,7 +50,7 @@ beforeEach(async () => {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   await act(async () => root.render(<MainWindow initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
   await act(async () => {
-    captured.runtime!.registerPlugin({ id: pluginId, name: "Second list test", version: "0.1.0", apiVersion: "^0.1.32",
+    captured.runtime!.registerPlugin({ id: pluginId, name: "Second list test", version: "0.1.0", apiVersion: "^0.1.33",
       entry: "test.js", permissions: ["ui.canvas"], contributes: {
         commands: [{ id: sendId, title: "Send" }, { id: effortId, title: "Effort" }],
         canvasOverlays: [{ id: overlayId, title: "Second list", icon: "data:image/png;base64,AA==", commandId: sendId,

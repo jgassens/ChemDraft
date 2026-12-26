@@ -15,6 +15,7 @@ fn wire_fixtures_are_current() {
         source: None,
         path: None,
         version: None,
+        models: None,
         pinned_version: pins::CLAUDE_VERSION.into(),
         pinned_download_bytes: 274675680,
         free_disk_bytes: Some(4_000_000_000),
@@ -89,11 +90,16 @@ fn wire_fixtures_are_current() {
     });
     status.signed_in = Some(true);
     status.auth_method = Some("subscription".into());
+    status.models = Some(vec![catalog::ToolModel {
+        id: "gpt-6.1-sol".into(),
+        label: "GPT-6.1-Sol".into(),
+    }]);
     fixtures.insert(
         "status-installed-managed".into(),
         to_value(&status).unwrap(),
     );
     status.source = Some(ToolSource::User);
+    status.models = None;
     status.path = Some(PathBuf::from("/usr/local/bin/codex"));
     status.signed_in = Some(false);
     fixtures.insert("status-installed-user".into(), to_value(&status).unwrap());

@@ -51,7 +51,8 @@ import type { PluginRefusalDetails } from "./refusal";
 import {
   PLUGIN_WORKER_PROTOCOL_VERSION,
   supportsPluginStorageLoadState, supportsPluginTableInsertion,
-  supportsPluginRequestTools,
+  supportsPluginRequestTools, supportsPluginSecondSelect, supportsPluginExtendedEfforts,
+  supportsPluginModelCatalog,
   PluginWorkerErrorCodes,
   asHostToWorkerMessage,
   isPinnedRequestToolCapability,
@@ -353,6 +354,11 @@ export function runPluginWorker(
           return call("overlays", "setTranscript", [request]) as Promise<void>;
         }, setContent: request => {
           requirePermission("ui.canvas");
+          if (request.prompt && Object.prototype.hasOwnProperty.call(request.prompt, "secondSelect") &&
+              !supportsPluginSecondSelect(registration.manifest.apiVersion)) {
+            throw new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.MalformedMessage,
+              message: "The second overlay select requires plugin API 0.1.33." });
+          }
           return call("overlays", "setContent", [request]) as Promise<void>;
         }, open: request => {
           requirePermission("ui.canvas");
@@ -406,7 +412,22 @@ export function runPluginWorker(
     const callTools = (method: CapabilityMethodOf<"tools">, request: unknown): Promise<unknown> => {
       requirePermission("assistant.run");
       requirePermission("native.execute");
-      return call("tools", method, [request]);
+      if (method === "run" && !supportsPluginExtendedEfforts(registration.manifest.apiVersion) &&
+          typeof request === "object" && request !== null && "effort" in request &&
+          (request.effort === "xhigh" || request.effort === "max")) {
+        throw new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.MalformedMessage,
+          message: `Effort "${request.effort}" requires plugin API 0.1.33.` });
+      }
+      const answer = call("tools", method, [request]);
+      if ((method === "status" || method === "install") &&
+          !supportsPluginModelCatalog(registration.manifest.apiVersion)) {
+        return answer.then(value => {
+          if (typeof value !== "object" || value === null || !("models" in value)) return value;
+          const { models: _models, ...legacy } = value;
+          return legacy;
+        });
+      }
+      return answer;
     };
     const tools: PluginToolsAPI | undefined = has("assistant.run") && has("native.execute")
       ? {

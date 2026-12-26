@@ -15,7 +15,10 @@ import {
   PluginExternalToolSignInResultSchema,
   PluginExternalToolSignInStateSchema,
   PluginExternalToolStatusSchema,
-  supportsPluginBrowserSignIn
+  supportsPluginBrowserSignIn,
+  supportsPluginSecondSelect,
+  supportsPluginExtendedEfforts,
+  supportsPluginModelCatalog
 } from "./index";
 
 const fixtureDir = fileURLToPath(new URL("../../../apps/desktop/src/externalTools/__fixtures__/wire/", import.meta.url));
@@ -55,6 +58,26 @@ describe("external tools serde/Zod wire parity", () => {
     }
     for (const [range, browserSignIn] of [["^0.1.26", false], ["^0.1.31", false], ["0.1.32", true], ["^0.1.32", true], ["~0.1.33", true], ["bogus", false]] as const) {
       expect(supportsPluginBrowserSignIn(range), range).toBe(browserSignIn);
+    }
+  });
+
+  it("offers model selection only from 0.1.33 and bounds the status catalog", () => {
+    for (const [range, supported] of [["^0.1.32", false], ["0.1.33", true], ["~0.1.33", true], ["bogus", false]] as const) {
+      expect(supportsPluginSecondSelect(range), range).toBe(supported);
+      expect(supportsPluginExtendedEfforts(range), range).toBe(supported);
+      expect(supportsPluginModelCatalog(range), range).toBe(supported);
+    }
+    const status = JSON.parse(readFileSync(join(fixtureDir, "status-installed-managed.json"), "utf8")) as Record<string, unknown>;
+    const model = { id: "gpt-6.1-sol", label: "😀".repeat(60) };
+    expect(PluginExternalToolStatusSchema.parse({ ...status, models: [model] }).models).toEqual([model]);
+    for (const models of [
+      Array(13).fill({ id: "opus", label: "Opus" }),
+      [{ id: "OPUS", label: "Opus" }],
+      [{ id: "opus", label: "two\nlines" }],
+      [{ id: "opus", label: "x".repeat(61) }],
+      [{ id: "opus", label: "Opus", extra: true }]
+    ]) {
+      expect(PluginExternalToolStatusSchema.safeParse({ ...status, models }).success).toBe(false);
     }
   });
 

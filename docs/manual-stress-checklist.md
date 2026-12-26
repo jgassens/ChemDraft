@@ -952,6 +952,9 @@ Sign-in, on macOS, Windows and Linux x64, for each of Claude Code and Codex, sta
 On each platform, stress the assistant's one-box controls:
 
 - Upgrade from a Codex installed by an older ChemDraft: Setup offers Update; it installs and works.
+- On macOS, Windows and Linux, with ChemDraft's own copy and again with your own copy of each program:
+  Claude Code offers Opus, Sonnet, Haiku and Fable; Codex offers its image-capable models, best first.
+  Change models in an existing conversation and confirm the next request uses the new model.
 - With the Main palette docked at the drawing-area top, drag the chat's top edge and its whole
   header upward to the limit: the header stays at least 72 px below the drawing-area top. Shrink
   the window, quit/relaunch, and verify the saved height fits the current cap. Drag down to shrink;

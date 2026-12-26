@@ -1781,6 +1781,56 @@ describe("tools survive the worker boundary", () => {
     await expect(host.invokeCommand("plugin.noToolsWorker.run")).resolves.toBe("undefined");
     deniedBridge.terminate();
   });
+
+  it.each([["^0.1.32", false], ["^0.1.33", true]] as const)(
+    "gates model selection across the worker for a plugin declaring %s", async (apiVersion, current) => {
+      const suffix = current ? "Current" : "Legacy";
+      const pluginName = `models${suffix}`;
+      const id = `org.test.${pluginName}`;
+      const commandId = `plugin.${pluginName}.send`;
+      const effortCommandId = `plugin.${pluginName}.effort`;
+      const overlayId = `overlay.${pluginName}.main`;
+      const models = [{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" }];
+      const status = { tool: "codex" as const, publisher: "OpenAI", state: "installed" as const,
+        pinnedVersion: "1", pinnedDownloadBytes: 1, freeDiskBytes: null, canInstall: true,
+        consented: true, probedAt: "2026-12-25T00:00:00Z", models };
+      const externalTools = {
+        status: vi.fn(async () => status),
+        run: vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: status.probedAt })),
+        cancelAllForPlugin: vi.fn()
+      };
+      const setContent = vi.fn();
+      const host = new PluginHost({ externalTools: externalTools as never, overlays: { setStatus: vi.fn(), setContent } });
+      const manifest = parsePluginManifest({ id, name: pluginName, version: "0", apiVersion, entry: "worker.js",
+        permissions: ["assistant.run", "native.execute", "ui.canvas"], contributes: {
+          commands: [{ id: commandId, title: "Send" }, { id: effortCommandId, title: "Effort" }],
+          canvasOverlays: [{ id: overlayId, title: "Models", icon: "data:image/png;base64,YQ==", commandId,
+            prompt: { kind: "prompt", id: "prompt", commandId } }]
+        } });
+      const bridge = startWorkerRoutedPlugin({ manifest, commandHandlers: { [commandId]: async context => {
+        const answer = await context.tools!.status({ tool: "codex" });
+        let secondSelect = "accepted";
+        let effort = "accepted";
+        try {
+          await context.overlays!.setContent({ overlayId, sections: [], prompt: { secondSelect: {
+            id: "effort", label: "Effort", value: "max", commandId: effortCommandId,
+            options: [{ value: "max", label: "Max" }]
+          } } });
+        } catch (error) { secondSelect = error instanceof Error ? error.message : String(error); }
+        try {
+          await context.tools!.run({ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s", effort: "max" });
+        } catch (error) { effort = error instanceof Error ? error.message : String(error); }
+        return { answer, secondSelect, effort };
+      } } });
+      host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
+      const result = await host.invokeCommand(commandId) as { answer: PluginExternalToolStatus; secondSelect: string; effort: string };
+      expect(result.answer.models).toEqual(current ? models : undefined);
+      expect(result.secondSelect).toBe(current ? "accepted" : "The second overlay select requires plugin API 0.1.33.");
+      expect(result.effort).toBe(current ? "accepted" : 'Effort "max" requires plugin API 0.1.33.');
+      expect(setContent).toHaveBeenCalledTimes(current ? 1 : 0);
+      expect(externalTools.run).toHaveBeenCalledTimes(current ? 1 : 0);
+      bridge.terminate();
+    });
 });
 
 

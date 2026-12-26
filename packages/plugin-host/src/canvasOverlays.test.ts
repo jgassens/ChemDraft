@@ -231,17 +231,17 @@ describe("PluginHost canvas overlays", () => {
 describe("PluginHost canvas overlays (API 0.1.32)", () => {
   const settingsId = "plugin.chat.settings";
   const select = { id: "ai", label: "AI", value: "claude", options: [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }] };
-  const declared = (headerActions?: unknown[]) => ({ ...manifest, apiVersion: "^0.1.32", contributes: {
+  const declared = (headerActions?: unknown[], apiVersion = "^0.1.32") => ({ ...manifest, apiVersion, contributes: {
     commands: [{ id: commandId, title: "Send" }, { id: settingsId, title: "Settings" }],
     canvasOverlays: [{ ...manifest.contributes.canvasOverlays[0], ...(headerActions ? { headerActions } : {}),
       prompt: { kind: "prompt", id: "composer", commandId, select } }]
   } });
   const headerActions = [{ id: "new-chat", label: "New chat", icon: "new", commandId: settingsId },
     { id: "setup", label: "Setup", icon: "settings", commandId: settingsId }];
-  const setUp = (headers = headerActions) => {
+  const setUp = (headers = headerActions, apiVersion = "^0.1.33") => {
     const setContent = vi.fn();
     const host = new PluginHost({ overlays: { setStatus: vi.fn(), setContent } });
-    host.registerPlugin(declared(headers));
+    host.registerPlugin(declared(headers, apiVersion));
     return { host, setContent, api: host.createCommandContext(manifest.id).overlays! };
   };
 
@@ -323,9 +323,18 @@ describe("PluginHost canvas overlays (API 0.1.32)", () => {
     expect(setContent).toHaveBeenCalledWith(manifest.id, overlayId, [], prompt);
   });
 
-  describe("the second list", () => {
+  describe("the second list (0.1.33)", () => {
     const secondSelect = { id: "effort", label: "Effort", value: "high", commandId: settingsId,
       options: [{ value: "high", label: "High" }, { value: "max", label: "Max" }] };
+
+    it("refuses it, including null, for a plugin declaring the 1.2.6 API", async () => {
+      const { api, setContent } = setUp(headerActions, "^0.1.32");
+      for (const value of [secondSelect, null]) {
+        await expect(api.setContent({ overlayId, sections: [], prompt: { secondSelect: value } }))
+          .rejects.toThrow("The second overlay select requires plugin API 0.1.33.");
+      }
+      expect(setContent).not.toHaveBeenCalled();
+    });
 
     it("forwards it to the host's overlay sink, with or without a first list", async () => {
       const { api, setContent } = setUp();
