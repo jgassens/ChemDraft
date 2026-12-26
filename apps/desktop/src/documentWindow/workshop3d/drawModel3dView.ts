@@ -7,9 +7,9 @@ import {
 import { engineFailureSentence } from "../../engineFailureStatus";
 
 // ---------------------------------------------------------------------------------------------
-// Draw 3D View (`structure.model3d.drawView`): the window side of `drawModel3dView`. It says when the command can run,
-// lets a live model finish first, loads the readers as Spin 3D loads them, and hands one document to the commit, whose
-// check runs the result's `verify` on what is about to be written. docs/architecture/model3d-storage.md.
+// Draw 3D View (`structure.model3d.drawView`): the window side of `drawModel3dView`. It says when the command can run
+// (a live model at rest only), loads the readers as Spin 3D loads them, and writes to the one document it read, through a
+// commit whose check runs the result's `verify`. docs/architecture/model3d-storage.md.
 // ---------------------------------------------------------------------------------------------
 
 export { DRAW_MODEL3D_VIEW_LABEL };
@@ -17,7 +17,8 @@ export { DRAW_MODEL3D_VIEW_LABEL };
 export const DRAW_MODEL3D_VIEW_SELECT = "Select one molecule shown as a 3D model to draw its 3D view.";
 export const DRAW_MODEL3D_VIEW_LOADING = "Draw 3D View: loading the chemistry readers (RDKit and OpenChemLib)…";
 export const DRAW_MODEL3D_VIEW_STILL_LOADING = "Draw 3D View is still loading the chemistry readers (RDKit and OpenChemLib)…";
-export const DRAW_MODEL3D_VIEW_SETTLING = "Draw 3D View: waiting for the 3D engine to settle the pull…";
+export const DRAW_MODEL3D_VIEW_SETTLING =
+  "The 3D shape is still settling. Choose Draw 3D View again when it has stopped moving.";
 export const DRAW_MODEL3D_VIEW_NO_ENGINE =
   "Draw 3D View needs the chemistry readers RDKit and OpenChemLib, which could not be loaded. Nothing was changed.";
 export const DRAW_MODEL3D_VIEW_CHANGED =
@@ -26,10 +27,6 @@ export const DRAW_MODEL3D_VIEW_DRAWING_HELD =
   "Let go of the drawing, or close its Rotate or stretch box, then choose Draw 3D View.";
 export const DRAW_MODEL3D_VIEW_FAILED =
   "The 3D view could not be drawn: something went wrong inside ChemDraft (the details are in the console). Nothing was changed.";
-
-/** How long a pull let go just before may take to settle in the 3D engine before its last shape at rest is drawn. */
-export const DRAW_MODEL3D_VIEW_SETTLE_MS = 3000;
-const SETTLE_POLL_MS = 40;
 
 /** Why a molecule whose record reads `read` can't be drawn from its 3D view, or undefined when it can. */
 export function model3dDrawViewReason(read: Model3dReadResult): string | undefined {
@@ -41,9 +38,12 @@ export function model3dDrawViewReason(read: Model3dReadResult): string | undefin
   }
 }
 
+/** Whether the live model of a molecule is not at rest (`Workshop3dController.unsettled`). */
+type Unsettled = (id: string) => boolean;
+
 /** The molecule Draw 3D View acts on: the one selected, or `target` (the molecule right-clicked). */
 export function drawModel3dViewTarget(
-  document: ChemDraftDocument, nativePartObjectId?: string, target?: string
+  document: ChemDraftDocument, nativePartObjectId?: string, target?: string, unsettled?: Unsettled
 ): { molecule: MoleculeObject } | { reason: string } {
   let id = target;
   if (id === undefined) {
@@ -53,13 +53,17 @@ export function drawModel3dViewTarget(
   }
   const molecule = moleculeIn(document, id!);
   if (!molecule) return { reason: DRAW_MODEL3D_VIEW_SELECT };
+  // Before the record: a first model that is still opening has none yet.
+  if (unsettled?.(molecule.id)) return { reason: DRAW_MODEL3D_VIEW_SETTLING };
   const reason = model3dDrawViewReason(readModel3d(molecule));
   return reason ? { reason } : { molecule };
 }
 
 /** Why Draw 3D View is disabled for the selection now, or undefined when it is enabled. */
-export function drawModel3dViewDisabledReason(document: ChemDraftDocument, nativePartObjectId?: string): string | undefined {
-  const target = drawModel3dViewTarget(document, nativePartObjectId);
+export function drawModel3dViewDisabledReason(
+  document: ChemDraftDocument, nativePartObjectId?: string, unsettled?: Unsettled
+): string | undefined {
+  const target = drawModel3dViewTarget(document, nativePartObjectId, undefined, unsettled);
   return "reason" in target ? target.reason : undefined;
 }
 
@@ -70,11 +74,12 @@ export interface Model3dViewEngines {
 
 /** What Draw 3D View needs of the 3D Workshop's controller (`Workshop3dController`). */
 export interface Model3dViewWorkshop {
-  finishLive(id: string, force?: boolean): boolean;
-  expectNewDrawing(id: string, updatedAt: string | undefined): void;
+  unsettled(id: string): boolean;
+  finishLive(id: string): void;
+  foldNewDrawing(id: string): void;
 }
 
-/** The window, read afresh at each step: the tab, its document and its Workshop may change while the readers load. */
+/** The window, asked for afresh after a wait: the tab, its document and its Workshop may all have changed. */
 export interface Model3dViewDrawerHost {
   document(): ChemDraftDocument;
   nativePartObjectId(): string | undefined;
@@ -89,15 +94,13 @@ export interface Model3dViewDrawerHost {
   setStatus(message: string): void;
   /**
    * `document` as one undo step named `label`, a new drawing of molecule `objectId`: `check` runs on the document the
-   * commit is about to write (it throws to refuse), `committed` once it is written, and `stillCurrent` before a write
-   * deferred by the page-size question (false: nothing is written). False when nothing was written or will be.
+   * commit is about to write (it throws to refuse), and `stillCurrent` before a write deferred by the page-size
+   * question (false: nothing is written). `committed` is called after the commit and says whether the drawing is there.
    */
   commit(request: {
     document: ChemDraftDocument; label: string; objectId: string; check: (present: ChemDraftDocument) => void;
-    committed: () => void; stillCurrent: () => boolean;
-  }): boolean;
-  /** Milliseconds; for tests. */
-  wait?(ms: number): Promise<void>;
+    committed: () => boolean; stillCurrent: () => boolean;
+  }): void;
 }
 
 /** Runs Draw 3D View. One per window: a press while one is under way starts nothing. */
@@ -106,7 +109,7 @@ export class Model3dViewDrawer {
 
   constructor(private readonly host: () => Model3dViewDrawerHost) {}
 
-  /** Whether a press is waiting for the readers or a pull now. */
+  /** Whether a press is waiting for the readers now. */
   get running(): boolean { return this.busy; }
 
   async run(target?: string): Promise<void> {
@@ -128,26 +131,20 @@ export class Model3dViewDrawer {
   }
 
   private async draw(target: string | undefined): Promise<void> {
-    let host = this.host();
-    const first = drawModel3dViewTarget(host.document(), host.nativePartObjectId(), target);
+    const host = this.host();
+    const unsettled: Unsettled = id => this.host().workshop()?.unsettled(id) === true;
+    const first = drawModel3dViewTarget(host.document(), host.nativePartObjectId(), target, unsettled);
     if ("reason" in first) return host.setStatus(first.reason);
     const id = first.molecule.id;
     if (host.drawingHeld()) return host.setStatus(DRAW_MODEL3D_VIEW_DRAWING_HELD);
     host.cancelSpin3d();
 
-    // The view as it stands now: a held turn or pull ends, and what is due is stored, before the record is read.
-    const workshop = host.workshop();
-    if (workshop?.finishLive(id)) {
-      host.setStatus(DRAW_MODEL3D_VIEW_SETTLING);
-      const wait = host.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
-      for (let waited = 0; waited < DRAW_MODEL3D_VIEW_SETTLE_MS && workshop.finishLive(id); waited += SETTLE_POLL_MS) {
-        await wait(SETTLE_POLL_MS);
-      }
-      workshop.finishLive(id, true);
-      host = this.host();
-    }
-    const pressed = host.document();
-    const ready = drawModel3dViewTarget(pressed, undefined, id);
+    // A turn, move or resize held or just let go is stored first. From here on there is one document, and any other
+    // (an edit, Undo, another tab) is never written to.
+    host.workshop()?.finishLive(id);
+    const source = this.host().document();
+    const changed = () => this.host().document() !== source;
+    const ready = drawModel3dViewTarget(source, undefined, id);
     if ("reason" in ready) return host.setStatus(ready.reason);
 
     let engines = host.loadedEngines();
@@ -160,21 +157,22 @@ export class Model3dViewDrawer {
         this.host().setStatus(DRAW_MODEL3D_VIEW_NO_ENGINE);
         return;
       }
-      host = this.host();
+      if (!changed()) {
+        if (unsettled(id)) return this.host().setStatus(DRAW_MODEL3D_VIEW_SETTLING);
+        if (this.host().drawingHeld()) return this.host().setStatus(DRAW_MODEL3D_VIEW_DRAWING_HELD);
+        // A turn taken up meanwhile is stored too, and then the document is not the one read.
+        this.host().workshop()?.finishLive(id);
+      }
+      if (changed()) return this.host().setStatus(DRAW_MODEL3D_VIEW_CHANGED);
     }
-    const source = host.document();
-    if (source !== pressed) return host.setStatus(DRAW_MODEL3D_VIEW_CHANGED);
 
     const updatedAt = new Date().toISOString();
     const result = drawModel3dView({ document: source, objectId: id, rdkit: engines.rdkit, ocl: engines.ocl, updatedAt });
-    if (result.status === "refused") return host.setStatus(result.reason);
+    if (result.status === "refused") return this.host().setStatus(result.reason);
 
     const molecule = ready.molecule;
-    const live = host.workshop();
-    live?.expectNewDrawing(id, updatedAt);
-    let written = false;
     try {
-      written = host.commit({
+      this.host().commit({
         document: result.document, label: result.label, objectId: id,
         // Spin 3D's own check, on the document about to be written.
         check: present => {
@@ -182,22 +180,27 @@ export class Model3dViewDrawer {
             result.verify(present);
           } catch (error) {
             const message = refusalOf(error, molecule);
-            host.setStatus(message);
+            this.host().setStatus(message);
             throw new Error(message);
           }
         },
-        // A commit refused after the page question still calls back: only a written drawing has its words.
-        committed: () => { if (this.host().document() !== source) this.host().setStatus(result.statusLine); },
+        // Called also when nothing was written: only the record this press made says the drawing is there.
+        committed: () => {
+          const now = moleculeIn(this.host().document(), id);
+          const read = now && readModel3d(now);
+          if (read?.status !== "current" || read.model.updatedAt !== updatedAt) return false;
+          this.host().workshop()?.foldNewDrawing(id);
+          this.host().setStatus(result.statusLine);
+          return true;
+        },
         stillCurrent: () => {
-          if (this.host().document() === source) return true;
+          if (!changed()) return true;
           this.host().setStatus(DRAW_MODEL3D_VIEW_CHANGED);
           return false;
         }
       });
     } catch (error) {
       this.host().setStatus(refusalOf(error, molecule));
-    } finally {
-      if (!written) live?.expectNewDrawing(id, undefined);
     }
   }
 }

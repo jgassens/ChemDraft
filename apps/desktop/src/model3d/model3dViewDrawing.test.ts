@@ -212,6 +212,18 @@ describe("a refusal's words", () => {
     expect(result.reason).not.toMatch(/C\d|O\d|N\d/);
   });
 
+  it("gives the reason the record's builder refuses with, not the words for a fault", LIMIT, async () => {
+    const drawing = drawSmiles(await ensureRdkit(), "CCO");
+    const { document, molecule } = storedDocument(drawing, await storedShape(drawing), { turn: axisTurn([0, 1, 0], 20) });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // `buildModel3dRecord` throws a RangeError for a record it could not read back.
+    const result = drawModel3dView({ document, objectId: molecule.id, rdkit: await ensureRdkit(), ocl: OCL, updatedAt: "yesterday" });
+    if (result.status !== "refused") throw new Error("drawn");
+    expect(result.document).toBe(document);
+    expect(result.reason).toBe("The 3D model cannot be stored: updatedAt is not an ISO 8601 date and time.");
+    expect(logged).not.toHaveBeenCalled();
+  });
+
   it("says plainly that something failed inside the app, and puts the error in the console", LIMIT, async () => {
     const rdkit = await ensureRdkit();
     const drawing = drawSmiles(rdkit, "C[C@H](O)CC");

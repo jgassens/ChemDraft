@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // Draw 3D View in the real MainWindow: each way in (Structure menu, command registry, right-click), both ways of showing,
-// the Undo chain, a held turn and a pull still settling, a molecule turned in the page and one tilted before, two tabs,
-// a document that changes while the readers load, readers that can't load, and a refusal.
+// the Undo chain, a held turn, a model that is opening or settling a pull, a molecule turned in the page and one tilted
+// before, two tabs, the page-size question, a document that changes while the readers load, readers that can't load, and
+// a refusal.
 import { invoke } from "@tauri-apps/api/core";
 import { createEmptyDocument, readModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject } from "@chemdraft/chem-core";
 import { isTilted } from "@chemdraft/document-workflow-core";
@@ -27,8 +28,18 @@ const host = vi.hoisted(() => ({
   models: [] as LiveModel3d[],
   /** Holds MainWindow's RDKit load until it settles; a rejection is a reader that can't be loaded. */
   rdkitGate: undefined as Promise<void> | undefined,
-  rdkitLoads: 0
+  rdkitLoads: 0,
+  /** The page-size question, held open until answered. */
+  pageQuestion: undefined as Promise<string> | undefined
 }));
+
+vi.mock("../../nativePrompt", async original => {
+  const actual = await original<typeof import("../../nativePrompt")>();
+  return {
+    ...actual,
+    nativePrompt: (...args: Parameters<typeof actual.nativePrompt>) => host.pageQuestion ?? actual.nativePrompt(...args)
+  };
+});
 
 vi.mock("../../plugins/rdkitAppLoader", async original => {
   const actual = await original<typeof import("../../plugins/rdkitAppLoader")>();
@@ -153,6 +164,7 @@ describe("Draw 3D View in MainWindow", () => {
   beforeEach(() => {
     host.sessions.length = host.times.length = host.models.length = 0;
     host.rdkitGate = undefined;
+    host.pageQuestion = undefined;
     actEnvironment = { had: "IS_REACT_ACT_ENVIRONMENT" in globalThis, value: (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT };
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
@@ -226,17 +238,76 @@ describe("Draw 3D View in MainWindow", () => {
     await act(async () => { await Promise.resolve(); });
   }
 
-  async function openWorkshop(id = "m") {
+  /** 3D Workshop asked for: the model is opening, and Avogadro has not finished it. */
+  async function startWorkshop() {
     await menuCommand("structure.openInteractive3d");
+    await act(async () => { await settle(); });
+  }
+
+  async function finishOpening() {
     await act(async () => {
-      await settle();
       host.times.forEach(time => time.frame(0));
       host.times.forEach(time => time.frame(LIVE_OPEN_MS + 1));
       host.sessions.forEach(session => session.converge());
       host.times.forEach(time => time.frame());
       await settle();
     });
+  }
+
+  async function openWorkshop(id = "m") {
+    await startWorkshop();
+    await finishOpening();
     await vi.waitFor(() => expect(record(id).status).toBe("current"));
+  }
+
+  /** An atom pulled and let go: the engine has not settled it yet. */
+  async function pullAtom(): Promise<FakeSession> {
+    const model = host.models.at(-1)!;
+    const box = model.box()!;
+    let grab: { x: number; y: number } | undefined;
+    for (let x = box.x; x <= box.x + box.width && !grab; x += 1) {
+      for (let y = box.y; y <= box.y + box.height && !grab; y += 1) {
+        if (model.hitTest({ pointerId: 9, x, y, pointerType: "mouse" }) === "atom") grab = { x, y };
+      }
+    }
+    if (!grab) throw new Error("no atom to grab");
+    const pointer = (type: string, point: { x: number; y: number }) => {
+      const event = new MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: point.x, clientY: point.y
+      });
+      Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+      page().dispatchEvent(event);
+    };
+    const session = host.sessions.at(-1)!;
+    await act(async () => pointer("pointerdown", grab!));
+    await act(async () => {
+      pointer("pointermove", { x: grab!.x + 20, y: grab!.y + 10 });
+      host.times.forEach(time => time.frame());
+      session.frame(0.3);
+      host.times.forEach(time => time.frame());
+    });
+    await act(async () => pointer("pointerup", { x: grab!.x + 20, y: grab!.y + 10 }));
+    expect(session.busy()).toBe(true);
+    return session;
+  }
+
+  const engineAnswers = (session: FakeSession) => act(async () => {
+    session.answer("kept");
+    host.times.forEach(time => time.frame());
+    await settle();
+  });
+
+  /** Draw 3D View while the model moves: greyed with the sentence in the open menu, and nothing is written from anywhere. */
+  async function expectStillSettling() {
+    const before = snapshot();
+    await rightClick();
+    expect(menuItem(DRAW_MODEL3D_VIEW_LABEL)?.disabled).toBe(true);
+    expect(menuItem(DRAW_MODEL3D_VIEW_LABEL)?.title).toBe(DRAW_MODEL3D_VIEW_SETTLING);
+    for (const command of [registryCommand, menuCommand]) {
+      await command("structure.model3d.drawView");
+      expect(status()).toBe(`Command failed: ${DRAW_MODEL3D_VIEW_SETTLING}`);
+    }
+    expect(snapshot().pages).toEqual(before.pages);
   }
 
   async function showBoth() {
@@ -394,56 +465,107 @@ describe("Draw 3D View in MainWindow", () => {
     expect(stored().view.rotation).toEqual(first);
   });
 
-  it("waits for a pull let go to settle, then draws the shape it settled to", async () => {
+  it("does nothing while a pull let go settles, and draws the settled shape once it is at rest", async () => {
     await mount();
     await openWorkshop();
     const before = object();
-    const model = host.models.at(-1)!;
-    const box = model.box()!;
-    let grab: { x: number; y: number } | undefined;
-    for (let x = box.x; x <= box.x + box.width && !grab; x += 1) {
-      for (let y = box.y; y <= box.y + box.height && !grab; y += 1) {
-        if (model.hitTest({ pointerId: 9, x, y, pointerType: "mouse" }) === "atom") grab = { x, y };
-      }
-    }
-    if (!grab) throw new Error("no atom to grab");
-    const pointer = (type: string, point: { x: number; y: number }) => {
-      const event = new MouseEvent(type, {
-        bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: point.x, clientY: point.y
-      });
-      Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
-      page().dispatchEvent(event);
-    };
-    const session = host.sessions.at(-1)!;
     const shapeBefore = [...stored().coords3d];
-    await act(async () => pointer("pointerdown", grab!));
-    await act(async () => {
-      pointer("pointermove", { x: grab!.x + 20, y: grab!.y + 10 });
-      host.times.forEach(time => time.frame());
-      session.frame(0.3);
-      host.times.forEach(time => time.frame());
-    });
-    await act(async () => pointer("pointerup", { x: grab!.x + 20, y: grab!.y + 10 }));
-    expect(session.busy()).toBe(true);
+    const session = await pullAtom();
+    await expectStillSettling();
 
-    await menuCommand("structure.model3d.drawView");
-    expect(status()).toBe(DRAW_MODEL3D_VIEW_SETTLING);
-    expect(stored().show).toBe("3d");
-    await act(async () => {
-      session.answer("kept");
-      host.times.forEach(time => time.frame());
-      await settle();
-    });
-    // The settled pull is stored as its own step, then the drawing is made from it.
-    await vi.waitFor(() => expect(stored().show).toBe("2d"), { timeout: 60_000 });
+    // The open menu takes the item back by itself.
+    await rightClick();
+    await engineAnswers(session);
+    await vi.waitFor(() => expect([...stored().coords3d]).not.toEqual(shapeBefore));
+    expect(menuItem(DRAW_MODEL3D_VIEW_LABEL)?.disabled).toBe(false);
     const pulled = [...stored().coords3d];
-    expect(pulled).not.toEqual(shapeBefore);
+    await registryCommand("structure.model3d.drawView");
+    await vi.waitFor(() => expect(stored().show).toBe("2d"), { timeout: 60_000 });
+    expect([...stored().coords3d]).toEqual(pulled);
     expect(identity(object())).toEqual(identity(before));
+    // The settled pull is its own step, then the drawing made from it.
     await registryCommand("edit.undo");
     expect(stored().show).toBe("3d");
     expect([...stored().coords3d]).toEqual(pulled);
     await registryCommand("edit.undo");
     expect([...stored().coords3d]).toEqual(shapeBefore);
+  });
+
+  it("is enabled again after a pull that Esc put back, where no record says the model came to rest", async () => {
+    await mount();
+    await openWorkshop();
+    const before = object();
+    const session = await pullAtom();
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await expectStillSettling();
+    await engineAnswers(session);
+    expect(object()).toBe(before);
+    await registryCommand("structure.model3d.drawView");
+    await drawn(before);
+    expect(stored().show).toBe("2d");
+  });
+
+  it("says the shape is still settling while a first model opens, and on the way from 2D to 3D", async () => {
+    await mount();
+    await startWorkshop();
+    expect(record().status).toBe("none");
+    await expectStillSettling();
+    await finishOpening();
+    await vi.waitFor(() => expect(record().status).toBe("current"));
+    await rightClick();
+    expect(menuItem(DRAW_MODEL3D_VIEW_LABEL)?.disabled).toBe(false);
+
+    await act(async () => menuItem("2D")!.click());
+    await frames(4);
+    await vi.waitFor(() => expect(stored().show).toBe("2d"));
+    await rightClick();
+    await act(async () => menuItem("3D")!.click());
+    await act(async () => { await settle(); });
+    await expectStillSettling();
+    await frames(4);
+    await vi.waitFor(() => expect(stored().show).toBe("3d"));
+    const before = object();
+    await registryCommand("structure.model3d.drawView");
+    await drawn(before);
+    expect(stored().show).toBe("2d");
+  });
+
+  it("keeps the first press's fold when a second comes while the page-size question is open", async () => {
+    let answer!: (choice: string) => void;
+    // Hanging off the page's right edge, so that the new drawing asks about the page size.
+    const width = createEmptyDocument({ title: "w", now: "2026-12-26T08:00:00.000Z", pageId: "p" }).pages[0]!.width;
+    await mount(drawing([ethanol("m", width - 30)]));
+    await openWorkshop();
+    const before = object();
+    host.pageQuestion = new Promise<string>(resolve => { answer = resolve; });
+    await menuCommand("structure.model3d.drawView");
+    await act(async () => { await settle(); });
+    expect(object()).toBe(before);
+    await menuCommand("structure.model3d.drawView");
+    await act(async () => { await settle(); });
+    expect(status()).toBe("Finish the page size question before editing.");
+    await act(async () => { answer("enlarge"); await settle(); });
+    await drawn(before);
+    expect(stored().show).toBe("2d");
+    expect(status()).toContain("Drew the 3D view");
+    expect(host.models.at(-1)!.state().phase).toBe("closing");
+  });
+
+  it("undoes to the drawing and model as they were after the selection has changed", async () => {
+    await mount(drawing([ethanol(), ethanol("n", 300)]));
+    await openWorkshop();
+    const before = object();
+    await menuCommand("structure.model3d.drawView");
+    await drawn(before);
+    await frames(4);
+    await registryCommand("edit.selectAll");
+    expect(snapshot().selection.objectIds).toEqual(["m", "n"]);
+    await registryCommand("edit.undo");
+    expect(status()).toContain(`Undid ${DRAW_MODEL3D_VIEW_LABEL}`);
+    expect(object().atoms).toEqual(before.atoms);
+    expect(stored().show).toBe("3d");
+    await registryCommand("edit.redo");
+    expect(stored().show).toBe("2d");
   });
 
   it("keeps a molecule turned in the page turned, and draws one tilted before", async () => {

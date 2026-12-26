@@ -498,21 +498,16 @@ export class LiveModel3d {
   }
 
   /**
-   * Ends what the model is doing, for a reader of its record (Draw 3D View): a held press is let go as its release would,
-   * an opening ends where it is, as a press ends it, and what is due is stored now. True, with nothing stored, while a pull
-   * that was let go still settles in the engine: ask again once it has, or with `force` to store the newest shape at rest.
+   * Not at rest: being made or shown, folding, optimizing, or a pull held or settling. A turn, move or resize under
+   * way is not counted: `finish` ends it at once.
    */
-  finish(force = false): boolean {
-    if (this.disposed) return false;
-    const gesture = this.gesture;
-    if (gesture) this.release(gesture.pointerId);
-    if (this.phase === "opening" || this.phase === "settling") this.endOpening();
-    if (!force && this.pull !== "none") return true;
-    this.handOut();
-    this.storeAtEnd();
-    this.requestDraw();
-    this.report();
-    return false;
+  unsettled(): boolean {
+    return !this.disposed && (this.phase !== "2d" && this.phase !== "rest" || !this.shapeAtRest());
+  }
+
+  /** For a reader of the record (Draw 3D View), on a model at rest: a held press is let go, which stores what it did. */
+  finish(): void {
+    if (this.gesture) this.release(this.gesture.pointerId);
   }
 
   /**
@@ -1631,6 +1626,7 @@ export class LiveModel3d {
     if (this.pull === "settling" && state.phase === "ready") this.pull = "none";
     this.handOut();
     this.requestDraw();
+    this.report();
   }
 
   /** The engine's newest shape. One it moved is its own; one it put back is what it was at rest. */
@@ -1844,8 +1840,7 @@ export class LiveModel3d {
   /** Tells the owner when what `state()` answers has changed. */
   private report(): void {
     if (this.disposed) return;
-    const state = this.state();
-    const key = JSON.stringify(state);
+    const key = JSON.stringify([this.state(), this.unsettled()]);
     if (key === this.reported) return;
     this.reported = key;
     this.owner.changed?.();

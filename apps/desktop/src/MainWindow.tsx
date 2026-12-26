@@ -6635,7 +6635,7 @@ export function MainWindow({
     return gesturePagePreview.page.objects.filter(object => !before.has(object)).map(object => object.id);
   }, [gesturePagePreview, document]);
   const { layer: workshop3dLayer, workshop: workshop3d, standInKey: workshop3dStandIns,
-    gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
+    unsettledKey: workshop3dUnsettled, gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
     nativePartObjectId: selectedNativeMoleculePart?.objectId,
     selectToolActive: activeToolState.activeCommandId === "tool.select",
@@ -6909,9 +6909,8 @@ export function MainWindow({
   const spin3dModelCacheRef = useRef<Map<string, { signature: string; coords3d: Float64Array; quat: Quaternion; engine?: Spin3dEngineProvenance }>>(
     new Map()
   );
-  // Draw 3D View (`structure.model3d.drawView`, documentWindow/workshop3d/drawModel3dView.ts): one Undo step. Spin 3D's memo
-  // of the molecule goes, here and when that step is undone or redone, so Spin 3D goes on from the model the drawing holds.
-  const drawModel3dViewDocumentsRef = useRef(new WeakMap<ChemDraftDocument, string>());
+  // Draw 3D View (`structure.model3d.drawView`, documentWindow/workshop3d/drawModel3dView.ts): one Undo step. Once it is
+  // written Spin 3D's memo of the molecule goes, so Spin 3D goes on from the model the drawing holds.
   const drawModel3dViewHostRef = useRef<Model3dViewDrawerHost | undefined>(undefined);
   const drawModel3dViewDrawingHeld = Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
     objectResizeReadout || projectedPlaneTiltReadout);
@@ -6930,10 +6929,8 @@ export function MainWindow({
     cancelSpin3d: cancelSpin3dForWorkshop,
     setStatus,
     commit: ({ document: next, label, objectId, check, committed, stillCurrent }) =>
-      commitDocumentChangeWithPageFit(next, label, () => {
-        spin3dModelCacheRef.current.delete(objectId);
-        drawModel3dViewDocumentsRef.current.set(documentRef.current, objectId);
-        committed();
+      void commitDocumentChangeWithPageFit(next, label, () => {
+        if (committed()) spin3dModelCacheRef.current.delete(objectId);
       }, check, PRESERVE_CHEMISTRY, stillCurrent)
   };
   const [drawModel3dView] = useState(() => new Model3dViewDrawer(() => drawModel3dViewHostRef.current!));
@@ -12011,12 +12008,6 @@ export function MainWindow({
       return;
     }
     if (steppedFrom) userEditsRef.current.record(tabId, steppedFrom, nextHistory.present);
-    // Undo or Redo of Draw 3D View: Spin 3D's memo of that molecule describes the other drawing.
-    for (const stepped of [steppedFrom, nextHistory.present]) {
-      const drawnId = stepped && drawModel3dViewDocumentsRef.current.get(stepped);
-      if (drawnId) spin3dModelCacheRef.current.delete(drawnId);
-    }
-
     const repeatUnitSelection = repeatUnitHistorySelectionsRef.current.get(nextHistory.present);
     if (markSelection) setSelectedNativeMoleculeParts(markSelection);
     else if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
@@ -15226,7 +15217,8 @@ export function MainWindow({
     ] as const) {
       register({ id, title, icon: "style", source: "core" }, () => { workshop3d.invoke(id); });
     }
-    const drawViewDisabledReason = drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId);
+    const drawViewDisabledReason =
+      drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled);
     register({
       id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
       enabled: drawViewDisabledReason === undefined, disabledReason: drawViewDisabledReason
@@ -15558,6 +15550,7 @@ export function MainWindow({
     inspectorSubject,
     openInteractive3dWorkspace,
     workshop3d,
+    workshop3dUnsettled,
     openDocumentFromNativePicker,
     openCustomPageSizeDialog,
     pasteClipboard,
@@ -26613,7 +26606,8 @@ export function MainWindow({
         hasSearchableStructure,
         canConvertTextToAtomLabel: quickActions.find((action) => action.id === convertTextToAtomLabelCommandId)?.enabled === true,
         canClearIsotope: clearSelectedAtomIsotopesDisabledReason(document, nativeMoleculeFragmentSelections(selectedNativeMoleculeParts)) === undefined,
-        canDrawModel3dView: drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId) === undefined,
+        canDrawModel3dView:
+          drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled) === undefined,
         toolbars: getToolbarsMenuModel(visibleToolsetIds, toolsetRegistry),
         pluginMenuItems: [...bracketMenuItems, ...pluginRuntime.pluginMenuItems],
         availablePluginUpdateCount,
@@ -26640,7 +26634,9 @@ export function MainWindow({
       structureSearchEnabled,
       hasSearchableStructure,
       bracketMenuItems,
-      unavailableCommandIds
+      unavailableCommandIds,
+      workshop3d,
+      workshop3dUnsettled
     ]
   );
 

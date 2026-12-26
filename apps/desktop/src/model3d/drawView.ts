@@ -193,6 +193,8 @@ function cannotDraw(detail: unknown): string {
 
 /** A JavaScript fault (a TypeError, say) or an engine's own failure, as opposed to an error thrown on purpose with a reason. */
 export function unexpectedError(error: unknown): boolean {
+  // The record's builder says why it can't store a model with a RangeError (`buildModel3dRecord`): that is a reason.
+  if (error instanceof RangeError && /\b3D model\b/.test(error.message)) return false;
   return error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError ||
     error instanceof SyntaxError || error instanceof EvalError || error instanceof URIError || engineFailureSentence(error) !== undefined;
 }

@@ -3320,20 +3320,29 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   molecule is the same compound (check Copy As SMILES before and after). One Undo brings back the old drawing
   and the model as it was shown; Redo makes the new drawing again; 3D then shows the same angle in the same
   place.
-- Pull an atom hard, let go and at once choose Draw 3D View: the status line says it waits for the pull to
-  settle, then the settled shape is drawn, the pull its own Undo step before it. On Windows and Linux, Alt
-  alone opens the menu bar as usual; an Alt held to turn a model is kept from it, and Draw 3D View has no
-  shortcut of its own.
+- Pull an atom hard, let go and at once right-click: Draw 3D View is greyed, and Structure ▸ Draw 3D View says on
+  the status line "The 3D shape is still settling. Choose Draw 3D View again when it has stopped moving." and
+  changes nothing. Once the model stops, choose it again: the settled shape is drawn, the pull its own Undo step
+  before it. The same while a first model opens, on the way from 2D to 3D, and after Esc puts a pull back. A large
+  molecule makes these easy to catch. Turn the model and, without waiting, choose Draw 3D View: the turned view is
+  drawn.
+- On Windows and Linux, Alt alone opens the menu bar as usual; an Alt held to turn a model is kept from it, so
+  releasing it opens nothing. Draw 3D View has no shortcut of its own.
 - Choose it in a fresh launch, before Spin 3D has ever run: the status line says the chemistry readers are
-  loading; a second press says it is still loading and starts nothing. Move the molecule before it finishes:
-  nothing is drawn and the status line says the document changed.
+  loading; a second press says it is still loading and starts nothing. Before it finishes, move the molecule, or
+  press Undo, or switch to a second tab holding the same file: nothing is drawn in either and the status line says
+  the document changed.
+- Drag a molecule to hang off the page's edge and draw it: the page-size question appears. Choosing Draw 3D View
+  again behind it (where the menu still can) says to finish that question first; answering it then draws, and the
+  model folds into the drawing.
 - Turn a molecule 37 degrees on the page, and tilt another, then draw each: it stays where it was, the right way
   up, the turn kept.
 - The allene with its wedge: refused, the document untouched, and the reason names atoms as "C2", never an
-  internal id. With the model in 2D, or none, the menu item is disabled; from the command registry the status
-  says why.
-- Then Spin 3D on the new drawing: it opens at the drawn view, not where an earlier Spin 3D left it. The same
-  after Undo and Redo.
+  internal id. With the model in 2D, or none, the right-click item is disabled (the browser build's tooltip says
+  why; the desktop's native popup only greys it). The native Structure item stays enabled on all three systems, and
+  the status line says why.
+- Then Spin 3D on the new drawing: it opens at the drawn view, not where an earlier Spin 3D left it. Undo and
+  Redo, then Spin 3D again: it opens on the drawing shown.
 - Two document tabs: Draw 3D View in one never changes the other; in a tab with nothing selected it says to
   select one molecule shown as a 3D model.
 - The browser demo has no Draw 3D View anywhere.

@@ -284,24 +284,38 @@ views and refused 38: 32 of them for the specified axes, as required.
 
 `structure.model3d.drawView` ("Draw 3D View") runs `drawModel3dView` from the molecule's right-click menu
 (below 2D, 3D and Both), from Structure, below 3D Workshop (the native menu too), and from the command registry.
-It is enabled for one selected molecule whose record is current and shown (3D or Both); otherwise menus show it
-disabled and the registry says why. The browser demo leaves it out. Its window side is
-`apps/desktop/src/documentWindow/workshop3d/drawModel3dView.ts` (`Model3dViewDrawer`, one per window):
+It is enabled for one selected molecule whose record is current and shown (3D or Both), with its live model at
+rest. The browser demo leaves it out. Its window side is
+`apps/desktop/src/documentWindow/workshop3d/drawModel3dView.ts` (`Model3dViewDrawer`, one per window).
 
-- A live model first finishes (`LiveModel3d.finish`): a held turn or pull ends and what is due is stored, as its
-  own Undo step. A pull still settling in the engine gets up to three seconds, then its newest shape at rest is
-  stored.
-- RDKit and OpenChemLib load as Spin 3D loads them; the status line says so, and a second press starts nothing.
-  When they can't load, the status line says so plainly and nothing changes.
+Where it can't run:
+
+- The right-click item is disabled. The menu drawn in the page shows the reason as the item's tooltip; the native
+  popup of the desktop app greys the item only.
+- The in-page Structure menu (web build) disables it too. The native Structure item stays enabled on macOS,
+  Windows and Linux, and the status line gives the reason. So does the command registry.
+
+The rules:
+
+- **A model at rest only.** While the live model is being made, opening, moving between 2D, 3D and Both,
+  optimizing, or settling a pull (one held by the pointer too), nothing happens and the reason is "The 3D shape
+  is still settling. Choose Draw 3D View again when it has stopped moving." (`LiveModel3d.unsettled`). It is asked
+  before the record, which a first model does not have yet, and the menus are asked again when it changes
+  (`Workshop3dController.unsettledKey`). A turn, move or resize held by the pointer or just let go is finished and
+  stored first, as its own Undo step (`LiveModel3d.finish`).
+- **One document.** After that the command reads one document and writes to no other. RDKit and OpenChemLib
+  load as Spin 3D loads them; the status line says so, and a second press starts nothing. If an edit, Undo or a
+  tab switch happens while they load, nothing is written and the status line says the document changed. When they
+  can't load, the status line says so and nothing changes.
 - The commit is one Undo step, through the page-size question; its check runs `verify` on the document it is
-  about to write. A document changed while the readers loaded or the page question was open is never written.
-- The Workshop then folds the model into the new drawing as "2D" does (`LiveModel3d.foldFrom`, matched by the
-  record's `updatedAt`). With a tool other than Select there is no live model, and the new drawing simply shows.
-- Spin 3D's memo of the molecule (`spin3dModelCacheRef`) is dropped on the commit and when that step is undone or
-  redone, so Spin 3D reopens from the model the drawing holds.
+  about to write. A document changed while the question was open is never written.
+- Once the drawing is written (the molecule holds the record this press made), the Workshop folds the model into it
+  as "2D" does (`LiveModel3d.foldFrom`), and Spin 3D's memo of the molecule (`spin3dModelCacheRef`) is dropped, so
+  Spin 3D reopens from the model the drawing holds. Undo and Redo treat Spin 3D as they do for any other step.
+  With a tool other than Select there is no live model, and the new drawing simply shows.
 - A refusal's reason names atoms as the user sees them (`readableModel3dReason`: "C3", "the molecule"), replacing
-  an id only where it stands as one. A fault inside the app is never shown as it is: the status line says what
-  failed and the error goes to the console.
+  an id only where it stands as one. The record builder's reason for not storing a model reaches the user. A fault
+  inside the app is never shown as it is: the status line says what failed and the error goes to the console.
 
 MainWindow's Spin 3D flatten prepares, notes and reports through the same `prepareSpin3dFlatten`,
 `unrepresentableStereoNote`, `omittedDashedBondNote` and `spin3dFlattenStatus`, with its words unchanged.
