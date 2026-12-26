@@ -114,6 +114,14 @@ export interface LiveModel3dOwner {
   clicked?(): void;
 }
 
+/**
+ * Where the user had a molecule's model in Both, kept by the window for longer than one live model, which ends when the
+ * molecule shows 2D. The offset is in the frame of the drawing as `molecule` had it.
+ */
+export interface LiveModel3dMemory {
+  beside?: { offset: { x: number; y: number }; molecule: MoleculeObject };
+}
+
 /** Shared by the live models of one page, so that only one is held at a time. */
 export interface LiveModel3dHold { holder?: object }
 
@@ -143,6 +151,7 @@ export interface LiveModel3dOptions {
   /** The system asks for reduced motion: animations happen at once. */
   reducedMotion?: () => boolean;
   hold?: LiveModel3dHold;
+  memory?: LiveModel3dMemory;
   /** Test seams; the app leaves them out. */
   firstShape?: LiveModel3dFirstShape;
   embed?: Model3dEmbed;
@@ -360,6 +369,14 @@ export class LiveModel3d {
     }
     this.requestDraw();
     this.report();
+  }
+
+  /** Draws what is waiting for the next frame now: the window moved the drawing and takes its move preview off. */
+  drawNow(): void {
+    if (this.disposed || !this.frameCancel) return;
+    this.frameCancel();
+    this.frameCancel = undefined;
+    if (this.draw()) this.requestDraw();
   }
 
   /** The molecule is selected on the page: the box shows its handles. */
@@ -921,7 +938,9 @@ export class LiveModel3d {
 
   private close(abandoning: boolean): void {
     if (!this.model) return;
-    if ((this.phase === "rest" ? this.model.show : this.target) === "3d") this.aloneOffset = { ...this.model.place.offset };
+    const leaving = this.phase === "rest" ? this.model.show : this.target;
+    if (leaving === "3d") this.aloneOffset = { ...this.model.place.offset };
+    if (leaving === "both") this.rememberBeside(this.model);
     this.cancelGesture();
     this.abandoning = abandoning;
     if (abandoning && this.optimizing) {
@@ -1052,16 +1071,44 @@ export class LiveModel3d {
     if (from === to) return;
     // In 2D a record keeps where the model stood alone (`toFlat`), so 2D to 3D keeps the record's place.
     if (from === "3d" || from === "2d") this.aloneOffset = { ...model.place.offset };
+    if (from === "both") this.rememberBeside(model);
     if (to === "both") this.standBeside(model);
     else if (to === "3d" && from !== "2d") model.place = { ...model.place, offset: { ...this.aloneOffset ?? { x: 0, y: 0 } } };
   }
 
+  private rememberBeside(model: ModelState): void {
+    const memory = this.options.memory;
+    if (memory) memory.beside = { offset: { ...model.place.offset }, molecule: this.molecule };
+  }
+
+  /** The place in Both the user last had, carried with the drawing since as a stored model is. */
+  private rememberedBeside(model: ModelState): { x: number; y: number } | undefined {
+    const memory = this.options.memory?.beside;
+    if (!memory) return undefined;
+    if (memory.molecule === this.molecule || memory.molecule.atoms === this.molecule.atoms) return memory.offset;
+    try {
+      const record = buildModel3dRecordFromSession({
+        molecule: memory.molecule, session: { standInAtoms: [], standInHydrogens: model.shape.hiddenHydrogens },
+        state: model.shape, view: model3dDrawingView({ ...placeOf(model.place), offset: memory.offset }), show: "both",
+        settings: model.settings, extra: {}, engine: model.engine ?? MODEL3D_ENGINE
+      });
+      return { ...storedModel3dView(this.molecule, record).offset };
+    } catch {
+      return undefined; // Another structure now: its place in Both is chosen afresh.
+    }
+  }
+
   /**
-   * Where the user put the model if that leaves the drawing free; else right of the drawing, below, left or above,
-   * at the first place that is wholly on the reachable page and covers no other object and no other model; else the
-   * first such place over other things; else right of it, pulled onto the reachable page.
+   * Where the user had the model in Both; else where it is, if that leaves the drawing free; else right of the drawing,
+   * below, left or above, at the first place that is wholly on the reachable page and covers no other object and no other
+   * model; else the first such place over other things; else right of it, pulled onto the reachable page.
    */
   private standBeside(model: ModelState): void {
+    const remembered = this.rememberedBeside(model);
+    if (remembered) {
+      model.place = { ...model.place, offset: { ...remembered } };
+      return;
+    }
     const box = this.restBox(model);
     if (!box) return;
     const drawing = drawingBox(this.molecule);

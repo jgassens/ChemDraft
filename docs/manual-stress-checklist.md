@@ -3095,3 +3095,17 @@ with a mouse, a trackpad, a pen and touch.
 - Turn, resize or move the drawing with its handles, or type in the Rotate box, while the model is being
   made or opened: the model ends up in the drawing's new place, and the handle's change is kept.
 - A page of a few thousand molecules without models: hovering and clicking feel as before.
+- A model in front of a drawing, a ball over one of its atoms: hover lights nothing under the ball, and press,
+  double click and right click take the model. Do the same while the model is live (its own box shows).
+- Press on an unselected model and drag at once, slowly and then fast enough to leave the molecule behind: the
+  picture follows every frame and does not jump at press or release. Repeat with a live model, in Both, and
+  with several molecules selected. Keep the button down for a second mid-drag: the drag is not cut off.
+- Start a drag while another molecule's model is still opening: both changes are kept, each its own Undo step.
+- With an atom selected or hovered, or its label editor or menu open, choose 3D (also Undo, Redo, and switching
+  tabs back): the whole molecule is selected, and Delete and element keys change no atom.
+- Both: drag the model to another spot, choose 2D, then Both: it is where you left it.
+- With the charge, lone pair or radical tool, one press on the model picture in Both places at most one mark.
+- A selected model while a dialog is open or another tool is active has a selection frame around the model.
+  Drag its corner and its rotate handle: the molecule changes size and turns, and Undo restores it.
+- A mechanism arrow from a molecule shown as its model: the handles sit on the painted curve, and dragging one
+  moves the curve under the pointer.

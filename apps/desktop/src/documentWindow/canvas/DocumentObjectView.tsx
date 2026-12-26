@@ -108,6 +108,7 @@ function DocumentObjectViewContent({
   hoverDestructive,
   freeformPreview,
   mechanismHandlesVisible,
+  mechanismHandlePoints,
   interactionBounds,
   onMechanismHandlePointerDown,
   onMechanismHandlePointerMove,
@@ -198,6 +199,8 @@ function DocumentObjectViewContent({
   hoverDestructive: boolean;
   freeformPreview?: FreeformNativeBondPreview;
   mechanismHandlesVisible?: boolean;
+  /** Where the painted arrow's curve handles are, when shown. */
+  mechanismHandlePoints?: readonly { x: number; y: number }[];
   interactionBounds?: { x: number; y: number; width: number; height: number };
   onMechanismHandlePointerDown(objectId: string, controlIndex: number, event: PointerEvent<HTMLButtonElement>): void;
   onMechanismHandlePointerMove(event: PointerEvent<HTMLButtonElement>): void;
@@ -773,26 +776,35 @@ function DocumentObjectViewContent({
       const selectedFragmentBounds = transformableSelectedPart && hasVisibleSelectionTargets
         ? nativeMoleculePartBounds(object, transformableSelectedPart)
         : undefined;
-      // A model alone carries its own box (the live model's); the hidden drawing shows no frame of its own.
-      const transformFrame = !modelOnly && transformHandlesEnabled && !showGraphicGradientHandles && hasVisibleSelectionTargets && !inGroupSelection && (selected || selectedFragmentBounds)
-        ? moleculeTransformFrameForSelection(object, selectedFragmentBounds, selectedAtomIds)
-        : undefined;
+      // A model alone is framed by the model, never by its hidden drawing; a live model's own box hides this frame.
+      const frameShown = transformHandlesEnabled && !showGraphicGradientHandles && hasVisibleSelectionTargets &&
+        !inGroupSelection && (selected || selectedFragmentBounds !== undefined);
+      const modelPageBounds = modelOnly && selected &&
+        (rotationInput || resizeInput ? transformHandlesEnabled : frameShown)
+        ? storedModel3dDrawnBounds(object) : undefined;
+      const modelLocalFrame = modelPageBounds && { x: modelPageBounds.x - object.x, y: modelPageBounds.y - object.y,
+        width: modelPageBounds.width, height: modelPageBounds.height };
+      const transformFrame = !frameShown ? undefined
+        : !modelOnly ? moleculeTransformFrameForSelection(object, selectedFragmentBounds, selectedAtomIds)
+          : rotationInput || resizeInput ? undefined : modelLocalFrame;
       const transformTargetLabel = selectedFragmentBounds ? "selected molecule fragment" : "selected molecule";
-      const canProjectedPlaneTilt = transformFrame !== undefined;
+      // Tilting a hidden drawing would distort it unseen: a model alone has no tilt handle.
+      const canProjectedPlaneTilt = transformFrame !== undefined && !modelOnly;
       const transformFrameStyle = transformFrame ? {
         left: `calc(${transformFrame.x}px * var(--page-scale))`,
         top: `calc(${transformFrame.y}px * var(--page-scale))`,
         width: `calc(${transformFrame.width}px * var(--page-scale))`,
-        height: `calc(${transformFrame.height}px * var(--page-scale))`
+        height: `calc(${transformFrame.height}px * var(--page-scale))`,
+        // The model's bounds are the page's already: the frame does not turn again with the molecule's box.
+        ...(modelOnly && Math.abs(object.rotation) >= 0.001 ? {
+          transform: `rotate(${-object.rotation}deg)`,
+          transformOrigin: `${pageScaledCssPx(object.width / 2 - transformFrame.x)} ${pageScaledCssPx(object.height / 2 - transformFrame.y)}`
+        } : {})
       } as CSSProperties : undefined;
       // A molecule selected with its own marks shows the group frame, yet Rotate Molecule turns it as
       // one molecule (`singleMoleculeTransformSelection`): its angle entry still opens on the molecule's frame.
-      // A model alone opens its typed entry on the model it shows (page bounds, in the frame's own units).
-      const modelBounds = modelOnly && selected && (rotationInput || resizeInput) && transformHandlesEnabled
-        ? storedModel3dDrawnBounds(object) : undefined;
-      const modelEntryFrame = modelBounds
-        ? { x: modelBounds.x - object.x, y: modelBounds.y - object.y, width: modelBounds.width, height: modelBounds.height }
-        : undefined;
+      // A model alone opens its typed entry on the model it shows.
+      const modelEntryFrame = rotationInput || resizeInput ? modelLocalFrame : undefined;
       const entryFrame = transformFrame ?? modelEntryFrame ?? (rotationInput && selected && inGroupSelection && transformHandlesEnabled &&
         hasVisibleSelectionTargets ? moleculeTransformFrameForSelection(object, undefined, selectedAtomIds) : undefined);
       const entryFrameStyle = entryFrame === transformFrame ? transformFrameStyle : entryFrame ? {
@@ -1245,7 +1257,7 @@ function DocumentObjectViewContent({
         data-layer-index={layerIndex}
         data-mechanism-arrow-kind={object.arrowKind}
       >
-        {chrome(mechanismHandlesVisible ? object.controlPoints.map((control, controlIndex) => (
+        {chrome(mechanismHandlesVisible ? (mechanismHandlePoints ?? object.controlPoints).map((control, controlIndex) => (
           <button
             type="button"
             className="mechanism-arrow-handle"

@@ -330,24 +330,36 @@ page fit read the same shape:
   within `STORED_MODEL_HIT_SCREEN_PX` (8 screen pixels). The paper inside its box is not the model.
   `storedModelAtPoint` answers the front-most model there, with its layer. On the canvas the model is
   drawn in its own layer with transparent catchers in that shape, and the molecule's box takes no press,
-  so the browser hands a press to the top-most thing under the pointer. The window then compares layers
-  with a drawing part found by geometry (`handleObjectPointerDown`), so a drawing in front of a model
-  keeps its atoms, and a model in front of a drawing wins.
+  so the browser hands a press to the top-most thing under the pointer.
+- **What is on top.** One rule, in `interaction/hitTest.ts`, for press, double click, right click and
+  hover, on the page's catchers and the live model's: the front-most model drawn at a point covers the
+  drawing parts of every molecule below its layer. A part of its own drawing (Both) and of a drawing
+  above it still wins. The live model asks the same before it takes a press (`covered`), and the window
+  asks before hovering a part under a live model. A drawing tool pressed where a model covers a drawing
+  changes nothing and says so.
 - **Select tool.** A click selects the whole molecule, and the 3D Workshop makes it live as for any
   selected model. Press and drag moves the molecule (drawing and model together) at once. Shift-click,
   marquee, lasso, Select All, Tab order, the right-click menu, Delete, Cut, Copy, Paste, Duplicate,
   nudge, align, distribute, group and layer order treat it as one molecule measured by the model's drawn
-  bounds (`documentObjectInteractionBounds`, `hiddenDrawingModelBounds`).
+  bounds (`documentObjectInteractionBounds`, `hiddenDrawingModelBounds`). While no live view draws its
+  own box, a selected model has the selection frame around those bounds; it has no 3D tilt handle,
+  which would tilt the hidden drawing.
 - **Both.** The drawing behaves as always; a press on the model picture selects the whole molecule.
 - **Other tools.** Bond, atom, chain, ring, charge, eraser, mechanism arrows, hover highlights and
   the hotkeys on a hovered atom never find or light up a hidden drawing (`moleculeDrawingHidden` in
   the hit tests, the region and eraser sweeps, and the bond end and chain cover lookups). A press on the
   model with one of them changes nothing and says how to edit the drawing (`MODEL_ONLY_EDIT_STATUS`):
-  show it in 2D first. Text, shapes and arrows are still drawn there.
+  show it in 2D first. Text, shapes and arrows are still drawn there. A press does one thing: the
+  object's handler leaves it to the page's own handler and does not call it too.
+- **No part of a hidden drawing stays selected.** When a drawing becomes hidden by any road, a part
+  selection, an open label editor, an atom's menu or a hover in it is let go, and the selection becomes
+  the whole molecule. Readers never answer such a part even before the window has caught up
+  (`documentWindow/selection/shownDrawings.ts`, `nativeDeleteTargetFromSelectionPart`).
 - **Hidden marks.** Marks left out with a hidden drawing (`storedModelHiddenMarkIds`) are not drawn
   and cannot be hit, dragged or marquee-selected. A mechanism arrow from a hidden drawing is drawn from
-  the model; its curve handles sit on that painted arrow, and a dragged handle is stored where it was
-  dropped (`mechanismArrowPaintPage` in `documentWorkflow.ts`).
+  the model; its curve handles sit on that painted arrow (`mechanismArrowModelHandlePoints`), with or
+  without stored control points, and a dragged handle is stored where it was dropped
+  (`mechanismArrowPaintPage` in `documentWorkflow.ts`).
 - **Cost.** A page without models pays one key lookup per molecule, once per object list
   (`storedModelPicks.ts` keeps its answer per list). Measured 2026-12-25 in Node on the busy 8-core
   Intel Mac above, 5,000 two-atom molecules, best of three interleaved rounds: 1,000 hover lookups took
@@ -356,13 +368,22 @@ page fit read the same shape:
   against about 8 ms for the hover lookup itself; the first lookup on a new object list took 0.3 ms.
   100 clicks were within noise (726 and 803 ms without models, 788 and 773 ms with them).
 
-What only a model alone does not cover: while the 3D Workshop is still opening a model, the page goes
-by the stored record (the drawing until the opening's record is stored).
+Picks go by what is shown. While the 3D Workshop is still opening a model, the drawing is already hidden
+but the molecule holds no record that says so, so the view names the molecule as it shows it
+(`setShownStoredModel3d`). Pictures, exports and page measures go by the document.
+
+A move shows the picture that is seen moving: a retained move's preview carries the live model's layer
+with the molecule's own, and no live view opens while a gesture is held. Any held gesture on the page
+also holds back a live model's record until it has ended, so the drag is not cut off and each is its own
+Undo step. A browser drops pointer capture when a selecting press redraws a molecule, so "held" also
+counts a gesture whose pointer is still down.
 
 ### Where the model stands, and the live model's records
 
 - Alone, the model stands in its drawing's place unless the user moved it. Both stands it beside the
   drawing; going from Both to 2D stores where it stands alone, so 2D then 3D keeps the record's place.
+- The place the user gave the model in Both is kept for as long as the window's view of that molecule
+  lasts (`LiveModel3dMemory`): 2D or 3D and then Both puts it back. It is not stored in the file.
 - The surroundings Both avoids count another molecule in Both as two areas, its drawing and its model,
   so the gap between them is free.
 - A drawing turned, moved or resized while its model is being prepared or opened brings the model's
@@ -394,8 +415,9 @@ The molecule's menu offers "Make a new 3D model" for an outdated or unreadable r
 shown as stored that the 3D engine can't take up (a display-only record, which reads as current), and
 its 3D and Both entries say so instead of making one. 3D or Both chosen while a new model is being made
 joins it. The 3D Workshop command itself opens such a molecule with a new shape. When an edit (from the
-drawing in Both, an agent, a plugin, or Undo) leaves a model out of date, the drawing shows and the
-status line says so once, with how to update it (`OUTDATED_STATUS`).
+drawing in Both, an agent, a plugin, or Undo) leaves out of date a model that was shown, the drawing
+shows and the status line says so once, after the edit's own words, with how to update it
+(`OUTDATED_STATUS`). A molecule shown in 2D says nothing.
 
 A model is **outdated** after a change to any of these:
 

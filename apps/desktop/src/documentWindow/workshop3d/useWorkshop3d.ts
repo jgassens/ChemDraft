@@ -3,20 +3,26 @@ import {
   type ChemDraftDocument, type DocumentPage, type Model3dReadResult, type Model3dRecordV1, type Model3dSettings, type Model3dShow,
   type MoleculeObject
 } from "@chemdraft/chem-core";
-import { holdsStoredModel3d, pageContentObjects, pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
+import {
+  holdsStoredModel3d, moleculeDrawingHidden, pageContentObjects, pageFitObjectVisualBounds, setShownStoredModel3d
+} from "@chemdraft/document-workflow-core";
 import {
   nativeMoleculeObjectOpacity, storedModel3dOnPage, type Model3dPaper
 } from "@chemdraft/layout-engine";
 import { subscribeToModalDialogChanges } from "@chemdraft/shortcut-engine";
-import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode,
+  type RefObject
+} from "react";
 import { engine3dMoleculeSizeLimitReason } from "../../engine3dSidecar";
 import {
   formatElementList, nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal
 } from "../../documentWorkflow";
 import {
   LiveModel3d, createSvgLiveModel3dSurface, model3dSessionSeed,
-  type LiveModel3dOptions, type LiveModel3dState, type LiveRect
+  type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
+import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
 import type { CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import { Workshop3dLayer } from "./Workshop3dLayer";
@@ -73,6 +79,10 @@ export interface Workshop3dSync {
   pxPerUnit: number;
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string): boolean;
   setStatus(message: string): void;
+  /** Adds to what the status line says now. */
+  appendStatus?(message: string): void;
+  /** Changes with every status written, so that an edit's own words are told from older ones. */
+  statusSerial?(): number;
   cancelSpin3d(): void;
   /** Switches to the Select tool; false, having said why, when that can't be done now. */
   selectTool(): boolean;
@@ -83,6 +93,8 @@ export interface Workshop3dSync {
    * off and lose its change, so records wait until it ends.
    */
   drawingHeld?: boolean;
+  /** A pointer holds a gesture on the page now (a drag of a body, a part, a handle): records wait for its end. */
+  gestureHeld?(): boolean;
   /** Objects whose move, turn or resize is being previewed: their live models give way to the page's picture. */
   movingIds?: readonly string[];
 }
@@ -111,7 +123,15 @@ export class Workshop3dController {
   private readonly listeners = new Set<() => void>();
   private readonly menus = new WeakMap<MoleculeObject, Model3dReadResult>();
   /** What each molecule with a record read last time, to say once that an edit left its model out of date. */
-  private readonly readsSeen = new Map<string, { molecule: MoleculeObject; status: Model3dReadResult["status"] }>();
+  private readonly readsSeen = new Map<string, { molecule: MoleculeObject; status: Model3dReadResult["status"]; seen: boolean }>();
+  private statusSeen?: number;
+  /** Where each molecule's model stood in Both (`LiveModel3dMemory`). */
+  private readonly memories = new Map<string, LiveModel3dMemory>();
+  /** Molecules picks see as their live view shows them, and what each was told. */
+  private standIns = new Map<MoleculeObject, MoleculeObject>();
+  private standInIds = "";
+  /** A selected model waits for a held gesture to end before it goes live. */
+  private postponed = false;
   private seenObjects?: readonly DocumentPage["objects"][number][];
   /** Records handed out while a drawing's handle was held, stored in order once it is let go. */
   private deferred: { id: string; record: Model3dRecordV1; label: string }[] = [];
@@ -130,6 +150,13 @@ export class Workshop3dController {
     return () => { this.listeners.delete(listener); };
   };
   readonly snapshot = (): number => this.revision;
+  /** Changes when a live view hides or gives back a drawing the record does not: picks are asked again. */
+  readonly standInKey = (): string => this.standInIds;
+
+  /** Something waits for the gesture now held to end. */
+  get waiting(): boolean {
+    return this.postponed || this.deferred.length > 0;
+  }
 
   /** Called when the document, selection, tool, dialogs, page, paper or zoom changed. */
   sync(next: Workshop3dSync): void {
@@ -165,26 +192,44 @@ export class Workshop3dController {
       }
       const graphChanged = entry.molecule !== molecule && model3dGraphSignature(entry.molecule) !== model3dGraphSignature(molecule);
       if (graphChanged) entry.ask = undefined;
+      const redrawn = entry.molecule !== molecule;
       entry.molecule = molecule;
       entry.live?.update(molecule);
+      // A committed move takes its preview off in this frame: the live picture is there with it.
+      if (redrawn) entry.live?.drawNow();
       if (previous && previous.paper !== next.paper) entry.live?.setPaper(next.paper);
       if (previous && previous.pxPerUnit !== next.pxPerUnit) entry.live?.viewportChanged();
       if (!this.wanted(entry)) this.remove(entry);
     }
 
+    // A press that selects may be a drag: the picture pressed stays the one that moves, and the live one takes over after.
+    this.postponed = false;
     if (this.enabled && !this.ended && selected && !this.entries.has(selected.id)) {
       const read = readModel3d(selected);
-      if (read.status === "current" && read.model.show !== "2d") this.ensure(selected);
+      if (read.status === "current" && read.model.show !== "2d") {
+        if (next.gestureHeld?.()) this.postponed = true;
+        else this.ensure(selected);
+      }
     }
-    const outdated = this.newlyOutdated(next.page);
-    if (outdated) next.setStatus(OUTDATED_STATUS);
-    if (!next.drawingHeld && this.deferred.length) this.flushDeferred(next);
+    if (this.newlyOutdated(next.page)) this.sayOutdated(next);
+    this.statusSeen = next.statusSerial?.();
+    if (!this.held() && this.deferred.length) this.flushDeferred(next);
     if (selectedChanged || had > 0 || this.entries.size > 0) this.bump();
   }
 
+  private held(): boolean {
+    return Boolean(this.syncState?.drawingHeld || this.syncState?.gestureHeld?.());
+  }
+
+  /** After the edit's own words, a warning among them, never in their place. */
+  private sayOutdated(sync: Workshop3dSync): void {
+    if (sync.appendStatus && sync.statusSerial?.() !== this.statusSeen) sync.appendStatus(OUTDATED_STATUS);
+    else sync.setStatus(OUTDATED_STATUS);
+  }
+
   /**
-   * Whether an edit (from the drawing in Both, an agent, a plugin, Undo) just left some molecule's model out of date. A
-   * page without models walks its object list once per change, one key lookup per molecule.
+   * Whether an edit (from the drawing in Both, an agent, a plugin, Undo) just left out of date some molecule's model that
+   * was on show, so that the drawing takes its place. A page without models walks its object list once per change, one key lookup per molecule.
    */
   private newlyOutdated(page: DocumentPage): boolean {
     if (page.objects === this.seenObjects) return false;
@@ -198,8 +243,9 @@ export class Workshop3dController {
       const seen = this.readsSeen.get(object.id);
       if (seen?.molecule === object) continue;
       const status = this.readOf(object).status;
-      if (!first && seen?.status === "current" && status === "outdated") found = true;
-      this.readsSeen.set(object.id, { molecule: object, status });
+      if (!first && seen?.seen && status === "outdated") found = true;
+      const read = this.readOf(object);
+      this.readsSeen.set(object.id, { molecule: object, status, seen: read.status === "current" && read.model.show !== "2d" });
     }
     for (const id of this.readsSeen.keys()) if (!present.has(id)) this.readsSeen.delete(id);
     return found;
@@ -269,6 +315,7 @@ export class Workshop3dController {
   /** Lets go of every live model and keeps the requests, for a layer that is taken down. */
   readonly release = (): void => {
     for (const entry of this.entries.values()) this.drop(entry);
+    this.publishStandIns();
   };
 
   /** The choices for the molecule that was right-clicked; none with several objects selected. */
@@ -343,9 +390,10 @@ export class Workshop3dController {
       const isMoving = moving.has(entry.id);
       return {
         id: entry.id, molecule: entry.molecule, layerIndex: page.objects.findIndex(object => object.id === entry.id),
-        hidesDrawing,
+        // While the page's own picture moves, turns or resizes, it must be seen.
+        hidesDrawing: hidesDrawing && !isMoving,
         hidesStoredModel: entry.paintVisible && state.show !== "2d" && !isMoving,
-        hiddenMarkIds: hidesDrawing ? this.hiddenMarks(entry, page) : [],
+        hiddenMarkIds: hidesDrawing && !isMoving ? this.hiddenMarks(entry, page) : [],
         moving: isMoving
       };
     });
@@ -353,6 +401,28 @@ export class Workshop3dController {
 
   models(): readonly LiveModel3d[] {
     return [...this.entries.values()].flatMap(entry => entry.live ? [entry.live] : []);
+  }
+
+  /** Whether something drawn over `live` takes a pointer at `at` (`canvasPointCoveredAbove`). */
+  covered(live: LiveModel3d, at: { x: number; y: number }, eventTarget: EventTarget | null): boolean {
+    const sync = this.syncState;
+    const entry = [...this.entries.values()].find(candidate => candidate.live === live);
+    if (!sync || !entry) return false;
+    const objects = sync.page.objects;
+    const layer = objects.findIndex(object => object.id === entry.id);
+    // Text, shapes, arrows and marks take their own events. A molecule's frame is not its drawing: geometry decides.
+    const ownerId = eventTarget instanceof Element
+      ? eventTarget.closest("[data-object-id],[data-page-svg-object-visual]") : null;
+    const id = ownerId?.getAttribute("data-object-id") ?? ownerId?.getAttribute("data-page-svg-object-visual");
+    const owner = objects.findIndex(object => object.id === id);
+    if (owner > layer && objects[owner]!.type !== "molecule") return true;
+    return canvasPointCoveredAbove(objects, layer, at, eventTarget, hitToleranceForScale(sync.pxPerUnit));
+  }
+
+  /** Whether a live model takes a press at `at`, so that the page lights nothing under it. */
+  takesPoint(at: { x: number; y: number }, eventTarget: EventTarget | null = null): boolean {
+    const pointer = { pointerId: -1, x: at.x, y: at.y, pointerType: "mouse" };
+    return this.models().some(live => live.hitTest(pointer) !== undefined && !this.covered(live, at, eventTarget));
   }
 
   page(): DocumentPage | undefined { return this.syncState?.page; }
@@ -396,6 +466,7 @@ export class Workshop3dController {
         clear: surface.clear
       },
       paper: sync.paper,
+      memory: this.memoryOf(id),
       pxPerUnit: () => this.syncState?.pxPerUnit ?? 1,
       reachable: () => {
         const page = this.syncState?.page;
@@ -502,8 +573,8 @@ export class Workshop3dController {
     const sync = this.syncState;
     if (!sync || this.entries.get(entry.id) !== entry) return;
     entry.ask = undefined;
-    // The handle's own change lands first; this record, made for the drawing as it was, turns with it (drawnAt).
-    if (sync.drawingHeld) {
+    // The gesture's own change lands first; this record, made for the drawing as it was, turns with it (drawnAt).
+    if (this.held()) {
       this.deferred.push({ id: entry.id, record, label });
       return;
     }
@@ -564,6 +635,37 @@ export class Workshop3dController {
     return nativeMoleculeObjectOpacity(entry.molecule);
   }
 
+  private memoryOf(id: string): LiveModel3dMemory {
+    let memory = this.memories.get(id);
+    if (!memory) this.memories.set(id, memory = {});
+    return memory;
+  }
+
+  /**
+   * Tells picks which drawings a live view hides that the record does not yet (a model still opening), so that they go by
+   * what is shown (`setShownStoredModel3d`).
+   */
+  private publishStandIns(): void {
+    const next = new Map<MoleculeObject, MoleculeObject>();
+    const ids: string[] = [];
+    for (const entry of this.enabled ? this.entries.values() : []) {
+      if (!entry.paintVisible || !entry.live?.state().hidesDrawing) continue;
+      let shown = this.standIns.get(entry.molecule);
+      if (!shown) {
+        if (moleculeDrawingHidden(entry.molecule)) continue;
+        const record = entry.live.standInRecord();
+        if (!record) continue;
+        shown = withModel3d(entry.molecule, record);
+      }
+      next.set(entry.molecule, shown);
+      ids.push(entry.id);
+    }
+    for (const molecule of this.standIns.keys()) if (!next.has(molecule)) setShownStoredModel3d(molecule, undefined);
+    for (const [molecule, shown] of next) setShownStoredModel3d(molecule, shown);
+    this.standIns = next;
+    this.standInIds = ids.join(" ");
+  }
+
   private drop(entry: Entry): void {
     entry.live?.dispose();
     entry.live = undefined;
@@ -579,6 +681,7 @@ export class Workshop3dController {
   }
 
   private bump(): void {
+    this.publishStandIns();
     this.revision += 1;
     for (const listener of [...this.listeners]) listener();
   }
@@ -619,6 +722,9 @@ export const OUTDATED_STATUS = "The 3D model is out of date: the structure chang
 /** Said when a drawing tool presses a molecule shown as its 3D model alone: its drawing is hidden, so nothing is edited. */
 export const MODEL_ONLY_EDIT_STATUS = "This molecule is shown as its 3D model. To edit its drawing, show it in 2D first: " +
   "right-click the molecule and choose 2D.";
+
+/** Said when a drawing tool presses a model that lies over another drawing. */
+export const MODEL_COVERS_STATUS = "A 3D model lies over the drawing here. Move the model to edit what is under it.";
 
 /** Why this object can't have a model, or undefined when it can. */
 function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] | undefined): string | undefined {
@@ -692,26 +798,59 @@ export interface UseWorkshop3dOptions extends Workshop3dSync {
  * `workshop` is the same object for the life of the tab, and `layer` for the life of its zoom, so that
  * a render with nothing changed does nothing here.
  */
-export function useWorkshop3d(options: UseWorkshop3dOptions): { layer: ReactNode; workshop: Workshop3dController } {
+export function useWorkshop3d(options: UseWorkshop3dOptions): {
+  layer: ReactNode;
+  workshop: Workshop3dController;
+  /** Changes when a live view hides or shows a drawing the record does not: the window filters its picks again. */
+  standInKey: string;
+  /** A held gesture ended: what waited for it goes on. */
+  gestureEnded(): void;
+} {
   const latest = useRef(options);
   latest.current = options;
   const controller = useMemo(() => new Workshop3dController(latest.current.createLive), [options.tabId]);
+  const standInKey = useSyncExternalStore(controller.subscribe, controller.standInKey, controller.standInKey);
+  const [gesturesEnded, setGesturesEnded] = useState(0);
+  const waiting = useRef(controller);
+  waiting.current = controller;
+  const gestureEnded = useCallback(() => {
+    if (waiting.current.waiting) setGesturesEnded(count => count + 1);
+  }, []);
+  useEffect(() => {
+    // A gesture whose end path releases no capture (a lost one) still ends with its pointer.
+    const view = latest.current.pageElement.current?.ownerDocument.defaultView;
+    if (!view) return;
+    let timer: number | undefined;
+    const ended = () => {
+      view.clearTimeout(timer);
+      timer = view.setTimeout(gestureEnded, 0);
+    };
+    const events = ["pointerup", "pointercancel", "lostpointercapture", "blur"] as const;
+    for (const type of events) view.addEventListener(type, ended, true);
+    return () => {
+      view.clearTimeout(timer);
+      for (const type of events) view.removeEventListener(type, ended, true);
+    };
+  }, [gestureEnded]);
   useLayoutEffect(() => {
     const { document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
     controller.sync({
       document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
       commit: (update, label) => latest.current.commit(update, label),
       setStatus: message => latest.current.setStatus(message),
+      appendStatus: message => latest.current.appendStatus?.(message),
+      statusSerial: () => latest.current.statusSerial?.() ?? 0,
+      gestureHeld: () => latest.current.gestureHeld?.() === true,
       cancelSpin3d: () => latest.current.cancelSpin3d(),
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()
     });
   }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.paper,
-    options.pxPerUnit, options.drawingHeld, options.movingIds]);
+    options.pxPerUnit, options.drawingHeld, options.movingIds, gesturesEnded]);
   useEffect(() => subscribeToModalDialogChanges(controller.dialogsChanged), [controller]);
   useEffect(() => controller.release, [controller]);
   const layer = useMemo(
     () => createElement(Workshop3dLayer, { controller, pageElement: options.pageElement, pxPerUnit: options.pxPerUnit }),
     [controller, options.pageElement, options.pxPerUnit]);
-  return { layer, workshop: controller };
+  return { layer, workshop: controller, standInKey, gestureEnded };
 }

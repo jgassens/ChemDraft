@@ -45,6 +45,7 @@ function Workshop3dPointer({ controller, pageElement, pxPerUnit }: {
     const stop = connectLiveModel3dPointer({
       target,
       models: () => controller.models(),
+      covered: (model, at, eventTarget) => controller.covered(model, at, eventTarget),
       toPage: (clientX, clientY) => pagePointFromRenderedPageRect(
         target.getBoundingClientRect(), scale.current, { x: clientX, y: clientY }),
       setCursor: cursor => {

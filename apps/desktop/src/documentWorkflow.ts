@@ -37,7 +37,8 @@ import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
-import { hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden } from "@chemdraft/document-workflow-core";
+import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
+  storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
@@ -11820,6 +11821,14 @@ export function mechanismArrowHandlePoints(
   return mechanismArrowGeometry(mechanismArrowPaintPage(page, object), object)?.controls ?? [];
 }
 
+/**
+ * The handles of an arrow painted somewhere its stored control points do not say (it ends on a stored 3D model, or has
+ * none and ends there). Undefined for any other arrow, whose stored points are its handles.
+ */
+export function mechanismArrowModelHandlePoints(page: DocumentPage, object: MechanismArrowObject): PagePoint[] | undefined {
+  return mechanismArrowPaintPage(page, object) === page ? undefined : mechanismArrowHandlePoints(page, object);
+}
+
 /** Drags one Bezier handle: the user snakes the arrow around whatever is in the way. */
 export function applyMechanismArrowControlPoint(
   document: ChemDraftDocument,
@@ -12037,6 +12046,8 @@ export function findNativeMoleculeAtomHit(
 export interface NativeMoleculeHitTolerance {
   atomHitRadius?: number;
   bondHitRadius?: number;
+  /** The slack around a stored 3D model, which covers what is drawn under it. */
+  modelHitRadius?: number;
 }
 
 export function findNativeMoleculeDeleteHit(
@@ -12240,7 +12251,11 @@ export function nativeLabelPressTarget(
 ): NativeMoleculeDeleteTarget | undefined {
   // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
-  const atom = nativeAtomAtLabel(page, point);
+  const found = nativeAtomAtLabel(page, point);
+  // A label under a stored 3D model is not there to press (`storedModelAtPoint`).
+  const cover = found && storedModelAtPoint(page.objects, point, STORED_MODEL_HIT_SCREEN_PX);
+  const atom = found && cover && page.objects.findIndex(object => object.id === found.objectId) < cover.layerIndex
+    ? undefined : found;
   // Inside its round target the atom has every point, the middle of a short bond too.
   if (!atom || atom.distanceToPointer <= atomHitRadius || target?.kind !== "bond") return atom;
   if (!nativeLabelAt(page, point)?.drawn) return target;

@@ -20,12 +20,28 @@ export function holdsStoredModel3d(object: DocumentObject): object is MoleculeOb
   return unknown !== undefined && Object.hasOwn(unknown, MODEL3D_KEY);
 }
 
+// A live view can hide a drawing before the molecule holds a record that says so (a model still opening). Picks go by
+// what is shown, so the view names the molecule as it shows it. Pictures and measures (below) go by the document.
+const standIns = new WeakMap<DocumentObject, MoleculeObject>();
+let standInRevision = 0;
+
+/** Picks see `molecule` (this very object) as `shown`, until called again with `shown` undefined. */
+export function setShownStoredModel3d(molecule: MoleculeObject, shown: MoleculeObject | undefined): void {
+  if (standIns.get(molecule) === shown) return;
+  if (shown) standIns.set(molecule, shown);
+  else standIns.delete(molecule);
+  standInRevision += 1;
+}
+
+const asShown = (object: DocumentObject): DocumentObject => standIns.get(object) ?? object;
+
 /**
- * Whether the page shows `object` as its stored 3D model alone: its drawing is not drawn, so nothing may edit it.
+ * Whether the page shows `object` as its 3D model alone: its drawing is not drawn, so nothing may edit it.
  * A plain boolean, not a type guard: its false branch still holds molecules.
  */
 export function moleculeDrawingHidden(object: DocumentObject): boolean {
-  return holdsStoredModel3d(object) && storedModel3dHidesDrawing(object);
+  const shown = asShown(object);
+  return holdsStoredModel3d(shown) && storedModel3dHidesDrawing(shown);
 }
 
 /** The model's drawn bounds of a molecule shown as its model alone; undefined for any other object. */
@@ -43,13 +59,14 @@ interface ObjectsModels {
 const NONE: ReadonlySet<string> = new Set();
 const anchorPage = createEmptyDocument({ title: "Stored models", now: "2026-01-01T00:00:00.000Z" }).pages[0]!;
 // Page object arrays are immutable snapshots: a pointer move asks again about the same array.
-const objectsModels = new WeakMap<readonly DocumentObject[], ObjectsModels | null>();
+const objectsModels = new WeakMap<readonly DocumentObject[], { revision: number; models: ObjectsModels | null }>();
 
 function modelsOf(objects: readonly DocumentObject[]): ObjectsModels | undefined {
   const known = objectsModels.get(objects);
-  if (known !== undefined) return known ?? undefined;
+  if (known?.revision === standInRevision) return known.models ?? undefined;
   let found: ObjectsModels | null = null;
-  objects.forEach((object, layerIndex) => {
+  objects.forEach((pageObject, layerIndex) => {
+    const object = asShown(pageObject);
     if (!holdsStoredModel3d(object)) return;
     const record = shownStoredModel3d(object);
     if (!record) return;
@@ -59,7 +76,7 @@ function modelsOf(objects: readonly DocumentObject[]): ObjectsModels | undefined
       .push({ molecule: object, layerIndex, hidesDrawing });
     if (hidesDrawing) (found.hiddenDrawingIds as Set<string>).add(object.id);
   });
-  objectsModels.set(objects, found);
+  objectsModels.set(objects, { revision: standInRevision, models: found });
   return found ?? undefined;
 }
 
@@ -72,7 +89,7 @@ export function hiddenDrawingMoleculeIds(objects: readonly DocumentObject[]): Re
 export function storedModelHiddenMarkIds(objects: readonly DocumentObject[]): ReadonlySet<string> {
   const models = modelsOf(objects);
   if (!models?.hiddenDrawingIds.size) return NONE;
-  models.hiddenMarkIds ??= storedModel3dOnPage({ ...anchorPage, objects: [...objects] })?.hiddenMarkIds ?? NONE;
+  models.hiddenMarkIds ??= storedModel3dOnPage({ ...anchorPage, objects: objects.map(asShown) })?.hiddenMarkIds ?? NONE;
   return models.hiddenMarkIds;
 }
 

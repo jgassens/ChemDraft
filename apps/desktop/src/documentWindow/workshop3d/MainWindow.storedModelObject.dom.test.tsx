@@ -273,19 +273,33 @@ describe("a molecule shown as its 3D model on the page", () => {
 
   it("in Both keeps the drawing as always and takes the whole molecule from its model", async () => {
     const molecule = stored("caffeine", { show: "both", settings: { hydrogens: "none" } });
-    // What a click on a drawing's atom and bond picks without any model.
+    // What a click on each of the drawing's atoms and bonds picks without any model.
+    const atom = (id: string) => molecule.atoms.find(candidate => candidate.id === id)!;
+    const places = [...molecule.atoms, ...molecule.bonds.map(bond => ({
+      x: (atom(bond.fromAtomId).x + atom(bond.toAtomId).x) / 2, y: (atom(bond.fromAtomId).y + atom(bond.toAtomId).y) / 2
+    }))];
+    // The press goes to the molecule's own box, as the browser hands it over.
+    const press = (at: { x: number; y: number }) => act(async () => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0,
+          buttons: type === "pointerdown" ? 1 : 0, clientX: at.x, clientY: at.y });
+        Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+        container.querySelector(`[data-object-id="${molecule.id}"]`)!.dispatchEvent(event);
+      }
+    });
     const picks = async () => {
       const out: unknown[] = [];
-      const [a, b] = [molecule.atoms[0]!, molecule.atoms.find(atom => atom.id === molecule.bonds[0]!.toAtomId)!];
-      for (const at of [a, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }]) {
+      for (const at of places) {
         await click({ x: 5, y: 5 });
-        await click(at);
+        await press(at);
         out.push({ selected: selected(), part: snapshot().selectedNativeMoleculePart });
       }
       return out;
     };
     await mount(pageOf([withoutModel3d(molecule)]));
     const plain = await picks();
+    expect(plain.map(pick => (pick as { part?: { kind: string } }).part?.kind)).toEqual(
+      [...molecule.atoms.map(() => "atom"), ...molecule.bonds.map(() => "bond")]);
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount(pageOf([molecule]));

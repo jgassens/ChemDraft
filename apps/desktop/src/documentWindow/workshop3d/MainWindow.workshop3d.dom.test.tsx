@@ -546,7 +546,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     // Undo brings back the outdated record: the drawing shows, and the status says how to update the model.
     await command("edit.undo");
     expect(record().status).toBe("outdated");
-    expect(status()).toBe(OUTDATED_STATUS);
+    expect(status()).toBe(`Undid Update 3D model. ${OUTDATED_STATUS}`);
   });
 
   it("ends on cut and on the quit save question", async () => {
