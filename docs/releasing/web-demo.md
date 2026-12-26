@@ -54,6 +54,15 @@ without git has none.
   object on a page, and closing that tab asks "Close this drawing?" (Cancel, Close, Save again), also when it has no
   unsaved changes. A drawing opened from a file and not changed, an empty page, and a tab never saved keep the
   ordinary rules.
+- The demo bar has Undo and Redo buttons, directly right of the Help menu. `DemoBar.tsx` places them from the measured
+  right edge of the last menu title and hides them until it is measured. Redo's arrow is mirrored on an inner group
+  because Safari ignores a transform on the outer svg. They run the app's own Edit > Undo and Redo, never take the
+  focus from the drawing or an open text field, and are unavailable (`aria-disabled`, so a focused button keeps its
+  focus) when there is nothing to do; any text field with the focus keeps them on, since text has its own undo. The
+  buttons and, on a Mac, Ctrl+Z and Shift+Ctrl+Z outside a text field (`webDemo/undoKeys.ts`) are there for visitors
+  whose browser or extension keeps Cmd+Z from the page. An extension that keeps websites from using keyboard
+  shortcuts can take Ctrl+Z too; the demo does not work around it, since the visitor chose it, and the buttons always
+  work. The tooltips and the Edit menu show the usual key names for the system (`webDemo/text.ts`).
 - A window narrower than 900 pixels gets a short page, and the app's code is not loaded.
 - Drawings never leave the computer. See [Connections the page makes](#connections-the-page-makes).
 
@@ -237,7 +246,7 @@ It checks:
   missing file; on any other address (this computer included), that header on none of them.
 - **The whole run** (the prediction and the plugin's workers included): no request to another site, no console error, nothing blocked by the policy, workers
   included. It also lists the worker scripts that started.
-- **Drawing:** a ring drawn by a real click, undo, `CC(=O)Oc1ccccc1C(=O)O` pasted by a real paste, the Inspector
+- **Drawing:** a ring drawn by a real click, undo, the demo bar's Undo and Redo (the ring goes and comes back, the drawing area keeps the focus, and on a Mac Ctrl+Z undoes it), `CC(=O)Oc1ccccc1C(=O)O` pasted by a real paste, the Inspector
   showing C9H8O4, Spin 3D starting (its overlay, `data-spin3d-overlay`, is on the page), Copy As SMILES and PNG, Save downloading a `.chemdraft` file (XML, with the
   molecule's atoms in it), SVG export downloading an SVG.
 - **Interactive 3D:** started from the Structure menu, its overlay is on the page and the status line shows the

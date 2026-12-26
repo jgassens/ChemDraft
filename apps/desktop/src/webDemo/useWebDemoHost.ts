@@ -7,6 +7,24 @@ import { keepUndoKeysInPage } from "./undoKeys";
 /** Sent on `window` once, when the drawing gets its first object. The demo bar drops its hint. */
 export const WEB_DEMO_FIRST_OBJECT_EVENT = "chemdraft-web-demo-first-object";
 
+/**
+ * Sent on `window` whenever Undo or Redo becomes available or unavailable. The demo bar is a separate React root, so
+ * it reads the state from `webDemoHistoryState()` when it mounts and from this event after that.
+ */
+export const WEB_DEMO_HISTORY_EVENT = "chemdraft-web-demo-history";
+
+/** The app's own command event (`DOM_COMMAND_EVENT` in window-manager); this folder imports nothing from the app. */
+export const WEB_DEMO_COMMAND_EVENT = "chemdraft:native-command";
+
+export interface WebDemoHistoryState { readonly canUndo: boolean; readonly canRedo: boolean }
+
+let historyState: WebDemoHistoryState = { canUndo: false, canRedo: false };
+
+/** The last state the document window sent. Nothing to undo or redo until it has sent one. */
+export function webDemoHistoryState(): WebDemoHistoryState {
+  return historyState;
+}
+
 interface Ref<T> { readonly current: T }
 interface FileState { readonly dirty: boolean }
 interface Drawing { readonly pages: readonly { readonly objects: readonly unknown[] }[] }
@@ -18,6 +36,9 @@ export interface WebDemoHost<D extends Drawing> {
   readonly fileState: FileState;
   /** An atom label or text box is open: its letters are in `document` before any unsaved flag counts them. */
   readonly textOpen: boolean;
+  /** The drawing has something to undo or redo. An open text field also counts for both: text has its own undo. */
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
   readonly documentTabsRef: Ref<readonly { readonly id: string }[]>;
   readonly activeDocumentTabIdRef: Ref<string>;
   readonly fileStateRef: Ref<FileState>;
@@ -84,6 +105,14 @@ export function useWebDemoHost<D extends Drawing>(host: WebDemoHost<D>): void {
   hostRef.current = host;
 
   useEffect(() => keepUndoKeysInPage(), []);
+
+  const undoAvailable = host.canUndo || host.textOpen;
+  const redoAvailable = host.canRedo || host.textOpen;
+  useEffect(() => {
+    if (historyState.canUndo === undoAvailable && historyState.canRedo === redoAvailable) return;
+    historyState = { canUndo: undoAvailable, canRedo: redoAvailable };
+    window.dispatchEvent(new CustomEvent(WEB_DEMO_HISTORY_EVENT));
+  }, [undoAvailable, redoAvailable]);
 
   // Per tab, the drawing as it was when the tab was last on the screen without unsaved changes. A never-saved tab
   // has nothing else to compare with. A held drag or an open preview is not in it: it is not work until it ends,
