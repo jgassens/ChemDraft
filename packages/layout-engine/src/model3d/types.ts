@@ -15,7 +15,7 @@ export interface Model3DAtom {
   /** The label's own charge and reading anchor, as the page planned them. */
   labelCharge?: string;
   labelAnchor?: AtomLabelAnchor;
-  /** A stand-in for an unknown group takes a neutral ball instead of its simulated element's color. */
+  /** A stand-in for an unknown group: drawn hollow and dashed, never in its simulated element's color. */
   neutral?: boolean;
   /** Added H grows from this atom. An absent ID or missing parent means a drawn H at full strength. */
   parentAtomId?: string;

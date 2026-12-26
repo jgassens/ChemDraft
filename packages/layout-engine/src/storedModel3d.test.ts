@@ -540,6 +540,18 @@ it("shows a mark's charge on the model alone, and leaves it on the drawing's mar
   }
 });
 
+it("shows an own charge that cancels its mark's on the model in both", () => {
+  // Own -1 and a +1 mark: the atom's charge is 0, which the record leaves out.
+  const molecule = labelledModel("O", "O", { charge: 0, markCharge: 1, show: "both", settings: { atomLabels: "all" } });
+  expect(record(molecule).atoms[0]?.formalCharge).toBeUndefined();
+  expect(inputOf(molecule).atoms[0]?.formalCharge).toBe(-1);
+  const inks = shapesOf(layoutStoredModel3d(molecule, record(molecule))!.fragments).filter(shape => shape.key.includes("atom-0-label-ink-"));
+  expect(inks.map(ink => ink.children[0]?.kind === "text" ? ink.children[0].text : "").join("")).toBe("O-");
+  // With no mark, a missing charge stays none.
+  const plain = labelledModel("O", "O", { charge: 0, show: "both", settings: { atomLabels: "all" } });
+  expect(inputOf(plain).atoms[0]?.formalCharge).toBeUndefined();
+});
+
 it("draws the full charge exactly once on a page with a charge mark", () => {
   for (const [label, simulated] of [["NMe3", "N"], ["O", "O"]] as const) for (const show of ["3d", "both"] as const) {
     const molecule = labelledModel(label, simulated, { charge: 1, markCharge: 1, show, settings: { atomLabels: "all" } });

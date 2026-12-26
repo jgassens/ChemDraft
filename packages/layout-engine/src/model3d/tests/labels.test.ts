@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { element, elements } from "../elements";
 import { layoutModel3D } from "../index";
 import { measureTextRun } from "../../textMetrics";
+import { ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignRaiseEm } from "../../chargeSign";
 import type { PageSvgElementFragment } from "../../index";
 import { fixture } from "./fixtures";
 
@@ -56,25 +57,73 @@ it.each([false, true])("keeps contrasting element labels through depth and rotat
 });
 
 
-it("uses a neutral color for an unknown stand-in, not its simulated element's", () => {
-  const input = fixture("ethanol", { style: "wireframe", look: "flat", atomLabels: "none", depthFade: 0 });
-  const atoms = [{ ...input.atoms[0]!, id: "unknown", element: "C", label: "R1", neutral: true }];
-  const unknown = layoutModel3D({ ...input, atoms, bonds: [] });
-  const plain = layoutModel3D({ ...input, atoms: atoms.map(({ neutral: _neutral, ...atom }) => atom), bonds: [] });
-  const fill = (layout: typeof unknown) => layout.fragments.find(fragment => fragment.tag === "circle")!.attrs.fill;
-  expect(fill(unknown)).toBe("#6b676f");
-  expect(fill(unknown)).not.toBe(fill(plain));
+function shapes(fragments: readonly PageSvgElementFragment[]): PageSvgElementFragment[] {
+  return fragments.flatMap(fragment => [fragment, ...shapes(fragment.children.filter((child): child is PageSvgElementFragment => child.kind === "element"))]);
+}
+
+/** Ethanol with its first carbon standing in for an unknown group. */
+function standIn(style: "ball-stick" | "stick" | "wireframe" | "space-filling", look: "flat" | "glossy", dark: boolean,
+  extra: Partial<Parameters<typeof fixture>[1]> = {}) {
+  const input = fixture("ethanol", { style, look, atomLabels: "none", ...extra });
+  const atoms = input.atoms.map((atom, index) => index === 0 ? { ...atom, label: "R1", neutral: true } : atom);
+  return layoutModel3D({ ...input, atoms, view: { ...input.view, dark, paper: dark ? "#202428" : "#ffffff" } });
+}
+
+const ink = "#e040b8";
+
+it("keeps the stand-in's ink clear on light and dark paper and on either card", () => {
+  for (const paper of ["#ffffff", "#f4f6f8", "#202428", "#323639"]) expect(contrast(ink, paper), paper).toBeGreaterThanOrEqual(3);
 });
 
-it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("outlines a neutral stand-in in %s, both looks and on both papers", style => {
-  for (const look of ["flat", "glossy"] as const) for (const dark of [false, true]) {
-    const input = fixture("ethanol", { style, look, atomLabels: "none", depthFade: 0 });
-    const atoms = [{ ...input.atoms[0]!, id: "unknown", element: "C", label: "R", neutral: true }];
-    const { fragments } = layoutModel3D({ ...input, atoms, bonds: [],
-      view: { ...input.view, dark, paper: dark ? "#202428" : "#ffffff" } });
-    const rim = dark ? "#e1e8ee" : "#1e2226";
-    expect(fragments.some(fragment => fragment.key.startsWith("atom-0") && fragment.attrs.stroke === rim)).toBe(true);
+it.each(["ball-stick", "space-filling"] as const)("draws an unknown stand-in in %s as a hollow ball with a dashed outline", style => {
+  for (const look of ["flat", "glossy"] as const) for (const dark of [false, true]) for (const background of ["none", "card"] as const) {
+    const paper = background === "card" ? (dark ? "#323639" : "#f4f6f8") : dark ? "#202428" : "#ffffff";
+    const { fragments } = standIn(style, look, dark, { depthFade: 0, background, perspective: 1 });
+    const ball = fragments.find(fragment => fragment.key === "atom-0")!;
+    // Filled with the paper, so what is behind it stays hidden, and never glossed.
+    expect(ball.attrs.fill, `${look} ${dark} ${background}`).toBe(paper);
+    const outline = style === "space-filling" ? fragments.find(fragment => fragment.key === "atom-0-rim")! : ball;
+    expect(outline.attrs.stroke).toBe(ink);
+    expect(String(outline.attrs["stroke-dasharray"])).toMatch(/^[\d.]+ [\d.]+$/);
+    if (style === "space-filling") expect(outline.attrs.fill).toBe("none");
+    // The other atoms keep their element colors and shading.
+    expect(String(fragments.find(fragment => fragment.key === "atom-1")!.attrs.fill)).toMatch(/^url\(#/);
+    expect(fragments.find(fragment => fragment.key === "atom-0-label")).toBeDefined();
   }
+});
+
+it.each(["stick", "wireframe"] as const)("draws an unknown stand-in in %s as dashed bond halves in one ink, with its label at the atom", style => {
+  for (const look of ["flat", "glossy"] as const) for (const dark of [false, true]) {
+    const layout = standIn(style, look, dark, { depthFade: 0 });
+    const all = shapes(layout.fragments);
+    expect(all.some(shape => shape.key === "atom-0" || shape.key.startsWith("atom-0-"))
+      && !all.some(shape => shape.key === "atom-0")).toBe(true);
+    // Ethanol's first carbon has four bonds: to the other carbon and three hydrogens.
+    const halves = all.filter(shape => shape.attrs["stroke-dasharray"] !== undefined);
+    expect(halves).toHaveLength(4);
+    for (const half of halves) {
+      expect(half.tag).toBe("line");
+      expect(half.attrs.stroke).toBe(ink);
+    }
+    const label = layout.fragments.find(fragment => fragment.key === "atom-0-label")!;
+    const at = layout.atoms.find(atom => atom.id === "1")!;
+    const letters = label.children.filter((child): child is PageSvgElementFragment => child.kind === "element");
+    // Centered on the atom: the run centers straddle it, within the label's size.
+    const xs = letters.map(letter => Number(letter.attrs.x)), size = Number(letters[0]!.attrs["font-size"]);
+    expect(Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - at.x)).toBeLessThan(0.25 * size);
+    expect(Math.min(...xs)).toBeLessThan(at.x);
+    expect(Math.max(...xs)).toBeGreaterThan(at.x);
+    // No other shape takes the stand-in's ink.
+    expect(all.filter(shape => shape.attrs.stroke === ink || shape.attrs.fill === ink)).toHaveLength(4);
+  }
+});
+
+it("fades the stand-in's ink with depth, as every other color", () => {
+  const near = standIn("wireframe", "flat", false, { depthFade: 0 });
+  const faded = standIn("wireframe", "flat", false, { depthFade: 1 });
+  const strokes = (layout: typeof near) => shapes(layout.fragments).filter(shape => shape.attrs["stroke-dasharray"] !== undefined).map(shape => shape.attrs.stroke);
+  expect(new Set(strokes(near))).toEqual(new Set([ink]));
+  expect(strokes(faded).some(stroke => stroke !== ink)).toBe(true);
 });
 
 it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("keeps a long stand-in label inside the %s bounds in both looks and on both papers", style => {
@@ -100,4 +149,16 @@ it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("keeps a
       expect(Number(ink.attrs.y) + size).toBeLessThanOrEqual(bounds.y + bounds.height + 1e-6);
     }
   }
+});
+
+it("sizes and raises every raised sign of a stand-in's label as a charge, not only the last", () => {
+  const input = fixture("ethanol", { style: "ball-stick", atomLabels: "none" });
+  const { fragments } = layoutModel3D({ ...input, bonds: [],
+    atoms: [{ ...input.atoms[0]!, id: "group", element: "C", label: "N+Me3", neutral: true }] });
+  const inks = shapes(fragments).filter(shape => shape.key.includes("-label-ink-"));
+  const run = (text: string) => inks.find(ink => ink.children[0]?.kind === "text" && ink.children[0].text === text)!.attrs;
+  const size = Number(run("N")["font-size"]), baseline = Number(run("N").y);
+  expect(Number(run("+")["font-size"])).toBeCloseTo(size * ATOM_LABEL_CHARGE_SIGN_SCALE, 9);
+  expect(Number(run("+").y)).toBeCloseTo(baseline - size * atomLabelChargeSignRaiseEm("+"), 9);
+  expect(Number(run("3").y)).toBeGreaterThan(baseline);
 });

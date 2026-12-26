@@ -108,7 +108,7 @@ function xy(x: number, y: number) {
   return coord(x) + " " + coord(y);
 }
 
-function surface(paint: Paint, sphere: Sphere, strength: number): Contact {
+function surface(paint: Paint, sphere: Sphere, strength: number, standIn = false): Contact {
   const { center, radius, depth, planes } = sphere;
   const { origin, units } = paint.camera;
   const arcs: Arc[] = [];
@@ -161,7 +161,8 @@ function surface(paint: Paint, sphere: Sphere, strength: number): Contact {
         y0 = y1;
       }
       arcs.push({ start, end, move, curve });
-      if (plane.outline && paint.alpha) outline += move + curve;
+      // A stand-in is outlined in both looks: the outline is its mark.
+      if (plane.outline && (paint.alpha || standIn)) outline += move + curve;
     }
   }
   const region = loops(arcs);
@@ -230,5 +231,5 @@ export function contacts(paint: Paint, balls: Ball[]) {
       clip(b, times(ab, 1 / d), h - d, a.depth <= b.depth);
     }
   }
-  return spheres.map(s => s.hidden ? null : surface(paint, s, k));
+  return spheres.map(s => s.hidden ? null : surface(paint, s, k, balls[s.index]!.atom.neutral === true));
 }

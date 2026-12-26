@@ -20,6 +20,8 @@ import { selectionClipboardImageItems } from "./selectionClipboard";
 import { planDocumentPageFit } from "./pageEnlargement";
 import { atomPullStandIns, drawnHydrogenCounts, molfileAtomSymbols } from "./atomPull/engineInput";
 import { serializeEngine3dMolfile } from "./engine3dSidecar";
+import { exportDocumentToSvg } from "@chemdraft/export-engine";
+import { exportDocumentToPdf } from "@chemdraft/export-engine/pdf";
 
 const native = vi.hoisted(() => ({ raster: vi.fn() }));
 vi.mock("./nativeRasterExport", () => ({ rasterizeSvgNative: native.raster }));
@@ -262,4 +264,42 @@ describe("the export dialog", () => {
     const preview = await createDialogExportPreview(document, { ...exportFixture(), format: "svg" });
     expect(preview.warnings).toEqual([expect.stringContaining("The stored 3D model is out of date and is not drawn.")]);
   }, 60_000);
+});
+
+describe("a stand-in for an unknown group keeps its dashes in a PDF", () => {
+  /** R1 bonded to a two-carbon chain, the engine's carbon standing in for R1. */
+  function unknownGroup(settings: Parameters<typeof buildModel3dRecord>[0]["settings"]): MoleculeObject {
+    const atoms = [{ id: "a0", element: "R1", formalCharge: 0, x: 280, y: 300, labelLiteral: true },
+      { id: "a1", element: "C", formalCharge: 0, x: 300, y: 290 }, { id: "a2", element: "C", formalCharge: 0, x: 320, y: 300 }];
+    const bonds = [{ id: "b0", fromAtomId: "a0", toAtomId: "a1", order: "single" as const },
+      { id: "b1", fromAtomId: "a1", toAtomId: "a2", order: "single" as const }];
+    const drawing: MoleculeObject = { ...withoutModel3d(stored("alanine", { id: "unknown-group", plain: true })), atoms, bonds };
+    return withModel3d(drawing, buildModel3dRecord({
+      molecule: drawing, atoms: atoms.map(({ id }) => ({ id, element: "C" })), bonds: [[0, 1, "single"], [1, 2, "single"]],
+      coords3d: [-1.3, -0.4, 0.2, 0, 0.4, 0, 1.3, -0.4, -0.2],
+      view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 16, offset: { x: 0, y: -130 } },
+      show: "3d", settings, updatedAt: "2026-12-25T08:00:00.000Z"
+    }));
+  }
+
+  it.each((["ball-stick", "stick", "wireframe", "space-filling"] as const).flatMap(style =>
+    (["flat", "glossy"] as const).flatMap(look => (["none", "card"] as const).map(background => [style, look, background] as const))))(
+    "%s, %s, background %s", async (style, look, background) => {
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+      Object.defineProperty(SVGElement.prototype, "getBBox", { configurable: true, value: () => ({ x: 0, y: 0, width: 80, height: 16 }) });
+      const document = documentOf([unknownGroup({ style, look, background, depthFade: 0.35, perspective: 0.5 })]);
+      const svg = exportDocumentToSvg(document).contents;
+      const patterns = [...new Set([...svg.matchAll(/stroke-dasharray="([^"]+)"/g)].map(match => match[1]!))];
+      expect(patterns.length).toBeGreaterThan(0);
+      const { bytes, warnings } = await exportDocumentToPdf(document, { compress: false });
+      expect(warnings).toEqual([]);
+      const pdf = Buffer.from(bytes).toString("latin1");
+      const set = [...pdf.matchAll(/\[([\d. ]+)\] [\d.]+ d\n/g)].map(match => match[1]!.trim().split(/\s+/).map(Number));
+      // Every dash pattern of the SVG is set in the PDF, at its own lengths.
+      for (const pattern of patterns) {
+        const wanted = pattern.trim().split(/[\s,]+/).map(Number);
+        expect(set.some(found => found.length === wanted.length && found.every((value, index) => Math.abs(value - wanted[index]!) < 1e-3)),
+          pattern).toBe(true);
+      }
+    });
 });

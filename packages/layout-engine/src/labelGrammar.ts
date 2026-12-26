@@ -144,6 +144,12 @@ function atomLabelScript(character: string): AtomLabelScript {
   return "normal";
 }
 
+/** Whether a label run is its charge sign ("+", "-", "2+", "3-"): a superscript holding a sign. A mass number's
+ * superscript holds digits only. */
+export function atomLabelRunIsChargeSign(run: AtomLabelRun): boolean {
+  return run.script === "superscript" && /[+\-\u2212]/.test(run.text);
+}
+
 /** The body and charge runs the page draws, shared by labels drawn on a 3D stand-in. */
 export function atomLabelParts(label: string, anchor?: { inChain?: { body: number } }, knownCharge?: string):
   { bodyRuns: AtomLabelRun[]; chargeRun?: AtomLabelRun } {

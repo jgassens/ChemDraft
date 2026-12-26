@@ -1,6 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { formatNumber as fmt } from "../formatNumber";
-import { drawBall, wireColor, type Ball } from "./balls";
+import { drawBall, drawStandInDash, drawStandInHalf, wireColor, type Ball } from "./balls";
 import { element, stickRadius } from "./elements";
 import type { Occluders } from "./occlusion";
 import type { Neighbors } from "./rails";
@@ -52,11 +52,7 @@ function cylinder(paint: Paint, key: string, a: Point, b: Point, radius: number,
   const fill = paint.gradient(false, { x1, y1, x2, y2 }, color, 1, bias);
   let path = svg(key, "path", { d, fill });
   const { line, alpha } = paint;
-  if (options.owner?.atom.neutral) {
-    path.attrs.stroke = paint.rim;
-    path.attrs["stroke-width"] = line * 0.8;
-    path.attrs["stroke-linejoin"] = "round";
-  } else if (alpha && paint.settings.style === "stick") {
+  if (alpha && paint.settings.style === "stick") {
     const shift = options.outer;
     const outside = shift ? nx * shift.x - ny * shift.y : undefined;
     if (outside !== 0) {
@@ -124,6 +120,11 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
   const multiple = style === "stick" && rail.radius < stickRadius;
   const sortDepth = (z: number) => style === "ball-stick" && !front ? Math.min(z, ball.page.depth) : z;
   const depth = sortDepth((a.depth + b.depth) / 2);
+  if (ball.atom.neutral) {
+    // Drawn whole: a dash pattern restarted at each depth cut would not line up.
+    drawStandInHalf(paint, key, ball, a, b, rail.radius * (a.scale + b.scale), depth, opacity);
+    return;
+  }
   const base = paint.base(ball.color, depth);
   // Split sloping bonds at intervening atom depths only where their projections overlap.
   const cuts: number[] = [];
@@ -256,6 +257,11 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
     const p = at(low), q = at(high);
     const depth = (p.depth + q.depth) / 2;
     const ball = i < count / 2 ? a : b;
+    if (ball.atom.neutral) {
+      drawStandInDash(paint, key + "-dash" + i + suffix, ball, p, q, (p.scale + q.scale) * rail.radius, depth,
+        opacity * Math.min(1, (high - low) / radius));
+      return;
+    }
     const base = paint.base(ball.color, depth);
     const part = key + "-dash" + i + suffix;
     const alpha = opacity * Math.min(1, (high - low) / radius);

@@ -245,7 +245,8 @@ export function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord
       return {
         id: String(index),
         element: atom.element,
-        formalCharge: atom.formalCharge === undefined ? undefined : atom.formalCharge - markCharge,
+        // A record leaves out a charge of 0, so an own charge that cancels the mark's is stored as none.
+        formalCharge: atom.formalCharge === undefined && !markCharge ? undefined : (atom.formalCharge ?? 0) - markCharge,
         position: { x: coords3d[index * 3]!, y: coords3d[index * 3 + 1]!, z: coords3d[index * 3 + 2]! },
         ...(standIn ? { label: standIn.text, ...(standIn.charge ? { labelCharge: standIn.charge } : {}),
           ...(standIn.anchor ? { labelAnchor: standIn.anchor } : {}), ...(standIn.unknown ? { neutral: true } : {}) } : {}),

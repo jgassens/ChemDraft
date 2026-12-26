@@ -434,8 +434,12 @@ through a label expansion, both geometry choices refuse rather than discarding t
 Store models of molecules labeled `OMe`, `Ph`, `NO2`, `CO2H`, `CO2` with charge 2-, `NMe3` with a charge mark,
 `R` with charge 2+, `CH3` with two bonds, `CH2` with three, `R1`, an unrecognized word, `OH`, `Me`, `NH3+`, `D`,
 `OD`, and `CD3`. In every style and both looks, on light and dark paper, every stand-in shows the drawing's label,
-direction, subscript and charge even with Atom labels set to None; unknown labels have pale, outlined neutral balls.
-With the model alone, a charge mark's charge appears once on the model; with Both, it stays on the drawing's mark.
+direction, subscript and charge even with Atom labels set to None. Unknown labels (`R1`, `X`, the unrecognized word)
+are told apart by form: a hollow ball with a dashed magenta outline in ball-and-stick and space-filling (nothing
+behind it shows through, no gloss), and dashed magenta bond halves with the label at the atom in stick and wireframe;
+check this with the card, depth fade and perspective, and that the dashes survive PDF export.
+With the model alone, a charge mark's charge appears once on the model; with Both, it stays on the drawing's mark,
+and an atom whose own -1 cancels a +1 mark still shows -1 on the model.
 `OH`, `Me`, `NH3+`, and `D` keep the element rules, while `OD` and `CD3` show their full labels on neutral stand-ins.
 The overfilled `CH3` and `CH2` show their full labels on neutral stand-ins. Turn the models and check long labels and halos
 stay inside Copy, Content crop, SVG, PDF, and PNG bounds. With a model replacing its drawing, move a

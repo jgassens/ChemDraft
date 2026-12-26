@@ -1,6 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignRaiseEm } from "../chargeSign";
-import { atomLabelParts, type AtomLabelRun } from "../labelGrammar";
+import { atomLabelParts, atomLabelRunIsChargeSign, type AtomLabelRun } from "../labelGrammar";
 import { measureTextRun, nativeTextScriptFontScale } from "../textMetrics";
 import type { Ball } from "./balls";
 import { isHydrogen } from "./elements";
@@ -28,7 +28,8 @@ function drawStandInLabel(paint: Paint, ball: Ball, key: string, depth: number) 
   const { label, labelCharge, labelAnchor } = ball.atom;
   if (!label) return;
   const parts = atomLabelParts(label, labelAnchor, labelCharge);
-  const runs: StandInRun[] = [...parts.bodyRuns.map(run => ({ ...run, charge: false })),
+  // Every raised sign is sized and raised as a charge, as on the page, not only the last run.
+  const runs: StandInRun[] = [...parts.bodyRuns.map(run => ({ ...run, charge: atomLabelRunIsChargeSign(run) })),
     ...parts.chargeRun ? [{ ...parts.chargeRun, charge: true }] : []];
   const { style } = paint.settings;
   const { page, color, opacity } = ball;

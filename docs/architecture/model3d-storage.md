@@ -127,13 +127,20 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
   base, subscript and superscript roles as the drawing (some programs ignore `paint-order`; superscript characters
   change font). With `3d`, the model label carries the full charge, including a hidden charge mark's. With `both`,
   it carries only the atom's own charge and the drawing's visible mark carries the rest.
-  `modelInput`, exported from `storedModel3d.ts` for the live view on its own branch, gives `layoutModel3D`
+  `modelInput`, exported from `storedModel3d.ts` and from the package index for the live view on its own branch, gives `layoutModel3D`
   an optional `label` and `neutral` per atom. A label naming several atoms (`OMe`, `Ph`, `NO2`, `CO2H`) or one
   the grammar cannot expand (`R1`, `X`, `OD`, `CD3`, unrecognized text) appears on its stand-in even
   when `atomLabels` is `none`. A spelled label whose stated hydrogens are not all in the record was overfilled and
   takes the same honest stand-in. Its text and direction come from the drawing's own label placement, so the record
-  does not store them. A known group's stand-in keeps the attachment element's color; an unknown one has a pale
-  lavender ball with a visible outline, distinct from every element on light and dark paper. Element labels, heavy hydrogen, one heavy
+  does not store them. A known group's stand-in keeps the attachment element's color. An unknown one is told apart by form, not
+  color, since every color belongs to some element: in ball-and-stick and space-filling its ball is hollow (filled
+  with the paper's or card's color, so what lies behind it stays hidden), with a dashed outline in one magenta ink
+  that is clear on light and dark paper and on the card, and no gloss in either look. In stick and wireframe, which
+  have no ball, its half of each bond is a thin dashed line in that ink, and its label stands at the atom. The ink
+  fades with depth like every color. The dashes start at each bond's middle, since the PDF converter rounds a dash
+  offset to whole units. In the label, every raised `+` or `-` (`atomLabelRunIsChargeSign`) takes the page's charge
+  size and raise, not only the last run. With `both`, a charge the record leaves out counts as 0 before the mark is
+  subtracted, so an own -1 under a +1 mark still shows -1 on the model. Element labels, heavy hydrogen, one heavy
   element with stated hydrogens (`OH`, `NH2`, `CH3`, `NH3+`, `O-`), and a one-atom group (`Me`) keep the
   ordinary element rules. `OD` and `CD3` are dummy atoms replaced by carbon in today's producer, so
   they take the neutral labeled stand-in; they are not stored as isotope-expanded atoms.
