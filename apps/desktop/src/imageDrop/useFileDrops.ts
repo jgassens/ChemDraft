@@ -12,6 +12,8 @@ import type { DocumentOpenRequest } from "../documentWindow/files/nativeFiles";
 import { readBrowserDocumentFile } from "../documentText";
 import { createNativeSavePayload } from "../documentWorkflow";
 import { PluginWriteGateTimeoutError, type PluginWriteGate } from "../plugins/applyPluginDocumentPatch";
+import { browserDropSources, nativeAttachmentSource } from "../assistantFiles/attachmentSources";
+import type { AttachmentDropTarget } from "../assistantFiles/attachmentDrop";
 import { isDesktopRuntime } from "../window-manager";
 import { listenCurrentWindowEvent } from "../window-manager/tauriEvents";
 import { handleDroppedFiles, type DroppedImageInsertion, type DroppedImageSource } from "./dropHandler";
@@ -49,6 +51,8 @@ export interface FileDropHost {
   canvasWriteGate: () => PluginWriteGate | undefined;
   openDocumentBatch: (requests: readonly DocumentOpenRequest[]) => Promise<string | undefined>;
   openDroppedDocumentPaths: (paths: readonly string[]) => Promise<string | undefined>;
+  /** Who takes files dropped at this point instead of the page: a plugin overlay that accepts them. */
+  attachmentDrop?: (client: DropClientPoint | undefined) => AttachmentDropTarget | undefined;
 }
 
 export function useFileDrops(host: FileDropHost): void {
@@ -58,7 +62,7 @@ export function useFileDrops(host: FileDropHost): void {
     activeTextEditObjectIdRef, canvasRegionRef, pageRef, viewportRef, documentRef, savePayloadCacheRef,
     RULER_THICKNESS, nativePathBasename, setStatus, setTabStatus, viewportCentrePagePoint,
     commitDocumentChangeWithPageFit, resetPasteUiState, canvasWriteGate, openDocumentBatch,
-    openDroppedDocumentPaths
+    openDroppedDocumentPaths, attachmentDrop
   } = host;
 
   // Dropped pictures: prepared one drop at a time, so two drops never interleave their commits.
@@ -180,6 +184,8 @@ export function useFileDrops(host: FileDropHost): void {
   // re-created `dropNativePaths` (after a page-size change, say) never leaves a gap with no listener.
   const dropNativePathsRef = useRef(dropNativePaths);
   dropNativePathsRef.current = dropNativePaths;
+  const attachmentDropRef = useRef(attachmentDrop);
+  attachmentDropRef.current = attachmentDrop;
 
   const dropBrowserFiles = useCallback((files: readonly File[], client: DropClientPoint | undefined) =>
     runFileDrop(files, client, { nameOf: file => file.name, imageSource: browserDroppedImageSource,
@@ -194,9 +200,13 @@ export function useFileDrops(host: FileDropHost): void {
     // Not `tauri://drag-drop`: its macOS position is measured from under the title bar. Rust sends
     // this one, once per drop, with the position made relative to the page (`file_drop.rs`).
     void listenCurrentWindowEvent<DocumentFileDropPayload>(DOCUMENT_FILE_DROP_EVENT, (event) => {
-      if (disposed || closeTabPromptRef.current || quitInteractionRef.current) return;
+      if (disposed) return;
       // Pixels per CSS pixel right now, including any webview zoom, for Windows' physical position.
       const client = nativeDropClientPoint(event.payload, window.devicePixelRatio);
+      // Asked first, whatever the answer: it also ends the highlight of the drag.
+      const attach = attachmentDropRef.current?.(client);
+      if (closeTabPromptRef.current || quitInteractionRef.current) return;
+      if (attach) { attach(event.payload.paths.map(nativeAttachmentSource)); return; }
       void dropNativePathsRef.current(event.payload.paths, client);
     }).then((stop) => {
       if (disposed) stop();
@@ -224,7 +234,9 @@ export function useFileDrops(host: FileDropHost): void {
       const files = event.dataTransfer?.files;
       if (!files?.length) return;
       event.preventDefault();
+      const attach = attachmentDropRef.current?.(browserDropClientPoint(event));
       if (closeTabPromptRef.current) return;
+      if (attach) { attach(browserDropSources(event.dataTransfer!)); return; }
       if (isBlockedByModalDialog(event.target)) {
         setStatus("Close the open dialog, then drop the files again.");
         return;

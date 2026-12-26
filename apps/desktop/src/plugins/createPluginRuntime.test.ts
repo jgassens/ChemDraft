@@ -78,6 +78,25 @@ it("cancels external runs from the stopped overlay invocation, including a late 
   }
 });
 
+it("hands a plugin the storage factory's load state", async () => {
+  const runtime = createPluginRuntime({
+    getActiveDocument: () => createPhase4Document("Storage"),
+    createStorage: () => ({ get: async () => undefined, set: async () => {}, delete: async () => {},
+      listKeys: async () => [], loadState: async () => "failed" })
+  });
+  const pluginId = "org.test.loadState";
+  const command = "plugin.loadState.read";
+  runtime.registerPlugin({
+    id: pluginId, name: "Load state", entry: "index.js", apiVersion: "^0.1.32", version: "1",
+    permissions: ["plugin.storage"], contributes: { commands: [{ id: command, title: "Read" }] }
+  }, { commandHandlers: { [command]: ctx => ctx.storage!.loadState!() } });
+  try {
+    await expect(runtime.invokeCommand(command)).resolves.toBe("failed");
+  } finally {
+    runtime.unregisterPlugin(pluginId);
+  }
+});
+
 it("links a legacy assistant request to the host cancel signal without ending it when its command returns", async () => {
   const { context } = testContext();
   const transactions = new AssistantTransactions({

@@ -4,6 +4,7 @@ import {
   buildInsertText, buildInsertTable, buildMoveObjects, buildStyleObjects, scopeRefusal, captureWritePreconditions, type AssistantWrite
 } from "../writeBuilder";
 import type { ToolInput } from "./schemas";
+import { countNoun } from "../countText";
 
 export async function insertStructures(context: AssistantToolContext, input: ToolInput<"insert_structures">) {
   return applyAssistantWrite(context, await buildInsertStructures(context, input));
@@ -30,7 +31,7 @@ export async function deleteObjects(context: AssistantToolContext, input: ToolIn
     const checkPreconditions = captureWritePreconditions(requireDocument(context), input.objectIds, "delete");
     return {
       patch: { op: "batch", patches: [...new Set(input.objectIds)].map(objectId => ({ op: "removeObject", objectId })) },
-      summary: `Deleted ${new Set(input.objectIds).size} objects`, warnings: [], checkPreconditions
+      summary: `Deleted ${countNoun(new Set(input.objectIds).size, "object")}`, warnings: [], checkPreconditions
     };
   });
 }

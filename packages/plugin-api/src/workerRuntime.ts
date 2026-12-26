@@ -34,7 +34,8 @@ import type {
   PluginPermission,
   PluginSelectionAPI,
   PluginSetupContext,
-  PluginStorage
+  PluginStorage,
+  PluginStorageLoadState
 } from "./index";
 import { boundedHandoffText, PluginAppHandoffPermissions } from "./appHandoff";
 import {
@@ -49,7 +50,7 @@ import { PluginRequestLimits, requestValidationCode } from "./requestPayload";
 import type { PluginRefusalDetails } from "./refusal";
 import {
   PLUGIN_WORKER_PROTOCOL_VERSION,
-  supportsPluginTableInsertion,
+  supportsPluginStorageLoadState, supportsPluginTableInsertion,
   supportsPluginRequestTools,
   PluginWorkerErrorCodes,
   asHostToWorkerMessage,
@@ -221,6 +222,11 @@ export function runPluginWorker(
     delete: key => call("delete", [key]) as Promise<void>,
     listKeys: () => call("listKeys", []) as Promise<string[]>
   });
+  // For commands, assistant tool calls and setup. Not for onToolCall: the host refuses storage there.
+  const loadStateStub = (call: (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => Promise<unknown>) =>
+    supportsPluginStorageLoadState(registration.manifest.apiVersion)
+      ? { loadState: () => call("loadState", []) as Promise<PluginStorageLoadState> }
+      : {};
 
   const onSetup = registration.manifest.setup === true ? registration.onSetup : undefined;
   const invokeSetup = async (commandRequestId: number): Promise<void> => {
@@ -234,7 +240,10 @@ export function runPluginWorker(
       active ? callCapability(commandRequestId, namespace, method, args, true) :
         Promise.reject(new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.Terminated, message: "Setup ended." }));
     const context: PluginSetupContext = {};
-    if (has("plugin.storage")) context.storage = storageStubs((method, args) => call("storage", method, args));
+    if (has("plugin.storage")) {
+      const setupStorageCall = (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => call("storage", method, args);
+      context.storage = { ...storageStubs(setupStorageCall), ...loadStateStub(setupStorageCall) };
+    }
     if (PluginAppHandoffPermissions.every(has)) {
       context.apps = { chooseApp: request => call("apps", "chooseApp", [request]) as ReturnType<PluginAppsAPI["chooseApp"]> };
     }
@@ -325,7 +334,10 @@ export function runPluginWorker(
         : {})
     };
 
-    const storage = has("plugin.storage") ? storageStubs((method, args) => call("storage", method, args)) : undefined;
+    const storageCall = (method: CapabilityMethodOf<"storage">, args: readonly unknown[]) => call("storage", method, args);
+    const storage: PluginStorage | undefined = has("plugin.storage")
+      ? { ...storageStubs(storageCall), ...(requestToolAborts.has(commandRequestId) ? {} : loadStateStub(storageCall)) }
+      : undefined;
 
     const selection: PluginSelectionAPI | undefined = has("selection.read")
       ? { getSelection: async () => freezeSelection(await call("selection", "getSelection", []) as
@@ -401,6 +413,8 @@ export function runPluginWorker(
           status: (request) => callTools("status", request) as ReturnType<PluginToolsAPI["status"]>,
           install: (request) => callTools("install", request) as ReturnType<PluginToolsAPI["install"]>,
           signIn: (request) => callTools("signIn", request) as ReturnType<PluginToolsAPI["signIn"]>,
+          signInPoll: (request) => callTools("signInPoll", request) as ReturnType<PluginToolsAPI["signInPoll"]>,
+          signInCancel: (request) => callTools("signInCancel", request) as ReturnType<PluginToolsAPI["signInCancel"]>,
           run: (request) => callTools("run", request) as ReturnType<PluginToolsAPI["run"]>,
           poll: (request) => callTools("poll", request) as ReturnType<PluginToolsAPI["poll"]>,
           cancel: (request) => callTools("cancel", request) as ReturnType<PluginToolsAPI["cancel"]>,

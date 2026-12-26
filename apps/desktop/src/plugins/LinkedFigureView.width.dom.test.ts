@@ -494,12 +494,10 @@ describe("the one text size of a report", () => {
       ".plugin-report-caption", ".plugin-panel-stale"]) expect(sets(selector), selector).toBe(true);
   });
 
-  it("leaves the canvas overlay's smaller text as it is", () => {
-    const overlay = rules.find(({ selector }) => selector.startsWith(".plugin-canvas-overlay .plugin-report-section h4,"))!;
-    expect(overlay.body).toContain("font-size: 11px");
-    for (const part of ["caption", "composer-label", "composer-select > span", "composer-counter", "composer-hint", "composer-error"]) {
-      expect(overlay.selector.split(", ")).toContain(`.plugin-canvas-overlay .plugin-report-${part}`);
-    }
+  it("leaves the canvas overlay's own heading and caption sizes as they are", () => {
+    const body = (selector: string) => rules.find((rule) => rule.selector === selector)!.body;
+    expect(body(".plugin-canvas-overlay .plugin-report-section h4")).toContain("font-size: 15px");
+    expect(body(".plugin-canvas-overlay .plugin-report-caption")).toContain("font-size: 12px");
   });
 
   it("never scales a drawing", () => {

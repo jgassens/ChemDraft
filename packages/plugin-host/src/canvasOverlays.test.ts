@@ -227,3 +227,121 @@ describe("PluginHost canvas overlays", () => {
     expect(host.listPlugins()).toEqual([]);
   });
 });
+
+describe("PluginHost canvas overlays (API 0.1.32)", () => {
+  const settingsId = "plugin.chat.settings";
+  const select = { id: "ai", label: "AI", value: "claude", options: [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }] };
+  const declared = (headerActions?: unknown[]) => ({ ...manifest, apiVersion: "^0.1.32", contributes: {
+    commands: [{ id: commandId, title: "Send" }, { id: settingsId, title: "Settings" }],
+    canvasOverlays: [{ ...manifest.contributes.canvasOverlays[0], ...(headerActions ? { headerActions } : {}),
+      prompt: { kind: "prompt", id: "composer", commandId, select } }]
+  } });
+  const headerActions = [{ id: "new-chat", label: "New chat", icon: "new", commandId: settingsId },
+    { id: "setup", label: "Setup", icon: "settings", commandId: settingsId }];
+  const setUp = (headers = headerActions) => {
+    const setContent = vi.fn();
+    const host = new PluginHost({ overlays: { setStatus: vi.fn(), setContent } });
+    host.registerPlugin(declared(headers));
+    return { host, setContent, api: host.createCommandContext(manifest.id).overlays! };
+  };
+
+  it("lists declared header actions and keeps a plugin without them unchanged", () => {
+    const { host } = setUp();
+    expect(host.listCanvasOverlays()[0]!.overlay.headerActions).toEqual(headerActions);
+    const plain = new PluginHost();
+    plain.registerPlugin(manifest);
+    expect(plain.listCanvasOverlays()[0]!.overlay.headerActions).toBeUndefined();
+  });
+
+  it("forwards cards, list actions and prompt overrides with owned commands", async () => {
+    const { api, setContent } = setUp();
+    const sections = [
+      { kind: "card" as const, id: "claude", title: "Claude Code", status: { text: "Ready", tone: "ok" as const },
+        toggle: { id: "use-claude", commandId: settingsId, payload: { provider: "claude" }, checked: true },
+        buttons: [{ id: "sign-in", label: "Sign in", commandId: settingsId }] },
+      { kind: "actions" as const, id: "ideas", layout: "list" as const, buttons: [{ id: "caffeine", label: "Draw caffeine", commandId }] }
+    ];
+    const prompt = { select: { ...select, value: "codex" }, hint: "Your page goes to OpenAI.", placeholder: "Ask for a drawing" };
+    await api.setContent({ overlayId, sections, prompt });
+    expect(setContent).toHaveBeenLastCalledWith(manifest.id, overlayId, [
+      { ...sections[0], buttons: [{ id: "sign-in", label: "Sign in", commandId: settingsId, disabled: false, tone: "default" }] },
+      { ...sections[1], buttons: [{ id: "caffeine", label: "Draw caffeine", commandId, disabled: false, tone: "default" }] }
+    ], prompt);
+    await api.setContent({ overlayId, sections: [], prompt: { select: null } });
+    expect(setContent).toHaveBeenLastCalledWith(manifest.id, overlayId, [], { select: null });
+  });
+
+  it.each([
+    ["a card toggle", { kind: "card", id: "c", title: "Card", toggle: { id: "t", commandId: "plugin.other.run", checked: false } }],
+    ["a card button", { kind: "card", id: "c", title: "Card", buttons: [{ id: "b", label: "B", commandId: "plugin.other.run" }] }],
+    ["a list action", { kind: "actions", id: "a", layout: "list", buttons: [{ id: "b", label: "B", commandId: "plugin.other.run" }] }]
+  ])("refuses %s with a foreign command", async (_name, section) => {
+    const { api, setContent } = setUp();
+    await expect(api.setContent({ overlayId, sections: [section] } as never)).rejects.toThrow(/own commands/);
+    expect(setContent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a live select whose command is foreign", async () => {
+    const { api, setContent } = setUp();
+    await expect(api.setContent({ overlayId, sections: [], prompt: { select: { ...select, commandId: "plugin.other.run" } } }))
+      .rejects.toThrow(/own commands/);
+    expect(setContent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the header section id", [{ kind: "card", id: "header", title: "Card" }], undefined],
+    ["a header action id", [{ kind: "actions", id: "row", buttons: [{ id: "setup", label: "Setup", commandId }] }], undefined],
+    ["a card toggle reusing a header action id", [{ kind: "card", id: "c", title: "Card", toggle: { id: "new-chat", commandId, checked: false } }], undefined],
+    ["the declared select id", [{ kind: "card", id: "ai", title: "Card" }], undefined],
+    ["the live select id", [{ kind: "card", id: "choice", title: "Card" }], { select: { ...select, id: "choice" } }],
+    ["the prompt id", [{ kind: "card", id: "composer", title: "Card" }], undefined],
+    ["a live select reusing a header action id", [], { select: { ...select, id: "setup" } }]
+  ])("refuses content that reuses %s", async (_name, sections, prompt) => {
+    const { api, setContent } = setUp();
+    await expect(api.setContent({ overlayId, sections, ...(prompt ? { prompt } : {}) } as never)).rejects.toThrow(/Duplicate/);
+    expect(setContent).not.toHaveBeenCalled();
+  });
+
+  it("allows the ids header and the removed select's id when no header action or select claims them", async () => {
+    const { api, setContent } = setUp([]);
+    await api.setContent({ overlayId, sections: [{ kind: "card", id: "header", title: "Card" }] } as never);
+    await api.setContent({ overlayId, sections: [{ kind: "card", id: "ai", title: "Card" }], prompt: { select: null } });
+    expect(setContent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["header", "new-chat", "setup"])("refuses a live select with the id %s and names it", async id => {
+    const { api, setContent } = setUp();
+    await expect(api.setContent({ overlayId, sections: [], prompt: { select: { ...select, id } } }))
+      .rejects.toThrow(`Duplicate overlay control id "${id}".`);
+    expect(setContent).not.toHaveBeenCalled();
+  });
+
+  it("allows a live select with the id header without header actions", async () => {
+    const { api, setContent } = setUp([]);
+    const prompt = { select: { ...select, id: "header" } };
+    await api.setContent({ overlayId, sections: [], prompt });
+    expect(setContent).toHaveBeenCalledWith(manifest.id, overlayId, [], prompt);
+  });
+
+  it("refuses a header action that shares the overlay's Send command at registration", () => {
+    const host = new PluginHost();
+    expect(() => host.registerPlugin(declared([{ id: "x", label: "X", icon: "new", commandId }]))).toThrow(/needs a command of its own/);
+    expect(host.listPlugins()).toEqual([]);
+  });
+
+  it("refuses header actions whose commands the plugin does not contribute at registration", () => {
+    const host = new PluginHost();
+    const candidate = declared([{ id: "x", label: "X", icon: "new", commandId: "plugin.chat.missing" }]);
+    expect(() => host.registerPlugin(candidate)).toThrow(/does not contribute/);
+    expect(host.listPlugins()).toEqual([]);
+  });
+
+  it("delivers header action input as overlay button input", async () => {
+    const handler = vi.fn();
+    const host = new PluginHost({ overlays: { setStatus: vi.fn() } });
+    host.registerPlugin(declared(headerActions), { commandHandlers: { [settingsId]: handler } });
+    const input: PluginCommandInput = { source: "overlay", overlayId, sectionId: "header", control: "button", controlId: "setup" };
+    await host.invokeCommand(settingsId, { input });
+    expect(handler.mock.calls[0]![0].input).toEqual(input);
+  });
+});

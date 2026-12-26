@@ -12,13 +12,16 @@ import type { ChemDraftDocument } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
 import { createPhase4Document, insertNativeTemplateMolecule, selectDocumentObjects } from "./documentWorkflow";
 import {
+  cleanPromptHistoryKey,
   editHistoryDirection,
   forceDocumentHistoryCommandId,
   installSecondaryWindowEditHistory,
+  isCleanPromptComposer,
   isForcedDocumentHistoryCommandId,
   isTextEditingElement,
   resolveEditHistoryRoute,
-  stripForcedDocumentHistorySuffix
+  stripForcedDocumentHistorySuffix,
+  textHistoryChordDirection
 } from "./editHistoryRouting";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 
@@ -107,6 +110,60 @@ describe("edit history routing", () => {
           .toBe(draft === "false" ? "nothing" : "text");
       }
     }
+  });
+
+  it("routes an empty, unedited prompt box's history to the document, and an edited or filled one to its text", () => {
+    const prompt = document.createElement("textarea");
+    for (const [clean, value, expected] of [
+      [undefined, "", "text"], ["false", "", "text"], ["true", "", "document"], ["true", "draft", "text"]
+    ] as const) {
+      if (clean === undefined) delete prompt.dataset.promptClean;
+      else prompt.dataset.promptClean = clean;
+      prompt.value = value;
+      expect(isCleanPromptComposer(prompt)).toBe(expected === "document");
+      expect(resolveEditHistoryRoute("undo", { activeElement: prompt, canUndo: true, canRedo: true })).toBe(expected);
+      expect(resolveEditHistoryRoute("redo", { activeElement: prompt, canUndo: false, canRedo: false }))
+        .toBe(expected === "document" ? "nothing" : "text");
+    }
+    // Only a prompt textarea carries the mark.
+    const input = document.createElement("input");
+    input.dataset.promptClean = "true";
+    expect(isCleanPromptComposer(input)).toBe(false);
+  });
+
+  it("reads each platform's text-history chords and leaves IME keys alone", () => {
+    const chord = (init: Partial<KeyboardEvent>) => ({ key: "z", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...init });
+    expect(textHistoryChordDirection(chord({ metaKey: true }), "macos")).toBe("undo");
+    expect(textHistoryChordDirection(chord({ metaKey: true, shiftKey: true, key: "Z" }), "macos")).toBe("redo");
+    expect(textHistoryChordDirection(chord({ ctrlKey: true }), "macos")).toBeUndefined();
+    expect(textHistoryChordDirection(chord({ metaKey: true, key: "y" }), "macos")).toBeUndefined();
+    for (const platform of ["windows", "linux"] as const) {
+      expect(textHistoryChordDirection(chord({ ctrlKey: true }), platform)).toBe("undo");
+      expect(textHistoryChordDirection(chord({ ctrlKey: true, shiftKey: true, key: "Z" }), platform)).toBe("redo");
+      expect(textHistoryChordDirection(chord({ ctrlKey: true, key: "y" }), platform)).toBe("redo");
+      expect(textHistoryChordDirection(chord({ metaKey: true }), platform)).toBeUndefined();
+      expect(textHistoryChordDirection(chord({ ctrlKey: true, altKey: true }), platform)).toBeUndefined();
+    }
+    const prompt = document.createElement("textarea");
+    prompt.dataset.promptClean = "true";
+    document.body.append(prompt);
+    const key = (init: KeyboardEventInit, keyCode?: number) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      if (keyCode !== undefined) Object.defineProperty(event, "keyCode", { value: keyCode });
+      let direction: ReturnType<typeof cleanPromptHistoryKey>;
+      const listener = (seen: KeyboardEvent) => { direction = cleanPromptHistoryKey(seen, "windows"); };
+      window.addEventListener("keydown", listener);
+      prompt.dispatchEvent(event);
+      window.removeEventListener("keydown", listener);
+      return direction;
+    };
+    expect(key({ key: "z", ctrlKey: true })).toBe("undo");
+    expect(key({ key: "z", ctrlKey: true, isComposing: true })).toBeUndefined();
+    expect(key({ key: "Process", ctrlKey: true })).toBeUndefined();
+    expect(key({ key: "z", ctrlKey: true }, 229)).toBeUndefined();
+    prompt.dataset.promptClean = "false";
+    expect(key({ key: "z", ctrlKey: true })).toBeUndefined();
+    prompt.remove();
   });
 
   it("sends canvas undo to the document, or reports nothing to undo", () => {
@@ -208,6 +265,38 @@ describe("Edit ▸ Undo / Redo in a secondary window", () => {
     expect(forwardToMain).toHaveBeenCalledExactlyOnceWith(forceDocumentHistoryCommandId("edit.selectAll"));
   });
 
+  it("forwards a clean prompt box's menu Undo and Redo, and its keys once each on every platform", () => {
+    for (const platform of ["macos", "windows", "linux"] as const) {
+      const execCommand = vi.fn(() => true);
+      Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+      const forwardToMain = vi.fn(async (_commandId: string) => undefined);
+      uninstall = installSecondaryWindowEditHistory({ forwardToMain, platform });
+      const prompt = document.createElement("textarea");
+      prompt.dataset.promptClean = "true";
+      document.body.append(prompt);
+      prompt.focus();
+      chooseMenuItem("edit.undo");
+      const mod = platform === "macos" ? { metaKey: true } : { ctrlKey: true };
+      const keys = [{ key: "z", ...mod }, { key: "Z", shiftKey: true, ...mod }, ...(platform === "macos" ? [] : [{ key: "y", ...mod }])];
+      const events = keys.map(init => new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+      events.forEach(event => prompt.dispatchEvent(event));
+      expect(events.map(event => event.defaultPrevented)).toEqual(events.map(() => true));
+      expect(forwardToMain.mock.calls).toEqual([["edit.undo"], ...keys.map(init => [init.key === "z" ? "edit.undo" : "edit.redo"])]
+        .map(([id]) => [forceDocumentHistoryCommandId(id!)]));
+      // Once the user edits it, the box keeps its own history.
+      prompt.dataset.promptClean = "false";
+      const typed = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "z", ...mod });
+      prompt.dispatchEvent(typed);
+      chooseMenuItem("edit.undo");
+      expect(typed.defaultPrevented).toBe(false);
+      expect(execCommand.mock.calls).toEqual([["undo"]]);
+      expect(forwardToMain).toHaveBeenCalledTimes(1 + keys.length);
+      uninstall();
+      uninstall = undefined;
+      prompt.remove();
+    }
+  });
+
   it("ignores every other command, and stops listening once uninstalled", () => {
     const { execCommand, forwardToMain } = install();
     chooseMenuItem("layout.group");
@@ -261,9 +350,10 @@ describe("Edit menu Undo / Redo", () => {
     return selectDocumentObjects(twoRings, twoRings.pages[0].id, [firstRingId]);
   }
 
-  async function renderMainWindow(initialDocument: ChemDraftDocument) {
+  async function renderMainWindow(initialDocument: ChemDraftDocument, shortcutPlatform?: "macos" | "windows" | "linux") {
     await act(async () => {
       root.render(createElement(MainWindow, {
+        shortcutPlatform,
         initialActiveToolCommandId: "tool.select",
         initialCrosshairsVisible: false,
         initialDocument,
@@ -424,5 +514,70 @@ describe("Edit menu Undo / Redo", () => {
     expect(objectCount()).toBe(2);
     expect(statusText()).toContain("Nothing to undo");
     expect(execCommand).not.toHaveBeenCalled();
+  });
+
+  describe.each(["macos", "windows", "linux"] as const)("from an empty, unedited plugin prompt box (%s)", platform => {
+    const mod = platform === "macos" ? { metaKey: true } : { ctrlKey: true };
+    const redoKeys: KeyboardEventInit[] = platform === "macos"
+      ? [{ key: "z", shiftKey: true, ...mod }] : [{ key: "z", shiftKey: true, ...mod }, { key: "y", ...mod }];
+
+    async function promptBox(clean: boolean) {
+      const execCommand = vi.fn(() => true);
+      Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+      const prompt = document.createElement("textarea");
+      prompt.dataset.promptClean = String(clean);
+      container.append(prompt);
+      prompt.focus();
+      return { prompt, execCommand };
+    }
+
+    it("Edit > Undo and Redo step the drawing and say so, until the user edits the box", async () => {
+      await renderMainWindow(twoRingDocument(), platform);
+      await deleteBothRingsSeparately();
+      const { prompt, execCommand } = await promptBox(true);
+      await chooseMenuItem("edit.undo");
+      expect(objectCount()).toBe(1);
+      expect(statusText()).toContain("Undid");
+      await chooseMenuItem("edit.redo");
+      expect(objectCount()).toBe(0);
+      expect(document.activeElement).toBe(prompt);
+      expect(execCommand).not.toHaveBeenCalled();
+      // Once the user edits the box (`usePromptComposer` marks it), Undo is the box's own and the page is untouched.
+      prompt.dataset.promptClean = "false";
+      const key = await press({ key: "z", ...mod }, prompt);
+      expect(key.defaultPrevented).toBe(false);
+      await chooseMenuItem("edit.undo");
+      expect(execCommand.mock.calls).toEqual([["undo"]]);
+      expect(objectCount()).toBe(0);
+    });
+
+    it("each Undo and Redo key steps the drawing exactly once, claims the key, and leaves the caret in the box", async () => {
+      await renderMainWindow(twoRingDocument(), platform);
+      await deleteBothRingsSeparately();
+      const { prompt, execCommand } = await promptBox(true);
+      const undo = await press({ key: "z", ...mod }, prompt);
+      // Cancelled: the box's own text undo and the macOS menu key equivalent do not run as well.
+      expect(undo.defaultPrevented).toBe(true);
+      expect(objectCount()).toBe(1);
+      expect(statusText()).toContain("Undid");
+      await press({ key: "z", ...mod }, prompt);
+      expect(objectCount()).toBe(2);
+      for (const [index, init] of redoKeys.entries()) {
+        const redo = await press(init, prompt);
+        expect(redo.defaultPrevented).toBe(true);
+        expect(objectCount()).toBe(1 - index);
+      }
+      expect(document.activeElement).toBe(prompt);
+      expect(execCommand).not.toHaveBeenCalled();
+    });
+
+    it("says Nothing to undo when the drawing has nothing to undo", async () => {
+      await renderMainWindow(twoRingDocument(), platform);
+      const { prompt } = await promptBox(true);
+      await press({ key: "z", ...mod }, prompt);
+      expect(objectCount()).toBe(2);
+      expect(statusText()).toContain("Nothing to undo");
+    });
+
   });
 });

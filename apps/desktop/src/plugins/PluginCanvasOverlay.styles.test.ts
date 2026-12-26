@@ -3,22 +3,104 @@ import { expect, it } from "vitest";
 
 const css = readFileSync(new URL("../App.css", import.meta.url), "utf8");
 const rule = (selector: string) => css.slice(css.indexOf(`${selector} {`)).split("}")[0]!;
+const overlayCss = css.slice(css.indexOf(".plugin-canvas-overlay {"), css.indexOf("@media print { .plugin-canvas-overlay-layer"));
 
-it("fades the entire collapsed icon until hovered or focused and makes the header a resize grip", () => {
+it("fades the entire collapsed icon until hovered or focused and makes the header a move handle", () => {
   expect(rule('.plugin-canvas-overlay[data-expanded="false"]')).toContain("opacity: 0.5");
   expect(rule('.plugin-canvas-overlay[data-expanded="false"]:hover')).toContain("opacity: 1");
   expect(rule('.plugin-canvas-overlay[data-expanded="false"]:focus-within')).toContain("opacity: 1");
-  expect(rule(".plugin-canvas-overlay-header")).toContain("cursor: ns-resize");
+  expect(rule(".plugin-canvas-overlay-header")).toContain("cursor: move");
+  expect(rule(".plugin-canvas-overlay-header")).toContain("height: 44px");
+  expect(rule('.plugin-canvas-overlay-resize[data-edge="top"]')).toContain("cursor: ns-resize");
+  expect(rule('.plugin-canvas-overlay-resize[data-edge="left"]')).toContain("cursor: ew-resize");
 });
 
-it("keeps a visible content scrollbar on WebKit and WebView2, with fixed primary actions", () => {
-  expect(rule(".plugin-canvas-overlay-content")).toContain("overflow-y: scroll");
-  expect(rule(".plugin-canvas-overlay-content")).toContain("scrollbar-gutter: stable");
-  expect(rule(".plugin-canvas-overlay-content::-webkit-scrollbar")).toContain("width: 8px");
-  expect(rule(".plugin-canvas-overlay-content::-webkit-scrollbar-thumb")).toContain("background:");
+it("scrolls only the conversation, keeps the composer and pinned actions fixed, and never scrolls sideways", () => {
+  expect(rule(".plugin-canvas-overlay-conversation")).toContain("overflow-y: auto");
+  expect(rule(".plugin-canvas-overlay-conversation")).toContain("overflow-x: hidden");
+  expect(rule(".plugin-canvas-overlay-conversation")).toContain("overflow-wrap: anywhere");
+  expect(rule(".plugin-canvas-overlay-conversation")).toContain("min-height: 0");
+  expect(rule(".plugin-canvas-overlay-conversation::-webkit-scrollbar")).toContain("width: 8px");
+  expect(rule(".plugin-canvas-overlay-conversation::-webkit-scrollbar-thumb")).toContain("background:");
+  expect(rule(".plugin-canvas-overlay-composer")).toContain("flex-shrink: 0");
   expect(rule(".plugin-canvas-overlay-primary-actions")).toContain("flex-shrink: 0");
+  // Nothing beside the conversation can grow without limit and push the composer out.
+  expect(rule(".plugin-canvas-overlay-primary-actions")).toContain("max-height: 96px");
+  expect(rule(".plugin-canvas-overlay-composer-above")).toContain("max-height: 132px");
+  // Only starting suggestions sit at the bottom; a conversation starts at the top.
+  expect(rule(".plugin-canvas-overlay-conversation-body")).not.toContain("margin-top");
+  expect(rule(".plugin-canvas-overlay-conversation-body[data-suggestions]")).toContain("margin-top: auto");
   expect(rule(".plugin-canvas-overlay .plugin-report")).toContain("overflow: visible");
-  expect(rule(".plugin-canvas-overlay-content")).toContain("position: relative");
-  expect(rule(".plugin-canvas-overlay-transcript")).toContain("overflow-y: auto");
-  expect(rule(".plugin-canvas-overlay-transcript")).toContain("border: 1px solid");
+  expect(rule(".plugin-canvas-overlay-title")).toContain("text-overflow: ellipsis");
+  expect(rule(".plugin-canvas-overlay .plugin-report-action")).toContain("overflow-wrap: anywhere");
+});
+
+it("draws a 14 px composer that starts at two lines and grows to 190 px, with a visible focus ring", () => {
+  const textarea = rule(".plugin-canvas-overlay-composer textarea");
+  expect(textarea).toContain("font-size: 14px");
+  expect(textarea).toContain("max-height: 190px");
+  expect(textarea).toContain("overflow-y: auto");
+  expect(rule(".plugin-canvas-overlay-composer-box:focus-within")).toContain("box-shadow:");
+  expect(overlayCss).toContain(":focus-visible {\n  outline: 2px solid var(--cd-accent);");
+});
+
+it("lets the chips and notes shrink and scroll, never the text box or Send, and keeps the drop layer out of the pointer's way", () => {
+  const files = ".plugin-canvas-overlay-composer[data-files]";
+  expect(rule(files)).toMatch(/flex-shrink: 1; min-height: 0/);
+  expect(rule(`${files} > .plugin-canvas-overlay-composer-box > *`)).toContain("flex-shrink: 0");
+  expect(rule(`${files} .plugin-canvas-overlay-composer-above`)).toContain("flex-shrink: 1");
+  expect(rule(".plugin-canvas-overlay-composer-above")).toContain("overflow-y: auto");
+  expect(rule(`${files} > .plugin-canvas-overlay-composer-notes`)).toMatch(/flex-shrink: 1;.*max-height: 160px; overflow-y: auto/);
+  expect(rule('.plugin-canvas-overlay-file-name > span[data-part="head"]')).toContain("text-overflow: ellipsis");
+  expect(rule('.plugin-canvas-overlay-file-name > span[data-part="tail"]')).toContain("flex-shrink: 0");
+  expect(rule(".plugin-canvas-overlay-drop")).toMatch(/inset: 0;.*pointer-events: none/);
+  expect(rule(".plugin-canvas-overlay-add-files")).toMatch(/width: 32px; height: 32px/);
+  expect(rule(".plugin-canvas-overlay-file > button")).toMatch(/width: 28px; height: 28px/);
+});
+
+it("draws focus once, around the box of the text box, and as an outline where shadows are not drawn", () => {
+  const textarea = rule(".plugin-canvas-overlay-composer textarea");
+  expect(textarea).toContain("outline: none");
+  expect(textarea).toContain("box-shadow: none");
+  // The same specificity as the global ring, so it must come later.
+  expect(css.indexOf(".plugin-canvas-overlay-composer textarea {")).toBeGreaterThan(css.indexOf("textarea:focus-visible,"));
+  const forced = overlayCss.slice(overlayCss.lastIndexOf("@media (forced-colors: active)"));
+  expect(forced).toContain(".plugin-canvas-overlay-composer-box:focus-within { outline: 2px solid Highlight; }");
+});
+
+it("leaves the same space around the chips and keeps the number of files in view above them", () => {
+  expect(rule(".plugin-canvas-overlay-composer-above")).toContain("padding: 10px 10px 0");
+  expect(rule(".plugin-canvas-overlay-composer-above ul")).toContain("padding: 0 0 10px");
+  expect(rule(".plugin-canvas-overlay-file-count")).toMatch(/position: sticky; top: 0;/);
+});
+
+it("takes a refusal's height from the conversation, then the chips, and only then from the refusal", () => {
+  const notes = ".plugin-canvas-overlay[data-file-notes]";
+  const box = ".plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips]";
+  expect(rule(`${notes} .plugin-canvas-overlay-conversation`)).toMatch(/min-height: 0; padding-top: 0; padding-bottom: 0/);
+  // The space its padding gave is still there while there is room.
+  expect(rule(`${notes} .plugin-canvas-overlay-conversation::after`)).toContain("flex: 0 0 16px");
+  expect(rule(box)).toMatch(/flex-shrink: 99999; min-height: 144px/);
+  // The box never gets smaller than the text box, the row with Send and the least height of the chips.
+  expect(rule(`${notes} ${box}`)).toContain("min-height: 124px");
+  expect(rule(`${notes} .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above`)).toContain("min-height: 24px");
+});
+
+it("uses theme tokens, keeps text at 12 px or more and targets at 28 px or more, and honours reduced motion", () => {
+  expect(overlayCss).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+  for (const size of overlayCss.matchAll(/font-size:\s*(\d+)px/g)) expect(Number(size[1])).toBeGreaterThanOrEqual(12);
+  expect(rule(".plugin-canvas-overlay")).toContain("font-size: 13px");
+  for (const selector of [".plugin-canvas-overlay-header-action", ".plugin-canvas-overlay-select"]) {
+    expect(rule(selector)).toMatch(/height: 32px/);
+  }
+  expect(rule(".plugin-canvas-overlay .plugin-report-action")).toContain("min-height: 32px");
+  expect(rule(".plugin-canvas-overlay-panel")).toContain("min-height: 28px");
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.plugin-canvas-overlay-spinner \{ animation: none; \} \}/);
+  expect(css).toContain("@media print { .plugin-canvas-overlay-layer, .plugin-canvas-overlay { display: none !important; } }");
+});
+
+it("keeps the panel composer's counter small, muted and right-aligned, apart from the window's own", () => {
+  expect(rule(".plugin-report-composer-counter")).toContain(
+    "margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: var(--plugin-report-text-size); text-align: right;");
+  expect(rule(".plugin-canvas-overlay-counter")).toContain("font-size: 12px");
 });

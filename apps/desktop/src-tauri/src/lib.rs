@@ -1516,6 +1516,7 @@ pub fn run() {
         ))
         .manage(perf_log)
         .manage(PendingOpenDocument::default())
+        .manage(file_drop::DocumentDragState::default())
         .manage(canvas_context_menu::PopupState::default())
         .manage(panel_window::PanelFocusState::default())
         .manage(panel_full_size::State::default())
@@ -1728,7 +1729,10 @@ pub fn run() {
                     // added the paths to its scope, on the RunEvent that precedes this listener.
                     WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
                         file_drop::emit_document_drop(window, paths, *position);
+                        file_drop::end_document_drag(window);
                     }
+                    // Where a file is while it is dragged over the page, and its end.
+                    WindowEvent::DragDrop(drag) => file_drop::on_document_drag(window, drag),
                     WindowEvent::Focused(true) => {
                         #[cfg(target_os = "macos")]
                         reattach_visible_plugin_panels(window.app_handle());

@@ -79,6 +79,51 @@ describe("external tool native dialog flow", () => {
     expect(h.engine.consentSet).not.toHaveBeenCalled();
   });
 
+  it("closes the question of a stopped command, and Allow afterwards does nothing", async () => {
+    const h = host(); const command = new AbortController();
+    const run = h.controller.run(plugin, request, command.signal);
+    await h.opened(); await h.ready();
+    const rejection = expect(run).rejects.toMatchObject({ code: "cancelled" });
+    command.abort();
+    await rejection;
+    expect(h.transport.close).toHaveBeenCalledOnce();
+    await h.action("allow");
+    expect(h.engine.consentSet).not.toHaveBeenCalled();
+    expect(h.engine.runStart).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1])("keeps a shared question open when command %i stops, and closes it when the other does too", async stopped => {
+    const h = host(); const commands = [new AbortController(), new AbortController()];
+    const runs = commands.map(command => h.controller.run(plugin, request, command.signal));
+    const rejections = runs.map(run => expect(run).rejects.toMatchObject({ code: "cancelled" }));
+    await h.opened(); await h.ready();
+    await vi.waitFor(() => expect(h.engine.status).toHaveBeenCalledTimes(2));
+    commands[stopped]!.abort();
+    await rejections[stopped];
+    expect(h.transport.close).not.toHaveBeenCalled();
+    commands[1 - stopped]!.abort();
+    await rejections[1 - stopped];
+    expect(h.transport.close).toHaveBeenCalledOnce();
+    await h.action("allow");
+    expect(h.engine.consentSet).not.toHaveBeenCalled();
+    expect(h.engine.runStart).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1])("lets the command still waiting use the answer after command %i stopped", async stopped => {
+    const h = host(); const commands = [new AbortController(), new AbortController()];
+    const runs = commands.map(command => h.controller.run(plugin, request, command.signal));
+    const rejection = expect(runs[stopped]).rejects.toMatchObject({ code: "cancelled" });
+    await h.opened(); await h.ready();
+    await vi.waitFor(() => expect(h.engine.status).toHaveBeenCalledTimes(2));
+    commands[stopped]!.abort();
+    await rejection;
+    await h.action("allow");
+    await expect(runs[1 - stopped]).resolves.toMatchObject({ runId: "run" });
+    expect(h.engine.consentSet).toHaveBeenCalledOnce();
+    expect(h.engine.runStart).toHaveBeenCalledOnce();
+    expect(h.transport.open).toHaveBeenCalledOnce();
+  });
+
   it("waits for a cancelled pending native open before opening the next queued consent", async () => {
     const h = host(); const opening = deferred<{ hostId: string; windowLabel: string }>();
     vi.mocked(h.transport.open).mockImplementationOnce(snapshot => { h.snapshots.push(snapshot); return opening.promise; });

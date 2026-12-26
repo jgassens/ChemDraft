@@ -76,6 +76,8 @@ import { nativeAppHandoffConsents, type AppHandoffConsents } from "../appHandoff
 import { armAssistantToolHandoff, disarmAssistantRequestHandoffs, disarmAssistantToolHandoff } from "../appHandoff/assistantInvocation";
 import type { InstalledPluginRecord } from "./installedPluginStore";
 import { ExternalToolsController } from "../externalTools/ExternalToolsController";
+import { OverlayAttachmentRegistry } from "../assistantFiles/overlayAttachmentRegistry";
+import type { PrepareAttachment } from "../assistantFiles/overlayAttachments";
 import { TauriExternalToolsEngine, UnsupportedExternalToolsEngine, type ExternalToolsEngine } from "../externalTools/externalToolsEngine";
 import {
   computeIsotopeEnvelopeForPlugin,
@@ -234,6 +236,8 @@ export interface DesktopPluginRuntimeOptions {
   structureNamingEngine?: StructureNamingEngine;
   /** Native external-tools boundary; injectable so runtime tests do not require Tauri IPC. */
   externalToolsEngine?: ExternalToolsEngine;
+  /** Reads one file added to an overlay request; the app's own readers by default. */
+  prepareAttachment?: PrepareAttachment;
   assistantMcpEngine?: AssistantMcpEngine;
   assistantContext?: AssistantToolsControllerOptions["createContext"];
   assistantTransactions?: AssistantToolsControllerOptions["transactions"];
@@ -296,6 +300,8 @@ export interface DesktopPluginRuntime {
   recognition: StructureRecognitionController;
   naming: StructureNamingController;
   externalTools: ExternalToolsController;
+  /** Files the user added to overlay requests. Held here only, and never handed to a plugin. */
+  attachments: OverlayAttachmentRegistry;
   appHandoffConsents?: AppHandoffConsents;
   assistant: AssistantToolsController;
   notifyActiveDocumentChanged(documentKey: string | null): void;
@@ -409,7 +415,9 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   // around that call is claimed by exactly that invocation's context. Its selection API then hands the
   // collector to the snapshot builder for the synchronous span of each read, and nothing else can.
   const naming = new StructureNamingController(options.structureNamingEngine ?? new TauriStructureNamingEngine(), options.namingCanonicalizer);
-  const externalTools = new ExternalToolsController(options.externalToolsEngine ?? (isTauriHost() ? new TauriExternalToolsEngine() : new UnsupportedExternalToolsEngine()));
+  const externalTools = new ExternalToolsController(options.externalToolsEngine ?? (isTauriHost() ? new TauriExternalToolsEngine() : new UnsupportedExternalToolsEngine()),
+    undefined, (pluginId, ids) => attachments.resolve(pluginId, ids));
+  const attachments: OverlayAttachmentRegistry = new OverlayAttachmentRegistry(() => host.listCanvasOverlays(), options.prepareAttachment);
   const createContext: AssistantToolsControllerOptions["createContext"] = options.assistantContext ?? (({ getDocument }) => ({
     getViewportRect: options.getAssistantViewportRect ?? (tabId => getAssistantHistoryPort().getViewportRect?.(tabId)),
     now: options.now ?? (() => new Date()),
@@ -830,9 +838,18 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         // Content is replaceable; a restore survives updates until consumed or user input drops it.
         if (prompt?.restoreDraft !== undefined) {
           canvasOverlayDraftRestores.set(overlayId, Object.freeze({ text: prompt.restoreDraft }));
+          attachments.get(overlayId)?.noteRestore(prompt.restoreDraft);
         }
-        const content: CanvasOverlayContentSection[] = disabled || declared.disabled
-          ? [...sections, { ...declared, disabled }] : sections;
+        attachments.get(overlayId)?.setRefusals(prompt?.attachments?.refuse ?? []);
+        // Omitted select, hint and placeholder fall back to the declaration; a null select removes it.
+        const { select: declaredSelect, ...rest } = declared;
+        const select = prompt?.select === undefined ? declaredSelect : prompt.select ?? undefined;
+        const live = { ...rest, disabled, ...(select ? { select } : {}),
+          ...(prompt?.hint !== undefined ? { hint: prompt.hint } : {}),
+          ...(prompt?.placeholder !== undefined ? { placeholder: prompt.placeholder } : {}) };
+        const overridden = prompt?.select !== undefined || prompt?.hint !== undefined || prompt?.placeholder !== undefined;
+        const content: CanvasOverlayContentSection[] = disabled || declared.disabled || overridden
+          ? [...sections, live] : sections;
         if (content.length === 0) {
           const deleted = canvasOverlayContents.delete(overlayId);
           if (!deleted && prompt?.restoreDraft === undefined) return;
@@ -850,7 +867,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         if (entries.length === 0) {
           if (!canvasOverlayTranscripts.delete(overlayId)) return;
         } else {
-          canvasOverlayTranscripts.set(overlayId, Object.freeze(entries.map(entry => Object.freeze({ ...entry }))));
+          canvasOverlayTranscripts.set(overlayId, Object.freeze(entries.map(entry => Object.freeze({ ...entry,
+            ...(entry.files ? { files: [...entry.files] } : {}) }))));
         }
         notifyCanvasOverlayTranscript();
       },
@@ -1025,6 +1043,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     recognition,
     naming,
     externalTools,
+    attachments,
     appHandoffConsents: options.appHandoffConsents ?? (isTauriHost() ? nativeAppHandoffConsents : undefined),
     assistant,
     proposalDocumentTab(proposalId) {
@@ -1153,6 +1172,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       for (const id of canvasOverlayOpenRequests.keys()) if (!owned.has(id)) {
         canvasOverlayOpenRequests.delete(id); openChanged = true;
       }
+      attachments.sync();
       if (contentChanged) notifyCanvasOverlayContent();
       if (openChanged) notifyCanvasOverlayOpen();
       notify();
@@ -1181,8 +1201,15 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       try {
         signal?.throwIfAborted();
         signal?.addEventListener("abort", cancel, { once: true });
-        if (!signal) return input === undefined ? host.invokeCommand(commandId) : host.invokeCommand(commandId, { input });
-        return host.invokeCommand(commandId, { input, signal }).finally(() => signal.removeEventListener("abort", cancel));
+        const run = signal ? host.invokeCommand(commandId, { input, signal }).finally(() => signal.removeEventListener("abort", cancel))
+          : input === undefined ? host.invokeCommand(commandId) : host.invokeCommand(commandId, { input });
+        const sent = input?.overlayId !== undefined && input.attachments?.length
+          ? { store: attachments.get(input.overlayId), ids: input.attachments.map(file => file.id) } : undefined;
+        if (sent) {
+          void run.then(result => sent.store?.settle(sent.ids, (result as { ok?: unknown } | undefined)?.ok === false),
+            () => sent.store?.settle(sent.ids, true));
+        }
+        return run;
       } finally {
         // Unclaimed when the command is not a plugin's or failed before its context was built.
         armedSelectionWarnings = undefined;
@@ -1207,6 +1234,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     clearCanvasOverlayDraftRestore(overlayId, expected) {
       if (expected && canvasOverlayDraftRestores.get(overlayId) !== expected) return false;
       if (!canvasOverlayDraftRestores.delete(overlayId)) return false;
+      // Typing gives up the restore, and with it the files that would have come back.
+      if (!expected) attachments.get(overlayId)?.finishRestore(false);
       notifyCanvasOverlayContent();
       return true;
     },

@@ -151,6 +151,8 @@ describe("external tools", () => {
       status: vi.fn(async () => status),
       install: vi.fn(async () => status),
       signIn: vi.fn(async () => ({ launched: true, method: "terminal.command" as const })),
+      signInPoll: vi.fn(async () => ({ state: "waiting" as const })),
+      signInCancel: vi.fn(async () => undefined),
       run: vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: timestamp })),
       poll: vi.fn(async () => ({ lines: [], nextCursor: 0, droppedLines: 0, status: { state: "running" as const } })),
       cancel: vi.fn(async () => undefined),
@@ -169,6 +171,8 @@ describe("external tools", () => {
       await context.tools!.status({ tool: "codex" });
       await context.tools!.install({ tool: "codex" });
       await context.tools!.signIn({ tool: "codex" });
+      await context.tools!.signInPoll({ tool: "codex", signInId: "s1" });
+      await context.tools!.signInCancel({ tool: "codex", signInId: "s1" });
       await context.tools!.run({ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s" });
       await context.tools!.poll({ runId: "run", cursor: 0 });
       await context.tools!.cancel({ runId: "run" });
@@ -178,6 +182,8 @@ describe("external tools", () => {
         () => context.tools!.status({ tool: "codex" }),
         () => context.tools!.install({ tool: "codex" }),
         () => context.tools!.signIn({ tool: "codex" }),
+        () => context.tools!.signInPoll({ tool: "codex", signInId: "s1" }),
+        () => context.tools!.signInCancel({ tool: "codex", signInId: "s1" }),
         () => context.tools!.run({ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s" }),
         () => context.tools!.poll({ runId: "run", cursor: 0 }),
         () => context.tools!.cancel({ runId: "run" }),
@@ -194,7 +200,8 @@ describe("external tools", () => {
       plugin.permissions = granted;
     } } });
     await host.invokeCommand("plugin.tools.run");
-    for (const method of [externalTools.status, externalTools.install, externalTools.signIn, externalTools.run, externalTools.poll, externalTools.cancel, externalTools.clearConversation]) {
+    for (const method of [externalTools.status, externalTools.install, externalTools.signIn, externalTools.signInPoll, externalTools.signInCancel,
+      externalTools.run, externalTools.poll, externalTools.cancel, externalTools.clearConversation]) {
       expect(method).toHaveBeenCalledOnce();
     }
     host.unregisterPlugin(manifest.id);
@@ -206,6 +213,157 @@ describe("external tools", () => {
       commandHandlers: { "plugin.noTools.run": (context) => context.tools!.status({ tool: "codex" }) }
     });
     await expect(noHost.invokeCommand("plugin.noTools.run")).rejects.toThrow("This host provides no external tools.");
+  });
+
+  it("aborts the signal of a run not yet started when its command ends or is stopped", async () => {
+    const signals: AbortSignal[] = [];
+    let finish!: () => void;
+    const starting = new Promise<void>(resolve => { finish = resolve; });
+    const externalTools = { run: vi.fn(async (_plugin: unknown, _request: unknown, signal?: AbortSignal) => {
+      signals.push(signal!);
+      await starting;
+      return { runId: "run", pid: 1, cwd: "/tmp", startedAt: timestamp };
+    }), cancel: vi.fn(async () => undefined), cancelAllForPlugin: vi.fn() };
+    const host = new PluginHost({ externalTools: externalTools as never });
+    const contexts: NonNullable<PluginCommandContext["tools"]>[] = [];
+    let wait: Promise<unknown> | undefined;
+    const request = { tool: "codex" as const, conversationId: "conversation_1", prompt: "p", systemPrompt: "s" };
+    const calls: Promise<unknown>[] = [];
+    host.registerPlugin({
+      id: "org.test.runs", name: "Runs", version: "0", apiVersion: "^0.1.8", entry: "x", permissions: ["assistant.run", "native.execute"],
+      contributes: { commands: [{ id: "plugin.runs.send", title: "Send" }] }
+    }, { commandHandlers: { "plugin.runs.send": async context => {
+      contexts.push(context.tools!);
+      calls.push(context.tools!.run(request));
+      await wait;
+    } } });
+
+    // The command ends without waiting for its run.
+    await host.invokeCommand("plugin.runs.send");
+    expect(signals.map(signal => signal.aborted)).toEqual([true]);
+    // An embedder that rejects with the signal's reason refuses with the same code and sentence.
+    expect(signals[0]!.reason).toMatchObject({ code: "cancelled", message: "The request was stopped." });
+
+    // Stop.
+    wait = new Promise(() => undefined);
+    const stop = new AbortController();
+    const running = host.invokeCommand("plugin.runs.send", { signal: stop.signal });
+    const stopped = expect(running).rejects.toThrow("Stopped");
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals[1]!.aborted).toBe(false);
+    stop.abort(new Error("Stopped"));
+    expect(signals[1]!.aborted).toBe(true);
+    expect(signals[1]!.reason).toMatchObject({ code: "cancelled" });
+    await stopped;
+
+    // A context kept after its command ended.
+    calls.push(contexts[0]!.run(request));
+    expect(signals[2]!.aborted).toBe(true);
+    expect(signals[2]!.reason).toMatchObject({ code: "cancelled" });
+    finish();
+    await Promise.allSettled(calls);
+  });
+
+  it("stops the open tool requests of the named command alone, and refuses its later ones", async () => {
+    const signals = new Map<string, AbortSignal>();
+    let finish!: () => void;
+    const waiting = new Promise<void>(resolve => { finish = resolve; });
+    const handle = { runId: "run", pid: 1, cwd: "/tmp", startedAt: timestamp };
+    const externalTools = {
+      run: vi.fn(async (_plugin: unknown, request: { conversationId: string }, signal?: AbortSignal) => {
+        signals.set(request.conversationId, signal!);
+        await waiting;
+        return handle;
+      }),
+      install: vi.fn(async (_plugin: unknown, _request: unknown, signal: AbortSignal) => {
+        signals.set("install", signal);
+        await waiting;
+        throw signal.reason;
+      }),
+      cancel: vi.fn(async () => undefined), cancelAllForPlugin: vi.fn()
+    };
+    const host = new PluginHost({ externalTools: externalTools as never });
+    const request = (conversationId: string) => ({ tool: "codex" as const, conversationId, prompt: "p", systemPrompt: "s" });
+    const refusal = { code: "cancelled", message: "The request was stopped." };
+    let sendTools!: NonNullable<PluginCommandContext["tools"]>;
+    let installRefused!: Promise<unknown>;
+    let end!: () => void;
+    const open = new Promise<void>(resolve => { end = resolve; });
+    host.registerPlugin({
+      id: "org.test.stop", name: "Stop", version: "0", apiVersion: "^0.1.8", entry: "x", permissions: ["assistant.run", "native.execute"],
+      contributes: { commands: [{ id: "plugin.stop.send", title: "Send" }, { id: "plugin.stop.other", title: "Other" }] }
+    }, { commandHandlers: {
+      "plugin.stop.send": async context => {
+        sendTools = context.tools!;
+        installRefused = expect(context.tools!.install({ tool: "codex" })).rejects.toMatchObject(refusal);
+        void context.tools!.run(request("conversation_send")).catch(() => undefined);
+        await open;
+      },
+      "plugin.stop.other": async context => {
+        void context.tools!.run(request("conversation_other")).catch(() => undefined);
+        await open;
+      }
+    } });
+    const commands = [host.invokeCommand("plugin.stop.send"), host.invokeCommand("plugin.stop.other")];
+    await vi.waitFor(() => expect(signals.size).toBe(3));
+
+    host.stopExternalToolRequests("plugin.stop.send");
+    expect(signals.get("conversation_send")!.aborted).toBe(true);
+    expect(signals.get("install")!.aborted).toBe(true);
+    expect(signals.get("conversation_other")!.aborted).toBe(false);
+
+    // The same invocation is still running: it can ask for nothing more.
+    await expect(sendTools.run(request("conversation_again"))).rejects.toMatchObject(refusal);
+    await expect(sendTools.install({ tool: "codex" })).rejects.toMatchObject(refusal);
+    expect(externalTools.run).toHaveBeenCalledTimes(2);
+    expect(externalTools.install).toHaveBeenCalledOnce();
+
+    finish();
+    await installRefused;
+    end();
+    await Promise.all(commands);
+
+    // The next request of the stopped command is taken.
+    await host.invokeCommand("plugin.stop.send");
+    expect(externalTools.run).toHaveBeenCalledTimes(3);
+    expect(externalTools.install).toHaveBeenCalledTimes(2);
+    await installRefused.catch(() => undefined);
+  });
+
+  it("answers a plugin declaring an API before 0.1.32 in the older sign-in shape, and a newer one with the browser id", async () => {
+    const browser = { launched: true, method: "browser" as const, signInId: "s1" };
+    const legacy = { launched: true, method: "newConsole" as const, detail: "Continue in your web browser to finish signing in." };
+    const externalTools = {
+      status: vi.fn(), install: vi.fn(), run: vi.fn(), poll: vi.fn(), cancel: vi.fn(), clearConversation: vi.fn(), cancelAllForPlugin: vi.fn(),
+      signIn: vi.fn(async (_plugin: unknown, _request: unknown, options?: { legacy?: boolean }) => options?.legacy ? legacy : browser),
+      signInPoll: vi.fn(async () => ({ state: "done" as const })),
+      signInCancel: vi.fn(async () => undefined)
+    };
+    const host = new PluginHost({ externalTools });
+    const results: Record<string, unknown> = {};
+    for (const [apiVersion, name] of [["^0.1.26", "old"], [`^${PluginApiVersion}`, "new"]] as const) {
+      const id = `org.test.sign-in-${name}`;
+      const commandId = `plugin.signIn${name}.run`;
+      host.registerPlugin({
+        id, name, version: "0", apiVersion, entry: "x", permissions: ["assistant.run", "native.execute"],
+        contributes: { commands: [{ id: commandId, title: "Sign in" }] }
+      }, { commandHandlers: { [commandId]: async (context) => {
+        results[name] = await context.tools!.signIn({ tool: "claude" });
+        if (name === "new") {
+          results.state = await context.tools!.signInPoll({ tool: "claude", signInId: "s1" });
+          await expect(context.tools!.signIn({ tool: "claude", account: "sso" } as never)).rejects.toThrow();
+          await expect(context.tools!.signInPoll({ tool: "claude", signInId: "../s1" })).rejects.toThrow();
+        }
+      } } });
+      await host.invokeCommand(commandId);
+    }
+    expect(results).toEqual({ old: legacy, new: browser, state: { state: "done" } });
+    expect(externalTools.signIn).toHaveBeenNthCalledWith(1, { id: "org.test.sign-in-old", name: "old" }, { tool: "claude" }, { legacy: true });
+    expect(externalTools.signIn).toHaveBeenNthCalledWith(2, { id: "org.test.sign-in-new", name: "new" }, { tool: "claude" });
+    expect(externalTools.signIn).toHaveBeenCalledTimes(2);
+    // An embedder that answers an older plugin with the browser shape is refused rather than passed on.
+    externalTools.signIn.mockImplementation(async () => browser);
+    await expect(host.invokeCommand("plugin.signInold.run")).rejects.toThrow();
   });
 });
 
@@ -1808,6 +1966,9 @@ describe("PluginHost", () => {
     await expect(host.getStorage("org.chemdraft.storage.a").get("token")).resolves.toBe("a-only");
     await expect(host.getStorage("org.chemdraft.storage.b").get("token")).resolves.toBe("b-only");
     await expect(host.getStorage("org.chemdraft.storage.a").listKeys()).resolves.toEqual(["token"]);
+    await expect(host.getStorage("org.chemdraft.storage.a").loadState!()).resolves.toBe("ok");
+    await expect(host.createCommandContext("org.chemdraft.storage.a").storage!.loadState!()).resolves.toBe("ok");
+    expect(host.createCommandContext("org.chemdraft.no.storage").storage).toBeUndefined();
     expect(() => host.getStorage("org.chemdraft.no.storage")).toThrow(PluginPermissionError);
   });
 

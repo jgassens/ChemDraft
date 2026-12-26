@@ -1,4 +1,5 @@
-//! Sign-in is visible user interaction; the launcher is injectable so tests never open a terminal.
+//! The Terminal or console fallback for a sign-in that asks for a code; the launcher is injectable
+//! so tests never open a terminal. The usual sign-in runs in the background (`sign_in.rs`).
 use super::{
     catalog::ToolSpec,
     env::{self, ParentEnv},
@@ -17,8 +18,11 @@ pub struct TerminalCommand {
     pub env: ParentEnv,
     pub new_console: bool,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignInMethod {
+    /// The program's own login, run in the background; it opens the default browser itself.
+    #[serde(rename = "browser")]
+    Browser,
     #[serde(rename = "terminal.command")]
     TerminalCommand,
     #[serde(rename = "newConsole")]
@@ -29,6 +33,9 @@ pub enum SignInMethod {
 pub struct SignInLaunch {
     pub launched: bool,
     pub method: SignInMethod,
+    /// Present for a browser sign-in; it names the sign-in to poll and cancel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -101,7 +108,7 @@ pub fn launch_sign_in(
     super::private_dir(temp).map_err(|e| e.to_string())?;
     // Deliberately use the original parent, never the run's isolated CODEX_HOME: sign-in writes
     // the user's real auth.json. The next probe/run refreshes its link (also after atomic saves).
-    let environment = env::child_env(platform, parent, &spec.program, temp, managed);
+    let environment = env::sign_in_env(platform, parent, &spec.program, temp, managed);
     let (command, method) = match platform {
         ProbePlatform::MacOS => {
             sweep_stale_scripts(temp).map_err(|e| e.to_string())?;
@@ -148,6 +155,7 @@ pub fn launch_sign_in(
     Ok(SignInLaunch {
         launched: true,
         method,
+        sign_in_id: None,
         detail: None,
     })
 }

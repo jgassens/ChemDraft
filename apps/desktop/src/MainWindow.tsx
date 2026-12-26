@@ -320,7 +320,7 @@ import {
 import { useNucleusSwitchVersion } from "./plugins/useNucleusSwitchVersion";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
-import { assistantOverlayStopCommand, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
+import { assistantOverlayStopCommand, canvasOverlayActionReport, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./plugins/pluginPanelActionTypes";
 import { handleSpectrumWindowAction, saveBinaryFileHere, saveTextFileHere, spectrumToPdf } from "./plugins/spectrumExport";
 import type { QueuedProposedPatch, RequestDocument } from "@chemdraft/plugin-host";
@@ -997,6 +997,7 @@ import { MenuBar } from "./MenuBar";
 import { buildAppMenuModel, structureSearchMenuItems, PLUGIN_MANAGER_COMMAND_ID, PLUGIN_UPDATES_COMMAND_ID, TOOLSET_TOGGLE_COMMAND_PREFIX } from "./appMenu";
 import { registerVibeCodeStarter, VIBE_CODE_SAVE_COMMAND_ID } from "./commands/vibeCodeStarter";
 import {
+  cleanPromptHistoryKey,
   editHistoryDirection,
   forceDocumentHistoryCommandId,
   isForcedDocumentHistoryCommandId,
@@ -1036,6 +1037,8 @@ import {
 import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserReloadGuard";
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
 import { useFileDrops } from "./imageDrop/useFileDrops";
+import { useAttachmentDrops } from "./assistantFiles/attachmentDrop";
+import { pickAttachmentSources } from "./assistantFiles/attachmentSources";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
 import { documentMolecules, tiltedCdxmlWarnings } from "./tiltedPictureReaders";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
@@ -12868,6 +12871,9 @@ export function MainWindow({
   // The write gate a dropped picture's commit waits at. A function: the gate's ref is declared further down.
   const canvasWriteGate = () => pluginWriteGateRef.current;
 
+  // Drops on a plugin overlay that takes files. The plugin runtime is created further down.
+  const attachmentDropRef = useRef<ReturnType<typeof useAttachmentDrops>>(() => undefined);
+
   // File and picture drops (imageDrop/useFileDrops.ts), called where their text stood so the hooks and effects keep their order.
   useFileDrops({
     activeDocumentTabIdRef, documentIdentityRef, mountedRef, quitInteractionRef, closeTabPromptRef,
@@ -12875,7 +12881,7 @@ export function MainWindow({
     activeTextEditObjectIdRef, canvasRegionRef, pageRef, viewportRef, documentRef, savePayloadCacheRef,
     RULER_THICKNESS, nativePathBasename, setStatus, setTabStatus, viewportCentrePagePoint,
     commitDocumentChangeWithPageFit, resetPasteUiState, canvasWriteGate, openDocumentBatch,
-    openDroppedDocumentPaths
+    openDroppedDocumentPaths, attachmentDrop: client => attachmentDropRef.current(client)
   });
 
   const openDocumentFromNativePicker = useCallback(async () => {
@@ -15845,6 +15851,7 @@ export function MainWindow({
   });
   canvasOverlaysPresentRef.current = pluginRuntime.canvasOverlays.length > 0;
   pluginRuntimeRef.current = pluginRuntime.runtime;
+  attachmentDropRef.current = useAttachmentDrops(pluginRuntime.runtime.attachments);
   // dialogs.promptText asks in its own native window, owned by this document window (AGENTS.md §12),
   // one prompt at a time in queue order. The browser build renders the in-page fallback below. The
   // prompt is modeless, but a command can write only to the document it started on: while another
@@ -16850,7 +16857,7 @@ export function MainWindow({
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
   };
-  const stopOverlayRequest = (pluginId: string, commandId: string) => {
+  const stopOverlayRequest = (pluginId: string, overlayId: string, commandId: string) => {
     const commandKey = `command:${commandId}`;
     const queued = pluginCommandQueuesRef.current.get(commandKey);
     if (!queued?.stop || queued.stopping) return;
@@ -16864,6 +16871,10 @@ export function MainWindow({
       refreshPluginCommandQueues(current => current + 1);
       return;
     }
+    pluginRuntime.runtime.attachments.get(overlayId)?.noteStop();
+    // Send may be waiting in tools.run on a question to the user, which closes now rather than when
+    // the plugin's Stop command or the fallback below ends the request.
+    pluginRuntime.runtime.host.stopExternalToolRequests(commandId);
     // The plugin's Stop command runs bound to the request it stops (this one), never to whichever
     // request is current when it settles: its signal expires with the fallback, and when the next
     // request for this overlay starts, so a late Stop can neither update that request's overlay nor
@@ -16902,12 +16913,11 @@ export function MainWindow({
       }
       if (prompt.disabled) return { ok: false, message: OVERLAY_PROMPT_DISABLED_MESSAGE };
     }
-    // Reuse the panel validator for live limits, controls and ownership. The overlay's top-level
-    // command owns Send; its prompt.commandId is never trusted as an alternate submit route.
-    const resolved = resolvePluginPanelAction({ title: overlay.title, sections: [
-      prompt,
-      ...content
-    ] }, { ...request, panelId: "panel.overlay.input" }, commandId => {
+    // Reuse the panel validator for live limits, controls and ownership, header actions and cards
+    // included. The overlay's top-level command owns Send; its prompt.commandId is never trusted
+    // as an alternate submit route.
+    const resolved = resolvePluginPanelAction(canvasOverlayActionReport(overlay, content),
+      { ...request, panelId: "panel.overlay.input" }, commandId => {
       const command = registry.get(commandId);
       return command?.source === "plugin" && command.pluginId === pluginId
         && runtime.host.getPlugin(pluginId)?.manifest.contributes.commands.some(item => item.id === commandId) === true;
@@ -16924,7 +16934,17 @@ export function MainWindow({
     // Send acknowledges acceptance immediately so the next draft stays editable. Action buttons
     // instead settle with their command: focus recovery must cover its final content replacement,
     // including Stop. Different commands still run independently, so Stop never waits for Send.
-    const accepted = await acceptPluginInput(resolved.commandId, parsed.data);
+    const files = request.control === "prompt" ? runtime.attachments.get(overlayId) : undefined;
+    const submission = files?.begin(parsed.data.text ?? "");
+    if (submission?.ok === false) return submission;
+    const attached = submission?.attachments ?? [];
+    const accepted = await acceptPluginInput(resolved.commandId, attached.length ? { ...parsed.data, attachments: attached } : parsed.data);
+    if (accepted.ok) {
+      submission?.accept();
+      // A request stopped while it waited in the queue never reaches the plugin runtime, which settles the others.
+      void (pluginCommandQueuesRef.current.get(queueKey)?.completion ?? Promise.resolve())
+        .then(() => files?.settle(attached.map(file => file.id), false));
+    } else submission?.cancel();
     if (accepted.ok && request.control === "button") await pluginCommandQueuesRef.current.get(queueKey)?.completion;
     return accepted;
   };
@@ -18217,6 +18237,23 @@ export function MainWindow({
     window.addEventListener("keydown", commandFromInlineEditor, true);
     return () => window.removeEventListener("keydown", commandFromInlineEditor, true);
   }, [shortcutRegistry, shortcutPlatform]);
+
+  useEffect(() => {
+    // Undo and Redo keys in an empty plugin prompt box the user has not edited (the Assistant's text box
+    // after Send) step the drawing, as Edit > Undo there does: the canvas handler skips text fields, and on
+    // Windows no menu accelerator reaches one. On Linux the GTK menu takes Ctrl+Z and Ctrl+Shift+Z before the
+    // page and sends Edit > Undo or Redo instead, so this sees only Ctrl+Y (or a key the menu no longer
+    // holds). Cancelled, so the box's own text undo and the macOS menu key equivalent do not run as well;
+    // dispatched as the menu command, so every guard of Undo applies: one press, one step on every platform.
+    const historyFromCleanPrompt = (event: KeyboardEvent) => {
+      const direction = cleanPromptHistoryKey(event, shortcutPlatform ?? detectDesktopShortcutPlatform());
+      if (!direction || isBlockedByModalDialog(event.target)) return;
+      event.preventDefault();
+      void invokeCommandRef.current(direction === "undo" ? "edit.undo" : "edit.redo");
+    };
+    window.addEventListener("keydown", historyFromCleanPrompt, true);
+    return () => window.removeEventListener("keydown", historyFromCleanPrompt, true);
+  }, [shortcutPlatform]);
 
   useEffect(() => {
     // `keepsAim`: the key acts on the atom lit, which stays the target and stays lit after it, whatever the pointer
@@ -27497,9 +27534,11 @@ export function MainWindow({
               contentSource={pluginRuntime.runtime}
               openSource={pluginRuntime.runtime}
               onStop={pluginCommandQueuesRef.current.get(`command:${overlay.commandId}`)?.stop
-                ? () => stopOverlayRequest(pluginId, overlay.commandId) : undefined}
+                ? () => stopOverlayRequest(pluginId, overlay.id, overlay.commandId) : undefined}
               stopCommandId={assistantOverlayStopCommand(manifest)}
               documentState={document}
+              attachments={pluginRuntime.runtime.attachments.get(overlay.id)}
+              onPickAttachments={isDesktopRuntime() ? pickAttachmentSources : undefined}
               onAction={request => dispatchOverlayAction(pluginId, overlay.id, request)}
               onInitialize={openCommandId ? async () => {
                 const queueKey = `command:${openCommandId}`;
