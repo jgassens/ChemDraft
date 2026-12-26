@@ -81,7 +81,9 @@ function setup(objects: DocumentObject[] = [molecule()], selected = ["m"]) {
     document: () => document,
     select(ids: string[]) { document = { ...document, selection: { ...document.selection, objectIds: ids } }; sync(); },
     replace(next: ChemDraftDocument) { document = next; sync(); },
-    cancelledSpin: () => cancelledSpin
+    cancelledSpin: () => cancelledSpin,
+    /** An edit lands in the document and no sync has seen it. */
+    land(next: ChemDraftDocument) { document = next; }
   };
 }
 
@@ -154,13 +156,14 @@ describe("3D Workshop controller", () => {
       expect(stored(t).settings[key]).toBe(value);
       expect(t.controller.panel.snapshot().settings[key]).toBe(value);
     }
-    t.controller.panel.beginSetting("m");
-    t.controller.panel.setSetting("m", "perspective", 0.2);
+    t.controller.panel.setSetting("m", "perspective", 0.3);
     t.controller.panel.setSetting("m", "perspective", 0.7);
     expect(stored(t).settings.perspective).toBe(0.2);
-    t.controller.panel.endSetting("m");
+    expect(t.controller.panel.snapshot().settings.perspective).toBe(0.7);
+    expect(t.controller.storeDue()).toBe(true);
     expect(stored(t).settings.perspective).toBe(0.7);
     expect(t.labels.filter(label => label === "Change 3D perspective")).toHaveLength(1);
+    expect(t.controller.storeDue()).toBe(false);
 
     const center = stored(t).view.offset;
     t.controller.panel.setSize("m", 1.5);
@@ -172,52 +175,61 @@ describe("3D Workshop controller", () => {
     expect(t.controller.panel.snapshot().settings.style).toBe("stick");
   });
 
-  it("continues a slider drag from an outside record", async () => {
-    for (const kind of ["Undo", "Redo", "an edit"] as const) {
+  it.each(["same molecule", "moved", "outside record", "deleted"] as const)(
+    "stores what is due at a model's end only onto the molecule it knows (%s), and says why not", async how => {
       const t = setup();
       await opened(t);
-      const opening = t.document();
-      t.controller.panel.setSetting("m", "perspective", 0.1);
-      const changed = t.document();
-      if (kind === "Redo") t.replace(opening);
-      t.controller.panel.beginSetting("m");
-      t.controller.panel.setSetting("m", "perspective", 0.2);
-      if (kind === "Undo") t.replace(opening);
-      if (kind === "Redo") t.replace(changed);
-      if (kind === "an edit") {
-        const model = stored(t);
-        const edited = withModel3d(first(t), {
-          ...structuredClone(model), settings: { ...model.settings, style: "wireframe" }
-        });
-        t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [edited] }] });
-      }
-      const expected = kind === "Undo" ? 0.2 : 0.1;
-      expect(stored(t).settings.perspective, kind).toBe(expected);
-      const labels = t.labels.length;
       t.controller.panel.setSetting("m", "perspective", 0.8);
-      t.controller.panel.endSetting("m");
-      expect(stored(t).settings.perspective, kind).toBe(0.8);
-      expect(t.labels, kind).toHaveLength(labels + 1);
+      const old = first(t);
+      const model = stored(t);
+      const next = how === "moved" ? { ...old, x: old.x + 20 } : how === "outside record"
+        ? withModel3d(old, { ...structuredClone(model), settings: { ...model.settings, style: "wireframe" } }) : old;
+      const labels = t.labels.length;
+      // With the tool, in one step.
+      t.window.selectTool = false;
+      t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: how === "deleted" ? [] : [next] }] });
+      const kept = how === "same molecule";
+      expect(t.labels).toHaveLength(labels + (kept ? 1 : 0));
+      if (how !== "deleted") {
+        expect(stored(t).settings.perspective).toBe(kept ? 0.8 : 0.2);
+        expect(stored(t).settings.style).toBe(how === "outside record" ? "wireframe" : "ball-stick");
+      }
+      const why = kept ? "" : "Change 3D perspective was not kept: the drawing changed.";
+      expect(t.controller.panel.snapshot().status).toBe(why);
+      // It stays until something changes again.
+      t.sync();
+      expect(t.controller.panel.snapshot().status).toBe(why);
+      t.window.selectTool = true;
+      t.sync();
+      expect(t.controller.panel.snapshot().status).toBe("");
+    });
 
-      t.controller.panel.beginSetting("m");
-      t.controller.panel.endSetting("m");
-      expect(t.labels, kind).toHaveLength(labels + 1);
-    }
-  });
-
-  it.each([false, true])("stores a selection-ending drag only for the same molecule object (replaced: %s)", async replaced => {
+  it("leaves what is due to wait out a held gesture, which may move the molecule first", async () => {
     const t = setup();
     await opened(t);
-    t.controller.panel.beginSetting("m");
     t.controller.panel.setSetting("m", "perspective", 0.8);
-    const old = first(t);
-    const next = replaced ? { ...old } : old;
-    const labels = t.labels.length;
-    t.replace({ ...t.document(), selection: { ...t.document().selection, objectIds: [] },
-      pages: [{ ...t.document().pages[0]!, objects: [next] }] });
-    expect(stored(t).settings.perspective).toBe(replaced ? 0.2 : 0.8);
-    expect(t.labels).toHaveLength(labels + (replaced ? 0 : 1));
-    expect(t.controller.settingHeld).toBe(false);
+    t.window.drawingHeld = true;
+    t.sync();
+    expect(t.controller.storeDue()).toBe(false);
+    t.window.drawingHeld = false;
+    t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [{ ...first(t), x: 120 }] }] });
+    expect(t.controller.storeDue()).toBe(true);
+    expect(stored(t).settings.perspective).toBe(0.8);
+  });
+
+  it("does not store over a molecule it has not been shown yet when asked for what is due", async () => {
+    let document: ChemDraftDocument | undefined;
+    const t = setup();
+    await opened(t);
+    t.controller.panel.setSetting("m", "perspective", 0.8);
+    // An edit that has landed and has not been rendered: the controller's commit sees it first.
+    const model = stored(t);
+    const edited = withModel3d(first(t), { ...structuredClone(model), settings: { ...model.settings, style: "wireframe" } });
+    document = { ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [edited] }] };
+    t.land(document);
+    expect(t.controller.storeDue()).toBe(false);
+    expect(t.document()).toBe(document);
+    expect(t.statuses.at(-1)).toBe("Change 3D perspective was not kept: the drawing changed.");
   });
 
   it("ends on a structure change with the outdated record kept and no new write", async () => {

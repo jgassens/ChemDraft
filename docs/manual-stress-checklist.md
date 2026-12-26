@@ -502,14 +502,26 @@ its painted, rotated bounds.
   and Close control stay reachable. Selecting never opens it by itself. Run the command on a model
   with the panel open: only the panel closes; the model stays live. Run it again to reopen.
 - Check 2D / 3D / Both, every Style, Look, Hydrogens, Atom labels and Background choice, Depth fade
-  and Perspective, and Size / 100%. The live picture changes at once and each finished choice is one
-  Undo step. Drag each slider slowly through many values: the picture follows throughout, with one
-  Undo step on release, or none if the value returns to its start. While holding the pointer, try Undo and Redo from
-  the menu and by shortcut, releasing Z and then Ctrl or Cmd before moving again: neither history nor the drag
-  changes, the usual **Finish or cancel the current drag first** message appears, and release makes one step. Redo
-  stays available until that new step; Undo then works. Repeat with an Arrow key held: another key's release and a
-  pointer release do not end it, but that Arrow's release does. An outside edit during a drag becomes its new base;
-  later movement continues and release stores one step or none.
+  and Perspective, and Size / 100%. The live picture changes at once; each drop-down choice and size is one Undo
+  step. Drag each slider slowly through many values without resting half a second: the picture follows throughout and
+  one Undo step appears half a second after the last movement, or none if the value returned to its start. Do the same
+  with a held Arrow key, Home and End, a trackpad, a pen and a finger, and with another window or app taking the focus
+  in the middle: nothing stays held, and Undo is never refused because of a slider. Rest longer than half a second in
+  the middle of a drag: that makes two steps. A drag that starts within a second of an earlier change may also make
+  two, where the session's autosave falls inside it.
+- Within half a second of moving a slider, try each of these, and check that the new value is in the right molecule,
+  document, file or clipboard: Undo (it takes back the slider's change) and Redo, by menu and shortcut; Save and Save
+  As (open the file); Export; Copy and Cut, by menu and shortcut (paste, or paste into another window); clicking
+  another molecule; another tab; another tool; closing the panel; closing a saved tab (it asks to save); quitting with
+  a saved document (it asks to save; also with the question turned off, then reopen); waiting for autosave, ending the
+  app from the system and reopening. On Windows and Linux also check for updates and move a slider while the update
+  downloads: the restarted app holds the value. Move the slider again after an Undo in the middle of a drag: it is a
+  new step.
+- Reload the document window or delete the molecule just after moving a slider. If an agent or plugin replaces the
+  model, changes the structure or removes the molecule within that half second, the slider's change is dropped and the
+  panel says why, until the selection, view or tool changes; the other writer's change is never overwritten.
+- While a slider is held in the panel, Alt on Windows and Linux does what the window that has the keyboard does with it
+  (the panel window has no menu bar); the value is stored after the pause either way.
 - Resize a model until its size message appears in the panel. After the resize's record lands, choose a drawing tool
   and then 2D: the old message never hides the current Select-tool or 2D guidance. Repeat a modeling refusal and
   change the molecule, display mode or tool: the refusal stays until that change, then clears without a timer.
@@ -521,22 +533,16 @@ its painted, rotated bounds.
   Escape again to close it. While a draft is being typed, corner-resize and settling updates leave it alone; Enter,
   leaving the field and Escape use the latest model size, and a size the model refuses never remains displayed.
   Disable Size with a draft open: the draft disappears and the field shows the model's own size, or nothing.
-  Change the selection or tab while a draft or slider drag is open: the draft or drag ends with that molecule, never
-  the next one.
+  Change the selection or tab while a draft is open: it ends with that molecule, never the next one.
 - In 2D, and with no model, every settings control and Size is disabled with the explanation
   **Choose 3D or Both to change how the model looks.** The 2D / 3D / Both switch stays enabled. With a drawing
   tool active and a stored model shown, the explanation asks for Select instead. Live preparation, opening,
   settling and pull refusals, a display-only model, and Workshop refusals or failures each take precedence over
   those two hints.
-- Switch tabs and selections, select several molecules, delete the selected molecule during a slider
-  drag, close its document, and reopen the panel. It follows the active selection and says **Select
-  a molecule** where appropriate; a delayed action from the old tab or molecule changes nothing.
-  End a slider in turn by its own pointer release, cancellation or lost capture; its own key-up; window or control
-  blur; a hidden page; disabling or removing the slider; another molecule or tab; closing or destroying the panel;
-  and loading a fresh panel whose first snapshot request arrives. After every ending, Undo works. A selection-only
-  change stores the drag when its molecule object is unchanged. Change selection and replace that molecule in one
-  step: the drag is dropped instead, and Undo restores the step before the combined edit. Close or destroy the panel
-  during a drag: one command reopens it with current values. Change the structure of a selected stored model shown
+- Switch tabs and selections, select several molecules, delete the selected molecule, close its document, and reopen
+  the panel. It follows the active selection and says **Select a molecule** where appropriate; a delayed action from
+  the old tab or molecule changes nothing. Close or destroy the panel just after moving a slider: the value is kept,
+  and one command reopens it with current values. Change the structure of a selected stored model shown
   in 2D, remove its record, and damage a record in a test document: the open panel updates each time, says when the
   model is out of date or unreadable, and **Make a new 3D model** renews it. Reload the document window while the
   native panel is open: its next snapshot request or action hides the stale window, and one command opens a current

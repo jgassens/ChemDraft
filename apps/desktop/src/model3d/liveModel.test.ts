@@ -1,20 +1,20 @@
 // The live model with a fake clock, fake display frames and a fake engine session: the animations, the pointer in
 // every order, one record per finished action and none otherwise, and nothing left after dispose().
 import {
-  createEmptyDocument, readModel3d, withModel3d, type DocumentPage, type Model3dRecordV1, type MoleculeObject
+  createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type DocumentPage, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeDrawnBounds, planPageSvgRender, transformPointForObject, type PageSvgFragment } from "@chemdraft/layout-engine";
 import { normalizeNativeMoleculeGeometry, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { drawSmiles, fakeEngineTransport, manualFrames, relabel } from "../atomPull/atomPullTestKit";
 import { openAtomPull, type AtomPullHydrogenPlacer, type AtomPullOptions } from "../atomPull/atomPullController";
 import type { FirstModel3dShapeOptions } from "./firstShape";
 import { cornerPoint, oppositeCorner, rectsMeet, type LiveCorner, type LiveRect } from "./liveBox";
 import { drawingScale, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords } from "./liveFrame";
 import {
-  LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dOptions, type LiveModel3dPointer
+  LIVE_CLOSE_MS, LIVE_OPEN_MS, LIVE_PAUSE_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dOptions, type LiveModel3dPointer
 } from "./liveModel";
 import {
   FakeSession, fakeFirstShape, fakeOpenPull, manualTime, rdkitHydrogens, recordingOwner, recordingSurface, settle
@@ -409,19 +409,24 @@ describe("one record per finished action", () => {
     expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D style", "Show 2D and 3D"]);
   });
 
-  it("paints a slider batch at once and records it once, and sizes about the model's middle without a new engine", LIMIT, async () => {
+  it("paints a slider's movements at once and records them after a pause, and sizes about the model's middle without a new engine", LIMIT, async () => {
     const t = setup();
     await opened(t);
     const sessions = t.sessions.length;
     const before = t.owner.records[0]!.record;
-    t.live.beginSetting();
-    for (const value of [0.1, 0.4, 0.8]) {
-      t.live.setSetting("depthFade", value);
-      t.time.frame();
-      expect(t.live.settings()?.depthFade).toBe(value);
-      expect(t.owner.records).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const value of [0.1, 0.4, 0.8]) {
+        t.live.setSetting("depthFade", value);
+        t.time.frame();
+        expect(t.live.settings()?.depthFade).toBe(value);
+        vi.advanceTimersByTime(LIVE_PAUSE_MS - 1);
+        expect(t.owner.records).toHaveLength(1);
+      }
+      vi.advanceTimersByTime(1);
+    } finally {
+      vi.useRealTimers();
     }
-    t.live.endSetting();
     expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D depth fade"]);
     expect(t.owner.records[1]!.record.settings.depthFade).toBe(0.8);
 
@@ -435,6 +440,26 @@ describe("one record per finished action", () => {
     t.live.setSize(1);
     expect(t.owner.records.at(-1)!.record.view.unitsPerAngstrom).toBeCloseTo(before.view.unitsPerAngstrom);
     expect(t.sessions).toHaveLength(sessions);
+  });
+
+  it.each(["ends", "loses its record"] as const)("leaves the slider's timer nothing to do once the model %s", LIMIT, async how => {
+    const t = setup();
+    store(t, await opened(t));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.live.setSetting("perspective", 0.7);
+      expect(t.live.hasDue()).toBe(true);
+      if (how === "ends") t.live.dispose();
+      else t.live.update(withoutModel3d(t.molecule));
+      const handed = t.owner.records.length;
+      expect(handed).toBe(how === "ends" ? 2 : 1);
+      expect(t.live.hasDue()).toBe(false);
+      vi.advanceTimersByTime(LIVE_PAUSE_MS * 2);
+      expect(t.owner.records).toHaveLength(handed);
+      if (how === "ends") expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -35,12 +35,18 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
   const enabled = state.live.phase !== "2d" && state.live.phase !== "closing" && state.size !== undefined;
   return (
     <div className="workshop3d-body">
-      {!id ? <p className="workshop3d-hint">Select a molecule</p> : state.modelStatus === "outdated" || state.modelStatus === "unreadable" ? (
+      {!id ? (
+        <>
+          <p className="workshop3d-hint">Select a molecule</p>
+          {state.status ? <p className="workshop3d-status" role="status">{state.status}</p> : null}
+        </>
+      ) : state.modelStatus === "outdated" || state.modelStatus === "unreadable" ? (
         <>
           <p className="workshop3d-status" role="status">
             {state.modelStatus === "outdated" ? "This 3D model is out of date." : `This 3D model can't be read${state.modelReason ? `: ${state.modelReason}` : "."}`}
           </p>
           <button type="button" className="workshop3d-renew" onClick={() => send({ kind: "renew" })}>Make a new 3D model</button>
+          {state.status ? <p className="workshop3d-status" role="status" data-workshop3d-status="true">{state.status}</p> : null}
         </>
       ) : (
         <>
@@ -100,43 +106,12 @@ function PercentSlider({ title, setting, value, disabled, onAction }: {
   title: string; setting: "depthFade" | "perspective"; value: number; disabled: boolean;
   onAction(action: Workshop3dPanelActionInput): void;
 }) {
-  const pointer = useRef<number | undefined>(undefined);
-  const key = useRef<string | undefined>(undefined);
-  const begin = (pointerId?: number, keyName?: string) => {
-    if (disabled || pointer.current !== undefined || key.current !== undefined) return;
-    pointer.current = pointerId;
-    key.current = keyName;
-    onAction({ kind: "settingPhase", phase: "begin" });
-  };
-  const end = useCallback(() => {
-    if (pointer.current === undefined && key.current === undefined) return;
-    pointer.current = key.current = undefined;
-    onAction({ kind: "settingPhase", phase: "end" });
-  }, [onAction]);
-  const endPointer = (event: PointerEvent) => { if (pointer.current === event.pointerId) end(); };
-  useEffect(() => {
-    const hidden = () => { if (document.hidden) end(); };
-    window.addEventListener("blur", end);
-    document.addEventListener("visibilitychange", hidden);
-    if (disabled) end();
-    return () => {
-      window.removeEventListener("blur", end);
-      document.removeEventListener("visibilitychange", hidden);
-      end();
-    };
-  }, [disabled, end]);
   const percent = Math.round(value * 100);
   return (
     <label className="workshop3d-field workshop3d-range">
       <span>{title}<b>{percent}%</b></span>
       <input type="range" min={0} max={100} value={percent} data-setting={setting} aria-label={title} disabled={disabled}
-        onPointerDown={event => { if (event.button === 0) begin(event.pointerId); }}
-        onPointerUp={endPointer} onPointerCancel={endPointer} onLostPointerCapture={endPointer} onBlur={end}
-        onKeyDown={event => {
-          if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") begin(undefined, event.key);
-        }}
-        onKeyUp={event => { if (key.current === event.key) end(); }}
-        onChange={event => { if (!disabled) onAction({ kind: "setting", key: setting, value: Number(event.target.value) / 100 }); }} />
+        onChange={event => onAction({ kind: "setting", key: setting, value: Number(event.target.value) / 100 })} />
     </label>
   );
 }

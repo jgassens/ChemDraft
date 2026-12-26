@@ -11,6 +11,8 @@
  *   order. A record is handed out only when it differs from the last one in what a record holds. None during an
  *   action, none for a click that changed nothing. A record from outside (undo, redo) replaces what is shown and is
  *   never answered.
+ * - Depth fade and perspective come from sliders, many times a second: they are due at once and handed out after a
+ *   pause (`LIVE_PAUSE_MS`), so that one drag is one record with nothing knowing whether a slider is held.
  * - No frame is asked for while nothing moves. Nothing it starts outlives `dispose()`.
  */
 import {
@@ -52,6 +54,8 @@ import { model3dDrawingView, storedModel3dView } from "./view";
 /** At least this long, so that a small molecule does not snap into 3D. */
 export const LIVE_OPEN_MS = 750;
 export const LIVE_CLOSE_MS = 600;
+/** How long a slider must rest before its change is handed out. */
+export const LIVE_PAUSE_MS = 500;
 /** Between 3D and Both the model travels to its place and back. */
 const MOVE_MS = 400;
 /** A settled pull eases in from where the pointer left it. */
@@ -293,7 +297,7 @@ export class LiveModel3d {
   private frameCancel?: () => void;
   private lastLayout?: Model3DLayout;
   private lastPose?: LivePose;
-  private settingBatch = false;
+  private pause?: ReturnType<typeof setTimeout>;
   private readonly pressedHydrogens = new PressedHydrogens();
   private disposed = false;
   private readonly lifetime = new AbortController();
@@ -357,17 +361,14 @@ export class LiveModel3d {
     return settings ? { ...settings } : undefined;
   }
 
-  /** A slider paints every movement, but its finished drag is one record. */
-  beginSetting(): void {
-    if (this.disposed) return;
-    this.settingBatch = true;
+  /** Something finished is not handed out yet. */
+  hasDue(): boolean {
+    return this.due.length > 0;
   }
 
-  endSetting(store = true): void {
-    if (this.disposed || !this.settingBatch) return;
-    this.settingBatch = false;
-    if (store) this.handOut();
-    else this.due = [];
+  /** Hands out what is due without waiting for a slider's pause: the document is about to be read. */
+  storeDue(): void {
+    this.handOut();
   }
 
   /** Sets the model's size about its own middle, leaving the drawing's size alone. */
@@ -509,7 +510,12 @@ export class LiveModel3d {
     // A new shape's opening hands out the whole model; anything else is its own step.
     if (this.committed && !this.opensFresh) {
       this.due.push({ label: settingLabel(key), aspect: key });
-      this.handOut();
+      if (key === "depthFade" || key === "perspective") {
+        clearTimeout(this.pause);
+        this.pause = setTimeout(() => this.handOut(), LIVE_PAUSE_MS);
+      } else {
+        this.handOut();
+      }
     }
     this.requestDraw();
   }
@@ -768,6 +774,7 @@ export class LiveModel3d {
     if (this.disposed) return;
     this.storeAtEnd();
     this.disposed = true;
+    clearTimeout(this.pause);
     this.lifetime.abort();
     this.opening?.abort();
     this.sessionOpening?.abort();
@@ -1279,7 +1286,7 @@ export class LiveModel3d {
    * order it finished, unless nothing a record holds changed. At rest in 2D the engine session ends.
    */
   private handOut(): void {
-    if (this.disposed || this.settingBatch || !(this.phase === "rest" || this.phase === "2d") || this.morph || !this.shapeAtRest()) return;
+    if (this.disposed || !(this.phase === "rest" || this.phase === "2d") || this.morph || !this.shapeAtRest()) return;
     this.rest = this.restOf(this.model);
     const due = this.due.splice(0);
     if (due.length && this.model) this.store(this.snapshot(), due);

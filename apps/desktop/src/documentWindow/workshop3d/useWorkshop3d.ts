@@ -14,6 +14,7 @@ import {
   createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode,
   type RefObject
 } from "react";
+import { flushSync } from "react-dom";
 import { engine3dMoleculeSizeLimitReason } from "../../engine3dSidecar";
 import {
   formatElementList, nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal
@@ -78,8 +79,6 @@ export interface Workshop3dPanel {
   snapshot(): Workshop3dPanelState;
   setShow(id: string, show: Model3dShow): void;
   setSetting<K extends keyof Model3dSettings>(id: string, key: K, value: Model3dSettings[K]): void;
-  beginSetting(id: string): void;
-  endSetting(id: string): void;
   setSize(id: string, size: number): void;
   renew(id: string): void;
 }
@@ -154,7 +153,12 @@ export class Workshop3dController {
   private unchecked = false;
   private seenObjects?: readonly DocumentPage["objects"][number][];
   /** Records handed out while a drawing's handle was held, stored in order once it is let go. */
-  private deferred: { id: string; record: Model3dRecordV1; label: string }[] = [];
+  private deferred: { id: string; record: Model3dRecordV1; label: string; onto?: MoleculeObject }[] = [];
+  /** The model being ended, or asked early for what is due: its record goes only onto the molecule it knows. */
+  private early?: Entry;
+  private storedCount = 0;
+  /** Messages said while `sync` takes a new state over: they belong to the state at its end. */
+  private heard: string[] = [];
   private revision = 0;
   /** Draw 3D View is finishing a live model: its records are stored at once, even under a held pointer. */
   private finishing = false;
@@ -164,9 +168,7 @@ export class Workshop3dController {
   private syncing = false;
   private selectedId?: string;
   private selectedObject?: MoleculeObject;
-  /** The one held-slider state; the live model only batches its records. */
-  private settingId?: string;
-  private panelStatus?: { text: string; molecule: MoleculeObject; show: Model3dShow; selectToolActive: boolean };
+  private panelStatus?: { text: string; molecule?: MoleculeObject; show: Model3dShow; selectToolActive: boolean };
   private panelCache?: { revision: number; state: Workshop3dPanelState };
 
   constructor(private readonly createLive: Workshop3dLiveFactory = options => new LiveModel3d(options)) {}
@@ -188,8 +190,6 @@ export class Workshop3dController {
     return this.postponed || this.unchecked || this.deferred.length > 0;
   }
 
-  get settingHeld(): boolean { return this.settingId !== undefined; }
-
   /** Called when the document, selection, tool, dialogs, page, paper or zoom changed. */
   sync(next: Workshop3dSync): void {
     // Asking about dialogs can report a change back here before this call has finished.
@@ -199,6 +199,33 @@ export class Workshop3dController {
       this.apply(next);
     } finally {
       this.syncing = false;
+      this.heard = [];
+    }
+  }
+
+  /**
+   * Stores what a slider has due without waiting for its pause: called before anything reads the document to take it
+   * elsewhere or to step through its history. True when that changed the document, which is rendered by then, so that
+   * what reads next finds the record and the tab unsaved.
+   */
+  readonly storeDue = (): boolean => {
+    const due = [...this.entries.values()].filter(entry => entry.live?.hasDue());
+    // Under a held gesture a record waits for the release; handed out now, the gesture's change would have it dropped.
+    if (due.length === 0 || this.held()) return false;
+    const before = this.storedCount;
+    flushSync(() => {
+      for (const entry of due) this.askEarly(entry, () => entry.live?.storeDue());
+    });
+    return this.storedCount > before;
+  };
+
+  private askEarly(entry: Entry, run: () => void): void {
+    const outer = this.early;
+    this.early = entry;
+    try {
+      run();
+    } finally {
+      this.early = outer;
     }
   }
 
@@ -213,14 +240,7 @@ export class Workshop3dController {
     const selectedChanged = selected?.id !== this.selectedId;
     const selectedObjectChanged = selectedChanged || selected !== this.selectedObject &&
       (selected !== undefined && holdsStoredModel3d(selected) || this.selectedObject !== undefined && holdsStoredModel3d(this.selectedObject));
-    if (selectedChanged) {
-      if (this.settingId) {
-        const molecule = next.page.objects.find(object => object.id === this.settingId);
-        // A combined selection/document edit must not commit onto a replacement object.
-        this.endSetting(this.settingId, molecule === this.selectedObject);
-      }
-      this.panelStatus = undefined;
-    }
+    if (selectedChanged) this.panelStatus = undefined;
     this.selectedObject = selected;
     this.selectedId = selected?.id;
     if (selectedChanged && selected) this.ended = false;
@@ -268,15 +288,20 @@ export class Workshop3dController {
       this.statusSeen = next.statusSerial?.();
     }
     if (!this.held() && this.deferred.length) this.flushDeferred(next);
-    if (selectedObjectChanged || statusCleared || previous !== undefined && previous.selectToolActive !== next.selectToolActive ||
+    if (this.heard.length) this.panelStatus = this.statusAt(this.heard.join(" "), next, selected);
+    if (selectedObjectChanged || statusCleared || this.heard.length > 0 ||
+        previous !== undefined && previous.selectToolActive !== next.selectToolActive ||
         had > 0 || this.entries.size > 0) this.bump();
+  }
+
+  private statusAt(text: string, sync: Workshop3dSync, molecule: MoleculeObject | undefined) {
+    return { text, molecule, show: molecule ? this.showOf(molecule) : "2d" as const, selectToolActive: sync.selectToolActive };
   }
 
   private say(sync: Workshop3dSync, message: string, id?: string, afterEdit = false): void {
     const object = id === undefined ? undefined : sync.page.objects.find(candidate => candidate.id === id);
-    this.panelStatus = object?.type === "molecule" ? {
-      text: message, molecule: object, show: this.showOf(object), selectToolActive: sync.selectToolActive
-    } : undefined;
+    if (this.syncing) this.heard.push(message);
+    else this.panelStatus = this.statusAt(message, sync, object?.type === "molecule" ? object : undefined);
     // An edit's own warning follows its words; it never replaces them.
     if (afterEdit && sync.appendStatus && sync.statusSerial?.() !== this.statusSeen) sync.appendStatus(message);
     else sync.setStatus(message);
@@ -319,13 +344,13 @@ export class Workshop3dController {
 
   /** Records that waited for a drawing's handle, stored now, each its own Undo step, unless the structure changed. */
   private flushDeferred(sync: Workshop3dSync): void {
-    for (const { id, record, label } of this.deferred.splice(0)) {
+    for (const { id, record, label, onto } of this.deferred.splice(0)) {
       const molecule = sync.page.objects.find(object => object.id === id);
       if (molecule?.type !== "molecule" || model3dGraphSignature(molecule) !== record.graphSignature) {
         this.say(sync, `${label} was not kept: the drawing changed.`, id);
         continue;
       }
-      this.store(id, record, label);
+      this.store(id, record, label, onto);
     }
   }
 
@@ -362,20 +387,6 @@ export class Workshop3dController {
   readonly setSetting = <K extends keyof Model3dSettings>(id: string, key: K, value: Model3dSettings[K]): void => {
     if (id !== this.selectedId) return;
     this.entries.get(id)?.live?.setSetting(key, value);
-    this.bump();
-  };
-
-  readonly beginSetting = (id: string): void => {
-    if (id !== this.selectedId) return;
-    if (this.settingId && this.settingId !== id) this.endSetting(this.settingId);
-    this.settingId = id;
-    this.entries.get(id)?.live?.beginSetting();
-  };
-
-  readonly endSetting = (id: string, store = true): void => {
-    if (this.settingId !== id) return;
-    this.settingId = undefined;
-    this.entries.get(id)?.live?.endSetting(store);
     this.bump();
   };
 
@@ -508,8 +519,6 @@ export class Workshop3dController {
     },
     setShow: this.setShow,
     setSetting: this.setSetting,
-    beginSetting: this.beginSetting,
-    endSetting: this.endSetting,
     setSize: this.setSize,
     renew: this.renew
   };
@@ -715,26 +724,34 @@ export class Workshop3dController {
     const sync = this.syncState;
     if (!sync || this.entries.get(entry.id) !== entry) return;
     entry.ask = undefined;
+    const onto = this.early === entry ? entry.molecule : undefined;
     // The gesture's own change lands first; this record, made for the drawing as it was, turns with it (drawnAt).
     if (this.held() && !this.finishing) {
-      this.deferred.push({ id: entry.id, record, label });
+      this.deferred.push({ id: entry.id, record, label, onto });
       return;
     }
     this.flushDeferred(sync);
-    this.store(entry.id, record, label);
+    this.store(entry.id, record, label, onto);
   }
 
-  private store(id: string, record: Model3dRecordV1, label: string): void {
+  /** `onto`: the record was made for that very object, and never goes over one the model has not seen. */
+  private store(id: string, record: Model3dRecordV1, label: string, onto?: MoleculeObject): void {
     const sync = this.syncState;
     if (!sync) return;
     let stored = false;
     let why = "the drawing couldn\u2019t be changed";
     try {
-      stored = sync.commit(current => attachModel3d(current, id, record), label);
+      stored = sync.commit(current => {
+        if (onto && !current.pages.some(page => page.objects.includes(onto))) throw new Error("the drawing changed");
+        return attachModel3d(current, id, record);
+      }, label);
     } catch (error) {
       why = error instanceof Error ? error.message.replace(/\.$/, "") : String(error);
     }
-    if (stored) return;
+    if (stored) {
+      this.storedCount += 1;
+      return;
+    }
     this.entries.get(id)?.live?.refused();
     this.say(sync, `${label} was not kept: ${why}.`, id);
   }
@@ -809,8 +826,7 @@ export class Workshop3dController {
   }
 
   private drop(entry: Entry): void {
-    if (this.settingId === entry.id) this.endSetting(entry.id);
-    entry.live?.dispose();
+    this.askEarly(entry, () => entry.live?.dispose());
     entry.live = undefined;
     entry.asked = false;
     entry.group = undefined;

@@ -212,7 +212,7 @@ settings, size, Select-tool state and Workshop-owned status. Revisions rise for 
 snapshot request carries the panel's highest revision, so reloading the document window cannot make a hidden panel
 reject newer state. A show always requests a fresh snapshot, and unchanged fields send none. If the reloaded
 document holds the panel closed, a request or action from the surviving native window hides that window; the
-command then opens it afresh. The window sends typed show, setting, slider-phase, size and renewal messages; every
+command then opens it afresh. The window sends typed show, setting, size and renewal messages; every
 message names the tab and molecule it came from. The document applies it only while that tab and molecule are
 current, and otherwise drops it and answers with fresh state. The browser palette calls that targeted handler
 directly, without the native window event bridge. No live view, engine session or drawing-view object crosses.
@@ -221,20 +221,38 @@ Settings redraw immediately. Controls that change the model are disabled in 2D a
 model, then the Workshop's own latest refusal or failure. Only then does it ask for the Select tool when a drawing
 tool hides the live controls, or for 3D or Both when the molecule is shown in 2D.
 
-A slider's begin/end phases batch its record into one Undo step, or none when the finished record is unchanged. The
-controller alone knows that a slider is held; the live model only keeps its batch open. MainWindow treats that hold
-like every other held drag: Undo and Redo by menu, shortcut or panel leave the document, both stacks and the drag
-unchanged and show the usual held-drag message. The pointer that began a drag ends it on release, cancellation or
-lost capture; the key that began one ends on its key-up, and no other key or pointer does. Blur, a hidden page, a
-disabled or removed slider, a selection or tab change, closing or losing the panel, and a freshly loaded panel's
-first snapshot request end either kind. A selection change stores the drag only when its original molecule object is
-still present unchanged; when that step also replaced or removed the molecule, the drag is dropped. An outside
-record from an agent, plugin or edit does not end the batch: later movement continues from that record, and release
-stores one step or none. A single setting change without a begin still commits normally.
+A slider is a plain range input: its changes send `setting`, like the drop-down lists, and nothing anywhere knows
+whether it is held. The live model shows a change of depth fade or perspective at once, notes it as due, and hands out
+the record once no such change has followed for half a second (`LIVE_PAUSE_MS`), so movements without a pause are one
+Undo step, or none when the value returns to where it began. The drop-down settings and the size are stored at once.
+Whatever else hands out a record in the meantime stores what is due with it, and may so split one drag into two steps.
+
+During that half second the picture is ahead of the document, so `Workshop3dController.storeDue` runs before anything
+reads the document to take it elsewhere or to step through its history. It renders at once, so that the reader finds
+the record and the tab marked unsaved. The main window calls it from:
+
+- the command dispatcher (menu, shortcut, toolbar, tool and tab commands: Save, Save As, export, copy, cut and the
+  rest), which then runs the command again on the render that holds the record;
+- Undo and Redo, beside finishing an open text edit;
+- the tab snapshot (a tab switch or close, opening a file, the question whether to save at quit, and every session
+  write: autosave, app update and its restart);
+- Save itself, the export's write, the page's `copy` and `cut` events, the quit lock and the prompted quit;
+- the panel's close.
+
+Undo in the middle of a drag therefore takes back what the drag has done so far; moving on is a new step. A session
+write during a drag (the autosave of an earlier change) also splits it.
+
+When a molecule's live model ends (another selection, tab or tool, a dialog), and when `storeDue` asks, what is due is
+stored only if the very molecule object the model knows is still in the document. Otherwise it is dropped and said:
+"Change 3D depth fade was not kept: the drawing changed." An outside record from an agent, plugin or edit is so never
+overwritten; one that the live model takes up drops what was due, too. A model that has ended leaves its timer nothing
+to do.
 
 A Workshop status message belongs to the molecule object, the 2D / 3D / Both choice and the Select-tool state it was
-made with. It disappears when any of those changes and does not return on its own; there is no timer. A refusal thus
-stays until the context changes. A selected molecule whose record is removed also publishes a new panel snapshot.
+made with. One said while a new selection, document or tool is taken over belongs to the state at the end of that step,
+so that the reason a change was dropped stays in the panel, also with nothing selected. It disappears when any of those
+changes and does not return on its own; there is no timer. A refusal thus stays until the context changes. A selected
+molecule whose record is removed also publishes a new panel snapshot.
 
 A size draft belongs to its tab and molecule and is discarded when the selection or tab changes. While it is being
 typed, changes in the model's raw size do not replace it. Blur or Enter commits only typed input that differs from

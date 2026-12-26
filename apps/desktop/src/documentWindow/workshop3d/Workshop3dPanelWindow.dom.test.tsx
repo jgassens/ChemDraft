@@ -81,14 +81,21 @@ describe("the native 3D Workshop panel side", () => {
     expect(native.invoke.mock.calls.some(([name]) => name === "hide_plugin_panel_window")).toBe(true);
   });
 
-  it("batches slider movement, validates typed sizes, and applies valid sizes and 100%", async () => {
+  it("sends a slider's changes and nothing else, validates typed sizes, and applies valid sizes and 100%", async () => {
     const slider = panel().querySelector<HTMLInputElement>("[data-setting='perspective']")!;
-    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
-    expect(actions.at(-1)).toMatchObject({ kind: "settingPhase", phase: "begin" });
+    const sent = actions.length;
+    // No press, release, key or focus says anything: only the value does.
+    await act(async () => {
+      slider.dispatchEvent(sliderPointer("pointerdown"));
+      slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
     await change(slider, "65");
-    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.65 });
-    await act(async () => slider.dispatchEvent(sliderPointer("pointerup")));
-    expect(actions.at(-1)).toMatchObject({ kind: "settingPhase", phase: "end" });
+    await act(async () => {
+      slider.dispatchEvent(sliderPointer("pointerup"));
+      slider.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true }));
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(actions.slice(sent)).toEqual([expect.objectContaining({ kind: "setting", key: "perspective", value: 0.65 })]);
 
     for (const value of ["0", "", "5000", "text"]) {
       const input = panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
