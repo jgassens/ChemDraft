@@ -1,5 +1,5 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
-import { drawBall, type Ball } from "./balls";
+import { drawBall, neutralStandInColor, type Ball } from "./balls";
 import { contacts } from "./contact";
 import { drawLabel } from "./labels";
 import { element, isHydrogen } from "./elements";
@@ -67,7 +67,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
     const physical = element(atom.element, settings.style, view?.dark);
     const { radius } = physical;
     // The simulated element's color would claim that an unknown stand-in is that element.
-    const color = atom.neutral ? 0x969696 : physical.color;
+    const color = atom.neutral ? neutralStandInColor : physical.color;
     let position = atom.position;
     let opacity = 1;
     if (parent) {

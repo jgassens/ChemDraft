@@ -4,10 +4,10 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  applyPatches, withoutModel3d,
-  type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MechanismArrowObject, type MoleculeObject
+  applyPatches, buildModel3dRecord, readModel3d, withoutModel3d, withModel3d,
+  type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MechanismArrowObject, type Model3dBond, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { storedModel3dOnPage, transformPointForObject, type LayoutBounds } from "@chemdraft/layout-engine";
+import { modelInput, storedModel3dOnPage, transformPointForObject, type LayoutBounds } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule as stored } from "@chemdraft/layout-engine/testing";
 import { copyAsPagePaddingPx, documentObjectInteractionBounds, exportPageGrownToContent } from "@chemdraft/document-workflow-core";
 import {
@@ -18,6 +18,8 @@ import { createDialogExportPreview, createDialogExportResult, exportDialogFrame,
 import { exportFixture } from "./dialogs/exportTestFixtures";
 import { selectionClipboardImageItems } from "./selectionClipboard";
 import { planDocumentPageFit } from "./pageEnlargement";
+import { atomPullStandIns, drawnHydrogenCounts, molfileAtomSymbols } from "./atomPull/engineInput";
+import { serializeEngine3dMolfile } from "./engine3dSidecar";
 
 const native = vi.hoisted(() => ({ raster: vi.fn() }));
 vi.mock("./nativeRasterExport", () => ({ rasterizeSvgNative: native.raster }));
@@ -138,6 +140,50 @@ describe("the chemistry copied beside the picture is the 2D drawing's", () => {
   });
 });
 
+describe("the model labels every atom the engine stood in for", () => {
+  it.each([
+    ["C", 0], ["C", 1], ["CH3", 0], ["CH3", 1], ["CH3", 2], ["CH2", 1], ["CH2", 2], ["CH2", 3],
+    ["OH", 0], ["OH", 1], ["OH", 2], ["NH2", 0], ["NH2", 1], ["NH2", 2], ["NH2", 3],
+    ["OMe", 0], ["OMe", 1], ["Ph", 0], ["Ph", 1], ["NMe3", 1], ["R", 0], ["X", 1]
+  ] as const)("%s with %i bonds uses the atom-pull rule", (label, bondCount) => {
+    const atoms = [{ id: "a0", element: label, formalCharge: 0, x: 300, y: 300, labelLiteral: true },
+      ...Array.from({ length: bondCount }, (_, index) => ({
+        id: `a${index + 1}`, element: "C", formalCharge: 0, x: 300 + 45 * Math.cos(index * 2.1), y: 300 + 45 * Math.sin(index * 2.1)
+      }))];
+    const bonds = Array.from({ length: bondCount }, (_, index) => ({
+      id: `b${index}`, fromAtomId: "a0", toAtomId: `a${index + 1}`, order: "single" as const
+    }));
+    const drawing: MoleculeObject = { ...withoutModel3d(stored("alanine", { id: `label-${label}`, plain: true })), atoms, bonds };
+    const standing = atomPullStandIns(drawing, serializeEngine3dMolfile(drawing, []));
+    const engineStandIn = standing.atoms.includes(0);
+    const symbols = molfileAtomSymbols(standing.molfile);
+    const modelAtoms: ({ id: string; element: string; formalCharge: number } | { parent: number; element: string })[] =
+      drawing.atoms.map((atom, index) => ({ id: atom.id, element: symbols[index]!, formalCharge: 0 }));
+    const modelBonds: Model3dBond[] = bonds.map((_, index) => [0, index + 1, "single"]);
+    const coords3d = drawing.atoms.flatMap((_, index) => [1.5 * index, 0, 0]);
+    for (const [parent, expected] of drawnHydrogenCounts(drawing).entries()) {
+      if (standing.atoms.includes(parent)) continue;
+      for (let hydrogen = 0; hydrogen < (expected ?? 0); hydrogen++) {
+        const recordIndex = modelAtoms.length;
+        modelAtoms.push({ parent, element: "H" });
+        modelBonds.push([parent, recordIndex, "single"]);
+        coords3d.push(1.5 * parent, hydrogen + 1, 0);
+      }
+    }
+    const molecule = withModel3d(drawing, buildModel3dRecord({
+      molecule: drawing, atoms: modelAtoms, bonds: modelBonds, coords3d,
+      view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 16, offset: { x: 0, y: -130 } },
+      show: "3d", settings: { atomLabels: "none" }, updatedAt: "2026-12-25T08:00:00.000Z"
+    }));
+    const read = readModel3d(molecule);
+    if (read.status !== "current") throw new Error(read.status);
+    const input = modelInput(molecule, read.model, {
+      rotation: { w: 1, x: 0, y: 0, z: 0 }, center: { x: 300, y: 170 }, unitsPerAngstrom: 16
+    }, { color: "#ffffff", dark: false });
+    expect(input.atoms[0]?.label !== undefined).toBe(engineStandIn);
+  });
+});
+
 describe("page fit and export clipping measure the painted page", () => {
   it("leaves out a hidden electron mark just as export growth does", () => {
     const molecule = stored("caffeine");
@@ -167,7 +213,15 @@ describe("page fit and export clipping measure the painted page", () => {
       || bounds.x + bounds.width > page.width || bounds.y + bounds.height > page.height;
     expect(outside(painted)).toBe(false);
     expect(turned.x < 0 || turned.y < 0 || turned.right > page.width || turned.bottom > page.height).toBe(true);
-    expect(exportFrameClipsObjects(page)).toBe(true);
+    const withModel = documentOf([molecule, arrow]);
+    const withoutModel = documentOf([arrow]);
+    for (const document of [withModel, withoutModel]) {
+      expect(exportFrameClipsObjects(document.pages[0]!)).toBe(true);
+      expect(exportPageGrownToContent(document).pages[0]!.height).toBeGreaterThan(page.height);
+    }
+    expect(exportPageGrownToContent(withModel).pages[0]!.height).toBe(exportPageGrownToContent(withoutModel).pages[0]!.height);
+    expect(planDocumentPageFit(documentOf([molecule]), withModel).growth).toHaveLength(1);
+    expect(planDocumentPageFit(documentOf([]), withoutModel).growth).toHaveLength(1);
   });
 });
 

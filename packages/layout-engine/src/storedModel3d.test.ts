@@ -427,25 +427,29 @@ function modelOnly(elements: readonly string[], positions: readonly (readonly [n
 
 /** A drawing label and the one atom the engine simulated for it, optionally with a bond or an explicit H. */
 function labelledModel(label: string, simulated: string, options: {
-  charge?: number; hydrogen?: boolean; rightBond?: boolean; settings?: object;
+  charge?: number; markCharge?: number; hydrogen?: boolean; hydrogens?: number; rightBond?: boolean; typed?: boolean; isotope?: number;
+  show?: "3d" | "both"; settings?: object;
 } = {}): MoleculeObject {
-  const atoms = [{ id: "a0", element: label, formalCharge: options.charge ?? 0, x: 300, y: 300 },
+  const hydrogenCount = options.hydrogens ?? (options.hydrogen ? 1 : 0);
+  const atoms = [{ id: "a0", element: label, formalCharge: options.charge ?? 0, x: 300, y: 300,
+    ...(options.markCharge ? { markCharge: options.markCharge } : {}), ...(options.typed ? { labelLiteral: true } : {}),
+    ...(options.isotope ? { isotope: options.isotope } : {}) },
     ...options.rightBond ? [{ id: "a1", element: "C", formalCharge: 0, x: 350, y: 300 }] : []];
   const bonds = options.rightBond ? [{ id: "b0", fromAtomId: "a0", toAtomId: "a1", order: "single" as const }] : [];
   const molecule: MoleculeObject = { ...withoutModel3d(stored("alanine", { id: "labelled", plain: true })), atoms, bonds };
   const modelAtoms: ({ id: string; element: string; formalCharge?: number } | { parent: number; element: string })[] = [
     { id: "a0", element: simulated, formalCharge: options.charge ?? 0 },
     ...options.rightBond ? [{ id: "a1", element: "C" }] : [],
-    ...options.hydrogen ? [{ parent: 0, element: "H" }] : []
+    ...Array.from({ length: hydrogenCount }, () => ({ parent: 0, element: "H" }))
   ];
   const modelBonds: [number, number, Model3dBondOrder][] = bonds.map(() => [0, 1, "single"]);
-  if (options.hydrogen) modelBonds.push([0, modelAtoms.length - 1, "single"]);
+  for (let index = 0; index < hydrogenCount; index++) modelBonds.push([0, modelAtoms.length - hydrogenCount + index, "single"]);
   const coords3d = atoms.flatMap((_, index) => [1.5 * index, 0, 0]);
-  if (options.hydrogen) coords3d.push(0, 1, 0);
+  for (let index = 0; index < hydrogenCount; index++) coords3d.push(0, index + 1, 0);
   return withModel3d(molecule, buildModel3dRecord({
     molecule, atoms: modelAtoms as never, bonds: modelBonds, coords3d,
     view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 16, offset: { x: 0, y: -130 } },
-    show: "3d", settings: { atomLabels: "none", ...options.settings }, updatedAt: "2026-12-25T08:00:00.000Z"
+    show: options.show ?? "3d", settings: { atomLabels: "none", ...options.settings }, updatedAt: "2026-12-25T08:00:00.000Z"
   }));
 }
 
@@ -467,11 +471,11 @@ it.each([
 });
 
 it.each([
-  ["OH", "O", true], ["NH2", "N", true], ["Me", "C", true], ["CH3", "C", true],
-  ["NH3", "N", true], ["O", "O", false], ["D", "D", false], ["T", "T", false]
-] as const)("keeps %s on the element rules when its atoms are in the model", (label, simulated, hydrogen) => {
+  ["OH", "O", 1], ["NH2", "N", 2], ["Me", "C", 3], ["CH3", "C", 3],
+  ["NH3", "N", 3], ["O", "O", 0], ["D", "D", 0], ["T", "T", 0]
+] as const)("keeps %s on the element rules when its atoms are in the model", (label, simulated, hydrogens) => {
   const charge = label === "NH3" ? 1 : label === "O" ? -1 : 0;
-  const molecule = labelledModel(label, simulated, { hydrogen, charge });
+  const molecule = labelledModel(label, simulated, { hydrogens, charge });
   expect(inputOf(molecule).atoms[0]?.label).toBeUndefined();
   const layout = layoutStoredModel3d(molecule, record(molecule))!;
   expect(shapesOf(layout.fragments).filter(shape => shape.key.includes("-label-ink-"))).toEqual([]);
@@ -496,6 +500,62 @@ it("uses the drawing's reading direction, subscript and charge for a stand-in", 
   expect(Number(byText.get("-")!.y)).toBeLessThan(Number(byText.get("NO")!.y));
 });
 
+it("gives every stand-in character the page's base, subscript or superscript role", () => {
+  const cases = [
+    { label: "CO2", simulated: "C" }, { label: "SO3", simulated: "S" }, { label: "PO4", simulated: "P" },
+    { label: "R", simulated: "C" }, { label: "X", simulated: "C" }, { label: "NMe3", simulated: "N" },
+    { label: "Ph", simulated: "C" }, { label: "OMe", simulated: "O", rightBond: true },
+    { label: "13C", simulated: "C" }, { label: "2H", simulated: "C" }, { label: "R′", simulated: "C" },
+    { label: "X″", simulated: "C" }
+  ];
+  for (const { label, simulated, rightBond } of cases) for (let charge = -3; charge <= 3; charge++) {
+    const molecule = labelledModel(label, simulated, { charge, rightBond, typed: true });
+    const pageRuns = planMoleculeAtomLabels(molecule)[0]!.layout.runs;
+    const expected = pageRuns.flatMap(run => Array.from(run.text, text => ({ text, script: run.script })));
+    const inks = shapesOf(layoutStoredModel3d(molecule, record(molecule))!.fragments)
+      .filter(shape => shape.key.includes("atom-0-label-ink-"));
+    const normalY = Number(inks.find(ink => Number(ink.attrs["font-size"]) ===
+      Math.max(...inks.map(other => Number(other.attrs["font-size"]))))!.attrs.y);
+    const actual = inks.flatMap(ink => {
+      const y = Number(ink.attrs.y);
+      const script = y > normalY ? "subscript" : y < normalY ? "superscript" : "normal";
+      const text = ink.children[0]?.kind === "text" ? ink.children[0].text : "";
+      return Array.from(text, character => ({ text: character, script }));
+    });
+    expect(actual, `${label} with charge ${charge}`).toEqual(expected);
+  }
+});
+
+it("shows a mark's charge on the model alone, and leaves it on the drawing's mark in both", () => {
+  for (const [label, simulated] of [["NMe3", "N"], ["O", "O"]] as const) {
+    const alone = labelledModel(label, simulated, { charge: 2, markCharge: 2, settings: { atomLabels: "all" } });
+    expect(inputOf(alone).atoms[0]).toMatchObject({ formalCharge: 2 });
+    if (label === "NMe3") expect(inputOf(alone).atoms[0]).toMatchObject({ label: "NMe32+", labelCharge: "2+" });
+    const both = labelledModel(label, simulated, { charge: 2, markCharge: 2, show: "both", settings: { atomLabels: "all" } });
+    expect(inputOf(both).atoms[0]).toMatchObject({ formalCharge: 0 });
+    if (label === "NMe3") {
+      expect(inputOf(both).atoms[0]).toMatchObject({ label: "NMe3" });
+      expect(inputOf(both).atoms[0]?.labelCharge).toBeUndefined();
+    }
+  }
+});
+
+it("draws the full charge exactly once on a page with a charge mark", () => {
+  for (const [label, simulated] of [["NMe3", "N"], ["O", "O"]] as const) for (const show of ["3d", "both"] as const) {
+    const molecule = labelledModel(label, simulated, { charge: 1, markCharge: 1, show, settings: { atomLabels: "all" } });
+    const mark: ElectronMarkObject = { id: "charge", type: "electron-mark", markKind: "charge", charge: 1,
+      chargeStyle: "circled", x: 320, y: 280, width: 16, height: 16, rotation: 0, style: {},
+      anchor: { kind: "atom", objectId: molecule.id, atomId: "a0" } };
+    const plan = planPageSvgRender(pageOf([molecule, mark]));
+    const inks = shapesOf(modelOf(plan, molecule.id)).filter(shape => shape.key.includes("atom-0-label-ink-"));
+    const text = inks.map(ink => ink.children[0]?.kind === "text" ? ink.children[0].text : "").join("");
+    expect(text, `${label} ${show}`).toBe(show === "3d" ? `${label}+` : label);
+    const markIds = new Set(shapesOf(plan.fragments).filter(fragment => fragment.attrs["data-mark-kind"] === "charge")
+      .map(fragment => fragment.attrs["data-object-id"]));
+    expect([...markIds], show).toEqual(show === "both" ? ["charge"] : []);
+  }
+});
+
 it("freezes the shared layout in tests and returns it unchanged on a cache hit", () => {
   const molecule = stored("caffeine");
   const layout = layoutStoredModel3d(molecule, record(molecule))!;
@@ -506,6 +566,20 @@ it("freezes the shared layout in tests and returns it unchanged on a cache hit",
   expect(Object.isFrozen(layout.fragments[0])).toBe(true);
   expect(() => { layout.bounds.x = -1000; }).toThrow(TypeError);
   expect(layoutStoredModel3d(molecule, record(molecule))).toBe(layout);
+});
+
+it("does not freeze layouts in an unset or production command environment", () => {
+  for (const environment of [undefined, "production"] as const) {
+    vi.stubEnv("NODE_ENV", environment);
+    const molecule = stored("caffeine");
+    const layout = layoutStoredModel3d(molecule, record(molecule))!;
+    expect(Object.isFrozen(layout)).toBe(false);
+  }
+  vi.unstubAllEnvs();
+  vi.stubEnv("NODE_ENV", "development");
+  const molecule = stored("caffeine");
+  expect(Object.isFrozen(layoutStoredModel3d(molecule, record(molecule)))).toBe(true);
+  vi.unstubAllEnvs();
 });
 
 it("draws a lone ion and a molecule seen end-on in every style", () => {

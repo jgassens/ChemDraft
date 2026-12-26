@@ -62,8 +62,19 @@ it("uses a neutral color for an unknown stand-in, not its simulated element's", 
   const unknown = layoutModel3D({ ...input, atoms, bonds: [] });
   const plain = layoutModel3D({ ...input, atoms: atoms.map(({ neutral: _neutral, ...atom }) => atom), bonds: [] });
   const fill = (layout: typeof unknown) => layout.fragments.find(fragment => fragment.tag === "circle")!.attrs.fill;
-  expect(fill(unknown)).toBe("#626262");
+  expect(fill(unknown)).toBe("#6b676f");
   expect(fill(unknown)).not.toBe(fill(plain));
+});
+
+it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("outlines a neutral stand-in in %s, both looks and on both papers", style => {
+  for (const look of ["flat", "glossy"] as const) for (const dark of [false, true]) {
+    const input = fixture("ethanol", { style, look, atomLabels: "none", depthFade: 0 });
+    const atoms = [{ ...input.atoms[0]!, id: "unknown", element: "C", label: "R", neutral: true }];
+    const { fragments } = layoutModel3D({ ...input, atoms, bonds: [],
+      view: { ...input.view, dark, paper: dark ? "#202428" : "#ffffff" } });
+    const rim = dark ? "#e1e8ee" : "#1e2226";
+    expect(fragments.some(fragment => fragment.key.startsWith("atom-0") && fragment.attrs.stroke === rim)).toBe(true);
+  }
 });
 
 it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("keeps a long stand-in label inside the %s bounds in both looks and on both papers", style => {

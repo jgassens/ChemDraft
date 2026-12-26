@@ -131,8 +131,63 @@ export type NativeAtomLabelReading =
   /** None of the above ("Ome"): text, not structure, and flagged as such. */
   | { kind: "unrecognized"; suggestion?: string };
 
+export type AtomLabelScript = "normal" | "subscript" | "superscript";
+
+export interface AtomLabelRun {
+  text: string;
+  script: AtomLabelScript;
+}
+
+function atomLabelScript(character: string): AtomLabelScript {
+  if (/\d/.test(character)) return "subscript";
+  if (character === "+" || character === "-") return "superscript";
+  return "normal";
+}
+
+/** The body and charge runs the page draws, shared by labels drawn on a 3D stand-in. */
+export function atomLabelParts(label: string, anchor?: { inChain?: { body: number } }, knownCharge?: string):
+  { bodyRuns: AtomLabelRun[]; chargeRun?: AtomLabelRun } {
+  const { body, charge } = anchor?.inChain
+    ? { body: label.slice(0, anchor.inChain.body), charge: label.slice(anchor.inChain.body) }
+    : splitDrawnAtomLabelCharge(label, knownCharge);
+  const runs = Array.from(body).reduce<AtomLabelRun[]>((currentRuns, character) => {
+    const script = atomLabelScript(character);
+    const previous = currentRuns[currentRuns.length - 1];
+    if (previous?.script === script) {
+      previous.text += character;
+      return currentRuns;
+    }
+    currentRuns.push({ text: character, script });
+    return currentRuns;
+  }, []);
+  // Digits before the first symbol are a mass number, not a count.
+  if (runs.length > 1 && runs[0]!.script === "subscript") runs[0] = { ...runs[0]!, script: "superscript" };
+  return {
+    bodyRuns: runs.length > 0 ? runs : [{ text: label, script: "normal" }],
+    chargeRun: charge ? { text: charge, script: "superscript" } : undefined
+  };
+}
+
+/** How a drawn label keeps a group's final count separate from its visible charge. */
+export function splitDrawnAtomLabelCharge(label: string, charge?: string): Readonly<{ body: string; charge?: string }> {
+  if (charge) return { body: label.slice(0, -charge.length), charge };
+  const twoCharacterCharge = label.match(/^(.*?)(\d[+-])$/);
+  const beforeDigit = twoCharacterCharge?.[1] ?? "";
+  // A group's final digit is its count; an element's, a bracket's or another digit's final digit belongs to the charge.
+  const elementBeforeDigit = /^\d*[A-Z][a-z]?$/.test(beforeDigit) && !/^\d*H$/.test(beforeDigit);
+  if (twoCharacterCharge && beforeDigit && (/[\d\]]$/.test(beforeDigit) || elementBeforeDigit)) {
+    return { body: beforeDigit, charge: twoCharacterCharge[2] };
+  }
+  const oneCharacterCharge = label.match(/^(.*)([+-])$/);
+  if (oneCharacterCharge && oneCharacterCharge[1]) {
+    return { body: oneCharacterCharge[1], charge: oneCharacterCharge[2] };
+  }
+  return { body: label };
+}
+
 /** How a one-atom 3D stand-in must identify the drawing's label; undefined for an atom the model spells itself. */
-export function nativeAtomLabelStandIn(reading: NativeAtomLabelReading, simulatedElement?: string): "known" | "unknown" | undefined {
+export function nativeAtomLabelStandIn(reading: NativeAtomLabelReading, simulatedElement?: string, recordedHydrogens?: number):
+  "known" | "unknown" | undefined {
   // A one-atom abbreviation (Me) is already the model's element and stated hydrogens, not a stand-in.
   if (reading.kind === "group") {
     return reading.group.kind === "abbreviation" && reading.group.definition.atoms.length === 1
@@ -140,7 +195,8 @@ export function nativeAtomLabelStandIn(reading: NativeAtomLabelReading, simulate
       : "known";
   }
   if (reading.kind === "element" || reading.kind === "heavy-hydrogen" || reading.kind === "spelled") {
-    // An overfilled spelling is a carbon stand-in too, rather than the element the label spells.
+    // Missing spelled hydrogens are the record of the engine's bare-atom stand-in.
+    if (reading.kind === "spelled" && recordedHydrogens !== undefined && recordedHydrogens < reading.hydrogens) return "unknown";
     return simulatedElement !== undefined && simulatedElement !== reading.element ? "unknown" : undefined;
   }
   return "unknown";

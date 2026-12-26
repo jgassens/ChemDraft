@@ -52,7 +52,11 @@ function cylinder(paint: Paint, key: string, a: Point, b: Point, radius: number,
   const fill = paint.gradient(false, { x1, y1, x2, y2 }, color, 1, bias);
   let path = svg(key, "path", { d, fill });
   const { line, alpha } = paint;
-  if (alpha && paint.settings.style === "stick") {
+  if (options.owner?.atom.neutral) {
+    path.attrs.stroke = paint.rim;
+    path.attrs["stroke-width"] = line * 0.8;
+    path.attrs["stroke-linejoin"] = "round";
+  } else if (alpha && paint.settings.style === "stick") {
     const shift = options.outer;
     const outside = shift ? nx * shift.x - ny * shift.y : undefined;
     if (outside !== 0) {
@@ -310,7 +314,7 @@ export function drawJoint(paint: Paint, key: string, ball: Ball, neighbors: Neig
     const d = Math.min(p.radius * 0.75, Math.max(length / 4, Math.min(length, p.radius / 4))) / length;
     const end = { ...p, x: p.x + d * (q.x - p.x), y: p.y + d * (q.y - p.y) };
     cylinder(paint, key + "-" + i, p, end, stickRadius, paint.base(ball.color, p.depth), p.depth,
-      opacity, { cap: 1, closed: true });
+      opacity, { cap: 1, closed: true, owner: ball });
   });
 }
 

@@ -3,6 +3,8 @@ import type { Contact } from "./contact";
 import type { Model3DAtom, Model3DPoint, ProjectedModel3DAtom } from "./types";
 import { hex, mix, svg, type Paint } from "./paint";
 
+export const neutralStandInColor = 0xeee4f7;
+
 export interface Ball {
   atom: Model3DAtom;
   point: Model3DPoint;
@@ -12,7 +14,7 @@ export interface Ball {
 }
 
 export function wireColor(ball: Ball, base: number) {
-  return mix(base, 0, ball.atom.element === "C" ? 0.35 : 0.1);
+  return mix(base, 0, ball.atom.neutral ? 0.55 : ball.atom.element === "C" ? 0.35 : 0.1);
 }
 
 export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contact) {
@@ -26,7 +28,7 @@ export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contac
   // Space-filling surfaces stay opaque while their labels fade in.
   if (contact) {
     const path = svg(key, "path", { d: contact.region, fill, "fill-rule": "evenodd",
-      stroke: fill, "stroke-width": line * 0.6, "stroke-linejoin": "round" });
+      stroke: ball.atom.neutral ? paint.rim : fill, "stroke-width": line * (ball.atom.neutral ? 1 : 0.6), "stroke-linejoin": "round" });
     paint.add(path, contact.depth, 1, 1);
     if (contact.outline) paint.add(svg(key + "-rim", "path", { d: contact.outline, fill: "none",
       stroke: paint.rim, "stroke-width": line, "stroke-linecap": "round", "stroke-opacity": alpha }),
@@ -34,13 +36,16 @@ export function drawBall(paint: Paint, ball: Ball, key: string, contact?: Contac
     return;
   }
   const circle = svg(key, "circle", { ...geometry, fill });
-  if (alpha && style === "stick") {
+  if (ball.atom.neutral) {
+    circle.attrs.stroke = paint.rim;
+    circle.attrs["stroke-width"] = line;
+  } else if (alpha && style === "stick") {
     paint.contour.push(svg(key + "-rim", "circle", { ...geometry, opacity: ball.opacity }));
   } else if (alpha && style !== "wireframe") {
     circle.attrs.stroke = paint.rim;
     circle.attrs["stroke-width"] = line;
     circle.attrs["stroke-opacity"] = alpha;
   }
-  paint.include(ball.page, r + (style !== "wireframe" ? line + 0.001 : 0));
+  paint.include(ball.page, r + (style !== "wireframe" || ball.atom.neutral ? line + 0.001 : 0));
   paint.add(circle, depth, 1, ball.opacity);
 }

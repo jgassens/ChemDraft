@@ -123,14 +123,17 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
   mark's atom moved. Only the painted arrow's anchored ends move: stored control points stay. Its
   frame for selection (`documentObjectInteractionBounds`) follows the painted arrow, so it ends on the
   model too.
-- Labels are separate halo and ink texts, with counts lowered and charges raised as plain characters, set
-  as the drawing sets them (some programs ignore `paint-order`; superscript characters change font).
-  `modelInput`, exported from `storedModel3d.ts`, gives `layoutModel3D` an optional `label` and `neutral`
-  per atom for the live view as well. A label naming several atoms (`OMe`, `Ph`, `NO2`, `CO2H`) or one
+- Labels are separate halo and ink texts, with counts lowered and charges raised as plain characters, in the same
+  base, subscript and superscript roles as the drawing (some programs ignore `paint-order`; superscript characters
+  change font). With `3d`, the model label carries the full charge, including a hidden charge mark's. With `both`,
+  it carries only the atom's own charge and the drawing's visible mark carries the rest.
+  `modelInput`, exported from `storedModel3d.ts` for the live view on its own branch, gives `layoutModel3D`
+  an optional `label` and `neutral` per atom. A label naming several atoms (`OMe`, `Ph`, `NO2`, `CO2H`) or one
   the grammar cannot expand (`R1`, `X`, `OD`, `CD3`, unrecognized text) appears on its stand-in even
-  when `atomLabels` is `none`. A spelled label whose bonds overfill it takes the same honest stand-in. Its text and direction come from the drawing's own label placement, so
-  the record does not store them. A known group's stand-in keeps the attachment element's color; an
-  unknown one has a neutral ball that is no element's color. Element labels, heavy hydrogen, one heavy
+  when `atomLabels` is `none`. A spelled label whose stated hydrogens are not all in the record was overfilled and
+  takes the same honest stand-in. Its text and direction come from the drawing's own label placement, so the record
+  does not store them. A known group's stand-in keeps the attachment element's color; an unknown one has a pale
+  lavender ball with a visible outline, distinct from every element on light and dark paper. Element labels, heavy hydrogen, one heavy
   element with stated hydrogens (`OH`, `NH2`, `CH3`, `NH3+`, `O-`), and a one-atom group (`Me`) keep the
   ordinary element rules. `OD` and `CD3` are dummy atoms replaced by carbon in today's producer, so
   they take the neutral labeled stand-in; they are not stored as isotope-expanded atoms.
@@ -146,7 +149,8 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
   bounds (laid out only when they are read), whether it hides its drawing, the marks left out and the
   page that anchors resolve against. `layoutStoredModel3d` keeps the last layout of each molecule, so
   the page and the code that measures it lay a model out once. The cached layout and its fragments are
-  frozen in tests and development, so an accidental caller mutation fails instead of spoiling a turn.
+  frozen in tests and in the browser's development build, so an accidental caller mutation fails instead of
+  spoiling a turn. Command-line and server runs do not freeze them, including when `NODE_ENV` is unset.
   [Pictures of the page](#pictures-of-the-page) lists the code that measures by it.
 
 ### What is not drawn
@@ -182,11 +186,13 @@ frame around it, and every frame holds the model whole:
 - **Page export** (the Export dialog's Page crop, and the CLI's `render-document` PDF, and so the MCP
   server's): `exportPageGrownToContent` in `packages/document-workflow-core/src/pageGrowth.ts` grows
   the page where `pageContentBounds` reaches past it. That measures a model by its bounds, a drawing the
-  model stands in for (`3d`) and the marks left out with it not at all, and a mechanism arrow as painted.
-  The app and the CLI use this one rule; the CLI has no growth of its own.
+  model stands in for (`3d`) and the marks left out with it not at all, and a mechanism arrow as painted, with its
+  bounds turned about its SVG pivot. The app and the CLI use this one rule; the CLI has no growth of its own. On a
+  page without models, only a turned mechanism arrow that would have been cut makes the exported page larger.
 - **Page fit**: the question whether to enlarge the page after an edit (`planDocumentPageFit` in
   `apps/desktop/src/pageEnlargement.ts`) measures each object by `pageFitObjectVisualBounds` over the
-  same `pageContentObjects` list as `pageContentBounds`, hidden marks excluded. A move that takes a model
+  same `pageContentObjects` list as `pageContentBounds`, hidden marks excluded and mechanism-arrow bounds turned.
+  A move that takes a model
   past the page asks, as a drawing does, rather than leave the page export to grow alone.
 - **Copies and the Content crop**: Copy, Copy As SVG and PNG (and the PDF that a copy carries on macOS)
   and the Export dialog's Content crop frame the selection with `copyAsScopedDocument` in

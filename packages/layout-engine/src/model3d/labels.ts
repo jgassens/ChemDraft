@@ -1,5 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignRaiseEm } from "../chargeSign";
+import { atomLabelParts, type AtomLabelRun } from "../labelGrammar";
 import { measureTextRun, nativeTextScriptFontScale } from "../textMetrics";
 import type { Ball } from "./balls";
 import { isHydrogen } from "./elements";
@@ -21,34 +22,14 @@ function prefersBlack(rgb: number) {
   return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0) > 0.179;
 }
 
-interface StandInRun {
-  text: string;
-  script: "normal" | "subscript" | "superscript";
-  charge: boolean;
-}
-
-/** The drawing's plain characters, with the counts and signs the model's label code can set as scripts. */
-function standInRuns(label: string): StandInRun[] {
-  const runs: StandInRun[] = [];
-  for (const text of label) {
-    const script = /\d/.test(text) ? "subscript" : /[+\-\u2212]/.test(text) ? "superscript" : "normal";
-    const charge = script === "superscript";
-    const previous = runs.at(-1);
-    if (previous?.script === script) previous.text += text;
-    else runs.push({ text, script, charge });
-  }
-  // Leading digits are a mass number, as the drawing's label parser treats them.
-  if (runs.length > 1 && runs[0]!.script === "subscript") {
-    runs[0]!.script = "superscript";
-    runs[0]!.charge = false;
-  }
-  return runs;
-}
+type StandInRun = AtomLabelRun & { charge: boolean };
 
 function drawStandInLabel(paint: Paint, ball: Ball, key: string, depth: number) {
-  const label = ball.atom.label!;
+  const { label, labelCharge, labelAnchor } = ball.atom;
   if (!label) return;
-  const runs = standInRuns(label);
+  const parts = atomLabelParts(label, labelAnchor, labelCharge);
+  const runs: StandInRun[] = [...parts.bodyRuns.map(run => ({ ...run, charge: false })),
+    ...parts.chargeRun ? [{ ...parts.chargeRun, charge: true }] : []];
   const { style } = paint.settings;
   const { page, color, opacity } = ball;
   const small = style === "stick" || style === "wireframe";

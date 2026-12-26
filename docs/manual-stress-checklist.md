@@ -431,11 +431,13 @@ through a label expansion, both geometry choices refuse rather than discarding t
 
 ## Stored 3D model labels (macOS, Windows and Linux)
 
-Store models of molecules labeled `OMe`, `Ph`, `NO2`, `CO2H`, `R1`, an unrecognized word, `OH`,
-`Me`, `NH3+`, `D`, `OD`, and `CD3`. In every style and both looks, on light and dark paper, every
-stand-in shows the drawing's label, direction, subscript and charge even with Atom labels set to None;
-unknown labels have neutral balls. `OH`, `Me`, `NH3+`, and `D` keep the element rules, while `OD` and
-`CD3` show their full labels on neutral stand-ins. Turn the models and check long labels and halos
+Store models of molecules labeled `OMe`, `Ph`, `NO2`, `CO2H`, `CO2` with charge 2-, `NMe3` with a charge mark,
+`R` with charge 2+, `CH3` with two bonds, `CH2` with three, `R1`, an unrecognized word, `OH`, `Me`, `NH3+`, `D`,
+`OD`, and `CD3`. In every style and both looks, on light and dark paper, every stand-in shows the drawing's label,
+direction, subscript and charge even with Atom labels set to None; unknown labels have pale, outlined neutral balls.
+With the model alone, a charge mark's charge appears once on the model; with Both, it stays on the drawing's mark.
+`OH`, `Me`, `NH3+`, and `D` keep the element rules, while `OD` and `CD3` show their full labels on neutral stand-ins.
+The overfilled `CH3` and `CH2` show their full labels on neutral stand-ins. Turn the models and check long labels and halos
 stay inside Copy, Content crop, SVG, PDF, and PNG bounds. With a model replacing its drawing, move a
 charge or lone pair that belongs to a hidden atom past the page edge: neither page fit nor Page export
 grows for it. Put a turned mechanism arrow near the frame edge and confirm the clipping warning follows

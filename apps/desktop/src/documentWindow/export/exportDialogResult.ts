@@ -1,8 +1,8 @@
 import { DOCUMENT_SAVE_EXTENSIONS, collapseRepeatedFileExtension } from "../../repeatedSaveExtension";
-import { CSS_PX_PER_INCH, type ChemDraftDocument, type DocumentObject, type DocumentPage } from "@chemdraft/chem-core";
+import { CSS_PX_PER_INCH, type ChemDraftDocument, type DocumentPage } from "@chemdraft/chem-core";
 import type { ExportFormatId, ExportResult } from "@chemdraft/export-engine";
-import { documentObjectInteractionBounds, exportPageGrownToContent } from "@chemdraft/document-workflow-core";
-import { storedModel3dOnPage, transformPointForObject, type LayoutBounds } from "@chemdraft/layout-engine";
+import { exportPageGrownToContent, pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
+import { storedModel3dOnPage } from "@chemdraft/layout-engine";
 import { copyAsScopedDocument, exportPhase4Cdxml, exportPhase4Pdf, exportPhase4Svg } from "../../documentWorkflow";
 import { exportStructureListSdf, exportStructureListSmi } from "../../structureListExport";
 import { isDesktopRuntime } from "../../window-manager";
@@ -146,32 +146,20 @@ export async function createDialogExportPreview(document: ChemDraftDocument, opt
 
 /**
  * Whether an object reaches past the frame, by its stored frame. A stored 3D model counts as drawn: its own bounds,
- * without the drawing and marks it stands in for, and a mechanism arrow as painted, ending on it.
+ * without the drawing and marks it stands in for, and a mechanism arrow by the page fit's painted, turned bounds.
  */
-/** The page-space box of an object's bounds, turned about the same pivot as its SVG. */
-function turnedObjectBounds(object: DocumentObject, bounds: LayoutBounds): LayoutBounds {
-  if (object.rotation === 0) return bounds;
-  const points = [
-    { x: bounds.x, y: bounds.y }, { x: bounds.x + bounds.width, y: bounds.y },
-    { x: bounds.x + bounds.width, y: bounds.y + bounds.height }, { x: bounds.x, y: bounds.y + bounds.height }
-  ].map(point => transformPointForObject(object, point));
-  const x = Math.min(...points.map(point => point.x)), y = Math.min(...points.map(point => point.y));
-  return { x, y, width: Math.max(...points.map(point => point.x)) - x, height: Math.max(...points.map(point => point.y)) - y };
-}
-
 export function exportFrameClipsObjects(page: DocumentPage): boolean {
   const outside = (bounds: { x: number; y: number; width: number; height: number }) =>
     bounds.x < 0 || bounds.y < 0 || bounds.x + bounds.width > page.width || bounds.y + bounds.height > page.height;
   const models = storedModel3dOnPage(page);
-  if (!models) return page.objects.some(outside);
+  if (!models) return page.objects.some(object => outside(object.type === "mechanism-arrow"
+    ? pageFitObjectVisualBounds(object, page.objects) : object));
   return page.objects.some(object => {
     if (models.hiddenMarkIds.has(object.id)) return false;
     const model = models.models.get(object);
     if (model && outside(model.bounds)) return true;
     if (model?.hidesDrawing) return false;
-    if (object.type === "mechanism-arrow") {
-      return outside(turnedObjectBounds(object, documentObjectInteractionBounds(object, page.objects)));
-    }
+    if (object.type === "mechanism-arrow") return outside(pageFitObjectVisualBounds(object, page.objects));
     return outside(object);
   });
 }
