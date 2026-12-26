@@ -9868,7 +9868,8 @@ body.file-warnings-window {
 .workshop3d-field { display: grid; gap: 3px; min-width: 0; }
 .workshop3d-field > span { display: flex; justify-content: space-between; color: var(--cd-text-muted); font-size: 11px; }
 .workshop3d-field > span b { font-weight: 500; color: var(--cd-text-secondary); font-variant-numeric: tabular-nums; }
-.workshop3d-field select { min-width: 0; min-height: var(--cd-control-height); padding: 0 4px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: inherit; font-size: 11px; color-scheme: light dark; }
+/* Its color-scheme comes from .native-dialog-panel-select: the tokens are light-only, so a dark list would clash. */
+.workshop3d-field select { min-width: 0; min-height: var(--cd-control-height); padding: 0 4px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: inherit; font-size: 11px; }
 /* A slanted touch drag moves the slider; the panel never takes it for a scroll and cancels the gesture. */
 .workshop3d-field input[type="range"] { width: 100%; min-height: 20px; margin: 0; accent-color: var(--cd-accent); touch-action: none; }
 .workshop3d-hint { margin: var(--cd-space-3) 0 0; color: var(--cd-text-muted); font-size: 11px; overflow-wrap: anywhere; }

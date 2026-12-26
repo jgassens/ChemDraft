@@ -1,7 +1,7 @@
 import type { Model3dSettings, Model3dShow } from "@chemdraft/chem-core";
 import { isDesktopRuntime } from "../../window-manager";
 import { listenTauriEvent } from "../../window-manager/tauriEvents";
-import { pluginPanelWindowLabel, type PluginPanelIdentity } from "../../plugins/panelBridge";
+import { pluginPanelWindowLabel, publishPanelWindowEvent, type PluginPanelIdentity } from "../../plugins/panelBridge";
 import type { Workshop3dPanelState } from "./useWorkshop3d";
 
 /** A core panel using the existing detached-panel window and authenticated event forwarding. */
@@ -52,10 +52,7 @@ export interface PanelListener {
 export async function publishWorkshop3dPanelSnapshot(payload: Workshop3dPanelSnapshot): Promise<void> {
   window.dispatchEvent(new CustomEvent(SNAPSHOT_EVENT, { detail: payload }));
   if (!isDesktopRuntime()) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("open_plugin_panel_window", { publication: {
-    targetLabel: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY), event: SNAPSHOT_EVENT, payload
-  } });
+  await publishPanelWindowEvent(pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY), SNAPSHOT_EVENT, payload);
 }
 
 export function listenForWorkshop3dPanelSnapshots(handler: (payload: Workshop3dPanelSnapshot) => void): PanelListener {
