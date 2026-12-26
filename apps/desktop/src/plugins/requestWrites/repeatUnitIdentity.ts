@@ -35,10 +35,12 @@ function repeatUnits(page: DocumentPage) {
   return units;
 }
 
-/** Membership belongs to the page. Moving an unreferenced bracket or a molecule can change
- * just one enclosed atom while every cached formula and the finite graph remain identical. */
-export function assertRepeatUnitIdentity(before: DocumentPage, after: DocumentPage): void {
-  if (!before.objects.some(object => object.type === "bracket") && !after.objects.some(object => object.type === "bracket")) return;
+/** One repeat unit a write would change: its pair, the brackets drawing it, and the refusal sentence. */
+export interface RepeatUnitChange { pairId: string; bracketIds: string[]; message: string }
+
+/** Every repeat unit whose chemistry or membership differs between the two pages, in pair order. */
+export function repeatUnitChanges(before: DocumentPage, after: DocumentPage): RepeatUnitChange[] {
+  if (!before.objects.some(object => object.type === "bracket") && !after.objects.some(object => object.type === "bracket")) return [];
   // Visible CDXML membership can also reference imported non-molecular objects.
   const relevant = (page: DocumentPage) => {
     const importedIds = new Set<string>();
@@ -52,19 +54,33 @@ export function assertRepeatUnitIdentity(before: DocumentPage, after: DocumentPa
     return page.objects.filter(object => object.type === "bracket" || object.type === "molecule" || importedIds.has(object.id));
   };
   const original = relevant(before), proposed = relevant(after);
-  if (original.length === proposed.length && original.every((object, i) => object === proposed[i])) return;
+  if (original.length === proposed.length && original.every((object, i) => object === proposed[i])) return [];
   const previous = repeatUnits(before), next = repeatUnits(after);
+  const pairs = [bracketPairs(before.objects), bracketPairs(after.objects)];
+  const bracketIds = (id: string) => [...new Set((pairs[0]!.get(id) ?? pairs[1]!.get(id) ?? [])
+    .slice().sort((a, b) => Number(a.side === "close") - Number(b.side === "close")).map(bracket => bracket.id))];
+  const changes: RepeatUnitChange[] = [];
   for (const id of new Set([...previous.keys(), ...next.keys()])) {
     const a = previous.get(id), b = next.get(id);
     if ((!a && b?.generic) || (!b && a?.generic)) continue;
     if (a?.identity !== b?.identity) {
       const bracketId = a?.bracketId ?? b?.bracketId;
-      throw new RequestWriteError("chemistry", `The write would change the chemistry or membership of repeat unit "${id}" (bracket "${bracketId}").`);
+      changes.push({ pairId: id, bracketIds: bracketIds(id),
+        message: `The write would change the chemistry or membership of repeat unit "${id}" (bracket "${bracketId}").` });
+      continue;
     }
     // An empty atom set is known, and stored repeat-unit members were compared above.
     const reason = a?.unresolved ?? b?.unresolved;
     if (a?.unresolved !== b?.unresolved || reason && reason !== "its atom membership is empty") {
-      throw new RequestWriteError("chemistry", `Cannot verify repeat unit "${id}" because ${reason}.`);
+      changes.push({ pairId: id, bracketIds: bracketIds(id), message: `Cannot verify repeat unit "${id}" because ${reason}.` });
     }
   }
+  return changes;
+}
+
+/** Membership belongs to the page. Moving an unreferenced bracket or a molecule can change
+ * just one enclosed atom while every cached formula and the finite graph remain identical. */
+export function assertRepeatUnitIdentity(before: DocumentPage, after: DocumentPage): void {
+  const [change] = repeatUnitChanges(before, after);
+  if (change) throw new RequestWriteError("chemistry", change.message);
 }

@@ -125,6 +125,9 @@ export interface RequestHistory {
    * Hosts which commit the authored geometry directly can omit this hook. */
   normalize?(document: ChemDraftDocument): ChemDraftDocument;
   checkFinal?(before: ChemDraftDocument, draft: ChemDraftDocument, final: ChemDraftDocument, scope: ReadonlySet<string>): void;
+  /** Whether `final`'s stored record is `original`'s carried along by a move or turn of the whole molecule, as the
+   * canvas carries it (the desktop's tilted-molecule drawing). Without it every stored record must stay as it was. */
+  carriedStoredChemistry?(original: MoleculeObject, final: MoleculeObject): boolean;
   run<T>(apply: () => T): Promise<T>;
   /** Check history continuity before preparing and again inside the history guard. */
   check?(): void;
@@ -268,6 +271,8 @@ interface WriteOptions {
   revisions?: RequestRevisions;
   preconditions?: readonly PluginRequestPrecondition[];
   expected?: readonly PluginExpectedStructure[];
+  /** See RequestHistory.carriedStoredChemistry. */
+  carriedStoredChemistry?(original: MoleculeObject, final: MoleculeObject): boolean;
 }
 
 /** Pure preflight shared by figure planners and the live write. Keep the preparation
@@ -404,7 +409,8 @@ export async function preflightRequestPatch(before: ChemDraftDocument, proposal:
       const original = planned.byId.get(object.id)?.object;
       if (original?.type === "molecule" && original !== final && !planned.expected.has(object.id) &&
           !sameStoredChemistry(original, final) &&
-          !sameStoredChemistry({ ...original, compatibility: retainedCtabCompatibility(original, final) }, final)) {
+          !sameStoredChemistry({ ...original, compatibility: retainedCtabCompatibility(original, final) }, final) &&
+          !(options.carriedStoredChemistry?.(original, final) && sameStoredChemistry({ ...original, compatibility: final.compatibility }, final))) {
         throw new RequestWriteError("chemistry", `The write would replace the stored chemistry of "${object.id}" without a verified chemical edit.`);
       }
     }
@@ -429,7 +435,8 @@ export async function commitRequestPatch(binding: BoundRequestWrite, proposal: N
   const before = read();
   const { prepare, planned, verified, inspectedFinal } = await preflightRequestPatch(before, proposal, binding.selection,
     (...args) => binding.history.verify(...args), binding.signal,
-    binding.selectionPins ? { ...options, selectionPins: binding.selectionPins } : options).catch(error => {
+    { ...options, ...(binding.selectionPins ? { selectionPins: binding.selectionPins } : {}),
+      ...(binding.history.carriedStoredChemistry ? { carriedStoredChemistry: binding.history.carriedStoredChemistry } : {}) }).catch(error => {
       read(); // Cancellation and lost authorization take priority over verification failures.
       throw error;
     });

@@ -1,4 +1,5 @@
 import { applyPatch, type ChemDraftDocument } from "@chemdraft/chem-core";
+import { carriesFlatDrawing } from "@chemdraft/document-workflow-core";
 import {
   PluginAssistantToolResultSchema, PluginAssistantToolSessionRequestSchema, AssistantCapabilityPermissions,
   supportsPluginAssistantLayoutTools,
@@ -646,6 +647,7 @@ export class AssistantToolsController implements PluginHostAssistant {
       history: {
         run: this.options.runWrite,
         verify: verifyDesktopRequestWrite,
+        carriedStoredChemistry: carriesFlatDrawing,
         normalize: normalizeCommittedDocument,
         checkFinal: assertNormalizedWriteScope,
         write: (document, touched, guard, base) =>

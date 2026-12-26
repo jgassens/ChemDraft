@@ -1,15 +1,15 @@
 import { objectAnchors, RequestWriteError, resolveScopedObject, type PageObjectLocation } from "@chemdraft/plugin-host";
 import {
-  applyPatch, DocumentObjectSchema, type Anchor, type ChemDraftDocument,
+  applyPatch, bracketPairs, DocumentObjectSchema, resolveRepeatUnitAtomMembership, type Anchor, type ChemDraftDocument,
   type DocumentObject, type DocumentPatch, type MoleculeObject, type NativeTextStyle
 } from "@chemdraft/chem-core";
 import {
   buildTableObject, createNativeTextObject, layoutReactionSchemeAsync, nextObjectId,
   nativeTextObjectSizeForText, documentDrawingDefaults,
   nativeAtomLabelReading, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles,
-  normalizeNativeMoleculeGeometry, defaultNativeMoleculeTransform, type ReactionAlignmentWarning
+  normalizeNativeMoleculeGeometry, defaultNativeMoleculeTransform, pageFitObjectVisualBounds, type ReactionAlignmentWarning
 } from "@chemdraft/document-workflow-core";
-import { nativeMoleculeRings, withArrowAttachmentIds } from "@chemdraft/layout-engine";
+import { nativeMoleculeRings, transformPointForObject, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import { assistantDocumentContentUnchanged } from "./historyPort";
 import { countList, countNoun } from "./countText";
 import { reactionBalanceWarning, type ReactionBalanceStructure } from "./reactionBalance";
@@ -36,6 +36,9 @@ export interface AssistantWrite {
   smilesInspections?: ReadonlyMap<string, SmilesInspection>;
   /** Host-derived objects carried by an authorized transform, never model-supplied scope. */
   dependentObjectIds?: string[];
+  /** A tidying move or turn (`to.by`, rotate_objects): never asks about page space and never enlarges the page;
+   * its builder already refused anything that would leave the page. */
+  keepPageSize?: true;
   /** Captured before preparation; also checked inside the desktop write gate. */
   checkPreconditions?: (document: ChemDraftDocument) => void;
   pageGrowth?: AssistantPageGrowth & { items: { objectIds: string[]; label: string }[] };
@@ -128,7 +131,7 @@ export async function applyAssistantWrite(context: AssistantToolContext, built: 
   let patch: Extract<DocumentPatch, { op: "batch" }> = built.patch;
   const validated = applyPatch(document, built.patch, { now: context.now() });
   // Replacement, movement, restyling and cleanup use the same check as insertion plans.
-  if (!built.pageGrowth) {
+  if (!built.pageGrowth && !built.keepPageSize) {
     const pages = context.planPageGrowth(document, validated);
     const growth = pages[0];
     if (growth) built = { ...built, pageGrowth: { ...growth, pages, description: "This content", itemCount: 1, items: [] } };
@@ -480,35 +483,120 @@ function overlapArea(a: ReturnType<typeof objectRect>, b: ReturnType<typeof obje
     Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 }
 
-function refuseNewOrGrowingOverlaps(before: ChemDraftDocument, after: ChemDraftDocument, movedIds: ReadonlySet<string>, action: string): void {
+/** Groups and reactions have invisible frames: they are never in the way and never leave the page. */
+const drawnObject = (object: DocumentObject) => object.type !== "group" && object.type !== "reaction";
+/** Page units (96 per inch) for a sentence: at most two decimals. */
+const units = (value: number) => String(Number(value.toFixed(2)));
+
+/** `unitOf` names what moves as one piece (a molecule with its carried marks): objects of one piece may keep
+ * overlapping each other, objects of two pieces that both change may not newly overlap, as with a stationary object. */
+function refuseNewOrGrowingOverlaps(before: ChemDraftDocument, after: ChemDraftDocument, changedIds: ReadonlySet<string>,
+  unitOf: (id: string) => string, action: string): void {
   const blockers = new Set<string>();
+  const changedPairs = new Set<string>();
   for (const [pageIndex, page] of after.pages.entries()) {
     const previousPage = before.pages[pageIndex]!;
     const previousById = new Map(previousPage.objects.map(object => [object.id, object]));
+    const changed = page.objects.filter(object => changedIds.has(object.id) && drawnObject(object));
+    if (!changed.length) continue;
     for (const object of page.objects) {
-      if (movedIds.has(object.id)) continue;
+      if (!drawnObject(object)) continue;
       const previous = previousById.get(object.id) ?? object;
-      for (const moved of page.objects) {
-        if (!movedIds.has(moved.id)) continue;
+      const alsoChanged = changedIds.has(object.id);
+      for (const moved of changed) {
+        if (moved.id === object.id || (alsoChanged && unitOf(moved.id) === unitOf(object.id))) continue;
         const oldMoved = previousById.get(moved.id)!;
         const oldArea = overlapArea(objectRect(oldMoved), objectRect(previous));
         const newArea = overlapArea(objectRect(moved), objectRect(object));
-        if (newArea > 0 && newArea > oldArea + 1e-7) blockers.add(object.id);
+        if (newArea > 0 && newArea > oldArea + 1e-7) {
+          if (alsoChanged) changedPairs.add([moved.id, object.id].sort().join(" and "));
+          else blockers.add(object.id);
+        }
       }
     }
   }
   if (blockers.size) {
     throw new Error(`Cannot ${action}: it would newly overlap or increase an overlap with stationary objects ${[...blockers].join(", ")}. Choose a different layout.`);
   }
+  if (changedPairs.size) {
+    throw new Error(`Cannot ${action}: objects changed by this call would newly overlap or overlap more with each other (${[...changedPairs].join("; ")}). Choose a different layout.`);
+  }
 }
 
-function transformWrite(document: ChemDraftDocument, transformed: ChemDraftDocument, requestedIds: readonly string[],
-  summary: string, action: string): AssistantWrite {
+type PageSide = "left" | "top" | "right" | "bottom";
+const SIDE_NAMES: Record<PageSide, string> = { left: "left", top: "top", right: "right", bottom: "bottom" };
+function pageOverflow(rect: { x: number; y: number; width: number; height: number }, page: { width: number; height: number }) {
+  return { left: -rect.x, top: -rect.y, right: rect.x + rect.width - page.width, bottom: rect.y + rect.height - page.height };
+}
+
+/** A tidying move or turn never asks to enlarge the page: a changed object may not end further outside its page
+ * than it was. Measured as a page fit measures (`pageFitObjectVisualBounds`). */
+function pageEdgeRefusal(before: ChemDraftDocument, after: ChemDraftDocument, changedIds: ReadonlySet<string>) {
+  for (const page of after.pages) {
+    const previousPage = before.pages.find(candidate => candidate.id === page.id);
+    if (!previousPage || previousPage.objects === page.objects) continue;
+    const previousById = new Map(previousPage.objects.map(object => [object.id, object]));
+    const room = { left: Infinity, top: Infinity, right: Infinity, bottom: Infinity };
+    let worst: { object: DocumentObject; side: PageSide; amount: number } | undefined;
+    for (const object of page.objects) {
+      const original = previousById.get(object.id);
+      if (!changedIds.has(object.id) || !original || !drawnObject(object)) continue;
+      const was = pageOverflow(pageFitObjectVisualBounds(original, previousPage.objects), previousPage);
+      const now = pageOverflow(pageFitObjectVisualBounds(object, page.objects), previousPage);
+      for (const side of Object.keys(was) as PageSide[]) {
+        room[side] = Math.min(room[side], Math.max(0, -was[side]));
+        if (now[side] > Math.max(0, was[side]) + 1e-6 && (!worst || now[side] > worst.amount)) worst = { object, side, amount: now[side] };
+      }
+    }
+    if (worst) return { ...worst, room, pageId: page.id };
+  }
+  return undefined;
+}
+
+function transformWrite(document: ChemDraftDocument, transformed: ChemDraftDocument, context: AssistantToolContext,
+  requestedIds: readonly string[], summary: string, transform:
+    { kind: "move"; dx: number; dy: number } | { kind: "rotate"; degrees: number; unitOf: ReadonlyMap<string, string> }): AssistantWrite {
+  const layout = requiredLayout(context);
   const changed = changedObjectIds(document, transformed);
-  const moved = new Set(changed);
-  refuseNewOrGrowingOverlaps(document, transformed, moved, action);
+  const action = transform.kind === "move" ? "move objects by that distance" : "rotate those molecules";
   const patches = objectUpdatePatches(document, transformed);
-  return { patch: { op: "batch", patches }, summary, warnings: [],
+  if (!patches.length) {
+    throw new Error(transform.kind === "move"
+      ? `Moving by dx ${transform.dx}, dy ${transform.dy} changes nothing: the distance is too small to move any object.`
+      : `Rotating by ${transform.degrees} degrees changes nothing: the turn is too small, or each molecule is a single atom that turns in place.`);
+  }
+  if (patches.length > 256) {
+    throw new Error(`Cannot ${action}: this call would change ${patches.length} objects, counting the charges, labels and arrows ` +
+      "carried along, and one call may change at most 256. Split it into smaller calls.");
+  }
+  for (const page of transformed.pages) {
+    const previous = document.pages.find(candidate => candidate.id === page.id);
+    if (!previous || previous.objects === page.objects) continue;
+    const changes = layout.repeatUnitChanges(previous, page);
+    if (!changes.length) continue;
+    const brackets = [...new Set(changes.flatMap(change => change.bracketIds))].join(", ");
+    throw new Error(transform.kind === "move"
+      ? `Cannot move these objects by that distance: it would change which atoms belong to the repeat unit between brackets ${brackets}. ` +
+        `Move the bracketed molecule and its brackets ${brackets} together in one call, or leave them all where they are.`
+      : `Cannot rotate those molecules: it would change the repeat unit between brackets ${brackets}, and a bracketed structure can't be turned with rotate_objects.`);
+  }
+  const moved = new Set(changed);
+  const edge = pageEdgeRefusal(document, transformed, moved);
+  if (edge) {
+    const where = `${edge.object.type} ${edge.object.id} would end ${units(edge.amount)} units past the ${SIDE_NAMES[edge.side]} edge of page ${edge.pageId}`;
+    if (transform.kind === "move") {
+      const { left, top, right, bottom } = edge.room;
+      throw new Error(`Cannot move these objects by dx ${transform.dx}, dy ${transform.dy}: ${where}. A move never leaves the page or enlarges it. ` +
+        `From where they are, they can move at most ${units(left)} units left, ${units(right)} right, ${units(top)} up and ${units(bottom)} down ` +
+        `(dx from ${units(-left)} to ${units(right)}, dy from ${units(-top)} to ${units(bottom)}).`);
+    }
+    const molecule = transform.unitOf.get(edge.object.id) ?? edge.object.id;
+    throw new Error(`Cannot rotate molecule ${molecule} by ${transform.degrees} degrees: ${where}. A turn never leaves the page or enlarges it. ` +
+      `Move the molecule at least ${units(edge.amount)} units away from that edge first, or turn it less.`);
+  }
+  const unitOf = transform.kind === "move" ? () => "move" : (id: string) => transform.unitOf.get(id) ?? id;
+  refuseNewOrGrowingOverlaps(document, transformed, moved, unitOf, action);
+  return { patch: { op: "batch", patches }, summary, warnings: [], keepPageSize: true,
     dependentObjectIds: changed.filter(id => !requestedIds.includes(id)),
     checkPreconditions: captureWritePreconditions(document, [...requestedIds, ...changed]) };
 }
@@ -516,6 +604,33 @@ function transformWrite(document: ChemDraftDocument, transformed: ChemDraftDocum
 function requiredLayout(context: AssistantToolContext): NonNullable<AssistantToolContext["layout"]> {
   if (!context.layout) throw new Error("Desktop layout transforms are unavailable in this host.");
   return context.layout;
+}
+
+/** The objects other than marks that point at atoms or objects: a curved arrow's ends, a legacy superatom's or
+ * R-group label's attachment points. Their own geometry does not follow what they point at. */
+function anchoredTargets(object: DocumentObject): string[] | undefined {
+  if (object.type !== "mechanism-arrow" && object.type !== "superatom" && object.type !== "r-group-label") return undefined;
+  const targets = objectAnchors(object).flatMap(anchor => anchor.kind !== "point" && anchor.objectId !== undefined ? [anchor.objectId] : []);
+  return targets.length ? [...new Set(targets)] : undefined;
+}
+const anchoredName = (object: DocumentObject) => object.type === "mechanism-arrow" ? `curved arrow ${object.id}`
+  : `${object.type === "superatom" ? "superatom" : "R-group label"} ${object.id}`;
+
+/** What the canvas cannot move safely on its own: a reaction's invisible frame without its parts, and a legacy path
+ * without editable geometry (its stored path may be in page coordinates and would stay behind). */
+function refuseUnmovable(object: DocumentObject, moving: ReadonlySet<string>): void {
+  if (object.type === "reaction") {
+    const parts = [...object.components.map(component => component.objectId), ...object.conditionsTextObjectIds,
+      ...object.arrowObjectIds ?? [], ...object.plusObjectIds ?? []];
+    const left = [...new Set(parts)].filter(id => !moving.has(id));
+    if (left.length) {
+      throw new Error(`Cannot move reaction ${object.id} without its parts ${left.join(", ")}: its frame is invisible and its parts would stay. ` +
+        "Move the molecules, arrows and labels themselves, or name them in the same call.");
+    }
+  }
+  if (object.type === "graphic" && object.data.pathD && !object.data.pathNodes && !object.data.lineStart && !object.data.arcCenter && !object.data.freehandPoints) {
+    throw new Error(`Cannot safely move legacy path ${object.id} without editable path geometry.`);
+  }
 }
 
 function buildExactMove(context: AssistantToolContext, input: ToolInput<"move_objects"> & { to: { by: { dx: number; dy: number } } }): AssistantWrite {
@@ -528,25 +643,58 @@ function buildExactMove(context: AssistantToolContext, input: ToolInput<"move_ob
   const page = entries[0]!.page;
   let movedIds = new Set(withArrowAttachmentIds(page.objects, layout.groupedObjectIds(page.objects, requestedIds)));
   const carriedMarkIds = new Set<string>();
-  for (const object of page.objects) {
-    if (object.type !== "molecule" || !movedIds.has(object.id)) continue;
-    const moved = layout.moveObject(document, object.id, { x: object.x + dx, y: object.y + dy }, { clampToPage: false });
-    for (const id of changedObjectIds(document, moved)) {
-      movedIds.add(id);
-      if (id !== object.id) carriedMarkIds.add(id);
+  // Charges, radicals and lone pairs ride with their molecule exactly as a canvas drag carries them.
+  const carryMarks = () => {
+    for (const object of page.objects) {
+      if (object.type !== "molecule" || !movedIds.has(object.id)) continue;
+      const moved = layout.moveObject(document, object.id, { x: object.x + dx, y: object.y + dy }, { clampToPage: false });
+      for (const id of changedObjectIds(document, moved)) {
+        movedIds.add(id);
+        if (id !== object.id) carriedMarkIds.add(id);
+      }
     }
+  };
+  carryMarks();
+  // A curved arrow (or legacy attachment) pointing at what moves comes along whole when everything it points at
+  // moves by the same distance; when only part of it would move, its curve would bend: refuse, naming what else must move.
+  for (let grew = true; grew;) {
+    grew = false;
+    movedIds = new Set(withArrowAttachmentIds(page.objects, [...movedIds]));
+    for (const object of page.objects) {
+      const targets = anchoredTargets(object);
+      if (!targets || (!movedIds.has(object.id) && !targets.some(id => movedIds.has(id)))) continue;
+      if (object.type !== "mechanism-arrow") {
+        throw new Error(`Cannot move these objects by that distance: ${anchoredName(object)} is attached to ${targets.join(", ")} ` +
+          "and its stored attachment points can't be moved with it here; use the canvas tools.");
+      }
+      const staying = targets.filter(id => !movedIds.has(id));
+      if (staying.length) {
+        const moving = targets.filter(id => movedIds.has(id));
+        throw new Error(`Cannot move these objects by that distance: ${anchoredName(object)} points at ` +
+          `${moving.length ? `${moving.join(", ")}, which would move, and at ` : ""}${staying.join(", ")}, which would not, so it would bend. ` +
+          `Move ${object.id} together with ${[...moving, ...staying].join(", ")} in one call, or leave them all where they are.`);
+      }
+      if (!movedIds.has(object.id)) { movedIds.add(object.id); grew = true; }
+    }
+    if (grew) carryMarks();
   }
-  movedIds = new Set(withArrowAttachmentIds(page.objects, [...movedIds]));
+  for (const id of movedIds) {
+    const object = page.objects.find(candidate => candidate.id === id);
+    if (object) refuseUnmovable(object, movedIds);
+  }
   let transformed = document;
   for (const object of page.objects) {
     if (!movedIds.has(object.id) || carriedMarkIds.has(object.id)) continue;
-    const translateAnchoredGeometry = object.type === "mechanism-arrow" && [object.source, object.target]
-      .every(anchor => anchor.kind === "point" || (anchor.objectId !== undefined && movedIds.has(anchor.objectId)));
     transformed = layout.moveObject(transformed, object.id, { x: object.x + dx, y: object.y + dy },
-      { clampToPage: false, translateAnchoredGeometry });
+      { clampToPage: false, translateAnchoredGeometry: object.type === "mechanism-arrow" });
   }
-  return transformWrite(document, transformed, requestedIds, `Moved ${countNoun(movedIds.size, "object")} by ${dx}, ${dy} points`, "move objects by that distance");
+  return transformWrite(document, transformed, context, requestedIds,
+    `Moved ${countNoun(movedIds.size, "object")} by dx ${dx}, dy ${dy} page units (96 per inch; positive dx is right, positive dy is down)`,
+    { kind: "move", dx, dy });
 }
+
+/** The smallest turn the canvas's rotation makes; a smaller one leaves the molecule as it was. */
+const SMALLEST_TURN_DEGREES = 0.05;
 
 export function buildRotateObjects(context: AssistantToolContext, input: ToolInput<"rotate_objects">): AssistantWrite {
   const document = requireDocument(context);
@@ -559,13 +707,42 @@ export function buildRotateObjects(context: AssistantToolContext, input: ToolInp
     }
   }
   if (entries.some(entry => entry.page.id !== entries[0]!.page.id)) throw new Error("Rotate objects must be on one page.");
-  let transformed = document;
+  if (Math.abs(input.degrees) < SMALLEST_TURN_DEGREES) {
+    throw new Error(`A turn of ${input.degrees} degrees is too small to change anything; the smallest turn is ${SMALLEST_TURN_DEGREES} degrees.`);
+  }
+  const page = entries[0]!.page;
   for (const { object } of entries) {
     if (object.type !== "molecule") continue;
-    transformed = layout.rotateMolecule(transformed, object.id, layout.moleculeCenter(object), input.degrees);
+    for (const [, pair] of bracketPairs(page.objects)) {
+      const membership = resolveRepeatUnitAtomMembership(pair, page.objects, { atomPosition: transformPointForObject });
+      if (membership.members.some(member => member.molecule.id === object.id) ||
+          membership.structureOnlyMembers.some(member => member.id === object.id) ||
+          pair.some(bracket => bracket.containedObjectIds.includes(object.id))) {
+        throw new Error(`Cannot rotate molecule ${object.id}: it is inside brackets ${pair.map(bracket => bracket.id).join(", ")}, ` +
+          "and a bracketed structure can't be turned with rotate_objects.");
+      }
+    }
   }
-  return transformWrite(document, transformed, requestedIds,
-    `Rotated ${countNoun(entries.length, "molecule")} by ${input.degrees} degrees`, "rotate those molecules");
+  let transformed = document;
+  const unitOf = new Map<string, string>();
+  for (const { object } of entries) {
+    if (object.type !== "molecule") continue;
+    const before = transformed;
+    transformed = layout.rotateMolecule(transformed, object.id, layout.moleculeCenter(object), input.degrees);
+    for (const id of changedObjectIds(before, transformed)) unitOf.set(id, object.id);
+  }
+  // A curved arrow's ends follow the atoms it points at but its curve would not turn with them.
+  for (const object of page.objects) {
+    const targets = anchoredTargets(object);
+    const turned = targets?.find(id => unitOf.has(id));
+    if (turned) {
+      throw new Error(`Cannot rotate molecule ${unitOf.get(turned)}: ${anchoredName(object)} is attached to it and its curve would not turn with it. ` +
+        "rotate_objects turns only molecules without curved arrows or attachments pointing at them.");
+    }
+  }
+  return transformWrite(document, transformed, context, requestedIds,
+    `Rotated ${countNoun(entries.length, "molecule")} by ${input.degrees} degrees (positive is clockwise on the page) about the middle of each molecule's atoms (their average position)`,
+    { kind: "rotate", degrees: input.degrees, unitOf });
 }
 
 export function buildMoveObjects(context: AssistantToolContext, input: ToolInput<"move_objects">): AssistantWrite {

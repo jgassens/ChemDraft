@@ -26,6 +26,12 @@ export function placementDependencies(input: unknown): string[] {
   return anchor ? [anchor] : [];
 }
 
+/** An exact move (`to.by`) or a turn: the tidying writes of API 0.1.33. */
+function tidying(name: string, input: unknown): boolean {
+  const to = (input as { to?: unknown } | null)?.to;
+  return name === "rotate_objects" || (name === "move_objects" && !!to && typeof to === "object" && "by" in to);
+}
+
 /** Adapts the published descriptors and builders to the same verified request write as a worker. */
 export function compatibilityTools(createContext: AssistantToolsControllerOptions["createContext"], hasPageSpace = false): HostToolProvider {
   return (binding, name) => {
@@ -57,6 +63,8 @@ export function compatibilityTools(createContext: AssistantToolsControllerOption
         const result = await binding.invoke(call, signal, tool.readOnly, {
           ...timing, checkWrite: document => guard?.(document), minimumPageSize: () => minimum,
           additionalWriteScope: () => carriedScope,
+          // A tidying move or turn never asks about page space or enlarges the page; its builder refused leaving it.
+          keepPageSize: () => tidying(tool.name, call.input),
           onPageSpaceUnanswered: () => { pageSpaceUnanswered = true; },
           handler: async (ctx, _call, stop) => {
             for (const permission of permissions) ctx.requirePermission(permission);

@@ -1219,6 +1219,9 @@ export interface RequestToolExecution {
   minimumPageSize?(): { pageId: string; width: number; height: number } | undefined;
   /** Host-derived objects carried by an in-scope transform, pinned when its write begins. */
   additionalWriteScope?(): readonly PageObjectRef[];
+  /** A tidying move or turn: its write never asks about page space and never enlarges a page (the tool
+   * itself refused anything that would leave the page). */
+  keepPageSize?(): boolean;
 }
 
 export interface ToolSessionBinding {
@@ -3109,6 +3112,8 @@ export class PluginHost {
         if (!page || !object) throw new RequestWriteError("stale", `Carried object "${ref.objectId}" is no longer on its page.`);
         carriedPins.set(ref.objectId, pinObject(page, object));
       }
+      // A tidying move or turn never asks about page space: without a provider the write commits as built.
+      const fitPages = invocation.execution?.keepPageSize?.() ? undefined : pageSpace;
       const binding: BoundRequestWrite = {
         document: state.document,
         history: state.history ??= this.openRequestHistory(state.document, state.label),
@@ -3120,8 +3125,8 @@ export class PluginHost {
         authorize,
         admit: () => this.admitDocumentWrite(source),
         enterGestureWait: () => invocation.execution?.enterWait?.("gesture"),
-        pageSpace: pageSpace && {
-          plan: (before, proposed) => pageSpace.plan(before, proposed, invocation.execution?.minimumPageSize?.()),
+        pageSpace: fitPages && {
+          plan: (before, proposed) => fitPages.plan(before, proposed, invocation.execution?.minimumPageSize?.()),
           confirm: async (fit, before) => {
             if (decision && decision.outcome !== "fits") return decision.outcome;
             const pages = fit.growth.map(growth => ({ ...growth,

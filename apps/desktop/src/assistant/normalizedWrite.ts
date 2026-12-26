@@ -4,6 +4,7 @@ import { duplicateIdRefusalMessage, objectInWriteScope, pinnedObjectMissingMessa
 import { normalizeCommittedDocument } from "../documentWorkflow";
 import type { AssistantToolContext } from "./AssistantToolContext";
 import { assertCanonical, inspectMolecule } from "../plugins/requestWrites/structureIdentity";
+import { assertRepeatUnitIdentity } from "../plugins/requestWrites/repeatUnitIdentity";
 
 /** Keyed by page AND id: a bare-id map would let a same-id object on a later page hide (or stand in
  * for) the one the write changed. Keys are `pageKey(pageId, objectId)`. */
@@ -26,6 +27,7 @@ function normalizeScopedWrite(before: ChemDraftDocument, patched: ChemDraftDocum
   const pinned = resolvePinnedPages(before, scopePages);
   const normalized = normalizeCommittedDocument(patched);
   assertOffPageDuplicatesUnchanged(before, normalized, scopePages, pinned);
+  assertRepeatUnitsKept(before, patched, normalized);
   const previous = objectsById(before), proposed = objectsById(patched), committed = objectsById(normalized);
   // This write's own insertions: granted ids that named nothing before it. Pins cover everything else.
   const taken = new Set(before.pages.flatMap(page => page.objects.map(object => object.id)));
@@ -49,6 +51,22 @@ function normalizeScopedWrite(before: ChemDraftDocument, patched: ChemDraftDocum
     }
   }
   return normalized;
+}
+
+/** Which atoms a repeat unit holds follows from where they stand between its brackets, so a write that only
+ * changes existing objects (a move, a turn, a restyle) must leave every repeat unit as it was: the check of the
+ * request-bound path (`assertRepeatUnitIdentity`). A page whose write deletes or inserts objects keeps the 1.2.6
+ * rule: a deleted member's brackets are tidied once the write commits (`finishScopedRepeatUnitCleanup`), and an
+ * edit_structure replaces its molecule under a new id. */
+function assertRepeatUnitsKept(before: ChemDraftDocument, patched: ChemDraftDocument, normalized: ChemDraftDocument): void {
+  for (const page of normalized.pages) {
+    const original = before.pages.find(candidate => candidate.id === page.id);
+    if (!original || original.objects === page.objects) continue;
+    const authored = patched.pages.find(candidate => candidate.id === page.id);
+    const ids = (objects: readonly DocumentObject[]) => objects.map(object => object.id).sort().join("\u0000");
+    if (!authored || ids(original.objects) !== ids(authored.objects)) continue;
+    assertRepeatUnitIdentity(original, page);
+  }
 }
 
 /** Legacy scope is pinned: a selected id grants only the object holding its Send-time identity, on the

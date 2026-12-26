@@ -354,6 +354,15 @@ describe("the native clipboard", () => {
     expect(names(store)).toEqual([]);
   });
 
+  it("pastes a copied file: address as the text it is", async () => {
+    const url = "file:///Users/me/a.png";
+    clipboard.read.mockResolvedValue({ types: ["public.file-url", "public.utf8-plain-text"],
+      textItems: [{ type: "public.file-url", text: url }, { type: "public.utf8-plain-text", text: url }] });
+    await pasteNativeAttachment(store, field);
+    expect(document.execCommand).toHaveBeenCalledExactlyOnceWith("insertText", false, url);
+    expect(store.getSnapshot().notice).toBeUndefined();
+  });
+
   it("pastes text that is more than the name of the file beside it", async () => {
     clipboard.read.mockResolvedValue({ types: ["public.file-url", "text/plain"],
       textItems: [{ type: "public.file-url", text: "file:///Users/me/a.png" }, { type: "text/plain", text: "see a.png" }] });

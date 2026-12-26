@@ -127,7 +127,8 @@ For a plugin declaring 0.1.32 or older the host refuses the two efforts and `sec
 API 0.1.33 limited assistant sessions snapshot 1–16 ChemDraft tool names plus their own extra tools. The
 desktop excludes shared tools and refuses every unlisted dispatch. Exact moves and whole-molecule rotations
 derive carried-object scope from the desktop transform, pin those objects at write time, refuse new or
-growing stationary overlaps, and pass the existing normalized chemistry verification before history.
+growing overlaps, and pass the existing normalized chemistry verification before history. Their request
+writes set `RequestToolExecution.keepPageSize`, so the host never asks about page space for them.
 Older plugins are refused `createToolSession.tools` and retain the legacy catalog and schemas.
 
 For sign-in, the host validates `tools.signIn`'s `{ tool, terminal?, account? }` and adds `tools.signInPoll`
