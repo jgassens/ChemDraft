@@ -1,6 +1,6 @@
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
-import { nativeAtomValenceForCharge, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
+import { nativeAtomOpenValenceCount, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import { nativeAtomValidationState, nativeBondOrderResolution } from "./atoms";
 
 /** Evidence from diagnostics actually emitted by an export route, never a validity override. */
@@ -26,7 +26,7 @@ export function nativeMoleculeExportWarnings(molecule: MoleculeObject, evidence?
     // Only a complete valence deficit is accounted for by the radical diagnostic. Revalidate
     // the hypothetical count so aromatic uncertainty, label problems and excess valence survive.
     if (inferred !== undefined && element && inferred > (atom.markRadicals ?? 0) &&
-        (resolution.bondOrderUsage.get(atom.id) ?? 0) + inferred === nativeAtomValenceForCharge(element, atom.formalCharge) &&
+        nativeAtomOpenValenceCount(atom, resolution, element, resolution.bondOrderUsage.get(atom.id) ?? 0, atom.formalCharge) === inferred &&
         nativeAtomValidationState({ ...atom, markRadicals: inferred }, molecule.bonds,
           atom.formalCharge, molecule.atoms, resolution).valid) return [];
     if (evidence?.chargeSeparatedNitro?.has(atom.id) && element === "N" &&

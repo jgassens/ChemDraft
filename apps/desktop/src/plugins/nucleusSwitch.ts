@@ -3,8 +3,8 @@ import { nativeSingleBondGraphMetadata } from "@chemdraft/document-workflow-core
 import { nativeElementFromAtomLabel, parseCondensedLabelFormula } from "@chemdraft/layout-engine";
 import type { PluginPanelReport, PluginSelectionSnapshot } from "@chemdraft/plugin-api";
 
-import { documentHydrogenCounts } from "./nmrDocumentHydrogens";
-import { NMR_PREDICTOR_PLUGIN_ID, RUN_AGAIN_ADVICE } from "./pluginReportWording";
+import { captureDocumentFigureDetails, knownDocumentFigureDetails } from "./nmrDocumentFigure";
+import { NMR_PREDICTOR_PLUGIN_ID, OTHER_TAB_REASON, RUN_AGAIN_ADVICE } from "./pluginReportWording";
 import { buildPluginSelectionSnapshot, sameChemistry, selectedMoleculeSource } from "./selectionSnapshot";
 import {
   isSwitchNucleus, limitSwitchError, MOST_ERROR_CHARACTERS, nucleusFromPanelAction, reportHasFigure, shownNucleus, SWITCH_NUCLEI,
@@ -12,7 +12,7 @@ import {
 } from "./nucleusSwitchView";
 
 export * from "./nucleusSwitchView";
-export { NMR_PREDICTOR_PLUGIN_ID };
+export { NMR_PREDICTOR_PLUGIN_ID, OTHER_TAB_REASON };
 
 /**
  * Switching the nucleus inside the NMR Prediction window, and running it again.
@@ -186,7 +186,6 @@ export type NucleusSwitchStart =
 
 export const MOLECULE_GONE_REASON = `The molecule of this spectrum is no longer in the open document. ${RUN_AGAIN_ADVICE}`;
 export const MOLECULE_CHANGED_REASON = `This molecule has changed since the spectrum was predicted. ${RUN_AGAIN_ADVICE}`;
-export const OTHER_TAB_REASON = "Open the document tab this spectrum came from, then choose again.";
 export const MOLECULE_UNCLEAR_REASON = `The document has more than one molecule this spectrum could belong to. ${RUN_AGAIN_ADVICE}`;
 export const WRONG_FIGURE_REASON =
   "The predictor answered with a spectrum of another nucleus or another molecule, so it is not shown.";
@@ -384,13 +383,26 @@ export class NucleusSwitchController {
     const running = state?.running?.nucleus;
     const options = SWITCH_NUCLEI.filter((nucleus) => offered.includes(nucleus) || nucleus === shown || nucleus === running);
     if (options.length < 2) return undefined;
-    const hydrogens = typeof located === "string" ? undefined : documentHydrogenCounts(located.document, report);
+    if (typeof located !== "string") {
+      const kept = state?.predictedFrom;
+      const original = kept && report.source?.objectId === kept.molecule.id &&
+        report.source.sourceFingerprint === kept.sourceFingerprint ? kept.molecule : located.molecule;
+      captureDocumentFigureDetails(original, report);
+    }
+    const details = knownDocumentFigureDetails(report);
+    // The line for another tab is only true while that tab is in front; it goes with the bar's sentence.
+    if (state?.error === limitSwitchError(OTHER_TAB_REASON) && !this.inAnotherTab(state)) {
+      delete state.error;
+      delete state.errorNumber;
+    }
     return {
       options,
       selected: state?.running?.nucleus ?? shown,
       busy: state?.running !== undefined,
+      ...(this.inAnotherTab(state) ? { otherTab: true } : {}),
       ...(state?.error ? { error: state.error, ...(state.errorNumber ? { errorNumber: state.errorNumber } : {}) } : {}),
-      ...(hydrogens ? { hydrogens } : {})
+      ...(details?.hydrogens ? { hydrogens: details.hydrogens } : {}),
+      ...(details?.bondStyles ? { bondStyles: details.bondStyles } : {})
     };
   }
 
@@ -484,7 +496,8 @@ export class NucleusSwitchController {
     const key = panelKey(pluginId, panelId);
     const state = this.states.get(key) ?? {};
     if (pluginId !== NMR_PREDICTOR_PLUGIN_ID || state.running || this.deps.getPanel(pluginId, panelId)?.report !== report) return;
-    this.showProblem(key, state, message);
+    const gone = this.locate(state, report, this.deps.getDocument()) === MOLECULE_GONE_REASON;
+    this.showProblem(key, state, gone && !message.includes(MOLECULE_GONE_REASON) ? `${message} ${MOLECULE_GONE_REASON}` : message);
   }
 
   /** A line in the window for Run again; whatever was running ends. */
@@ -551,7 +564,9 @@ export class NucleusSwitchController {
     const state = this.states.get(key);
     if (pluginId === NMR_PREDICTOR_PLUGIN_ID) {
       // The molecule may have been restyled since the plugin read it, so the object of that read comes first.
-      this.states.set(key, { origin, predictedFrom: origin.predictedFrom ?? this.predictedFrom(origin, report) });
+      const predictedFrom = origin.predictedFrom ?? this.predictedFrom(origin, report);
+      this.states.set(key, { origin, predictedFrom });
+      if (report && predictedFrom) captureDocumentFigureDetails(predictedFrom.molecule, report);
     }
     if (state?.running || state?.error) this.notify();
   }
@@ -683,6 +698,7 @@ export class NucleusSwitchController {
     if (taken) {
       state.origin = run.origin;
       state.predictedFrom = { ...run.molecule, sourceFingerprint: report.source!.sourceFingerprint };
+      captureDocumentFigureDetails(run.molecule.molecule, report);
       delete state.documentClosed;
       run.shown = true;
     } else {

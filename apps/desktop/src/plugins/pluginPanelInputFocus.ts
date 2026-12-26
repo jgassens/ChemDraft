@@ -6,6 +6,7 @@ import { createDesktopShortcutRegistry, detectDesktopShortcutPlatform } from "..
 import { isTextEditingElement } from "../editHistoryRouting";
 import { isDocumentWindowCommandId } from "../windowCommands";
 import { isDisabledPaletteTypingKey, isPendingPaletteEditingKey, listenPaletteClickPending } from "../palettePendingKeys";
+import { keepsSelectMenuOpen, opensDropdownMenu } from "./selectMenuFocus";
 
 /** Form controls borrow the keyboard; command buttons never do. Labels count as their control. */
 export function panelEditableControl(target: EventTarget | null, includeDisabled = false): HTMLElement | undefined {
@@ -559,13 +560,54 @@ export interface PanelShortcutHandler {
   forward(commandId: string, event?: KeyboardEvent): void;
 }
 
+const PANEL_TAB_STOP_SELECTOR =
+  "a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]";
+
+function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
+  return [...shell.querySelectorAll<HTMLElement | SVGElement>(PANEL_TAB_STOP_SELECTOR)]
+    .filter((candidate) => {
+      if (candidate.closest('[aria-modal="true"]')) return false;
+      if (candidate.matches(":disabled") || candidate.closest("[hidden], [inert]")) return false;
+      for (let ancestor = candidate.parentElement; ancestor && ancestor !== shell.parentElement; ancestor = ancestor.parentElement) {
+        if (ancestor instanceof HTMLDetailsElement && !ancestor.open) {
+          const firstSummary = [...ancestor.children].find((child) => child.localName === "summary");
+          if (!firstSummary?.contains(candidate)) return false;
+        }
+      }
+      if (candidate.localName === "summary" && !candidate.hasAttribute("tabindex")) {
+        const details = candidate.parentElement?.closest("details");
+        const firstSummary = details && [...details.children].find((child) => child.localName === "summary");
+        if (candidate !== firstSummary) return false;
+      }
+      for (let ancestor: Element | null = candidate; ancestor && ancestor !== shell.parentElement; ancestor = ancestor.parentElement) {
+        if (getComputedStyle(ancestor).display === "none") return false;
+      }
+      const visibility = getComputedStyle(candidate).visibility;
+      if (visibility === "hidden" || visibility === "collapse") return false;
+      if (candidate.hasAttribute("tabindex")) return candidate.tabIndex >= 0;
+      return !candidate.hasAttribute("contenteditable") || panelEditableControl(candidate) === candidate;
+    })
+    .sort((a, b) => {
+      if (a.tabIndex <= 0 && b.tabIndex <= 0) return 0;
+      return (a.tabIndex > 0 ? a.tabIndex : Infinity) - (b.tabIndex > 0 ? b.tabIndex : Infinity);
+    });
+}
+
+/** WebKitGTK reports Shift+Tab as an unidentified key with the Tab code. */
+function isWrapTabKey(event: KeyboardEvent, platform: ShortcutPlatform): boolean {
+  return event.key === "Tab" ||
+    (platform === "linux" && event.shiftKey && event.key === "Unidentified" && event.code === "Tab");
+}
+
 /** A trusted click keeps the panel key until native deactivation, independently of DOM editing. */
 export function installPluginPanelInputFocus(
   shell: HTMLElement,
   requestFocus: typeof requestNativeInputFocus = requestNativeInputFocus,
   platform: ShortcutPlatform = detectDesktopShortcutPlatform(),
   subscribeFocus: (listener: (event: NativePanelFocusEvent) => void) => Promise<() => void> = listenNativePanelFocus,
-  shortcuts?: PanelShortcutHandler
+  shortcuts?: PanelShortcutHandler,
+  /** Where true, Tab from the last stop goes to the first and Shift+Tab from the first to the last. */
+  wrapTab: () => boolean = () => false
 ): () => void {
   if (requestFocus === requestNativeInputFocus && isDesktopRuntime()) {
     void registerNativeInputFocus().catch((error: unknown) =>
@@ -577,6 +619,8 @@ export function installPluginPanelInputFocus(
   let disposed = false;
   let pending = Promise.resolve();
   const consumedKeys = new Set<string>();
+  // When a select was last pressed: its list may be opening, and a refusal must not blur it (Linux).
+  let selectPressAt: number | undefined;
   const setFocused = (next: boolean, pointerBefore?: number): void => {
     focused = next;
     acquired = false;
@@ -598,18 +642,19 @@ export function installPluginPanelInputFocus(
       acquired = next && granted;
       if (next && !acquired) {
         focused = false;
-        clearInteraction();
+        clearInteraction(true);
       }
     });
     void pending.catch((error: unknown) => console.error("Could not change panel input focus:", error));
   };
-  const blurControl = (): void => {
+  const blurControl = (keepOpenSelect = false): void => {
     const active = panelEditableControl(document.activeElement);
+    if (keepOpenSelect && keepsSelectMenuOpen(platform, active ?? null, selectPressAt, Date.now())) return;
     if (active && shell.contains(active)) active.blur();
   };
-  const clearInteraction = (): void => {
+  const clearInteraction = (keepOpenSelect = false): void => {
     consumedKeys.clear();
-    blurControl();
+    blurControl(keepOpenSelect);
     document.getSelection()?.removeAllRanges();
     for (const listener of deactivationListeners) listener();
   };
@@ -617,6 +662,7 @@ export function installPluginPanelInputFocus(
     if (disposed || event.kind !== "deactivated") return;
     if (focused && event.generation === revision) {
       setFocused(false);
+      // The native side reports only a real loss (a select's own list is held back there).
       clearInteraction();
     }
   };
@@ -649,6 +695,7 @@ export function installPluginPanelInputFocus(
   }
   const pointerDown = (event: PointerEvent): void => {
     if (!event.isTrusted || !shell.contains(event.target as Node)) return;
+    selectPressAt = opensDropdownMenu(panelEditableControl(event.target)) ? Date.now() : undefined;
     // Fence off the previous episode before its replies arrive. GTK also needs the
     // click time captured here, before IPC can be queued behind another acquisition.
     setFocused(true, platform === "linux" ? Date.now() : undefined);
@@ -680,6 +727,18 @@ export function installPluginPanelInputFocus(
       return;
     }
     const control = panelEditableControl(event.target);
+    if (isWrapTabKey(event, platform) && wrapTab() && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !(event.target instanceof Element && event.target.closest('[aria-modal="true"]'))) {
+      const stops = panelTabStops(shell);
+      const here = stops.indexOf(event.target as HTMLElement | SVGElement);
+      // The stop list is the rule for both ends; the wrap keeps the key lease, as Tab between two fields does.
+      if (here >= 0 && here === (event.shiftKey ? 0 : stops.length - 1) &&
+        !shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]')) {
+        event.preventDefault();
+        (stops[event.shiftKey ? stops.length - 1 : 0] as HTMLElement | undefined)?.focus();
+        return;
+      }
+    }
     const menu = shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]');
     const reload = event.key === "F5" || event.key === "BrowserRefresh" ||
       (!event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r");
@@ -701,17 +760,25 @@ export function installPluginPanelInputFocus(
         blurControl();
       } else if (event.key === "Tab") {
         const modal = control.closest('[aria-modal="true"]');
-        const controls = [...shell.querySelectorAll<HTMLElement>("input, textarea, select, [contenteditable]")]
-          .filter((candidate) => panelEditableControl(candidate) === candidate &&
-            (modal ? modal.contains(candidate) : !candidate.closest('[aria-modal="true"]')) &&
-            (candidate.tabIndex >= 0 || (candidate.hasAttribute("contenteditable") && !candidate.hasAttribute("tabindex"))) &&
-            !candidate.closest("[hidden], [inert]") && getComputedStyle(candidate).display !== "none" &&
-            getComputedStyle(candidate).visibility !== "hidden")
-          .sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+        if (modal) {
+          const controls = [...shell.querySelectorAll<HTMLElement>("input, textarea, select, [contenteditable]")]
+            .filter((candidate) => panelEditableControl(candidate) === candidate &&
+              modal.contains(candidate) &&
+              (candidate.tabIndex >= 0 || (candidate.hasAttribute("contenteditable") && !candidate.hasAttribute("tabindex"))) &&
+              !candidate.closest("[hidden], [inert]") && getComputedStyle(candidate).display !== "none" &&
+              getComputedStyle(candidate).visibility !== "hidden")
+            .sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+          event.preventDefault();
+          const next = controls[controls.indexOf(control) + (event.shiftKey ? -1 : 1)];
+          if (next) next.focus();
+          else blurControl();
+          return;
+        }
+        const stops = panelTabStops(shell);
+        const next = stops[stops.indexOf(control) + (event.shiftKey ? -1 : 1)];
+        if (next) return;
         event.preventDefault();
-        const next = controls[controls.indexOf(control) + (event.shiftKey ? -1 : 1)];
-        if (next) next.focus();
-        else blurControl();
+        blurControl();
       }
       return;
     }

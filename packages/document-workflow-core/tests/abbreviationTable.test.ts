@@ -5,6 +5,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { ensureRdkit } from "../../rdkit-adapter/src/conformer";
 import { compositionFromRdkitJson, type RdkitJson } from "../../rdkit-adapter/src/composition";
+import { nativeOpenValenceCount } from "@chemdraft/layout-engine";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import {
   abbreviationBondedSpellings,
@@ -18,7 +19,6 @@ import {
 import {
   nativeAtomLabelReading,
   nativeElementFromAtomLabel,
-  nativeImplicitHydrogenCount,
   nativeLabelGroupVerdict,
   nativeSingleHeavyElementLabelValence,
   type NativeElementSymbol
@@ -76,7 +76,7 @@ describe("the abbreviation table against the element table", () => {
           .filter(([from, to]) => from === index || to === index)
           .reduce((sum, [, , order]) => sum + order, 0);
         expect(groupAtom.hydrogens).toBe(
-          nativeImplicitHydrogenCount(groupAtom.element as NativeElementSymbol, used, groupAtom.charge ?? 0)
+          nativeOpenValenceCount(groupAtom.element as NativeElementSymbol, used, groupAtom.charge ?? 0)
         );
       });
       const reading = nativeAtomLabelReading(definition.label);

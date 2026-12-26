@@ -657,8 +657,10 @@ ownership alone is insufficient if keyboard focus remains in the panel's WebView
 Click a panel text/number field, textarea, select or
 editable text, type/change its value, then press Escape: the panel stays open and a drawing-tool
 shortcut works again. Single-line Enter commits and returns focus; multiline Enter stays in the
-field. Tab between inputs, then Tab out of the last (and Shift+Tab out of the first), and click back
-on the document while editing: keyboard focus returns to the drawing. Move/resize and close a panel
+field. Tab and Shift+Tab through the fields, buttons, links, peaks and section headings, then Tab out
+of the last stop (and Shift+Tab out of the first), and click back on the document while editing:
+keyboard focus returns to the drawing. In Full size, Tab and Shift+Tab stay on what is visible; the
+covered report cannot take focus. Move/resize and close a panel
 (including the native close shortcut): ownership, shadow, no taskbar entry and plugin close notification
 remain intact. On Windows 10 and 11 at 100%, 150%, and 200%, resize from every edge and corner,
 also on a second monitor at a different scale. Measure the top target against
@@ -1639,6 +1641,9 @@ caption must use the atom-label size. Existing structures on the page must not c
 - Choose 13C in the nucleus menu, then repeat with the keyboard only (Tab, arrow keys, Enter). The
   menu says it is working, then shows the spectrum of the same molecule. Select a benzene drawn
   beside it and choose 1H: it must predict 2-butanol, never benzene.
+- Starting at the nucleus menu, Tab and Shift+Tab through the whole window: every button, peak and
+  section heading is reachable on Windows and Linux. On macOS, buttons join the order only when the
+  system's keyboard navigation setting is on.
 - Delete 2-butanol and choose a nucleus: a plain sentence says the molecule is gone, the old spectrum
   stays and nothing else is predicted, even with another ring drawn in its place. Undo until it is
   back: choosing works again.
@@ -1649,10 +1654,12 @@ caption must use the atom-label size. Existing structures on the page must not c
 - Run again, in the page and in the separate window: with 2-butanol shown, select a benzene beside it,
   then select nothing. Each time it must predict 2-butanol, also while another nucleus is still being
   predicted. From another document tab it says to open the spectrum's own tab and runs nothing.
-- Change or delete 2-butanol, select a benzene and click Run again: it predicts benzene. With nothing
-  selected, or two molecules, the reason is in the window's red box and the old spectrum stays; close
-  the box and click again, and it comes back. The red messages and the out-of-date line both end
-  "Select the molecule and click Run again." Another plugin's window keeps its own out-of-date line.
+- Change or delete 2-butanol, select a benzene and click Run again: it predicts benzene. Before each
+  of the following two checks, bring back the outdated 2-butanol spectrum, then change or delete
+  2-butanol again. With nothing selected, and then with two molecules selected, the reason is in the
+  window's red box and the old spectrum stays; close the box and click again, and it comes back. The
+  red messages and the out-of-date line both end "Select the molecule and click Run again." Another
+  plugin's window keeps its own out-of-date line.
 - Make the window as narrow as it goes: all labels are there, with one scroll bar that reaches the
   last line. Make it very wide: the structure is beside the spectrum and the buttons are directly
   below the spectrum.
@@ -1662,13 +1669,28 @@ caption must use the atom-label size. Existing structures on the page must not c
 - Open and close two sections with the mouse and with Enter/Space, then predict again: they stay as
   you left them.
 - Hover a peak, a shift on the structure and a row in Shifts: the partners light up, nothing moves and
-  no empty tooltip appears.
+  no empty tooltip appears. After an edit, a restyle or a deletion, OH stays OH and the wedges stay in
+  the molecule the report predicted.
+- Open the Shifts table at 267, 281 and 460 px: no word or number breaks inside itself ("medium", "quint",
+  "12.34 est.", "12 H"), only the Atoms column wraps between its entries (below 400 px a long shift or
+  splitting text may also wrap at its spaces), and no row runs over the panel's edge.
+- Predict a molecule with wedges, a wavy bond and a crossed double bond: the NMR window draws those
+  bonds and reads the same R/S as the molecule on the page.
 - Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.
   Reopen it, click a panel button, then use a drawing shortcut: it reaches the document.
 - Use Copy and paste into Word and another rich-text editor; check the size is sensible. Open Export
   and use its menu by keyboard: it stays open and each choice works. Export JCAMP-DX, PNG, SVG and
   PDF and open each file; in the copy and the pictures the note at the top is complete, on two lines
   where needed.
+- Click Copy in the panel, then paste with Cmd/Ctrl+V and with Edit > Paste, with the pointer over
+  the page and away from it, on a wide page and on a narrow one, and with the view scrolled down:
+  the spectrum arrives as one selected group of editable objects in the middle of the view when
+  that is free, else in free space above or below, never in the page's top left corner or beside the
+  pointer. On the narrow page its left edge is exactly on the left margin and it fits between the
+  margins. A second paste lands beside the first, not on it. One Undo removes the whole spectrum, Redo brings
+  it back. Ungroup it, recolor the curve and one label, delete one label and keep working; Undo
+  steps back one change at a time. Save, close and reopen: the spectrum is the same, and it exports
+  to SVG, PDF and CDXML with its text.
 - Paste valid SVG with and without xmlns: each becomes a picture with “Pasted picture”. Malformed or
   sanitizer-refused SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a
   text box.
@@ -2291,6 +2313,37 @@ Run under KDE Plasma (Wayland session) with GPaste 51 installed and its picture 
   clipboard back from the other app's copy.
 - With GPaste stopped, or with Klipper as the only manager, a copy and paste works as before and
   stderr shows no retake line.
+
+## Linux: a copy survives quitting
+
+Run the .deb and the AppImage on an X11 session and on KDE Plasma in a Wayland session (the app uses
+XWayland). Start from a terminal so stderr is visible.
+
+- Copy a molecule, quit with File > Exit (and once more with the window's close button), then paste
+  it into ChemDraft started again (editable) and into LibreOffice Draw (picture). A molecule copy
+  offers no plain text, so for a text editor copy a ChemDraft text box instead. The quit looks as
+  quick as before. On X11 the window disappears at once; in a Wayland session it stays until the
+  hand-over is over (at most two seconds). `pgrep -af chemdraft-keep-clipboard` shows one process.
+- Copy something else in any app: your newer copy pastes, never the molecule, and within about
+  three seconds the process is gone. One exception: in KDE's Wayland session, after a copy in a
+  native Wayland program, the newer copy pastes at once but the process stays until an X11 program
+  is next used.
+- Copy a molecule in ChemDraft, copy text in another app, then quit ChemDraft: no keeper starts,
+  and the text still pastes.
+- In KDE's Wayland session copy a molecule, copy text in a native program, close ChemDraft from the
+  taskbar: the text still pastes.
+- On KDE Plasma 5 in a Wayland session, copy a molecule and quit: it pastes into a native Wayland
+  program.
+- In a Wayland session copy a molecule, then quit right as a ChemDraft dialog closes (answer the
+  unsaved-changes question with "Don't Save"): the copy is kept.
+- Quit twice in a row with a different molecule each time: at most one keeper remains, and it holds
+  the newest copy.
+- Copy a large picture (a page of structures), quit, and paste it: it pastes whole. While a paste
+  is running, copy something else: the paste finishes.
+- Close the X session or `kill -TERM` ChemDraft right after a copy: the quit is bounded, and no
+  window or tray icon appears from the keeper.
+- Start ChemDraft with `GDK_BACKEND=wayland` on a native Wayland session: a copy does not survive
+  the quit, and no keeper process starts. Quitting still works.
 
 ## Image drag and drop (macOS and Windows, 1.2.3)
 
@@ -2969,3 +3022,15 @@ closing the window saves the session as before and the relaunch restores it.
   file warnings window opened for the first time is in front of the toolbars too. With several
   toolbars saved as open, start the app twice: they stack the same way both times, the one opened
   last in front.
+
+## Art toolbar on a selected group (macOS, Windows and Linux)
+
+- Draw a molecule, an arrow and a rectangle, select all and choose Group. With the group selected,
+  set the Art toolbar's line color, fill, width and dash one at a time: the arrow and the rectangle
+  change, the molecule and any text in the group stay exactly as they were, and each choice is one
+  Undo step. Nest the group in another group and repeat: the parts inside still change. When one
+  part is filled and another is not, the paint type list says Mixed. For parts of different color,
+  width or dash the toolbar shows its starting values (black, 1.5px, Solid), a known limit that does
+  not change the parts. In the color chooser, Escape puts the old color back only while the mouse
+  button is still down. A group of only a molecule and text leaves the controls with nothing to
+  change.

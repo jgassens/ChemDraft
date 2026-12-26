@@ -20,7 +20,7 @@ export interface NmrGeometryExtras {
 
 /** Heights the spectrum's drawing takes up where they are more than its usual one; only the plot grows. */
 export interface SpectrumRoom {
-  /** The height beside the structure: taken up to `MOST_GROWTH_BESIDE_STRUCTURE` times the usual height. */
+  /** The height beside the structure, less the bar and notes below the spectrum. */
   beside?: number;
   /** The height the screen leaves in Full size: taken whole. */
   screen?: number;
@@ -30,7 +30,8 @@ export interface SpectrumRoom {
 export const NMR_PLOT_HEADROOM = 8;
 /** Width of the ppm axis' edge room on both sides. */
 const SIDE_MARGIN = 12;
-const AXIS_BAND = 34;
+/** Under the axis: the ticks, then the numbers. */
+const AXIS_BAND = 40;
 
 /** The spectrum of the NMR look at `width`. The plot is one height, whatever the strip needs above it; the
  * drawing is as tall as strip, plot and numbers together. With `actualSize` one unit is one CSS pixel. */
@@ -41,7 +42,7 @@ export function nmrSpectrumGeometry(width: number, actualSize = true, room?: Spe
     // Replaced by the height the strip and the plot come to.
     height: plotHeight + AXIS_BAND,
     margin: { top: 0, right: SIDE_MARGIN, bottom: AXIS_BAND, left: SIDE_MARGIN },
-    tickText: { size: NMR_PPM_TEXT_SIZE_PX, y: 21 },
+    tickText: { size: NMR_PPM_TEXT_SIZE_PX, y: 27 },
     captionText: { size: NMR_PPM_TEXT_SIZE_PX, y: 0 },
     peakText: { size: NMR_STRIP_LABEL_SIZE_PX },
     labelRows: { first: 0, count: 0 },

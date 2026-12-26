@@ -68,6 +68,11 @@ afterEach(async () => {
 });
 
 function mount(report: PluginPanelReport, width: number, props: Record<string, unknown> = { pluginId: NMR_PREDICTOR_PLUGIN_ID }): void {
+  if (root) {
+    act(() => root!.unmount());
+    root = undefined;
+    container?.remove();
+  }
   boxWidth = width;
   mounted = report;
   container = document.createElement("div");
@@ -105,10 +110,17 @@ function placedOf(svg: Element): { placed: PlacedStripLabel[]; geometry: { left:
   return { placed, geometry: { left: 12, right: width - 12, labelWidth: NMR_STRIP_LABEL_SIZE_PX * 1.2, pitch: 22, topPad: 6, maxHeight: 600 }, height };
 }
 
-/** Where each peak stands on the page: its shift from the report, put on the axis the grid lines and their numbers draw. */
+/** Where each peak stands on the page: its shift from the report, put on the axis the ticks and their numbers draw. */
 function peakPlaces(svg: Element): Map<string, number> {
-  const xs = [...svg.querySelectorAll(".nmr-grid")].map((line) => Number(line.getAttribute("x1")));
-  const ppms = [...svg.querySelectorAll(".nmr-tick-label")].map((label) => Number(label.textContent));
+  // The full-length tick under each number.
+  const full = [...svg.querySelectorAll(".nmr-axis-tick")].filter((line) => Number(line.getAttribute("y2")) - Number(line.getAttribute("y1")) === 12)
+    .map((line) => Number(line.getAttribute("x1")));
+  // A number at an end of the axis moves in from its tick, so only numbers that stand over their tick are read.
+  const read = [...svg.querySelectorAll(".nmr-tick-label")].flatMap((label) => {
+    const x = full.find((tick) => Math.abs(tick - Number(label.getAttribute("x"))) < 0.11);
+    return x === undefined ? [] : [{ x, ppm: Number(label.textContent) }];
+  });
+  const xs = read.map((number) => number.x), ppms = read.map((number) => number.ppm);
   expect(xs.length).toBeGreaterThan(1);
   const perPpm = (xs.at(-1)! - xs[0]!) / (ppms.at(-1)! - ppms[0]!);
   const peaks = mounted.sections.flatMap((section) => (section.kind === "linkedFigure" ? (section.spectrum as PluginLinkedFigureSpectrum).peaks : []));
@@ -178,7 +190,7 @@ describe("the figure of the NMR Prediction window", () => {
     expect(predictedLine(undefined, "31P", "121.5")).toBe("Predicted · observe 121.5 MHz");
     expect(predictedLine(undefined, "1H", "300")).toBe("Predicted");
     mount({ title: "NMR Prediction", sections: [carbonFigure([20, 40, 120])] } as PluginPanelReport, 380);
-    expect(one(".nmr-predicted").textContent).toBe("Predicted, in CDCl₃ · observe 75.43 MHz");
+    expect(one(".nmr-predicted").textContent).toBe("Predicted, in CDCl₃ · observe 25.14 MHz");
     mount({ title: "NMR Prediction", sections: [{ ...carbonFigure([-5.38]), spectrum: { ...(carbonFigure([-5.38]) as { spectrum: object }).spectrum, nucleus: "31P", solvent: undefined } }] } as PluginPanelReport, 380);
     expect(all(".nmr-predicted").at(-1)!.textContent).toMatch(/^Predicted · observe [\d.]+ MHz$/);
   });
@@ -208,11 +220,23 @@ describe("the figure of the NMR Prediction window", () => {
     expect(longest).toBeLessThanOrEqual(free - 17);
   });
 
+  it("shows the fluorine CF3 limit in the Predicted line itself, without repeating the title", () => {
+    const figure = carbonFigure([-70]) as { title?: string; spectrum: { nucleus: string; solvent?: string } };
+    figure.title = "Predicted ¹⁹F NMR (CF3 only)";
+    figure.spectrum.nucleus = "19F";
+    figure.spectrum.solvent = undefined;
+    mount({ title: "NMR Prediction", sections: [figure as unknown as PluginPanelSection] } as PluginPanelReport, 300);
+    expect(one(".nmr-predicted").textContent).toMatch(/^Predicted, CF₃ only · observe [\d.]+ MHz$/);
+    expect(container.querySelector(".nmr-figure-title")).toBeNull();
+    expect(one(".nmr-predicted").textContent).toContain("CF₃ only");
+    expect(container.querySelector(".visually-hidden")?.textContent).toBe("Predicted ¹⁹F NMR (CF3 only)");
+  });
+
   it("breaks the Predicted line, where it must, after the dot and nowhere else", () => {
     expect(predictedLineParts("CDCl₃", "19F", "282.26")).toEqual(["Predicted, in CDCl₃ ·", "observe 282.26 MHz"]);
     expect(predictedLineParts("CDCl₃", "1H", "300")).toEqual(["Predicted, in CDCl₃"]);
     mount({ title: "NMR Prediction", sections: [carbonFigure([20, 40, 120])] } as PluginPanelReport, 380);
-    expect(texts(".nmr-predicted-part")).toEqual(["Predicted, in CDCl₃ ·", "observe 75.43 MHz"]);
+    expect(texts(".nmr-predicted-part")).toEqual(["Predicted, in CDCl₃ ·", "observe 25.14 MHz"]);
   });
 
   it("fits the nucleus menu beside Copy, Export and Full size on one line in a window of 400 px", () => {
@@ -247,7 +271,7 @@ describe("the bar under the spectrum", () => {
     const bar = one(".nmr-bar");
     expect(one(".nmr-spectrum-box").nextElementSibling).toBe(bar.parentElement);
     const field = one<HTMLSelectElement>('select[aria-label="Field strength"]');
-    expect([...field.options].map((option) => option.textContent)).toEqual(["300 MHz", "400 MHz", "500 MHz", "600 MHz", "700 MHz", "800 MHz", "900 MHz", "1000 MHz"]);
+    expect([...field.options].map((option) => option.textContent)).toEqual(["100 MHz", "300 MHz", "400 MHz", "500 MHz", "600 MHz", "700 MHz", "800 MHz", "900 MHz", "1000 MHz"]);
     expect(field.title).toContain("proton frequency");
     const values = one<HTMLSelectElement>('select[aria-label="Values"]');
     expect(values.querySelector("optgroup")!.label).toBe("Values");
@@ -335,16 +359,17 @@ describe("the spectrum", () => {
     const drawn = expectCleanStrip(svg, 6);
     const labels = [...svg.querySelectorAll<SVGTextElement>(".nmr-strip-label")];
     const byX = labels.sort((a, b) => Number(a.getAttribute("data-strip-x")) - Number(b.getAttribute("data-strip-x"))).map((label) => label.textContent);
-    // High ppm on the left; "est." after the number, the range left to the table.
-    expect(byX).toEqual(["4.2 est.", "3.64", "1.52 est.", "1.32 est.", "1.15", "0.95"]);
+    // High ppm on the left; the table's splitting and then "est." after the number, the range left to the table.
+    expect(byX).toEqual(["4.2 est.", "3.64 (m)", "1.52 (m) est.", "1.32 (m) est.", "1.15 (d)", "0.95 (t)"]);
     for (const label of labels) {
       expect(label.getAttribute("transform")).toMatch(/rotate\(-90\)/);
-      expect(label.querySelector(".nmr-strip-number")!.textContent).toBe(label.textContent!.replace(" est.", ""));
+      expect(label.querySelector(".nmr-strip-number")!.textContent).toBe(label.textContent!.replace(/ \(\w+\)| est\./g, ""));
     }
     expect(drawn.placed.length).toBe(6);
-    // White page, a grid line at each ppm number, numbers and the word ppm below.
+    // White page, ticks and no grid lines, numbers and the word ppm below.
     expect(svg.querySelector(".nmr-spectrum-page")!.getAttribute("fill")).toBe("#ffffff");
-    expect(all(".nmr-grid").length).toBe(all(".nmr-tick-label").length);
+    expect(all(".nmr-grid")).toHaveLength(0);
+    expect(all(".nmr-axis-tick").length).toBeGreaterThan(all(".nmr-tick-label").length);
     expect(one(".nmr-ppm").textContent).toBe("ppm");
     expect(svg.querySelector(".nmr-curve-fill")).not.toBeNull();
     // Every peak is drawn, labeled or not.
@@ -439,7 +464,7 @@ describe("the spectrum", () => {
     mount(butanolReport(), 380);
     const group = one<SVGGElement>('g.lf-peak[data-peak-id="p4"]');
     expect(group.getAttribute("tabindex")).toBe("0");
-    expect(group.getAttribute("aria-label")).toBe("3.64 ppm");
+    expect(group.getAttribute("aria-label")).toBe("3.64 (m) ppm");
     act(() => group.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
     expect(one('g.lf-peak[data-peak-id="p4"]').classList.contains("is-active")).toBe(true);
     expect(one('g.lf-peak[data-peak-id="p4"] .nmr-leader')).not.toBeNull();
@@ -627,14 +652,17 @@ describe("the sections", () => {
     const shifts = body(toggles()[0]!);
     const rows = [...shifts.querySelectorAll<HTMLTableRowElement>(".nmr-shifts-table tbody tr")].map((row) => [...row.cells].map((cell) => cell.textContent));
     expect(rows).toEqual([
-      ["4.2 est.", "OH (1.8 to 10.4)", "1 H", "s", "rough"],
+      ["4.2\u00a0est.", "OH (1.8 to 10.4)", "1 H", "—", "rough"],
       ["3.64", "C1", "1 H", "m", "medium"],
-      ["1.52 est.", "C3", "1 H", "m", "rough"],
-      ["1.32 est.", "C3", "1 H", "m", "rough"],
+      ["1.52\u00a0est.", "C3", "1 H", "m", "rough"],
+      ["1.32\u00a0est.", "C3", "1 H", "m", "rough"],
       ["1.15", "C0", "3 H", "d", "medium"],
       ["0.95", "C4", "3 H", "t", "medium"]
     ]);
-    expect([...shifts.querySelectorAll(".nmr-shifts-table th")].map((cell) => cell.textContent)).toEqual(["δ (ppm)", "Atoms", "Count", "Split", "Confidence"]);
+    expect([...shifts.querySelectorAll(".nmr-shifts-table th")].map((cell) => cell.textContent)).toEqual(["δ (ppm)", "Atoms", "Count", "Split", "Conf."]);
+    expect(shifts.querySelector(".nmr-shifts-table th[title='Confidence']")).not.toBeNull();
+    expect(cssRule(".nmr-shifts-table th,\n.nmr-shifts-table td")).toContain("white-space: nowrap");
+    expect(cssRule(".nmr-shifts-table th")).toContain("word-break: keep-all");
     expect(all(".nmr-tier.is-rough").length).toBe(3);
     // The value never breaks over two lines, and the plugin's table is complete, in the page, behind the switch.
     expect(all(".nmr-shift-value").every((cell) => cell.className.includes("nmr-shift-value"))).toBe(true);
@@ -646,6 +674,73 @@ describe("the sections", () => {
     click(more);
     expect(one<HTMLElement>(".nmr-shifts-full").hidden).toBe(false);
     expect(one(".nmr-more").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("links each row to its own peak and atoms by ids, even where shift values are equal", () => {
+    const report = butanolReport();
+    const figure = report.sections.find((section) => section.kind === "linkedFigure") as Extract<PluginPanelSection, { kind: "linkedFigure" }>;
+    figure.spectrum.peaks = [
+      { id: "peak-a", ppm: 1, intensity: 1, label: "1.00", atomIndices: [0] },
+      { id: "peak-b", ppm: 1, intensity: 1, label: "1.00", atomIndices: [1] }
+    ];
+    const table = report.sections.find((section) => section.kind === "table") as Extract<PluginPanelSection, { kind: "table" }>;
+    table.rows = [0, 1, 2].map((index) => SHIFT_ROWS[index]!.map((cell) => cell));
+    for (const row of table.rows) row[1] = "1.00";
+    table.rows[0]![8] = "0";
+    table.rows[1]![8] = "1";
+    table.rows[2]![8] = "0, ?";
+    mount(report, 380);
+    click(toggles()[0]!);
+    const rows = all<HTMLTableRowElement>(".nmr-shifts-table tbody tr");
+    expect(rows.map((row) => row.getAttribute("data-peak-id"))).toEqual(["peak-a", "peak-b", null]);
+    act(() => rows[1]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(rows[1]!.classList.contains("is-active")).toBe(true);
+    expect(one('g.lf-peak[data-peak-id="peak-b"]').classList.contains("is-active")).toBe(true);
+    expect(one('g.lf-atom[data-atom-index="1"]').classList.contains("is-active")).toBe(true);
+    act(() => one('g.lf-peak[data-peak-id="peak-a"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(rows[0]!.classList.contains("is-active")).toBe(true);
+    expect(rows[1]!.classList.contains("is-active")).toBe(false);
+    act(() => one('g.lf-atom[data-atom-index="1"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(rows[1]!.classList.contains("is-active")).toBe(true);
+    act(() => rows[2]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(rows[2]!.classList.contains("is-active")).toBe(false);
+    expect(one(".nmr-shifts").scrollTop).toBe(0);
+  });
+
+  it("keeps hover in its own figure, replaces the whole value on each transition, and clears it for a new report", () => {
+    const report = butanolReport();
+    const sections = report.sections.filter((section) => section.kind === "linkedFigure" || section.kind === "table");
+    const proton = sections.find((section) => section.kind === "linkedFigure") as Extract<PluginPanelSection, { kind: "linkedFigure" }>;
+    const carbon = carbonFigure([20]) as Extract<PluginPanelSection, { kind: "linkedFigure" }>;
+    proton.spectrum.peaks = [{ id: "p0", ppm: 1, intensity: 1, label: "1.00", atomIndices: [0] }];
+    carbon.spectrum.peaks = [{ id: "p0", ppm: 20, intensity: 1, label: "20.00", atomIndices: [0] }];
+    const table = sections.find((section) => section.kind === "table") as Extract<PluginPanelSection, { kind: "table" }>;
+    table.rows = [SHIFT_ROWS[1]!.map((cell) => cell), SHIFT_ROWS[1]!.map((cell) => cell)];
+    table.rows[0]![8] = "0";
+    table.rows[1]![0] = "¹³C";
+    table.rows[1]![1] = "20.00";
+    table.rows[1]![8] = "0";
+    mount({ ...report, sections: [proton, carbon, table] }, 700);
+    click(toggles()[0]!);
+    const boxes = all(".nmr-figure-box");
+    const atom = (index: number) => boxes[index]!.querySelector('.lf-atom[data-atom-index="0"]')!;
+    const peak = (index: number) => boxes[index]!.querySelector('.lf-peak[data-peak-id="p0"]')!;
+    const rows = all<HTMLTableRowElement>(".nmr-shifts-table tbody tr");
+    act(() => atom(0).dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(atom(0).classList.contains("is-active")).toBe(true);
+    expect(atom(1).classList.contains("is-active")).toBe(false);
+    act(() => peak(1).dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(peak(0).classList.contains("is-active")).toBe(false);
+    expect(peak(1).classList.contains("is-active")).toBe(true);
+    expect(atom(0).classList.contains("is-active")).toBe(false);
+    act(() => rows[1]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(atom(1).classList.contains("is-active")).toBe(true);
+    act(() => rows[0]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(peak(0).classList.contains("is-active")).toBe(true);
+    expect(atom(1).classList.contains("is-active")).toBe(false);
+    expect(peak(1).classList.contains("is-active")).toBe(false);
+    act(() => root!.render(createElement(PluginReportRenderer, { report: butanolReport(), pluginId: NMR_PREDICTOR_PLUGIN_ID } as never)));
+    expect(container.querySelector(".is-active")).toBeNull();
   });
 
   it("show a table without the expected columns as it is", () => {
@@ -663,6 +758,45 @@ describe("the sections", () => {
     mount({ title: "NMR Prediction", sections: [carbonFigure([55.6]), table] } as PluginPanelReport, 380);
     const row = one(".nmr-shifts-table tbody tr");
     expect([...(row as HTMLTableRowElement).cells].map((cell) => cell.textContent)).toEqual(["55.60", "O3, C4", "2", "—", "good"]);
+  });
+});
+
+describe("the keyboard and the boxes that scroll", () => {
+  const sizes = { scrollWidth: 0, clientWidth: 0 };
+  beforeEach(() => {
+    for (const key of ["scrollWidth", "clientWidth"] as const) {
+      Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: () => sizes[key] });
+    }
+  });
+  afterEach(() => {
+    for (const key of ["scrollWidth", "clientWidth"] as const) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[key];
+  });
+  const resize = () => act(() => { for (const observer of [...FakeResizeObserver.live]) observer.report(380); });
+
+  it("makes a table's box a Tab stop only while the table is wider than it", () => {
+    Object.assign(sizes, { scrollWidth: 300, clientWidth: 300 });
+    mount(butanolReport(), 380);
+    click(all<HTMLButtonElement>(".nmr-fold-toggle")[0]!);
+    click(one<HTMLButtonElement>(".nmr-more"));
+    const boxes = () => [one<HTMLElement>(".nmr-shifts-scroll"), one<HTMLElement>(".nmr-shifts-full .plugin-report-table-scroll")];
+    for (const box of boxes()) expect(box.getAttribute("tabindex")).toBeNull();
+    sizes.scrollWidth = 500;
+    resize();
+    for (const box of boxes()) {
+      expect(box.getAttribute("tabindex")).toBe("0");
+      expect(box.getAttribute("aria-label")).toBeTruthy();
+    }
+    sizes.scrollWidth = 300;
+    resize();
+    for (const box of boxes()) expect(box.getAttribute("tabindex")).toBeNull();
+  });
+
+  it("draws the window's ring inside the edge of every box that scrolls", () => {
+    const rule = cssRule([".plugin-panel-content:focus-visible", ".plugin-panel > .plugin-report:focus-visible",
+      ".plugin-report-table-scroll:focus-visible", ".nmr-shifts-scroll:focus-visible"].join(",\n"));
+    expect(rule).toMatch(/outline:\s*2px solid var\(--cd-focus-ring-color\)/);
+    expect(rule).toMatch(/outline-offset:\s*-2px/);
+    expect(css).toMatch(/--cd-focus-ring:\s*0 0 0 2px var\(--cd-focus-ring-color\)/);
   });
 });
 
@@ -723,6 +857,24 @@ describe("Copy and Export", () => {
     hovered.querySelector(".lf-curve.is-active")!.remove();
     hovered.querySelector(".lf-peak.is-active")!.classList.remove("is-active");
     expect(hovered.outerHTML).toBe(plain.outerHTML);
+  });
+
+  it("hand Copy the same figure as objects in one group, none of the pointer's highlight in them, and no objects for another plugin's figure", () => {
+    mount(butanolReport(), 380);
+    click(one<HTMLButtonElement>(".nmr-actions button"));
+    const plain = vi.mocked(copySpectrumToClipboard).mock.calls[0]![2];
+    act(() => { one('[data-peak-id="p4"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    click(one<HTMLButtonElement>(".nmr-actions button"));
+    expect(vi.mocked(copySpectrumToClipboard).mock.calls[1]![2]).toBe(plain);
+    const payload = JSON.parse(plain!) as { kind: string; objects: { type: string; text?: string }[]; selectionIds: string[] };
+    expect(payload.kind).toBe("chemdraft-selection");
+    expect(payload.objects.filter((object) => object.type === "group")).toHaveLength(1);
+    expect(payload.objects.map((object) => object.text)).toContain("4.2 est.");
+    expect(payload.objects.some((object) => object.type === "text" && /predicted equivalent nuclei/.test(object.text!))).toBe(true);
+    vi.mocked(copySpectrumToClipboard).mockClear();
+    mount(butanolReport(), 380, { pluginId: "org.example.other" });
+    click(all<HTMLButtonElement>(".lf-btn").find((button) => button.textContent === "Copy")!);
+    expect(vi.mocked(copySpectrumToClipboard).mock.calls[0]![2]).toBeUndefined();
   });
 
   it("draw another plugin's figure as they always did, in the usual picture and note", async () => {

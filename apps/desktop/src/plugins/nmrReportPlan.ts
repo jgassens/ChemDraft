@@ -26,8 +26,10 @@ export interface NmrFigureEntry {
   section: FigureSection;
   /** The sentence "Structure drawing omitted: ...", which must not hide in a closed section. */
   omitted: string | undefined;
-  /** The title says more than which nucleus is predicted ("Predicted ¹⁹F NMR (CF3 only)"), so it must be seen. */
+  /** The title says more than which nucleus is predicted and its note does not fit the Predicted line. */
   titleSaysMore: boolean;
+  /** A short parenthetical title note shown in the Predicted line ("CF₃ only"). */
+  titleNote?: string;
   /** Ranges of estimates that no Shifts table states, as a line ("Estimated ranges: 4.2 est. (1.8 to 10.4)"). */
   ranges: string | undefined;
 }
@@ -92,6 +94,16 @@ export function titleSaysMore(title: string | undefined, nucleus: string): boole
   if (!title) return false;
   const known = new Set(["predicted", "nmr", "spectrum", nucleus.toLowerCase(), formatNucleus(nucleus).toLowerCase()]);
   return title.toLowerCase().split(/\s+/).some((word) => word !== "" && !known.has(word));
+}
+
+/** A title's short parenthetical addition to "Predicted <nucleus> NMR", for the Predicted line itself. */
+export function figureTitleNote(title: string | undefined, nucleus: string): string | undefined {
+  if (!title) return undefined;
+  const names = [...new Set([nucleus, formatNucleus(nucleus)])].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const match = new RegExp(`^Predicted (?:${names.join("|")}) NMR(?: spectrum)? (\\([^()]+\\))$`).exec(title.trim());
+  const note = match?.[1];
+  if (!note || note.length > 20) return undefined;
+  return nucleus === "19F" && note === "(CF3 only)" ? "CF₃ only" : note.slice(1, -1);
 }
 
 type FigurePeak = FigureSection["spectrum"]["peaks"][number];
@@ -182,8 +194,10 @@ export function planNmrReport(sections: readonly PluginPanelSection[], pluginId:
     }
     if (section.kind === "linkedFigure") {
       const caption = section.caption ? reviseReportWording(pluginId, section.caption) : undefined;
+      const titleNote = figureTitleNote(section.title, section.spectrum.nucleus);
       figures.push({ key: `fig:${figures.length}`, section, omitted: findOmittedStructureNote(caption),
-        titleSaysMore: titleSaysMore(section.title, section.spectrum.nucleus), ranges: unstatedRanges(section, shiftTables, figureSections) });
+        titleSaysMore: titleNote === undefined && titleSaysMore(section.title, section.spectrum.nucleus),
+        ...(titleNote ? { titleNote } : {}), ranges: unstatedRanges(section, shiftTables, figureSections) });
       const nucleus = formatNucleus(section.spectrum.nucleus);
       if (caption) {
         warningsOutside.how += warningCount({ kind: "text", body: caption });

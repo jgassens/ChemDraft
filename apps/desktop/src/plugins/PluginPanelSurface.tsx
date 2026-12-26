@@ -5,7 +5,7 @@ import { PluginDiagnosticsPanel } from "./PluginDiagnosticsPanel";
 import { PluginReportRenderer } from "./PluginReportRenderer";
 import { chooseNucleus } from "./nucleusChoice";
 import { NMR_PREDICTOR_PLUGIN_ID, staleReportText } from "./pluginReportWording";
-import type { NucleusSwitchView } from "./nucleusSwitchView";
+import { nucleusMenuUnderLine, type NucleusSwitchView } from "./nucleusSwitchView";
 import { requestPluginPanelAction } from "./panelBridge";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import type { OpenPluginPanel, PluginDiagnostic } from "./types";
@@ -272,6 +272,8 @@ function OpenPanelView({
     activeDragCleanupRef.current = cleanup;
   };
 
+  const staleLine = stale ? staleReportText(panel.pluginId, showsRunAgain, nucleusSwitch?.otherTab) : undefined;
+
   return (
     <section
       ref={panelRef}
@@ -310,9 +312,9 @@ function OpenPanelView({
           </button>
         </div>
       </header>
-      {stale ? (
+      {staleLine ? (
         <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-          {staleReportText(panel.pluginId, showsRunAgain)}
+          {staleLine}
         </div>
       ) : null}
       {/* The open state of a report belongs to one plugin's panel; another panel starts closed, the same one run again keeps it. */}
@@ -322,9 +324,10 @@ function OpenPanelView({
         pluginId={panel.pluginId}
         onAction={onAction}
         figureHydrogens={nucleusSwitch?.hydrogens}
+        figureBondStyles={nucleusSwitch?.bondStyles}
         {...(nucleusSwitch ? { nucleusSwitch: {
-          view: nucleusSwitch, reportKey: panel.report,
-          onSelect: (nucleus) => chooseNucleus(panel.panelId, nucleus, reportRevision)
+          reportKey: panel.report,
+          ...nucleusMenuUnderLine(staleLine, nucleusSwitch, (nucleus) => chooseNucleus(panel.panelId, nucleus, reportRevision))
         } } : {})}
       />
     </section>

@@ -66,8 +66,8 @@ function mount(html: string, platform: ShortcutPlatform = "macos", ready = Promi
       } as unknown as Event);
       return event;
     },
-    native: (kind: NativePanelFocusEvent["kind"], generation = request.mock.calls.at(-1)?.[1] ?? 0) =>
-      notify({ kind, generation })
+    native: (kind: NativePanelFocusEvent["kind"], generation = request.mock.calls.at(-1)?.[1] ?? 0,
+      reason?: NativePanelFocusEvent["reason"]) => notify({ kind, generation, ...(reason ? { reason } : {}) })
   };
 }
 
@@ -193,18 +193,24 @@ describe.each(["macos", "windows"] as const)("persistent panel focus (%s)", (pla
     expect(request.mock.calls.map(([active]) => active)).toEqual([true, false]);
   });
 
-  it("keeps input Enter, Escape and Tab local without returning OS focus", async () => {
+  it("keeps input Enter and Escape local, leaves interior Tab to the browser, and holds the last stop", async () => {
     const { shell, press, request } = mount('<input id="first"><button>Run</button><input id="last">', platform);
     const first = shell.querySelector<HTMLInputElement>("#first")!;
+    const button = shell.querySelector<HTMLButtonElement>("button")!;
     const last = shell.querySelector<HTMLInputElement>("#last")!;
-    const send = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", {
-      key, bubbles: true, cancelable: true
-    }));
+    const send = (target: HTMLElement, key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
     press(first); first.focus();
     await flush();
-    send(first, "Tab");
-    expect(document.activeElement).toBe(last);
-    send(last, "Tab");
+    // jsdom does not move focus on Tab, so each uncanceled event is followed here by the browser's destination.
+    expect(send(first, "Tab").defaultPrevented).toBe(false);
+    button.focus();
+    expect(send(button, "Tab").defaultPrevented).toBe(false);
+    last.focus();
+    expect(send(last, "Tab").defaultPrevented).toBe(true);
     expect(document.activeElement).not.toBe(last);
     first.focus();
     send(first, "Enter");
@@ -649,6 +655,112 @@ it("preserves multiline, IME and local button keys", async () => {
   }
   expect(forward).not.toHaveBeenCalled();
   expect(request.mock.calls.map(([active]) => active)).toEqual([true]);
+});
+
+it("leaves browser traversal to buttons, links, sections and SVG peaks in positive tabindex order", () => {
+  const { shell, key } = mount(`
+    <input id="second" tabindex="2">
+    <button id="ordinary">Ordinary</button>
+    <a id="link" href="#peak">Peak</a>
+    <details><summary id="closed">Closed <a id="summary-link" href="#peak">Summary link</a></summary><button>Hidden closed content</button></details>
+    <details><summary id="outer">Outer</summary><details><summary id="nested">Nested</summary></details></details>
+    <details open><summary id="open">Open</summary><button id="open-content">Open content</button></details>
+    <svg><g id="peak" tabindex="0"></g></svg>
+    <input id="first" tabindex="1">
+  `);
+  const stops = ["first", "second", "ordinary", "link", "closed", "summary-link", "outer", "open", "open-content", "peak"]
+    .map((id) => shell.querySelector<HTMLElement>(`#${id}`)!);
+  for (let index = 0; index < stops.length - 1; index++) {
+    stops[index]!.focus();
+    expect(key(stops[index]!, "Tab").defaultPrevented).toBe(false);
+    stops[index + 1]!.focus();
+  }
+  for (let index = stops.length - 1; index > 1; index--) {
+    stops[index]!.focus();
+    expect(key(stops[index]!, "Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    stops[index - 1]!.focus();
+  }
+  stops[0]!.focus();
+  expect(key(stops[0]!, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(stops[0]);
+});
+
+it("skips disabled, hidden, inert and closed-section contents at a panel end", () => {
+  const { shell, key } = mount(`
+    <input id="only">
+    <button disabled>Disabled</button>
+    <div hidden><button>Hidden</button></div>
+    <div style="display:none"><button>CSS hidden</button></div>
+    <div inert><button>Inert</button></div>
+    <details><button>Closed content</button></details>
+    <area href="#area"><audio controls></audio><video controls></video>
+    <iframe></iframe><embed><object></object>
+    <svg><g tabindex="-1"></g></svg>
+  `);
+  const only = shell.querySelector<HTMLInputElement>("#only")!;
+  only.focus();
+  expect(key(only, "Tab").defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(only);
+  only.focus();
+  expect(key(only, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(only);
+});
+
+it.each(["Unidentified", "ISO_Left_Tab"])("leaves Linux WebKit %s Shift+Tab to the browser", async (keyName) => {
+  const { shell, press, key } = mount('<select><option>One</option></select><button>Copy</button>', "linux");
+  const select = shell.querySelector<HTMLSelectElement>("select")!;
+  press(select); select.focus();
+  await flush();
+  expect(key(select, keyName, { shiftKey: true }).defaultPrevented).toBe(false);
+  expect(key(select, " ").defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(select);
+  expect(key(select, "Enter").defaultPrevented).toBe(false);
+  expect(document.activeElement).not.toBe(select);
+});
+
+// The Shift+Tab that WebKitGTK sends.
+const linuxShiftTab = { code: "Tab", shiftKey: true };
+
+function mountWrapping(platform: ShortcutPlatform) {
+  const shell = document.createElement("aside");
+  shell.innerHTML = '<input id="first"><input id="middle"><button id="last">Close panel</button>';
+  document.body.append(shell);
+  cleanup = installPluginPanelInputFocus(shell, async (editing) => editing, platform,
+    async () => () => undefined, { resolve: () => undefined, forward: () => undefined }, () => true);
+  const [first, middle, last] = ["first", "middle", "last"].map((id) => shell.querySelector<HTMLElement>(`#${id}`)!);
+  const key = (target: HTMLElement, value: string, modifiers: KeyboardEventInit = {}) => {
+    target.focus();
+    const event = new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, ...modifiers });
+    target.dispatchEvent(event);
+    return event;
+  };
+  return { first: first!, middle: middle!, last: last!, key };
+}
+
+it("goes from the first stop to the last on the Linux WebKit Shift+Tab", () => {
+  const { first, last, key } = mountWrapping("linux");
+  expect(key(first, "Unidentified", linuxShiftTab).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+});
+
+it.each(["macos", "windows"] as const)("leaves an unidentified Tab-code key alone on %s", (platform) => {
+  const { first, key } = mountWrapping(platform);
+  expect(key(first, "Unidentified", linuxShiftTab).defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(first);
+});
+
+it("leaves the Linux WebKit Shift+Tab on a middle stop to the browser", () => {
+  const { middle, key } = mountWrapping("linux");
+  expect(key(middle, "Unidentified", linuxShiftTab).defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(middle);
+});
+
+it.each(["macos", "windows", "linux"] as const)("still wraps plain Tab and Shift+Tab on %s", (platform) => {
+  const { first, last, key } = mountWrapping(platform);
+  expect(key(last, "Tab", { code: "Tab" }).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(first);
+  expect(key(first, "Tab", { code: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
 });
 
 it("keeps Tab in a portalled modal while retaining native panel focus at either end", async () => {
@@ -1108,5 +1220,81 @@ describe("palette lease generations", () => {
     expect(request.mock.calls.map(([editing]) => editing)).toEqual([true, true]);
     deactivate(undefined, "outside"); await flush();
     expect(request.mock.calls.map(([editing]) => editing)).toEqual([true, true, false]);
+  });
+});
+
+describe("a refused acquisition and the list of a select (Linux)", () => {
+  // The refusal itself stands on every platform; only a Linux plugin panel's select pressed a
+  // moment ago keeps its DOM focus, because blurring a select closes its list while it opens.
+  it.each([
+    ["linux", "<select><option>One</option></select>", true],
+    ["linux", '<select multiple><option>One</option></select>', false],
+    ["linux", "<input>", false],
+    ["macos", "<select><option>One</option></select>", false],
+    ["windows", "<select><option>One</option></select>", false]
+  ] as const)("panel on %s, %s: control keeps focus %s", async (platform, html, kept) => {
+    const { shell, request, press } = mount(html, platform);
+    const control = shell.querySelector("select, input")! as HTMLElement;
+    request.mockResolvedValueOnce(false);
+    press(control);
+    control.focus();
+    await flush();
+    expect(document.activeElement === control).toBe(kept);
+  });
+
+  it("panel: the select kept focused after a refusal still asks for the keyboard on the next press", async () => {
+    const { shell, request, press } = mount("<select><option>One</option></select>", "linux");
+    const field = shell.querySelector("select")!;
+    request.mockResolvedValueOnce(false);
+    press(field);
+    field.focus();
+    await flush();
+    expect(document.activeElement).toBe(field);
+    expect(request.mock.calls.map(([editing]) => editing)).toEqual([true]);
+    press(field);
+    await flush();
+    expect(request.mock.calls.map(([editing]) => editing)).toEqual([true, true]);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("panel: a refusal long after the press blurs the select as before", async () => {
+    const { shell, request, press } = mount("<select><option>One</option></select>", "linux");
+    const field = shell.querySelector("select")!;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    request.mockImplementationOnce(async () => { clock.mockReturnValue(5_000); return false; });
+    press(field);
+    field.focus();
+    await flush();
+    expect(document.activeElement).not.toBe(field);
+  });
+
+  it.each(["linux", "macos"] as const)("palette on %s: a refused select is blurred, as ever", async (platform) => {
+    // Toolset windows behave as before the plugin panel fix: the select never stays focused.
+    const { shell, request } = mountPalette("<select><option>One</option></select>", platform);
+    const control = shell.querySelector("select")! as HTMLElement;
+    request.mockResolvedValueOnce(false);
+    pointerDown(control);
+    control.focus();
+    await flush();
+    expect(document.activeElement).not.toBe(control);
+  });
+});
+
+describe("a window loss on a plugin panel's select", () => {
+  const html = "<select><option>One</option><option>Two</option></select>";
+
+  // The native side reports a loss only when it was real (the list's own loss is held back there),
+  // so the page blurs the select and ends the lease on every platform, as it always did.
+  it.each(["linux", "macos", "windows"] as const)("%s: blurs the select at once and ends the lease", async (platform) => {
+    const { shell, request, press, native, key } = mount(html, platform);
+    const field = shell.querySelector("select")!;
+    press(field);
+    field.focus();
+    await flush();
+    native("deactivated", undefined, "window");
+    await flush();
+    expect(document.activeElement).not.toBe(field);
+    expect(request.mock.calls.at(-1)?.[0]).toBe(false);
+    expect(key(field, "x").defaultPrevented).toBe(false);
   });
 });

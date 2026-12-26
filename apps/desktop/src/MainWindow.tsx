@@ -13,6 +13,7 @@ import { CONTEXT_STEREO_DEADLINE_MS, resolveContextStereo, stereoReadoutRequest 
 import { cleanUpNativeIdentityRefusal, cleanUpSkipStatus, loadCleanUpStereoReader, waitForCleanUpStereoEngine, type CleanUpSkip, type CleanUpStereoReader } from "./cleanUpStereoGuard";
 import { RequestWriteError } from "@chemdraft/plugin-host";
 import { createRequestHistory } from "./plugins/requestWrites/requestHistory";
+import { isNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
 import "./electronMarkInteraction";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { BracketLabelEditor, type BracketLabelEditorHandle } from "./BracketLabelEditor";
@@ -20,10 +21,12 @@ import { createBracketCommands, setBracketRepeatLabel, prepareCleanupRepeatUnits
 import { bracketLabelPlan, bracketLabelContainsPoint, carriedElectronMarkSvgTransform, inverseTransformPointForObject, lonePairDragDirection, nativeElementWithChargeLabel, nativeRelabelElementAndCharge, transformPointForObject } from "@chemdraft/layout-engine";
 import { useCanvasHandwritingFont } from "./canvasHandwritingFont";
 import { nativeTemplateForToolCommand } from "./ringTemplates";
-import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
+import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmiles,
+  stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
+import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
-import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
+import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
 import { applyNativeAtomProblemFix } from "./documentWorkflow";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
@@ -83,6 +86,7 @@ import { loadStartWithFreshDocument } from "./startupSettings";
 import { scheduleMacos14Notice } from "./macos14Notice";
 import { scheduleLinuxUntestedNotice } from "./linuxUntestedNotice";
 import { nativePrompt, useNativePrompt } from "./nativePrompt";
+import { onOwnPictureCopy } from "./ownPictureCopy";
 import { collapseRepeatedFileExtension, DOCUMENT_SAVE_EXTENSIONS, type RepeatedExtensionSaveTarget } from "./repeatedSaveExtension";
 import { resolveNativeAppendedExtensionPath, resolveNativeSavePanelPath, resolveNativeSavePanelTarget, writeNativeSavePanelGrant } from "./nativeSavePanelPath";
 import { notifyNativeDocumentCompatibility } from "./nativeDocumentNotice";
@@ -630,6 +634,9 @@ import {
   type NativeAtomSproutRefusal,
   applySingleBondToolAtPoint,
   nativeSingleBondToolAtPoint,
+  nativeSingleBondDragSeed,
+  nativeNoFreeSpaceForBond,
+  nativeNoFreeSpaceForChain,
   nativeSingleBondHotkeyAtAtomTarget,
   applyToolbarColorToSelection,
   applyGraphicObjectColorToSelection,
@@ -811,10 +818,12 @@ import {
   resizeNativeTextObjectBox,
   resolveToolbarColorSelection,
   selectedGraphicObjectIds,
+  graphicObjectIdsUnderSelection,
   selectedLayerObjectIds,
   selectedMoleculeObjectIds,
   selectedVisualEffectObjectIds,
   pasteSelectionClipboardPayload,
+  fitSpectrumSelectionToPage,
   rotateNativeMoleculeParts,
   rotateDocumentObject,
   rotateNativeMoleculeObjectAroundPoint,
@@ -1236,7 +1245,7 @@ import {
 import { guardedClipboardPasteDecision } from "./documentWindow/clipboard/clipboardPasteDecision";
 import { cutDeleteFromCopiedDrawing } from "./documentWindow/clipboard/cutDeleteScope";
 import {
-  type SelectionClipboardPasteState, clearSelectionClipboardPastePoint, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
+  type SelectionClipboardPasteState, clearSelectionClipboardPastePoint, freeSpectrumPastePoint, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
   selectionClipboardPastePoint, selectionClipboardPayloadKey, selectionClipboardTextItems, shouldLetSystemClipboardHandleCommand
 } from "./documentWindow/clipboard/selectionClipboardPlacement";
 import { alignModeForCommandId, distributeAxisForCommandId, isLayerCommandId } from "./documentWindow/commands/layoutCommandIds";
@@ -1592,6 +1601,24 @@ function spinOverlayInsideRotateArea(
 
 // Filled only by the existing lazy imports; synchronous spin paths never load an engine.
 let cachedOclAdapter: typeof import("@chemdraft/ocl-adapter") | undefined;
+/**
+ * What a chain or bond placement gesture says besides its refusal (`chainRefusal`), kept with the drag state.
+ * `note`: why the chain of the latest frame is not the one the pointer asked for. `press`: why the press drew
+ * nothing, where the drag it may become still starts. `seeded`: the placement document is a bond only to aim, never
+ * to commit. `shown`: the status line holds a note of the preview.
+ */
+const nativePlacementSayings = new WeakMap<NativePlacementDragState, { note?: string; press?: string; seeded?: boolean; shown?: boolean }>();
+function nativePlacementSaying(drag: NativePlacementDragState) {
+  let saying = nativePlacementSayings.get(drag);
+  if (!saying) nativePlacementSayings.set(drag, saying = {});
+  return saying;
+}
+/** What a drag that was released says where no direction was free: it did drag, so it is not told to. */
+const refusedForWant = (refusal: string | undefined): string | undefined =>
+  refusal === nativeNoFreeSpaceForBond ? "No free space for a bond there."
+  : refusal === nativeNoFreeSpaceForChain ? "No free space for a chain there." : undefined;
+/** A note as a status line. */
+const nativeChainNoteStatus = (note: string): string => `${note.charAt(0).toUpperCase()}${note.slice(1)}.`;
 // Clean Up's stereo reader (RDKit, as Copy As SMILES reads stereo), loaded the first time a Clean Up
 // needs it and never at startup. A failed load is retried by the next Clean Up.
 let cleanUpStereoReaderLoad: Promise<{ reader: CleanUpStereoReader | undefined; loadError?: string }> | undefined;
@@ -2296,6 +2323,9 @@ export function MainWindow({
   }>({ changeInterpretation: () => undefined });
   const selectionClipboardPayloadRef = useRef<ReturnType<typeof createSelectionClipboardPayload>>(undefined);
   const selectionClipboardPasteStateRef = useRef<SelectionClipboardPasteState | undefined>(undefined);
+  // A picture ChemDraft copies (the plugin panel's spectrum) replaces the selection on the clipboard, so a paste
+  // that reads nothing must say so instead of pasting that older selection.
+  useEffect(() => onOwnPictureCopy(() => { selectionClipboardPayloadRef.current = undefined; }), []);
   // Each copy or cut takes the next number. The newest one whose write succeeded has the clipboard: an older one
   // that comes to its write later (it took longer to render) must not write. One that failed stops nobody.
   const clipboardCopyCountRef = useRef(0);
@@ -2373,6 +2403,11 @@ export function MainWindow({
       const { structureFormat: format, structure, refusalReason, refusalCode } = analysisFacingStructure(molecule, documentRef.current);
       const subjectKey = analysisSubjectKey(molecule, documentRef.current);
       const unspellableLabels = nativeMoleculeUnspellableLabels(molecule);
+      // The labels among them that are no variable group: the engine gives no formula or mass while the drawing holds one.
+      const uncountedLabels = nativeUncountedGroupLabels(molecule);
+      // With the atoms behind them, by index in `structure` (written by the same step), so a report renames only the
+      // components that hold one.
+      const uncounted = uncountedLabels.length > 0 ? { uncountedLabels, uncountedAtomIndices: nativeUncountedGroupAtomIndices(molecule) } : {};
       const client = analysisClient();
       if (!client) {
         setStatus("Analysis is unavailable in this runtime");
@@ -2390,6 +2425,7 @@ export function MainWindow({
           {
             format,
             value: structure,
+            ...uncounted,
             ...(refusalReason ? { refusalReason } : {}),
             ...(refusalCode ? { refusalCode } : {}),
             ...(interpretationOverride ? { interpretationOverride } : {})
@@ -2401,15 +2437,17 @@ export function MainWindow({
         // the run that displaced it is still working took "Recomputing…" off the screen and
         // re-enabled the interpretation select over a stale report.
         if (overtaken(run)) return;
-        // A run for an interpretation holds only that interpretation's composition: the drawing's own is asked for apart.
+        // The check compares the formula the engine counted for the drawing. A run for an interpretation holds only that
+        // interpretation's composition, and a run with labels named unread holds none: either way it is asked for apart,
+        // without the labels. A formula not given is not a check passed.
         const holdsDative = !refusalReason && molecule.bonds.some(isDativeBond);
-        const asDrawn = holdsDative && interpretationOverride
+        const asDrawn = holdsDative && (interpretationOverride || uncountedLabels.length > 0)
           ? await client.analyze("selection", { format, value: structure, methodIds: ["rdkit.composition"] }, { immediate: true }) : run;
         if (asDrawn !== run && overtaken(asDrawn)) return;
         const drawn = holdsDative ? asDrawn.results.find((result) => result.kind === "composition" && result.interpretationId === "source" && result.status === "ok") : undefined;
         const disagreement = dativeFormulaDisagreement(molecule, drawn?.kind === "composition" ? drawn.formula : undefined);
         if (disagreement) {
-          run = await client.analyze("selection", { format, value: structure, refusalReason: disagreement, refusalCode: "structure.dative_bond_unsupported" }, { immediate: true });
+          run = await client.analyze("selection", { format, value: structure, refusalReason: disagreement, refusalCode: "structure.dative_bond_unsupported", ...uncounted }, { immediate: true });
           if (overtaken(run)) return;
         }
         const report = buildAnalysisReport(run);
@@ -2417,7 +2455,7 @@ export function MainWindow({
         // What these numbers describe, so the pane can say when they stop describing it.
         setAnalysisSubject(subjectKey);
         setAnalysisInterpretation(interpretationOverride);
-        const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels);
+        const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels, uncountedLabels);
         setStatus(`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`);
       } finally {
         if (!superseded) setAnalysisBusy(false);
@@ -9034,7 +9072,7 @@ export function MainWindow({
   // Record the committed snapshot only after insertion; async SMILES preparation must not
   // clear the preceding paste's placement while loading/verifying its depiction.
   const commitClipboardPaste = useCallback((nextDocument: ChemDraftDocument, anchor: ReturnType<typeof captureClipboardPasteAnchor>, label?: string,
-    nativePayload?: ChemDraftSelectionClipboardPayload, options?: { replaceRadicalDots?: boolean }): boolean => {
+    nativePayload?: ChemDraftSelectionClipboardPayload, options?: { replaceRadicalDots?: boolean; spectrumNarrowed?: boolean }): boolean => {
     if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return false;
     const before = documentRef.current;
     if (nextDocument === before) return false;
@@ -9049,16 +9087,33 @@ export function MainWindow({
     }
     const existingIds = new Set(page.objects.map(object => object.id));
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
-    const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
+    // A copied spectrum goes where its picture would, the middle of the view, pointer or not, and between the margins
+    // when it was narrowed to them, if nothing is there. Else it goes to the nearest free space above or below, so a
+    // second paste lands beside the first and neither covers the drawing.
+    const spectrum = nativePayload !== undefined && isNmrSpectrumSelection(nativePayload);
+    const placement = spectrum ? undefined : nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
+    let point = placement?.point ?? { x: payload.bounds.centerX, y: payload.bounds.centerY };
+    if (spectrum) {
+      const { width, height } = payload.bounds;
+      const between = page.width - page.margin.left - page.margin.right;
+      const usual = {
+        x: options?.spectrumNarrowed ? (between > 0 ? page.margin.left : 0) + width / 2
+          : clamp(anchor.imagePoint.x, width / 2, Math.max(width / 2, page.width - width / 2)),
+        y: clamp(anchor.imagePoint.y, height / 2, Math.max(height / 2, page.height - height / 2))
+      };
+      point = freeSpectrumPastePoint({ objects: inserted, bounds: payload.bounds }, page, usual, {
+        view: anchor.view, margins: options?.spectrumNarrowed && between > 0 ? page.margin : undefined
+      });
+    }
     const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
-      placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
+      point.x - payload.bounds.centerX, point.y - payload.bounds.centerY, options);
     // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
     const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
-    selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
+    if (placement) selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
   }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteAfterTabChange, refusePasteDuringHeldGesture, refuseStalePaste]);
 
@@ -9079,7 +9134,9 @@ export function MainWindow({
         const page = before.pages[0]!;
         const picture = result.document.pages[0]!.objects.find(object => object.id === result.selectedObjectId)!;
         const { x, y, width, height } = picture;
-        const usual = anchor.imagePoint;
+        // A picture narrowed to fit sits between the margins, which need not be the middle of the view.
+        const usual = Math.abs(x + width / 2 - anchor.imagePoint.x) < 1e-6
+          ? anchor.imagePoint : { x: x + width / 2, y: anchor.imagePoint.y };
         const point = width > page.width || height > page.height ? usual : clearSelectionClipboardPastePoint(
           { objects: [picture], bounds: { x, y, width, height, centerX: usual.x, centerY: usual.y } }, page, usual,
           { view: anchor.view });
@@ -9101,7 +9158,10 @@ export function MainWindow({
 
   // SMILES → editable 2D structure with stereochemistry. The depiction engines are loaded
   // on demand. Parser/chemistry refusals retain text fallback; worker failures reach status.
-  const renderPastedSmiles = useCallback(async (smilesText: string, signal: AbortSignal, anchor: ReturnType<typeof captureClipboardPasteAnchor>, pictureFallback = false): Promise<{
+  const renderPastedSmiles = useCallback(async (
+    smilesText: string, signal: AbortSignal, anchor: ReturnType<typeof captureClipboardPasteAnchor>,
+    mode: "single" | "picture" | "dative" = "single"
+  ): Promise<{
     outcome: "success" | "no-structure" | "terminal"; reason?: string; failed?: boolean
   }> => {
     const terminalResult = () => {
@@ -9118,19 +9178,22 @@ export function MainWindow({
     // identity check compares like with like and still refuses any other change.
     const { smiles: pasteSmiles, removed: removedAtomMaps } = stripSmilesAtomMaps(smilesText);
     try {
-      await verifySmilesPasteInput(pasteSmiles, signal);
-      let terminal = pictureFallback ? terminalResult() : undefined;
+      if (mode !== "dative") await verifySmilesPasteInput(pasteSmiles, signal);
+      let terminal = mode === "picture" ? terminalResult() : undefined;
       if (terminal) return terminal;
       const layoutDocument = documentRef.current;
       const point = anchor.point;
-      const parsed = await depictSmilesForPaste(pasteSmiles, { signal, radicals: "verified" }, {
-        document: layoutDocument, centre: point, reservedObjectIds: new Set<string>()
-      });
+      const parsed = mode === "dative"
+        ? await readDativePaste(layoutDocument, point, smilesText)
+        : await depictSmilesForPaste(pasteSmiles, { signal, radicals: "verified" }, {
+          document: layoutDocument, centre: point, reservedObjectIds: new Set<string>()
+        });
       terminal = terminalResult();
       if (terminal) return terminal;
       if (!parsed) return { outcome: "no-structure" };
-      const { depiction } = parsed;
-      await verifySmilesPaste(depiction, pasteSmiles);
+      if ("reason" in parsed) return { outcome: "no-structure", reason: parsed.reason };
+      const depiction = "depiction" in parsed ? parsed.depiction : undefined;
+      if (depiction) await verifySmilesPaste(depiction, pasteSmiles);
       terminal = terminalResult();
       if (terminal) return terminal;
       // Compare stereo whenever the text changed: a class 0 is not a map (no "removed" note), but
@@ -9141,7 +9204,7 @@ export function MainWindow({
       if (terminal) return terminal;
       const pasteDocument = documentRef.current;
       if (parsed.molecule && pasteDocument !== layoutDocument) throw new Error("The document changed while preparing SMILES paste; paste again.");
-      // Reuse the template built with this document's defaults, placement and object IDs.
+      // Reuse the verified molecule built with this document's defaults, placement and object IDs.
       const molecule = parsed.molecule;
       const inserted = molecule ? {
         document: applyPatches(pasteDocument, [
@@ -9152,7 +9215,7 @@ export function MainWindow({
       } : { document: insertSmilesMolecule(
         pasteDocument,
         point,
-        depiction,
+        depiction!,
         pasteSmiles,
         SMILES_PASTE_RADICAL_OPTIONS
       ), status: undefined };
@@ -9182,7 +9245,7 @@ export function MainWindow({
       if (!commitClipboardPaste(nextDocument, anchor, "Paste SMILES", undefined, { replaceRadicalDots: true })) return { outcome: "terminal" };
       resetPasteUiState();
       setPageFitPrompt(undefined);
-      const pasteStatus = `Pasted SMILES structure — ${depiction.atoms.length} atoms${stereoStatus}`;
+      const pasteStatus = `Pasted SMILES structure — ${(depiction ?? molecule!).atoms.length} atoms${stereoStatus}`;
       setStatus([pasteStatus, ...(inserted.status ? [inserted.status] : []), ...(parsed.warnings ?? []).map(withoutRawEngineWordingAfterChange), ...stereoWarnings, ...pastedRadicalWarnings(documentRef.current), ...atomMapNotes].join("; "));
       return { outcome: "success" };
     } catch (error) {
@@ -9371,7 +9434,7 @@ export function MainWindow({
             if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
             if (listAbort.signal.aborted) return;
             if (candidate.kind === "smiles") {
-              const result = await renderPastedSmiles(candidate.text.trim(), listAbort.signal, anchor, true);
+              const result = await renderPastedSmiles(candidate.text.trim(), listAbort.signal, anchor, "picture");
               if (result.outcome !== "no-structure") return;
               firstFallback ??= () => finishSingleFallback(result);
             } else {
@@ -9387,12 +9450,23 @@ export function MainWindow({
         return;
       }
       const trimmedText = detectedPayload.text.trim();
-      if ((detectedPayload.kind === "smiles" || looksLikeSmiles(trimmedText)) && !/\s/.test(trimmedText)) {
+      // Test the original flavor: trimming a tab or a line break would promote a list or table.
+      const dative = /->|<-/.test(trimmedText) && isDativeClipboardSmiles(
+        rawPayload?.textItems.find(item => item.type === detectedPayload.sourceType)?.text ?? detectedPayload.text);
+      if ((dative || detectedPayload.kind === "smiles" || looksLikeSmiles(trimmedText)) && !/\s/.test(trimmedText)) {
         // Keep ordinary single SMILES pastes independent of later pastes, as before.
         // Only lists and picture candidate loops register their cancellation controller.
-        void renderPastedSmiles(trimmedText, new AbortController().signal, anchor).then(result => {
+        const before = documentRef.current;
+        void renderPastedSmiles(trimmedText, new AbortController().signal, anchor, dative ? "dative" : "single").then(result => {
           if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
           if (result.outcome !== "no-structure") return;
+          if (dative) {
+            if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return;
+            if (documentRef.current !== before) {
+              setStatus("The document changed while preparing SMILES paste; paste again.");
+              return;
+            }
+          }
           if (!pasteFallbackImage()) finishSingleFallback(result);
         });
         return;
@@ -9412,13 +9486,15 @@ export function MainWindow({
       return;
     }
     applySyncClipboardPayload(detectedPayload, anchor);
-  }, [applySyncClipboardPayload, applyTableClipboardResult, renderPastedSmiles, renderPastedSmilesList]);
+  }, [applySyncClipboardPayload, applyTableClipboardResult, refusePasteAfterTabChange, refusePasteDuringHeldGesture, renderPastedSmiles, renderPastedSmilesList]);
 
-  const applySelectionClipboardPayload = useCallback((payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
+  const applySelectionClipboardPayload = useCallback((pasted: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     smilesListPasteAbortRef.current?.abort();
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
     if (refusePasteDuringHeldGesture()) return;
     const warnings: string[] = [];
+    // A copied spectrum is fitted to this page's width before anything is placed.
+    const payload = fitSpectrumSelectionToPage(pasted, documentRef.current.pages[0]!);
     const nextDocument = pasteSelectionClipboardPayload(
       documentRef.current,
       payload,
@@ -9430,7 +9506,7 @@ export function MainWindow({
       return;
     }
 
-    if (!commitClipboardPaste(nextDocument, anchor, undefined, payload)) return;
+    if (!commitClipboardPaste(nextDocument, anchor, undefined, payload, { spectrumNarrowed: payload !== pasted })) return;
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
@@ -9802,6 +9878,8 @@ export function MainWindow({
               })).bytes
             : await rasterizeSvgInBrowser(svgResult.contents, 4, CSS_PX_PER_INCH, 8192);
           const didWrite = await writeClipboardImage(pngBytes);
+          // A refused paste must not fall back to a selection copied before this picture.
+          if (didWrite) selectionClipboardPayloadRef.current = undefined;
           setStatus(didWrite ? "Copied PNG to clipboard" : "Copy as PNG failed: clipboard unavailable");
         } catch (error) {
           setStatus(`Copy as PNG failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -10559,7 +10637,11 @@ export function MainWindow({
       }
     }
 
+    // Arrow ends, waves and the no-reaction mark act on the directly selected graphics only.
     const graphicObjectIds = selectedGraphicObjectIds(currentDocument);
+    // The paint, width, dash, cap, join and opacity controls also reach the art parts inside a
+    // selected group; the toolbar reads its values from the same list.
+    const styleGraphicObjectIds = graphicObjectIdsUnderSelection(currentDocument);
     // Any molecule with a selected PART is styled through the part path, so exclude EVERY part-host
     // molecule from whole-molecule styling — not just the primary slot. Otherwise a non-primary
     // selected-part molecule (e.g. A while B is primary) would be styled as a whole object.
@@ -10571,26 +10653,26 @@ export function MainWindow({
       excludeMoleculeObjectIds: nativePartHostObjectIds
     });
     const gradientObjectIds = target === "fill"
-      ? [...graphicObjectIds, ...moleculeObjectIds]
-      : graphicObjectIds;
+      ? [...styleGraphicObjectIds, ...moleculeObjectIds]
+      : styleGraphicObjectIds;
 
     const noneCommand = objectStyleNoneCommands.find((command) => command.id === commandId);
     if (noneCommand) {
-      let nextDocument = applyGraphicObjectNoneToSelection(currentDocument, noneCommand.target, graphicObjectIds);
+      let nextDocument = applyGraphicObjectNoneToSelection(currentDocument, noneCommand.target, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectNoneToSelection(nextDocument, noneCommand.target, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || (noneCommand.target === "fill" && moleculeObjectIds.length > 0),
+        targeted: styleGraphicObjectIds.length > 0 || (noneCommand.target === "fill" && moleculeObjectIds.length > 0),
         message: noneCommand.target === "fill" ? "Removed selected fill" : "Removed selected graphic stroke"
       }, noneCommand.target === "fill" ? moleculeObjectIds : [], ringOverrideMode);
     }
 
     if (commandId === objectStyleSwapCommand.id) {
       return {
-        document: swapGraphicObjectFillAndStroke(currentDocument, graphicObjectIds),
+        document: swapGraphicObjectFillAndStroke(currentDocument, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Swapped selected graphic fill and stroke"
       };
     }
@@ -10696,12 +10778,12 @@ export function MainWindow({
 
     const paintType = objectPaintTypeForCommand(commandId);
     if (paintType) {
-      let nextDocument = applyGraphicObjectPaintTypeToSelection(currentDocument, target, paintType, graphicObjectIds);
+      let nextDocument = applyGraphicObjectPaintTypeToSelection(currentDocument, target, paintType, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectPaintTypeToSelection(nextDocument, target, paintType, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || (target === "fill" && moleculeObjectIds.length > 0),
+        targeted: styleGraphicObjectIds.length > 0 || (target === "fill" && moleculeObjectIds.length > 0),
         message: paintType === "gloss"
           ? "Applied selected gloss fill"
           : `Updated selected ${target} paint`
@@ -10710,12 +10792,12 @@ export function MainWindow({
 
     const opacity = objectOpacityForCommand(commandId);
     if (opacity) {
-      let nextDocument = applyGraphicObjectOpacityToSelection(currentDocument, opacity.key, opacity.value, graphicObjectIds);
+      let nextDocument = applyGraphicObjectOpacityToSelection(currentDocument, opacity.key, opacity.value, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectOpacityToSelection(nextDocument, opacity.key, opacity.value, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
         handled: true,
-        targeted: graphicObjectIds.length > 0 || moleculeObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0 || moleculeObjectIds.length > 0,
         message: "Updated selected object opacity"
       }, moleculeObjectIds, ringOverrideMode);
     }
@@ -10839,9 +10921,9 @@ export function MainWindow({
     const strokeWidth = objectStrokeWidthCommands.find((command) => command.id === commandId);
     if (strokeWidth) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeWidth: strokeWidth.strokeWidth }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeWidth: strokeWidth.strokeWidth }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic stroke width"
       };
     }
@@ -10853,9 +10935,9 @@ export function MainWindow({
         ...("strokeLineCap" in strokeDash && strokeDash.strokeLineCap ? { strokeLineCap: strokeDash.strokeLineCap } : {})
       };
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, strokeStyle, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, strokeStyle, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic dash"
       };
     }
@@ -10863,9 +10945,9 @@ export function MainWindow({
     const strokeCap = objectStrokeLineCapCommands.find((command) => command.id === commandId);
     if (strokeCap) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineCap: strokeCap.strokeLineCap }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineCap: strokeCap.strokeLineCap }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic cap"
       };
     }
@@ -10873,9 +10955,9 @@ export function MainWindow({
     const strokeJoin = objectStrokeLineJoinCommands.find((command) => command.id === commandId);
     if (strokeJoin) {
       return {
-        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineJoin: strokeJoin.strokeLineJoin }, graphicObjectIds),
+        document: applyGraphicObjectStrokeStyleToSelection(currentDocument, { strokeLineJoin: strokeJoin.strokeLineJoin }, styleGraphicObjectIds),
         handled: true,
-        targeted: graphicObjectIds.length > 0,
+        targeted: styleGraphicObjectIds.length > 0,
         message: "Updated selected graphic join"
       };
     }
@@ -10885,8 +10967,8 @@ export function MainWindow({
       return { document: currentDocument, handled: false, targeted: false, message: "" };
     }
 
-    if (graphicObjectIds.length > 0 || moleculeObjectIds.length > 0) {
-      let nextDocument = applyGraphicObjectColorToSelection(currentDocument, target, selectedColor, graphicObjectIds);
+    if (styleGraphicObjectIds.length > 0 || moleculeObjectIds.length > 0) {
+      let nextDocument = applyGraphicObjectColorToSelection(currentDocument, target, selectedColor, styleGraphicObjectIds);
       nextDocument = applyMoleculeObjectColorToSelection(nextDocument, target, selectedColor, moleculeObjectIds);
       return objectStyleResultWithRingOverrideChoice(currentDocument, {
         document: nextDocument,
@@ -11470,7 +11552,10 @@ export function MainWindow({
 
     const labelBackground = moleculeAtomLabelBackgroundColorForCommand(commandId);
     if (labelBackground) {
-      return atomLabelStyleResult({ atomLabelBackgroundColor: labelBackground.color }, "atom label background");
+      if (atomLabelTargetCount > 0) {
+        return atomLabelStyleResult({ atomLabelBackgroundColor: labelBackground.color }, "atom label background");
+      }
+      return baseStyleResult({ atomLabelBackgroundColor: labelBackground.color, atomLabelBackgroundExplicit: labelBackground.color !== "transparent" }, "atom label background");
     }
 
     const labelPadding = moleculeAtomLabelPaddingForCommand(commandId);
@@ -14645,6 +14730,7 @@ export function MainWindow({
             documentIdentityRef.current === validatedIdentity && getSelectedMolecule(present)?.id === molecule.id &&
             assistantDocumentContentUnchanged(validatedDocument, present, { checkBracketIdentity: true });
           let analysis: StructureAnalysisResult;
+          const validatedUncounted = nativeUncountedGroupLabels(molecule);
           try {
             // The chemistry adapter is the real RDKit engine now, so the WASM loader has to be
             // registered before the first call. Dynamically imported for the same reason the SMILES
@@ -14652,7 +14738,13 @@ export function MainWindow({
             // nor the 7.5 MB `.wasm` belongs in the static startup graph.
             const { registerRdkitWasmLoader } = await import("./rdkitWasmLoader");
             registerRdkitWasmLoader();
-            analysis = await chemistryAdapter.analyzeStructure(validationInput);
+            // With a label named unread the engine gives no formula and the adapter rejects (below, "not checked").
+            // A dative bond's check compares the formula the engine counted, so that one is asked for first, without
+            // the labels: where the check fails, its sentence is the answer.
+            const counted = validatedUncounted.length > 0 && molecule.bonds.some(isDativeBond)
+              ? await chemistryAdapter.analyzeStructure(validationInput) : undefined;
+            analysis = counted && dativeFormulaDisagreement(molecule, counted.properties.formula) ? counted
+              : await chemistryAdapter.analyzeStructure({ ...validationInput, uncountedLabels: validatedUncounted, ...(validatedUncounted.length > 0 ? { uncountedAtomIndices: nativeUncountedGroupAtomIndices(molecule) } : {}) });
           } catch (error) {
             // The engine failed, could not load, or refused the structure for size: this structure was
             // not checked. One plain sentence, never "Invalid" and never the previous structure's result
@@ -16355,7 +16447,12 @@ export function MainWindow({
           case "saveBinaryFile":
           case "saveTextFile":
             void handleSpectrumWindowAction(action, {
-              writeClipboard: writeClipboardItems,
+              writeClipboard: async (items) => {
+                const result = await writeClipboardItems(items);
+                // As `onOwnPictureCopy` above, for a picture the desktop's plugin panel window copied.
+                if (result.ok) selectionClipboardPayloadRef.current = undefined;
+                return result;
+              },
               saveBinary: saveBinaryFileHere,
               saveText: saveTextFileHere,
               pdf: spectrumToPdf,
@@ -17626,6 +17723,8 @@ export function MainWindow({
     placementMachineRef.current = initialInteractionState();
     releaseGesturePointer(drag.pointerId);
     replacePresentDocument(drag.startDocument);
+    // The note of a chain drawn shorter belongs to the frame that is gone; the caller may say what it canceled.
+    if (nativePlacementSayings.get(drag)?.shown) setStatus("");
   }, [releaseGesturePointer, replacePresentDocument]);
 
   /** Abandon an in-flight electron-push-arrow drag before it commits. Defined ahead of the
@@ -19110,7 +19209,7 @@ export function MainWindow({
       return;
     }
     if (nextDocument === sourceDocument) {
-      setStatus(refusal === nativeHydrogenBondNeedsAtomsSentence ? refusal
+      setStatus(refusal === nativeHydrogenBondNeedsAtomsSentence || refusal === nativeNoFreeSpaceForBond ? refusal
         : refusal ? `Bond not placed: ${refusal}` : "Bond not placed");
       return;
     }
@@ -19206,7 +19305,12 @@ export function MainWindow({
   ): boolean => {
     const startDocument = documentRef.current;
     let chainRefusal: string | undefined;
-    const placementDocument = placement.kind === "lone-pair"
+    let chainNote: string | undefined;
+    let bondRefusal: string | undefined;
+    const bondTool = { bondStyle: placement.kind === "single-bond" ? placement.bondStyle : undefined,
+      bondOrder: placement.kind === "single-bond" ? placement.bondOrder : undefined,
+      bondStereo: placement.kind === "single-bond" ? placement.bondStereo : undefined };
+    let placementDocument = placement.kind === "lone-pair"
       ? applyChargeToolAtNativeAtom(startDocument, { kind: "lone-pair" }, placement.target)
       : placement.kind === "bracket"
       ? insertNativeBracket(startDocument, point, placement.bracketKind)
@@ -19215,20 +19319,28 @@ export function MainWindow({
       : placement.kind === "arrow"
         ? applyReactionArrowToolAtPoint(startDocument, point, placement.arrowKind)
         : placement.kind === "chain"
-          ? applyNativeChainTool(startDocument, point, undefined, placement.anchor, { onRefusal: reason => { chainRefusal = reason; } })
+          ? applyNativeChainTool(startDocument, point, undefined, placement.anchor,
+            { onRefusal: reason => { chainRefusal = reason; }, onAdjusted: reason => { chainNote = reason; } })
           : placement.kind === "art-line"
             ? applyNativeArtLineToolDefaultAtPoint(startDocument, point, placement.commandId)
             : placement.kind === "orbital"
               ? insertNativeArtGraphicObject(startDocument, point, placement.commandId)
-              : applySingleBondToolAtPoint(startDocument, point, { bondStyle: placement.bondStyle, bondOrder: placement.bondOrder, bondStereo: placement.bondStereo });
+              : applySingleBondToolAtPoint(startDocument, point, { ...bondTool, onRefusal: reason => { bondRefusal = reason; } });
+    // A press where no direction is free draws nothing, yet the drag it may become always starts: the chain tools
+    // aim from the press alone, and the bond tool from a bond that is only there to be aimed.
+    const unanchoredChainRefused = placement.kind === "chain" && !placement.anchor && placementDocument === startDocument &&
+      chainRefusal !== undefined;
+    const seeded = placement.kind === "single-bond" && placementDocument === startDocument && bondRefusal === nativeNoFreeSpaceForBond;
+    if (seeded) placementDocument = nativeSingleBondDragSeed(startDocument, point, bondTool);
     // A press whose click placement lies on an existing bond is refused, yet may still become a drag.
     const objectId = placement.kind === "lone-pair" ? placement.target.objectId
+      : unanchoredChainRefused ? "unplaced"
       : chainRefusal && placement.kind === "chain" && placement.anchor ? placement.anchor.objectId : placementDocument.selection.objectIds[0];
     // Lone pairs can start even when the automatic gap has no room: a dragged direction may fit.
     // Their objectId names the target molecule; other placements name the newly placed object.
     // Anchored chains grow an existing molecule, so the placed object legitimately pre-exists.
     const growsExistingObject = placement.kind === "chain" && placement.anchor !== undefined;
-    if (placement.kind !== "lone-pair" && ((placementDocument === startDocument && !chainRefusal) || !objectId || (!growsExistingObject && findDocumentObject(startDocument, objectId)))) {
+    if (!unanchoredChainRefused && placement.kind !== "lone-pair" && ((placementDocument === startDocument && !chainRefusal) || !objectId || (!growsExistingObject && findDocumentObject(startDocument, objectId)))) {
       return false;
     }
 
@@ -19236,8 +19348,8 @@ export function MainWindow({
     // once the pointer moves, or the press is released for automatic placement.
     // Bonds, templates, and chains keep their press-time preview,
     // where seeing the placement under the cursor is the point.
-    const paintsOnPress = placement.kind !== "art-line" && placement.kind !== "arrow" && placement.kind !== "lone-pair";
-    nativePlacementDragRef.current = {
+    const paintsOnPress = placement.kind !== "art-line" && placement.kind !== "arrow" && placement.kind !== "lone-pair" && !seeded;
+    const dragState: NativePlacementDragState = {
       pointerId: event.pointerId,
       kind: placement.kind,
       startDocument,
@@ -19263,6 +19375,8 @@ export function MainWindow({
       altKey: event.altKey,
       dragging: false
     };
+    nativePlacementDragRef.current = dragState;
+    Object.assign(nativePlacementSaying(dragState), { note: chainNote, press: seeded ? bondRefusal : undefined, seeded });
     placementMachineRef.current = interactionReducer(initialInteractionState(), { type: "pointerDown", pointerId: event.pointerId, world: point, target: { kind: "empty" }, dragKind: "placement" });
     replacePresentDocument(paintsOnPress ? nativePlacementPreviewDocument(placement.kind, startDocument, placementDocument) : startDocument);
     setActiveEditorObjectId(undefined);
@@ -19471,7 +19585,7 @@ export function MainWindow({
       setHoveredNativeAtom(undefined);
       return;
     }
-    const preview = previewNativeMoleculeBondGrowth(molecule, point, page.width, page.height, source.atomId);
+    const preview = previewNativeMoleculeBondGrowth(molecule, point, page.width, page.height, source.atomId, page.objects);
     setHoveredNativeAtom(preview ? {
       objectId: molecule.id,
       atomId: preview.atomId,
@@ -19834,6 +19948,10 @@ export function MainWindow({
         startDocument: drag.startDocument, previous: drag.bondPlacement,
         bondStyle: drag.bondStyle, bondOrder: drag.bondOrder, bondStereo: drag.bondStereo
       });
+      // A bond that only stood to be aimed is never what the drag leaves: where nothing was aimed, nothing is drawn.
+      if (nativePlacementSayings.get(drag)?.seeded && drag.bondPlacement.document === drag.placementDocument) {
+        drag.bondPlacement = { ...drag.bondPlacement, document: drag.startDocument };
+      }
       return drag.bondPlacement.document;
     }
     if (drag.kind === "chain") {
@@ -19845,7 +19963,10 @@ export function MainWindow({
       // dragged chain committed with the pre-drag SMILES, and any later editor round-trip or SMILES
       // export silently dropped the appended chain.
       drag.chainRefusal = undefined;
+      const saying = nativePlacementSaying(drag);
+      saying.note = undefined;
       const onRefusal = (reason: string) => { drag.chainRefusal = reason; };
+      const onAdjusted = (reason: string) => { saying.note = reason; };
       if (drag.chainFlexible && drag.chainPath) {
         // Accumulate the pointer path (thinned to ~1.5 page px so a slow drag doesn't balloon it).
         // Preview and commit both re-plan from the same full path, so they always agree; the commit
@@ -19858,13 +19979,15 @@ export function MainWindow({
           preview: options.preview,
           placementAltKey: drag.altKey,
           pathPoints: [...drag.chainPath, point],
-          onRefusal
+          onRefusal,
+          onAdjusted
         });
       }
       return applyNativeChainTool(drag.startDocument, drag.startPoint, point, drag.chainAnchor, {
         preview: options.preview,
         placementAltKey: drag.altKey,
-        onRefusal
+        onRefusal,
+        onAdjusted
       });
     }
     return rotateNativeMoleculeObjectAroundPoint(
@@ -19877,14 +20000,24 @@ export function MainWindow({
 
   const previewNativePlacementDrag = useCallback((drag: NativePlacementDragState, point: ClientPoint) => {
     drag.latestPoint = point;
-    replacePresentDocument(nativePlacementPreviewDocument(drag.kind, drag.startDocument, nativePlacementDocumentFromDrag(drag, point)));
+    const frame = nativePlacementDocumentFromDrag(drag, point);
+    replacePresentDocument(nativePlacementPreviewDocument(drag.kind, drag.startDocument, frame));
+    if (drag.kind === "chain") {
+      // What the release will say, while the chain is drawn: a chain cut short, or none to draw.
+      const saying = nativePlacementSaying(drag);
+      const said = frame === drag.startDocument ? drag.chainRefusal : saying.note && nativeChainNoteStatus(saying.note);
+      if (said) setStatus(said);
+      else if (saying.shown) setStatus("");
+      saying.shown = said !== undefined;
+    }
   }, [nativePlacementDocumentFromDrag, replacePresentDocument]);
 
   const commitNativePlacementDrag = useCallback((drag: NativePlacementDragState, releasePoint: ClientPoint): boolean => {
     const point = drag.kind === "arrow" || drag.kind === "art-line" || drag.kind === "bracket" || drag.kind === "lone-pair" ? releasePoint : drag.latestPoint;
     const placed = drag.dragging
       ? nativePlacementDocumentFromDrag(drag, point, { preview: false })
-      : drag.placementDocument;
+      // A press that drew nothing and was released without a drag draws nothing: its bond was only there to be aimed.
+      : nativePlacementSayings.get(drag)?.seeded ? drag.startDocument : drag.placementDocument;
     if (placed === drag.startDocument) {
       replacePresentDocument(drag.startDocument);
       return false;
@@ -19974,12 +20107,15 @@ export function MainWindow({
         ? "Cannot place the lone pair there: it would fall outside the page. Drag toward the page."
         : "Cannot place a lone pair on this atom: there is no room inside the page."
       : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
+      : changed && drag.kind === "chain" && nativePlacementSayings.get(drag)?.note
+      ? nativeChainNoteStatus(nativePlacementSayings.get(drag)!.note!)
       : changed
       ? (drag.kind === "single-bond"
         ? nativeDrawnBondStatus(drag.startDocument, bond?.document ?? drag.placementDocument, drag.bondStyle) : undefined) ??
         (bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
         : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`)
-      : drag.chainRefusal ?? `${capitalizeLabel(label)} not placed`);
+      : (drag.dragging ? refusedForWant(drag.chainRefusal ?? nativePlacementSayings.get(drag)?.press) : undefined)
+        ?? drag.chainRefusal ?? nativePlacementSayings.get(drag)?.press ?? `${capitalizeLabel(label)} not placed`);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);
   }, [clearNativePlacementDrag, commitNativePlacementDrag, pagePointFromPointerEvent]);
@@ -23477,7 +23613,10 @@ export function MainWindow({
         return;
       }
 
-      const selectedGraphicIds = selectedGraphicObjectIds(currentDocument);
+      // The art parts the style controls act on: the selected graphics and the graphics inside a
+      // selected group. A click always lands on a part (a group draws nothing of its own), so a
+      // clicked graphic inside the selected group is one of several selected parts.
+      const selectedGraphicIds = graphicObjectIdsUnderSelection(currentDocument);
       if (selectedGraphicIds.length === 0) {
         replacePresentDocument((current) => selectDocumentObject(current, objectId));
         clearTransientInteractionChrome();
@@ -27151,7 +27290,8 @@ export function MainWindow({
                       graphicEyedropperTargetActive={
                         activeToolState.activeCommandId === "tool.art.eyedropper" &&
                         object.type === "graphic" &&
-                        selectedObjectIdSet.has(object.id)
+                        // A click styles the parts of a selected group too, so they are marked as well.
+                        resolvedSelectionIdSet.has(object.id)
                       }
                       activeArtPaintTarget={effectiveArtPaintTarget}
                       selectedGraphicPathNodeIndex={

@@ -43,6 +43,15 @@ describe("a Grignard reagent drawn with a dashed single bond (RULE D)", () => {
     const dative = firstMolecule(layoutReactionScheme({ ...scheme, reactants: [{ molecule: grignard(undefined, { bondStyle: "dashed" }) }] }));
     expect(dative.atoms.map(entry => entry.element)).toEqual(["C", "Mg", "Br"]);
   });
+
+  it("file records of deleted atoms are dropped with the bromine that MgBr takes in", () => {
+    const reactant: MoleculeObject = { ...grignard(), style: { atomLabelColors: { mg: "#cc0000", br: "#0000cc" }, bondColors: { cmg: "#cc0000", mgbr: "#0000cc" } },
+      compatibility: { warnings: [], unknown: { cdxmlAtomIdsByAtomId: { c: "1", mg: "2", br: "3" } } } };
+    const layout = layoutReactionScheme({ ...scheme, reactants: [{ molecule: reactant }] });
+    for (const { style, compatibility } of [layout.molecules[0]!, firstMolecule(layout)]) {
+      expect([style.atomLabelColors, style.bondColors, compatibility!.unknown]).toEqual([{ mg: "#cc0000" }, { cmg: "#cc0000" }, { cdxmlAtomIdsByAtomId: { c: "1", mg: "2" } }]);
+    }
+  });
 });
 
 describe("a Grignard reagent whose bromine holds a hydrogen bond", () => {

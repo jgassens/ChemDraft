@@ -1,8 +1,8 @@
 import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 
 import type { SpectrumGeometry } from "./LinkedFigureSpectrum";
-import { isUnlabeledPeak, MOST_GROWTH_BESIDE_STRUCTURE, NMR_TEXT_SIZE_PX, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
-import { layoutShiftStrip, type StripLabelRequest } from "./nmrShiftStrip";
+import { isUnlabeledPeak, NMR_TEXT_SIZE_PX, stripLabelParts, stripLabelText, type StripLabelParts } from "./nmrLook";
+import { layoutShiftStrip, MOST_ROWS, type StripLabelRequest } from "./nmrShiftStrip";
 import { NMR_PLOT_HEADROOM, type SpectrumRoom } from "./nmrSpectrumGeometry";
 
 /**
@@ -21,6 +21,8 @@ export interface NmrPlanPeak {
   /** The label as the plugin wrote it, with the alternative's suffix where it has one. A peak without a label of its
    * own takes no place in the strip and is not counted as left out. */
   text: string;
+  /** The splitting the Shifts table names for the peak; the label says it. */
+  split?: string;
   estimated: boolean;
   /** The shift in ppm, and the marker of the method on a comparison value. A picture names its unlabeled estimates by
    * them; a peak without a shift is not named. */
@@ -122,6 +124,36 @@ export function estimateListLines(
   ];
 }
 
+/** A tick under the axis: where it hangs and how far down. */
+export interface RulerMark { x: number; length: number }
+
+/** Length of the ticks at a number, halfway between two numbers, and at a quarter. */
+const TICK_LENGTHS = { number: 12, half: 6, quarter: 3 };
+/** Ticks closer than this are left out. */
+const LEAST_TICK_SPACING = 4;
+const MOST_TICKS = 2000;
+
+/**
+ * The ticks of an axis that shows `view` and has its numbers `step` ppm apart, placed by `xOf`: at every number,
+ * halfway between two and at the quarters, over the whole axis and never past its ends. The quarters are left out
+ * where they would be closer than 4 px, and then the halves.
+ */
+export function rulerMarks(view: { min: number; max: number }, step: number, xOf: (ppm: number) => number): RulerMark[] {
+  const spacing = Math.abs(xOf(step) - xOf(0));
+  const parts = spacing / 4 >= LEAST_TICK_SPACING ? 4 : spacing / 2 >= LEAST_TICK_SPACING ? 2 : 1;
+  const first = Math.ceil(view.min / step * parts - 1e-6);
+  const last = Math.floor(view.max / step * parts + 1e-6);
+  if (!Number.isFinite(first) || !Number.isFinite(last) || !(step > 0) || last - first > MOST_TICKS) return [];
+  const [left, right] = [xOf(view.min), xOf(view.max)].sort((a, b) => a - b) as [number, number];
+  return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => {
+    const quarter = (first + index) * (4 / parts);
+    return {
+      x: Math.min(right, Math.max(left, xOf((first + index) * step / parts))),
+      length: quarter % 4 === 0 ? TICK_LENGTHS.number : quarter % 2 === 0 ? TICK_LENGTHS.half : TICK_LENGTHS.quarter
+    };
+  });
+}
+
 export function omittedPeaksNote(omitted: number, estimated: number): string {
   return `${omitted} ${omitted === 1 ? "peak" : "peaks"} not labeled (${estimated} estimated)`;
 }
@@ -170,14 +202,48 @@ export function highestCurveBetween(xs: readonly number[], totals: readonly numb
 
 /** The height of the drawing: its usual one, or the room it may grow into. */
 function grownHeight(usual: number, room: SpectrumRoom | undefined): number {
-  const beside = Math.min(room?.beside ?? 0, usual * MOST_GROWTH_BESIDE_STRUCTURE);
-  return Math.max(usual, Math.floor(Math.max(beside, room?.screen ?? 0)));
+  return Math.max(usual, Math.floor(Math.max(room?.beside ?? 0, room?.screen ?? 0)));
 }
 
 function signalReach(peak: NmrPlanPeak): { from: number; to: number } {
   const from = peak.minX !== undefined && Number.isFinite(peak.minX) ? Math.min(peak.minX, peak.x) : peak.x;
   const to = peak.maxX !== undefined && Number.isFinite(peak.maxX) ? Math.max(peak.maxX, peak.x) : peak.x;
   return { from, to };
+}
+
+/** From a signal to the edge of its pointer area, on each side. */
+const POINTER_ROOM = 6;
+
+export interface PointerArea { x: number; width: number }
+
+/**
+ * Where the pointer finds each signal: across its width and a little beyond. Where the areas of two signals overlap, the
+ * part on each side of the middle between their centers goes to the signal of that side, so every center highlights its
+ * own signal. A wide signal may so keep a second piece beyond a narrow one. Signals of one shift do not divide: the one
+ * drawn later lies on top.
+ */
+export function pointerAreas(signals: readonly { x: number; minX: number; maxX: number }[]): PointerArea[][] {
+  const tenth = (value: number): number => Math.round(value * 10) / 10;
+  const whole = signals.map(({ minX, maxX }) => ({ x: tenth(minX - POINTER_ROOM), width: tenth(maxX - minX + 2 * POINTER_ROOM) }));
+  return whole.map((area, index) => {
+    const center = signals[index]!.x;
+    let pieces: PointerArea[] = [area];
+    whole.forEach((other, at) => {
+      const otherCenter = signals[at]!.x;
+      if (otherCenter === center) return;
+      // What this signal gives up: the part of the overlap on the other one's side of the middle.
+      const middle = (center + otherCenter) / 2;
+      const from = Math.max(area.x, other.x, otherCenter > center ? middle : -Infinity);
+      const to = Math.min(area.x + area.width, other.x + other.width, otherCenter < center ? middle : Infinity);
+      if (to <= from) return;
+      pieces = pieces.flatMap((piece) => {
+        const end = piece.x + piece.width;
+        if (to <= piece.x || from >= end) return [piece];
+        return [{ x: piece.x, width: from - piece.x }, { x: to, width: end - to }].filter(({ width }) => width > 1e-9);
+      });
+    });
+    return pieces;
+  });
 }
 
 export function planNmrSpectrum(input: {
@@ -193,12 +259,19 @@ export function planNmrSpectrum(input: {
   const { margin } = geometry;
   const size = extras.labelSize;
   const byKey = new Map(peaks.map((peak) => [peak.key, peak]));
+  const lengthOf = (text: string): number => Math.ceil(estimateAnnotationTextWidth(text, size)) + 2;
+  let longestSplit = 0;
   const requests: StripLabelRequest[] = peaks.filter((peak) => !isUnlabeledPeak(peak.text)).map((peak) => {
     const text = stripLabelText(peak.text, peak.estimated);
-    return { key: peak.key, x: peak.x, text, length: Math.ceil(estimateAnnotationTextWidth(text, size)) + 2, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
+    const length = lengthOf(stripLabelText(peak.text, peak.estimated, peak.split));
+    longestSplit = Math.max(longestSplit, length - lengthOf(text));
+    return { key: peak.key, x: peak.x, text, length, estimated: stripLabelParts(peak.text, peak.estimated).estimated };
   });
+  // The strip has at most MOST_ROWS rows, and a splitting makes none of them longer than by `longestSplit`: with that
+  // much more for each row, every label that fits without the splittings still fits with them.
+  const maxHeight = extras.maxStripHeight + MOST_ROWS * longestSplit;
   const layout = layoutShiftStrip(requests, {
-    left: margin.left, right: geometry.width - margin.right, labelWidth: size * 1.2, pitch: 22, topPad: extras.topPad, maxHeight: extras.maxStripHeight
+    left: margin.left, right: geometry.width - margin.right, labelWidth: size * 1.2, pitch: 22, topPad: extras.topPad, maxHeight
   });
   const stripHeight = layout.placed.length === 0 ? LEAST_TOP : Math.ceil(layout.height);
   const plotTop = stripHeight;
@@ -227,7 +300,7 @@ export function planNmrSpectrum(input: {
   const labels = new Map<string, NmrPlacedLabel>();
   for (const placed of layout.placed) {
     const peak = byKey.get(placed.key)!;
-    const parts = stripLabelParts(peak.text, peak.estimated);
+    const parts = stripLabelParts(peak.text, peak.estimated, peak.split);
     // The highest the curve gets within the signal's own width, from its leftmost to its rightmost line, so the line
     // stops above a multiplet's lines and never ends in the valley between them. A strong peak that stands outside
     // that width does not count: a weak peak beside a strong one keeps its own line. A single line has no width, and
@@ -246,7 +319,7 @@ export function planNmrSpectrum(input: {
     leader.push({ x: placed.endX, y: plotTop });
     leader.push({ x: placed.endX, y: Math.max(plotTop, Math.floor((curveY - LEADER_END_GAP) * 10) / 10) });
     labels.set(placed.key, {
-      parts, text: stripLabelText(peak.text, peak.estimated), x: placed.x, bottom: placed.bottom, length: placed.length, row: placed.row, leader
+      parts, text: stripLabelText(peak.text, peak.estimated, peak.split), x: placed.x, bottom: placed.bottom, length: placed.length, row: placed.row, leader
     });
   }
   // The ppm numbers leave the word "ppm" at the end of the axis alone.

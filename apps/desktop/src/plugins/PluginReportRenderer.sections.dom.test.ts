@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-api";
+import { measureTextRun } from "@chemdraft/layout-engine";
 
 import { NMR_PREDICTOR_PLUGIN_ID } from "./pluginReportWording";
 import { PluginReportRenderer, bulletCount, findOmittedStructureNote } from "./PluginReportRenderer";
+import { compactShifts } from "./nmrShiftRows";
 
 const figureMounts = vi.hoisted(() => ({ count: 0 }));
 
@@ -273,5 +278,71 @@ describe("the count of bullet lines", () => {
     expect(bulletCount("  • indented\n\n• b")).toBe(2);
     expect(bulletCount("Just words. • not at the start of a line")).toBeUndefined();
     expect(bulletCount("")).toBeUndefined();
+  });
+});
+
+describe("the compact shifts table", () => {
+  it("lets the browser size the columns: no fixed widths, and no rule of the compact table breaks inside words", async () => {
+    const columns = ["Nucleus", "δ (ppm)", "Method", "Equiv.", "Mult. (est.)", "J est. (Hz)", "± σ (ppm)", "Confidence", "Atoms", "Environment"];
+    const rows = [
+      ["¹H", "-220.50", "Rule", "100", "dd", "—", "—", "medium", "0, 1", "long atom names wrap"],
+      ["¹³C", "128.00", "GNN", "1", "s", "—", "—", "high", "2", ""]
+    ];
+    await show({ title: "NMR Prediction", sections: [figure("1H"), figure("13C"), { kind: "table", title: "Predicted shifts", columns, rows }] } as PluginPanelReport, nmr);
+    const table = container!.querySelector<HTMLElement>(".nmr-shifts-table")!;
+    expect(table.querySelector("colgroup, col")).toBeNull();
+    expect(table.querySelector("[style*='width']")).toBeNull();
+    const body = [...table.querySelectorAll<HTMLTableRowElement>("tbody tr")][0]!;
+    expect([...body.cells].map((cell) => cell.className.replace(/\s*is-\w+/g, "").trim())).toEqual(["", "nmr-shift-value", "nmr-shift-atoms", "", "nmr-shift-split", "nmr-tier"]);
+    // The scrolling wrapper holds the table alone; the button and the full table stay outside it.
+    const scroll = container!.querySelector(".nmr-shifts-scroll")!;
+    expect(scroll.contains(table)).toBe(true);
+    expect(scroll.querySelector(".nmr-more, .nmr-shifts-full")).toBeNull();
+    expect(container!.querySelector(".nmr-more")!.closest(".nmr-shifts-scroll")).toBeNull();
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0]!;
+    expect(rule(".nmr-shifts-table")).toContain("width: 100%");
+    expect(rule(".nmr-shifts-table")).not.toContain("table-layout");
+    expect(rule(".nmr-shifts-table")).toContain("font-size: 11px");
+    expect(rule(".nmr-shifts-scroll")).toContain("overflow-x: auto");
+    const cells = rule(".nmr-shifts-table th,\n.nmr-shifts-table td");
+    expect(cells).toContain("var(--cd-space-4) var(--cd-space-3) var(--cd-space-4) 0");
+    expect(cells).toContain("white-space: nowrap");
+    expect(cells).not.toContain("anywhere");
+    const tableCss = css.split("\n}").filter((block) => /nmr-shift|nmr-tier/.test(block.split("{")[0]!)).join("\n}");
+    expect(tableCss).not.toMatch(/overflow-wrap:\s*anywhere|word-break:\s*(break-all|break-word)|table-layout:\s*fixed/);
+  });
+
+  const names = () => ({ elementOf: () => undefined, hydrogensOf: () => undefined });
+  const columns = ["Nucleus", "δ (ppm)", "Method", "Equiv.", "Mult. (est.)", "J est. (Hz)", "± σ (ppm)", "Confidence", "Atoms", "Environment"];
+  const row = (shift: string, confidence: string) => ["¹H", shift, "Rule", "1", "s", "—", "—", confidence, "0", ""];
+
+  it("marks a row as an estimate when its shift starts with the estimate sign", () => {
+    const compact = compactShifts(columns, [row("≈7.20", "high")], names, "1H");
+    expect(compact!.rows[0]).toMatchObject({ shift: "7.20", estimated: true });
+  });
+
+  it.each(["est. · low", "estimated · low", " est. · low", "  estimated · low"])("marks a row as an estimate when its confidence starts with %j", (confidence) => {
+    const compact = compactShifts(columns, [row("7.20", confidence)], names, "1H");
+    expect(compact!.rows[0]).toMatchObject({ shift: "7.20", estimated: true });
+  });
+
+  it("reads the tier of a confidence with a leading space as it does without one", () => {
+    expect(compactShifts(columns, [row("7.20", " est. · low")], names, "1H")!.rows[0]).toMatchObject({ tier: "rough", confidence: "rough" });
+  });
+
+  it("keeps a shift whole with its est. mark, and a confidence and the headings on one line", async () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../App.css"), "utf8");
+    const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0]!;
+    expect(rule(".nmr-shifts-table th")).toContain("word-break: keep-all");
+    expect(css).toMatch(/@container \(max-width: 400px\) \{[^}]*\.nmr-shift-value,[^}]*\.nmr-shift-split \{\s*white-space: normal/);
+    const rows = [["¹H", "-162.76", "Rule", "1", "s", "—", "—", "est. · low", "0", ""], ["¹H", "7.20", "Rule", "1", "s", "—", "—", "unrecognizedtier", "1", ""]];
+    await show({ title: "NMR Prediction", sections: [figure("1H"), { kind: "table", title: "Predicted shifts", columns, rows }] } as PluginPanelReport, nmr);
+    const cells = [...container!.querySelectorAll(".nmr-shifts-table tbody td")];
+    // The mark follows the number after a no-break space, so a shift never parts from it.
+    const value = container!.querySelector(".nmr-shift-value")!;
+    expect(value.querySelector("strong")!.textContent).toBe("-162.76");
+    expect(value.querySelector(".nmr-shift-est")!.textContent).toBe("\u00a0est.");
+    expect(cells.some((cell) => cell.textContent === "unrecognizedtier")).toBe(true);
   });
 });

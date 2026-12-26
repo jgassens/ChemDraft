@@ -1431,6 +1431,19 @@ const DOCUMENT_WINDOW_DEFAULT_CONTENT: (f64, f64) = (1280.0, 820.0);
 /// The document window's minimum content size, in logical points (also tauri.conf.json).
 const DOCUMENT_WINDOW_MIN_CONTENT: (f64, f64) = (900.0, 640.0);
 
+/// `main.rs` calls this right after the update helper check. `Some(code)`: this process was started
+/// as the Linux clipboard keeper (`linux_clipboard_keeper.rs`) and is done; exit with `code`.
+/// Elsewhere the flag is never special.
+#[cfg(target_os = "linux")]
+pub fn clipboard_keeper_requested() -> Option<i32> {
+    linux_clipboard::keeper::requested()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn clipboard_keeper_requested() -> Option<i32> {
+    None
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -2181,6 +2194,9 @@ pub fn run() {
                 app.state::<app_handoff::State>().shutdown();
                 assistant_mcp::shutdown();
                 app.state::<naming_engine::NamingEngineState>().shutdown();
+                // Last: the copy outlives ChemDraft only if the keeper takes it over (bounded).
+                #[cfg(target_os = "linux")]
+                linux_clipboard::keeper::keep_copy_after_exit();
             }
             // Dock-icon click with no visible windows; a macOS-only event.
             #[cfg(target_os = "macos")]

@@ -1,27 +1,41 @@
+import { type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   annotationBondLines,
   annotationFrame,
-  annotationHeteroLabels,
   annotationLetterInk,
+  atomLabelBackgrounds,
+  backgroundReach,
   estimateAnnotationTextWidth,
   fixedTextAnnotationWidth,
   layoutAnnotationSkeleton,
   layoutAtomAnnotationLabels,
+  nativeSingleHeavyElementLabelValence,
+  nativeFigureDrawingStyle,
   orientAnnotationAtoms,
   placeAnnotationsBesideAtoms,
+  planNativeFigureMolecule,
   routeAtomAnnotationLeaders,
+  vertexScale,
+  visibleIntervals,
   type AnnotationLabelBox,
-  type AnnotationHeteroLabel
+  type AtomLabelBackground,
+  type AnnotationHeteroLabel,
+  type NativeFigureAtomLabel,
+  type NativeFigureBond
 } from "@chemdraft/layout-engine";
 
 import { REPORT_TEXT_SIZE_PX } from "./LinkedFigureSpectrum";
-import type { HostLinkedFigureStructure } from "./types";
+import { parseReportedAtomLabel } from "./reportStructureGeometry";
+import type { HostLinkedFigureBond, HostLinkedFigureStructure } from "./types";
 
 /**
  * The annotated structure of a linked figure: its layout (pure) and its drawing. The layout keeps one
- * text size, the report's by default; the NMR Prediction window gives its own sizes, hydrogens on O, N,
- * S and P that its report is certain of, and may turn a long molecule upright to fit the width.
+ * text size, the report's by default; the NMR Prediction window gives its own sizes, the hydrogens its caller is
+ * certain of at any atom whose letters are drawn, and may turn a long molecule upright to fit the width.
  */
+
+/** Tests read the background shapes through here. */
+export type { AtomLabelBackground };
 
 export interface AtomShiftLabelPart {
   label: string;
@@ -33,16 +47,26 @@ export interface LaidOutAtom {
   element: string;
   sx: number;
   sy: number;
-  /** The atom letter with its hydrogens, where the report states them (`StructureLayoutOptions.hydrogens`). */
+  /** The atom's label as the shared figure plan lays it out (`planNativeFigureMolecule`): its letter with the
+   * hydrogens the report states (`StructureLayoutOptions.hydrogens`), a mass number, a charge, a group. Painted as
+   * planned, and the bonds end against these same runs. Not set for a bare carbon. */
   hetero?: AnnotationHeteroLabel;
+  backgrounds?: AtomLabelBackground[];
+  radicalDots?: { x: number; y: number; r: number }[];
 }
 
 export interface LaidOutBond {
   lines: { x1: number; y1: number; x2: number; y2: number }[];
-  /** SVG dash pattern of a dative bond, drawn as one dashed line; undefined for any other bond. */
+  paths?: { d: string }[];
+  polygons?: { points: string }[];
+  strokeWidth?: number;
+  stereo?: "either";
+  /** SVG dash pattern of a dative bond's lines; undefined for any other bond. */
   dash?: string;
-  /** Moves the dash pattern to start where the first atom's label background ends. */
+  /** Moves the dash pattern to start at the visible part after the first atom's label background. */
   dashOffset?: number;
+  /** Painted after the atom backgrounds and before the letters. */
+  clearOfLetters?: true;
 }
 
 export interface StructureLayoutOptions {
@@ -50,35 +74,29 @@ export interface StructureLayoutOptions {
   fontSize?: number;
   /** Size the shift labels are drawn at, where it is a little under `fontSize`. */
   shiftFontSize?: number;
-  /** The hydrogens each atom carries, by atom index, where the report is certain of them. Only O, N, S and P show them. */
+  /** The hydrogens each atom carries, by atom index, where the caller is certain of them. Every atom whose letters are
+   * drawn shows its count; a bare carbon vertex draws no letters, so none. */
   hydrogens?: ReadonlyMap<number, number>;
+  /** The text of an atom the user typed as a label ("OH"), by atom index: written as typed, as the page writes it, where
+   * it spells the stated hydrogens. Atoms not listed turn their hydrogens to the free side. */
+  typedLabels?: ReadonlyMap<number, string>;
   /** A molecule that would have to shrink to fit the width stands upright instead, if that keeps its bonds longer. */
   allowUpright?: boolean;
   /** Each label stands right beside its atom, without a line, wherever there is room (`placeAnnotationsBesideAtoms`). */
   besideAtoms?: boolean;
 }
 
-/** Radius at full scale of the opaque disc behind a heteroatom label; it covers the bond's end. */
-export const ATOM_BACKGROUND_RADIUS = 8;
-
 /** Radius at full scale of the area around an atom that answers to the pointer. */
 export const HOVER_RADIUS = 13;
 export const LEAST_STRUCTURE_HEIGHT = 120;
 
-/** Scale of the halo, background and hover area of an atom: an atom letter keeps its size, and what
- * lies around it too, while those of a bare vertex shrink with short bonds. */
-export function vertexScale(atom: { element: string }, layout: { atomFontSize: number; fitScale: number }): number {
-  return atom.element === "C" ? layout.fitScale : layout.atomFontSize / 15;
-}
-
-/** The hydrogens that are drawn: a count on an O, N, S or P atom. */
+/** The hydrogens that are drawn: the count stated for an atom whose letters are drawn (not a bare carbon vertex). */
 function drawnHydrogens(atom: { index: number; element: string }, options: StructureLayoutOptions): number | undefined {
   const count = options.hydrogens?.get(atom.index);
-  return count !== undefined && count >= 1 && (atom.element === "O" || atom.element === "N" || atom.element === "S" || atom.element === "P")
-    ? count : undefined;
+  return count !== undefined && count >= 1 && atom.element !== "C" ? count : undefined;
 }
 
-/** What stands in the layout for an atom letter with hydrogens: as wide as the letter and its hydrogens will be. */
+/** What stands in the layout for an atom letter with hydrogens, only to estimate the skeleton's width: as wide as the letter and its hydrogens will be. */
 function provisionalLetters(atom: { index: number; element: string }, options: StructureLayoutOptions): string {
   const count = drawnHydrogens(atom, options);
   return count === undefined ? atom.element : `${atom.element}H${count > 1 ? count : ""}`;
@@ -122,6 +140,64 @@ function orientedStructure(
   return atoms === structure.atoms ? structure : { ...structure, atoms: [...atoms] };
 }
 
+/**
+ * The figure as a native molecule at the positions it is drawn: what `planNativeFigureMolecule` plans. A letter
+ * with hydrogens the caller states carries that count, every other letter is a literal one (no hydrogen is drawn
+ * that nothing states), and a bare carbon draws no label.
+ */
+function nativeFigureMolecule(atoms: readonly LaidOutAtom[], bonds: readonly HostLinkedFigureBond[], options: StructureLayoutOptions) {
+  const nativeAtoms = atoms.map((atom) => {
+    const identity = parseReportedAtomLabel(atom.element);
+    const hydrogens = drawnHydrogens(atom, options);
+    // A D or T is the atom the page names by that symbol, not hydrogen with a mass number.
+    const heavyHydrogen = atom.element === "D" || atom.element === "T";
+    const typed = options.typedLabels?.get(atom.index);
+    const asTyped = typed !== undefined && hydrogens !== undefined && nativeSingleHeavyElementLabelValence(typed)?.hydrogens === hydrogens;
+    return {
+      id: `a${atom.index}`, element: asTyped ? typed : heavyHydrogen ? atom.element : identity?.element ?? atom.element, x: atom.sx, y: atom.sy,
+      formalCharge: identity?.charge ?? 0, ...(identity?.mass !== undefined && !heavyHydrogen ? { isotope: identity.mass } : {}),
+      ...(identity?.radical ? { markRadicals: identity.radical } : {}),
+      labelVisible: atom.element !== "C",
+      ...(hydrogens !== undefined && !asTyped ? { hydrogenCount: hydrogens } : { labelLiteral: true })
+    };
+  });
+  const nativeBonds: MoleculeBond[] = bonds.map((bond, index) => ({
+    id: `b${index}`, fromAtomId: `a${bond.from}`, toAtomId: `a${bond.to}`,
+    order: bond.order === 2 ? "double" : bond.order === 3 ? "triple" : "single",
+    ...(bond.stereo ? { stereo: bond.stereo } : {}),
+    ...(bond.dative || bond.bondStyle || bond.doubleBondSide ? {
+      display: {
+        ...(bond.bondStyle ? { bondStyle: bond.bondStyle } : bond.dative ? { bondStyle: "dashed" as const } : {}),
+        ...(bond.doubleBondSide ? { doubleBondSide: bond.doubleBondSide } : {})
+      }
+    } : {})
+  }));
+  return {
+    id: "figure", type: "molecule", x: 0, y: 0, width: 400, height: 400, rotation: 0, structureFormat: "smiles", structure: "",
+    atoms: nativeAtoms, bonds: nativeBonds, superatoms: [], rGroups: [], style: {}
+  } as unknown as MoleculeObject;
+}
+
+/** What the window draws of one bond that takes the shared plan: its ink as lines, polygons and paths. */
+function laidOutBondFromPlan(
+  bond: HostLinkedFigureBond, planned: NativeFigureBond, defaultStrokeWidth: number
+): { laidOut: LaidOutBond; outline: NativeFigureBond["outline"] } {
+  const inks = planned.inks;
+  const lines = inks.flatMap((ink) => ink.lines.map(({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 })));
+  const paths = inks.flatMap((ink) => ink.paths.map(({ d }) => ({ d })));
+  const polygons = inks.flatMap((ink) => ink.polygons.map(({ points }) => ({ points })));
+  const strokeWidth = inks.flatMap((ink) => [...ink.lines, ...ink.paths]).at(0)?.strokeWidth ?? defaultStrokeWidth;
+  return {
+    outline: planned.outline,
+    laidOut: {
+      lines, strokeWidth, clearOfLetters: true,
+      ...(bond.stereo ? { stereo: bond.stereo } : {}),
+      ...(paths.length > 0 ? { paths } : {}),
+      ...(polygons.length > 0 ? { polygons } : {})
+    }
+  };
+}
+
 /** Lay out declarative structure geometry with the shared annotation layout, its text at one size. */
 export function layoutStructure(
   source: HostLinkedFigureStructure,
@@ -137,29 +213,70 @@ export function layoutStructure(
   const usual = options.besideAtoms ? undefined : layoutAtomAnnotationLabels(layoutInput);
   const placement = usual ?? layoutAnnotationSkeleton(layoutInput);
   const realElement = new Map(structure.atoms.map((atom) => [atom.index, atom.element]));
-  const hetero = annotationHeteroLabels({
-    atoms: placement.atoms.map((atom) => {
-      const element = realElement.get(atom.index) ?? atom.element;
-      const count = drawnHydrogens({ index: atom.index, element }, options);
-      return { index: atom.index, x: atom.x, y: atom.y, element, ...(count !== undefined ? { hydrogens: count } : {}) };
-    }),
-    bonds: structure.bonds, fontSize
-  });
-  const atoms: LaidOutAtom[] = placement.atoms.map((atom) => ({
-    index: atom.index, element: realElement.get(atom.index) ?? atom.element, sx: atom.x, sy: atom.y,
-    ...(hetero.has(atom.index) ? { hetero: hetero.get(atom.index)! } : {})
+  const bare: LaidOutAtom[] = placement.atoms.map((atom) => ({
+    index: atom.index, element: realElement.get(atom.index) ?? atom.element, sx: atom.x, sy: atom.y
   }));
+  // Labels and bonds are planned once, together, at the window's own positions and text size; its text keeps
+  // one size while the bonds shrink, so this plans at that size instead of scaling a finished picture.
+  const nativeStyle = nativeFigureDrawingStyle(45 * placement.fitScale, fontSize);
+  const native = nativeFigureMolecule(bare, structure.bonds, options);
+  const figure = planNativeFigureMolecule(native, nativeStyle);
+  const atoms: LaidOutAtom[] = bare.map((atom) => {
+    const planned: NativeFigureAtomLabel | undefined = atom.element === "C" && !figure.labels.has(`a${atom.index}`)
+      ? undefined : figure.labels.get(`a${atom.index}`);
+    const labelled = planned ? {
+      ...atom,
+      hetero: {
+        index: atom.index, label: planned.label, runs: planned.runs, left: planned.bounds.x, right: planned.bounds.x + planned.bounds.width
+      }
+    } : atom;
+    const radicalDots = figure.radicalDots.filter((dot) => dot.atomId === `a${atom.index}`).map(({ x, y, r }) => ({ x, y, r }));
+    return {
+      ...labelled,
+      backgrounds: atomLabelBackgrounds(labelled, placement),
+      ...(radicalDots.length > 0 ? { radicalDots } : {})
+    };
+  });
   const byIndex = new Map(atoms.map((atom) => [atom.index, atom]));
+  const massNumbered = new Set(native.atoms.flatMap((atom) => atom.isotope === undefined ? [] : [atom.id]));
   const bondLinesOf = new Map<HostLinkedFigureStructure["bonds"][number], LaidOutBond["lines"]>();
-  const bonds: LaidOutBond[] = structure.bonds.flatMap((bond) => {
+  const collisionPoints: { x: number; y: number }[] = [];
+  const bonds: LaidOutBond[] = structure.bonds.flatMap((bond, bondIndex) => {
     const a = byIndex.get(bond.from);
     const b = byIndex.get(bond.to);
     if (!a || !b) return [];
+    const planned = figure.bonds.get(`b${bondIndex}`);
+    if (planned && !bond.dative && (bond.bondStyle || bond.stereo === "either")) {
+      const { laidOut, outline } = laidOutBondFromPlan(bond, planned, nativeStyle.bondStrokeWidthPx);
+      bondLinesOf.set(bond, outline);
+      for (const line of outline) collisionPoints.push({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 });
+      return [laidOut];
+    }
     const lines = annotationBondLines({ x: a.sx, y: a.sy }, { x: b.sx, y: b.sy }, bond.dative ? 1 : bond.order, placement.fitScale);
+    const backgrounds = [...a.backgrounds ?? [], ...b.backgrounds ?? []];
+    const whole = lines.every((line) => {
+      const pieces = visibleIntervals(line, backgrounds);
+      return pieces.length === 1 && pieces[0]![1] - pieces[0]![0] >= 2;
+    });
+    // A mass number stands raised before its letter, outside the areas behind the label that the plain line is
+    // checked against: the line would run on under it. Such a bond takes the page's own ink too.
+    const atMassNumber = massNumbered.has(`a${bond.from}`) || massNumbered.has(`a${bond.to}`);
+    if ((!whole || atMassNumber) && planned) {
+      const { laidOut, outline } = laidOutBondFromPlan(bond, planned, nativeStyle.bondStrokeWidthPx);
+      bondLinesOf.set(bond, outline);
+      for (const line of outline) collisionPoints.push({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 });
+      return [{
+        ...laidOut,
+        ...(bond.dative ? { lines: laidOut.lines.slice(0, 1), ...dativeDash(laidOut.lines[0], placement.fitScale, 0, 0) } : {})
+      }];
+    }
     bondLinesOf.set(bond, lines);
     if (!bond.dative) return [{ lines }];
-    const covered = (atom: LaidOutAtom) => atom.element === "C" ? 0 : ATOM_BACKGROUND_RADIUS * vertexScale(atom, placement);
-    return [{ lines, ...dativeDash(lines[0], placement.fitScale, covered(a), covered(b)) }];
+    const line = lines[0];
+    const visible = line ? visibleIntervals(line, [...a.backgrounds ?? [], ...b.backgrounds ?? []])
+      .reduce((sum, [from, to]) => sum + to - from, 0) : 0;
+    return [{ lines, ...dativeDash(line, placement.fitScale,
+      backgroundReach(line, a.backgrounds ?? [], true), line ? Math.hypot(line.x2 - line.x1, line.y2 - line.y1) - visible : 0) }];
   });
   const shiftSize = options.shiftFontSize ?? placement.labelFontSize;
   const labelByIndex = new Map((usual?.labels ?? placement.labels.map((label) => ({ ...label, x: 0, y: 0 }))).map((label) => {
@@ -178,7 +295,10 @@ export function layoutStructure(
     return [label.index, { ...label, lines }] as const;
   }));
   if (!usual) {
-    const ink = atoms.map((atom) => annotationLetterInk({ x: atom.sx, y: atom.sy, element: atom.element }, atom.hetero, fontSize));
+    const ink = atoms.map((atom) => [
+      ...annotationLetterInk({ x: atom.sx, y: atom.sy, element: atom.element }, atom.hetero, fontSize),
+      ...(atom.radicalDots ?? []).map((dot) => ({ x: dot.x - dot.r, y: dot.y - dot.r, width: dot.r * 2, height: dot.r * 2 }))
+    ]);
     const beside = placeAnnotationsBesideAtoms({
       atoms: atoms.map((atom, position) => ({ index: atom.index, x: atom.sx, y: atom.sy, letters: ink[position]! })),
       bonds: structure.bonds.map((bond) => ({ from: bond.from, to: bond.to, lines: bondLinesOf.get(bond) ?? [] })),
@@ -202,12 +322,13 @@ export function layoutStructure(
       { x: label.leaderX, y: label.leaderY }
     ]
   }));
-  return { ...placement, atoms, bonds, labelByIndex, leaders, extents: extentsOf(leaders) };
+  return { ...placement, atoms, bonds, labelByIndex, leaders, extents: extentsOf(leaders, atoms.flatMap((atom) =>
+    (atom.radicalDots ?? []).map((dot) => ({ x: dot.x - dot.r, y: dot.y - dot.r, width: dot.r * 2, height: dot.r * 2 })))) };
 
   // Relocated labels and all detours belong to the frame, so a valid route is never clipped.
   function extentsOf(lines: readonly { points: readonly { x: number; y: number }[] }[], letters: readonly AnnotationLabelBox[] = []) {
     return {
-      points: lines.flatMap((leader) => leader.points),
+      points: [...lines.flatMap((leader) => leader.points), ...collisionPoints],
       boxes: [...labelByIndex.values(), ...letters, ...placement.atoms.map((atom) => {
         const half = Math.max(HOVER_RADIUS * vertexScale(atom, placement),
           atom.element === "C" ? 0 : estimateAnnotationTextWidth(atom.element, placement.atomFontSize) / 2);
@@ -227,14 +348,14 @@ export function structureFrame(layout: StructureLayout, width: number): ReturnTy
 /**
  * A dative bond's dash pattern: scaled with the figure like the bond gaps (3 units at full scale),
  * and fitted to the part of the line left visible between the label backgrounds at its ends
- * (`start` and `end` long), starting at the first one's edge. At most a sixth of that part, and
- * never so long that two dashes do not fit, so even a short bond shows at least two.
+ * (`start` at the first edge and `covered` long in total), starting at the first one's edge. At most a sixth of that
+ * part, and never so long that two dashes do not fit, so even a short bond shows at least two.
  */
 function dativeDash(line: { x1: number; y1: number; x2: number; y2: number } | undefined, fitScale: number,
-  start: number, end: number): { dash: string; dashOffset?: number } {
+  start: number, covered: number): { dash: string; dashOffset?: number } {
   const length = line ? Math.hypot(line.x2 - line.x1, line.y2 - line.y1) : 0;
   const round = (value: number) => Math.round(value * 100) / 100;
-  const visible = length - start - end;
+  const visible = length - covered;
   if (!(visible >= 0.1)) {
     // Nothing useful is visible: the whole line's pattern, as drawn without backgrounds.
     const dash = Math.max(0.3, Math.min(3 * fitScale, length / 6));
@@ -258,7 +379,28 @@ export interface StructureDrawingProps {
   shiftFontSize?: number;
 }
 
-/** The structure's SVG. */
+function BondShape({ bond }: { bond: LaidOutBond }) {
+  return (
+    <g className={bond.dash ? "lf-bond is-dative" : "lf-bond"}>
+      {bond.polygons?.map((polygon, polygonIndex) => (
+        <polygon key={`p${polygonIndex}`} points={polygon.points} fill="var(--cd-text-primary)" stroke="none" />
+      ))}
+      {bond.paths?.map((path, pathIndex) => (
+        <path key={`w${pathIndex}`} d={path.d} fill="none" stroke="var(--cd-text-primary)" strokeWidth={bond.strokeWidth} />
+      ))}
+      {bond.lines.map((line, lineIndex) => (
+        <line key={lineIndex} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} strokeWidth={bond.strokeWidth}
+          strokeDasharray={bond.dash} strokeDashoffset={bond.dashOffset} />
+      ))}
+    </g>
+  );
+}
+
+/**
+ * The structure's SVG, painted in layers so no label background can cover a bond that ends clear of its
+ * letters by itself: leaders, plain bonds, the atoms' highlights and backgrounds, those clear bonds, then
+ * the letters, shift labels and hover targets. Bonds take no pointer events, so hovering works everywhere.
+ */
 export function StructureDrawing({ layout, frame, atomShift, atomQuality, activeAtoms, onHoverAtom, shiftFontSize }: StructureDrawingProps) {
   const shiftSize = shiftFontSize ?? layout.labelFontSize;
   return (
@@ -269,14 +411,27 @@ export function StructureDrawing({ layout, frame, atomShift, atomQuality, active
           points={leader.points.map(point => `${point.x},${point.y}`).join(" ")}
           fill="none" stroke="#8a8f98" strokeWidth={0.6} pointerEvents="none" />
       ))}
-      {layout.bonds.map((bond, index) => (
-        <g className={bond.dash ? "lf-bond is-dative" : "lf-bond"} key={`b${index}`}>
-          {bond.lines.map((line, lineIndex) => (
-            <line key={lineIndex} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} strokeDasharray={bond.dash}
-              strokeDashoffset={bond.dashOffset} />
-          ))}
-        </g>
-      ))}
+      {layout.bonds.map((bond, index) => bond.clearOfLetters ? null : <BondShape key={`b${index}`} bond={bond} />)}
+      {layout.atoms.map((atom) => {
+        const isHetero = atom.element !== "C";
+        const active = activeAtoms.has(atom.index);
+        if (!isHetero && !active) return null;
+        const scale = vertexScale(atom, layout);
+        return (
+          <g key={`g${atom.index}`} className="lf-atom-back" onMouseEnter={() => onHoverAtom(atom.index)} onMouseLeave={() => onHoverAtom(null)}>
+            {active ? <circle className="lf-atom-halo" cx={atom.sx} cy={atom.sy} r={12 * scale} /> : null}
+            {isHetero ? atom.backgrounds?.map((background, backgroundIndex) => background.kind === "circle" ? (
+              <circle key={backgroundIndex} className="lf-atom-bg" cx={background.cx} cy={background.cy} r={background.r} />
+            ) : (
+              <rect key={backgroundIndex} className="lf-atom-bg" x={background.x} y={background.y}
+                width={background.width} height={background.height} rx={3} />
+            )) : null}
+          </g>
+        );
+      })}
+      <g className="lf-bonds-clear" pointerEvents="none">
+        {layout.bonds.map((bond, index) => bond.clearOfLetters ? <BondShape key={`b${index}`} bond={bond} /> : null)}
+      </g>
       {layout.atoms.map((atom) => {
         const active = activeAtoms.has(atom.index);
         const shift = atomShift.get(atom.index);
@@ -291,25 +446,19 @@ export function StructureDrawing({ layout, frame, atomShift, atomQuality, active
             onMouseEnter={() => onHoverAtom(atom.index)}
             onMouseLeave={() => onHoverAtom(null)}
           >
-            {active ? <circle className="lf-atom-halo" cx={atom.sx} cy={atom.sy} r={12 * scale} /> : null}
             {isHetero ? (
-              <>
-                {atom.hetero ? (
-                  <rect className="lf-atom-bg" x={atom.sx + atom.hetero.left - 2} y={atom.sy - layout.atomFontSize * 0.7}
-                    width={atom.hetero.right - atom.hetero.left + 4} height={layout.atomFontSize * 1.4} rx={3} />
-                ) : (
-                  <circle className="lf-atom-bg" cx={atom.sx} cy={atom.sy} r={ATOM_BACKGROUND_RADIUS * scale} />
-                )}
-                {atom.hetero ? atom.hetero.runs.map((run, runIndex) => (
-                  <text key={runIndex} className="lf-atom-label" x={atom.sx + run.x} y={atom.sy + run.y} data-atom-run={run.script}
-                    style={{ fontSize: run.fontSize }} textAnchor={run.textAnchor} dy="0.35em">{run.text}</text>
-                )) : (
-                  <text className="lf-atom-label" x={atom.sx} y={atom.sy} style={{ fontSize: layout.atomFontSize }} textAnchor="middle" dominantBaseline="central">
-                    {atom.element}
-                  </text>
-                )}
-              </>
+              atom.hetero ? atom.hetero.runs.map((run, runIndex) => (
+                <text key={runIndex} className="lf-atom-label" x={atom.sx + run.x} y={atom.sy + run.y} data-atom-run={run.script}
+                  style={{ fontSize: run.fontSize }} textAnchor={run.textAnchor} dy="0.35em">{run.text}</text>
+              )) : (
+                <text className="lf-atom-label" x={atom.sx} y={atom.sy} style={{ fontSize: layout.atomFontSize }} textAnchor="middle" dominantBaseline="central">
+                  {atom.element}
+                </text>
+              )
             ) : null}
+            {atom.radicalDots?.map((dot, dotIndex) => (
+              <circle key={`r${dotIndex}`} className="lf-radical-dot" cx={dot.x} cy={dot.y} r={dot.r} fill="var(--cd-text-primary)" />
+            ))}
             {shift && annotation ? (
               <>
                 <rect className="lf-label-background" x={annotation.x} y={annotation.y}

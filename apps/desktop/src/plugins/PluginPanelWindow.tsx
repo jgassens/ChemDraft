@@ -24,6 +24,7 @@ import {
 } from "./panelBridge";
 import { PluginReportRenderer } from "./PluginReportRenderer";
 import { chooseNucleus } from "./nucleusChoice";
+import { nucleusMenuUnderLine } from "./nucleusSwitchView";
 import { NMR_PREDICTOR_PLUGIN_ID, staleReportText } from "./pluginReportWording";
 import { restoreLinkedFigureWindowFrame } from "./LinkedFigureView";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
@@ -54,7 +55,9 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
     }
   };
   // This webview belongs to the panel, including full-size figures portalled outside the aside.
-  useEffect(() => installPluginPanelInputFocus(document.body), []);
+  const wrapTabRef = useRef(false);
+  useEffect(() => installPluginPanelInputFocus(document.body, undefined, undefined, undefined, undefined,
+    () => wrapTabRef.current), []);
   useEffect(() => installPluginPanelPointerFeed(panelId), [panelId]);
   // The Rust window route still calls this query field `panelId`, but the value is the reversible
   // composite window id produced by panelBridge. Decode it before filtering any messages.
@@ -181,6 +184,8 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
   }, [payload?.reportRevision ?? payload?.revision]);
 
   const isCoreAnalysisWindow = identity?.pluginId === ANALYSIS_WINDOW_OWNER_ID;
+  const isNmrWindow = identity?.pluginId === NMR_PREDICTOR_PLUGIN_ID;
+  wrapTabRef.current = isNmrWindow;
   const stale = payload !== undefined && staleness?.revision === payload.revision && staleness.stale;
   const title = isCoreAnalysisWindow
     ? analysisWindowTitle(analysisPayload)
@@ -215,6 +220,9 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closeWindow]);
+
+  const staleLine = stale && payload
+    ? staleReportText(payload.pluginId, showsRunAgain, payload.nucleusSwitch?.otherTab) : undefined;
 
   return (
     <aside
@@ -275,17 +283,19 @@ export function PluginPanelWindow({ panelId }: { panelId: string }) {
           )
         ) : payload ? (
           <>
-            {stale ? (
+            {staleLine ? (
               <div className="plugin-panel-stale" role="status" data-testid="plugin-panel-stale">
-                {staleReportText(payload.pluginId, showsRunAgain)}
+                {staleLine}
               </div>
             ) : null}
             <PluginReportRenderer closeAllKey={openGeneration} report={payload.report} pluginId={payload.pluginId}
               copyText={requestCopyAnalysisText} onAction={onAction} figureHydrogens={payload.nucleusSwitch?.hydrogens}
+              figureBondStyles={payload.nucleusSwitch?.bondStyles}
               {...(payload.nucleusSwitch && identity ? { nucleusSwitch: {
                 // A message that changes only the menu is still about the same report.
-                view: payload.nucleusSwitch, reportKey: payload.reportRevision ?? payload.revision,
-                onSelect: (nucleus) => chooseNucleus(identity.panelId, nucleus, payload.reportRevision ?? payload.revision)
+                reportKey: payload.reportRevision ?? payload.revision,
+                ...nucleusMenuUnderLine(staleLine, payload.nucleusSwitch,
+                  (nucleus) => chooseNucleus(identity.panelId, nucleus, payload.reportRevision ?? payload.revision))
               } } : {})} />
           </>
         ) : (
