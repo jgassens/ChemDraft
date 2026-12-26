@@ -2246,16 +2246,16 @@ function nativeOrbitalAtomAtPoint(
   return atom ? { molecule, atom } : undefined;
 }
 
-/** The molecule with its atoms where they are drawn on the page: turned with its frame, unchanged at rotation 0. */
+/** Atoms where the page draws them, with the frame turn baked in; unchanged at rotation 0. */
 function nativeMoleculeAtomsOnPage(molecule: MoleculeObject): MoleculeObject {
   if (molecule.rotation === 0) {
     return molecule;
   }
-  return {
+  return withFlatDrawingMoved(molecule, {
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom) => ({ ...atom, ...transformPointForObject(molecule, atom) }))
-  };
+  }, { turnDegrees: molecule.rotation });
 }
 
 /** Bearings (radians, sorted) from an atom to each bonded neighbour. */
@@ -27803,7 +27803,7 @@ function mergeNativeMoleculeObjects(
   // one, which reads outdated, so it can be offered for an update. Its atom ids follow the atoms, or
   // the drawing's turn would be fitted to the host's.
   // A damaged record comes through untouched: it must not stop a join.
-  const model = renameModel3dAtoms(absorbed.compatibility?.unknown[MODEL3D_KEY], id => atomIdMap.get(id));
+  const model = renameModel3dAtoms(absorbed.compatibility?.unknown?.[MODEL3D_KEY], id => atomIdMap.get(id));
   const unknown = merged.compatibility?.unknown;
   return {
     molecule: withJoinedFlatDrawings(host, absorbed, atomIdMap, refreshNativeSingleBondGraph(

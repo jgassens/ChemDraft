@@ -322,6 +322,13 @@ export { dativeBondsUnchanged, isDativeBond, isV2000DativeBondWarning, molfileWr
 export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
 export { conformerGraphSignature, doubleBondStereoState, legacyConformerGraphSignature } from "./conformerSignature";
 export {
+  flatDrawingKey, flatDrawingMatchesOpenedPicture, isTilted, keepsFlatDrawing, mapMoleculesWithFlatDrawings, moleculeBeforeTilt, moleculeGraphText, withCommittedFlatDrawings,
+  withFlatDrawingMoved, withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing, withSettledFlatDrawing,
+  type FlatDrawing, type WholeMoleculeMotion
+} from "./flatDrawing";
+export { moleculeGeometryFromAtoms, nativeBondLengthPx, nativeSingleBondDimensions } from "./moleculeGeometry";
+export { reflectPointAcrossLine, type GeometryPoint } from "./pointGeometry";
+export {
   MODEL3D_KEY, MODEL3D_MAX_ATOMS, MODEL3D_MAX_BONDS, attachModel3d, buildModel3dRecord, defaultModel3dSettings,
   model3dAtomLabelModes, model3dBackgrounds, model3dBondOrders, model3dDrawingCenter, model3dDrawingTurn, model3dGraphSignature,
   model3dHydrogenModes, model3dLooks, model3dShows, model3dStyles, parseModel3dRecord, readModel3d, removeModel3d,

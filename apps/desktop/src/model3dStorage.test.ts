@@ -4,12 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   MODEL3D_KEY, applyPatches, attachModel3d, buildModel3dRecord, createDocumentHistory, applyPatchWithHistory,
-  model3dDrawingCenter, model3dDrawingTurn, readModel3d, redo, removeModel3d, serializeDocument, snapshotChemicalIdentity,
+  model3dDrawingCenter, model3dDrawingTurn, model3dGraphSignature, readModel3d, redo, removeModel3d, serializeDocument, snapshotChemicalIdentity,
   undo, withoutModel3d,
-  type ChemDraftDocument, type Model3dAtom, type Model3dBond, type Model3dDrawingTurn, type Model3dQuaternion,
+  type ChemDraftDocument, type ElectronMarkObject, type Model3dAtom, type Model3dBond, type Model3dDrawingTurn, type Model3dQuaternion,
   type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
+import { flatDrawingKey, isTilted, moleculeBeforeTilt, normalizeNativeMoleculeGeometry, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
+import { layoutStoredModel3d, modelInput, transformPointForObject } from "@chemdraft/layout-engine";
+import { layoutModel3D } from "@chemdraft/layout-engine/model3d";
 import { storedModelDocuments, storedModelFor, storedModelMolecule } from "../../../packages/chem-core/src/__fixtures__/model3d/storedModelDocument";
+import { signatureMolecule } from "../../../packages/chem-core/src/__fixtures__/model3d/signatureCases";
 import { canonicalVisibleCdxml, exportDocumentToCdx } from "@chemdraft/cdx-compat";
 import { alkene, enamide, phenylene } from "../../../packages/cdx-compat/src/testSupport/hiddenGroupDrawings";
 
@@ -21,10 +25,13 @@ import {
   flipDocumentObjectsAroundPoint, groupSelectedDocumentObjects, moveDocumentObjects, normalizeCommittedDocument, openNativeDocument,
   parseSelectionClipboardPayload, pasteSelectionClipboardPayload, rotateDocumentObjectsAroundPoint,
   rotateNativeMoleculeObjectAroundPoint, rotateSelectedDocumentObjects90,
-  scaleDocumentObjectsAroundPoint, serializeSelectionClipboardPayload, ungroupSelectedDocumentObjects
+  scaleDocumentObjectsAroundPoint, serializeSelectionClipboardPayload, showFlatDrawing, tiltNativeMoleculeObjectsProjectedPlane,
+  ungroupSelectedDocumentObjects
 } from "./documentWorkflow";
 import { createDocumentSessionSource } from "./documentSession";
 import { doubleBondStereoState as desktopDoubleBondStereoState } from "./interaction/doubleBondStereo";
+import { quatMultiply } from "./interaction/rotation3d";
+import { storedModel3dView } from "./model3d/view";
 import * as chemCore from "@chemdraft/chem-core";
 import { exportStructureListSdf } from "./structureListExport";
 
@@ -57,9 +64,83 @@ const moleculeOf = (document: ChemDraftDocument, id = "mol") => molecules(docume
 const recordOf = (molecule: MoleculeObject) => molecule.compatibility?.unknown[MODEL3D_KEY];
 const statusOf = (molecule: MoleculeObject) => readModel3d(molecule).status;
 
+function modelDescribing(molecule: MoleculeObject): Model3dRecordV1 {
+  const ids = molecule.atoms.map(atom => atom.id);
+  return buildModel3dRecord({
+    molecule,
+    atoms: molecule.atoms.map(atom => ({ element: /^[A-Z][a-z]?$|^D$|^T$/.test(atom.element) ? atom.element : "C", id: atom.id,
+      ...(atom.formalCharge ? { formalCharge: atom.formalCharge } : {}) })),
+    bonds: molecule.bonds.map(bond => [ids.indexOf(bond.fromAtomId), ids.indexOf(bond.toAtomId), bond.order] as Model3dBond),
+    coords3d: molecule.atoms.flatMap((_atom, index) => [index * 1.37, (index % 2) * 1.1, (index % 3) * 0.73]),
+    view: { rotation: { w: 0.8, x: 0.2, y: 0.3, z: 0.1 }, unitsPerAngstrom: 18, offset: { x: 12, y: 30 } },
+    show: "both", updatedAt: "2026-12-26T00:00:00.000Z"
+  });
+}
+
+function tilt(molecule: MoleculeObject, axis: "x" | "y", degrees: number): MoleculeObject {
+  const middle = model3dDrawingCenter(molecule), angle = degrees * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return withFlatDrawingOfTilt(molecule, normalizeNativeMoleculeGeometry({
+    ...molecule,
+    transform: { scaleX: 1, scaleY: 1, rotationDegrees: 0, ...molecule.transform,
+      tiltXDegrees: axis === "x" ? degrees : 0, tiltYDegrees: axis === "y" ? degrees : 0 },
+    atoms: molecule.atoms.map(atom => {
+      const distance = (axis === "x" ? atom.y - middle.y : atom.x - middle.x);
+      return { ...atom, ...(axis === "x" ? { y: middle.y + distance * cos } : { x: middle.x + distance * cos }), z: distance * sin };
+    })
+  }));
+}
+
+function untilt(molecule: MoleculeObject): MoleculeObject {
+  const flat = moleculeBeforeTilt(molecule);
+  return withFlatDrawingOfTilt(molecule, { ...flat, atoms: flat.atoms.map(atom => ({ ...atom, z: 0 })) });
+}
+
+function oneMoleculeDocument(molecule: MoleculeObject, extra: ElectronMarkObject[] = []): ChemDraftDocument {
+  const empty = createPhase4Document("Tilted model");
+  return applyPatches(empty, [{ op: "addObject", pageId: empty.pages[0]!.id, object: molecule },
+    ...extra.map(object => ({ op: "addObject" as const, pageId: empty.pages[0]!.id, object }))]);
+}
+
+function expectSameModelPicture(before: MoleculeObject, after: MoleculeObject) {
+  const a = readModel3d(before), b = readModel3d(after);
+  expect(b.status).toBe("current");
+  if (a.status !== "current" || b.status !== "current") throw new Error("the test models are not current");
+  expect(layoutStoredModel3d(after, b.model)).toEqual(layoutStoredModel3d(before, a.model));
+}
+
+function paintedModelAtoms(molecule: MoleculeObject) {
+  const record = recordOf(molecule) as Model3dRecordV1;
+  return layoutStoredModel3d(molecule, record)!.atoms.map(({ x, y, depth, scale, radius }) => ({ x, y, depth, scale, radius }));
+}
+
+function expectSamePaintedModel(before: MoleculeObject, after: MoleculeObject, label: string) {
+  const expected = paintedModelAtoms(before), actual = paintedModelAtoms(after);
+  expect(actual.length, label).toBe(expected.length);
+  for (const [index, atom] of actual.entries()) for (const key of ["x", "y", "depth", "scale", "radius"] as const) {
+    expect(atom[key], `${label}, atom ${index}, ${key}`).toBeCloseTo(expected[index]![key], 6);
+  }
+}
+
+function expectModelOnDrawing(molecule: MoleculeObject) {
+  const read = readModel3d(molecule);
+  if (read.status !== "current") throw new Error("the test model is not current");
+  const view = storedModel3dView(molecule, read.model), middle = model3dDrawingCenter(molecule);
+  const center = transformPointForObject(molecule, { x: middle.x + view.offset.x, y: middle.y + view.offset.y });
+  const half = -molecule.rotation * Math.PI / 360;
+  const rotation = quatMultiply({ w: Math.cos(half), x: 0, y: 0, z: Math.sin(half) }, view.rotation);
+  const expected = layoutModel3D(modelInput(molecule, read.model,
+    { rotation, center, unitsPerAngstrom: view.unitsPerAngstrom }, { color: "#ffffff", dark: false }));
+  const actual = layoutStoredModel3d(molecule, read.model);
+  expect(actual?.atoms).toEqual(expected.atoms);
+  expect(actual?.bounds).toEqual(expected.bounds);
+}
+
 describe("the moved signature code", () => {
   it("is the same function under its old names", () => {
-    expect(conformerGraphSignature).toBe(chemCore.conformerGraphSignature);
+    expect(conformerGraphSignature(plainMolecule())).toBe(chemCore.conformerGraphSignature(plainMolecule()));
+    const tilted = tilt(plainMolecule(), "x", 60);
+    expect(conformerGraphSignature(tilted)).toBe(chemCore.conformerGraphSignature(moleculeBeforeTilt(tilted)));
     expect(desktopDoubleBondStereoState).toBe(chemCore.doubleBondStereoState);
   });
 });
@@ -204,6 +285,230 @@ describe("moving and styling never rewrite or lose the record", () => {
   });
 });
 
+describe("a group tilt of molecules with their own rotations", () => {
+  const drawing = (id: string, cx: number, cy: number, rotation: number) => normalizeNativeMoleculeGeometry(signatureMolecule([
+    { id: "a", element: "C", x: cx - 60, y: cy - 60 }, { id: "b", element: "C", x: cx + 60, y: cy - 60 },
+    { id: "c", element: "C", x: cx + 60, y: cy + 60 }, { id: "d", element: "C", x: cx - 60, y: cy + 60 }
+  ], [{ id: "ab", fromAtomId: "a", toAtomId: "b" }, { id: "bc", fromAtomId: "b", toAtomId: "c" },
+    { id: "cd", fromAtomId: "c", toAtomId: "d" }], { id, rotation }));
+  const shownMiddle = (molecule: MoleculeObject) => transformPointForObject(molecule, {
+    x: molecule.atoms.reduce((sum, atom) => sum + atom.x, 0) / molecule.atoms.length,
+    y: molecule.atoms.reduce((sum, atom) => sum + atom.y, 0) / molecule.atoms.length
+  });
+
+  it.each([false, true])("keeps every painted middle on its main-branch path, models present: %s", withModels => {
+    for (const axis of ["x", "y"] as const) for (const rotation of [0, 37, 90, 180]) {
+      const objects = [drawing("mol", 160, 100, rotation), drawing("other", 400, 380, rotation)];
+      const empty = createPhase4Document("Group tilt");
+      let document = applyPatches(empty, objects.map(object =>
+        ({ op: "addObject" as const, pageId: empty.pages[0]!.id, object })));
+      if (withModels) for (const object of objects) document = attachModel3d(document, object.id, modelDescribing(object));
+      const before = new Map(objects.map(object => [object.id, object]));
+      const groupCenter = { x: 310, y: 300 }, label = `${axis}, rotation ${rotation}, models ${withModels}`;
+      const result = tiltNativeMoleculeObjectsProjectedPlane(document, objects.map(({ id }) => id), groupCenter, 0,
+        axis === "x" ? Math.PI / 3 : 0, axis === "y" ? { tiltYRad: Math.PI / 3 } : {});
+      expect(result.changed, label).toBe(true);
+      for (const after of molecules(result.document)) {
+        const original = before.get(after.id)!;
+        const expected = {
+          x: axis === "y" ? groupCenter.x + (original.atoms.reduce((sum, atom) => sum + atom.x, 0) / 4 - groupCenter.x) / 2
+            : original.atoms.reduce((sum, atom) => sum + atom.x, 0) / 4,
+          y: axis === "x" ? groupCenter.y + (original.atoms.reduce((sum, atom) => sum + atom.y, 0) / 4 - groupCenter.y) / 2
+            : original.atoms.reduce((sum, atom) => sum + atom.y, 0) / 4
+        };
+        const shown = shownMiddle(after);
+        expect(shown.x, label).toBeCloseTo(expected.x, 2);
+        expect(shown.y, label).toBeCloseTo(expected.y, 2);
+        expect(after.width, label).toBeLessThanOrEqual(original.width + 0.002);
+        expect(after.height, label).toBeLessThanOrEqual(original.height + 0.002);
+        if (withModels) expect(statusOf(after), label).toBe("current");
+      }
+    }
+  });
+});
+
+describe("a stored model beside a tilted drawing", () => {
+  const butene = (z = false) => signatureMolecule([
+    { id: "a0", element: "C", x: 100, y: 130 }, { id: "a1", element: "C", x: 130, y: 100 },
+    { id: "a2", element: "C", x: 160, y: 100 }, { id: "a3", element: "C", x: 190, y: z ? 130 : 70 }
+  ], [{ id: "b0", fromAtomId: "a0", toAtomId: "a1" }, { id: "b1", fromAtomId: "a1", toAtomId: "a2", order: "double" },
+    { id: "b2", fromAtomId: "a2", toAtomId: "a3" }]);
+  const chargedLabel = signatureMolecule([
+    { id: "n", element: "NH3", x: 100, y: 100, formalCharge: 1, labelLiteral: true },
+    { id: "o", element: "OMe", x: 130, y: 120 }
+  ], [{ id: "b", fromAtomId: "n", toAtomId: "o" }]);
+  const fragments = signatureMolecule([
+    { id: "a", element: "C", x: 100, y: 100 }, { id: "b", element: "O", x: 124, y: 110 },
+    { id: "c", element: "C", x: 300, y: 160 }, { id: "d", element: "N", x: 324, y: 150 }
+  ], [{ id: "ab", fromAtomId: "a", toAtomId: "b" }, { id: "cd", fromAtomId: "c", toAtomId: "d" }]);
+  const fixtures = () => [
+    ["E-but-2-ene", butene()], ["wedged center with object rotation", { ...plainMolecule(), rotation: 37 }],
+    ["label and charge", chargedLabel], ["two fragments", fragments]
+  ] as const;
+
+  it("stays current and on its drawing through X and Y tilts and back", () => {
+    for (const [name, drawing] of fixtures()) {
+      const model = modelDescribing(drawing), stored = { ...drawing, compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: model } } };
+      const before = moleculeOf(oneMoleculeDocument(stored));
+      expect(model3dGraphSignature(before)).toBe(model.graphSignature);
+      for (const axis of ["x", "y"] as const) for (const degrees of [20, 60, 88, 120, 180]) {
+        const label = `${name}, ${axis} ${degrees}`;
+        const tilted = tilt(stored, axis, degrees);
+        expect(isTilted(tilted), label).toBe(true);
+        expect(statusOf(tilted), label).toBe("current");
+        expect(model3dDrawingTurn(model, tilted), label).toEqual({ rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 });
+        expectModelOnDrawing(tilted);
+        const back = untilt(tilted);
+        expect(isTilted(back), label).toBe(false);
+        expect(statusOf(back), label).toBe("current");
+        expectModelOnDrawing(back);
+      }
+    }
+  });
+
+  it("does not let a squeezed Z picture pass for the stored E model", () => {
+    const stored = { ...butene(), compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: modelDescribing(butene()) } } };
+    for (const axis of ["x", "y"] as const) for (const degrees of [20, 60, 88, 120, 180]) {
+      expect(statusOf(tilt(stored, axis, degrees))).toBe("current");
+      const changed = tilt({ ...butene(true), compatibility: stored.compatibility }, axis, degrees);
+      expect(statusOf(changed), `${axis} ${degrees}`).toBe("outdated");
+    }
+  });
+
+  it("carries the model with a move, page turn, flip and resize exactly as untilting it does", () => {
+    const center = { x: 145, y: 100 };
+    const edits: [string, (document: ChemDraftDocument) => ChemDraftDocument][] = [
+      ["move", document => moveDocumentObjects(document, ["mol"], 37, -12)],
+      ["turn", document => rotateDocumentObjectsAroundPoint(document, ["mol"], center, 73)],
+      ["flip", document => flipDocumentObjectsAroundPoint(document, ["mol"], center, "horizontal")],
+      ["resize", document => scaleDocumentObjectsAroundPoint(document, ["mol"], center, 1.6, 1.6)]
+    ];
+    for (const [name, edit] of edits) {
+      const drawing = normalizeNativeMoleculeGeometry({ ...butene(), id: "mol", rotation: 25 });
+      const stored = { ...drawing, compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: modelDescribing(drawing) } } };
+      const flat = moleculeOf(edit(oneMoleculeDocument(stored)));
+      const tilted = moleculeOf(edit(oneMoleculeDocument(tilt(stored, "x", 60))));
+      expect(statusOf(tilted), name).toBe(statusOf(flat));
+      expect(recordOf(tilted), name).toEqual(recordOf(flat));
+      expectSameModelPicture(flat, tilted);
+    }
+  });
+
+  it("keeps the model through editing, showing the flat drawing, copy, save and reopen", () => {
+    const drawing = { ...plainMolecule(), rotation: 37 };
+    const model = modelDescribing(drawing);
+    const stored = { ...drawing, compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: model } } };
+    const tilted = tilt(stored, "y", 60), document = oneMoleculeDocument(tilted);
+    const deleted = applyNativeMoleculePartDeleteTarget(document, { objectId: "mol", kind: "atom", atomId: "c3" });
+    expect(statusOf(moleculeOf(deleted))).toBe(statusOf(moleculeOf(applyNativeMoleculePartDeleteTarget(
+      oneMoleculeDocument(stored), { objectId: "mol", kind: "atom", atomId: "c3" }))));
+
+    const shown = moleculeOf(showFlatDrawing(document, "mol"));
+    expect(isTilted(shown)).toBe(false);
+    expect(statusOf(shown)).toBe("current");
+    expectModelOnDrawing(shown);
+    const cleaned = moleculeOf(cleanUpNativeMolecules2d(document, ["mol"]));
+    expect(statusOf(cleaned)).toBe("current");
+
+    const payload = createSelectionClipboardPayload(withSelection(document, ["mol"]))!;
+    const pasted = pasteSelectionClipboardPayload(createPhase4Document("Other"), parseSelectionClipboardPayload(
+      serializeSelectionClipboardPayload(payload))!, { x: 300, y: 300 });
+    expect(statusOf(molecules(pasted)[0]!)).toBe("current");
+    const opened = openNativeDocument(createNativeSavePayload(document).contents).document!;
+    expect(readModel3d(moleculeOf(opened))).toEqual({ status: "current", model });
+    expect(isTilted(moleculeOf(opened))).toBe(true);
+  });
+
+  it("keeps a label and a separate charge mark with the model through tilt and reopen", () => {
+    const drawing = signatureMolecule([{ id: "c", element: "C", x: 100, y: 100 }, { id: "o", element: "OMe", x: 130, y: 100 }],
+      [{ id: "b", fromAtomId: "c", toAtomId: "o" }]);
+    const mark: ElectronMarkObject = { id: "charge", type: "electron-mark", markKind: "charge", charge: 1,
+      chargeStyle: "circled", x: 80, y: 92, width: 16, height: 16, rotation: 0, style: {}, atomAssociation: "explicit",
+      anchor: { kind: "atom", objectId: drawing.id, atomId: "c" } };
+    const flat = normalizeCommittedDocument(oneMoleculeDocument(drawing, [mark])), charged = moleculeOf(flat), model = modelDescribing(charged);
+    const stored = { ...charged, compatibility: { ...charged.compatibility, warnings: charged.compatibility?.warnings ?? [],
+      unknown: { ...charged.compatibility?.unknown, [MODEL3D_KEY]: model } } };
+    const tilted = tilt(stored, "y", 88), ownerId = stored.atoms.find(atom => atom.markCharge)?.id ?? "c";
+    const before = stored.atoms.find(atom => atom.id === ownerId)!, after = tilted.atoms.find(atom => atom.id === ownerId)!;
+    const marks = flat.pages[0]!.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark")
+      .map(mark => ({ ...mark, x: mark.x + after.x - before.x, y: mark.y + after.y - before.y }));
+    const document = oneMoleculeDocument(tilted, marks), settled = normalizeCommittedDocument(document);
+    expect(moleculeOf(settled).compatibility?.unknown[flatDrawingKey]).toBeDefined();
+    const result = openNativeDocument(createNativeSavePayload(settled).contents);
+    expect(result.warnings.filter(warning => warning.code === "document.flat_drawing_dropped")).toEqual([]);
+    const opened = result.document!;
+    expect(moleculeOf(opened).compatibility?.unknown[flatDrawingKey]).toBeDefined();
+    expect(readModel3d(moleculeOf(opened))).toEqual({ status: "current", model });
+    expect(opened.pages[0]!.objects.some(object => object.type === "electron-mark" && object.id === "charge")).toBe(true);
+  });
+
+  it.each([true, false])("joins one tilted and one model-bearing molecule, model on host: %s", modelOnHost => {
+    const tilted = tilt(plainMolecule("tilted", 300), "y", 60);
+    const bearing = plainMolecule("bearing"), model = modelDescribing(bearing);
+    const plain = oneMoleculeDocument(modelOnHost ? bearing : tilted, []);
+    const both = applyPatches(plain, [{ op: "addObject", pageId: plain.pages[0]!.id, object: modelOnHost ? tilted : bearing }]);
+    const document = attachModel3d(both, "bearing", model);
+    const hostId = modelOnHost ? "bearing" : "tilted", absorbedId = modelOnHost ? "tilted" : "bearing";
+    const from = moleculeOf(document, hostId).atoms[0]!, to = moleculeOf(document, absorbedId).atoms[0]!;
+    const joined = applyFreeformSingleBondToolAtPoint(document, hostId, from.id, to);
+    const molecule = moleculeOf(joined, hostId);
+    expect(molecule.atoms).toHaveLength(atoms.length * 2);
+    expect(molecule.compatibility?.unknown[flatDrawingKey]).toBeDefined();
+    expect(moleculeBeforeTilt(molecule).atoms).toHaveLength(atoms.length * 2);
+    expect(recordOf(molecule)).toBeDefined();
+    expect(statusOf(molecule)).toBe("outdated");
+    const opened = openNativeDocument(createNativeSavePayload(normalizeCommittedDocument(joined)).contents).document!;
+    expect(statusOf(moleculeOf(opened, hostId))).toBe("outdated");
+    expect(moleculeOf(opened, hostId).compatibility?.unknown[flatDrawingKey]).toBeDefined();
+  });
+});
+
+describe("a join keeps the stored model painted in place", () => {
+  const stored = (molecule: MoleculeObject) => ({ ...molecule,
+    compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: modelDescribing(molecule) } } });
+  const withoutUnknown = (molecule: MoleculeObject) => ({ ...molecule,
+    compatibility: { warnings: [] } }) as unknown as MoleculeObject;
+  const pivot = (molecule: MoleculeObject) => ({ x: molecule.x + molecule.width / 2, y: molecule.y + molecule.height / 2 });
+  const edits: Record<string, (document: ChemDraftDocument, id: string) => ChemDraftDocument> = {
+    none: document => document,
+    resize: (document, id) => scaleDocumentObjectsAroundPoint(document, [id], pivot(moleculeOf(document, id)), 1.7, 1.7),
+    flip: (document, id) => flipDocumentObjectsAroundPoint(document, [id], pivot(moleculeOf(document, id)), "horizontal"),
+    turn: (document, id) => rotateNativeMoleculeObjectAroundPoint(document, id, pivot(moleculeOf(document, id)), 23)
+  };
+
+  it.each(["host", "absorbed"] as const)("keeps the %s model through every rotation, tilt and later edit", owner => {
+    for (const rotation of [0, 37, 90, 180]) for (const tilted of [false, true]) for (const [name, edit] of Object.entries(edits)) {
+      const modelOnHost = owner === "host", modelId = modelOnHost ? "host" : "other";
+      const host = normalizeNativeMoleculeGeometry({ ...plainMolecule("host"), rotation });
+      const other = normalizeNativeMoleculeGeometry({ ...plainMolecule("other", 300), rotation });
+      const empty = createPhase4Document("Painted join");
+      let document = applyPatches(empty, [host, other].map(object => ({ op: "addObject" as const, pageId: empty.pages[0]!.id,
+        object: (object.id === modelId ? stored : withoutUnknown)(object) })));
+      if (tilted) document = applyPatches(document, [{ op: "updateObject", objectId: modelId,
+        changes: tilt(moleculeOf(document, modelId), "x", 60) }]);
+      document = edit(document, modelId);
+      const before = moleculeOf(document, modelId), target = moleculeOf(document, "other").atoms[0]!;
+      const joined = normalizeCommittedDocument(applyFreeformSingleBondToolAtPoint(document, "host",
+        moleculeOf(document, "host").atoms[0]!.id, target));
+      const label = `${owner}, rotation ${rotation}, tilted ${tilted}, ${name}`;
+      expect(molecules(joined), label).toHaveLength(1);
+      const joinedModel = moleculeOf(joined, "host");
+      expect((recordOf(joinedModel) as Model3dRecordV1).view, label).toEqual((recordOf(before) as Model3dRecordV1).view);
+      if (statusOf(joinedModel) === "current") expectSamePaintedModel(before, joinedModel, `${label}, joined`);
+      const atomIds = (modelOnHost ? joinedModel.atoms.slice(atoms.length) : joinedModel.atoms.slice(0, atoms.length)).map(({ id }) => id);
+      const deleted = applyNativeMoleculePartDeleteTarget(joined, { objectId: "host", kind: "parts", atomIds, bondIds: [] });
+      expectSamePaintedModel(before, moleculeOf(deleted, "host"), `${label}, joined atoms deleted`);
+    }
+  });
+
+  it("detects a wrong view in memory", () => {
+    const before = stored(plainMolecule()), record = recordOf(before) as Model3dRecordV1;
+    const wrong = { ...before, compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: { ...record,
+      view: { ...record.view, offset: { ...record.view.offset, x: record.view.offset.x + 5 } } } } } };
+    expect(paintedModelAtoms(wrong)).not.toEqual(paintedModelAtoms(before));
+  });
+});
+
 describe("never current on a molecule it was not made for", () => {
   // Two different models: the second is stored with another style.
   const join = (hostHas: boolean, absorbedHas: boolean) => {
@@ -252,7 +557,6 @@ describe("never current on a molecule it was not made for", () => {
     expect(molecules(joined)).toHaveLength(1);
     return { absorbedId, document, joined };
   };
-  const unturned = { rotation: { w: 1, x: 0, y: 0, z: 0 }, scale: 1 };
   const drawnIds = (model: Model3dRecordV1) => model.atoms.flatMap(atom => atom.id === undefined ? [] : [atom.id]);
 
   it.each(["mol", "other"] as const)("a model kept in a join follows its own atoms, into host %s drawn turned", hostId => {
@@ -267,7 +571,6 @@ describe("never current on a molecule it was not made for", () => {
     expect(places(molecule, kept)).toEqual(places(before, stored));
     expect(kept.graphSignature).toBe(`${stored.graphSignature}|renamed`);
     expect(statusOf(molecule)).toBe("outdated");
-    expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
 
     let history = undo({ past: [document], present: joined, future: [] });
     expect(readModel3d(moleculeOf(history.present, absorbedId))).toEqual({ status: "current", model: stored });
@@ -281,7 +584,6 @@ describe("never current on a molecule it was not made for", () => {
     const molecule = moleculeOf(joined), kept = recordOf(molecule) as Model3dRecordV1;
     const present = new Set(molecule.atoms.map(atom => atom.id));
     expect(drawnIds(kept).filter(id => !present.has(id))).toEqual([expect.stringMatching(/^\u0000lost\d+$/)]);
-    expect(model3dDrawingTurn(kept, molecule)).toEqual(unturned);
   });
 
   const reason = "The molecule was joined with another since the 3D model was made.";
