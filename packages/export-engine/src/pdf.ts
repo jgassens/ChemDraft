@@ -132,6 +132,7 @@ export async function exportSvgToPdf(
   // Incoming SVG may embed the reviewed face; validate against its exact bytes.
   if (svgMarkup.includes("@font-face") && svgMarkup.includes("Patrick Hand")) await ensureHandwritingFontLoaded();
   const svgElement = parseSvgElement(svgMarkup, options.domParser, pictures);
+  prepareStoredModelsForPdf(svgElement);
   const warnings: ExportWarning[] = [];
 
   const pdf = new jsPDF({
@@ -412,6 +413,125 @@ function parseSvgElement(svg: string, domParser: DOMParser | undefined, pictures
 
   if (markupBytes > SVG_MARKUP_LIMIT_BYTES) throw new Error("Cannot export PDF: SVG exceeds 256 MB.");
   return parsed.documentElement;
+}
+
+/**
+ * A stored 3D model (`data-model3d-style`, layout-engine storedModel3d.ts) uses things svg2pdf draws otherwise than SVG.
+ * Here they are rewritten so the PDF shows what the page shows. Only inside a model, so every other drawing keeps its
+ * bytes.
+ * - jsPDF paints a gradient fill after the stroke, over its inner half, so a ball's or a stick's outline came out half
+ *   as wide and pale. Such a shape is split into its fill and then its stroke.
+ * - svg2pdf strokes with no gradient. A glossy wire (a line) becomes the outline of its stroke, filled with the
+ *   gradient. A space-filling surface's thin seam cover (a stroke in its own fill) becomes four copies of the
+ *   surface below it, moved by half the stroke's width each way. Any other gradient stroke gets the gradient's last
+ *   color.
+ * - An element's own opacity replaces its group's instead of multiplying it (the rim group's 0.85, the molecule's
+ *   opacity), so each own opacity is made the product.
+ * - A faded group is not painted as one layer, so where two rim pieces overlap they came out darker. The pieces become
+ *   one path, which one stroke paints once.
+ */
+function prepareStoredModelsForPdf(root: Element): void {
+  const models = Array.from(root.querySelectorAll("[data-model3d-style]"));
+  for (const model of models) {
+    for (const group of Array.from(model.querySelectorAll("g[opacity]"))) mergeUnpaintedOutlines(group);
+    const gradients = new Map(Array.from(model.querySelectorAll("linearGradient[id], radialGradient[id]"))
+      .map(gradient => [gradient.getAttribute("id")!, gradient]));
+    const split: Element[] = [], wires: Element[] = [], seams: Element[] = [];
+    const walk = (element: Element, inherited: number) => {
+      const own = element.getAttribute("opacity");
+      const value = own === null ? Number.NaN : Number(own);
+      const opacity = Number.isFinite(value) ? inherited * Math.min(1, Math.max(0, value)) : inherited;
+      if (Number.isFinite(value)) element.setAttribute("opacity", String(opacity));
+      const stroke = element.getAttribute("stroke");
+      const strokeGradient = stroke ? /^url\(#([^)]+)\)$/.exec(stroke)?.[1] : undefined;
+      if (strokeGradient) {
+        if (element.localName === "line") wires.push(element);
+        else if (element.getAttribute("fill") === stroke) seams.push(element);
+        else {
+          const stops = gradients.get(strokeGradient)?.getElementsByTagName("stop");
+          element.setAttribute("stroke", stops?.length ? stops[stops.length - 1]!.getAttribute("stop-color") ?? "none" : "none");
+        }
+      } else if (element.getAttribute("fill")?.startsWith("url(") && stroke && stroke !== "none"
+        && element.getAttribute("stroke-width") !== "0") split.push(element);
+      for (const child of Array.from(element.children)) walk(child, opacity);
+    };
+    walk(model, 1);
+    for (const shape of split) {
+      const outline = shape.cloneNode(false) as Element;
+      outline.removeAttribute("id");
+      outline.setAttribute("fill", "none");
+      shape.setAttribute("stroke", "none");
+      shape.after(outline);
+    }
+    for (const wire of wires) wire.replaceWith(lineStrokeOutline(wire));
+    for (const surface of seams) {
+      surface.setAttribute("stroke", "none");
+      const width = Number(surface.getAttribute("stroke-width") ?? 1);
+      const reach = Number.isFinite(width) ? Math.abs(width) / 2 : 0.5;
+      const transform = surface.getAttribute("transform");
+      for (const [dx, dy] of [[reach, 0], [0, reach], [-reach, 0], [0, -reach]] as const) {
+        const copy = surface.cloneNode(false) as Element;
+        copy.removeAttribute("id");
+        copy.setAttribute("transform", `translate(${dx} ${dy})${transform ? ` ${transform}` : ""}`);
+        surface.before(copy);
+      }
+    }
+  }
+}
+
+/** A path filled with a line's stroke paint that covers what the stroke covers, with its butt or round caps. */
+function lineStrokeOutline(line: Element): Element {
+  const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map(name => Number(line.getAttribute(name) ?? 0)) as [number, number, number, number];
+  const width = Number(line.getAttribute("stroke-width") ?? 1);
+  const r = Number.isFinite(width) ? Math.abs(width) / 2 : 0.5;
+  const round = line.getAttribute("stroke-linecap") === "round";
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  const path = line.ownerDocument.createElementNS(line.namespaceURI, "path");
+  for (const attribute of Array.from(line.attributes)) {
+    if (!["x1", "y1", "x2", "y2", "stroke", "stroke-width", "stroke-linecap", "fill"].includes(attribute.name)) {
+      path.setAttribute(attribute.name, attribute.value);
+    }
+  }
+  path.setAttribute("fill", line.getAttribute("stroke")!);
+  if (!(length > 1e-9) || !Number.isFinite(length)) {
+    // A zero-length round line is a dot; a butt one paints nothing.
+    path.setAttribute("d", round && r > 0 ? `M${x1 - r} ${y1}A${r} ${r} 0 1 0 ${x1 + r} ${y1}A${r} ${r} 0 1 0 ${x1 - r} ${y1}Z` : "M0 0");
+    return path;
+  }
+  // The normal is the direction turned back a quarter, so each cap's clockwise half circle bulges outward.
+  const ux = (x2 - x1) / length, uy = (y2 - y1) / length, nx = uy * r, ny = -ux * r;
+  const cap = (x: number, y: number) => round ? `A${r} ${r} 0 0 1 ${x} ${y}` : `L${x} ${y}`;
+  path.setAttribute("d", `M${x1 + nx} ${y1 + ny}L${x2 + nx} ${y2 + ny}${cap(x2 - nx, y2 - ny)}L${x1 - nx} ${y1 - ny}`
+    + `${cap(x1 + nx, y1 + ny)}Z`);
+  return path;
+}
+
+/** A group's circles and paths that take all their paint from it, as one path for each opacity they have, in order. */
+function mergeUnpaintedOutlines(group: Element): void {
+  const pieces = Array.from(group.children);
+  const geometry: Record<string, readonly string[]> = { circle: ["cx", "cy", "r", "opacity"], path: ["d", "opacity"] };
+  if (pieces.length < 2 || !pieces.every(piece => piece.children.length === 0 && geometry[piece.localName]
+    && Array.from(piece.attributes).every(attribute => geometry[piece.localName]!.includes(attribute.name)))) return;
+  const paths = new Map<string | null, string[]>();
+  for (const piece of pieces) {
+    let d = piece.getAttribute("d") ?? "";
+    // A relative first move would start from the end of the piece before.
+    if (piece.localName === "path" && !/^\s*M/.test(d)) return;
+    if (piece.localName === "circle") {
+      const [cx, cy, r] = ["cx", "cy", "r"].map(name => Number(piece.getAttribute(name)));
+      if (![cx, cy, r].every(Number.isFinite) || r! <= 0) return;
+      d = `M${cx! - r!} ${cy}A${r} ${r} 0 1 0 ${cx! + r!} ${cy}A${r} ${r} 0 1 0 ${cx! - r!} ${cy}Z`;
+    }
+    const opacity = piece.getAttribute("opacity");
+    paths.set(opacity, [...paths.get(opacity) ?? [], d]);
+  }
+  const document = group.ownerDocument;
+  group.replaceChildren(...[...paths].map(([opacity, parts]) => {
+    const path = document.createElementNS(group.namespaceURI, "path");
+    path.setAttribute("d", parts.join(" "));
+    if (opacity !== null) path.setAttribute("opacity", opacity);
+    return path;
+  }));
 }
 
 function isMappedPictureHref(element: Element, href: string, svgRoot: Element, pictureHrefs: ReadonlyMap<string, string>): boolean {

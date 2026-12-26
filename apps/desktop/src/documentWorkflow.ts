@@ -37,7 +37,7 @@ import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
-import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
+import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
   transformGraphicFreehandPoints, transformGraphicPathNodes, translateGraphicObjectData
@@ -26025,6 +26025,8 @@ export function exportPhase4Cdxml(
   document: ChemDraftDocument,
   options: CdxmlTextExportOptions = {}
 ): TextExportResult {
+  // CDXML holds the 2D drawing: a copy's crop grown for a 3D model it cannot hold is written as the drawing's own.
+  document = copyAsDrawingCrops.get(document)?.() ?? document;
   const result = exportDocumentToCdxmlText(document, options);
   return { ...result, warnings: [...nativeDocumentExportWarnings(document), ...result.warnings] };
 }
@@ -26746,6 +26748,9 @@ function copyAsOverflowBounds(object: DocumentObject, still: LayoutBounds): Layo
   return null;
 }
 
+/** For a picture crop grown for stored 3D models, the crop of the drawings alone (`copyAsScopedDocument`). */
+const copyAsDrawingCrops = new WeakMap<ChemDraftDocument, () => ChemDraftDocument>();
+
 /**
  * A temporary document holding only the copy scope, translated onto a page fitted to its bounds —
  * so a copied SVG/PNG/CDXML frames the selection instead of reproducing a mostly-empty page.
@@ -26755,6 +26760,12 @@ function copyAsOverflowBounds(object: DocumentObject, still: LayoutBounds): Layo
  * wide with its label drawn to 116). A side whose overflow stays at least `copyAsInkClearancePx` inside the crop
  * keeps it exactly, so a copy that fitted keeps its size and position to the bit; a side it comes closer to, or
  * crosses, moves out to `copyAsPagePaddingPx` past it.
+ *
+ * A stored 3D model the picture draws is held whole. Where it stands in for its drawing, the drawing, the marks
+ * left out with it and an arrow's stored frame there are not measured: a mechanism arrow is measured as painted,
+ * ending on the model. Copy As CDXML of such a crop (`exportPhase4Cdxml`) holds the 2D drawing, framed as if no
+ * model were drawn, so its bytes are those of the same copy without the model. A scope without a drawn model takes
+ * none of this.
  */
 export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocument {
   const page = firstPage(document);
@@ -26762,8 +26773,47 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
   if (objects.length === 0) {
     return document;
   }
+  // The scoped page is planned alone, so its models, marks and anchors are read from the scope.
+  const models = storedModel3dOnPage({ ...page, objects: [...objects] });
+  if (!models) return copyAsFramedDocument(document, page, objects);
+  const pictured = copyAsFramedDocument(document, page, objects, models);
+  let drawings: ChemDraftDocument | undefined;
+  copyAsDrawingCrops.set(pictured, () => drawings ??= copyAsFramedDocument(document, page, objects));
+  return pictured;
+}
 
-  const bounds = objects.map((object): ObjectBounds => {
+function copyAsFramedDocument(document: ChemDraftDocument, page: DocumentPage, objects: readonly DocumentObject[],
+  models?: NonNullable<ReturnType<typeof storedModel3dOnPage>>): ChemDraftDocument {
+  // A mark left out with a drawing, or an arrow that ends on its model, is not where its frame says.
+  const hiddenIds = new Set([...models?.models ?? []].flatMap(([object, model]) => model.hidesDrawing ? [object.id] : []));
+  const endsOnModel = (object: MechanismArrowObject) => [object.source, object.target].some(({ kind, objectId = "" }) =>
+    kind === "atom" || kind === "bond" ? hiddenIds.has(objectId) : kind === "object" && models!.hiddenMarkIds.has(objectId));
+  const turnedFrame = (object: DocumentObject, frame: LayoutBounds): ObjectBounds => {
+    // The non-graphic visual-bounds fallback does not rotate arrows, brackets or
+    // other stored frames. Transform their page-space corners about the SVG pivot.
+    const points = [
+      { x: frame.x, y: frame.y },
+      { x: frame.x + frame.width, y: frame.y },
+      { x: frame.x + frame.width, y: frame.y + frame.height },
+      { x: frame.x, y: frame.y + frame.height }
+    ].map((point) => transformPointForObject(object, point));
+    const x = Math.min(...points.map((point) => point.x));
+    const y = Math.min(...points.map((point) => point.y));
+    return { x, y,
+      width: Math.max(...points.map((point) => point.x)) - x,
+      height: Math.max(...points.map((point) => point.y)) - y };
+  };
+  const measured = models ? objects.filter(object => !models.hiddenMarkIds.has(object.id)) : objects;
+
+  const bounds = measured.map((object): ObjectBounds => {
+    if (models) {
+      const model = models.models.get(object);
+      if (model?.hidesDrawing) return model.bounds;
+      if (object.type === "mechanism-arrow" && endsOnModel(object)) {
+        const painted = documentObjectInteractionBounds(object, objects);
+        return object.rotation === 0 ? painted : turnedFrame(object, painted);
+      }
+    }
     // A plane tilt changes ellipse ink bounds even with zero in-plane rotation.
     if (object.type === "graphic" && object.graphicKind === "ellipse") {
       return documentObjectVisualBounds(object, page.objects);
@@ -26779,21 +26829,7 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
     if (object.type === "text") return textVisualBoundsForArrangement(object);
     if (object.type === "molecule") return moleculeVisualBoundsForArrangement(object);
     if (object.type === "table") return tableVisualBoundsForArrangement(object);
-
-    // The non-graphic visual-bounds fallback does not rotate arrows, brackets or
-    // other stored frames. Transform their page-space corners about the SVG pivot.
-    const frame = documentObjectVisualBounds(object, page.objects);
-    const points = [
-      { x: frame.x, y: frame.y },
-      { x: frame.x + frame.width, y: frame.y },
-      { x: frame.x + frame.width, y: frame.y + frame.height },
-      { x: frame.x, y: frame.y + frame.height }
-    ].map((point) => transformPointForObject(object, point));
-    const x = Math.min(...points.map((point) => point.x));
-    const y = Math.min(...points.map((point) => point.y));
-    return { x, y,
-      width: Math.max(...points.map((point) => point.x)) - x,
-      height: Math.max(...points.map((point) => point.y)) - y };
+    return turnedFrame(object, documentObjectVisualBounds(object, page.objects));
   });
   const minX = Math.min(...bounds.map((bound) => bound.x));
   const minY = Math.min(...bounds.map((bound) => bound.y));
@@ -26803,7 +26839,13 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
   // overflow stays `copyAsInkClearancePx` inside it.
   const stillReach = copyAsPagePaddingPx - copyAsInkClearancePx;
   const still = { x: minX - stillReach, y: minY - stillReach, width: maxX - minX + stillReach * 2, height: maxY - minY + stillReach * 2 };
-  const drawn = unionLayoutBounds(objects.flatMap((object) => copyAsOverflowBounds(object, still) ?? []));
+  // A model drawn over its drawing is ink past the drawing's frame; one standing in for it is the frame already.
+  const drawn = unionLayoutBounds(measured.flatMap((object) => {
+    const model = models?.models.get(object);
+    if (model?.hidesDrawing) return [];
+    const overflow = copyAsOverflowBounds(object, still);
+    return model ? [model.bounds, ...overflow ? [overflow] : []] : overflow ?? [];
+  }));
   const grow = (reach: number) => reach > stillReach + 1e-6 ? reach : 0;
   const growLeft = drawn ? grow(minX - drawn.x) : 0;
   const growTop = drawn ? grow(minY - drawn.y) : 0;

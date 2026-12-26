@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+// Pictures the app makes of a page or a selection hold a stored 3D model whole, as the page draws it, and the chemistry
+// copied beside them is the 2D drawing's, byte for byte.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  applyPatches, withoutModel3d,
+  type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MechanismArrowObject, type MoleculeObject
+} from "@chemdraft/chem-core";
+import { storedModel3dOnPage, type LayoutBounds } from "@chemdraft/layout-engine";
+import { storedModel3dMolecule as stored } from "@chemdraft/layout-engine/testing";
+import { copyAsPagePaddingPx } from "@chemdraft/document-workflow-core";
+import {
+  copyAsMolfile, copyAsScopedDocument, copyAsSmiles, createPhase4Document, createSelectionClipboardPayload, exportPhase4Cdxml
+} from "./documentWorkflow";
+import { createDialogExportPreview, createDialogExportResult, exportDialogFrame, exportFrameClipsObjects, formatExportStatus }
+  from "./documentWindow/export/exportDialogResult";
+import { exportFixture } from "./dialogs/exportTestFixtures";
+import { selectionClipboardImageItems } from "./selectionClipboard";
+
+const native = vi.hoisted(() => ({ raster: vi.fn() }));
+vi.mock("./nativeRasterExport", () => ({ rasterizeSvgNative: native.raster }));
+vi.mock("./window-manager", async original => ({ ...await original<typeof import("./window-manager")>(), isDesktopRuntime: () => true }));
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); native.raster.mockReset(); });
+const onePixelPng = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="),
+  character => character.charCodeAt(0));
+
+function documentOf(objects: DocumentObject[], selected: string[] = []): ChemDraftDocument {
+  const base = createPhase4Document("Model pictures");
+  const pageId = base.pages[0]!.id;
+  return applyPatches(base, [...objects.map(object => ({ op: "addObject" as const, pageId, object })),
+    { op: "setSelection" as const, pageId, objectIds: selected }]);
+}
+const withoutModels = (document: ChemDraftDocument): ChemDraftDocument => ({ ...document, pages: document.pages.map(page =>
+  ({ ...page, objects: page.objects.map(object => object.type === "molecule" ? withoutModel3d(object) : object) })) });
+const modelBounds = (document: ChemDraftDocument, id: string): LayoutBounds => {
+  const page = document.pages[0]!;
+  return storedModel3dOnPage(page)!.models.get(page.objects.find(object => object.id === id)!)!.bounds;
+};
+const pageBox = (document: ChemDraftDocument): LayoutBounds =>
+  ({ x: 0, y: 0, width: document.pages[0]!.width, height: document.pages[0]!.height });
+/** Whether `inner` lies in `outer` with at least `margin` to spare on every side. */
+const within = (inner: LayoutBounds, outer: LayoutBounds, margin = 0) => inner.x >= outer.x + margin - 1e-6
+  && inner.y >= outer.y + margin - 1e-6 && inner.x + inner.width <= outer.x + outer.width - margin + 1e-6
+  && inner.y + inner.height <= outer.y + outer.height - margin + 1e-6;
+// CDXML always carries ChemDraft's own embedded copy and its hash.
+const ownCopy = (contents: string) => contents.replace(/<objecttag Name="org\.chemdraft\/native-(?:payload-hash|document)"[^>]*\/>/g, "");
+
+function lonePair(molecule: MoleculeObject): ElectronMarkObject {
+  const atom = molecule.atoms.find(a => a.id === "a3")!;
+  return { id: "pair", type: "electron-mark", markKind: "lone-pair", x: atom.x + 9, y: atom.y - 6, width: 12, height: 12, rotation: 0,
+    style: {}, anchor: { kind: "atom", objectId: molecule.id, atomId: "a3" } };
+}
+
+describe("a copied picture and the Content crop hold the model", () => {
+  it("of one molecule shown as its model, and nothing of the drawing it stands in for", () => {
+    const molecule = stored("caffeine");
+    const scoped = copyAsScopedDocument(documentOf([molecule], [molecule.id]));
+    const model = modelBounds(scoped, molecule.id);
+    expect(model.x).toBeCloseTo(copyAsPagePaddingPx, 6);
+    expect(model.y).toBeCloseTo(copyAsPagePaddingPx, 6);
+    expect(scoped.pages[0]!.width).toBeCloseTo(model.width + 2 * copyAsPagePaddingPx, 6);
+    expect(scoped.pages[0]!.height).toBeCloseTo(model.height + 2 * copyAsPagePaddingPx, 6);
+    // The marks left out with the drawing take no room either.
+    const marked = copyAsScopedDocument(documentOf([molecule, lonePair(molecule)], [molecule.id]));
+    expect(marked.pages[0]!.objects.map(object => object.id)).toEqual([molecule.id, "pair"]);
+    expect([marked.pages[0]!.width, marked.pages[0]!.height]).toEqual([scoped.pages[0]!.width, scoped.pages[0]!.height]);
+  });
+
+  it("of one molecule shown with its model, together with the drawing", () => {
+    const molecule = stored("caffeine", { show: "both" });
+    const scoped = copyAsScopedDocument(documentOf([molecule], [molecule.id]));
+    const drawing = copyAsScopedDocument(documentOf([withoutModel3d(molecule)], [molecule.id]));
+    expect(within(modelBounds(scoped, molecule.id), pageBox(scoped), copyAsPagePaddingPx)).toBe(true);
+    // The model sits above the drawing: the crop grows up by it and keeps the drawing's other sides.
+    expect(scoped.pages[0]!.width).toBeCloseTo(drawing.pages[0]!.width, 6);
+    expect(scoped.pages[0]!.height).toBeGreaterThan(drawing.pages[0]!.height + 100);
+  });
+
+  it("of several molecules, each model whole, and an arrow as painted, ending on a model", () => {
+    const first = stored("caffeine", { view: { offset: { x: -40, y: -160 } } });
+    const second = stored("ibuprofen", { id: "second", x: 560, show: "both", settings: { style: "space-filling", background: "card" } });
+    const other = stored("alanine", { id: "other", x: 420, y: 520, show: "2d" });
+    const arrow: MechanismArrowObject = { id: "arrow", type: "mechanism-arrow", arrowKind: "full-headed", rotation: 0, style: {},
+      x: 2000, y: 2000, width: 10, height: 10, controlPoints: [], warnings: [],
+      source: { kind: "atom", objectId: first.id, atomId: "a3" }, target: { kind: "atom", objectId: other.id, atomId: "a1" } };
+    const scoped = copyAsScopedDocument(documentOf([first, second, other, arrow], [first.id, second.id, other.id, arrow.id]));
+    for (const id of [first.id, second.id]) expect(within(modelBounds(scoped, id), pageBox(scoped), copyAsPagePaddingPx - 1e-6)).toBe(true);
+    // The arrow's stored frame, 2000 units away, is not measured.
+    expect(scoped.pages[0]!.width).toBeLessThan(1000);
+    expect(scoped.pages[0]!.height).toBeLessThan(1000);
+  });
+
+  it("in the picture flavors of a copy", async () => {
+    native.raster.mockResolvedValue({ bytes: onePixelPng, warnings: [] });
+    const molecule = stored("caffeine");
+    const document = documentOf([molecule], [molecule.id]);
+    const payload = createSelectionClipboardPayload(document)!;
+    const { items } = await selectionClipboardImageItems(document, payload, "windows");
+    const svgItem = items.find(item => item.type === "image/svg+xml");
+    const svg = svgItem && "text" in svgItem ? svgItem.text : "";
+    const scoped = copyAsScopedDocument(document);
+    expect(svg).toContain(`viewBox="0 0 ${scoped.pages[0]!.width} ${scoped.pages[0]!.height}"`);
+    expect(svg).toContain('data-model3d-style="ball-stick"');
+  });
+
+  it("leaves a copy without a drawn model as it was", () => {
+    const plain = withoutModel3d(stored("caffeine"));
+    const flat = stored("caffeine", { show: "2d" });
+    const expected = copyAsScopedDocument(documentOf([plain], [plain.id]));
+    const scoped = copyAsScopedDocument(documentOf([flat], [flat.id]));
+    expect(withoutModels(scoped).pages).toEqual(expected.pages);
+    expect(exportPhase4Cdxml(scoped).contents).not.toBe(exportPhase4Cdxml(expected).contents);
+    expect(ownCopy(exportPhase4Cdxml(scoped).contents)).toBe(ownCopy(exportPhase4Cdxml(expected).contents));
+  });
+});
+
+describe("the chemistry copied beside the picture is the 2D drawing's", () => {
+  it.each(["3d", "both"] as const)("byte for byte, for a model shown %s", async show => {
+    const molecule = stored("caffeine", { show });
+    const other = stored("alanine", { id: "other", x: 520, show: "both" });
+    const document = documentOf([molecule, other], [molecule.id, other.id]);
+    const plain = withoutModels(document);
+    // Copy As CDXML writes the copy's crop.
+    const cdxml = [exportPhase4Cdxml(copyAsScopedDocument(document)).contents, exportPhase4Cdxml(copyAsScopedDocument(plain)).contents];
+    expect(ownCopy(cdxml[0]!)).toBe(ownCopy(cdxml[1]!));
+    for (const version of ["v2000", "v3000"] as const) expect(copyAsMolfile(document, version)).toBe(copyAsMolfile(plain, version));
+    expect(await copyAsSmiles(document)).toBe(await copyAsSmiles(plain));
+    // The export dialog writes CDXML and CDX of the document, whatever the crop.
+    for (const format of ["cdxml", "cdx"] as const) {
+      const state = { ...exportFixture(), format, busy: false, presentation: { width: 400, dpi: 96, crop: "content" as const, background: "white" as const } };
+      const [ours, theirs] = await Promise.all([createDialogExportResult(document, state), createDialogExportResult(plain, state)]);
+      if (ours.kind === "text" && theirs.kind === "text") expect(ownCopy(ours.contents)).toBe(ownCopy(theirs.contents));
+      else if (ours.kind === "binary" && theirs.kind === "binary") expect(Buffer.from(ours.bytes).equals(Buffer.from(theirs.bytes))).toBe(true);
+      else throw new Error("mixed kinds");
+    }
+  });
+});
+
+describe("the export dialog", () => {
+  it("frames the Content crop and the Page around the model", () => {
+    const page = createPhase4Document("Page").pages[0]!;
+    // The drawing reaches past the bottom edge; its model sits 300 units higher, on the page.
+    const hidden = stored("caffeine", { y: page.height + 40, view: { offset: { x: 0, y: -300 } } });
+    const document = documentOf([hidden]);
+    const frame = exportDialogFrame(document);
+    expect(frame.page).toEqual({ width: page.width, height: page.height });
+    const model = modelBounds(document, hidden.id);
+    expect(frame.content.width).toBeCloseTo(model.width + 2 * copyAsPagePaddingPx, 6);
+    expect(frame.content.height).toBeCloseTo(model.height + 2 * copyAsPagePaddingPx, 6);
+    // The drawing it stands in for lies outside the page, and is not drawn: nothing is said to be cut.
+    expect(exportFrameClipsObjects(document.pages[0]!)).toBe(false);
+    expect(exportFrameClipsObjects(withoutModels(document).pages[0]!)).toBe(true);
+    // A model past the top edge grows the Page export.
+    const above = documentOf([stored("caffeine", { view: { offset: { x: 0, y: -400 } } })]);
+    expect(exportDialogFrame(above).page.height).toBeGreaterThan(page.height + 50);
+  });
+
+  it("says when a model could not be drawn, as it says other warnings", async () => {
+    const molecule = stored("caffeine");
+    const outdated = { ...molecule, atoms: molecule.atoms.map(atom => atom.id === "a3" ? { ...atom, element: "S" } : atom) };
+    const document = documentOf([outdated]);
+    native.raster.mockResolvedValue({ bytes: new Uint8Array([1, 2, 3]), warnings: [] });
+    // The PDF writer measures text with the DOM, which jsdom does not lay out.
+    vi.stubGlobal("getComputedStyle", window.getComputedStyle.bind(window));
+    Object.defineProperty(SVGElement.prototype, "getBBox", { configurable: true, value: () => ({ x: 0, y: 0, width: 80, height: 16 }) });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    for (const format of ["svg", "pdf", "png"] as const) {
+      const result = await createDialogExportResult(document, { ...exportFixture(), format, busy: false });
+      expect(result.warnings, format).toEqual([expect.objectContaining({ code: "model3d-outdated", severity: "warning", objectId: molecule.id,
+        message: expect.stringContaining("The stored 3D model is out of date and is not drawn.") })]);
+      expect(formatExportStatus("Drawing", format, result.warnings)).toBe("Exported Drawing with 1 warning(s)");
+    }
+    const preview = await createDialogExportPreview(document, { ...exportFixture(), format: "svg" });
+    expect(preview.warnings).toEqual([expect.stringContaining("The stored 3D model is out of date and is not drawn.")]);
+  }, 60_000);
+});

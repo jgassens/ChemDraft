@@ -3013,3 +3013,25 @@ closing the window saves the session as before and the relaunch restores it.
 - A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
 - Open Interactive 3D while an atom is lit: the ring goes at once, and Interactive 3D behaves as before.
 - Linux on aarch64 (no 3D engine): no atom lights and no press pulls; Spin 3D turns and flattens.
+
+## Pictures of a stored 3D model (macOS, Windows and Linux)
+
+Open `packages/chem-core/src/__fixtures__/model3d/released/branch/with.json`, or a document whose molecule
+holds a stored 3D model, and try each style (ball and stick, stick, wireframe, space-filling), flat and
+glossy, with and without the card, with the model shown alone and over its drawing.
+
+- Export the page as PDF, PNG and SVG: each shows the model as the page does, whole. Move the model past the
+  top or left edge of the page first: the exported page grows to hold it, and the page fit asks to enlarge
+  the page when the move is made.
+- Open the PDF in each system's own viewer and zoom far in: ball and stick outlines are as dark and wide as
+  on the page, glossy wires are there, and glossy space-filling surfaces meet without light seams.
+- Print the exported PDF on paper: the same.
+- Select the molecule and copy it; paste into a word processor, a presentation program and an image editor
+  on each system. The picture holds the whole model with an even margin, and no empty room where a hidden
+  drawing is. The same for two molecules with models, and for a molecule with a lone pair and a mechanism
+  arrow drawn to another molecule: the arrow ends on the model.
+- Copy As CDXML, MOL and SMILES of the same selection paste the 2D structure, the same as for the molecule
+  without the model.
+- The Export dialog with Content crop: the preview frames the model, with no warning that objects reach past
+  the frame. Change an atom of the drawing so the model is outdated: the preview lists the warning, and the
+  status and the notice name it after export.
