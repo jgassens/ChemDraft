@@ -64,7 +64,10 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
         if (parent.parentAtomId === atom.id) joined.add(parent.id);
       }
     }
-    const { color, radius } = element(atom.element, settings.style, view?.dark);
+    const physical = element(atom.element, settings.style, view?.dark);
+    const { radius } = physical;
+    // The simulated element's color would claim that an unknown stand-in is that element.
+    const color = atom.neutral ? 0x969696 : physical.color;
     let position = atom.position;
     let opacity = 1;
     if (parent) {

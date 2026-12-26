@@ -7,9 +7,9 @@ import {
   applyPatches, withoutModel3d,
   type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MechanismArrowObject, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { storedModel3dOnPage, type LayoutBounds } from "@chemdraft/layout-engine";
+import { storedModel3dOnPage, transformPointForObject, type LayoutBounds } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule as stored } from "@chemdraft/layout-engine/testing";
-import { copyAsPagePaddingPx } from "@chemdraft/document-workflow-core";
+import { copyAsPagePaddingPx, documentObjectInteractionBounds, exportPageGrownToContent } from "@chemdraft/document-workflow-core";
 import {
   copyAsMolfile, copyAsScopedDocument, copyAsSmiles, createPhase4Document, createSelectionClipboardPayload, exportPhase4Cdxml
 } from "./documentWorkflow";
@@ -17,6 +17,7 @@ import { createDialogExportPreview, createDialogExportResult, exportDialogFrame,
   from "./documentWindow/export/exportDialogResult";
 import { exportFixture } from "./dialogs/exportTestFixtures";
 import { selectionClipboardImageItems } from "./selectionClipboard";
+import { planDocumentPageFit } from "./pageEnlargement";
 
 const native = vi.hoisted(() => ({ raster: vi.fn() }));
 vi.mock("./nativeRasterExport", () => ({ rasterizeSvgNative: native.raster }));
@@ -134,6 +135,39 @@ describe("the chemistry copied beside the picture is the 2D drawing's", () => {
       else if (ours.kind === "binary" && theirs.kind === "binary") expect(Buffer.from(ours.bytes).equals(Buffer.from(theirs.bytes))).toBe(true);
       else throw new Error("mixed kinds");
     }
+  });
+});
+
+describe("page fit and export clipping measure the painted page", () => {
+  it("leaves out a hidden electron mark just as export growth does", () => {
+    const molecule = stored("caffeine");
+    const mark = { ...lonePair(molecule), x: -1000, y: -1000 };
+    const before = documentOf([molecule]);
+    const proposed = documentOf([molecule, mark]);
+    expect(exportPageGrownToContent(proposed)).toBe(proposed);
+    expect(planDocumentPageFit(before, proposed).growth).toEqual([]);
+  });
+
+  it("measures a turned mechanism arrow about its SVG pivot when a model is present", () => {
+    const molecule = stored("caffeine");
+    const arrow: MechanismArrowObject = { id: "arrow", type: "mechanism-arrow", arrowKind: "full-headed", rotation: 90, style: {},
+      x: 780, y: 100, width: 20, height: 20, controlPoints: [], warnings: [],
+      source: { kind: "point", point: { x: 100, y: 100 } }, target: { kind: "point", point: { x: 200, y: 150 } } };
+    const page = documentOf([molecule, arrow]).pages[0]!;
+    const painted = documentObjectInteractionBounds(arrow, page.objects);
+    const points = [
+      { x: painted.x, y: painted.y }, { x: painted.x + painted.width, y: painted.y },
+      { x: painted.x + painted.width, y: painted.y + painted.height }, { x: painted.x, y: painted.y + painted.height }
+    ].map(point => transformPointForObject(arrow, point));
+    const turned = {
+      x: Math.min(...points.map(point => point.x)), y: Math.min(...points.map(point => point.y)),
+      right: Math.max(...points.map(point => point.x)), bottom: Math.max(...points.map(point => point.y))
+    };
+    const outside = (bounds: LayoutBounds) => bounds.x < 0 || bounds.y < 0
+      || bounds.x + bounds.width > page.width || bounds.y + bounds.height > page.height;
+    expect(outside(painted)).toBe(false);
+    expect(turned.x < 0 || turned.y < 0 || turned.right > page.width || turned.bottom > page.height).toBe(true);
+    expect(exportFrameClipsObjects(page)).toBe(true);
   });
 });
 

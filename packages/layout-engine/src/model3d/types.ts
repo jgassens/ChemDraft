@@ -9,6 +9,10 @@ export interface Model3DAtom {
   element: string;
   position: Model3DPoint;
   formalCharge?: number;
+  /** The drawing's label when this atom only stands in for it; shown under every atom-label setting. */
+  label?: string;
+  /** A stand-in for an unknown group takes a neutral ball instead of its simulated element's color. */
+  neutral?: boolean;
   /** Added H grows from this atom. An absent ID or missing parent means a drawn H at full strength. */
   parentAtomId?: string;
 }

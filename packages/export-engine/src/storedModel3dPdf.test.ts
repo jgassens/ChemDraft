@@ -104,6 +104,23 @@ describe("the PDF holds a stored 3D model", () => {
     expect(pdf).not.toMatch(/\/CA 0\.85\b/);
   });
 
+  it("keeps alternating outline opacity in paint order and never merges a filled group", async () => {
+    const circle = (cx: number, opacity?: number) => `<circle cx="${cx}" cy="30" r="10"${opacity === undefined ? "" : ` opacity="${opacity}"`}/>`;
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
+      + '<g data-model3d-style="ball-stick">'
+      + `<g opacity="0.5" fill="none" stroke="#000000">${circle(10, 0.2)}${circle(30)}${circle(50, 0.2)}${circle(70)}</g>`
+      + `<g opacity="0.5" fill="#ffffff">${circle(20)}${circle(40)}</g></g></svg>`;
+    const { exportSvgToPdf } = await import("@chemdraft/export-engine/pdf");
+    const lines = contentLines((await exportSvgToPdf(svg, { outputWidth: 96, outputHeight: 96, compress: false })).bytes);
+    expect(lines.filter(line => line === "S")).toHaveLength(4);
+    expect(lines.filter(line => line === "f")).toHaveLength(2);
+    const alpha = lines.filter(line => /^\/GS\d+ gs$/.test(line)).slice(0, 4);
+    expect(alpha).toHaveLength(4);
+    expect(alpha[0]).toBe(alpha[2]);
+    expect(alpha[1]).toBe(alpha[3]);
+    expect(alpha[0]).not.toBe(alpha[1]);
+  });
+
   it("leaves a page without a model as svg2pdf draws it", async () => {
     // Nothing is rewritten outside a model, even shapes the rewrite would change inside one.
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><defs><linearGradient id="g">'

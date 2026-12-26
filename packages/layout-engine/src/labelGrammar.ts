@@ -131,6 +131,21 @@ export type NativeAtomLabelReading =
   /** None of the above ("Ome"): text, not structure, and flagged as such. */
   | { kind: "unrecognized"; suggestion?: string };
 
+/** How a one-atom 3D stand-in must identify the drawing's label; undefined for an atom the model spells itself. */
+export function nativeAtomLabelStandIn(reading: NativeAtomLabelReading, simulatedElement?: string): "known" | "unknown" | undefined {
+  // A one-atom abbreviation (Me) is already the model's element and stated hydrogens, not a stand-in.
+  if (reading.kind === "group") {
+    return reading.group.kind === "abbreviation" && reading.group.definition.atoms.length === 1
+      ? simulatedElement !== undefined && simulatedElement !== nativeLabelGroupAttachment(reading.group).element ? "unknown" : undefined
+      : "known";
+  }
+  if (reading.kind === "element" || reading.kind === "heavy-hydrogen" || reading.kind === "spelled") {
+    // An overfilled spelling is a carbon stand-in too, rather than the element the label spells.
+    return simulatedElement !== undefined && simulatedElement !== reading.element ? "unknown" : undefined;
+  }
+  return "unknown";
+}
+
 /** What the label's atom is attached to, where a reading depends on it. */
 export interface NativeAtomLabelContext {
   /** The atom has at least one bond. Decides "Ar": aryl when bonded, argon when not. */

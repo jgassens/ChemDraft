@@ -141,10 +141,15 @@ export function pageFitObjectVisualBounds(object: DocumentObject, objects: reado
  * The bounds of what the page draws (`pageFitObjectVisualBounds` of each object), or null for an empty page.
  * Electron marks a stored 3D model leaves out, with the drawing it stands in for, are not drawn, so not measured.
  */
-export function pageContentBounds(page: DocumentPage): LayoutBounds | null {
+/** The objects whose painted bounds count on a page, with the electron marks a stored model leaves out. */
+export function pageContentObjects(page: DocumentPage): DocumentObject[] {
   const hiddenMarkIds = storedModel3dOnPage(page)?.hiddenMarkIds;
-  return unionLayoutBounds(page.objects.filter(object => object.type !== "group" && object.type !== "reaction"
-    && !hiddenMarkIds?.has(object.id)).map(object => pageFitObjectVisualBounds(object, page.objects)));
+  return page.objects.filter(object => object.type !== "group" && object.type !== "reaction" && !hiddenMarkIds?.has(object.id));
+}
+
+export function pageContentBounds(page: DocumentPage): LayoutBounds | null {
+  const objects = page.objects;
+  return unionLayoutBounds(pageContentObjects(page).map(object => pageFitObjectVisualBounds(object, objects)));
 }
 
 /** Each path node of a graphic, its point and its controls, through `transformPoint`. */
