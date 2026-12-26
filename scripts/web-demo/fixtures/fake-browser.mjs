@@ -11,10 +11,15 @@
  *   --fake-pid-file=<file>   append one JSON line { role, pid, profile } when it starts ("first" or "second")
  *   --fake-relaunch          the first process starts a detached copy of itself (the "second") and ends with code 0,
  *                            as seen once with Edge 159 on Windows
+ *   --fake-handover-ms=<n>   delay the first process's end by this long after a relaunch
+ *   --fake-process-info-error answer SystemInfo.getProcessInfo with an error
+ *   --fake-no-process-info   never answer SystemInfo.getProcessInfo
+ *   --fake-process-info-ms=<n> wait this long before answering SystemInfo.getProcessInfo
  *   --fake-exit-now=<code>   end at once with that code and start nothing
  *   --fake-delay-ms=<n>      wait this long before writing DevToolsActivePort and listening
  *   --fake-no-port           stay running, but never write DevToolsActivePort and never listen
  *   --fake-ignore-close      answer Browser.close, but keep running
+ *   --fake-hang-close        never answer Browser.close and keep running
  *   --fake-drop-close        drop the connection on Browser.close and keep running
  *   --fake-answer-drop-close answer Browser.close, then drop the connection and keep running
  *   --fake-stall-upgrade     accept connections without completing the WebSocket upgrade
@@ -39,6 +44,13 @@ if (pidFile) appendFileSync(pidFile, `${JSON.stringify({ role, pid: process.pid,
 
 if (value("fake-exit-now") !== undefined) process.exit(Number(value("fake-exit-now")));
 
+setTimeout(() => process.exit(0), Number(value("fake-lifetime-ms") ?? 30_000));
+if (value("fake-stop-file")) {
+  const timer = setInterval(() => {
+    if (existsSync(value("fake-stop-file"))) { clearInterval(timer); setTimeout(() => process.exit(0), 200); }
+  }, 100);
+}
+
 if (role === "first" && flag("fake-relaunch")) {
   spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
     detached: true,
@@ -46,14 +58,9 @@ if (role === "first" && flag("fake-relaunch")) {
     windowsHide: true,
     env: { ...process.env, FAKE_BROWSER_SECOND: "1" }
   }).unref();
+  const handoverMs = Number(value("fake-handover-ms") ?? 0);
+  if (handoverMs > 0) await new Promise(resolve => setTimeout(resolve, handoverMs));
   process.exit(0);
-}
-
-setTimeout(() => process.exit(0), Number(value("fake-lifetime-ms") ?? 30_000));
-if (value("fake-stop-file")) {
-  const timer = setInterval(() => {
-    if (existsSync(value("fake-stop-file"))) { clearInterval(timer); setTimeout(() => process.exit(0), 200); }
-  }, 100);
 }
 
 // ---- a WebSocket server, as small as the debugging protocol needs: the handshake, and short masked text frames in
@@ -92,6 +99,15 @@ function onFrame(socket, { opcode, text }) {
   const message = JSON.parse(text);
   if (message.method === "Fake.hang") return undefined;
   if (message.method === "Fake.quit") { setTimeout(() => process.exit(0), 20); return undefined; }
+  if (message.method === "SystemInfo.getProcessInfo") {
+    if (flag("fake-no-process-info")) return undefined;
+    const response = flag("fake-process-info-error")
+      ? { error: { message: "process information is unavailable" } }
+      : { result: { processInfo: [{ type: "browser", id: process.pid }] } };
+    setTimeout(() => sendText(socket, JSON.stringify({ id: message.id, ...response })), Number(value("fake-process-info-ms") ?? 0));
+    return undefined;
+  }
+  if (message.method === "Browser.close" && flag("fake-hang-close")) return undefined;
   if (message.method === "Browser.close" && flag("fake-drop-close")) { socket.destroy(); return undefined; }
   sendText(socket, JSON.stringify({ id: message.id, result: { method: message.method, params: message.params } }));
   if (message.method === "Browser.close" && flag("fake-answer-drop-close")) { socket.end(); return undefined; }

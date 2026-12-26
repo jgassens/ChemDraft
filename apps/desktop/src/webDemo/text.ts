@@ -35,6 +35,19 @@ export function webDemoSaveStatus(filename: string, ordinary: string): string {
   return `${ordinary.startsWith(saved) ? `Downloading ${filename}${ordinary.slice(saved.length)}` : ordinary}. ${downloads}`;
 }
 
+/**
+ * The question for a tab whose drawing was saved with a download, in the words of the app's close dialog: the title
+ * is also the dialog's aria name. `fileName` is the name the download had.
+ */
+export function webDemoKeptDialogWords(fileName: string) {
+  return {
+    title: "Close this drawing?",
+    text: `ChemDraft cannot tell whether your browser kept ${fileName}. Check your downloads before you close it.`,
+    saveAgain: "Save again",
+    close: "Close"
+  };
+}
+
 export const WEB_DEMO_EXPORT_PNG_HINT = "For a PNG, use Edit > Copy As > PNG.";
 
 export const WEB_DEMO_ISSUE_URL = "https://github.com/jgassens/ChemDraft/issues/new";

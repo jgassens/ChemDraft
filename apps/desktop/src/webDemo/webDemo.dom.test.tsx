@@ -557,7 +557,7 @@ describe("a panel that opens in the demo window, and a window that is resized", 
     useWebDemoHost<Doc>({
       activeDocumentTabId: "one", document: drawing, fileState: { dirty: false }, textOpen: false,
       documentTabsRef: { current: [{ id: "one" }] }, activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
-      parkedTab: () => undefined, savedDocumentsRef: { current: new Map() }, interactionSessions: { quitUnsavedBaselineDocument: () => undefined },
+      parkedTab: () => undefined, savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() }, interactionSessions: { quitUnsavedBaselineDocument: () => undefined },
       documentForFlush: () => drawing, contentUnchanged: () => true, openPanelIds: open, setToolbarPositions: setPlaced
     });
     return <>{open.map(id => (
@@ -883,7 +883,7 @@ describe("the unsaved-work warning", () => {
       activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false,
       documentTabsRef: { current: [{ id: "one" }, { id: "two" }] },
       activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
-      parkedTab: () => ({ document: doc(""), dirty: false }), savedDocumentsRef: { current: new Map() },
+      parkedTab: () => ({ document: doc(""), dirty: false }), savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() },
       interactionSessions: { quitUnsavedBaselineDocument: () => undefined }, documentForFlush: () => current,
       contentUnchanged: (before, after) => before.text === after.text, openPanelIds: [], setToolbarPositions: vi.fn(), ...overrides
     };
@@ -905,6 +905,39 @@ describe("the unsaved-work warning", () => {
     expect(closing()).toBe(false);
     parked.set("two", true);
     expect(closing()).toBe(true);
+  });
+
+  it("also asks for a tab saved with a download that holds an object, open or parked, and for no other", async () => {
+    const savedOnce = new Set<string>();
+    let live = doc("a", [{}]);
+    let parkedDrawing = doc("", [{}]);
+    const saved = { current: new Map([["one", live], ["two", parkedDrawing]]) };
+    const value = host({
+      savedOnceTabsRef: { current: savedOnce }, savedDocumentsRef: saved,
+      documentForFlush: () => live, parkedTab: () => ({ document: parkedDrawing, dirty: false })
+    });
+    await mount(<Window value={value} />);
+    // Nothing was saved with a download: a drawing as it was opened keeps today's rule.
+    expect(closing()).toBe(false);
+    savedOnce.add("one");
+    expect(closing()).toBe(true);
+    // Every object removed: nothing left to lose, though the page was saved once. (It differs from its saved drawing, so this
+    // is the unsaved rule's question, and the drawing is put back to the saved one to ask only the new rule.)
+    live = doc("a");
+    saved.current.set("one", live);
+    expect(closing()).toBe(false);
+    savedOnce.delete("one");
+    savedOnce.add("two");
+    expect(closing()).toBe(true);
+    parkedDrawing = doc("");
+    saved.current.set("two", parkedDrawing);
+    expect(closing()).toBe(false);
+    // A tab that is gone from the window is not asked about.
+    parkedDrawing = doc("", [{}]);
+    saved.current.set("two", parkedDrawing);
+    expect(closing()).toBe(true);
+    savedOnce.delete("two");
+    expect(closing()).toBe(false);
   });
 
   it("compares with the saved drawing, and then does not ask the unsaved flag", async () => {

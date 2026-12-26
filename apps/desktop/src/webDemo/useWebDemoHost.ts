@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { drawingHasObjects, webDemoAsksAfterDownload } from "./closeAfterDownload";
+import { webDemoKeptDialogWords } from "./text";
 import { measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
 import { keepUndoKeysInPage } from "./undoKeys";
 
@@ -20,6 +22,8 @@ export interface WebDemoHost<D extends Drawing> {
   readonly activeDocumentTabIdRef: Ref<string>;
   readonly fileStateRef: Ref<FileState>;
   readonly savedDocumentsRef: Ref<ReadonlyMap<string, D>>;
+  /** The tabs whose Save has run in this visit, and so were downloaded (the app's `savedOnceTabsRef`). */
+  readonly savedOnceTabsRef: Ref<ReadonlySet<string>>;
   /** A reader of one parked tab's stored drawing and flag, not the snapshot map itself: only the document window may hold that map. */
   parkedTab(tabId: string): { readonly document: D; readonly dirty: boolean } | undefined;
   readonly interactionSessions: { quitUnsavedBaselineDocument(): D | undefined };
@@ -31,7 +35,7 @@ export interface WebDemoHost<D extends Drawing> {
   setToolbarPositions(update: (current: ToolbarPositions) => ToolbarPositions): void;
 }
 
-const hasObjects = (drawing: Drawing) => drawing.pages.some(page => page.objects.length > 0);
+const hasObjects = drawingHasObjects;
 
 /**
  * One rule for every tab, the rule of the app's own quit check (`lockCommittedQuit` in MainWindow.tsx): the tab's
@@ -48,18 +52,25 @@ function tabHasUnsavedWork<D extends Drawing>(
   return flagSaysUnsaved() || hasObjects(drawing);
 }
 
-/** Whether closing the page now would lose work, in any tab. Reads the refs as they are at the call, and only reads. */
+/**
+ * Whether closing the page now would lose work, in any tab, or could: a tab saved with a download and holding an
+ * object also asks, because the page cannot tell whether the visitor kept the file. Reads the refs as they are at
+ * the call, and only reads.
+ */
 function hasUnsavedWork<D extends Drawing>(host: WebDemoHost<D>, cleanDocuments: ReadonlyMap<string, D>): boolean {
   try {
     const activeId = host.activeDocumentTabIdRef.current;
     let dropped = false;
     const flushed = host.documentForFlush(() => { dropped = true; });
     // A draft that had to be left out is not in the drawing, so it is work that nothing else shows.
-    if (dropped || tabHasUnsavedWork(host, cleanDocuments, activeId, flushed, () => host.fileStateRef.current.dirty)) return true;
+    const savedOnce = host.savedOnceTabsRef.current;
+    if (dropped || tabHasUnsavedWork(host, cleanDocuments, activeId, flushed, () => host.fileStateRef.current.dirty)
+      || webDemoAsksAfterDownload(savedOnce, activeId, flushed)) return true;
     return host.documentTabsRef.current.some(tab => {
       if (tab.id === activeId) return false;
       const parked = host.parkedTab(tab.id);
-      return parked !== undefined && tabHasUnsavedWork(host, cleanDocuments, tab.id, parked.document, () => parked.dirty);
+      return parked !== undefined && (tabHasUnsavedWork(host, cleanDocuments, tab.id, parked.document, () => parked.dirty)
+        || webDemoAsksAfterDownload(savedOnce, tab.id, parked.document));
     });
   } catch {
     // Something could not be read. Asking once too often is better than losing it.
@@ -127,4 +138,22 @@ export function useWebDemoHost<D extends Drawing>(host: WebDemoHost<D>): void {
     announced.current = true;
     window.dispatchEvent(new CustomEvent(WEB_DEMO_FIRST_OBJECT_EVENT));
   }, [drawn]);
+}
+
+/** The name each tab's last download had (tab id to file name), for the close question. Lives as long as the window. */
+export function useWebDemoDownloads(): Map<string, string> {
+  return useRef(new Map<string, string>()).current;
+}
+
+/**
+ * Keeps Cancel focused in the question for a saved drawing. The dialog stays mounted when "Save changes before
+ * closing?" turns into it and when Save again runs, so its `autoFocus` does not apply, and a button that was
+ * disabled during the save has lost the focus.
+ */
+export function useWebDemoKeptFocus(kept: boolean, saving: boolean): void {
+  useEffect(() => {
+    if (!kept || saving) return;
+    // Cancel is the first button.
+    document.querySelector<HTMLButtonElement>(`[role="dialog"][aria-label="${webDemoKeptDialogWords("").title}"] button`)?.focus();
+  }, [kept, saving]);
 }
