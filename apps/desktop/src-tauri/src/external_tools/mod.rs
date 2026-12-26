@@ -599,13 +599,15 @@ fn status_without_models(
     let mut status = status_prepared_impl(base, state, tool, refresh, plugin_id, parent)?;
     let notice = (tool == ToolId::Codex)
         .then(|| env::prepare_codex_home(probe::ProbePlatform::current(), base, parent))
-        .and_then(|home| home.fallback_reason);
+        .and_then(|home| home.fallback_reason)
+        // The technical reason goes to a run's log, never to the card.
+        .and_then(|reason| reason.card_text());
     // Keep the actionable upgrade message plain without changing auth preparation.
     let needs_update = status.detail.as_deref() == Some(&install::managed_update_detail(tool));
     if let Some(notice) = notice.filter(|_| !needs_update) {
         status.detail = Some(match status.detail {
             Some(detail) => format!("{detail} {notice}"),
-            None => notice,
+            None => notice.to_owned(),
         });
     }
     Ok(status)

@@ -542,7 +542,7 @@ impl ToolRun {
             list.runs.push(run.clone());
         }
         if let Some(reason) = home.and_then(|home| home.fallback_reason) {
-            run.log_notice(&reason);
+            run.log_notice(&reason.to_string());
         }
         let stdout = reader(
             child.stdout.take().expect("piped stdout"),

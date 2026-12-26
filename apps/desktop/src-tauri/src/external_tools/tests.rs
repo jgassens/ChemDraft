@@ -226,6 +226,50 @@ fn codex_changed_symlink_target_is_reconciled_and_the_user_link_is_preserved() {
     }
 }
 
+fn assert_routine(home: &env::CodexHome, technical: &str) {
+    let reason = home.fallback_reason.as_ref().unwrap();
+    assert!(reason.to_string().contains(technical), "{reason}");
+    assert_eq!(reason.card_text(), None, "{reason}");
+}
+
+fn assert_conflict(home: &env::CodexHome) {
+    let reason = home.fallback_reason.as_ref().unwrap();
+    assert!(reason
+        .to_string()
+        .starts_with("Codex home isolation unavailable;"));
+    let card = reason.card_text().expect("the user is told of a conflict");
+    assert!(card.contains("two different Codex sign-ins"));
+}
+
+#[test]
+fn codex_card_names_only_a_sign_in_conflict() {
+    let temp = TempDir::new();
+    let real = temp.0.join("user-codex");
+    private_dir(&real).unwrap();
+    let parent = map(&[("CODEX_HOME", real.to_str().unwrap())]);
+    let base = temp.0.join("external-tools");
+    let state = ExternalToolsState::for_tests();
+    let detail = || {
+        status_without_models(&base, &state, ToolId::Codex, true, None, &parent)
+            .unwrap()
+            .detail
+            .unwrap_or_default()
+    };
+    let platform = ProbePlatform::current();
+    // Signed out, or a login in the keychain: routine, so the card says nothing about it.
+    let routine = env::prepare_codex_home(platform, &base, &parent);
+    assert_routine(&routine, "auth.json is unavailable");
+    let plain = detail();
+    for inner in ["isolation", "home", "auth.json", "link"] {
+        assert!(!plain.contains(inner), "{plain}");
+    }
+    write_private(&base.join("codex-home/auth-reconcile-blocked"), b"test").unwrap();
+    let conflict = env::prepare_codex_home(platform, &base, &parent);
+    assert_conflict(&conflict);
+    let card = conflict.fallback_reason.unwrap().card_text().unwrap();
+    assert_eq!(detail(), format!("{plain} {card}").trim_start());
+}
+
 #[test]
 fn codex_auth_ambiguity_quarantines_without_leaking_tokens_and_persists_fallback() {
     for platform in auth_platforms() {
@@ -260,7 +304,7 @@ fn codex_auth_ambiguity_quarantines_without_leaking_tokens_and_persists_fallback
             for _ in 0..2 {
                 let home = env::reconcile_codex_home_auth(platform, &base, &parent);
                 assert_eq!(home.path.as_ref(), Some(&real));
-                assert!(home.fallback_reason.is_some());
+                assert_conflict(&home);
                 assert_no_auth_tokens(&format!("{home:?}"));
                 assert!(!target.exists());
             }
@@ -292,7 +336,7 @@ fn codex_auth_ambiguity_quarantines_without_leaking_tokens_and_persists_fallback
             );
             let next = env::prepare_codex_home(platform, &base, &parent);
             assert_eq!(next.path.as_ref(), Some(&real));
-            assert!(next.fallback_reason.is_some());
+            assert_conflict(&next);
         }
     }
 }
@@ -1127,20 +1171,14 @@ fn codex_home_falls_back_without_copying_credentials() {
         let base = temp.0.join("external-tools");
         let absent = env::prepare_codex_home(platform, &base, &parent);
         assert_eq!(absent.path.as_ref(), Some(&real));
-        assert!(absent
-            .fallback_reason
-            .unwrap()
-            .contains("auth.json is unavailable"));
+        assert_routine(&absent, "auth.json is unavailable");
         fs::write(real.join("auth.json"), "test-credential").unwrap();
         let failed = env::prepare_codex_home_with_link(platform, &base, &parent, |actual, _, _| {
             assert_eq!(actual, platform);
             Err(std::io::Error::other("cross-volume or permission failure"))
         });
         assert_eq!(failed.path.as_ref(), Some(&real));
-        assert!(failed
-            .fallback_reason
-            .unwrap()
-            .contains("Could not link Codex auth.json"));
+        assert_routine(&failed, "Could not link Codex auth.json");
         assert!(!base.join("codex-home/auth.json").exists());
         assert_eq!(
             fs::read_to_string(real.join("auth.json")).unwrap(),
@@ -1185,10 +1223,7 @@ fn codex_logout_falls_back_without_quarantine_and_recovers_after_login() {
                 assert_eq!(next.path.as_ref(), Some(&real));
                 assert_eq!(env::get(&next.apply(&parent), "CODEX_HOME"), real.to_str());
                 assert_no_auth_tokens(&format!("{next:?}"));
-                assert!(next
-                    .fallback_reason
-                    .unwrap()
-                    .contains("auth.json is unavailable"));
+                assert_routine(&next, "auth.json is unavailable");
                 assert!(!auth.is_file(), "logout was undone by write-back");
                 assert!(fs::symlink_metadata(&target).is_ok());
                 assert_eq!(fs::read_dir(&isolated).unwrap().count(), 2);
@@ -1246,10 +1281,7 @@ fn codex_relink_failure_falls_back_without_quarantine_and_retries() {
             assert_eq!(next.path.as_ref(), Some(&real));
             assert_eq!(env::get(&next.apply(&parent), "CODEX_HOME"), real.to_str());
             assert_no_auth_tokens(&format!("{next:?}"));
-            assert!(next
-                .fallback_reason
-                .unwrap()
-                .contains("Could not link Codex auth.json"));
+            assert_routine(&next, "Could not link Codex auth.json");
             assert!(fs::read_to_string(&auth).unwrap() == refreshed);
             assert_eq!(fs::read_dir(&isolated).unwrap().count(), 0);
             assert!(!real.join("auth.json.bak").exists());
@@ -3862,6 +3894,9 @@ fn codex_probes_and_run_share_prepared_home_and_log_fallback() {
         let home = auth.prepare();
         let parent = home.apply(&original);
         let notice = home.fallback_reason;
+        if let Some(notice) = notice.as_ref() {
+            assert!(notice.card_text().is_none());
+        }
         let selected = env::get(&parent, "CODEX_HOME").unwrap();
         assert_eq!(
             Path::new(selected),
@@ -3904,10 +3939,11 @@ fn codex_probes_and_run_share_prepared_home_and_log_fallback() {
             .unwrap_or_else(|_| panic!("stub output failed"));
         assert_eq!(output.stdout.trim(), selected);
         assert_eq!(notice.is_some(), missing_auth);
-        assert_eq!(
-            output.stderr.contains("Codex home isolation unavailable"),
-            missing_auth
-        );
+        // The log keeps the whole technical reason.
+        match notice {
+            Some(notice) => assert!(output.stderr.contains(&notice.to_string())),
+            None => assert!(!output.stderr.contains("Codex home isolation unavailable")),
+        }
     }
 }
 
