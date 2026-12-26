@@ -247,6 +247,10 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
     draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason, conversationEmptiedKey });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const stopShown = !!onStop;
+  const rowRef = useRef<HTMLDivElement>(null);
+  // What the lists show decides where the row wraps; the section's objects are new on every update.
+  const listLabels = [section.select, section.secondSelect]
+    .map(list => list ? [list.label, ...list.options.map(option => option.label)].join("\u001f") : "").join("\u001e");
   // Grow with the draft to 190 px, then scroll inside; never push the composer out of the window.
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
@@ -254,6 +258,14 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
     const conversation = conversationRef.current;
     const scrollTop = conversation?.scrollTop ?? 0;
     const following = !!conversation && !startRef.current && scrollTop > 0 && isScrolledToBottom(conversation);
+    // With files, the box may not shrink below the text box, the row and the chips' least height. The row wraps
+    // onto more lines when the lists do not fit beside each other, and CSS cannot take a column's least height
+    // from its content without also taking all of the chips, so the row's real height is handed to the box.
+    // Its own height never depends on the box's, so this measures once and does not feed back.
+    const row = rowRef.current;
+    const rowHeight = row?.offsetHeight ?? 0;
+    if (rowHeight > 0) row!.parentElement!.style.setProperty("--plugin-canvas-overlay-row-height", `${rowHeight}px`);
+    else row?.parentElement?.style.removeProperty("--plugin-canvas-overlay-row-height");
     textarea.style.height = "auto";
     // The conversation's height already leaves room for the row below the text box, which wraps onto a
     // second line when the lists do not fit beside each other; the lists, Stop and Send are dependencies.
@@ -270,7 +282,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
       if (conversation.scrollTop !== next) conversation.scrollTop = next;
     }
   }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef, startRef,
-    section.select, section.secondSelect, section.submitLabel, stopShown]);
+    listLabels, section.submitLabel, stopShown]);
   const { select, secondSelect } = section;
   const errorId = `plugin-prompt-${section.id}-error`;
   const blockedId = `plugin-prompt-${section.id}-blocked`;
@@ -291,7 +303,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
         onChange={event => composer.changeDraft(event.target.value)}
         onKeyDown={composer.keyDown}
         onPaste={attachments ? event => handleAttachmentPaste(event, attachments, event.currentTarget) : undefined} />
-      <div className="plugin-canvas-overlay-composer-row">
+      <div ref={rowRef} className="plugin-canvas-overlay-composer-row">
         <div className="plugin-canvas-overlay-composer-start">
           {slots?.start}
           {select ? <select className="plugin-canvas-overlay-select" aria-label={select.label} title={select.label}

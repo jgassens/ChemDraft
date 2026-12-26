@@ -1036,6 +1036,9 @@ On each platform, stress the assistant's one-box controls:
   At the starting width (360 px) choose "Codex · GPT-6.1 Terra" and "Medium effort": both closed lists show
   their whole name, what does not fit moves to a second line with Send (and Stop) at its right end, the text
   box stays visible and usable at the smallest window and with larger text, and a wide window keeps one line.
+  Then attach several files, add one the plugin refuses, and shrink the window to 320 x 320 px with both lists
+  wrapped: the box grows with the second line, the text box and Send stay inside it and in the window, the chips
+  and the conversation give way and scroll, and nothing hangs over the notes or the hint.
 - The collapsed icon is half opaque until hovered or focused. Drag it, relaunch, and check that
   its position remains remembered and its hover/focus feedback still works.
 

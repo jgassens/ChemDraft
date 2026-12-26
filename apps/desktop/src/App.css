@@ -1145,10 +1145,16 @@ textarea:focus-visible,
 .plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-conversation::after { content: ""; flex: 0 0 16px; }
 .plugin-canvas-overlay-composer[data-files] > * { flex-shrink: 0; }
 .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box { display: flex; flex-direction: column; }
-/* 100px is the box without chips: the two-line text box, to which it returns when room is short, and the row below it.
+/* The box never gets smaller than the chips' least height (44px, or 24px beside a refusal), the two-line text box (56px),
+   to which it returns when room is short, its border (2px) and the whole row below it, on as many lines as it wraps to.
+   The composer hands over the row's measured height; 42px, one line, is only the first frame's guess.
    The large factor makes the chips reach their least height before the notes shrink at all. */
-.plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] { flex-shrink: 99999; min-height: 144px; box-sizing: border-box; }
-.plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] { min-height: 124px; }
+.plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] {
+  flex-shrink: 99999; min-height: calc(102px + var(--plugin-canvas-overlay-row-height, 42px)); box-sizing: border-box;
+}
+.plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] {
+  min-height: calc(82px + var(--plugin-canvas-overlay-row-height, 42px));
+}
 .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box > * { flex-shrink: 0; }
 .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above { flex-shrink: 1; min-height: 44px; box-sizing: border-box; scroll-padding: 24px 0 10px; }
 .plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above { min-height: 24px; }

@@ -80,9 +80,17 @@ it("takes a refusal's height from the conversation, then the chips, and only the
   expect(rule(`${notes} .plugin-canvas-overlay-conversation`)).toMatch(/min-height: 0; padding-top: 0; padding-bottom: 0/);
   // The space its padding gave is still there while there is room.
   expect(rule(`${notes} .plugin-canvas-overlay-conversation::after`)).toContain("flex: 0 0 16px");
-  expect(rule(box)).toMatch(/flex-shrink: 99999; min-height: 144px/);
-  // The box never gets smaller than the text box, the row with Send and the least height of the chips.
-  expect(rule(`${notes} ${box}`)).toContain("min-height: 124px");
+  // The box never gets smaller than the chips' least height, the two-line text box, its border and the whole row
+  // with Send, at the row's real height: a fixed number would assume a row of one line, and a wrapped row would hang
+  // below the box.
+  const rowHeight = "var(--plugin-canvas-overlay-row-height, 42px)";
+  const chips = 44, textBox = 56, border = 2;
+  expect(rule(box)).toContain(`flex-shrink: 99999; min-height: calc(${chips + textBox + border}px + ${rowHeight});`);
+  expect(rule(`${notes} ${box}`)).toContain(`min-height: calc(${24 + textBox + border}px + ${rowHeight});`);
+  expect(rule(box)).not.toMatch(/min-height: \d+px/);
+  expect(rule(`${notes} ${box}`)).not.toMatch(/min-height: \d+px/);
+  expect(rule(`.plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above`)).toContain(`min-height: ${chips}px`);
+  expect(rule(".plugin-canvas-overlay-composer textarea")).toContain(`min-height: ${textBox}px`);
   expect(rule(`${notes} .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above`)).toContain("min-height: 24px");
 });
 

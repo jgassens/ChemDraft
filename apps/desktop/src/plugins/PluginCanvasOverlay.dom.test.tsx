@@ -2138,6 +2138,29 @@ describe("PluginCanvasOverlay", () => {
       expect(textarea.style.height).toBe("156px");
     });
 
+    it("hands the row's real height to the box, and measures again only when what the lists show changes", async () => {
+      await expand();
+      await show({ select: first });
+      const row = container.querySelector<HTMLElement>(".plugin-canvas-overlay-composer-row")!;
+      const box = container.querySelector<HTMLElement>(".plugin-canvas-overlay-composer-box")!;
+      let rowHeight = 42;
+      let measured = 0;
+      Object.defineProperty(row, "offsetHeight", { configurable: true, get: () => { measured += 1; return rowHeight; } });
+      // The effort list does not fit beside the AI list: the row wraps, and the box's least height follows it.
+      rowHeight = 78;
+      await show({ select: first, secondSelect });
+      expect(box.style.getPropertyValue("--plugin-canvas-overlay-row-height")).toBe("78px");
+      // The same lists in new objects change nothing, so nothing is measured again.
+      const before = measured;
+      await show({ select: { ...first, options: first.options.map(option => ({ ...option })) }, secondSelect: { ...secondSelect } });
+      expect(measured).toBe(before);
+      // A longer name may move the row back to one line.
+      rowHeight = 42;
+      await show({ select: first, secondSelect: { ...secondSelect, options: [{ value: "high", label: "High" }] } });
+      expect(measured).toBeGreaterThan(before);
+      expect(box.style.getPropertyValue("--plugin-canvas-overlay-row-height")).toBe("42px");
+    });
+
     it("is drawn without a first list, keeps the declared first list when content omits it, and goes when left out or null", async () => {
       await expand();
       await show({ select: null, secondSelect });
