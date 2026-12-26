@@ -9,5 +9,10 @@ fn main() {
     if let Some(code) = chemdraft_lib::app_update_root::install_helper_requested() {
         std::process::exit(code);
     }
+    // Linux: the clipboard keeper is this executable with a hidden flag. Like the helper above, it
+    // runs before the single-instance check, WebKit, `linux_startup::configure` or app data.
+    if let Some(code) = chemdraft_lib::clipboard_keeper_requested() {
+        std::process::exit(code);
+    }
     chemdraft_lib::run();
 }

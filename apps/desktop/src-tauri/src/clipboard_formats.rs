@@ -4,6 +4,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashMap;
 
 #[cfg(any(target_os = "linux", test))]
+pub(crate) mod linux_keeper;
+#[cfg(any(target_os = "linux", test))]
 pub(crate) mod linux_replace;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod linux_retake;

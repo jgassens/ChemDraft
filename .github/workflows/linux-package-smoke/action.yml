@@ -457,4 +457,17 @@ runs:
           echo 'AppImage GTK settings and relative document opens passed.'
         fi
         echo 'ChemDraft started WebKitWebProcess and stayed alive for 20 seconds.'
+        if [[ "$check_window" == true ]]; then
+          # Last, because it quits the app: a copy must outlive ChemDraft. The clipboard keeper that
+          # holds it is its own session, so the cleanup's process-group kill does not reach it; it
+          # leaves when this check copies from the host, or when the display ends. A keeper that
+          # strace still follows only delays the tracer's end until then.
+          document=$(document_window) || fail 'No ChemDraft document window was found for the quit check'
+          /usr/bin/python3 "$action_path/x11-interaction.py" --keeper-quit "$main_pid" "$document" "$logs" \
+            || fail 'A copy did not survive quitting ChemDraft. See the preceding check output'
+          if grep -E 'panicked at' "$logs/chemdraft.log"; then
+            fail 'ChemDraft panicked while quitting'
+          fi
+          echo 'A copy survived quitting ChemDraft.'
+        fi
         SMOKE
