@@ -271,6 +271,8 @@ export class LiveModel3d {
   private placeBeforeOpening?: LivePlace;
   /** The fold into the drawing gives up the opening it interrupted. */
   private abandoning = false;
+  /** The fold into a new drawing of this model's view (Draw 3D View), whose record shows 2D already: nothing is due at its end. */
+  private folding = false;
   private opening?: AbortController;
   private openingSignature?: string;
   private session?: AtomPullSession;
@@ -493,6 +495,40 @@ export class LiveModel3d {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Ends what the model is doing, for a reader of its record (Draw 3D View): a held press is let go as its release would,
+   * an opening ends where it is, as a press ends it, and what is due is stored now. True, with nothing stored, while a pull
+   * that was let go still settles in the engine: ask again once it has, or with `force` to store the newest shape at rest.
+   */
+  finish(force = false): boolean {
+    if (this.disposed) return false;
+    const gesture = this.gesture;
+    if (gesture) this.release(gesture.pointerId);
+    if (this.phase === "opening" || this.phase === "settling") this.endOpening();
+    if (!force && this.pull !== "none") return true;
+    this.handOut();
+    this.storeAtEnd();
+    this.requestDraw();
+    this.report();
+    return false;
+  }
+
+  /**
+   * The molecule's record shows 2D now because a new drawing was made from this model's view (Draw 3D View). The model,
+   * as it stood a moment ago in `shown`, folds into the new drawing as "2D" folds it, and hands out no record.
+   */
+  foldFrom(shown: Model3dShow): void {
+    const model = this.model;
+    if (this.disposed || shown === "2d" || this.phase !== "2d" || !model || !this.committed) return;
+    model.show = shown;
+    if (shown === "3d") this.aloneOffset = { ...model.place.offset };
+    else this.rememberBeside(model);
+    this.folding = true;
+    this.target = "2d";
+    this.startMorph("close", model);
+    this.report();
   }
 
   // ── The pointer ──────────────────────────────────────────────────────────
@@ -957,6 +993,8 @@ export class LiveModel3d {
   private reopen(show: Model3dShow): void {
     const model = this.model;
     if (!model) return;
+    // Back out of a fold into a new drawing: the record shows 2D, so this opening is recorded as any other.
+    this.folding = false;
     if (!this.abandoning) {
       // The fold was from rest: this opening only changes what is shown, from where the model was.
       this.opensFresh = false;
@@ -997,6 +1035,14 @@ export class LiveModel3d {
     this.surface.clear();
     this.lastLayout = undefined;
     this.lastPose = undefined;
+    if (this.folding) {
+      // The record says 2D already (`foldFrom`).
+      this.folding = false;
+      if (model) model.show = "2d";
+      this.restIsCommitted = this.matchesCommitted();
+      if (this.session && this.due.length === 0) this.closeSession();
+      return;
+    }
     if (!model || !this.committed || (abandoned && this.opensFresh)) {
       // A new shape given up before its first step is never stored, now or later.
       this.dropDue("the new 3D shape was given up");
@@ -1049,7 +1095,7 @@ export class LiveModel3d {
     this.pending = [];
     this.lastSeen = undefined;
     this.rest = undefined;
-    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = false;
+    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = this.folding = false;
     this.placeBeforeOpening = undefined;
     this.openingSignature = undefined;
     this.freshSettings = {};
@@ -1334,7 +1380,7 @@ export class LiveModel3d {
     this.cancelGesture();
     this.morph = undefined;
     this.ease = undefined;
-    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = false;
+    this.optimizing = this.waitingToShow = this.renewing = this.opensFresh = this.abandoning = this.folding = false;
     this.placeBeforeOpening = undefined;
     this.openingSignature = undefined;
     let model: ModelState | undefined;

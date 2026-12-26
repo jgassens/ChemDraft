@@ -3308,6 +3308,36 @@ with a mouse, a trackpad, a pen and touch.
 - A mechanism arrow from a molecule shown as its model: the handles sit on the painted curve, and dragging one
   moves the curve under the pointer.
 
+## Draw 3D View (macOS, Windows and Linux)
+
+Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl (a specified axis), open
+3D Workshop on each and turn each model away from its drawing. Try each with a mouse, a trackpad, a pen and touch.
+
+- Right-click the model: Draw 3D View is right below 2D, 3D and Both. Structure ▸ Draw 3D View is right below
+  3D Workshop…, in the native menu bar on macOS and in the document window's menu on Windows and Linux.
+- With 3D and with Both: Draw 3D View folds the model into a new drawing, as 2D does, and the new drawing is
+  the view as it stood (compare with a screenshot taken before). The status line names the drawing; the
+  molecule is the same compound (check Copy As SMILES before and after). One Undo brings back the old drawing
+  and the model as it was shown; Redo makes the new drawing again; 3D then shows the same angle in the same
+  place.
+- Pull an atom hard, let go and at once choose Draw 3D View: the status line says it waits for the pull to
+  settle, then the settled shape is drawn, the pull its own Undo step before it. On Windows and Linux, Alt
+  alone opens the menu bar as usual; an Alt held to turn a model is kept from it, and Draw 3D View has no
+  shortcut of its own.
+- Choose it in a fresh launch, before Spin 3D has ever run: the status line says the chemistry readers are
+  loading; a second press says it is still loading and starts nothing. Move the molecule before it finishes:
+  nothing is drawn and the status line says the document changed.
+- Turn a molecule 37 degrees on the page, and tilt another, then draw each: it stays where it was, the right way
+  up, the turn kept.
+- The allene with its wedge: refused, the document untouched, and the reason names atoms as "C2", never an
+  internal id. With the model in 2D, or none, the menu item is disabled; from the command registry the status
+  says why.
+- Then Spin 3D on the new drawing: it opens at the drawn view, not where an earlier Spin 3D left it. The same
+  after Undo and Redo.
+- Two document tabs: Draw 3D View in one never changes the other; in a tab with nothing selected it says to
+  select one molecule shown as a 3D model.
+- The browser demo has no Draw 3D View anywhere.
+
 ## Art toolbar on a selected group (macOS, Windows and Linux)
 
 - Draw a molecule, an arrow and a rectangle, select all and choose Group. With the group selected,

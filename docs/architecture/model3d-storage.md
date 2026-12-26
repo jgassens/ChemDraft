@@ -218,8 +218,8 @@ or a refusal with a plain reason and the document untouched. It never throws for
   Spin 3D's release. The record's drawn atoms are matched by id, never by their place in the list, and the view is
   `storedModel3dView`: the record's view moved onto the drawing as it is now (turned, flipped, scaled, tilted or
   moved since). With the same shape at the same angle, the drawing is Spin 3D's to the last digit. The preparation
-  MainWindow writes inline (stereocenters, axial stereo a flat drawing can't show, the dashed-bond note, the
-  warning summary) is exported there for the window to share: `prepareSpin3dFlatten`, `unrepresentableStereoNote`,
+  (stereocenters, axial stereo a flat drawing can't show, the dashed-bond note, the warning summary) is
+  exported there and MainWindow's Spin 3D flatten uses it too: `prepareSpin3dFlatten`, `unrepresentableStereoNote`,
   `omittedDashedBondNote` and `spin3dFlattenStatus`.
 - **Checks.** The result passes what the commit will run: `assertSpin3dDocumentIdentity` and the commit
   chemistry guard (`policyChemistryRefusals` with the OpenChemLib engine handed in). Spin 3D's own
@@ -279,6 +279,34 @@ sulfoxide, charges, an isotope, a radical dot, one center with a wedge and a has
 beside a typed Ph, typed labels, a dative bond, a hydrogen bond, two fragments, E/Z, an open double bond, a meso
 compound (R,S), and an allene and a biaryl with and without a specified axis. On 2026-12-25 the corpus made 450
 views and refused 38: 32 of them for the specified axes, as required.
+
+### The Draw 3D View command
+
+`structure.model3d.drawView` ("Draw 3D View") runs `drawModel3dView` from the molecule's right-click menu
+(below 2D, 3D and Both), from Structure, below 3D Workshop (the native menu too), and from the command registry.
+It is enabled for one selected molecule whose record is current and shown (3D or Both); otherwise menus show it
+disabled and the registry says why. The browser demo leaves it out. Its window side is
+`apps/desktop/src/documentWindow/workshop3d/drawModel3dView.ts` (`Model3dViewDrawer`, one per window):
+
+- A live model first finishes (`LiveModel3d.finish`): a held turn or pull ends and what is due is stored, as its
+  own Undo step. A pull still settling in the engine gets up to three seconds, then its newest shape at rest is
+  stored.
+- RDKit and OpenChemLib load as Spin 3D loads them; the status line says so, and a second press starts nothing.
+  When they can't load, the status line says so plainly and nothing changes.
+- The commit is one Undo step, through the page-size question; its check runs `verify` on the document it is
+  about to write. A document changed while the readers loaded or the page question was open is never written.
+- The Workshop then folds the model into the new drawing as "2D" does (`LiveModel3d.foldFrom`, matched by the
+  record's `updatedAt`). With a tool other than Select there is no live model, and the new drawing simply shows.
+- Spin 3D's memo of the molecule (`spin3dModelCacheRef`) is dropped on the commit and when that step is undone or
+  redone, so Spin 3D reopens from the model the drawing holds.
+- A refusal's reason names atoms as the user sees them (`readableModel3dReason`: "C3", "the molecule"), replacing
+  an id only where it stands as one. A fault inside the app is never shown as it is: the status line says what
+  failed and the error goes to the console.
+
+MainWindow's Spin 3D flatten prepares, notes and reports through the same `prepareSpin3dFlatten`,
+`unrepresentableStereoNote`, `omittedDashedBondNote` and `spin3dFlattenStatus`, with its words unchanged.
+`MainWindow.drawModel3dView.dom.test.tsx` runs the command in the real window; `model3dViewDrawing.test.ts` checks
+stereo axes and that Draw 3D View of a stored Spin 3D shape is Spin 3D's own reopen and flatten at that angle.
 
 ## Pictures of the page
 

@@ -23,9 +23,10 @@ import {
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
-import type { CommandSpec } from "../../commands";
+import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import { WEB_DEMO } from "../../webDemo/flag";
+import { DRAW_MODEL3D_VIEW_LABEL, model3dDrawViewReason } from "./drawModel3dView";
 import { Workshop3dLayer } from "./Workshop3dLayer";
 
 export const WORKSHOP3D_SHOW_2D_COMMAND_ID = "structure.model3d.show2d";
@@ -52,6 +53,10 @@ interface Entry {
   marks?: { page: DocumentPage; ids: readonly string[] };
   /** 3D or Both asked while a renewal waits for its live model: the renewal opens to it. */
   joinShow?: Model3dShow;
+  /** Draw 3D View is storing a new drawing: the record it writes (by `updatedAt`) folds the model shown into it. */
+  fold?: { shown: Model3dShow; updatedAt: string };
+  /** That fold is under way. */
+  folding?: boolean;
 }
 
 export interface Workshop3dPanelState {
@@ -143,6 +148,8 @@ export class Workshop3dController {
   /** Records handed out while a drawing's handle was held, stored in order once it is let go. */
   private deferred: { id: string; record: Model3dRecordV1; label: string }[] = [];
   private revision = 0;
+  /** Draw 3D View is finishing a live model: its records are stored at once, even under a held pointer. */
+  private finishing = false;
   private ended = false;
   private enabled = false;
   private blocked = false;
@@ -202,6 +209,7 @@ export class Workshop3dController {
       const redrawn = entry.molecule !== molecule;
       entry.molecule = molecule;
       entry.live?.update(molecule);
+      if (entry.fold && redrawn) this.foldIntoNewDrawing(entry, molecule);
       // A committed move takes its preview off in this frame: the live picture is there with it.
       if (redrawn) entry.live?.drawNow();
       if (previous && previous.paper !== next.paper) entry.live?.setPaper(next.paper);
@@ -350,6 +358,7 @@ export class Workshop3dController {
       action(WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D", "2d"),
       action(WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D", "3d"),
       action(WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both", "both"),
+      drawViewAction(read),
       ...(read.status === "outdated" || read.status === "unreadable" || this.displayOnly(id, object, read) ? [{
         id: WORKSHOP3D_RENEW_COMMAND_ID, title: "Make a new 3D model", icon: "style" as const, source: "core" as const
       }] : [])
@@ -368,6 +377,44 @@ export class Workshop3dController {
     else this.request(target, show);
     return true;
   };
+
+  // ── Draw 3D View (`drawModel3dView.ts`) ────────────────────────────────
+
+  /**
+   * The live model of `id` finishes what it is doing and stores what is due now, before Draw 3D View reads the record:
+   * a drawing made from it replaces what a later record would describe. True while a pull it let go still settles in
+   * the engine: ask again, with `force` once the wait is over.
+   */
+  readonly finishLive = (id: string, force = false): boolean => {
+    const live = this.entries.get(id)?.live;
+    const sync = this.syncState;
+    if (!live || !sync) return false;
+    this.finishing = true;
+    try {
+      if (this.deferred.length) this.flushDeferred(sync);
+      return live.finish(force);
+    } finally {
+      this.finishing = false;
+    }
+  };
+
+  /** Draw 3D View stores a new drawing of `id` whose record has `updatedAt`: the live model shown folds into it, as "2D" folds it. */
+  readonly expectNewDrawing = (id: string, updatedAt: string | undefined): void => {
+    const entry = this.entries.get(id);
+    const state = entry?.live?.state();
+    if (!entry) return;
+    entry.fold = updatedAt !== undefined && state && state.phase !== "2d" && state.show !== "2d"
+      ? { shown: state.show, updatedAt } : undefined;
+  };
+
+  private foldIntoNewDrawing(entry: Entry, molecule: MoleculeObject): void {
+    const fold = entry.fold!;
+    entry.fold = undefined;
+    const read = this.readOf(molecule);
+    if (read.status !== "current" || read.model.show !== "2d" || read.model.updatedAt !== fold.updatedAt) return;
+    entry.live?.foldFrom(fold.shown);
+    entry.folding = true;
+  }
 
   panelState(): Workshop3dPanelState {
     const id = this.selectedId;
@@ -571,7 +618,9 @@ export class Workshop3dController {
   }
 
   private wanted(entry: Entry): boolean {
-    if (entry.ask !== undefined) return true;
+    if (entry.ask !== undefined || entry.fold !== undefined) return true;
+    if (entry.folding && entry.live?.state().phase === "closing") return true;
+    entry.folding = false;
     const read = readModel3d(entry.molecule);
     return read.status === "current" && read.model.show !== "2d";
   }
@@ -589,7 +638,7 @@ export class Workshop3dController {
     if (!sync || this.entries.get(entry.id) !== entry) return;
     entry.ask = undefined;
     // The gesture's own change lands first; this record, made for the drawing as it was, turns with it (drawnAt).
-    if (this.held()) {
+    if (this.held() && !this.finishing) {
       this.deferred.push({ id: entry.id, record, label });
       return;
     }
@@ -740,6 +789,15 @@ export const MODEL_ONLY_EDIT_STATUS = "This molecule is shown as its 3D model. T
 
 /** Said when a drawing tool presses a model that lies over another drawing. */
 export const MODEL_COVERS_STATUS = "A 3D model lies over the drawing here. Move the model to edit what is under it.";
+
+/** Draw 3D View in the molecule's menu: enabled for a current model on show, else disabled with the reason. */
+function drawViewAction(read: Model3dReadResult): CommandSpec {
+  const disabledReason = model3dDrawViewReason(read);
+  return {
+    id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
+    enabled: disabledReason === undefined, ...(disabledReason ? { disabledReason } : {})
+  };
+}
 
 /** Why this object can't have a model, or undefined when it can. */
 function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] | undefined): string | undefined {
