@@ -9,7 +9,7 @@
 export function DemoPaletteTitle({ label, onClose }: { label: string; onClose?: () => void }) {
   return (
     <>
-      <span className="palette-title-label">{label}</span>
+      <span className="palette-title-label" title={label}>{label}</span>
       {onClose ? (
         <button
           type="button"

@@ -30,6 +30,10 @@ while a later version is in development shows that version with `preview`. For 1
 commit that has the 1.2.6 app so the page stops saying `preview`. The label is the only difference, and
 `apps/desktop/package.json` carries the version.
 
+About ChemDraft (and what its Copy Version button copies) also gives the build code, the first 8 characters of the
+commit: `ChemDraft X.Y.Z · browser demo · build 1fcdf383`. A problem report names its build with it. A build made
+without git has none.
+
 ## What it is
 
 - One compile-time flag, `WEB_DEMO` (`apps/desktop/src/webDemo/flag.ts`), swapped for `flag.demo.ts` only by
@@ -45,6 +49,8 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
   that opens, and every panel when the window is resized, moves left until all of it is inside the window (never
   closer than 8 pixels to the left edge), by its measured width, before the first paint. Main keeps its own rule, and
   a drag keeps its limits.
+- Save starts a download. A browser never tells the page whether the file was kept, so a drawing counts as saved once
+  its download starts: leaving the page then does not warn about it.
 - A window narrower than 900 pixels gets a short page, and the app's code is not loaded.
 - Drawings never leave the computer. See [Connections the page makes](#connections-the-page-makes).
 
@@ -246,6 +252,7 @@ It checks:
 - **Panels:** at 1440×780 the Inspector's content ends inside its frame and the frame inside the window; at 1024×700
   the open Inspector and its close button are inside the window, after the resize and when it is opened there; its
   close button closes it; the Main toolbar has none.
+- **Build code:** when there is a build record, About's build code is the first 8 characters of the record's commit.
 - **Words:** the hint gone after the first object; "Browser demo", the version and "Your drawings stay on your
   computer." visible; none of Preferences, Plugins, Insert Table, Customize, 3D Debugger or Tour, and no item named
   Settings, in any menu (menu bar, submenus, right-click menus). Each right-click (on the blank page and on the
@@ -358,7 +365,8 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
    - `404` **and** the title "Page not found · ChemDraft" (the website's own 404 page): the demo was not on the site
      before this deploy, so there is nothing to go back to. Treat this deploy as a first time, and skip
      `deployments list`, whatever it would show.
-   - `200` and a title that starts with "ChemDraft in your browser": it was live before this deploy. Run
+   - `200` and a title that starts with "ChemDraft in your browser": it was live before this deploy. Open
+     `https://chemdraft.ai/demo/?window=about` and write down its whole version line, label and build code. Then run
      `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` and write down the id of the version that
      has all the traffic. That is what goes back if the deploy is undone. If that command fails, or shows no version
      with all the traffic, stop: do not deploy without knowing what to go back to.
@@ -406,6 +414,14 @@ Decide by the answers written down in step 3 of [Go live](#go-live) (both addres
 
 Last, look at `https://chemdraft.ai/demo/` and `https://www.chemdraft.ai/demo/` again, with the command of step 3, and
 check that both show what they showed before the deploy.
+
+After undoing an **update** (case 2), the status and the title are the same for both versions, so they do not show which
+one is served. Also check that the version you put back is the one served:
+
+- `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` shows the noted id with all the traffic;
+- the whole version line at `https://chemdraft.ai/demo/?window=about` (reload it, after a minute) is the old one
+  written down in step 3, not the new build's. If both builds have the same line, only the version id above tells them
+  apart.
 
 (Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
 Workers.)

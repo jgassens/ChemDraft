@@ -8,6 +8,8 @@ declare const __WORKTREE_LABEL__: string;
 // The word after the version in the public browser demo ("preview", or empty). Only vite.demo.config.ts
 // defines it, so read it as webDemo/text.ts does, with a `typeof` check.
 declare const __WEB_DEMO_LABEL__: string;
+// The first 8 characters of the demo build's commit, empty without git. Defined and read like the label above.
+declare const __WEB_DEMO_BUILD__: string;
 
 declare module "node:fs" {
   export function readFileSync(path: URL | string, encoding: string): string;
