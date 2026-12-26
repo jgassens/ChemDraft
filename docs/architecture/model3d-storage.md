@@ -463,7 +463,9 @@ had already lost gets a short id that no drawing has. The signature still spells
 absorbed molecule stays outdated, whatever is deleted or undone later, until it is stored again
 (undoing the join itself gives back the record from before it). The host's own model is not renamed,
 so it is current again if the host returns to the drawing it was made from. A damaged record is
-carried over untouched.
+carried over untouched. When one of the two molecules is tilted past 90 degrees, the stored view of the
+absorbed model no longer lines up after the join; it is never painted, because the join makes that model
+out of date and a new one is made without the old view.
 
 A model stays **current** after these:
 

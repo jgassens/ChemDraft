@@ -3,7 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import { buildModel3dRecord, readModel3d, withModel3d, type ChemDraftDocument, type Model3dBond, type Model3dShow, type MoleculeObject } from "@chemdraft/chem-core";
 import { isTilted, moleculeSmiles } from "@chemdraft/document-workflow-core";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { MainWindow } from "./MainWindow";
@@ -194,6 +194,25 @@ describe("the (!) after a tilt", () => {
     await marked(1);
     expect(badges()[0]!.closest("[data-object-chrome], [data-object-controls], [data-object-id]")!.outerHTML).toContain(first!.id);
     expect(isTilted(moleculesOf(current()).find(({ id }) => id === second!.id)!)).toBe(false);
+  }, 40_000);
+
+  it("hides while the molecule is shown as its model alone, and comes back with 2D", async () => {
+    const start = wedgeTilted(), tilted = moleculeOf(start), ids = tilted.atoms.map(({ id }) => id);
+    const model = buildModel3dRecord({ molecule: tilted, atoms: tilted.atoms.map(({ id, element }) => ({ id, element })),
+      bonds: tilted.bonds.map(bond => [ids.indexOf(bond.fromAtomId), ids.indexOf(bond.toAtomId), bond.order] as Model3dBond),
+      coords3d: ids.flatMap((_id, index) => [index * 1.4, (index % 2) * 1.1, (index % 3) * 0.7]),
+      view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 18, offset: { x: 0, y: 0 } }, show: "2d", updatedAt: "2026-12-26T00:00:00.000Z" });
+    // The record's show, as the 3D Workshop stores it.
+    const shown = (show: Model3dShow) => selected({ ...start, pages: start.pages.map((page) => ({ ...page,
+      objects: page.objects.map((object) => object.id === tilted.id ? withModel3d(tilted, { ...model, show }) : object) })) });
+    await mount(shown("2d"));
+    await marked(1);
+    await act(async () => { commitUserEditForTests(shown("3d"), "3D"); });
+    expect(readModel3d(molecule())).toMatchObject({ status: "current", model: { show: "3d" } });
+    await sleep(300);
+    expect(badges()).toHaveLength(0);
+    await act(async () => { commitUserEditForTests(shown("2d"), "2D"); });
+    await marked(1);
   }, 40_000);
 
   it("survives duplicate, copy and paste, resize, and save and reopen", async () => {
