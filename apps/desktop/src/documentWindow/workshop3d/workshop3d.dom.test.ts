@@ -134,12 +134,82 @@ describe("3D Workshop controller", () => {
     expect(t.sessions).toHaveLength(1);
 
     const openedDocument = t.document();
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     expect(t.labels).toEqual(["Show in 3D", "Change 3D style"]);
     t.replace(openedDocument);
     expect(t.labels).toHaveLength(2);
     expect((readModel3d(t.document().pages[0]!.objects[0] as MoleculeObject) as { model: { settings: { style: string } } }).model.settings.style)
       .toBe("ball-stick");
+  });
+
+  it("sends every panel setting and size to the model and record, batches a slider, and follows undo", async () => {
+    const t = setup();
+    await opened(t);
+    const choices = [
+      ["style", "stick"], ["look", "glossy"], ["hydrogens", "polar"], ["atomLabels", "heteroatoms"],
+      ["background", "card"]
+    ] as const;
+    for (const [key, value] of choices) {
+      t.controller.panel.setSetting("m", key, value);
+      expect(stored(t).settings[key]).toBe(value);
+      expect(t.controller.panel.snapshot().settings[key]).toBe(value);
+    }
+    t.controller.panel.beginSetting("m");
+    t.controller.panel.setSetting("m", "perspective", 0.2);
+    t.controller.panel.setSetting("m", "perspective", 0.7);
+    expect(stored(t).settings.perspective).toBe(0.2);
+    t.controller.panel.endSetting("m");
+    expect(stored(t).settings.perspective).toBe(0.7);
+    expect(t.labels.filter(label => label === "Change 3D perspective")).toHaveLength(1);
+
+    const center = stored(t).view.offset;
+    t.controller.panel.setSize("m", 1.5);
+    expect(stored(t).view.offset).toEqual(center);
+    expect(t.controller.panel.snapshot().size).toBe(1.5);
+    const beforeUndo = t.document();
+    t.controller.panel.setSetting("m", "style", "wireframe");
+    t.replace(beforeUndo);
+    expect(t.controller.panel.snapshot().settings.style).toBe("stick");
+  });
+
+  it.each([false, true])("ignores the rest of a slider drag after an outside record, selection change: %s", async selectionChange => {
+    for (const kind of ["Undo", "Redo", "an edit"] as const) {
+      const t = setup();
+      await opened(t);
+      const opening = t.document();
+      t.controller.panel.setSetting("m", "perspective", 0.1);
+      const changed = t.document();
+      if (kind === "Redo") t.replace(opening);
+      t.controller.panel.beginSetting("m");
+      t.controller.panel.setSetting("m", "perspective", 0.2);
+      if (kind === "Undo") t.replace(opening);
+      if (kind === "Redo") t.replace(changed);
+      if (kind === "an edit") {
+        const model = stored(t);
+        const edited = withModel3d(first(t), {
+          ...structuredClone(model), settings: { ...model.settings, style: "wireframe" }
+        });
+        t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [edited] }] });
+      }
+      const expected = kind === "Undo" ? 0.2 : 0.1;
+      expect(stored(t).settings.perspective, kind).toBe(expected);
+      const labels = t.labels.length;
+      if (selectionChange) t.select([]);
+      t.controller.panel.setSetting("m", "perspective", 0.8);
+      t.controller.panel.endSetting("m");
+      expect(stored(t).settings.perspective, kind).toBe(expected);
+      expect(t.labels, kind).toHaveLength(labels);
+
+      if (selectionChange) {
+        t.select(["m"]);
+        attach(t);
+      }
+      t.controller.panel.beginSetting("m");
+      t.controller.panel.setSetting("m", "perspective", 0.4);
+      t.controller.panel.endSetting("m");
+      expect(stored(t).settings.perspective, kind).toBe(0.4);
+      expect(t.labels, kind).toHaveLength(labels + 1);
+    }
   });
 
   it("ends on a structure change with the outdated record kept and no new write", async () => {
@@ -158,6 +228,22 @@ describe("3D Workshop controller", () => {
     t.replace({ ...t.document() });
     expect(t.statuses.filter(status => status === OUTDATED_STATUS)).toHaveLength(1);
     expect(t.controller.contextCommands("m").some(command => command.id === WORKSHOP3D_RENEW_COMMAND_ID)).toBe(true);
+    expect(t.controller.panel.snapshot()).toMatchObject({ modelStatus: "outdated", show: "2d" });
+  });
+
+  it("signals a change of the selected molecule whose stored model is shown in 2D", () => {
+    const t = setup([storedModel3dMolecule("caffeine", { id: "m", show: "2d" })]);
+    const revision = t.controller.snapshot();
+    t.sync();
+    expect(t.controller.snapshot()).toBe(revision);
+    changeStructure(t);
+    expect(t.controller.snapshot()).toBeGreaterThan(revision);
+    expect(t.controller.panel.snapshot().modelStatus).toBe("outdated");
+
+    const plain = setup();
+    const plainRevision = plain.controller.snapshot();
+    changeStructure(plain);
+    expect(plain.controller.snapshot()).toBe(plainRevision);
   });
 
   it("ends everything without committing an unfinished opening", async () => {
@@ -397,7 +483,7 @@ describe("3D Workshop when the drawing refuses a change", () => {
     await opened(t);
     const before = t.document();
     t.window.commit = how;
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     expect(t.document()).toBe(before);
     expect(t.statuses.at(-1)).toBe(message);
     expect(t.controller.panel.snapshot().settings.style).toBe("ball-stick");
@@ -539,7 +625,7 @@ describe("3D Workshop while the drawing's own handle is held", () => {
     await opened(t);
     t.window.drawingHeld = true;
     t.sync();
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     expect(t.labels).toEqual(["Show in 3D"]);
     t.window.drawingHeld = false;
     t.sync();
@@ -552,7 +638,7 @@ describe("3D Workshop while the drawing's own handle is held", () => {
     await opened(t);
     t.window.drawingHeld = true;
     t.sync();
-    t.controller.setSetting("style", "stick");
+    t.controller.setSetting("m", "style", "stick");
     changeStructure(t);
     t.window.drawingHeld = false;
     t.sync();

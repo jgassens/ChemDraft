@@ -8,7 +8,7 @@ import {
 } from "@chemdraft/chem-core";
 import { layoutStoredModel3d, shownStoredModel3d, storedModel3dOnPage, transformPointForObject } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule as stored, storedModel3dPage } from "@chemdraft/layout-engine/testing";
-import { storedModelAtPoint } from "@chemdraft/document-workflow-core";
+import { STORED_MODEL_HIT_SCREEN_PX, storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -829,7 +829,7 @@ describe("a stored model on the page, the review's faults", () => {
     const atom = atomPoint(labelled);
     const at = [...Array(80).keys()].flatMap(step => [1, -1].map(side => ({ x: atom.x + side * step, y: atom.y })))
       .find(point => {
-        const found = nativeLabelPressTarget({ objects: [labelled] }, point);
+        const found = nativeLabelPressTarget({ objects: [labelled] }, point, undefined, STORED_MODEL_HIT_SCREEN_PX);
         return found?.kind === "atom" && found.distanceToPointer > 10;
       })!;
     expect(at).toBeDefined();
@@ -900,9 +900,24 @@ describe("a stored model on the page, the review's faults", () => {
       if (tool === "tool.bond") expect(drawn()).toHaveLength(1);
     });
 
-    it("does not join a bond drawn from an atom to a covered one", async () => {
+    it.each([["a new bond", "tool.bond"], ["a chain", "tool.chain"]])("joins %s to a visible atom in front when a covered atom is nearer", async (_, tool) => {
+      const { model, at, drawing: hidden } = setup();
+      const front = drawingAt({ x: at.x + 4, y: at.y }, "front");
+      const bond = Math.hypot(hidden.atoms[1]!.x - hidden.atoms[0]!.x, hidden.atoms[1]!.y - hidden.atoms[0]!.y);
+      const start = { x: at.x - (tool === "tool.chain" ? 2 * bond * Math.cos(Math.PI / 6) : 3 * bond), y: at.y };
+      await mount(pageOf([hidden, model, front]), tool);
+      await drag(start, at, page());
+      expect(object("front").atoms.length, status()).toBeGreaterThan(front.atoms.length);
+      expect(object("under")).toEqual(hidden);
+      expect(object("model")).toEqual(model);
+      expect(status()).not.toBe(MODEL_COVERS_STATUS);
+    });
+
+    it.each([0, 5, 7, 22])("does not join a bond drawn from an atom to a covered one at %i degrees", async degrees => {
       const { model, at, drawing } = setup();
-      const source = drawingAt({ x: at.x - 260, y: at.y }, "source");
+      const angle = degrees * Math.PI / 180;
+      const sourceAt = (end: Point) => ({ x: end.x - 260 * Math.cos(angle), y: end.y - 260 * Math.sin(angle) });
+      const source = drawingAt(sourceAt(at), "source");
       const from = atomPoint(source);
 
       await mount(pageOf([drawing, source]), "tool.bond");
@@ -917,6 +932,40 @@ describe("a stored model on the page, the review's faults", () => {
       expect(object("under")).toEqual(drawing);
       expect(object("source")).toEqual(source);
       expect(status()).toBe(MODEL_COVERS_STATUS);
+
+      const free = { x: at.x + 100, y: at.y };
+      const freeSource = drawingAt(sourceAt(free), "source");
+      await remount(pageOf([drawing, freeSource, model]), "tool.bond");
+      await drag(atomPoint(freeSource), free, wrapper("source"));
+      expect(object("source").atoms.length).toBe(freeSource.atoms.length + 1);
+      expect(object("under")).toEqual(drawing);
+    });
+
+    it("refuses a covered landing even with a visible atom nearby, and still joins a visible end or free paper", async () => {
+      const { model, at, drawing: hidden } = setup();
+      const source = drawingAt({ x: at.x - 260, y: at.y }, "source");
+      const nearby = drawingAt({ x: at.x, y: at.y + 40 }, "nearby");
+      const from = atomPoint(source);
+
+      await mount(pageOf([hidden, source, model, nearby]), "tool.bond");
+      await drag(from, at, wrapper("source"));
+      expect(object("source")).toEqual(source);
+      expect(object("under")).toEqual(hidden);
+      expect(object("nearby")).toEqual(nearby);
+      expect(status()).toBe(MODEL_COVERS_STATUS);
+
+      const front = drawingAt({ x: at.x + 4, y: at.y }, "front");
+      await remount(pageOf([hidden, source, model, front]), "tool.bond");
+      await drag(from, at, wrapper("source"));
+      expect(object("source").atoms.length).toBeGreaterThan(source.atoms.length);
+      expect(object("under")).toEqual(hidden);
+
+      const free = { x: at.x + 80, y: at.y };
+      await remount(pageOf([hidden, source, model, nearby]), "tool.bond");
+      await drag(from, free, wrapper("source"));
+      expect(object("source").atoms.length).toBe(source.atoms.length + 1);
+      expect(object("under")).toEqual(hidden);
+      expect(object("nearby")).toEqual(nearby);
     });
 
     it("joins the molecule's own atom under its own model, in Both", async () => {

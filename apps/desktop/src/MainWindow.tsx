@@ -1222,6 +1222,7 @@ import {
 import {
   DRAW_MODEL3D_VIEW_LABEL, Model3dViewDrawer, drawModel3dViewDisabledReason, type Model3dViewDrawerHost
 } from "./documentWindow/workshop3d/drawModel3dView";
+import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
@@ -6660,6 +6661,9 @@ export function MainWindow({
   workshop3dGestureEndedRef.current = workshop3dGestureEnded;
   workshop3dEndRef.current = workshop3d.end;
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
+  const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
+    workshop: workshop3d, tabId: activeDocumentTabId, setStatus
+  });
 
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
   // shows (the tug rides the Spin 3D overlay); otherwise it is Spin 3D. Read when Esc or Undo closes it.
@@ -15272,7 +15276,7 @@ export function MainWindow({
         if (tool.id === structureInteractive3dCommandId) {
           // The old window and a live model are never on the page together.
           if (shouldUseLegacyInteractive3dWorkspace()) { workshop3dEndRef.current(); void openInteractive3dWorkspace(); }
-          else workshop3d.open();
+          else workshop3dPanelCommand();
           return;
         }
 
@@ -15551,6 +15555,7 @@ export function MainWindow({
     openInteractive3dWorkspace,
     workshop3d,
     workshop3dUnsettled,
+    workshop3dPanelCommand,
     openDocumentFromNativePicker,
     openCustomPageSizeDialog,
     pasteClipboard,
@@ -27950,6 +27955,7 @@ export function MainWindow({
         ) : null}
       </section>
       {tour.renderBrowser(action => tourActionRef.current(action))}
+      {workshop3dBrowserPanel}
       {!isDesktopRuntime() && browserVibeGuide ? <Suspense fallback={<p>Opening guide…</p>}><VibeCodeGuideForm onAction={action => { if (action === "cancel") setBrowserVibeGuide(false); else void vibeGuideActionRef.current(action); }} /></Suspense> : null}
       {!isDesktopRuntime() && browserTemplates ? <div className="cd-template-browser"><Suspense fallback={<p role="status">Opening Templates…</p>}>
         <StructureTemplatePicker {...browserTemplates} onClose={() => setBrowserTemplates(undefined)}

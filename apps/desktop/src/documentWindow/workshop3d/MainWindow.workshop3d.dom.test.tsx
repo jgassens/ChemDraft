@@ -26,6 +26,10 @@ import { MemoryStorage } from "../../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
 import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
 import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
+import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
+import { requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelActionInput } from "./panelBridge";
+import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT, pluginPanelWindowLabel } from "../../plugins/panelBridge";
+import { installPluginPanelPointerFeed } from "../../plugins/pluginPanelPointerFeed";
 
 const host = vi.hoisted(() => ({
   desktop: false,
@@ -91,6 +95,8 @@ vi.mock("../../dialogs/DialogCoordinator", async original => {
   };
 });
 
+vi.mock("../../plugins/pluginPanelInputFocus", () => ({ installPluginPanelInputFocus: () => () => undefined }));
+vi.mock("../../plugins/pluginPanelPointerFeed", () => ({ installPluginPanelPointerFeed: vi.fn(() => () => undefined) }));
 vi.mock("../../model3d", async original => {
   const actual = await original<typeof import("../../model3d")>();
   return {
@@ -263,6 +269,8 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
   let renders = 0;
   let container: HTMLDivElement;
   let root: Root;
+  let nativeContainer: HTMLDivElement | undefined;
+  let nativeRoot: Root | undefined;
   let actEnvironment: { had: boolean; value?: boolean };
   const captureMethods = {
     set: Element.prototype.setPointerCapture, release: Element.prototype.releasePointerCapture,
@@ -283,8 +291,15 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     Element.prototype.setPointerCapture = () => {};
     Element.prototype.releasePointerCapture = () => {};
     Element.prototype.hasPointerCapture = () => false;
-    vi.mocked(invoke).mockReset().mockImplementation(async name =>
-      name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
+    vi.mocked(invoke).mockReset().mockImplementation(async (name, args) => {
+      if (name === "plugin_panel_event_forward") {
+        const request = args as { event: string; payload: Record<string, unknown> };
+        const payload = request.event === "chemdraft://workshop3d-panel-action"
+          ? { ...request.payload, sourceLabel: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY) } : request.payload;
+        window.dispatchEvent(new CustomEvent(request.event, { detail: payload }));
+      }
+      return name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined;
+    });
     window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div");
     document.body.append(container);
@@ -292,6 +307,10 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
   });
 
   afterEach(async () => {
+    if (nativeRoot) await act(async () => nativeRoot!.unmount());
+    nativeRoot = undefined;
+    nativeContainer?.remove();
+    nativeContainer = undefined;
     await act(async () => root.unmount());
     container.remove();
     window.history.replaceState(null, "", "/");
@@ -312,6 +331,35 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
   const liveLayer = (id = "m") => container.querySelector(`[data-workshop3d-live="${id}"]`);
   const command = (commandId: string) => act(async () =>
     window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })));
+  const nativePanel = () => nativeContainer?.querySelector<HTMLElement>("[data-workshop3d-panel='native']")!;
+  const activeTabId = () => container.querySelector("[data-document-tab-id][data-active='true']")!.getAttribute("data-document-tab-id")!;
+  const targeted = (action: Workshop3dPanelActionInput, moleculeId = "m", tabId = activeTabId()) =>
+    ({ ...action, tabId, moleculeId });
+  const snapshotRevisions = () => vi.mocked(invoke).mock.calls.flatMap(([name, args]) => {
+    const publication = (args as { publication?: { event?: string; payload?: { revision?: number } } } | undefined)?.publication;
+    return name === "open_plugin_panel_window" && publication?.event === "chemdraft://workshop3d-panel-snapshot"
+      ? [publication.payload!.revision!] : [];
+  });
+
+  async function mountNativePanel() {
+    nativeContainer = document.createElement("div");
+    // A native webview has its own document: its clicks never become page gestures.
+    for (const type of ["pointerdown", "mousedown", "click", "dblclick", "contextmenu"]) {
+      nativeContainer.addEventListener(type, event => event.stopPropagation());
+    }
+    document.body.append(nativeContainer);
+    nativeRoot = createRoot(nativeContainer);
+    await act(async () => nativeRoot!.render(createElement(Workshop3dPanelWindow)));
+  }
+
+  async function changeNative(element: Element, value: string) {
+    await act(async () => {
+      const prototype = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(element, value);
+      element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+      if (!(element instanceof HTMLSelectElement)) element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
 
   async function mount(initial = drawing()) {
     const main = createElement(MainWindow, {
@@ -396,6 +444,262 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.view.rotation).toEqual(first.view.rotation);
   });
 
+  it("uses the panel for live settings, one slider Undo step, close/reopen, and selection loss", async () => {
+    await mount();
+    await openWorkshop();
+    const panel = () => container.querySelector<HTMLElement>("[data-workshop3d-panel='browser']");
+    expect(panel()).not.toBeNull();
+    const select = panel()!.querySelector<HTMLSelectElement>("[data-setting='style']")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "wireframe");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("wireframe");
+
+    const slider = panel()!.querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    for (const value of [10, 40, 80]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
+        slider.dispatchEvent(new Event("input", { bubbles: true }));
+        slider.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    }
+    await act(async () => slider.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })));
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.8);
+    await command("edit.undo");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    expect(panel()!.textContent).not.toContain("Undid Change 3D depth fade");
+
+    await act(async () => panel()!.querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
+    expect(panel()).toBeNull();
+    expect(liveLayer()).not.toBeNull();
+    expect(record().status).toBe("current");
+    await command("structure.openInteractive3d");
+    expect(panel()).not.toBeNull();
+    await command("structure.openInteractive3d");
+    expect(panel()).toBeNull();
+    expect(liveLayer()).not.toBeNull();
+
+    await act(async () => window.__CHEMDRAFT_AGENT__!.click({ page: { x: 10, y: 10 } }));
+    await command("structure.openInteractive3d");
+    expect(panel()).toBeNull();
+    await command("edit.selectAll");
+    await command("structure.openInteractive3d");
+    expect(panel()).not.toBeNull();
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })));
+    expect(panel()!.textContent).toContain("Select a molecule");
+  });
+
+  it("keeps the real native panel current through history, closing, reopening and tab switches", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    const style = () => nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!;
+    await changeNative(style(), "wireframe");
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("wireframe"));
+    await command("edit.undo");
+    await vi.waitFor(() => expect(style().value).toBe("ball-stick"));
+    await command("edit.redo");
+    await vi.waitFor(() => expect(style().value).toBe("wireframe"));
+
+    await command("structure.openInteractive3d");
+    await command("edit.undo");
+    const beforeOpening = snapshotRevisions().at(-1) ?? 0;
+    await command("structure.openInteractive3d");
+    await vi.waitFor(() => expect(style().value).toBe("ball-stick"));
+    expect(snapshotRevisions().at(-1)!).toBeGreaterThan(beforeOpening);
+
+    await command("document.new");
+    await vi.waitFor(() => expect(nativePanel().textContent).toContain("Select a molecule"));
+    const inserted = applyPatch(snapshot(), { op: "addObject", pageId: snapshot().pages[0]!.id, object: molecule("secondTab", 200) });
+    await act(async () => { commitUserEditForTests(selectDocumentObject(inserted, "secondTab"), "Insert test structure"); });
+    await vi.waitFor(() => expect(nativePanel().querySelector("[data-mode='3d']")).not.toBeNull());
+  });
+
+  it("keeps revisions rising when the document window reloads beneath the native panel", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+    await vi.waitFor(() => expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("wireframe"));
+    const before = snapshotRevisions().at(-1)!;
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount(drawing());
+    const hides = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "hide_plugin_panel_from_main").length;
+    const closedHides = hides();
+    await act(async () => { await requestWorkshop3dPanelSnapshot(before); });
+    expect(hides()).toBeGreaterThan(closedHides);
+    const requestedHides = hides();
+    await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "setting", key: "style", value: "stick" })); });
+    expect(hides()).toBeGreaterThan(requestedHides);
+    await command("structure.openInteractive3d");
+    await vi.waitFor(() => expect(snapshotRevisions().at(-1)!).toBeGreaterThan(before));
+    expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("ball-stick");
+  });
+
+  it("drops a native click whose molecule changed before its arrival and refreshes the panel", async () => {
+    host.desktop = true;
+    await mount(drawing([molecule(), molecule("other", 400)]));
+    await mountNativePanel();
+    await openWorkshop();
+    const originalDispatch = window.dispatchEvent.bind(window);
+    const queued: Event[] = [];
+    const forwarding = vi.spyOn(window, "dispatchEvent").mockImplementation(event => {
+      if (event.type === "chemdraft://workshop3d-panel-action") { queued.push(event); return true; }
+      return originalDispatch(event);
+    });
+    try {
+      await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+      expect(queued.length).toBeGreaterThan(0);
+      await act(async () => { commitUserEditForTests(selectDocumentObject(snapshot(), "other"), "Select other structure"); });
+      await command("structure.openInteractive3d");
+      await finishOpening("other");
+      await act(async () => { queued.forEach(event => { originalDispatch(event); }); });
+    } finally {
+      forwarding.mockRestore();
+    }
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("ball-stick");
+    expect((record("other") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("ball-stick");
+    await vi.waitFor(() => expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("ball-stick"));
+  });
+
+  it("commits only an edited size, and gives Escape to the draft before the window", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "size", size: 1.372 })); });
+    const input = () => nativePanel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
+    await vi.waitFor(() => expect(input().value).toBe("137"));
+    const before = snapshot();
+    await act(async () => { input().focus(); input().blur(); });
+    expect(snapshot()).toBe(before);
+
+    await changeNative(input(), "150");
+    const hides = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "hide_plugin_panel_from_main").length;
+    const beforeEscape = hides();
+    await act(async () => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(input().value).toBe("137");
+    expect(snapshot()).toBe(before);
+    expect(hides()).toBe(beforeEscape);
+    await act(async () => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await vi.waitFor(() => expect(hides()).toBeGreaterThan(beforeEscape));
+  });
+
+  it("keeps settings available only with a live model", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    await act(async () => nativePanel().querySelector<HTMLButtonElement>("[data-mode='2d']")!.click());
+    expect(vi.mocked(invoke).mock.calls.some(([name, args]) => name === "plugin_panel_event_forward" &&
+      (args as { event?: string; payload?: { kind?: string; show?: string } }).event === "chemdraft://workshop3d-panel-action" &&
+      (args as { payload: { kind: string; show: string } }).payload.kind === "show" &&
+      (args as { payload: { show: string } }).payload.show === "2d")).toBe(true);
+    await vi.waitFor(() => expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.disabled).toBe(true));
+    expect(nativePanel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!.disabled).toBe(true);
+    expect(nativePanel().querySelector<HTMLButtonElement>("[data-mode='3d']")!.disabled).toBe(false);
+    expect(nativePanel().textContent).toContain("Choose 3D or Both to change how the model looks.");
+  });
+
+  it("ends a slider owned by a deleted molecule without ending the next molecule's drag", async () => {
+    host.desktop = true;
+    await mount(drawing([molecule(), molecule("other", 400)]));
+    await mountNativePanel();
+    await openWorkshop();
+    const slider = () => nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await changeNative(slider(), "80");
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })));
+    await vi.waitFor(() => expect(snapshot().pages[0]!.objects.some(object => object.id === "m")).toBe(false));
+    await act(async () => { commitUserEditForTests(selectDocumentObject(snapshot(), "other"), "Select other structure"); });
+    await command("structure.openInteractive3d");
+    await finishOpening("other");
+
+    await act(async () => slider().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await changeNative(slider(), "60");
+    await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "settingPhase", phase: "end" }, "m", "closed-tab")); });
+    expect((record("other") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    await act(async () => slider().dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })));
+    await vi.waitFor(() => expect((record("other") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.6));
+  });
+
+  it("ends a drag on a lost window and reopens with one command", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    expect(installPluginPanelPointerFeed).toHaveBeenCalled();
+    const slider = nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await changeNative(slider, "70");
+    const opens = () => vi.mocked(invoke).mock.calls.filter(([name, args]) =>
+      name === "open_plugin_panel_window" && (args as { request?: unknown } | undefined)?.request).length;
+    const before = opens();
+    await act(async () => window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, {
+      detail: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)
+    })));
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.7));
+    await command("structure.openInteractive3d");
+    expect(opens()).toBe(before + 1);
+  });
+
+  it("sends no snapshot for a turn or zoom that leaves every displayed field unchanged", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    await act(async () => { await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined))); });
+    const before = snapshotRevisions().length;
+    await command("view.zoomPercent.125");
+    await act(async () => { await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined))); });
+    expect(snapshotRevisions()).toHaveLength(before);
+  });
+
+  it("ignores page-global actions in the browser build", async () => {
+    host.desktop = false;
+    await mount();
+    await openWorkshop();
+    await act(async () => window.dispatchEvent(new CustomEvent("chemdraft://workshop3d-panel-action", {
+      detail: targeted({ kind: "setting", key: "style", value: "wireframe" })
+    })));
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("ball-stick");
+  });
+
+  it("uses Escape for a browser size draft first and the panel second", async () => {
+    host.desktop = false;
+    await mount();
+    await openWorkshop();
+    const panel = () => container.querySelector<HTMLElement>("[data-workshop3d-panel='browser']");
+    const input = panel()!.querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
+    const before = snapshot();
+    await changeNative(input, "150");
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(panel()).not.toBeNull();
+    expect(snapshot()).toBe(before);
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(panel()).toBeNull();
+  });
+
+  it("keeps unrelated drawing-tool and history status out of the panel", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+    await command("edit.undo");
+    expect(nativePanel().textContent).not.toContain("Undid");
+    await command("tool.bond");
+    expect(status()).not.toBe("");
+    expect(nativePanel().textContent).not.toContain(status());
+  });
+
   const drawingWrites = () => host.writeFile.mock.calls.filter(([path]) => path === "/tmp/workshop.chemdraft");
 
   it("saves the last finished record during opening and a held turn", async () => {
@@ -422,6 +726,28 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       pointer("pointerup", { x: at.x + 30, y: at.y + 15 }, true);
     });
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.view.rotation).not.toEqual(before.view.rotation);
+  });
+
+  it("keeps the model working and reports once when the native panel cannot open, then allows a retry", async () => {
+    host.desktop = true;
+    await mount();
+    let attempts = 0;
+    vi.mocked(invoke).mockImplementation(async name => {
+      if (name === "open_plugin_panel_window") {
+        attempts += 1;
+        throw new Error("window unavailable");
+      }
+      return name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined;
+    });
+    await openWorkshop();
+    expect(record().status).toBe("current");
+    expect(liveLayer()).not.toBeNull();
+    expect(attempts).toBe(1);
+    expect(status()).toContain("3D Workshop panel could not open: window unavailable");
+    expect(status().split("3D Workshop panel could not open")).toHaveLength(2);
+    await command("structure.openInteractive3d");
+    expect(attempts).toBe(2);
+    expect(record().status).toBe("current");
   });
 
   it("ends for another tool, a dialog, delete, tab close, a file opened over it, and unmount", async () => {
