@@ -11,6 +11,15 @@ export function webDemoStamp(version: string): string {
   return `${webDemoVersionText(version)} · browser demo`;
 }
 
+/**
+ * What About shows and its Copy button copies: the stamp, then the build code (the first 8 characters of the commit,
+ * `vite.demo.config.ts`), so that a problem report names its build. A build made without git has no code.
+ */
+export function webDemoAboutText(version: string): string {
+  const build = typeof __WEB_DEMO_BUILD__ === "string" ? __WEB_DEMO_BUILD__ : "";
+  return [webDemoStamp(version), build ? `build ${build}` : ""].filter(Boolean).join(" · ");
+}
+
 /** Plain Copy in a browser holds ChemDraft's own data only, so say how to get a picture out. */
 export const WEB_DEMO_COPY_STATUS = "Copied for ChemDraft. For other programs, use Edit > Copy As > PNG";
 

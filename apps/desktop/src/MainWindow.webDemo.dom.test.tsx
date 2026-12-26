@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 // The document window in the browser demo: what is gone, what asks before closing, and what it says.
+import { readFileSync } from "node:fs";
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
 import packageInfo from "../package.json";
 import { MainWindow } from "./MainWindow";
 import { atomProblemCommandId, atomProblemSnapshot } from "./atomProblemCommands";
@@ -19,7 +21,9 @@ import { MemoryStorage } from "./testSupport/memoryStorage";
 import { commitUserEditForTests } from "./testing/userEditCommit";
 import { defaultVisibleToolsetIds, getToolbarsMenuModel } from "./toolsets";
 import { DOM_COMMAND_EVENT } from "./window-manager";
+import * as clipboard from "./clipboard";
 import { writeClipboardItems } from "./clipboard";
+import * as depictionClient from "./depiction2d/client";
 import { WEB_DEMO_HIDDEN_COMMAND_IDS } from "./webDemo/hiddenCommands";
 import { WEB_DEMO_COPY_STATUS, WEB_DEMO_ISSUE_URL } from "./webDemo/text";
 import { WEB_DEMO_FIRST_OBJECT_EVENT } from "./webDemo/useWebDemoHost";
@@ -174,6 +178,11 @@ describe("the demo window at the start", () => {
     expect(opened).toHaveBeenCalledTimes(1);
     const url = new URL(String(opened.mock.calls[0]![0]));
     expect([url.searchParams.get("window"), url.searchParams.get("buildStamp")]).toEqual(["about", stamp]);
+    // About alone adds the build code; the corner keeps the line it had.
+    vi.stubGlobal("__WEB_DEMO_BUILD__", "1fcdf383");
+    await command("help.about");
+    expect(new URL(String(opened.mock.calls[1]![0])).searchParams.get("buildStamp")).toBe(`${stamp} · build 1fcdf383`);
+    expect(corner.textContent).toBe(stamp);
   });
 
   it("announces the first object, not an empty page", async () => {
@@ -238,6 +247,129 @@ describe("reports and copying in the demo", () => {
   });
 });
 
+describe("Paste from the menu bar", () => {
+  // In the menu bar's open menu, and over the drawing area too, which the menu lies on.
+  const MENU = { x: 100, y: 40 };
+  const hover = (at: { x: number; y: number }) => act(async () => pointer(container.querySelector(".page")!, "pointermove", at.x, at.y, 0));
+  const click = (selector: string) => act(async () => {
+    container.querySelector<HTMLButtonElement>(selector)!.click();
+    await vi.dynamicImportSettled();
+  });
+  async function pasteFromMenuBar() {
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".menu-section-button")]
+      .find(button => button.textContent === "Edit")!.click());
+    await click('[role="menuitem"][data-command-id="clipboard.paste"]');
+  }
+  /** Where each object on the page is drawn, in the order they were added. */
+  const places = () => [...container.querySelectorAll<HTMLElement>("[data-object-id]")].map(element => element.getAttribute("style"));
+  /** A window with its one molecule copied. The drawing area shows `view`, by default the whole page. */
+  async function copied(view = { width: 792, height: 612 }) {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount();
+    layOutPage();
+    const canvas = container.querySelector(".canvas-region")!;
+    Object.defineProperties(canvas, { clientWidth: { value: view.width }, clientHeight: { value: view.height } });
+    await command("edit.selectAll");
+    await command("clipboard.copy");
+  }
+
+  const PAGE = createPhase4Document().pages[0]!;
+  /** A small drawing area, scrolled so that it shows these page coordinates. The molecule, at 300, 300, is outside. */
+  const SHOWN = { x: 450, y: 350, width: 300, height: 200 };
+  const SHOWN_MIDDLE = { x: SHOWN.x + SHOWN.width / 2, y: SHOWN.y + SHOWN.height / 2 };
+  function scrollAway() {
+    const x = -SHOWN.x, y = -SHOWN.y;
+    container.querySelector<HTMLElement>(".page")!.getBoundingClientRect = () => ({ x, y, left: x, top: y,
+      right: x + PAGE.width, bottom: y + PAGE.height, width: PAGE.width, height: PAGE.height, toJSON: () => ({}) }) as DOMRect;
+  }
+  /** Each object's frame on the page, in the order they were added. */
+  const frames = () => [...container.querySelectorAll<HTMLElement>("[data-object-id]")].map(({ style }) => ({
+    x: parseFloat(style.left) * PAGE.width / 100, y: parseFloat(style.top) * PAGE.height / 100,
+    width: parseFloat(style.width) * PAGE.width / 100, height: parseFloat(style.height) * PAGE.height / 100
+  }));
+  function expectShown(frame: ReturnType<typeof frames>[number]) {
+    expect(frame.x).toBeGreaterThanOrEqual(SHOWN.x);
+    expect(frame.y).toBeGreaterThanOrEqual(SHOWN.y);
+    expect(frame.x + frame.width).toBeLessThanOrEqual(SHOWN.x + SHOWN.width);
+    expect(frame.y + frame.height).toBeLessThanOrEqual(SHOWN.y + SHOWN.height);
+  }
+
+  it("puts a copy made in the app in the part of the page that shows, also after scrolling away from its source", async () => {
+    await copied(SHOWN);
+    scrollAway();
+    await hover({ x: 40, y: 10 });
+    await pasteFromMenuBar();
+    const [source, copy] = frames();
+    expectShown(copy!);
+    expect(copy!.x + copy!.width / 2).toBeCloseTo(SHOWN_MIDDLE.x, 0);
+    expect(copy!.y + copy!.height / 2).toBeCloseTo(SHOWN_MIDDLE.y, 0);
+    expect(source!.x + source!.width).toBeLessThan(SHOWN.x);
+  });
+
+  it("sets a second and a third paste beside the first, all in view, wherever the pointer was", async () => {
+    await copied(SHOWN);
+    scrollAway();
+    await pasteFromMenuBar();
+    await pasteFromMenuBar();
+    await pasteFromMenuBar();
+    const unpointed = frames().slice(1);
+    expect(unpointed).toHaveLength(3);
+    unpointed.forEach(expectShown);
+    expect(new Set(unpointed.map(({ x, y }) => `${x},${y}`)).size).toBe(3);
+
+    await copied(SHOWN);
+    scrollAway();
+    for (let paste = 0; paste < 3; paste += 1) {
+      await hover({ x: 100 + paste * 20, y: 40 });
+      await pasteFromMenuBar();
+    }
+    expect(frames().slice(1)).toEqual(unpointed);
+  });
+
+  it("puts pasted SMILES in the middle of the part of the page that shows", async () => {
+    await ensureOclResources();
+    vi.spyOn(depictionClient, "depictSmilesOffThread")
+      .mockImplementation(async smiles => ({ depiction: depictSmiles2D(smiles), stereoCount: 0 }));
+    await copied(SHOWN);
+    scrollAway();
+    vi.spyOn(clipboard, "readClipboardPayload")
+      .mockResolvedValue({ types: ["text/plain"], textItems: [{ type: "text/plain", text: "CCO" }] });
+    await hover({ x: 40, y: 10 });
+    await pasteFromMenuBar();
+    // The structure is drawn after the click returns.
+    for (let turn = 0; turn < 500 && frames().length < 2; turn += 1) {
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 10)));
+    }
+    expect(frames(), status()).toHaveLength(2);
+    const pasted = frames()[1]!;
+    expectShown(pasted);
+    expect(pasted.x + pasted.width / 2).toBeCloseTo(SHOWN_MIDDLE.x, 0);
+    expect(pasted.y + pasted.height / 2).toBeCloseTo(SHOWN_MIDDLE.y, 0);
+  }, 30_000);
+
+  it("leaves Paste by key and from a right click where the pointer is", async () => {
+    await copied();
+    await pasteFromMenuBar();
+    const middle = places()[1];
+
+    await copied();
+    await hover(MENU);
+    const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }),
+      { clipboardData: { getData: () => "", items: [], types: [], files: [] } });
+    await act(async () => { window.dispatchEvent(event); await vi.dynamicImportSettled(); });
+    expect(places()).toHaveLength(2);
+    expect(places()[1]).not.toBe(middle);
+
+    await copied();
+    await act(async () => { container.querySelector(".page")!.dispatchEvent(new MouseEvent("contextmenu",
+      { bubbles: true, cancelable: true, clientX: 600, clientY: 450 })); });
+    await click('[role="menu"] [data-command-id="clipboard.paste"]');
+    expect(places()).toHaveLength(2);
+    expect(places()[1]).not.toBe(middle);
+  });
+});
+
 describe("closing the page with unsaved work", () => {
   const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   const mark = () => container.querySelector('[aria-label="Unsaved changes"]');
@@ -249,7 +381,7 @@ describe("closing the page with unsaved work", () => {
     expect(closing()).toBe(false);
   });
 
-  it("asks for the open tab, not after Save, and again after the next change", async () => {
+  it("asks for the open tab, not once Save has started the download, and again after the next change", async () => {
     await mount();
     await command("edit.selectAll");
     await command("layout.duplicate");
@@ -507,6 +639,16 @@ describe("the floating panels in the demo window", () => {
     await mountWithAllPanels();
     expect(others).toEqual(expect.arrayContaining([molecularInspectorToolsetId, "core.drawnStructureSettings", "core.structure"]));
     expect(panels().map(shown => shown.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
+  });
+
+  it("ends the tall panels above the status line, and moves Art, Rings and Text up whole", async () => {
+    const css = readFileSync("apps/desktop/src/webDemo/webDemo.css", "utf8");
+    const tall = /^(.*) \{ max-height: calc\(100vh - var\(--palette-y\) - 28px\); \}$/m.exec(css)![1]!;
+    const whole = /^(.*) \{ max-height: none; translate: .*; \}$/m.exec(css)![1]!;
+    await mountWithAllPanels();
+    const ids = (shown: HTMLElement[]) => shown.map(item => item.dataset.toolsetId).sort();
+    expect(ids(panels().filter(shown => !shown.matches(tall)))).toEqual(["core.art", "core.main", "core.ringInspector", "core.text"]);
+    expect(ids(panels().filter(shown => shown.matches(whole)))).toEqual(["core.art", "core.ringInspector", "core.text"]);
   });
 
   it("puts a close button at the right end of every title bar but Main's", async () => {

@@ -656,6 +656,45 @@ describe("the panel title bar and its close button", () => {
     expect(dragStarted).toHaveBeenCalledTimes(1);
   });
 
+  it("gives a title that a narrow toolbar cuts in full on hover, as the normal build does", async () => {
+    const host = await mount(<DemoPaletteTitle label="Molecular Inspector" />);
+    expect(host.querySelector<HTMLElement>(".palette-title-label")!.title).toBe("Molecular Inspector");
+  });
+
+  it("ends the tall panels above the status line", () => {
+    const panels = '.app-shell .web-floating-palette:not([data-toolset-id="core.main"])';
+    const tall = ":has(.tool-palette:is(:not(.horizontal), .molecular-inspector-palette, .molecule-inspector-palette))";
+    expect(demoCss).toContain(`${panels}${tall} { max-height: calc(100vh - var(--palette-y) - 28px); }`);
+    expect(demoCss.match(/var\(--palette-y\) - 28px/g)).toHaveLength(1);
+    expect(demoCss).toContain(`${panels} .tool-palette.floating:not(.horizontal) { max-height: calc(100vh - var(--palette-y) - 58px); }`);
+  });
+
+  it("keeps Art, Text and Rings whole above the status line without matching the other panels", () => {
+    const selector = '.app-shell .web-floating-palette:not([data-toolset-id="core.main"]):has(> .tool-palette:is(.art-style-palette, .text-style-palette, .ring-inspector-palette))';
+    expect(demoCss).toContain(`${selector} { max-height: none; translate: 0 max(44px - var(--palette-y), min(0px, 100vh - var(--palette-y) - 100% - 28px)); }`);
+
+    const shell = document.createElement("div");
+    shell.className = "app-shell";
+    const frame = document.createElement("div");
+    frame.className = "web-floating-palette";
+    const palette = document.createElement("div");
+    shell.append(frame);
+    frame.append(palette);
+
+    for (const className of ["art-style-palette", "text-style-palette", "ring-inspector-palette"]) {
+      palette.className = `tool-palette ${className}`;
+      expect(frame.matches(selector), className).toBe(true);
+    }
+    for (const className of ["molecular-inspector-palette", "molecule-inspector-palette"]) {
+      palette.className = `tool-palette ${className}`;
+      expect(frame.matches(selector), className).toBe(false);
+    }
+    palette.className = "tool-palette art-style-palette";
+    frame.dataset.toolsetId = "core.main";
+    expect(frame.matches(selector)).toBe(false);
+    shell.remove();
+  });
+
   it("has a hover style and a keyboard focus style", () => {
     for (const state of ["hover", "focus-visible"]) {
       expect(demoCss, state).toMatch(new RegExp(`\\.web-demo-palette-close:${state} \\{[^}]*(?:background|outline): `));
@@ -772,6 +811,19 @@ describe("About, reports and the tour", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Copy Version")!.click(); });
     expect(writeText).toHaveBeenCalledWith(stamp);
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+
+  it("ends About's line, and what Copy Version copies, with the build code", async () => {
+    vi.stubGlobal("__ABOUT_PROVENANCE__", { components: [], licenseTexts: {} });
+    vi.stubGlobal("__WEB_DEMO_BUILD__", "1fcdf383");
+    const host = await mount(<BrowserAboutWindow />);
+    const line = `ChemDraft ${packageInfo.version} preview · browser demo · build 1fcdf383`;
+    expect(host.querySelector(".about-version")?.textContent).toBe(line);
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Copy Version")!.click(); });
+    expect(writeText).toHaveBeenCalledWith(line);
     delete (navigator as { clipboard?: unknown }).clipboard;
   });
 

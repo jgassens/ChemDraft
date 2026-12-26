@@ -23,6 +23,7 @@ import { createToolbarCatalog } from "../toolbars/toolbarCatalog";
 import {
   desktopToolsetRegistry, getToolbarsMenuModel, getToolsetPaletteGroups, sessionAvailableRegistry, type DesktopToolsetDefinition, type DesktopToolsetRegistry
 } from "../toolsets";
+import { webDemoMenuBarInvoke } from "./menuBarPaste";
 import { SHOW_TOUR_COMMAND, TOUR_SAMPLE_COMMAND } from "../tour/tourCommands";
 import { WEB_DEMO_HIDDEN_COMMAND_IDS, withWebDemoHiddenCommandIds, withoutHiddenMenuItems } from "./hiddenCommands";
 import { webDemoStamp, webDemoVersionText } from "./text";
@@ -322,5 +323,26 @@ describe("the ordinary build", () => {
     expect(defaultToolsetPosition("core.main", desktopToolsetRegistry)).toEqual({ x: 34, y: 116 });
     expect(createDefaultToolsetPositions(desktopToolsetRegistry)["core.main"]).toEqual({ x: 34, y: 116 });
     expect(documentWindowTitle("Aspirin", true, "tree", "1.2.6", "web")).toBe("Aspirin • — ChemDraft — tree");
+  });
+});
+
+describe("Paste from the menu bar", () => {
+  /** A drawing area at 10, 60 in the window: a 2px border, then 800 by 600. */
+  const area = { clientLeft: 2, clientTop: 2, clientWidth: 800, clientHeight: 600,
+    getBoundingClientRect: () => ({ left: 10, top: 60 }) } as unknown as Element;
+  function choose(commandId: string, rulers: number) {
+    const pointer: { current: { x: number; y: number } | undefined } = { current: { x: 100, y: 40 } };
+    let during: typeof pointer.current;
+    webDemoMenuBarInvoke(() => { during = pointer.current; }, pointer, { current: area }, rulers)(commandId);
+    return { during, after: pointer.current };
+  }
+
+  it("takes the pointer to be in the middle of what shows clear of the rulers, and then puts it back", () => {
+    expect(choose("clipboard.paste", 0)).toEqual({ during: { x: 412, y: 362 }, after: { x: 100, y: 40 } });
+    expect(choose("clipboard.paste", 32)).toEqual({ during: { x: 428, y: 378 }, after: { x: 100, y: 40 } });
+  });
+
+  it("leaves the pointer alone for every other command", () => {
+    expect(choose("clipboard.copy", 32)).toEqual({ during: { x: 100, y: 40 }, after: { x: 100, y: 40 } });
   });
 });

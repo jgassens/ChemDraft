@@ -19,12 +19,15 @@ export function addressOf(origin, file) {
   return new URL(encoded.replace(/(^|\/)index\.html$/, "$1"), new URL("/", origin)).href;
 }
 
-/** The bytes at an address, asked for fresh. One more try when the connection drops; an answer of any status is final. */
+/**
+ * The bytes at an address, asked for fresh. One more try when the connection drops; an answer of any status is final.
+ * A redirect is not followed: an address that forwards elsewhere does not itself serve the file.
+ */
 async function fetchFresh(address, fetchFile) {
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetchFile(address, {
-        cache: "no-store", headers: { "Cache-Control": "no-cache", Pragma: "no-cache" }, signal: AbortSignal.timeout(FILE_TIMEOUT_MS)
+        cache: "no-store", redirect: "manual", headers: { "Cache-Control": "no-cache", Pragma: "no-cache" }, signal: AbortSignal.timeout(FILE_TIMEOUT_MS)
       });
       return response.ok ? { bytes: Buffer.from(await response.arrayBuffer()) } : { problem: `answered ${response.status}` };
     } catch (error) {

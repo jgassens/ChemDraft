@@ -35,16 +35,20 @@ function webDemoFlag(): Plugin {
 
 const { version } = JSON.parse(readFileSync(fromHere("./package.json"), "utf8")) as { version: string };
 
-/** The package version and the short commit. No session, branch or worktree name reaches the public page. */
-function demoBuildStamp(): string {
+/** What git says about this checkout, or "" without git. */
+function git(args: string): string {
   try {
-    const commit = execSync("git rev-parse --short HEAD", {
+    return execSync(`git ${args}`, {
       cwd: fromHere("."), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 750
     }).trim();
-    return `${version} ${commit}`;
   } catch {
-    return version;
+    return "";
   }
+}
+
+/** The package version and the short commit. No session, branch or worktree name reaches the public page. */
+function demoBuildStamp(): string {
+  return [version, git("rev-parse --short HEAD")].filter(Boolean).join(" ");
 }
 
 const DEMO_STAMP = demoBuildStamp();
@@ -91,7 +95,9 @@ const config = mergeConfig(normalConfig as UserConfig, {
     __WORKTREE_LABEL__: JSON.stringify(""),
     __WEB_DEMO_PLUGIN__: JSON.stringify(DEMO_PLUGIN),
     // Shown after the version. Pass an empty CHEMDRAFT_WEB_DEMO_LABEL once that version is released.
-    __WEB_DEMO_LABEL__: JSON.stringify(process.env.CHEMDRAFT_WEB_DEMO_LABEL ?? "preview")
+    __WEB_DEMO_LABEL__: JSON.stringify(process.env.CHEMDRAFT_WEB_DEMO_LABEL ?? "preview"),
+    // Shown in About only. Cut from the full hash: git's short one grows past 8 characters when it has to.
+    __WEB_DEMO_BUILD__: JSON.stringify(git("rev-parse HEAD").slice(0, 8))
   }
 } satisfies UserConfig) as UserConfig;
 

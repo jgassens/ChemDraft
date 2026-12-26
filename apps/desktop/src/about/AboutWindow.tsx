@@ -5,7 +5,7 @@ import testerData from "./testers.json";
 import { componentsForPlatform } from "./aboutPlatforms";
 import { versionLabel } from "../appVersionLabel";
 import { WEB_DEMO } from "../webDemo/flag";
-import { webDemoStamp } from "../webDemo/text";
+import { webDemoAboutText } from "../webDemo/text";
 import { DemoPluginNotices } from "../webDemo/demoPluginNotices";
 import type { AboutContributor, AboutPlatform, AboutProvenance, AboutTesters } from "./provenanceTypes";
 import "./about.css";
@@ -134,7 +134,7 @@ export function AboutWindow({ version, buildStamp, error, platform, web, onReady
 
 export function BrowserAboutWindow() {
   const version = packageInfo.version;
-  const buildStamp = WEB_DEMO ? webDemoStamp(version) : new URLSearchParams(window.location.search).get("buildStamp")?.slice(0, 128) || __BUILD_STAMP__;
+  const buildStamp = WEB_DEMO ? webDemoAboutText(version) : new URLSearchParams(window.location.search).get("buildStamp")?.slice(0, 128) || __BUILD_STAMP__;
   useEffect(() => { document.title = "About ChemDraft"; }, []);
   // The browser About and its copied text keep the plain version on every user agent, including
   // Linux and iPhone, which platform detection would report as Linux.

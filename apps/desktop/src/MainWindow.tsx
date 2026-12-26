@@ -1217,7 +1217,8 @@ import {
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
-import { openWebDemoIssuePage, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
+import { openWebDemoIssuePage, webDemoAboutText, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
+import { webDemoMenuBarInvoke } from "./webDemo/menuBarPaste";
 import { useWebDemoHost } from "./webDemo/useWebDemoHost";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
 import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
@@ -14670,7 +14671,7 @@ export function MainWindow({
       }
     );
 
-    register(aboutCommand, () => openAbout(dialogCoordinatorRef.current, WEB_DEMO ? webDemoStamp(packageInfo.version) : CURRENT_BUILD_STAMP, isDesktopRuntime()).catch(error => {
+    register(aboutCommand, () => openAbout(dialogCoordinatorRef.current, WEB_DEMO ? webDemoAboutText(packageInfo.version) : CURRENT_BUILD_STAMP, isDesktopRuntime()).catch(error => {
       setStatus(`Could not open About ChemDraft: ${describeError(error).brief}`);
     }));
     register({ id: SHOW_TOUR_COMMAND, title: TOUR_TITLE, icon: "open", source: "core", category: "app" },
@@ -26885,7 +26886,7 @@ export function MainWindow({
         onChange={handleMoleculeTemplateFile}
       />
 
-      {showAppMenuBar ? <MenuBar sections={appMenuSections} onInvoke={invoke} /> : null}
+      {showAppMenuBar ? <MenuBar sections={appMenuSections} onInvoke={WEB_DEMO ? webDemoMenuBarInvoke(invoke, lastCanvasPointerClientPointRef, canvasRegionRef, rulersVisible ? RULER_THICKNESS : 0) : invoke} /> : null}
 
       {pluginManagerOpen ? (
         <PluginManagerDialog

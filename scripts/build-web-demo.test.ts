@@ -549,6 +549,13 @@ describe("the demo build's own stamp (apps/desktop/vite.demo.config.ts)", () => 
     }
   });
 
+  it("defines About's build code: exactly 8 characters of the commit, or nothing without git", () => {
+    const git = spawnSync("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8" });
+    const code = JSON.parse(String(demoConfig.define!.__WEB_DEMO_BUILD__)) as string;
+    expect(code).toBe(git.status === 0 ? git.stdout.trim().slice(0, 8) : "");
+    expect(code).toMatch(/^([0-9a-f]{8})?$/);
+  });
+
   it("stops the build if the real file loads anyway, with or without a query", () => {
     for (const id of [realFile, `${realFile}?t=1`, realFile.split(path.sep).join("/")]) {
       expect(() => appPlugin.load.call(context(null), id), id).toThrow(/normal buildStamp\.ts/);
@@ -1200,6 +1207,9 @@ describe("the scripts' own wiring", () => {
     expect(pageMenu).not.toContain('"Cut"');
     expect(model).toContain('command("clipboard.cut", "Cut")');
     const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
+    // The build code in About is compared with the record's commit, in a local run too.
+    expect(smoke).toContain("builtRecord = record;\n      info(`checking");
+    expect(smoke).toContain("`· build ${String(builtRecord.commit).slice(0, 8)}`");
     expect(smoke).toMatch(/where: "on the molecule"[^\n]*requires: "Cut"/);
     expect(smoke).not.toMatch(/where: "on the blank page"[^\n]*requires/);
   });

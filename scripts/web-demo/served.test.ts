@@ -68,6 +68,19 @@ describe("compareServedBuild", () => {
     expect(result.different).toEqual([{ path: "demo/assets/app-2.js", reason: "answered 404" }]);
   });
 
+  it("does not follow a forward: an address that answers with one does not serve the file", async () => {
+    const folder = makeBuild({ "demo/index.html": "page", "demo/a.js": "a" });
+    const server: Server = createServer((request, response) => {
+      if (request.url === "/demo/a.js") { response.writeHead(302, { Location: "/elsewhere/a.js" }).end(); return; }
+      response.end(request.url === "/elsewhere/a.js" ? "a" : "page");
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    closers.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const result = await compareServedBuild({ folder, origin });
+    expect(result.different).toEqual([{ path: "demo/a.js", reason: "answered 302" }]);
+  });
+
   it("asks fresh, so no cache answers for the server", async () => {
     const folder = makeBuild({ "demo/index.html": "x" });
     const inits: RequestInit[] = [];
