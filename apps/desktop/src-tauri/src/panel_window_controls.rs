@@ -1,4 +1,4 @@
-use tauri::Runtime;
+use tauri::{Manager, Runtime};
 
 pub(super) fn authorize(label: &str) -> Result<(), String> {
     if super::is_plugin_panel_window_label(label) {
@@ -46,6 +46,7 @@ pub(super) async fn hide_plugin_panel_from_main(
 }
 
 fn restore_then_hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
+    super::panel_window::end_held_loss(window.app_handle(), window.label(), "deactivated", true);
     ordered_restore_then_hide(
         || super::panel_full_size::before_hide(window),
         || window.hide().map_err(|error| error.to_string()),
@@ -61,6 +62,7 @@ fn ordered_restore_then_hide(
 }
 
 fn hide<R: Runtime>(window: &tauri::Window<R>) -> Result<(), String> {
+    super::panel_window::end_held_loss(window.app_handle(), window.label(), "deactivated", true);
     // Retain the existing close order: restore the normal frame before hiding the live webview.
     super::panel_full_size::set(window, false, 0.0, 0.0)?;
     if let Err(error) = super::persist_plugin_panel_geometry(window) {

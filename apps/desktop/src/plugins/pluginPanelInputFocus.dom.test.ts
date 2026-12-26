@@ -66,8 +66,8 @@ function mount(html: string, platform: ShortcutPlatform = "macos", ready = Promi
       } as unknown as Event);
       return event;
     },
-    native: (kind: NativePanelFocusEvent["kind"], generation = request.mock.calls.at(-1)?.[1] ?? 0) =>
-      notify({ kind, generation })
+    native: (kind: NativePanelFocusEvent["kind"], generation = request.mock.calls.at(-1)?.[1] ?? 0,
+      reason?: NativePanelFocusEvent["reason"]) => notify({ kind, generation, ...(reason ? { reason } : {}) })
   };
 }
 
@@ -1220,5 +1220,81 @@ describe("palette lease generations", () => {
     expect(request.mock.calls.map(([editing]) => editing)).toEqual([true, true]);
     deactivate(undefined, "outside"); await flush();
     expect(request.mock.calls.map(([editing]) => editing)).toEqual([true, true, false]);
+  });
+});
+
+describe("a refused acquisition and the list of a select (Linux)", () => {
+  // The refusal itself stands on every platform; only a Linux plugin panel's select pressed a
+  // moment ago keeps its DOM focus, because blurring a select closes its list while it opens.
+  it.each([
+    ["linux", "<select><option>One</option></select>", true],
+    ["linux", '<select multiple><option>One</option></select>', false],
+    ["linux", "<input>", false],
+    ["macos", "<select><option>One</option></select>", false],
+    ["windows", "<select><option>One</option></select>", false]
+  ] as const)("panel on %s, %s: control keeps focus %s", async (platform, html, kept) => {
+    const { shell, request, press } = mount(html, platform);
+    const control = shell.querySelector("select, input")! as HTMLElement;
+    request.mockResolvedValueOnce(false);
+    press(control);
+    control.focus();
+    await flush();
+    expect(document.activeElement === control).toBe(kept);
+  });
+
+  it("panel: the select kept focused after a refusal still asks for the keyboard on the next press", async () => {
+    const { shell, request, press } = mount("<select><option>One</option></select>", "linux");
+    const field = shell.querySelector("select")!;
+    request.mockResolvedValueOnce(false);
+    press(field);
+    field.focus();
+    await flush();
+    expect(document.activeElement).toBe(field);
+    expect(request.mock.calls.map(([editing]) => editing)).toEqual([true]);
+    press(field);
+    await flush();
+    expect(request.mock.calls.map(([editing]) => editing)).toEqual([true, true]);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("panel: a refusal long after the press blurs the select as before", async () => {
+    const { shell, request, press } = mount("<select><option>One</option></select>", "linux");
+    const field = shell.querySelector("select")!;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    request.mockImplementationOnce(async () => { clock.mockReturnValue(5_000); return false; });
+    press(field);
+    field.focus();
+    await flush();
+    expect(document.activeElement).not.toBe(field);
+  });
+
+  it.each(["linux", "macos"] as const)("palette on %s: a refused select is blurred, as ever", async (platform) => {
+    // Toolset windows behave as before the plugin panel fix: the select never stays focused.
+    const { shell, request } = mountPalette("<select><option>One</option></select>", platform);
+    const control = shell.querySelector("select")! as HTMLElement;
+    request.mockResolvedValueOnce(false);
+    pointerDown(control);
+    control.focus();
+    await flush();
+    expect(document.activeElement).not.toBe(control);
+  });
+});
+
+describe("a window loss on a plugin panel's select", () => {
+  const html = "<select><option>One</option><option>Two</option></select>";
+
+  // The native side reports a loss only when it was real (the list's own loss is held back there),
+  // so the page blurs the select and ends the lease on every platform, as it always did.
+  it.each(["linux", "macos", "windows"] as const)("%s: blurs the select at once and ends the lease", async (platform) => {
+    const { shell, request, press, native, key } = mount(html, platform);
+    const field = shell.querySelector("select")!;
+    press(field);
+    field.focus();
+    await flush();
+    native("deactivated", undefined, "window");
+    await flush();
+    expect(document.activeElement).not.toBe(field);
+    expect(request.mock.calls.at(-1)?.[0]).toBe(false);
+    expect(key(field, "x").defaultPrevented).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import { createDesktopShortcutRegistry, detectDesktopShortcutPlatform } from "..
 import { isTextEditingElement } from "../editHistoryRouting";
 import { isDocumentWindowCommandId } from "../windowCommands";
 import { isDisabledPaletteTypingKey, isPendingPaletteEditingKey, listenPaletteClickPending } from "../palettePendingKeys";
+import { keepsSelectMenuOpen, opensDropdownMenu } from "./selectMenuFocus";
 
 /** Form controls borrow the keyboard; command buttons never do. Labels count as their control. */
 export function panelEditableControl(target: EventTarget | null, includeDisabled = false): HTMLElement | undefined {
@@ -618,6 +619,8 @@ export function installPluginPanelInputFocus(
   let disposed = false;
   let pending = Promise.resolve();
   const consumedKeys = new Set<string>();
+  // When a select was last pressed: its list may be opening, and a refusal must not blur it (Linux).
+  let selectPressAt: number | undefined;
   const setFocused = (next: boolean, pointerBefore?: number): void => {
     focused = next;
     acquired = false;
@@ -639,18 +642,19 @@ export function installPluginPanelInputFocus(
       acquired = next && granted;
       if (next && !acquired) {
         focused = false;
-        clearInteraction();
+        clearInteraction(true);
       }
     });
     void pending.catch((error: unknown) => console.error("Could not change panel input focus:", error));
   };
-  const blurControl = (): void => {
+  const blurControl = (keepOpenSelect = false): void => {
     const active = panelEditableControl(document.activeElement);
+    if (keepOpenSelect && keepsSelectMenuOpen(platform, active ?? null, selectPressAt, Date.now())) return;
     if (active && shell.contains(active)) active.blur();
   };
-  const clearInteraction = (): void => {
+  const clearInteraction = (keepOpenSelect = false): void => {
     consumedKeys.clear();
-    blurControl();
+    blurControl(keepOpenSelect);
     document.getSelection()?.removeAllRanges();
     for (const listener of deactivationListeners) listener();
   };
@@ -658,6 +662,7 @@ export function installPluginPanelInputFocus(
     if (disposed || event.kind !== "deactivated") return;
     if (focused && event.generation === revision) {
       setFocused(false);
+      // The native side reports only a real loss (a select's own list is held back there).
       clearInteraction();
     }
   };
@@ -690,6 +695,7 @@ export function installPluginPanelInputFocus(
   }
   const pointerDown = (event: PointerEvent): void => {
     if (!event.isTrusted || !shell.contains(event.target as Node)) return;
+    selectPressAt = opensDropdownMenu(panelEditableControl(event.target)) ? Date.now() : undefined;
     // Fence off the previous episode before its replies arrive. GTK also needs the
     // click time captured here, before IPC can be queued behind another acquisition.
     setFocused(true, platform === "linux" ? Date.now() : undefined);

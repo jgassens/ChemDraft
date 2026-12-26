@@ -358,6 +358,7 @@ describe("label outlines", () => {
   });
 
   it.each([
+    ["an explicitly chosen molecule-wide paper white", { atomLabelBackgroundColor: "#ffffff", atomLabelBackgroundExplicit: true }, "#ffffff"],
     ["a molecule-wide colour", { atomLabelBackgroundColor: "#fff0c2" }, "#fff0c2"],
     ["a per-atom colour", { atomLabelBackgroundColors: { n: "#ccddee" } }, "#ccddee"],
     ["a per-atom paper white", { atomLabelBackgroundColors: { n: "#ffffff" } }, "#ffffff"]

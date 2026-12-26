@@ -6,6 +6,7 @@ import {
   atomDisplayLabel,
   nativeAtomBondOrderUsage,
   nativeBondOrderResolution,
+  nativeOpenValenceCount,
   planPageSvgRender,
   planMoleculeAtomLabels
 } from "./index";
@@ -126,6 +127,37 @@ describe("aromatic rings with no Kekulé pattern", () => {
     const resolution = nativeBondOrderResolution([], benzene.aromatic);
     expect(resolution.unresolvedAtomIds.size).toBe(6);
     expect(resolution.kekuleOrders.size).toBe(0);
+  });
+});
+
+describe("nativeOpenValenceCount: valence for the charge, less bonds and radicals", () => {
+  it.each([
+    // element, bond orders on the atom, formal charge, radicals, what is left
+    ["C", 0, 0, 0, 4],
+    ["C", 1, 0, 1, 2],
+    ["C", 3, 1, 0, 0],
+    ["C", 2, -1, 0, 1],
+    ["N", 0, 1, 0, 4],
+    ["N", 1, -1, 0, 1],
+    ["O", 1, -1, 0, 0],
+    ["O", 1, 1, 0, 2],
+    ["O", 0, 0, 2, 0],
+    ["B", 3, -1, 0, 1],
+    ["S", 1, 0, 0, 1],
+    ["Cl", 0, 0, 0, 1],
+    // The arithmetic alone: that a drawn H atom has no hydrogens is `atomDerivedHydrogenCount`'s rule.
+    ["H", 0, 0, 0, 1],
+    ["H", 0, 1, 0, 0],
+    // Overfilled (S(VI), a five-bond carbon) and outside the table (a metal): none, never below 0.
+    ["S", 6, 0, 0, 0],
+    ["C", 5, 0, 0, 0],
+    ["Zn", 0, 2, 0, 0]
+  ] as const)("%s with bond orders %i, charge %i and %i radicals leaves %i", (element, used, charge, radicals, open) => {
+    expect(nativeOpenValenceCount(element, used, charge, radicals)).toBe(open);
+  });
+
+  it("counts no radicals unless told", () => {
+    expect(nativeOpenValenceCount("N", 1, 0)).toBe(2);
   });
 });
 

@@ -37,6 +37,8 @@ pub(crate) fn install<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), Strin
     press.set_propagation_phase(gtk::PropagationPhase::Capture);
     let app = window.app_handle().clone();
     let label = window.label().to_owned();
+    let focus_app = app.clone();
+    let focus_label = label.clone();
     let owner = native.downgrade();
     if is_input_focus_window_label(&label) {
         native.set_focus_on_map(false);
@@ -48,6 +50,9 @@ pub(crate) fn install<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), Strin
         });
     }
     press.connect_pressed(move |gesture, _, _, _| {
+        // Before this press's own handling: it supersedes its window's held loss and ends the
+        // others' as the real deactivations they were.
+        press_in(&app, &label);
         let primary = gesture.current_button() == 1;
         if is_input_focus_window_label(&label)
             && (primary || crate::is_plugin_panel_window_label(&label))
@@ -84,11 +89,14 @@ pub(crate) fn install<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), Strin
     // Every ChemDraft webview window passes through here once (on page load), the document
     // included. `has-toplevel-focus` is the property `foreground_belongs_to_app` reads, so a
     // loss recorded here is exactly a window leaving that check.
-    native.connect_has_toplevel_focus_notify(|window| {
+    native.connect_has_toplevel_focus_notify(move |window| {
         if !window.has_toplevel_focus() {
             *APP_FOCUS_LOST
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now());
+        } else {
+            // Before this window's keys are handled: the losses held for other windows' lists.
+            focus_moved_to(&focus_app, &focus_label);
         }
     });
 
@@ -605,6 +613,194 @@ fn current_window<R: Runtime>(
     (window.gtk_window().ok()? == native).then_some((target, native))
 }
 
+/// The losses held back for a select's list, one per plugin panel (`state::HeldLosses`).
+/// Kept apart from `GUARD`, like `APP_FOCUS_LOST`; never held across a call into `panel_window`.
+static HELD: Mutex<state::HeldLosses> = Mutex::new(state::HeldLosses::new());
+
+fn held() -> std::sync::MutexGuard<'static, state::HeldLosses> {
+    HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What holds GTK's grab, for the decision and for the log.
+struct GrabHolder {
+    widget: Option<gtk::Widget>,
+    facts: Option<state::GrabFacts>,
+    widget_type: String,
+    toplevel_type: &'static str,
+}
+
+impl GrabHolder {
+    fn is_menu_popup(&self) -> bool {
+        state::is_menu_popup_grab(self.facts)
+    }
+}
+
+/// Reads `gtk_grab_get_current`. WebKitGTK's select list is a `GtkWindow` of type POPUP holding
+/// the grab (`WebPopupMenuProxyGtk`); a context menu is a `GtkMenu`. A grab widget's toplevel is
+/// the widget itself when it is a window (`gtk_widget_get_toplevel`).
+fn grab_holder(native: &gtk::ApplicationWindow) -> GrabHolder {
+    let Some(grab) = gtk::grab_get_current() else {
+        return GrabHolder {
+            widget: None,
+            facts: None,
+            widget_type: "none".to_owned(),
+            toplevel_type: "none",
+        };
+    };
+    let top = grab.toplevel();
+    let window_type = top
+        .as_ref()
+        .and_then(|top| top.downcast_ref::<gtk::Window>())
+        .map(|window| window.window_type());
+    let in_own_toplevel = top
+        .as_ref()
+        .and_then(|top| top.downcast_ref::<gtk::ApplicationWindow>())
+        == Some(native);
+    GrabHolder {
+        facts: Some(state::GrabFacts {
+            is_menu: grab.is::<gtk::Menu>(),
+            in_popup_window: window_type == Some(gtk::WindowType::Popup),
+            in_own_toplevel,
+        }),
+        widget_type: grab.type_().name().to_owned(),
+        toplevel_type: match window_type {
+            Some(gtk::WindowType::Popup) => "popup",
+            Some(gtk::WindowType::Toplevel) => "toplevel",
+            Some(_) => "other",
+            None => "not-a-window",
+        },
+        widget: Some(grab),
+    }
+}
+
+/// The two log lines of a focus loss of a plugin panel: its start and its end.
+fn log_loss(label: &str, holder: &GrabHolder, decision: &str) {
+    crate::palette_focus_log(format_args!(
+        "linux-focus-loss label={label} grab={} grab-toplevel={} grab-in-own-toplevel={} \
+         menu-popup={} decision={decision}",
+        holder.widget_type,
+        holder.toplevel_type,
+        holder.facts.is_some_and(|facts| facts.in_own_toplevel),
+        holder.is_menu_popup(),
+    ));
+}
+
+fn log_loss_end(label: &str, outcome: &str, since: u64, detail: &str) {
+    crate::palette_focus_log(format_args!(
+        "linux-focus-loss-end label={label} outcome={outcome} after={}ms {detail}",
+        now().saturating_sub(since)
+    ));
+}
+
+/// Ends `label`'s held loss because the window's lease ended another way (`deactivate` false:
+/// a page load, hide or close, which end the lease themselves), or ends the lease as well
+/// (`deactivate` true: a hide that does not). `outcome` is the logged reason. Nothing without a
+/// held loss.
+pub(crate) fn end_held_loss<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    outcome: &str,
+    deactivate: bool,
+) {
+    let Some(since) = held().end(label) else {
+        return;
+    };
+    if deactivate {
+        if let Some(window) = app.get_webview_window(label) {
+            panel_window::activation(&window, false);
+        }
+    }
+    log_loss_end(label, outcome, since, "");
+}
+
+/// A press in `label`: the window's own held loss is superseded (the new acquisition takes
+/// over), and a press anywhere else is the real deactivation of every other window's.
+fn press_in<R: Runtime>(app: &tauri::AppHandle<R>, label: &str) {
+    end_held_loss(app, label, "superseded", false);
+    let others = held().end_others(label);
+    for (other, since) in others {
+        if let Some(window) = app.get_webview_window(&other) {
+            panel_window::activation(&window, false);
+        }
+        log_loss_end(&other, "deactivated", since, &format!("press-in={label}"));
+    }
+}
+
+/// `focus` took the toplevel focus. The loss held for another window's list is then a real
+/// deactivation as soon as that list's popup no longer holds the grab, with no 400 ms wait: until
+/// the loss ends the document's key hook refuses keys. The order of this event and the popup's
+/// close is not known, so a popup still holding the grab is looked at again.
+fn focus_moved_to<R: Runtime>(app: &tauri::AppHandle<R>, focus: &str) {
+    let others = held().others(focus);
+    for (label, number) in others {
+        look_after_focus_move(app, &label, number, focus, 0);
+    }
+}
+
+/// Look `looks` (0 first) after the focus moved: waits go through an idle callback, then
+/// `MENU_POPUP_LOOK_MS` steps, up to `MENU_POPUP_LOOKS` of them. After that the poll decides.
+fn look_after_focus_move<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    number: u64,
+    focus: &str,
+    looks: u32,
+) {
+    if !held().is_current(label, number) {
+        return;
+    }
+    // A window that is gone is the poll's to end.
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    let Ok(native) = window.gtk_window() else {
+        return;
+    };
+    let other_focused = app
+        .get_webview_window(focus)
+        .and_then(|other| other.gtk_window().ok())
+        .is_some_and(|other| other.has_toplevel_focus());
+    // Any menu or popup still holding the grab counts as the list: the poll tells them apart.
+    let grab = if grab_holder(&native).is_menu_popup() {
+        state::GrabNow::Same
+    } else {
+        state::GrabNow::Gone
+    };
+    let step = state::held_step(
+        grab,
+        native.has_toplevel_focus(),
+        native.is_visible(),
+        0,
+        other_focused,
+    );
+    let outcome = match step {
+        state::HeldStep::Wait => {
+            if looks < state::MENU_POPUP_LOOKS {
+                let (app, label, focus) = (app.clone(), label.to_owned(), focus.to_owned());
+                let again = move || look_after_focus_move(&app, &label, number, &focus, looks + 1);
+                if looks == 0 {
+                    let _ = gtk::glib::idle_add_local_once(again);
+                } else {
+                    let _ = gtk::glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(state::MENU_POPUP_LOOK_MS),
+                        again,
+                    );
+                }
+            }
+            return;
+        }
+        state::HeldStep::Settled => "settled",
+        state::HeldStep::Deactivate => "deactivated",
+    };
+    let Some(since) = held().end_if_current(label, number) else {
+        return;
+    };
+    if step == state::HeldStep::Deactivate {
+        panel_window::activation(&window, false);
+    }
+    log_loss_end(label, outcome, since, &format!("focus-moved-to={focus}"));
+}
+
 pub(crate) fn focus_changed<R: Runtime>(window: &tauri::Window<R>, active: bool) {
     let Some((target, native)) = current_window(window) else {
         return;
@@ -612,11 +808,89 @@ pub(crate) fn focus_changed<R: Runtime>(window: &tauri::Window<R>, active: bool)
     if active != (native.has_toplevel_focus() && native.is_visible()) {
         return;
     }
+    let label = window.label().to_owned();
     if active {
-        GUARD.lock().unwrap().focus_in(window.label(), now());
-    } else {
-        panel_window::activation(&target, false);
+        GUARD.lock().unwrap().focus_in(&label, now());
+        end_held_loss(window.app_handle(), &label, "settled", false);
+        return;
     }
+    let holder = grab_holder(&native);
+    if !state::holds_back_loss(
+        crate::is_plugin_panel_window_label(&label),
+        native.is_visible(),
+        holder.is_menu_popup(),
+    ) {
+        // Toolset windows and every other window: reported at once, unlogged unless a panel's.
+        panel_window::activation(&target, false);
+        if crate::is_plugin_panel_window_label(&label) {
+            log_loss(&label, &holder, "reported");
+            log_loss_end(&label, "deactivated", now(), "");
+        }
+        return;
+    }
+    log_loss(&label, &holder, "held-back");
+    // The popup is this one: the poll below watches this same widget, not any popup.
+    let popup = holder.widget.as_ref().map(|grab| grab.downgrade());
+    let number = held().hold(&label, now());
+    let native = native.downgrade();
+    let mut closed_at: Option<std::time::Instant> = None;
+    let _ = gtk::glib::timeout_add_local(
+        std::time::Duration::from_millis(state::MENU_POPUP_POLL_MS),
+        move || {
+            // Out of date (a newer press, focus back, page load, hide, close, another window's
+            // press): nothing to do, and no more polling.
+            if !held().is_current(&label, number) {
+                return gtk::glib::ControlFlow::Break;
+            }
+            let alive = native.upgrade().filter(|native| {
+                current_window(&target.as_ref().window())
+                    .is_some_and(|(_, current)| current == *native)
+            });
+            let Some(native) = alive else {
+                let ended = held().end_if_current(&label, number);
+                if let Some(since) = ended {
+                    log_loss_end(&label, "deactivated", since, "window-gone");
+                }
+                return gtk::glib::ControlFlow::Break;
+            };
+            let current = grab_holder(&native);
+            let same = popup
+                .as_ref()
+                .and_then(|popup| popup.upgrade())
+                .is_some_and(|popup| current.widget.as_ref() == Some(&popup));
+            let grab = state::grab_now(same, current.is_menu_popup());
+            // The short wait counts from the popup's close, not from the loss.
+            let closed_for = if grab == state::GrabNow::Same {
+                closed_at = None;
+                0
+            } else {
+                closed_at
+                    .get_or_insert_with(std::time::Instant::now)
+                    .elapsed()
+                    .as_millis() as u64
+            };
+            let step = state::held_step(
+                grab,
+                native.has_toplevel_focus(),
+                native.is_visible(),
+                closed_for,
+                false,
+            );
+            let outcome = match step {
+                state::HeldStep::Wait => return gtk::glib::ControlFlow::Continue,
+                state::HeldStep::Settled => "settled",
+                state::HeldStep::Deactivate => "deactivated",
+            };
+            let ended = held().end_if_current(&label, number);
+            if let Some(since) = ended {
+                if step == state::HeldStep::Deactivate {
+                    panel_window::activation(&target, false);
+                }
+                log_loss_end(&label, outcome, since, "held-back");
+            }
+            gtk::glib::ControlFlow::Break
+        },
+    );
 }
 
 pub(crate) async fn acquire(
