@@ -1,5 +1,6 @@
 import type { GraphicPathEditPoints, NativeArtVisualPlan } from "@chemdraft/art-engine";
 import type { ChemDraftDocument, GraphicObject } from "@chemdraft/chem-core";
+import { WEB_DEMO } from "./webDemo/flag";
 
 export const AGENT_BRIDGE_GLOBAL_NAME = "__CHEMDRAFT_AGENT__";
 export const AGENT_BRIDGE_ENV_VAR = "CHEMDRAFT_AGENT_BRIDGE";
@@ -222,6 +223,7 @@ export function agentBridgeRequestedFromLocation(
   search: string | URLSearchParams,
   storageValue?: string | null
 ): AgentBridgePermission | undefined {
+  if (WEB_DEMO) return undefined;
   const params = typeof search === "string" ? new URLSearchParams(search) : search;
   const urlFlag = params.get("agentBridge") ?? params.get("agent") ?? params.get("chemdraft-agent");
   if (agentBridgeFlagEnabled(urlFlag)) {
@@ -240,6 +242,8 @@ export function agentBridgeRequestedFromLocation(
 }
 
 export async function resolveAgentBridgePermission(): Promise<AgentBridgePermission> {
+  // The public demo page is open to everyone: no address or stored setting turns the bridge on there.
+  if (WEB_DEMO) return { enabled: false, source: "unavailable", detail: "The browser demo has no agent bridge." };
   // In the packaged desktop runtime the native env/CLI gate (agent_bridge_status) is
   // AUTHORITATIVE. The renderer flags (?agentBridge / localStorage["chemdraft.agentBridge"])
   // are a web-preview/debug-only convenience and must NOT be able to enable the bridge from

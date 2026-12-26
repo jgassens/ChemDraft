@@ -221,3 +221,10 @@ On Linux and Windows, the checker prints that embedded DMG provenance was skippe
 `--skip-dmg-provenance` to proceed; the Windows and Linux workflows pass it. macOS always mounts each DMG.
 The final manual publishing gate above must run on a Mac **without `--allow-incomplete` or
 `--skip-dmg-provenance`**, including when Mac assets arrive after the Windows or Linux upload.
+
+## After publishing: refresh the browser demo
+
+The browser demo at `chemdraft.ai/demo/` is **not one of the four builds**: it has no installer, no signature and no
+release asset, and a release is complete without it. Once the release is published, refresh it from the release commit:
+build it once, show it on the preview, and publish that same build only after the owner's yes to it. The steps are in
+[web-demo.md](web-demo.md).

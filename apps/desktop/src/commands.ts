@@ -59,6 +59,8 @@ import { templateDialogAction, templateInsertActions } from "./templateCommands"
 import { atomProblemCommands, type TiltMarksOf } from "./atomProblemCommands";
 import { vibeCodeStarterCommand } from "./commands/vibeCodeStarter";
 import { dativeBondSearchTerms, hydrogenBondSearchTerms } from "./bondToolCommands";
+import { WEB_DEMO } from "./webDemo/flag";
+import { withWebDemoHiddenCommandIds } from "./webDemo/hiddenCommands";
 export { bondDrawingToolCommandId } from "./bondToolCommands";
 export { templateInsertCommandId } from "./templateCommands";
 
@@ -2525,7 +2527,7 @@ export function allShellCommands(
 ): CommandSpec[] {
   const registry = options.registry ?? desktopToolsetRegistry;
   const paletteCommands = options.paletteCommands ?? allPaletteCommands();
-  const unavailable = options.unavailableCommandIds;
+  const unavailable = WEB_DEMO ? withWebDemoHiddenCommandIds(options.unavailableCommandIds) : options.unavailableCommandIds;
   return dedupeCommands([
     ...createSelectionNudgeActions(document.selection.objectIds.length > 0 || options.availability?.hasMoleculeFragmentSelection === true),
     ...atomProblemCommands(document, options.tiltMarksOf).map(command => command.spec),

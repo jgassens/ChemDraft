@@ -1,0 +1,16 @@
+{
+  "id": "org.chemdraft.nmr.predictor",
+  "name": "NMR Shift Predictor",
+  "version": "0.5.0",
+  "url": "https://github.com/jgassens/ChemDraft-NMR-Plugin/releases/download/v0.5.0/nmr-predictor-0.5.0.zip",
+  "bytes": 18064654,
+  "sha256": "6c3ad93226941fc2d4cb51efcf50b3ea2713ca5fd47198a431a516d8a451126f",
+  "notices": [
+    { "file": "LICENSE", "title": "The plugin's code: MIT License", "covers": "The plugin's original code only. The prediction data below keeps its own licenses." },
+    { "file": "src/providers/ocl/NMRSHIFTDB2_LICENSE.md", "title": "NMRShiftDB2 data: nmrshiftdb2 Database License (ODbL-derived)", "covers": "The ¹H and ¹³C model weights and shift statistics, and part of the typical shift values." },
+    { "file": "src/providers/ocl/ILM_NMR_P31_LICENSE.md", "title": "Ilm-NMR-P31 data: CC BY 4.0", "covers": "The ³¹P shift statistics. Robert Geitner, Ilm-NMR-P31 v3.0, filtered and transformed by ChemDraft." },
+    { "file": "src/providers/gnn/model-19F/NMREXP_LICENSE.md", "title": "NMRexp data: CC BY 4.0", "covers": "The ¹⁹F model weights and shift statistics. Jun-Jie Wang and Rong Zhu, NMRexp, filtered and transformed by ChemDraft." },
+    { "file": "src/providers/typical/TYPICAL_SHIFTS_LICENSE.md", "title": "Typical shift values: CC BY 4.0 and nmrshiftdb2 Database License (ODbL-derived)", "covers": "Summary values from NMRexp, Ilm-NMR-P31 and NMRShiftDB2, each under its own license." },
+    { "file": "THIRD_PARTY_NOTICES.md", "title": "Third-party notices", "covers": "The software the plugin uses, and the sources of its data and rules." }
+  ]
+}

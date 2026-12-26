@@ -523,7 +523,9 @@ import {
   pollEngine3dWorkspaceSessionState,
   readEngine3dSidecarStatus,
   updateEngine3dWorkspaceDrag,
-  type Engine3dWorkspaceSessionState
+  type Engine3dWorkspaceSessionState,
+  webDemoEngine3dStartFailure,
+  WebDemoEngine3dStopped
 } from "./engine3dSidecar";
 import {
   interactive3dPhaseLabel,
@@ -1070,7 +1072,7 @@ import {
   watchForCrashes
 } from "./problemReports";
 import { requestWindowAction, windowCommands } from "./windowCommands";
-import { useSessionUnavailableCommandIds } from "./sessionUnavailableCommands";
+import { sessionUnavailableCommandIds, useSessionUnavailableCommandIds, withoutSessionUnavailableCommands } from "./sessionUnavailableCommands";
 import {
   APP_CHECK_FOR_UPDATES_COMMAND_ID,
   AUTO_CHECK_DELAY_MS,
@@ -1205,6 +1207,11 @@ import {
   atomLabelEditUntouched, atomLabelEditWriteStart, atomLabelUndoLabel, documentHasAtomLabelDraft, finishedAtomLabelDraft
 } from "./documentWindow/atomLabelEditSession";
 import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
+import { WEB_DEMO } from "./webDemo/flag";
+import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
+import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
+import { openWebDemoIssuePage, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
+import { useWebDemoHost } from "./webDemo/useWebDemoHost";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
 import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
 import { type Spin3dState, type SpinCarriedMark, SpinOverlay } from "./documentWindow/canvas/Spin3dOverlayView";
@@ -3958,7 +3965,9 @@ export function MainWindow({
     void broadcastToolsetCommandSpecs(shellCommandSpecsRef.current).catch(() => undefined);
   }, [shellCommandSpecsSignature]);
   const shortcutCommands = useMemo(
-    () => createMainWindowShortcutCommands({ quickActions, layerActions, toolCommandSpecs }, shortcutOverrides, shortcutPlatform),
+    () => WEB_DEMO
+      ? withoutSessionUnavailableCommands(createMainWindowShortcutCommands({ quickActions, layerActions, toolCommandSpecs }, shortcutOverrides, shortcutPlatform), sessionUnavailableCommandIds(undefined))
+      : createMainWindowShortcutCommands({ quickActions, layerActions, toolCommandSpecs }, shortcutOverrides, shortcutPlatform),
     [shortcutOverrides, shortcutPlatform, layerActions, quickActions, toolCommandSpecs]
   );
   const shortcutRegistry = useMemo(
@@ -7783,7 +7792,7 @@ export function MainWindow({
           ...currentWorkspace,
           session: detached ? undefined : session,
           selectedAtomIds: session.selectedAtomIds.length > 0 ? session.selectedAtomIds : currentWorkspace.selectedAtomIds,
-          status: options.status ?? interactive3dSessionStatus(session, options.phase),
+          status: options.status ?? (WEB_DEMO && detached ? WebDemoEngine3dStopped : interactive3dSessionStatus(session, options.phase)),
           energyLabel: interactive3dEnergyLabel(session) ?? currentWorkspace.energyLabel,
           dragVisualTarget: detached || options.clearDragVisualTarget || session.stereo?.needsReseed
             ? undefined : currentWorkspace.dragVisualTarget
@@ -7857,7 +7866,7 @@ export function MainWindow({
         setInteractive3dWorkspace((latest) => latest?.openId === scheduler.openId
           ? {
               ...latest,
-              status: `Sidecar drag failed: ${String(error)}`
+              status: WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`
             }
           : latest);
       })
@@ -7978,7 +7987,8 @@ export function MainWindow({
     }
 
     const status = await readEngine3dSidecarStatus();
-    if (!status?.available) {
+    // The browser demo has no desktop shell to ask and runs the module built into the page.
+    if (WEB_DEMO ? status?.available === false : !status?.available) {
       // Unreachable from toolbars and menus once the status is known (they omit the command), but a
       // click made before it arrived still lands here.
       setStatus(engine3dSidecarDisabledReason(status) ?? "Interactive 3D unavailable; Tauri bridge not present");
@@ -8096,7 +8106,9 @@ export function MainWindow({
       // Abandoned by a close: the close already put the window in order.
       if (startAbort.signal.aborted) return;
       setInteractive3dWorkspace((current) => current?.openId === openId ? undefined : current);
-      if (stillOpening()) setStatus(`Interactive 3D sidecar session failed: ${errorStatusText(error)}`);
+      if (stillOpening()) setStatus(WEB_DEMO
+        ? webDemoEngine3dStartFailure(error) ?? `Interactive 3D could not start: ${errorStatusText(error)}`
+        : `Interactive 3D sidecar session failed: ${errorStatusText(error)}`);
     }
   }, [cancelInteractive3dDragScheduler, closeInteractive3dSession, pollInteractive3dSessionAfterOpen]);
 
@@ -8250,7 +8262,7 @@ export function MainWindow({
           setInteractive3dWorkspace((latest) => latest?.openId === current.openId
             ? {
                 ...latest,
-                status: `Sidecar drag failed: ${String(error)}`,
+                status: WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`,
                 dragVisualTarget: undefined
               }
             : latest);
@@ -8331,7 +8343,7 @@ export function MainWindow({
         scheduler.session = await endEngine3dWorkspaceDrag(session, atomId);
         publishRelease(scheduler.session);
       })
-      .catch(error => publishRelease(scheduler.session, `Sidecar drag failed: ${String(error)}`))
+      .catch(error => publishRelease(scheduler.session, WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`))
       .finally(() => {
         if (interactive3dReleaseRef.current === release) interactive3dReleaseRef.current = undefined;
       });
@@ -9719,7 +9731,8 @@ export function MainWindow({
     }
 
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
-    setStatus(["Copied ChemDraft selection", ...notices].join("; "));
+    // A table copy also holds plain cells other programs can paste, so it keeps the ordinary message.
+    setStatus([WEB_DEMO && !copy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...notices].join("; "));
   }, [captureClipboardCutOrigin, copyPictureSelection, finishClipboardCut, interactionSessions, setTabStatus, shortcutPlatform]);
 
   // The working document as it would be if an open label edit closed now, ignoring any held gesture's
@@ -12887,7 +12900,7 @@ export function MainWindow({
   }, [openDroppedDocumentPaths]);
 
   useEffect(() => {
-    if (!shouldEnableAgentBridge()) {
+    if (WEB_DEMO || !shouldEnableAgentBridge()) {
       return undefined;
     }
 
@@ -13467,6 +13480,7 @@ export function MainWindow({
 
   // Bug and crash reports (problemReports.ts): an email draft the user reviews and sends themselves.
   const sendProblemReport = useCallback(async (kind: ProblemReportKind, brief: string, details?: string) => {
+    if (WEB_DEMO) { setStatus(openWebDemoIssuePage()); return; }
     const desktop = isDesktopRuntime();
     try {
       const environment = await currentReportEnvironment(
@@ -13726,7 +13740,7 @@ export function MainWindow({
         openWarningsRef.current = activeOpenWarnings(tabWarningsRef.current) ?? warningsReport;
         setSaveWarningsReport(warningsReport);
         setOpenWarningsListOpen(false);
-        const saveStatus = formatSaveStatus(displayName, payload.warnings);
+        const saveStatus = WEB_DEMO ? webDemoSaveStatus(displayName, formatSaveStatus(displayName, payload.warnings)) : formatSaveStatus(displayName, payload.warnings);
         if (objectDragRef.current) objectDragSaveStatusRef.current = { drag: objectDragRef.current, status: saveStatus };
         followTiltStatus(saveStatus, "saved", documentMolecules(savedDocument));
         showSaveStatusOverWorkspace();
@@ -13735,7 +13749,10 @@ export function MainWindow({
         if (snapshot) documentTabSnapshotsRef.current.set(savingTabId, {
           ...snapshot, file: nextFileState, warnings: clearTableDraftRecoveryWarnings(snapshot.warnings),
           saveWarnings: warningsReport,
-          status: tiltStatusText({ base: formatSaveStatus(displayName, payload.warnings), kind: "saved", molecules: documentMolecules(savedDocument) }, tiltMarks)
+          status: tiltStatusText({
+            base: WEB_DEMO ? webDemoSaveStatus(displayName, formatSaveStatus(displayName, payload.warnings)) : formatSaveStatus(displayName, payload.warnings),
+            kind: "saved", molecules: documentMolecules(savedDocument)
+          }, tiltMarks)
         });
       }
       const tabs = documentTabsRef.current.map((tab) => tab.id === savingTabId
@@ -13805,6 +13822,18 @@ export function MainWindow({
     if (!last || last.tabId !== tabId) return;
     if (last.base === base && (base === undefined || (last.saved === saved && last.live === live))) return;
     reconcileSavedDocumentDirtyState();
+  });
+
+  if (WEB_DEMO) useWebDemoHost({
+    activeDocumentTabId, document, fileState, textOpen: Boolean(activeAtomLabelEdit || activeTextEditObjectId),
+    documentTabsRef, activeDocumentTabIdRef, fileStateRef, savedDocumentsRef,
+    parkedTab: tabId => {
+      const snapshot = documentTabSnapshotsRef.current.get(tabId);
+      return snapshot && { document: snapshot.history.present, dirty: snapshot.file.dirty };
+    },
+    interactionSessions, documentForFlush, contentUnchanged: assistantDocumentContentUnchanged,
+    openPanelIds: visibleFloatingToolsets.map(toolset => toolset.id),
+    setToolbarPositions: setWebPalettePositions
   });
 
   const saveCurrentDocument = useCallback((forceSaveAs: boolean) =>
@@ -14449,7 +14478,7 @@ export function MainWindow({
     registerAtomProblemCommands(register, {
       document,
       activeDocumentTabIdRef,
-      dialogCoordinatorRef,
+      dialogCoordinatorRef: WEB_DEMO ? webDemoAtomProblemHost(setStatus) : dialogCoordinatorRef,
       setStatus,
       atomProblemTargetRef,
       documentHistoryRef,
@@ -14544,7 +14573,7 @@ export function MainWindow({
       }
     );
 
-    register(aboutCommand, () => openAbout(dialogCoordinatorRef.current, CURRENT_BUILD_STAMP, isDesktopRuntime()).catch(error => {
+    register(aboutCommand, () => openAbout(dialogCoordinatorRef.current, WEB_DEMO ? webDemoStamp(packageInfo.version) : CURRENT_BUILD_STAMP, isDesktopRuntime()).catch(error => {
       setStatus(`Could not open About ChemDraft: ${describeError(error).brief}`);
     }));
     register({ id: SHOW_TOUR_COMMAND, title: TOUR_TITLE, icon: "open", source: "core", category: "app" },
@@ -16506,6 +16535,8 @@ export function MainWindow({
     if (commandId === "arrow.conditions" && !isDesktopRuntime()) { arrowCommandTargetRef.current = undefined; return; }
     const featureDisabled = compoundLayoutCommandDisabledReason(commandId, compoundLayoutSettingsRef.current);
     if (featureDisabled) { arrowCommandTargetRef.current = undefined; setStatus(featureDisabled); return; }
+    // The browser demo's hidden commands do nothing, whoever sends them.
+    if (WEB_DEMO && sessionUnavailableCommandIds(undefined).has(commandId)) return;
     if (keptDrawingsPromptRef.current || quitInteractionRef.current) return;
     if (closeTabPromptRef.current && commandId.startsWith("document.")) return;
     // Owner decision 2 (2026-12-04): while a gesture is held, every command that may change the drawing or
@@ -17364,7 +17395,7 @@ export function MainWindow({
       }
       selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
 
-      setStatus(["Copied ChemDraft selection", ...(tableCopy?.warnings ?? [])].join("; "));
+      setStatus([WEB_DEMO && !tableCopy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...(tableCopy?.warnings ?? [])].join("; "));
       return true;
     };
 
@@ -26241,6 +26272,8 @@ export function MainWindow({
   }, [createAgentSnapshot]);
 
   useEffect(() => {
+    // Not in the browser demo: the bundler then drops the bridge itself from that build.
+    if (WEB_DEMO) return undefined;
     let disposed = false;
     let installedBridge: Window[typeof AGENT_BRIDGE_GLOBAL_NAME] | undefined;
 
@@ -26769,7 +26802,12 @@ export function MainWindow({
                   onPointerUp={stopWebPaletteDrag}
                   onPointerCancel={stopWebPaletteDrag}
                 >
-                  <span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span>
+                  {WEB_DEMO
+                    ? <DemoPaletteTitle
+                        label={paletteTitle}
+                        onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => void toggleToolset(toolset.id)}
+                      />
+                    : <span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span>}
                 </div>
                 {customizingThis ? (
                   <ToolbarCustomizeController
@@ -27633,9 +27671,11 @@ export function MainWindow({
               <span data-modifier-hint aria-live="polite" className="status-modifier-hint">{statusModifierHint}</span>
             ) : null}
           </div>
-          <div className="build-stamp" data-build-stamp title={`Build ${CURRENT_BUILD_STAMP} · ${__BUILD_STAMP__}`}>
+          {WEB_DEMO
+            ? <div className="build-stamp" data-build-stamp title={webDemoStamp(packageInfo.version)}>{webDemoStamp(packageInfo.version)}</div>
+            : <div className="build-stamp" data-build-stamp title={`Build ${CURRENT_BUILD_STAMP} · ${__BUILD_STAMP__}`}>
             Build {CURRENT_BUILD_STAMP} · {__BUILD_STAMP__}
-          </div>
+          </div>}
         </div>
         {useHtmlFileWarnings && openWarningsListShown && openWarnings ? (
           <FileWarningsList

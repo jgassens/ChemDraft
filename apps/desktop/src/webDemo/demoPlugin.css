@@ -1,0 +1,56 @@
+/* The built-in plugin in the browser demo: its loading line over the page, and its licenses in About. */
+
+/* Over the page, under the demo bar's tab row, and above the floating panels: the plugin's own panel may already be
+   open and waiting. It takes no pointer, so nothing under it is blocked. */
+.web-demo-plugin-status {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  z-index: calc(var(--cd-z-floating-panel, 1200) + 1);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.web-demo-plugin-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--cd-border, #c5ccd3);
+  border-radius: var(--cd-radius-panel, 6px);
+  background: var(--cd-bg-panel-raised, #ffffff);
+  box-shadow: var(--cd-shadow-panel, 0 4px 16px rgb(0 0 0 / 20%));
+  color: var(--cd-text-primary, #20242a);
+  font: 13px/1.4 system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.web-demo-plugin-loading::before {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--cd-border, #c5ccd3);
+  border-top-color: var(--cd-accent-strong, #0f6e5a);
+  border-radius: 50%;
+  animation: web-demo-plugin-turn 1s linear infinite;
+}
+
+@keyframes web-demo-plugin-turn {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .web-demo-plugin-loading::before { animation: none; }
+}
+
+.web-demo-plugin-notices pre {
+  max-height: 60vh;
+  margin: 0.5rem 0 0;
+  padding: 0.75rem;
+  overflow: auto;
+  border: 1px solid color-mix(in srgb, CanvasText 20%, Canvas);
+  white-space: pre-wrap;
+}

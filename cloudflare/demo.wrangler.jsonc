@@ -1,0 +1,45 @@
+// DEPLOYING THIS CHANGES THE PUBLIC PAGE AT CHEMDRAFT.AI/DEMO/ AND NEEDS THE OWNER'S YES FOR THAT VERY BUILD.
+//
+// The live browser demo at https://chemdraft.ai/demo/: an assets-only Worker with no code of its own.
+// The steps are in docs/releasing/web-demo.md. Its twin, cloudflare/demo-preview.wrangler.jsonc, serves the same
+// folder on one workers.dev address, has no route, and is where a build is shown before it goes here.
+//
+// Why a second Worker: the website's Worker ("chemdraft-website", cloudflare/wrangler.jsonc) serves the
+// whole of ../site, and a site deploy replaces that folder. A demo inside it would be deleted by the
+// next site deploy. This Worker has its own folder and its own deploys, and a site deploy cannot touch it.
+//
+// Build the folder first (it is not in Git): node scripts/build-web-demo.mjs --release
+{
+  "name": "chemdraft-demo",
+  // The same date as the website's Worker, so the two behave alike.
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    // Relative to this file. scripts/build-web-demo.mjs writes the folder: demo/ (the page and its
+    // files) and _headers (cloudflare/demo-headers.txt) at the top.
+    "directory": "../dist/web-demo-site",
+    // The default, written out because the demo depends on it: /demo/ is served from demo/index.html,
+    // and /demo goes to /demo/ with a 307 (Cloudflare's table for a folder with an index.html).
+    // So no _redirects file is needed.
+    "html_handling": "auto-trailing-slash",
+    // The default, written out: a file that is not in the folder answers 404. Nothing falls back to the
+    // page, so a wrong address under /demo/ is an honest 404.
+    "not_found_handling": "none"
+  },
+  // Cloudflare matches a route against the whole address, the query string included, and a pattern without a
+  // trailing * does not match one: "chemdraft.ai/demo" would miss "chemdraft.ai/demo?fbclid=...", which is what a
+  // link shared on social media looks like, and that visitor would get the website's 404. So each pattern ends in *.
+  // EVERY address that starts with /demo then belongs to this Worker (/demo, /demo/, /demo?x=1, and also /demos
+  // or /demo-news), so the website must not use one.
+  // The website's Worker owns chemdraft.ai and www.chemdraft.ai as custom domains. Cloudflare says a route takes
+  // precedence over a custom domain on the same host, and that the most specific route pattern wins, so these
+  // two send the /demo addresses to this Worker and leave the rest of the site where it is. (That is from
+  // Cloudflare's documentation; no one has run it yet. It is the first thing to check once the routes are live.)
+  "routes": [
+    { "pattern": "chemdraft.ai/demo*", "zone_name": "chemdraft.ai" },
+    { "pattern": "www.chemdraft.ai/demo*", "zone_name": "chemdraft.ai" }
+  ],
+  // One public copy: the page is at chemdraft.ai and nowhere else. Wrangler turns workers.dev off when a route
+  // exists, and both settings are written out because the demo depends on them.
+  "workers_dev": false,
+  "preview_urls": false
+}
