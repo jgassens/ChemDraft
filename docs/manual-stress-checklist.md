@@ -1011,8 +1011,12 @@ making another provider/tool call. Select one existing object, then ask to edit,
 delete it: each is allowed; a request targeting an unselected object is refused. Repeat with nothing
 selected: insertions work, while edits, restyles, moves, and deletes are refused.
 
-Ask for an esterification with the alcohol left out: the result warns which product atoms have no drawn
-source, and correcting the structure or naming the reagent that supplies them clears the explanation.
+Ask for an esterification with the alcohol left out: the result warns which product atoms other than
+hydrogen have no drawn source. Writing a reagent on the arrow does not clear that warning; it only changes
+its last sentence to ask whether the arrow text supplies them. Only drawing the missing reactant clears it.
+A difference in hydrogen or charge alone warns only when nothing is written on the arrow. Ask for a Boc
+protection with Boc2O on the arrow: the warning comes, and the assistant leaves the drawing as it is and
+does not mention it. A retrosynthetic arrow speaks of the target and the precursors.
 Repeat with an ordinary coupling that omits by-products (no warning), then an unbalanced equilibrium and
 a resonance form with the wrong charge (both warn); every drawing still lands and remains editable.
 

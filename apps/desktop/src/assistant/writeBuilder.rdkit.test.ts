@@ -14,6 +14,7 @@ import { verifyNormalizedAssistantWrite } from "./normalizedWrite";
 import { testContext } from "./tools/testContext";
 import type { AssistantToolContext } from "./AssistantToolContext";
 import { depictSmilesForPaste } from "../smilesListPaste";
+import { inspectStructureInWorker } from "../depiction2d/identityInspect";
 
 beforeAll(() => installNodeRdkitModuleLoader());
 function realContext(selected = true): AssistantToolContext {
@@ -41,6 +42,36 @@ function realContext(selected = true): AssistantToolContext {
   });
   return context;
 }
+// The production inspection (worker code, run in-process) reports the formula and total charge the
+// balance check parses. Each case only warns if that real formula was read, so a changed formula
+// format fails here instead of silencing the check.
+describe("insert_reaction balance warning on real engine formulas", () => {
+  const noArrowText = "A reactant may be missing, a second equivalent may be needed, or a structure is wrong.";
+  async function warnings(input: { reactants: string[]; products: string[] }) {
+    const context = realContext(false);
+    context.getDocument()!.pages[0]!.objects = [];
+    context.confirmPageGrowth = async () => true;
+    context.chemistry.inspectStructure = async (_format, value, stereoReference) =>
+      inspectStructureInWorker(await ensureRdkit(), value, stereoReference, "writeIdentity");
+    const result = await callAssistantTool(context, "insert_reaction", input);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    return (result.structuredContent?.warnings as string[]).filter(warning => !warning.startsWith("Shared-core"));
+  }
+  it.each([
+    ["an isotope label", { reactants: ["[13CH3]O"], products: ["[13CH3]OC"] }, `The products have 1 more C than the drawn reactants. ${noArrowText}`],
+    ["a deuterium label", { reactants: ["[2H]C([2H])([2H])O"], products: ["[2H]C([2H])([2H])OC"] }, `The products have 1 more C than the drawn reactants. ${noArrowText}`],
+    ["a salt drawn as two parts", { reactants: ["[Na+].[OH-]"], products: ["[Na+].[Cl-]"] }, `The products have 1 more Cl than the drawn reactants. ${noArrowText}`],
+    ["a formula without carbon (HCl)", { reactants: ["C=C", "Cl"], products: ["ClCCCl"] }, `The products have 1 more Cl than the drawn reactants. ${noArrowText}`],
+    ["a charged species", { reactants: ["CC(=O)O"], products: ["CC(=O)[O-]"] },
+      "Both sides have the same heavy atoms, but the products have 1 fewer H and a total charge of −1 instead of 0. Nothing on the arrow explains this."]
+  ])("reads %s", async (_name, input, expected) => {
+    expect(await warnings(input)).toEqual([expected]);
+  });
+  it("stays silent for a balanced salt, HCl and charged reaction", async () => {
+    expect(await warnings({ reactants: ["CC(=O)[O-].[Na+]", "Cl"], products: ["CC(=O)O", "[Na+].[Cl-]"] })).toEqual([]);
+  });
+});
+
 describe("RDKit assistant write identity", () => {
   it("inserts a reaction with aligned shared rings and unchanged canonical identities", async () => {
     const context = realContext(false);

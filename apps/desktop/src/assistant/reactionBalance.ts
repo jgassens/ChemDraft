@@ -12,11 +12,6 @@ export interface ReactionBalanceInput {
   hasArrowText: boolean;
 }
 
-interface Composition {
-  elements: ReadonlyMap<string, number>;
-  formalCharge: number;
-}
-
 const ELEMENTS = new Set([
   "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
   "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
@@ -32,57 +27,59 @@ const ELEMENTS = new Set([
   "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"
 ]);
 
-function composition(structure: ReactionBalanceStructure): Composition | undefined {
-  const { formula, formalCharge } = structure;
-  if (!formula || !Number.isSafeInteger(formalCharge)) return undefined;
-  const elements = new Map<string, number>();
+interface Side {
+  elements: Map<string, number>;
+  formalCharge: number;
+}
+
+interface Excess {
+  element: string;
+  count: number;
+}
+
+function addTo(elements: Map<string, number>, element: string, count: number): boolean {
+  const total = (elements.get(element) ?? 0) + count;
+  if (!Number.isSafeInteger(total)) return false;
+  elements.set(element, total);
+  return true;
+}
+
+/** Add one engine formula (Hill order, isotopes as `[13C]`, D and T) to a side's element counts. */
+function addFormula(elements: Map<string, number>, formula: string): boolean {
   let index = 0;
   while (index < formula.length) {
     let element: string;
     if (formula[index] === "[") {
       const close = formula.indexOf("]", index + 1);
-      if (close < 0) return undefined;
-      const isotope = formula.slice(index + 1, close).match(/^([1-9][0-9]*)([A-Z][a-z]?)$/);
-      if (!isotope) return undefined;
-      element = isotope[2]!;
+      const isotope = close < 0 ? null : formula.slice(index + 1, close).match(/^[1-9][0-9]*([A-Z][a-z]?)$/);
+      if (!isotope) return false;
+      element = isotope[1]!;
       index = close + 1;
     } else {
-      const ordinary = formula.slice(index).match(/^([A-Z][a-z]?)/);
-      if (!ordinary) return undefined;
-      element = ordinary[1]!;
+      const ordinary = formula.slice(index).match(/^[A-Z][a-z]?/);
+      if (!ordinary) return false;
+      element = ordinary[0];
       index += element.length;
     }
     if (element === "D" || element === "T") element = "H";
-    if (!ELEMENTS.has(element)) return undefined;
-    const digits = formula.slice(index).match(/^[0-9]+/)?.[0];
-    const count = digits === undefined ? 1 : Number(digits);
-    if (!Number.isSafeInteger(count) || count < 1) return undefined;
-    index += digits?.length ?? 0;
-    const total = (elements.get(element) ?? 0) + count;
-    if (!Number.isSafeInteger(total)) return undefined;
-    elements.set(element, total);
+    if (!ELEMENTS.has(element)) return false;
+    const digits = formula.slice(index).match(/^[0-9]+/)?.[0] ?? "";
+    const count = digits ? Number(digits) : 1;
+    if (!Number.isSafeInteger(count) || count < 1 || !addTo(elements, element, count)) return false;
+    index += digits.length;
   }
-  return { elements, formalCharge: formalCharge! };
+  return true;
 }
 
-function side(structures: readonly ReactionBalanceStructure[], parsed: Map<string, Composition | undefined>) {
-  const key = (structure: ReactionBalanceStructure) => JSON.stringify([structure.formula, structure.formalCharge]);
+function side(structures: readonly ReactionBalanceStructure[]): Side | undefined {
   const elements = new Map<string, number>();
   let formalCharge = 0;
-  for (const structure of structures) {
-    const cacheKey = key(structure);
-    if (!parsed.has(cacheKey)) parsed.set(cacheKey, composition(structure));
-    const counted = parsed.get(cacheKey);
-    if (!counted) return undefined;
-    for (const [element, count] of counted.elements) {
-      const total = (elements.get(element) ?? 0) + count;
-      if (!Number.isSafeInteger(total)) return undefined;
-      elements.set(element, total);
-    }
-    formalCharge += counted.formalCharge;
+  for (const { formula, formalCharge: charge } of structures) {
+    if (!formula || !Number.isSafeInteger(charge) || !addFormula(elements, formula)) return undefined;
+    formalCharge += charge!;
     if (!Number.isSafeInteger(formalCharge)) return undefined;
   }
-  return { elements, formalCharge } satisfies Composition;
+  return { elements, formalCharge };
 }
 
 function elementOrder(a: string, b: string): number {
@@ -93,22 +90,11 @@ function elementOrder(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function differences(reactants: Composition, products: Composition, includeHydrogen: boolean) {
-  const elements = new Set([...reactants.elements.keys(), ...products.elements.keys()]);
-  const productsHave = [...elements].filter(element => includeHydrogen || element !== "H")
-    .map(element => ({ element, count: (products.elements.get(element) ?? 0) - (reactants.elements.get(element) ?? 0) }))
-    .filter(({ count }) => count > 0).sort((a, b) => elementOrder(a.element, b.element));
-  const reactantsHave = [...elements].filter(element => includeHydrogen || element !== "H")
-    .map(element => ({ element, count: (reactants.elements.get(element) ?? 0) - (products.elements.get(element) ?? 0) }))
-    .filter(({ count }) => count > 0).sort((a, b) => elementOrder(a.element, b.element));
-  return { productsHave, reactantsHave };
-}
-
 function join(parts: readonly string[]): string {
   return parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
-function atomPhrase(parts: readonly { element: string; count: number }[]): string {
+function atomPhrase(parts: readonly Excess[]): string {
   const named = parts.slice(0, 6).map(({ element, count }) => `${count} more ${element}`);
   return parts.length > 6 ? `${named.join(", ")} and others` : join(named);
 }
@@ -117,43 +103,66 @@ function charge(value: number): string {
   return value === 0 ? "0" : `${value > 0 ? "+" : "−"}${Math.abs(value)}`;
 }
 
-function chargePhrase(reactants: Composition, products: Composition): string {
-  return `a charge of ${charge(products.formalCharge)} instead of ${charge(reactants.formalCharge)}`;
+function chargePhrase(to: number, from: number): string {
+  return `a total charge of ${charge(to)} instead of ${charge(from)}`;
 }
 
-function sameHeavyAtoms(reactants: Composition, products: Composition): boolean {
-  const { productsHave, reactantsHave } = differences(reactants, products, false);
-  return productsHave.length === 0 && reactantsHave.length === 0;
+/** The drawn sides of a comparison and the per-element difference `right − left` in chemical order. */
+interface Comparison {
+  left: Side;
+  right: Side;
+  delta: Map<string, number>;
 }
 
-function forwardWarning(reactants: Composition, products: Composition, hasArrowText: boolean): string | undefined {
-  const { productsHave } = differences(reactants, products, false);
-  if (productsHave.length) {
-    return `The products have ${atomPhrase(productsHave)} than the drawn reactants. Unless a reagent on the arrow or a second equivalent supplies them, a reactant is missing or a structure is wrong.`;
+/** Elements the `right` side (sign 1) or the `left` side (sign −1) has more of. */
+function excess({ delta }: Comparison, sign: 1 | -1, includeHydrogen: boolean): Excess[] {
+  return [...delta].map(([element, count]) => ({ element, count: sign * count }))
+    .filter(({ element, count }) => count > 0 && (includeHydrogen || element !== "H"))
+    .sort((a, b) => elementOrder(a.element, b.element));
+}
+
+/** Forward and retrosynthetic: `left` holds the reactants or precursors, `right` the products or target. */
+function oneWayWarning(comparison: Comparison, arrowKind: "forward" | "retrosynthetic", hasArrowText: boolean): string | undefined {
+  const { left, right, delta } = comparison;
+  const unexplained = excess(comparison, 1, false);
+  if (unexplained.length) {
+    if (arrowKind === "retrosynthetic") {
+      return `The target has ${atomPhrase(unexplained)} than the precursors. A precursor may be missing, a second equivalent may be needed, or a structure is wrong.`;
+    }
+    return `The products have ${atomPhrase(unexplained)} than the drawn reactants. ${hasArrowText
+      ? "Check that what is written on the arrow supplies them; otherwise a reactant is missing or a structure is wrong."
+      : "A reactant may be missing, a second equivalent may be needed, or a structure is wrong."}`;
   }
-  if (!sameHeavyAtoms(reactants, products) || hasArrowText) return undefined;
-  const hydrogen = (products.elements.get("H") ?? 0) - (reactants.elements.get("H") ?? 0);
-  if (hydrogen === 0 && reactants.formalCharge === products.formalCharge) return undefined;
+  if (excess(comparison, -1, false).length || hasArrowText) return undefined;
+  const hydrogen = delta.get("H") ?? 0;
+  if (hydrogen === 0 && left.formalCharge === right.formalCharge) return undefined;
+  if (arrowKind === "retrosynthetic") {
+    const parts = [
+      ...(hydrogen === 0 ? [] : [`${Math.abs(hydrogen)} ${hydrogen < 0 ? "more" : "fewer"} H`]),
+      ...(left.formalCharge === right.formalCharge ? [] : [chargePhrase(left.formalCharge, right.formalCharge)])
+    ];
+    return `The precursors have the same heavy atoms as the target but ${join(parts)}. A reagent or a redox step must account for this difference.`;
+  }
   const parts = [
     ...(hydrogen === 0 ? [] : [`${Math.abs(hydrogen)} ${hydrogen > 0 ? "more" : "fewer"} H`]),
-    ...(reactants.formalCharge === products.formalCharge ? [] : [chargePhrase(reactants, products)])
+    ...(left.formalCharge === right.formalCharge ? [] : [chargePhrase(right.formalCharge, left.formalCharge)])
   ];
   return `Both sides have the same heavy atoms, but the products have ${join(parts)}. Nothing on the arrow explains this.`;
 }
 
-function exactWarning(reactants: Composition, products: Composition, arrowKind: "equilibrium" | "resonance"): string | undefined {
-  if (sameHeavyAtoms(reactants, products) &&
-      (reactants.elements.get("H") ?? 0) === (products.elements.get("H") ?? 0) &&
-      reactants.formalCharge === products.formalCharge) return undefined;
-  const { productsHave, reactantsHave } = differences(reactants, products, true);
+function exactWarning(comparison: Comparison, arrowKind: "equilibrium" | "resonance"): string | undefined {
+  const { left, right } = comparison;
+  const rightHas = excess(comparison, 1, true), leftHas = excess(comparison, -1, true);
+  if (!rightHas.length && !leftHas.length && left.formalCharge === right.formalCharge) return undefined;
+  const [leftName, rightName] = arrowKind === "equilibrium" ? ["reactants", "products"] : ["forms on the left", "forms on the right"];
   const atomParts = [
-    ...(productsHave.length ? [`the products have ${atomPhrase(productsHave)} than the reactants`] : []),
-    ...(reactantsHave.length ? [`the reactants have ${atomPhrase(reactantsHave)} than the products`] : [])
+    ...(rightHas.length ? [`the ${rightName} have ${atomPhrase(rightHas)} than the ${leftName}`] : []),
+    ...(leftHas.length ? [`the ${leftName} have ${atomPhrase(leftHas)} than the ${rightName}`] : [])
   ];
   const differencesText = join(atomParts);
   const sentences = [
     ...(differencesText ? [`${differencesText[0]!.toUpperCase()}${differencesText.slice(1)}.`] : []),
-    ...(reactants.formalCharge === products.formalCharge ? [] : [`The products have ${chargePhrase(reactants, products)}.`])
+    ...(left.formalCharge === right.formalCharge ? [] : [`The ${rightName} have ${chargePhrase(right.formalCharge, left.formalCharge)}.`])
   ];
   sentences.push(arrowKind === "equilibrium"
     ? "An equilibrium must have the same atoms and total charge on both sides."
@@ -164,13 +173,18 @@ function exactWarning(reactants: Composition, products: Composition, arrowKind: 
 /** Compare only definite, engine-reported compositions; incomplete facts produce no statement. */
 export function reactionBalanceWarning(input: ReactionBalanceInput): string | undefined {
   try {
-    const parsed = new Map<string, Composition | undefined>();
-    const reactants = side(input.reactants, parsed);
-    const products = side(input.products, parsed);
-    if (!reactants || !products) return undefined;
+    const left = side(input.reactants), right = side(input.products);
+    if (!left || !right) return undefined;
+    const delta = new Map<string, number>();
+    for (const element of new Set([...left.elements.keys(), ...right.elements.keys()])) {
+      const difference = (right.elements.get(element) ?? 0) - (left.elements.get(element) ?? 0);
+      if (!Number.isSafeInteger(difference)) return undefined;
+      delta.set(element, difference);
+    }
+    const comparison = { left, right, delta };
     return input.arrowKind === "equilibrium" || input.arrowKind === "resonance"
-      ? exactWarning(reactants, products, input.arrowKind)
-      : forwardWarning(reactants, products, input.hasArrowText);
+      ? exactWarning(comparison, input.arrowKind)
+      : oneWayWarning(comparison, input.arrowKind, input.hasArrowText);
   } catch {
     return undefined;
   }

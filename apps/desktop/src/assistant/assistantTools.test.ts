@@ -100,7 +100,7 @@ describe("assistant catalog and schema mirrors", () => {
   });
   it("tells the assistant how to answer a reaction balance warning", () => {
     expect(ASSISTANT_TOOLS.find(tool => tool.name === "insert_reaction")?.description)
-      .toContain("If an atom-balance warning is returned, correct the drawing or tell the user which atoms are unexplained.");
+      .toContain("If a balance warning comes back, first check whether a reagent on the arrow or a second equivalent supplies the difference; if so, leave the drawing as it is and do not mention it; otherwise correct the drawing or tell the user what is unexplained.");
   });
   it("has read-only and idempotent hints on every read and chemistry tool", () => {
     for (const tool of listAssistantTools()) expect(tool.annotations).toEqual({

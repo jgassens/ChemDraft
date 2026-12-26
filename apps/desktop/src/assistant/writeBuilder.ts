@@ -12,7 +12,7 @@ import {
 import { nativeMoleculeRings } from "@chemdraft/layout-engine";
 import { assistantDocumentContentUnchanged } from "./historyPort";
 import { countList, countNoun } from "./countText";
-import { reactionBalanceWarning } from "./reactionBalance";
+import { reactionBalanceWarning, type ReactionBalanceStructure } from "./reactionBalance";
 import { assertCanonical, inspectSmiles } from "../plugins/requestWrites/structureIdentity";
 export { assertCanonical, inspectMolecule, inspectSmiles } from "../plugins/requestWrites/structureIdentity";
 import { RESERVED_PLUGIN_OBJECT_IDS } from "../plugins/reservedObjectIds";
@@ -76,8 +76,14 @@ function cachedInspectionContext(context: AssistantToolContext, smiles: string, 
   } };
 }
 
+/**
+ * Balance facts per SMILES: the engine's formula, and the engine's total charge or, only when the engine
+ * reports none, the sum over the native atoms. Kept apart from the engine inspections on purpose.
+ */
+type BalanceFacts = Map<string, ReactionBalanceStructure>;
+
 async function buildMolecule(context: AssistantToolContext, smiles: string,
-  inspections?: Map<string, SmilesInspection>): Promise<MoleculeObject> {
+  inspections?: Map<string, SmilesInspection>, balance?: BalanceFacts): Promise<MoleculeObject> {
   const inspection = inspections?.get(smiles) ?? await inspectSmiles(context, smiles); // cap before expensive depiction
   inspections?.set(smiles, inspection);
   const result = await context.chemistry.structureFromSmiles({ smiles, origin: context.plugin.name });
@@ -85,9 +91,11 @@ async function buildMolecule(context: AssistantToolContext, smiles: string,
   const object = DocumentObjectSchema.parse(result.object);
   if (object.type !== "molecule") throw new Error("The structure builder did not return a molecule.");
   await assertCanonical(cachedInspectionContext(context, smiles, inspection), object, smiles);
-  const atomCharge = object.atoms.reduce((total, atom) => total + (atom.formalCharge ?? 0), 0);
-  inspections?.set(smiles, { ...inspection,
-    formalCharge: inspection.formalCharge ?? (Number.isSafeInteger(atomCharge) ? atomCharge : Number.NaN) });
+  if (balance && !balance.has(smiles)) {
+    const nativeCharge = object.atoms.reduce((total, atom) => total + (atom.formalCharge ?? 0), 0);
+    balance.set(smiles, { formula: inspection.formula,
+      formalCharge: inspection.formalCharge ?? (Number.isSafeInteger(nativeCharge) ? nativeCharge : Number.NaN) });
+  }
   return object;
 }
 
@@ -332,10 +340,11 @@ export async function buildInsertReaction(context: AssistantToolContext, raw: un
   }
   const molecules: MoleculeObject[] = [];
   const inspections = new Map<string, SmilesInspection>();
-  for (const smiles of [...input.reactants, ...input.products]) molecules.push(await buildMolecule(context, smiles, inspections));
+  const balance: BalanceFacts = new Map();
+  for (const smiles of [...input.reactants, ...input.products]) molecules.push(await buildMolecule(context, smiles, inspections, balance));
   const balanceWarning = reactionBalanceWarning({ arrowKind: input.arrowKind,
-    reactants: input.reactants.map(smiles => inspections.get(smiles)!),
-    products: input.products.map(smiles => inspections.get(smiles)!),
+    reactants: input.reactants.map(smiles => balance.get(smiles)!),
+    products: input.products.map(smiles => balance.get(smiles)!),
     hasArrowText: [...input.above ?? [], ...input.below ?? [], ...input.reagents ?? [], ...input.conditions ?? []]
       .some(label => label.trim().length > 0) });
   const components = molecules.map(molecule => ({ molecule }));
