@@ -56,9 +56,11 @@ import { createTableCommands, type ActiveTableCell } from "./tableCommands";
 import { createBracketCommands } from "./bracketCommands";
 export { tableRuleWidthCommandId, parseTableRuleWidthCommandId } from "./tableCommands";
 import { templateDialogAction, templateInsertActions } from "./templateCommands";
-import { atomProblemCommands } from "./atomProblemCommands";
+import { atomProblemCommands, type TiltMarksOf } from "./atomProblemCommands";
 import { vibeCodeStarterCommand } from "./commands/vibeCodeStarter";
 import { dativeBondSearchTerms, hydrogenBondSearchTerms } from "./bondToolCommands";
+import { WEB_DEMO } from "./webDemo/flag";
+import { withWebDemoHiddenCommandIds } from "./webDemo/hiddenCommands";
 export { bondDrawingToolCommandId } from "./bondToolCommands";
 export { templateInsertCommandId } from "./templateCommands";
 
@@ -84,6 +86,8 @@ export interface ShellCommandOptions {
   compoundLayoutsEnabled?: boolean;
   compoundLayoutSettings?: CompoundLayoutSettings;
   availability?: CommandAvailability;
+  /** The marks of the tilted molecules, whose (!) opens the problem window. */
+  tiltMarksOf?: TiltMarksOf;
   registry?: DesktopToolsetRegistry;
   /** The uncustomized command catalog. The live registry still supplies toolbar launchers. */
   paletteCommands?: readonly CommandSpec[];
@@ -2525,10 +2529,10 @@ export function allShellCommands(
 ): CommandSpec[] {
   const registry = options.registry ?? desktopToolsetRegistry;
   const paletteCommands = options.paletteCommands ?? allPaletteCommands();
-  const unavailable = options.unavailableCommandIds;
+  const unavailable = WEB_DEMO ? withWebDemoHiddenCommandIds(options.unavailableCommandIds) : options.unavailableCommandIds;
   return dedupeCommands([
     ...createSelectionNudgeActions(document.selection.objectIds.length > 0 || options.availability?.hasMoleculeFragmentSelection === true),
-    ...atomProblemCommands(document).map(command => command.spec),
+    ...atomProblemCommands(document, options.tiltMarksOf).map(command => command.spec),
     ...createCustomSwatchActions(options.customSwatches ?? loadCustomSwatches(), document.selection.objectIds.length > 0 || options.availability?.hasMoleculeFragmentSelection === true),
     ...createTableCommands(document, options.activeTableCell),
     ...createBracketCommands(document),

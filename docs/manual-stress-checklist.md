@@ -930,9 +930,46 @@ centered on the atom.
 Install Claude Code and Codex from the dialog: confirm download progress, cancel part way through,
 then retry successfully. Confirm the consent dialog names Anthropic or OpenAI and says the page
 leaves the computer. Probe must find Homebrew, npm, WinGet, and `~/.local/bin` installs, while never
-running a `.cmd` shim. Start sign-in: it opens Terminal on macOS / a new console on Windows, then
-refresh status until it flips. Quit during a run and confirm no `claude`, `codex`, or `node` process
+running a `.cmd` shim. Quit during a run and confirm no `claude`, `codex`, or `node` process
 remains. On Windows, confirm no console flash and that the Job Object kills child processes.
+
+Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting signed out:
+
+- Sign in from Setup: no Terminal or console window appears (on Windows not even a flash); the default
+  browser opens on the publisher's own page. Finish there: Setup shows signed in within a few seconds,
+  without a manual refresh. If the browser was not running before, it stays open after the sign-in ends.
+- Stop half way: start a sign-in, leave the browser page unfinished, and press Stop (or close the
+  plugin). Setup says it stopped, and Activity Monitor / Task Manager shows no `claude` or `codex`
+  process left. Then finish the abandoned browser page: nothing changes in ChemDraft and nothing is
+  signed in. Repeat by quitting ChemDraft during a sign-in, and by uninstalling the plugin.
+- Start a second sign-in while the first waits: the first ends, the second opens a new page, and Codex
+  does not report its local port in use. Leave one waiting 10 minutes: it ends as timed out.
+- The Terminal fallback (Setup's code option, `terminal: true`): Terminal opens on macOS and a titled
+  console on Windows, running the program's own login; paste the code there. ChemDraft never asks for it.
+- Claude Code with an API key: "Use an API account instead" opens the Anthropic Console in the browser, and
+  Setup then reports signed in with `api_key`. With only an `apiKeyHelper` in `~/.claude/settings.json`,
+  Setup stays signed out and says what to do; with a stored login as well, it reports signed in. With only
+  `ANTHROPIC_API_KEY` in the environment, which ChemDraft does not pass on, Setup simply shows "not signed
+  in". Codex's API key option says to run `codex login --with-api-key` in a terminal; after doing so,
+  "Check again" reports signed in.
+- Codex with `CODEX_HOME` set to ChemDraft's own Codex folder (`codex-home` in ChemDraft's tool folder),
+  directly or through a link: Sign in, in the browser and with the Terminal fallback, opens nothing and says
+  "Codex's folder (CODEX_HOME, or .codex in your home folder) is ChemDraft's own copy. Point it at yours,
+  then try again." Repeat with `~/.codex` as a link to that folder and `CODEX_HOME` unset.
+- Send with no permission given yet (a signed-in program, the permission dialog open), then press Stop in
+  the Assistant: the dialog closes by itself, and nothing starts. The next Send asks again. The dialog's
+  other button says "Don't Allow", has the first focus, and Escape and Cmd+W (Ctrl+W) refuse too.
+- Withdraw during a start: press Sign in with the Terminal fallback and at once close the plugin, or revoke
+  its permission in Setup. No Terminal or console window opens, or the one that opened before the
+  withdrawal is the only one.
+- A crash of ChemDraft during a sign-in, on macOS: start a Codex sign-in, end ChemDraft with
+  `kill -9`, and note that its `codex login` is left behind. Start ChemDraft and a new Codex sign-in: it
+  either finishes, or says that its local port is in use and never waits without a word. End the process
+  left behind (or finish its browser page), try again, and the sign-in finishes.
+- An older Assistant (plugin API 0.1.26): Sign in opens the browser with no Terminal, and its status
+  flips to signed in once the browser page is finished.
+- Nowhere (Setup, plugin panels, the log, `~/Library/Logs` or `%LOCALAPPDATA%` logs) shows a sign-in
+  address or code.
 
 ## ChemDraft Assistant tools (macOS and Windows)
 
@@ -968,6 +1005,16 @@ On both platforms, stress the assistant's one-box controls:
   can restore the same text once again. Immediately follow that restoration with `setContent` without
   `restoreDraft`: an empty prompt must still receive the text, without sending. While Send is settling,
   type and erase a new draft before the pending restoration applies: the prompt must stay empty.
+- Undo from the text box (macOS, Windows and Linux): send "draw aspirin" and leave the caret in the
+  emptied box. Cmd+Z (Ctrl+Z) and Edit > Undo each remove the whole answer once, the status line names
+  what was undone, and the caret stays in the box; Shift+Cmd+Z (Ctrl+Shift+Z, Ctrl+Y) and Edit > Redo
+  bring it back once. With nothing left, the status reads "Nothing to undo". Then type a word, delete it
+  all, and press Undo: the word comes back and the drawing is untouched. Send a request that takes a
+  while and, with the caret in the emptied box, press Cmd+Z (Ctrl+Z) and choose Edit > Undo while it runs:
+  the drawing does not change and the answer still lands; once it has, one Undo from the box removes
+  it. Edit > Undo with the focus on the page during a request behaves as before. Stop a request, or let a
+  refusal put the draft back: Undo acts on that text, not the drawing. Compose with a Japanese IME in
+  the box: Undo keys pressed while composing do not reach the drawing.
 - The collapsed icon is half opaque until hovered or focused. Drag it, relaunch, and check that
   its position remains remembered and its hover/focus feedback still works.
 
@@ -1009,20 +1056,60 @@ On both platforms, shrink the window to 405 px high, resize the canvas region, a
 
 With an API 0.1.12 overlay-only plugin, use its Plugins menu command to expand and focus the
 prompt; repeat `open` without `focus: true` while drawing and verify focus stays on the drawing.
-Show setup text, key/value rows, buttons and an image above the transcript. Content should grow
-the box only as needed, up to about 70% of the drawing area, with scrolling for overflow; clearing
-it restores the user's remembered height. Repeat after resizing and moving the collapsed icon beside a ruler
+Show setup text, key/value rows, buttons and an image after the transcript. Content scrolls inside the
+conversation and never changes the window's size; its first row of buttons stays pinned above the
+text box. Repeat after resizing and moving the collapsed icon beside a ruler
 and after changing display scale. Drafts and focus survive updates. Disable/remove a button while
 clicking it: the stale control must not run. A plugin with no panel never shows an "Open …" link
 or opens a native panel on menu commands, prompt submissions, setup actions, or re-expansion.
 For a plugin that also has a panel, `showPanelLink: false` hides only the overlay's shortcut.
 
+In a development run (`./run-app --dev`, or `pnpm dev` on Windows and Linux), choose Plugins > Overlay Demo
+on each platform and check the window:
+- Drag the header: the window moves. Drag the left edge, right edge, top edge and both top corners: the
+  opposite edges stay put, the width stays within 320–640 px and the height at 320 px or more.
+  Double-click the header: 390 × 540 px again. Tab to the top and left edges and use the arrow keys, with
+  and without Shift; the focused edge is visible.
+- Shrink the document window until the overlay has to shrink, then enlarge it: the chosen size returns.
+  Restart: position, width and height are remembered. A profile from an older version opens at the default size.
+- Hover the two header buttons: each shows its name. Press both while idle and while a request runs.
+- New chat shows full-width suggestions just above the text box. Setup starts at its top. Toggle the
+  checkboxes by mouse and with Space: focus stays on the checkbox, and the AI list in the composer follows.
+- Send "Show long text" at 320 px and 640 px wide: nothing is cut off and nothing scrolls sideways. While it
+  runs, one spinner line ends the conversation, and Stop is where Send was. Type the next request
+  meanwhile. Turn on Reduce Motion: the spinner stands still.
+- Send "Show a problem": a bordered card appears and the request is back in the text box.
+- Type or paste a long request: the text box grows from two lines to 190 px, then scrolls inside. Do this
+  in a window 320 px high too: Send and the line below it stay visible, and the conversation does not jump.
+- With VoiceOver, Narrator or Orca, a status change, a reply and a problem are each read once.
+
+Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scaling, and Linux on X11 and on Wayland:
+- Press +: the system's file window opens and takes several files. Cancel: nothing changes and the text box
+  has focus. Add a picture (on Linux one named .JPG too), a PDF, a Word file and a .cdxml: each has a chip
+  with a thumbnail or file icon, and a long name keeps its extension.
+- Drag files from the file manager over the window: all of it says "Drop to add to your request" and the page
+  shows nothing. Drag on to the page, back, and out of ChemDraft; press Escape during a drag: the message ends
+  each time. On Windows check that it starts and ends exactly at the window's edges.
+- Drop a .cdxml and a .mol on the window: they become chips, no tab opens and the page does not change. Drop
+  them on the page and on the collapsed icon: they open as before. Put a palette or a panel over the window
+  and drop there: it does not add them.
+- Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
+- With 10 chips, shrink the window to its smallest size: the chips scroll, and the text box and Send stay visible.
+- Add a large TIFF and press Send at once: Send waits and says why. Remove the chip while it is read.
+- In Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says why and
+  Send waits. Remove the PDF or choose Demo AI one: Send works.
+- Send with files: the reply lists their names and kinds, and the names stand under your message. Send "Show a
+  problem" with files: the text and the files come back. Collapse and reopen, and press New chat: chips stay.
+- By keyboard, reach + and each remove button; after removing a chip, focus is on the next one or the text box.
+  With a screen reader, each remove button names its file.
+- In an Assistant built for an earlier plugin API there is no +, and files dropped on its window open as before.
+
 With an API 0.1.11 chat plugin, verify the compact overlay shows the latest reply and distinguishes
 user, assistant, tool, notice, and error entries. Scroll back while replies arrive: the reader stays
-put; returning to the bottom resumes following replies. Drag the top edge up and down: the bottom
+put; returning to the bottom resumes following replies. Drag each edge: the opposite
 edge stays fixed and the box cannot cross rulers, scrollbars, or the status row. Shrink the document
 window and check the box fits again. Resize, Escape, expand, then reopen the document window:
-height is remembered separately from icon/box positions. A second document window has its own size.
+the size is remembered separately from icon/box positions. A second document window has its own size.
 Enter still sends, Shift+Enter adds a newline, and transcript updates never steal input focus.
 
 In a DEV build, open the `panel.fixture.chat` fixture panel (Fixture Plugin → Chat). Type a message
@@ -1047,7 +1134,7 @@ keyboard focus to the drawing. It takes focus only when clicked or explicitly op
 or slight pointer jitter must still expand it. Resize the box upward, then collapse: the icon returns
 to its own position. Restart and verify both positions persist independently. Shrink the drawing area
 while either mode is visible; neither mode may overlap rulers, scrollbars, or the status strip when
-next shown, and the box must fit even when the drawing area is narrower than 300 px.
+next shown, and the box must fit even when the drawing area is narrower than 320 px.
 
 For a plugin that contributes both surfaces (including older Assistant packages), use its overlay's
 "Open …" button and panel menu command. Each must show a titled report in a detached window.
@@ -1710,12 +1797,22 @@ caption must use the atom-label size. Existing structures on the page must not c
   splitting text may also wrap at its spaces), and no row runs over the panel's edge.
 - Predict a molecule with wedges, a wavy bond and a crossed double bond: the NMR window draws those
   bonds and reads the same R/S as the molecule on the page.
+- Draw a ring carbon with OH on a wedge and its drawn H on a hash opposite it, and a norbornanone with the bridge wedged inside the ring and the bridgehead H hashed outside: right-click shows the same R/S as the SMILES from Copy As, also after turning the drawing, and an exported MOL file still has both marks.
 - Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.
   Reopen it, click a panel button, then use a drawing shortcut: it reaches the document.
 - Use Copy and paste into Word and another rich-text editor; check the size is sensible. Open Export
   and use its menu by keyboard: it stays open and each choice works. Export JCAMP-DX, PNG, SVG and
   PDF and open each file; in the copy and the pictures the note at the top is complete, on two lines
   where needed.
+- Click Copy in the panel, then paste with Cmd/Ctrl+V and with Edit > Paste, with the pointer over
+  the page and away from it, on a wide page and on a narrow one, and with the view scrolled down:
+  the spectrum arrives as one selected group of editable objects in the middle of the view when
+  that is free, else in free space above or below, never in the page's top left corner or beside the
+  pointer. On the narrow page its left edge is exactly on the left margin and it fits between the
+  margins. A second paste lands beside the first, not on it. One Undo removes the whole spectrum, Redo brings
+  it back. Ungroup it, recolor the curve and one label, delete one label and keep working; Undo
+  steps back one change at a time. Save, close and reopen: the spectrum is the same, and it exports
+  to SVG, PDF and CDXML with its text.
 - Paste valid SVG with and without xmlns: each becomes a picture with “Pasted picture”. Malformed or
   sanitizer-refused SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a
   text box.
@@ -2333,6 +2430,37 @@ Run under KDE Plasma (Wayland session) with GPaste 51 installed and its picture 
 - With GPaste stopped, or with Klipper as the only manager, a copy and paste works as before and
   stderr shows no retake line.
 
+## Linux: a copy survives quitting
+
+Run the .deb and the AppImage on an X11 session and on KDE Plasma in a Wayland session (the app uses
+XWayland). Start from a terminal so stderr is visible.
+
+- Copy a molecule, quit with File > Exit (and once more with the window's close button), then paste
+  it into ChemDraft started again (editable) and into LibreOffice Draw (picture). A molecule copy
+  offers no plain text, so for a text editor copy a ChemDraft text box instead. The quit looks as
+  quick as before. On X11 the window disappears at once; in a Wayland session it stays until the
+  hand-over is over (at most two seconds). `pgrep -af chemdraft-keep-clipboard` shows one process.
+- Copy something else in any app: your newer copy pastes, never the molecule, and within about
+  three seconds the process is gone. One exception: in KDE's Wayland session, after a copy in a
+  native Wayland program, the newer copy pastes at once but the process stays until an X11 program
+  is next used.
+- Copy a molecule in ChemDraft, copy text in another app, then quit ChemDraft: no keeper starts,
+  and the text still pastes.
+- In KDE's Wayland session copy a molecule, copy text in a native program, close ChemDraft from the
+  taskbar: the text still pastes.
+- On KDE Plasma 5 in a Wayland session, copy a molecule and quit: it pastes into a native Wayland
+  program.
+- In a Wayland session copy a molecule, then quit right as a ChemDraft dialog closes (answer the
+  unsaved-changes question with "Don't Save"): the copy is kept.
+- Quit twice in a row with a different molecule each time: at most one keeper remains, and it holds
+  the newest copy.
+- Copy a large picture (a page of structures), quit, and paste it: it pastes whole. While a paste
+  is running, copy something else: the paste finishes.
+- Close the X session or `kill -TERM` ChemDraft right after a copy: the quit is bounded, and no
+  window or tray icon appears from the keeper.
+- Start ChemDraft with `GDK_BACKEND=wayland` on a native Wayland session: a copy does not survive
+  the quit, and no keeper process starts. Quitting still works.
+
 ## Image drag and drop (macOS and Windows, 1.2.3)
 
 Run on macOS (Retina and a 1x external display) and on Windows at 100%, 150% and 200% display
@@ -2649,12 +2777,12 @@ seconds after a launch the check may still be starting, and the status then ends
 starting; try again in a moment."; so after each launch wait about ten seconds before the first
 edit. Where a step expects an Undo step and the build refuses the edit instead, write the status
 beside the step. A refusal is a defect when it blocks a move, a turn in the page, a corner
-(uniform) resize, or a 3D tilt of a molecule with no stereo element at all (no wedge, hash or wavy
-bond and no E/Z double bond, for example methylcyclohexane): none of these changes the chemistry,
-so report it as a defect, never as the expected result of the step. A side-handle (non-uniform)
-resize, or a 3D tilt, of a molecule with an E/Z double bond may be refused by the chemistry guard
-with a "Cannot" status that names the bond; record that refusal with the status text. It is not a
-defect.
+(uniform) resize, or a 3D tilt of any molecule, with or without stereochemistry: none of these
+changes the chemistry, so report it as a defect, never as the expected result of the step. (A tilt
+of a molecule with a saved Spin 3D model runs Spin 3D's own checks, which may refuse.) A side-handle
+(non-uniform) resize of a molecule with an E/Z double bond that was never tilted may be refused by
+the chemistry guard with a "Cannot" status that names the bond; record that refusal with the status
+text. It is not a defect.
 
 - A key pressed while a mouse button is held needs real input. Agent-bridge events do not prove it.
 - Claude computer use cannot send Escape (it is its stop key; see
@@ -2864,9 +2992,8 @@ marquee and lasso, which add no document history, the next drag changes the sele
 is added). Press Escape again after the release: it does what Escape
 does with no gesture, not a second cancel. For the 3D-tilt handle, **Record** whether that next
 drag adds one Undo step or is refused, and write down the status. Use a molecule with no stereo
-element, for example methylcyclohexane: a refused tilt of it is a defect, so report it as a defect
-with the steps and the build stamp. Repeat on a molecule with an E/Z double bond: a refusal with a
-"Cannot" status naming the bond is recorded and is not a defect.
+element, for example methylcyclohexane, and repeat on one with an E/Z double bond: a refused tilt of
+either is a defect, so report it as a defect with the steps and the build stamp.
 
 Release outside the window: start each gesture, press Escape, move the pointer off the ChemDraft
 window and release over the desktop or another app. Come back without pressing: hover highlights
@@ -3011,6 +3138,55 @@ closing the window saves the session as before and the relaunch restores it.
   toolbars saved as open, start the app twice: they stack the same way both times, the one opened
   last in front.
 
+Tilt past the edge (macOS, Windows, Linux): draw a carbon with F, Cl and a wedged CH3, open the 3D
+rotate box (hold Shift, double-click its handle) and type Y 120. It is applied, though the picture
+now shows the other hand. Copy As SMILES before and after: the same text, and the status after says
+"Molecule 1 is tilted; written from the drawing before the tilt." Copy As MOL and Copy As CDXML say
+that other programs may read R/S or E/Z differently. Repeat with X 90 and Y 90 and with only some
+atoms selected: never a "Cannot" status. Then, each time from the tilted molecule: Undo and Redo;
+Clean Up (the hand comes back as drawn); move, turn in the page, corner resize, Duplicate, Copy and
+Paste, then Copy As SMILES (the same text); Flip Horizontal (the mirror image); save as .chemdraft,
+close and reopen, then Copy As SMILES (the same text, no open warning). Start it right after launch
+too: a tilt never waits for the chemistry check.
+Draw E-but-2-ene, tilt it by Y 60 and by Y 88, and choose Use the other geometry on its double bond:
+Copy As SMILES changes from E to Z each time, and back when it is chosen again.
+
+Move a tilted picture (macOS, Windows, Linux): tilt E-but-2-ene by X 20 and drag a CH3 across the double bond:
+refused with "Cannot ... would read Z instead of E", as on the flat drawing. Tilt the F, Cl, wedged CH3 carbon to
+Y 120 (it gets a (!)) and drag one of its atoms: accepted. Tilt by X 20, drag an atom sideways, type 0 and 0: the
+"is tilted" line is gone. Flip a tilted molecule and type 0 and 0: flat. Open the X/Y box over a (!) and press
+in a field: no window opens.
+
+The (!) of a tilted molecule (macOS, Windows, Linux): tilt the F, Cl, wedged CH3 carbon to Y 120. A
+moment later a (!) stands by the center and the status says that the picture reads differently at 1
+place; tilt E-but-2-ene to X 90 and it stands beside the double bond. While the tilt handle is dragged,
+or the box is open, no new (!) appears. Tilt back to Y 20: it goes. Undo and redo: it comes and goes at
+once. Tilt a molecule without a wedge or an E/Z double bond to X 90: no (!), ever.
+Click the (!), also with a bond tool active and with the molecule selected so that its handles lie
+around it: the Atom problem window opens, and nothing is drawn, moved or resized. Reach it with Tab and
+press Enter and Space; let VoiceOver, Narrator or Orca read it. Press "Show the flat drawing again": the
+drawing is back and selected, the window closes, and one Undo restores the tilt and the (!). On Windows
+and Linux check too that the canvas keeps the keyboard after a click on the (!) and that the button
+works, since the window's action goes through the native host.
+At X 90 and Y 90, at 25%, 100% and 400% zoom: every (!) is clear of all letters, signs and other (!),
+and the 3D rotate handle can still be reached (tilt back with it).
+With a (!) showing: retype Cl as Br, and the (!) stays with the same sentence; Undo. Save, and
+the status says that other programs may read it differently. Export and copy a picture, and print a PDF: no (!) in any of them. Close, reopen, duplicate, copy and paste, and resize: the (!) is there again.
+In the first tilt after launch the status may say "Checking how the picture reads…" while RDKit starts;
+drawing goes on meanwhile. Tilt a molecule of some 500 atoms: the release is as quick as without stereo.
+
+Edit a tilted molecule (macOS, Windows, Linux): tilt a wedged center with a short chain, and beside it
+E-pent-2-ene, each by Y 120. On the first retype an atom, add a bond, a chain and a ring to the chain end, and
+delete an atom; then draw a bond from it to the second, once from each side. After each step Copy As SMILES:
+R/S and E/Z are those the same edit gives on the untilted drawing (Undo, press "Show the flat drawing again",
+repeat to compare). A bond drawn from a center itself takes its side from the picture, so there compare what is
+drawn. Undo, redo, save and reopen keep them. Then start Spin 3D on a tilted molecule with a (!), also one with
+a charge and a lone pair: it opens with the hand that was drawn, and after a release Copy As SMILES is unchanged
+and each mark is beside its atom.
+A turned-over picture (macOS, Windows, Linux): tilt a wedged center by Y 100, 120 and 180 and bond-tool each
+carbon; press "Show the flat drawing again": no atom lies on another. At Y 90 use Rotate 90°, Flip Vertical and
+a resize at once, before the (!) appears: none is refused.
+
 ## Pulling atoms in Spin 3D (macOS, Windows and Linux)
 
 - Open Spin 3D and move the mouse slowly over the molecule without pressing: the atom under the pointer
@@ -3063,3 +3239,15 @@ glossy, with and without the card, with the model shown alone and over its drawi
 - The Export dialog with Content crop: the preview frames the model, with no warning that objects reach past
   the frame. Change an atom of the drawing so the model is outdated: the preview lists the warning, and the
   status and the notice name it after export.
+
+## Art toolbar on a selected group (macOS, Windows and Linux)
+
+- Draw a molecule, an arrow and a rectangle, select all and choose Group. With the group selected,
+  set the Art toolbar's line color, fill, width and dash one at a time: the arrow and the rectangle
+  change, the molecule and any text in the group stay exactly as they were, and each choice is one
+  Undo step. Nest the group in another group and repeat: the parts inside still change. When one
+  part is filled and another is not, the paint type list says Mixed. For parts of different color,
+  width or dash the toolbar shows its starting values (black, 1.5px, Solid), a known limit that does
+  not change the parts. In the color chooser, Escape puts the old color back only while the mouse
+  button is still down. A group of only a molecule and text leaves the controls with nothing to
+  change.

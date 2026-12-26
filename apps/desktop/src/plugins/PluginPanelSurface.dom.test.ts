@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { massFragmentManifest } from "@chemdraft/plugin-mass-fragment";
-import type { PluginManifest } from "@chemdraft/plugin-api";
+import type { PluginManifest, PluginPanelReport } from "@chemdraft/plugin-api";
 import type { PluginHost } from "@chemdraft/plugin-host";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,6 +13,8 @@ import {
   recognitionFixtureManifest
 } from "../testSupport/recognitionFixturePlugin";
 import { PluginPanelSurface, type PluginPanelSurfaceProps } from "./PluginPanelSurface";
+import { NucleusSwitchController } from "./nucleusSwitch";
+import { parseNucleusSwitchView } from "./nucleusSwitchView";
 import type { OpenPluginPanel } from "./types";
 import { usePluginRuntime } from "./usePluginRuntime";
 
@@ -484,6 +486,37 @@ describe("PluginPanelSurface Run again and the out-of-date line", () => {
     expect(banner()).toBe("This result may be out of date: the structure changed since it was computed. Select the molecule and click Run again.");
     click();
     expect(onRunAgain.mock.calls).toEqual([[RECOGNITION_FIXTURE_COMMAND_ID, 7]]);
+  });
+
+  it("says in another tab what Run again answers there, and nothing of a tab once it is closed", () => {
+    let activeTab = "a";
+    const report: PluginPanelReport = { ...linkedFigurePanel.report, source: { objectId: "m1", sourceFingerprint: "f" } };
+    const controller = new NucleusSwitchController({
+      getDocument: () => undefined,
+      getActiveTabId: () => activeTab,
+      getCommand: () => ({ pluginId: NMR, enabled: true }),
+      getPanel: () => ({ report }),
+      invoke: async () => undefined
+    });
+    controller.noteForeignReport(NMR, "p", { tabId: "a", documentKey: "key-a" }, report);
+    const show = () => mount(createElement(PluginPanelSurface, surfaceProps({
+      openPanel: { ...nmrPanel, report }, stale: true, nucleusSwitch: parseNucleusSwitchView(controller.viewFor(NMR, "p", report))
+    })));
+
+    activeTab = "b";
+    expect(controller.runAgain(NMR, "p")).toBe(true);
+    const refusal = controller.viewFor(NMR, "p", report)!.error!;
+    expect(refusal).toContain("Open the document tab this spectrum came from");
+    show();
+    expect(banner()).toBe(refusal);
+
+    // Closed: there is no tab to open, and Run again runs on the selection.
+    controller.documentClosed("key-a");
+    expect(controller.runAgain(NMR, "p")).toBe(false);
+    act(() => root!.unmount());
+    container!.remove();
+    show();
+    expect(banner()).toBe("This result may be out of date: the structure changed since it was computed. Select the molecule and click Run again.");
   });
 
   it("does not name a button the NMR window does not have", () => {

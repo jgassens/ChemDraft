@@ -30,6 +30,8 @@ import { VIBE_CODE_STARTER_COMMAND_ID, vibeCodeStarterCommand } from "./commands
 
 import { aboutCommand } from "./about/aboutCommand";
 import { SHOW_TOUR_COMMAND, TOUR_TITLE } from "./tour/tourCommands";
+import { WEB_DEMO } from "./webDemo/flag";
+import { webDemoMenuSections } from "./webDemo/hiddenCommands";
 
 /** A leaf item that invokes a registry command when clicked. */
 export interface AppMenuCommand {
@@ -437,7 +439,7 @@ export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
     ...(context.pluginMenuItems ?? [])
   ]);
 
-  return sections;
+  return WEB_DEMO ? webDemoMenuSections(sections, context.unavailableCommandIds) : sections;
 }
 
 /** Shared dynamic native/web items: the preference controls visibility, selection controls enablement. */

@@ -1,6 +1,8 @@
 import { PluginPanelReportSchema, type PluginCommandContext } from "@chemdraft/plugin-api";
 import type { RegisterPluginOptions } from "@chemdraft/plugin-host";
 
+import { createFixtureOverlayHandlers, fixtureOverlayContributions } from "./fixtureOverlay";
+
 export const FIXTURE_PLUGIN_ID = "org.chemdraft.fixture";
 export const FIXTURE_PLUGIN_TOOLSET_ID = "plugin.fixture";
 export const FIXTURE_PLUGIN_PING_COMMAND_ID = "plugin.fixture.ping";
@@ -18,7 +20,7 @@ export const FIXTURE_PLUGIN_CLEAR_COMMAND_ID = "plugin.fixture.clear";
  * Left as a plain object (not typed PluginManifest) so the host applies contribution
  * defaults at registration; the runtime validates it like any untrusted candidate.
  */
-export const fixturePluginManifest = {
+const baseManifest = {
   id: FIXTURE_PLUGIN_ID,
   name: "Fixture Plugin",
   version: "0.0.0",
@@ -61,7 +63,24 @@ export const fixturePluginManifest = {
   }
 };
 
-export function createFixturePluginOptions(onPing?: () => void): RegisterPluginOptions {
+/** The fixture with the demo overlay, which shows every part of the canvas overlay window. */
+export const fixturePluginManifestWithOverlay = {
+  ...baseManifest,
+  apiVersion: "^0.1.32",
+  // The last two only let the window take files; the demo starts no tool and sends nothing.
+  permissions: [...baseManifest.permissions, "ui.canvas", "ui.menu", "assistant.run", "native.execute"],
+  contributes: {
+    ...baseManifest.contributes,
+    ...fixtureOverlayContributions,
+    commands: [...baseManifest.contributes.commands, ...fixtureOverlayContributions.commands]
+  }
+};
+
+// Automated tests mount the document window with their own overlays, so only a dev run shows this one.
+const overlayShown = import.meta.env.MODE !== "test";
+export const fixturePluginManifest: typeof baseManifest = overlayShown ? fixturePluginManifestWithOverlay : baseManifest;
+
+export function createFixturePluginOptions(onPing?: () => void, withOverlay = overlayShown): RegisterPluginOptions {
   const transcript: string[] = [];
   const showChat = (context: PluginCommandContext) => context.panels!.showReport(
     FIXTURE_PLUGIN_CHAT_PANEL_ID,
@@ -78,6 +97,7 @@ export function createFixturePluginOptions(onPing?: () => void): RegisterPluginO
   );
   return {
     commandHandlers: {
+      ...(withOverlay ? createFixtureOverlayHandlers() : {}),
       [FIXTURE_PLUGIN_PING_COMMAND_ID]: async () => {
         onPing?.();
         return { ok: true, commandId: FIXTURE_PLUGIN_PING_COMMAND_ID };

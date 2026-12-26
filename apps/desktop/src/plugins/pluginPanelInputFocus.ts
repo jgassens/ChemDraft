@@ -547,12 +547,17 @@ export function listenPanelDeactivation(listener: () => void): () => void {
   return () => { deactivationListeners.delete(listener); };
 }
 
-async function requestNativeInputFocus(editing: boolean, generation: number, pointerBefore?: number): Promise<boolean> {
+/** `selectInteraction` is sent only for a Windows press on a dropdown select: native code then records
+ * the acquisition without refocusing the web view, which would dismiss the list that press opened. */
+async function requestNativeInputFocus(
+  editing: boolean, generation: number, pointerBefore?: number, selectInteraction = false
+): Promise<boolean> {
   if (!isDesktopRuntime()) return editing;
   const token = await registerNativeInputFocus();
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<boolean>("set_plugin_panel_input_focus", { editing, generation, pageToken: token,
-    ...(pointerBefore === undefined ? {} : { pointerBefore }) });
+    ...(pointerBefore === undefined ? {} : { pointerBefore }),
+    ...(selectInteraction ? { selectInteraction: true } : {}) });
 }
 
 export interface PanelShortcutHandler {
@@ -593,13 +598,21 @@ function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
     });
 }
 
+/** WebKitGTK reports Shift+Tab as an unidentified key with the Tab code. */
+function isWrapTabKey(event: KeyboardEvent, platform: ShortcutPlatform): boolean {
+  return event.key === "Tab" ||
+    (platform === "linux" && event.shiftKey && event.key === "Unidentified" && event.code === "Tab");
+}
+
 /** A trusted click keeps the panel key until native deactivation, independently of DOM editing. */
 export function installPluginPanelInputFocus(
   shell: HTMLElement,
   requestFocus: typeof requestNativeInputFocus = requestNativeInputFocus,
   platform: ShortcutPlatform = detectDesktopShortcutPlatform(),
   subscribeFocus: (listener: (event: NativePanelFocusEvent) => void) => Promise<() => void> = listenNativePanelFocus,
-  shortcuts?: PanelShortcutHandler
+  shortcuts?: PanelShortcutHandler,
+  /** Where true, Tab from the last stop goes to the first and Shift+Tab from the first to the last. */
+  wrapTab: () => boolean = () => false
 ): () => void {
   if (requestFocus === requestNativeInputFocus && isDesktopRuntime()) {
     void registerNativeInputFocus().catch((error: unknown) =>
@@ -611,9 +624,9 @@ export function installPluginPanelInputFocus(
   let disposed = false;
   let pending = Promise.resolve();
   const consumedKeys = new Set<string>();
-  // When a select was last pressed: its list may be opening, and a refusal must not blur it (Linux).
+  // When a select was last pressed: its list may be opening, and a refusal must not blur it (Linux, Windows).
   let selectPressAt: number | undefined;
-  const setFocused = (next: boolean, pointerBefore?: number): void => {
+  const setFocused = (next: boolean, pointerBefore?: number, selectInteraction = false): void => {
     focused = next;
     acquired = false;
     const generation = revision = ++nextGeneration;
@@ -622,7 +635,9 @@ export function installPluginPanelInputFocus(
       if (revision !== generation) return;
       let granted: boolean;
       try {
-        granted = pointerBefore === undefined ? await requestFocus(next, generation)
+        // Arguments stay exactly as before except for a Windows select press.
+        granted = selectInteraction ? await requestFocus(next, generation, pointerBefore, true)
+          : pointerBefore === undefined ? await requestFocus(next, generation)
           : await requestFocus(next, generation, pointerBefore);
       } catch (error) {
         if (revision === generation) {
@@ -687,10 +702,14 @@ export function installPluginPanelInputFocus(
   }
   const pointerDown = (event: PointerEvent): void => {
     if (!event.isTrusted || !shell.contains(event.target as Node)) return;
-    selectPressAt = opensDropdownMenu(panelEditableControl(event.target)) ? Date.now() : undefined;
+    // The press must be on the select itself: label text that merely belongs to it opens no list.
+    const pressedSelect = event.target instanceof Element ? event.target.closest("select") : null;
+    const control = panelEditableControl(event.target);
+    selectPressAt = opensDropdownMenu(control) ? Date.now() : undefined;
+    const windowsSelectPress = platform === "windows" && opensDropdownMenu(control) && control === pressedSelect;
     // Fence off the previous episode before its replies arrive. GTK also needs the
     // click time captured here, before IPC can be queued behind another acquisition.
-    setFocused(true, platform === "linux" ? Date.now() : undefined);
+    setFocused(true, platform === "linux" ? Date.now() : undefined, windowsSelectPress);
   };
   const hasReportSelection = (): boolean => {
     const selection = document.getSelection();
@@ -719,6 +738,18 @@ export function installPluginPanelInputFocus(
       return;
     }
     const control = panelEditableControl(event.target);
+    if (isWrapTabKey(event, platform) && wrapTab() && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !(event.target instanceof Element && event.target.closest('[aria-modal="true"]'))) {
+      const stops = panelTabStops(shell);
+      const here = stops.indexOf(event.target as HTMLElement | SVGElement);
+      // The stop list is the rule for both ends; the wrap keeps the key lease, as Tab between two fields does.
+      if (here >= 0 && here === (event.shiftKey ? 0 : stops.length - 1) &&
+        !shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]')) {
+        event.preventDefault();
+        (stops[event.shiftKey ? stops.length - 1 : 0] as HTMLElement | undefined)?.focus();
+        return;
+      }
+    }
     const menu = shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]');
     const reload = event.key === "F5" || event.key === "BrowserRefresh" ||
       (!event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r");

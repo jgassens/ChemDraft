@@ -34,6 +34,7 @@ import {
   type InstalledPluginListEntry,
   type PluginPackageInspection
 } from "./installPluginPackage";
+import { loadPackagedPlugin } from "./loadPackagedPlugin";
 import { pickPluginPackage, type FlushSessionBeforeLargePackage, type PickedPluginPackage } from "./pickPluginPackage";
 import { buildPluginMenuItems } from "./pluginMenuModel";
 import { buildOfficialPluginMenuItems } from "./officialPluginMenus";
@@ -67,6 +68,8 @@ import { presentExternalToolInstall } from "../externalTools/presentExternalTool
 import type { DialogCoordinator } from "../dialogs/DialogCoordinator";
 import type { ListenForAppHandoff } from "../appHandoff/nativeMenu";
 import { appHandoffCommandStatus, attributedHandoffText } from "../appHandoff/transport";
+import { WEB_DEMO } from "../webDemo/flag";
+import { useWebDemoPlugin } from "../webDemo/demoPluginHost";
 
 /**
  * Extract a user-facing message from a resolved plugin-command value that is a `{ ok: false }`
@@ -336,6 +339,12 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
       disconnectProgress();
     };
   }, [runtime]);
+
+  // The browser demo comes with one plugin, already unpacked beside the page. `onPluginUpdateStatus` is the document
+  // window's plain status line; a browser has no plugin updates to report there.
+  if (WEB_DEMO) useWebDemoPlugin({
+    runtime, load: loadPackagedPlugin, say: text => providersRef.current.onPluginUpdateStatus?.(text)
+  });
 
   // Installed plugins (M36). Staging is only reachable inside the Tauri webview, so a non-Tauri host
   // (the browser build, tests) simply has no staging filesystem and no install actions — which is what

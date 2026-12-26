@@ -11,6 +11,8 @@ import type { ExportOptions, ExportFrame, ExportPreviewResult, ExportDialogState
 import { exportOptions, validExportOptions } from "./exportOptionsValidation";
 import { detectDialogPlatform, type DialogPlatform } from "./dialogProtocol";
 import { defaultExportPresentation, exportDialogHeight, exportDialogSizeError } from "./exportPresentation";
+import { WEB_DEMO } from "../webDemo/flag";
+import { WEB_DEMO_EXPORT_PNG_HINT } from "../webDemo/text";
 const rasterExportFormatsByFormatId: Partial<Record<ExportFormatId, NativeRasterExportFormat>> = {
   png: "png",
   jpeg: "jpeg",
@@ -26,7 +28,10 @@ const exportFormatGroupLabels: Record<ExportFormatGroup, string> = {
   legacy: "Legacy",
   model3d: "3D"
 };
-const implementedExportFormats = exportFormatDescriptors.filter((descriptor) => descriptor.status === "implemented");
+// The browser demo leaves out the raster formats, which only the desktop app writes, instead of listing them disabled.
+const implementedExportFormats = WEB_DEMO
+  ? exportFormatDescriptors.filter(({ id, status }) => status === "implemented" && !rasterExportFormatsByFormatId[id])
+  : exportFormatDescriptors.filter((descriptor) => descriptor.status === "implemented");
 interface ExportDialogProps {
   state: ExportDialogState;
   previewEnabled: boolean;
@@ -195,9 +200,12 @@ function ExportFormBody({
           onChange={(event) => onFilenameChange(event.currentTarget.value)}
         />
 
-        <label style={exportDialogLabelStyle} htmlFor="chemdraft-export-format">
+        {WEB_DEMO ? <>
+          <label style={exportDialogLabelStyle} htmlFor="chemdraft-export-format">Export as</label>
+          <p style={exportDialogHintStyle}>{WEB_DEMO_EXPORT_PNG_HINT}</p>
+        </> : <label style={exportDialogLabelStyle} htmlFor="chemdraft-export-format">
           Export as
-        </label>
+        </label>}
         <select className="native-dialog-panel-select"
           id="chemdraft-export-format"
           disabled={state.busy}
@@ -273,10 +281,11 @@ function ExportFormBody({
           </div>
           {(preview.result?.warnings ?? []).map((warning, index) => <p key={index} role="status" style={exportDialogWarningStyle}>{warning}</p>)}
         </fieldset> : null}
-        <label style={exportDialogLabelStyle} htmlFor="chemdraft-export-destination">
+        {/* A browser saves to its own download folder, so the demo shows no "Where" row. */}
+        {WEB_DEMO ? null : <label style={exportDialogLabelStyle} htmlFor="chemdraft-export-destination">
           Where
-        </label>
-        <div style={exportDialogDestinationRowStyle}>
+        </label>}
+        {WEB_DEMO ? null : <div style={exportDialogDestinationRowStyle}>
           <input
             id="chemdraft-export-destination"
             readOnly
@@ -293,7 +302,7 @@ function ExportFormBody({
           >
             Choose...
           </button>
-        </div>
+        </div>}
 
         {state.format === "svg" ? (
           <fieldset style={exportDialogFieldsetStyle}>

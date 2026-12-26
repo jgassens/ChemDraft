@@ -269,6 +269,71 @@ describe("createPersistentPluginStorage", () => {
     expect(await newStorage.listKeys()).toEqual([]);
   });
 
+  describe("loadState", () => {
+    const read = (result: () => Promise<string | null>) => invoke.mockImplementation((command: string) =>
+      command === "plugin_storage_read" ? result() : Promise.resolve(undefined));
+    const open = () => createPersistentPluginStorage("org.test.state", () => undefined);
+
+    it.each([["no file", null], ["a saved file", '{"a":1}']])("is ok with %s", async (_name, contents) => {
+      read(async () => contents);
+      expect(await open().loadState!()).toBe("ok");
+    });
+
+    it("is ok in the web build, which has no file", async () => {
+      delete tauriGlobal.__TAURI_INTERNALS__;
+      expect(await open().loadState!()).toBe("ok");
+    });
+
+    it.each(["", "null", "5", "true", '"text"', '["a"]', "{not json"])(
+      "reports the unusable file %j and loads nothing from it", async contents => {
+        read(async () => contents);
+        const onDiagnostic = vi.fn();
+        const storage = createPersistentPluginStorage("org.test.state", onDiagnostic);
+        expect(await storage.listKeys()).toEqual([]);
+        expect(await storage.get("0")).toBeUndefined();
+        expect(await storage.loadState!()).toBe("failed");
+        expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("could not be parsed"));
+      });
+
+    it.each(["{not json", "", "null", "5", "[1]"])("is failed for the unusable file %j until a save succeeds", async contents => {
+      let failWrite = true;
+      invoke.mockImplementation((command: string) => {
+        if (command === "plugin_storage_read") return Promise.resolve(contents);
+        return failWrite ? Promise.reject(new Error("disk full")) : Promise.resolve(undefined);
+      });
+      const storage = open();
+      expect(await storage.loadState!()).toBe("failed");
+      await storage.set("fresh", true);
+      // Saved in memory only, then a save that fails: neither repairs the file.
+      expect(await storage.loadState!()).toBe("failed");
+      await expect(flushPersistentPluginStorage(storage)).rejects.toThrow();
+      expect(await storage.loadState!()).toBe("failed");
+      failWrite = false;
+      await storage.delete("fresh");
+      await flushPersistentPluginStorage(storage);
+      expect(await storage.loadState!()).toBe("ok");
+    });
+
+    it("stays failed for the session after an unreadable file", async () => {
+      read(() => Promise.reject(new Error("permission denied")));
+      const storage = open();
+      expect(await storage.loadState!()).toBe("failed");
+      await storage.set("a", 1);
+      await expect(flushPersistentPluginStorage(storage)).rejects.toThrow();
+      expect(await storage.loadState!()).toBe("failed");
+      expect(writeCalls()).toHaveLength(0);
+    });
+
+    it("is ok again after uninstall removes the unreadable file", async () => {
+      read(() => Promise.reject(new Error("permission denied")));
+      const storage = open();
+      expect(await storage.loadState!()).toBe("failed");
+      await deletePersistentPluginStorage("org.test.state");
+      read(async () => null);
+      expect(await storage.loadState!()).toBe("ok");
+    });
+  });
+
   it("keeps working when the tauri module itself fails to load", async () => {
     // ensureLoaded memoises its promise, and the dynamic import used to sit OUTSIDE the try. A
     // chunk that would not load therefore left `loaded` permanently rejected: `if (!loaded)` is

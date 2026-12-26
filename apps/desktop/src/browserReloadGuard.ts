@@ -1,4 +1,5 @@
 import { detectShortcutPlatform, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import { WEB_DEMO } from "./webDemo/flag";
 
 const reloadPreventedEvents = new WeakSet<KeyboardEvent>();
 
@@ -22,6 +23,8 @@ export function installBrowserReloadGuard(
   platform: ShortcutPlatform = detectShortcutPlatform(),
   target: Window = window
 ): () => void {
+  // The browser demo has no guard: its unsaved-work warning asks before a reload loses anything.
+  if (WEB_DEMO) return () => undefined;
   const guard = (event: KeyboardEvent) => {
     if (!isBrowserReloadChord(event, platform)) return;
     if (!event.defaultPrevented) reloadPreventedEvents.add(event);

@@ -1,7 +1,7 @@
 import { chemicalBonds, atomicNumberForElementSymbol, isDativeBond, moleculeToMolfileV2000, rGroupNumberFromLabel, type ChemDraftDocument,
   type DocumentPage, type MoleculeObject } from "@chemdraft/chem-core";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
-import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
+import { expandNativeMoleculeLabelGroups, moleculeBeforeTilt, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
 import { inverseTransformPointForObject, nativeBondOrderResolution, nativeEnhancedStereoAtomIndicators, planNativeNewBondForAtom,
   transformPointForObject } from "@chemdraft/layout-engine";
 import type { PluginHandoffGraphRequest, PluginHandoffGraphResult, PluginSuggestConnectionPointsRequest,
@@ -150,7 +150,9 @@ function sourceStereoAssertions(molecule: MoleculeObject, atomIndex: ReadonlyMap
 }
 
 export function prepareHandoffGraph(request: PluginHandoffGraphRequest, document: ChemDraftDocument): HandoffGraphWork {
-  const { molecule, page } = selectedMolecule(document, request.objectId);
+  const { molecule: drawn, page } = selectedMolecule(document, request.objectId);
+  // The atoms and coordinates handed over are those of the drawing the molecule means.
+  const molecule = moleculeBeforeTilt(drawn);
   const fail = (reason: string) => new Error(`Handoff graph for molecule "${molecule.id}": ${reason}`);
   if (!molecule.atoms.length) throw fail("there is no live drawn graph. The stored structure cannot be used as a fallback.");
   if (molecule.rGroups.length) throw fail(`R-group "${molecule.rGroups[0]!.label}" cannot be represented as a molecule.`);

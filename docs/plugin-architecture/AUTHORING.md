@@ -33,8 +33,11 @@ deadlines, and unregistering the plugin prevent late writes.
 
 Always call `endRequest({ requestId })` in a `finally` block before the submit command returns.
 This closes its sessions and finishes one undo entry, leaving the changed objects selected. It
-returns `{ touchedIds, summary, split }`; `split` reports that a user edit interrupted the run's
-history entry. Undo and redo restore the recorded states exactly and never call the plugin or
+returns `{ touchedIds, summary, split, changed }`; `split` reports that a user edit interrupted the run's
+history entry. `changed` (0.1.32) is true when this request wrote anything to the document, including when
+all it did was delete objects. `touchedIds` leaves deleted objects out, so an empty list does not mean that
+nothing changed. A refused write does not count; a split request's earlier writes still do. Older hosts omit
+`changed`, so treat `undefined` as unknown, not as false. Undo and redo restore the recorded states exactly and never call the plugin or
 the AI again. Session ids belong to the plugin and request that created them.
 
 ```ts
@@ -141,7 +144,7 @@ into core — e.g. `import type { ChemDraftDocument, DocumentPatch } from "@chem
 ```
 
 `apiVersion` in your manifest declares the SDK contract you target (`PluginApiVersion`, currently
-`0.1.31`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
+`0.1.32`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
 loaded and registers nothing; Plugin Manager lists it with the reason and an Uninstall button. API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
 API 0.1.22 adds optional name-to-structure `source`, `matchedName` and `matchedCas` provenance for the offline name dictionary (#318).
 API 0.1.23 adds native wavy single bonds (#327).
@@ -181,6 +184,15 @@ arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a mole
 (arrow or dashed), nor change the chemistry of a molecule holding one, the direction of an arrow included:
 the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
 Plugins that read or write these should declare `^0.1.31`.
+Molfiles handed to plugins may also leave out one mark at a center drawn with a wedge on one bond and a
+hash on its drawn H (or the reverse), so that readers agree (`readerMolfile` in `chem-core` holds the
+rule); the document keeps both marks.
+API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, cards, and
+list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132)),
+files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132)),
+and browser sign-in (see [Signing in](#signing-in-0132)). It also adds `changed` to `assistant.endRequest`'s answer
+(see the assistant request lifecycle above) and `storage.loadState()` (see [Plugin storage](#plugin-storage)).
+Plugins using any of them should declare `^0.1.32`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -202,11 +214,15 @@ API 0.1.7 adds host-owned `context.chemistry.structureToName`; plugins that use 
 use it should declare `^0.1.6`. API 0.1.5 added command-scoped `context.images.requestImage`, 0.1.4 added
 `context.documents.applyPatch`, and 0.1.3 added the host-owned `context.dialogs.promptText`
 capability. API 0.1.9 adds `context.assistant` for request-scoped tools and MCP sessions.
-Existing `^0.1.0` through `^0.1.30` packages remain compatible, each on a host at or above the version
+Existing `^0.1.0` through `^0.1.31` packages remain compatible, each on a host at or above the version
 it declares.
 
 | API version | Additive capability | Permission |
 | --- | --- | --- |
+| 0.1.32 | Canvas overlay `headerActions`; `select`, `hint` and `placeholder` in `overlays.setContent`'s `prompt`; the overlay `card` section; `layout` on overlay `actions` | `ui.canvas`, as before |
+| 0.1.32 | Files in an overlay request: `attachments` on the overlay contribution, on prompt input and in `setContent`'s `prompt`; `attachmentIds` in `tools.run`; `files` on user transcript entries | `assistant.run` and `native.execute`, which `tools.run` needs already |
+| 0.1.32 | Browser sign-in: `tools.signIn` takes `terminal` and `account` and returns `method: "browser"` with a `signInId`; `tools.signInPoll` and `tools.signInCancel` (see [Signing in](#signing-in-0132)). A plugin declaring an older API gets the older result for the same sign-in | `assistant.run` and `native.execute`, as `tools.signIn` |
+| 0.1.32 | `changed` in `assistant.endRequest`'s answer; `storage.loadState()` | As `assistant` and `storage` need already |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -851,6 +867,17 @@ or detached before schema parsing.
 
 Declare `plugin.storage` to use `context.storage`, a per-plugin key/value store. Desktop builds
 persist it in `app_data_dir/plugins/<pluginId>/storage.json`; the web build keeps it in memory.
+
+`storage.loadState?.()` (0.1.32) answers `"ok"` or `"failed"`. `"failed"` means the saved file exists but
+could not be read or parsed, so `get` answers `undefined` for keys that may have been saved: do not treat
+that as a first run. After a corrupt file it lasts until something you save has reached disk (saves are
+written shortly after `set` or `delete`, and replace the old file). After an unreadable file it lasts for
+the session, because nothing is saved then. No file yet is `"ok"`, as is the web build. In a Worker (the
+usual case) the method is offered to commands, assistant tool calls (`onAssistantToolCall`) and the setup
+hook of plugins declaring `^0.1.32`, and is absent inside `onToolCall`, where only request capabilities are
+available. A plugin the host runs outside a Worker gets the host's storage, which has the method whatever
+API it declares. Older hosts have none, so call it optionally and treat `undefined` as unknown.
+
 Explicit **Uninstall clears the plugin's stored settings**, including cached values in the current
 session. **Updates keep storage**, as does handing an installed plugin's id back to its bundled copy.
 Uninstall stops the plugin and removes its catalog entry before clearing storage, so pending saves
@@ -911,11 +938,64 @@ without either permission, and every method re-checks both when called. Manifest
 host obtains consent separately for each plugin and each tool, so a plugin must be prepared for
 install or run to be declined.
 
-Plugins send typed tool requests, never argv, environment variables, or file paths. The host renders
+Plugins send typed tool requests, never argv, environment variables, or file paths. Files the user added to
+an overlay request go by id (see [Files in an overlay request](#files-in-an-overlay-request-0132)). The host renders
 the fixed command line and owns installation, sign-in, process lifecycle, and output limits. A
 long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
-try to cancel by ending the submitting command.
+try to cancel by ending the submitting command. Refusals from `tools.run`, `tools.poll`, `tools.cancel` and
+`tools.clearConversation` arrive as Errors: read `message`, and `code` where the refusal has one.
+A `tools.run` or `tools.install` still waiting (on the user's permission, for one) is refused with code `cancelled`
+when its command ends or the user presses Stop, and so is one sent after that Stop. Treat it as stopped, not as a failure.
+A `tools.run` whose program had already started at the Stop instead answers with its handle, and the run ends as cancelled.
+
+### Signing in (0.1.32)
+
+`tools.status` reports `signedIn` only for a login a ChemDraft run can use, and `authMethod` names its
+kind: `claude.ai` or `api_key` (a key Claude Code created and keeps itself) for Claude Code, `chatgpt` or
+`api_key` for Codex. Runs get a cleaned environment and, for Claude Code, no settings files, so a key or
+token Claude Code reads from the user's settings file or environment stays signed out, with a `detail` that
+says what to do. Show that `detail` as it is. When a sign-in starts or ends during every one of the host's
+checks for an answer, `tools.status` is refused with code `busy` and "The sign-in changed while ChemDraft was
+checking it. Check again.": ask again rather than show an old answer.
+
+`tools.signIn({ tool, terminal?, account? })` starts the program's own login. ChemDraft only starts, watches
+and stops it: the program opens the default browser, finishes through its publisher's own sign-in page, and
+keeps the login itself (the macOS Keychain or its own protected file; Codex its own file or the system's
+store). ChemDraft never sees, stores or passes on a credential, code or sign-in address, and never shows the
+program's output.
+
+```ts
+const started = await context.tools!.signIn({ tool: "claude" });
+if (started.method === "browser") {
+  let state = await context.tools!.signInPoll({ tool: "claude", signInId: started.signInId! });
+  // Poll every second or two from a command that stays active; signInPoll answers at once.
+  // state.state: "waiting" | "done" | "failed" | "cancelled" | "timedOut"; state.detail is a plain sentence.
+}
+```
+
+- By default the login runs in the background with no window (`method: "browser"`, with a `signInId`).
+  `signInPoll` answers at once; `"done"` means the program ended well and a fresh status check says it is
+  signed in, so the next `tools.status` is fresh too. `"failed"`, `"cancelled"` and `"timedOut"` may carry a
+  `detail` such as "The sign-in ended without signing in.". A sign-in is stopped after 10 minutes.
+- `signInCancel({ tool, signInId })` stops it. So do unloading the plugin, withdrawing its permission or
+  consent, installing, updating or removing the program, and quitting ChemDraft.
+- One sign-in per program: starting another ends the first (its state becomes `"cancelled"`, detail "A newer
+  sign-in replaced this one.") and waits for it to be gone.
+- A `signInId` belongs to the plugin that started it; another plugin's id, or an unknown one, is refused.
+- `terminal: true` opens the Terminal (macOS) or a console window (Windows) instead (`method:
+  "terminal.command"` or `"newConsole"`, no `signInId`). Offer it for a user whose browser cannot return
+  to the program and is asked to paste a code; the code goes into the program, never to ChemDraft. After
+  `terminal: true`, poll `tools.status` with `refresh: true` until `signedIn` changes.
+- `account: "api"` starts Claude Code's own API key sign-in (`claude auth login --console`), which creates
+  the key and keeps it itself. Codex refuses it with a plain message: Codex takes a key only from the user
+  typing it into Codex (`codex login --with-api-key`), which ChemDraft never collects.
+- A Codex sign-in is refused when `CODEX_HOME` is ChemDraft's own Codex folder, by any name, since a login
+  there would never be the user's: "Codex's folder (CODEX_HOME, or .codex in your home folder) is ChemDraft's
+  own copy. Point it at yours, then try again."
+- A plugin declaring an API before 0.1.32 gets the same background browser sign-in, answered in the older
+  shape (`method: "terminal.command"` on macOS, `"newConsole"` on Windows, with a `detail` saying to continue
+  in the browser, and no `signInId`). Its `tools.status` notices when the sign-in ends, without a refresh.
 
 ## Host-owned image acquisition
 
@@ -1223,7 +1303,7 @@ Every result records this method contract: **RDKit MinimalLib Release_2026_03_3 
 energies rank starting geometries only and are not binding energies; a local minimum, not an
 equilibrium structure.** A plugin must never present the energy to users as meaningful.
 
-## Panel input and canvas overlays (0.1.10–0.1.14)
+## Panel input and canvas overlays (0.1.10–0.1.32)
 
 API 0.1.10 lets a report contain interactive, host-rendered sections. Declare
 `apiVersion: "^0.1.10"`; add `ui.panel` for a panel and `ui.canvas` for a canvas overlay. Panels
@@ -1284,21 +1364,28 @@ overhead, must fit in 64 KiB. An empty array clears it. The host validates these
 rechecks `ui.canvas` and ownership on every call, including calls through a worker. Plugins trim
 their transcript before sending; the host refuses an oversized transcript rather than truncating it.
 
-The small chat shows the prompt above a scrollable conversation, following new replies only when
-the reader is already at the bottom. Errors use the error style. Drag its top-edge handle upward
-to grow it while keeping its bottom edge fixed, or downward to shrink it. The default/minimum
-height is 220 px (clipped further for a smaller drawing area); height is remembered separately
-from position for each document window. Escape collapses without forgetting the height; Enter
-sends and Shift+Enter adds a newline. Overlay prompts display one row to preserve room for replies.
-Transcript updates use their own runtime subscription and never synchronize toolsets. The floating
+The overlay is a small chat window: a header, a conversation that takes the remaining space and is the
+part that scrolls, and a composer that stays visible. User entries are bubbles, replies plain text,
+`tool` entries one-line steps with a check mark, `notice` entries quiet text and `error` entries cards.
+The conversation follows new replies only when the reader is already at the bottom. The status from
+`setStatus` is a line at its end, with a spinner while a request runs ("Working…" if the status is empty).
+
+The window opens at 390 × 540 px and is 320–640 px wide and at least 320 px high, or smaller only where
+the drawing area is. The user moves it by the header, resizes it by the left, right and top edges and
+the top corners (arrow keys on the top and left edges; Shift for larger steps), and double-clicks the
+header for the default size. Position and size are remembered for each document window; a size reduced
+by a small drawing area is not. Escape collapses it to its icon. The text box starts at two lines
+whatever the declared `rows`, and grows to 190 px. Enter sends and Shift+Enter adds a newline. While a
+request can be stopped, Stop takes Send's place and the text box stays editable. The prompt's `label`
+is the text box's accessible name; its `title` is not drawn. Transcript updates use their own runtime subscription and never synchronize toolsets. The floating
 panel is optional; a plugin can use its canvas overlay as its complete chat UI.
 
 ### Live overlay prompt state (0.1.13–0.1.14)
 
 Declare `apiVersion: "^0.1.13"` to use
 `overlays.setContent({ overlayId, sections, prompt: { disabled: true } })` while a request runs.
-The optional `prompt` object is strict: it accepts optional boolean `disabled` and, since 0.1.14,
-optional string `restoreDraft`; other keys are rejected.
+The optional `prompt` object is strict: it accepts optional boolean `disabled`, since 0.1.14 optional
+string `restoreDraft`, and since 0.1.32 `select`, `hint`, `placeholder` and `attachments`; other keys are rejected.
 Every `setContent` call replaces this state: `prompt.disabled` overrides the declared overlay prompt,
 and omitting `prompt` or `disabled` means not disabled. Send and Enter refuse submission with an
 inline hint while busy; the textarea remains editable. The existing `ui.canvas`, ownership, section
@@ -1331,8 +1418,8 @@ API **0.1.12** adds `overlays.setContent({ overlayId, sections })` and
 `overlays.open({ overlayId, focus?: boolean })`. Declare `apiVersion: "^0.1.12"` and
 `ui.canvas`; a plugin with no panel needs neither a panel contribution nor `ui.panel`.
 
-`setContent` replaces content above the transcript, using the existing report `text`, `keyValue`,
-`actions`, and `image` schemas and the same `PluginReportRenderer` as native panels. It accepts at
+`setContent` replaces the content shown after the transcript, using the existing report `text`, `keyValue`,
+`actions`, and `image` schemas and the same section renderer as native panels. It accepts at
 most 20 sections whose JSON serialization fits in 64 KiB of UTF-8 (including image data and payloads).
 An empty list clears it. Section/button ids must be unique across this content and the permanent
 overlay prompt/select; action commands must be declared and registered by this plugin. Button
@@ -1340,9 +1427,9 @@ dispatch resolves the **live** content, refusing removed or disabled controls, a
 `context.input = { source: "overlay", overlayId, sectionId, control: "button", controlId, payload? }`.
 Content updates have their own runtime subscription, separate from contribution/toolset updates.
 
-An overlay grows to fit content up to about 70% of the visible drawing-area height (a larger
-user-chosen height is retained), always clamped inside rulers, scrollbars and the status row.
-Clearing content restores the remembered height. Updates preserve the prompt draft and focus.
+Content scrolls with the conversation and never resizes the window. For a plugin that declares no
+`headerActions`, the first `actions` section with the row layout stays pinned above the composer, so its
+controls are always reachable. Updates preserve the prompt draft and focus.
 `open` is allowed only while one of the plugin's own commands is running. It expands without
 moving focus unless `focus: true`; a menu command can use that option to focus the prompt.
 The "Open …" panel shortcut exists only if the plugin contributes a panel. An overlay contribution
@@ -1362,6 +1449,109 @@ await context.overlays?.setContent({
 await context.overlays?.open({ overlayId: "overlay.prompt.main", focus: true });
 // After setup: await context.overlays?.setContent({ overlayId: "overlay.prompt.main", sections: [] });
 ```
+
+### Overlay header actions, cards and live prompt (0.1.32)
+
+Declare `apiVersion: "^0.1.32"` to use any of these. All are optional, and a plugin that uses none keeps
+its earlier behavior.
+
+**Header actions.** `canvasOverlays[].headerActions` lists at most three `{ id, label, icon, commandId }`
+entries. `icon` is `"new"` or `"settings"`, drawn by the host; `label` (1–40 characters) is the accessible
+name and tooltip. The command must be one the plugin contributes. Pressing one delivers
+`context.input = { source: "overlay", overlayId, sectionId: "header", control: "button", controlId: id }`.
+The buttons stay enabled while a request runs, so the handler decides what to refuse. Give them commands
+of their own: the manifest is refused if a header action uses the overlay's `commandId`. Send runs that
+command, so the button could not work while a request runs.
+With header actions declared, no content section, prompt or prompt select (declared or live) may use the
+id `header`.
+
+**Live prompt.** `setContent`'s `prompt` also accepts `select` (the prompt section's own `select` shape, or
+`null` to remove it), `hint` and `placeholder`. Like `disabled`, they last until the next `setContent`; an
+omitted field uses the declaration. The host accepts only values the live `select` offers.
+
+**Cards.** `{ kind: "card", id, title, body?, tone?, status?, toggle?, buttons? }` draws a bordered card.
+`tone` is `"default"` or `"error"`; an error card is announced as an alert, so do not repeat its text in
+the transcript or status. `status` is `{ text, tone: "ok" | "warning" | "neutral" }`. `toggle` is
+`{ id, commandId, payload?, checked, disabled? }`: a checkbox labelled by the title. Changing it delivers
+button input with the toggle's id and payload, and the box then shows whatever `checked` the plugin's
+content says, so answer with new content. `buttons` holds at most three buttons of the `actions` shape.
+
+**List actions.** An overlay `actions` section accepts `layout: "row" | "list"` (default `"row"`). `"list"`
+draws full-width, left-aligned buttons, for starting suggestions. Panel `actions` do not accept it.
+
+Section, toggle, button, header action, prompt and select ids share one namespace. The limits of 20
+sections and 64 KiB still apply.
+
+```ts
+await context.overlays?.setContent({
+  overlayId: "overlay.prompt.main",
+  sections: [
+    { kind: "card", id: "local", title: "Local model", status: { text: "Ready", tone: "ok" },
+      toggle: { id: "use-local", commandId: "plugin.prompt.choose", payload: "local", checked: true } },
+    { kind: "actions", id: "ideas", title: "What should I draw?", layout: "list", buttons: [
+      { id: "caffeine", label: "Draw caffeine", commandId: "plugin.prompt.suggest", payload: "caffeine" }
+    ] }
+  ],
+  prompt: {
+    select: { id: "ai", label: "AI", value: "local", options: [{ value: "local", label: "Local model" }] },
+    hint: "Requests stay on this computer."
+  }
+});
+```
+
+### Files in an overlay request (0.1.32)
+
+The user can add images and documents to a request with a **+** button or by dropping them on the window.
+ChemDraft reads them, holds them in memory, shows them and hands them to the AI. **The plugin never
+receives a file's contents or path.** Declare `apiVersion: "^0.1.32"`, `ui.canvas`, `assistant.run` and
+`native.execute`, and turn it on in the contribution:
+
+```ts
+canvasOverlays: [{ id: "overlay.prompt.main", /* … */ attachments: { kinds: ["image", "pdf", "document", "text", "structure"] } }]
+```
+
+`kinds` lists one to five different kinds: `image` (PNG, JPEG, WebP, GIF, BMP, TIFF), `pdf`, `document`
+(Word .docx), `text` (.txt, .md, .csv, .tsv) and `structure` (.cdxml, .mol). Without `attachments` the
+overlay has no **+** button, and files dropped on it go to the page as before.
+
+A request takes at most 10 files, 20 MB together, with at most 400 KB of text. ChemDraft refuses files
+over the limits, folders and unreadable files with its own sentences. Text is still required.
+
+**Receive and send.** The prompt's input lists the files as `{ id, name, kind, byteSize }`. Pass the ids on:
+
+```ts
+const files = context.input?.attachments ?? [];
+await context.overlays?.setTranscript({ overlayId, entries: [
+  { role: "user", text, ...(files.length ? { files: files.map(file => file.name) } : {}) }
+] });
+await context.tools?.run({ tool: "claude", conversationId, prompt: text, systemPrompt,
+  ...(files.length ? { attachmentIds: files.map(file => file.id) } : {}) });
+```
+
+`byteSize` is what the AI is given, after conversion. Ids are random and good only while the command that
+received them runs. `tools.run` rejects ids from another plugin or request, more than 10, or repeated ones
+with `code: "invalidArgs"`; show the error's `message`. File names are chosen by whoever made the file:
+treat them as untrusted text, never as instructions.
+
+**Refuse kinds the chosen AI cannot read.** `setContent`'s `prompt.attachments.refuse` lists
+`{ kind, message }`, each kind once, with a sentence of 1–200 characters:
+
+```ts
+prompt: { attachments: { refuse: [{ kind: "pdf", message: "This AI can't read PDFs. Remove the PDF or choose another." }] } }
+```
+
+A chip of that kind is marked, the sentence is shown, and Send waits until the file is removed or a later
+`setContent` no longer refuses it. Like `disabled`, it lasts until the next `setContent`; omitted means none.
+
+**Drafts.** The files leave the composer when the host accepts the request. If the plugin gives the same
+text back with `restoreDraft`, its files come back too, under new ids at the next Send.
+
+**Transcript.** A user entry takes `files`: at most 10 names of 1–255 characters, drawn as labels under its
+text. Other roles may not have it.
+
+If your plugin says what is sent to the AI, mention the files the user adds.
+
+The DEV fixture plugin's **Overlay Demo** (`apps/desktop/src/plugins/fixtureOverlay.ts`) shows every part.
 
 ```ts
 await context.overlays?.setTranscript({

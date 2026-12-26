@@ -1,4 +1,4 @@
-import type { PluginCanvasOverlayContribution, PluginManifest, PluginOverlayContentSection, PluginPanelSection } from "@chemdraft/plugin-api";
+import { PluginCanvasOverlayHeaderSectionId, type PluginCanvasOverlayContribution, type PluginManifest, type PluginOverlayContentSection, type PluginPanelReport, type PluginPanelSection } from "@chemdraft/plugin-api";
 
 export const OVERLAY_BUSY_MESSAGE = "Wait for the current request to finish, or press Stop.";
 export const OVERLAY_PROMPT_DISABLED_MESSAGE = "This prompt is unavailable. Check the controls above.";
@@ -22,6 +22,28 @@ export type CanvasOverlayContentSection = PluginOverlayContentSection | CanvasOv
 export function canvasOverlayPrompt(overlay: PluginCanvasOverlayContribution, content: readonly CanvasOverlayContentSection[]): CanvasOverlayPrompt {
   const live = content.find(section => section.kind === "prompt" && section.id === overlay.prompt.id);
   return { ...(live?.kind === "prompt" ? live : overlay.prompt), commandId: overlay.commandId };
+}
+
+type ActionsSection = Extract<PluginPanelSection, { kind: "actions" }>;
+
+/** Every overlay control as panel sections, for the shared action resolver: the live prompt,
+ * header actions as section "header", and each card as an actions section whose toggle is a button. */
+export function canvasOverlayActionReport(overlay: PluginCanvasOverlayContribution,
+  content: readonly CanvasOverlayContentSection[]): PluginPanelReport {
+  const header: ActionsSection[] = overlay.headerActions?.length ? [{ kind: "actions", id: PluginCanvasOverlayHeaderSectionId,
+    buttons: overlay.headerActions.map(action => ({ id: action.id, label: action.label, commandId: action.commandId,
+      disabled: false, tone: "default" })) }] : [];
+  const sections = content.flatMap((section): PluginPanelSection[] => {
+    if (section.kind === "prompt") return [];
+    if (section.kind !== "card") return [section];
+    const buttons: ActionsSection["buttons"] = [
+      ...(section.toggle ? [{ id: section.toggle.id, label: section.title, commandId: section.toggle.commandId,
+        ...(section.toggle.payload === undefined ? {} : { payload: section.toggle.payload }),
+        disabled: section.toggle.disabled ?? false, tone: "default" as const }] : []),
+      ...(section.buttons ?? [])];
+    return buttons.length ? [{ kind: "actions", id: section.id, buttons }] : [];
+  });
+  return { title: overlay.title, sections: [canvasOverlayPrompt(overlay, content), ...header, ...sections] };
 }
 
 /** The overlay command is Send. Its opener is the owned, unambiguous same-title Plugins menu. */

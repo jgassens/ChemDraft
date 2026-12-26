@@ -1432,6 +1432,19 @@ const DOCUMENT_WINDOW_DEFAULT_CONTENT: (f64, f64) = (1280.0, 820.0);
 /// The document window's minimum content size, in logical points (also tauri.conf.json).
 const DOCUMENT_WINDOW_MIN_CONTENT: (f64, f64) = (900.0, 640.0);
 
+/// `main.rs` calls this right after the update helper check. `Some(code)`: this process was started
+/// as the Linux clipboard keeper (`linux_clipboard_keeper.rs`) and is done; exit with `code`.
+/// Elsewhere the flag is never special.
+#[cfg(target_os = "linux")]
+pub fn clipboard_keeper_requested() -> Option<i32> {
+    linux_clipboard::keeper::requested()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn clipboard_keeper_requested() -> Option<i32> {
+    None
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -1504,6 +1517,7 @@ pub fn run() {
         ))
         .manage(perf_log)
         .manage(PendingOpenDocument::default())
+        .manage(file_drop::DocumentDragState::default())
         .manage(canvas_context_menu::PopupState::default())
         .manage(panel_window::PanelFocusState::default())
         .manage(panel_full_size::State::default())
@@ -1716,7 +1730,10 @@ pub fn run() {
                     // added the paths to its scope, on the RunEvent that precedes this listener.
                     WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
                         file_drop::emit_document_drop(window, paths, *position);
+                        file_drop::end_document_drag(window);
                     }
+                    // Where a file is while it is dragged over the page, and its end.
+                    WindowEvent::DragDrop(drag) => file_drop::on_document_drag(window, drag),
                     WindowEvent::Focused(true) => {
                         #[cfg(target_os = "macos")]
                         reattach_visible_plugin_panels(window.app_handle());
@@ -2182,6 +2199,9 @@ pub fn run() {
                 app.state::<app_handoff::State>().shutdown();
                 assistant_mcp::shutdown();
                 app.state::<naming_engine::NamingEngineState>().shutdown();
+                // Last: the copy outlives ChemDraft only if the keeper takes it over (bounded).
+                #[cfg(target_os = "linux")]
+                linux_clipboard::keeper::keep_copy_after_exit();
             }
             // Dock-icon click with no visible windows; a macOS-only event.
             #[cfg(target_os = "macos")]
@@ -5464,7 +5484,13 @@ async fn set_plugin_panel_input_focus(
         .await;
     }
     if is_plugin_panel_window_label(window.label()) {
-        return set_plugin_panel_activation(window, page_token, editing, generation);
+        return set_plugin_panel_activation(
+            window,
+            page_token,
+            editing,
+            generation,
+            select_interaction.unwrap_or(false),
+        );
     }
     let result: Result<bool, String> = (|| {
         validate_plugin_panel_focus_caller(window.label())?;
@@ -5638,6 +5664,14 @@ async fn set_plugin_panel_input_focus(
     ));
     result
 }
+/// Whether a plugin panel acquisition calls `webview.set_focus()` after the foreground check.
+/// On Windows a press on a dropdown select has already given the web view the keyboard, and
+/// refocusing it dismisses the list that press just opened (the palette branch avoids this the
+/// same way). Everything else keeps the refocus. The platform is a parameter so every host tests both.
+fn plugin_panel_refocuses_webview(windows: bool, select_interaction: bool) -> bool {
+    !(windows && select_interaction)
+}
+
 // Panel releases only clear input bookkeeping. macOS and Windows already observe
 // pointer activation before their panel acquisition runs.
 fn set_plugin_panel_activation(
@@ -5645,6 +5679,7 @@ fn set_plugin_panel_activation(
     page_token: String,
     editing: bool,
     generation: u64,
+    select_interaction: bool,
 ) -> Result<bool, String> {
     validate_plugin_panel_focus_caller(window.label())?;
     // Register the pending generation BEFORE marshalling acquisition to the UI thread.
@@ -5671,8 +5706,10 @@ fn set_plugin_panel_activation(
             if !panel_window::is_active(&target)? {
                 return Ok(false);
             }
-            let webview: &tauri::Webview = target.as_ref();
-            webview.set_focus().map_err(|error| error.to_string())?;
+            if plugin_panel_refocuses_webview(cfg!(windows), select_interaction) {
+                let webview: &tauri::Webview = target.as_ref();
+                webview.set_focus().map_err(|error| error.to_string())?;
+            }
             panel_window::is_active(&target)
         })();
         let held = panel_window::acquired(
@@ -5750,8 +5787,20 @@ fn utility_window_has_document_parent(label: &str) -> bool {
 mod plugin_panel_label_tests {
     use super::{
         choose_analysis_window_position, is_plugin_panel_window_label, is_valid_plugin_storage_id,
-        plugin_panel_window_label, OpenPluginPanelRequest, ScreenRect,
+        plugin_panel_refocuses_webview, plugin_panel_window_label, OpenPluginPanelRequest,
+        ScreenRect,
     };
+
+    #[test]
+    fn plugin_panel_select_press_keeps_the_webview_unrefocused_on_windows_only() {
+        // Windows: a select press must not refocus the web view (it closes the list).
+        assert!(!plugin_panel_refocuses_webview(true, true));
+        // Windows, any other press: unchanged.
+        assert!(plugin_panel_refocuses_webview(true, false));
+        // macOS and Linux: unchanged, even if the flag were sent.
+        assert!(plugin_panel_refocuses_webview(false, true));
+        assert!(plugin_panel_refocuses_webview(false, false));
+    }
 
     #[test]
     fn plugin_panel_action_forward_authenticates_the_injected_caller() {

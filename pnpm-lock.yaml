@@ -152,6 +152,9 @@ importers:
       '@tauri-apps/plugin-updater':
         specifier: ^2.12.0
         version: 2.12.0
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
       ketcher-react:
         specifier: ^3.12.0
         version: 3.12.0(@types/react@19.2.15)(immutable@3.7.6)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
@@ -418,16 +421,15 @@ importers:
 
   packages/ocl-adapter:
     dependencies:
+      '@chemdraft/chem-core':
+        specifier: workspace:*
+        version: link:../chem-core
       '@chemdraft/chemistry-adapter':
         specifier: workspace:*
         version: link:../chemistry-adapter
       openchemlib:
         specifier: ^9.22.1
         version: 9.22.1
-    devDependencies:
-      '@chemdraft/chem-core':
-        specifier: workspace:*
-        version: link:../chem-core
 
   packages/plugin-api:
     dependencies:

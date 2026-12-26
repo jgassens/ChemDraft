@@ -1,5 +1,7 @@
 import type { Engine3dSidecarStatus } from "./engine3dSidecar";
 import { isDesktopRuntime } from "./window-manager";
+import { WEB_DEMO } from "./webDemo/flag";
+import { withWebDemoHiddenCommandIds } from "./webDemo/hiddenCommands";
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -10,11 +12,14 @@ const NONE: ReadonlySet<string> = new Set();
  * The 3D Workshop stays everywhere: a model can turn, move and resize without Avogadro's engine.
  * The browser build and aarch64 Linux decline only atom pulling, through the same engine-status
  * check Spin 3D uses. The native Structure menu includes the command unconditionally too.
+ *
+ * The public browser demo (`WEB_DEMO`) leaves out only its own list (`webDemo/hiddenCommands.ts`).
  */
 export function sessionUnavailableCommandIds(
   _sidecar?: Engine3dSidecarStatus,
   _desktop: boolean = isDesktopRuntime()
 ): ReadonlySet<string> {
+  if (WEB_DEMO) return withWebDemoHiddenCommandIds();
   return NONE;
 }
 
@@ -27,6 +32,6 @@ export function withoutSessionUnavailableCommands<T extends { readonly id: strin
 }
 
 /** Kept as one answer for toolbar, palette and shortcut construction. */
-export function useSessionUnavailableCommandIds(_desktop: boolean = isDesktopRuntime()): ReadonlySet<string> {
-  return NONE;
+export function useSessionUnavailableCommandIds(desktop: boolean = isDesktopRuntime()): ReadonlySet<string> {
+  return sessionUnavailableCommandIds(undefined, desktop);
 }

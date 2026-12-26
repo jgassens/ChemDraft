@@ -1,7 +1,8 @@
 import { clearStoredCtabReference, storedCtabReference } from "@chemdraft/plugin-host";
 import { chemicalBonds, molfileWithoutHydrogenBonds, type Anchor, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, moleculeSmiles, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata
+  ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, flatDrawingKey, keepsFlatDrawing, moleculeSmiles, moleculeSourceHasAtomMaps,
+  nativeSingleBondGraphMetadata
 } from "@chemdraft/document-workflow-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { nativeElementFromAtomLabel, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
@@ -16,9 +17,16 @@ export const stableRecord = (record: unknown) =>
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 const attachmentIdentity = <T extends { attachmentPoints: Anchor[] }>({ attachmentPoints, ...group }: T) =>
   ({ ...group, attachmentPoints: attachmentPoints.map(({ point, ...anchor }) => anchor) });
+/** Each commit notes the picture a flat drawing was last seen with. The flat drawing itself says what the molecule is. */
+const withoutSeenPicture = (compatibility: MoleculeObject["compatibility"]): MoleculeObject["compatibility"] => {
+  const record = compatibility?.unknown[flatDrawingKey];
+  if (!compatibility || typeof record !== "object" || record === null) return compatibility;
+  const { seen: _seen, ...flatDrawing } = record as Record<string, unknown>;
+  return { ...compatibility, unknown: { ...compatibility.unknown, [flatDrawingKey]: flatDrawing } };
+};
 export const withoutGeometry = ({ x, y, width, height, style, rotation, transform, atoms, bonds, superatoms, rGroups,
-  ...record }: MoleculeObject) => ({
-  ...record, atoms: atoms.map(({ x, y, labelOffset, labelEnds, labelVisible, warningSuppressed, ...atom }) => atom),
+  compatibility, ...record }: MoleculeObject) => ({
+  ...record, compatibility: withoutSeenPicture(compatibility), atoms: atoms.map(({ x, y, labelOffset, labelEnds, labelVisible, warningSuppressed, ...atom }) => atom),
   // Bold, one dashed line of a double bond and a dashed single bond are line styles without chemical
   // meaning, and a hydrogen bond is no chemical bond.
   bonds: chemicalBonds(bonds).map(({ display, ...bond }) => ({ ...bond, bondStyle: display?.bondStyle === "bold" ||
@@ -35,7 +43,7 @@ const abbreviationRecords = (molecule: MoleculeObject) => {
 };
 const retainedCompatibility = (molecule: MoleculeObject) => {
   if (!molecule.compatibility) return undefined;
-  const { smiles, ...unknown } = molecule.compatibility.unknown;
+  const { smiles, [flatDrawingKey]: _flatDrawing, ...unknown } = molecule.compatibility.unknown;
   return stableRecord({ ...molecule.compatibility, unknown });
 };
 
@@ -124,10 +132,11 @@ export async function verifyStoredSources(context: StructureInspectionContext, m
 }
 
 /** Superatoms, R-groups and retained compatibility records (other than the cached SMILES) have
- * no counterpart the editable graph can verify, so a write may keep them but never change them. */
+ * no counterpart the editable graph can verify, so a write may keep them but never change them. The flat drawing of a
+ * tilted molecule takes over the edit; what was in it stays where it is. */
 export function assertRetainedAnnotationsKept(original: MoleculeObject, molecule: MoleculeObject) {
   if (abbreviationRecords(original) !== abbreviationRecords(molecule) ||
-      retainedCompatibility(original) !== retainedCompatibility(molecule)) {
+      retainedCompatibility(original) !== retainedCompatibility(molecule) || !keepsFlatDrawing(original, molecule)) {
     throw new ChemistryRefusal("it would change an abbreviation or R-group that can't be checked", `The chemical edit cannot verify changes to retained annotations or abbreviations of "${molecule.id}".`);
   }
 }

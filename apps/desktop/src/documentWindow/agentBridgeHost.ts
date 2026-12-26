@@ -4,6 +4,7 @@ import type { NativeGraphicPathEditPoints } from "../documentWorkflow";
 import { clientToPage, pageToClient } from "../interaction/camera";
 import type { AgentObjectAnchor, AgentPoint, AgentPointTarget, AgentResolvedPoint, AgentSnapshot } from "../agentBridge";
 import { findDocumentObject } from "./documentLookup";
+import { WEB_DEMO } from "../webDemo/flag";
 
 export interface ChemDraftAgentArtDebugSnapshot {
   ok: true;
@@ -21,6 +22,7 @@ export interface ChemDraftAgentArtDebugSnapshot {
 }
 
 export function shouldEnableAgentBridge(): boolean {
+  if (WEB_DEMO) return false;
   if (typeof window === "undefined") {
     return false;
   }
@@ -36,6 +38,7 @@ export function shouldEnableAgentBridge(): boolean {
 }
 
 export function agentBridgeDocumentPayloadFromHash(): { contents: string; displayName: string; path?: string } | undefined {
+  if (WEB_DEMO) return undefined;
   if (typeof window === "undefined" || window.location.hash.length <= 1) {
     return undefined;
   }

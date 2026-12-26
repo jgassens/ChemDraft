@@ -64,6 +64,8 @@ export function createPersistentPluginStorage(
   let deleting = false;
   // Set when the existing contents could not be read, so persisting would clobber them.
   let persistDisabled = false;
+  // Set when a saved file exists but its contents never reached `values`.
+  let loadFailed = false;
 
   const report = (message: string, error: unknown): void => {
     const detail = error instanceof Error ? error.message : String(error);
@@ -86,6 +88,7 @@ export function createPersistentPluginStorage(
       values.clear();
       loaded = undefined;
       persistDisabled = false;
+      loadFailed = false;
       loadedGeneration = generation;
     }
     if (!loaded) {
@@ -99,13 +102,16 @@ export function createPersistentPluginStorage(
           const { invoke } = await import("@tauri-apps/api/core");
           const contents = await invoke<string | null>("plugin_storage_read", { pluginId });
           if (generation !== storageGeneration(pluginId)) return;
-          if (!contents) {
-            return;
-          }
+          // `null` is no file yet. An empty file exists, and is as unusable as any other that does not parse.
+          if (contents == null) return;
           try {
-            const parsed = JSON.parse(contents) as Record<string, unknown>;
+            const parsed: unknown = JSON.parse(contents);
+            if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+              throw new Error("it does not hold a JSON object");
+            }
             Object.entries(parsed).forEach(([key, value]) => values.set(key, value));
           } catch (error) {
+            loadFailed = true;
             // Corrupt file: start fresh rather than failing every plugin call, and keep writing
             // enabled because overwriting is the repair. Say so, though — the next save destroys
             // whatever was in there, and that should not happen quietly.
@@ -116,6 +122,7 @@ export function createPersistentPluginStorage(
           // Absent is `null` from the Rust side; anything else means the file may exist and hold
           // data we never saw, so a later write could destroy it. Keep this session in memory.
           persistDisabled = true;
+          loadFailed = true;
           report("could not be read, so changes will not be saved this session", error);
         }
       })();
@@ -133,6 +140,8 @@ export function createPersistentPluginStorage(
         const contents = JSON.stringify(Object.fromEntries(values.entries()));
         await invoke("plugin_storage_write", { pluginId, contents });
         lastWriteError = undefined;
+        // The file on disk is ours again. An unreadable file never gets here: nothing is written then.
+        loadFailed = false;
       } catch (error) {
         lastWriteError = error;
         report("could not be saved", error);
@@ -169,6 +178,7 @@ export function createPersistentPluginStorage(
       values.clear();
       loaded = undefined;
       persistDisabled = false;
+      loadFailed = false;
       lastWriteError = undefined;
       deleting = false;
     }
@@ -198,6 +208,10 @@ export function createPersistentPluginStorage(
     async listKeys() {
       await ensureLoaded();
       return [...values.keys()].sort();
+    },
+    async loadState() {
+      await ensureLoaded();
+      return loadFailed ? "failed" : "ok";
     }
   };
   cacheByStorage.set(storage, cache);

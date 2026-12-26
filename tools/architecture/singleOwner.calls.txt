@@ -25,6 +25,7 @@ apps/desktop/src/plugins/applyPluginDocumentPatch.ts nativeElementFromAtomLabel 
 apps/desktop/src/plugins/connectionPointEdit.ts nativeElementFromAtomLabel 1
 apps/desktop/src/plugins/handoffGraph.ts moleculeToMolfileV2000 1
 apps/desktop/src/plugins/handoffGraph.ts nativeSingleHeavyElementLabelValence 2
+apps/desktop/src/plugins/linkedFigureStructure.tsx nativeSingleHeavyElementLabelValence 1
 apps/desktop/src/plugins/nmrDocumentHydrogens.ts nativeSingleHeavyElementLabelValence 1
 apps/desktop/src/plugins/nucleusSwitch.ts nativeElementFromAtomLabel 1
 apps/desktop/src/plugins/requestWrites/storedChemistry.ts nativeElementFromAtomLabel 1

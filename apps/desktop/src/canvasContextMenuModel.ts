@@ -1,4 +1,6 @@
 import { copyAsMenuItems, type CommandSpec } from "./commands";
+import { WEB_DEMO } from "./webDemo/flag";
+import { webDemoHiddenCommandIds, withoutHiddenMenuItems } from "./webDemo/hiddenCommands";
 
 export type CanvasMenuItem =
   | { kind: "separator" }
@@ -90,7 +92,7 @@ export function buildObjectCanvasMenu(input: ObjectCanvasMenuInput): readonly Ca
     : input.objectIndex >= 0 ? `Layer ${input.objectIndex + 1} of ${input.objectCount}` : "Layer options" },
   command("layout.bringForward", "Move Object Forward"), command("layout.bringToFront", "Move Object to Front"),
   command("layout.sendBackward", "Move Object Backward"), command("layout.sendToBack", "Move Object to Back"));
-  return withStereoReadout(items, input.stereoReadout);
+  return withStereoReadout(WEB_DEMO ? withoutHiddenMenuItems(items, webDemoHiddenCommandIds()) : items, input.stereoReadout);
 }
 
 export const pageCanvasMenu: readonly CanvasMenuItem[] = [command("clipboard.paste", "Paste"), command("edit.selectAll", "Select All")];

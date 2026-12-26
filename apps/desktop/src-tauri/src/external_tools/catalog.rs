@@ -102,6 +102,9 @@ pub struct ToolSpec {
     pub binary_windows: &'static str,
     pub version_args: &'static [&'static str],
     pub auth_status_args: &'static [&'static str],
+    /// The same question under the settings a run loads (none), asked when the ordinary answer
+    /// shows no usable login. A version that refuses the flag simply gives no answer.
+    pub run_auth_status_args: Option<&'static [&'static str]>,
     pub login_args: &'static [&'static str],
     pub minimum_version: &'static str,
     /// Resolved native executable, replaced by the probe result before spawning.
@@ -143,6 +146,10 @@ impl ToolId {
             binary_windows: windows,
             version_args: &["--version"],
             auth_status_args: auth,
+            run_auth_status_args: match self {
+                Self::Claude => Some(&["--setting-sources=", "auth", "status"]),
+                Self::Codex => None,
+            },
             login_args: login,
             minimum_version: minimum,
             program: PathBuf::from(if cfg!(windows) {
@@ -168,36 +175,85 @@ impl ToolSpec {
             _ => false,
         }
     }
+    /// The program's own login command for `account`. Codex reads an API key only from what the
+    /// user types into it, which ChemDraft never collects.
+    pub fn sign_in_args(&self, account: SignInAccount) -> Result<&'static [&'static str], String> {
+        match (self.tool, account) {
+            (_, SignInAccount::Subscription) => Ok(self.login_args),
+            (ToolId::Claude, SignInAccount::Api) => Ok(&["auth", "login", "--console"]),
+            (ToolId::Codex, SignInAccount::Api) => Err(CODEX_API_KEY_REFUSED.into()),
+        }
+    }
+    /// Signed in only with a login a ChemDraft run can use. The status probe already runs with the
+    /// run's cleaned environment, so a key or token it still reports came from the user's settings
+    /// file, which runs never load (`--setting-sources ""`); those stay signed out with a `detail`,
+    /// unless `run_auth_status_args` finds a login behind them.
     pub fn parse_auth(&self, code: Option<i32>, stdout: &str, stderr: &str) -> AuthStatus {
         match self.tool {
             ToolId::Claude => {
                 let json: serde_json::Value =
                     serde_json::from_str(stdout).unwrap_or(serde_json::Value::Null);
                 let auth_method = json.get("authMethod").and_then(|v| v.as_str());
+                let key_source = json.get("apiKeySource").and_then(|v| v.as_str());
                 let logged_in =
                     code == Some(0) && json.get("loggedIn").and_then(|v| v.as_bool()) == Some(true);
+                let (signed_in, detail) = match auth_method.filter(|_| logged_in) {
+                    Some("claude.ai") => (true, None),
+                    // A key Claude Code stored itself, from `auth login --console`.
+                    Some("api_key") if key_source == Some("/login managed key") => (true, None),
+                    Some("api_key") => (false, Some(CLAUDE_KEY_UNUSABLE)),
+                    Some("api_key_helper") => (false, Some(CLAUDE_HELPER_UNUSABLE)),
+                    Some("oauth_token") => (false, Some(CLAUDE_TOKEN_UNUSABLE)),
+                    Some("third_party") => (false, Some(CLAUDE_PROVIDER_UNUSABLE)),
+                    _ => (false, None),
+                };
                 AuthStatus {
-                    signed_in: logged_in
-                        && matches!(auth_method, Some("claude.ai" | "oauth_token")),
+                    signed_in,
                     auth_method: auth_method.map(str::to_owned),
-                    detail: (logged_in
-                        && matches!(auth_method, Some("api_key" | "api_key_helper" | "third_party")))
-                    .then(|| "Signed in with an API key; ChemDraft runs use your Claude subscription login — sign in with claude auth login".to_owned()),
+                    detail: detail.map(str::to_owned),
                 }
             }
-            ToolId::Codex => AuthStatus {
-                // Codex login status normally writes its human-readable result to stderr.
-                signed_in: code == Some(0)
-                    && stdout
-                        .lines()
-                        .chain(stderr.lines())
-                        .any(|line| line.starts_with("Logged in")),
-                auth_method: None,
-                detail: None,
-            },
+            ToolId::Codex => {
+                // Codex login status normally writes its human-readable result to stderr. The line
+                // can carry a masked key, so only its kind is kept.
+                let line = stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .find(|line| line.starts_with("Logged in"))
+                    .filter(|_| code == Some(0));
+                AuthStatus {
+                    signed_in: line.is_some(),
+                    auth_method: line.and_then(|line| {
+                        if line.contains("ChatGPT") {
+                            Some("chatgpt".to_owned())
+                        } else if line.contains("API key") {
+                            Some("api_key".to_owned())
+                        } else {
+                            None
+                        }
+                    }),
+                    detail: None,
+                }
+            }
         }
     }
 }
+const CLAUDE_KEY_UNUSABLE: &str = "Claude Code is using an API key from your settings or environment, which ChemDraft does not pass to it. Sign in from Setup; to use an API key, choose \"Use an API account instead\" so Claude Code keeps the key itself.";
+const CLAUDE_HELPER_UNUSABLE: &str = "Claude Code gets its API key from an apiKeyHelper in your settings, which ChemDraft does not load. Sign in from Setup; to use an API key, choose \"Use an API account instead\" so Claude Code keeps the key itself.";
+const CLAUDE_TOKEN_UNUSABLE: &str = "Claude Code is using a token from CLAUDE_CODE_OAUTH_TOKEN, which ChemDraft does not pass to it. Sign in from Setup so Claude Code keeps the login itself.";
+const CLAUDE_PROVIDER_UNUSABLE: &str = "Claude Code is set up for a cloud provider in your settings or environment, which ChemDraft does not load. Sign in from Setup with a Claude account or an Anthropic Console API key.";
+pub const CODEX_API_KEY_REFUSED: &str = "ChemDraft cannot give Codex an API key. To use one, run \"codex login --with-api-key\" yourself in a terminal; ChemDraft will see the sign-in.";
+
+/// Which login the program's own command starts: its default account sign-in, or an API key the
+/// program creates and keeps itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignInAccount {
+    #[default]
+    Subscription,
+    Api,
+}
+
 fn version_tuple(value: &str) -> Option<(u64, u64, u64)> {
     let mut parts = value.split('.');
     let result = (
@@ -248,6 +304,11 @@ pub struct ToolRunInputs<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<Effort>,
     pub managed_copy: bool,
+    /// Already checked by `attachments::check`. Codex images are staged by the caller under
+    /// `attachments::codex_image_names` in the run directory.
+    pub attachments: &'a [super::attachments::Attachment],
+    /// Set for every run of a conversation that carried a file: search the web, never open pages.
+    pub block_web_fetch: bool,
 }
 #[derive(Debug, Clone)]
 pub struct RenderedRun {
@@ -290,11 +351,14 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
             ]);
             args.push(path(input.mcp_config_file));
             // Bare web permission names cover every domain; host-owned, never plugin input.
+            // Opening pages could carry an attached file's contents to any address.
+            let (tools, allowed) = if input.block_web_fetch {
+                ("WebSearch", "mcp__chemdraft__*,WebSearch")
+            } else {
+                ("WebSearch,WebFetch", "mcp__chemdraft__*,WebSearch,WebFetch")
+            };
+            args.extend(strings(&["--tools", tools, "--allowedTools", allowed]));
             args.extend(strings(&[
-                "--tools",
-                "WebSearch,WebFetch",
-                "--allowedTools",
-                "mcp__chemdraft__*,WebSearch,WebFetch",
                 "--permission-mode",
                 "dontAsk",
                 "--permission-prompts",
@@ -322,13 +386,24 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
             if let Some(effort) = input.effort {
                 args.extend(strings(&["--effort", effort.as_str()]));
             }
-            let message = serde_json::json!({"type":"user", "message":{"role":"user", "content":input.prompt_file}});
+            let content = if input.attachments.is_empty() {
+                serde_json::Value::from(input.prompt_file)
+            } else {
+                super::attachments::claude_content(input.attachments, input.prompt_file)
+            };
+            let message =
+                serde_json::json!({"type":"user", "message":{"role":"user", "content":content}});
             (args, format!("{message}\n"))
         }
         ToolId::Codex => {
             let mut args = strings(&["exec"]);
             if let Some(id) = input.resume_id {
                 args.extend(strings(&["resume", id]));
+            }
+            // One value per occurrence, attached with '=' and followed by another option, so the
+            // list can never take the trailing "-" or any other argument.
+            for name in super::attachments::codex_image_names(input.attachments) {
+                args.push(format!("--image={name}"));
             }
             args.push("--json".into());
             if input.resume_id.is_none() {
@@ -352,7 +427,11 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
             }
             for setting in [
                 "approval_policy=\"never\"",
-                "web_search=\"live\"",
+                if input.block_web_fetch {
+                    "web_search=\"cached\""
+                } else {
+                    "web_search=\"live\""
+                },
                 "check_for_update_on_startup=false",
                 "analytics.enabled=false",
             ] {
@@ -403,7 +482,12 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
                     format!("model_reasoning_effort=\"{}\"", effort.as_str()),
                 ]);
             }
-            (args, input.prompt_file.to_owned())
+            let prompt = if input.attachments.is_empty() {
+                input.prompt_file.to_owned()
+            } else {
+                super::attachments::codex_prompt(input.attachments, input.prompt_file)
+            };
+            (args, prompt)
         }
     };
     if spec.tool == ToolId::Codex {

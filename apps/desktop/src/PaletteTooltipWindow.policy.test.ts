@@ -119,7 +119,7 @@ it("covers every dialog and panel select with the shared light menu rules", () =
 });
 
 it("requires every native select in desktop source to use a shared readable menu rule", () => {
-  const directClasses = ["toolbar-select", "native-dialog-panel-select", "lf-select"];
+  const directClasses = ["toolbar-select", "native-dialog-panel-select", "lf-select", "plugin-canvas-overlay-select"];
   for (const className of directClasses) {
     const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]+)\}/g)];
     expect(rules.some(rule => rule[1]!.split(",").some(selector => selector.trim() === `.${className}`)

@@ -4,6 +4,7 @@ import { chemicalBonds, molfileWritableBonds, UnknownBondOrderError, type Molecu
 // module mocker the overlapping import resolved to the real module, not the test's mock. The browser
 // build loads this module too: `invoke` throws only when called, and every caller here handles that.
 import { invoke } from "@tauri-apps/api/core";
+import { moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
 import { overfilledSpelledLabels } from "./interaction/overfilledSpelledLabels";
 import { serializeSpin3dStoredMolfile } from "./interaction/spin3dStereo";
 import {
@@ -29,6 +30,22 @@ import { refineWorkspaceSeed } from "./conformerClient";
 // The module host only: it imports no adapter, loader, glue or wasm. Those are reached only from
 // the worker it starts (engine3dWasm/engine3dWorker.ts), so nothing heavy loads at startup.
 import { createEngine3dModuleTransport, createEngine3dModuleWorker } from "./engine3dWasm/engine3dModuleHost";
+import { WEB_DEMO } from "./webDemo/flag";
+
+// The browser demo's words for an engine that failed: its visitors know of no sidecar. Behind WEB_DEMO only.
+/** The status line when the engine did not start. */
+const WebDemoEngine3dNotStarted = "The 3D engine could not start. Try Interactive 3D again, or reload the page.";
+/** The status line when the engine stopped while the 3D view was open. */
+export const WebDemoEngine3dStopped = "The 3D engine stopped. Try Interactive 3D again, or reload the page.";
+
+/**
+ * The status line for a start that failed in the browser demo, or undefined when the error is about the drawing (a bond
+ * the engine cannot take, say) and has to be shown. The transport rejects with a string, everything else with an Error.
+ */
+export function webDemoEngine3dStartFailure(error: unknown): string | undefined {
+  const aboutTheDrawing = error instanceof Error && error.message !== WebDemoEngine3dNotStarted && error.message !== WebDemoEngine3dStopped;
+  return aboutTheDrawing ? undefined : WebDemoEngine3dNotStarted;
+}
 
 export interface Engine3dSidecarStatus {
   available: boolean;
@@ -158,7 +175,10 @@ const Engine3dWorkspaceReadyTimeoutMs = 12_000;
 const Engine3dWorkspaceReadyPollMs = 80;
 const Engine3dWorkspaceSettleTimeoutMs = 2_000;
 const WorkspaceSeedRefinementWarning = "Could not refine the 3D starting shape. The structure may look bent.";
-const Engine3dSettleTimedOutReason = "the sidecar timed out settling the tug";
+// Shown after "Interactive 3D kept the last valid geometry because", with a period after it.
+const Engine3dSettleTimedOutReason = WEB_DEMO
+  ? "the 3D engine stopped answering. Try Interactive 3D again, or reload the page"
+  : "the sidecar timed out settling the tug";
 
 // Shell-wide, not document state: whether the shell's diagnostic is on, and the engine switches set
 // in its environment, both from the last `engine3d_status` reply.
@@ -325,9 +345,10 @@ export function engine3dMoleculeSizeLimitReason(molecule: Pick<MoleculeObject, "
  * molfile index i is molecule.atoms[i] and the conformer maps back unchanged. The same molecule
  * always gives the same text (the conformer worker caches by it). Unknown-order bonds are refused,
  * never written, and so is a molecule past 999 atoms or bonds (`engine3dMoleculeSizeLimitReason`):
- * the text is always V2000.
+ * the text is always V2000. A tilted molecule is written from the drawing before the tilt, which is what it means.
  */
-export function serializeEngine3dMolfile(molecule: MoleculeObject, warnings?: string[]): string {
+export function serializeEngine3dMolfile(drawn: MoleculeObject, warnings?: string[]): string {
+  const molecule = moleculeBeforeTilt(drawn);
   const unknownBondIds = molecule.bonds.filter((bond) => bond.order === "unknown").map((bond) => bond.id);
   if (unknownBondIds.length > 0) throw new UnknownBondOrderError(unknownBondIds);
   const tooLarge = engine3dMoleculeSizeLimitReason(molecule);
@@ -558,6 +579,7 @@ export async function openEngine3dWorkspaceSession(
 }
 
 function engine3dWorkspaceNotReady(): Error {
+  if (WEB_DEMO) return new Error(WebDemoEngine3dNotStarted);
   return new Error(`Interactive 3D sidecar did not become ready within ${Engine3dWorkspaceReadyTimeoutMs / 1000} seconds.`);
 }
 
@@ -946,7 +968,7 @@ function reduceEngine3dMessage(
 
   if (message.type === "response") {
     if (!message.ok) {
-      return appendEngine3dSessionError(state, message.error ?? "Engine 3D sidecar returned an error.");
+      return appendEngine3dSessionError(state, message.error ?? (WEB_DEMO ? WebDemoEngine3dStopped : "Engine 3D sidecar returned an error."));
     }
     const result = isRecord(message.result) ? message.result : {};
     const sessionId = typeof result?.sessionId === "string" ? result.sessionId : state.sessionId;
@@ -987,7 +1009,7 @@ function reduceEngine3dMessage(
         warnings: message.message ? [...state.warnings, message.message] : state.warnings
       };
     case "error":
-      return appendEngine3dSessionError(state, message.message ?? "Engine 3D sidecar emitted an error.");
+      return appendEngine3dSessionError(state, message.message ?? (WEB_DEMO ? WebDemoEngine3dStopped : "Engine 3D sidecar emitted an error."));
     case "closed":
       return {
         ...state,
@@ -1076,6 +1098,7 @@ function finalizeEngine3dWorkspaceSession(
   if (state.coords3dByAtomId && state.errors.length === 0 && !state.exited && !state.closed) {
     return state;
   }
+  if (WEB_DEMO) throw new Error(state.errors.at(-1) ?? WebDemoEngine3dNotStarted);
   const detail = state.errors.at(-1)
     ?? (state.exited
       ? "the sidecar process exited before sending coordinates"
@@ -1116,7 +1139,8 @@ function appendEngine3dSessionError(
 ): Engine3dWorkspaceSessionState {
   return {
     ...state,
-    errors: [...state.errors, error]
+    // In the demo the module's own text loses the word too.
+    errors: [...state.errors, WEB_DEMO ? error.replace(/\bsidecar\b/gi, "engine") : error]
   };
 }
 

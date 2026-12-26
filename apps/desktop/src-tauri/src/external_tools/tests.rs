@@ -9,9 +9,9 @@ use probe::{Candidate, ProbePlatform};
 use run::{OutputStream, RunStatus};
 use std::{process::Command, sync::OnceLock, thread, time::Instant};
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 impl TempDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("chemdraft-tools-{}", nonce()));
         fs::create_dir_all(&dir).unwrap();
         test_support::register(&dir);
@@ -496,7 +496,7 @@ fn codex_shutdown_waits_for_probe_reconciliation_and_refuses_late_probes() {
     assert!(error.contains("shutting down"));
     assert_no_auth_tokens(&error);
 }
-fn inputs(resume_id: Option<&str>) -> ToolRunInputs<'_> {
+pub(super) fn inputs(resume_id: Option<&str>) -> ToolRunInputs<'_> {
     ToolRunInputs {
         run_dir: Path::new("/runs/conversation"),
         prompt_file: "draw ethanol\nthen water",
@@ -507,6 +507,8 @@ fn inputs(resume_id: Option<&str>) -> ToolRunInputs<'_> {
         model: None,
         effort: None,
         managed_copy: false,
+        attachments: &[],
+        block_web_fetch: false,
     }
 }
 #[test]
@@ -566,28 +568,81 @@ fn version_and_auth_parsers_fail_closed() {
     );
 }
 #[test]
-fn claude_auth_method_fixtures_require_subscription_login() {
-    for (method, signed_in, has_detail) in [
-        ("claude.ai", true, false),
-        ("oauth_token", true, false),
-        ("api_key", false, true),
-        ("api_key_helper", false, true),
-        ("third_party", false, true),
-        ("none", false, false),
-        ("unknown", false, false),
+fn claude_auth_accepts_only_logins_a_run_can_use() {
+    // A run gets the cleaned environment and no settings files, as the status probe does: a key
+    // Claude Code stored itself works; one from settings or the environment does not.
+    for (method, source, signed_in, detail) in [
+        ("claude.ai", None, true, None),
+        ("api_key", Some("/login managed key"), true, None),
+        (
+            "api_key",
+            Some("ANTHROPIC_API_KEY"),
+            false,
+            Some("\"Use an API account instead\""),
+        ),
+        (
+            "api_key",
+            None,
+            false,
+            Some("\"Use an API account instead\""),
+        ),
+        (
+            "api_key_helper",
+            Some("apiKeyHelper"),
+            false,
+            Some("apiKeyHelper"),
+        ),
+        ("oauth_token", None, false, Some("CLAUDE_CODE_OAUTH_TOKEN")),
+        ("third_party", None, false, Some("cloud provider")),
+        ("none", None, false, None),
+        ("unknown", None, false, None),
     ] {
-        let fixture = serde_json::json!({"loggedIn": true, "authMethod": method});
+        let mut fixture = serde_json::json!({"loggedIn": true, "authMethod": method});
+        if let Some(source) = source {
+            fixture["apiKeySource"] = source.into();
+        }
         let auth = ToolId::Claude
             .spec()
             .parse_auth(Some(0), &fixture.to_string(), "");
-        assert_eq!(auth.signed_in, signed_in, "{method}");
+        assert_eq!(auth.signed_in, signed_in, "{method} {source:?}");
         assert_eq!(auth.auth_method.as_deref(), Some(method));
-        assert_eq!(auth.detail.is_some(), has_detail, "{method}");
-        if let Some(detail) = auth.detail {
-            assert!(detail.contains("claude auth login"));
-            assert!(detail.contains("subscription login"));
+        assert_eq!(auth.detail.is_some(), detail.is_some(), "{method}");
+        if let (Some(text), Some(expected)) = (auth.detail.as_deref(), detail) {
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("Setup"), "{text}");
         }
+        // A logged-out answer never says signed in, whatever it names.
+        fixture["loggedIn"] = false.into();
+        let auth = ToolId::Claude
+            .spec()
+            .parse_auth(Some(0), &fixture.to_string(), "");
+        assert!(!auth.signed_in && auth.detail.is_none());
     }
+}
+
+#[test]
+fn codex_auth_reports_the_kind_of_login_and_never_the_key() {
+    let codex = ToolId::Codex.spec();
+    let chatgpt = codex.parse_auth(Some(0), "", "Logged in using ChatGPT\n");
+    assert!(chatgpt.signed_in);
+    assert_eq!(chatgpt.auth_method.as_deref(), Some("chatgpt"));
+    let key = codex.parse_auth(
+        Some(0),
+        "",
+        "Logged in using an API key - sk-proj-***ABCDE\n",
+    );
+    assert!(key.signed_in);
+    assert_eq!(key.auth_method.as_deref(), Some("api_key"));
+    assert!(!format!("{key:?}").contains("sk-proj"));
+    let other = codex.parse_auth(Some(0), "Logged in\n", "");
+    assert!(other.signed_in);
+    assert_eq!(other.auth_method, None);
+    assert_eq!(
+        codex
+            .parse_auth(Some(1), "", "Logged in using ChatGPT")
+            .auth_method,
+        None
+    );
 }
 
 #[test]
@@ -811,6 +866,8 @@ fn print_codex_template_args() {
             model: request["model"].as_str(),
             effort: None,
             managed_copy: true,
+            attachments: &[],
+            block_web_fetch: false,
         },
     )
     .unwrap();
@@ -1098,6 +1155,100 @@ fn codex_sign_in_uses_real_home_on_both_platforms() {
     }
 }
 
+#[test]
+fn a_relative_codex_home_is_the_same_directory_for_a_sign_in_as_for_status_and_runs() {
+    let relative = "chemdraft-test-relative/codex-home";
+    let parent = map(&[("CODEX_HOME", relative)]);
+    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+        let temp = TempDir::new();
+        let dir = temp.0.join("signin");
+        // What a status check and a run resolve it to (`CodexAuth::new`).
+        let expected = std::path::absolute(env::real_codex_home(platform, &parent).unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_ne!(expected, relative);
+        terminal::launch_sign_in(
+            platform,
+            &ToolId::Codex.spec(),
+            &dir,
+            &parent,
+            false,
+            |command| {
+                assert_eq!(
+                    env::get(&command.env, "CODEX_HOME"),
+                    Some(expected.as_str())
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+        // The browser sign-in starts with this environment.
+        let environment = env::sign_in_env(platform, &parent, stub(), &dir, false);
+        assert_eq!(
+            env::get(&environment, "CODEX_HOME"),
+            Some(expected.as_str())
+        );
+    }
+}
+
+#[test]
+fn a_windows_sign_in_keeps_the_users_temp_folders_and_program_files() {
+    let binary = Path::new(r"C:\tools\claude.exe");
+    let dir = Path::new("signin");
+    let sign_in =
+        |platform, parent: &ParentEnv| env::sign_in_env(platform, parent, binary, dir, false);
+    let windows = |pairs: &[(&str, &str)]| sign_in(ProbePlatform::Windows, &map(pairs));
+    let temps = |environment: &ParentEnv| {
+        ["TEMP", "TMP", "TMPDIR"].map(|key| env::get(environment, key).unwrap().to_owned())
+    };
+    let both = windows(&[("Temp", "user-temp"), ("tMp", "user-tmp")]);
+    assert_eq!(temps(&both), ["user-temp", "user-tmp", "signin"]);
+    let temp_only = windows(&[("temp", "user-temp")]);
+    assert_eq!(temps(&temp_only), ["user-temp", "user-temp", "signin"]);
+    let tmp_only = windows(&[("Tmp", "user-tmp"), ("TEMP", "")]);
+    assert_eq!(temps(&tmp_only), ["user-tmp", "user-tmp", "signin"]);
+    for neither in [windows(&[]), windows(&[("TEMP", ""), ("TMP", "")])] {
+        assert_eq!(temps(&neither), ["signin", "signin", "signin"]);
+    }
+
+    let names = [
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "CommonProgramFiles",
+        "CommonProgramFiles(x86)",
+        "CommonProgramW6432",
+    ];
+    let mut parent: ParentEnv = names
+        .iter()
+        .map(|name| (name.to_ascii_uppercase(), format!("value of {name}")))
+        .collect();
+    parent.extend(map(&[("Temp", "user-temp"), ("UNKNOWN_VARIABLE", "no")]));
+    let environment = sign_in(ProbePlatform::Windows, &parent);
+    for name in names {
+        assert_eq!(
+            env::get(&environment, name),
+            Some(format!("value of {name}").as_str())
+        );
+    }
+    assert_eq!(env::get(&environment, "UNKNOWN_VARIABLE"), None);
+    let mut keys: Vec<_> = environment.keys().map(|k| k.to_ascii_uppercase()).collect();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), environment.len());
+
+    // An ordinary run keeps its private folder, and macOS is unchanged.
+    let run = env::child_env(ProbePlatform::Windows, &parent, binary, dir, false);
+    assert_eq!(temps(&run), ["signin", "signin", "signin"]);
+    for name in names {
+        assert_eq!(env::get(&run, name), None);
+    }
+    assert_eq!(
+        sign_in(ProbePlatform::MacOS, &parent),
+        env::child_env(ProbePlatform::MacOS, &parent, binary, dir, false)
+    );
+}
+
 // Deliberately opt-in: release checks must use the pins, not whichever CLI happens to be on PATH.
 // Release binaries are copied into the test root; neither vendor receives the user's home.
 fn pinned_cli(tool: ToolId, variable: &str, dir: &Path) -> Option<(catalog::ToolSpec, ParentEnv)> {
@@ -1287,27 +1438,50 @@ fn pinned_codex_accepts_rendered_run() {
 
     let system_prompt = temp.0.join("system-prompt.md");
     fs::write(&system_prompt, "ChemDraft CLI parity check.").unwrap();
-    let mut input = inputs(None);
-    input.run_dir = &temp.0;
-    input.system_prompt_file = &system_prompt;
-    input.effort = Some(Effort::High);
-    let mut rendered = render_run(&spec, input).unwrap();
-    assert!(rendered
-        .args
-        .windows(2)
-        .any(|pair| pair == ["-c", "web_search=\"live\""]));
-    let disabled: Vec<_> = rendered
-        .args
-        .windows(2)
-        .filter(|pair| pair[0] == "--disable")
-        .map(|pair| pair[1].as_str())
-        .collect();
-    assert_eq!(disabled, CODEX_FEATURES_DISABLE);
-    // An undefined provider exits before ignored-setting diagnostics are emitted. Instead use a
-    // valid local provider whose required key is absent from the scrubbed environment: config
-    // validation completes, then authentication fails before any model request. Disable the MCP
-    // connection for this check while still parsing every rendered MCP setting.
-    rendered.args.splice(
+    // The second pass is a run that carries an image: cached search and a staged --image file.
+    let png = attachments_tests::tiny_png();
+    let files = [attachments_tests::image_attachment(
+        "parity.png",
+        attachments::ImageType::Png,
+        &png,
+    )];
+    for restricted in [false, true] {
+        if restricted {
+            write_private(&temp.0.join("attachment-1.png"), &png).unwrap();
+        }
+        let mut input = inputs(None);
+        input.run_dir = &temp.0;
+        input.system_prompt_file = &system_prompt;
+        input.effort = Some(Effort::High);
+        input.block_web_fetch = restricted;
+        if restricted {
+            input.attachments = &files;
+        }
+        let mut rendered = render_run(&spec, input).unwrap();
+        let search = if restricted {
+            "web_search=\"cached\""
+        } else {
+            "web_search=\"live\""
+        };
+        assert!(rendered.args.windows(2).any(|pair| pair == ["-c", search]));
+        assert_eq!(
+            rendered
+                .args
+                .contains(&"--image=attachment-1.png".to_owned()),
+            restricted
+        );
+        let disabled: Vec<_> = rendered
+            .args
+            .windows(2)
+            .filter(|pair| pair[0] == "--disable")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(disabled, CODEX_FEATURES_DISABLE);
+        // An undefined provider exits before ignored-setting diagnostics are emitted. Instead use a
+        // valid local provider whose required key is absent from the scrubbed environment: config
+        // validation completes, then authentication fails before any model request. Disable the MCP
+        // connection for this check while still parsing every rendered MCP setting.
+        rendered.args.splice(
         rendered.args.len() - 1..rendered.args.len() - 1,
         [
             "-c".into(),
@@ -1320,47 +1494,48 @@ fn pinned_codex_accepts_rendered_run() {
             "mcp_servers.chemdraft.enabled=false".into(),
         ],
     );
-    let environment = env::child_env(
-        ProbePlatform::current(),
-        &parent,
-        &spec.program,
-        &temp.0,
-        true,
-    );
-    let run = ToolRun::spawn_with_output_limit(
-        rendered,
-        &temp.0,
-        &environment,
-        Duration::from_secs(30),
-        Some(1024 * 1024),
-    )
-    .unwrap();
-    let output = run
-        .capture_output(1024 * 1024, || false)
-        .unwrap_or_else(|_| panic!("Pinned CLI exceeded the parity output cap"));
-    assert!(
-        matches!(output.status, RunStatus::Exited { code: Some(code), .. } if code != 0),
-        "{:?}",
-        output.status
-    );
-    let diagnostics = format!("{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    assert!(
-        diagnostics.contains("missing environment variable: `chemdraft_parity_no_such_key`"),
-        "Must finish config validation and fail local authentication: {diagnostics}"
-    );
-    for line in diagnostics.lines() {
-        assert!(
-            ![
-                "unrecognized",
-                "ignored",
-                "ignoring",
-                "unknown",
-                "unexpected argument"
-            ]
-            .iter()
-            .any(|word| line.contains(word)),
-            "Pinned CLI rejected a flag or setting: {line}"
+        let environment = env::child_env(
+            ProbePlatform::current(),
+            &parent,
+            &spec.program,
+            &temp.0,
+            true,
         );
+        let run = ToolRun::spawn_with_output_limit(
+            rendered,
+            &temp.0,
+            &environment,
+            Duration::from_secs(30),
+            Some(1024 * 1024),
+        )
+        .unwrap();
+        let output = run
+            .capture_output(1024 * 1024, || false)
+            .unwrap_or_else(|_| panic!("Pinned CLI exceeded the parity output cap"));
+        assert!(
+            matches!(output.status, RunStatus::Exited { code: Some(code), .. } if code != 0),
+            "{:?}",
+            output.status
+        );
+        let diagnostics = format!("{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
+        assert!(
+            diagnostics.contains("missing environment variable: `chemdraft_parity_no_such_key`"),
+            "Must finish config validation and fail local authentication: {diagnostics}"
+        );
+        for line in diagnostics.lines() {
+            assert!(
+                ![
+                    "unrecognized",
+                    "ignored",
+                    "ignoring",
+                    "unknown",
+                    "unexpected argument"
+                ]
+                .iter()
+                .any(|word| line.contains(word)),
+                "Pinned CLI rejected a flag or setting: {line}"
+            );
+        }
     }
 }
 
@@ -1430,101 +1605,105 @@ fn pinned_claude_accepts_rendered_run() {
         r#"{"mcpServers":{"chemdraft":{"type":"http","url":"http://127.0.0.1:1/mcp/parity"}}}"#,
     )
     .unwrap();
-    let mut input = inputs(None);
-    input.run_dir = &run_dir;
-    input.prompt_file = "ChemDraft parity check.";
-    input.system_prompt_file = &system_prompt;
-    input.mcp_config_file = &mcp_config;
-    let mut rendered = render_run(&spec, input).unwrap();
-    rendered.args.extend([
-        "--model".into(),
-        "chemdraft-parity-check-does-not-exist".into(),
-    ]);
-    // Observability only: surface lifecycle events to detect hooks before init.
-    rendered.args.push("--include-hook-events".into());
-    // Test-only: no resume needed, and no transcript left in the user's login directory.
-    rendered.args.push("--no-session-persistence".into());
-    let environment = env::child_env(
-        ProbePlatform::current(),
-        &parent,
-        &spec.program,
-        &run_dir,
-        true,
-    );
-    let run = ToolRun::spawn_with_output_limit(
-        rendered,
-        &run_dir,
-        &environment,
-        Duration::from_secs(60),
-        Some(1024 * 1024),
-    )
-    .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let mut cursor = 0;
-    let mut diagnostics = String::new();
-    let mut events = Vec::new();
-    let mut init = None;
-    let mut bounded_output = true;
-    while Instant::now() < deadline {
-        let poll = run.poll(cursor, 5000, 100);
-        cursor = poll.next_cursor;
-        let drained = poll.lines.is_empty();
-        bounded_output &= poll.dropped_lines == 0 && !run.output_limit_exceeded();
-        for line in poll.lines {
-            bounded_output &= !line.truncated;
-            diagnostics.push_str(&line.text);
-            diagnostics.push('\n');
-            if line.stream == OutputStream::Stdout {
-                if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line.text) {
-                    if event["type"] == "system" && event["subtype"] == "init" {
-                        init = Some(event.clone());
+    // A conversation that carried a file must lose WebFetch and keep WebSearch.
+    for block_web_fetch in [false, true] {
+        let mut input = inputs(None);
+        input.run_dir = &run_dir;
+        input.block_web_fetch = block_web_fetch;
+        input.prompt_file = "ChemDraft parity check.";
+        input.system_prompt_file = &system_prompt;
+        input.mcp_config_file = &mcp_config;
+        let mut rendered = render_run(&spec, input).unwrap();
+        rendered.args.extend([
+            "--model".into(),
+            "chemdraft-parity-check-does-not-exist".into(),
+        ]);
+        // Observability only: surface lifecycle events to detect hooks before init.
+        rendered.args.push("--include-hook-events".into());
+        // Test-only: no resume needed, and no transcript left in the user's login directory.
+        rendered.args.push("--no-session-persistence".into());
+        let environment = env::child_env(
+            ProbePlatform::current(),
+            &parent,
+            &spec.program,
+            &run_dir,
+            true,
+        );
+        let run = ToolRun::spawn_with_output_limit(
+            rendered,
+            &run_dir,
+            &environment,
+            Duration::from_secs(60),
+            Some(1024 * 1024),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut cursor = 0;
+        let mut diagnostics = String::new();
+        let mut events = Vec::new();
+        let mut init = None;
+        let mut bounded_output = true;
+        while Instant::now() < deadline {
+            let poll = run.poll(cursor, 5000, 100);
+            cursor = poll.next_cursor;
+            let drained = poll.lines.is_empty();
+            bounded_output &= poll.dropped_lines == 0 && !run.output_limit_exceeded();
+            for line in poll.lines {
+                bounded_output &= !line.truncated;
+                diagnostics.push_str(&line.text);
+                diagnostics.push('\n');
+                if line.stream == OutputStream::Stdout {
+                    if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line.text) {
+                        if event["type"] == "system" && event["subtype"] == "init" {
+                            init = Some(event.clone());
+                        }
+                        events.push(event);
                     }
-                    events.push(event);
                 }
             }
+            if init.is_some() || !bounded_output || (!poll.status.is_running() && drained) {
+                break;
+            }
         }
-        if init.is_some() || !bounded_output || (!poll.status.is_running() && drained) {
-            break;
+        // Always kill/reap before assertions (including failure), leaving no CLI behind.
+        run.cancel(run::KillReason::Cancelled);
+        assert!(
+            run.wait_finished(HANG_GUARD),
+            "Claude parity process did not stop"
+        );
+        assert!(
+            !hook_marker.exists(),
+            "Claude ran the planted SessionStart hook"
+        );
+        assert!(bounded_output, "Claude parity exceeded the output cap");
+        for event in &events {
+            for field in ["type", "subtype"] {
+                assert!(
+                    !event[field]
+                        .as_str()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("hook")),
+                    "Claude emitted a hook event: {event}"
+                );
+            }
         }
+        let init = init.unwrap_or_else(|| {
+            panic!("Claude did not emit system/init within 60 seconds: {diagnostics}")
+        });
+        assert_claude_init_is_restricted(&init, !block_web_fetch);
     }
-    // Always kill/reap before assertions (including failure), leaving no CLI behind.
-    run.cancel(run::KillReason::Cancelled);
-    assert!(
-        run.wait_finished(HANG_GUARD),
-        "Claude parity process did not stop"
-    );
-    assert!(
-        !hook_marker.exists(),
-        "Claude ran the planted SessionStart hook"
-    );
-    assert!(bounded_output, "Claude parity exceeded the output cap");
-    for event in &events {
-        for field in ["type", "subtype"] {
-            assert!(
-                !event[field]
-                    .as_str()
-                    .is_some_and(|s| s.to_ascii_lowercase().contains("hook")),
-                "Claude emitted a hook event: {event}"
-            );
-        }
-    }
-    let init = init.unwrap_or_else(|| {
-        panic!("Claude did not emit system/init within 60 seconds: {diagnostics}")
-    });
-    assert_claude_init_is_restricted(&init);
 }
 
 // Fail closed on unexpected init shapes as well as unexpected capabilities.
-fn assert_claude_init_is_restricted(init: &serde_json::Value) {
+pub(super) fn assert_claude_init_is_restricted(init: &serde_json::Value, web_fetch: bool) {
     let tools = init["tools"].as_array().expect("init must list tools");
-    for required in ["WebSearch", "WebFetch"] {
+    for (required, count) in [("WebSearch", 1), ("WebFetch", usize::from(web_fetch))] {
         assert_eq!(
             tools
                 .iter()
                 .filter(|tool| tool.as_str() == Some(required))
                 .count(),
-            1,
-            "Claude must expose {required} exactly once: {tools:?}"
+            count,
+            "Claude must expose {required} {count} time(s): {tools:?}"
         );
     }
     for tool in tools {
@@ -1568,7 +1747,24 @@ fn assert_claude_init_is_restricted(init: &serde_json::Value) {
 #[test]
 fn claude_init_restriction_assertions_reject_extra_capabilities() {
     let init = serde_json::json!({"tools":["WebSearch", "WebFetch", "EndConversation", "mcp__chemdraft__draw"], "mcp_servers":[{"name":"chemdraft","status":"failed"}], "plugins":[], "slash_commands":[], "skills":[]});
-    assert_claude_init_is_restricted(&init);
+    assert_claude_init_is_restricted(&init, true);
+    let mut restricted = init.clone();
+    restricted["tools"] =
+        serde_json::json!(["WebSearch", "EndConversation", "mcp__chemdraft__draw"]);
+    assert_claude_init_is_restricted(&restricted, false);
+    for tools in [
+        serde_json::json!(["WebSearch", "WebFetch"]),
+        serde_json::json!(["WebFetch"]),
+        serde_json::json!([]),
+    ] {
+        let mut bad = restricted.clone();
+        bad["tools"] = tools;
+        assert!(
+            std::panic::catch_unwind(|| assert_claude_init_is_restricted(&bad, false)).is_err(),
+            "Accepted page fetching in a restricted run: {}",
+            bad["tools"]
+        );
+    }
     for (key, value) in [
         ("tools", serde_json::json!(["WebSearch"])),
         ("tools", serde_json::json!(["WebFetch"])),
@@ -1601,7 +1797,7 @@ fn claude_init_restriction_assertions_reject_extra_capabilities() {
         let mut bad = init.clone();
         bad[key] = value;
         assert!(
-            std::panic::catch_unwind(|| assert_claude_init_is_restricted(&bad)).is_err(),
+            std::panic::catch_unwind(|| assert_claude_init_is_restricted(&bad, true)).is_err(),
             "Accepted unexpected {key}"
         );
     }
@@ -1797,6 +1993,46 @@ fn discovery_both_platforms_and_batch_shims() {
     );
 }
 #[test]
+fn an_older_probe_never_replaces_a_later_one() {
+    fn answer(version: &str) -> Result<probe::ProbeResult, String> {
+        Ok(probe::ProbeResult {
+            path: PathBuf::from("tool"),
+            version: version.into(),
+            auth: catalog::AuthStatus {
+                signed_in: version == "later",
+                auth_method: None,
+                detail: None,
+            },
+            probed_at: "2026-12-24T00:00:00Z".into(),
+        })
+    }
+    let cache = probe::ProbeCache::default();
+    // The later probe begins and ends while the earlier one still runs.
+    let earlier = cache
+        .get_or_probe(ToolId::Claude, true, || {
+            let later = cache.get_or_probe(ToolId::Claude, true, || answer("later"));
+            assert_eq!(later.unwrap().version, "later");
+            answer("earlier")
+        })
+        .unwrap();
+    assert_eq!(earlier.version, "later", "the caller gets the later answer");
+    let cached = cache
+        .get_or_probe(ToolId::Claude, false, || panic!("the later one is cached"))
+        .unwrap();
+    assert!(cached.auth.signed_in);
+    // One program's invalidation leaves the other's probe alone.
+    cache
+        .get_or_probe(ToolId::Codex, true, || {
+            cache.invalidate(ToolId::Claude);
+            answer("codex")
+        })
+        .unwrap();
+    cache
+        .get_or_probe(ToolId::Codex, false, || panic!("still cached"))
+        .unwrap();
+}
+
+#[test]
 fn login_shell_markers_and_probe_cache() {
     assert_eq!(
         probe::parse_login_shell_path(
@@ -1848,7 +2084,7 @@ fn probing_releases_cache_lock_and_does_not_store_invalidated_results() {
     );
 }
 
-fn stub() -> &'static Path {
+pub(super) fn stub() -> &'static Path {
     static STUB: OnceLock<PathBuf> = OnceLock::new();
     STUB.get_or_init(||{
         let root=std::env::temp_dir().join(format!("chemdraft-tool-stub-{}",nonce()));fs::create_dir_all(&root).unwrap();test_support::register(&root);
@@ -1860,6 +2096,11 @@ fn main() {
  if matches!(args.get(1).map(String::as_str), Some("-p" | "exec"))
      && fs::read_to_string("system-prompt.md").is_ok_and(|s| s.starts_with("mcp-live")) {
    mcp_live(&args);
+   return;
+ }
+ if matches!(args.get(1).map(String::as_str), Some("-p" | "exec"))
+     && fs::read_to_string("system-prompt.md").is_ok_and(|s| s.starts_with("echo-run")) {
+   echo_run(&args);
    return;
  }
  match args.get(1).map(String::as_str).unwrap_or("") {
@@ -1910,11 +2151,67 @@ fn main() {
   },
   // Outlives every test hang guard, so only a kill ends it; an orphan still exits eventually.
   "sleep"=>{thread::sleep(Duration::from_secs(600));},
+  // Leaves a reader of stdin outside the process group that never reads, then exits.
+  "escape-stdin"=>{
+    #[cfg(unix)] {
+      use std::os::unix::process::CommandExt;
+      unsafe extern "C" {fn setsid()->i32;}
+      let mut command=Command::new(env::current_exe().unwrap());
+      command.arg("sleep").stdout(Stdio::null()).stderr(Stdio::null());
+      unsafe { command.pre_exec(|| {setsid();Ok(())}); }
+      let child=command.spawn().unwrap();
+      fs::write(&args[2],child.id().to_string()).unwrap();
+    }
+  },
   "flood"=>{for _ in 0..70_000 {print!("x");}println!();},
+  // A sign-in prints a one-time address on both streams, as the real programs do.
+  "signin-url"|"signin-wait"=>{
+    println!("Open https://claude.ai/oauth/authorize?code=one-time-secret-xyz");
+    eprintln!("If the browser did not open, visit https://claude.ai/oauth/authorize?code=one-time-secret-xyz");
+    io::stdout().flush().unwrap();
+    if args[1]=="signin-wait" {thread::sleep(Duration::from_secs(600));}
+    std::process::exit(args.get(2).map(|c|c.parse().unwrap()).unwrap_or(0));
+  },
+  // Ends well, but something it started lives on with both output pipes, as a browser may. That
+  // process leaves the group (Unix) or the job (Windows, where a sign-in lets it).
+  "signin-held"=>{
+    let mut command=Command::new(env::current_exe().unwrap());
+    command.arg("sleep").stdin(Stdio::null());
+    #[cfg(unix)] {
+      use std::os::unix::process::CommandExt;
+      unsafe extern "C" {fn setsid()->i32;}
+      unsafe { command.pre_exec(|| {setsid();Ok(())}); }
+    }
+    #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
+    let child=command.spawn().unwrap();
+    fs::write(&args[2],child.id().to_string()).unwrap();
+  },
+  // The user's settings name a key; a run, which loads no settings, would use the stored login.
+  "auth-settings-key"=>{println!("{{\"loggedIn\":true,\"authMethod\":\"api_key\",\"apiKeySource\":\"ANTHROPIC_API_KEY\"}}");},
+  "--setting-sources="=>{
+    fs::write("asked-as-run",args[2..].join(" ")).unwrap();
+    println!("{{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}}");
+  },
+  "--setting-sources=signed-out"=>{println!("{{\"loggedIn\":false,\"authMethod\":\"none\"}}");std::process::exit(1);},
+  "--setting-sources=refused"=>{eprintln!("error: unknown option '--setting-sources='");std::process::exit(1);},
+  "signin-port"=>{eprintln!("Error: Address already in use (os error 48) on port 1455");std::process::exit(1);},
   _=>{},
  }
 }
 
+// Records what a rendered run received, then reports each session id named in the system prompt.
+fn echo_run(args: &[String]) {
+ let mut input=Vec::new();io::stdin().read_to_end(&mut input).unwrap();
+ fs::write("seen-stdin",&input).unwrap();
+ fs::write("seen-args",args[1..].join("\0")).unwrap();
+ for (i,path) in args.iter().filter_map(|a|a.strip_prefix("--image=")).enumerate() {
+   fs::copy(path,format!("seen-image-{}",i+1)).unwrap();
+ }
+ for id in fs::read_to_string("system-prompt.md").unwrap().split_whitespace().skip(1) {
+   println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{id}\"}}");
+   println!("{{\"type\":\"thread.started\",\"thread_id\":\"{id}-thread\"}}");
+ }
+}
 fn await_file(path: &str) {
  for _ in 0..60_000 { if std::path::Path::new(path).exists() {return;} thread::sleep(Duration::from_millis(10)); }
  panic!("{path} never appeared");
@@ -1962,7 +2259,7 @@ fn mcp_live(args: &[String]) {
         binary
     })
 }
-fn rendered(args: &[&str], stdin: Option<&str>) -> RenderedRun {
+pub(super) fn rendered(args: &[&str], stdin: Option<&str>) -> RenderedRun {
     RenderedRun {
         program: stub().to_owned(),
         args: args.iter().map(|s| (*s).into()).collect(),
@@ -1970,7 +2267,12 @@ fn rendered(args: &[&str], stdin: Option<&str>) -> RenderedRun {
         stdin: stdin.map(str::to_owned),
     }
 }
-fn spawn(args: &[&str], stdin: Option<&str>, cwd: &Path, timeout: Duration) -> Arc<ToolRun> {
+pub(super) fn spawn(
+    args: &[&str],
+    stdin: Option<&str>,
+    cwd: &Path,
+    timeout: Duration,
+) -> Arc<ToolRun> {
     ToolRun::spawn(
         rendered(args, stdin),
         cwd,
@@ -1985,7 +2287,7 @@ fn spawn(args: &[&str], stdin: Option<&str>, cwd: &Path, timeout: Duration) -> A
     )
     .unwrap()
 }
-fn finished(run: &ToolRun) -> run::ExternalToolRunPoll {
+pub(super) fn finished(run: &ToolRun) -> run::ExternalToolRunPoll {
     assert!(run.wait_finished(HANG_GUARD));
     run.poll(0, 5000, 0)
 }
@@ -2055,7 +2357,7 @@ fn truncated_lines_and_both_ring_limits() {
     );
 }
 /// Only turns a hang into a failure; no test should need to beat it.
-const HANG_GUARD: Duration = Duration::from_secs(60);
+pub(super) const HANG_GUARD: Duration = Duration::from_secs(60);
 /// Waits until a child has written `marker`, however long a loaded host takes to get there.
 /// Fails early, with `message`, if the child finished without writing it.
 fn wait_for_marker(marker: &Path, exited: impl Fn() -> bool, message: &str) {
@@ -2124,7 +2426,7 @@ fn timeout_and_cancel_kill_descendants() {
         assert!(!survived.exists(), "descendant survived tree kill");
     }
 }
-fn request(tool: ToolId, conversation: &str) -> ExternalToolRunRequest {
+pub(super) fn request(tool: ToolId, conversation: &str) -> ExternalToolRunRequest {
     ExternalToolRunRequest {
         tool,
         plugin_id: "org.chemdraft.test".into(),
@@ -2137,6 +2439,7 @@ fn request(tool: ToolId, conversation: &str) -> ExternalToolRunRequest {
         mcp_session_id: "mcp12345".into(),
         // Far beyond every test wait: a run ends by exiting, a kill, or a test's own timeout.
         timeout_ms: Some(600_000),
+        attachments: Vec::new(),
     }
 }
 
@@ -2305,7 +2608,7 @@ fn codex_without_mcp_keeps_restrictions_without_a_required_server() {
     }
 }
 
-fn cached_stub(state: &ExternalToolsState, tool: ToolId) {
+pub(super) fn cached_stub(state: &ExternalToolsState, tool: ToolId) {
     state
         .probes
         .get_or_probe(tool, true, || {
@@ -2437,7 +2740,7 @@ fn codex_helper_is_required_beside_resolved_binary_on_both_platforms() {
 }
 
 #[test]
-fn status_preserves_subscription_login_hint_for_api_key_auth() {
+fn status_explains_an_api_key_helper_a_run_would_not_load() {
     if current_platform().is_none() {
         return;
     }
@@ -2469,7 +2772,7 @@ fn status_preserves_subscription_login_hint_for_api_key_auth() {
     .unwrap();
     assert_eq!(status.signed_in, Some(false));
     assert_eq!(status.auth_method.as_deref(), Some("api_key_helper"));
-    assert!(status.detail.unwrap().contains("claude auth login"));
+    assert!(status.detail.unwrap().contains("Sign in from Setup"));
 }
 
 #[test]
@@ -2923,6 +3226,43 @@ fn probe_execution_uses_version_and_auth_contracts() {
         result.auth.signed_in,
         "Codex auth must read captured stderr"
     );
+}
+
+#[test]
+fn a_login_hidden_by_the_users_settings_is_found_as_a_run_would_see_it() {
+    let temp = TempDir::new();
+    let mut spec = ToolId::Claude.spec();
+    spec.auth_status_args = &["auth-settings-key"];
+    let probe = |spec: &catalog::ToolSpec| {
+        probe::probe_tool(spec, stub(), &ParentEnv::new(), &temp.0, false, None)
+            .unwrap()
+            .auth
+    };
+    let auth = probe(&spec);
+    assert!(auth.signed_in);
+    assert_eq!(auth.auth_method.as_deref(), Some("claude.ai"));
+    assert_eq!(auth.detail, None);
+    let asked = temp.0.join("asked-as-run");
+    assert_eq!(fs::read_to_string(&asked).unwrap(), "auth status");
+    // No usable login there either, or a version that refuses the flag: the ordinary answer stays,
+    // with its explanation.
+    for args in [
+        &["--setting-sources=signed-out"][..],
+        &["--setting-sources=refused"],
+    ] {
+        spec.run_auth_status_args = Some(args);
+        let auth = probe(&spec);
+        assert!(!auth.signed_in);
+        assert_eq!(auth.auth_method.as_deref(), Some("api_key"));
+        assert!(auth
+            .detail
+            .unwrap()
+            .contains("\"Use an API account instead\""));
+    }
+    // A usable ordinary answer is not asked again.
+    fs::remove_file(&asked).unwrap();
+    assert!(probe(&ToolId::Claude.spec()).signed_in);
+    assert!(!asked.exists());
 }
 
 #[test]
@@ -3418,7 +3758,15 @@ fn failed_run_preparation_and_spawn_release_mcp_binding() {
     command.program = temp.0.join("missing-binary");
     assert_eq!(
         state
-            .start_bound(&temp.0, &req, command, &ParentEnv::new(), false, binding)
+            .start_bound(
+                &temp.0,
+                &req,
+                command,
+                &ParentEnv::new(),
+                false,
+                binding,
+                run::RunExtras::default(),
+            )
             .unwrap_err()
             .code,
         RunErrorCode::SpawnFailed
@@ -3980,6 +4328,7 @@ fn a_run_started_for_one_install_does_not_spawn_for_another() {
         &test_support::fake_parent(&base),
         false,
         None,
+        run::RunExtras::default(),
     )
     .unwrap_err();
     assert_eq!(error.code, RunErrorCode::NotConsented);

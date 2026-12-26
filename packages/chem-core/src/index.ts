@@ -332,6 +332,7 @@ export {
 } from "./model3d";
 export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";
 export { molfileWithoutHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
+export { readerMolfile, readerOmittedMarkBondIds } from "./readerStereoMarks";
 export {
   bondKeepsDashedSecondLine,
   bondKeepsDashedSingle,

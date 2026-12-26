@@ -101,9 +101,9 @@ jobs:
       - run: pnpm --filter @chemdraft/desktop build:web
         env:
           # The macOS runner's default V8 heap (~2 GiB) is too small for this build, and 3 GiB OOMed
-          # on 2026-11-21 (peak RSS is now about 4.8 GB, see the web job). Allow 5 GiB on the 7 GB
-          # arm64 runner (6 GiB is too close to its RAM), this step only.
-          NODE_OPTIONS: --max-old-space-size=5120
+          # on 2026-11-21 and 5 GiB on 2026-12-25 (about 5.1 GB still in use). Allow 5.5 GiB on the
+          # 7 GB arm64 runner (6 GiB is too close to its RAM), this step only.
+          NODE_OPTIONS: --max-old-space-size=5632
 
       # Downloads the pinned, SHA-256-verified Sparkle release. build.rs skips staging when the
       # framework is absent, which leaves the test executables unable to link against it.
