@@ -75,6 +75,16 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * bondStyle 'dashed-single' (a single bond drawn dashed, display only) and display.dativeArrow (a dative bond
  * drawn as an arrow from fromAtomId, the donor, to toAtomId). Molfiles handed to plugins leave hydrogen bonds out,
  * and a write that sends a molecule's bonds back without them keeps them.
+ * 0.1.32 adds overlay header actions, a live prompt select, hint and placeholder in overlays.setContent,
+ * the overlay `card` section (with an optional toggle) and an optional `layout` on overlay actions sections.
+ * It also adds files the user attaches to an overlay request: `attachments` on the overlay contribution, on
+ * the prompt's command input and in overlays.setContent, `attachmentIds` in tools.run, and `files` on user
+ * transcript entries. The host keeps the files; a plugin sees only their names, kinds and sizes.
+ * It also signs in through the browser: tools.signIn runs the program's own login in the background
+ * (`method: "browser"` with a `signInId`), takes `terminal` and `account`, and adds tools.signInPoll and
+ * tools.signInCancel. A plugin declaring an older API gets the older result shape for the same sign-in.
+ * It also adds `changed` to assistant.endRequest's answer (true when the request wrote anything, deletions
+ * included) and storage.loadState(), which says when a plugin's saved file could not be read or parsed.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -84,7 +94,7 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * local structure recognition, `^0.1.7` for structure naming, `^0.1.8` for external tools), which this host satisfies and an
  * older one correctly does not.
  */
-export const PluginApiVersion = "0.1.31" as const;
+export const PluginApiVersion = "0.1.32" as const;
 
 // The public manifest extends the original handoff grammar. The native host compiles the
 // declarations and re-checks every request against the installed manifest before showing consent.
@@ -515,14 +525,50 @@ const CanvasOverlayIconSchema = z.string().max(64_000).regex(
   /^data:image\/(?:png|svg\+xml);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$(?![\s\S])/
 ).refine(value => value.length > value.indexOf(",") + 1, "Overlay icons must contain base64 image data.");
 
+/** Host-drawn icon buttons in the overlay header (0.1.32). Pressing one dispatches
+ * { source: "overlay", sectionId: "header", control: "button", controlId: id }. The command must not be
+ * the overlay's own `commandId`, which Send runs: it could not start while a request runs. */
+export const PluginCanvasOverlayHeaderActionSchema = z.object({
+  id: PluginPanelControlIdSchema,
+  label: z.string().min(1).max(40),
+  icon: z.enum(["new", "settings"]),
+  commandId: PluginCommandIdSchema
+}).strict();
+export type PluginCanvasOverlayHeaderAction = z.infer<typeof PluginCanvasOverlayHeaderActionSchema>;
+/** The section id header actions dispatch with; content, the prompt and its select may not reuse it. */
+export const PluginCanvasOverlayHeaderSectionId = "header";
+
+/** Files a user can attach to an overlay request (0.1.32). */
+export const PluginOverlayAttachmentLimits = Object.freeze({ count: 10, nameLength: 255, refusalLength: 200 });
+export const PluginOverlayAttachmentKindSchema = z.enum(["image", "pdf", "document", "text", "structure"]);
+export type PluginOverlayAttachmentKind = z.infer<typeof PluginOverlayAttachmentKindSchema>;
+const allUnique = (values: readonly string[]) => new Set(values).size === values.length;
+/** Its presence turns on the overlay's add button, file chips and file drops. */
+export const PluginCanvasOverlayAttachmentsSchema = z.object({
+  kinds: z.array(PluginOverlayAttachmentKindSchema).min(1).max(5).refine(allUnique, "Attachment kinds must be unique.")
+}).strict();
+/** Random and host-made; good only while the command it was given to runs. */
+export const PluginOverlayAttachmentIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+export const PluginOverlayAttachmentSchema = z.object({
+  id: PluginOverlayAttachmentIdSchema,
+  name: z.string().min(1).max(PluginOverlayAttachmentLimits.nameLength),
+  kind: PluginOverlayAttachmentKindSchema,
+  /** Bytes the AI is given, after any conversion. */
+  byteSize: z.number().int().nonnegative()
+}).strict();
+export type PluginOverlayAttachment = z.infer<typeof PluginOverlayAttachmentSchema>;
+
 export const PluginCanvasOverlayContributionSchema = z.object({
   id: PluginCanvasOverlayIdSchema,
   title: z.string().min(1).max(80),
   icon: CanvasOverlayIconSchema,
   commandId: PluginCommandIdSchema,
   prompt: PluginPanelPromptSectionSchema,
+  headerActions: z.array(PluginCanvasOverlayHeaderActionSchema).max(3).optional(),
   /** Hide the panel shortcut even when this plugin contributes a panel. Defaults to showing it. */
   showPanelLink: z.boolean().optional(),
+  /** Lets the user add files to a request (0.1.32). Requires the permissions of tools.run. */
+  attachments: PluginCanvasOverlayAttachmentsSchema.optional(),
   defaultCorner: z.enum(["bottom-right", "bottom-left", "top-right", "top-left"]).default("bottom-right"),
   requiredPermissions: OptionalPermissionListSchema
 }).strict();
@@ -534,8 +580,11 @@ export const PluginOverlayStatusRequestSchema = z.object({
 
 export const PluginOverlayTranscriptEntrySchema = z.object({
   role: z.enum(["user", "assistant", "tool", "notice", "error"]),
-  text: z.string().max(4000)
-}).strict();
+  text: z.string().max(4000),
+  /** Names of the files sent with a user entry (0.1.32), drawn as labels under its text. */
+  files: z.array(z.string().min(1).max(PluginOverlayAttachmentLimits.nameLength)).max(PluginOverlayAttachmentLimits.count).optional()
+}).strict().refine(entry => entry.files === undefined || entry.role === "user",
+  { path: ["files"], message: "Only user entries can list files." });
 export type PluginOverlayTranscriptEntry = z.infer<typeof PluginOverlayTranscriptEntrySchema>;
 export const PluginOverlayTranscriptRequestSchema = z.object({
   overlayId: PluginOverlayStatusRequestSchema.shape.overlayId,
@@ -550,8 +599,10 @@ export interface PluginOverlaysAPI {
   setStatus(request: z.infer<typeof PluginOverlayStatusRequestSchema>): Promise<void>;
   /** Replace an owned overlay's transcript; an empty list clears it. Requires ui.canvas. */
   setTranscript(request: z.infer<typeof PluginOverlayTranscriptRequestSchema>): Promise<void>;
-  /** Replace content above the transcript; [] clears it. Requires ui.canvas and owned commands.
-   * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends. */
+  /** Replace the overlay's content; [] clears it. Requires ui.canvas and owned commands.
+   * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends.
+   * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration.
+   * prompt.attachments.refuse (0.1.32) names kinds that cannot be sent now; omitted means none. */
   setContent(request: z.input<typeof PluginOverlayContentRequestSchema>): Promise<void>;
   /** Expand during an owned command. Only focus:true may move keyboard focus to the prompt. */
   open(request: z.infer<typeof PluginOverlayOpenRequestSchema>): Promise<void>;
@@ -683,15 +734,43 @@ export const PluginManifestSchema = z
     // same plugin contributes, so permissions and provenance stay attached to the command.
     const contributedCommandIds = new Set(manifest.contributes.commands.map((command) => command.id));
     manifest.contributes.canvasOverlays?.forEach((overlay, index) => {
-      for (const commandId of [overlay.commandId, overlay.prompt.commandId, overlay.prompt.select?.commandId]) {
+      for (const commandId of [overlay.commandId, overlay.prompt.commandId, overlay.prompt.select?.commandId,
+        ...(overlay.headerActions ?? []).map(action => action.commandId)]) {
         if (commandId !== undefined && !contributedCommandIds.has(commandId)) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index],
             message: `Overlay references command "${commandId}" that this plugin does not contribute.` });
         }
       }
+      if (overlay.attachments && !["assistant.run", "native.execute"].every(permission => declaredPermissions.has(permission as PluginPermission))) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "attachments"],
+          message: "Overlay attachments are sent with tools.run and need its permissions: declare assistant.run and native.execute." });
+      }
       if (overlay.prompt.select?.id === overlay.prompt.id) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "select", "id"],
           message: "Overlay prompt and select control ids must be unique." });
+      }
+      if (overlay.headerActions?.length) {
+        const ids = new Set([overlay.prompt.id, PluginCanvasOverlayHeaderSectionId,
+          ...(overlay.prompt.select ? [overlay.prompt.select.id] : [])]);
+        if (overlay.prompt.id === PluginCanvasOverlayHeaderSectionId) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "id"],
+            message: `An overlay with header actions cannot use the prompt id "${PluginCanvasOverlayHeaderSectionId}".` });
+        }
+        if (overlay.prompt.select?.id === PluginCanvasOverlayHeaderSectionId) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "select", "id"],
+            message: `An overlay with header actions cannot use the prompt select id "${PluginCanvasOverlayHeaderSectionId}".` });
+        }
+        overlay.headerActions.forEach((action, actionIndex) => {
+          if (action.commandId === overlay.commandId) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "headerActions", actionIndex, "commandId"],
+              message: `Overlay header action "${action.id}" needs a command of its own: "${action.commandId}" is the command Send runs, so the button could not work while a request runs.` });
+          }
+          if (ids.has(action.id)) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "headerActions", actionIndex, "id"],
+              message: `Overlay header action id "${action.id}" must be unique among the overlay's controls.` });
+          }
+          ids.add(action.id);
+        });
       }
     });
     manifest.contributes.toolsets.forEach((toolset, toolsetIndex) => {
@@ -759,12 +838,18 @@ export const PluginCommandInputSchema = z.object({
   controlId: PluginPanelControlIdSchema.optional(),
   text: z.string().max(20000).optional(),
   selected: z.string().max(100).optional(),
-  payload: PluginPanelPayloadSchema.optional()
+  payload: PluginPanelPayloadSchema.optional(),
+  /** Files the user sent with an overlay prompt (0.1.32); pass their ids to tools.run. */
+  attachments: z.array(PluginOverlayAttachmentSchema).max(PluginOverlayAttachmentLimits.count)
+    .refine(files => allUnique(files.map(file => file.id)), "Attachment ids must be unique.").optional()
 }).strict().superRefine((input, ctx) => {
   const id = input.source === "panel" ? "panelId" : "overlayId";
   const otherId = input.source === "panel" ? "overlayId" : "panelId";
   if (!input[id]) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [id], message: `${id} is required for ${input.source} input.` });
   if (input[otherId] !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [otherId], message: `${otherId} does not match input source.` });
+  if (input.attachments !== undefined && (input.source !== "overlay" || input.control !== "prompt")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["attachments"], message: "Only an overlay prompt can carry attachments." });
+  }
 });
 export type PluginCommandInput = z.infer<typeof PluginCommandInputSchema>;
 
@@ -1044,25 +1129,87 @@ function validatePanelControlIds(sections: PluginPanelSection[], ctx: z.Refineme
 export type PluginPanelSection = z.infer<typeof PluginPanelSectionSchema>;
 export type PluginPanelReport = z.infer<typeof PluginPanelReportSchema>;
 
-/** A deliberately small report subset, drawn by the same renderer as native panels. */
+const PanelActionsSectionSchema = PluginPanelSectionSchema.options[1];
+const PanelActionButtonSchema = PanelActionsSectionSchema.shape.buttons.element;
+
+/** Overlay actions may draw as a row (default) or as full-width list buttons (0.1.32). */
+export const PluginOverlayActionsSectionSchema = PanelActionsSectionSchema.extend({
+  layout: z.enum(["row", "list"]).optional()
+}).strict();
+
+/** A bordered overlay card (0.1.32): setup choices and problems. A toggle draws a checkbox
+ * labelled by the title; changing it dispatches like a button with the toggle's id and payload. */
+export const PluginOverlayCardSectionSchema = z.object({
+  kind: z.literal("card"),
+  id: PluginPanelControlIdSchema,
+  title: ReportNonEmptyStringSchema,
+  body: ReportStringSchema.optional(),
+  tone: z.enum(["default", "error"]).optional(),
+  status: z.object({ text: ReportNonEmptyStringSchema, tone: z.enum(["ok", "warning", "neutral"]) }).strict().optional(),
+  toggle: z.object({
+    id: PluginPanelControlIdSchema,
+    commandId: PluginCommandIdSchema,
+    payload: PluginPanelPayloadSchema.optional(),
+    checked: z.boolean(),
+    disabled: z.boolean().optional()
+  }).strict().optional(),
+  buttons: z.array(PanelActionButtonSchema).max(3).optional()
+}).strict();
+export type PluginOverlayCardSection = z.infer<typeof PluginOverlayCardSectionSchema>;
+
+/** A deliberately small report subset, drawn by the same renderer as native panels, plus cards. */
 export const PluginOverlayContentSectionSchema = z.discriminatedUnion("kind", [
-  PluginPanelSectionSchema.options[1], // actions
+  PluginOverlayActionsSectionSchema,
   PluginPanelSectionSchema.options[2], // image
   PluginPanelSectionSchema.options[3], // text
-  PluginPanelSectionSchema.options[4]  // keyValue
+  PluginPanelSectionSchema.options[4], // keyValue
+  PluginOverlayCardSectionSchema
 ]);
+const PromptSelectSchema = PluginPanelPromptSectionSchema.shape.select.unwrap();
 export const PluginOverlayContentRequestSchema = z.object({
   overlayId: PluginCanvasOverlayIdSchema,
   prompt: z.object({
     disabled: z.boolean().optional(),
-    restoreDraft: z.string().max(20000).optional()
+    restoreDraft: z.string().max(20000).optional(),
+    /** 0.1.32: replaces the declared select for this content; null removes it. */
+    select: PromptSelectSchema.nullable().optional(),
+    hint: PluginPanelPromptSectionSchema.shape.hint,
+    placeholder: PluginPanelPromptSectionSchema.shape.placeholder,
+    /** 0.1.32: file kinds the chosen AI cannot read now, each with the sentence to show. */
+    attachments: z.object({
+      refuse: z.array(z.object({
+        kind: PluginOverlayAttachmentKindSchema,
+        message: z.string().trim().min(1).max(PluginOverlayAttachmentLimits.refusalLength)
+      }).strict()).max(5).refine(entries => allUnique(entries.map(entry => entry.kind)), "Refuse each attachment kind once.").optional()
+    }).strict().optional()
   }).strict().optional(),
   sections: z.array(PluginOverlayContentSectionSchema).max(20).refine(
     sections => new TextEncoder().encode(JSON.stringify(sections)).byteLength <= 64 * 1024,
     "Overlay content must be at most 64 KiB of UTF-8 JSON."
   )
-}).strict().superRefine((request, ctx) => validatePanelControlIds(request.sections, ctx));
+}).strict().superRefine((request, ctx) => {
+  const ids = new Set<string>();
+  const add = (id: string, path: (string | number)[]) => {
+    if (ids.has(id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path, message: `Duplicate panel control id "${id}".` });
+    ids.add(id);
+  };
+  if (request.prompt?.select) add(request.prompt.select.id, ["prompt", "select", "id"]);
+  for (const { id, path } of overlayContentControlIds(request.sections)) add(id, ["sections", ...path]);
+});
 export type PluginOverlayContentSection = z.infer<typeof PluginOverlayContentSectionSchema>;
+export type PluginOverlayContentPrompt = NonNullable<z.infer<typeof PluginOverlayContentRequestSchema>["prompt"]>;
+
+/** Section and control ids of overlay content, in one namespace as for panel reports. */
+export function overlayContentControlIds(sections: readonly PluginOverlayContentSection[]): { id: string; path: (string | number)[] }[] {
+  const ids: { id: string; path: (string | number)[] }[] = [];
+  sections.forEach((section, index) => {
+    if (section.kind !== "actions" && section.kind !== "card") return;
+    ids.push({ id: section.id, path: [index, "id"] });
+    if (section.kind === "card" && section.toggle) ids.push({ id: section.toggle.id, path: [index, "toggle", "id"] });
+    (section.buttons ?? []).forEach((button, b) => ids.push({ id: button.id, path: [index, "buttons", b, "id"] }));
+  });
+  return ids;
+}
 
 /** The interactive figure section (ADR-0015), extracted for composers and the core renderer. */
 export type PluginLinkedFigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;
@@ -1274,7 +1421,17 @@ export interface PluginStorage {
   set(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<void>;
   listKeys(): Promise<string[]>;
+  /**
+   * API 0.1.32. `"failed"`: the plugin's saved file exists but could not be read or parsed, so `get` answers
+   * undefined for keys that may have been saved. After a corrupt file it lasts until something is saved
+   * successfully; after an unreadable one, for the session (nothing is saved then). No file yet is `"ok"`.
+   * Offered to commands, assistant tool calls and setup hooks. Absent on older hosts, and in a Worker inside
+   * `onToolCall` and for a plugin declaring an API before 0.1.32.
+   */
+  loadState?(): Promise<PluginStorageLoadState>;
 }
+
+export type PluginStorageLoadState = "ok" | "failed";
 
 /** Native table input. Plain strings in text columns receive automatic formula subscripts;
  * decimal columns default to formula off. Tables display supplied values and never compute them. */
@@ -1951,7 +2108,10 @@ export const PluginExternalToolRunRequestSchema = z
     model: z.string().regex(/^[a-z0-9.-]{1,64}$/).optional(),
     effort: z.enum(["low", "medium", "high"]).optional(),
     mcpSessionId: z.string().regex(/^[A-Za-z0-9_-]{0,128}$/).optional(),
-    timeoutMs: z.number().int().min(1_000).max(1_800_000).optional()
+    timeoutMs: z.number().int().min(1_000).max(1_800_000).optional(),
+    /** Ids from this command's own `input.attachments` (0.1.32); the host sends the files they name. */
+    attachmentIds: z.array(PluginOverlayAttachmentIdSchema).max(PluginOverlayAttachmentLimits.count)
+      .refine(allUnique, "Attachment ids must be unique.").optional()
   })
   .strict();
 export const PluginExternalToolRunHandleSchema = z
@@ -1973,7 +2133,41 @@ export const PluginExternalToolRunPollSchema = z
   .strict();
 export const PluginExternalToolStatusRequestSchema = z.object({ tool: PluginExternalToolIdSchema, refresh: z.boolean().optional() }).strict();
 export const PluginExternalToolInstallRequestSchema = z.object({ tool: PluginExternalToolIdSchema }).strict();
-export const PluginExternalToolSignInResultSchema = z.object({ launched: z.boolean(), method: z.enum(["terminal.command", "newConsole"]), detail: z.string().optional() }).strict();
+/**
+ * API 0.1.32: `terminal` opens the Terminal (macOS) or a console (Windows) instead of signing in in the
+ * background, for a sign-in that asks for a code; ChemDraft never reads or forwards that code. `account: "api"`
+ * starts the program's own API key sign-in (Claude Code's Console login); Codex refuses it.
+ */
+export const PluginExternalToolSignInRequestSchema = z.object({
+  tool: PluginExternalToolIdSchema,
+  terminal: z.boolean().optional(),
+  account: z.enum(["subscription", "api"]).optional()
+}).strict();
+export const PluginExternalToolSignInIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+/**
+ * API 0.1.32 adds `method: "browser"`, a sign-in the program runs in the background and finishes in the default
+ * browser, and its `signInId` for signInPoll and signInCancel. A Terminal or console sign-in has no id.
+ */
+export const PluginExternalToolSignInResultSchema = z.object({
+  launched: z.boolean(),
+  method: z.enum(["browser", "terminal.command", "newConsole"]),
+  signInId: PluginExternalToolSignInIdSchema.optional(),
+  detail: z.string().optional()
+}).strict();
+/** The sign-in result before API 0.1.32, which a plugin declaring an older API still receives. */
+export const PluginExternalToolLegacySignInResultSchema = z.object({
+  launched: z.boolean(), method: z.enum(["terminal.command", "newConsole"]), detail: z.string().optional()
+}).strict();
+export const PluginExternalToolSignInPollRequestSchema = z.object({ tool: PluginExternalToolIdSchema, signInId: PluginExternalToolSignInIdSchema }).strict();
+export const PluginExternalToolSignInCancelRequestSchema = PluginExternalToolSignInPollRequestSchema;
+/**
+ * "done" means the program ended well and a fresh status check says it is signed in. `detail` is one of the
+ * host's own plain sentences, never the program's output.
+ */
+export const PluginExternalToolSignInStateSchema = z.object({
+  state: z.enum(["waiting", "done", "failed", "cancelled", "timedOut"]),
+  detail: z.string().optional()
+}).strict();
 export const PluginExternalToolRunErrorSchema = z.object({
   code: z.enum(["notInstalled", "notConsented", "busy", "invalidArgs", "unknownRun", "notOwner", "spawnFailed", "limit"]),
   message: z.string()
@@ -2003,6 +2197,12 @@ export type PluginExternalToolInstallRequest = z.input<typeof PluginExternalTool
 export type PluginExternalToolPollRequest = z.input<typeof PluginExternalToolPollRequestSchema>;
 export type PluginExternalToolCancelRequest = z.input<typeof PluginExternalToolCancelRequestSchema>;
 export type PluginExternalToolClearConversationRequest = z.input<typeof PluginExternalToolClearConversationRequestSchema>;
+export type PluginExternalToolSignInRequest = z.input<typeof PluginExternalToolSignInRequestSchema>;
+export type PluginExternalToolSignInResult = z.infer<typeof PluginExternalToolSignInResultSchema>;
+export type PluginExternalToolLegacySignInResult = z.infer<typeof PluginExternalToolLegacySignInResultSchema>;
+export type PluginExternalToolSignInPollRequest = z.input<typeof PluginExternalToolSignInPollRequestSchema>;
+export type PluginExternalToolSignInCancelRequest = z.input<typeof PluginExternalToolSignInCancelRequestSchema>;
+export type PluginExternalToolSignInState = z.infer<typeof PluginExternalToolSignInStateSchema>;
 
 export const AssistantCapabilityPermissions = [
   "document.read", "document.write", "selection.read", "chemistry.compute", "native.execute", "assistant.run"
@@ -2052,8 +2252,12 @@ export interface PluginAssistantAPI {
   callTool(request: { name: string; input: unknown }): Promise<PluginAssistantToolResult>;
   /** Capture the tab and selection at Send; open one labelled history transaction. */
   beginRequest(request: { prompt: string; label?: string }): Promise<{ requestId: string }>;
-  /** Ends the request; previewSvg is an optional SVG data URI, capped at 256 KiB. */
-  endRequest(request: { requestId: string }): Promise<{ touchedIds: string[]; summary: string; split: boolean; previewSvg?: string }>;
+  /**
+   * Ends the request; previewSvg is an optional SVG data URI, capped at 256 KiB. `changed` (API 0.1.32) is true
+   * when this request wrote anything to the document, deletions included, which `touchedIds` leaves out.
+   * A refused write does not count. Absent on older hosts.
+   */
+  endRequest(request: { requestId: string }): Promise<{ touchedIds: string[]; summary: string; split: boolean; changed?: boolean; previewSvg?: string }>;
   createToolSession(request: PluginAssistantToolSessionRequest): Promise<{ sessionId: string; serverName: "chemdraft"; tools: string[] }>;
   closeToolSession(request: { sessionId: string }): Promise<void>;
 }
@@ -2061,7 +2265,12 @@ export interface PluginAssistantAPI {
 export interface PluginToolsAPI {
   status(request: PluginExternalToolStatusRequest): Promise<PluginExternalToolStatus>;
   install(request: PluginExternalToolInstallRequest): Promise<PluginExternalToolStatus>;
-  signIn(request: PluginExternalToolInstallRequest): Promise<z.infer<typeof PluginExternalToolSignInResultSchema>>;
+  /** Starts the program's own sign-in; see {@link PluginExternalToolSignInRequestSchema}. */
+  signIn(request: PluginExternalToolSignInRequest): Promise<PluginExternalToolSignInResult>;
+  /** API 0.1.32: answers at once. Only the plugin that started the sign-in may poll or cancel it. */
+  signInPoll(request: PluginExternalToolSignInPollRequest): Promise<PluginExternalToolSignInState>;
+  /** API 0.1.32: stops the sign-in and its program; a sign-in that has ended keeps its result. */
+  signInCancel(request: PluginExternalToolSignInCancelRequest): Promise<void>;
   run(request: PluginExternalToolRunRequest): Promise<PluginExternalToolRunHandle>;
   poll(request: PluginExternalToolPollRequest): Promise<PluginExternalToolRunPoll>;
   cancel(request: PluginExternalToolCancelRequest): Promise<void>;
@@ -2284,6 +2493,7 @@ export {
   supportsPluginRequestTools,
   supportsPluginHandoffSelection,
   supportsPluginRefusalFields,
+  supportsPluginBrowserSignIn,
   isPinnedRequestToolCapability,
   checkWorkerHandshake,
   type PluginWorkerCapabilityNamespace,

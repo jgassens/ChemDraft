@@ -35,6 +35,34 @@ returns native 2D molecule objects with 3D-derived stereo, without inserting the
 available only during the plugin's own command. See `docs/plugin-architecture/AUTHORING.md` for
 limits, refusal behavior, patch insertion, and the energy honesty rule.
 
+API 0.1.32 adds, for canvas overlays: up to three host-drawn `headerActions` on the contribution
+(`{ id, label, icon: "new" | "settings", commandId }`, delivered as section `header`; the command must not be
+the overlay's own `commandId`, which Send runs, because the button could not work while a request runs);
+`select`, `hint` and `placeholder` in `setContent`'s `prompt`, each falling back to the declaration when omitted (`select: null`
+removes it); the `card` content section with an optional status, `toggle` checkbox and up to three buttons;
+and `layout: "row" | "list"` on overlay `actions`. All are optional and need no new permission.
+
+It also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add
+button and file drops, and needs the permissions of `tools.run` (`assistant.run`, `native.execute`). The
+prompt's input then carries `attachments: { id, name, kind, byteSize }[]` (at most 10), whose ids go to
+`tools.run` as `attachmentIds`; `setContent`'s `prompt.attachments.refuse` names kinds the chosen AI cannot
+read; and user transcript entries take `files`, a list of names. A plugin never receives a file's contents or path.
+
+It also signs in through the browser. `tools.signIn({ tool, terminal?, account? })` runs the program's own
+login in the background and returns `method: "browser"` with a `signInId`; `tools.signInPoll({ tool, signInId })`
+answers at once with `state` `waiting`, `done`, `failed`, `cancelled` or `timedOut` and an optional plain
+`detail`; `tools.signInCancel({ tool, signInId })` stops it. `terminal: true` opens the Terminal or a console
+instead (no id); `account: "api"` starts Claude Code's own API key sign-in and is refused for Codex. A plugin
+declaring an older API (`supportsPluginBrowserSignIn` is false) gets the older result
+(`PluginExternalToolLegacySignInResultSchema`) for the same browser sign-in. `tools.status` reports
+`signedIn` only for a login a ChemDraft run can use and names its kind in `authMethod`.
+
+API 0.1.32 also adds `changed` to `assistant.endRequest`'s answer (true when the request wrote anything,
+deletions included; absent on older hosts) and `storage.loadState()`, which answers `"failed"` when the plugin's
+saved file exists but could not be read or parsed, and `"ok"` otherwise (optional; in a Worker it is offered to
+commands, assistant tool calls and setup hooks of plugins declaring `^0.1.32`, not inside `onToolCall`; outside a
+Worker the host's storage has it whatever API the plugin declares).
+
 API 0.1.14 adds optional `prompt.restoreDraft` to `overlays.setContent`. The host restores it once
 per call into an empty draft only, never overwrites typed text, and never sends it. The string must
 fit the contributed prompt's `maxLength` (at most 20,000); the prompt object remains strict.

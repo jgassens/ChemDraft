@@ -202,7 +202,8 @@ export class PluginSetupLifecycle {
           get: key => use(() => storage.get(key)),
           set: (key, value) => use(() => storage.set(key, value)),
           delete: key => use(() => storage.delete(key)),
-          listKeys: () => use(() => storage.listKeys())
+          listKeys: () => use(() => storage.listKeys()),
+          loadState: () => use(async () => storage.loadState ? storage.loadState() : "ok")
         };
       }
       if (PluginAppHandoffPermissions.every(permission => permissions.includes(permission))) {

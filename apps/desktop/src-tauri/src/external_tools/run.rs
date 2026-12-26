@@ -10,8 +10,11 @@ use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, Condvar, Mutex},
+    process::{ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -19,6 +22,8 @@ use std::{
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LINES: usize = 20_000;
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
+/// How long the end of a sign-in waits for output still held open by something it started.
+const SIGN_IN_READER_WAIT: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KillReason {
@@ -93,6 +98,8 @@ struct Buffer {
     dropped: u64,
     status: RunStatus,
     cancel: Option<KillReason>,
+    /// Set by `kill_now`: no polite stop first, and nothing it printed is waited for.
+    kill_now: bool,
     polled_finished_at: Option<Instant>,
     finished_at: Option<Instant>,
     captured_bytes: usize,
@@ -176,14 +183,42 @@ pub(super) fn supervision_limit(limit: Duration) -> Duration {
 pub(super) fn poll_wait(wait_ms: u64) -> Duration {
     Duration::from_millis(wait_ms.min(1000))
 }
-// Keep credential-file lifetime within the bound run, including failed spawns.
-pub(super) struct RunConfigCleanup(pub(super) Option<PathBuf>);
+// Keep credential and attachment file lifetime within the bound run, including failed spawns.
+pub(super) struct RunConfigCleanup(pub(super) Vec<PathBuf>);
 impl Drop for RunConfigCleanup {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
+        for path in &self.0 {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+/// Sees each stdout line, bounded like the buffer, before it is buffered. Returning false stops
+/// the run.
+pub(super) type StdoutObserver = Box<dyn FnMut(&[u8]) -> bool + Send>;
+/// Receives every bounded line of both streams in place of the buffer, which then stays empty.
+pub(super) type OutputSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
+#[derive(Default)]
+pub(super) struct RunExtras {
+    /// Host-written inputs, removed when the run ends or fails to start.
+    pub(super) files: Vec<PathBuf>,
+    pub(super) stdout_observer: Option<StdoutObserver>,
+    /// Output that must never be kept, such as a sign-in's one-time addresses.
+    pub(super) output_sink: Option<OutputSink>,
+    /// The run is a program's own login, which opens the user's browser. What the program starts
+    /// may outlive it, and must not hold up its end:
+    ///
+    /// - Windows: the program itself stays in the Job Object, but what it starts leaves it, because
+    ///   that is what opens the browser, or the browser itself, and closing the user's browser is
+    ///   not acceptable. ChemDraft only runs native programs, never script shims, so the login
+    ///   itself is never one of the processes that leave.
+    /// - Unix: the process group is ended as for any run. Only a browser survives, which the system
+    ///   starts outside the group, or a process that left the group by itself.
+    ///
+    /// A survivor may have inherited an output pipe, which then stays open as long as it lives. Once
+    /// the program has exited, the readers get `SIGN_IN_READER_WAIT` and are then left behind: such
+    /// a thread holds only its end of the pipe and no lock, keeps draining it so the survivor never
+    /// blocks on it, and ends when the survivor does.
+    pub(super) sign_in: bool,
 }
 
 impl ToolRun {
@@ -224,6 +259,7 @@ impl ToolRun {
             output_limit,
             None,
             codex_auth,
+            RunExtras::default(),
         )
     }
     pub(super) fn spawn_bound(
@@ -233,6 +269,7 @@ impl ToolRun {
         timeout: Duration,
         binding: Option<RunBinding>,
         codex_auth: Option<CodexAuth>,
+        extras: RunExtras,
     ) -> Result<Arc<Self>, String> {
         Self::spawn_supervised(
             rendered,
@@ -242,8 +279,10 @@ impl ToolRun {
             None,
             binding,
             codex_auth,
+            extras,
         )
     }
+    #[allow(clippy::too_many_arguments)]
     fn spawn_supervised(
         rendered: RenderedRun,
         cwd: &Path,
@@ -252,7 +291,16 @@ impl ToolRun {
         output_limit: Option<usize>,
         binding: Option<RunBinding>,
         codex_auth: Option<CodexAuth>,
+        extras: RunExtras,
     ) -> Result<Arc<Self>, String> {
+        let RunExtras {
+            files,
+            stdout_observer,
+            output_sink,
+            sign_in,
+        } = extras;
+        // Armed first: every early return below removes the staged files too.
+        let attachment_cleanup = RunConfigCleanup(files);
         #[cfg(test)]
         let environment = {
             super::test_support::check_path(&rendered.program)?;
@@ -272,8 +320,13 @@ impl ToolRun {
             .map(|home| home.apply(environment))
             .unwrap_or_else(|| environment.clone());
         let mut auth_cleanup = CodexAuthCleanup(codex_auth);
-        let config_cleanup =
-            RunConfigCleanup(binding.as_ref().map(|_| cwd.join("claude-mcp.json")));
+        let config_cleanup = RunConfigCleanup(
+            binding
+                .as_ref()
+                .map(|_| cwd.join("claude-mcp.json"))
+                .into_iter()
+                .collect(),
+        );
         if rendered
             .program
             .extension()
@@ -308,7 +361,7 @@ impl ToolRun {
             .spawn()
             .map_err(|e| format!("Could not start external tool: {e}"))?;
         #[cfg(windows)]
-        let job = match WindowsJob::attach(&child) {
+        let job = match WindowsJob::attach(&child, sign_in) {
             Ok(job) => job,
             Err(error) => {
                 platform::kill_process_tree(child.id());
@@ -334,6 +387,7 @@ impl ToolRun {
                 dropped: 0,
                 status: RunStatus::Running,
                 cancel: None,
+                kill_now: false,
                 polled_finished_at: None,
                 finished_at: None,
                 captured_bytes: 0,
@@ -360,19 +414,22 @@ impl ToolRun {
             child.stdout.take().expect("piped stdout"),
             OutputStream::Stdout,
             shared.clone(),
+            stdout_observer,
+            output_sink.clone(),
         );
         let stderr = reader(
             child.stderr.take().expect("piped stderr"),
             OutputStream::Stderr,
             shared.clone(),
+            None,
+            output_sink,
         );
-        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdin = child.stdin.take().expect("piped stdin");
         // A separate writer lets the watchdog stop a child that never consumes stdin.
-        let writer = thread::spawn(move || {
-            if let Some(text) = rendered.stdin {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            drop(stdin);
+        let stop_input = Arc::new(AtomicBool::new(false));
+        let writer = thread::spawn({
+            let stop = stop_input.clone();
+            move || write_input(stdin, rendered.stdin.as_deref().unwrap_or(""), &stop)
         });
         // Test seams: a test may hold this run's timeout until its child is ready, and observe the
         // configured timeout and terminal status of each run in its directory.
@@ -390,12 +447,12 @@ impl ToolRun {
             let mut interrupt_at = None;
             let status = loop {
                 let armed = timeout_armed();
-                let reason = {
+                let (reason, kill_now) = {
                     let mut b = shared.buffer.lock().unwrap();
                     if b.cancel.is_none() && started.elapsed() >= timeout && armed {
                         b.cancel = Some(KillReason::Timeout);
                     }
-                    b.cancel
+                    (b.cancel, b.kill_now)
                 };
                 if reason.is_some() && interrupt_at.is_none() {
                     #[cfg(unix)]
@@ -405,8 +462,12 @@ impl ToolRun {
                     }
                     interrupt_at = Some(Instant::now());
                 }
-                if interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) {
-                    platform::kill_process_tree(pid);
+                if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
+                {
+                    // A Windows tree kill would also end the browser a sign-in opened.
+                    if cfg!(unix) || !sign_in {
+                        platform::kill_process_tree(pid);
+                    }
                     #[cfg(windows)]
                     job.terminate();
                     let _ = child.kill();
@@ -468,9 +529,15 @@ impl ToolRun {
             drop(job);
             // The child (and its Windows Job Object) has exited; discard credentials now.
             drop(config_cleanup);
+            drop(attachment_cleanup);
+            // Bounded: see write_input.
+            stop_input.store(true, Ordering::SeqCst);
             let _ = writer.join();
-            let _ = stdout.join();
-            let _ = stderr.join();
+            join_readers(
+                [stdout, stderr],
+                sign_in.then_some(SIGN_IN_READER_WAIT),
+                &shared,
+            );
             // Includes exit, cancellation, timeout and app shutdown, plus every isolated probe.
             // Publish completion only after refreshed credentials have been reconciled.
             if let Some(reason) = auth_cleanup.finish() {
@@ -586,6 +653,15 @@ impl ToolRun {
             self.shared.changed.notify_all();
         }
     }
+    /// Ends a process that has nothing to save at once, also one already being stopped politely.
+    pub(super) fn kill_now(&self, reason: KillReason) {
+        let mut b = self.shared.buffer.lock().unwrap();
+        if b.status.is_running() {
+            b.cancel.get_or_insert(reason);
+            b.kill_now = true;
+            self.shared.changed.notify_all();
+        }
+    }
     pub fn wait_finished(&self, timeout: Duration) -> bool {
         let b = self.shared.buffer.lock().unwrap();
         !self
@@ -608,12 +684,93 @@ fn retention_expired(finished: Option<Instant>, polled: Option<Instant>, now: In
         || polled.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(60))
 }
 
+/// Writes the prompt, then closes stdin. A child that exits early fails the write. On Unix the
+/// write is non-blocking and gives up once the supervisor sets `stop` after the process group is
+/// gone, so a reader that escaped the group cannot hold this thread. On Windows the Job Object is
+/// terminated before `stop` is set, which closes every reader and fails a blocked write.
+fn write_input(mut stdin: ChildStdin, text: &str, stop: &AtomicBool) {
+    #[cfg(unix)]
+    let fd = {
+        use std::os::unix::io::AsRawFd;
+        let fd = stdin.as_raw_fd();
+        // SAFETY: fd is the open pipe end this thread owns; only its status flags change.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+        fd
+    };
+    let mut rest = text.as_bytes();
+    while !rest.is_empty() && !stop.load(Ordering::SeqCst) {
+        match stdin.write(rest) {
+            Ok(0) => break,
+            Ok(n) => rest = &rest[n..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
+            #[cfg(unix)]
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let mut ready = libc::pollfd {
+                    fd,
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: one initialized pollfd for the descriptor this thread owns.
+                unsafe {
+                    libc::poll(&mut ready, 1, 50);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Waits until both streams have been read to their end. With a `limit`, readers that are not done
+/// by then are left behind (see `RunExtras::sign_in`), and at once when the run is killed outright.
+fn join_readers(readers: [thread::JoinHandle<()>; 2], limit: Option<Duration>, shared: &Shared) {
+    if let Some(limit) = limit {
+        let exited = Instant::now();
+        while !readers.iter().all(|reader| reader.is_finished()) {
+            if exited.elapsed() >= limit || shared.buffer.lock().unwrap().kill_now {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    for reader in readers {
+        let _ = reader.join();
+    }
+}
+
+fn observe(observer: &mut Option<StdoutObserver>, shared: &Shared, line: &[u8]) {
+    if observer.as_mut().is_some_and(|observe| !observe(line)) {
+        *observer = None;
+        {
+            let mut b = shared.buffer.lock().unwrap();
+            if b.status.is_running() {
+                b.cancel.get_or_insert(KillReason::Cancelled);
+            }
+        }
+        shared.push(
+            OutputStream::Stderr,
+            b"ChemDraft could not record that this run saw attached files, so it was stopped.",
+            false,
+        );
+    }
+}
+
 fn reader(
     input: impl Read + Send + 'static,
     stream: OutputStream,
     shared: Arc<Shared>,
+    mut observer: Option<StdoutObserver>,
+    sink: Option<OutputSink>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let emit = |line: &[u8], truncated: bool| match &sink {
+            Some(sink) => sink(line),
+            None => shared.push(stream, line, truncated),
+        };
         let mut reader = BufReader::new(input);
         let mut line = Vec::new();
         let mut truncated = false;
@@ -625,7 +782,8 @@ fn reader(
             };
             if available.is_empty() {
                 if !line.is_empty() || truncated {
-                    shared.push(stream, &line, truncated);
+                    observe(&mut observer, &shared, &line);
+                    emit(&line, truncated);
                 }
                 break;
             }
@@ -654,7 +812,8 @@ fn reader(
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                shared.push(stream, &line, truncated);
+                observe(&mut observer, &shared, &line);
+                emit(&line, truncated);
                 line.clear();
                 truncated = false;
             }
@@ -715,7 +874,7 @@ fn resume_windows_child(child: &std::process::Child) -> std::io::Result<()> {
 unsafe impl Send for WindowsJob {}
 #[cfg(windows)]
 impl WindowsJob {
-    fn attach(child: &std::process::Child) -> std::io::Result<Self> {
+    fn attach(child: &std::process::Child, release_descendants: bool) -> std::io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::*;
         // SAFETY: null attributes/name request an unnamed, noninheritable job.
@@ -726,7 +885,12 @@ impl WindowsJob {
         let job = Self(handle);
         // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION permits zero initialization.
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | if release_descendants {
+                JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+            } else {
+                0
+            };
         // SAFETY: correct structure size and valid job/process handles, owned for this call.
         if unsafe {
             SetInformationJobObject(

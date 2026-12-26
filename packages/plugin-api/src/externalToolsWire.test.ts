@@ -9,8 +9,13 @@ import {
   PluginExternalToolRunHandleSchema,
   PluginExternalToolRunPollSchema,
   PluginExternalToolRunRequestSchema,
+  PluginExternalToolLegacySignInResultSchema,
+  PluginExternalToolSignInPollRequestSchema,
+  PluginExternalToolSignInRequestSchema,
   PluginExternalToolSignInResultSchema,
-  PluginExternalToolStatusSchema
+  PluginExternalToolSignInStateSchema,
+  PluginExternalToolStatusSchema,
+  supportsPluginBrowserSignIn
 } from "./index";
 
 const fixtureDir = fileURLToPath(new URL("../../../apps/desktop/src/externalTools/__fixtures__/wire/", import.meta.url));
@@ -19,6 +24,8 @@ const schemas = {
   poll: PluginExternalToolRunPollSchema,
   "run-handle": PluginExternalToolRunHandleSchema,
   "run-error": PluginExternalToolRunErrorSchema,
+  // Before "sign-in", whose prefix it shares.
+  "sign-in-state": PluginExternalToolSignInStateSchema,
   "sign-in": PluginExternalToolSignInResultSchema,
   "consent-list": PluginExternalToolConsentListSchema
 };
@@ -36,6 +43,28 @@ describe("external tools serde/Zod wire parity", () => {
       expect(entry![1].parse(value)).toEqual(value);
     });
   }
+
+  it("keeps the older sign-in shape for plugins declaring an API before 0.1.32", () => {
+    const browser = JSON.parse(readFileSync(join(fixtureDir, "sign-in-browser.json"), "utf8")) as unknown;
+    expect(PluginExternalToolLegacySignInResultSchema.safeParse(browser).success).toBe(false);
+    for (const name of ["sign-in-macos.json", "sign-in-windows.json"]) {
+      const value: unknown = JSON.parse(readFileSync(join(fixtureDir, name), "utf8"));
+      expect(PluginExternalToolLegacySignInResultSchema.parse(value)).toEqual(value);
+    }
+    for (const [range, browserSignIn] of [["^0.1.26", false], ["^0.1.31", false], ["0.1.32", true], ["^0.1.32", true], ["~0.1.33", true], ["bogus", false]] as const) {
+      expect(supportsPluginBrowserSignIn(range), range).toBe(browserSignIn);
+    }
+  });
+
+  it("validates sign-in requests and refuses unknown accounts and ids", () => {
+    expect(PluginExternalToolSignInRequestSchema.parse({ tool: "claude" })).toEqual({ tool: "claude" });
+    expect(PluginExternalToolSignInRequestSchema.parse({ tool: "claude", terminal: true, account: "api" })).toEqual({ tool: "claude", terminal: true, account: "api" });
+    for (const bad of [{ tool: "claude", account: "sso" }, { tool: "claude", code: "123456" }, { tool: "gemini" }]) {
+      expect(PluginExternalToolSignInRequestSchema.safeParse(bad).success).toBe(false);
+    }
+    expect(PluginExternalToolSignInPollRequestSchema.safeParse({ tool: "codex", signInId: "../x" }).success).toBe(false);
+    expect(PluginExternalToolSignInStateSchema.safeParse({ state: "running" }).success).toBe(false);
+  });
 
   it("allows a run with no MCP session in PR A", () => {
     const request = { tool: "codex", conversationId: "conversation_1", prompt: "draw water", systemPrompt: "help" };

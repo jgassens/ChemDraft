@@ -1685,7 +1685,7 @@ describe("tools survive the worker boundary", () => {
       listTools: vi.fn(async () => [{ name: "insert_text", description: "Insert", inputSchema: {} }]),
       beginRequest: vi.fn(async () => ({ requestId: "req" })),
       callTool: vi.fn(async () => ({ content: [{ type: "text" as const, text: "inserted" }] })),
-      endRequest: vi.fn(async () => ({ touchedIds: ["text"], summary: "One text", split: false })),
+      endRequest: vi.fn(async () => ({ touchedIds: ["text"], summary: "One text", split: false, changed: true })),
       createToolSession: vi.fn(async () => ({ sessionId: "mcp", serverName: "chemdraft" as const, tools: ["insert_text"] })),
       closeToolSession: vi.fn(async () => {}), closeAllForPlugin: vi.fn()
     };
@@ -1701,13 +1701,35 @@ describe("tools survive the worker boundary", () => {
     } } });
     host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
     await expect(host.invokeCommand("plugin.assistantWorker.submit")).resolves.toMatchObject({
-      result: { content: [{ text: "inserted" }] }, end: { touchedIds: ["text"], split: false }
+      result: { content: [{ text: "inserted" }] }, end: { touchedIds: ["text"], split: false, changed: true }
     });
     expect(assistant.beginRequest).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { prompt: "caption", label: "Caption" });
     expect(assistant.createToolSession).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { requestId: "req" });
     expect(assistant.endRequest).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { requestId: "req" });
     bridge.terminate();
   });
+  it.each([["^0.1.31", "absent"], [`^${PluginApiVersion}`, "failed"]])(
+    "serves storage to a plugin declaring %s", async (apiVersion, loadState) => {
+      const manifest = parsePluginManifest({ id: "org.test.storage-worker", name: "Storage Worker", version: "0",
+        apiVersion, entry: "worker.js", permissions: ["plugin.storage"],
+        contributes: { commands: [{ id: "plugin.storageWorker.run", title: "Run" }] } });
+      const values = new Map<string, unknown>();
+      const host = new PluginHost({ createStorage: () => ({
+        get: async <T,>(key: string) => values.get(key) as T | undefined,
+        set: async (key, value) => { values.set(key, value); },
+        delete: async key => { values.delete(key); },
+        listKeys: async () => [...values.keys()],
+        loadState: async () => "failed"
+      }) });
+      const bridge = startWorkerRoutedPlugin({ manifest, commandHandlers: { "plugin.storageWorker.run": async ({ storage }) => {
+        await storage!.set("a", 1);
+        return { a: await storage!.get("a"), keys: await storage!.listKeys(),
+          state: storage!.loadState ? await storage!.loadState() : "absent" };
+      } } });
+      host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
+      await expect(host.invokeCommand("plugin.storageWorker.run")).resolves.toEqual({ a: 1, keys: ["a"], state: loadState });
+      bridge.terminate();
+    });
   it("round-trips every external-tools method and omits it without assistant.run", async () => {
     const manifest = parsePluginManifest({
       id: "org.test.tools-worker", name: "Worker Tools", version: "0", apiVersion: "^0.1.8", entry: "x",
@@ -1717,14 +1739,20 @@ describe("tools survive the worker boundary", () => {
     const status = Object.values(statuses)[0]! as PluginExternalToolStatus;
     const externalTools = {
       status: vi.fn(async () => status), install: vi.fn(async () => status),
-      signIn: vi.fn(async () => ({ launched: true, method: "terminal.command" as const })),
+      signIn: vi.fn(async (_plugin: unknown, _request: unknown, options?: { legacy?: boolean }) => options?.legacy
+        ? { launched: true, method: "terminal.command" as const }
+        : { launched: true, method: "browser" as const, signInId: "s1" }),
+      signInPoll: vi.fn(async () => ({ state: "timedOut" as const, detail: "The sign-in was stopped after 10 minutes." })),
+      signInCancel: vi.fn(async () => undefined),
       run: vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: status.probedAt })),
       poll: vi.fn(async () => ({ lines: [], nextCursor: 0, droppedLines: 0, status: { state: "running" as const } })),
       cancel: vi.fn(async () => undefined), clearConversation: vi.fn(async () => undefined), cancelAllForPlugin: vi.fn()
     };
     const registration: PluginWorkerRegistration = { manifest, commandHandlers: { "plugin.toolsWorker.run": async (context) => {
       await context.tools!.status({ tool: "codex" }); await context.tools!.install({ tool: "codex" });
-      await context.tools!.signIn({ tool: "codex" });
+      expect(await context.tools!.signIn({ tool: "codex" })).toEqual({ launched: true, method: "terminal.command" });
+      expect(await context.tools!.signInPoll({ tool: "codex", signInId: "s1" })).toEqual({ state: "timedOut", detail: "The sign-in was stopped after 10 minutes." });
+      await context.tools!.signInCancel({ tool: "codex", signInId: "s1" });
       await context.tools!.run({ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s", mcpSessionId: "mcp" });
       await context.tools!.poll({ runId: "run", cursor: 0 }); await context.tools!.cancel({ runId: "run" });
       await context.tools!.clearConversation({ tool: "codex", conversationId: "conversation_1" });
@@ -1733,8 +1761,19 @@ describe("tools survive the worker boundary", () => {
     const bridge = startWorkerRoutedPlugin(registration);
     host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
     await host.invokeCommand("plugin.toolsWorker.run");
-    for (const method of [externalTools.status, externalTools.install, externalTools.signIn, externalTools.run, externalTools.poll, externalTools.cancel, externalTools.clearConversation]) expect(method).toHaveBeenCalledOnce();
+    for (const method of [externalTools.status, externalTools.install, externalTools.signIn, externalTools.signInPoll, externalTools.signInCancel,
+      externalTools.run, externalTools.poll, externalTools.cancel, externalTools.clearConversation]) expect(method).toHaveBeenCalledOnce();
+    expect(externalTools.signIn).toHaveBeenCalledWith(expect.objectContaining({ id: manifest.id }), { tool: "codex" }, { legacy: true });
     bridge.terminate();
+
+    // A worker declaring API 0.1.32 gets the browser sign-in and its id across the bridge.
+    const current = parsePluginManifest({ ...manifest, id: "org.test.tools-worker-current", apiVersion: `^${PluginApiVersion}`,
+      contributes: { commands: [{ id: "plugin.toolsWorkerCurrent.run", title: "Run" }] } });
+    const currentBridge = startWorkerRoutedPlugin({ manifest: current, commandHandlers: { "plugin.toolsWorkerCurrent.run": (context) => context.tools!.signIn({ tool: "claude", account: "api" }) } });
+    host.registerPlugin(current, delegatingOptions(current, currentBridge));
+    await expect(host.invokeCommand("plugin.toolsWorkerCurrent.run")).resolves.toEqual({ launched: true, method: "browser", signInId: "s1" });
+    expect(externalTools.signIn).toHaveBeenLastCalledWith(expect.objectContaining({ id: current.id }), { tool: "claude", account: "api" });
+    currentBridge.terminate();
 
     const denied = parsePluginManifest({ ...manifest, id: "org.test.no-tools-worker", permissions: [], contributes: { commands: [{ id: "plugin.noToolsWorker.run", title: "Run" }] } });
     const deniedBridge = startWorkerRoutedPlugin({ manifest: denied, commandHandlers: { "plugin.noToolsWorker.run": (context) => typeof context.tools } });

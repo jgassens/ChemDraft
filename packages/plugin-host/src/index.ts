@@ -759,6 +759,7 @@ import type {
   PluginOverlaysAPI,
   PluginOverlayTranscriptEntry,
   PluginOverlayContentSection,
+  PluginOverlayContentPrompt,
   PluginAnalysisQuery,
   PluginAnalysisRecord,
   PluginAnalyzerContribution,
@@ -785,6 +786,11 @@ import type {
   PluginExternalToolPollRequest,
   PluginExternalToolCancelRequest,
   PluginExternalToolClearConversationRequest,
+  PluginExternalToolSignInRequest,
+  PluginExternalToolSignInResult,
+  PluginExternalToolSignInPollRequest,
+  PluginExternalToolSignInCancelRequest,
+  PluginExternalToolSignInState,
   RecognitionConfidenceTier,
   RecognitionProposalReview,
   RecognitionWarning,
@@ -836,6 +842,8 @@ import {
   PluginOverlayTranscriptRequestSchema,
   snapshotPanelReport,
   PluginOverlayContentRequestSchema,
+  PluginCanvasOverlayHeaderSectionId,
+  overlayContentControlIds,
   PluginOverlayOpenRequestSchema,
   PluginCommandInputSchema,
   PluginPromptTextRequestSchema,
@@ -847,7 +855,13 @@ import {
   PluginExternalToolRunPollSchema,
   PluginExternalToolStatusRequestSchema,
   PluginExternalToolInstallRequestSchema,
+  PluginExternalToolSignInRequestSchema,
   PluginExternalToolSignInResultSchema,
+  PluginExternalToolLegacySignInResultSchema,
+  PluginExternalToolSignInPollRequestSchema,
+  PluginExternalToolSignInCancelRequestSchema,
+  PluginExternalToolSignInStateSchema,
+  supportsPluginBrowserSignIn,
   PluginExternalToolPollRequestSchema,
   PluginExternalToolCancelRequestSchema,
   PluginExternalToolClearConversationRequestSchema,
@@ -1146,8 +1160,20 @@ export type HostRecognitionOutcome = PluginRecognitionResult & { hostReview?: Ho
 export interface PluginHostExternalTools {
   status(plugin: { id: string; name: string }, request: PluginExternalToolStatusRequest): PluginExternalToolStatus | Promise<PluginExternalToolStatus>;
   install(plugin: { id: string; name: string }, request: PluginExternalToolInstallRequest, signal: AbortSignal): PluginExternalToolStatus | Promise<PluginExternalToolStatus>;
-  signIn(plugin: { id: string; name: string }, request: PluginExternalToolInstallRequest): { launched: boolean; method: "terminal.command" | "newConsole"; detail?: string } | Promise<{ launched: boolean; method: "terminal.command" | "newConsole"; detail?: string }>;
-  run(plugin: { id: string; name: string }, request: PluginExternalToolRunRequest): PluginExternalToolRunHandle | Promise<PluginExternalToolRunHandle>;
+  /**
+   * Starts the program's own sign-in. With `legacy`, the plugin declares an API older than 0.1.32: the embedder
+   * signs in the same way but answers in the older shape, with the Terminal or console method of its platform and
+   * no `signInId`, and must notice the end of that sign-in in the plugin's later `status` calls.
+   */
+  signIn(plugin: { id: string; name: string }, request: PluginExternalToolSignInRequest, options?: { legacy?: boolean }): PluginExternalToolSignInResult | Promise<PluginExternalToolSignInResult>;
+  /** Answers at once. Refuses an id that is unknown or that another plugin started. */
+  signInPoll(plugin: { id: string; name: string }, request: PluginExternalToolSignInPollRequest): PluginExternalToolSignInState | Promise<PluginExternalToolSignInState>;
+  signInCancel(plugin: { id: string; name: string }, request: PluginExternalToolSignInCancelRequest): void | Promise<void>;
+  /** `attachmentIds`, when present, were given to this plugin in the command now running. The embedder
+   * replaces them with the files it holds, and never hands the plugin a file's contents.
+   * `signal` aborts when the calling command ends or is stopped, and applies until the program has started:
+   * the embedder closes what it is asking the user, saves no answer not yet given, and starts nothing. */
+  run(plugin: { id: string; name: string }, request: PluginExternalToolRunRequest, signal?: AbortSignal): PluginExternalToolRunHandle | Promise<PluginExternalToolRunHandle>;
   poll(plugin: { id: string; name: string }, request: PluginExternalToolPollRequest): PluginExternalToolRunPoll | Promise<PluginExternalToolRunPoll>;
   cancel(plugin: { id: string; name: string }, request: PluginExternalToolCancelRequest): void | Promise<void>;
   clearConversation(plugin: { id: string; name: string }, request: PluginExternalToolClearConversationRequest): void | Promise<void>;
@@ -1234,7 +1260,7 @@ export interface PluginHostOptions {
   overlays?: {
     setStatus(pluginId: string, overlayId: string, text: string): void | Promise<void>;
     setTranscript?(pluginId: string, overlayId: string, entries: PluginOverlayTranscriptEntry[]): void | Promise<void>;
-    setContent?(pluginId: string, overlayId: string, sections: PluginOverlayContentSection[], prompt?: { disabled?: boolean; restoreDraft?: string }): void | Promise<void>;
+    setContent?(pluginId: string, overlayId: string, sections: PluginOverlayContentSection[], prompt?: PluginOverlayContentPrompt): void | Promise<void>;
     open?(pluginId: string, overlayId: string, focus: boolean): void | Promise<void>;
   };
   assistant?: PluginHostAssistant;
@@ -1493,7 +1519,7 @@ export class PluginHost {
   private readonly openImageRequests = new Map<symbol, Set<AbortController>>();
   private readonly providedImagesByInvocation = new Map<symbol, PluginProvidedImage[]>();
   private readonly openRecognitionRequests = new Map<symbol, Set<AbortController>>();
-  private readonly openExternalToolInstalls = new Map<symbol, Set<AbortController>>();
+  private readonly openExternalToolRequests = new Map<symbol, Set<AbortController>>();
   /** Real recognition insertions withheld from plugins without `document.read`, per invocation, keyed
    *  by the opaque `ref` the plugin was handed instead (see `HostHeldRecognitionPatchOp`). */
   private readonly heldRecognitionPatches = new Map<symbol, Map<string, NormalizedProposedDocumentPatch>>();
@@ -1840,8 +1866,12 @@ export class PluginHost {
     const plugin = this.requireRegisteredPlugin(pluginId);
     if (input.source === "overlay") {
       this.requirePermission(pluginId, "ui.canvas");
-      if (!plugin.manifest.contributes.canvasOverlays?.some(overlay => overlay.id === input.overlayId)) {
+      const overlay = plugin.manifest.contributes.canvasOverlays?.find(item => item.id === input.overlayId);
+      if (!overlay) {
         throw new PluginHostError(`Plugin "${pluginId}" does not declare overlay "${input.overlayId}".`);
+      }
+      if (input.attachments?.some(file => !overlay.attachments?.kinds.includes(file.kind))) {
+        throw new PluginHostError(`Overlay "${input.overlayId}" does not accept one of the attached files.`);
       }
     } else if (!plugin.manifest.contributes.panels.some(panel => panel.id === input.panelId)) {
       throw new PluginHostError(`Plugin "${pluginId}" does not declare panel "${input.panelId}".`);
@@ -2384,7 +2414,7 @@ export class PluginHost {
       createToolSession: async r => assistantCall("createToolSession", [r]),
       closeToolSession: async r => assistantCall("closeToolSession", [r])
     } : undefined;
-    const storage = this.hasPermission(pluginId, "plugin.storage") ? this.getStorage(pluginId) : undefined;
+    const storage = this.hasPermission(pluginId, "plugin.storage") ? withLoadState(this.getStorage(pluginId)) : undefined;
     const selection: PluginSelectionAPI | undefined = this.hasPermission(pluginId, "selection.read")
       ? {
           getSelection: () => withCapabilitySlot(async () => {
@@ -2412,14 +2442,14 @@ export class PluginHost {
       if (!overlay) throw new PluginHostError(`Plugin "${pluginId}" does not own overlay "${overlayId}".`);
       return overlay;
     };
-    const requireOwnReportCommands = (report: PluginPanelReport) => {
+    const requireOwnCommand = (commandId: string) => {
       const current = this.requireRegisteredPlugin(pluginId);
-      const requireOwnCommand = (commandId: string) => {
-        if (!current.manifest.contributes.commands.some(command => command.id === commandId)
-            || this.commands.get(commandId)?.pluginId !== pluginId) {
-          throw new PluginHostError(`Panel controls must use this plugin's own commands: "${commandId}" is not owned by "${pluginId}".`);
-        }
-      };
+      if (!current.manifest.contributes.commands.some(command => command.id === commandId)
+          || this.commands.get(commandId)?.pluginId !== pluginId) {
+        throw new PluginHostError(`Panel controls must use this plugin's own commands: "${commandId}" is not owned by "${pluginId}".`);
+      }
+    };
+    const requireOwnReportCommands = (report: PluginPanelReport) => {
       for (const section of report.sections) {
         if (section.kind === "prompt") {
           requireOwnCommand(section.commandId);
@@ -2461,12 +2491,35 @@ export class PluginHost {
             if (!snapshot.ok) throw new PluginHostError(snapshot.issue.message);
             const parsed = PluginOverlayContentRequestSchema.parse(snapshot.data);
             const overlay = requireOwnOverlay(parsed.overlayId);
-            // Content control ids must also be distinct from the permanent composer/select.
-            const report = PluginPanelReportSchema.parse({ title: overlay.title, sections: [overlay.prompt, ...parsed.sections] });
+            // Content control ids must also be distinct from the permanent composer, the live
+            // select and the header actions.
+            const select = parsed.prompt?.select === undefined ? overlay.prompt.select : parsed.prompt.select ?? undefined;
+            const ids = new Set<string>();
+            const addId = (id: string) => {
+              if (ids.has(id)) throw new PluginHostError(`Duplicate overlay control id "${id}".`);
+              ids.add(id);
+            };
+            addId(overlay.prompt.id);
+            if (select) addId(select.id);
+            if (overlay.headerActions?.length) {
+              addId(PluginCanvasOverlayHeaderSectionId);
+              overlay.headerActions.forEach(action => addId(action.id));
+            }
+            overlayContentControlIds(parsed.sections).forEach(({ id }) => addId(id));
+            if (parsed.prompt?.attachments && !overlay.attachments) {
+              throw new PluginHostError(`Overlay "${overlay.id}" does not declare attachments.`);
+            }
             if (parsed.prompt?.restoreDraft !== undefined && parsed.prompt.restoreDraft.length > overlay.prompt.maxLength) {
               throw new PluginHostError(`Restored draft exceeds the overlay prompt's ${overlay.prompt.maxLength} character limit.`);
             }
-            requireOwnReportCommands(report);
+            requireOwnReportCommands({ title: overlay.title, sections: [{ ...overlay.prompt, select }, ...parsed.sections.flatMap(section =>
+              section.kind === "card"
+                ? [{ kind: "actions" as const, id: section.id, buttons: [
+                  ...(section.toggle ? [{ id: section.toggle.id, label: section.title, commandId: section.toggle.commandId,
+                    disabled: false, tone: "default" as const }] : []),
+                  ...(section.buttons ?? [])] }]
+                : [section])] });
+            for (const action of overlay.headerActions ?? []) requireOwnCommand(action.commandId);
             if (!this.overlays?.setContent) throw new PluginHostError("This host provides no canvas content.");
             await this.overlays.setContent(pluginId, parsed.overlayId, parsed.sections, parsed.prompt);
           },
@@ -2528,7 +2581,9 @@ export class PluginHost {
           status: (request) => this.externalToolStatusForPlugin(pluginId, request),
           install: (request) => this.externalToolInstallForPlugin(pluginId, invocationToken, request),
           signIn: (request) => this.externalToolSignInForPlugin(pluginId, request),
-          run: (request) => this.externalToolRunForPlugin(pluginId, request, contextInvocation?.cancelSignal),
+          signInPoll: (request) => this.externalToolSignInPollForPlugin(pluginId, request),
+          signInCancel: (request) => this.externalToolSignInCancelForPlugin(pluginId, request),
+          run: (request) => this.externalToolRunForPlugin(pluginId, invocationToken, request, contextInvocation?.cancelSignal),
           poll: (request) => this.externalToolPollForPlugin(pluginId, request),
           cancel: (request) => this.externalToolCancelForPlugin(pluginId, request),
           clearConversation: (request) => this.externalToolClearConversationForPlugin(pluginId, request)
@@ -3566,7 +3621,8 @@ export class PluginHost {
               repeatUnitCleanup: beginScopedRepeatUnitCleanup(document),
               recognized: false,
               writeStop: new AbortController(),
-              recognizedImages: []
+              recognizedImages: [],
+              ...(input?.attachments?.length ? { attachmentIds: new Set(input.attachments.map(file => file.id)) } : {})
             });
             const cancel = () => this.finishCommandInvocation(invocationToken);
             invocationContext.signal?.addEventListener("abort", cancel, { once: true });
@@ -3644,6 +3700,7 @@ export class PluginHost {
       check(overlay.commandId, `overlay "${overlay.id}"`);
       check(overlay.prompt.commandId, `overlay "${overlay.id}" prompt`);
       check(overlay.prompt.select?.commandId, `overlay "${overlay.id}" select`);
+      for (const action of overlay.headerActions ?? []) check(action.commandId, `overlay "${overlay.id}" header action "${action.id}"`);
     }
     for (const menu of manifest.contributes.menus) {
       check(menu.commandId, `menu "${menu.id}"`);
@@ -3672,6 +3729,18 @@ export class PluginHost {
     return { id: plugin.manifest.id, name: plugin.manifest.name };
   }
 
+  /**
+   * The user pressed Stop on the request `commandId` is running: its open `tools.run` and `tools.install`
+   * requests abort at once, and one it sends after this is refused. The command itself goes on.
+   */
+  stopExternalToolRequests(commandId: string): void {
+    for (const [invocationToken, invocation] of this.#activeCommandInvocations) {
+      if (invocation.commandId !== commandId) continue;
+      invocation.externalToolsStopped = true;
+      for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) controller.abort(requestStopped());
+    }
+  }
+
   private async externalToolStatusForPlugin(
     pluginId: string,
     request: PluginExternalToolStatusRequest
@@ -3693,31 +3762,69 @@ export class PluginHost {
         `Plugin "${pluginId}" may call tools.install only while one of its own commands is executing.`
       );
     }
+    return PluginExternalToolStatusSchema.parse(await this.whileCommandRuns(invocationToken,
+      signal => this.externalTools!.install(plugin, parsed, signal)));
+  }
+
+  /** Calls `call` with a signal that aborts when the command ends or is stopped, or at once if it already has. */
+  private async whileCommandRuns<T>(invocationToken: symbol, call: (signal: AbortSignal) => T | Promise<T>): Promise<T> {
+    if (this.#activeCommandInvocations.get(invocationToken)?.externalToolsStopped) throw requestStopped();
     const abortController = new AbortController();
-    const requests = this.openExternalToolInstalls.get(invocationToken) ?? new Set<AbortController>();
+    if (!this.#activeCommandInvocations.has(invocationToken)) abortController.abort(requestStopped());
+    const requests = this.openExternalToolRequests.get(invocationToken) ?? new Set<AbortController>();
     requests.add(abortController);
-    this.openExternalToolInstalls.set(invocationToken, requests);
+    this.openExternalToolRequests.set(invocationToken, requests);
     try {
-      return PluginExternalToolStatusSchema.parse(await this.externalTools!.install(plugin, parsed, abortController.signal));
+      return await call(abortController.signal);
     } finally {
       requests.delete(abortController);
-      if (requests.size === 0) this.openExternalToolInstalls.delete(invocationToken);
+      if (requests.size === 0) this.openExternalToolRequests.delete(invocationToken);
     }
   }
 
-  private async externalToolSignInForPlugin(pluginId: string, request: PluginExternalToolInstallRequest) {
+  private async externalToolSignInForPlugin(pluginId: string, request: PluginExternalToolSignInRequest): Promise<PluginExternalToolSignInResult> {
     const plugin = this.externalToolsFor(pluginId);
-    const parsed = PluginExternalToolInstallRequestSchema.parse(request);
+    const parsed = PluginExternalToolSignInRequestSchema.parse(request);
+    // A plugin built for an older API validates the older result strictly.
+    if (!supportsPluginBrowserSignIn(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) {
+      return PluginExternalToolLegacySignInResultSchema.parse(await this.externalTools!.signIn(plugin, parsed, { legacy: true }));
+    }
     return PluginExternalToolSignInResultSchema.parse(await this.externalTools!.signIn(plugin, parsed));
   }
 
-  private async externalToolRunForPlugin(pluginId: string, request: PluginExternalToolRunRequest,
+  private async externalToolSignInPollForPlugin(pluginId: string, request: PluginExternalToolSignInPollRequest): Promise<PluginExternalToolSignInState> {
+    const plugin = this.externalToolsFor(pluginId);
+    const parsed = PluginExternalToolSignInPollRequestSchema.parse(request);
+    return PluginExternalToolSignInStateSchema.parse(await this.externalTools!.signInPoll(plugin, parsed));
+  }
+
+  private async externalToolSignInCancelForPlugin(pluginId: string, request: PluginExternalToolSignInCancelRequest): Promise<void> {
+    const plugin = this.externalToolsFor(pluginId);
+    await this.externalTools!.signInCancel(plugin, PluginExternalToolSignInCancelRequestSchema.parse(request));
+  }
+
+  private async externalToolRunForPlugin(pluginId: string, invocationToken: symbol | undefined, request: PluginExternalToolRunRequest,
     signal?: AbortSignal): Promise<PluginExternalToolRunHandle> {
     signal?.throwIfAborted();
     const plugin = this.externalToolsFor(pluginId);
-    const parsed = PluginExternalToolRunRequestSchema.parse(request);
+    const result = PluginExternalToolRunRequestSchema.safeParse(request);
+    if (!result.success) {
+      const issue = result.error.issues.find(item => item.path[0] === "attachmentIds");
+      throw issue ? invalidAttachments("Pass at most 10 different attachment ids, as the command's input gave them.") : result.error;
+    }
+    const parsed = result.data;
+    if (parsed.attachmentIds?.length) {
+      const invocation = invocationToken && this.#activeCommandInvocations.get(invocationToken);
+      const given = invocation && invocation.pluginId === pluginId ? invocation.attachmentIds : undefined;
+      if (!parsed.attachmentIds.every(id => given?.has(id))) {
+        throw invalidAttachments("An attached file is not part of the request that is running. Add it again and send a new request.");
+      }
+    }
     const tools = this.externalTools!;
-    const run = PluginExternalToolRunHandleSchema.parse(await tools.run(plugin, parsed));
+    // The command's end matters only until the program has started: it closes a permission dialog still open.
+    const run = PluginExternalToolRunHandleSchema.parse(await (invocationToken
+      ? this.whileCommandRuns(invocationToken, abort => tools.run(plugin, parsed, abort))
+      : tools.run(plugin, parsed)));
     if (signal) {
       const cancel = async () => {
         try { await tools.cancel(plugin, { runId: run.runId }); } catch { /* The run may already have ended. */ }
@@ -4142,10 +4249,10 @@ export class PluginHost {
       controller.abort();
     }
     this.openRecognitionRequests.delete(invocationToken);
-    for (const controller of this.openExternalToolInstalls.get(invocationToken) ?? []) {
-      controller.abort();
+    for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) {
+      controller.abort(requestStopped());
     }
-    this.openExternalToolInstalls.delete(invocationToken);
+    this.openExternalToolRequests.delete(invocationToken);
     if (pluginId && this.openTextPrompts.get(pluginId)?.invocationToken === invocationToken) {
       this.cancelOpenTextPrompt(pluginId);
     }
@@ -4172,10 +4279,10 @@ export class PluginHost {
         controller.abort();
       }
       this.openRecognitionRequests.delete(invocationToken);
-      for (const controller of this.openExternalToolInstalls.get(invocationToken) ?? []) {
+      for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) {
         controller.abort();
       }
-      this.openExternalToolInstalls.delete(invocationToken);
+      this.openExternalToolRequests.delete(invocationToken);
     }
   }
 
@@ -4207,6 +4314,16 @@ export class PluginHost {
   }
 }
 
+/** The refusal of a `tools.run` or `tools.install` whose command ended or was stopped. */
+function requestStopped(): Error {
+  return Object.assign(new PluginHostError("The request was stopped."), { code: "cancelled" });
+}
+
+/** A `tools.run` refusal with the native runner's own code for bad arguments. */
+function invalidAttachments(message: string): Error {
+  return Object.assign(new PluginHostError(message), { code: "invalidArgs" });
+}
+
 interface ActiveCommandInvocation {
   execution?: RequestToolExecution;
   /** The base of every write this invocation issues (`DocumentWriteBase`): taken as the host first handed it
@@ -4219,6 +4336,8 @@ interface ActiveCommandInvocation {
   /** This command's latest write, refused because the user was typing an atom label (`noteWriteOutcome`). */
   labelEditRefusal?: LabelEditWriteRefusal;
   writeStop: AbortController;
+  /** The user stopped this command's request: no further `tools.run` or `tools.install` is taken. */
+  externalToolsStopped?: boolean;
   menuInvocation?: AppHandoffMenuInvocation;
   assistantHandoff?: AssistantAppHandoffInvocation;
   sharedAssistant?: SharedAssistantRequestBinding;
@@ -4247,6 +4366,8 @@ interface ActiveCommandInvocation {
    * each insertion's, taken from the document the inserting write committed. */
   writeScopePages?: PluginWriteScopePages;
   repeatUnitCleanup?: ScopedRepeatUnitCleanup;
+  /** Files the user sent with this command; `tools.run` accepts no other ids, and only while it runs. */
+  attachmentIds?: ReadonlySet<string>;
   pluginId: string;
   commandId: string;
   commandTitle: string;
@@ -4448,6 +4569,19 @@ function dataUriBytes(uri: string): Uint8Array | undefined {
   }
 }
 
+/** A host's own storage may omit loadState. It then has no load to report, so the answer is "ok": a plugin
+ * that is offered the method is never refused. */
+function withLoadState(storage: PluginStorage): PluginStorage {
+  if (storage.loadState) return storage;
+  return {
+    get: <T>(key: string) => storage.get<T>(key),
+    set: (key, value) => storage.set(key, value),
+    delete: key => storage.delete(key),
+    listKeys: () => storage.listKeys(),
+    loadState: async () => "ok"
+  };
+}
+
 class ScopedPluginStorage implements PluginStorage {
   constructor(private readonly values: Map<string, unknown>) {}
 
@@ -4468,6 +4602,11 @@ class ScopedPluginStorage implements PluginStorage {
 
   async listKeys(): Promise<string[]> {
     return Array.from(this.values.keys()).sort();
+  }
+
+  /** Nothing is read from disk, so nothing can fail to load. */
+  async loadState(): Promise<"ok"> {
+    return "ok";
   }
 }
 

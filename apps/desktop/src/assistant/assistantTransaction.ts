@@ -33,6 +33,8 @@ interface Transaction extends BeginAssistantTransaction {
 export interface AssistantTransactionResult {
   split: boolean;
   touchedIds: string[];
+  /** This request wrote to the document at least once, deletions included. */
+  changed: boolean;
 }
 
 export class AssistantTransactions {
@@ -143,7 +145,7 @@ export class AssistantTransactions {
     if (![...this.transactions.values()].some(candidate => !candidate.ended)) {
       this.unsubscribe?.(); this.unsubscribe = undefined;
     }
-    return { split: tx.split, touchedIds: selected };
+    return { split: tx.split, touchedIds: selected, changed: tx.writes > 0 };
   }
 
   undoOwnTransaction(txId: string): boolean {

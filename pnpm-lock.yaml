@@ -152,6 +152,9 @@ importers:
       '@tauri-apps/plugin-updater':
         specifier: ^2.12.0
         version: 2.12.0
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
       ketcher-react:
         specifier: ^3.12.0
         version: 3.12.0(@types/react@19.2.15)(immutable@3.7.6)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)

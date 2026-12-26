@@ -418,6 +418,53 @@ describe("useFileDrops through a fake host", { timeout: 30_000 }, () => {
     root = createRoot(container);
   });
 
+  it.each([
+    ["css", 1.5, { x: 40, y: 60 }, "/Users/me/"],
+    ["physical", 1.5, { x: 60, y: 90 }, "C:\\Drops\\"]
+  ])("gives a native drop to the overlay at its point (%s units), documents included, and the page nothing", async (units, ratio, position, folder) => {
+    vi.stubGlobal("devicePixelRatio", ratio);
+    try {
+      const { host } = fakeHost();
+      const taken = vi.fn();
+      const attachmentDrop = vi.fn((point?: { x: number; y: number }) => point && point.x < 100 ? taken : undefined);
+      native.desktop = true;
+      await mount({ ...host, attachmentDrop });
+      const drop = async (at: object) => act(async () => { native.events.get(DOCUMENT_FILE_DROP_EVENT)!({
+        paths: [`${folder}a.cdxml`, `${folder}b.mol`, `${folder}c.png`], position: at, units }); });
+      await drop(position);
+      expect(attachmentDrop).toHaveBeenLastCalledWith({ x: 40, y: 60 });
+      expect(taken.mock.calls[0]![0].map((source: { name: string }) => source.name)).toEqual(["a.cdxml", "b.mol", "c.png"]);
+      host.closeTabPromptRef.current = {};
+      await drop(position);
+      // Asked all the same, which ends the highlight; the files go nowhere.
+      expect(attachmentDrop).toHaveBeenCalledTimes(2);
+      expect(taken).toHaveBeenCalledOnce();
+      expect(host.openDroppedDocumentPaths).not.toHaveBeenCalled();
+      expect(host.commitDocumentChangeWithPageFit).not.toHaveBeenCalled();
+      expect(host.setTabStatus).not.toHaveBeenCalled();
+      expect(host.setStatus).not.toHaveBeenCalled();
+      host.closeTabPromptRef.current = undefined;
+      nativeFile(`${folder}a.cdxml`, new Uint8Array(1));
+      await act(async () => { native.events.get(DOCUMENT_FILE_DROP_EVENT)!({ paths: [`${folder}a.cdxml`], position: { x: 900, y: 900 }, units }); });
+      await eventually(() => expect(host.openDroppedDocumentPaths).toHaveBeenCalledWith([`${folder}a.cdxml`]));
+      expect(taken).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("gives a browser drop to the overlay at its point, and the page nothing", async () => {
+    const { host } = fakeHost();
+    const taken = vi.fn();
+    native.desktop = false;
+    await mount({ ...host, attachmentDrop: point => point && point.x < 100 ? taken : undefined });
+    const event = new MouseEvent("drop", { bubbles: true, cancelable: true, clientX: 40, clientY: 60 });
+    Object.defineProperty(event, "dataTransfer", { value: { files: [new File(["x"], "a.cdxml")] } });
+    await act(async () => { document.body.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(taken.mock.calls[0]![0].map((source: { name: string }) => source.name)).toEqual(["a.cdxml"]);
+    expect(host.openDocumentBatch).not.toHaveBeenCalled();
+    expect(host.setTabStatus).not.toHaveBeenCalled();
+  });
+
   it("shows the missed-drop status, except while the close-tab question is open or the app is quitting", async () => {
     const { host } = fakeHost();
     native.desktop = true;

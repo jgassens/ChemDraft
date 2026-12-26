@@ -138,6 +138,41 @@ function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = 
 
 afterEach(() => vi.useRealTimers());
 
+describe("assistant endRequest changed", () => {
+  it("is true for a request that only deletes, whose touchedIds are empty", async () => {
+    const s = setup();
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "Delete it" });
+      const deleted = await s.controller.callTool(s.plugin, { name: "delete_objects", input: { objectIds: [s.molecule.id] } });
+      expect(deleted.isError, JSON.stringify(deleted)).not.toBe(true);
+      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: [], changed: true });
+    } finally { await s.finish(); }
+  });
+
+  it("is false after a refused write", async () => {
+    const s = setup();
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "Delete something else" });
+      const refused = await s.controller.callTool(s.plugin, { name: "delete_objects", input: { objectIds: [s.text.id] } });
+      expect(refused.structuredContent).toMatchObject({ refused: true });
+      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: [], changed: false,
+        summary: "No objects changed." });
+    } finally { await s.finish(); }
+  });
+
+  it("says the page changed when a write tracked no object ids", async () => {
+    const s = setup();
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "Tidy the page" });
+      // A write that reports no object ids (a page-level change), straight through the request's transaction.
+      const document = s.context.getDocument()!;
+      s.transactions.writeAssistantTransaction(requestId, { ...document, title: `${document.title} (tidied)` }, []);
+      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: [], changed: true,
+        summary: "The page changed." });
+    } finally { await s.finish(); }
+  });
+});
+
 describe("assistant write structural sharing", () => {
   it("groups insert_table and a later scoped edit into one request transaction", async () => {
     const s = setup();
@@ -1290,7 +1325,7 @@ describe("session-scoped plugin assistant tools", () => {
       expect(await s.bridge(session.sessionId, "style_objects", { objectIds: ["plugin-note"], style: { color: "#123456" } }))
         .toMatchObject({ result: { structuredContent: { objectIds: ["plugin-note"] } } });
       expect(s.history).toHaveLength(1);
-      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: ["plugin-note"], summary: "1 object(s) changed." });
+      expect(await s.controller.endRequest(s.plugin, { requestId })).toMatchObject({ touchedIds: ["plugin-note"], summary: "1 object changed." });
     } finally { await s.finish(); }
   });
 
