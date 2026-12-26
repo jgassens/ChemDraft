@@ -352,10 +352,18 @@ export class LiveModel3d {
     return full > 0 ? model.place.unitsPerAngstrom / full : undefined;
   }
 
-  /** The stored values for a settings window, without a slider's preview: a preview is never shown as stored. */
+  /**
+   * The stored values for a settings window, without a slider's preview: a preview is never shown as stored. A setting
+   * chosen while a new shape is made is shown at once, so that the state answering it already holds it.
+   */
   settings(): Model3dSettings | undefined {
     const settings = this.model ? this.model.settings : this.displayOnly?.settings;
-    return settings ? { ...settings } : undefined;
+    if (settings && Object.keys(this.freshSettings).length === 0) return { ...settings };
+    if (!settings && this.phase !== "preparing") return undefined;
+    // As the panel shows a molecule without a live model: its record's settings, else the defaults.
+    const read = settings ? undefined : readModel3d(this.molecule);
+    const base = settings ?? (read?.status === "current" || read?.status === "outdated" ? read.model.settings : defaultModel3dSettings);
+    return { ...base, ...this.freshSettings };
   }
 
   /**
@@ -363,7 +371,7 @@ export class LiveModel3d {
    * the slider moved from: a preview that an Undo overtook names an older one, and is never drawn or stored.
    */
   preview(key: "depthFade" | "perspective", value: number, from?: number): void {
-    if (this.disposed || !this.model || (from !== undefined && this.model.settings[key] !== from)) return;
+    if (this.disposed || !this.model || (from !== undefined && this.settings()?.[key] !== from)) return;
     this.previewed = { ...this.previewed, [key]: value };
     this.requestDraw();
   }
@@ -505,12 +513,14 @@ export class LiveModel3d {
     this.report();
   }
 
-  setSetting<K extends keyof Model3dSettings>(key: K, value: Model3dSettings[K]): void {
+  /** `from`: the stored value a slider started from. Ignored while another is stored (an Undo overtook the slider). */
+  setSetting<K extends keyof Model3dSettings>(key: K, value: Model3dSettings[K], from?: Model3dSettings[K]): void {
     if (this.disposed) return;
     if (key in this.previewed) {
       delete this.previewed[key];
       this.requestDraw();
     }
+    if (from !== undefined && this.settings()?.[key] !== from) return;
     if (this.phase === "preparing") {
       // No new model yet: it gets the setting when it is made, in its record.
       this.freshSettings = { ...this.freshSettings, [key]: value };

@@ -4638,7 +4638,8 @@ export function MainWindow({
     onCommit?: NonNullable<Parameters<typeof commitWithPageFit>[3]>["onCommit"],
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void,
     chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY,
-    stillCurrent?: () => boolean, // false once the caller is superseded: no commit and no status
+    // False once the caller is superseded: no commit and no status. `answered`: false where no answer came.
+    stillCurrent?: (answered: boolean) => boolean,
     write = false // as `commitDocumentChange`
   ): boolean => {
     if (pageFitPendingRef.current) { setStatus("Finish the page size question before editing."); return false; }
@@ -4673,7 +4674,7 @@ export function MainWindow({
         return false;
       }
       const tabId = activeDocumentTabIdRef.current;
-      /** Set once the question is answered. Without an answer its message stays, and `stillCurrent` is not asked. */
+      /** Set once the question is answered; `stillCurrent` is told, so Draw 3D View ends no held turn without one. */
       let answered = false;
       const pending = commitWithPageFit(before, proposed, document => commitDocumentChange(document, label, true, assertFinalDocument, chemistry, write), {
         onCommit,
@@ -4681,12 +4682,12 @@ export function MainWindow({
         isCurrent: () => {
           answered = true;
           return mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
-            assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.() !== false;
+            assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.(true) !== false;
         }
       });
       if (pending) {
         pageFitPendingRef.current += 1;
-        void pending.catch(error => { if (!answered || stillCurrent?.() !== false) setStatus(String(error)); })
+        void pending.catch(error => { if (stillCurrent?.(answered) !== false) setStatus(String(error)); })
           .finally(() => { pageFitPendingRef.current -= 1; });
       }
       return true;

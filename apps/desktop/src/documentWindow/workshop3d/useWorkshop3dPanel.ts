@@ -40,6 +40,8 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
    * reloaded document window never repeats a number a surviving panel has seen.
    */
   const openings = useRef(Date.now());
+  /** The highest slider store this opening has dealt with: the panel knows its own answer by it, not by a value. */
+  const handled = useRef(0);
   const revision = useRef(0);
   const frame = useRef<number | undefined>(undefined);
   const sent = useRef<Workshop3dPanelTargetState | undefined>(undefined);
@@ -64,7 +66,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
       frame.current = undefined;
     }
     const state: Workshop3dPanelTargetState = {
-      ...latest.current.workshop.panel.snapshot(), tabId: latest.current.tabId, opened: openings.current
+      ...latest.current.workshop.panel.snapshot(), tabId: latest.current.tabId, opened: openings.current, handled: handled.current
     };
     if (!force && sent.current && samePanelState(sent.current, state)) return;
     sent.current = state;
@@ -82,12 +84,20 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
   }, []);
 
   const action = useCallback((action: Workshop3dPanelAction, sourceLabel?: string) => {
-    if (isDesktopRuntime() && sourceLabel !== pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)) return;
+    const desktop = isDesktopRuntime();
+    if (desktop && sourceLabel !== pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)) return;
     if (!openRef.current) {
       // A detached window can outlive its document window; its next message retires the stale panel.
       close();
       return;
     }
+    // Sent before the panel was opened anew (a send that took long): the panel holds nothing of it any more.
+    if (desktop && action.opened !== openings.current) {
+      publishRef.current(true);
+      return;
+    }
+    const seq = action.kind === "setting" ? action.seq : undefined;
+    if (seq !== undefined) handled.current = Math.max(handled.current, seq);
     const { workshop, tabId } = latest.current;
     if (action.tabId !== tabId || action.moleculeId !== workshop.panel.snapshot().selectedId) {
       publishRef.current(true);
@@ -96,12 +106,14 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     const id = action.moleculeId;
     switch (action.kind) {
       case "show": workshop.panel.setShow(id, action.show); break;
-      case "setting": workshop.panel.setSetting(id, action.key, action.value as never); break;
+      case "setting": workshop.panel.setSetting(id, action.key, action.value as never, action.from as never); break;
       case "preview": workshop.panel.preview(id, action.key, action.value, action.from); break;
       case "size": workshop.panel.setSize(id, action.size); break;
       case "renew": workshop.panel.renew(id); break;
       case "drawView": latest.current.drawView(id, tabId); break;
     }
+    // The state that names the store holds its result: the live model takes a setting at once, also while it waits.
+    if (seq !== undefined) publishRef.current();
   }, [close]);
   const actionRef = useRef(action);
   actionRef.current = action;
@@ -176,6 +188,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     if (state.modelStatus === "none" || state.modelStatus === "current") workshop.open();
     sent.current = undefined;
     openings.current += 1;
+    handled.current = 0;
     openRef.current = true;
     setOpen(true);
   }, [close]);
@@ -195,7 +208,7 @@ function BrowserPanel({ workshop, tabId, action, close }: {
 }
 
 function samePanelState(a: Workshop3dPanelTargetState, b: Workshop3dPanelTargetState): boolean {
-  return a.tabId === b.tabId && a.opened === b.opened && a.selectedId === b.selectedId && a.size === b.size && a.show === b.show &&
+  return a.tabId === b.tabId && a.opened === b.opened && a.handled === b.handled && a.selectedId === b.selectedId && a.size === b.size && a.show === b.show &&
     a.modelStatus === b.modelStatus && a.modelReason === b.modelReason && a.status === b.status &&
     a.selectToolActive === b.selectToolActive && a.drawViewReason === b.drawViewReason &&
     a.live.phase === b.live.phase && a.live.pullRefused === b.live.pullRefused &&

@@ -542,9 +542,14 @@ its painted, rotated bounds.
   if the slider moves, each such change is its own step. On macOS, Option with an arrow behaves the same.
 - Click and drag a slider many times quickly with mouse, trackpad and pen (WebView2 and WebKit can blur it for a
   moment in mid-click): each click or drag is one Undo step, never two. With a palm or a second finger resting on the
-  screen, drag a slider with another finger: one step, not one per movement. With Fn held, press Up (PageUp) and let
-  Fn go before Up: one step. Hold a slider and press Undo while the computer is busy: the picture shows the undone
-  value, and letting go and closing the panel store nothing of that drag.
+  screen, drag a slider with another finger: one step, not one per movement. Touch a pen down on the slider during a
+  mouse drag: it is ignored, one step. With Fn held, press Up (PageUp) and let Fn go before Up: one step. Hold Up and
+  Right together and let them go one after the other: one step. On macOS hold Right, press Cmd, let Right go, then Cmd:
+  one step, stored when Cmd comes up. Hold a slider and press Undo while the computer is busy, and let go before the
+  panel shows the undone value: nothing of that drag is stored, closing the panel adds nothing, and Redo still works.
+- Press a slider and switch to another app before letting go (the value so far is stored), come back and let go
+  elsewhere, then move the slider with an arrow key and with a screen reader: each is its own step, none is held up
+  by the abandoned press. Hide and show the panel while a send is slow: the slider works at once after reopening.
 - With a slider, list, check box or radio button of the panel focused, Ctrl or Cmd with X, C, V and A changes nothing
   in the drawing; Undo, Redo and Save act on the drawing once each. With no control focused, they all act on the
   drawing as before.

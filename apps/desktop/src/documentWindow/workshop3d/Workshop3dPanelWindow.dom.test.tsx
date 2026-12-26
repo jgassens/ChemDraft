@@ -109,29 +109,134 @@ describe("the native 3D Workshop panel side", () => {
     expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.7 });
   });
 
-  it("keeps a drag begun before its own last value came back, whatever state arrived first", async () => {
-    const slider = () => panel().querySelector<HTMLInputElement>("[data-setting='perspective']")!;
-    const move = (value: string) => act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), value);
-      slider().dispatchEvent(new Event("input", { bubbles: true }));
+  /** The perspective slider, moved as a browser moves it; a store's answer is a state naming its number. */
+  const perspective = () => panel().querySelector<HTMLInputElement>("[data-setting='perspective']")!;
+  const slide = (value: number) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(perspective(), String(value));
+    perspective().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const onPerspective = (type: string, init: { pointerId?: number; pointerType?: string; isPrimary?: boolean; buttons?: number } = {}) =>
+    act(async () => {
+      const event = new MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, buttons: init.buttons ?? (type === "pointerdown" ? 1 : 0)
+      });
+      Object.defineProperties(event, {
+        pointerId: { value: init.pointerId ?? 1 }, pointerType: { value: init.pointerType ?? "mouse" }, isPrimary: { value: init.isPrimary ?? true }
+      });
+      perspective().dispatchEvent(event);
     });
-    const stored = (perspective: number, status = "") => state({ settings: { ...defaultModel3dSettings, perspective }, status });
-    await publish(stored(0.3));
-    await act(async () => { slider().dispatchEvent(sliderPointer("pointerdown")); });
-    await move("60");
-    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.6, from: 0.3 });
-    await act(async () => { slider().dispatchEvent(sliderPointer("pointerup")); });
-    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.6 });
-    // A state the document sent before it had stored 60.
-    await publish(stored(0.3, "Something else changed."));
-    await act(async () => { slider().dispatchEvent(sliderPointer("pointerdown")); });
-    await move("80");
-    // By the time this preview arrives, the document holds the 60 sent before it.
-    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.8, from: 0.6 });
-    await publish(stored(0.6, "Something else changed."));
-    expect(slider().value).toBe("80");
-    await act(async () => { slider().dispatchEvent(sliderPointer("pointerup")); });
-    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.8 });
+  const perspectiveKey = (type: "keydown" | "keyup", key: string, init: KeyboardEventInit = {}) =>
+    act(async () => { perspective().dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key, ...init })); });
+  const stores = () => actions.filter((action): action is Extract<Workshop3dPanelAction, { kind: "setting" }> =>
+    action.kind === "setting" && action.key === "perspective");
+  const answered = (perspective: number, handled: number, opened = 1) =>
+    publish(state({ settings: { ...defaultModel3dSettings, perspective }, handled, opened }));
+
+  it("knows its own answers by number: stores 40 and 50, a drag to 70, then both answers, and 70 is stored once", async () => {
+    await answered(0.3, 0);
+    // Assistive technology: each change is stored at once.
+    await slide(40);
+    await slide(50);
+    expect(stores().map(({ value, from }) => [value, from])).toEqual([[0.4, 0.3], [0.5, 0.4]]);
+    const [first, second] = stores().map(store => store.seq!);
+    expect(second).toBe(first! + 1);
+    await onPerspective("pointerdown");
+    await slide(70);
+    // From the slider's own last store, which the document holds by the time the preview arrives.
+    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.7, from: 0.5 });
+    await answered(0.4, first!);
+    expect(perspective().value).toBe("70");
+    await answered(0.5, second!);
+    expect(perspective().value).toBe("70");
+    await onPerspective("pointerup");
+    expect(stores().slice(2).map(({ value, from }) => [value, from])).toEqual([[0.7, 0.5]]);
+    // Until its answer comes, the older state is not shown.
+    await answered(0.5, second!);
+    expect(perspective().value).toBe("70");
+    await answered(0.7, stores().at(-1)!.seq!);
+    expect(perspective().value).toBe("70");
+    expect(stores()).toHaveLength(3);
+  });
+
+  it("after a refused store, previews and stores a drag from the value the document holds", async () => {
+    await answered(0.3, 0);
+    await slide(60);
+    expect(perspective().value).toBe("60");
+    await answered(0.3, stores().at(-1)!.seq!);
+    expect(perspective().value).toBe("30");
+    await onPerspective("pointerdown");
+    await slide(50);
+    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.5, from: 0.3 });
+    await onPerspective("pointerup");
+    expect(stores().at(-1)).toMatchObject({ value: 0.5, from: 0.3 });
+  });
+
+  it("drops a drag that began before its store was refused or undone, and the next movement starts afresh", async () => {
+    await answered(0.3, 0);
+    await slide(80);
+    await onPerspective("pointerdown");
+    await slide(85);
+    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.85, from: 0.8 });
+    // Stored and undone within one frame: the state that names the store holds the older value.
+    await answered(0.3, stores().at(-1)!.seq!);
+    expect(perspective().value).toBe("30");
+    await slide(90);
+    expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.9, from: 0.3 });
+    await onPerspective("pointerup");
+    expect(stores().at(-1)).toMatchObject({ value: 0.9, from: 0.3 });
+  });
+
+  it("takes the first state of a new opening whatever its revision, and drops what the slider held", async () => {
+    await answered(0.3, 0);
+    await onPerspective("pointerdown");
+    await slide(60);
+    const held = actions.length;
+    // A reloaded document publishes its own revisions again, from where the panel asked.
+    await act(async () => {
+      await publishWorkshop3dPanelSnapshot({ revision, state: state({ settings: { ...defaultModel3dSettings, perspective: 0.2 }, opened: 2, handled: 0 }) });
+    });
+    expect(perspective().value).toBe("20");
+    // The gesture of before is over: its release stores nothing, and its draft is gone.
+    await onPerspective("pointerup");
+    expect(actions.slice(held)).toEqual([]);
+    await act(async () => {
+      await publishWorkshop3dPanelSnapshot({ revision: revision - 1, state: state({ settings: { ...defaultModel3dSettings, perspective: 0.2 }, opened: 3, handled: 0 }) });
+    });
+    await slide(25);
+    expect(actions.at(-1)).toMatchObject({ kind: "setting", value: 0.25, from: 0.2, opened: 3 });
+  });
+
+  it("makes one step of a mouse drag that a pen or a resting palm presses into", async () => {
+    await answered(0.3, 0);
+    await onPerspective("pointerdown");
+    await slide(40);
+    await onPerspective("pointerdown", { pointerId: 2, pointerType: "pen" });
+    await onPerspective("pointerdown", { pointerId: 3, pointerType: "touch", isPrimary: false });
+    await slide(60);
+    await onPerspective("pointerup", { pointerId: 2, pointerType: "pen" });
+    await onPerspective("pointerup", { pointerId: 3, pointerType: "touch", isPrimary: false });
+    expect(stores()).toEqual([]);
+    await onPerspective("pointerup");
+    expect(stores().map(store => store.value)).toEqual([0.6]);
+  });
+
+  it("makes one step of two arrows held together, and ends a key gesture when Cmd comes up", async () => {
+    await answered(0.3, 0);
+    await perspectiveKey("keydown", "ArrowUp");
+    await slide(31);
+    await perspectiveKey("keydown", "ArrowRight");
+    await slide(32);
+    await perspectiveKey("keyup", "ArrowUp");
+    expect(stores()).toEqual([]);
+    await perspectiveKey("keyup", "ArrowRight");
+    expect(stores().map(store => store.value)).toEqual([0.32]);
+    // macOS swallows the arrow's key-up while Cmd is down.
+    await perspectiveKey("keydown", "ArrowRight");
+    await slide(33);
+    await perspectiveKey("keydown", "Meta", { metaKey: true });
+    expect(stores()).toHaveLength(1);
+    await perspectiveKey("keyup", "Meta");
+    expect(stores().map(store => store.value)).toEqual([0.32, 0.33]);
   });
 
   it("sends actions one after another, leaves out a waiting preview a newer value replaced, and goes on after a failure", async () => {

@@ -81,7 +81,8 @@ export interface Workshop3dPanel {
   /** The same object until something changes (for `useSyncExternalStore`). */
   snapshot(): Workshop3dPanelState;
   setShow(id: string, show: Model3dShow): void;
-  setSetting<K extends keyof Model3dSettings>(id: string, key: K, value: Model3dSettings[K]): void;
+  /** Ignored when `from` is given and another value is stored. */
+  setSetting<K extends keyof Model3dSettings>(id: string, key: K, value: Model3dSettings[K], from?: Model3dSettings[K]): void;
   setSize(id: string, size: number): void;
   /** Only drawn: the panel's state keeps the stored value, so nothing is published. Ignored unless `from` is stored. */
   preview(id: string, key: "depthFade" | "perspective", value: number, from?: number): void;
@@ -359,9 +360,9 @@ export class Workshop3dController {
 
   readonly renew = (id: string): void => this.request(id, "renew");
 
-  readonly setSetting = <K extends keyof Model3dSettings>(id: string, key: K, value: Model3dSettings[K]): void => {
+  readonly setSetting = <K extends keyof Model3dSettings>(id: string, key: K, value: Model3dSettings[K], from?: Model3dSettings[K]): void => {
     if (id !== this.selectedId) return;
-    this.entries.get(id)?.live?.setSetting(key, value);
+    this.entries.get(id)?.live?.setSetting(key, value, from);
     this.bump();
   };
 

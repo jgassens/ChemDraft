@@ -29,7 +29,10 @@ import { moleculeStructureBondColorCommandId } from "../../commands";
 import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
 import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
-import { requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelActionInput } from "./panelBridge";
+import {
+  requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelActionInput,
+  type Workshop3dPanelSnapshot
+} from "./panelBridge";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT, pluginPanelWindowLabel } from "../../plugins/panelBridge";
 
 const host = vi.hoisted(() => ({
@@ -358,13 +361,15 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })));
   const nativePanel = () => nativeContainer?.querySelector<HTMLElement>("[data-workshop3d-panel='native']")!;
   const activeTabId = () => container.querySelector("[data-document-tab-id][data-active='true']")!.getAttribute("data-document-tab-id")!;
-  const targeted = (action: Workshop3dPanelActionInput, moleculeId = "m", tabId = activeTabId()) =>
-    ({ ...action, tabId, moleculeId });
-  const snapshotRevisions = () => vi.mocked(invoke).mock.calls.flatMap(([name, args]) => {
-    const publication = (args as { publication?: { event?: string; payload?: { revision?: number } } } | undefined)?.publication;
-    return name === "open_plugin_panel_window" && publication?.event === "chemdraft://workshop3d-panel-snapshot"
-      ? [publication.payload!.revision!] : [];
+  /** Every state published to the native panel, oldest first. */
+  const publishedStates = () => vi.mocked(invoke).mock.calls.flatMap(([name, args]) => {
+    const publication = (args as { publication?: { event?: string; payload?: Workshop3dPanelSnapshot } } | undefined)?.publication;
+    return name === "open_plugin_panel_window" && publication?.event === "chemdraft://workshop3d-panel-snapshot" ? [publication.payload!] : [];
   });
+  const snapshotRevisions = () => publishedStates().map(published => published.revision);
+  /** As the panel sends it: named for the opening of the newest state it has. */
+  const targeted = (action: Workshop3dPanelActionInput, moleculeId = "m", tabId = activeTabId()) =>
+    ({ ...action, tabId, moleculeId, opened: publishedStates().at(-1)?.state.opened });
 
   async function mountNativePanel() {
     nativeContainer = document.createElement("div");
@@ -1170,6 +1175,139 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     // Nothing new was stored: Redo still has the step.
     await command("edit.redo");
     expect(model().settings.depthFade).toBe(0.6);
+  });
+
+  it("stores nothing when an Undo overtakes a release before its state reaches the panel, and Redo is still there", async () => {
+    await openWithPanel();
+    await pointerDrag(60);
+    await letGo();
+    expect(model().settings.depthFade).toBe(0.6);
+    await painted();
+    await later(10);
+    await pointerDrag(80);
+    // The document's states are held back: the panel has not heard of the Undo when it is let go.
+    const originalDispatch = window.dispatchEvent.bind(window);
+    const held: Event[] = [];
+    const holding = vi.spyOn(window, "dispatchEvent").mockImplementation(event => {
+      if (event.type === "chemdraft://workshop3d-panel-snapshot") { held.push(event); return true; }
+      return originalDispatch(event);
+    });
+    try {
+      await command("edit.undo");
+      expect(model().settings.depthFade).toBe(0.3);
+      await letGo();
+      await painted();
+      await later(10);
+      expect(model().settings.depthFade).toBe(0.3);
+    } finally {
+      holding.mockRestore();
+    }
+    await act(async () => { held.forEach(event => { originalDispatch(event); }); });
+    expect(slider().value).toBe("30");
+    await command("edit.redo");
+    expect(model().settings.depthFade).toBe(0.6);
+  });
+
+  it("publishes for a store's number alone, with a store that changes nothing or waits for a turn still held", async () => {
+    await openWithPanel();
+    const before = snapshot();
+    const published = publishedStates().length;
+    await pointerDrag(40, 30);
+    await letGo();
+    expect(snapshot()).toBe(before);
+    expect(publishedStates().length).toBeGreaterThan(published);
+    const unchanged = publishedStates().at(-1)!.state;
+    expect(unchanged.handled).toBeGreaterThan(0);
+    expect(unchanged.settings.depthFade).toBe(0.3);
+    expect(slider().value).toBe("30");
+    // A turn held: the record waits for its end, but the state that names the store already holds the value.
+    const at = modelPoint();
+    await act(async () => pointer("pointerdown", at, true));
+    await act(async () => { pointer("pointermove", { x: at.x + 30, y: at.y + 15 }, true); host.times.forEach(time => time.frame()); });
+    await pointerDrag(70);
+    await letGo();
+    const waiting = publishedStates().at(-1)!.state;
+    expect(waiting.handled).toBe(unchanged.handled! + 1);
+    expect(waiting.settings.depthFade).toBe(0.7);
+    expect(slider().value).toBe("70");
+    await act(async () => pointer("pointerup", { x: at.x + 30, y: at.y + 15 }, true));
+    await later(10);
+    expect(model().settings.depthFade).toBe(0.7);
+  });
+
+  it.each(["stores an arrow key and an assistive change", "makes one more step of a drag that goes on"] as const)(
+    "after the panel's deactivation in mid-drag without a release, %s", async after => {
+      await openWithPanel();
+      await act(async () => slider().focus());
+      await pointerDrag(55);
+      await act(async () => host.deactivations.forEach(listener => listener()));
+      await later(10);
+      expect(model().settings.depthFade).toBe(0.55);
+      if (after === "makes one more step of a drag that goes on") {
+        await onSlider("pointermove", undefined, { buttons: 1 });
+        await drag(70);
+        await drag(80);
+        expect(model().settings.depthFade).toBe(0.55);
+        await letGo();
+        expect(model().settings.depthFade).toBe(0.8);
+      } else {
+        await sliderKey("keydown", "ArrowRight");
+        await drag(56);
+        await sliderKey("keyup", "ArrowRight");
+        expect(model().settings.depthFade).toBe(0.56);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), "60");
+          slider().dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await later(10);
+        expect(model().settings.depthFade).toBe(0.6);
+        await command("edit.undo");
+        expect(model().settings.depthFade).toBe(0.56);
+      }
+      await command("edit.undo");
+      expect(model().settings.depthFade).toBe(0.55);
+      await command("edit.undo");
+      expect(model().settings.depthFade).toBe(0.3);
+    });
+
+  it("lets nothing wait behind a send that never returned once the panel is opened anew, and ignores it when it comes late", async () => {
+    await openWithPanel();
+    const forward = vi.mocked(invoke).getMockImplementation()!;
+    const late: (() => void)[] = [];
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      const request = args as { event?: string; payload?: { kind?: string } } | undefined;
+      if (name === "plugin_panel_event_forward" && request?.event === "chemdraft://workshop3d-panel-action" &&
+          request.payload?.kind === "setting" && late.length === 0) {
+        return new Promise(resolve => { late.push(() => resolve(forward(name, args))); });
+      }
+      return forward(name, args);
+    });
+    try {
+      await pointerDrag(70);
+      await letGo();
+      expect(late).toHaveLength(1);
+      // Closing stores what the picture shows; the panel's own setting is still on its way.
+      await command("structure.openInteractive3d");
+      await later(10);
+      expect(model().settings.depthFade).toBe(0.7);
+      await command("structure.openInteractive3d");
+      await later(10);
+      await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+      await later(10);
+      expect(model().settings.style).toBe("wireframe");
+      await command("edit.undo");
+      await command("edit.undo");
+      expect(model().settings).toMatchObject({ depthFade: 0.3, style: "ball-stick" });
+      // Sent before the panel was opened anew: it would store 70 from 30 again, but belongs to the opening before.
+      await act(async () => { late.splice(0).forEach(arrive => arrive()); });
+      await later(10);
+      expect(model().settings.depthFade).toBe(0.3);
+      await command("edit.redo");
+      expect(model().settings).toMatchObject({ depthFade: 0.7, style: "ball-stick" });
+    } finally {
+      late.splice(0).forEach(arrive => arrive());
+      vi.mocked(invoke).mockImplementation(forward);
+    }
   });
 
   it("stores nothing old after the panel is hidden in mid-drag, Undo, opened again and clicked", async () => {

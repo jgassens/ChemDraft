@@ -7,7 +7,8 @@ import { hideCurrentPanelWindow } from "../../plugins/panelWindowControls";
 import { notifyPluginPanelClosed, pluginPanelWindowId } from "../../plugins/panelBridge";
 import { startPaletteWindowDrag } from "../../window-manager";
 import {
-  listenForWorkshop3dPanelSnapshots, requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, workshop3dPanelActionsSent,
+  listenForWorkshop3dPanelSnapshots, requestWorkshop3dPanelSnapshot, restartWorkshop3dPanelActions, sendWorkshop3dPanelAction,
+  workshop3dPanelActionsSent,
   WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelAction, type Workshop3dPanelSnapshot
 } from "./panelBridge";
 import { Workshop3dPanelControls, WORKSHOP3D_PANEL_STORE_EVENT } from "./Workshop3dPanel";
@@ -42,11 +43,18 @@ export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform
     const visible = () => { if (!document.hidden) request(); };
     const subscription = listenForWorkshop3dPanelSnapshots(next => {
       const current = snapshotRef.current;
-      if (current && current.revision > next.revision) {
-        void requestWorkshop3dPanelSnapshot(current.revision).catch(() => undefined);
-        return;
+      // The opening first: a reloaded document may publish a revision it published before.
+      if (current && current.state.opened === next.state.opened) {
+        if (current.revision > next.revision) {
+          void requestWorkshop3dPanelSnapshot(current.revision).catch(() => undefined);
+          return;
+        }
+        if (current.revision === next.revision) return;
+      } else if (current) {
+        // Opened anew: what waits to be sent is dropped, and a send that never returned holds up nothing.
+        restartWorkshop3dPanelActions();
       }
-      if (current?.revision === next.revision) return;
+      snapshotRef.current = next;
       setSnapshot(next);
     });
     document.addEventListener("visibilitychange", visible);
@@ -100,7 +108,7 @@ export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform
         <span className="palette-title-label">3D Workshop</span>
       </div>
       <div className="workshop3d-native-content">
-        {snapshot ? <Workshop3dPanelControls state={snapshot.state} revision={snapshot.revision} onAction={action} /> : <p className="workshop3d-hint">Opening 3D Workshop…</p>}
+        {snapshot ? <Workshop3dPanelControls state={snapshot.state} onAction={action} /> : <p className="workshop3d-hint">Opening 3D Workshop…</p>}
       </div>
     </aside>
   );

@@ -8,6 +8,7 @@ import type { Workshop3dPanelAction, Workshop3dPanelActionInput, Workshop3dPanel
 import {
   draggedWorkshop3dPanelPlace, firstWorkshop3dPanelPlace, WORKSHOP3D_PANEL_WIDTH, type Workshop3dPanelPoint
 } from "./panelPlace";
+import { SliderGesture } from "./sliderGesture";
 import type { Workshop3dPanelState } from "./useWorkshop3d";
 
 const CHOICES: [
@@ -23,22 +24,20 @@ const OPTION = detectDesktopShortcutPlatform() === "macos" ? "Option" : "Alt";
 const NO_LIVE_MODEL = "Choose 3D or Both to change how the model looks.";
 /** The panel's own window hides or loses activation, which takes no slider down: what a slider holds is stored. */
 export const WORKSHOP3D_PANEL_STORE_EVENT = "workshop3d-panel-store";
-/** Keys that move a range input. With Ctrl, Alt or Meta they belong to the system and the menus, not to a gesture. */
-const SLIDER_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
+/** Numbers a slider's stores within this panel window, so that it knows the document's answer to each. */
+let storeSeq = 0;
 
 export interface Workshop3dPanelControlsProps {
   state: Workshop3dPanelTargetState;
-  /** Changes with every state that arrives from the document (the native panel's snapshot revision). */
-  revision?: number;
   onAction(action: Workshop3dPanelAction): void;
 }
 
 /** The same plain-data form renders in the document's browser palette and in the native panel webview. */
-export function Workshop3dPanelControls({ state, revision, onAction }: Workshop3dPanelControlsProps) {
+export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelControlsProps) {
   const id = state.selectedId;
   const send = useCallback((action: Workshop3dPanelActionInput) => {
-    if (id) onAction({ ...action, tabId: state.tabId, moleculeId: id } as Workshop3dPanelAction);
-  }, [id, onAction, state.tabId]);
+    if (id) onAction({ ...action, tabId: state.tabId, moleculeId: id, opened: state.opened } as Workshop3dPanelAction);
+  }, [id, onAction, state.tabId, state.opened]);
   const enabled = state.live.phase !== "2d" && state.live.phase !== "closing" && state.size !== undefined;
   return (
     <div className="workshop3d-body">
@@ -63,9 +62,9 @@ export function Workshop3dPanelControls({ state, revision, onAction }: Workshop3
                 </select>
               </label>
             ))}
-            <PercentSlider title="Depth fade" setting="depthFade" value={state.settings.depthFade} revision={revision}
+            <PercentSlider title="Depth fade" setting="depthFade" value={state.settings.depthFade} handled={state.handled}
               opened={state.opened} disabled={!enabled} onAction={send} />
-            <PercentSlider title="Perspective" setting="perspective" value={state.settings.perspective} revision={revision}
+            <PercentSlider title="Perspective" setting="perspective" value={state.settings.perspective} handled={state.handled}
               opened={state.opened} disabled={!enabled} onAction={send} />
             <label className="workshop3d-field">
               <span>Background</span>
@@ -114,81 +113,52 @@ function ShowSwitch({ value, onChange }: { value: Model3dShow; onChange(show: Mo
 }
 
 /**
- * Previews while a gesture holds it and stores once when that gesture ends, so one drag is one Undo step whatever
- * events are missing or doubled. The gesture is the first pointer pressed on it, or a key of its own.
+ * Previews while a gesture holds it and stores once when that gesture ends, so one drag is one Undo step. Its stores
+ * are numbered: the document's state names the last one it dealt with, so the slider never guesses from values.
  */
-function PercentSlider({ title, setting, value, revision, opened, disabled, onAction }: {
-  title: string; setting: "depthFade" | "perspective"; value: number; revision: number | undefined;
+function PercentSlider({ title, setting, value, handled, opened, disabled, onAction }: {
+  title: string; setting: "depthFade" | "perspective"; value: number; handled: number | undefined;
   opened: number | undefined; disabled: boolean; onAction(action: Workshop3dPanelActionInput): void;
 }) {
-  const pointer = useRef<number | undefined>(undefined);
-  const key = useRef<string | undefined>(undefined);
-  /** Moved to and not stored yet: only previewed. */
-  const unstored = useRef<number | undefined>(undefined);
-  /** Stored, and shown until the next state arrives, so that the thumb never jumps back while the document answers. */
-  const sent = useRef<number | undefined>(undefined);
-  /** Stored last and not yet come back in a state: the document holds it before any preview sent after it. */
-  const echo = useRef<number | undefined>(undefined);
-  const seen = useRef({ value, revision, opened });
-  const latestAction = useRef(onAction);
-  latestAction.current = onAction;
+  const gesture = useRef(new SliderGesture());
+  /** Moved to and only previewed; `from` is the stored value it started from. */
+  const draft = useRef<{ value: number; from: number } | undefined>(undefined);
+  /** The last store not answered yet: shown until it is, since the state's value is older. */
+  const out = useRef<{ seq: number; value: number } | undefined>(undefined);
+  const seen = useRef(opened);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
-  const last = seen.current;
-  if (last.opened !== opened) {
-    // A panel opened anew: whatever a hidden window kept of a gesture is over, and nothing old is stored.
-    pointer.current = key.current = unstored.current = sent.current = echo.current = undefined;
-  } else if ((last.value !== value || last.revision !== revision) && Math.round(value * 100) === echo.current) {
-    // The slider's own value came back, whatever arrived before it: a drag begun since keeps its preview.
-    sent.current = echo.current = undefined;
-  } else if (last.value !== value) {
-    // A new stored value (Undo, an outside change) replaces the slider's own; the next movement previews afresh.
-    unstored.current = sent.current = undefined;
-  } else if (last.revision !== revision) {
-    sent.current = undefined;
+  if (seen.current !== opened) {
+    // Opened anew: nothing of a gesture, draft or store from before is kept.
+    seen.current = opened;
+    gesture.current = new SliderGesture();
+    draft.current = out.current = undefined;
   }
-  seen.current = { value, revision, opened };
+  // The browser palette's document answers within the call, and its state carries no number.
+  if (out.current && (handled === undefined || handled >= out.current.seq)) out.current = undefined;
+  // Another value is stored than the draft started from (Undo, an outside change, a refusal): the next movement starts anew.
+  if (!out.current && draft.current && draft.current.from !== value) draft.current = undefined;
 
   const store = useCallback(() => {
-    const moved = unstored.current;
-    if (moved === undefined) return;
-    unstored.current = undefined;
-    sent.current = echo.current = moved;
+    const moved = draft.current;
+    if (!moved) return;
+    draft.current = undefined;
+    out.current = { seq: ++storeSeq, value: moved.value };
     redraw();
-    latestAction.current({ kind: "setting", key: setting, value: moved / 100 });
-  }, [setting]);
-  /** Stores what is held without ending a pointer still down: its further movement previews and is stored at its release. */
-  const flush = useCallback(() => {
-    key.current = undefined;
-    store();
-  }, [store]);
-  const endPointer = (id: number) => {
-    if (pointer.current !== id) return;
-    pointer.current = undefined;
-    if (key.current === undefined) store();
-  };
-  /**
-   * A key's gesture ends at blur (its key-up goes elsewhere). WebView2 and WebKit also blur the slider or its window
-   * for a moment in mid-click, so a held pointer stores at its own end, never here.
-   */
-  const blurred = useCallback(() => {
-    if (pointer.current === undefined) flush();
-    else key.current = undefined;
-  }, [flush]);
-  useEffect(() => { if (disabled) flush(); }, [disabled, flush]);
+    onAction({ kind: "setting", key: setting, value: moved.value / 100, from: moved.from, seq: out.current.seq });
+  }, [onAction, setting]);
+  const drop = useCallback(() => { gesture.current.drop(); store(); }, [store]);
+  const blurred = useCallback(() => { if (gesture.current.blur()) store(); }, [store]);
+  useEffect(() => { if (disabled) drop(); }, [disabled, drop]);
   useEffect(() => {
-    const hidden = () => { if (document.hidden) flush(); };
-    window.addEventListener(WORKSHOP3D_PANEL_STORE_EVENT, flush);
-    window.addEventListener("blur", blurred);
-    window.addEventListener("pagehide", flush);
-    document.addEventListener("visibilitychange", hidden);
-    return () => {
-      window.removeEventListener(WORKSHOP3D_PANEL_STORE_EVENT, flush);
-      window.removeEventListener("blur", blurred);
-      window.removeEventListener("pagehide", flush);
-      document.removeEventListener("visibilitychange", hidden);
-    };
-  }, [blurred, flush]);
-  const percent = unstored.current ?? sent.current ?? Math.round(value * 100);
+    const hidden = () => { if (document.hidden) drop(); };
+    const listeners: [EventTarget, string, () => void][] = [
+      [window, WORKSHOP3D_PANEL_STORE_EVENT, drop], [window, "blur", blurred], [window, "pagehide", drop], [document, "visibilitychange", hidden]
+    ];
+    for (const [target, type, listener] of listeners) target.addEventListener(type, listener);
+    return () => { for (const [target, type, listener] of listeners) target.removeEventListener(type, listener); };
+  }, [blurred, drop]);
+  const ended = (end: boolean) => { if (end) store(); };
+  const percent = draft.current?.value ?? out.current?.value ?? Math.round(value * 100);
   return (
     <label className="workshop3d-field workshop3d-range">
       <span>{title}<b>{percent}%</b></span>
@@ -197,46 +167,28 @@ function PercentSlider({ title, setting, value, revision, opened, disabled, onAc
         onChange={event => {
           const next = Number(event.target.value);
           if (next === percent) return;
-          unstored.current = next;
-          if (pointer.current === undefined && key.current === undefined) {
-            // Assistive technology moves it with no pointer or key: each change is its own step.
-            store();
-            return;
-          }
+          const from = draft.current?.from ?? (out.current ? out.current.value / 100 : value);
+          draft.current = { value: next, from };
+          // Neither pointer nor key holds it: assistive technology, each change its own step.
+          if (gesture.current.idle) return store();
           redraw();
-          // From the value the document holds by the time this arrives: the slider's last store, else the state's.
-          onAction({ kind: "preview", key: setting, value: next / 100, from: echo.current === undefined ? value : echo.current / 100 });
+          onAction({ kind: "preview", key: setting, value: next / 100, from });
         }}
         onPointerDown={event => {
-          // Any finger, primary or not (a palm may rest elsewhere), while no other holds it. A primary press (or the held
-          // pointer's own) means the held one's release was lost.
-          if (event.button !== 0 || (pointer.current !== undefined && !event.isPrimary && event.pointerId !== pointer.current)) return;
-          // A press also stores, as its own step, what a key-up or a release that never came left behind.
-          pointer.current = key.current = undefined;
+          if (!gesture.current.press(event)) return;
+          // What a lost release or key-up left behind is its own step.
           store();
-          pointer.current = event.pointerId;
-          try {
-            event.currentTarget.setPointerCapture(event.pointerId);
-          } catch {
-            // Not capturable here: the release still comes to the slider, or the next movement over it ends the gesture.
-          }
+          try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* its release or next movement still ends it */ }
         }}
-        // Moving over it with no button down: the release was lost (outside the window, say).
-        onPointerMove={event => { if (event.buttons === 0) endPointer(event.pointerId); }}
-        onPointerUp={event => endPointer(event.pointerId)} onPointerCancel={event => endPointer(event.pointerId)}
-        onLostPointerCapture={event => endPointer(event.pointerId)}
+        onPointerMove={event => ended(gesture.current.move(event))}
+        onPointerUp={event => ended(gesture.current.letGo(event.pointerId, true))}
+        onPointerCancel={event => ended(gesture.current.letGo(event.pointerId, true))}
+        onLostPointerCapture={event => ended(gesture.current.letGo(event.pointerId, false))}
         onKeyDown={event => {
-          // Escape stores what is held: the blur the panel then gives the slider stores nothing while a pointer is down.
-          if (event.key === "Escape") flush();
-          if (!SLIDER_KEYS.has(event.key) || event.ctrlKey || event.altKey || event.metaKey) return;
-          key.current ??= event.key;
+          if (event.key === "Escape") drop();
+          else gesture.current.keyDown(event.key, !event.ctrlKey && !event.altKey && !event.metaKey);
         }}
-        onKeyUp={event => {
-          // Any of its keys: with Fn let go first, PageUp comes up as ArrowUp.
-          if (key.current === undefined || !SLIDER_KEYS.has(event.key)) return;
-          key.current = undefined;
-          if (pointer.current === undefined) store();
-        }}
+        onKeyUp={event => ended(gesture.current.keyUp(event.key))}
         onBlur={blurred} />
     </label>
   );

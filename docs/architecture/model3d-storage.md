@@ -234,21 +234,27 @@ quit) knows about sliders. No message says that a drag began or ended, and no ti
 - A panel that asks for its first state (a request with `after` 0: new or reloaded) holds no slider, so the document
   drops any preview left behind (`dropPreview`). A request from a panel that already has the newest revision gets no
   copy.
-- The slider (`PercentSlider`) owns its gesture: the primary pointer pressed on it (its id remembered and captured), or
-  the arrow, Page Up/Down, Home or End key that began moving it, without Ctrl, Alt or Meta. Only up, cancel or lost
-  capture of that pointer, a movement of it with no button down (its release was lost, outside the window say), or the
-  key-up of that key ends it; then it sends `setting` once, the same message a drop-down list sends. The browser's
-  `change` in the middle of a drag, a second finger, and the key-up of any other key change nothing. React's
-  `onChange` hears both `input` and `change`: during a gesture it previews; with no pointer or key (assistive
-  technology) each change is stored at once, one step each.
-- What is not stored yet is also stored, once, at the slider's blur, the window's blur, `pagehide`, a hidden document,
-  the panel's native deactivation (`listenPanelDeactivation`), the panel closing and the slider being disabled. A
-  pointer still held then stays the gesture: its further movement previews, and its release stores once more. A press
-  stores what a key-up or a release that never came left behind, as its own step. Removing the slider stores nothing.
-- A new stored value of its setting that arrives while the slider holds one not stored (Undo, an outside change) drops
-  the slider's own; the next movement starts a new preview, and letting go without moving stores nothing. After
-  storing, the slider shows the value it sent until the next state arrives, so the thumb never jumps back. A panel
-  opened anew (`opened` in its state) holds nothing of a gesture from before it was hidden.
+- The slider (`PercentSlider`, gesture rules in `sliderGesture.ts`) holds only its gesture, its draft and its last
+  unanswered store. The gesture is the pointer pressed on it and not seen to let go, whether that pointer holds it now,
+  and which of its arrow, Page Up/Down, Home and End keys are down (without Ctrl, Alt or Meta). Release, cancel or a
+  movement without the button ends a pointer; lost capture, the panel's native deactivation (`listenPanelDeactivation`),
+  a hidden document, `pagehide`, closing, Escape and the slider being disabled only make it stop holding, and the same
+  pointer moving on with its button down holds again. While a pointer holds, another press is ignored unless it is
+  that pointer or the primary one of its kind. A blur stores nothing while a pointer holds and ends a key gesture. Keys
+  end when none is left, when one comes up that never went down (Fn let go before PageUp), or when Meta comes up. When
+  nothing holds any more, the draft is sent once as `setting`, the message a drop-down list sends; a change with
+  neither pointer nor key (assistive technology) is stored at once. Removing the slider stores nothing.
+- Stores are numbered (`seq`, rising within one panel window) and carry `from`, the stored value the slider started
+  from, as previews do. The document ignores both while it holds another value, so a release that an Undo overtook
+  stores nothing and Redo survives. Its state carries `handled`, the highest number it has dealt with (stored, refused
+  or ignored), and publishes for that alone; the live model takes a setting at once, also while a record waits for a
+  held turn or pull or a new shape, so that state holds the result. The slider shows its draft, else its unanswered
+  store, else the state; once the store is answered, a stored value other than the draft's `from` drops the draft. It
+  never compares values to recognize its own.
+- Actions carry the `opened` number of the state they answer; the document ignores those of another opening and
+  publishes. At a state with a new `opened` (compared before `revision`, which a reloaded document may repeat) the
+  panel drops its gesture, draft and unanswered store, and starts a new line for sending
+  (`restartWorkshop3dPanelActions`), so a send that never returned holds up nothing.
 - The panel sends its actions one after another in one queue (`sendWorkshop3dPanelAction`), so a preview never
   overtakes its setting. A waiting preview that a newer value of the same setting replaced is left out, and a failed
   send does not stop the queue. Closing waits for the queue, at most half a second

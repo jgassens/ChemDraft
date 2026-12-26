@@ -166,7 +166,7 @@ describe("Draw 3D View's drawer", () => {
           if (changed === "document") state.document = { ...state.document, title: "Changed meanwhile" };
           else tab = "other";
           const finished = asked.finished;
-          expect(request.stillCurrent()).toBe(false);
+          expect(request.stillCurrent(true)).toBe(false);
           // Nothing held is stored into the document or tab now in front.
           expect(asked.finished).toBe(finished);
         }
@@ -186,14 +186,31 @@ describe("Draw 3D View's drawer", () => {
         workshop: () => workshop,
         drawingHeld: () => which === "held" && later,
         commit: request => {
-          expect(request.stillCurrent()).toBe(true);
+          expect(request.stillCurrent(true)).toBe(true);
           later = true;
-          expect(request.stillCurrent()).toBe(false);
+          expect(request.stillCurrent(true)).toBe(false);
         }
       });
       await new Model3dViewDrawer(() => host).run(id);
       expect(state.statuses.at(-1)).toBe(which === "held" ? DRAW_MODEL3D_VIEW_DRAWING_HELD : DRAW_MODEL3D_VIEW_SETTLING);
     }
+  });
+
+  it("ends no held turn and keeps the message when the page question got no answer", LIMIT, async () => {
+    const { document, id } = await stored();
+    const { workshop, asked } = workshopFor();
+    const { host, state } = windowFor(document, {
+      workshop: () => workshop,
+      commit: request => {
+        const finished = asked.finished;
+        state.document = { ...state.document, title: "Changed meanwhile" };
+        expect(request.stillCurrent(false)).toBe(true);
+        expect(asked.finished).toBe(finished);
+      }
+    });
+    await new Model3dViewDrawer(() => host).run(id);
+    expect(state.statuses.filter(line => line !== DRAW_MODEL3D_VIEW_LOADING)).toEqual([]);
+    expect(state.writes).toBe(0);
   });
 
   it("stores a turn held when the page question is answered, and then writes nothing over the document it changed", LIMIT, async () => {
@@ -212,7 +229,7 @@ describe("Draw 3D View's drawer", () => {
         }),
         commit: request => {
           later = true;
-          expect(request.stillCurrent()).toBe(false);
+          expect(request.stillCurrent(true)).toBe(false);
         }
       });
       await new Model3dViewDrawer(() => host).run(id);

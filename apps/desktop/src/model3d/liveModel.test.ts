@@ -443,6 +443,22 @@ describe("one record per finished action", () => {
     expect(t.sessions).toHaveLength(sessions);
   });
 
+  it("ignores a slider's store, and takes its preview away, when another value is stored than the one it started from", LIMIT, async () => {
+    const t = setup();
+    const opening = await opened(t);
+    store(t, opening);
+    const fade = opening.settings.depthFade;
+    t.live.preview("depthFade", 0.9, fade);
+    expect(previewOf(t.live)).toEqual({ depthFade: 0.9 });
+    // An Undo or an outside change overtook the slider: it started from a value no longer stored.
+    t.live.setSetting("depthFade", 0.9, fade + 0.1);
+    expect(previewOf(t.live)).toEqual({});
+    expect(t.owner.records).toHaveLength(1);
+    expect(t.live.settings()?.depthFade).toBe(fade);
+    t.live.setSetting("depthFade", 0.9, fade);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D depth fade"]);
+  });
+
   it("stores a turn made while a slider's value is only shown without that value", LIMIT, async () => {
     const t = setup();
     store(t, await opened(t));
@@ -1451,6 +1467,11 @@ describe("no finished action is lost", () => {
     expect(t.live.state().phase).toBe("preparing");
     t.live.setSetting("style", "stick");
     expect(t.owner.records).toHaveLength(count);
+    // The state that answers a store holds it while the shape is still made, and a slider's store from it is taken.
+    expect(t.live.settings()?.style).toBe("stick");
+    const fade = t.live.settings()!.depthFade;
+    t.live.setSetting("depthFade", 0.6, fade);
+    expect(t.live.settings()?.depthFade).toBe(0.6);
     open();
     await settle();
     t.sessions.at(-1)!.converge();
@@ -1458,6 +1479,7 @@ describe("no finished action is lost", () => {
     const renewed = t.owner.records.at(-1)!;
     expect(renewed.label).toBe("Update 3D model");
     expect(renewed.record.settings.style).toBe("stick");
+    expect(renewed.record.settings.depthFade).toBe(0.6);
     expect(renewed.record.show).toBe("2d");
   });
 

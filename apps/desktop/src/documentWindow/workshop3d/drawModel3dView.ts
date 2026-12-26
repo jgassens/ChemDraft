@@ -100,13 +100,13 @@ export interface Model3dViewDrawerHost {
   setStatus(message: string): void;
   /**
    * `document` as one undo step named `label`, a new drawing of molecule `objectId`: `check` runs on the document the
-   * commit is about to write (it throws to refuse), and `stillCurrent` once the page-size question is answered, before
-   * the write it deferred (false: nothing is written, and the status line says why); never when no answer came, whose
-   * message stays. `committed` is called after the commit and says whether the drawing is there.
+   * commit is about to write (it throws to refuse), and `stillCurrent(true)` once the page-size question is answered,
+   * before the write it deferred (false: nothing is written, and the status line says why); `stillCurrent(false)` when
+   * no answer came, whose message stays. `committed` is called after the commit and says whether the drawing is there.
    */
   commit(request: {
     document: ChemDraftDocument; label: string; objectId: string; check: (present: ChemDraftDocument) => void;
-    committed: () => boolean; stillCurrent: () => boolean;
+    committed: () => boolean; stillCurrent: (answered: boolean) => boolean;
   }): void;
 }
 
@@ -208,7 +208,9 @@ export class Model3dViewDrawer {
           this.host().setStatus(result.statusLine);
           return true;
         },
-        stillCurrent: () => {
+        stillCurrent: answered => {
+          // No answer came: nothing is written, its message stays, and a turn still held goes on.
+          if (!answered) return true;
           // Asked first, so that nothing is stored into another document or tab. Then a turn, move or resize held while
           // the page-size question was answered is stored, so it is not lost, and the document is not the one read.
           if (!changed() && this.host().workshop()?.finishLive(id) === false) return false;

@@ -408,6 +408,31 @@ describe("Clean Up 2D stereo guard in the window", () => {
     }
   }, 20_000);
 
+  it("says nothing of a page-size question that got no answer once a repeated Clean Up superseded it", async () => {
+    let fail!: (error: Error) => void;
+    const prompt = vi.fn(() => new Promise<string>((_, reject) => { fail = reject; }));
+    const restorePrompt = setNativePromptProvider(prompt);
+    try {
+      await render(ringNeedingLargerPage());
+      const before = current();
+      await cleanUp();
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      await cleanUp();
+      await act(async () => {});
+      expect(status()).toBe("Finish the page size question before editing.");
+      const statuses = recordStatuses();
+      try {
+        await act(async () => fail(new Error("the question could not be shown")));
+        await act(async () => {});
+        expect(current()).toBe(before);
+        // The first run is no longer current: its message would be outdated.
+        expect(statuses.seen).toEqual(["Finish the page size question before editing."]);
+      } finally { statuses.stop(); }
+    } finally {
+      restorePrompt();
+    }
+  }, 20_000);
+
   it("keeps a Clean Up superseded by a repeat with nothing selected silent and uncommitted", async () => {
     const prompt = vi.fn(async () => "enlarge");
     const restorePrompt = setNativePromptProvider(prompt);
