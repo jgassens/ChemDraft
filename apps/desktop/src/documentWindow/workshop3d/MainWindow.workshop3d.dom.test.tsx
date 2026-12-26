@@ -1372,6 +1372,74 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       }
     });
 
+  it("draws nothing of the old page's last preview when the reloaded panel's first request comes before it", async () => {
+    await openWithPanel();
+    const forward = vi.mocked(invoke).getMockImplementation()!;
+    let holding = true;
+    const held: (() => void)[] = [];
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      const request = args as { event?: string; payload?: { kind?: string } } | undefined;
+      if (holding && name === "plugin_panel_event_forward" && request?.event === "chemdraft://workshop3d-panel-action" &&
+          request.payload?.kind === "preview") {
+        return new Promise(resolve => { held.push(() => resolve(forward(name, args))); });
+      }
+      return forward(name, args);
+    });
+    try {
+      await pointerDrag(55, 80);
+      const live = host.models.at(-1)!;
+      expect(held).toHaveLength(1);
+      // The page reloads without its pagehide, and the new page asks for its first state before the old preview arrives.
+      await act(async () => nativeRoot!.unmount());
+      nativeContainer!.remove();
+      await mountNativePanel();
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await later(10);
+      await vi.waitFor(() => expect(slider().value).toBe("30"));
+      holding = false;
+      await act(async () => { held.splice(0).forEach(arrive => arrive()); });
+      await later(10);
+      expect(previewOf(live)).toEqual({});
+      expect(slider().value).toBe("30");
+      expect(model().settings.depthFade).toBe(0.3);
+      await command("edit.undo");
+      expect(record().status).toBe("none");
+    } finally {
+      holding = false;
+      held.splice(0).forEach(arrive => arrive());
+      vi.mocked(invoke).mockImplementation(forward);
+    }
+  });
+
+  it("answers and keeps the first two stores of a panel page that starts anew after six stores", async () => {
+    await openWithPanel();
+    for (const value of [31, 32, 33, 34, 35, 36]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), String(value));
+        slider().dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await later(10);
+    }
+    expect(model().settings.depthFade).toBe(0.36);
+    expect(publishedStates().at(-1)!.state.handled).toBeGreaterThanOrEqual(6);
+    await act(async () => nativeRoot!.unmount());
+    nativeContainer!.remove();
+    await mountNativePanel();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await later(10);
+    await vi.waitFor(() => expect(slider().value).toBe("36"));
+    // A new page numbers its stores from 1 again.
+    for (const [seq, value, from] of [[1, 0.4, 0.36], [2, 0.5, 0.4]] as const) {
+      await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "setting", key: "depthFade", value, from, seq })); });
+      await later(10);
+      expect(publishedStates().at(-1)!.state).toMatchObject({ handled: seq, settings: { depthFade: value } });
+    }
+    await command("edit.undo");
+    expect(model().settings.depthFade).toBe(0.4);
+    await command("edit.undo");
+    expect(model().settings.depthFade).toBe(0.36);
+  });
+
   it.each(["slow", "stuck"] as const)("sends the last value before closing with %s sends, and never hangs", async sends => {
     await openWithPanel();
     const forward = vi.mocked(invoke).getMockImplementation()!;

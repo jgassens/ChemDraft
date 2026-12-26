@@ -181,12 +181,12 @@ function PercentSlider({ title, setting, value, handled, opened, disabled, onAct
           try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* its release or next movement still ends it */ }
         }}
         onPointerMove={event => ended(gesture.current.move(event))}
-        onPointerUp={event => ended(gesture.current.letGo(event.pointerId, true))}
-        onPointerCancel={event => ended(gesture.current.letGo(event.pointerId, true))}
-        onLostPointerCapture={event => ended(gesture.current.letGo(event.pointerId, false))}
+        onPointerUp={event => ended(gesture.current.letGo(event.pointerId))}
+        onPointerCancel={event => ended(gesture.current.letGo(event.pointerId))}
+        onLostPointerCapture={event => ended(gesture.current.letGo(event.pointerId))}
         onKeyDown={event => {
           if (event.key === "Escape") drop();
-          else gesture.current.keyDown(event.key, !event.ctrlKey && !event.altKey && !event.metaKey);
+          else ended(gesture.current.keyDown(event.key, !event.ctrlKey && !event.altKey && !event.metaKey));
         }}
         onKeyUp={event => ended(gesture.current.keyUp(event.key))}
         onBlur={blurred} />

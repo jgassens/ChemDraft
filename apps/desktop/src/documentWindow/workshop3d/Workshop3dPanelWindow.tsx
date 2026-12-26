@@ -43,6 +43,8 @@ export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform
     const visible = () => { if (!document.hidden) request(); };
     const subscription = listenForWorkshop3dPanelSnapshots(next => {
       const current = snapshotRef.current;
+      // A late state of an older opening: the panel has been opened anew since.
+      if (current && (next.state.opened ?? 0) < (current.state.opened ?? 0)) return;
       // The opening first: a reloaded document may publish a revision it published before.
       if (current && current.state.opened === next.state.opened) {
         if (current.revision > next.revision) {
@@ -68,11 +70,14 @@ export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform
   }, []);
   const close = useCallback(() => {
     window.dispatchEvent(new Event(WORKSHOP3D_PANEL_STORE_EVENT));
+    const opened = snapshotRef.current?.state.opened;
     // The last setting reaches the document before the closing, which would store a preview still drawn there.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const waited = new Promise<void>(resolve => { timer = setTimeout(resolve, WORKSHOP3D_PANEL_CLOSE_WAIT_MS); });
     void Promise.race([workshop3dPanelActionsSent(), waited]).then(() => {
       clearTimeout(timer);
+      // Opened anew while it waited: the document shows the panel again, and it stays.
+      if (snapshotRef.current?.state.opened !== opened) return;
       void notifyPluginPanelClosed(WORKSHOP3D_PANEL_IDENTITY).catch(() => undefined);
       void hideCurrentPanelWindow().catch(() => undefined);
     });

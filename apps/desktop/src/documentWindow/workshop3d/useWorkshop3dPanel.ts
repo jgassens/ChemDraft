@@ -127,8 +127,13 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
         close();
         return;
       }
-      // A panel new or reloaded holds no slider: a preview it left behind would be drawn as if it were stored.
-      if (request.after === 0) latest.current.workshop.panel.dropPreview();
+      // A panel new or reloaded holds no slider: a preview it left behind would be drawn as if it were stored. It is a
+      // new opening, so an action its page of before still sends is ignored, and its stores count from 1 again.
+      if (request.after === 0) {
+        latest.current.workshop.panel.dropPreview();
+        openings.current += 1;
+        handled.current = 0;
+      }
       // A panel that has the newest state needs no copy, which would only end what it shows as sent.
       if (request.after !== 0 && request.after === revision.current) return;
       // The detached window may have survived a document reload with a higher counter.

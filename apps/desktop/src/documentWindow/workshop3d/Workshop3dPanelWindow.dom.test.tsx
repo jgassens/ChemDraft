@@ -7,7 +7,8 @@ import {
   listenForWorkshop3dPanelActions, publishWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction, workshop3dPanelActionsSent,
   type Workshop3dPanelAction, type Workshop3dPanelTargetState
 } from "./panelBridge";
-import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
+import { PLUGIN_PANEL_CLOSED_EVENT } from "../../plugins/panelBridge";
+import { Workshop3dPanelWindow, WORKSHOP3D_PANEL_CLOSE_WAIT_MS } from "./Workshop3dPanelWindow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -206,38 +207,145 @@ describe("the native 3D Workshop panel side", () => {
     expect(actions.at(-1)).toMatchObject({ kind: "setting", value: 0.25, from: 0.2, opened: 3 });
   });
 
-  it("makes one step of a mouse drag that a pen or a resting palm presses into", async () => {
+  const values = () => stores().map(store => store.value);
+  const pen = { pointerId: 2, pointerType: "pen" };
+
+  it("stores again after a lost key-up: ArrowLeft goes down and never up, then a whole Home press is one store", async () => {
+    await answered(0.3, 0);
+    await perspectiveKey("keydown", "ArrowLeft");
+    await slide(29);
+    expect(stores()).toEqual([]);
+    await perspectiveKey("keydown", "Home");
+    await slide(0);
+    await perspectiveKey("keyup", "Home");
+    expect(stores().map(({ value, from }) => [value, from])).toEqual([[0, 0.3]]);
+  });
+
+  it("stores again after a lost release: a whole arrow press stores the drag and then itself, and the drag can go on", async () => {
     await answered(0.3, 0);
     await onPerspective("pointerdown");
     await slide(40);
-    await onPerspective("pointerdown", { pointerId: 2, pointerType: "pen" });
-    await onPerspective("pointerdown", { pointerId: 3, pointerType: "touch", isPrimary: false });
+    // The release never comes. The arrow's press ends the pointer's hold as lost capture does.
+    await perspectiveKey("keydown", "ArrowRight");
+    expect(values()).toEqual([0.4]);
+    await slide(41);
+    await perspectiveKey("keyup", "ArrowRight");
+    expect(stores().map(({ value, from }) => [value, from])).toEqual([[0.4, 0.3], [0.41, 0.4]]);
+    // The same pointer moving on with its button down holds again: one more step.
+    await onPerspective("pointermove", { buttons: 1 });
+    await slide(50);
+    await onPerspective("pointermove", { buttons: 1 });
     await slide(60);
-    await onPerspective("pointerup", { pointerId: 2, pointerType: "pen" });
-    await onPerspective("pointerup", { pointerId: 3, pointerType: "touch", isPrimary: false });
-    expect(stores()).toEqual([]);
+    expect(values()).toEqual([0.4, 0.41]);
     await onPerspective("pointerup");
-    expect(stores().map(store => store.value)).toEqual([0.6]);
+    expect(values()).toEqual([0.4, 0.41, 0.6]);
   });
 
-  it("makes one step of two arrows held together, and ends a key gesture when Cmd comes up", async () => {
+  it("stores a whole pen drag once after a mouse press whose release was lost", async () => {
+    await answered(0.3, 0);
+    await onPerspective("pointerdown");
+    await onPerspective("pointerdown", pen);
+    await onPerspective("pointermove", { ...pen, buttons: 1 });
+    await slide(45);
+    await slide(55);
+    expect(stores()).toEqual([]);
+    await onPerspective("pointerup", pen);
+    expect(stores().map(({ value, from }) => [value, from])).toEqual([[0.55, 0.3]]);
+    // The mouse's late release ends nothing.
+    await onPerspective("pointerup");
+    expect(stores()).toHaveLength(1);
+  });
+
+  it("stores a mouse drag at a pen's press into it, and the mouse moving on after the pen makes one step more", async () => {
+    await answered(0.3, 0);
+    await onPerspective("pointerdown");
+    await slide(40);
+    await onPerspective("pointerdown", pen);
+    expect(values()).toEqual([0.4]);
+    await slide(50);
+    await onPerspective("pointerup", pen);
+    expect(values()).toEqual([0.4, 0.5]);
+    for (const value of [60, 70, 80]) {
+      await onPerspective("pointermove", { buttons: 1 });
+      await slide(value);
+    }
+    expect(values()).toEqual([0.4, 0.5]);
+    await onPerspective("pointerup");
+    expect(values()).toEqual([0.4, 0.5, 0.8]);
+  });
+
+  it("ignores a palm that touches down during a finger's drag", async () => {
+    await answered(0.3, 0);
+    const finger = { pointerId: 4, pointerType: "touch" };
+    const palm = { pointerId: 5, pointerType: "touch", isPrimary: false };
+    await onPerspective("pointerdown", finger);
+    await slide(40);
+    await onPerspective("pointerdown", palm);
+    await slide(60);
+    await onPerspective("pointerup", palm);
+    expect(stores()).toEqual([]);
+    await onPerspective("pointerup", finger);
+    expect(values()).toEqual([0.6]);
+  });
+
+  it("ends a key gesture at the key-up of any slider key, two arrows held may be two steps, and Cmd coming up ends one", async () => {
     await answered(0.3, 0);
     await perspectiveKey("keydown", "ArrowUp");
     await slide(31);
     await perspectiveKey("keydown", "ArrowRight");
     await slide(32);
     await perspectiveKey("keyup", "ArrowUp");
-    expect(stores()).toEqual([]);
-    await perspectiveKey("keyup", "ArrowRight");
-    expect(stores().map(store => store.value)).toEqual([0.32]);
-    // macOS swallows the arrow's key-up while Cmd is down.
+    expect(values()).toEqual([0.32]);
     await perspectiveKey("keydown", "ArrowRight");
     await slide(33);
+    await perspectiveKey("keyup", "ArrowRight");
+    expect(values()).toEqual([0.32, 0.33]);
+    // macOS swallows the arrow's key-up while Cmd is down.
+    await perspectiveKey("keydown", "ArrowRight");
+    await slide(34);
     await perspectiveKey("keydown", "Meta", { metaKey: true });
-    expect(stores()).toHaveLength(1);
+    expect(stores()).toHaveLength(2);
     await perspectiveKey("keyup", "Meta");
-    expect(stores().map(store => store.value)).toEqual([0.32, 0.33]);
+    expect(values()).toEqual([0.32, 0.33, 0.34]);
   });
+
+  it("ignores a state of an older opening that arrives late", async () => {
+    await publish(state({ settings: { ...defaultModel3dSettings, perspective: 0.2 }, opened: 5, handled: 0 }));
+    expect(perspective().value).toBe("20");
+    await publish(state({ settings: { ...defaultModel3dSettings, perspective: 0.9 }, opened: 4, handled: 0 }));
+    expect(perspective().value).toBe("20");
+    await slide(25);
+    expect(actions.at(-1)).toMatchObject({ kind: "setting", value: 0.25, from: 0.2, opened: 5 });
+  });
+
+  it.each(["opened anew", "not opened anew"] as const)(
+    "while closing waits for a slow send, %s: hides and reports the panel closed only if not", async reopened => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const release: (() => void)[] = [];
+      native.invoke.mockImplementation(async (name: string, args?: unknown) => {
+        if (name === "plugin_panel_event_forward" && (args as { event?: string }).event === "chemdraft://workshop3d-panel-action" &&
+            release.length === 0) await new Promise<void>(resolve => { release.push(resolve); });
+        return undefined;
+      });
+      const closings = vi.fn();
+      window.addEventListener(PLUGIN_PANEL_CLOSED_EVENT, closings);
+      try {
+        await answered(0.3, 0);
+        await slide(40);
+        await act(async () => panel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
+        // The document runs the command again before the send returns: a new opening shows the panel.
+        if (reopened === "opened anew") await answered(0.4, 0, 2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(WORKSHOP3D_PANEL_CLOSE_WAIT_MS + 10); });
+        const hidden = native.invoke.mock.calls.some(([name]) => name === "hide_plugin_panel_window");
+        expect([hidden, closings.mock.calls.length > 0]).toEqual(reopened === "opened anew" ? [false, false] : [true, true]);
+      } finally {
+        window.removeEventListener(PLUGIN_PANEL_CLOSED_EVENT, closings);
+        release.splice(0).forEach(resolve => resolve());
+        native.invoke.mockImplementation(async () => undefined);
+        await act(async () => { await workshop3dPanelActionsSent(); });
+        vi.useRealTimers();
+      }
+    });
 
   it("sends actions one after another, leaves out a waiting preview a newer value replaced, and goes on after a failure", async () => {
     const forwarded: unknown[] = [];
