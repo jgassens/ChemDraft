@@ -1124,8 +1124,8 @@ build keeps it in the page. With the Assistant or the Overlay Demo, on each plat
   before the limit clears the draft and the error once the answer arrives.
 - Files in the window (the Overlay Demo; macOS, Windows at 150%, Linux on X11 and on Wayland, native Wayland
   with `CHEMDRAFT_NATIVE_WAYLAND=1` too):
-  - Press +: the system's file window opens in front (it belongs to the document window; the chat window hides
-    while it is up and comes back). Choose files: their chips appear and the keyboard is back in the text box.
+  - Press +: the system's file window opens in front (it belongs to the document window, on macOS as a sheet on it;
+    the chat window hides while it is up and comes back). Choose files: their chips appear and the keyboard is back in the text box.
     Cancel: nothing changes and the keyboard is back in the text box. Press + and close the chat window before
     choosing: the chosen files are there when it opens again.
   - Drag files from the file manager over any part of the window: it all says "Drop to add to your request";
@@ -1133,18 +1133,21 @@ build keeps it in the page. With the Assistant or the Overlay Demo, on each plat
     after the pointer stops too (Linux X11): they become chips; the chat page does not change, no tab opens and
     nothing lands in the drawing. A folder, a .zip and 12 files: the same sentences as in the box. Kill the
     program the files are dragged from during a drag (Windows, Linux): moving the pointer over the window
-    ends the message. A palette or panel over the chat window takes no drop there (on native Wayland the
+    ends the message. On Linux the drag's source shows that the chat window takes the files (a copy cursor), as
+    over the document window. A palette or panel over the chat window takes no drop there (on native Wayland the
     palettes let it through, as over the page).
-  - Paste text with Cmd/Ctrl+V, Edit > Paste (macOS, Linux) and the text box's context menu: it is typed at the
-    caret. Paste a screenshot and a picture copied from a browser: one chip each, the draft unchanged. A file
+  - Paste text with Cmd/Ctrl+V and Shift+Insert, and on macOS with Edit > Paste: it is typed at the caret. On
+    Windows and Linux the menu bar belongs to the document window only, so Edit > Paste is no way to paste into the
+    chat there. Right-click the text box: no menu opens (the box in the page has none either). Paste a screenshot
+    and a picture copied from a browser: one chip each, the draft unchanged. A file
     copied in the file manager is not added (the window has no file bytes of its own): "Nothing on the clipboard
     can be pasted here. To add a file, drag it onto this window.", and dropping it there works. Bind Paste to another shortcut in
     Preferences and use it in the text box: it pastes the same way, and never into the drawing. Copy, Cut and
-    Select All by their keys, the menu and a rebound shortcut act on the text box only.
+    Select All by their keys, the menu (macOS) and a rebound shortcut act on the text box only.
   - Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard
     has been read.") until the text is in the box or the picture's chip is there, then sends it. Paste twice
-    quickly: both land in order. Click outside ChemDraft during a slow text paste: nothing is typed, and Send
-    is free again.
+    quickly: both land in order. Click outside ChemDraft, or into the drawing, during a slow text paste: nothing
+    is typed, and Send is free again.
   - Send with files, then "Show a problem": the text and the files come back. Stop during a request with files:
     they come back as in the box.
 

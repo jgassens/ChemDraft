@@ -168,11 +168,11 @@ double click does nothing.
   plain keys (no Cmd or Ctrl), arrows, Delete, Backspace, Enter, Tab and Escape. The rule is the chat's
   configuration of the panels' shortcut bridge (`installPluginPanelInputFocus`'s `keepsKey`); plugin panel
   windows pass none and are unchanged.
-- **The menu bar.** When the chat window is key, Rust sends the text-editing menu commands to it
-  (`menu_command_target_label`): on macOS Cut, Copy and Paste go to its first responder, on Linux to its
-  web view, and Select All arrives as a command in the page. With no field focused, Select All selects the
-  conversation instead of being forwarded to the drawing; Undo and Redo are forwarded as above. Windows has
-  no menu outside the document window.
+- **The menu bar.** On macOS the menu bar is app-wide: when the chat window is key, Rust sends the text-editing
+  menu commands to it (`menu_command_target_label`): Cut, Copy and Paste go to its first responder, and Select All
+  arrives as a command in the page. With no field focused, Select All selects the conversation instead of being
+  forwarded to the drawing; Undo and Redo are forwarded as above. On Windows and Linux the menu bar belongs to the
+  document window only, so its items are not a way to act in the chat there.
 - **Other Cmd/Ctrl shortcuts** behave as in a plugin panel window (with its focus granted at once, since
   the chat window is outside the panel lease).
 - **Minus and Escape** hide the window at once (`hide_plugin_panel_window`) and send `collapse`. Escape
@@ -202,7 +202,7 @@ Both ends are in `overlayWindowBridge.ts`; every message is checked on arrival.
   published before the page exists and is lost). So an open without focus, and a resync after a lost message,
   never move the keyboard once it has been carried. An open without focus leaves the wish alone; closing the
   window drops it. The page puts the keyboard in the text box when a message with `focus` arrives.
-- **Lost publications.** A state message or an open that has not returned after 4 s
+- **Lost publications.** A state message, an open or a hide that has not returned after 4 s
   (`OVERLAY_PUBLISH_TIMEOUT_MS`) is taken as lost: a complete state follows (while the window is open) and later
   messages, opens and hides go on, so one stuck call never stops the window's updates. A record removed while a
   state message was on its way (plugin disabled) publishes nothing more and carries out no queued open.
@@ -251,8 +251,8 @@ clipboard content goes to it or to any other window, except the text a paste fou
   to the web build only.
 - **The + button.** The document calls `pickAttachmentSources`, the system's file window, which tauri-plugin-dialog
   parents to the calling window: the document window. While it is up the utility suspension hides the chat
-  window with the palettes, as for every native file window, on macOS (an app-modal open panel), Windows (owned by
-  the document window) and Linux (the GTK chooser Rust parents to the document window). When it closes the
+  window with the palettes, as for every native file window, on macOS (a sheet on the document window), Windows
+  (owned by the document window) and Linux (the GTK chooser Rust parents to the document window). When it closes the
   suspension shows the chat window again, and the host opens it once more with focus (only if it is still open),
   so the keyboard is back in its text box. The answer has no time limit; files chosen after the window was closed
   are kept and are there when it opens again.
@@ -260,9 +260,10 @@ clipboard content goes to it or to any other window, except the text a paste fou
   navigates and the drawing never sees it. Rust's window-event handler sends a chat label's drag phase and drop
   (`file_drop::on_chat_drag`) to the document window only, as a DOM event evaluated in that page
   (`chemdraft://plugin-overlay-file-drag` `{ sourceLabel, phase }` and `chemdraft://plugin-overlay-file-drop`
-  `{ sourceLabel, paths }`), with the label stamped from the window the event came from. No event any other page
-  could listen to carries them. (Tauri itself also emits `tauri://drag-drop` into the window the file was dropped
-  on, as for every window; the chat page has no listener for it.) tauri-plugin-fs adds dropped paths to its
+  `{ sourceLabel, paths }`), with the label stamped from the window the event came from. None of ChemDraft's own
+  events that another page could listen to carries them. (Tauri itself also emits `tauri://drag-drop` with the paths
+  for the chat window, as for every window, and it reaches listeners for any target in every page; no ChemDraft
+  page listens for it.) tauri-plugin-fs adds dropped paths to its
   app-wide scope on the `RunEvent` for every window, before the window listeners run, so the document can read
   them. The document accepts a drop or a drag only for a registered overlay that takes files, then adds the
   paths through `nativeAttachmentSource`; the whole window is the drop target and shows the same "Drop to add to
@@ -274,22 +275,27 @@ clipboard content goes to it or to any other window, except the text a paste fou
   For the document page's miss watch it is another window, as `install_elsewhere` treats one: reaching it cancels
   a pending miss, crossing it is remembered, and pointer input on it ends the page's drag. Its file motion opens
   the native-Wayland pass-through as the page's does; a miss on the chat is logged only. The four palette kinds are
-  treated exactly as before.
+  treated exactly as before. The chat page's own drop guard (`main.tsx`, `windowDropOptions`) answers a file drag in its DOM as the
+  document page does, "copy", while its overlay takes files (the page reports that from its state), and "none"
+  otherwise: on WebKitGTK that answer reaches the drag's source.
 - **Paste.** The decision stays `attachmentPasteDecision`, made in the chat (`takeAttachmentPaste`). Ordinary text
   is the web view's own paste into the text box. For "files" and "native" the chat sends `paste`; the document
   reads the clipboard natively (`readNativeAttachmentPaste`): files and refusals go to the store, text comes back in
-  the answer (`text`) and is typed in at the caret (`insertPastedText`), only while the text box still has the
-  focus. Send stays held from the paste until that text is in the box or the paste failed (`Wait until the
-  clipboard has been read.`), not only until the document's read ends. The answer's 10 s limit covers the whole
+  the answer (`text`) and is typed in at the caret (`insertPastedText`), only while the text box is still its page's
+  active element and that page has the focus (`document.hasFocus()`: the active element stays the text box when the
+  user clicks into the drawing or another program). Send stays held from the paste until that text is in the box or
+  the paste failed (`Wait until the clipboard has been read.`), not only until the document's read ends. The answer's 10 s limit covers the whole
   way; a late answer is dropped and the notice says the clipboard could not be read in time. Pastes land in order.
   A file copied in the file manager and pasted gets "Nothing on the clipboard can be pasted here. To add a file,
   drag it onto this window.", which is true for the chat window.
-- **Every way to paste.** Cmd/Ctrl+V and Shift+Insert are the web view's own paste. Edit > Paste goes to the chat
-  window's first responder on macOS and to its web view on Linux (`menu_command_target_label`); Windows has no menu
-  there. The text box keeps the web view's own context menu (the other utility windows suppress theirs). Each of
-  these raises a paste event in the text box. A user's own shortcut for Paste, Copy, Cut or Select All, pressed in
-  the text box, is carried out by the chat (`overlayControlCommand`, through the panels' shortcut bridge's
-  `controlCommand`, which plugin panels do not pass): Paste asks the document as above (a chat without files gets
+- **Every way to paste.** Cmd/Ctrl+V and Shift+Insert are the web view's own paste. On macOS Edit > Paste goes to
+  the chat window's first responder (`menu_command_target_label`); on Windows and Linux the menu bar belongs to the
+  document window only, so Edit > Paste is not a way to paste into the chat there. The text box has no context
+  menu, as the box in the page had none (every utility window suppresses the web view's own). Each of these raises
+  a paste event in the text box. A user's own shortcut for Paste, Copy, Cut or Select All, pressed in the text box,
+  is carried out by the chat (`overlayControlCommand`, through the panels' shortcut bridge's `controlCommand`, which
+  plugin panels do not pass; the bridge resolves the chord alone, since the shortcut engine ignores keys typed in a
+  field): Paste asks the document as above (a chat without files gets
   the clipboard's text), Copy and Cut use the web view's own commands, Select All selects the text box. None of
   these reaches the document window: the chat keeps its clipboard commands from the shortcut bridge, and
   MainWindow's paste command only runs for a command of its own window, whose focused field it reads.

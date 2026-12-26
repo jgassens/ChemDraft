@@ -624,4 +624,22 @@ describe("leftovers of the window's third step", () => {
     expect(states(published, labelA).slice(before).some(message => message.complete)).toBe(true);
     stop();
   });
+
+  it("does not let a hide that never returns hold up the window's later opens", async () => {
+    const { host, clientA, opened, hidden, labelA, setHideGate, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened).toHaveLength(1);
+    setHideGate(() => new Promise<void>(() => undefined));
+    await Promise.all([clientA.action({ kind: "collapse" }), flush()]);
+    expect(hidden).toEqual([labelA]);
+    setHideGate(undefined);
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(OVERLAY_PUBLISH_TIMEOUT_MS);
+    expect(opened).toHaveLength(2);
+    expect(host.isOpen(A.pluginId, A.overlayId)).toBe(true);
+    stop();
+  });
 });

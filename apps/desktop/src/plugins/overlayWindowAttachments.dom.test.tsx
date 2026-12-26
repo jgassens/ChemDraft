@@ -8,6 +8,7 @@ import { assistantFileKind, type AssistantFile } from "../assistantFiles/assista
 import { PASTE_READ_TOO_SLOW, type NativeAttachmentPaste } from "../assistantFiles/attachmentPaste";
 import type { AttachmentSource } from "../assistantFiles/attachmentSources";
 import { OverlayAttachments, PASTE_WAIT, type PrepareAttachment } from "../assistantFiles/overlayAttachments";
+import { overlayWindowTakesFiles } from "../imageDrop/windowDropOptions";
 import { deferred } from "../testSupport/deferred";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { overlayBridgeHarness, testOverlay, type Published } from "../testSupport/overlayWindowHarness";
@@ -241,6 +242,17 @@ describe("remove, notices and the snapshot", () => {
 });
 
 describe("drops", () => {
+  it("makes the page's own drop guard answer a file drag as the document page does while the overlay takes files", async () => {
+    const { open, stopHost } = setup();
+    expect(overlayWindowTakesFiles()).toBe(false);
+    await open();
+    expect(overlayWindowTakesFiles()).toBe(true);
+    await act(async () => root?.unmount());
+    root = undefined;
+    expect(overlayWindowTakesFiles()).toBe(false);
+    stopHost();
+  });
+
   it("shows the drop look while files are over the window and adds a drop from Rust with the chat's label", async () => {
     const { open, toPage, store, context, stopHost } = setup();
     await open();
@@ -372,7 +384,7 @@ describe("paste", () => {
     stopHost();
   });
 
-  it("types nothing once the text box has lost the focus, and frees Send", async () => {
+  it("types nothing once the chat's page has lost the focus, and frees Send", async () => {
     const { open, context, stopHost } = setup();
     await open();
     const found = deferred<NativeAttachmentPaste | undefined>();
@@ -380,11 +392,16 @@ describe("paste", () => {
     act(() => textarea().focus());
     await paste(transfer());
     await wait();
-    act(() => textarea().blur());
-    found.resolve({ kind: "text", text: "CCO" });
-    await wait();
-    expect(execCommand).not.toHaveBeenCalled();
-    expect(sendButton().title).toBe("");
+    // The user clicks into the drawing or another program: the text box stays the page's active element, but
+    // the chat's page no longer has the focus.
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      found.resolve({ kind: "text", text: "CCO" });
+      await wait();
+      expect(document.activeElement).toBe(textarea());
+      expect(execCommand).not.toHaveBeenCalled();
+      expect(sendButton().title).toBe("");
+    } finally { hasFocus.mockRestore(); }
     stopHost();
   });
 

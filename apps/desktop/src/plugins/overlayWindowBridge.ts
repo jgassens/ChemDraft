@@ -750,7 +750,10 @@ export class OverlayWindowHost {
     window.wantsFocus = false;
     window.answeringSync = false;
     if (window.open) { window.open = false; this.notify(); }
-    if (hide) window.chain = window.chain.then(() => this.transport.hide(window.label)).then(() => undefined, () => undefined);
+    // A hide that never returns is taken as lost after OVERLAY_PUBLISH_TIMEOUT_MS, as states and opens are, so it
+    // never holds up the window's later opens.
+    if (hide) window.chain = window.chain.then(() => withTimeout(this.transport.hide(window.label), this.timers, OVERLAY_PUBLISH_TIMEOUT_MS))
+      .then(() => undefined, () => undefined);
     this.context().focusDrawing();
   }
 

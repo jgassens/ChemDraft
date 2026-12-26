@@ -241,10 +241,13 @@ export function readNativeAttachmentPaste(store: OverlayAttachments): Promise<Na
   });
 }
 
-/** Types the text a paste found into the text box, while it still has focus. */
+/** Types the text a paste found into the text box, while it still has focus: the box is its page's active element
+ * and that page has the focus. `activeElement` alone stays the text box when the user clicks into the drawing or
+ * another program, so a late answer would be typed into a window the user has left. */
 export function insertPastedText(field: HTMLTextAreaElement, found: NativeAttachmentPaste | undefined): void {
   if (found?.kind !== "text") return;
-  if (field === field.ownerDocument.activeElement) field.ownerDocument.execCommand("insertText", false, found.text);
+  const doc = field.ownerDocument;
+  if (field === doc.activeElement && doc.hasFocus()) doc.execCommand("insertText", false, found.text);
 }
 
 /** Reads start together, but their effects land in call order on the store that received each paste. */

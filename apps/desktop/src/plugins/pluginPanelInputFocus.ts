@@ -770,7 +770,11 @@ export function installPluginPanelInputFocus(
     if (menu) return;
     if (control) {
       if (controlCommand && event.isTrusted) {
-        const commandId = shortcutHandler.resolve(event);
+        // The chord alone, without its field: the shortcut engine ignores every key typed in an editable field
+        // (those are the field's, never the drawing's), but here the window itself asks what the chord is bound to.
+        const chord = { key: event.key, code: event.code, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+          shiftKey: event.shiftKey, repeat: event.repeat, defaultPrevented: false, target: null } as unknown as KeyboardEvent;
+        const commandId = shortcutHandler.resolve(chord);
         if (commandId && controlCommand(event, commandId, control as HTMLElement)) {
           event.preventDefault();
           return;

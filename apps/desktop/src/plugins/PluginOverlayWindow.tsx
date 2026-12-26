@@ -19,6 +19,7 @@ import { remoteOverlayAttachmentsPort, type RemoteOverlayAttachmentsPort } from 
 import { installBrowserReloadGuard } from "../browserReloadGuard";
 import { installSecondaryWindowEditHistory, stripForcedDocumentHistorySuffix } from "../editHistoryRouting";
 import { ackFirstPaint, type FirstPaintEnvironment } from "../firstPaint";
+import { setOverlayWindowTakesFiles } from "../imageDrop/windowDropOptions";
 import { startPaletteWindowDrag } from "../window-manager";
 import { forwardOverlayShortcut, OverlayWindowClient, parseOverlayWindowId, tauriOverlayChatTransport, type OverlayChatTransport } from "./overlayWindowBridge";
 import { hideCurrentPanelWindow } from "./panelWindowControls";
@@ -145,6 +146,12 @@ export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint
   }) : undefined, [client, kindsKey]);
   const portRef = useRef(port);
   portRef.current = port;
+  // The page's own drop guard (main.tsx) answers a file drag as the document page does while this overlay takes files.
+  const takesFiles = kindsKey !== undefined;
+  useEffect(() => {
+    setOverlayWindowTakesFiles(takesFiles);
+    return () => setOverlayWindowTakesFiles(false);
+  }, [takesFiles]);
   // A drag whose end was lost leaves no drop look behind: the next pointer input on this window ends it.
   useEffect(() => {
     const end = () => portRef.current?.endDrag();

@@ -584,6 +584,17 @@ describe("the native read in two parts, for a text box in another window", () =>
     other.focus();
     insertPastedText(field, { kind: "text", text: "late" });
     expect(document.execCommand).toHaveBeenCalledTimes(1);
+    // The user clicked into the drawing or another program: the box stays the page's active element, but the page
+    // no longer has the focus.
+    field.focus();
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      insertPastedText(field, { kind: "text", text: "elsewhere" });
+      expect(document.activeElement).toBe(field);
+      expect(document.execCommand).toHaveBeenCalledTimes(1);
+    } finally { hasFocus.mockRestore(); }
+    insertPastedText(field, { kind: "text", text: "back" });
+    expect(document.execCommand).toHaveBeenCalledTimes(2);
   });
 
   it("takes a paste event only for files and the native fallback, as the box in the page does", () => {

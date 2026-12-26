@@ -72,6 +72,8 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
   const pageListeners = new Map<string, Set<(payload: unknown) => void>>();
   /** While set, an open waits for the promise it returns (an open that never returns). */
   let openGate: (() => Promise<void> | undefined) | undefined;
+  /** While set, a hide waits for the promise it returns (a hide that never returns). */
+  let hideGate: (() => Promise<void> | undefined) | undefined;
   const chatListeners = new Map<string, Map<string, Set<(payload: unknown) => void>>>();
   const published: Published[] = [];
   const forwarded: { label: string; event: string; payload: Record<string, unknown> }[] = [];
@@ -103,7 +105,11 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
       const held = openGate?.();
       if (held) await held;
     },
-    hide: async label => { hidden.push(label); },
+    hide: async label => {
+      hidden.push(label);
+      const held = hideGate?.();
+      if (held) await held;
+    },
     listenPage: (event, handler) => add(pageListeners, event, handler)
   };
   const context: OverlayHostContext & { pending: boolean; textEditing: boolean; key: number } = {
@@ -147,5 +153,5 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
   const toPage = (event: string, payload: unknown) => { for (const handler of pageListeners.get(event) ?? []) handler(copy(payload)); };
   return { runtime, host, context, published, forwarded, opened, hidden, chatTransport, toHost, toPage,
     setDrop: (next: typeof drop) => { drop = next; }, setGate: (next: typeof gate) => { gate = next; },
-    setOpenGate: (next: typeof openGate) => { openGate = next; } };
+    setOpenGate: (next: typeof openGate) => { openGate = next; }, setHideGate: (next: typeof hideGate) => { hideGate = next; } };
 }
