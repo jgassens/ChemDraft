@@ -1,10 +1,14 @@
 import type { PluginLinkedFigurePeak, PluginLinkedFigureSpectrum } from "@chemdraft/plugin-api";
 
+import { readPngInfo } from "@chemdraft/chem-core";
 import { estimateAnnotationTextWidth } from "@chemdraft/layout-engine";
 import { pngWithPhysicalDensity, writeClipboardItems } from "../clipboard";
 import type { ClipboardWriteItem, ClipboardWriteResult } from "../clipboard";
 import { isDesktopRuntime } from "../window-manager";
 import { saveInExportDirectory } from "../exportDirectory";
+import { CHEMDRAFT_PRIVATE_SELECTION_TYPE } from "../clipboardPngIntegrity";
+import { forgetOwnPictureCopy, rememberOwnPictureCopy } from "../ownPictureCopy";
+import { checkedSpectrumSelection } from "./spectrumSelectionCheck";
 import { isUnlabeledPeak } from "./nmrLook";
 import { sanitizeSpectrumSvg, STANDALONE_NMR_SPECTRUM_STYLE, STANDALONE_SPECTRUM_STYLE } from "./spectrumSvgSanitizer";
 import {
@@ -277,6 +281,42 @@ export function noteLines(note: string | readonly string[], width: number): stri
   return lines;
 }
 
+/** Where the note stands in a picture, and how much taller the picture gets for it. */
+export interface SpectrumNoteLayout {
+  /** The left end of every line. */
+  x: number;
+  /** Each line with its baseline, from the top. */
+  lines: { y: number; text: string }[];
+  /** How much taller than its drawing the picture gets at its top. */
+  added: number;
+}
+
+/**
+ * The note of an exported picture: its lines and their places. The picture's SVG and the objects of a copy both take
+ * the note from here. `noteAt` is where the drawing put a note of its own, when it did.
+ */
+export function spectrumNoteLayout(input: {
+  viewBox: readonly [number, number, number, number];
+  noteAt?: { x: number; y: number };
+  alternativeLabel: string;
+  primaryLabel: string | undefined;
+  hasVisibleAlternative: boolean;
+  hasEstimated: boolean;
+  hasOtherPrimary: boolean;
+  wrapNote: boolean;
+  inNmrLook: boolean;
+}): SpectrumNoteLayout {
+  const [left, top, width] = input.viewBox;
+  const x = input.noteAt?.x ?? left + NOTE_SIDE;
+  const parts = spectrumNoteParts(input.alternativeLabel, input.hasVisibleAlternative, input.primaryLabel, input.hasEstimated, input.hasOtherPrimary);
+  const texts = input.wrapNote ? noteLines(parts, width - NOTE_SIDE - (x - left)) : [parts.join(" · ")];
+  // The picture gets taller at its top by what the note needs beyond the place the drawing keeps for it, which is one
+  // line, or none in the NMR look. Everything drawn stays where it is.
+  const added = (texts.length - 1) * NOTE_LINE_PITCH + (input.inNmrLook ? NOTE_LINE_PITCH + NOTE_GAP : 0);
+  const first = added > 0 ? top - added + NOTE_LINE_PITCH : input.noteAt?.y ?? top + NOTE_LINE_PITCH;
+  return { x, lines: texts.map((text, index) => ({ y: first + index * NOTE_LINE_PITCH, text })), added };
+}
+
 /**
  * Turn the live spectrum `<svg>` into a standalone, paste-ready SVG document string: clone it, inject
  * an inline `<style>` with fixed colors (the app's CSS variables don't travel), and add the XML/xmlns
@@ -327,35 +367,33 @@ export function standaloneSpectrumSvg(
   }
   const [left, top, width, height] = viewBox.map(Number) as [number, number, number, number];
   let note = clone.querySelector<SVGTextElement>(".lf-spectrum-note");
+  const layout = spectrumNoteLayout({
+    viewBox: [left, top, width, height],
+    ...(note ? { noteAt: { x: Number(note.getAttribute("x")), y: Number(note.getAttribute("y")) } } : {}),
+    alternativeLabel, primaryLabel, hasVisibleAlternative, hasEstimated, hasOtherPrimary, wrapNote, inNmrLook
+  });
   if (!note) {
     note = document.createElementNS("http://www.w3.org/2000/svg", "text");
     note.setAttribute("class", "lf-spectrum-note");
-    note.setAttribute("x", String(left + NOTE_SIDE));
-    note.setAttribute("y", String(top + NOTE_LINE_PITCH));
+    note.setAttribute("x", String(layout.x));
+    note.setAttribute("y", String(layout.lines[0]!.y));
     clone.appendChild(note);
   }
-  const parts = spectrumNoteParts(alternativeLabel, hasVisibleAlternative, primaryLabel, hasEstimated, hasOtherPrimary);
-  const text = parts.join(" · ");
-  const lines = wrapNote ? noteLines(parts, width - NOTE_SIDE - (Number(note.getAttribute("x")) - left)) : [text];
-  // The picture gets taller at its top by what the note needs beyond the place the drawing keeps for it, which is one
-  // line, or none in the NMR look. Everything drawn stays where it is.
-  const added = (lines.length - 1) * NOTE_LINE_PITCH + (inNmrLook ? NOTE_LINE_PITCH + NOTE_GAP : 0);
-  if (added > 0) {
-    clone.setAttribute("viewBox", `${left} ${top - added} ${width} ${height + added}`);
-    clone.setAttribute("height", String(height + added));
-    const first = top - added + NOTE_LINE_PITCH;
-    note.setAttribute("y", String(first));
-    lines.slice(1).reduce((above, line, index) => {
+  if (layout.added > 0) {
+    clone.setAttribute("viewBox", `${left} ${top - layout.added} ${width} ${height + layout.added}`);
+    clone.setAttribute("height", String(height + layout.added));
+    note.setAttribute("y", String(layout.lines[0]!.y));
+    layout.lines.slice(1).reduce((above, line) => {
       const next = note.cloneNode(false) as SVGTextElement;
-      next.setAttribute("y", String(first + (index + 1) * NOTE_LINE_PITCH));
-      next.textContent = line;
+      next.setAttribute("y", String(line.y));
+      next.textContent = line.text;
       above.after(next);
       return next;
     }, note);
     rect.setAttribute("x", String(left));
-    rect.setAttribute("y", String(top - added));
+    rect.setAttribute("y", String(top - layout.added));
   }
-  note.textContent = lines[0]!;
+  note.textContent = layout.lines[0]!.text;
   clone.insertBefore(rect, clone.firstChild);
   clone.insertBefore(style, clone.firstChild);
   return `<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(clone)}`;
@@ -412,7 +450,9 @@ export async function svgToPngBlob(
 /** Copy images only. Keep browser write() in the click call stack for WebKit user activation. */
 export function copySpectrumToClipboard(
   svgMarkup: string,
-  rasterize: (markup: string) => Promise<Blob | null> = svgToPngBlob
+  rasterize: (markup: string) => Promise<Blob | null> = svgToPngBlob,
+  /** The spectrum as ChemDraft's own selection (JSON), for a paste into ChemDraft. Other programs get the picture alone. */
+  selection?: string
 ): Promise<"image" | "none"> {
   try {
     svgMarkup = sanitizeSpectrumSvg(svgMarkup);
@@ -427,9 +467,9 @@ export function copySpectrumToClipboard(
         const bytes = new Uint8Array(await png.arrayBuffer());
         if (!await isPng(bytes)) return "none";
         if (isPluginPanelWindowRoute()) {
-          return await requestCopySpectrumFromMain(bytesToBase64(bytes), svgMarkup) ? "image" : "none";
+          return await requestCopySpectrumFromMain(bytesToBase64(bytes), svgMarkup, selection) ? "image" : "none";
         }
-        const result = await writeClipboardItems(spectrumClipboardItems(bytes, svgMarkup));
+        const result = await writeClipboardItems(spectrumClipboardItems(bytes, svgMarkup, selection));
         return result.ok ? "image" : "none";
       } catch {
         return "none";
@@ -453,8 +493,12 @@ export function copySpectrumToClipboard(
         contents["image/svg+xml"] = new Blob([svgMarkup], { type: "image/svg+xml" });
       }
       const item = new ClipboardItem(contents);
+      const stillNewest = forgetOwnPictureCopy();
       return clipboard.write([item]).then(
-        () => "image" as const,
+        async () => {
+          await rememberSpectrumCopy(png, stillNewest, selection);
+          return "image" as const;
+        },
         () => "none" as const
       );
     } catch {
@@ -464,8 +508,22 @@ export function copySpectrumToClipboard(
   return Promise.resolve("none");
 }
 
-function spectrumClipboardItems(png: Uint8Array, svg?: string): ClipboardWriteItem[] {
+/** A browser drops the written picture's density stamp; the tab keeps it for its own paste. */
+async function rememberSpectrumCopy(png: Promise<Blob>, stillNewest: () => boolean, selection?: string): Promise<void> {
+  try {
+    const bytes = new Uint8Array(await (await png).arrayBuffer());
+    const perMeter = readPngInfo(bytes)?.pixelsPerMeter?.x;
+    // 96 is the size an unstamped picture pastes at anyway.
+    if (stillNewest()) rememberOwnPictureCopy(bytes, { pixelsPerInch: perMeter ? perMeter * 0.0254 : 96, ...(selection === undefined ? {} : { selection }) });
+  } catch {
+    // The picture is on the clipboard all the same; it only pastes at its pixel size.
+  }
+}
+
+function spectrumClipboardItems(png: Uint8Array, svg?: string, selection?: string): ClipboardWriteItem[] {
   return [
+    // ChemDraft's own copy of the objects, before the picture as for every copy of a selection. Optional: the picture is the copy.
+    ...(selection === undefined ? [] : [{ type: CHEMDRAFT_PRIVATE_SELECTION_TYPE, text: selection, required: false }]),
     { type: "image/png", bytes: png, required: true },
     ...(svg === undefined ? [] : [
       { type: "public.svg-image", text: svg, required: false },
@@ -771,7 +829,9 @@ export async function handleSpectrumWindowAction(
       if (svg !== undefined) sanitizeSpectrumSvg(svg as string);
       const png = decodeBase64(action.pngBase64 as string);
       if (!await isPng(png)) throw new Error("Invalid spectrum PNG.");
-      const result = await dependencies.writeClipboard(spectrumClipboardItems(png, svg as string | undefined));
+      // Objects that fail the check leave the picture alone to be copied.
+      const selection = await checkedSpectrumSelection(action.selection);
+      const result = await dependencies.writeClipboard(spectrumClipboardItems(png, svg as string | undefined, selection));
       ok = result.ok && result.written.includes("image/png");
     } catch {
       ok = false;
@@ -876,9 +936,15 @@ export interface SpectrumFigureExportDependencies {
   saveBinary: typeof saveBinaryFile;
 }
 
+/** The picture as the PDF writer takes it. It has a regular and a bold face only, so the weight between them, which
+ * the splitting of a shift label has on the screen, is set regular. */
+export function pdfMarkup(svgMarkup: string): string {
+  return svgMarkup.replace(".nmr-strip-split{font-weight:500}", ".nmr-strip-split{font-weight:400}");
+}
+
 /** Requires export-engine's shared SVG entry point; keep jsPDF/svg2pdf out of startup. */
 export async function spectrumToPdf(svgMarkup: string): Promise<Uint8Array> {
-  svgMarkup = sanitizeSpectrumSvg(svgMarkup);
+  svgMarkup = pdfMarkup(sanitizeSpectrumSvg(svgMarkup));
   const { exportSvgToPdf } = await import("@chemdraft/export-engine/pdf");
   const { width, height } = spectrumSvgSize(svgMarkup);
   return (await exportSvgToPdf(svgMarkup, { outputWidth: width, outputHeight: height })).bytes;

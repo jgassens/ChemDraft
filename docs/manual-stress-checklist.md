@@ -1682,6 +1682,15 @@ caption must use the atom-label size. Existing structures on the page must not c
   and use its menu by keyboard: it stays open and each choice works. Export JCAMP-DX, PNG, SVG and
   PDF and open each file; in the copy and the pictures the note at the top is complete, on two lines
   where needed.
+- Click Copy in the panel, then paste with Cmd/Ctrl+V and with Edit > Paste, with the pointer over
+  the page and away from it, on a wide page and on a narrow one, and with the view scrolled down:
+  the spectrum arrives as one selected group of editable objects in the middle of the view when
+  that is free, else in free space above or below, never in the page's top left corner or beside the
+  pointer. On the narrow page its left edge is exactly on the left margin and it fits between the
+  margins. A second paste lands beside the first, not on it. One Undo removes the whole spectrum, Redo brings
+  it back. Ungroup it, recolor the curve and one label, delete one label and keep working; Undo
+  steps back one change at a time. Save, close and reopen: the spectrum is the same, and it exports
+  to SVG, PDF and CDXML with its text.
 - Paste valid SVG with and without xmlns: each becomes a picture with “Pasted picture”. Malformed or
   sanitizer-refused SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a
   text box.
@@ -3013,3 +3022,15 @@ closing the window saves the session as before and the relaunch restores it.
   file warnings window opened for the first time is in front of the toolbars too. With several
   toolbars saved as open, start the app twice: they stack the same way both times, the one opened
   last in front.
+
+## Art toolbar on a selected group (macOS, Windows and Linux)
+
+- Draw a molecule, an arrow and a rectangle, select all and choose Group. With the group selected,
+  set the Art toolbar's line color, fill, width and dash one at a time: the arrow and the rectangle
+  change, the molecule and any text in the group stay exactly as they were, and each choice is one
+  Undo step. Nest the group in another group and repeat: the parts inside still change. When one
+  part is filled and another is not, the paint type list says Mixed. For parts of different color,
+  width or dash the toolbar shows its starting values (black, 1.5px, Solid), a known limit that does
+  not change the parts. In the color chooser, Escape puts the old color back only while the mouse
+  button is still down. A group of only a molecule and text leaves the controls with nothing to
+  change.

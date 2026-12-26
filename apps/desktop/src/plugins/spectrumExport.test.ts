@@ -6,7 +6,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { Blob as NodeBlob } from "node:buffer";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { pngWithPhysicalDensity } from "../clipboard";
 import { lastExportDirectory } from "../exportDirectory";
+import { forgetOwnPictureCopy, ownPictureCopyFor } from "../ownPictureCopy";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -476,6 +478,42 @@ describe("copySpectrumToClipboard", () => {
 
     resolvePng?.(new Blob([tinyPng], { type: "image/png" }));
     await expect(pending).resolves.toBe("image");
+  });
+
+  it("records a browser copy's picture and density, only once it was written", async () => {
+    vi.stubGlobal("ClipboardItem", class { constructor(_contents: unknown) {} });
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+    const stamped = pngWithPhysicalDensity(tinyPng, 288);
+    const rasterize = async () => new Blob([new Uint8Array(stamped)], { type: "image/png" });
+    const pixels = { width: 1, height: 1, data: Uint8Array.of(1, 2, 3, 4) };
+    const decode = vi.fn(async () => pixels);
+    vi.stubGlobal("createImageBitmap", async () => ({ ...pixels, close() {} }));
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() { return { drawImage() {}, getImageData: () => pixels }; }
+    });
+
+    await expect(copySpectrumToClipboard("<svg/>", rasterize)).resolves.toBe("image");
+    expect((await ownPictureCopyFor(tinyPng, decode))?.pixelsPerInch).toBeCloseTo(288, 1);
+
+    write.mockRejectedValue(new Error("denied"));
+    await expect(copySpectrumToClipboard("<svg/>", rasterize)).resolves.toBe("none");
+    await expect(ownPictureCopyFor(tinyPng, decode)).resolves.toBeUndefined();
+  });
+
+  it("records nothing when something else was copied while the picture was being written", async () => {
+    vi.stubGlobal("ClipboardItem", class { constructor(_contents: unknown) {} });
+    let written!: () => void;
+    Object.defineProperty(navigator, "clipboard", { configurable: true,
+      value: { write: () => new Promise<void>(resolve => { written = resolve; }) } });
+    const copy = copySpectrumToClipboard("<svg/>",
+      async () => new Blob([new Uint8Array(pngWithPhysicalDensity(tinyPng, 288))], { type: "image/png" }));
+    forgetOwnPictureCopy();
+    written();
+    await expect(copy).resolves.toBe("image");
+    const decode = vi.fn();
+    await expect(ownPictureCopyFor(tinyPng, decode)).resolves.toBeUndefined();
+    expect(decode).not.toHaveBeenCalled();
   });
 
   it.each([false, undefined])("omits unsupported SVG when supports returns %s and never writes text", async (support) => {

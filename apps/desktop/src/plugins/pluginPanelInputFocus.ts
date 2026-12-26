@@ -593,13 +593,21 @@ function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
     });
 }
 
+/** WebKitGTK reports Shift+Tab as an unidentified key with the Tab code. */
+function isWrapTabKey(event: KeyboardEvent, platform: ShortcutPlatform): boolean {
+  return event.key === "Tab" ||
+    (platform === "linux" && event.shiftKey && event.key === "Unidentified" && event.code === "Tab");
+}
+
 /** A trusted click keeps the panel key until native deactivation, independently of DOM editing. */
 export function installPluginPanelInputFocus(
   shell: HTMLElement,
   requestFocus: typeof requestNativeInputFocus = requestNativeInputFocus,
   platform: ShortcutPlatform = detectDesktopShortcutPlatform(),
   subscribeFocus: (listener: (event: NativePanelFocusEvent) => void) => Promise<() => void> = listenNativePanelFocus,
-  shortcuts?: PanelShortcutHandler
+  shortcuts?: PanelShortcutHandler,
+  /** Where true, Tab from the last stop goes to the first and Shift+Tab from the first to the last. */
+  wrapTab: () => boolean = () => false
 ): () => void {
   if (requestFocus === requestNativeInputFocus && isDesktopRuntime()) {
     void registerNativeInputFocus().catch((error: unknown) =>
@@ -719,6 +727,18 @@ export function installPluginPanelInputFocus(
       return;
     }
     const control = panelEditableControl(event.target);
+    if (isWrapTabKey(event, platform) && wrapTab() && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !(event.target instanceof Element && event.target.closest('[aria-modal="true"]'))) {
+      const stops = panelTabStops(shell);
+      const here = stops.indexOf(event.target as HTMLElement | SVGElement);
+      // The stop list is the rule for both ends; the wrap keeps the key lease, as Tab between two fields does.
+      if (here >= 0 && here === (event.shiftKey ? 0 : stops.length - 1) &&
+        !shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]')) {
+        event.preventDefault();
+        (stops[event.shiftKey ? stops.length - 1 : 0] as HTMLElement | undefined)?.focus();
+        return;
+      }
+    }
     const menu = shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]');
     const reload = event.key === "F5" || event.key === "BrowserRefresh" ||
       (!event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r");

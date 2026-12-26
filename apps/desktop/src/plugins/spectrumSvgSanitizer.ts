@@ -1,3 +1,6 @@
+import { cssNumber, NMR_EXPORT_LOOK } from "./nmrExportLook";
+import { NMR_AXIS_TICK_COLOR, NMR_CONFIDENCE_COLORS } from "./nmrLook";
+
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 export const MAX_SPECTRUM_SVG_BYTES = 64 * 1024 * 1024;
 export const MAX_SPECTRUM_SVG_NODES = 500_000;
@@ -21,23 +24,27 @@ export const STANDALONE_SPECTRUM_STYLE = [
 // The same for the spectrum in the NMR Prediction window's look (`NmrSpectrumBody`), whose rules on the screen are in
 // App.css. Its labels stand where the drawing puts them, so no rule here aligns text.
 export const STANDALONE_NMR_SPECTRUM_STYLE = [
-  "text{font-family:system-ui,sans-serif}",
-  ".lf-axis{stroke:#7f8c86;stroke-width:1;fill:none}",
-  ".nmr-grid{stroke:#d2d8dc;stroke-width:1;opacity:.8}",
-  ".nmr-tick-label,.nmr-ppm{fill:#4d5860}",
-  ".nmr-curve-fill{fill:#1d7f68;fill-opacity:.07;stroke:none}",
-  ".lf-curve{fill:none;stroke:#1d7f68;stroke-width:1.25;stroke-linejoin:round}",
-  ".lf-curve.is-active{stroke:#0f6e5a}",
-  ".lf-curve.is-alternative{stroke:#b5651d;opacity:.72;stroke-dasharray:5 3}",
-  ".nmr-leader{fill:none;stroke:#9aa2a8;stroke-width:1}",
+  `text{font-family:${NMR_EXPORT_LOOK.fontFamily}}`,
+  `.lf-axis{stroke:${NMR_EXPORT_LOOK.axis.color};stroke-width:${NMR_EXPORT_LOOK.axis.width};fill:none}`,
+  `.nmr-axis-tick{stroke:${NMR_AXIS_TICK_COLOR};stroke-width:${NMR_EXPORT_LOOK.tickWidth}}`,
+  `.nmr-tick-label,.nmr-ppm{fill:${NMR_EXPORT_LOOK.tickLabelColor}}`,
+  `.nmr-curve-fill{fill:${NMR_EXPORT_LOOK.fill.color};fill-opacity:${cssNumber(NMR_EXPORT_LOOK.fill.opacity)};stroke:none}`,
+  `.lf-curve{fill:none;stroke:${NMR_EXPORT_LOOK.curve.color};stroke-width:${NMR_EXPORT_LOOK.curve.width};stroke-linejoin:${NMR_EXPORT_LOOK.curve.join}}`,
+  `.lf-curve.is-active{stroke:${NMR_EXPORT_LOOK.curve.activeColor}}`,
+  `.lf-curve.is-alternative{stroke:${NMR_EXPORT_LOOK.alternativeCurve.color};opacity:${cssNumber(NMR_EXPORT_LOOK.alternativeCurve.opacity)};stroke-dasharray:${NMR_EXPORT_LOOK.alternativeCurve.dash}}`,
+  `.nmr-leader{fill:none;stroke:${NMR_EXPORT_LOOK.leader.color};stroke-width:${NMR_EXPORT_LOOK.leader.width}}`,
   ".lf-peak.is-active .nmr-leader{stroke:#0f6e5a;stroke-width:1.6}",
-  ".nmr-strip-label{fill:#0b5c49}",
+  `.nmr-strip-label{fill:${NMR_EXPORT_LOOK.label.color}}`,
   ".lf-peak.is-active .nmr-strip-label{fill:#0f6e5a}",
-  ".nmr-strip-label.is-alternative{fill:#b5651d}",
-  ".nmr-strip-number{font-weight:700}",
-  ".nmr-strip-est{fill:#687179}",
-  ".nmr-omitted-note,.nmr-estimated-list{fill:#687179}",
-  ".lf-spectrum-note{fill:#5b6068;font-size:9.5px}",
+  `.nmr-strip-label.is-alternative{fill:${NMR_EXPORT_LOOK.label.alternativeColor}}`,
+  `.nmr-strip-number{font-weight:${NMR_EXPORT_LOOK.weights.number}}`,
+  `.nmr-strip-split{font-weight:${NMR_EXPORT_LOOK.weights.split}}`,
+  // "est." is gray only on a label without a confidence. On the others it has no fill of its own and takes the label's,
+  // the highlight color too. (`fill:inherit` would not do: the PDF writer draws such text invisibly.)
+  `.nmr-strip-label${Object.keys(NMR_CONFIDENCE_COLORS).map((tier) => `:not(.is-${tier})`).join("")} .nmr-strip-est{fill:${NMR_EXPORT_LOOK.label.estimatedColor}}`,
+  ...Object.entries(NMR_CONFIDENCE_COLORS).map(([tier, color]) => `.nmr-strip-label.is-${tier}{fill:${color}}`),
+  `.nmr-omitted-note,.nmr-estimated-list{fill:${NMR_EXPORT_LOOK.omittedNoteColor}}`,
+  `.lf-spectrum-note{fill:${NMR_EXPORT_LOOK.note.color};font-size:${NMR_EXPORT_LOOK.note.size}px}`,
   ".lf-hit{fill:transparent;stroke:none}"
 ].join("");
 
@@ -57,9 +64,9 @@ const attributes: Readonly<Record<string, readonly string[]>> = {
 const classes = new Set([
   "lf-spectrum", "lf-axis", "lf-tick", "lf-tick-label", "lf-axis-caption", "lf-curve", "lf-peak",
   "lf-peak-label", "lf-spectrum-note", "lf-hit", "lf-label-leader", "lf-label-background",
-  "is-active", "is-estimated", "is-alternative",
-  "nmr-spectrum", "nmr-spectrum-page", "nmr-grid", "nmr-curve-fill", "nmr-leader", "nmr-strip-label", "nmr-strip-number",
-  "nmr-strip-est", "nmr-strip-rest", "nmr-tick-label", "nmr-ppm", "nmr-omitted-note", "nmr-estimated-list"
+  "is-active", "is-estimated", "is-alternative", "is-good", "is-medium", "is-rough",
+  "nmr-spectrum", "nmr-spectrum-page", "nmr-axis-tick", "nmr-curve-fill", "nmr-leader", "nmr-strip-label", "nmr-strip-number",
+  "nmr-strip-split", "nmr-strip-est", "nmr-strip-rest", "nmr-tick-label", "nmr-ppm", "nmr-omitted-note", "nmr-estimated-list"
 ]);
 const numberPattern = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
 const numeric = new RegExp(`^${numberPattern}$`);
