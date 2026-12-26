@@ -1,10 +1,11 @@
-import { applyPatch, type MoleculeObject } from "@chemdraft/chem-core";
+import { applyPatch, type BracketObject, type DocumentPage, type MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
 import { legacyWriteScopePages } from "@chemdraft/plugin-host";
 import { invalidCarbonMolecule } from "../../../../packages/document-workflow-core/test/invalidStructureFixtures";
 import { testContext } from "./tools/testContext";
 import { verifyNormalizedAssistantWrite, recheckNormalizedAssistantWrite } from "./normalizedWrite";
 import { buildStyleObjects, inspectMolecule } from "./writeBuilder";
+import { repeatUnitChanges, toolSessionRepeatUnitChanges } from "../plugins/requestWrites/repeatUnitIdentity";
 
 function invalidContext() {
   const fixture = testContext();
@@ -88,5 +89,37 @@ describe("normalized assistant writes bind selected ids to their selection page"
     const patched = { ...document, pages: [document.pages[0]!, { ...pageB, objects: [restyled] }] };
     const verified = await verifyNormalizedAssistantWrite(context, document, patched, new Set([molecule.id]), new Map(), scopePages);
     expect(verified.pages[0]!.objects).toEqual(document.pages[0]!.objects);
+  });
+});
+
+describe("the repeat-unit rule of tool sessions, against the request-bound rule", () => {
+  const { molecule } = testContext();
+  const xs = molecule.atoms.map(atom => atom.x), y = molecule.atoms[0]!.y;
+  const open: BracketObject = { id: "open", type: "bracket", bracketKind: "square", pairId: "pair", side: "open", repeatUnit: true,
+    bracketUsage: "sru", x: Math.min(...xs) - 20, y: y - 30, width: 6, height: 60, rotation: 0, style: {}, containedObjectIds: [] };
+  const close: BracketObject = { ...open, id: "close", side: "close", x: Math.max(...xs) + 14, label: "n" };
+  const far: MoleculeObject = { ...molecule, id: "far", x: molecule.x + 400,
+    atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + 400 })) };
+  const page = (...objects: DocumentPage["objects"]): DocumentPage => ({ ...testContext().context.getDocument()!.pages[0]!, objects });
+  const restyle = <T extends DocumentPage["objects"][number]>(object: T): T => ({ ...object, style: { color: "#112233" } });
+  // Glyphs that don't share a rotation can't tell what they enclose.
+  const crooked = { ...close, rotation: 15 };
+
+  it("lets a pair that stays unresolved be, until the write reaches it", () => {
+    const before = page(molecule, far, open, crooked);
+    const elsewhere = page(molecule, restyle(far), open, crooked);
+    expect(toolSessionRepeatUnitChanges(before, elsewhere)).toEqual([]);
+    expect(repeatUnitChanges(before, elsewhere)).toMatchObject([{ pairId: "pair" }]);
+    for (const reached of [
+      page(restyle(molecule), far, open, crooked), // a molecule between its brackets
+      page(molecule, far, restyle(open), crooked), // one of its brackets
+      page(molecule, { ...far, atoms: molecule.atoms, x: molecule.x }, open, crooked) // a molecule arriving there
+    ]) expect(toolSessionRepeatUnitChanges(before, reached)).toMatchObject([{ pairId: "pair", unresolved: expect.stringContaining("rotation") }]);
+  });
+
+  it("refuses a unit that stops or starts being resolvable", () => {
+    const resolved = page(molecule, far, open, close), unresolved = page(molecule, far, open, crooked);
+    expect(toolSessionRepeatUnitChanges(resolved, unresolved)).toMatchObject([{ pairId: "pair" }]);
+    expect(toolSessionRepeatUnitChanges(unresolved, resolved)).toMatchObject([{ pairId: "pair" }]);
   });
 });

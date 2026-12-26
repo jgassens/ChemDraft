@@ -645,7 +645,10 @@ and Windows x64 (WebView2). Record the build, platform, probe results and any er
   screen. Each of these must be refused with a sentence and leave the document unchanged: a move past
   the page edge (the sentence gives how far it can go), a turn of 0.01 degrees, moving a bracketed
   molecule without its brackets, turning a bracketed molecule, moving one end of a curved arrow's
-  targets, and turning a molecule a curved arrow points at. Tilt a molecule with its 3D-tilt handle,
+  targets, turning a molecule a curved arrow points at, and moving or turning one of two molecules
+  joined by a reaction arrow attached to their atoms. Select a polymer and both its brackets and move
+  them by one `to.by`: all three move together. With a stray or unfinished bracket pair elsewhere on
+  the page, restyling and moving an ordinary molecule away from it still work. Tilt a molecule with its 3D-tilt handle,
   then move and turn it through the session: both succeed, and tilting it back flat gives the drawing
   from before the tilt.
 

@@ -42,11 +42,16 @@ as `x` and `y` in `get_document`: 96 per inch, not points. Positive `dx` moves r
 down. `rotate_objects({ objectIds, degrees })` turns whole molecules: positive degrees turn clockwise on the
 page, about the middle of each molecule's atoms (their average position); a turn under 0.05 degrees is refused as too
 small. Charges, radicals and lone pairs move and turn with their molecule, and condition labels with their
-arrow. A curved (mechanism) arrow moves along whole when everything it points at moves by the same distance;
-a move that would move only part of what it points at is refused, naming the arrow and what else must move,
-and a molecule with a curved arrow attached is not turned. A move or turn that would change which atoms stand
-between a polymer's brackets is refused: move the molecule and its brackets together, and a bracketed
-structure is not turned. A reaction's invisible frame moves only with all its parts, and a legacy path without
+arrow. A curved (mechanism) arrow, or a reaction arrow with an end attached to a molecule or atom, moves along
+whole when everything it is attached to moves by the same distance; a move that would move only part of that is
+refused, naming the arrow and what else must move, and a molecule with such an arrow attached is not turned.
+(`insert_reaction` draws its arrows with free ends, so they are not attached to anything.) A move or turn that would
+change which atoms stand between a polymer's brackets is refused, and a bracketed structure is not turned. Through
+`createToolSession`, moving the molecules and their brackets together by the same distance is accepted and the
+refusal names what to move. Through `toolSessions.open` host tools, a molecule whose stored chemistry record notes
+the repeat unit can't be moved at all, and the refusal says so. A bracket pair whose contents can't be worked out is
+refused with that reason; through `createToolSession` it only stands in the way of a write that changes its brackets
+or a molecule in or touching the area between them. A reaction's invisible frame moves only with all its parts, and a legacy path without
 editable geometry is refused. These two never ask about page space and never enlarge the page: a move or turn
 that would take a changed object further off its page is refused, and the refusal says how far it can go. New
 or growing overlaps, with stationary objects or between objects changed by the same call, are refused (groups

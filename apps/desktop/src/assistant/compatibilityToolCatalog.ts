@@ -75,6 +75,7 @@ export function compatibilityTools(createContext: AssistantToolsControllerOption
             let pageSpace: { pageId: string; decisionId: string } | undefined;
             output = toolResult(await tool.handler({
               ...services, plugin: binding.plugin, tabId, signal: stop, getDocument, layout: assistantLayout,
+              requestBound: true,
               getSelectionAtSend: binding.selection, getSelectionPagesAtSend: () => binding.selectionPages?.(),
               getInsertedObjectIds: binding.insertions,
               getViewportRect: () => binding.document.viewport?.(),

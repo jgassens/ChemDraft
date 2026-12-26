@@ -1,10 +1,13 @@
-import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
+import { bracketPairs, resolveRepeatUnitAtomMembership, type ChemDraftDocument, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
+import { carriesFlatDrawing, flatDrawingKey } from "@chemdraft/document-workflow-core";
+import { transformPointForObject } from "@chemdraft/layout-engine";
 import { duplicateIdRefusalMessage, objectInWriteScope, pinnedObjectMissingMessage, RequestWriteError, resolvePinnedObject, resolvePinnedPages,
   type PinnedObjectPages, type PluginWriteScopePages } from "@chemdraft/plugin-host";
 import { normalizeCommittedDocument } from "../documentWorkflow";
 import type { AssistantToolContext } from "./AssistantToolContext";
+import { translateObject } from "./writeBuilder";
 import { assertCanonical, inspectMolecule } from "../plugins/requestWrites/structureIdentity";
-import { assertRepeatUnitIdentity } from "../plugins/requestWrites/repeatUnitIdentity";
+import { toolSessionRepeatUnitChanges } from "../plugins/requestWrites/repeatUnitIdentity";
 
 /** Keyed by page AND id: a bare-id map would let a same-id object on a later page hide (or stand in
  * for) the one the write changed. Keys are `pageKey(pageId, objectId)`. */
@@ -54,10 +57,10 @@ function normalizeScopedWrite(before: ChemDraftDocument, patched: ChemDraftDocum
 }
 
 /** Which atoms a repeat unit holds follows from where they stand between its brackets, so a write that only
- * changes existing objects (a move, a turn, a restyle) must leave every repeat unit as it was: the check of the
- * request-bound path (`assertRepeatUnitIdentity`). A page whose write deletes or inserts objects keeps the 1.2.6
- * rule: a deleted member's brackets are tidied once the write commits (`finishScopedRepeatUnitCleanup`), and an
- * edit_structure replaces its molecule under a new id. */
+ * changes existing objects (a move, a turn, a restyle) must leave every repeat unit as it was
+ * (`toolSessionRepeatUnitChanges`: a stray pair the write does not reach is no obstacle). A page whose write
+ * deletes or inserts objects keeps the 1.2.6 rule: a deleted member's brackets are tidied once the write commits
+ * (`finishScopedRepeatUnitCleanup`), and an edit_structure replaces its molecule under a new id. */
 function assertRepeatUnitsKept(before: ChemDraftDocument, patched: ChemDraftDocument, normalized: ChemDraftDocument): void {
   for (const page of normalized.pages) {
     const original = before.pages.find(candidate => candidate.id === page.id);
@@ -65,7 +68,8 @@ function assertRepeatUnitsKept(before: ChemDraftDocument, patched: ChemDraftDocu
     const authored = patched.pages.find(candidate => candidate.id === page.id);
     const ids = (objects: readonly DocumentObject[]) => objects.map(object => object.id).sort().join("\u0000");
     if (!authored || ids(original.objects) !== ids(authored.objects)) continue;
-    assertRepeatUnitIdentity(original, page);
+    const [change] = toolSessionRepeatUnitChanges(original, page);
+    if (change) throw new RequestWriteError("chemistry", change.message);
   }
 }
 
@@ -125,6 +129,8 @@ export async function verifyNormalizedAssistantWrite(context: AssistantToolConte
         ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
     if (!expectedSmiles.has(id) && previous.get(key)?.object.type === "molecule" &&
         styleOnlyMeaning(source) === styleOnlyMeaning(molecule)) continue;
+    // The bracket-multiplier note keeps a bracketed molecule from being read on its own; moved with its brackets it needs no reading.
+    if (!expectedSmiles.has(id) && movedWithItsBrackets(before, normalized, entry.pageId, id)) continue;
     const expected = expectedSmiles.get(id);
     if (expected !== undefined) {
       try { await assertCanonical(context, molecule, expected); }
@@ -143,6 +149,42 @@ export async function verifyNormalizedAssistantWrite(context: AssistantToolConte
     }
   }
   return normalized;
+}
+
+/** Whether molecule `id` and every bracket pair that marks it went exactly the same way, nothing else of them
+ * changing: the same drawing of the same repeat unit, somewhere else on its page. Membership is the write check's
+ * (`assertRepeatUnitsKept`); this only says that there is nothing new to read. */
+function movedWithItsBrackets(before: ChemDraftDocument, after: ChemDraftDocument, pageId: string, id: string): boolean {
+  const page = before.pages.find(candidate => candidate.id === pageId);
+  const committed = new Map(after.pages.find(candidate => candidate.id === pageId)?.objects.map(object => [object.id, object]));
+  const source = page?.objects.find(object => object.id === id), molecule = committed.get(id);
+  if (source?.type !== "molecule" || molecule?.type !== "molecule" || !source.atoms.length || !molecule.atoms.length ||
+      !source.chemistry?.warnings.some(warning => warning.code === "chemistry.bracket_multiplier")) return false;
+  const dx = molecule.atoms[0]!.x - source.atoms[0]!.x, dy = molecule.atoms[0]!.y - source.atoms[0]!.y;
+  const went = (object: DocumentObject) => {
+    const next = committed.get(object.id);
+    if (!next) return false;
+    // A tilted molecule's flat drawing goes along, as the canvas takes it.
+    const asDrawn = object.type === "molecule" && next.type === "molecule" && carriesFlatDrawing(object, next)
+      ? { ...next, compatibility: { ...next.compatibility!,
+        unknown: { ...next.compatibility!.unknown, [flatDrawingKey]: object.compatibility!.unknown[flatDrawingKey] } } }
+      : next;
+    return sameWithin(translateObject(object, dx, dy), asDrawn);
+  };
+  const marking = [...bracketPairs(page!.objects).values()].map(pair => ({ pair,
+    marked: resolveRepeatUnitAtomMembership(pair, page!.objects, { atomPosition: transformPointForObject }).referencedObjectIds }))
+    .filter(({ marked }) => marked.has(id));
+  // Its brackets, and whatever else they mark, went along too.
+  return marking.length > 0 && went(source) && marking.every(({ pair, marked }) => pair.every(went) &&
+    page!.objects.every(object => object.type !== "molecule" || !marked.has(object.id) || went(object)));
+}
+
+/** Equal, but for the rounding a translation leaves in coordinates. */
+function sameWithin(a: unknown, b: unknown): boolean {
+  if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) <= 1e-6;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return a === b;
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].every(key => sameWithin(left[key], right[key]));
 }
 
 /** A gesture may change unrelated objects while inspection awaits RDKit. Recompute the entire

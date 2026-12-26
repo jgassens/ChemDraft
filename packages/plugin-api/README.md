@@ -55,7 +55,7 @@ API 0.1.33 also adds `tools` to `assistant.createToolSession`: 1–16 unique Che
 and dispatch are limited to that list plus the call's own `extraTools`; `listTools` and `callTool` are not limited.
 It adds exact-distance `move_objects` (`to.by { dx, dy }` in page units, 96 per inch; positive is right and down)
 and whole-molecule `rotate_objects` (positive degrees turn clockwise); the host checks overlaps, the page edge,
-repeat units, curved arrows and chemical identity, and never enlarges the page for them. Plugins declaring
+repeat units, curved and attached reaction arrows and chemical identity, and never enlarges the page for them. Plugins declaring
 0.1.32 or older keep the earlier list and byte-identical schemas and are refused the session field.
 
 API 0.1.32 also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add
