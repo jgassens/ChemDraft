@@ -3,7 +3,7 @@ use super::{
     env::ParentEnv,
     probe::{self, ModelCatalogCache},
     status_impl,
-    tests::{stub, TempDir, HANG_GUARD},
+    tests::{copy_program, stub, TempDir, HANG_GUARD},
     ExternalToolsState, ToolState,
 };
 use serde_json::{json, Value};
@@ -166,7 +166,7 @@ fn model_probe_is_cached_by_path_size_and_modification_time_and_failures_are_cac
     );
     assert_eq!(calls(&temp.0), 1);
     let copied = temp.0.join("codex-copy");
-    fs::copy(stub(), &copied).unwrap();
+    copy_program(stub(), &copied);
     assert_eq!(
         cache
             .codex_models(&copied, &parent, &temp.0, false, None, HANG_GUARD)
@@ -177,15 +177,12 @@ fn model_probe_is_cached_by_path_size_and_modification_time_and_failures_are_cac
     assert_eq!(calls(&temp.0), 2);
 
     let modified = fs::metadata(&copied).unwrap().modified().unwrap();
-    let mut larger = fs::read(&copied).unwrap();
-    larger.push(0);
-    fs::write(&copied, larger).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&copied)
-        .unwrap()
-        .set_modified(modified)
-        .unwrap();
+    let larger = temp.0.join("codex-larger");
+    let mut bytes = fs::read(&copied).unwrap();
+    bytes.push(0);
+    fs::write(&larger, bytes).unwrap();
+    copy_program(&larger, &copied);
+    set_modified(&copied, modified);
     assert_eq!(
         cache
             .codex_models(&copied, &parent, &temp.0, false, None, HANG_GUARD)
@@ -199,9 +196,7 @@ fn model_probe_is_cached_by_path_size_and_modification_time_and_failures_are_cac
         "a size change starts a new probe even at the same mtime"
     );
 
-    let file = fs::OpenOptions::new().write(true).open(&copied).unwrap();
-    file.set_modified(SystemTime::now() + Duration::from_secs(2))
-        .unwrap();
+    set_modified(&copied, SystemTime::now() + Duration::from_secs(2));
     assert_eq!(
         cache
             .codex_models(&copied, &parent, &temp.0, false, None, HANG_GUARD)
@@ -227,17 +222,22 @@ fn model_probe_is_cached_by_path_size_and_modification_time_and_failures_are_cac
     );
 }
 
+/// Without a write handle where the system allows it (see `copy_program`); Windows needs one.
+fn set_modified(path: &Path, time: SystemTime) {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path);
+    file.unwrap().set_modified(time).unwrap();
+}
+
 fn installed_state(temp: &TempDir, tool: ToolId) -> (ExternalToolsState, ParentEnv) {
     let state = ExternalToolsState::for_tests();
     let binary = temp.0.join(tool.as_str());
-    fs::copy(stub(), &binary).unwrap();
+    copy_program(stub(), &binary);
     if tool == ToolId::Codex {
-        fs::copy(
-            stub(),
-            temp.0
-                .join(probe::codex_helper_name(probe::ProbePlatform::current())),
-        )
-        .unwrap();
+        let helper = probe::codex_helper_name(probe::ProbePlatform::current());
+        copy_program(stub(), &temp.0.join(helper));
     }
     *state.test_candidates.lock().unwrap() = vec![binary];
     (state, super::test_support::fake_parent(&temp.0))

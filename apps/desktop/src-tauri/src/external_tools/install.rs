@@ -23,11 +23,15 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::{Child, Command},
     sync::atomic::{AtomicBool, Ordering},
+    thread,
     time::{Duration, Instant},
 };
 
 const RECEIPT: &str = "install.json";
+const BUSY_RETRIES: u32 = 10;
+const BUSY_PAUSE: Duration = Duration::from_millis(50);
 
 fn binary_name(pin: &ToolPin) -> &str {
     pin.binary
@@ -494,6 +498,32 @@ pub(super) fn install_with_download(
     })
 }
 
+/// Starts the binary just unpacked. Linux refuses to start a file while any process holds it open
+/// for writing (ETXTBSY), and a child another thread forks while the install writes it can hold
+/// that handle for some milliseconds. So on Linux a busy start is tried again, at most
+/// `BUSY_RETRIES` times with `pause` between tries; a set cancel flag prevents every further try.
+fn start_unpacked(
+    command: &mut Command,
+    cancel: &AtomicBool,
+    mut pause: impl FnMut(),
+) -> std::io::Result<Child> {
+    let mut tries = 0;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        match command.spawn() {
+            Err(error) if retries_busy(error.kind(), tries, cfg!(target_os = "linux")) => pause(),
+            started => return started,
+        }
+        tries += 1;
+    }
+}
+
+fn retries_busy(kind: std::io::ErrorKind, tries: u32, linux: bool) -> bool {
+    linux && tries < BUSY_RETRIES && kind == std::io::ErrorKind::ExecutableFileBusy
+}
+
 fn verify_version(
     binary: &Path,
     cwd: &Path,
@@ -501,7 +531,7 @@ fn verify_version(
     parent: &ParentEnv,
     cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
-    let run = ToolRun::spawn_cancellable_with_output_limit(
+    let run = ToolRun::spawn_starting_with(
         RenderedRun {
             program: binary.to_owned(),
             args: vec!["--version".into()],
@@ -512,7 +542,7 @@ fn verify_version(
         &env::child_env(ProbePlatform::current(), parent, binary, cwd, true),
         Duration::from_secs(20),
         Some(64 * 1024),
-        cancel,
+        |command| start_unpacked(command, cancel, || thread::sleep(BUSY_PAUSE)),
     )
     .map_err(|error| {
         if cancel.load(Ordering::SeqCst) {
@@ -768,5 +798,91 @@ mod url_tests {
                 assert!(redirect_hosts(&pin).is_err(), "accepted {url} for {tool:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn only_a_busy_file_on_linux_is_tried_again_ten_times() {
+        let busy = ErrorKind::ExecutableFileBusy;
+        for tries in [0, 1, 9] {
+            assert!(retries_busy(busy, tries, true));
+        }
+        assert!(!retries_busy(busy, 10, true));
+        assert!(!retries_busy(busy, 0, false));
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::NotFound,
+            ErrorKind::Interrupted,
+        ] {
+            assert!(!retries_busy(kind, 0, true));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_install_starts_nothing() {
+        let mut command = Command::new(std::env::temp_dir().join("chemdraft-never-started"));
+        let error = start_unpacked(&mut command, &AtomicBool::new(true), || {
+            panic!("nothing was started, so nothing is tried again")
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+    }
+
+    /// A child of the test holds the program open for writing until its input closes, so the test
+    /// process itself never has a write handle on a program it starts.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_busy_binary_starts_once_released_and_a_cancel_stops_the_retry() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::Stdio,
+        };
+        let dir = std::env::temp_dir().join(format!("chemdraft-busy-{}", nonce()));
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("program");
+        let copied = Command::new("cp").arg("/bin/true").arg(&program).status();
+        assert!(copied.unwrap().success());
+        for cancelled in [false, true] {
+            let mut writer = Command::new("sh")
+                .args(["-c", "exec 3>>\"$0\"; echo ready; read _"])
+                .arg(&program)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut ready = String::new();
+            let mut output = BufReader::new(writer.stdout.take().unwrap());
+            output.read_line(&mut ready).unwrap();
+            assert_eq!(ready, "ready\n");
+            let cancel = AtomicBool::new(false);
+            let mut pauses = 0;
+            let started = start_unpacked(&mut Command::new(&program), &cancel, || {
+                pauses += 1;
+                if cancelled {
+                    cancel.store(true, Ordering::SeqCst);
+                } else {
+                    // The event that releases the file: the writer reads end of input and exits.
+                    drop(writer.stdin.take());
+                    writer.wait().unwrap();
+                }
+            });
+            assert_eq!(
+                pauses, 1,
+                "the start was tried again only while the file was busy"
+            );
+            if cancelled {
+                assert_eq!(started.unwrap_err().kind(), ErrorKind::Interrupted);
+                drop(writer.stdin.take());
+                writer.wait().unwrap();
+            } else {
+                started.unwrap().wait().unwrap();
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -71,7 +71,13 @@ fn stub() -> &'static [u8] {
 }
 
 fn codex_probe_stub() -> &'static [u8] {
-    static STUB: OnceLock<Vec<u8>> = OnceLock::new();
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| fs::read(codex_probe_program()).unwrap())
+}
+
+/// Kept for the life of the test process, so tests can copy it with `copy_program`.
+fn codex_probe_program() -> &'static Path {
+    static STUB: OnceLock<PathBuf> = OnceLock::new();
     STUB.get_or_init(|| {
         let temp = Temp::new();
         let source = temp.0.join("codex_probe.rs");
@@ -99,7 +105,8 @@ fn codex_probe_stub() -> &'static [u8] {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        fs::read(binary).unwrap()
+        std::mem::forget(temp);
+        binary
     })
 }
 
@@ -1208,12 +1215,7 @@ fn check_stale_managed_replacement(loopback: bool) {
             fs::create_dir_all(&user_dir).unwrap();
             let user_binary = user_dir.join(binary);
             for path in [&user_binary, &user_dir.join(helper)] {
-                fs::write(path, codex_probe_stub()).unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-                }
+                super::tests::copy_program(codex_probe_program(), path);
             }
             let body = package_tar(&[
                 (&format!("bin/{binary}"), codex_probe_stub(), b'0'),

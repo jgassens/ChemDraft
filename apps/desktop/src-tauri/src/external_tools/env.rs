@@ -79,7 +79,8 @@ pub fn sign_in_env(
     dir: &Path,
     managed: bool,
 ) -> ParentEnv {
-    let mut environment = child_env(platform, parent, binary, dir, managed);
+    let appdirs = appimage_dirs(platform, parent);
+    let mut environment = child_env_without(platform, parent, binary, dir, managed, &appdirs);
     for (key, value) in environment.iter_mut() {
         if key.eq_ignore_ascii_case("CODEX_HOME") && !value.is_empty() {
             if let Ok(path) = std::path::absolute(&*value) {
@@ -133,7 +134,7 @@ pub fn sign_in_env(
         }
         ProbePlatform::MacOS => {}
     }
-    scrub_appimage_environment(&mut environment, appimage_dir(platform, parent).as_deref());
+    scrub_appimage_environment(&mut environment, &appdirs);
     environment
 }
 
@@ -148,65 +149,54 @@ pub fn get<'a>(parent: &'a ParentEnv, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-pub(super) fn appimage_dir(platform: ProbePlatform, parent: &ParentEnv) -> Option<PathBuf> {
+/// The AppImage's AppDir as written and as resolved: the one disk access per environment. Empty
+/// off Linux and outside an AppImage.
+pub(super) fn appimage_dirs(platform: ProbePlatform, parent: &ParentEnv) -> Vec<PathBuf> {
     if platform != ProbePlatform::Linux {
-        return None;
+        return Vec::new();
     }
     #[cfg(any(target_os = "linux", test))]
     {
         let cwd = std::env::current_dir().ok();
-        crate::linux_startup::appimage_root(
+        let written = crate::linux_startup::appimage_root(
             get(parent, "APPIMAGE").map(OsStr::new),
             get(parent, "APPDIR").map(OsStr::new),
             cwd.as_deref(),
-        )
+        );
+        let resolved = written
+            .as_ref()
+            .and_then(|dir| std::fs::canonicalize(dir).ok());
+        written.into_iter().chain(resolved).collect()
     }
     #[cfg(not(any(target_os = "linux", test)))]
     {
         let _ = parent;
-        None
+        Vec::new()
     }
 }
 
-pub(super) fn is_appimage_path(path: &Path, appdir: &Path) -> bool {
-    is_appimage_path_with(path, appdir, |path| std::fs::canonicalize(path))
+/// AppRun sets its variables by putting `$APPDIR` in front, so a value is compared as written and
+/// never resolved: a link into the AppDir from elsewhere is not the AppImage's.
+pub(super) fn is_appimage_path(path: &Path, appdirs: &[PathBuf]) -> bool {
+    appdirs.iter().any(|dir| path.starts_with(dir))
 }
 
-pub(super) fn is_appimage_path_with(
-    path: &Path,
-    appdir: &Path,
-    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
-) -> bool {
-    if path.starts_with(appdir) {
-        return true;
-    }
-    if !path.is_absolute() {
-        return false;
-    }
-    let Ok(path) = canonicalize(path) else {
-        return false;
-    };
-    let Ok(appdir) = canonicalize(appdir) else {
-        return false;
-    };
-    path.starts_with(appdir)
-}
-
-fn scrub_appimage_environment(environment: &mut ParentEnv, appdir: Option<&Path>) {
-    let Some(appdir) = appdir else {
+fn scrub_appimage_environment(environment: &mut ParentEnv, appdirs: &[PathBuf]) {
+    if appdirs.is_empty() {
         return;
-    };
+    }
     for (key, value) in environment.iter_mut() {
         let upper = key.to_ascii_uppercase();
         if upper.starts_with("XDG_") && upper.ends_with("_DIRS") {
             *value = value
                 .split(':')
-                .filter(|entry| !is_appimage_path(Path::new(entry), appdir))
+                .filter(|entry| !is_appimage_path(Path::new(entry), appdirs))
                 .collect::<Vec<_>>()
                 .join(":");
         }
     }
-    environment.retain(|_, value| !value.is_empty() && !is_appimage_path(Path::new(value), appdir));
+    environment
+        .retain(|_, value| !value.is_empty() && !is_appimage_path(Path::new(value), appdirs));
 }
 
 pub fn tool_overrides(managed: bool) -> Vec<(String, String)> {
@@ -228,6 +218,18 @@ pub fn child_env(
     binary: &Path,
     run_dir: &Path,
     managed: bool,
+) -> ParentEnv {
+    let appdirs = appimage_dirs(platform, parent);
+    child_env_without(platform, parent, binary, run_dir, managed, &appdirs)
+}
+/// [`child_env`] without the AppImage's `appdirs`, resolved once by the caller.
+fn child_env_without(
+    platform: ProbePlatform,
+    parent: &ParentEnv,
+    binary: &Path,
+    run_dir: &Path,
+    managed: bool,
+    appdirs: &[PathBuf],
 ) -> ParentEnv {
     let common = [
         "HOME",
@@ -314,7 +316,7 @@ pub fn child_env(
     result.insert("TERM".into(), "dumb".into());
     result.insert("NO_COLOR".into(), "1".into());
     result.extend(tool_overrides(managed));
-    scrub_appimage_environment(&mut result, appimage_dir(platform, parent).as_deref());
+    scrub_appimage_environment(&mut result, appdirs);
     result
 }
 

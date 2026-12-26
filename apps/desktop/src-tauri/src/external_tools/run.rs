@@ -11,7 +11,7 @@ use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex,
@@ -27,8 +27,6 @@ pub const MAX_LINE_BYTES: usize = 256 * 1024;
 const SIGN_IN_READER_WAIT: Duration = Duration::from_secs(1);
 const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 const LINUX_SIGN_IN_QUIT_GRACE: Duration = Duration::from_millis(500);
-const SPAWN_RETRIES: u32 = 10;
-const SPAWN_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AppExitStop {
@@ -36,8 +34,8 @@ pub(super) enum AppExitStop {
     KillNow,
 }
 
-/// A committed Linux session end signals every program before its document flush; an ordinary quit
-/// keeps the usual two-second grace.
+/// A committed Linux session end ends every program at once, beside its document flush; an ordinary
+/// quit keeps the usual two-second grace.
 pub(super) fn app_exit_stop(linux_session_end: bool) -> AppExitStop {
     if linux_session_end {
         AppExitStop::KillNow
@@ -270,41 +268,6 @@ fn signals_process_group(platform: ProbePlatform, sign_in: bool) -> bool {
     }
 }
 
-fn spawn_retry_delay(kind: std::io::ErrorKind, retries: u32, linux: bool) -> Option<Duration> {
-    (linux && retries < SPAWN_RETRIES && kind == std::io::ErrorKind::ExecutableFileBusy)
-        .then_some(SPAWN_RETRY_DELAY)
-}
-
-fn spawn_with_retry(
-    command: &mut Command,
-    cancel: Option<&AtomicBool>,
-    #[cfg_attr(not(test), allow(unused_variables))] cwd: &Path,
-) -> std::io::Result<std::process::Child> {
-    let mut retries = 0;
-    loop {
-        if cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "External tool start was cancelled.",
-            ));
-        }
-        match command.spawn() {
-            Ok(child) => return Ok(child),
-            Err(error) => {
-                let Some(delay) =
-                    spawn_retry_delay(error.kind(), retries, cfg!(target_os = "linux"))
-                else {
-                    return Err(error);
-                };
-                retries += 1;
-                #[cfg(test)]
-                super::test_support::note_spawn_retry(cwd);
-                thread::sleep(delay);
-            }
-        }
-    }
-}
-
 impl ToolRun {
     pub(super) fn log_notice(&self, message: &str) {
         self.shared
@@ -335,13 +298,15 @@ impl ToolRun {
             None,
         )
     }
-    pub(super) fn spawn_cancellable_with_output_limit(
+    /// As [`Self::spawn_with_output_limit`], but `start` starts the prepared command: the install's
+    /// version check tries a busy file again (`install::start_unpacked`).
+    pub(super) fn spawn_starting_with(
         rendered: RenderedRun,
         cwd: &Path,
         environment: &ParentEnv,
         timeout: Duration,
         output_limit: Option<usize>,
-        cancel: &AtomicBool,
+        start: impl FnOnce(&mut Command) -> std::io::Result<Child>,
     ) -> Result<Arc<Self>, String> {
         Self::spawn_supervised(
             ProbePlatform::current(),
@@ -353,7 +318,7 @@ impl ToolRun {
             None,
             None,
             RunExtras::default(),
-            Some(cancel),
+            start,
             None,
         )
     }
@@ -379,7 +344,7 @@ impl ToolRun {
             None,
             codex_auth,
             RunExtras::default(),
-            None,
+            Command::spawn,
             processes,
         )
     }
@@ -402,7 +367,7 @@ impl ToolRun {
             binding,
             codex_auth,
             extras,
-            None,
+            Command::spawn,
             None,
         )
     }
@@ -428,7 +393,7 @@ impl ToolRun {
             binding,
             codex_auth,
             extras,
-            None,
+            Command::spawn,
             None,
         )
     }
@@ -443,7 +408,7 @@ impl ToolRun {
         binding: Option<RunBinding>,
         codex_auth: Option<CodexAuth>,
         extras: RunExtras,
-        spawn_cancel: Option<&AtomicBool>,
+        start: impl FnOnce(&mut Command) -> std::io::Result<Child>,
         processes: Option<Arc<CodexProcesses>>,
     ) -> Result<Arc<Self>, String> {
         let RunExtras {
@@ -463,8 +428,8 @@ impl ToolRun {
         };
         let processes =
             processes.or_else(|| codex_auth.as_ref().and_then(|auth| auth.processes.clone()));
-        // Check before preparing a child; the lock is released across ETXTBSY retries below.
-        let registration = processes.as_ref().map(|p| p.0.lock().unwrap());
+        // Hold through registration so shutdown cannot miss a just-spawned probe.
+        let mut registration = processes.as_ref().map(|p| p.0.lock().unwrap());
         if registration.as_ref().is_some_and(|list| list.shutting_down) {
             return Err("External tools are shutting down.".into());
         }
@@ -514,18 +479,8 @@ impl ToolRun {
             };
             command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED);
         }
-        drop(registration);
-        let spawned = spawn_with_retry(&mut command, spawn_cancel, cwd);
-        let mut registration = processes.as_ref().map(|p| p.0.lock().unwrap());
-        let mut child = spawned.map_err(|e| format!("Could not start external tool: {e}"))?;
-        if registration.as_ref().is_some_and(|list| list.shutting_down) {
-            if signals_process_group(platform, sign_in) {
-                platform::kill_process_tree(child.id());
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("External tools are shutting down.".into());
-        }
+        let mut child =
+            start(&mut command).map_err(|e| format!("Could not start external tool: {e}"))?;
         #[cfg(windows)]
         let job = match WindowsJob::attach(&child, sign_in) {
             Ok(job) => job,
@@ -1166,26 +1121,6 @@ mod retention_tests {
             interrupt_grace(ProbePlatform::Linux, true, KillReason::Cancelled),
             INTERRUPT_GRACE
         );
-    }
-
-    #[test]
-    fn only_linux_text_file_busy_is_retried_ten_times() {
-        let busy = std::io::ErrorKind::ExecutableFileBusy;
-        for retries in [0, 1, 9] {
-            assert_eq!(
-                spawn_retry_delay(busy, retries, true),
-                Some(Duration::from_millis(50))
-            );
-        }
-        assert_eq!(spawn_retry_delay(busy, 10, true), None);
-        assert_eq!(spawn_retry_delay(busy, 0, false), None);
-        for kind in [
-            std::io::ErrorKind::PermissionDenied,
-            std::io::ErrorKind::NotFound,
-            std::io::ErrorKind::Interrupted,
-        ] {
-            assert_eq!(spawn_retry_delay(kind, 0, true), None);
-        }
     }
 
     #[test]

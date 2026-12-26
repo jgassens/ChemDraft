@@ -535,26 +535,32 @@ fn session_end_signals_runs_and_tracked_probes_before_shutdown_waits() {
         )
         .unwrap();
     let run = state.run_by_id(&started.run_id).unwrap();
-    let probe_dir = temp.0.join("probe");
+    // Claude's status check, started by the status path itself, waits once it has begun.
+    let binary = temp.0.join(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    copy_program(stub(), &binary);
+    *state.test_candidates.lock().unwrap() = vec![binary];
+    let probe_dir = temp.0.join("probes");
     private_dir(&probe_dir).unwrap();
     let ready = probe_dir.join("ready");
-    let probe = {
-        let processes = state.codex_processes.clone();
-        let (dir, ready) = (probe_dir.clone(), ready.clone());
-        thread::spawn(move || {
-            probe::execute_tracked(
-                stub(),
-                &["wait-ready", &ready.to_string_lossy()],
-                &ParentEnv::new(),
-                &dir,
-                false,
-                HANG_GUARD * 10,
-                64 * 1024,
-                Some(&processes),
-            )
-        })
+    fs::write(
+        probe_dir.join("version-wait"),
+        ready.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let status = {
+        let (state, base) = (state.clone(), temp.0.clone());
+        let parent = test_support::fake_parent(&base);
+        thread::spawn(move || status_impl(&base, &state, ToolId::Claude, true, None, &parent))
     };
-    wait_for_marker(&ready, || probe.is_finished(), "probe did not start");
+    wait_for_marker(
+        &ready,
+        || status.is_finished(),
+        "status check did not start",
+    );
 
     // This is the session-end half: it only signals. The document flush need not wait for reaping.
     let _signals = state.signal_shutdown(run::AppExitStop::KillNow);
@@ -565,55 +571,12 @@ fn session_end_signals_runs_and_tracked_probes_before_shutdown_waits() {
             reason: KillReason::AppExit
         }
     );
-    assert!(probe.join().unwrap().is_err());
-    assert!(test_support::finished_runs(&probe_dir)
-        .iter()
-        .all(|finished| finished.kill_now));
+    let status = status.join().unwrap().unwrap();
+    assert!(!matches!(status.state, ToolState::Installed));
+    let checks = test_support::finished_runs(&probe_dir);
+    assert!(!checks.is_empty(), "the status check was not recorded");
+    assert!(checks.iter().all(|finished| finished.kill_now));
     state.shutdown();
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn quitting_does_not_wait_for_a_probe_retry() {
-    let temp = TempDir::new();
-    let state = Arc::new(ExternalToolsState::for_tests());
-    let probe_dir = temp.0.join("probe");
-    private_dir(&probe_dir).unwrap();
-    let (program, mut busy) = busy_stub(&probe_dir);
-    let probe = {
-        let (state, dir) = (state.clone(), probe_dir.clone());
-        thread::spawn(move || {
-            probe::execute_tracked(
-                &program,
-                &["sleep"],
-                &ParentEnv::new(),
-                &dir,
-                false,
-                HANG_GUARD * 10,
-                64 * 1024,
-                Some(&state.codex_processes),
-            )
-        })
-    };
-    test_support::wait_for_spawn_retry(&probe_dir);
-    let (signalled, signal) = std::sync::mpsc::channel();
-    let quitting = {
-        let state = state.clone();
-        thread::spawn(move || {
-            let _signals = state.signal_shutdown(run::AppExitStop::KillNow);
-            signalled.send(()).unwrap();
-        })
-    };
-    let returned = signal.recv_timeout(HANG_GUARD).is_ok();
-    busy.kill().unwrap();
-    busy.wait().unwrap();
-    quitting.join().unwrap();
-    let error = probe.join().unwrap().unwrap_err();
-    assert!(
-        returned,
-        "quitting waited for the retry's process-list lock"
-    );
-    assert!(error.contains("shutting down"), "{error}");
 }
 
 pub(super) fn inputs(resume_id: Option<&str>) -> ToolRunInputs<'_> {
@@ -1546,49 +1509,28 @@ fn linux_sign_in_environment_has_display_and_user_temp_without_appimage_paths() 
 
 #[cfg(unix)]
 #[test]
-fn appimage_entries_are_filtered_by_either_written_or_resolved_path() {
+fn an_appdir_that_is_a_link_filters_entries_written_either_way_and_no_value_is_resolved() {
     let temp = TempDir::new();
-    let appdir = temp.0.join("mounted").join("AppDir");
-    let data = appdir.join("usr/share");
-    let binary_dir = appdir.join("usr/bin");
-    fs::create_dir_all(&data).unwrap();
-    fs::create_dir_all(&binary_dir).unwrap();
-    let resolved = fs::canonicalize(&appdir).unwrap();
-    let link = temp.0.join("linked-appdir");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&appdir, &link).unwrap();
-    // A directory junction needs no privilege on Windows.
-    #[cfg(windows)]
-    assert!(Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(&link)
-        .arg(&appdir)
-        .status()
-        .unwrap()
-        .success());
-    let linked_data = link.join("usr/share");
-    let linked_binary_dir = link.join("usr/bin");
-    assert!(env::is_appimage_path(&binary_dir, &resolved));
-    assert!(env::is_appimage_path(&linked_binary_dir, &resolved));
-    assert!(!env::is_appimage_path(&temp.0, &resolved));
-
+    let real = temp.0.join("mounted").join("AppDir");
+    fs::create_dir_all(real.join("usr/bin")).unwrap();
+    let real = fs::canonicalize(&real).unwrap();
+    let appdir = temp.0.join("linked-appdir");
+    std::os::unix::fs::symlink(&real, &appdir).unwrap();
+    // A value that is itself a link into the AppDir is compared as written, so it stays.
+    let elsewhere = temp.0.join("elsewhere");
+    std::os::unix::fs::symlink(real.join("usr"), &elsewhere).unwrap();
     let mut parent = ParentEnv::new();
-    parent.insert(
-        "APPIMAGE".into(),
-        temp.0
-            .join("ChemDraft.AppImage")
-            .to_string_lossy()
-            .into_owned(),
-    );
-    parent.insert("APPDIR".into(), resolved.to_string_lossy().into_owned());
-    parent.insert(
-        "XDG_DATA_DIRS".into(),
-        linked_data.to_string_lossy().into_owned(),
-    );
-    parent.insert(
-        "PATH".into(),
-        linked_binary_dir.to_string_lossy().into_owned(),
-    );
+    let image = temp.0.join("ChemDraft.AppImage");
+    parent.insert("APPIMAGE".into(), image.to_string_lossy().into_owned());
+    parent.insert("APPDIR".into(), appdir.to_string_lossy().into_owned());
+    let entries = [
+        appdir.join("usr/share"),
+        real.join("usr/share"),
+        elsewhere.join("share"),
+    ];
+    let data_dirs = entries.map(|entry| entry.to_string_lossy().into_owned());
+    parent.insert("XDG_DATA_DIRS".into(), data_dirs.join(":"));
+    parent.insert("PATH".into(), real.join("usr/bin").to_string_lossy().into());
     let child = env::child_env(
         ProbePlatform::Linux,
         &parent,
@@ -1596,23 +1538,20 @@ fn appimage_entries_are_filtered_by_either_written_or_resolved_path() {
         Path::new("run"),
         false,
     );
-    assert_eq!(env::get(&child, "XDG_DATA_DIRS"), None);
-    // Windows drive colons are not valid in a Linux PATH list; the helper above covers that entry
-    // there. On a Unix host also exercise discovery's PATH filtering end to end.
-    #[cfg(unix)]
-    assert!(
-        !probe::candidate_dirs(ProbePlatform::Linux, Path::new("ignored"), &parent, None,)
-            .contains(&linked_binary_dir)
+    assert_eq!(
+        env::get(&child, "XDG_DATA_DIRS"),
+        Some(data_dirs[2].as_str())
     );
+    let dirs = probe::candidate_dirs(ProbePlatform::Linux, Path::new("ignored"), &parent, None);
+    assert!(!dirs.contains(&real.join("usr/bin")));
 }
 
 #[test]
-fn appimage_filter_resolves_neither_written_matches_nor_relative_or_non_path_values() {
-    let appdir = absolute_appdir();
-    assert!(env::is_appimage_path_with(
-        &appdir.join("usr/share"),
-        &appdir,
-        |_| panic!("a written AppDir match must not touch the disk")
+fn appimage_filter_matches_neither_relative_nor_non_path_values() {
+    let appdirs = [absolute_appdir()];
+    assert!(env::is_appimage_path(
+        &appdirs[0].join("usr/share"),
+        &appdirs
     ));
     for value in [
         "linked-appdir/usr/share",
@@ -1620,11 +1559,7 @@ fn appimage_filter_resolves_neither_written_matches_nor_relative_or_non_path_val
         "https://example.invalid/tool",
         "wayland-0",
     ] {
-        assert!(!env::is_appimage_path_with(
-            Path::new(value),
-            &appdir,
-            |_| panic!("{value} must not be resolved on disk")
-        ));
+        assert!(!env::is_appimage_path(Path::new(value), &appdirs));
     }
 }
 
@@ -1663,10 +1598,10 @@ fn pinned_cli(tool: ToolId, variable: &str, dir: &Path) -> Option<(catalog::Tool
     let mut spec = tool.spec();
     let source = fs::canonicalize(binary).expect("pinned CLI binary must exist");
     spec.program = dir.join(source.file_name().unwrap());
-    fs::copy(&source, &spec.program).unwrap();
+    copy_program(&source, &spec.program);
     if tool == ToolId::Codex {
         let helper = probe::codex_helper_name(ProbePlatform::current());
-        fs::copy(source.with_file_name(helper), dir.join(helper)).unwrap();
+        copy_program(&source.with_file_name(helper), &dir.join(helper));
     }
     let parent = test_support::fake_parent(dir);
     let version = parity_probe(&spec, spec.version_args, &parent, dir);
@@ -2570,6 +2505,7 @@ fn main() {
   "exec"=>{println!("cached-codex-stub-ok");println!("{}",env::var("CODEX_HOME").unwrap());},
   "-l"=>{println!("__CHEMDRAFT_PATH__/usr/bin:/bin");},
   "--version"=>{
+   if let Ok(ready)=fs::read_to_string("version-wait") {fs::write(ready,"ready").unwrap();thread::sleep(Duration::from_secs(600));}
    if env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().starts_with("codex") {
     println!("codex-cli 0.179.0");
    } else {
@@ -2786,16 +2722,23 @@ fn mcp_live(args: &[String]) {
 "#).unwrap();
         let output=Command::new("rustc").args(["--crate-name","chemdraft_external_tool_stub","--edition=2021"]).arg(&source).arg("-o").arg(&binary).output().unwrap();
         assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-        fs::copy(&binary, root.join(probe::codex_helper_name(ProbePlatform::current()))).unwrap();
+        copy_program(&binary, &root.join(probe::codex_helper_name(ProbePlatform::current())));
         binary
     })
 }
-#[cfg(target_os = "linux")]
-pub(super) fn busy_stub(dir: &Path) -> (PathBuf, std::process::Child) {
-    let program = dir.join("busy-stub");
-    fs::copy(stub(), &program).unwrap();
-    let child = Command::new(&program).arg("sleep").spawn().unwrap();
-    (program, child)
+/// Copies a program without this process opening the copy for writing. Linux refuses to start a
+/// file while any process holds it open for writing, and a child another test thread forks holds
+/// this process's handles until it starts its own program; `cp` leaves no handle here.
+pub(super) fn copy_program(source: &Path, target: &Path) {
+    #[cfg(unix)]
+    assert!(Command::new("cp")
+        .arg(source)
+        .arg(target)
+        .status()
+        .unwrap()
+        .success());
+    #[cfg(windows)]
+    fs::copy(source, target).unwrap();
 }
 
 pub(super) fn rendered(args: &[&str], stdin: Option<&str>) -> RenderedRun {
@@ -3205,7 +3148,7 @@ fn codex_status_uses_injected_discovery_and_reports_missing_helper_as_broken() {
     let binary = temp
         .0
         .join(if cfg!(windows) { "codex.exe" } else { "codex" });
-    fs::copy(stub(), &binary).unwrap();
+    copy_program(stub(), &binary);
     *state.test_candidates.lock().unwrap() = vec![binary.clone()];
     let parent = test_support::fake_parent(&temp.0);
     let status = status_impl(&temp.0, &state, ToolId::Codex, true, None, &parent).unwrap();
@@ -3233,11 +3176,11 @@ fn codex_helper_is_required_beside_resolved_binary_on_every_platform() {
         } else {
             "codex"
         });
-        fs::copy(stub(), &binary).unwrap();
+        copy_program(stub(), &binary);
         let error = probe::require_codex_helper(&binary, platform).unwrap_err();
         assert_eq!(error, format!("Codex's code-mode helper (codex-code-mode-host) is missing next to {}; reinstall Codex from its official package or let ChemDraft install it.", binary.display()));
         let helper = binary.with_file_name(probe::codex_helper_name(platform));
-        fs::copy(stub(), &helper).unwrap();
+        copy_program(stub(), &helper);
         probe::require_codex_helper(&binary, platform).unwrap();
         #[cfg(unix)]
         {
@@ -3254,11 +3197,11 @@ fn codex_helper_is_required_beside_resolved_binary_on_every_platform() {
         let real = temp.0.join("package");
         fs::create_dir(&real).unwrap();
         let binary = real.join("codex");
-        fs::copy(stub(), &binary).unwrap();
+        copy_program(stub(), &binary);
         let shim = temp.0.join("codex");
         std::os::unix::fs::symlink(&binary, &shim).unwrap();
         // A helper beside the shim is insufficient; it belongs beside the real executable.
-        fs::copy(stub(), temp.0.join("codex-code-mode-host")).unwrap();
+        copy_program(stub(), &temp.0.join("codex-code-mode-host"));
         let error = probe::probe_tool(
             &ToolId::Codex.spec(),
             &shim,

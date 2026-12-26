@@ -111,9 +111,8 @@ pub fn candidate_dirs(
             }
         }
     }
-    if let Some(appdir) = env::appimage_dir(platform, parent) {
-        dirs.retain(|path| !env::is_appimage_path(path, &appdir));
-    }
+    let appdirs = env::appimage_dirs(platform, parent);
+    dirs.retain(|path| !env::is_appimage_path(path, &appdirs));
     dirs
 }
 pub fn candidate_paths(

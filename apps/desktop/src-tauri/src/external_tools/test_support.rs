@@ -3,7 +3,7 @@ use super::{env::ParentEnv, run::RunStatus};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -28,24 +28,6 @@ impl Drop for TimeoutHold {
 }
 pub(super) fn timeouts_held(cwd: &Path) -> bool {
     TIMEOUT_HOLDS.lock().unwrap().iter().any(|held| held == cwd)
-}
-
-static SPAWN_RETRIES: (Mutex<Vec<PathBuf>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
-pub(super) fn note_spawn_retry(cwd: &Path) {
-    SPAWN_RETRIES.0.lock().unwrap().push(cwd.to_owned());
-    SPAWN_RETRIES.1.notify_all();
-}
-pub(super) fn wait_for_spawn_retry(cwd: &Path) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    let mut retries = SPAWN_RETRIES.0.lock().unwrap();
-    while !retries.iter().any(|dir| dir == cwd) {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        assert!(!remaining.is_zero(), "spawn was not retried");
-        let (next, timeout) = SPAWN_RETRIES.1.wait_timeout(retries, remaining).unwrap();
-        retries = next;
-        assert!(!timeout.timed_out(), "spawn was not retried");
-    }
-    retries.retain(|dir| dir != cwd);
 }
 
 /// One finished run, as the watchdog saw it: the timeout it was configured with and the
