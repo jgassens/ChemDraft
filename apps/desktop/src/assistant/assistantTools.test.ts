@@ -3,6 +3,10 @@ import { ASSISTANT_TOOLS, callAssistantTool, listAssistantTools } from "./assist
 import { toolJsonSchema, toolSchemas, type AssistantToolName } from "./tools/schemas";
 import { testContext } from "./tools/testContext";
 import { RESERVED_PLUGIN_OBJECT_IDS } from "../plugins/reservedObjectIds";
+import { moleculeBeforeTilt, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { normalizeCommittedDocument } from "../documentWorkflow";
+import { tiltedTo } from "../testSupport/tiltDrawings";
+import { contradictingMarkDrawings, markMolecule } from "../../../../packages/chem-core/src/readerStereoMarks.fixture";
 
 const validInputs: Record<AssistantToolName, unknown> = {
   get_document: {}, get_selection: {}, get_structure: { objectId: "mol", format: "smiles" },
@@ -168,6 +172,27 @@ describe("assistant calls", () => {
     ] as const) expect((await callAssistantTool(context, name, input)).isError).not.toBe(true);
     expect(context.write).not.toHaveBeenCalled();
     expect((await callAssistantTool(context, "structure_to_name", { objectId: molecule.id })).structuredContent).toMatchObject({ status: "engineNotInstalled" });
+  });
+  it("get_structure molfile reads a tilted molecule from its flat drawing and omits the contradicting mark", async () => {
+    const { context, replace } = testContext(), document = context.getDocument()!;
+    const drawing = contradictingMarkDrawings.find(({ name }) => name === "open chain, marked bond between the others")!;
+    const molecule = markMolecule(drawing);
+    const flat = normalizeCommittedDocument({ ...document,
+      selection: { ...document.selection, objectIds: [molecule.id] },
+      pages: [{ ...document.pages[0]!, objects: [molecule] }] });
+    const tilted = normalizeCommittedDocument(tiltedTo(flat, 0, 120));
+    replace(tilted);
+    const picture = tilted.pages[0]!.objects[0]!;
+    if (picture.type !== "molecule") throw new Error("Expected the tilted molecule");
+    const meant = moleculeBeforeTilt(picture);
+    const withoutContradictingMark = { ...meant,
+      bonds: meant.bonds.map(bond => bond.id === "b4" ? { ...bond, display: undefined } : bond) };
+    const expected = stereoPerceptionMolfile(withoutContradictingMark);
+    expect(stereoPerceptionMolfile(meant)).not.toBe(expected);
+    const result = await callAssistantTool(context, "get_structure", { objectId: picture.id, format: "molfile" });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({ objectId: picture.id, format: "molfile", structure: expected,
+      warnings: ["Molecule 1 is tilted; written from the drawing before the tilt."] });
   });
   it("returns a PNG MCP image and enforces dimensions, actual type and encoded size", async () => {
     const { context } = testContext();

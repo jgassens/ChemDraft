@@ -48,8 +48,9 @@ describe("the two previews that skipped the mark step", () => {
     const tilt = /const previewProjectedPlaneTilt = useCallback\(([\s\S]*?)\[projectedPlaneTiltFromDrag/.exec(source)?.[1];
     expect(tilt, "previewProjectedPlaneTilt").toBeDefined();
     expect(tilt).toContain('committedMarksOfEdit(drag.startDocument, result.document, preserveChemistry("tilt"))');
-    // And the commits of both read the same two documents under the same policies.
-    expect(source).toContain('commitDocumentHistoryFrom(drag.startDocument, result.document, undefined, undefined, preserveChemistry("tilt"))');
+    // And the commits of both read the same two documents under the same policies. The tilt's commit says it is one
+    // (`tiltChemistry`), which only the guard's check of the picture reads: the mark step is the same.
+    expect(source).toContain('commitDocumentHistoryFrom(drag.startDocument, result.document, undefined, undefined, tiltChemistry(preserveChemistry("tilt")))');
     expect(source).toContain("return commitDocumentHistoryFrom(drag.startDocument, moved);");
   });
 });
