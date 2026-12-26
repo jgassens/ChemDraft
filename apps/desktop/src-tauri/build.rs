@@ -74,6 +74,7 @@ fn main() {
             "plugin_storage_write",
             "plugin_storage_delete",
             "open_plugin_panel_window",
+            "open_plugin_overlay_window",
             "plugin_panel_action_forward",
             "plugin_panel_event_forward",
             "register_plugin_panel_input_focus",

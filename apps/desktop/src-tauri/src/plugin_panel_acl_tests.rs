@@ -152,3 +152,79 @@ fn only_panels_can_control_their_native_window_state() {
         false,
     );
 }
+
+#[test]
+fn only_the_document_window_can_open_overlay_windows() {
+    let command = ["open_plugin_overlay_window"];
+    assert_shipped_access("main", &command, true);
+    for label in [
+        "plugin-panel-x",
+        "plugin-panel-v1o61x62",
+        "preferences",
+        "toolset-core-main",
+        "toolset-popover-core-art",
+        "toolset-tooltip",
+        "dialog-main-engineInstall-1",
+        "spin3d-debugger",
+    ] {
+        assert_shipped_access(label, &command, false);
+    }
+    let capability: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/plugin-overlay-window.json")).unwrap();
+    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!(["allow-open-plugin-overlay-window"])
+    );
+}
+
+#[test]
+fn an_overlay_window_keeps_the_panel_grants_and_adds_only_its_first_paint() {
+    let chat = "plugin-panel-v1o61x62";
+    // Its own close control, the authenticated forwarders and listeners, as any panel.
+    assert_shipped_access(
+        chat,
+        &[
+            "hide_plugin_panel_window",
+            "plugin_panel_action_forward",
+            "plugin_panel_event_forward",
+            "plugin:event|listen",
+            "plugin:event|unlisten",
+            "window_first_paint",
+        ],
+        true,
+    );
+    // The document hides it on its behalf with the panel command.
+    assert_shipped_access("main", &["hide_plugin_panel_from_main"], true);
+    // No emission, clipboard, generic window control or opening of windows.
+    assert_shipped_access(
+        chat,
+        &[
+            "plugin:event|emit",
+            "plugin:event|emit_to",
+            "open_plugin_panel_window",
+            "open_plugin_overlay_window",
+            "hide_plugin_panel_from_main",
+            "read_clipboard_payload",
+            "plugin:window|set_focus",
+            "plugin:window|show",
+            "plugin:window|set_position",
+            "route_toolset_command",
+        ],
+        false,
+    );
+    // Other panels do not get the first-paint reveal.
+    assert_shipped_access("plugin-panel-v1x61x62", &["window_first_paint"], false);
+    let capability: serde_json::Value = serde_json::from_str(include_str!(
+        "../capabilities/plugin-overlay-first-paint.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        capability["windows"],
+        serde_json::json!(["plugin-panel-v1o*"])
+    );
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!(["allow-window-first-paint"])
+    );
+}

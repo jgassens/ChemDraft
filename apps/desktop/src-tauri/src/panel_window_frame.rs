@@ -4,6 +4,12 @@ use super::{logical_toolset_position_from_physical, ScreenRect, ToolsetWindowPos
 
 pub(super) const MIN_WIDTH: f64 = 280.0;
 pub(super) const MIN_HEIGHT: f64 = 200.0;
+/// A plugin overlay (chat) window's least size (plugin_overlay_window.rs). It has no greatest
+/// width but its display's.
+pub(super) const OVERLAY_MIN_WIDTH: f64 = 320.0;
+pub(super) const OVERLAY_MIN_HEIGHT: f64 = 320.0;
+/// A plugin overlay window's size before the user has sized it.
+pub(super) const OVERLAY_DEFAULT_SIZE: (f64, f64) = (390.0, 540.0);
 const TITLE_HEIGHT: f64 = 28.0;
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -117,6 +123,30 @@ pub(super) fn default_size(width: Option<f64>, height: Option<f64>) -> (f64, f64
         dimension(width, 380.0, MIN_WIDTH),
         dimension(height, 520.0, MIN_HEIGHT),
     )
+}
+
+/// A plugin overlay window's size: its remembered (or live) frame's, never under the least size, or
+/// the default when there is none.
+pub(super) fn overlay_size(frame: Option<&Frame>) -> (f64, f64) {
+    frame
+        .filter(|frame| frame.valid())
+        .map_or(OVERLAY_DEFAULT_SIZE, |frame| {
+            (
+                frame.width.max(OVERLAY_MIN_WIDTH),
+                frame.height.max(OVERLAY_MIN_HEIGHT),
+            )
+        })
+}
+
+/// A remembered overlay frame grown to the least size, at the same place. The restore then keeps
+/// it where it was if a display still shows its header, and brings it back otherwise.
+pub(super) fn overlay_frame(frame: &Frame) -> Frame {
+    let (width, height) = overlay_size(Some(frame));
+    Frame {
+        width,
+        height,
+        ..frame.clone()
+    }
 }
 
 impl Frame {
@@ -1558,6 +1588,87 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(decoded.plugin_panels["panel.nmr.carbon"], frame(&m));
         assert_eq!(decoded.plugin_panels["panel.nmr.proton"], other);
+    }
+
+    #[test]
+    fn overlay_windows_have_their_own_size_rules_and_storage_key() {
+        let m = monitor((0, 0), 1.0);
+        // Default 390 x 540; a remembered size is kept, but never under 320 x 320.
+        assert_eq!(overlay_size(None), (390.0, 540.0));
+        assert_eq!(overlay_size(Some(&frame(&m))), (600.0, 500.0));
+        let small = Frame {
+            width: 200.0,
+            height: 100.0,
+            ..frame(&m)
+        };
+        assert_eq!(overlay_size(Some(&small)), (320.0, 320.0));
+        let grown = overlay_frame(&small);
+        assert_eq!(
+            (grown.x, grown.y, grown.width, grown.height),
+            (100.0, 80.0, 320.0, 320.0)
+        );
+        let invalid = Frame {
+            width: f64::NAN,
+            ..frame(&m)
+        };
+        assert_eq!(overlay_size(Some(&invalid)), (390.0, 540.0));
+        // No greatest width but the display's: a wide remembered frame is kept on a display that
+        // holds it, and narrowed to a display that does not.
+        let wide = Frame {
+            x: 0.0,
+            width: 1800.0,
+            ..frame(&m)
+        };
+        assert_eq!(wide.restore(std::slice::from_ref(&m)).unwrap().size.0, 1800);
+        let mut narrow = m.clone();
+        narrow.work_area = ScreenRect::new(0.0, 25.0, 1000.0, 1200.0);
+        assert_eq!(
+            wide.restore(std::slice::from_ref(&narrow)).unwrap().size.0,
+            1000
+        );
+
+        // Its own key, beside the panels: the same window id can never read a panel's frame.
+        let mut layout = super::super::ToolsetLayoutState::default();
+        layout.plugin_overlays.insert("v1o61x62".into(), frame(&m));
+        let decoded: super::super::ToolsetLayoutState =
+            serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(decoded.plugin_overlays["v1o61x62"], frame(&m));
+        assert!(decoded.plugin_panels.is_empty());
+        let json = serde_json::to_value(&layout).unwrap();
+        assert!(json.get("pluginOverlays").is_some());
+        assert!(json.get("pluginPanels").is_none());
+        // An older file without the key still reads.
+        let old: super::super::ToolsetLayoutState =
+            serde_json::from_str(r#"{"version":1,"toolsets":{}}"#).unwrap();
+        assert!(old.plugin_overlays.is_empty());
+    }
+
+    #[test]
+    fn a_remembered_overlay_place_no_display_shows_is_not_restored() {
+        let m = monitor((0, 0), 1.0);
+        // The header is off every display: the restore declines, and the window goes back to its
+        // first placement at its remembered size (plugin_overlay_window::initial_geometry).
+        let lost = Frame {
+            x: 5000.0,
+            ..overlay_frame(&frame(&m))
+        };
+        assert_eq!(lost.restore(std::slice::from_ref(&m)), None);
+        let above = Frame {
+            y: -400.0,
+            ..overlay_frame(&frame(&m))
+        };
+        assert_eq!(above.restore(std::slice::from_ref(&m)), None);
+        // A display that is gone: no restore either.
+        let gone = Frame {
+            monitor: MonitorIdentity {
+                name: Some("unplugged".into()),
+                position: (1920, 0),
+                size: (1920, 1080),
+            },
+            ..overlay_frame(&frame(&m))
+        };
+        assert_eq!(gone.restore(std::slice::from_ref(&m)), None);
+        assert_eq!(overlay_size(Some(&gone)), (600.0, 500.0));
     }
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {

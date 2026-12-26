@@ -3269,3 +3269,33 @@ a resize at once, before the (!) appears: none is refused.
   not change the parts. In the color chooser, Escape puts the old color back only while the mouse
   button is still down. A group of only a molecule and text leaves the controls with nothing to
   change.
+
+## Plugin chat window (macOS, Windows and Linux)
+
+A plugin's open canvas overlay as its own window (`docs/architecture/plugin-overlay-window.md`).
+Run these once the overlay page (`/?window=pluginOverlay`) exists, from a plugin with a canvas
+overlay.
+
+- Open and close quickly: open the chat box and close it from the drawing at once, several times
+  and while a cold start is still building the window. It never appears afterwards on its own, not
+  even 5 seconds later. Do the same with a reload of the document page (and with View > Reload, if
+  present) during the open: the window stays hidden until the reloaded page opens it again, and then
+  it shows.
+- Open during a native prompt: start Save As (or Open), then open the chat box from the drawing
+  behind the sheet or dialog. Nothing shows while the prompt is up. Cancel the prompt: the window
+  shows once its page has painted (never a blank or dark frame) and the keyboard stays where it was.
+  Repeat with the rotate number box open, and with the document minimized. Close the chat box during
+  the prompt: it does not come back when the prompt ends.
+- Keyboard: open the chat box with focus and type at once: the keys go into the box. Open it and
+  click into a dialog (Insert Table) or a toolbar field before the box appears (a cold start): the
+  box shows, the keys stay in the dialog. Switch to another program while it opens: it shows behind
+  that program without bringing ChemDraft to the front.
+- Windows: no taskbar entry; clicking in the box makes it the active window and the document title
+  greys as for any window; all four edges and corners resize it; Win+Down and Win+Up neither
+  minimize nor maximize it, and it stays where it was. 100% and 150% scale.
+- Linux X11 (XWayland included) and native Wayland (GNOME, KDE): a click in the box moves the
+  keyboard to it and a click on the drawing moves it back; the first open goes right of the document
+  window (left, or over its right edge, when there is no room) and a reopen goes where it was left.
+- macOS: with the document in full screen the box opens on the same Space and over it; moving to
+  another Space and back keeps it with the document; drag it onto a second display and reopen: it
+  opens there. Minimize the document and restore it: the box hides with it and comes back with it.
