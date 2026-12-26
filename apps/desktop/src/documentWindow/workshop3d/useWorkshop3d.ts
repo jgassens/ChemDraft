@@ -95,6 +95,8 @@ export interface Workshop3dSync {
   drawingHeld?: boolean;
   /** A pointer holds a gesture on the page now (a drag of a body, a part, a handle): records wait for its end. */
   gestureHeld?(): boolean;
+  /** An atom's label is being typed: its draft is in the document, and the edit has not said what it did yet. */
+  draftOpen?(): boolean;
   /** Objects whose move, turn or resize is being previewed: their live models give way to the page's picture. */
   movingIds?: readonly string[];
 }
@@ -132,6 +134,8 @@ export class Workshop3dController {
   private standInIds = "";
   /** A selected model waits for a held gesture to end before it goes live. */
   private postponed = false;
+  /** An edit under way has changed the page: whether it left a model out of date is asked once it is finished. */
+  private unchecked = false;
   private seenObjects?: readonly DocumentPage["objects"][number][];
   /** Records handed out while a drawing's handle was held, stored in order once it is let go. */
   private deferred: { id: string; record: Model3dRecordV1; label: string }[] = [];
@@ -155,7 +159,7 @@ export class Workshop3dController {
 
   /** Something waits for the gesture now held to end. */
   get waiting(): boolean {
-    return this.postponed || this.deferred.length > 0;
+    return this.postponed || this.unchecked || this.deferred.length > 0;
   }
 
   /** Called when the document, selection, tool, dialogs, page, paper or zoom changed. */
@@ -211,8 +215,13 @@ export class Workshop3dController {
         else this.ensure(selected);
       }
     }
-    if (this.newlyOutdated(next.page)) this.sayOutdated(next);
-    this.statusSeen = next.statusSerial?.();
+    // Said after the edit's own words: not while a label is typed or a drag previews the edit.
+    const editing = this.held() || next.draftOpen?.() === true;
+    this.unchecked = editing && this.readsSeen.size > 0 && next.page.objects !== this.seenObjects;
+    if (!editing) {
+      if (this.newlyOutdated(next.page)) this.sayOutdated(next);
+      this.statusSeen = next.statusSerial?.();
+    }
     if (!this.held() && this.deferred.length) this.flushDeferred(next);
     if (selectedChanged || had > 0 || this.entries.size > 0) this.bump();
   }
@@ -408,6 +417,9 @@ export class Workshop3dController {
     const sync = this.syncState;
     const entry = [...this.entries.values()].find(candidate => candidate.live === live);
     if (!sync || !entry) return false;
+    // The selected model's handles and outline are its controls: what is drawn over them never takes them.
+    const part = live.hitTest({ pointerId: -1, x: at.x, y: at.y, pointerType: "mouse" });
+    if (part !== undefined && part !== "atom" && part !== "space") return false;
     const objects = sync.page.objects;
     const layer = objects.findIndex(object => object.id === entry.id);
     // Text, shapes, arrows and marks take their own events. A molecule's frame is not its drawing: geometry decides.
@@ -841,6 +853,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       appendStatus: message => latest.current.appendStatus?.(message),
       statusSerial: () => latest.current.statusSerial?.() ?? 0,
       gestureHeld: () => latest.current.gestureHeld?.() === true,
+      draftOpen: () => latest.current.draftOpen?.() === true,
       cancelSpin3d: () => latest.current.cancelSpin3d(),
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()

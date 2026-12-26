@@ -904,6 +904,10 @@ export interface NativeBondToolOptions {
   bondStyle?: NativeBondToolDisplayStyle;
   /** Told why the tool refused to place the bond, so the caller can say so instead of guessing. */
   onRefusal?: (reason: string) => void;
+  /** `STORED_MODEL_HIT_SCREEN_PX` in page units at the window's zoom. */
+  modelSlack?: number;
+  /** Told that a drag would end on an atom a 3D model covers, so it draws nothing. */
+  onModelCovers?: () => void;
 }
 
 export interface NativeFreeformBondGrowthOptions extends NativeBondToolOptions {
@@ -1342,6 +1346,10 @@ export function nativeSingleBondPlacementDrag(
   }
   const target = plan.otherMoleculeTarget;
   const joined = target && startDocument && findMoleculeObjectById(startDocument, target.moleculeId);
+  if (joined && nativeModelCoversDragEnd(firstPage(startDocument).objects, target, end, options.modelSlack)) {
+    options.onModelCovers?.();
+    return { document: startDocument };
+  }
   if (joined) {
     if (previous?.target?.moleculeId === target.moleculeId && previous.target.atomId === target.atomId) return previous;
     let refusal: string | undefined;
@@ -1395,6 +1403,9 @@ export interface NativeChainToolOptions {
    * on a bond, or no direction was free and it lies on something. Said for the preview and the result alike.
    */
   onAdjusted?: (reason: string) => void;
+  /** `NativeBondToolOptions.modelSlack` and `onModelCovers`, for a drag's end. */
+  modelSlack?: number;
+  onModelCovers?: () => void;
 }
 
 /** Said when an anchored chain would lie on a bond its atom already has or put an atom on one of the molecule's. */
@@ -1463,6 +1474,8 @@ interface NativeChainEnd {
   join?: { moleculeId: string; atomId: string };
   /** Said when this is not the chain the plan asked for. */
   note?: string;
+  /** It stops before an atom a 3D model covers. */
+  covered?: boolean;
 }
 
 /**
@@ -1480,6 +1493,7 @@ function settleNativeChainEnd(input: {
   overlap: number;
   own?: { moleculeId: string; atomId: string };
   joinable: boolean;
+  covers: (atom: { moleculeId: string; atomId: string }) => boolean;
 }): NativeChainEnd {
   const { cover, vertices, overlap, own } = input;
   const others = cover.atoms.filter((atom) => atom.moleculeId !== own?.moleculeId);
@@ -1490,6 +1504,7 @@ function settleNativeChainEnd(input: {
       .filter((hit) => hit.away <= overlap)
       .sort((left, right) => left.away - right.away)[0]?.candidate;
     if (!atom) continue;
+    if (input.covers(atom)) return { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence, covered: true };
     return input.joinable && atom.joinable && index === vertices.length - 1
       ? { vertices: vertices.slice(0, index), join: { moleculeId: atom.moleculeId, atomId: atom.atomId } }
       : { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence };
@@ -1740,7 +1755,8 @@ function settleNativeChain(
   sides: ReadonlyArray<() => readonly PagePoint[] | undefined>,
   bondLengthPx: number,
   own: { moleculeId: string; atomId: string } | undefined,
-  joinable: boolean
+  joinable: boolean,
+  covers: (atom: { moleculeId: string; atomId: string }) => boolean
 ): (NativeChainEnd & { drawable: boolean }) | undefined {
   const overlap = bondLengthPx * atomOverlapFraction;
   const drawable = (end: NativeChainEnd) => end.vertices.length >= 2 || (end.join !== undefined && end.vertices.length >= 1);
@@ -1752,10 +1768,11 @@ function settleNativeChain(
     if (!vertices) continue;
     planned ??= vertices;
     const end = settleNativeChainEnd({
-      cover: nativeAtomCoverNear(page.objects, vertices, overlap, own?.moleculeId), vertices, overlap, own, joinable
+      cover: nativeAtomCoverNear(page.objects, vertices, overlap, own?.moleculeId), vertices, overlap, own, joinable, covers
     });
-    if (!best || size(end) > size(best)) best = end;
-    if (!end.note) break;
+    // A chain aimed at a covered atom is not turned to the other side: it stops there, and says why.
+    if (!best || end.covered || size(end) > size(best)) best = end;
+    if (!end.note || end.covered) break;
   }
   if (!planned || !best) return undefined;
   // A clean chain of the other side that is shorter than the plan asked for (the page edge cut it) says so too.
@@ -1776,6 +1793,9 @@ export function applyNativeChainTool(
   options: NativeChainToolOptions = {}
 ): ChemDraftDocument {
   const page = firstPage(document);
+  // Only a drag has an end; a click joins nothing.
+  const covers = (atom: { moleculeId: string; atomId: string }) => dragPoint !== undefined &&
+    nativeModelCoversDragEnd(page.objects, atom, dragPoint, options.modelSlack);
 
   if (anchor) {
     const molecule = page.objects.find((object): object is MoleculeObject =>
@@ -1831,7 +1851,8 @@ export function applyNativeChainTool(
     // A click with nothing to draw is refused, which lets the drag it may become start.
     const settled = settleNativeChain(page, [() => sideAFree ? sideA : undefined, ...(flexible ? [] : [sideB])],
       // A turned molecule's chain is planned in its stored coordinates, which are not the page's: it joins nothing.
-      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click && molecule.rotation === 0);
+      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click && molecule.rotation === 0, covers);
+    if (settled?.covered) options.onModelCovers?.();
     if (!settled || !settled.drawable) {
       options.onRefusal?.(nativeChainOverlapRefusal);
       return document;
@@ -1908,7 +1929,8 @@ export function applyNativeChainTool(
   // a dragged bond does. Where nothing is free nothing is drawn, and the refusal lets the press still start a drag.
   const settled = settleNativeChain(page,
     [() => planned, ...(flexible ? [] : [() => planChainVerticesForOptions({ ...freePlan, otherSide: true }, options)])],
-    presetStyle.bondLengthPx, undefined, dragPoint !== undefined || flexible);
+    presetStyle.bondLengthPx, undefined, dragPoint !== undefined || flexible, covers);
+  if (settled?.covered) options.onModelCovers?.();
   if (!settled?.drawable) {
     options.onRefusal?.(nativeNoFreeSpaceForChain);
     return document;
@@ -9842,7 +9864,10 @@ export function nativeFreeformSingleBondToolAtPoint(
   }
 
   const pageBounds = { x: 0, y: 0, width: page.width, height: page.height };
-  const preview = previewNativeMoleculeFreeformBondGrowthInBounds(molecule, sourceAtomId, point, pageBounds, options, page.objects);
+  let covered = false;
+  const preview = previewNativeMoleculeFreeformBondGrowthInBounds(molecule, sourceAtomId, point, pageBounds,
+    { ...options, onModelCovers: () => { covered = true; options.onModelCovers?.(); } }, page.objects);
+  if (covered) return { document };
   // A drag that ends on another molecule object's atom joins the two: merge that object into this
   // one (re-minting its ids) and bond across the seam — how a typed metal atom coordinates to a
   // drawn ligand.
@@ -12310,13 +12335,14 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
 export function nativeLabelPressTarget(
   page: NativePageObjects,
   point: PagePoint,
-  target?: NativeMoleculeDeleteTarget
+  target?: NativeMoleculeDeleteTarget,
+  modelSlack = STORED_MODEL_HIT_SCREEN_PX
 ): NativeMoleculeDeleteTarget | undefined {
   // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
   const found = nativeAtomAtLabel(page, point);
   // A label under a stored 3D model is not there to press (`storedModelAtPoint`).
-  const cover = found && storedModelAtPoint(page.objects, point, STORED_MODEL_HIT_SCREEN_PX);
+  const cover = found && storedModelAtPoint(page.objects, point, modelSlack);
   const atom = found && cover && page.objects.findIndex(object => object.id === found.objectId) < cover.layerIndex
     ? undefined : found;
   // Inside its round target the atom has every point, the middle of a short bond too.
@@ -12338,6 +12364,24 @@ function nativeBondEndAtomByLabel(page: NativePageObjects, source: PagePoint, po
   const target = nativeAtomAtLabel(page, point, (atom) => distance(source, atom) >= freeformMinimumBondLength);
   const atom = target && nativePageAtom(page, target);
   return atom && { id: atom.id, x: atom.x, y: atom.y, ...(target.objectId === moleculeId ? {} : { moleculeId: target.objectId }) };
+}
+
+/**
+ * Whether a 3D model covers the atom a drag let go at `end` would join, as it would cover it for a press: asked at
+ * `end` where the pointer is on that atom or its letters, else at the atom. A model covers only the drawings under it.
+ */
+function nativeModelCoversDragEnd(
+  objects: readonly DocumentObject[], target: { moleculeId: string; atomId: string }, end: PagePoint,
+  modelSlack = STORED_MODEL_HIT_SCREEN_PX
+): boolean {
+  const layer = objects.findIndex((object) => object.id === target.moleculeId);
+  const molecule = objects[layer];
+  const atom = molecule?.type === "molecule" ? molecule.atoms.find((candidate) => candidate.id === target.atomId) : undefined;
+  if (molecule?.type !== "molecule" || !atom) return false;
+  const at = transformPointForObject(molecule, atom);
+  const label = distance(end, at) > atomHitRadius ? nativeLabelAt({ objects }, end) : undefined;
+  const onAtom = distance(end, at) <= atomHitRadius || (label?.objectId === molecule.id && label.atomId === atom.id);
+  return (storedModelAtPoint(objects, onAtom ? end : at, modelSlack)?.layerIndex ?? -1) > layer;
 }
 
 /**
@@ -14310,6 +14354,12 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
     targetBondAngleDegrees: drawingStyle.chainAngleDegrees
   });
   if (!extension) {
+    return undefined;
+  }
+  const endAtomId = extension.targetAtomId ?? extension.existingBondAtomId;
+  const ending = extension.otherMoleculeTarget ?? (endAtomId ? { moleculeId: molecule.id, atomId: endAtomId } : undefined);
+  if (ending && nativeModelCoversDragEnd(pageObjects, ending, point, options.modelSlack)) {
+    options.onModelCovers?.();
     return undefined;
   }
   if (extension.targetAtomId && !extension.existingBondAtomId &&
