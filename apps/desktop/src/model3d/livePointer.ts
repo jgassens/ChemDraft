@@ -27,6 +27,8 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
   let held: { model: LiveModel3d; pointerId: number } | undefined;
   /** The click that ends a press a model took is the model's too. */
   let swallowClick = false;
+  /** Alt was down during a press a model took: its release is not a menu key (Windows would open the menu bar). */
+  let altUsed = false;
   let cursor: string | undefined;
 
   const pointerOf = (event: PointerEvent | MouseEvent): LiveModel3dPointer => {
@@ -69,6 +71,7 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
       eat(event);
       if (answer === "held") {
         held = { model, pointerId: pointer.pointerId };
+        altUsed = event.altKey;
         try {
           target.setPointerCapture(pointer.pointerId);
         } catch {
@@ -83,6 +86,7 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     const pointer = pointerOf(event);
     if (held && held.pointerId === pointer.pointerId) {
       event.stopPropagation();
+      altUsed ||= event.altKey;
       held.model.move(pointer);
       return;
     }
@@ -121,6 +125,7 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     if (top?.doubleClick(pointer)) eat(event);
   };
   const key = (event: KeyboardEvent) => {
+    if (event.key === "Alt" && held) altUsed = true;
     if (event.key !== "Escape") return;
     const models = held ? [held.model] : options.models();
     if (models.some(model => model.escape())) {
@@ -128,6 +133,14 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
       event.stopImmediatePropagation();
     }
   };
+
+  const keyUp = (event: KeyboardEvent) => {
+    if (event.key !== "Alt" || !altUsed) return;
+    altUsed = false;
+    event.preventDefault();
+  };
+  // Alt released in another window never arrives here.
+  const blur = () => { altUsed = false; };
 
   const listeners: [EventTarget | null, string, EventListener][] = [
     [target, "pointerdown", down as EventListener],
@@ -138,7 +151,9 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     [target, "pointerleave", leave],
     [target, "click", click as EventListener],
     [target, "dblclick", double as EventListener],
-    [view, "keydown", key as EventListener]
+    [view, "keydown", key as EventListener],
+    [view, "keyup", keyUp as EventListener],
+    [view, "blur", blur]
   ];
   for (const [on, type, listener] of listeners) on?.addEventListener(type, listener, true);
   return () => {

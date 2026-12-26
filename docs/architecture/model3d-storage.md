@@ -2,7 +2,8 @@
 
 A 3D Workshop model is a 3D shape of a molecule that stays on the page. This page covers how it is
 saved (`packages/chem-core/src/model3d.ts`, exported from `@chemdraft/chem-core`) and how the saved
-model is [drawn on the page](#drawing-the-stored-model). Making and editing one belong to other code.
+model is [drawn on the page](#drawing-the-stored-model). The main window makes and edits one in
+`apps/desktop/src/documentWindow/workshop3d/` through the live view in `apps/desktop/src/model3d/`.
 
 ## The record
 
@@ -259,6 +260,10 @@ JSON arrays so that no id or label can pass for another structure:
 - chemical bonds: id, both ends, order, dative and wavy;
 - groups: label, atom ids, expansion and attachment points (not their page positions);
 - for every closed group of an imported CDXML file, whether it is mirrored, and which group it is.
+
+The molecule's menu offers "Make a new 3D model" for an outdated or unreadable record, and its 3D and
+Both entries say so instead of making one. The 3D Workshop command itself opens such a molecule with
+a new shape.
 
 A model is **outdated** after a change to any of these:
 
