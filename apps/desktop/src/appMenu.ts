@@ -267,6 +267,14 @@ function buildPageSetupSubmenu(): AppMenuSubmenu {
  * Build the full web menu model for the current app state. Pure and side-effect free so it can be
  * memoised in the component and asserted directly in tests.
  */
+/**
+ * What `structure.openInteractive3d` is called: the browser demo still opens the old window, so it keeps
+ * that name. The static toolbar manifest spells the other one; `toolbarCatalog` renames it for the demo.
+ */
+export function interactive3dName(): string {
+  return WEB_DEMO ? "Interactive 3D Workspace" : "3D Workshop";
+}
+
 export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
   separatorSeq = 0;
   const platform = context.platform ?? detectShortcutPlatform();
@@ -377,7 +385,7 @@ export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
         ]),
         ...(context.unavailableCommandIds?.has(structureInteractive3dCommandId) ? [] : [
           separator(),
-          command(structureInteractive3dCommandId, "3D Workshop…")
+          command(structureInteractive3dCommandId, `${interactive3dName()}…`)
         ])
       ]
     },

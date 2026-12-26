@@ -13,13 +13,15 @@ import {
 } from "../commands";
 import { VIBE_CODE_SAVE_COMMAND_ID } from "../commands/vibeCodeStarter";
 import { createPhase4Document } from "../documentWorkflow";
+import { shouldUseLegacyInteractive3dWorkspace } from "../documentWindow/browserGates";
 import { createDefaultToolsetPositions, defaultToolsetPosition } from "../documentWindow/toolsetPositions";
 import { buildPluginMenuItems, PLUGIN_DIAGNOSTICS_COMMAND_ID } from "../plugins/pluginMenuModel";
 import { NAME_TO_STRUCTURE_COMMAND_ID } from "../plugins/officialPluginMenus";
 import { sessionUnavailableCommandIds } from "../sessionUnavailableCommands";
 import { createTableCommands } from "../tableCommands";
+import { createToolbarCatalog } from "../toolbars/toolbarCatalog";
 import {
-  desktopToolsetRegistry, getToolbarsMenuModel, sessionAvailableRegistry, type DesktopToolsetDefinition, type DesktopToolsetRegistry
+  desktopToolsetRegistry, getToolbarsMenuModel, getToolsetPaletteGroups, sessionAvailableRegistry, type DesktopToolsetDefinition, type DesktopToolsetRegistry
 } from "../toolsets";
 import { SHOW_TOUR_COMMAND, TOUR_SAMPLE_COMMAND } from "../tour/tourCommands";
 import { WEB_DEMO_HIDDEN_COMMAND_IDS, withWebDemoHiddenCommandIds, withoutHiddenMenuItems } from "./hiddenCommands";
@@ -127,7 +129,7 @@ describe("the hidden command list", () => {
     ]));
   });
 
-  it("is all the demo leaves out, without the browser build's Interactive 3D, and stays the same set", () => {
+  it("is all the demo leaves out, with Interactive 3D kept, and stays the same set", () => {
     const ids = sessionUnavailableCommandIds(undefined, false);
     expect(ids).toEqual(new Set(hiddenIds));
     expect(sessionUnavailableCommandIds(undefined, false)).toBe(ids);
@@ -220,6 +222,49 @@ describe("the demo menu bar", () => {
   });
 });
 
+describe("the old Interactive 3D window in the demo", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+  it("is what the command opens, in a released build too", () => {
+    vi.stubEnv("DEV", false);
+    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(true);
+    demo.on = false;
+    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(false);
+  });
+
+  it.each([
+    [true, "Interactive 3D Workspace", undefined],
+    [false, "3D Workshop", "Custom_3D_Workshop"]
+  ])("names the command in the menu, palette, toolbars and tooltips (demo %s)", (on, name, assetName) => {
+    demo.on = on;
+    for (const platform of platforms) {
+      expect(flattenAppMenuCommands(buildAppMenuModel(fullContext(platform)))
+        .find(item => item.commandId === structureInteractive3dCommandId)!.label, platform).toBe(`${name}…`);
+    }
+    // As MainWindow composes them: the catalog's registry and commands, then the shell's command list.
+    const catalog = createToolbarCatalog();
+    const check = () => {
+      const commands = allShellCommands(createPhase4Document(), undefined,
+        { registry: catalog.registry(), paletteCommands: catalog.baseCommands() });
+      const byId = new Map(commands.map(command => [command.id, command]));
+      expect(byId.get(structureInteractive3dCommandId)!.title).toBe(name);
+      const buttons = catalog.registry().listToolsets()
+        .flatMap(toolset => getToolsetPaletteGroups(toolset.id, catalog.registry(), byId))
+        .flatMap(group => group.items)
+        .filter(item => item.primary.type === "command" && item.primary.command.id === structureInteractive3dCommandId);
+      expect(buttons.length).toBeGreaterThan(0);
+      for (const button of buttons) {
+        expect([button.label, button.tooltip.title, button.assetName]).toEqual([name, name, assetName]);
+      }
+    };
+    check();
+    // Plugins arriving and a saved layout both rebuild the catalog.
+    catalog.setPluginToolsets([]);
+    catalog.setLayoutState(undefined);
+    check();
+  });
+});
+
 describe("titles and labels", () => {
   it("names the demo in the window title on every platform", () => {
     for (const platform of [...platforms, "web"] as const) {
@@ -249,16 +294,15 @@ describe("titles and labels", () => {
 describe("the ordinary build", () => {
   beforeEach(() => { demo.on = false; });
 
-  it("leaves out only Interactive 3D in a browser, and nothing on the desktop", () => {
-    expect(sessionUnavailableCommandIds(undefined, false)).toEqual(new Set([structureInteractive3dCommandId]));
-    expect(sessionUnavailableCommandIds(undefined, true).size).toBe(0);
+  it("leaves out nothing, in a browser or on the desktop", () => {
+    for (const desktop of [false, true]) expect(sessionUnavailableCommandIds(undefined, desktop).size).toBe(0);
   });
 
-  it("hides Interactive 3D from the toolbar and the menu in a browser", () => {
+  it("keeps the 3D Workshop on the toolbar and the menu in a browser", () => {
     const unavailable = sessionUnavailableCommandIds(undefined, false);
-    expect(toolbarIds(sessionAvailableRegistry(desktopToolsetRegistry, unavailable))).not.toContain(structureInteractive3dCommandId);
+    expect(toolbarIds(sessionAvailableRegistry(desktopToolsetRegistry, unavailable))).toContain(structureInteractive3dCommandId);
     for (const platform of platforms) {
-      expect(menuIds(buildAppMenuModel(fullContext(platform))), platform).not.toContain(structureInteractive3dCommandId);
+      expect(menuIds(buildAppMenuModel(fullContext(platform))), platform).toContain(structureInteractive3dCommandId);
     }
   });
 
