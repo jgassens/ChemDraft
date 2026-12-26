@@ -63,37 +63,8 @@ export function openWebDemoIssuePage(): string {
   return `Opening the ChemDraft issue page in a new tab. If it did not open, go to ${WEB_DEMO_ISSUE_URL}`;
 }
 
-/** Where the page runs, as far as the Undo and Redo tooltips care. */
-export interface UndoKeyHost { readonly mac: boolean; readonly safari: boolean }
-
-/** Safari is told from the user agent: it names Version/ and Safari/, and no Chrome/, Chromium/ or Edg/. */
-export function isSafariUserAgent(userAgent: string): boolean {
-  return /Version\//.test(userAgent) && /Safari\//.test(userAgent) && !/Chrome\/|Chromium\/|Edg\//.test(userAgent);
-}
-
-/**
- * The browser this page runs in, for the key names. An iPad reports itself as a Mac with a Safari user agent. The
- * Safari finding (Cmd+Z is taken by the browser) is from a Mac only, so a device with more than one touch point is not
- * treated as Safari on a Mac and keeps the usual key names (not tested on an iPad). Shared by the tooltips and
- * the menu, so the two cannot disagree.
- */
-export function detectUndoKeyHost(
-  platform: ShortcutPlatform = detectShortcutPlatform(),
-  nav: Pick<Navigator, "userAgent" | "maxTouchPoints"> | undefined = typeof navigator === "undefined" ? undefined : navigator
-): UndoKeyHost {
-  const touch = (nav?.maxTouchPoints ?? 0) > 1;
-  return { mac: platform === "macos", safari: !!nav && !touch && isSafariUserAgent(nav.userAgent) };
-}
-
-/** The key names Safari on a Mac shows for Undo and Redo, in the tooltips and in the Edit menu. */
-export const SAFARI_MAC_UNDO_KEYS = { undo: "Ctrl+Z", redo: "Shift+Ctrl+Z" } as const;
-
-/**
- * The tooltips of the demo bar's Undo and Redo. Safari on a Mac never hands Cmd+Z to the page, so it names the Ctrl
- * keys, which the page does take (`undoKeys.ts`).
- */
-export function webDemoUndoTitles(host: UndoKeyHost): { readonly undo: string; readonly redo: string } {
-  if (host.mac && !host.safari) return { undo: "Undo (\u2318Z)", redo: "Redo (\u21e7\u2318Z)" };
-  if (host.mac) return { undo: `Undo (${SAFARI_MAC_UNDO_KEYS.undo})`, redo: `Redo (${SAFARI_MAC_UNDO_KEYS.redo})` };
+/** The tooltips of the demo bar's Undo and Redo: the Mac key names on a Mac, the Ctrl names elsewhere. */
+export function webDemoUndoTitles(platform: ShortcutPlatform = detectShortcutPlatform()): { readonly undo: string; readonly redo: string } {
+  if (platform === "macos") return { undo: "Undo (\u2318Z)", redo: "Redo (\u21e7\u2318Z)" };
   return { undo: "Undo (Ctrl+Z)", redo: "Redo (Ctrl+Y)" };
 }

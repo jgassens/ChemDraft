@@ -766,7 +766,7 @@ async function main() {
     });
 
     // The bar's Undo and Redo run the app's own commands and must not take the focus from the drawing. On a Mac,
-    // Ctrl+Z also undoes (Safari never hands Cmd+Z to the page); Control is 2 and Meta 4 in a real key event.
+    // Ctrl+Z also undoes (for a visitor whose browser or extension keeps Cmd+Z from the page); Control is 2 and Meta 4 in a real key event.
     await check("the demo bar's Undo and Redo take the ring away and bring it back without taking the focus, and Ctrl+Z undoes it on a Mac", async () => {
       const ring = n => page.waitFor(`new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size === ${n}`, { timeout: 10_000, what: `${n} objects on the page` });
       const press = async label => {

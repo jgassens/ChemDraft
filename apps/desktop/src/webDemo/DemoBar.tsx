@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { DemoPluginLoading } from "./demoPluginLoading";
-import { detectUndoKeyHost, webDemoUndoTitles, webDemoVersionText } from "./text";
+import { webDemoUndoTitles, webDemoVersionText } from "./text";
 import { isTextField } from "./undoKeys";
 import {
   WEB_DEMO_COMMAND_EVENT, WEB_DEMO_FIRST_OBJECT_EVENT, WEB_DEMO_HISTORY_EVENT, webDemoHistoryState
@@ -110,7 +110,7 @@ export function DemoBar({ version }: { version: string }) {
     };
   }, []);
   const historyLeft = useHistoryLeft();
-  const titles = webDemoUndoTitles(detectUndoKeyHost());
+  const titles = webDemoUndoTitles();
   const canUndo = history.canUndo || inField;
   const canRedo = history.canRedo || inField;
   return (

@@ -1212,7 +1212,6 @@ import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
 import { openWebDemoIssuePage, webDemoAboutText, webDemoKeptDialogWords, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
 import { webDemoAsksAfterDownload } from "./webDemo/closeAfterDownload";
-import { webDemoMenuSections } from "./webDemo/menuSections";
 import { webDemoMenuBarInvoke } from "./webDemo/menuBarPaste";
 import { useWebDemoDownloads, useWebDemoHost, useWebDemoKeptFocus } from "./webDemo/useWebDemoHost";
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
@@ -26660,7 +26659,7 @@ export function MainWindow({
         onChange={handleMoleculeTemplateFile}
       />
 
-      {showAppMenuBar ? <MenuBar sections={WEB_DEMO ? webDemoMenuSections(appMenuSections) : appMenuSections} onInvoke={WEB_DEMO ? webDemoMenuBarInvoke(invoke, lastCanvasPointerClientPointRef, canvasRegionRef, rulersVisible ? RULER_THICKNESS : 0) : invoke} /> : null}
+      {showAppMenuBar ? <MenuBar sections={appMenuSections} onInvoke={WEB_DEMO ? webDemoMenuBarInvoke(invoke, lastCanvasPointerClientPointRef, canvasRegionRef, rulersVisible ? RULER_THICKNESS : 0) : invoke} /> : null}
 
       {pluginManagerOpen ? (
         <PluginManagerDialog

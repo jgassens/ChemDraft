@@ -1,13 +1,13 @@
 /**
  * Undo and Redo keys stay in the demo page. The app claims them only when it has something to undo or redo; a key it
- * leaves alone goes to the browser, and Safari then reopens a closed tab.
+ * leaves alone goes to the browser, which may act on it (a browser can reopen a closed tab on Cmd+Z, for example).
  *
- * What Safari does, measured in Safari 27.2 on a Mac: Cmd+Z does not reach the page at all unless a text field has the
- * focus, because Safari takes it for itself (it reopens the closed tab), and a page cannot cancel what it never sees.
- * Ctrl+Z does reach the page and can be canceled. So on a Mac, outside a text field, Ctrl+Z and Shift+Ctrl+Z also undo
- * and redo here. The app knows only Cmd on a Mac, so the original key is canceled and the app gets one copy with
- * Cmd in place of Ctrl, at the same target. The copy is not marked: the app looks at it like a Cmd key the visitor
- * pressed. Cmd+Z works as before in every browser, and a text field keeps its own undo.
+ * The Undo and Redo buttons, and Ctrl+Z and Shift+Ctrl+Z on a Mac outside a text field, are there for visitors whose
+ * browser or extension keeps Cmd+Z from the page. An extension that keeps websites from using keyboard shortcuts can
+ * take Ctrl+Z too; the demo does not work around that, since the visitor chose it, and the buttons always work. The app
+ * knows only Cmd on a Mac, so the original Ctrl key is canceled and the app gets one copy with Cmd in place of Ctrl, at
+ * the same target. The copy is not marked: the app looks at it like a Cmd key the visitor pressed. Cmd+Z works as
+ * before, and a text field keeps its own undo.
  *
  * Otherwise it cancels the browser's own action and runs no command itself. The one exception is a key from a dropdown,
  * checkbox, radio button, slider or color well: the app ignores every key whose target is an input or a select, so the
@@ -26,7 +26,7 @@ export function isUndoOrRedoKey(event: Chord, platform: ShortcutPlatform = detec
   return key === "z" || (!mac && !event.shiftKey && key === "y");
 }
 
-/** Ctrl+Z or Shift+Ctrl+Z on a Mac, with no Cmd and no Option: a key that Safari lets through, and the app does not know. */
+/** Ctrl+Z or Shift+Ctrl+Z on a Mac, with no Cmd and no Option: a key the app does not know. */
 export function isMacControlUndoKey(event: Chord, platform: ShortcutPlatform = detectShortcutPlatform()): boolean {
   return platform === "macos" && event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "z";
 }

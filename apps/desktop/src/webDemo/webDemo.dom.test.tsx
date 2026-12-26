@@ -19,12 +19,10 @@ import { perfProbeRequestedFromWindow, probeRequested } from "../perf/gate";
 import { askToSendCrashReport } from "../problemReports";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { useAutomaticTour } from "../tour/tourState";
-import type { AppMenuSection } from "../appMenu";
 import { DemoBar } from "./DemoBar";
-import { webDemoMenuSections } from "./menuSections";
 import { DemoPaletteTitle } from "./DemoPaletteTitle";
 import { keepMainToolbarInWindow, mainToolbarZoom, measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
-import { detectUndoKeyHost, isSafariUserAgent, openWebDemoIssuePage, webDemoSaveStatus, webDemoUndoTitles, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
+import { openWebDemoIssuePage, webDemoSaveStatus, webDemoUndoTitles, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
 import { useWebDemoHost, WEB_DEMO_COMMAND_EVENT, WEB_DEMO_FIRST_OBJECT_EVENT, WEB_DEMO_HISTORY_EVENT, type WebDemoHost } from "./useWebDemoHost";
 
 const demo = vi.hoisted(() => ({ on: true }));
@@ -440,9 +438,6 @@ describe("demo.html", () => {
 });
 
 describe("the demo bar's Undo and Redo", () => {
-  const SAFARI = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
-  const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-  const EDGE = `${CHROME} Edg/140.0.0.0`;
   /** The document window sends its state: a throwaway window that is mounted for it and then unmounted. */
   const history = async (canUndo: boolean, canRedo: boolean) => {
     const Sender = () => { useWebDemoHost(hostWith({ canUndo, canRedo })); return null; };
@@ -469,18 +464,11 @@ describe("the demo bar's Undo and Redo", () => {
   const off = (button: HTMLButtonElement) => button.getAttribute("aria-disabled") === "true";
 
   it.each([
-    ["a Mac in Safari", { mac: true, safari: true }, "Undo (Ctrl+Z)", "Redo (Shift+Ctrl+Z)"],
-    ["a Mac in another browser", { mac: true, safari: false }, "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
-    ["Windows or Linux", { mac: false, safari: false }, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"],
-    ["Windows or Linux in Safari-like agents", { mac: false, safari: true }, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
-  ])("words the tooltips for %s", (_name, host, undo, redo) => {
-    expect(webDemoUndoTitles(host)).toEqual({ undo, redo });
-  });
-
-  it("does not take an iPad, which reports a Mac with a Safari agent, for Safari on a Mac", () => {
-    expect(detectUndoKeyHost("macos", { userAgent: SAFARI, maxTouchPoints: 5 })).toEqual({ mac: true, safari: false });
-    expect(detectUndoKeyHost("macos", { userAgent: SAFARI, maxTouchPoints: 0 })).toEqual({ mac: true, safari: true });
-    expect(detectUndoKeyHost("windows", { userAgent: SAFARI, maxTouchPoints: 0 })).toMatchObject({ mac: false });
+    ["a Mac", "macos" as const, "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
+    ["Windows", "windows" as const, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"],
+    ["Linux", "linux" as const, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
+  ])("words the tooltips for %s", (_name, platform, undo, redo) => {
+    expect(webDemoUndoTitles(platform)).toEqual({ undo, redo });
   });
 
   it("draws Redo as the mirror of Undo without a transform on the outer svg", async () => {
@@ -535,36 +523,11 @@ describe("the demo bar's Undo and Redo", () => {
     });
   });
 
-  it("uses that one function for the tooltips and the menu", async () => {
-    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(SAFARI);
-    Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 5 });
-    try {
-      await history(true, true);
-      const host = await mount(<DemoBar version="1.2.6" />);
-      expect(buttons(host).undo.title).toBe("Undo (\u2318Z)");
-      expect(webDemoMenuSections(sections())).toEqual(sections());
-    } finally { delete (navigator as { maxTouchPoints?: number }).maxTouchPoints; }
-  });
-  const sections = (): AppMenuSection[] => [{
-    id: "edit", label: "Edit",
-    items: [{ kind: "command", id: "edit.undo", commandId: "edit.undo", label: "Undo", shortcut: "\u2318Z", enabled: true }]
-  }];
-  it("tells Safari from the other browsers by the user agent", () => {
-    expect(isSafariUserAgent(SAFARI)).toBe(true);
-    expect(isSafariUserAgent(CHROME)).toBe(false);
-    expect(isSafariUserAgent(EDGE)).toBe(false);
-    expect(isSafariUserAgent(`${CHROME} Chromium/140`)).toBe(false);
-    expect(isSafariUserAgent("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")).toBe(false);
-  });
-
   it.each([
-    ["MacIntel", SAFARI, "Undo (Ctrl+Z)", "Redo (Shift+Ctrl+Z)"],
-    ["MacIntel", CHROME, "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
-    ["Win32", EDGE, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
-  ])("shows the tooltips on the buttons (%s, %s)", async (platform, agent, undo, redo) => {
+    ["MacIntel", "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
+    ["Win32", "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
+  ])("shows the tooltips on the buttons (%s)", async (platform, undo, redo) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
     const host = await mount(<DemoBar version="1.2.6" />);
     expect([buttons(host).undo.title, buttons(host).redo.title]).toEqual([undo, redo]);
   });
