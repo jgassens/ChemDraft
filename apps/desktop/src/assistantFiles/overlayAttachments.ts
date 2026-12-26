@@ -12,7 +12,7 @@ import {
   type AssistantFile, type AssistantFileKind, type PrepareAssistantFileResult
 } from "./assistantFileTypes";
 import { attachmentName } from "./attachmentNames";
-import type { AttachmentSource } from "./attachmentSources";
+import { pastedAttachmentSources, type AttachmentSource } from "./attachmentSources";
 
 export type PrepareAttachment = (source: AttachmentSource, signal: AbortSignal) => Promise<PrepareAssistantFileResult>;
 
@@ -120,6 +120,7 @@ export class OverlayAttachments {
   }
 
   getSnapshot = (): OverlayAttachmentsSnapshot => this.#snapshot;
+  get disposed(): boolean { return this.#disposed; }
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
@@ -136,6 +137,11 @@ export class OverlayAttachments {
     this.#clearNotices();
     this.#waiting.push(...sources.map(source => ({ source, name: attachmentName(source.name) })));
     this.#pump();
+  }
+
+  addPasted(sources: readonly AttachmentSource[]): void {
+    const names = new Set([...this.#entries, ...this.#waiting].map(entry => entry.name));
+    this.add(pastedAttachmentSources(sources, names));
   }
 
   remove(key: string): void {
@@ -155,6 +161,7 @@ export class OverlayAttachments {
 
   /** Shown when files could not even be chosen. */
   fail(message: string): void {
+    if (this.#disposed) return;
     this.#clearNotices();
     this.#notice = message;
     this.#publish();

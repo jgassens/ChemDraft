@@ -1032,6 +1032,7 @@ import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserR
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
 import { useFileDrops } from "./imageDrop/useFileDrops";
 import { useAttachmentDrops } from "./assistantFiles/attachmentDrop";
+import { attachmentStoreForField, pasteNativeAttachment } from "./assistantFiles/attachmentPaste";
 import { pickAttachmentSources } from "./assistantFiles/attachmentSources";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
@@ -16521,14 +16522,19 @@ export function MainWindow({
     const focusedField = globalThis.document.activeElement;
     if (shouldLetSystemClipboardHandleCommand(commandId) && isEditableTarget(focusedField)) {
       if (commandId === "clipboard.paste") {
-        try {
-          const { textItems } = await readClipboardPayload();
-          const text = textItems?.find(item => item.type === "text/plain")?.text;
-          if (text && focusedField === globalThis.document.activeElement) {
-            globalThis.document.execCommand("insertText", false, text);
+        const attachmentStore = attachmentStoreForField(focusedField, overlayId => pluginRuntime.runtime.attachments.get(overlayId));
+        if (attachmentStore && focusedField instanceof HTMLTextAreaElement) {
+          await pasteNativeAttachment(attachmentStore, focusedField);
+        } else {
+          try {
+            const { textItems } = await readClipboardPayload();
+            const text = textItems?.find(item => item.type === "text/plain")?.text;
+            if (text && focusedField === globalThis.document.activeElement) {
+              globalThis.document.execCommand("insertText", false, text);
+            }
+          } catch (error) {
+            setStatus("Could not paste into the focused field. " + String(error));
           }
-        } catch (error) {
-          setStatus("Could not paste into the focused field. " + String(error));
         }
       } else {
         const operation = commandId === "clipboard.cut" ? "cut" : "copy";

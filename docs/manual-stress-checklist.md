@@ -1077,6 +1077,11 @@ Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scalin
   them on the page and on the collapsed icon: they open as before. Put a palette or a panel over the window
   and drop there: it does not add them.
 - Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
+- Paste a screenshot, a picture copied from a browser or PDF, and a file copied in the file manager, each by
+  Cmd/Ctrl+V and by Edit > Paste: one action adds one chip, never two, and the draft, caret and page stay unchanged.
+  Two unnamed pictures are "Pasted picture.png", "Pasted picture 2.png" and so on. A copied file keeps its name even
+  though the clipboard also carries that name as text. Text copied from a word processor or spreadsheet with a picture
+  beside it pastes as text. Check the screenshot and browser-picture paths on macOS, Windows, Linux X11 and Wayland.
 - With 10 chips, shrink the window to its smallest size: the chips scroll, and the text box and Send stay visible.
 - Add a large TIFF and press Send at once: Send waits and says why. Remove the chip while it is read.
 - In Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says why and

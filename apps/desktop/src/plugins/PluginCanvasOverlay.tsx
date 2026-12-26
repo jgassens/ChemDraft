@@ -10,6 +10,7 @@ import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { isScrolledToBottom } from "./pluginPanelAutoscroll";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import type { OverlayAttachments } from "../assistantFiles/overlayAttachments";
+import { handleAttachmentPaste } from "../assistantFiles/attachmentPaste";
 import { AttachmentDropLayer, AttachmentNotesView, attachmentNotes, TranscriptFiles, useOverlayAttachments,
   type AttachmentNotes, type PickAttachments } from "./PluginCanvasOverlayAttachments";
 import { canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore, type CanvasOverlayPrompt } from "./pluginCanvasOverlayControls";
@@ -215,7 +216,7 @@ function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasO
 }
 
 function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
-  onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, startRef, fitKey, conversationEmptiedKey }: {
+  onDraftChange, onDraftRestored, slots, notes, attachments, blockedReason, hint, panelLink, conversationRef, startRef, fitKey, conversationEmptiedKey }: {
   section: CanvasOverlayPrompt;
   onAction: PluginPanelActionHandler;
   requestPending: boolean;
@@ -228,6 +229,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   slots?: CanvasOverlayComposerSlots;
   /** What the composer says about the draft's files. Undefined when it takes none. */
   notes?: AttachmentNotes;
+  attachments?: OverlayAttachments;
   /** Why Send waits for the draft's files. */
   blockedReason?: string;
   hint?: string;
@@ -283,7 +285,8 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
         aria-invalid={composer.overLimit || undefined}
         aria-describedby={alert ? errorId : undefined}
         onChange={event => composer.changeDraft(event.target.value)}
-        onKeyDown={composer.keyDown} />
+        onKeyDown={composer.keyDown}
+        onPaste={attachments ? event => handleAttachmentPaste(event, attachments, event.currentTarget) : undefined} />
       <div className="plugin-canvas-overlay-composer-row">
         <div className="plugin-canvas-overlay-composer-start">
           {slots?.start}
@@ -1067,7 +1070,8 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
           attachments?.dismissNotice();
         }}
         onDraftRestored={applied => attachments?.finishRestore(applied)}
-        slots={fileSlots ?? composerSlots} notes={fileNotes} blockedReason={files.blocked} hint={prompt.hint} panelLink={panelLink}
+        slots={fileSlots ?? composerSlots} notes={fileNotes} attachments={attachments}
+        blockedReason={files.blocked} hint={prompt.hint} panelLink={panelLink}
         conversationRef={conversationRef} startRef={startRef}
         conversationEmptiedKey={entries.length === 0 ? entries : undefined}
         fitKey={`${expanded}:${displaySize.width}:${displaySize.height}:${firstActions ? JSON.stringify(firstActions) : ""}`} />

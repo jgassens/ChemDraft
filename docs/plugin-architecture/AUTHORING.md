@@ -1549,7 +1549,10 @@ await context.overlays?.setContent({
 
 ### Files in an overlay request (0.1.32)
 
-The user can add images and documents to a request with a **+** button or by dropping them on the window.
+The user can add images and documents to a request with a **+** button, by dropping them on the window,
+or by pasting them into the text box. Copied files and pictures become attachments; ordinary text pastes as text,
+including rich text that carries a picture beside it. An unnamed pasted picture is named **Pasted picture.png**
+(with its own extension, and a number when that name is already in the draft).
 ChemDraft reads them, holds them in memory, shows them and hands them to the AI. **The plugin never
 receives a file's contents or path.** Declare `apiVersion: "^0.1.32"`, `ui.canvas`, `assistant.run` and
 `native.execute`, and turn it on in the contribution:
