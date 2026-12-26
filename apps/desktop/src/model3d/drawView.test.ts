@@ -1,10 +1,11 @@
-// Drawing a stored 3D model's view: the same drawing as Spin 3D makes, put where the model or the old drawing
-// stood, with the model kept on it; refusals that leave the document as it was; and the page objects Spin 3D's
-// flatten carries (marks, mechanism arrows, brackets, crossings, the page's edge), each through `drawModel3dView`.
+// Drawing a stored 3D model's view: the same drawing as Spin 3D makes, at the drawing's bond length whatever size the
+// model is shown at, put where the model or the old drawing stood, with the model kept on it; atoms matched by id;
+// refusals that leave the document as it was (a model of another stereoisomer at every angle); and the page objects
+// Spin 3D's flatten carries (marks, mechanism arrows, brackets, crossings, the page's edge), each through `drawModel3dView`.
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import {
-  MODEL3D_KEY, applyPatch, readModel3d, resolveRepeatUnitAtomMembership, type ChemDraftDocument, type MechanismArrowObject,
-  type Model3dRecordV1, type MoleculeObject
+  MODEL3D_KEY, applyPatch, readModel3d, removeModel3d, resolveRepeatUnitAtomMembership, type ChemDraftDocument,
+  type MechanismArrowObject, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { atomDisplayLabel, layoutStoredModel3d, transformPointForObject } from "@chemdraft/layout-engine";
@@ -24,9 +25,9 @@ import {
   type DrawModel3dViewResult
 } from "./drawView";
 import {
-  OCL, UPDATED_AT, axisTurn, documentWith, moleculeIn, readCompound, recordFor, storedDocument, storedShape, withRecord,
-  type StoredShape
-} from "./drawView.kit.test";
+  OCL, UPDATED_AT, axisTurn, documentWith, mirroredShape, moleculeIn, readCompound, recordFor, reversedRecord, storedDocument,
+  storedShape, withRecord, type StoredShape
+} from "./drawViewTestKit";
 import { model3dSessionSeed } from "./record";
 
 const LIMIT = { timeout: 120_000 };
@@ -48,9 +49,9 @@ const recordOf = (molecule: MoleculeObject) => {
   return read.model as Model3dRecordV1;
 };
 
-/** Where the page paints each drawn atom of a stored model, by atom id. */
+/** Where the page paints each drawn atom of a stored model, by atom id: every one, as neither style nor hydrogens moves an atom. */
 function paintedAtoms(molecule: MoleculeObject, record: Model3dRecordV1): Map<string, { x: number; y: number }> {
-  const layout = layoutStoredModel3d(molecule, record);
+  const layout = layoutStoredModel3d(molecule, { ...record, settings: { ...record.settings, style: "wireframe", hydrogens: "all" } });
   if (!layout) throw new Error("the model is not drawn");
   return new Map(layout.atoms.flatMap(atom => {
     const id = record.atoms[Number(atom.id)]?.id;
@@ -63,6 +64,8 @@ const pageCentroid = (molecule: MoleculeObject) => {
   const sum = molecule.atoms.reduce((total, atom) => ({ x: total.x + atom.x, y: total.y + atom.y }), { x: 0, y: 0 });
   return onPage(molecule, { x: sum.x / molecule.atoms.length, y: sum.y / molecule.atoms.length });
 };
+const middleOf = (points: readonly { x: number; y: number }[]) => points.reduce(
+  (sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }), { x: 0, y: 0 });
 const turned = (shape: StoredShape, turn: Quaternion) => quatNormalize(quatMultiply(turn, shape.rotation));
 
 describe("the same drawing as Spin 3D", () => {
@@ -70,12 +73,9 @@ describe("the same drawing as Spin 3D", () => {
     const rdkit = await ensureRdkit();
     const drawing = drawSmiles(rdkit, "C[C@@H](O)C(=O)N[C@@H](C)c1ccc2ccccc2c1");
     const shape = await storedShape(drawing);
-    // The scale Spin 3D measures on the stored (4-decimal) shape, so both start from the same numbers.
-    const first = storedDocument(drawing, shape);
-    const unitsPerAngstrom = overlayScale(first.molecule.atoms, model3dSessionSeed(first.molecule, first.record).coords,
-      spinBondPairs(first.molecule).chemicalBondPairs);
-    for (const turn of [axisTurn([0, 1, 0], 50), axisTurn([1, 0.4, 0], -75)]) {
-      const { document, molecule, record } = storedDocument(drawing, shape, { turn, unitsPerAngstrom });
+    // The model shown at another size than the drawing: Spin 3D's scale is the drawing's, and so is this one's.
+    for (const [turn, size] of [[axisTurn([0, 1, 0], 50), 2.5], [axisTurn([1, 0.4, 0], -75), 0.4]] as const) {
+      const { document, molecule, record } = storedDocument(drawing, shape, { turn, unitsPerAngstrom: shape.unitsPerAngstrom * size });
       const result = drawn(await draw(document, molecule.id));
 
       // Spin 3D's release, as MainWindow's flattenSpinView runs it, on the record's shape at the record's angle.
@@ -166,6 +166,7 @@ describe("size and place", () => {
     const shape = await storedShape(drawing);
     for (const rotation of [0, 35]) {
       const turnedDrawing = { ...drawing, rotation };
+      // Shown at the drawing's own size and without perspective, the new drawing lies on the model atom for atom.
       const { document, molecule, record } = storedDocument(turnedDrawing, shape,
         { turn: axisTurn([0.3, 1, 0], 60), show: "3d", offset: { x: 140, y: -60 }, settings: MEASURED });
       const painted = paintedAtoms(molecule, record);
@@ -174,6 +175,27 @@ describe("size and place", () => {
       for (const atom of next.atoms) {
         const at = onPage(next, atom), model = painted.get(atom.id)!;
         expect(Math.hypot(at.x - model.x, at.y - model.y), `${atom.id} at ${rotation}°`).toBeLessThan(0.05);
+      }
+    }
+  });
+
+  it("alone, the drawing's middle lands on the middle of the model as painted, perspective included", LIMIT, async () => {
+    const rdkit = await ensureRdkit();
+    const drawing = drawSmiles(rdkit, "CC(=O)Nc1ccc(OC)cc1");
+    const shape = await storedShape(drawing);
+    for (const [perspective, rotation] of [[undefined, 0], [undefined, 40], [1, 0], [1, -25]] as const) {
+      const settings = perspective === undefined ? {} : { perspective };
+      const { document, molecule, record } = storedDocument({ ...drawing, rotation }, shape,
+        { turn: axisTurn([1, 0.5, 0], 70), show: "3d", offset: { x: 60, y: 40 }, settings });
+      const seen = middleOf([...paintedAtoms(molecule, record).values()]);
+      const next = moleculeIn(drawn(await draw(document, molecule.id)).document, molecule.id);
+      const landed = pageCentroid(next);
+      expect(Math.hypot(landed.x - seen.x, landed.y - seen.y), `perspective ${perspective ?? "default"} at ${rotation}°`)
+        .toBeLessThan(0.02);
+      // The test can tell: at full perspective the middle seen is not the middle without it.
+      if (perspective === 1) {
+        const flat = middleOf([...paintedAtoms(molecule, { ...record, settings: { ...record.settings, perspective: 0 } }).values()]);
+        expect(Math.hypot(flat.x - seen.x, flat.y - seen.y)).toBeGreaterThan(0.1);
       }
     }
   });
@@ -193,22 +215,61 @@ describe("size and place", () => {
       expect(Math.max(...pairs.map(([a, b]) => Math.hypot(next.atoms[a]!.x - next.atoms[b]!.x, next.atoms[a]!.y - next.atoms[b]!.y))))
         .toBeLessThan(medianBondLength2d(molecule.atoms, pairs) * 1.1);
     }
-    // Face-on, a flat molecule's new bonds are the old drawing's length.
-    const flat = drawSmiles(rdkit, "O=C(O)c1ccc(cc1)C=O");
-    const { document, molecule } = storedDocument(flat, await storedShape(flat), { show: "both" });
-    const next = moleculeIn(drawn(await draw(document, molecule.id)).document, molecule.id);
-    const pairs = spinBondPairs(next).chemicalBondPairs;
-    expect(medianBondLength2d(next.atoms, pairs) / medianBondLength2d(molecule.atoms, pairs)).toBeCloseTo(1, 1);
   });
 
-  it("a stored scale far from the drawing's is not trusted: the drawing keeps its bond length", LIMIT, async () => {
+  it("keeps the old drawing's bond length whatever size the model is shown at, and the model keeps its size and place", LIMIT, async () => {
     const rdkit = await ensureRdkit();
+    // Flat, so face-on its bonds are drawn at full length.
     const flat = drawSmiles(rdkit, "O=C(O)c1ccc(cc1)C=O");
     const shape = await storedShape(flat);
-    const { document, molecule } = storedDocument(flat, shape, { unitsPerAngstrom: shape.unitsPerAngstrom * 12 });
-    const next = moleculeIn(drawn(await draw(document, molecule.id)).document, molecule.id);
-    const pairs = spinBondPairs(next).chemicalBondPairs;
-    expect(medianBondLength2d(next.atoms, pairs) / medianBondLength2d(molecule.atoms, pairs)).toBeCloseTo(1, 1);
+    const turn = axisTurn([0.2, 1, 0], 35);
+    for (const show of ["3d", "both"] as const) {
+      const seen: Record<string, { x: number; y: number }[]> = {};
+      for (const size of [0.3, 0.5, 1, 2, 3.5]) {
+        for (const [name, angle] of [["face-on", undefined], ["turned", turn]] as const) {
+          const { document, molecule, record } = storedDocument(flat, shape,
+            { show, turn: angle, unitsPerAngstrom: shape.unitsPerAngstrom * size, offset: { x: 30, y: -20 } });
+          const result = drawn(await draw(document, molecule.id));
+          const next = moleculeIn(result.document, molecule.id);
+          const pairs = spinBondPairs(next).chemicalBondPairs;
+          const label = `${show}, ×${size}, ${name}`;
+          if (name === "face-on") {
+            expect(medianBondLength2d(next.atoms, pairs) / medianBondLength2d(molecule.atoms, pairs), label).toBeCloseTo(1, 1);
+          }
+          // The same drawing at every size: beside the drawing in the same place; alone, centered where the model is.
+          const middle = pageCentroid(next);
+          const shapeOf = next.atoms.map(atom => show === "3d" ? { x: atom.x - middle.x, y: atom.y - middle.y } : { x: atom.x, y: atom.y });
+          const first = (seen[name] ??= shapeOf);
+          shapeOf.forEach((point, index) => {
+            expect(Math.hypot(point.x - first[index]!.x, point.y - first[index]!.y), `${label}, atom ${index}`).toBeLessThan(1e-6);
+          });
+          // Switched to 3D, the model is the same size in the same place.
+          const before = paintedAtoms(molecule, { ...record, show: "3d" });
+          const after = paintedAtoms(next, { ...recordOf(next), show: "3d" });
+          for (const [id, point] of after) {
+            expect(Math.hypot(point.x - before.get(id)!.x, point.y - before.get(id)!.y), `${label}, ${id}`).toBeLessThan(0.03);
+          }
+        }
+      }
+    }
+  });
+
+  it("drawing twice in a row moves nothing", LIMIT, async () => {
+    const rdkit = await ensureRdkit();
+    const drawing = drawSmiles(rdkit, "C[C@@H](O)C(=O)N[C@@H](C)c1ccccc1");
+    const shape = await storedShape(drawing);
+    for (const [show, size] of [["3d", 0.5], ["both", 2]] as const) {
+      const { document, molecule } = storedDocument(drawing, shape,
+        { show, turn: axisTurn([1, 0.6, 0.2], 65), unitsPerAngstrom: shape.unitsPerAngstrom * size, offset: { x: -40, y: 25 } });
+      const once = normalizeCommittedDocument(drawn(await draw(document, molecule.id)).document);
+      const first = moleculeIn(once, molecule.id);
+      const twice = moleculeIn(drawn(await draw(once, molecule.id)).document, molecule.id);
+      expect(twice.bonds).toEqual(first.bonds);
+      twice.atoms.forEach((atom, index) => {
+        const was = first.atoms[index]!;
+        expect(Math.hypot(atom.x - was.x, atom.y - was.y), `${show}, ${atom.id}`).toBeLessThan(0.01);
+      });
+    }
   });
 
   it("follows a drawing turned, flipped, scaled and tilted since the model was stored", LIMIT, async () => {
@@ -233,10 +294,13 @@ describe("size and place", () => {
     expect(readModel3d(changed).status).toBe("current");
     const painted = paintedAtoms(changed, recordOf(changed));
     const next = moleculeIn(drawn(await draw(moved, molecule.id)).document, molecule.id);
-    for (const atom of next.atoms) {
-      const model = painted.get(atom.id)!;
-      expect(Math.hypot(atom.x - model.x, atom.y - model.y), atom.id).toBeLessThan(0.05);
-    }
+    // The model as the page turned it, drawn at the drawing's bond length: the same figure, centered on it.
+    const seen = middleOf([...painted.values()]), landed = pageCentroid(next);
+    const from = next.atoms.map(atom => ({ x: atom.x - landed.x, y: atom.y - landed.y }));
+    const to = next.atoms.map(atom => ({ x: painted.get(atom.id)!.x - seen.x, y: painted.get(atom.id)!.y - seen.y }));
+    const k = from.reduce((sum, p, i) => sum + p.x * to[i]!.x + p.y * to[i]!.y, 0) / from.reduce((sum, p) => sum + p.x * p.x + p.y * p.y, 0);
+    expect(Math.hypot(landed.x - seen.x, landed.y - seen.y)).toBeLessThan(0.02);
+    from.forEach((p, i) => expect(Math.hypot(k * p.x - to[i]!.x, k * p.y - to[i]!.y), next.atoms[i]!.id).toBeLessThan(0.05));
   });
 });
 
@@ -283,6 +347,73 @@ describe("the model held on the new drawing", () => {
   });
 });
 
+describe("atoms matched by id", () => {
+  it("a record holding its atoms in another order gives the identical drawing", LIMIT, async () => {
+    const rdkit = await ensureRdkit();
+    const drawing = drawSmiles(rdkit, "C[C@@H](O)C(=O)N[C@@H](C)c1ccccc1");
+    const shape = await storedShape(drawing);
+    for (const [show, rotation] of [["3d", 0], ["both", 30], ["3d", -60]] as const) {
+      const { document, molecule, record } = storedDocument({ ...drawing, rotation }, shape,
+        { show, turn: axisTurn([0.4, 1, 0.1], 75), offset: { x: 50, y: -30 } });
+      const reversed = reversedRecord(molecule, record);
+      // Every drawn atom has another place in the list, so a match by position would draw another molecule.
+      const drawnIds = (atoms: Model3dRecordV1["atoms"]) => atoms.flatMap(atom => atom.id === undefined ? [] : [atom.id]);
+      expect(drawnIds(reversed.atoms)).toEqual(drawnIds(record.atoms).reverse());
+      const ours = moleculeIn(drawn(await draw(document, molecule.id)).document, molecule.id);
+      const theirs = moleculeIn(drawn(await draw(withRecord(document, molecule.id, reversed), molecule.id)).document, molecule.id);
+      expect(theirs.bonds).toEqual(ours.bonds);
+      theirs.atoms.forEach((atom, index) => {
+        const same = ours.atoms[index]!;
+        expect(atom.id).toBe(same.id);
+        expect(Math.hypot(atom.x - same.x, atom.y - same.y), `${show}, ${atom.id}`).toBeLessThan(1e-6);
+      });
+      // The model kept is the one handed in, in its own order.
+      expect(recordOf(theirs).atoms).toEqual(reversed.atoms);
+    }
+  });
+});
+
+describe("a model of another stereoisomer is no view of the drawing", () => {
+  const ANGLES = [
+    axisTurn([0, 0, 1], 0), axisTurn([0, 1, 0], 60), axisTurn([1, 0, 0], 90), axisTurn([1, 1, 0], 130),
+    axisTurn([0, 0, 1], 90), axisTurn([0, 1, 0], 180)
+  ];
+  const expectRefusedEverywhere = async (drawing: MoleculeObject, shape: StoredShape) => {
+    for (const [index, turn] of ANGLES.entries()) {
+      for (const show of ["3d", "both"] as const) {
+        const { document, molecule } = storedDocument(drawing, shape, { turn, show });
+        const result = await draw(document, molecule.id);
+        if (result.status !== "refused") throw new Error(`drawn at angle ${index}, ${show}`);
+        expect(result.document).toBe(document);
+        // What is wrong is the model, and turning it can't help.
+        expect(result.reason).toMatch(/^The 3D model doesn't match the drawing \(.*(stereo|geometry).*\)\. A new 3D model can be made from the drawing\.$/);
+        expect(result.reason).not.toMatch(/Rotate|could not be drawn/);
+        for (const atom of molecule.atoms) expect(result.reason).not.toContain(atom.id);
+      }
+    }
+  };
+
+  it("the enantiomer", LIMIT, async () => {
+    const rdkit = await ensureRdkit();
+    const drawing = drawSmiles(rdkit, "C[C@H](N)C(=O)O");
+    await expectRefusedEverywhere(drawing, mirroredShape(await storedShape(drawing)));
+  });
+
+  it("a diastereomer", LIMIT, async () => {
+    const rdkit = await ensureRdkit();
+    // The same atoms in the same order, one center the other way round.
+    const [drawing, epimer] = ["C[C@@H](O)[C@H](N)CC", "C[C@@H](O)[C@@H](N)CC"].map(smiles => drawSmiles(rdkit, smiles));
+    expect(epimer!.atoms.map(atom => atom.id)).toEqual(drawing!.atoms.map(atom => atom.id));
+    await expectRefusedEverywhere(drawing!, await storedShape(epimer!));
+  });
+
+  it("Z for a drawn E double bond", LIMIT, async () => {
+    const rdkit = await ensureRdkit();
+    const [drawing, other] = ["C/C=C/C(=O)O", "C/C=C\\C(=O)O"].map(smiles => drawSmiles(rdkit, smiles));
+    await expectRefusedEverywhere(drawing!, await storedShape(other!));
+  });
+});
+
 describe("refusals leave the document as it was", () => {
   it("no model, an outdated one, a damaged one, one that is not this molecule's, no molecule", LIMIT, async () => {
     const rdkit = await ensureRdkit();
@@ -294,31 +425,62 @@ describe("refusals leave the document as it was", () => {
       if (result.status !== "refused") throw new Error("drawn");
       expect(result.document).toBe(doc);
       expect(result.reason).toMatch(pattern);
+      // A plain sentence: no internal id, no prefix twice.
+      for (const atom of molecule.atoms) expect(result.reason).not.toContain(atom.id);
+      expect(result.reason).not.toMatch(/: The 3D model/);
     };
     await expectRefused(documentWith(drawing), /has no 3D model/);
     const edited = applyPatch(document, { op: "updateObject", objectId: molecule.id, changes: {
       atoms: molecule.atoms.map((atom, index) => index === 0 ? { ...atom, element: "N" } : atom)
     } });
-    await expectRefused(edited, /no longer matches the drawing: Atoms, labels or charges changed.*Make a new model first/);
+    await expectRefused(edited, /no longer matches the drawing: Atoms, labels or charges changed.*A new 3D model can be made from the drawing\.$/);
     const damaged = applyPatch(document, { op: "updateObject", objectId: molecule.id, changes: {
       compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: { ...record, settings: { ...record.settings, style: "sculpture" } } } }
     } });
     await expectRefused(damaged, /could not be read: unknown style "sculpture"/);
     const other = drawSmiles(rdkit, "CCCCO");
-    await expectRefused(document, /no atom|damaged|no longer matches/, { record: recordFor(other, await storedShape(other)) });
+    await expectRefused(document, /^The 3D model no longer matches the drawing: .*A new 3D model can be made from the drawing\.$/,
+      { record: recordFor(other, await storedShape(other)) });
+    // Signed for this drawing, and yet another element at a drawn atom: named by element and number, never by id.
+    const wrongElement = applyPatch(document, { op: "updateObject", objectId: molecule.id, changes: {
+      compatibility: { warnings: [], unknown: { [MODEL3D_KEY]: { ...record, atoms: record.atoms.map(atom =>
+        atom.id === molecule.atoms[0]!.id ? { ...atom, element: "N" } : atom) } } }
+    } });
+    await expectRefused(wrongElement, /^The 3D model is damaged: it has another element or charge for the drawn atom C1\. A new 3D model/);
     await expectRefused(document, /no molecule/, {}, "nothing-here");
   });
 
-  it("a shape whose stereocenters lie flat is refused with Spin 3D's reason", LIMIT, async () => {
+  it("a shape whose stereocenters lie flat: the model doesn't match the drawing, at any angle", LIMIT, async () => {
     const rdkit = await ensureRdkit();
     const drawing = drawSmiles(rdkit, "C[C@@H](O)[C@H](N)CC");
     const shape = await storedShape(drawing);
     const flat = { ...shape, coords: shape.coords.map((value, index) => index % 3 === 2 ? 0 : value), hydrogens: new Float64Array(), hydrogenParents: [] };
-    const { document, molecule } = storedDocument(drawing, flat);
-    const result = await draw(document, molecule.id);
-    if (result.status !== "refused") throw new Error("drawn");
-    expect(result.document).toBe(document);
-    expect(result.reason).toMatch(/^The 3D view could not be drawn: .*stereo/);
+    for (const turn of [axisTurn([0, 0, 1], 0), axisTurn([1, 0, 0], 70)]) {
+      const { document, molecule } = storedDocument(drawing, flat, { turn });
+      const result = await draw(document, molecule.id);
+      if (result.status !== "refused") throw new Error("drawn");
+      expect(result.document).toBe(document);
+      expect(result.reason).toMatch(/^The 3D model doesn't match the drawing \(the stereocenter at C\d+ .*\)\. A new 3D model can be made/);
+    }
+  });
+
+  it("verify refuses a document that no longer holds the compound, or the model", LIMIT, async () => {
+    const rdkit = await ensureRdkit();
+    const drawing = drawSmiles(rdkit, "C[C@H](O)CC=C");
+    const { document, molecule } = storedDocument(drawing, await storedShape(drawing), { turn: axisTurn([0, 1, 0], 50) });
+    const result = drawn(await draw(document, molecule.id));
+    const present = normalizeCommittedDocument(result.document);
+    expect(() => result.verify(present)).not.toThrow();
+    // The center drawn the other way round.
+    const next = moleculeIn(present, molecule.id);
+    const flipped = normalizeCommittedDocument(applyPatch(present, { op: "updateObject", objectId: molecule.id, changes: {
+      bonds: next.bonds.map(bond => bond.display?.bondStyle === "wedge" ? { ...bond, display: { bondStyle: "hashed" as const } }
+        : bond.display?.bondStyle === "hashed" ? { ...bond, display: { bondStyle: "wedge" as const } } : bond)
+    } }));
+    expect(next.bonds.some(bond => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed")).toBe(true);
+    expect(() => result.verify(flipped)).toThrow();
+    // The model gone from the new drawing.
+    expect(() => result.verify(removeModel3d(present, molecule.id))).toThrow(/3D model would no longer fit/);
   });
 });
 

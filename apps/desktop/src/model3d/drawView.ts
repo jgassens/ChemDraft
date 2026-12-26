@@ -3,20 +3,24 @@ import {
   type ChemDraftDocument, type FlattenWarning, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
-import { inverseTransformPointForObject, transformPointForObject } from "@chemdraft/layout-engine";
-import type { perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo } from "@chemdraft/ocl-adapter";
+import { inverseTransformPointForObject, layoutStoredModel3d, storedModel3dOnPage, transformPointForObject } from "@chemdraft/layout-engine";
+import type {
+  perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo, storedCoordinatesMatchStereo
+} from "@chemdraft/ocl-adapter";
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { PRESERVE_CHEMISTRY, chemistryRefusalStatus, policyChemistryRefusals } from "../commitChemistryGuard";
 import {
   assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, carryElectronMarksWithMovedAtoms,
   clearElectronMarksOfNewBondsForCommit, committedElectronMarkAtoms, committedNormalForm, flattenSpunMolecule,
-  normalizeCommittedDocument, type FlattenSpunOutcome, type StereoPerceiver
+  normalizeCommittedDocument, spin3dModelCoordsForMolecule, validSpin3dModelFor, type FlattenSpunOutcome, type StereoPerceiver
 } from "../documentWorkflow";
 import type { DoubleBondStereoReader } from "../interaction/doubleBondStereo";
-import { quatNormalize, quatToViewMatrix, rotateVectorByQuat, type Quaternion } from "../interaction/rotation3d";
+import { quatNormalize, quatToViewMatrix, type Quaternion } from "../interaction/rotation3d";
 import { Spin3dStereoReference, dropKeptDashedSingleWarning, omittedDativeContactStorageWarning } from "../interaction/spin3dStereo";
 import { spinBondPairs } from "../interaction/spinFragmentPlacement";
-import { medianBondLength2d, medianBondLength3d, overlayScale, projectSpin, type ScreenPlacement } from "../interaction/spinOverlay";
+import {
+  medianBondLength2d, medianBondLength3d, orientedOverlayScale, overlayScale, projectSpin, type ScreenPlacement
+} from "../interaction/spinOverlay";
 import type { StereoEngine } from "../stereoReadout";
 import { storedModel3dView } from "./view";
 
@@ -35,6 +39,8 @@ export interface Spin3dFlattenOcl extends StereoEngine {
   perceiveStereoCentersFromMolfile: typeof perceiveStereoCentersFromMolfile;
   perceiveUnrepresentableStereo: typeof perceiveUnrepresentableStereo;
   perceiveDoubleBondStereoFromMolfile: typeof perceiveDoubleBondStereoFromMolfile;
+  /** Lets a Spin 3D model signed by an older release count, as Spin 3D's reopen does; without it one is not read. */
+  storedCoordinatesMatchStereo?: typeof storedCoordinatesMatchStereo;
 }
 
 export type UnrepresentableStereoKind = "allene" | "atropisomer";
@@ -152,34 +158,56 @@ export type DrawModel3dViewResult =
   }
   | { status: "refused"; document: ChemDraftDocument; reason: string };
 
-/** A molecule's bond length relative to Spin 3D's fresh scale beyond which a stored scale is not trusted. */
-const TRUSTED_SCALE_FACTOR = 4;
+const COULD_NOT_DRAW = "The 3D view could not be drawn";
+const NEW_MODEL = "A new 3D model can be made from the drawing.";
 
 /**
  * A new drawing of molecule `objectId` from the angle its 3D model stands at now, with the model kept on it
- * (`show: "2d"`, same shape and settings, same view when switched back). Never throws for a structure it
- * cannot draw: it refuses with a plain reason and returns `document` itself.
+ * (`show: "2d"`, same shape, size, place and settings, same view when switched back). Never throws for a structure
+ * it cannot draw: it refuses with a plain reason and returns `document` itself.
  */
 export function drawModel3dView(input: DrawModel3dViewInput): DrawModel3dViewResult {
   const { document, objectId } = input;
-  const refuse = (reason: string): DrawModel3dViewResult => ({ status: "refused", document, reason });
+  const molecule = firstMolecule(document, objectId);
+  const refuse = (reason: string): DrawModel3dViewResult =>
+    ({ status: "refused", document, reason: molecule ? readableReason(reason, molecule) : reason });
   try {
     return drawView(input, refuse);
   } catch (error) {
-    return refuse(`The 3D view could not be drawn: ${error instanceof Error ? error.message : String(error)}`);
+    return refuse(cannotDraw(error));
   }
 }
+
+/** A refusal's words: a detail that is a sentence of its own already says what failed; any other gets the prefix once. */
+function cannotDraw(detail: unknown): string {
+  const text = (detail instanceof Error ? detail.message : String(detail)).trim();
+  return /^[A-Z]/.test(text) ? text : `${COULD_NOT_DRAW}: ${text}`;
+}
+
+/** `reason` with the molecule's ids named as the user sees them: an atom by element and number ("C3"), as Spin 3D's stereo messages do. */
+function readableReason(reason: string, molecule: MoleculeObject): string {
+  const atomNames = new Map(molecule.atoms.map((atom, index) => [atom.id, `${atom.element}${index + 1}`]));
+  const names = new Map<string, string>([[molecule.id, "the molecule"], ...atomNames]);
+  for (const bond of molecule.bonds) names.set(bond.id, `${atomNames.get(bond.fromAtomId) ?? "?"}–${atomNames.get(bond.toAtomId) ?? "?"}`);
+  return reason.replace(new RegExp(`molecule "${escapeRegExp(molecule.id)}"`, "g"), "the molecule")
+    .replace(/[\w-]+/g, token => names.get(token) ?? token);
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawModel3dViewResult): DrawModel3dViewResult {
   const { document, objectId } = input;
   // A patch writes the first object with the id, so that is the molecule or there is none.
-  const molecule = document.pages.flatMap(page => page.objects).find(object => object.id === objectId);
-  if (molecule?.type !== "molecule") return refuse("There is no molecule to draw.");
+  const molecule = firstMolecule(document, objectId);
+  if (!molecule) return refuse("There is no molecule to draw.");
 
-  const read = input.record ? readModel3d(withModel3d(molecule, input.record)) : readModel3d(molecule);
+  const shown = input.record ? withModel3d(molecule, input.record) : molecule;
+  const read = readModel3d(shown);
   if (read.status === "none") return refuse("This molecule has no 3D model.");
-  if (read.status === "unreadable") return refuse(read.reason);
-  if (read.status === "outdated") return refuse(`The 3D model no longer matches the drawing: ${read.reason} Make a new model first.`);
+  if (read.status === "unreadable") {
+    return refuse(`${read.reason.replace(/^The 3D model is damaged: The 3D model /, "The 3D model is damaged: it ")} ${NEW_MODEL}`);
+  }
+  if (read.status === "outdated") return refuse(`The 3D model no longer matches the drawing: ${read.reason} ${NEW_MODEL}`);
   const record = read.model;
 
   // By id, never by position: the record's order is its own.
@@ -187,25 +215,29 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   const coords = new Float64Array(molecule.atoms.length * 3);
   for (const [drawn, atom] of molecule.atoms.entries()) {
     const stored = indexById.get(atom.id);
-    if (stored === undefined) return refuse(`The 3D model has no atom for the drawn atom ${atom.id}.`);
+    if (stored === undefined) return refuse(`The 3D model lacks an atom of the drawing. ${NEW_MODEL}`);
     for (let axis = 0; axis < 3; axis += 1) coords[3 * drawn + axis] = record.coords3d[3 * stored + axis]!;
   }
   if (!coords.every(Number.isFinite) || record.coords3d.length !== record.atoms.length * 3) {
-    return refuse("The 3D model has coordinates that are not finite.");
+    return refuse(`The 3D model has coordinates that are not finite. ${NEW_MODEL}`);
   }
 
   let prepared: Spin3dFlattenPreparation;
-  try {
-    prepared = prepareSpin3dFlatten(molecule, input.ocl);
-  } catch (error) {
-    return refuse(`The 3D view could not be drawn: ${error instanceof Error ? error.message : String(error)}`);
-  }
   let stereoReference: Spin3dStereoReference;
   try {
+    prepared = prepareSpin3dFlatten(molecule, input.ocl);
     stereoReference = new Spin3dStereoReference(input.rdkit, molecule);
   } catch (error) {
-    return refuse(`The 3D view could not be drawn: ${error instanceof Error ? error.message : String(error)}`);
+    return refuse(cannotDraw(error));
   }
+  const axes = specifiedStereoAxes(molecule, prepared);
+  if (axes.length > 0) {
+    return refuse(`${COULD_NOT_DRAW}: the drawing specifies the stereochemistry of ${axes.map(kind => AXIS_WORDS[kind]).join(" and ")
+    }, which a new flat drawing can't keep.`);
+  }
+  // The model's own stereochemistry, which no angle changes: a model of another stereoisomer is no view of this drawing.
+  const shapeIssue = stereoReference.checkGeometry(coords, true);
+  if (shapeIssue) return refuse(`The 3D model doesn't match the drawing (${shapeIssue}). ${NEW_MODEL}`);
 
   // The model as the page shows it now, in the molecule's own frame (the drawing may have been turned, flipped,
   // scaled or moved since the record was stored).
@@ -213,13 +245,13 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   const quat: Quaternion = quatNormalize({ ...view.rotation });
   const viewMatrix = quatToViewMatrix(quat);
   const { chemicalBondPairs } = spinBondPairs(molecule);
-  const scale = drawingScale(molecule, coords, chemicalBondPairs, view.unitsPerAngstrom);
+  const scale = spinDrawingScale(molecule, coords, chemicalBondPairs, input.ocl, view.unitsPerAngstrom);
   const middle = model3dDrawingCenter(molecule);
   const modelMiddle = { x: middle.x + view.offset.x, y: middle.y + view.offset.y };
   // Alone, the model is replaced where it stands: the drawn atoms' middle as the page paints it. Beside the
-  // drawing, the new drawing takes the old drawing's place.
-  const target = transformPointForObject(molecule, record.show === "3d"
-    ? drawnAtomsOnModel(record, coords, quat, view.unitsPerAngstrom, modelMiddle) : middle);
+  // drawing, or not drawn at all, the new drawing takes the old drawing's place.
+  const target = (record.show === "3d" ? paintedMiddle(document, objectId, shown, record) : undefined)
+    ?? transformPointForObject(molecule, middle);
 
   const options = {
     stereoCenterAtomIds: prepared.stereoCenterAtomIds, perceiveStereo: prepared.perceiveStereo,
@@ -234,10 +266,8 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   };
   const placement = placementFor(molecule, coords, quat, scale, target);
   let outcome = flatten(placement);
-  if (typeof outcome === "string") return refuse(`The 3D view could not be drawn: ${outcome}`);
-  if (outcome.status !== "committed") {
-    return refuse(`The 3D view could not be drawn: ${outcome.refusalReasons[0] ?? "the stereochemistry would change"}`);
-  }
+  if (typeof outcome === "string") return refuse(cannotDraw(outcome));
+  if (outcome.status !== "committed") return refuse(cannotDraw(outcome.refusalReasons[0] ?? "the stereochemistry would change"));
   // A turned molecule turns about the middle of its frame, which the new atoms move: the prediction above is
   // exact for the projection, and a stereo correction or the page's edge can move it, so measure once more.
   if (molecule.rotation % 360 !== 0) {
@@ -255,13 +285,14 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     coords3d: outcome.depictionCoords3d ?? coords, orientation: quat, ...(record.engine ? { engine: { ...record.engine } } : {})
   });
   const drawn = firstMolecule(spun, objectId);
-  if (!drawn) return refuse("The 3D view could not be drawn: the molecule is missing after the flatten.");
-  // The model where it stood on the page, measured from the new drawing's middle in its new frame.
+  if (!drawn) return refuse(cannotDraw("the molecule is missing after the flatten."));
+  // The model keeps its size and its place on the page, measured from the new drawing's middle in its new frame.
   const modelOnPage = transformPointForObject(molecule, modelMiddle);
   const modelInFrame = inverseTransformPointForObject(drawn, modelOnPage);
   const newMiddle = model3dDrawingCenter(drawn);
-  const extra = Object.fromEntries(Object.entries(record).filter(([key]) => !RECORD_KEYS.has(key)));
   const kept = buildModel3dRecord({
+    // The builder keeps the keys a later version added and drops its own, which it writes anew below.
+    extra: { ...record },
     molecule: drawn,
     atoms: record.atoms, bonds: record.bonds, coords3d: record.coords3d,
     view: {
@@ -271,8 +302,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     show: "2d",
     settings: { ...record.settings },
     ...(record.engine ? { engine: { ...record.engine } } : {}),
-    updatedAt: input.updatedAt,
-    extra
+    updatedAt: input.updatedAt
   });
   const next = attachModel3d(spun, objectId, kept);
 
@@ -284,7 +314,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   const guarded = policyChemistryRefusals(PRESERVE_CHEMISTRY, {
     before: document, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, stereoEngine: input.ocl
   }, `apply "${DRAW_MODEL3D_VIEW_LABEL}"`);
-  if (guarded.length > 0) return refuse(`The 3D view could not be drawn: ${chemistryRefusalStatus(guarded)}`);
+  if (guarded.length > 0) return refuse(cannotDraw(chemistryRefusalStatus(guarded)));
   const verify = (present: ChemDraftDocument) => {
     // Normal forms on both sides, as the commit compares them: an app document is already its own.
     assertSpin3dDocumentIdentity(before, present, stereoReference);
@@ -297,7 +327,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   try {
     verify(after);
   } catch (error) {
-    return refuse(`The 3D view could not be drawn: ${error instanceof Error ? error.message : String(error)}`);
+    return refuse(cannotDraw(error));
   }
 
   // The perception spelling's notes are not kept: that molfile is never stored (documentWorkflow, flattenNativeMolecule3d),
@@ -320,7 +350,21 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   };
 }
 
-const RECORD_KEYS = new Set(["kind", "graphSignature", "atoms", "bonds", "coords3d", "show", "settings", "view", "engine", "updatedAt"]);
+const AXIS_WORDS: Readonly<Record<UnrepresentableStereoKind, string>> = { allene: "an allene axis", atropisomer: "a biaryl axis" };
+
+/**
+ * The axes (allene, biaryl) whose stereochemistry the drawing specifies. OpenChemLib names every axis that could
+ * carry stereo, specified or not; a drawing specifies one with a wedge or hash that marks no stereocenter. A new
+ * drawing redraws every wedge from the view and has no way to keep an axis, so a specified one is refused, never
+ * left to chance. An axis drawn without one keeps Spin 3D's note.
+ */
+function specifiedStereoAxes(molecule: MoleculeObject, prepared: Spin3dFlattenPreparation): UnrepresentableStereoKind[] {
+  if (prepared.unrepresentableStereoKinds.length === 0) return [];
+  const centers = prepared.stereoCenterAtomIds;
+  const marksAxis = molecule.bonds.some(bond => (bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed")
+    && !centers?.has(bond.fromAtomId));
+  return marksAxis ? [...prepared.unrepresentableStereoKinds] : [];
+}
 
 function firstMolecule(document: ChemDraftDocument, objectId: string): MoleculeObject | undefined {
   const object = document.pages.flatMap(page => page.objects).find(candidate => candidate.id === objectId);
@@ -328,35 +372,48 @@ function firstMolecule(document: ChemDraftDocument, objectId: string): MoleculeO
 }
 
 /**
- * Page units per ångström for the new drawing: the model's own, which began as Spin 3D's fresh scale (drawn
- * bond length over 3D bond length) and scales with the drawing, so the bonds keep their usual length and a
- * drawing made from a drawing does not shrink. A stored scale far from the drawing's is not trusted.
+ * Page units per ångström of `coords` for the new drawing, by Spin 3D's rule (MainWindow's `spinPlacementFor`): bonds
+ * as long as the drawing's are now, whatever size the model is shown at. A drawing that is the projection of a Spin 3D
+ * model it holds is measured as projected at that model's angle (`orientedOverlayScale`), so a drawing made from a
+ * drawing keeps its size; any other is measured as drawn (`overlayScale`). Spin 3D's scale is per ångström of its own
+ * shape, carried to this one by their bond lengths. With no bond to measure, the model's size is all there is.
  */
-function drawingScale(
-  molecule: MoleculeObject, coords: Float64Array, bondPairs: readonly (readonly [number, number])[], units: number
+function spinDrawingScale(
+  molecule: MoleculeObject, coords: Float64Array, pairs: readonly (readonly [number, number])[], ocl: Spin3dFlattenOcl, modelUnits: number
 ): number {
-  const drawn = medianBondLength2d(molecule.atoms, bondPairs);
-  const model = medianBondLength3d(coords, bondPairs);
-  if (!(drawn > 0 && model > 0)) return units;
-  const ratio = units * model / drawn;
-  return ratio > 1 / TRUSTED_SCALE_FACTOR && ratio < TRUSTED_SCALE_FACTOR ? units : overlayScale(molecule.atoms, coords, bondPairs);
+  const points = molecule.atoms.map(({ x, y }) => ({ x, y }));
+  const own = medianBondLength3d(coords, pairs);
+  if (!(own > 0 && medianBondLength2d(points, pairs) > 0)) return modelUnits;
+  const spin = validSpin3dModelFor(molecule, ocl.storedCoordinatesMatchStereo);
+  const spinCoords = spin ? spin3dModelCoordsForMolecule(spin, molecule) : undefined;
+  if (!spin || !spinCoords) return overlayScale(points, coords, pairs);
+  const theirs = medianBondLength3d(spinCoords, pairs);
+  const scale = orientedOverlayScale(points, spinCoords, pairs, quatToViewMatrix(spin.orientation));
+  return theirs > 0 ? scale * theirs / own : overlayScale(points, coords, pairs);
 }
 
 /**
- * Where the page paints the middle of the drawn atoms of the model, in the molecule's own frame: the model is
- * turned about the middle of all its atoms (hydrogens and a label's hidden atoms included) and set at its middle.
- * Orthographic: perspective only enlarges the near side about the same point.
+ * Where the page paints the middle of the drawn atoms of the model, or undefined when the page draws the drawing
+ * instead. The positions are layout-engine's (`layoutStoredModel3d`), perspective included, laid out as wireframe
+ * with every hydrogen so that none is hidden: neither setting moves an atom.
  */
-function drawnAtomsOnModel(
-  record: Model3dReadonly<Model3dRecordV1>, drawn: Float64Array, quat: Quaternion, units: number, at: { x: number; y: number }
-): { x: number; y: number } {
-  const pivot = [0, 0, 0], centroid = [0, 0, 0];
-  const all = record.coords3d.length / 3, count = drawn.length / 3;
-  for (let i = 0; i < all; i += 1) for (let axis = 0; axis < 3; axis += 1) pivot[axis]! += record.coords3d[3 * i + axis]! / all;
-  for (let i = 0; i < count; i += 1) for (let axis = 0; axis < 3; axis += 1) centroid[axis]! += drawn[3 * i + axis]! / count;
-  const [x, y] = rotateVectorByQuat(quat, [centroid[0]! - pivot[0]!, centroid[1]! - pivot[1]!, centroid[2]! - pivot[2]!]);
-  // View y points up; the page's down.
-  return { x: at.x + x * units, y: at.y - y * units };
+function paintedMiddle(
+  document: ChemDraftDocument, objectId: string, shown: MoleculeObject, record: Model3dReadonly<Model3dRecordV1>
+): { x: number; y: number } | undefined {
+  const page = document.pages.find(candidate => candidate.objects.some(object => object.id === objectId));
+  if (!page || !storedModel3dOnPage({ ...page, objects: [shown] })?.models.get(shown)?.hidesDrawing) return undefined;
+  // A copy as the key: layout-engine keeps one layout per molecule, and the page's own should stay.
+  const layout = layoutStoredModel3d({ ...shown }, { ...record, settings: { ...record.settings, style: "wireframe", hydrogens: "all" } });
+  const painted = new Map(layout?.atoms.map(atom => [atom.id, atom]));
+  let x = 0, y = 0, count = 0;
+  record.atoms.forEach((atom, index) => {
+    const at = atom.id === undefined ? undefined : painted.get(String(index));
+    if (!at) return;
+    x += at.x;
+    y += at.y;
+    count += 1;
+  });
+  return count === shown.atoms.length ? { x: x / count, y: y / count } : undefined;
 }
 
 /**
