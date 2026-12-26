@@ -1,7 +1,7 @@
 //! Codex saves auth with rename, breaking both symlinks and Windows hard links. Reconcile
 //! before reuse and after every supervised process. Never put credential bytes in diagnostics.
 use super::{
-    env::{self, CodexHome, ParentEnv},
+    env::{self, CodexHome, FallbackReason, ParentEnv},
     probe::ProbePlatform,
 };
 use std::{
@@ -59,7 +59,9 @@ impl CodexAuth {
         prepare_codex_home(self.platform, &self.base, &self.parent)
     }
     pub(super) fn reconcile(&self) -> Option<String> {
-        env::reconcile_codex_home_auth(self.platform, &self.base, &self.parent).fallback_reason
+        env::reconcile_codex_home_auth(self.platform, &self.base, &self.parent)
+            .fallback_reason
+            .map(|reason| reason.to_string())
     }
 }
 
@@ -108,7 +110,7 @@ pub(super) fn prepare_codex_home_with_link(
     let real_home = env::real_codex_home(platform, parent)
         .map(|home| std::path::absolute(&home).unwrap_or(home));
     let isolated = base.join("codex-home");
-    let prepared = (|| {
+    let prepared = (|| -> Result<(), FallbackReason> {
         let real_home = real_home
             .as_ref()
             .ok_or("User's Codex home could not be resolved.")?;
@@ -136,7 +138,7 @@ pub(super) fn prepare_codex_home_with_link(
                     })
                 })
         {
-            return Err(format!("Unresolved Codex auth reconciliation conflict in {}. Review the quarantined auth file before re-enabling isolation.", isolated.display()));
+            return Err(FallbackReason::SignInConflict(format!("Unresolved Codex auth reconciliation conflict in {}. Review the quarantined auth file before re-enabling isolation.", isolated.display())));
         }
         let requested = real_home.join("auth.json");
         // Logout leaves a dangling symlink on macOS and Linux but a readable hard link on Windows.
@@ -169,7 +171,7 @@ pub(super) fn prepare_codex_home_with_link(
                         match same_file(&target, &auth) {
                             Ok(same) => same,
                             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-                            Err(e) => return Err(io_reason("identify Codex auth link", e)),
+                            Err(e) => return Err(io_reason("identify Codex auth link", e).into()),
                         }
                     } else {
                         false
@@ -186,7 +188,9 @@ pub(super) fn prepare_codex_home_with_link(
                 return Ok(());
             }
             if let Err(reason) = reconcile_copy(&target, &auth) {
-                return Err(quarantine(&isolated, &target, reason));
+                return Err(FallbackReason::SignInConflict(quarantine(
+                    &isolated, &target, reason,
+                )));
             }
         }
         if !auth.is_file() {
@@ -199,7 +203,7 @@ pub(super) fn prepare_codex_home_with_link(
         // std::fs::rename uses replacement on both Unix and Windows (MoveFileExW).
         if let Err(e) = fs::rename(&staged, &target) {
             let _ = fs::remove_file(staged);
-            return Err(io_reason("replace Codex auth link", e));
+            return Err(io_reason("replace Codex auth link", e).into());
         }
         Ok(())
     })();
@@ -210,9 +214,7 @@ pub(super) fn prepare_codex_home_with_link(
         },
         Err(reason) => CodexHome {
             path: real_home,
-            fallback_reason: Some(format!(
-                "Codex home isolation unavailable; using the user's real Codex home. {reason}"
-            )),
+            fallback_reason: Some(reason),
         },
     }
 }

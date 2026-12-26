@@ -27,7 +27,44 @@ pub fn parent_env() -> ParentEnv {
 #[derive(Debug)]
 pub struct CodexHome {
     pub path: Option<PathBuf>,
-    pub fallback_reason: Option<String>,
+    pub fallback_reason: Option<FallbackReason>,
+}
+
+/// Why the isolated Codex home is not in use. `Display` is the full technical text, for a run's log;
+/// only `card_text` may reach the Setup card.
+#[derive(Debug)]
+pub enum FallbackReason {
+    /// The user has nothing to do: Codex runs with their own home.
+    Routine(String),
+    /// Two Codex sign-ins could not be reconciled. Nothing in ChemDraft ends this state.
+    SignInConflict(String),
+}
+impl FallbackReason {
+    pub fn card_text(&self) -> Option<&'static str> {
+        match self {
+            Self::Routine(_) => None,
+            Self::SignInConflict(_) => Some("ChemDraft could not safely combine two different Codex sign-ins, so Codex now uses only your own (sign in again if asked), and earlier ChemDraft conversations may not continue."),
+        }
+    }
+}
+impl std::fmt::Display for FallbackReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Routine(reason) | Self::SignInConflict(reason)) = self;
+        write!(
+            f,
+            "Codex home isolation unavailable; using the user's real Codex home. {reason}"
+        )
+    }
+}
+impl From<String> for FallbackReason {
+    fn from(reason: String) -> Self {
+        Self::Routine(reason)
+    }
+}
+impl From<&str> for FallbackReason {
+    fn from(reason: &str) -> Self {
+        Self::Routine(reason.into())
+    }
 }
 impl CodexHome {
     pub fn apply(&self, parent: &ParentEnv) -> ParentEnv {
