@@ -31,6 +31,9 @@ forward only when 22.04 leaves support.
 
 ## Releasing
 
+- [ ] Run `node scripts/pin-external-tools.mjs --check` before a release; refresh pins if it differs. It compares the Claude Code and Codex pins for macOS Apple silicon, macOS Intel, Windows x64 and Linux x64.
+- [ ] For any pin bump, run that check on Linux, macOS and Windows; each run tests the pinned programs on its own host platform only.
+
 After creating the draft release (same as for Windows):
 
 ```sh

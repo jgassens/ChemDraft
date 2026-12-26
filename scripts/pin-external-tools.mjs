@@ -10,6 +10,61 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const pinsPath = join(repoRoot, "apps", "desktop", "src-tauri", "src", "external_tools", "pins.rs");
 const claudeBase = "https://downloads.claude.ai/claude-code-releases";
+const codexReleaseBase = "https://github.com/openai/codex/releases/download";
+
+// Every pinned platform, in pins.rs order. Claude rows: [manifest platform, ToolPlatform, entry, binary].
+export const CLAUDE_PLATFORMS = Object.freeze([
+  ["darwin-arm64", "DarwinArm64", "claude", "claude"],
+  ["darwin-x64", "DarwinX64", "claude", "claude"],
+  ["win32-x64", "WindowsX64", "claude.exe", "claude.exe"],
+  ["linux-x64", "LinuxX64", "claude", "claude"]
+]);
+// Codex rows: [release asset, ToolPlatform, archive, entry, binary].
+export const CODEX_ASSETS = Object.freeze([
+  ["codex-package-aarch64-apple-darwin.tar.gz", "DarwinArm64", "TarGz", "bin/codex", "codex"],
+  ["codex-package-x86_64-apple-darwin.tar.gz", "DarwinX64", "TarGz", "bin/codex", "codex"],
+  ["codex-package-x86_64-pc-windows-msvc.tar.gz", "WindowsX64", "TarGz", "bin/codex.exe", "codex.exe"],
+  ["codex-package-x86_64-unknown-linux-musl.tar.gz", "LinuxX64", "TarGz", "bin/codex", "codex"]
+]);
+// Node host (`process.platform-process.arch`) to ToolPlatform, and each ToolPlatform's family name.
+export const HOST_PLATFORMS = Object.freeze({ "darwin-arm64": "DarwinArm64", "darwin-x64": "DarwinX64", "win32-x64": "WindowsX64", "linux-x64": "LinuxX64" });
+const PLATFORM_FAMILIES = Object.freeze({ darwin: "macOS", win32: "Windows", linux: "Linux" });
+
+export function claudePinRow([platform, rustPlatform, entry, binary], claudeVersion, published) {
+  return { tool: "Claude", platform: rustPlatform, version: "CLAUDE_VERSION", url: `${claudeBase}/${claudeVersion}/${platform}/${entry}`, size: published.size, sha256: published.checksum, archive: "Raw", entry, binary };
+}
+
+export function codexPinRow([name, platform, archive, entry, binary], codexTag, downloaded, url = `${codexReleaseBase}/${codexTag}/${name}`) {
+  return { tool: "Codex", platform, version: "CODEX_VERSION", url, size: downloaded.size, sha256: downloaded.sha256, archive, entry, binary };
+}
+
+/** Builds the rows the script would write from published sizes and checksums keyed by ToolPlatform. */
+export function pinRows({ claudeVersion, codexTag, claude, codex }) {
+  return [
+    ...CLAUDE_PLATFORMS.map((row) => {
+      const published = claude[row[1]];
+      if (!published) throw new Error(`No Claude size/checksum for ${row[1]}.`);
+      return claudePinRow(row, claudeVersion, published);
+    }),
+    ...CODEX_ASSETS.map((row) => {
+      const downloaded = codex[row[1]];
+      if (!downloaded) throw new Error(`No Codex size/checksum for ${row[1]}.`);
+      return codexPinRow(row, codexTag, downloaded);
+    })
+  ];
+}
+
+/** Every (tool, ToolPlatform) pair in a pins.rs block that the script does not write, and the reverse. */
+export function pinPlatformMismatch(existing) {
+  const block = existing.match(/pub const CLAUDE_VERSION:[\s\S]*?^\];$/m)?.[0] ?? "";
+  const inPins = [...block.matchAll(/tool: ToolId::(\w+),\s*platform: ToolPlatform::(\w+),/g)].map((m) => `${m[1]} ${m[2]}`);
+  const known = [...CLAUDE_PLATFORMS.map((row) => `Claude ${row[1]}`), ...CODEX_ASSETS.map((row) => `Codex ${row[1]}`)];
+  return {
+    unknown: inPins.filter((pair) => !known.includes(pair)),
+    missing: known.filter((pair) => !inPins.includes(pair)),
+    orderMatches: inPins.length === known.length && inPins.every((pair, index) => pair === known[index])
+  };
+}
 
 function tarArchiveEntries(bytes) {
   const tar = gunzipSync(bytes, { maxOutputLength: 1024 * 1024 * 1024 });
@@ -148,7 +203,7 @@ export function renderPins({ claudeVersion, codexTag, codexVersion, pins }) {
     `pub const CLAUDE_VERSION: &str = "${claudeVersion}";`,
     `pub const CODEX_TAG: &str = "${codexTag}";`,
     `pub const CODEX_VERSION: &str = "${codexVersion}";`,
-    "pub const PINS: [ToolPin; 6] = [",
+    `pub const PINS: [ToolPin; ${pins.length}] = [`,
     ...pins.map(formatToolPin),
     "];"
   ].join("\n");
@@ -156,7 +211,10 @@ export function renderPins({ claudeVersion, codexTag, codexVersion, pins }) {
 
 export function pinDiff(existing, rendered) {
   const current = existing.match(/pub const CLAUDE_VERSION:[\s\S]*?^\];$/m)?.[0] ?? "";
-  return current === rendered ? "" : "Published external-tool pins differ from pins.rs.";
+  if (current === rendered) return "";
+  const { unknown } = pinPlatformMismatch(existing);
+  const note = unknown.length ? ` pins.rs pins ${unknown.join(", ")}, which this script does not know.` : "";
+  return `Published external-tool pins differ from pins.rs.${note}`;
 }
 
 async function fetchJson(url) {
@@ -202,52 +260,41 @@ function claudeManifestEntry(manifest, platform) {
 async function buildPins(temp) {
   const claudeVersion = await fetchClaudeLatestVersion(`${claudeBase}/latest`);
   const manifest = await fetchJson(`${claudeBase}/${claudeVersion}/manifest.json`);
-  const claude = [
-    ["darwin-arm64", "DarwinArm64", "claude", "claude"],
-    ["darwin-x64", "DarwinX64", "claude", "claude"],
-    ["win32-x64", "WindowsX64", "claude.exe", "claude.exe"]
-  ].map(([platform, rustPlatform, entry, binary]) => {
-    const published = claudeManifestEntry(manifest, platform);
-    return { tool: "Claude", platform: rustPlatform, version: "CLAUDE_VERSION", url: `${claudeBase}/${claudeVersion}/${platform}/${entry}`, size: published.size, sha256: published.checksum, archive: "Raw", entry, binary };
-  });
+  const claude = CLAUDE_PLATFORMS.map((row) => claudePinRow(row, claudeVersion, claudeManifestEntry(manifest, row[0])));
 
   const release = await fetchGitHubJson("https://api.github.com/repos/openai/codex/releases/latest");
   const codexTag = release.tag_name;
   const codexVersion = codexTag?.replace(/^rust-v/, "");
   if (typeof codexTag !== "string" || !/^rust-v\d+\.\d+\.\d+$/.test(codexTag) || !codexVersion) throw new Error("Invalid Codex release tag.");
-  const assets = [
-    ["codex-package-aarch64-apple-darwin.tar.gz", "DarwinArm64", "TarGz", "bin/codex", "codex"],
-    ["codex-package-x86_64-apple-darwin.tar.gz", "DarwinX64", "TarGz", "bin/codex", "codex"],
-    ["codex-package-x86_64-pc-windows-msvc.tar.gz", "WindowsX64", "TarGz", "bin/codex.exe", "codex.exe"]
-  ];
   const sumsAsset = release.assets?.find((asset) => asset.name === "codex-package_SHA256SUMS");
   if (!sumsAsset?.browser_download_url) throw new Error("Codex release has no codex-package_SHA256SUMS.");
   const sumsDownload = await download(sumsAsset.browser_download_url, join(temp, sumsAsset.name));
   if (sumsDownload.size !== sumsAsset.size || (sumsAsset.digest && sumsAsset.digest !== `sha256:${sumsDownload.sha256}`)) throw new Error("Published checksum asset does not match release metadata.");
   const checksums = parseCodexChecksums(sumsDownload.bytes.toString("utf8"));
   const codex = [];
-  for (const [name, platform, archive, entry, binary] of assets) {
+  for (const row of CODEX_ASSETS) {
+    const [name, , archive, entry] = row;
     const asset = release.assets?.find((candidate) => candidate.name === name);
     if (!asset?.browser_download_url) throw new Error(`Codex release is missing ${name}.`);
     const downloaded = await download(asset.browser_download_url, join(temp, name));
     verifyCodexPackage(asset, downloaded, checksums);
     validateArchiveEntry(archive, downloaded.bytes, entry);
-    codex.push({ tool: "Codex", platform, version: "CODEX_VERSION", url: asset.browser_download_url, size: downloaded.size, sha256: downloaded.sha256, archive, entry, binary, downloadedPath: join(temp, name) });
+    codex.push({ ...codexPinRow(row, codexTag, downloaded, asset.browser_download_url), downloadedPath: join(temp, name) });
   }
   return { claudeVersion, codexTag, codexVersion, pins: [...claude, ...codex] };
 }
 
 export function hostToolPins(pins, platform = process.platform, arch = process.arch) {
-  const host = { "darwin-arm64": "DarwinArm64", "darwin-x64": "DarwinX64", "win32-x64": "WindowsX64" }[`${platform}-${arch}`];
+  const host = HOST_PLATFORMS[`${platform}-${arch}`];
   return pins.filter((pin) => host !== undefined && pin.platform === host);
 }
 
 export function parityPlatformMessage(platform = process.platform, arch = process.arch) {
-  const checkedPlatform = platform === "darwin" ? "macOS" : platform === "win32" ? "Windows" : null;
-  const notChecked = checkedPlatform === "macOS" ? "Windows" : checkedPlatform === "Windows" ? "macOS" : "macOS and Windows";
+  const checkedPlatform = PLATFORM_FAMILIES[platform] ?? null;
+  const others = Object.values(PLATFORM_FAMILIES).filter((family) => family !== checkedPlatform);
+  const notChecked = others.length > 1 ? `${others.slice(0, -1).join(", ")} and ${others.at(-1)}` : others[0];
   const host = checkedPlatform ? `${checkedPlatform} (${platform}-${arch})` : `${platform}-${arch} (no supported desktop platform)`;
-  const rerun = notChecked;
-  const hosts = rerun.includes(" and ") ? `${rerun} hosts` : `a ${rerun} host`;
+  const hosts = others.length > 1 ? `${notChecked} hosts` : `a ${notChecked} host`;
   return `Pinned CLI parity checked on host ${host}; NOT checked on ${notChecked}. Run --check on ${hosts} too.`;
 }
 

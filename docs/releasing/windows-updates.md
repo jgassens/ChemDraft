@@ -1,7 +1,7 @@
 # Windows Updates
 
-- [ ] Run `node scripts/pin-external-tools.mjs --check` before a release; refresh pins if it differs.
-- [ ] For any pin bump, run that check on both Windows and macOS; each run checks only its host platform.
+- [ ] Run `node scripts/pin-external-tools.mjs --check` before a release; refresh pins if it differs. It compares the Claude Code and Codex pins for macOS Apple silicon, macOS Intel, Windows x64 and Linux x64.
+- [ ] For any pin bump, run that check on Windows, macOS and Linux; each run tests the pinned programs on its own host platform only.
 
 ChemDraft on Windows updates itself with Tauri's updater (`tauri-plugin-updater`). It behaves like
 the macOS Sparkle updater ([`macos-updates.md`](macos-updates.md)):

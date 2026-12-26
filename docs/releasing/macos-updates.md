@@ -5,8 +5,8 @@ day and presents Sparkle's native update offer when a newer version is available
 silently install updates. A user can start the same visible check at any time from
 **File > Check for Updates…**.
 
-- [ ] Run `node scripts/pin-external-tools.mjs --check` before a release; refresh pins if it differs.
-- [ ] For any pin bump, run that check on both macOS and Windows; each run checks only its host platform.
+- [ ] Run `node scripts/pin-external-tools.mjs --check` before a release; refresh pins if it differs. It compares the Claude Code and Codex pins for macOS Apple silicon, macOS Intel, Windows x64 and Linux x64.
+- [ ] For any pin bump, run that check on macOS, Windows and Linux; each run tests the pinned programs on its own host platform only.
 - [ ] Inspect every Mach-O in the packaged bundle, including helpers, frameworks and
   runtime libraries, with `otool -l`. Each architecture's `LC_BUILD_VERSION` minos or
   `LC_VERSION_MIN_MACOSX` version must be no greater than `bundle.macOS.minimumSystemVersion`
