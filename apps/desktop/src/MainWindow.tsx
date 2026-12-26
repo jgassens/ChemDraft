@@ -28,6 +28,11 @@ import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, tiltMarkAt, type ProblemTarget } from "./atomProblemCommands";
 import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
 import { knownTiltMarks, missingReaderNote, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
+import {
+  STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingMoleculeIds, moleculeDrawingHidden, storedModelAtPoint, storedModelHiddenMarkIds
+} from "@chemdraft/document-workflow-core";
+import { shownPart, shownParts, shownRef } from "./documentWindow/selection/shownDrawings";
+import { mechanismArrowModelHandlePoints } from "./documentWorkflow";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
@@ -325,7 +330,7 @@ import type { PluginPanelActionRequest, PluginPanelActionResult } from "./plugin
 import { handleSpectrumWindowAction, saveBinaryFileHere, saveTextFileHere, spectrumToPdf } from "./plugins/spectrumExport";
 import type { QueuedProposedPatch, RequestDocument } from "@chemdraft/plugin-host";
 import type { AssistantDocumentBinding } from "./assistant/AssistantToolsController";
-import { hoverKeyFromEvent, isBlockedByModalDialog, resolveHoverKey, shouldIgnoreShortcutTarget, subscribeToModalDialogChanges, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import { hasOpenModalDialog, hoverKeyFromEvent, isBlockedByModalDialog, resolveHoverKey, shouldIgnoreShortcutTarget, subscribeToModalDialogChanges, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
   atomLabelAnchorOffset,
   atomLabelHaloWidthPx,
@@ -493,6 +498,7 @@ import {
   structureCleanup3dCommandId,
   structureCleanupCommandId,
   structureInteractive3dCommandId,
+  structureDrawModel3dViewCommandId,
   structureSpin3dCommandId,
   textScriptForCommand,
   textStylePatchForCommand,
@@ -1112,20 +1118,22 @@ import { clientToPage, pageToClient } from "./interaction/camera";
 import {
   applyGainDrag,
   applyRollDrag,
-  quatConjugate,
   quatFromAxisAngle,
   quatMultiply,
   quatNormalize,
   quatToViewMatrix,
-  rotateVectorByQuat,
   type Quaternion,
   type Vec3
 } from "./interaction/rotation3d";
-import { bondDepthWeights, drawingFittedViewQuaternion, medianBondLength3d, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, type ScreenPlacement } from "./interaction/spinOverlay";
+import { bondDepthWeights, drawingFittedViewQuaternion, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, spinPageDeltaToModel, type ScreenPlacement } from "./interaction/spinOverlay";
 import { applySpinFragmentArrangement, computeSpinFragmentArrangement, spinBondPairs, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
-import { hasSpin3dStereoCandidates, omittedDativeContactStorageWarning, Spin3dStereoReference, dropKeptDashedSingleWarning } from "./interaction/spin3dStereo";
+import { hasSpin3dStereoCandidates, Spin3dStereoReference, dropKeptDashedSingleWarning } from "./interaction/spin3dStereo";
+import {
+  omittedDashedBondNote, prepareSpin3dFlatten, spin3dFlattenStatus, unrepresentableStereoNote,
+  type Spin3dFlattenOcl, type Spin3dFlattenPreparation
+} from "./model3d/drawView";
 import { outOfPageEntryRefusal, outOfPageTurnRefusal, pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import {
@@ -1206,7 +1214,15 @@ import {
   type AtomLabelEditOptions, type AtomLabelEditState, type AtomLabelFinishReason, atomLabelEditKeepsStartingText, atomLabelEditOpeningText,
   atomLabelEditUntouched, atomLabelEditWriteStart, atomLabelUndoLabel, documentHasAtomLabelDraft, finishedAtomLabelDraft
 } from "./documentWindow/atomLabelEditSession";
-import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
+import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldUseLegacyInteractive3dWorkspace } from "./documentWindow/browserGates";
+import {
+  MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID,
+  WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
+} from "./documentWindow/workshop3d/useWorkshop3d";
+import {
+  DRAW_MODEL3D_VIEW_LABEL, Model3dViewDrawer, drawModel3dViewDisabledReason, type Model3dViewDrawerHost
+} from "./documentWindow/workshop3d/drawModel3dView";
+import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
@@ -1217,6 +1233,9 @@ import { useWebDemoDownloads, useWebDemoHost, useWebDemoKeptFocus } from "./webD
 import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
 import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
 import { type Spin3dState, type SpinCarriedMark, SpinOverlay } from "./documentWindow/canvas/Spin3dOverlayView";
+import { SpinAtomPullView, useSpinAtomPull } from "./atomPull/SpinAtomPullView";
+import { spinPullPointer } from "./atomPull/spinAtomPull";
+import { spinOverlayAtomAt, spinOverlayInsideRotateArea, spinOverlayPagePointAt } from "./interaction/spinOverlayPick";
 import {
   graphicCornerRadiusReadoutValue, graphicGradientHandleStatusName, graphicObjectHasDirectEditChrome, graphicPathEditStatus,
   graphicPathNodeIndexFromEditHandle, isLinearGradientHandleId, isNativeArtLineFamilyGraphic, isSemanticCircularGraphicArc,
@@ -1558,51 +1577,7 @@ function snapshotSpinOverlayPointer({ pointerId, clientX, clientY, currentTarget
 }
 
 function spinOverlayPagePoint(event: SpinOverlayPointer, page: { width: number; height: number }) {
-  // The overlay's viewBox spans the page.
-  const rect = event.currentTarget.getBoundingClientRect();
-  return {
-    x: rect.width > 0 ? ((event.clientX - rect.left) / rect.width) * page.width : 0,
-    y: rect.height > 0 ? ((event.clientY - rect.top) / rect.height) * page.height : 0
-  };
-}
-
-// The rotate area around the molecule's selection box. Its margin is measured per axis in
-// screen (client CSS) pixels: the larger of SPIN_ROTATE_MARGIN_MIN_CSS_PX and the old fixed
-// margin of SPIN_ROTATE_MARGIN_MIN_PAGE_UNITS page units at the current zoom. So a small
-// molecule's area never shrinks below the old one at any zoom, and zoomed out it stays at
-// least 48 px wide on screen. A press outside it flattens.
-const SPIN_ROTATE_MARGIN_MIN_CSS_PX = 48;
-const SPIN_ROTATE_MARGIN_MIN_PAGE_UNITS = 14;
-
-function spinOverlayRotateMarginCssPx(
-  event: SpinOverlayPointer,
-  page: { width: number; height: number }
-) {
-  // Same page-to-client mapping as spinOverlayPagePoint: the overlay's viewBox spans the page.
-  // A zero-size overlay or page falls back to a scale of 1.
-  const rect = event.currentTarget.getBoundingClientRect();
-  const scaleX = rect.width > 0 && page.width > 0 ? rect.width / page.width : 1;
-  const scaleY = rect.height > 0 && page.height > 0 ? rect.height / page.height : 1;
-  const marginXPx = Math.max(SPIN_ROTATE_MARGIN_MIN_CSS_PX, SPIN_ROTATE_MARGIN_MIN_PAGE_UNITS * scaleX);
-  const marginYPx = Math.max(SPIN_ROTATE_MARGIN_MIN_CSS_PX, SPIN_ROTATE_MARGIN_MIN_PAGE_UNITS * scaleY);
-  return { marginXPx, marginYPx, scaleX, scaleY };
-}
-
-function spinOverlayInsideRotateArea(
-  event: SpinOverlayPointer,
-  page: { width: number; height: number },
-  box: { x: number; y: number; width: number; height: number },
-  pageX: number,
-  pageY: number
-) {
-  const { marginXPx, marginYPx, scaleX, scaleY } = spinOverlayRotateMarginCssPx(event, page);
-  // Client px back to page units, per axis.
-  const padX = marginXPx / scaleX;
-  const padY = marginYPx / scaleY;
-  return pageX >= box.x - padX &&
-    pageX <= box.x + box.width + padX &&
-    pageY >= box.y - padY &&
-    pageY <= box.y + box.height + padY;
+  return spinOverlayPagePointAt(event.currentTarget.getBoundingClientRect(), page, event.clientX, event.clientY);
 }
 
 // Filled only by the existing lazy imports; synchronous spin paths never load an engine.
@@ -1613,7 +1588,8 @@ let cachedOclAdapter: typeof import("@chemdraft/ocl-adapter") | undefined;
  * nothing, where the drag it may become still starts. `seeded`: the placement document is a bond only to aim, never
  * to commit. `shown`: the status line holds a note of the preview.
  */
-const nativePlacementSayings = new WeakMap<NativePlacementDragState, { note?: string; press?: string; seeded?: boolean; shown?: boolean }>();
+const nativePlacementSayings = new WeakMap<NativePlacementDragState,
+  { note?: string; press?: string; seeded?: boolean; shown?: boolean; covered?: boolean }>();
 function nativePlacementSaying(drag: NativePlacementDragState) {
   let saying = nativePlacementSayings.get(drag);
   if (!saying) nativePlacementSayings.set(drag, saying = {});
@@ -2217,7 +2193,9 @@ export function MainWindow({
     owner.setPointerCapture(pointerId);
     pointerCaptureOwnersRef.current.set(pointerId, owner);
   }, []);
+  const workshop3dGestureEndedRef = useRef<() => void>(() => undefined);
   const releaseGesturePointer = useCallback((pointerId: number) => {
+    workshop3dGestureEndedRef.current();
     const owner = pointerCaptureOwnersRef.current.get(pointerId);
     pointerCaptureOwnersRef.current.delete(pointerId);
     if (owner?.hasPointerCapture(pointerId)) owner.releasePointerCapture(pointerId);
@@ -2309,6 +2287,8 @@ export function MainWindow({
   // the view closes without flattening (`closeSpin3dForEditRef`, assigned beside `cancelSpin3dSession`).
   // Flatten's own commit is exempt by the exact document it approved (`spinFlattenDocumentsRef`).
   const closeSpin3dForEditRef = useRef<(drawingChanged: boolean) => void>(() => undefined);
+  const workshop3dEndRef = useRef<() => void>(() => undefined);
+  const workshop3dDialogsChangedRef = useRef<() => void>(() => undefined);
   const spinFlattenDocumentsRef = useRef(new WeakSet<ChemDraftDocument>());
   const palettePreviewSettlingRef = useRef(false);
   const palettePreviewHandlersRef = useRef<{
@@ -2376,6 +2356,8 @@ export function MainWindow({
   const spinRotateMovesRef = useRef(0);
   // The pointer that pressed the current rotate grab; only its release ends the rotation.
   const spinRotatePointerIdRef = useRef<number | undefined>(undefined);
+  // Atom pulling in Spin 3D (atomPull/spinAtomPull.ts), connected to the window below; never replaced, so no hook lists it.
+  const spinAtomPull = useSpinAtomPull();
   const groupTransformMachineRef = useRef<InteractionState>(initialInteractionState());
   const gestureStartScaleRef = useRef(1);
   const lastCanvasPointerClientPointRef = useRef<ClientPoint | undefined>(undefined);
@@ -2750,7 +2732,7 @@ export function MainWindow({
     structureSearchController.current = createStructureSearchController({ enabled: () => structureSearchEnabledRef.current });
   }
   const directElectronMarkEditing = useDirectElectronMarkEditing();
-  const [unfilteredToolsetRegistry, setToolsetRegistry] = useState<DesktopToolsetRegistry>(() => desktopToolsetRegistry);
+  const [unfilteredToolsetRegistry, setToolsetRegistry] = useState<DesktopToolsetRegistry>(() => WEB_DEMO ? createToolbarCatalog().registry() : desktopToolsetRegistry);
   const toolsetRegistry = useMemo(() => sessionAvailableRegistry(
     compoundLayoutRegistry(unfilteredToolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings, isDesktopRuntime()),
     unavailableCommandIds
@@ -2821,17 +2803,21 @@ export function MainWindow({
   );
   const [rulersVisible, setRulersVisible] = useState(initialRulersVisible);
   const [crosshairsVisible, setCrosshairsVisible] = useState(initialCrosshairsVisible);
-  const [hoveredNativeAtom, setHoveredNativeAtom] = useState<HoveredNativeAtom | undefined>();
+  const [heldHoveredNativeAtom, setHoveredNativeAtom] = useState<HoveredNativeAtom | undefined>();
+  const hoveredNativeAtom = shownPart(heldHoveredNativeAtom, document.pages[0].objects);
   // Live mirror for the hover hotkeys ('1'/'2'): when the growth arrow is on screen they commit
   // exactly what it previews, so keydown handlers need the current value without re-subscribing.
   const hoveredNativeAtomStateRef = useRef<HoveredNativeAtom | undefined>(undefined);
-  const [hoveredNativeDeleteTarget, setHoveredNativeDeleteTarget] = useState<NativeMoleculeDeleteTarget | undefined>();
+  const [heldHoveredDeleteTarget, setHoveredNativeDeleteTarget] = useState<NativeMoleculeDeleteTarget | undefined>();
+  const hoveredNativeDeleteTarget = shownPart(heldHoveredDeleteTarget, document.pages[0].objects);
   // What a press of the drawing tool in hand would act on where a label's letters change that. It is what the
   // canvas highlights then, and what the element, Backspace and other atom keys act on (`hoveredNativeKeyTarget`),
   // before `hoveredNativeDeleteTarget`, which is what the pointer hit and knows no letters of a drawn label.
-  const [hoveredLabelPress, setHoveredLabelPress] = useState<NativeMoleculeDeleteTarget | undefined>();
+  const [heldHoveredLabelPress, setHoveredLabelPress] = useState<NativeMoleculeDeleteTarget | undefined>();
+  const hoveredLabelPress = shownPart(heldHoveredLabelPress, document.pages[0].objects);
   // The same, for the keys, which read it without waiting for a render (`assignHoveredNativeDeleteTarget` sets both).
-  const hoveredLabelPressRef = useRef<NativeMoleculeDeleteTarget | undefined>(undefined);
+  const [hoveredLabelPressRef] = useState(() => shownRef<NativeMoleculeDeleteTarget | undefined>(undefined,
+    target => shownPart(target, documentRef.current.pages[0].objects)));
   useEffect(() => {
     hoveredNativeAtomStateRef.current = hoveredLabelPress ? undefined : hoveredNativeAtom;
   }, [hoveredLabelPress, hoveredNativeAtom]);
@@ -2856,7 +2842,8 @@ export function MainWindow({
   // the last entry is the "primary"). This lets shift/marquee/lasso accumulate atoms/bonds/rings
   // across *different* molecules. `selectedNativeMoleculePart` (the primary) still drives every
   // single-molecule operation — drag, spin, delete, the inspector, dependency arrays — unchanged.
-  const [selectedNativeMoleculeParts, setSelectedNativeMoleculeParts] = useState<NativeMoleculeSelectionPart[]>([]);
+  const [heldNativeMoleculeParts, setSelectedNativeMoleculeParts] = useState<NativeMoleculeSelectionPart[]>([]);
+  const selectedNativeMoleculeParts = shownParts(heldNativeMoleculeParts, document.pages[0].objects);
   const bracketActions = useMemo(() => createBracketCommands(document, selectedNativeMoleculeParts), [document, selectedNativeMoleculeParts]);
   // A burst's one history entry is checked against the document before the burst, so it carries
   // every mark any of its presses moved by itself (`IndependentMarkMoves`).
@@ -2954,7 +2941,13 @@ export function MainWindow({
     width: 0,
     height: 0
   }));
-  const [status, setStatus] = useState("Blank native document");
+  const [status, setStatusText] = useState("Blank native document");
+  // Counted, so that a note added after an edit is told apart from one that would follow older words.
+  const statusWritesRef = useRef(0);
+  const setStatus = useCallback((next: Parameters<typeof setStatusText>[0]) => {
+    statusWritesRef.current += 1;
+    setStatusText(next);
+  }, []);
   const lastAppHandoffStatus = useRef<{ message: string; feedback?: object }>(undefined);
   const handoffStatusLines = lastAppHandoffStatus.current?.message === status && status.includes("\n")
     ? status.split("\n") : undefined;
@@ -3215,7 +3208,7 @@ export function MainWindow({
   const pointerStillCaptured = useCallback((pointerId: number): boolean => Boolean(
     pointerCaptureOwnersRef.current.get(pointerId)?.hasPointerCapture?.(pointerId) ||
     pageRef.current?.hasPointerCapture?.(pointerId) || canvasRegionRef.current?.hasPointerCapture?.(pointerId)), []);
-  const spin3dRotationHeld = useCallback((): boolean => spin3dStateRef.current?.dragging === true, []);
+  const spin3dRotationHeld = useCallback((): boolean => spin3dStateRef.current?.dragging === true || spinAtomPull.held(), []);
   // Owner decision 2 (2026-12-04): while a gesture is held (#553's Undo guard: a held drag, or a marquee or
   // lasso that drags) or a table column edge is being dragged, a key or menu command that changes the
   // drawing or the selection is refused with HELD_GESTURE_EDIT_STATUS and changes nothing: the command
@@ -3266,6 +3259,24 @@ export function MainWindow({
     if (column && column.pointerId !== pointerId && column.captured()) return true;
     return pointerGestures().some(gesture => gesture.pointerId !== pointerId && gesture.captured);
   }, [pointerGestures]);
+  // The pointers that are down. A browser drops a capture when its element is redrawn (a press that selects a molecule
+  // redraws its wrapper), so for the Workshop capture alone does not say whether a drag is still held.
+  const downPointersRef = useRef(new Set<number>());
+  useEffect(() => {
+    const down = (event: globalThis.PointerEvent) => void downPointersRef.current.add(event.pointerId);
+    const up = (event: globalThis.PointerEvent) => void downPointersRef.current.delete(event.pointerId);
+    const clear = () => downPointersRef.current.clear();
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
   /**
    * Whether the one-gesture press gate (`admitCanvasPointerPress`) refuses this press: another pointer holds a
    * canvas gesture. Read without side effects, so a listener that runs before the gate (the table cell editor's
@@ -3317,7 +3328,8 @@ export function MainWindow({
   const toolBeforeTextPlacementRef = useRef<ActiveToolState | undefined>(undefined);
   const toolBeforeEyedropperRef = useRef<ActiveToolState | undefined>(undefined);
   const artPaintTargetCueTimerRef = useRef<number | undefined>(undefined);
-  const hoveredNativeDeleteTargetRef = useRef<NativeMoleculeDeleteTarget | undefined>(undefined);
+  const [hoveredNativeDeleteTargetRef] = useState(() => shownRef<NativeMoleculeDeleteTarget | undefined>(undefined,
+    target => shownPart(target, documentRef.current.pages[0].objects)));
   // The page point the canvas hover was last resolved at: picks a hovered bond's nearer atom
   // when an element key is typed with the pointer resting on the bond.
   const hoverPagePointRef = useRef<ClientPoint | undefined>(undefined);
@@ -3326,9 +3338,11 @@ export function MainWindow({
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
   // exists); the render-body assignment keeps the binding current without a stale closure.
   const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => void>(() => undefined);
-  const selectedNativeMoleculePartRef = useRef<NativeMoleculeSelectionPart | undefined>(undefined);
+  const [selectedNativeMoleculePartRef] = useState(() => shownRef<NativeMoleculeSelectionPart | undefined>(undefined,
+    part => shownPart(part, documentRef.current.pages[0].objects)));
   const displayedGroupSelectionBoundsRef = useRef<SelectionBounds | undefined>(undefined);
-  const selectedNativeMoleculePartsRef = useRef<NativeMoleculeSelectionPart[]>([]);
+  const [selectedNativeMoleculePartsRef] = useState(() => shownRef<NativeMoleculeSelectionPart[]>([],
+    parts => shownParts(parts, documentRef.current.pages[0].objects)));
   // Latest visible-toolset set, read synchronously in toggleToolset to decide whether a toggle is
   // closing the Rings toolbar (so we can clear the ring selection deliberately) without depending
   // on a possibly-stale render closure.
@@ -3732,12 +3746,18 @@ export function MainWindow({
   const drawsFromAtomToolActive = bondToolActive || chainToolActive || activeNativeTemplateId !== undefined;
   const activeChargeToolValue = chargeValueForToolCommand(activeToolState.activeCommandId);
   const activeMechanismArrowKind = mechanismArrowKindForToolCommand(activeToolState.activeCommandId);
+  // Tools that change a drawing's atoms, bonds or marks: over a drawing shown as its 3D model alone they only say how
+  // to edit it. Text, shapes, reaction arrows and the Select tool work there as anywhere.
+  const toolEditsDrawingsActive = drawsFromAtomToolActive || activeChargeToolValue !== undefined ||
+    activeMechanismArrowKind !== undefined || activeToolState.activeCommandId === "tool.atom" ||
+    activeToolState.activeCommandId === "tool.eraser";
   const activeNativeArtTool = nativeArtToolForCommand(activeToolState.activeCommandId);
   // An arrow-editing art tool (line/arrow, or a curved/fishhook arrow arc) is active: the arrow under
   // the pointer (or just drawn) keeps its direct-edit dot handles.
   const activeArtLineDrawToolActive = activeNativeArtTool !== undefined &&
     nativeArtToolSupportsArrowHoverEdit(activeNativeArtTool.commandId);
   const activePage = document.pages[0];
+  const model3dPaper = useWorkshop3dPaper(pageRef);
   // Drafts stay on the original atom in history. Render the plan Enter commits (`finishedAtomLabelDraft`),
   // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
   // same function on the same inputs: the draft baseline restored first, then the attachment judged at
@@ -3791,7 +3811,8 @@ export function MainWindow({
   // Move previews retain this plan and translate the paint/hits; crossing gaps stay at
   // their start geometry until the real document is rendered once on release.
   const pageSvgRenderPlan = useMemo(() =>
-    markFrame("planPageSvgRender", () => planPageSvgRender(plannedDisplayPage, { directElectronMarkEditing })), [plannedDisplayPage, directElectronMarkEditing]);
+    markFrame("planPageSvgRender", () => planPageSvgRender(plannedDisplayPage, { directElectronMarkEditing, paper: model3dPaper })),
+  [plannedDisplayPage, directElectronMarkEditing, model3dPaper]);
   const previousOverlayFragmentsRef = useRef<ReadonlyMap<string, readonly PageSvgElementFragment[]> | undefined>(undefined);
   const baseObjectOverlayFragments = useMemo(() => {
     const next = reuseUnchangedFragments(
@@ -4338,6 +4359,7 @@ export function MainWindow({
   // copy-and-reparse `toEngineDocument` would make — 150–200 ms per open of a 5,000-molecule file.
   // A caller holding a document it still uses must pass `toEngineDocument(document)` instead.
   const resetDocumentHistory = useCallback((nextDocument: ChemDraftDocument, nextFileState: NativeFileState = { dirty: false }, openedFromFile = false) => {
+    workshop3dEndRef.current();
     savedDocumentsRef.current.delete(activeDocumentTabIdRef.current);
     if (nextDocument.selection.objectIds.length === 0) {
       toolbarStyleTargetRef.current = undefined;
@@ -4616,7 +4638,8 @@ export function MainWindow({
     onCommit?: NonNullable<Parameters<typeof commitWithPageFit>[3]>["onCommit"],
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void,
     chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY,
-    stillCurrent?: () => boolean, // false once the caller is superseded: no commit and no status
+    // False once the caller is superseded: no commit and no status. `answered`: false where no answer came.
+    stillCurrent?: (answered: boolean) => boolean,
     write = false // as `commitDocumentChange`
   ): boolean => {
     if (pageFitPendingRef.current) { setStatus("Finish the page size question before editing."); return false; }
@@ -4651,15 +4674,21 @@ export function MainWindow({
         return false;
       }
       const tabId = activeDocumentTabIdRef.current;
+      /** Set once the question is answered; `stillCurrent` is told, so Draw 3D View ends no held turn without one. */
+      let answered = false;
       const pending = commitWithPageFit(before, proposed, document => commitDocumentChange(document, label, true, assertFinalDocument, chemistry, write), {
         onCommit,
         consent: new PageEnlargementConsent(shortcutPlatform),
-        isCurrent: () => mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
-          assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.() !== false
+        isCurrent: () => {
+          answered = true;
+          return mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
+            assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.(true) !== false;
+        }
       });
       if (pending) {
         pageFitPendingRef.current += 1;
-        void pending.catch(error => { if (stillCurrent?.() !== false) setStatus(String(error)); }).finally(() => { pageFitPendingRef.current -= 1; });
+        void pending.catch(error => { if (stillCurrent?.(answered) !== false) setStatus(String(error)); })
+          .finally(() => { pageFitPendingRef.current -= 1; });
       }
       return true;
     } finally { resumeTextEdit?.(); }
@@ -6546,6 +6575,7 @@ export function MainWindow({
       spin3dSessionGenerationRef.current += 1;
       deferredSpinGesturesRef.current = [];
       spin3dTugDragRef.current = undefined;
+      spinAtomPull.end();
     }
     if (!next || next.sourceMolecule !== spin3dStateRef.current?.sourceMolecule) setSpin3dErrorMessage(undefined);
     spin3dStateRef.current = next;
@@ -6602,6 +6632,59 @@ export function MainWindow({
     return cancelled;
   }, [applySpin]);
 
+  const cancelSpin3dForWorkshop = useCallback(() => {
+    spinAtomPull.end();
+    cancelSpin3dSession();
+  }, [cancelSpin3dSession, spinAtomPull]);
+  // Assigned where the tool switch and the drag refs exist, further down.
+  const selectToolForWorkshopRef = useRef<() => boolean>(() => false);
+  // A move previewed by re-planning the page (text attached to an arrow): the live model gives way to that picture.
+  const previewMovedIds = useMemo(() => {
+    if (gesturePagePreview?.source !== document) return undefined;
+    const before = new Set<DocumentObject>(document.pages[0].objects);
+    return gesturePagePreview.page.objects.filter(object => !before.has(object)).map(object => object.id);
+  }, [gesturePagePreview, document]);
+  const { layer: workshop3dLayer, workshop: workshop3d, standInKey: workshop3dStandIns,
+    unsettledKey: workshop3dUnsettled, gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
+    tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
+    nativePartObjectId: selectedNativeMoleculePart?.objectId,
+    selectToolActive: activeToolState.activeCommandId === "tool.select",
+    pageElement: pageRef, pxPerUnit: viewport.scale,
+    commit: (update, label) => commitDocumentChange(update, label),
+    setStatus, cancelSpin3d: cancelSpin3dForWorkshop,
+    appendStatus: message => setStatus(current => !current ? message
+      : current.includes(message) ? current : `${current}${/[.!?…]$/.test(current) ? "" : "."} ${message}`),
+    statusSerial: () => statusWritesRef.current,
+    gestureHeld: () => pointerGestureHeld() ||
+      pointerGestures().some(gesture => downPointersRef.current.has(gesture.pointerId)),
+    selectTool: () => selectToolForWorkshopRef.current(),
+    // The close of a label edit is handled after this hook has seen it cleared, hence both.
+    draftOpen: () => activeAtomLabelEditRef.current !== undefined || previousAtomLabelEditRef.current !== undefined,
+    modalDialogOpen: () => hasOpenModalDialog() ||
+      (dialogCoordinatorRef.current?.modalDialogOpen(activeDocumentTabIdRef.current) ?? false),
+    // A drawing's handle held or its Rotate or stretch box open: a model's record waits, so that change is not cut off.
+    drawingHeld: Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
+      objectResizeReadout || projectedPlaneTiltReadout),
+    movingIds: objectTransformPreview?.objectIds ?? previewMovedIds
+  });
+  workshop3dGestureEndedRef.current = workshop3dGestureEnded;
+  workshop3dEndRef.current = workshop3d.end;
+  workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
+  const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
+    workshop: workshop3d, tabId: activeDocumentTabId, setStatus,
+    // Through the registry, as the menu item, so that what refuses a command (the quit question, the question about
+    // kept drawings, a held gesture) refuses this too. The registry calls the handler at once, which reads the target:
+    // the molecule the panel showed, not whichever the newest document selects.
+    drawView: (id, tabId) => {
+      drawModel3dViewPanelTargetRef.current = { id, tabId };
+      try {
+        void invokeCommandRef.current(structureDrawModel3dViewCommandId);
+      } finally {
+        drawModel3dViewPanelTargetRef.current = undefined;
+      }
+    }
+  });
+
   // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
   // shows (the tug rides the Spin 3D overlay); otherwise it is Spin 3D. Read when Esc or Undo closes it.
   const openSpin3dViewCanceledStatus = useCallback((): string => {
@@ -6633,7 +6716,7 @@ export function MainWindow({
   // except when the molecule itself changed under the session (Clean Up, a style edit,
   // a plugin write): no orientation of the stale overlay can ever flatten then, so the
   // session ends and the user reopens Spin 3D on the molecule as it is drawn now.
-  const commitSpinFlatten = useCallback(async () => {
+  const flattenSpinView = useCallback(async () => {
     let state = spin3dStateRef.current;
     if (!state) return;
     const objectId = state.objectId;
@@ -6642,17 +6725,10 @@ export function MainWindow({
     // Capture the session token: the stereo perception below is async, and a cancel-and-restart on
     // the same molecule during that await must not let this stale continuation commit old coords.
     const sessionGeneration = spin3dSessionGenerationRef.current;
-    // Perceive which atoms are ACTUAL stereocenters so graphic wedge/hash bonds on non-chiral
-    // atoms (a common "projects toward/away" depiction cue) are dropped on flatten instead of
-    // being mistaken for specified stereo and refusing the whole commit. OCL is lazy-loaded and
-    // perception is best-effort — any failure falls back to the legacy "every drawn wedge is a
-    // center" behavior.
-    let stereoCenterAtomIds: ReadonlySet<string> | undefined;
-    // Injected into flatten so it can READ ITS OWN wedge output back with the real CIP engine and
-    // repair (or refuse) any center that would otherwise commit a different stereoisomer.
-    let perceiveStereo: StereoPerceiver | undefined;
-    // Axial stereochemistry (allene / atropisomer) has no 2D wedge encoding — warn on commit.
-    let unrepresentableStereoKinds: string[] | undefined;
+    // Which atoms are ACTUAL stereocenters (a wedge on another atom is a depth cue, not stereo), the reader flatten
+    // checks its own wedges with, and axial stereo a flat drawing can't show: `prepareSpin3dFlatten`, which Draw 3D
+    // View uses too. OCL is lazy-loaded and perception is best-effort: without it every drawn wedge is a center.
+    let prepared: Spin3dFlattenPreparation | undefined;
     let flattenTarget: MoleculeObject | undefined;
     for (const page of documentRef.current.pages) {
       const found = page.objects.find(
@@ -6669,37 +6745,22 @@ export function MainWindow({
         return;
       }
       try {
-        // The same spelling flatten uses for its read-back, so the centers found here are the
-        // centers the guard can hold to (abbreviated labels as R-groups, not dummy carbons).
-        // From what the molecule means: the drawing from before a tilt, not the tilted picture.
-        const meant = moleculeBeforeTilt(flattenTarget);
-        const warnings: string[] = [];
-        const molfile = stereoPerceptionMolfile(meant, warnings);
-        dropKeptDashedSingleWarning(meant, warnings);
-        if (warnings.length) setStatus(warnings.join(" "));
-        const { perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo } = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
-        perceiveStereo = perceiveStereoCentersFromMolfile;
-        const perAtom = perceiveStereoCentersFromMolfile(molfile);
-        if (perAtom.length === flattenTarget.atoms.length) {
-          const ids = new Set<string>();
-          flattenTarget.atoms.forEach((atom, index) => {
-            if (perAtom[index]?.isStereoCenter) ids.add(atom.id);
-          });
-          stereoCenterAtomIds = ids;
-        }
-        const unrepresentable = perceiveUnrepresentableStereo(molfile);
-        const kinds: string[] = [];
-        if (unrepresentable.alleneAtoms.length > 0) kinds.push("allene");
-        if (unrepresentable.atropisomerBonds.length > 0) kinds.push("atropisomer");
-        if (kinds.length > 0) unrepresentableStereoKinds = kinds;
+        // First without OCL: the perception spelling's notes, and an unknown bond order refused, before anything waits.
+        const spelled = prepareSpin3dFlatten(flattenTarget, undefined);
+        if (spelled.notes.length) setStatus(spelled.notes.join(" "));
       } catch (error) {
-        if (error instanceof UnknownBondOrderError) {
-          reportSpin3dError(`Cannot flatten this view: ${error.message}`);
-          applySpin({ ...state, dragging: false, lastClient: undefined });
-          return;
-        }
+        // Only an unknown bond order is thrown (`prepareSpin3dFlatten`).
+        reportSpin3dError(`Cannot flatten this view: ${error instanceof Error ? error.message : String(error)}`);
+        applySpin({ ...state, dragging: false, lastClient: undefined });
+        return;
+      }
+      let ocl: Spin3dFlattenOcl | undefined;
+      try {
+        ocl = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
+      } catch {
         /* best-effort: fall back to legacy behavior (treat every drawn wedge as a center) */
       }
+      prepared = prepareSpin3dFlatten(flattenTarget, ocl);
       // The async perception yielded the event loop; abort if the spin session was replaced
       // (ended, switched molecule, or cancelled-and-restarted) while we awaited OCL.
       if (spin3dSessionGenerationRef.current !== sessionGeneration) return;
@@ -6720,16 +6781,16 @@ export function MainWindow({
       return;
     }
     if (spin3dSessionGenerationRef.current !== sessionGeneration || documentRef.current !== sourceDocument ||
-        spin3dTugDragRef.current || interactive3dReleaseRef.current) return;
+        spin3dTugDragRef.current || interactive3dReleaseRef.current || spinAtomPull.refusesFlatten()) return;
     state = spin3dStateRef.current!;
     const viewMatrix = quatToViewMatrix(state.quat);
     let outcome: ReturnType<typeof flattenSpunMolecule>;
     try {
       outcome = flattenSpunMolecule(sourceDocument, state.objectId, state.coords3d, viewMatrix, {
         placement: state.placement,
-        stereoCenterAtomIds,
-        perceiveStereo,
-        perceiveDoubleBondStereo: cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile,
+        stereoCenterAtomIds: prepared?.stereoCenterAtomIds,
+        perceiveStereo: prepared?.perceiveStereo,
+        perceiveDoubleBondStereo: prepared?.perceiveDoubleBondStereo ?? cachedOclAdapter?.perceiveDoubleBondStereoFromMolfile,
         stereoReference
       });
     } catch (error) {
@@ -6755,26 +6816,12 @@ export function MainWindow({
     const committedDocument = attachSpin3dModelFromConformer(outcome.document, objectId, {
       coords3d, orientation: quat, engine
     });
-    const meaningful = outcome.warnings.filter((warning) => warning.code !== "perspective-cleanup");
-    // A dense polycyclic structure can emit the SAME benign warning (e.g. degenerate-drawn-parity)
-    // for many centers at once; listing the code 23× reads like 23 distinct problems. Collapse to
-    // one entry per code with a count so the status conveys "one kind of caveat, N centers".
-    const codeCounts = new Map<string, number>();
-    for (const warning of meaningful) codeCounts.set(warning.code, (codeCounts.get(warning.code) ?? 0) + 1);
-    const codeSummary = [...codeCounts.entries()]
-      .map(([code, count]) => (count > 1 ? `${code} ×${count}` : code))
-      .join(", ");
-    const baseStatus =
-      meaningful.length > 0
-        ? `Flattened perspective with ${meaningful.length} warning(s): ${codeSummary}`
-        : "Flattened to a 2D perspective";
-    // Axial stereochemistry has no 2D wedge encoding: the spun 3D model kept it, but the flat
-    // drawing can't show it and it will not survive an export or a structural edit.
-    const stereoNote = unrepresentableStereoKinds
-      ? ` — note: ${unrepresentableStereoKinds.join(" & ")} stereochemistry isn't captured by the flat drawing (kept in the 3D model; lost on export or a structural edit)`
-      : "";
-    const omittedDashedBondNote = stereoReference.omittedContact
-      ? ` — ${omittedDativeContactStorageWarning(flattenTarget, stereoReference.omittedContact)}` : "";
+    // One entry per warning code with a count, and the notes for axial stereo the flat drawing can't show and a dashed
+    // bond the stored copy leaves out: the words Draw 3D View shares (`spin3dFlattenStatus`).
+    const flattenStatus = spin3dFlattenStatus(outcome.warnings, [
+      unrepresentableStereoNote(prepared?.unrepresentableStereoKinds ?? []),
+      omittedDashedBondNote(flattenTarget, stereoReference)
+    ]);
     try {
       commitDocumentChangeWithPageFit(committedDocument, historyLabel, () => {
         const flattened = findDocumentObject(documentRef.current, objectId);
@@ -6782,7 +6829,7 @@ export function MainWindow({
           spin3dModelCacheRef.current.set(objectId, { signature: conformerGraphSignature(flattened), coords3d, quat, engine });
         }
         if (spin3dSessionGenerationRef.current === sessionGeneration) applySpin(undefined);
-        setStatus(baseStatus + stereoNote + omittedDashedBondNote);
+        setStatus(flattenStatus);
       }, present => {
         try {
           assertSpin3dDocumentIdentity(sourceDocument, present, stereoReference);
@@ -6800,6 +6847,11 @@ export function MainWindow({
       reportSpin3dError(errorStatusText(error));
     }
   }, [applySpin, cancelSpin3dSession, commitDocumentChangeWithPageFit, reportSpin3dError]);
+
+  // A pull still held or settling is waited for first.
+  const commitSpinFlatten = useCallback((): Promise<void> => spinAtomPull.busy()
+    ? spinAtomPull.flattenAfterSettle(() => spin3dSessionGenerationRef.current, flattenSpinView)
+    : flattenSpinView(), [flattenSpinView]);
 
   // Preload the OCL stereo perceiver once so the synchronous rotate-commit paths can run the
   // read-back guard. Perception depends only on the molecule graph, so a single load serves every
@@ -6881,10 +6933,39 @@ export function MainWindow({
   const spin3dModelCacheRef = useRef<Map<string, { signature: string; coords3d: Float64Array; quat: Quaternion; engine?: Spin3dEngineProvenance }>>(
     new Map()
   );
+  // Draw 3D View (`structure.model3d.drawView`, documentWindow/workshop3d/drawModel3dView.ts): one Undo step. Once it is
+  // written Spin 3D's memo of the molecule goes, so Spin 3D goes on from the model the drawing holds.
+  const drawModel3dViewHostRef = useRef<Model3dViewDrawerHost | undefined>(undefined);
+  /** Set only while the panel's button runs the command: the tab and molecule it was pressed for. */
+  const drawModel3dViewPanelTargetRef = useRef<{ id: string; tabId: string } | undefined>(undefined);
+  const drawModel3dViewDrawingHeld = Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
+    objectResizeReadout || projectedPlaneTiltReadout);
+  drawModel3dViewHostRef.current = {
+    tabId: () => activeDocumentTabIdRef.current,
+    document: () => documentRef.current,
+    nativePartObjectId: () => selectedNativeMoleculePartsRef.current.at(-1)?.objectId,
+    drawingHeld: () => drawModel3dViewDrawingHeld,
+    loadedEngines: () => spin3dRdkit && cachedOclAdapter ? { rdkit: spin3dRdkit, ocl: cachedOclAdapter } : undefined,
+    // As Spin 3D loads them (§13: on first use, never at startup).
+    loadEngines: async () => {
+      const [rdkit, ocl] = await Promise.all([loadSpin3dRdkit(), cachedOclAdapter ?? import("@chemdraft/ocl-adapter")]);
+      cachedOclAdapter = ocl;
+      return { rdkit, ocl };
+    },
+    workshop: () => workshop3d,
+    cancelSpin3d: cancelSpin3dForWorkshop,
+    setStatus,
+    commit: ({ document: next, label, objectId, check, committed, stillCurrent }) =>
+      void commitDocumentChangeWithPageFit(next, label, () => {
+        if (committed()) spin3dModelCacheRef.current.delete(objectId);
+      }, check, PRESERVE_CHEMISTRY, stillCurrent)
+  };
+  const [drawModel3dView] = useState(() => new Model3dViewDrawer(() => drawModel3dViewHostRef.current!));
   // The generation currently awaited (no overlay yet): repeated Spin 3D clicks for
   // the same structure are absorbed instead of stacking engine jobs in the worker.
   const spin3dPendingRef = useRef<{ molecule: MoleculeObject; objectId: string; cancel: () => void } | undefined>(undefined);
-  // The worker request whose overlay is up but whose refinement has not finished: ending the session calls it.
+  // The refinement still out for the overlay (its worker request's cancel, or the in-page fallback's mark):
+  // ending the session calls it, and atoms can't be pulled until it is gone.
   const spin3dRefineCancelRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => {
     const refineCancel = spin3dRefineCancelRef.current;
@@ -7201,6 +7282,8 @@ export function MainWindow({
         setStatus(viewNow() === "Interactive 3D" ? "Selection changed; Interactive 3D canceled" : "Selection changed; spin canceled");
         return;
       }
+      // A shape a pull has shown stays: no retry's or fallback's shape replaces it.
+      if (spin3dStateRef.current?.sourceMolecule === molecule && spinAtomPull.showed(spin3dStateRef.current.coords3d)) return;
       const embeddedCoords = conformer.mapping.coords3dByOriginalAtom;
       const drawnPoints = molecule.atoms.map(atom => ({ x: atom.x, y: atom.y }));
       const openingOrientation = drawingFittedViewQuaternion(embeddedCoords, drawnPoints);
@@ -7248,7 +7331,8 @@ export function MainWindow({
     const handleRefined = (conformer: Generate3DConformerResult): void => {
       if (spin3dRequestRef.current !== requestToken) return;
       const state = spin3dStateRef.current;
-      if (!state || state.objectId !== objectId || interactive3dArmRef.current?.objectId === objectId) return;
+      if (!state || state.objectId !== objectId || interactive3dArmRef.current?.objectId === objectId ||
+        spinAtomPull.showed(state.coords3d)) return;
       traceInfo("spin.refined-callback", {
         atomCount: conformer.originalAtomCount,
         warningCount: conformer.warnings.length,
@@ -7277,6 +7361,9 @@ export function MainWindow({
 
     const runInPage = async (): Promise<void> => {
       const path: Spin3dTracePath = "in-page";
+      // The fallback refines the shape too: out until it ends, however it ends.
+      const inPage = (): void => undefined;
+      spin3dRefineCancelRef.current = inPage;
       try {
         const importSpan = startSpin3dTraceSpan({
           sessionId,
@@ -7336,6 +7423,8 @@ export function MainWindow({
           error: (error as Error).message
         });
         setStatus(`${viewNow() === "Interactive 3D" ? "Interactive 3D unavailable" : "3D spin unavailable"}: ${errorStatusText(error)}`);
+      } finally {
+        if (spin3dRefineCancelRef.current === inPage) spin3dRefineCancelRef.current = undefined;
       }
     };
 
@@ -7344,6 +7433,8 @@ export function MainWindow({
       traceInfo("worker.client", { path: "worker", message: "available" });
       let retriedAfterCrash = false;
       const dispatch = (): void => {
+        // This request's refinement is over, however it ended; a newer request's mark stays.
+        const ended = (): void => { if (spin3dRefineCancelRef.current === cancel) spin3dRefineCancelRef.current = undefined; };
         const cancel = client.generate(molfile, molecule.atoms.length, conformerOptions, spin3dSettingsRef.current.enginePreference, {
           onEmbedded: (result) => {
             if (spin3dRequestRef.current !== requestToken) return;
@@ -7355,11 +7446,12 @@ export function MainWindow({
             else cancel();
           },
           onRefined: (result) => {
-            if (spin3dRefineCancelRef.current === cancel) spin3dRefineCancelRef.current = undefined;
+            ended();
             handleRefined(result);
           },
+          onEnded: ended, // the ends that reach no other handler too: no refined shape to follow, a cancel
           onError: (message, info) => {
-            if (spin3dRefineCancelRef.current === cancel) spin3dRefineCancelRef.current = undefined;
+            ended();
             if (spin3dRequestRef.current !== requestToken) return;
             clearSlowTimer();
             spin3dPendingRef.current = undefined;
@@ -7478,20 +7570,7 @@ export function MainWindow({
   const spinOverlayTugHit = useCallback((state: Spin3dState, pageX: number, pageY: number, coords = state.coords3d) => {
     const tugWorkspace = interactive3dWorkspaceRef.current;
     if (!tugWorkspace?.session || tugWorkspace.objectId !== state.objectId) return undefined;
-    const projection = projectSpin(coords, state.bondPairs, state.quat, state.placement);
-    const hitRadius = Math.max(6, 0.5 * state.placement.scale * medianBondLength3d(coords, state.bondPairs));
-    let bestIndex = -1;
-    let bestScore = Infinity;
-    for (const atom of projection.atoms) {
-      const dist = Math.hypot(atom.sx - pageX, atom.sy - pageY);
-      // Break ties toward the nearer-the-viewer atom (larger depth) so overlapping atoms
-      // grab the one on top.
-      const score = dist - atom.depth * 1e-3;
-      if (dist <= hitRadius && score < bestScore) {
-        bestScore = score;
-        bestIndex = atom.index;
-      }
-    }
+    const bestIndex = spinOverlayAtomAt(state, pageX, pageY, coords) ?? -1;
     const atomId = interactive3dAtomIdByIndexRef.current[bestIndex];
     return atomId ? { index: bestIndex, atomId, openId: tugWorkspace.openId } : undefined;
   }, []);
@@ -7520,9 +7599,14 @@ export function MainWindow({
       sendInteractive3dDragCommandRef.current("beginDrag", hit.atomId);
       return;
     }
+    // An atom is tested before the rotate area: one drawn outside it pulls (or turns), never flattens.
+    const pull = spinAtomPull.press(spinPullPointer(event, documentRef.current.pages[0], { x: pageX, y: pageY }));
+    if (pull === "pull") try { captureGesturePointer(event.currentTarget, event.pointerId); } catch { /* best-effort */ }
+    if (pull === "pull" || pull === "ignored") return;
     const projection = projectSpin(state.previewCoords3d ?? state.coords3d, state.bondPairs, state.quat, state.placement);
     const rotateBox = spinOverlayRotateBox(state.selectionBox, projection.atoms.map(atom => ({ x: atom.sx, y: atom.sy })));
-    const insideBox = spinOverlayInsideRotateArea(event, documentRef.current.pages[0], rotateBox, pageX, pageY);
+    const insideBox = pull === "turn" || spinOverlayInsideRotateArea(
+      event.currentTarget.getBoundingClientRect(), documentRef.current.pages[0], rotateBox, pageX, pageY);
     if (!insideBox) {
       // Click outside the rotate area commits the current orientation. A queued
       // click waits for this asynchronous flatten before replaying another gesture.
@@ -7550,13 +7634,7 @@ export function MainWindow({
     const tug = spin3dTugDragRef.current;
     if (tug && tug.pointerId === event.pointerId) {
       const { x: pageX, y: pageY } = spinOverlayPagePoint(event, documentRef.current.pages[0]);
-      const scale = state.placement.scale > 1e-6 ? state.placement.scale : 1;
-      const viewDelta: Vec3 = [
-        (pageX - tug.startPageX) / scale,
-        -((pageY - tug.startPageY) / scale), // page y-down → view y-up
-        0
-      ];
-      const modelDelta = rotateVectorByQuat(quatConjugate(state.quat), viewDelta);
+      const modelDelta = spinPageDeltaToModel(state.quat, state.placement, pageX - tug.startPageX, pageY - tug.startPageY);
       sendInteractive3dDragCommandRef.current("updateDrag", tug.atomId, {
         x: tug.startModel[0] + modelDelta[0],
         y: tug.startModel[1] + modelDelta[1],
@@ -7624,7 +7702,7 @@ export function MainWindow({
     }
     // Releasing a tug ends the drag on the sidecar (which runs its release settle); the overlay
     // keeps the settled geometry and stays in spin mode for the next tug/rotate.
-    if (settleSpin3dTug(event.pointerId, "release")) return;
+    if (settleSpin3dTug(event.pointerId, "release") || spinAtomPull.release(event.pointerId)) return;
     // Releasing ends the rotation but STAYS in spin mode — grab inside the box again
     // to keep rotating, or click outside to flatten (handled in pointer-down). Esc cancels.
     // Another pointer's release (a tug held beside the rotation) does not end it.
@@ -7699,6 +7777,9 @@ export function MainWindow({
     if (deferred?.down.pointerId === event.pointerId) {
       event.preventDefault();
       if (!deferred.up) deferred.move = snapshotSpinOverlayPointer(event);
+    } else if (spinAtomPull.held() && spinAtomPull.move(spinPullPointer(
+      event, documentRef.current.pages[0], spinOverlayPagePoint(event, documentRef.current.pages[0])))) {
+      event.preventDefault();
     } else if (spin3dTugDragRef.current?.pointerId === event.pointerId || spin3dStateRef.current?.dragging) {
       event.preventDefault();
       moveSpinOverlayPointer(event);
@@ -7711,6 +7792,24 @@ export function MainWindow({
     if (deferred?.down.pointerId === event.pointerId) deferred.up ??= snapshotSpinOverlayPointer(event);
     else finishSpinOverlayPointer(event);
   }, [finishSpinOverlayPointer]);
+
+  // What atom pulling (atomPull/spinAtomPull.ts) may do in this window; renewed each render.
+  spinAtomPull.connect({
+    view: () => spin3dStateRef.current,
+    interactive3d: objectId =>
+      interactive3dArmRef.current?.objectId === objectId || interactive3dWorkspaceRef.current?.objectId === objectId,
+    show: coords3d => { if (spin3dStateRef.current) applySpin({ ...spin3dStateRef.current, coords3d }); },
+    status: setStatus,
+    turn: ({ pointerId, clientX, clientY }) => {
+      if (!spin3dStateRef.current) return;
+      spinRotateMovesRef.current = 0;
+      spinRotatePointerIdRef.current = pointerId;
+      applySpin({ ...spin3dStateRef.current, dragging: true, lastClient: { x: clientX, y: clientY } });
+    },
+    refining: () => spin3dRefineCancelRef.current !== undefined,
+    // The reference the flatten checks with: the overlay's own, else the one flatten builds for it.
+    stereoReference: async view => view.stereoReference ?? spin3dStereoReference(view.sourceMolecule, spin3dRdkit ?? await loadSpin3dRdkit())
+  });
 
   const cleanUpSelectedStructure3d = useCallback(() => {
     const currentDocument = documentRef.current;
@@ -8004,6 +8103,7 @@ export function MainWindow({
     // is live: startSpin3d reuses a stored conformer or embeds a real one — never flat 2D.
     setSpin3dErrorMessage(undefined);
     interactive3dArmRef.current = { objectId };
+    spinAtomPull.end(); // its tug pulls from here on
     setInteractive3dArmToken((token) => token + 1);
     if (spin3dStateRef.current?.objectId !== objectId) {
       await startSpin3d("Interactive 3D");
@@ -8609,8 +8709,10 @@ export function MainWindow({
   }, []);
 
   const finalizeAtomLabelDraft = useCallback((state: AtomLabelEditState) => {
-    // History navigation and document replacement own the state they installed.
+    // History navigation and document replacement own the state they installed. A drawing hidden meanwhile is not
+    // written to.
     if (state.documentIdentity !== documentIdentityRef.current ||
+      hiddenDrawingMoleculeIds(documentRef.current.pages[0].objects).has(state.objectId) ||
       state.historyNavigation !== historyNavigationCountRef.current ||
       (!atomLabelEditKeepsStartingText(state) && !documentHasAtomLabelDraft(documentRef.current, state))) return undefined;
     // Nothing typed: the close writes, normalizes and records nothing (`atomLabelEditUntouched`).
@@ -10555,7 +10657,7 @@ export function MainWindow({
           ...currentDocument.selection.objectIds,
           ...(activeTextEditObjectId ? [activeTextEditObjectId] : [])
         ],
-        moleculePart: nativeSelectionColorTarget(selectedNativeMoleculePart),
+        moleculePart: nativeSelectionColorTarget(selectedNativeMoleculePartRef.current),
         textRange: hasSelectedTextRange && selected && selectedTextRange
           ? { objectId: selected.id, range: selectedTextRange }
           : undefined
@@ -11012,7 +11114,7 @@ export function MainWindow({
       : undefined;
     const liveColorSelection: ToolbarColorSelection = {
       objectIds: objectStyleObjectIds,
-      moleculePart: nativeSelectionColorTarget(selectedNativeMoleculePart)
+      moleculePart: nativeSelectionColorTarget(selectedNativeMoleculePartRef.current)
     };
     const colorSelection = resolveToolbarColorSelection(currentDocument, liveColorSelection, objectStyleTarget);
     const colorResult = applyToolbarColorToSelection(currentDocument, selectedColor, colorSelection);
@@ -11933,7 +12035,6 @@ export function MainWindow({
       return;
     }
     if (steppedFrom) userEditsRef.current.record(tabId, steppedFrom, nextHistory.present);
-
     const repeatUnitSelection = repeatUnitHistorySelectionsRef.current.get(nextHistory.present);
     if (markSelection) setSelectedNativeMoleculeParts(markSelection);
     else if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
@@ -11982,6 +12083,7 @@ export function MainWindow({
     installDocumentHistory, openSpin3dViewCanceledStatus, snapshotDragRefs, spin3dRotationHeld]);
 
   const cancelDocumentTabSessions = useCallback(() => {
+    workshop3dEndRef.current();
     // Whether any preview is in the document now: the dirty rule then settles the flag after the rollback.
     const previewing = interactionSessions.flushBaseDocument() !== undefined;
     // Roll back any chooser preview still open (a live drag, a system Colors value not yet committed) first,
@@ -12061,6 +12163,7 @@ export function MainWindow({
     clearObjectTransformReadouts, reconcileSavedDocumentDirtyState, releaseGesturePointer, replacePresentDocument, updateObjectResizeInput, updateRotationInput]);
 
   const clearDocumentInteractionState = useCallback((options: { clearSpin3dModelCache?: boolean } = {}) => {
+    workshop3dEndRef.current();
     cancelSpin3dSession(undefined, { clearModelCache: options.clearSpin3dModelCache });
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
@@ -12848,6 +12951,7 @@ export function MainWindow({
       previewArrangementSpacing: (tabId, percent) => previewSpacingRef.current(tabId, percent),
       applyArrangementSpacing: (tabId, percent) => applySpacingRef.current(tabId, percent),
       onSpacingSettled: tabId => { nativeSpacingSourcesRef.current.delete(tabId); }, onError: setStatus,
+      onDialogsChanged: () => workshop3dDialogsChangedRef.current(),
       onPageEnlargementClosed: tabId => {
         if (activeDocumentTabIdRef.current === tabId) canvasRegionRef.current?.focus({ preventScroll: true });
       },
@@ -14357,6 +14461,20 @@ export function MainWindow({
     if (openObjectRotateInput(objectId, true) && ask) rotationToFocusRef.current = rotationInputRef.current;
   }, [effectiveNativePalette, openObjectRotateInput, paletteCommitHold, snapshotDragRefs, switchToSelectTool]);
 
+  selectToolForWorkshopRef.current = () => {
+    // Switching tools would leave a drag running.
+    if (snapshotDragRefs.some(ref => ref.current)) {
+      setStatus("Finish the drag first, then use 3D Workshop");
+      return false;
+    }
+    setActiveTextEditObjectId(undefined);
+    setActiveAtomLabelEdit(undefined);
+    toolBeforeTextPlacementRef.current = undefined;
+    toolBeforeEyedropperRef.current = undefined;
+    switchToSelectTool();
+    return true;
+  };
+
   const coreCommandBindingsRef = useRef<Map<string, { spec: CommandSpec; run: () => Promise<void> }>>(
     new Map()
   );
@@ -15134,6 +15252,22 @@ export function MainWindow({
 
     const objectStyleCommandIds = new Set(objectStyleActions.map((action) => action.id));
 
+    for (const [id, title] of [
+      [WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D"], [WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D"],
+      [WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both"], [WORKSHOP3D_RENEW_COMMAND_ID, "Make a new 3D model"]
+    ] as const) {
+      register({ id, title, icon: "style", source: "core" }, () => { workshop3d.invoke(id); });
+    }
+    const drawViewDisabledReason =
+      drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled);
+    register({
+      id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
+      enabled: drawViewDisabledReason === undefined, disabledReason: drawViewDisabledReason
+    }, () => {
+      const panel = drawModel3dViewPanelTargetRef.current;
+      return drawModel3dView.run(panel?.id, panel && { tabId: panel.tabId });
+    });
+
     toolCommandSpecs.forEach((tool) => {
       if (
         // `toolCommandSpecs` is derived from the CUSTOMIZABLE toolset registry, so a command the user
@@ -15166,6 +15300,7 @@ export function MainWindow({
         }
 
         if (tool.id === structureSpin3dCommandId) {
+          workshop3dEndRef.current();
           // A plain Spin 3D never inherits an Interactive 3D request that did not open (its conformer was
           // refused, or it was abandoned): with no overlay and no workspace up for the armed molecule, the
           // arm is stale and would attach a session the user did not ask for.
@@ -15179,7 +15314,9 @@ export function MainWindow({
         }
 
         if (tool.id === structureInteractive3dCommandId) {
-          void openInteractive3dWorkspace();
+          // The old window and a live model are never on the page together.
+          if (shouldUseLegacyInteractive3dWorkspace()) { workshop3dEndRef.current(); void openInteractive3dWorkspace(); }
+          else workshop3dPanelCommand();
           return;
         }
 
@@ -15456,6 +15593,9 @@ export function MainWindow({
     insertTemplateToTab,
     inspectorSubject,
     openInteractive3dWorkspace,
+    workshop3d,
+    workshop3dUnsettled,
+    workshop3dPanelCommand,
     openDocumentFromNativePicker,
     openCustomPageSizeDialog,
     pasteClipboard,
@@ -17152,6 +17292,36 @@ export function MainWindow({
     return () => window.removeEventListener("focus", resumeInlineEditor);
   }, [focusAtomLabelEditorDom, focusTextObjectEditorDom]);
 
+  // A drawing hidden by any road (menu, live view, Undo, a plugin or agent, a file, a tab) lets go of its parts: a
+  // selected part, or a mark hidden with the drawing, becomes the selection of the whole molecule. What reads a part
+  // never answers one there, even before this runs (`shownDrawings.ts`).
+  useLayoutEffect(() => {
+    const objects = document.pages[0].objects;
+    const hidden = hiddenDrawingMoleculeIds(objects);
+    if (!hidden.size || quitMutationFrozenRef.current) return;
+    const inHidden = (target: { objectId: string } | undefined) => target !== undefined && hidden.has(target.objectId);
+    if (inHidden(heldHoveredNativeAtom)) setHoveredNativeAtom(undefined);
+    if (inHidden(heldHoveredDeleteTarget) || inHidden(heldHoveredLabelPress)) assignHoveredNativeDeleteTarget(undefined);
+    if (objectContextMenu && objectContextMenu.targetKind !== "object" && inHidden(objectContextMenu)) {
+      setObjectContextMenu(undefined);
+    }
+    if (activeAtomLabelEdit && inHidden(activeAtomLabelEdit)) cancelAtomLabelEdit(activeAtomLabelEdit);
+    const owners = heldNativeMoleculeParts.filter(inHidden).map(part => part.objectId);
+    if (owners.length) setSelectedNativeMoleculeParts(parts => shownParts(parts, objects));
+    const hiddenMarks = storedModelHiddenMarkIds(objects);
+    const selected = document.selection.objectIds;
+    const next = [...new Set([...selected.flatMap(id => {
+      if (!hiddenMarks.has(id)) return [id];
+      const mark = objects.find(object => object.id === id);
+      return mark?.type === "electron-mark" && mark.anchor.objectId ? [mark.anchor.objectId] : [];
+    }), ...owners])];
+    if (next.length !== selected.length || next.some((id, index) => id !== selected[index])) {
+      replacePresentDocument(current => selectDocumentObjects(current, current.pages[0].id, next));
+    }
+  }, [document, workshop3dStandIns, heldNativeMoleculeParts, heldHoveredNativeAtom, heldHoveredDeleteTarget,
+    heldHoveredLabelPress, objectContextMenu, activeAtomLabelEdit, assignHoveredNativeDeleteTarget, cancelAtomLabelEdit,
+    replacePresentDocument]);
+
   // The one place an atom-label edit's close is handled. Dozens of paths end an edit by clearing
   // `activeAtomLabelEdit` directly — a tool picked in the palette, a palette command, a click on the
   // canvas, a document change — and each would otherwise leave the edited atom selected for the next
@@ -17161,6 +17331,7 @@ export function MainWindow({
     const previous = previousAtomLabelEditRef.current;
     previousAtomLabelEditRef.current = activeAtomLabelEdit;
     if (!previous || (activeAtomLabelEdit?.objectId === previous.objectId && activeAtomLabelEdit.atomId === previous.atomId)) return;
+    workshop3dGestureEndedRef.current();
     const cancelled = cancelledAtomLabelEditRef.current;
     cancelledAtomLabelEditRef.current = undefined;
     const finalized = finalizedAtomLabelEditRef.current;
@@ -18182,7 +18353,7 @@ export function MainWindow({
 
       // A held Spin 3D tug settles as its release does; a queued press that loses its capture is
       // recorded as released at its last recorded position, and the ordinary replay decides what it does.
-      if (settleSpin3dTug(pointerId, "lost capture")) return;
+      if (settleSpin3dTug(pointerId, "lost capture") || spinAtomPull.release(pointerId)) return;
       const queuedPress = deferredSpinGesturesRef.current.at(-1);
       if (queuedPress && queuedPress.down.pointerId === pointerId && !queuedPress.up) {
         queuedPress.up = queuedPress.move ?? queuedPress.down;
@@ -18481,7 +18652,7 @@ export function MainWindow({
         const litTarget = hoveredNativeKeyTarget();
         const routeFor = (candidate: string) => activeNativeTargetShortcutCommand(
           documentRef.current,
-          selectedNativeMoleculePart,
+          selectedNativeMoleculePartRef.current,
           pointerTarget ?? litTarget,
           candidate,
           tables
@@ -18758,7 +18929,7 @@ export function MainWindow({
     if (spin3dStateRef.current) {
       event.preventDefault();
       event.stopPropagation();
-      cancelSpin3dSession(openSpin3dViewCanceledStatus());
+      if (!spinAtomPull.cancel()) cancelSpin3dSession(openSpin3dViewCanceledStatus());
       return;
     }
     const pendingSpin = spin3dPendingRef.current;
@@ -19651,7 +19822,10 @@ export function MainWindow({
   ) => {
     const previousMolecule = findDocumentObject(sourceDocument, objectId);
     let refusal: string | undefined;
+    let covered = false;
     const { document: nextDocument, refusal: sproutRefusal } = nativeFreeformSingleBondToolAtPoint(sourceDocument, objectId, atomId, point, {
+      modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale,
+      onModelCovers: () => { covered = true; },
       forceCustomLength,
       bondStyle,
       bondOrder,
@@ -19677,7 +19851,8 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     setStatus(
       nextDocument === sourceDocument
-        ? sproutRefusal === "sprout-page-edge"
+        ? covered ? MODEL_COVERS_STATUS
+          : sproutRefusal === "sprout-page-edge"
           ? `Freeform bond not placed: ${nativeBondPageEdgeRefusal}`
           : refusal === nativeHydrogenBondNeedsAtomsSentence ? refusal
           : refusal ? `Freeform bond not placed: ${refusal}` : "Freeform bond not placed"
@@ -19750,10 +19925,11 @@ export function MainWindow({
           eventTarget,
           hitToleranceForScale(viewportRef.current.scale)
         );
-    const target = overNonMolecule ? undefined : targetAtPoint();
+    const target = overNonMolecule || workshop3d.takesPoint(point, eventTarget) ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
-      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
+      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale)
       : undefined;
     // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
@@ -19831,7 +20007,8 @@ export function MainWindow({
     activeToolState.activeCommandId,
     assignHoveredNativeDeleteTarget,
     drawsFromAtomToolActive,
-    updateBondGrowthPreview
+    updateBondGrowthPreview,
+    workshop3d
   ]);
 
   // Hover-key edits, keyboard history navigation and label continuation all reuse pointermove's
@@ -19929,7 +20106,8 @@ export function MainWindow({
     // Where the drag ends, decided once: the release plans from the same inputs. An end on another
     // molecule's atom merges the two objects and bonds across them, so the rubber band points there.
     const preview = previewNativeMoleculeFreeformBondGrowth(molecule, drag.atomId, point, page.width, page.height,
-      { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey }, page.objects);
+      { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey,
+        modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale }, page.objects);
     // A hydrogen bond joins two atoms already drawn: a drag that ends anywhere else draws nothing, so no band.
     const joinsNothing = drag.bondStyle === "hydrogen" && preview !== undefined &&
       !preview.existingBond && !preview.targetAtomId && !preview.otherMoleculeTarget;
@@ -19962,7 +20140,8 @@ export function MainWindow({
     if (bond && !bond.existingBond && page.objects.some(object => object.type === "electron-mark")) {
       const release = nativeFreeformSingleBondToolAtPoint(selectDocumentObject(sourceDocument, drag.objectId), drag.objectId, drag.atomId,
         point, { forceCustomLength: drag.freeformUnlocked, bondStyle: drag.bondStyle,
-          bondOrder: drag.bondOrder, bondStereo: drag.bondStereo, placementAltKey: drag.altKey }).document;
+          bondOrder: drag.bondOrder, bondStereo: drag.bondStereo, placementAltKey: drag.altKey,
+          modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale }).document;
       const planned = committedMarksOfEdit(sourceDocument, release, structureEditChemistry("draw this bond"));
       if (planned.pages[0] !== page && planned.pages[0]?.id === page.id) marks = { bond, source: sourceDocument, page: planned.pages[0] };
     }
@@ -20055,9 +20234,13 @@ export function MainWindow({
       // pointer sets the head, so length and angle follow the drag (identical to ChemDraw's arrow).
       return applyNativeArtLineToolAtPoint(drag.startDocument, drag.startPoint, point, drag.artLineCommandId);
     }
+    // Asked afresh for every point of the drag.
+    nativePlacementSaying(drag).covered = false;
     if (drag.kind === "single-bond") {
       drag.bondPlacement = nativeSingleBondPlacementDrag(drag.placementDocument, drag.objectId, drag.startPoint, point, drag.altKey, {
         startDocument: drag.startDocument, previous: drag.bondPlacement,
+        modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale,
+        onModelCovers: () => { nativePlacementSaying(drag).covered = true; },
         bondStyle: drag.bondStyle, bondOrder: drag.bondOrder, bondStereo: drag.bondStereo
       });
       // A bond that only stood to be aimed is never what the drag leaves: where nothing was aimed, nothing is drawn.
@@ -20079,6 +20262,8 @@ export function MainWindow({
       saying.note = undefined;
       const onRefusal = (reason: string) => { drag.chainRefusal = reason; };
       const onAdjusted = (reason: string) => { saying.note = reason; };
+      const cover = { modelSlack: STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale,
+        onModelCovers: () => { saying.covered = true; } };
       if (drag.chainFlexible && drag.chainPath) {
         // Accumulate the pointer path (thinned to ~1.5 page px so a slow drag doesn't balloon it).
         // Preview and commit both re-plan from the same full path, so they always agree; the commit
@@ -20092,14 +20277,16 @@ export function MainWindow({
           placementAltKey: drag.altKey,
           pathPoints: [...drag.chainPath, point],
           onRefusal,
-          onAdjusted
+          onAdjusted,
+          ...cover
         });
       }
       return applyNativeChainTool(drag.startDocument, drag.startPoint, point, drag.chainAnchor, {
         preview: options.preview,
         placementAltKey: drag.altKey,
         onRefusal,
-        onAdjusted
+        onAdjusted,
+        ...cover
       });
     }
     return rotateNativeMoleculeObjectAroundPoint(
@@ -20117,7 +20304,8 @@ export function MainWindow({
     if (drag.kind === "chain") {
       // What the release will say, while the chain is drawn: a chain cut short, or none to draw.
       const saying = nativePlacementSaying(drag);
-      const said = frame === drag.startDocument ? drag.chainRefusal : saying.note && nativeChainNoteStatus(saying.note);
+      const said = saying.covered ? MODEL_COVERS_STATUS
+        : frame === drag.startDocument ? drag.chainRefusal : saying.note && nativeChainNoteStatus(saying.note);
       if (said) setStatus(said);
       else if (saying.shown) setStatus("");
       saying.shown = said !== undefined;
@@ -20218,6 +20406,7 @@ export function MainWindow({
       ? changed ? "Placed lone pair on hovered atom" : drag.dragging
         ? "Cannot place the lone pair there: it would fall outside the page. Drag toward the page."
         : "Cannot place a lone pair on this atom: there is no room inside the page."
+      : nativePlacementSayings.get(drag)?.covered ? MODEL_COVERS_STATUS
       : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
       : changed && drag.kind === "chain" && nativePlacementSayings.get(drag)?.note
       ? nativeChainNoteStatus(nativePlacementSayings.get(drag)!.note!)
@@ -20353,7 +20542,8 @@ export function MainWindow({
         // resolved origin once, just as they do after the move is committed.
         arrowPreviewObjects = new Map(page.objects.flatMap(object =>
           object.type === "mechanism-arrow" && arrowIds.has(object.id) ? [[object.id, {
-            object, interactionBounds: documentObjectInteractionBounds(object, page.objects)
+            object, interactionBounds: documentObjectInteractionBounds(object, page.objects),
+            handlePoints: mechanismArrowModelHandlePoints(page, object)
           }] as const] : []));
         const arrowPlan = planPageSvgRender({
           ...page, objects: page.objects.filter(object => arrowIds.has(object.id))
@@ -21942,6 +22132,34 @@ export function MainWindow({
       return;
     }
 
+    // A stored 3D model is an object of the page: the Select tool takes it whole, and a tool that edits drawings has
+    // nothing to edit where the drawing is hidden. Its drawn shape decides, not its box.
+    {
+      const modelSlack = STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale;
+      const pageObjects = document.pages[0].objects;
+      if (activeToolState.activeCommandId === "tool.select") {
+        const model = storedModelAtPoint(pageObjects, point, modelSlack);
+        if (model) {
+          handleObjectPointerDownRef.current(model.objectId, event);
+          return;
+        }
+      } else if (toolEditsDrawingsActive) {
+        // A model on top takes the press from a tool that edits drawings: nothing under it is touched.
+        const model = storedModelAtPoint(pageObjects, point, modelSlack);
+        const tolerance = hitToleranceForScale(viewportRef.current.scale);
+        if (model && !nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance)) {
+          const covers = pageObjects.slice(0, model.layerIndex).some(object => object.type === "molecule" &&
+            !moleculeDrawingHidden(object) && nativeMoleculeHitFromPointerTarget(object, point, undefined, tolerance));
+          if (model.hidesDrawing || covers) {
+            event.preventDefault();
+            event.stopPropagation();
+            setStatus(model.hidesDrawing ? MODEL_ONLY_EDIT_STATUS : MODEL_COVERS_STATUS);
+            return;
+          }
+        }
+      }
+    }
+
     if (activeToolState.activeKind === "selection") {
       if (activeToolState.activeCommandId === "tool.lasso") {
         if (selectionChromeConsumesPointerTarget(event.target)) {
@@ -22028,7 +22246,8 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, templateTarget) ?? templateTarget;
+      const pressTarget = nativeLabelPressTarget(document.pages[0], point, templateTarget,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget;
       if (pressTarget) {
         applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, pressTarget);
       } else if (!startNativePlacementDrag(event, point, { kind: "template", templateId: activeNativeTemplateId })) {
@@ -22089,7 +22308,8 @@ export function MainWindow({
       // page: it is a press on that atom, handled where the presses on the circle are. So is a press on a bond the
       // hover lights: beside a label the bond's catcher is as short as the line that shows, and the press misses it.
       const target = nativeMoleculeCanvasHoverTarget(document, point, event.target, hitToleranceForScale(viewportRef.current.scale));
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, target) ??
+      const pressTarget = nativeLabelPressTarget(document.pages[0], point, target,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ??
         (target?.kind === "bond" ? target : undefined);
       if (pressTarget) {
         handleObjectPointerDownRef.current(pressTarget.objectId, event);
@@ -22166,6 +22386,7 @@ export function MainWindow({
       }
     }
   }, [
+    toolEditsDrawingsActive,
     activeChargeToolValue,
     activeMechanismArrowKind,
     startMechanismArrowDrag,
@@ -22620,8 +22841,11 @@ export function MainWindow({
       return;
     }
 
-    // The button of a drag an undo stopped is still down: no hover until it is released.
-    updateNativeCanvasHover(document, disarmedGesturePointerIdsRef.current.has(event.pointerId)
+    // The button of a drag an undo stopped is still down: no hover until it is released. Nor over Spin 3D's
+    // overlay: the atoms under it are hidden, and lighting them rendered the window. Interactive 3D is as before.
+    const overSpinOverlay = !interactive3dArmRef.current && !interactive3dWorkspaceRef.current &&
+      event.target instanceof Element && event.target.closest("[data-spin3d-overlay]") !== null;
+    updateNativeCanvasHover(document, disarmedGesturePointerIdsRef.current.has(event.pointerId) || overSpinOverlay
       ? undefined : pagePointFromPointerEvent(event), event.target);
   }, [
     assignHoveredNativeDeleteTarget,
@@ -23358,6 +23582,8 @@ export function MainWindow({
     let captureElement: Element = event.currentTarget;
     const pressedObject = findDocumentObject(document, objectId);
     const electronGrabArea = pointerIsOnElectronMarkGrabArea(event.target, pressedObject);
+    const modelSlack = STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale;
+    // A model's press is resolved too: a drawing in front of it keeps its parts (a hidden drawing has none to offer).
     const pressReachesLabels = pressedObject?.type === "molecule" && isNativeMoleculeGraph(pressedObject) || electronGrabArea;
     // What a drawing tool pressed on a label's letters acts on.
     let labelPress: NativeMoleculeDeleteTarget | undefined;
@@ -23372,10 +23598,23 @@ export function MainWindow({
         ? Math.hypot(point.x - (pressedObject.x + pressedObject.width / 2),
           point.y - (pressedObject.y + pressedObject.height / 2))
         : Infinity;
-      labelPress = drawsFromAtomToolActive ? nativeLabelPressTarget(document.pages[0], point, resolved) : undefined;
+      labelPress = drawsFromAtomToolActive ? nativeLabelPressTarget(document.pages[0], point, resolved,
+        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined;
       // A press the page handed on is captured by its molecule too: the page finishes no bond edit.
       const handedOn = event.currentTarget === pageRef.current;
-      if (labelPress || (resolved && resolved.distanceToPointer < markDistance && (handedOn || resolved.objectId !== objectId))) {
+      // What is found is on or above the front-most model here (`nativeMoleculeCanvasHoverTarget`); with nothing
+      // found, that model takes the press, unless what was pressed is drawn over it: a shape, a mark, a ring's inside.
+      const pageObjects = document.pages[0].objects;
+      const model = storedModelAtPoint(pageObjects, point, modelSlack);
+      const overModel = model !== undefined && pageObjects.findIndex(candidate => candidate.id === objectId) > model.layerIndex &&
+        (pressedObject?.type !== "molecule" || (ringInspectorOpen &&
+          nativeMoleculeRingSelectionFromPointerTarget(pressedObject, event.target, point) !== undefined));
+      if (model && !(labelPress ?? resolved) && !overModel && model.objectId !== objectId) {
+        objectId = model.objectId;
+        labelPress = undefined;
+        const modelWrapper = pageRef.current?.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`);
+        if (modelWrapper) captureElement = modelWrapper;
+      } else if (labelPress || (resolved && resolved.distanceToPointer < markDistance && (handedOn || resolved.objectId !== objectId))) {
         objectId = (labelPress ?? resolved)!.objectId;
         const resolvedWrapper = pageRef.current?.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`);
         if (resolvedWrapper) {
@@ -23393,7 +23632,9 @@ export function MainWindow({
       ? groupedDragObjectIdsForPointer(currentDocument, objectId)
       : undefined;
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
-    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point
+    // Shown as its 3D model alone: its drawing is not there to pick or edit.
+    const drawingHidden = object !== undefined && moleculeDrawingHidden(object);
+    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point && !drawingHidden
       ? nativeMoleculeHitFromPointerTarget(
           object,
           point,
@@ -23401,13 +23642,29 @@ export function MainWindow({
           hitToleranceForScale(viewportRef.current.scale)
         )
       : undefined);
-    const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit
+    const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
       ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
       : undefined;
+    // A press on the model the page draws (alone, or beside the drawing in Both) takes the molecule as a whole object.
+    const modelPress = object?.type === "molecule" && point !== undefined && (drawingHidden ||
+      (!nativeMoleculeHit && !nativeMoleculeRingHit &&
+        storedModelAtPoint(currentDocument.pages[0].objects, point, modelSlack)?.objectId === objectId));
     const selectionShiftActive = event.shiftKey || event.getModifierState("Shift") || shiftKeyPressedRef.current;
 
     if (activeToolState.activeCommandId === "tool.art.measure" && point) {
       startTapeMeasureDrag(event, point);
+      return;
+    }
+
+    if (modelPress && activeToolState.activeCommandId !== "tool.select") {
+      if (drawingHidden && toolEditsDrawingsActive) {
+        event.preventDefault();
+        event.stopPropagation();
+        setStatus(MODEL_ONLY_EDIT_STATUS);
+        return;
+      }
+      // Text, shapes and the other tools draw over a model as they do over the page: the press goes on to the page's
+      // own handler, once.
       return;
     }
 
@@ -23709,7 +23966,8 @@ export function MainWindow({
         viewportRef.current.scale
       );
       applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId,
-        (pressReachesLabels ? nativeLabelPressTarget(document.pages[0], point, templateTarget) : undefined) ?? templateTarget);
+        (pressReachesLabels ? nativeLabelPressTarget(document.pages[0], point, templateTarget,
+          STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined) ?? templateTarget);
       return;
     }
 
@@ -23852,7 +24110,7 @@ export function MainWindow({
       }
     }
 
-    if (activeToolState.activeKind === "selection" && object?.type === "molecule" && isNativeMoleculeGraph(object) && point) {
+    if (activeToolState.activeKind === "selection" && object?.type === "molecule" && isNativeMoleculeGraph(object) && point && !modelPress) {
       event.preventDefault();
       const pressPartKey = nativeMoleculeHit
         ? `${nativeMoleculeHit.kind}:${nativeMoleculeHit.kind === "atom" ? nativeMoleculeHit.atomId : nativeMoleculeHit.bondId}`
@@ -24052,7 +24310,7 @@ export function MainWindow({
       return;
     }
 
-    if (object?.type === "molecule" && isNativeMoleculeGraph(object) && point && !nativeMoleculeHit) {
+    if (object?.type === "molecule" && isNativeMoleculeGraph(object) && point && !nativeMoleculeHit && !modelPress) {
       return;
     }
 
@@ -24306,6 +24564,7 @@ export function MainWindow({
     startSelectionLasso,
     startTapeMeasureDrag,
     toggleDocumentObjectSelection,
+    toolEditsDrawingsActive,
     updateBondGrowthPreview
   ]);
   handleObjectPointerDownRef.current = handleObjectPointerDown;
@@ -25152,7 +25411,9 @@ export function MainWindow({
       corner,
       startDocument: selectedDocument,
       // A molecule scales about its frame's centre; its scale is measured about `moleculeResizeScaleCenter`.
-      centerPoint: object.type === "molecule" ? moleculeResizeScaleCenter(object, corner, selectedFragmentBounds, selectedFragmentTarget)
+      // A model alone has its frame on the model; the molecule still scales about its drawing's middle.
+      centerPoint: object.type === "molecule" && !moleculeDrawingHidden(object)
+        ? moleculeResizeScaleCenter(object, corner, selectedFragmentBounds, selectedFragmentTarget)
         : documentObjectCenter(object),
       startPoint: point,
       startCumulativeScale,
@@ -25356,11 +25617,24 @@ export function MainWindow({
     const scale = viewportRef.current.scale;
     const tolerance = hitToleranceForScale(scale);
     let normalHit: { object: DocumentObject; layer: number; part?: NativeMoleculeDeleteHit } | undefined;
+    // A stored model is the whole molecule's, on its layer; a hidden drawing has no part to offer.
+    const modelHit = point ? storedModelAtPoint(objects, point, STORED_MODEL_HIT_SCREEN_PX / scale) : undefined;
+    const hiddenMarks = storedModelHiddenMarkIds(objects);
     // Check the drawing front to back. Atom and bond geometry also works when a transparent
     // control or an empty molecule wrapper receives the event.
     for (let layer = objects.length - 1; layer >= 0; layer--) {
       const object = objects[layer]!;
+      if (modelHit?.layerIndex === layer) {
+        // A drawn part in front of the model (Both) still wins on the same molecule.
+        const part = !modelHit.hidesDrawing && point && object.type === "molecule" && isNativeMoleculeGraph(object)
+          ? nativeMoleculeHitFromPointerTarget(object, point, event.target, tolerance)
+          : undefined;
+        normalHit = part ? { object, layer, part } : { object, layer };
+        break;
+      }
+      if (hiddenMarks.has(object.id)) continue;
       if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
+        if (moleculeDrawingHidden(object)) continue;
         const part = point && nativeMoleculeHitFromPointerTarget(object, point, event.target, tolerance);
         if (!part) continue;
         normalHit = { object, layer, part };
@@ -25376,7 +25650,8 @@ export function MainWindow({
     if (!normalHit && clickedId !== undefined && point) {
       for (let layer = objects.length - 1; layer >= 0; layer--) {
         const object = objects[layer]!;
-        if (object.type === "molecule" || object.type === "group" || !contextMenuObjectOccupiesPoint(object, objects, point)) continue;
+        if (object.type === "molecule" || object.type === "group" || hiddenMarks.has(object.id) ||
+          !contextMenuObjectOccupiesPoint(object, objects, point)) continue;
         normalHit = { object, layer };
         break;
       }
@@ -26376,6 +26651,8 @@ export function MainWindow({
         hasSearchableStructure,
         canConvertTextToAtomLabel: quickActions.find((action) => action.id === convertTextToAtomLabelCommandId)?.enabled === true,
         canClearIsotope: clearSelectedAtomIsotopesDisabledReason(document, nativeMoleculeFragmentSelections(selectedNativeMoleculeParts)) === undefined,
+        canDrawModel3dView:
+          drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled) === undefined,
         toolbars: getToolbarsMenuModel(visibleToolsetIds, toolsetRegistry),
         pluginMenuItems: [...bracketMenuItems, ...pluginRuntime.pluginMenuItems],
         availablePluginUpdateCount,
@@ -26402,7 +26679,9 @@ export function MainWindow({
       structureSearchEnabled,
       hasSearchableStructure,
       bracketMenuItems,
-      unavailableCommandIds
+      unavailableCommandIds,
+      workshop3d,
+      workshop3dUnsettled
     ]
   );
 
@@ -27152,6 +27431,7 @@ export function MainWindow({
                   editingTextObjectId={activeTextEditObjectId}
                   editingTableCell={tableCellEdit && !("kind" in tableCellEdit) ? tableCellEdit : undefined}
                 />
+                {workshop3dLayer}
                 <PageInteractionPortal target={interactionLayer}>
                 {(() => {
                   const table = selectedTable(document);
@@ -27331,6 +27611,8 @@ export function MainWindow({
                   // The transform preview re-renders every animation frame during a group rotate or
                   // resize, so its membership test must not scan the preview's ids per object either.
                   const transformPreviewIdSet = new Set(objectTransformPreview?.objectIds ?? []);
+                  // Marks hidden with their molecule's drawing are neither drawn nor pickable.
+                  const modelHiddenMarkIds = storedModelHiddenMarkIds(labelDisplayPage.objects);
                   const selectedPartByObjectId = new Map<string, (typeof selectedNativeMoleculeParts)[number]>();
                   for (const part of selectedNativeMoleculeParts) {
                     if (!selectedPartByObjectId.has(part.objectId)) {
@@ -27344,6 +27626,7 @@ export function MainWindow({
                   // atom has turned to; its view here would leave the box at the old spot. The overlay
                   // takes every pointer event during the spin, so nothing is lost by dropping it.
                   if (spinCarriedMarkIds?.has(object.id)) return null;
+                  if (modelHiddenMarkIds.has(object.id)) return null;
                   // An Eraser sweep shows its own preview; leftover selection chrome (a whole chain
                   // highlighted by the chain tool) would read as "all of this will be erased".
                   const selectionChromeActive = activeToolState.activeKind === "selection" && eraserSweepPreview === undefined;
@@ -27438,6 +27721,12 @@ export function MainWindow({
                         (selectionChromeActive || activeMechanismArrowKind !== undefined) &&
                         selectedObjectIdSet.has(object.id)
                       }
+                      // An arrow ending on a model is painted there: its handles go by the painted curve.
+                      mechanismHandlePoints={object.type === "mechanism-arrow" &&
+                        (selectionChromeActive || activeMechanismArrowKind !== undefined) && selectedObjectIdSet.has(object.id)
+                        ? moveArrowPreviewObjects?.get(object.id)?.handlePoints ??
+                          mechanismArrowModelHandlePoints(interactionDisplayPage, object)
+                        : undefined}
                       doubleBondSidePreview={
                         shownDoubleBondSidePreview?.objectId === object.id ? shownDoubleBondSidePreview : undefined
                       }
@@ -27492,7 +27781,9 @@ export function MainWindow({
                       onPointerMove={handleSpinOverlayPointerMove}
                       onPointerUp={handleSpinOverlayPointerUp}
                       onPointerCancel={handleSpinOverlayPointerUp}
-                    />
+                    >
+                      <SpinAtomPullView pull={spinAtomPull} state={activeSpin3dState} color={spinStyle.bondColor} />
+                    </SpinOverlay>
                   );
                 })() : null}
                 {spin3dGenerating && !activeSpin3dState &&
@@ -27705,6 +27996,7 @@ export function MainWindow({
         ) : null}
       </section>
       {tour.renderBrowser(action => tourActionRef.current(action))}
+      {workshop3dBrowserPanel}
       {!isDesktopRuntime() && browserVibeGuide ? <Suspense fallback={<p>Opening guide…</p>}><VibeCodeGuideForm onAction={action => { if (action === "cancel") setBrowserVibeGuide(false); else void vibeGuideActionRef.current(action); }} /></Suspense> : null}
       {!isDesktopRuntime() && browserTemplates ? <div className="cd-template-browser"><Suspense fallback={<p role="status">Opening Templates…</p>}>
         <StructureTemplatePicker {...browserTemplates} onClose={() => setBrowserTemplates(undefined)}
@@ -27725,6 +28017,7 @@ export function MainWindow({
         }} /> : null}
       {objectContextMenu ? (
         <ObjectLayerContextMenu
+          model3dActions={workshop3d.contextCommands(objectContextMenu.objectId)}
           rotateMoleculeAction={objectContextMenu.targetKind === "object" && selectedNativeMoleculeParts.length === 0
             ? layerActions.find(action => action.id === "layout.rotateMolecule") : undefined}
           bracketActions={findDocumentObject(document, objectContextMenu.objectId)?.type === "bracket" ? bracketActions
@@ -27765,6 +28058,8 @@ export function MainWindow({
             canvasRegionRef.current?.focus({ preventScroll: true });
             const menu = objectContextMenu;
             setObjectContextMenu(undefined);
+            if (menu && workshop3d.invoke(commandId, menu.objectId)) return;
+            if (menu && commandId === structureDrawModel3dViewCommandId) { void drawModel3dView.run(menu.objectId); return; }
             if (menu && commandId.startsWith("arrow.")) arrowCommandTargetRef.current = menu.objectId;
             if (commandId === "atom.toggleWarningSuppression" && menu?.atomWarning) {
               const { scope, suppressed, count } = menu.atomWarning;

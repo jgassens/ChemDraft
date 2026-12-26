@@ -18,6 +18,7 @@ import {
 import { pluginItemsForNativeMenu } from "./plugins/nativePluginMenu";
 import { VIBE_CODE_STARTER_COMMAND_ID } from "./commands/vibeCodeStarter";
 import { nativeStylePresetCommandId } from "./commands";
+import { DRAW_MODEL3D_VIEW_LABEL } from "./model3d/drawView";
 import { WINDOW_ACTION_EVENT, windowCommandIds } from "./windowCommands";
 import { readMainWindowSources } from "./testSupport/mainWindowSources";
 
@@ -121,11 +122,13 @@ describe("Structure ▸ Clear Isotope", () => {
   });
 });
 
-describe("Interactive 3D in the app menu", () => {
-  it.each(["macos", "windows", "linux"] as const)("is left out, not disabled, when the build cannot run it on %s", platform => {
+describe("3D Workshop in the app menu", () => {
+  it.each(["macos", "windows", "linux"] as const)("uses its name on %s and only an explicit session filter removes it", platform => {
     const ids = (unavailableCommandIds?: ReadonlySet<string>) =>
       flattenAppMenuCommands(buildAppMenuModel({ ...EMPTY_CONTEXT, platform, unavailableCommandIds })).map(item => item.commandId);
     expect(ids()).toContain("structure.openInteractive3d");
+    expect(flattenAppMenuCommands(buildAppMenuModel({ ...EMPTY_CONTEXT, platform })).find(item =>
+      item.commandId === "structure.openInteractive3d")).toMatchObject({ label: "3D Workshop…" });
     expect(ids(new Set())).toEqual(ids());
     const without = ids(new Set(["structure.openInteractive3d"]));
     expect(without).not.toContain("structure.openInteractive3d");
@@ -134,6 +137,22 @@ describe("Interactive 3D in the app menu", () => {
       .find(section => section.id === "structure")!;
     // No dangling separator where the item was (the drawing-style block brings its own).
     expect(structure.items.filter((item, index, items) => item.kind === "separator" && items[index + 1]?.kind === "separator")).toEqual([]);
+  });
+
+  it.each(["macos", "windows", "linux"] as const)("puts Draw 3D View right below it on %s, enabled only when it can run", platform => {
+    const model = (canDrawModel3dView?: boolean, unavailableCommandIds?: ReadonlySet<string>) =>
+      buildAppMenuModel({ ...EMPTY_CONTEXT, platform, canDrawModel3dView, unavailableCommandIds });
+    const commands = model().find(section => section.id === "structure")!.items
+      .filter((item): item is AppMenuCommand => item.kind === "command");
+    const workshop = commands.findIndex(item => item.commandId === "structure.openInteractive3d");
+    expect(commands[workshop + 1]).toMatchObject({ commandId: "structure.model3d.drawView", label: DRAW_MODEL3D_VIEW_LABEL, enabled: false });
+    const drawView = (canDraw: boolean) => flattenAppMenuCommands(model(canDraw)).find(item => item.commandId === "structure.model3d.drawView");
+    expect(drawView(true)?.enabled).toBe(true);
+    expect(drawView(false)?.enabled).toBe(false);
+    expect(nativeRoutedCommandIds(model(true))).toContain("structure.model3d.drawView");
+    // Without the Workshop there is no model to show, so the item goes with it.
+    expect(flattenAppMenuCommands(model(true, new Set(["structure.openInteractive3d"]))).map(item => item.commandId))
+      .not.toContain("structure.model3d.drawView");
   });
 });
 

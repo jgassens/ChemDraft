@@ -2,7 +2,7 @@ import { applyPatch, createCustomPageLayout, cssPxToPageSize, pageMarginFromLayo
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import type { RequestPageSpaceProvider } from "@chemdraft/plugin-host";
 import { unionLayoutBounds, type LayoutBounds } from "@chemdraft/layout-engine";
-import { expectedPageTranslation, pageFitObjectVisualBounds as visualBounds } from "@chemdraft/document-workflow-core";
+import { expectedPageTranslation, pageContentObjects, pageFitObjectVisualBounds as visualBounds } from "@chemdraft/document-workflow-core";
 import { nativePrompt } from "./nativePrompt";
 import { PAGE_ENLARGEMENT_MESSAGE } from "./dialogs/dialogProtocol";
 import { translateDocumentPage } from "./documentWorkflow";
@@ -61,8 +61,8 @@ export function planDocumentPageFit(before: ChemDraftDocument, proposed: ChemDra
     const previous = before.pages.find(candidate => candidate.id === page.id);
     if (!previous || page.objects === previous.objects) continue;
     const old = new Map(previous.objects.map(object => [object.id, object]));
-    const changed = page.objects.filter(object => {
-      if (object.type === "group" || object.type === "reaction") return false;
+    const contentObjects = pageContentObjects(page);
+    const changed = contentObjects.filter(object => {
       const original = old.get(object.id);
       return !original || ((original !== object || object.type === "mechanism-arrow") &&
         JSON.stringify(visualBounds(original, previous.objects)) !== JSON.stringify(visualBounds(object, page.objects)));
@@ -74,8 +74,7 @@ export function planDocumentPageFit(before: ChemDraftDocument, proposed: ChemDra
     const overflow = rects.filter(outside);
     const grew = page.width > previous.width || page.height > previous.height;
     if (!overflow.length && !grew) continue;
-    const allRects = page.objects.filter(object => object.type !== "group" && object.type !== "reaction")
-      .map(object => visualBounds(object, page.objects));
+    const allRects = contentObjects.map(object => visualBounds(object, page.objects));
     const left = Math.max(0, ...allRects.map(rect => -rect.x));
     const top = Math.max(0, ...allRects.map(rect => -rect.y));
     const shiftX = left > 1e-6 ? left : 0;

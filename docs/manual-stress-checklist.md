@@ -429,17 +429,183 @@ switch tabs while it opens and verify that a late action cannot affect the new s
 Ring bonds refuse the flip with a reason. If retained isotope/radical properties cannot be mapped
 through a label expansion, both geometry choices refuse rather than discarding those properties.
 
-## Interactive 3D availability (macOS, Windows and Linux)
+## Stored 3D model labels (macOS, Windows and Linux)
 
-- In an aarch64 Linux build (the one target that leaves Interactive 3D out): Interactive 3D
-  Workspace is absent from the Structure menu, from every toolbar (Main and Structure), from
-  Customize Toolbars and the Main toolbar's Customize gallery, and from the palette flyouts. There
-  is no greyed-out copy anywhere, and no empty separator at the end of the Structure menu. Spin 3D
-  is still on its toolbar and works. A saved toolbar layout that holds Interactive 3D keeps it: in
-  any other build the button is back in the same spot.
-- In every other build (macOS, Windows, x86_64 Linux), Interactive 3D runs on the built-in
-  WebAssembly module: it shows in the Structure menu and on its toolbar, enabled, and opens on a
-  selected molecule.
+Store models of molecules labeled `OMe`, `Ph`, `NO2`, `CO2H`, `CO2` with charge 2-, `NMe3` with a charge mark,
+`R` with charge 2+, `CH3` with two bonds, `CH2` with three, `R1`, an unrecognized word, `OH`, `Me`, `NH3+`, `D`,
+`OD`, and `CD3`. In every style and both looks, on light and dark paper, every stand-in shows the drawing's label,
+direction, subscript and charge even with Atom labels set to None. Unknown labels (`R1`, `X`, the unrecognized word)
+are told apart by form: a hollow ball with a dashed magenta outline in ball-and-stick and space-filling (nothing
+behind it shows through, no gloss), and dashed magenta bond halves with the label at the atom in stick and wireframe;
+check this with the card, depth fade and perspective, and that the dashes survive PDF export.
+With the model alone, a charge mark's charge appears once on the model; with Both, it stays on the drawing's mark,
+and an atom whose own -1 cancels a +1 mark still shows -1 on the model.
+`OH`, `Me`, `NH3+`, and `D` keep the element rules, while `OD` and `CD3` show their full labels on neutral stand-ins.
+The overfilled `CH3` and `CH2` show their full labels on neutral stand-ins. Turn the models and check long labels and halos
+stay inside Copy, Content crop, SVG, PDF, and PNG bounds. With a model replacing its drawing, move a
+charge or lone pair that belongs to a hidden atom past the page edge: neither page fit nor Page export
+grows for it. Put a turned mechanism arrow near the frame edge and confirm the clipping warning follows
+its painted, rotated bounds.
+
+## 3D Workshop availability (macOS, Windows and Linux)
+
+- On every build, 3D Workshop is in the Structure menu, both toolbars, Customize Toolbars, the Main
+  toolbar's Customize gallery and the palette flyouts. Open it on a selected molecule: the drawing
+  grows into a model on the page, which turns, moves and resizes. This includes the browser build and
+  aarch64 Linux. A saved toolbar layout keeps the same `structure.openInteractive3d` button.
+- On macOS, Windows and x86_64 Linux, dragging an atom pulls it with the built-in WebAssembly
+  module's UFF. On aarch64 Linux or in a browser without the engine, the model still turns, moves and
+  resizes; an atom press explains that pulling is unavailable instead. Spin 3D keeps its own behavior.
+- Select a second molecule with a stored model: the first becomes the page's still picture and only
+  the selected one is live. Check 2D, 3D and Both in the molecule context menu, and Make a new 3D
+  model after changing the structure. Opening and closing a model without an action makes no Undo
+  step and does not dirty the file. A turn, pull, move, resize or display choice makes exactly one.
+- Choose a bond tool, then open 3D Workshop: the Select tool takes over and the model opens. Then
+  open and close each of Templates, Custom Color, About, the guided tour, Export, Insert Table, a
+  plugin's one-line question and an engine install window, and use the Workshop with each open and
+  after it closes. Only the page-enlarge question of the active tab holds it back, and says so.
+- Repeat opening, closing, Undo and "Make a new 3D model" in a development build, which runs
+  effects and refs twice.
+- With several objects selected the molecule menu has no Workshop entries. On an out-of-date model
+  2D is checked, and 3D or Both say to make a new one.
+- With the model alone the drawing's handles and stereo badges are gone; in Both and while the model
+  is being prepared they stay. "Rotate molecule…" opens a box that can be typed in, in all three.
+  The stretch box opens from a resize handle, so in 3D choose 2D or Both first.
+- With a charge or lone-pair mark on the molecule, open the model: no mark floats alone while it
+  grows. With a faded molecule, the live model is as faded as the still picture.
+- Both beside other objects covers none of them where there is room on any side.
+- Make a model of E-but-2-ene, a wedged center with a typed label and charge mark, and two disconnected
+  fragments. Tilt each by X and Y 20, 60, 88, 120 and 180 degrees, then back to 0 and 0. The model stays
+  current and its picture does not turn, flip, shrink or jump; the live opening and closing animations end at
+  that same picture. Repeat with the molecule's own page rotation at 37 degrees. At 88 degrees, a new model
+  opens from the untilted drawing, with disconnected fragments placed as they are drawn and the model centered
+  where the molecule is seen. With a lopsided nine-atom molecule at 0, 37, 90 and 180 degrees, repeat a whole,
+  partial and group tilt, then a 0.1-degree group tilt, 1% resize, Flip Horizontal and an E/Z flip: no later edit
+  makes the drawing jump, and the model follows it at every step. Change E to Z for real: the stored model becomes
+  out of date and the drawing shows.
+- With a model on a tilted molecule, move it, turn it in the page, Flip Horizontal, resize and stretch it, then
+  save and reopen, Copy and Paste, delete an atom, Clean Up and press "Show the flat drawing again". The model
+  follows the move, turn, flip and uniform resize just as it does without a tilt and stays current or becomes out of date
+  exactly as the same edit gives untilted. A stretch in one direction scales the flat drawing by the geometric mean of
+  the X and Y factors; check that the model follows a fit to that drawing, which need not be the untilted fit's scale.
+  Draw a bond from the tilted molecule to a second model-bearing molecule,
+  then repeat from the second to the first: both flat drawings survive the join, the model is kept and out of date,
+  and save/reopen keeps both records. Use Draw 3D View on a tilted model: the new drawing has no tilt record, the
+  model is current for it, and switching back to 3D shows the same picture. Check the page, Both, SVG, PDF and PNG
+  at 25%, 100% and 400% zoom on macOS, Windows and Linux.
+
+## 3D Workshop panel (macOS, Windows and Linux)
+
+- Select a molecule and choose **Structure ▸ 3D Workshop…**. The model opens and, on desktop, a small
+  native 3D Workshop window appears without taking the page's keyboard or selection. In a browser,
+  the same panel floats in the page; drag its title and resize the browser, checking that its title
+  and Close control stay reachable. Selecting never opens it by itself. Run the command on a model
+  with the panel open: only the panel closes; the model stays live. Run it again to reopen.
+- Check 2D / 3D / Both, every Style, Look, Hydrogens, Atom labels and Background choice, Depth fade
+  and Perspective, and Size / 100%. The live picture changes at once; each drop-down choice and size is one Undo
+  step.
+- Drag each slider slowly through many values, resting in the middle: the picture and the thumb follow, the tab's
+  unsaved mark does not change and Undo still names the step before. Let go: exactly one Undo step, or none when the
+  value is back where it began. Repeat with mouse, trackpad, pen and finger, in every panel window: the value is stored
+  on letting go, once, and never in the middle of a drag (watch WebKitGTK and WKWebView in particular, and a finger
+  drag that wanders up or down). Hold an Arrow key, then Home and End: a held key is one step. With a screen reader
+  (VoiceOver, Narrator, Orca), raise and lower the slider: each change is stored.
+- Each of these is exactly one Undo step, and an unchanged drag none: drag a slider and release the button outside the
+  panel window, outside the document window, and on another monitor; drag, keep the button down, leave the window,
+  release there and move back over the slider with no button down; hold an Arrow key until it repeats, then release
+  it; press and release Shift (and on Windows and Linux Alt) in the middle of a pointer drag and keep dragging; drag
+  with a finger on a touch screen at a slant, and touch a second finger down and lift it again mid-drag (the page
+  never scrolls and the first finger keeps the gesture); with a pen, drag and lift. Check that the thumb follows the
+  pointer during the drag on every system (the slider captures its pointer) and that it does not jump back after
+  letting go.
+- Hold a slider and, without letting go: switch to another app (Cmd+Tab, Alt+Tab, a click on another app's window:
+  the value so far is stored once; moving on before releasing previews, and the release stores once more); press
+  Escape (the slider keeps the key and stores; a second Escape closes the panel); close the panel by its button and
+  by the command (each keeps the value shown, as one step); choose 2D; Undo and Redo by shortcut (an Undo that
+  changes this slider's value drops the slider's own, the thumb shows the stored value, and letting go without moving
+  stores nothing; an Undo of another setting leaves the drag going); Save, Export and Copy (they hold the stored
+  value); wait for autosave; click another molecule, another tab or another tool (nothing is written, unless the value
+  was already stored by the panel window losing the keyboard). Afterwards nothing is stuck: the slider, Undo and Redo
+  work, and hiding the panel, Undo, reopening the panel and clicking a slider adds no step of its own beyond the
+  click's own value.
+- Reload the panel window in the middle of a drag (in a development build): the panel, the picture and the document
+  show the same value, the stored one, or the value so far when the page could still send it on leaving before the
+  new page asked for its state. Close the panel right after the last movement while the computer is busy: the last
+  value is stored and closing never takes longer than half a second. Close it by its button while sends are that slow and
+  at once open it by the command (a second time if the first only hides it): it stays open with the current values.
+- Let an agent or plugin replace the model while a slider is held: its values stay, and letting go changes only that
+  slider's setting. Open the system Colors panel, pick without confirming, then drag a slider: the pick is not
+  committed while the slider moves; letting go commits it as its own step, as a drop-down choice does.
+- On Windows and Linux, tap Alt while dragging a slider: the panel window has no menu bar, so nothing opens, and the
+  drag goes on as one step. If the system takes the keyboard for its window menu instead (the slider loses the focus),
+  the drag still goes on as one step, stored at the release; only if the window loses activation is the value so far
+  stored, and the release stores a second step. Alt with an arrow key is never a slider gesture:
+  if the slider moves, each such change is its own step. On macOS, Option with an arrow behaves the same.
+- Click and drag a slider many times quickly with mouse, trackpad and pen (WebView2 and WebKit can blur it for a
+  moment in mid-click): each click or drag is one Undo step, never two. With a palm or a second finger resting on the
+  screen, drag a slider with another finger: one step, not one per movement. Touch a pen down on the slider during a
+  mouse drag: the mouse's drag so far is one step, the pen's drag another, and the mouse moving on after the pen lifts
+  one more, never one per movement. With Fn held, press Up (PageUp) and let Fn go before Up: one step. Hold Up and
+  Right together and let them go one after the other: one or two steps. On macOS hold Right, press Cmd, let Right go, then Cmd:
+  one step, stored when Cmd comes up. Hold a slider and press Undo while the computer is busy, and let go before the
+  panel shows the undone value: nothing of that drag is stored, closing the panel adds nothing, and Redo still works.
+- Press a slider and switch to another app before letting go (the value so far is stored), come back and let go
+  elsewhere, then move the slider with an arrow key and with a screen reader: each is its own step, none is held up
+  by the abandoned press. Likewise after a key-up or release that never came (an arrow held while another window
+  takes the keyboard, a release on another monitor): the next whole key press or drag stores again. Hide and show the panel while a send is slow: the slider works at once after reopening.
+- With a slider, list, check box or radio button of the panel focused, Ctrl or Cmd with X, C, V and A changes nothing
+  in the drawing; Undo, Redo and Save act on the drawing once each. With no control focused, they all act on the
+  drawing as before.
+- With the Rotate or stretch box open, change the style in the panel, and separately change it while a pull settles;
+  Save and change tabs at that moment: the file opens with the drawing and the last stored model, and the drawing is
+  unchanged; only the waiting 3D change may be missing.
+- Resize a model until its size message appears in the panel. After the resize's record lands, choose a drawing tool
+  and then 2D: the old message never hides the current Select-tool or 2D guidance. Repeat a modeling refusal and
+  change the molecule, display mode or tool: the refusal stays until that change, then clears without a timer.
+  Drawing-tool and history status does not appear as Workshop status. Size grows and shrinks about the model's middle
+  without resizing the drawing or restarting the engine. Type 0, an empty value, 5000 and text: each is refused
+  without a model change. Type 150 and use 100%: each valid change is one Undo step. After a corner resize to a
+  fractional percent, clicking into Size and out again changes nothing and adds no Undo step. Enter without typing
+  also changes nothing. Type a new value and press Escape: the draft is discarded and the panel stays open; press
+  Escape again to close it. While a draft is being typed, corner-resize and settling updates leave it alone; Enter,
+  leaving the field and Escape use the latest model size, and a size the model refuses never remains displayed.
+  Disable Size with a draft open: the draft disappears and the field shows the model's own size, or nothing.
+  Change the selection or tab while a draft is open: it ends with that molecule, never the next one.
+- In 2D, and with no model, every settings control and Size is disabled with the explanation
+  **Choose 3D or Both to change how the model looks.** The 2D / 3D / Both switch stays enabled. With a drawing
+  tool active and a stored model shown, the explanation asks for Select instead. Live preparation, opening,
+  settling and pull refusals, a display-only model, and Workshop refusals or failures each take precedence over
+  those two hints.
+- Switch tabs and selections, select several molecules, delete the selected molecule, close its document, and reopen
+  the panel. It follows the active selection and says **Select a molecule** where appropriate; a delayed action from
+  the old tab or molecule changes nothing. Close or destroy the panel just after moving a slider: the value is kept,
+  and one command reopens it with current values. Change the structure of a selected stored model shown
+  in 2D, remove its record, and damage a record in a test document: the open panel updates each time, says when the
+  model is out of date or unreadable, and **Make a new 3D model** renews it. Reload the document window while the
+  native panel is open: its next snapshot request or action hides the stale window, and one command opens a current
+  panel. With no engine, the model still turns and the status explains why atoms cannot be pulled. If native creation
+  fails, the model remains usable and the document status names the failure once; the command can open the panel
+  again after a lost window.
+- Repeat the controls with mouse, trackpad, pen and touch. On macOS, keep the page's keyboard focus
+  while moving the pointer over the native panel: hover and every button still respond. On Windows
+  and Linux, Alt opens the menu bar as usual; Alt used to turn a model is consumed for that turn and
+  its following release does not also open the menu bar.
+- With one molecule partly covered by another molecule's model, release a bond and a chain on its
+  covered atom, on a visible atom beside it, and on free paper beside both. Repeat the bond from an existing atom
+  at 0, 5, 7 and 22 degrees. The covered landing is refused with the model-cover message at every angle, the
+  visible atom is joined, and free paper gets an ordinary new atom at every angle.
+- Move the native window to another monitor, close and reopen it, and check its remembered position
+  and clamping to an existing work area. It hides and restores with the other utility windows and
+  closes with the document window. On Windows, verify document ownership, no taskbar or Alt-Tab
+  entry, and no menu attached. On macOS, check floating-panel stacking. On Linux, repeat under
+  GNOME and KDE, X11/XWayland and native Wayland where available.
+- Tab and Shift+Tab through every control; use arrows in the 2D / 3D / Both radio group, selects and
+  sliders, Enter in Size, and Escape to close. Undo, Redo, Delete and ordinary drawing shortcuts in
+  the panel behave as they do in other tool windows. Repeat in light and dark themes, at 125% and
+  150% display scaling and with larger text. Use mouse, trackpad, pen and touch for the model and
+  panel. On Windows and Linux, Alt used to turn the model is consumed on release so it does not open
+  the menu bar; pressing and releasing Alt alone can still focus that menu bar, and Escape or a
+  canvas click returns to the drawing.
 
 ## Spin 3D (macOS and Windows)
 
@@ -463,8 +629,8 @@ molecule, not the mark). The moment the overlay opens, before any drag, the mark
 carboxylate O, never beside the ester O or on a bond, and stays beside it, with its selection box
 when it is selected, through a long drag in several directions; no box is left behind at the old
 spot. Click outside: it is committed where the overlay drew it. Then check it is still beside that O
-after typed X, Y and Z rotations of the stored model, after Interactive 3D (tug the O, click
-outside), after 3D Clean Up, in a transparent PNG/TIFF and an SVG export, and after Save As, close
+after typed X, Y and Z rotations of the stored model, after 3D Workshop (tug the O and release),
+  after 3D Clean Up, in a transparent PNG/TIFF and an SVG export, and after Save As, close
 and reopen. Throughout, each variant's chemistry stays its own: Copy As SMILES and the formula stay
 exactly what they were right after its mark was placed (for the `-` charge, `...C(=O)[O-]`; the
 radical dot, lone pair and radical anion each keep whatever their own copy gave then, never another
@@ -2308,34 +2474,28 @@ Run under KDE Plasma (Wayland session, so the app uses XWayland) and on GNOME.
   where Main keeps its old spot. Then move Main elsewhere, quit and relaunch: it opens where you
   left it, not at the default.
 
-## Linux Interactive 3D (1.2.2)
+## Linux 3D Workshop
 
 Run under KDE Plasma (Wayland session, so the app uses XWayland) from a terminal, with
 `CHEMDRAFT_ENGINE3D_LOG=1` set, using the x86_64 package.
 
-- Paste `CCO` (ethanol), select it and open Interactive 3D from the Main toolbar's 3D button and
-  again from Structure ▸ Interactive 3D Workspace…. The status line reads "Drag empty space to
-  rotate · click outside to flatten · Drag an atom to change the shape. On release, it relaxes to
-  a realistic shape, so atoms may move back. · Esc to close" (a force-field readout may follow
-  the ready label). It never shows a raw name such as `tug-ready`,
-  `attaching`, `beginDrag`, `updateDrag`, `endDrag` or "3 atoms · coord rev 2".
-- Drag in empty space inside the selection box, away from the atoms: the molecule
-  rotates with the drag and stays rotated after release; drag again to keep rotating. stderr shows
-  `[engine3d] webview: press 1 at …: rotate` and `release 1: rotate ended after N moves` with N
-  above 0. If the view does not turn, keep that log: `press` lines missing means the press never
-  reached the 3D view; `rotate ended after 0 moves` means no pointer moves arrived during the drag.
-- Drag an atom: while dragging, the status reads "Pulling the atom · release to let the structure
-  settle" and the atom follows the cursor; after release it reads the instructions again. stderr
-  shows `press … pull atom …`, then the engine lines `-> beginDrag`, `-> updateDrag`,
-  `<- event coordinatesChanged reason=drag`, `-> endDrag` and
-  `<- event coordinatesChanged reason=settle`, each answered by `<- response ok`.
-- Arrow keys and typing a number (for example "90" then Enter) with the canvas focused do not
-  rotate the 3D view: Interactive 3D has no keyboard rotation on any platform. They must not
-  change the drawing either; Esc still closes the view with "Spin canceled" and the original 2D
-  drawing.
-- Click outside the selection box: the view flattens to the rotated perspective as one undo step.
-  Repeat with `C[C@H](O)CC` ((S)-butan-2-ol, one wedged stereocenter): rotate, pull and flatten,
-  and the Molecular Inspector still reports (S) afterwards.
+- Paste `CCO` (ethanol), select it and open 3D Workshop from the Main toolbar and from Structure ▸
+  3D Workshop…. The drawing grows into a model on the page. Drag empty space in its box to turn;
+  release records one Turn 3D model Undo step. Repeat with a pen and a one-finger touch drag.
+- Drag an atom: it follows the pointer while UFF moves the rest of the molecule. Release settles it
+  and records one Pull atom in 3D step. stderr shows the engine's pull requests and answers, never a
+  raw phase name in the status line. Save while the opening animation and while a pull are moving:
+  saving succeeds immediately with the last finished record, without waiting for either to settle.
+- Alt-drag turns from anywhere in the box, including over an atom. Releasing Alt after that drag
+  must not open or focus the document menu bar, on Windows or Linux (check both, with Alt released
+  before and after the button); Alt pressed by itself still does what the system does. A window
+  manager that moves windows on Alt-drag takes the drag before the app sees it. A trackpad pinch or
+  wheel over the model zooms or scrolls the page.
+- Deselect the model: the live view becomes the page's identical still picture. Select it again: only
+  its box returns, with no new Undo step. Switch tabs, choose another tool, open a dialog, delete or
+  cut the molecule, and open a file over it: each ends the live view with nothing left running.
+- Open Spin 3D on the same molecule: the Workshop ends first. Open the Workshop again: Spin 3D ends
+  first. Repeat with `C[C@H](O)CC` ((S)-butan-2-ol): the Molecular Inspector still reports (S).
 - Without `CHEMDRAFT_ENGINE3D_LOG`, the same session writes no `[engine3d]` lines.
 
 ## Linux palette tooltips, work-area changes and the Save dialog (1.2.3)
@@ -2659,7 +2819,7 @@ restarted. Nothing was changed."
    copies, or says in one plain sentence why it cannot.
 7. Open the Molecular Inspector on the sheet, then select caffeine: the Inspector shows caffeine
    (C8H10N4O2).
-8. Select caffeine, open Interactive 3D, tug an atom and click outside to flatten: it accepts. Then
+8. Select caffeine, open 3D Workshop, tug an atom and release: it keeps the settled record. Then
    Clean Up a drawn chiral molecule (L-alanine with its wedge): the wedge and its stereocenter stay.
 9. If a Validate does fail with an engine message, the Validation Result window says "Not checked"
    with that sentence, shows no formula or masses, the tab is not marked changed, and Edit > Undo has
@@ -3158,6 +3318,168 @@ and each mark is beside its atom.
 A turned-over picture (macOS, Windows, Linux): tilt a wedged center by Y 100, 120 and 180 and bond-tool each
 carbon; press "Show the flat drawing again": no atom lies on another. At Y 90 use Rotate 90°, Flip Vertical and
 a resize at once, before the (!) appears: none is refused.
+
+## Pulling atoms in Spin 3D (macOS, Windows and Linux)
+
+- Open Spin 3D and move the mouse slowly over the molecule without pressing: the atom under the pointer
+  gets a quiet ring and the cursor is an open hand; beside the molecule the cursor is the turning arrows;
+  far outside it, the plain arrow. Zoom far out and far in: the grab area stays about the same size on
+  screen (about 14 pixels around an atom, more when the atom is drawn large), and between two close atoms
+  the nearer one lights.
+- Press the lit atom and drag: exactly that atom comes, the cursor is a closed hand, and no text or page
+  object gets selected while dragging, also when the pointer leaves the window. Let go: the molecule
+  settles and keeps the shape.
+- Pull with a mouse, a trackpad (click-drag and tap-drag), a pen (hover shows the ring) and touch (the
+  ring appears with the finger and goes when it lifts; the page does not scroll or zoom under the finger).
+- Click an atom without dragging, then click outside the molecule: the result is the same as flattening
+  without the first click.
+- Open Spin 3D on a large molecule (about 100 and about 200 heavy atoms) and try an atom at once. While the
+  shape is still being refined (about 40 s at 200 heavy atoms) no atom lights, the cursor shows turning, and
+  a press on an atom turns the molecule at once. Keep turning while the refined shape arrives: the turn goes
+  on. After that, move the pointer: atoms light and pull. Repeat in Fast mode (Preferences), where atoms can
+  be pulled almost at once; click outside and press Esc during the refinement: both act at once.
+- Rest the pointer on an atom so it lights, then zoom (keyboard, and pinch or wheel), scroll the page and
+  resize the window without moving the mouse: the ring goes, and the next mouse move lights what is under
+  the pointer then.
+- Esc while pulling and while settling puts the pull back and keeps the view; a second Esc closes it.
+  Click outside before the settle ends and press Esc at once: nothing flattens, and the view stays.
+- Let go and click outside the molecule before it has settled: it flattens the settled shape once. Press
+  atoms and empty space in that moment: nothing starts.
+- On a dark page, and with light bond colors, the ring, the dashed line and the pointer's hand are readable.
+- A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
+- Open 3D Workshop while an atom is lit: Spin 3D ends first, and the Workshop model has its own box.
+- Linux on aarch64 (no 3D engine): no atom lights and no press pulls; Spin 3D turns and flattens.
+
+## Pictures of a stored 3D model (macOS, Windows and Linux)
+
+Open `packages/chem-core/src/__fixtures__/model3d/released/branch/with.json`, or a document whose molecule
+holds a stored 3D model, and try each style (ball and stick, stick, wireframe, space-filling), flat and
+glossy, with and without the card, with the model shown alone and over its drawing.
+
+- Export the page as PDF, PNG and SVG: each shows the model as the page does, whole. Move the model past the
+  top or left edge of the page first: the exported page grows to hold it, and the page fit asks to enlarge
+  the page when the move is made.
+- Open the PDF in each system's own viewer and zoom far in: ball and stick outlines are as dark and wide as
+  on the page, glossy wires are there, and glossy space-filling surfaces meet without light seams.
+- Print the exported PDF on paper: the same.
+- Select the molecule and copy it; paste into a word processor, a presentation program and an image editor
+  on each system. The picture holds the whole model with an even margin, and no empty room where a hidden
+  drawing is. The same for two molecules with models, and for a molecule with a lone pair and a mechanism
+  arrow drawn to another molecule: the arrow ends on the model.
+- Copy As CDXML, MOL and SMILES of the same selection paste the 2D structure, the same as for the molecule
+  without the model.
+- The Export dialog with Content crop: the preview frames the model, with no warning that objects reach past
+  the frame. Change an atom of the drawing so the model is outdated: the preview lists the warning, and the
+  status and the notice name it after export.
+
+## A stored 3D model as a page object (macOS, Windows and Linux)
+
+Use a document with a molecule shown as its model alone (3D), one shown with its drawing (Both), two models
+drawn over each other, a model over another molecule's drawing, and a molecule turned 30 degrees. Try each
+with a mouse, a trackpad, a pen and touch.
+
+- Select tool: a click on a ball or stick selects the whole molecule and makes it live, with only its box
+  added to the picture. A click on the paper between the balls, or where the hidden drawing is, selects
+  nothing. Press on the model and drag: the molecule moves at once, and its drawing comes along (show it in
+  2D to check). With the card on, the whole card takes the click.
+- Shift-click a second model, then marquee, lasso, Select All and Tab through the page: each model counts as
+  one molecule, measured by the model you see. A marquee around only the hidden drawing selects nothing.
+- Right-click the model: the molecule's menu, with the 3D Workshop entries. Delete, Cut, Copy, Paste,
+  Duplicate, the arrow keys, Align, Distribute, Group and Bring to Front treat it as one molecule.
+- Two models over each other: the front one is picked. A drawing drawn in front of a model keeps its atoms
+  and bonds; the model wins on its balls elsewhere. In Both, the drawing behaves as always, and a click on the
+  model picture selects the molecule.
+- The bond, atom, chain, ring, charge, eraser and mechanism-arrow tools over a model alone: nothing lights up,
+  nothing changes, and the status line says to show the molecule in 2D to edit it. A bond dragged onto a
+  hidden atom does not join it. Text, shapes and plain arrows are still drawn over the model. On Windows and
+  Linux, Alt alone still opens the menu bar unless it turned a live model.
+- A lone pair or charge on a molecule shown alone as its model is not drawn, and a click or marquee there
+  finds nothing. A mechanism arrow from such a molecule starts on the model; drag one of its curve handles:
+  the curve stays where it was dropped.
+- Change an atom of a molecule in Both (or Undo the model's update, or let an agent or plugin change it):
+  the drawing shows, and the status line says once that the model is out of date and how to update it. The
+  molecule's menu offers "Make a new 3D model", which works. Choose 3D while the new model is being made:
+  it opens in 3D.
+- Turn, resize or move the drawing with its handles, or type in the Rotate box, while the model is being
+  made or opened: the model ends up in the drawing's new place, and the handle's change is kept.
+- Tilt a molecule with a wedge (3D rotate, Y 120) until a (!) appears, then choose 3D: the (!) goes with the
+  drawing. Choose 2D: it is back. Shift-select it with a second molecule: the group frame has no 3D-rotate
+  handle while one of them is shown as its model alone, and has it in 2D and in Both.
+- A page of a few thousand molecules without models: hovering and clicking feel as before.
+- A model in front of a drawing, a ball over one of its atoms: hover lights nothing under the ball, and press,
+  double click and right click take the model. Do the same while the model is live (its own box shows).
+- Press on an unselected model and drag at once, slowly and then fast enough to leave the molecule behind: the
+  picture follows every frame and does not jump at press or release. Repeat with a live model, in Both, and
+  with several molecules selected. Keep the button down for a second mid-drag: the drag is not cut off.
+- Start a drag while another molecule's model is still opening: both changes are kept, each its own Undo step.
+- With an atom selected or hovered, or its label editor or menu open, choose 3D (also Undo, Redo, and switching
+  tabs back): the whole molecule is selected, and Delete and element keys change no atom.
+- Both: drag the model to another spot, choose 2D, then Both: it is where you left it.
+- With the charge, lone pair or radical tool, one press on the model picture in Both places at most one mark.
+- A selected model while a dialog is open or another tool is active has a selection frame around the model.
+  Drag its corner and its rotate handle: the molecule changes size and turns, and Undo restores it.
+- A mechanism arrow from a molecule shown as its model: the handles sit on the painted curve, and dragging one
+  moves the curve under the pointer.
+
+## Draw 3D View (macOS, Windows and Linux)
+
+Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl (a specified axis), open
+3D Workshop on each and turn each model away from its drawing. Try each with a mouse, a trackpad, a pen and touch.
+
+- Right-click the model: Draw 3D View is right below 2D, 3D and Both. Structure ▸ Draw 3D View is right below
+  3D Workshop…, in the native menu bar on macOS and in the document window's menu on Windows and Linux.
+- With 3D and with Both: Draw 3D View folds the model into a new drawing, as 2D does, and the new drawing is
+  the view as it stood (compare with a screenshot taken before). The status line names the drawing; the
+  molecule is the same compound (check Copy As SMILES before and after). One Undo brings back the old drawing
+  and the model as it was shown; Redo makes the new drawing again; 3D then shows the same angle in the same
+  place.
+- Pull an atom hard, let go and at once right-click: Draw 3D View is greyed, and Structure ▸ Draw 3D View says on
+  the status line "Command failed: The 3D shape is still settling. Choose Draw 3D View again when it has stopped
+  moving." and changes nothing. In the desktop app the open popup stays grey after the model stops: close it and
+  right-click again. Once the model stops, choose it again: the settled shape is drawn, the pull one Undo step
+  before it (a turn made while the pull settled shares that step, named "Pull atom in 3D and turn 3D model"). The same while a first model opens, on the way from 2D to 3D, and after Esc puts a pull back. A large
+  molecule makes these easy to catch. Turn the model and, without waiting, choose Draw 3D View: the turned view is
+  drawn.
+- On Windows and Linux, Alt alone opens the menu bar as usual; an Alt held to turn a model is kept from it, so
+  releasing it opens nothing. Draw 3D View has no shortcut of its own.
+- Choose it in a fresh launch, before Spin 3D has ever run: the status line says the chemistry readers are
+  loading; a second press says it is still loading and starts nothing. Before it finishes, move the molecule, or
+  press Undo, or switch to a second tab holding the same file: nothing is drawn in either and the status line says
+  the document changed.
+- Drag a molecule to hang off the page's edge and draw it: the page-size question appears. Choosing Draw 3D View
+  again behind it (where the menu still can) says to finish that question first; answering it then draws, and the
+  model folds into the drawing. Again, and where the system lets the page take a press while the question is open,
+  turn the model and answer with the keyboard while the turn is still held: the turn is kept as its own Undo step,
+  nothing is drawn, and the status line says the document changed; choosing Draw 3D View again draws the turned view.
+- A turn that can't be stored (a locked page in a test build, or a record that can't be made): on letting go the
+  model goes back to its stored view and the status line says the turn was not kept (the locked page), or only that
+  the 3D model could not be stored (no record). Press Draw 3D View twice: what
+  is drawn is the view on the screen, never one the model no longer shows.
+- Turn a molecule 37 degrees on the page, and tilt another, then draw each: it stays where it was, the right way
+  up, the turn kept.
+- The allene with its wedge: refused, the document untouched, and the reason names atoms as "C2", never an
+  internal id. With the model in 2D, or none, the right-click item is disabled (the browser build's tooltip says
+  why; the desktop's native popup only greys it). The native Structure item stays enabled on all three systems, and
+  the status line says why.
+- Then Spin 3D on the new drawing: it opens at the drawn view, not where an earlier Spin 3D left it. Undo and
+  Redo, then Spin 3D again: it opens on the drawing shown.
+- Two document tabs: Draw 3D View in one never changes the other; in a tab with nothing selected it says to
+  select one molecule shown as a 3D model.
+- The 3D Workshop panel has Draw 3D View below Size, as wide as the panel. It does what the menu item does, the
+  panel then shows 2D by itself, and one Undo brings back the drawing and the model. Drag the panel to another
+  monitor and use it there. Click it with a mouse, a trackpad, a pen and a finger: one click draws once and the
+  document window keeps the keyboard.
+- While a pulled atom settles, with the model in 2D, and after changing an element (the model is out of date), the
+  panel's button is grey and draws nothing; resting the pointer or pen on it shows the reason (touch has no hover,
+  so no reason shows). It comes back by itself when the model stops, and nothing else in the panel moves.
+- On Windows and Linux the panel window has no menu bar: Alt there does nothing, and a click with Alt held draws as
+  any click does.
+- Click the panel's button and, before the page redraws, change the selection by keyboard or switch tabs by
+  shortcut (a busy computer or a large document makes the gap wide enough): nothing is drawn, in either tab, and the
+  panel then shows the new selection.
+- Drag Depth fade, let go and at once press the panel's button, or right-click and choose Draw 3D View: the new
+  value is kept as its own Undo step before the drawing.
+- The browser demo has no Draw 3D View anywhere.
 
 ## Art toolbar on a selected group (macOS, Windows and Linux)
 

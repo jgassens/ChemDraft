@@ -236,8 +236,13 @@ const TOOLSET_TOGGLE_PREFIX: &str = "view.toolset.toggle.";
 const PLUGIN_COMMAND_PREFIX: &str = "plugin.";
 const AGENT_BRIDGE_ENV_VAR: &str = "CHEMDRAFT_AGENT_BRIDGE";
 const AGENT_BRIDGE_CLI_ARG: &str = "--chemdraft-agent-bridge";
-const ENGINE3D_PROTOCOL_VERSION: u32 = 2;
+const ENGINE3D_PROTOCOL_VERSION: u32 = 3;
 const STRUCTURE_INTERACTIVE3D_COMMAND_ID: &str = "structure.openInteractive3d";
+const STRUCTURE_3D_WORKSHOP_MENU_TITLE: &str = "3D Workshop…";
+/// Draw 3D View: a new drawing from the angle the selected molecule's 3D model stands at. Always enabled here; the
+/// command says on the status line why it can't run, as Clear Isotope does.
+const STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID: &str = "structure.model3d.drawView";
+const STRUCTURE_DRAW_MODEL3D_VIEW_MENU_TITLE: &str = "Draw 3D View";
 /// `CHEMDRAFT_ENGINE3D_LOG=1` turns on the Interactive 3D diagnostic on stderr (`engine3d_log`).
 /// Off by default, and the same on every platform.
 const ENGINE3D_LOG_ENV_VAR: &str = "CHEMDRAFT_ENGINE3D_LOG";
@@ -1100,6 +1105,7 @@ const MENU_COMMAND_IDS: &[&str] = &[
     "analyze.molecularProperties",
     "chemistry.validateSelection",
     STRUCTURE_INTERACTIVE3D_COMMAND_ID,
+    STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID,
     "plugins.manage",
     "plugins.vibeCodeStarter",
     ABOUT_COMMAND_ID,
@@ -1812,6 +1818,20 @@ pub fn run() {
                 }
                 if matches!(event, WindowEvent::Destroyed) {
                     panel_full_size::forget(window);
+                    // A crash or webview teardown has no CloseRequested. Treat that loss as a close
+                    // too, so the next command creates a replacement instead of toggling stale state.
+                    if !APP_QUITTING.load(Ordering::SeqCst) {
+                        if let Err(error) = window.app_handle().emit_to(
+                            MAIN_WINDOW_LABEL,
+                            PLUGIN_PANEL_WINDOW_CLOSED_EVENT,
+                            window.label(),
+                        ) {
+                            eprintln!(
+                                "Could not report the destroyed panel window {}: {error}",
+                                window.label()
+                            );
+                        }
+                    }
                 }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     panel_full_size::will_hide(window);
@@ -5384,6 +5404,13 @@ fn validate_plugin_panel_event(
             Ok(())
         }
         "chemdraft://analysis-window-action" if payload.is_object() => Ok(()),
+        "chemdraft://workshop3d-panel-action" if payload.is_object() => Ok(()),
+        "chemdraft://workshop3d-panel-request"
+            if payload["after"].as_u64().is_some()
+                && label == plugin_panel_identity_window_label("core.workshop3d", "settings") =>
+        {
+            Ok(())
+        }
         "chemdraft://toolset-command-specs-request" if payload == &serde_json::json!({}) => Ok(()),
         "chemdraft://plugin-panel-shortcut" => PluginPanelShortcut::parse(payload).map(|_| ()),
         _ => Err("This event cannot be forwarded by a panel window.".into()),
@@ -5396,7 +5423,9 @@ fn authenticated_plugin_panel_event(
     mut payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     validate_plugin_panel_event(label, event, &payload)?;
-    if event == "chemdraft://analysis-window-action" {
+    if event == "chemdraft://analysis-window-action"
+        || event == "chemdraft://workshop3d-panel-action"
+    {
         payload["sourceLabel"] = serde_json::Value::String(label.into());
     }
     Ok(payload)
@@ -6013,6 +6042,37 @@ mod plugin_panel_label_tests {
     }
 
     #[test]
+    fn workshop_panel_messages_use_their_own_authenticated_window() {
+        use super::{authenticated_plugin_panel_event, validate_plugin_panel_event};
+        let label = super::plugin_panel_identity_window_label("core.workshop3d", "settings");
+        let action = authenticated_plugin_panel_event(
+            &label,
+            "chemdraft://workshop3d-panel-action",
+            serde_json::json!({"kind": "size", "size": 1.5, "tabId": "tab", "moleculeId": "m", "sourceLabel": "forged"}),
+        )
+        .unwrap();
+        assert_eq!(action["sourceLabel"], label);
+        assert!(validate_plugin_panel_event(
+            &label,
+            "chemdraft://workshop3d-panel-request",
+            &serde_json::json!({"after": 17})
+        )
+        .is_ok());
+        assert!(validate_plugin_panel_event(
+            &label,
+            "chemdraft://workshop3d-panel-request",
+            &serde_json::json!({})
+        )
+        .is_err());
+        assert!(validate_plugin_panel_event(
+            &super::plugin_panel_identity_window_label("core.analysis", "settings"),
+            "chemdraft://workshop3d-panel-request",
+            &serde_json::json!({"after": 17})
+        )
+        .is_err());
+    }
+
+    #[test]
     fn plugin_panel_publications_are_private_and_document_owned() {
         use super::{plugin_panel_publication_script, PluginPanelPublication};
         let state = std::sync::Mutex::new(super::utility_suspension::UtilitySuspension::default());
@@ -6033,6 +6093,7 @@ mod plugin_panel_label_tests {
             "chemdraft://plugin-panel-report-cleared",
             "chemdraft://plugin-panel-staleness",
             "chemdraft://analysis-window-snapshot",
+            "chemdraft://workshop3d-panel-snapshot",
             "chemdraft://analysis-window-action-result",
             "chemdraft://plugin-panel-action-result",
         ] {
@@ -6348,6 +6409,7 @@ fn plugin_panel_publication_script(
         | "chemdraft://plugin-panel-report-cleared"
         | "chemdraft://plugin-panel-staleness"
         | "chemdraft://analysis-window-snapshot"
+        | "chemdraft://workshop3d-panel-snapshot"
         | "chemdraft://analysis-window-action-result"
         | "chemdraft://plugin-panel-action-result" => {}
         _ => return Err("This event cannot be published to a panel.".into()),
@@ -10468,13 +10530,7 @@ fn engine3d_status(diagnostic: Option<String>) -> Engine3dStatus {
     }
 }
 
-/// Interactive 3D runs on the built-in WebAssembly module, offered on every build target but the
-/// ones `interactive3d_available_for_target` leaves out. Such a build cannot gain it while it runs,
-/// so the Structure menu leaves the item out instead of showing it disabled (AGENTS.md §10). The
-/// webview applies the same answer to toolbars and the gallery (`sessionUnavailableCommandIds`).
-fn interactive3d_menu_item_shown() -> bool {
-    engine3d_rules::interactive3d_available_for_target(engine3d_target_triple())
-}
+// The Workshop remains in every Structure menu: models turn without the engine, which only pulls atoms.
 
 fn engine3d_log_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -11843,18 +11899,23 @@ fn create_app_menu_for_toolsets<R: Runtime>(
             )?,
         ],
     )?;
-    if interactive3d_menu_item_shown() {
-        structure_menu.append_items(&[
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(
-                app,
-                STRUCTURE_INTERACTIVE3D_COMMAND_ID,
-                "Interactive 3D Workspace...",
-                true,
-                None::<&str>,
-            )?,
-        ])?;
-    }
+    structure_menu.append_items(&[
+        &PredefinedMenuItem::separator(app)?,
+        &MenuItem::with_id(
+            app,
+            STRUCTURE_INTERACTIVE3D_COMMAND_ID,
+            STRUCTURE_3D_WORKSHOP_MENU_TITLE,
+            true,
+            None::<&str>,
+        )?,
+        &MenuItem::with_id(
+            app,
+            STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID,
+            STRUCTURE_DRAW_MODEL3D_VIEW_MENU_TITLE,
+            true,
+            None::<&str>,
+        )?,
+    ])?;
     let structure_plugin_items = plugin_menu_items_in(plugin_items, "structure");
     if !structure_plugin_items.is_empty() {
         structure_menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -23817,6 +23878,57 @@ mod tests {
     fn structure_menu_commands_are_routed() {
         expect_true(is_routed_menu_command("structure.cleanup2d"));
         expect_true(is_routed_menu_command("structure.openInteractive3d"));
+        expect_true(is_routed_menu_command("structure.model3d.drawView"));
+    }
+
+    #[test]
+    fn structure_menu_has_draw_3d_view_below_the_workshop_on_every_target() {
+        let source = include_str!("lib.rs");
+        let builder = source
+            .split("fn create_app_menu_for_toolsets<R: Runtime>")
+            .nth(1)
+            .unwrap()
+            .split("/// Close Window")
+            .next()
+            .unwrap();
+        let workshop = builder
+            .find("STRUCTURE_INTERACTIVE3D_COMMAND_ID,")
+            .expect("the Structure menu builds the Workshop item");
+        let draw = builder
+            .find("STRUCTURE_DRAW_MODEL3D_VIEW_COMMAND_ID,")
+            .expect("the Structure menu builds the Draw 3D View item");
+        // In the same unconditional append, right after the Workshop item, under no `cfg`.
+        assert!(workshop < draw);
+        assert!(!builder[workshop..draw].contains("append"));
+        assert!(!builder[workshop..draw].contains("cfg"));
+    }
+
+    #[test]
+    fn structure_menu_has_the_workshop_on_every_target() {
+        // The rule: the item is appended unconditionally, since a model turns without the engine.
+        let source = include_str!("lib.rs");
+        let builder = source
+            .split("fn create_app_menu_for_toolsets<R: Runtime>")
+            .nth(1)
+            .unwrap()
+            .split("/// Close Window")
+            .next()
+            .unwrap();
+        let item = builder
+            .find("STRUCTURE_INTERACTIVE3D_COMMAND_ID,")
+            .expect("the Structure menu builds the Workshop item");
+        let append = builder[..item]
+            .rfind("structure_menu.append_items(&[")
+            .expect("the item goes into the Structure menu");
+        // At the function's own indent, so inside no `if`, `match` or block, and under no `cfg`.
+        assert!(builder[..append].ends_with("\n    "));
+        assert!(!builder[..append]
+            .trim_end()
+            .lines()
+            .next_back()
+            .unwrap()
+            .contains("cfg"));
+        assert!(!builder[append..item].contains("cfg"));
     }
 
     #[test]

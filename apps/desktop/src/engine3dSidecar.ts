@@ -383,10 +383,10 @@ export function serializeEngine3dMolfile(drawn: MoleculeObject, warnings?: strin
  * A "*" drawn as such names no group and keeps its own mass field; numbers skip any mass a drawn "*"
  * carries, so a label never reads as a drawn dummy. Only a molfile with dummies of two or more kinds
  * (distinct labels, or a label beside a drawn "*") changes: a number breaks ties between dummies
- * only, so with one kind every dummy already reads alike and the text stays as written. Nothing but
- * the conformer engine reads the number: the Interactive 3D session reads atom symbols and charges only
- * (engine3d_session.cpp), the stored structure is `serializeSpin3dStoredMolfile` itself, and CIP
- * perception spells its own file.
+ * only, so with one kind every dummy already reads alike and the text stays as written. Besides the
+ * conformer engine, only the Interactive 3D session reads the number, to tell ligands apart when it
+ * holds stereochemistry (engine3d_session.cpp); the stored structure is `serializeSpin3dStoredMolfile`
+ * itself, and CIP perception spells its own file.
  *
  * Limits, both measured: RDKit's ETKDG embeds no conformer for a stereocentre whose three heavy
  * ligands are all such dummies (a CH carrying typed Et, OMe and Ph); the conformer worker then falls
@@ -401,36 +401,56 @@ function numberLabelDummies(molecule: MoleculeObject, molfile: string): string {
   if (!lines[3]?.endsWith(" V2000") || Number(lines[3].slice(0, 3)) !== molecule.atoms.length) return molfile;
   const symbolAt = (atomIndex: number) => lines[4 + atomIndex]!.slice(31, 34).trim();
   const drawnDummyMasses = new Set(molecule.atoms.flatMap((atom) => atom.element.trim() === "*" && atom.isotope !== undefined ? [atom.isotope] : []));
+  const dummyLabels = molecule.atoms.flatMap((atom, atomIndex) =>
+    symbolAt(atomIndex) === "*" && atom.element.trim() !== "*" ? [atomIndex] : []);
+  const numbered = molfileLabelNumbers(molecule, dummyLabels, drawnDummyMasses);
+  const drawnDummy = molecule.atoms.some((atom, atomIndex) => atom.element.trim() === "*" && symbolAt(atomIndex) === "*");
+  if (new Set(numbered.values()).size + (drawnDummy ? 1 : 0) < 2) return molfile;
+  return withMolfileMasses(molfile, numbered);
+}
+
+/**
+ * A mass number for each atom of `atomIndices`: the same for the same label, different for different
+ * ones, none of them in `taken`. A label is its text, isotope, charge, radicals and stated hydrogens.
+ */
+export function molfileLabelNumbers(
+  molecule: MoleculeObject, atomIndices: readonly number[], taken: ReadonlySet<number>
+): Map<number, number> {
   const numberByLabel = new Map<string, number>();
   const numbered = new Map<number, number>();
   let next = 1;
-  molecule.atoms.forEach((atom, atomIndex) => {
-    if (symbolAt(atomIndex) !== "*" || atom.element.trim() === "*") return;
+  for (const atomIndex of atomIndices) {
+    const atom = molecule.atoms[atomIndex]!;
     const label = JSON.stringify([atom.element.trim(), atom.isotope ?? null, atom.formalCharge, atom.markRadicals ?? 0,
       atom.hydrogenCount ?? null]);
     let number = numberByLabel.get(label);
     if (number === undefined) {
-      while (drawnDummyMasses.has(next)) next++;
+      while (taken.has(next)) next++;
       number = next++;
       numberByLabel.set(label, number);
     }
     numbered.set(atomIndex, number);
-  });
-  const drawnDummy = molecule.atoms.some((atom, atomIndex) => atom.element.trim() === "*" && symbolAt(atomIndex) === "*");
-  if (numberByLabel.size + (drawnDummy ? 1 : 0) < 2) return molfile;
+  }
+  return numbered;
+}
+
+/** A V2000 `molfile` with `masses` (by atom index) in its `M  ISO` block, its other entries kept. */
+export function withMolfileMasses(molfile: string, masses: ReadonlyMap<number, number>): string {
+  if (masses.size === 0) return molfile;
+  const lines = molfile.split("\n");
   // The mass of every atom, the writer's own `M  ISO` entries kept, rewritten as one block.
-  const masses = new Map<number, number>();
+  const all = new Map<number, number>();
   const isotopeLines = lines.flatMap((line, index) => line.startsWith("M  ISO") ? [index] : []);
   for (const index of isotopeLines) {
     const line = lines[index]!;
     const count = Number(line.slice(6, 9));
     for (let pair = 0; pair < count; pair++) {
       const at = 9 + pair * 8;
-      masses.set(Number(line.slice(at, at + 4)), Number(line.slice(at + 4, at + 8)));
+      all.set(Number(line.slice(at, at + 4)), Number(line.slice(at + 4, at + 8)));
     }
   }
-  for (const [atomIndex, number] of numbered) masses.set(atomIndex + 1, number);
-  const entries = [...masses].sort(([a], [b]) => a - b);
+  for (const [atomIndex, mass] of masses) all.set(atomIndex + 1, mass);
+  const entries = [...all].sort(([a], [b]) => a - b);
   const block: string[] = [];
   for (let start = 0; start < entries.length; start += 8) {
     const chunk = entries.slice(start, start + 8);

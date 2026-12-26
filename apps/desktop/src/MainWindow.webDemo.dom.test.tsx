@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The document window in the browser demo: what is gone, what asks before closing, and what it says.
 import { readFileSync } from "node:fs";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
@@ -10,7 +10,11 @@ import { MainWindow } from "./MainWindow";
 import { atomProblemCommandId, atomProblemSnapshot } from "./atomProblemCommands";
 import { createToolsetToggleCommandId } from "@chemdraft/toolset-registry";
 import { molecularInspectorToolsetId } from "./commands";
-import { createPhase4Document, insertNativeSingleBondMolecule, insertTableIntoDocument, selectDocumentObjects } from "./documentWorkflow";
+import { attachModel3d, defaultModel3dSettings, MODEL3D_KEY, model3dGraphSignature } from "@chemdraft/chem-core";
+import {
+  createPhase4Document, getSelectedMolecule, insertNativeSingleBondMolecule,
+  insertTableIntoDocument, selectDocumentObjects
+} from "./documentWorkflow";
 import { REPORT_BUG_COMMAND_ID } from "./problemReports";
 import { problemDocument } from "./testSupport/atomProblemFixtures";
 import { MemoryStorage } from "./testSupport/memoryStorage";
@@ -103,20 +107,31 @@ async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string
     field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
   });
 }
+/**
+ * Lets the page's one-frame repaint ("Ghost-pixel scrub" in MainWindow.tsx) end, so a look at the
+ * whole page's HTML does not depend on how fast the computer reached it. Frames run in the order
+ * they were asked for, so this one comes after any scrub already waiting.
+ */
+async function afterScrubFrame() {
+  await act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve())); });
+}
 const closing = () => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; };
 
 describe("hidden commands in the demo window", () => {
   it("do nothing when they are sent straight to the window", async () => {
     await mount();
+    await afterScrubFrame();
     const before = { html: container.innerHTML, dialogs: document.querySelectorAll('[role="dialog"]').length };
     for (const id of WEB_DEMO_HIDDEN_COMMAND_IDS) {
       await command(id);
       expect(document.querySelectorAll('[role="dialog"]').length, id).toBe(before.dialogs);
     }
     expect(opened).not.toHaveBeenCalled();
+    await afterScrubFrame();
     expect(container.innerHTML).toBe(before.html);
     // The same route does work for a command the demo has.
     await command("view.toggleRulers");
+    await afterScrubFrame();
     expect(container.innerHTML).not.toBe(before.html);
   });
 
@@ -485,10 +500,12 @@ describe("closing the page with unsaved work", () => {
     const page = container.querySelector(".page")!;
     await act(async () => pointer(page, "pointerdown", 300, 300));
     await act(async () => pointer(page, "pointermove", 340, 320));
+    await afterScrubFrame();
     const held = container.innerHTML;
     expect(objectCount()).toBeGreaterThan(0);
     expect(closing()).toBe(false);
     await act(async () => undefined);
+    await afterScrubFrame();
     expect(container.innerHTML).toBe(held);
     let asked: boolean | undefined;
     await act(async () => { pointer(page, "pointerup", 340, 320, 0); asked = closing(); });
@@ -971,6 +988,89 @@ describe("the floating panels in the demo window", () => {
       const bar = shown.querySelector(".palette-title")!;
       expect([...bar.children].map(child => child.className), shown.dataset.toolsetId).toEqual(["palette-title-label"]);
     }
+  });
+});
+
+describe("the 3D Workshop in the demo", () => {
+  /** A molecule with a stored current model, shown in 3D and selected: outside the demo it goes live at once. */
+  function modeled() {
+    const drawn = molecule();
+    const { id, atoms: [from, to] } = getSelectedMolecule(drawn)!;
+    return attachModel3d(drawn, id, {
+      kind: MODEL3D_KEY, graphSignature: model3dGraphSignature(getSelectedMolecule(drawn)!),
+      atoms: [{ element: "C", id: from!.id }, { element: "C", id: to!.id }], bonds: [[0, 1, "single"]],
+      coords3d: [-0.77, 0, 0, 0.77, 0, 0], show: "3d", settings: { ...defaultModel3dSettings },
+      view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 20, offset: { x: 0, y: 0 },
+        drawnAt: [from!, to!].flatMap(atom => [atom.x - (from!.x + to!.x) / 2, atom.y - (from!.y + to!.y) / 2]) },
+      updatedAt: "2026-12-26T00:00:00.000Z"
+    });
+  }
+  const live = () => container.querySelector("[data-workshop3d-live]");
+  const storedPicture = () => container.querySelector("[data-model3d-style]");
+  const menu = () => container.querySelector("[aria-label='Object layer options']");
+  async function rightClick(source: ReturnType<typeof molecule>) {
+    layOutPage();
+    const id = getSelectedMolecule(source)!.id;
+    await act(async () => { container.querySelector(`[data-object-id="${id}"]`)!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 300, clientY: 300 })); });
+  }
+
+  it("goes live for a selected stored model outside the demo, so the tests below can tell", async () => {
+    demo.on = false;
+    window.history.replaceState(null, "", "/");
+    localStorage.removeItem("chemdraft.agentBridge");
+    const source = modeled();
+    await mount(source);
+    expect(live()).not.toBeNull();
+    await rightClick(source);
+    expect(menu()!.textContent).toContain("3D Workshop");
+  });
+
+  it("starts no live model for a selected stored model, and still draws its picture", async () => {
+    await mount(modeled());
+    expect(storedPicture()).not.toBeNull();
+    expect(live()).toBeNull();
+    await command("edit.selectAll");
+    expect(live()).toBeNull();
+    expect(container.querySelector("[data-workshop3d-hidden]")).toBeNull();
+  });
+
+  it.each([["a plain molecule", molecule], ["a stored model", modeled]] as const)(
+    "has no entry or title in the right-click menu of %s", async (_name, make) => {
+      const source = make();
+      await mount(source);
+      await rightClick(source);
+      expect(menu()).not.toBeNull();
+      expect(menu()!.textContent).not.toContain("3D Workshop");
+      expect(menu()!.textContent).not.toContain("Make a new 3D model");
+      expect(menu()!.querySelector('[data-command-id^="structure.model3d."]')).toBeNull();
+    });
+
+  it("does nothing for the Workshop's own commands", async () => {
+    await mount(modeled());
+    await afterScrubFrame();
+    const before = container.innerHTML;
+    for (const name of ["show2d", "show3d", "showBoth", "makeNew"]) await command(`structure.model3d.${name}`);
+    await afterScrubFrame();
+    expect(container.innerHTML).toBe(before);
+  });
+
+  it("opens only the old window on the command", async () => {
+    await mount(modeled());
+    await command("structure.openInteractive3d");
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector("[data-spin3d-overlay]")).not.toBeNull()); });
+    expect(live()).toBeNull();
+    expect(container.textContent).not.toContain("3D Workshop");
+  });
+
+  it("is not named in the very first render", async () => {
+    let first: string | undefined;
+    await act(async () => root.render(<Profiler id="main" onRender={() => { first ??= container.innerHTML; }}>
+      <MainWindow initialDocument={modeled()} initialActiveToolCommandId="tool.select" initialPaletteMode="floating"
+        initialCrosshairsVisible={false} initialRulersVisible={false} nativePalette={false} shortcutPlatform="macos" />
+    </Profiler>));
+    expect(first).toContain("Interactive 3D Workspace");
+    expect(first).not.toContain("3D Workshop");
   });
 });
 

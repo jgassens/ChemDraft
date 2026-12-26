@@ -245,7 +245,7 @@ export async function avogadro3dNodeHandshake(glue: string, wasm: Uint8Array): P
     session = await Promise.race([createAvogadro3dSession(factory), refused]);
     const requestId = "pin-guard-create";
     const lines = session.handle(JSON.stringify({
-      protocolVersion: 2,
+      protocolVersion: 3,
       requestId,
       sessionId: handshakeSession,
       type: "createSession",

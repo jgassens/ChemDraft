@@ -85,7 +85,7 @@ Envelope open validates codec version, schema version, native payload hash, and 
 If the visible CDXML hash does not match the saved hash, ChemDraft returns a conflict result. The desktop UI asks whether to import the edited visible subset or restore the embedded ChemDraft document. This is intentional: the hidden payload guarantees ChemDraft-to-ChemDraft lossless round-trip, not ChemDraw-proof losslessness after external visible edits.
 
 A tilted molecule carries the drawing from before its first tilt in its open `compatibility.unknown` bag
-(`flatDrawing`, see `packages/document-workflow-core/README.md`), so the format version does not change. A
+(`flatDrawing`, read and written by `packages/chem-core/src/flatDrawing.ts`; the open check that drops a stale record is in `document-workflow-core`), so the format version does not change. A
 release that does not know the record keeps it as it is. An edit here is carried to the record. On open, a record that is broken, or that no longer
 fits because such a release edited, moved or flipped the molecule, is dropped with one
 `document.flat_drawing_dropped` warning, and the molecule is read as it is drawn.

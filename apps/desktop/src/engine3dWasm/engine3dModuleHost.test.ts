@@ -1,3 +1,4 @@
+import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   reduceEngine3dSidecarOutput,
@@ -66,7 +67,7 @@ class ScriptedWorker {
 }
 
 const request = (type: string, requestId: string, extra: Record<string, unknown> = {}) =>
-  JSON.stringify({ protocolVersion: 2, requestId, sessionId: "s1", type, ...extra });
+  JSON.stringify({ protocolVersion: Engine3DProtocolVersion, requestId, sessionId: "s1", type, ...extra });
 const updateDrag = (index: number) => request("updateDrag", `engine3d-u${index}`, { targetAtomPosition: { x: index, y: 0, z: 0 } });
 const createSession = request("createSession", "engine3d-1");
 const ping = (index = 0) => request("ping", `engine3d-p${index}`);
@@ -544,6 +545,22 @@ describe("the Interactive 3D module host", () => {
     clock = 12_000;
     expect(await settledNow(h.transport.send(third.handle, [ping(6)]))).toMatchObject({ exited: true, timedOut: true });
     expect(third.worker.batches).toHaveLength(2);
+  });
+
+  it("never replaces a held optimizeStep, however long the worker takes", async () => {
+    const h = harness();
+    const { handle, worker } = await started(h);
+    const step = (index: number) => request("optimizeStep", `engine3d-o${index}`, { iterations: 10 });
+    const calls = [h.transport.send(handle, [step(1)])];
+    await vi.advanceTimersByTimeAsync(300);
+    for (const index of [2, 3]) calls.push(h.transport.send(handle, [step(index)]));
+    expect(h.log.filter(line => line.includes("replaced"))).toEqual([]);
+    for (const index of [1, 2, 3]) {
+      expect(worker.batches.at(-1)).toEqual([step(index)]);
+      worker.answer([`answer ${index}`]);
+    }
+    const outputs = [...await Promise.all(calls), await h.transport.poll(handle)];
+    expect(outputs.flatMap(output => output.stdoutLines)).toEqual(["answer 1", "answer 2", "answer 3"]);
   });
 
   it("times drag replacement on the monotonic clock, not the wall clock", async () => {

@@ -373,6 +373,7 @@ export type ObjectTransformPreviewState = {
   arrowPreviewObjects?: ReadonlyMap<string, {
     object: Extract<DocumentObject, { type: "mechanism-arrow" }>;
     interactionBounds: ReturnType<typeof documentObjectInteractionBounds>;
+    handlePoints?: ReadonlyArray<{ x: number; y: number }>;
   }>;
 };
 

@@ -307,6 +307,11 @@ const BASE_IDS: readonly string[] = [
   "atom.setHoveredLabel.Boc",
   "atom.setHoveredLabel.N3",
   "atom.setHoveredLabel.unknown",
+  "structure.model3d.show2d",
+  "structure.model3d.show3d",
+  "structure.model3d.showBoth",
+  "structure.model3d.makeNew",
+  "structure.model3d.drawView",
   "tool.select",
   "tool.lasso",
   "tool.eraser",
@@ -338,6 +343,7 @@ const BASE_IDS: readonly string[] = [
   "tool.settings",
   "structure.cleanup2d",
   "structure.spin3d",
+  "structure.openInteractive3d",
   "structure.cleanup3d",
   "tool.chain",
   "tool.art.roundedRect",
@@ -1111,23 +1117,17 @@ const ARROW_CONDITIONS: Insertion = {
   // `createLayerActions` (commands.ts), so it sits directly before `layout.adjustArrangementSpacing`.
   after: BASE_IDS[BASE_IDS.indexOf("layout.adjustArrangementSpacing") - 1], ids: ["arrow.conditions"]
 };
-const INTERACTIVE_3D: Insertion = {
-  // `structure.openInteractive3d` stays in the toolbars on a desktop runtime whose sidecar is not reported
-  // unavailable (sessionUnavailableCommands.ts, `sessionUnavailableCommandIds`: the web build always removes it;
-  // the stubbed `invoke` resolves null, so the desktop status removes nothing). Its place is the toolbar order,
-  // directly after `structure.spin3d` as the run shows.
-  after: "structure.spin3d", ids: ["structure.openInteractive3d"]
-};
+// The 3D Workshop and its display choices are in BASE_IDS on every runtime.
 const DESKTOP_INSERTIONS: Record<Platform, Insertion[]> = {
-  macos: [ARROW_CONDITIONS, INTERACTIVE_3D],
+  macos: [ARROW_CONDITIONS],
   windows: [
-    ARROW_CONDITIONS, INTERACTIVE_3D,
+    ARROW_CONDITIONS,
     // Check for Updates exists on Windows and Linux desktops only: MainWindow.tsx (`appUpdatesSupported(...)` before
     // `register(... app.checkForUpdates`, ~line 13495) and appUpdates.ts `appUpdatesSupported`.
     { after: "help.reportBug", ids: ["app.checkForUpdates"] }
   ],
   linux: [
-    ARROW_CONDITIONS, INTERACTIVE_3D,
+    ARROW_CONDITIONS,
     // Check for Updates exists on a Linux desktop too (appUpdates.ts `appUpdatesSupported`), registered right
     // after Report a Bug. The three window commands follow it and exist on a Linux desktop only: MainWindow.tsx
     // (`for (const command of windowCommands(...))`, ~line 13510) and windowCommands.ts.

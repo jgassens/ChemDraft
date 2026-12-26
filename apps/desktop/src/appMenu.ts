@@ -3,7 +3,9 @@ import { detectShortcutPlatform, type ShortcutPlatform } from "@chemdraft/shortc
 import { REPORT_BUG_COMMAND_ID } from "./problemReports";
 import { structureSearchCommands } from "./structureSearch";
 import { STRUCTURE_SEARCH_DEFAULT_ENABLED } from "./structureSearchSettings";
-import { convertTextToAtomLabelCommandId, nativeStylePresetActions, structureInteractive3dCommandId } from "./commands";
+import {
+  convertTextToAtomLabelCommandId, nativeStylePresetActions, structureDrawModel3dViewCommandId, structureInteractive3dCommandId
+} from "./commands";
 import { formatShortcutLabel } from "./toolsets";
 import { ACTUAL_SIZE_COMMAND_ID } from "./documentZoom";
 import { VIBE_CODE_STARTER_COMMAND_ID, vibeCodeStarterCommand } from "./commands/vibeCodeStarter";
@@ -146,6 +148,8 @@ export interface AppMenuContext {
   canConvertTextToAtomLabel?: boolean;
   /** Whether a selected atom has an isotope to clear (`atom.clearIsotope`); supplied by the document window. */
   canClearIsotope?: boolean;
+  /** Whether one selected molecule shows a current 3D model (`structure.model3d.drawView`); supplied by the document window. */
+  canDrawModel3dView?: boolean;
   /** Dynamic View ▸ Toolbars entries, e.g. from `getToolbarsMenuModel(visibleToolsetIds, registry)`. */
   toolbars: readonly AppMenuToolbarToggle[];
   /**
@@ -264,6 +268,14 @@ function buildPageSetupSubmenu(): AppMenuSubmenu {
 }
 
 /**
+ * What `structure.openInteractive3d` is called: the browser demo still opens the old window, so it keeps
+ * that name. The static toolbar manifest spells the other one; `toolbarCatalog` renames it for the demo.
+ */
+export function interactive3dName(): string {
+  return WEB_DEMO ? "Interactive 3D Workspace" : "3D Workshop";
+}
+
+/**
  * Build the full web menu model for the current app state. Pure and side-effect free so it can be
  * memoised in the component and asserted directly in tests.
  */
@@ -377,7 +389,9 @@ export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
         ]),
         ...(context.unavailableCommandIds?.has(structureInteractive3dCommandId) ? [] : [
           separator(),
-          command(structureInteractive3dCommandId, "Interactive 3D Workspace…")
+          command(structureInteractive3dCommandId, `${interactive3dName()}…`),
+          // DRAW_MODEL3D_VIEW_LABEL (model3d/drawView.ts), spelled here so the menu loads no chemistry; appMenu.test.ts holds them equal.
+          command(structureDrawModel3dViewCommandId, "Draw 3D View", { enabled: context.canDrawModel3dView === true })
         ])
       ]
     },

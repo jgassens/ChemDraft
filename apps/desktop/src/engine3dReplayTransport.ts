@@ -1,11 +1,19 @@
 // An Interactive 3D transport that answers the app's requests with a native helper's committed
 // golden output (scripts/fixtures/engine3d-conformance/<platform>/<transcript>.jsonl), for tests
 // only. It never invents a frame: every line it answers with is a golden line, with only the atom
-// ids rewritten from the golden's to the app's (matched by molfile index).
+// ids rewritten from the golden's to the app's (matched by molfile index) and the protocol version it
+// was recorded with to the app's. The one answer of its own is the engine's error for a request after
+// dispose, or for a dispose that names another session. No golden holds an optimizeStep or a session that
+// keeps its seed, so those requests are refused as unanswered.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Engine3DCoordinate, Engine3DCreateSessionRequest, Engine3DRequest } from "@chemdraft/engine3d-api";
+import {
+  Engine3DProtocolVersion,
+  type Engine3DCoordinate,
+  type Engine3DCreateSessionRequest,
+  type Engine3DRequest
+} from "@chemdraft/engine3d-api";
 import type { Engine3dSessionHandle, Engine3dSidecarSessionOutput, Engine3dTransport } from "./engine3dSidecar";
 
 const ConformanceDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "fixtures", "engine3d-conformance");
@@ -99,6 +107,10 @@ export interface Engine3dReplayTransport extends Engine3dTransport {
 
 interface ReplayHandle extends Engine3dSessionHandle {
   replies?: number;
+  /** From a dispose to the next createSession. */
+  disposed?: boolean;
+  /** The session the last createSession opened, as the golden answered it. */
+  sessionId?: string;
 }
 
 /** Number a reply on its handle, from 1 per session in arrival order. */
@@ -141,10 +153,22 @@ export function createEngine3dReplayTransport(golden: Engine3dGolden): Engine3dR
       ({ processSessionId: handle.processSessionId, stdoutLines, stderr: "", exited: false, seq: nextSeq(handle) });
     if (lines.length === 0) return reply([]);
     const request = JSON.parse(lines[0]) as Engine3DRequest;
+    if (request.type === "createSession" && request.input.keepSeed) {
+      // A golden's session relaxed its seed: its frames are not those of one that keeps it.
+      throw new Error(`Replay ${golden.transcript} has no golden answer for a createSession with keepSeed`);
+    }
     // Counted as answered only once the match and the atom mapping below have succeeded.
     const ordinal = (counts.get(request.type) ?? 0) + 1;
     // Golden requests the app never sends (commit, for one) are skipped by matching on type.
     const match = golden.requests.filter(entry => entry.request.type === request.type)[ordinal - 1];
+    // A dispose that names another session leaves this one open, as the engine does.
+    const otherSession = request.type === "dispose" && handle.sessionId !== undefined && request.sessionId !== handle.sessionId;
+    if (otherSession || (handle.disposed && request.type !== "createSession" && (match || request.type !== "dispose"))) {
+      return reply([JSON.stringify({
+        protocolVersion: Engine3DProtocolVersion, requestId: request.requestId, sessionId: request.sessionId, type: "response",
+        ok: false, error: "Interactive 3D has no open session with this sessionId."
+      })]);
+    }
     if (!match) throw new Error(`Replay ${golden.transcript} has no golden answer for ${request.type} #${ordinal}`);
     // A createSession sets the id mapping for its own answer and everything after it.
     const ids = request.type === "createSession" && match.request.type === "createSession"
@@ -167,6 +191,7 @@ export function createEngine3dReplayTransport(golden: Engine3dGolden): Engine3dR
       const message = JSON.parse(line) as Record<string, unknown> & {
         coords3dByAtomId?: Coordinates; selectedAtomIds?: string[]; result?: Record<string, unknown>;
       };
+      message.protocolVersion = Engine3DProtocolVersion;
       if (message.coords3dByAtomId) message.coords3dByAtomId = mapCoords(message.coords3dByAtomId);
       if (Array.isArray(message.selectedAtomIds)) message.selectedAtomIds = message.selectedAtomIds.map(mapId);
       if (message.result && typeof message.result === "object") {
@@ -187,6 +212,8 @@ export function createEngine3dReplayTransport(golden: Engine3dGolden): Engine3dR
       return JSON.stringify(message);
     });
     counts.set(request.type, ordinal);
+    if (request.type === "createSession" || request.type === "dispose") handle.disposed = request.type === "dispose";
+    if (request.type === "createSession") handle.sessionId = (JSON.parse(answered[0]) as { sessionId?: string }).sessionId;
     appIds = ids.app;
     goldenIds = ids.golden;
     frames.push(...answeredFrames);

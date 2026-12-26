@@ -214,7 +214,7 @@ describe("the R4 file in a mounted window", () => {
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     vi.stubGlobal("CSS", { escape: (value: string) => value });
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

@@ -15,6 +15,7 @@ Key architecture notes:
 - `export-engines-build-plan.md`
 - `save-open-and-file-format.md`
 - [native-document-compatibility.md](native-document-compatibility.md) — Feature-based native versions, strict legacy compatibility, preservation and safe forward-reading fallbacks.
+- [model3d-storage.md](model3d-storage.md) — How a 3D Workshop model is saved in a molecule's open record, when it is outdated, and what released versions do with it.
 - `design-language.md`
 - `editor-adapter-hardening.md`
 - `grouped-object-transform-entry.md`

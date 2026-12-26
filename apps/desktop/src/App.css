@@ -1,5 +1,7 @@
 :root {
   /* Canonical desktop design tokens for restrained technical minimalism. */
+  /* The turning cursor: the rotate handle's, and Spin 3D's (atomPull/SpinAtomPullView.tsx). */
+  --cd-cursor-rotate: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M8 10.5a8 8 0 0 1 12-1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M20.3 5.4l.5 5-5-.4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M20 17.5a8 8 0 0 1-12 1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M7.7 22.6l-.5-5 5 .4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 14 14, grab;
   --cd-bg-app: #d8dee3;
   --cd-bg-canvas: #cbd3da;
   --cd-bg-page: #ffffff;
@@ -5401,7 +5403,7 @@ textarea:focus-visible,
   background: var(--cd-bg-active);
   border-color: var(--cd-accent-strong);
   box-shadow: var(--cd-focus-ring);
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M8 10.5a8 8 0 0 1 12-1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M20.3 5.4l.5 5-5-.4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M20 17.5a8 8 0 0 1-12 1.2' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M7.7 22.6l-.5-5 5 .4' fill='none' stroke='%231d7f68' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 14 14, grab;
+  cursor: var(--cd-cursor-rotate);
 }
 
 .object-rotate-handle:active {
@@ -9842,3 +9844,46 @@ body.file-warnings-window {
     display: block;
   }
 }
+
+/* 3D Workshop: the sketch's compact controls, shared by the browser and native panel. */
+.workshop3d-panel { z-index: var(--cd-z-canvas-overlay); cursor: default; color: var(--cd-text-primary); }
+.workshop3d-panel:active { cursor: default; }
+.workshop3d-body {
+  box-sizing: border-box;
+  max-height: calc(100vh - var(--palette-y, 28px) - 32px);
+  overflow: auto;
+  padding: var(--cd-space-4) var(--cd-space-5) var(--cd-space-5);
+  font-size: 12px;
+  line-height: 1.35;
+  overscroll-behavior: contain;
+  color: var(--cd-text-primary);
+}
+.workshop3d-native-content { flex: 1; min-height: 0; overflow: auto; }
+.workshop3d-native-content .workshop3d-body { max-height: none; }
+.workshop3d-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); }
+.workshop3d-switch button { min-height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: 2px; background: transparent; color: var(--cd-text-secondary); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
+.workshop3d-switch button:hover { background: var(--cd-bg-hover); }
+.workshop3d-switch button.active { border-color: var(--cd-accent-border-muted); background: var(--cd-bg-selected); color: var(--cd-accent-text); }
+.workshop3d-fields { display: grid; gap: var(--cd-space-4); margin-top: var(--cd-space-5); padding-top: var(--cd-space-4); border-top: 1px solid var(--cd-border-subtle); }
+.workshop3d-field { display: grid; gap: 3px; min-width: 0; }
+.workshop3d-field > span { display: flex; justify-content: space-between; color: var(--cd-text-muted); font-size: 11px; }
+.workshop3d-field > span b { font-weight: 500; color: var(--cd-text-secondary); font-variant-numeric: tabular-nums; }
+/* Its color-scheme comes from .native-dialog-panel-select: the tokens are light-only, so a dark list would clash. */
+.workshop3d-field select { min-width: 0; min-height: var(--cd-control-height); padding: 0 4px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: inherit; font-size: 11px; }
+/* A slanted touch drag moves the slider; the panel never takes it for a scroll and cancels the gesture. */
+.workshop3d-field input[type="range"] { width: 100%; min-height: 20px; margin: 0; accent-color: var(--cd-accent); touch-action: none; }
+.workshop3d-hint { margin: var(--cd-space-3) 0 0; color: var(--cd-text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.workshop3d-status { margin: 0; color: var(--cd-text-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.workshop3d-size-block { display: grid; gap: 4px; }
+.workshop3d-size-row { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 8px; }
+.workshop3d-size-input { display: flex !important; align-items: center; justify-content: flex-start !important; gap: 4px; color: var(--cd-text-primary) !important; }
+.workshop3d-size-input input { box-sizing: border-box; width: 76px; min-height: var(--cd-control-height); padding: 2px 4px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: inherit; font-size: 12px; }
+.workshop3d-100, .workshop3d-renew, .workshop3d-draw-view { min-height: var(--cd-control-height); padding: 3px 8px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); color: var(--cd-text-primary); font: 11px inherit; }
+.workshop3d-100:hover, .workshop3d-renew:hover, .workshop3d-draw-view:hover:enabled { background: var(--cd-bg-hover); }
+.workshop3d-renew { margin-top: var(--cd-space-3); }
+.workshop3d-draw-view { width: 100%; }
+.workshop3d-renew + .workshop3d-draw-view { margin-top: var(--cd-space-3); }
+.workshop3d-draw-view:disabled { opacity: 0.5; cursor: default; }
+.workshop3d-panel button:focus-visible, .workshop3d-native-shell button:focus-visible,
+.workshop3d-panel select:focus-visible, .workshop3d-native-shell select:focus-visible,
+.workshop3d-panel input:focus-visible, .workshop3d-native-shell input:focus-visible { outline: 2px solid var(--cd-accent); outline-offset: 1px; }

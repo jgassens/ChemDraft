@@ -41,6 +41,7 @@ export default defineConfig({
       "@chemdraft/export-engine": workspacePackage("./packages/export-engine/src/index.ts"),
       "@chemdraft/fixtures": workspacePackage("./packages/fixtures/src/index.ts"),
       "@chemdraft/layout-engine/testing": workspacePackage("./packages/layout-engine/src/testing.ts"),
+      "@chemdraft/layout-engine/model3d": workspacePackage("./packages/layout-engine/src/model3d/index.ts"),
       "@chemdraft/layout-engine": workspacePackage("./packages/layout-engine/src/index.ts"),
       "@chemdraft/document-workflow-core/testing": workspacePackage("./packages/document-workflow-core/src/testing.ts"),
       "@chemdraft/document-workflow-core": workspacePackage("./packages/document-workflow-core/src/index.ts"),

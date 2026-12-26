@@ -1766,7 +1766,7 @@ describe("ToolPalette spacer items", () => {
 
 describe("titleMonogram", () => {
   it("prefers a dimension token, else word initials, else lone-word prefix", () => {
-    expect(titleMonogram("Interactive 3D Workspace")).toBe("3D");
+    expect(titleMonogram("3D Workshop")).toBe("3D");
     expect(titleMonogram("Drawn Structure Settings")).toBe("DS");
     expect(titleMonogram("Toggle Art Toolbar")).toBe("Ar"); // stopwords Toggle/Toolbar skipped
     expect(titleMonogram("Rings")).toBe("Ri");

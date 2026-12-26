@@ -1,4 +1,5 @@
 apps/desktop/src/assistant/writeBuilder.ts nativeAtomLabelReading 1
+apps/desktop/src/atomPull/engineInput.ts nativeSingleHeavyElementLabelValence 1
 apps/desktop/src/cleanUpStereoGuard.ts nativeElementFromAtomLabel 1
 apps/desktop/src/cleanUpStereoGuard.ts nativeSingleHeavyElementLabelValence 2
 apps/desktop/src/commitChemistryGuard.ts nativeElementFromAtomLabel 1
@@ -89,6 +90,7 @@ packages/layout-engine/src/index.ts nativeSingleHeavyElementLabelValence 1
 packages/layout-engine/src/labelGrammar.ts nativeAtomLabelReading 6
 packages/layout-engine/src/labelGrammar.ts nativeElementFromAtomLabel 11
 packages/layout-engine/src/labelGrammar.ts nativeSingleHeavyElementLabelValence 2
+packages/layout-engine/src/storedModel3d.ts nativeAtomLabelReading 1
 packages/layout-engine/src/valence.ts nativeAtomValenceForCharge 2
 packages/layout-engine/src/valence.ts nativeElementFromAtomLabel 3
 packages/layout-engine/src/valence.ts nativeOpenValenceCount 1

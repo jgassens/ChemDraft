@@ -46,6 +46,19 @@ describe("exportPageGrownToContent", () => {
     expect(outgrown.pages[0]!.width).toBe(page.width);
   });
 
+  it("grows without models only when a turned mechanism arrow would be cut", () => {
+    const arrow = DocumentObjectSchema.parse({ id: "turned", type: "mechanism-arrow", x: 780, y: 100, width: 20, height: 20,
+      rotation: 0, arrowKind: "full-headed", source: { kind: "point", point: { x: 100, y: 100 } },
+      target: { kind: "point", point: { x: 200, y: 150 } }, controlPoints: [] });
+    const flat = pageWith([arrow]);
+    expect(exportPageGrownToContent(flat)).toBe(flat);
+    const turned = pageWith([{ ...arrow, rotation: 90 }]);
+    const page = turned.pages[0]!;
+    const bounds = pageFitObjectVisualBounds(page.objects[0]!, page.objects);
+    expect(bounds.y).toBeLessThan(0);
+    expect(exportPageGrownToContent(turned).pages[0]!.height).toBeGreaterThan(page.height);
+  });
+
   it("moves every object by one amount when the content reaches past the left or top edge", () => {
     const mechanism = DocumentObjectSchema.parse({ id: "m", type: "mechanism-arrow", x: 0, y: 0, width: 1, height: 1,
       arrowKind: "full-headed", source: { kind: "point", point: { x: -50, y: 40 } }, target: { kind: "point", point: { x: 30, y: 60 } },

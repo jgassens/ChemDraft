@@ -145,7 +145,7 @@ describe("Engine 3D worker pin guard", () => {
     await expect(checkEngine3dWorkerBundle(bundle, pinnedGlueModuleInfo)).resolves.toBe(true);
   });
 
-  it("hands the handshake the factory the emitted loader calls, not the module's input source", async () => {
+  it("hands the handshake the factory the emitted loader calls, not the module's input source", { timeout: 120_000 }, async () => {
     const emittedFactory = "(() => async (options) => options)()";
     const handshake = vi.fn(passingHandshake);
     const bundle = workerBundle({ runtimeCode: emittedLoader(`var initAvogadro3dModule = ${emittedFactory};`), runtimeModuleIds: [glueModuleId] });

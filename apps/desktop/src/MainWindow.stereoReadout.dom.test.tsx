@@ -161,9 +161,12 @@ async function readout(path: Path): Promise<string | undefined> {
     expect(first.nextElementSibling?.getAttribute("role")).toBe("separator");
     label = first.textContent ?? undefined;
   }
-  // Focus stays on a real command, never on the read-only row.
-  expect(document.activeElement?.closest('[aria-label="Object layer options"]')).toBe(open);
-  expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+  // Focus stays on a real command, never on the read-only row: a plain or a checkable row (2D / 3D / Both).
+  const focused = document.activeElement as HTMLButtonElement | null;
+  expect(focused?.closest('[aria-label="Object layer options"]')).toBe(open);
+  expect(["menuitem", "menuitemcheckbox"]).toContain(focused?.getAttribute("role"));
+  expect(focused?.tagName).toBe("BUTTON");
+  expect(focused?.disabled).toBe(false);
   await key("Escape");
   expect(menu()).toBeNull();
   return label;

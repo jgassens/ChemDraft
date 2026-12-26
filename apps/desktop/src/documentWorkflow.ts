@@ -38,7 +38,9 @@ import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
-import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
+import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
+  pageShowsStoredModels, storedModelAtPoint } from "@chemdraft/document-workflow-core";
+import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
   transformGraphicFreehandPoints, transformGraphicPathNodes, translateGraphicObjectData
@@ -187,6 +189,8 @@ import {
   type ChemicalMetadata,
   type CompatibilityWarning,
   remapImportedRepeatUnitAfterMoleculeMerge,
+  MODEL3D_KEY,
+  renameModel3dAtoms,
   type DocumentPatch,
   type DocumentObject,
   type DocumentPage,
@@ -900,6 +904,10 @@ export interface NativeBondToolOptions {
   bondStyle?: NativeBondToolDisplayStyle;
   /** Told why the tool refused to place the bond, so the caller can say so instead of guessing. */
   onRefusal?: (reason: string) => void;
+  /** `STORED_MODEL_HIT_SCREEN_PX` in page units at the window's zoom. */
+  modelSlack?: number;
+  /** Told that a drag would end on an atom a 3D model covers, so it draws nothing. */
+  onModelCovers?: () => void;
 }
 
 export interface NativeFreeformBondGrowthOptions extends NativeBondToolOptions {
@@ -1320,7 +1328,9 @@ export function nativeSingleBondPlacementDrag(
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
   // A turned molecule is not joined: the atom added to it would be read in its stored coordinates and move it.
   const joinPage = startDocument && { objects: firstPage(startDocument).objects.filter((object) => object.type !== "molecule" || object.rotation === 0) };
-  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end);
+  // Turned molecules have no label to press (`nativeLabelAt`), so this label is the start page's too.
+  const endLabel = joinPage && dragEndLabel(joinPage.objects, end);
+  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end, undefined, options.modelSlack, endLabel);
   const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
     atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end, endAtom,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
@@ -1328,7 +1338,7 @@ export function nativeSingleBondPlacementDrag(
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
     pageBounds: { x: 0, y: 0, width: page.width, height: page.height }
   });
-  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end) : [];
+  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end, options.modelSlack, endLabel) : [];
   const plan = planAmong(others);
   if (!plan) {
     // Planned without the other atoms, the bond fits: the page edge pushed its end onto one of them.
@@ -1338,6 +1348,15 @@ export function nativeSingleBondPlacementDrag(
   }
   const target = plan.otherMoleculeTarget;
   const joined = target && startDocument && findMoleculeObjectById(startDocument, target.moleculeId);
+  if (joined && nativeModelCoversDragEnd(firstPage(startDocument).objects, target, end, options.modelSlack, endLabel)) {
+    options.onModelCovers?.();
+    return { document: startDocument };
+  }
+  if (!joined && (nativeModelCoversNewAtom(firstPage(document).objects, objectId, end, options.modelSlack) ||
+    nativeModelCoversNewAtom(firstPage(document).objects, objectId, plan.newAtomPoint, options.modelSlack))) {
+    options.onModelCovers?.();
+    return { document: startDocument ?? document };
+  }
   if (joined) {
     if (previous?.target?.moleculeId === target.moleculeId && previous.target.atomId === target.atomId) return previous;
     let refusal: string | undefined;
@@ -1391,6 +1410,9 @@ export interface NativeChainToolOptions {
    * on a bond, or no direction was free and it lies on something. Said for the preview and the result alike.
    */
   onAdjusted?: (reason: string) => void;
+  /** `NativeBondToolOptions.modelSlack` and `onModelCovers`, for a drag's end. */
+  modelSlack?: number;
+  onModelCovers?: () => void;
 }
 
 /** Said when an anchored chain would lie on a bond its atom already has or put an atom on one of the molecule's. */
@@ -1422,7 +1444,8 @@ function nativeAtomCoverNear(
   const within = (point: PagePoint) => point.x >= area.left && point.x <= area.right && point.y >= area.top && point.y <= area.bottom;
   const cover: NativeAtomCover = { atoms: [], bonds: [] };
   for (const object of objects) {
-    if (object.type !== "molecule") continue;
+    // A drawing shown as its 3D model alone neither covers a new atom nor is joined.
+    if (object.type !== "molecule" || moleculeDrawingHidden(object)) continue;
     const joinable = isEditableNativeMoleculeGraph(object) && object.rotation === 0;
     const seen = (atom: PagePoint): PagePoint => object.id === storedFrameId ? atom : transformPointForObject(object, atom);
     const atomsById = new Map(object.atoms.map((atom) => [atom.id, seen(atom)]));
@@ -1458,6 +1481,8 @@ interface NativeChainEnd {
   join?: { moleculeId: string; atomId: string };
   /** Said when this is not the chain the plan asked for. */
   note?: string;
+  /** It stops before an atom a 3D model covers. */
+  covered?: boolean;
 }
 
 /**
@@ -1475,16 +1500,21 @@ function settleNativeChainEnd(input: {
   overlap: number;
   own?: { moleculeId: string; atomId: string };
   joinable: boolean;
+  covers: (atom: { moleculeId: string; atomId: string }) => boolean;
 }): NativeChainEnd {
   const { cover, vertices, overlap, own } = input;
   const others = cover.atoms.filter((atom) => atom.moleculeId !== own?.moleculeId);
   // A chain from an atom starts on it; a free one starts at the press, which is judged like the rest.
   for (let index = own ? 1 : 0; index < vertices.length; index += 1) {
-    const atom = others
+    const hits = others
       .map((candidate) => ({ candidate, away: distance(candidate.point, vertices[index]) }))
       .filter((hit) => hit.away <= overlap)
-      .sort((left, right) => left.away - right.away)[0]?.candidate;
-    if (!atom) continue;
+      .sort((left, right) => left.away - right.away);
+    const atom = hits.find(hit => !input.covers(hit.candidate))?.candidate;
+    if (!atom) {
+      if (hits.length) return { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence, covered: true };
+      continue;
+    }
     return input.joinable && atom.joinable && index === vertices.length - 1
       ? { vertices: vertices.slice(0, index), join: { moleculeId: atom.moleculeId, atomId: atom.atomId } }
       : { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence };
@@ -1735,7 +1765,8 @@ function settleNativeChain(
   sides: ReadonlyArray<() => readonly PagePoint[] | undefined>,
   bondLengthPx: number,
   own: { moleculeId: string; atomId: string } | undefined,
-  joinable: boolean
+  joinable: boolean,
+  covers: (atom: { moleculeId: string; atomId: string }) => boolean
 ): (NativeChainEnd & { drawable: boolean }) | undefined {
   const overlap = bondLengthPx * atomOverlapFraction;
   const drawable = (end: NativeChainEnd) => end.vertices.length >= 2 || (end.join !== undefined && end.vertices.length >= 1);
@@ -1747,10 +1778,11 @@ function settleNativeChain(
     if (!vertices) continue;
     planned ??= vertices;
     const end = settleNativeChainEnd({
-      cover: nativeAtomCoverNear(page.objects, vertices, overlap, own?.moleculeId), vertices, overlap, own, joinable
+      cover: nativeAtomCoverNear(page.objects, vertices, overlap, own?.moleculeId), vertices, overlap, own, joinable, covers
     });
-    if (!best || size(end) > size(best)) best = end;
-    if (!end.note) break;
+    // A chain aimed at a covered atom is not turned to the other side: it stops there, and says why.
+    if (!best || end.covered || size(end) > size(best)) best = end;
+    if (!end.note || end.covered) break;
   }
   if (!planned || !best) return undefined;
   // A clean chain of the other side that is shorter than the plan asked for (the page edge cut it) says so too.
@@ -1771,6 +1803,10 @@ export function applyNativeChainTool(
   options: NativeChainToolOptions = {}
 ): ChemDraftDocument {
   const page = firstPage(document);
+  // Only a drag has an end; a click joins nothing.
+  const endLabel = dragPoint && dragEndLabel(page.objects, dragPoint);
+  const covers = (atom: { moleculeId: string; atomId: string }) => dragPoint !== undefined &&
+    nativeModelCoversDragEnd(page.objects, atom, dragPoint, options.modelSlack, endLabel);
 
   if (anchor) {
     const molecule = page.objects.find((object): object is MoleculeObject =>
@@ -1826,7 +1862,8 @@ export function applyNativeChainTool(
     // A click with nothing to draw is refused, which lets the drag it may become start.
     const settled = settleNativeChain(page, [() => sideAFree ? sideA : undefined, ...(flexible ? [] : [sideB])],
       // A turned molecule's chain is planned in its stored coordinates, which are not the page's: it joins nothing.
-      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click && molecule.rotation === 0);
+      style.bondLengthPx, { moleculeId: molecule.id, atomId: sourceAtom.id }, !click && molecule.rotation === 0, covers);
+    if (settled?.covered) options.onModelCovers?.();
     if (!settled || !settled.drawable) {
       options.onRefusal?.(nativeChainOverlapRefusal);
       return document;
@@ -1903,7 +1940,8 @@ export function applyNativeChainTool(
   // a dragged bond does. Where nothing is free nothing is drawn, and the refusal lets the press still start a drag.
   const settled = settleNativeChain(page,
     [() => planned, ...(flexible ? [] : [() => planChainVerticesForOptions({ ...freePlan, otherSide: true }, options)])],
-    presetStyle.bondLengthPx, undefined, dragPoint !== undefined || flexible);
+    presetStyle.bondLengthPx, undefined, dragPoint !== undefined || flexible, covers);
+  if (settled?.covered) options.onModelCovers?.();
   if (!settled?.drawable) {
     options.onRefusal?.(nativeNoFreeSpaceForChain);
     return document;
@@ -2219,16 +2257,16 @@ function nativeOrbitalAtomAtPoint(
   return atom ? { molecule, atom } : undefined;
 }
 
-/** The molecule with its atoms where they are drawn on the page: turned with its frame, unchanged at rotation 0. */
+/** Atoms where the page draws them, with the frame turn baked in; unchanged at rotation 0. */
 function nativeMoleculeAtomsOnPage(molecule: MoleculeObject): MoleculeObject {
   if (molecule.rotation === 0) {
     return molecule;
   }
-  return {
+  return withFlatDrawingMoved(molecule, {
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom) => ({ ...atom, ...transformPointForObject(molecule, atom) }))
-  };
+  }, { turnDegrees: molecule.rotation });
 }
 
 /** Bearings (radians, sorted) from an atom to each bonded neighbour. */
@@ -9837,7 +9875,10 @@ export function nativeFreeformSingleBondToolAtPoint(
   }
 
   const pageBounds = { x: 0, y: 0, width: page.width, height: page.height };
-  const preview = previewNativeMoleculeFreeformBondGrowthInBounds(molecule, sourceAtomId, point, pageBounds, options, page.objects);
+  let covered = false;
+  const preview = previewNativeMoleculeFreeformBondGrowthInBounds(molecule, sourceAtomId, point, pageBounds,
+    { ...options, onModelCovers: () => { covered = true; options.onModelCovers?.(); } }, page.objects);
+  if (covered) return { document };
   // A drag that ends on another molecule object's atom joins the two: merge that object into this
   // one (re-minting its ids) and bond across the seam — how a typed metal atom coordinates to a
   // drawn ligand.
@@ -11859,12 +11900,32 @@ export function createMechanismArrowBetween(
   );
 }
 
-/** The draggable Bezier handle positions for a selected mechanism arrow. */
+/**
+ * The page an arrow is painted against: one whose end is on a drawing shown as its 3D model alone ends on the model
+ * (`storedModel3dOnPage`), so its handles and stored controls are read where it is painted.
+ */
+function mechanismArrowPaintPage(page: DocumentPage, object: MechanismArrowObject): DocumentPage {
+  const onModel = (end: MechanismArrowObject["source"]) => end.kind !== "point" && end.objectId !== undefined &&
+    page.objects.some(candidate => candidate.id === end.objectId &&
+      (holdsStoredModel3d(candidate) || candidate.type === "electron-mark"));
+  if (!onModel(object.source) && !onModel(object.target)) return page;
+  return storedModel3dOnPage(page)?.anchorPage ?? page;
+}
+
+/** The draggable Bezier handle positions for a selected mechanism arrow, on the arrow as painted. */
 export function mechanismArrowHandlePoints(
   page: DocumentPage,
   object: MechanismArrowObject
 ): PagePoint[] {
-  return mechanismArrowGeometry(page, object)?.controls ?? [];
+  return mechanismArrowGeometry(mechanismArrowPaintPage(page, object), object)?.controls ?? [];
+}
+
+/**
+ * The handles of an arrow painted somewhere its stored control points do not say (it ends on a stored 3D model, or has
+ * none and ends there). Undefined for any other arrow, whose stored points are its handles.
+ */
+export function mechanismArrowModelHandlePoints(page: DocumentPage, object: MechanismArrowObject): PagePoint[] | undefined {
+  return mechanismArrowPaintPage(page, object) === page ? undefined : mechanismArrowHandlePoints(page, object);
 }
 
 /** Drags one Bezier handle: the user snakes the arrow around whatever is in the way. */
@@ -11882,7 +11943,8 @@ export function applyMechanismArrowControlPoint(
     return document;
   }
 
-  const geometry = mechanismArrowGeometry(page, object);
+  // Controls are stored as painted: on the page whose hidden atoms stand where their model draws them.
+  const geometry = mechanismArrowGeometry(mechanismArrowPaintPage(page, object), object);
   if (!geometry || controlIndex < 0 || controlIndex >= geometry.controls.length) {
     return document;
   }
@@ -12083,6 +12145,8 @@ export function findNativeMoleculeAtomHit(
 export interface NativeMoleculeHitTolerance {
   atomHitRadius?: number;
   bondHitRadius?: number;
+  /** The slack around a stored 3D model, which covers what is drawn under it. */
+  modelHitRadius?: number;
 }
 
 export function findNativeMoleculeDeleteHit(
@@ -12227,16 +12291,22 @@ function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMolecule
 }
 
 /** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */
-function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
+function nativeAtomCircleAt(
+  page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean,
+  takesTarget?: (target: NativeAtomPressTarget) => boolean
+): NativeAtomPressTarget | undefined {
   let nearest: NativeAtomPressTarget | undefined;
   for (const molecule of page.objects) {
-    if (molecule.type !== "molecule") continue;
+    // A drawing the page shows as its 3D model alone has no atom to press.
+    if (molecule.type !== "molecule" || moleculeDrawingHidden(molecule)) continue;
     const hit = findNearestAtomAtPoint({
       atoms: takesPart ? molecule.atoms.filter(takesPart) : molecule.atoms,
       point: inverseTransformPointForObject(molecule, point), hitRadius: atomHitRadius
     });
-    if (!hit || (nearest && hit.distance > nearest.distanceToPointer) || !isEditableNativeMoleculeGraph(molecule)) continue;
-    nearest = { objectId: molecule.id, kind: "atom", atomId: hit.atomId, distanceToPointer: hit.distance };
+    const target = hit && isEditableNativeMoleculeGraph(molecule)
+      ? { objectId: molecule.id, kind: "atom" as const, atomId: hit.atomId, distanceToPointer: hit.distance } : undefined;
+    if (!target || (nearest && target.distanceToPointer > nearest.distanceToPointer) || takesTarget && !takesTarget(target)) continue;
+    nearest = target;
   }
   return nearest;
 }
@@ -12245,12 +12315,17 @@ function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart
  * The drawn label at `point` in any molecule, of two there the better (`isBetterAtomLabelHit`).
  * (A stored `rotation`, which only very old files have, is left as it was: no label there is a target.)
  */
-function nativeLabelAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean) {
+function nativeLabelAt(
+  page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean,
+  takesTarget?: (target: NativeAtomPressTarget) => boolean
+) {
   let label: (AtomLabelHit & { objectId: string }) | undefined;
   for (const molecule of page.objects) {
-    if (molecule.type !== "molecule" || molecule.rotation !== 0) continue;
+    if (molecule.type !== "molecule" || molecule.rotation !== 0 || moleculeDrawingHidden(molecule)) continue;
     const hit = atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)), point, takesPart);
-    if (!hit || (label && !isBetterAtomLabelHit(hit, label)) || !isEditableNativeMoleculeGraph(molecule)) continue;
+    const target = hit && isEditableNativeMoleculeGraph(molecule)
+      ? { objectId: molecule.id, kind: "atom" as const, atomId: hit.atomId, distanceToPointer: hit.distance } : undefined;
+    if (!hit || !target || (label && !isBetterAtomLabelHit(hit, label)) || takesTarget && !takesTarget(target)) continue;
     label = { ...hit, objectId: molecule.id };
   }
   return label;
@@ -12261,9 +12336,12 @@ function nativeLabelAt(page: NativePageObjects, point: PagePoint, takesPart?: (a
  * molecule it is in, else the label's own (`nativeLabelAt`). Undefined off every label. Atoms that `takesPart`
  * refuses are left out from the start, their labels too.
  */
-function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
-  const label = nativeLabelAt(page, point, takesPart);
-  return label && (nativeAtomCircleAt(page, point, takesPart) ??
+function nativeAtomAtLabel(
+  page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean,
+  takesTarget?: (target: NativeAtomPressTarget) => boolean
+): NativeAtomPressTarget | undefined {
+  const label = nativeLabelAt(page, point, takesPart, takesTarget);
+  return label && (nativeAtomCircleAt(page, point, takesPart, takesTarget) ??
     { objectId: label.objectId, kind: "atom", atomId: label.atomId, distanceToPointer: label.distance });
 }
 
@@ -12281,11 +12359,16 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
 export function nativeLabelPressTarget(
   page: NativePageObjects,
   point: PagePoint,
-  target?: NativeMoleculeDeleteTarget
+  target: NativeMoleculeDeleteTarget | undefined,
+  modelSlack: number
 ): NativeMoleculeDeleteTarget | undefined {
   // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
-  const atom = nativeAtomAtLabel(page, point);
+  const found = nativeAtomAtLabel(page, point);
+  // A label under a stored 3D model is not there to press (`storedModelAtPoint`).
+  const cover = found && storedModelAtPoint(page.objects, point, modelSlack);
+  const atom = found && cover && page.objects.findIndex(object => object.id === found.objectId) < cover.layerIndex
+    ? undefined : found;
   // Inside its round target the atom has every point, the middle of a short bond too.
   if (!atom || atom.distanceToPointer <= atomHitRadius || target?.kind !== "bond") return atom;
   if (!nativeLabelAt(page, point)?.drawn) return target;
@@ -12301,10 +12384,64 @@ export function nativeLabelPressTarget(
  * takes (`nativeAtomAtLabel`). Neither the source nor an atom lying on it can be the end, so they are left out first.
  * Undefined where no other atom's label is: there the planner finds the end. `moleculeId`: the source's own molecule.
  */
-function nativeBondEndAtomByLabel(page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId?: string) {
-  const target = nativeAtomAtLabel(page, point, (atom) => distance(source, atom) >= freeformMinimumBondLength);
+function nativeBondEndAtomByLabel(
+  page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId: string | undefined,
+  modelSlack: number | undefined, endLabel = dragEndLabel(page.objects, point)
+) {
+  const target = nativeAtomAtLabel(page, point, atom => distance(source, atom) >= freeformMinimumBondLength,
+    candidate => !nativeModelCoversDragEnd(page.objects,
+      { moleculeId: candidate.objectId, atomId: candidate.atomId }, point, modelSlack, endLabel));
   const atom = target && nativePageAtom(page, target);
   return atom && { id: atom.id, x: atom.x, y: atom.y, ...(target.objectId === moleculeId ? {} : { moleculeId: target.objectId }) };
+}
+
+/**
+ * The label at a drag's end (`nativeLabelAt`), looked up on first ask and then kept: one pointer move asks the cover
+ * checks about many atoms at the same point. Made anew for each move, so a model opening between moves is seen.
+ */
+function dragEndLabel(objects: readonly DocumentObject[], end: PagePoint): () => ReturnType<typeof nativeLabelAt> {
+  let label: ReturnType<typeof nativeLabelAt>;
+  let looked = false;
+  return () => {
+    if (!looked) [label, looked] = [nativeLabelAt({ objects }, end), true];
+    return label;
+  };
+}
+
+/**
+ * Whether a 3D model covers the atom a drag let go at `end` would join, as it would cover it for a press: asked at
+ * `end` where the pointer is on that atom or its letters, else at the atom. A model covers only the drawings under it.
+ */
+function nativeModelCoversDragEnd(
+  objects: readonly DocumentObject[], target: { moleculeId: string; atomId: string }, end: PagePoint,
+  modelSlack: number | undefined, endLabel = dragEndLabel(objects, end)
+): boolean {
+  // A drag asks for every atom in reach: on a page without models, answer before any lookup.
+  if (!pageShowsStoredModels(objects)) return false;
+  const layer = objects.findIndex((object) => object.id === target.moleculeId);
+  const molecule = objects[layer];
+  const atom = molecule?.type === "molecule" ? molecule.atoms.find((candidate) => candidate.id === target.atomId) : undefined;
+  if (molecule?.type !== "molecule" || !atom) return false;
+  const at = transformPointForObject(molecule, atom);
+  const label = distance(end, at) > atomHitRadius ? endLabel() : undefined;
+  const onAtom = distance(end, at) <= atomHitRadius || (label?.objectId === molecule.id && label.atomId === atom.id);
+  return (storedModelAtPoint(objects, onAtom ? end : at, modelSlack ?? STORED_MODEL_HIT_SCREEN_PX)?.layerIndex ?? -1) > layer;
+}
+
+/** A visible candidate elsewhere must not make a new atom on a covered atom acceptable. */
+function nativeModelCoversNewAtom(
+  objects: readonly DocumentObject[], sourceMoleculeId: string, end: PagePoint, modelSlack: number | undefined,
+  endLabel = dragEndLabel(objects, end)
+): boolean {
+  // `storedModelAtPoint` answers at once on a page without models (`pageShowsStoredModels`).
+  const cover = storedModelAtPoint(objects, end, modelSlack ?? STORED_MODEL_HIT_SCREEN_PX);
+  if (!cover) return false;
+  const label = endLabel();
+  return objects.slice(0, cover.layerIndex).some(object => {
+    if (object.type !== "molecule" || object.id === sourceMoleculeId || moleculeDrawingHidden(object)) return false;
+    return object.atoms.some(atom => distance(end, transformPointForObject(object, atom)) <= atomHitRadius ||
+      (label?.objectId === object.id && label.atomId === atom.id));
+  });
 }
 
 /**
@@ -14225,18 +14362,24 @@ function otherMoleculeAtomsWithinReach(
   pageObjects: readonly DocumentObject[],
   molecule: MoleculeObject,
   source: PagePoint,
-  point: PagePoint
+  point: PagePoint,
+  modelSlack: number | undefined,
+  endLabel = dragEndLabel(pageObjects, point)
 ): OtherMoleculeLayoutAtom[] {
   const bondLength = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
   // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
   const reach = Math.max(distance(source, point), bondLength) + Math.max(atomHitRadius, bondLength * atomOverlapFraction);
-  return pageObjects.flatMap((object) => {
-    if (object.type !== "molecule" || object.id === molecule.id) return [];
-    const near = object.atoms.filter((atom) => Math.abs(atom.x - source.x) <= reach && Math.abs(atom.y - source.y) <= reach);
+  const candidates = pageObjects.flatMap((object) => {
+    // A drawing shown as its 3D model alone is not there to join.
+    if (object.type !== "molecule" || object.id === molecule.id || moleculeDrawingHidden(object)) return [];
+    const near = object.atoms.filter(atom => Math.abs(atom.x - source.x) <= reach && Math.abs(atom.y - source.y) <= reach);
     return near.length > 0 && isEditableNativeMoleculeGraph(object)
       ? near.map(({ id, x, y }) => ({ moleculeId: object.id, id, x, y }))
       : [];
   });
+  // Only a visible atom can be joined; the landing check reports a covered one at the end.
+  return candidates.filter(atom => !nativeModelCoversDragEnd(pageObjects,
+    { moleculeId: atom.moleculeId, atomId: atom.id }, point, modelSlack, endLabel));
 }
 
 function previewNativeMoleculeFreeformBondGrowthInBounds(
@@ -14257,14 +14400,15 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   }
 
   const drawingStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
+  const endLabel = dragEndLabel(pageObjects, point);
   const extension = planFreeformBondExtension({
     atoms: molecule.atoms,
     // Hydrogen bonds too: a drag along one edits it, as a click on it does.
     bonds: molecule.bonds,
-    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point),
+    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point, options.modelSlack, endLabel),
     sourceAtomId,
     endPoint: point,
-    endAtom: nativeBondEndAtomByLabel({ objects: pageObjects }, sourceAtom, point, molecule.id),
+    endAtom: nativeBondEndAtomByLabel({ objects: pageObjects }, sourceAtom, point, molecule.id, options.modelSlack, endLabel),
     bondLength: drawingStyle.bondLengthPx,
     pageBounds,
     minimumBondLength: freeformMinimumBondLength,
@@ -14276,6 +14420,17 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
     targetBondAngleDegrees: drawingStyle.chainAngleDegrees
   });
   if (!extension) {
+    return undefined;
+  }
+  const endAtomId = extension.targetAtomId ?? extension.existingBondAtomId;
+  const ending = extension.otherMoleculeTarget ?? (endAtomId ? { moleculeId: molecule.id, atomId: endAtomId } : undefined);
+  if (ending && nativeModelCoversDragEnd(pageObjects, ending, point, options.modelSlack, endLabel)) {
+    options.onModelCovers?.();
+    return undefined;
+  }
+  if (!ending && (nativeModelCoversNewAtom(pageObjects, molecule.id, point, options.modelSlack, endLabel) ||
+      nativeModelCoversNewAtom(pageObjects, molecule.id, extension.newAtomPoint, options.modelSlack))) {
+    options.onModelCovers?.();
     return undefined;
   }
   if (extension.targetAtomId && !extension.existingBondAtomId &&
@@ -19368,11 +19523,12 @@ function arrangementItem(pageObjects: readonly DocumentObject[], ids: readonly s
       .filter((object): object is DocumentObject => object !== undefined && object.type !== "group");
     const visibleMembers = members.length > 0 ? members : [objects.get(ids[0])!];
     const boxes = visibleMembers.map((object) =>
-      object.type === "molecule" ? moleculeVisualBoundsForArrangement(object) :
+      object.type === "molecule" ? hiddenDrawingModelBounds(object) ?? moleculeVisualBoundsForArrangement(object) :
         object.type === "text" ? textVisualBoundsForArrangement(object) : documentObjectVisualBounds(object, pageObjects)
     );
     const x = Math.min(...boxes.map((b) => b.x)), y = Math.min(...boxes.map((b) => b.y));
-    const moleculeMembers=visibleMembers.filter((object):object is MoleculeObject=>object.type==="molecule");
+    // A molecule shown as its model alone is placed by its box: its hidden drawing has no anchor to show.
+    const moleculeMembers=visibleMembers.filter((object):object is MoleculeObject=>object.type==="molecule" && !moleculeDrawingHidden(object));
     const anchors=moleculeMembers.map(moleculeAnchorForArrangement);
     const anchor=anchors.length ? {x:anchors.reduce((sum,p)=>sum+p.x,0)/anchors.length,
       y:anchors.reduce((sum,p)=>sum+p.y,0)/anchors.length} : undefined;
@@ -23500,66 +23656,13 @@ export interface Spin3dDocumentModelV1 {
   updatedAt: string;
 }
 
-/** Exact pre-stereo signature (373f5111), used only to recognize saved legacy models. */
-export function legacyConformerGraphSignature(drawn: MoleculeObject): string {
-  const molecule = chemicalMolecule(drawn);
-  const atoms = molecule.atoms.map((atom) => `${atom.id}:${atom.element}:${atom.formalCharge}`).join(",");
-  const bonds = molecule.bonds.map((bond) => `${bond.fromAtomId}>${bond.toAtomId}:${bond.order}`).join(",");
-  return `${atoms}|${bonds}`;
-}
+// The signature itself lives in chem-core (conformerSignature.ts); saved files hold its output.
+import { conformerGraphSignature as drawingGraphSignature, legacyConformerGraphSignature } from "@chemdraft/chem-core";
+export { legacyConformerGraphSignature };
 
-// Fingerprint drawing stereo intent without an engine or conformer geometry. Double-bond
-// relative sides and wedged-centre neighbour turns are conservative drawing checks, not perception.
-// A conformer is built without hydrogen bonds, so drawing or erasing one keeps it valid.
+/** Spin 3D's fingerprint of what the molecule means: a tilted one is read from the drawing before its tilt. */
 export function conformerGraphSignature(drawn: MoleculeObject): string {
-  const molecule = chemicalMolecule(moleculeBeforeTilt(drawn));
-  const atoms = molecule.atoms.map((atom) => `${atom.id}:${atom.element}:${atom.formalCharge}`).join(",");
-  const doubleStereo = doubleBondStereoState(molecule);
-  const bonds = molecule.bonds.map((bond) => `${bond.fromAtomId}>${bond.toAtomId}:${bond.order}` +
-    (doubleStereo.has(bond.id) ? `:${doubleStereo.get(bond.id)}` : "") +
-    (["wedge", "hashed"].includes(bond.display?.bondStyle ?? "") ? `:${bond.display!.bondStyle}` : "")).join(",");
-  const atomsById = new Map(molecule.atoms.map(atom => [atom.id, atom]));
-  const neighbors = new Map<string, string[]>();
-  const wedgedCenters = new Set<string>();
-  for (const bond of molecule.bonds) {
-    for (const [a, b] of [[bond.fromAtomId, bond.toAtomId], [bond.toAtomId, bond.fromAtomId]]) {
-      const adjacent = neighbors.get(a) ?? [];
-      adjacent.push(b);
-      neighbors.set(a, adjacent);
-    }
-    if (["wedge", "hashed"].includes(bond.display?.bondStyle ?? "")) wedgedCenters.add(bond.fromAtomId);
-  }
-  // Bond styles above record which ligands point towards/away. Signed turns of every
-  // id-ordered neighbour pair record ligand-order changes. Neighbour-triangle turns
-  // also catch inversion with four explicit ligands when one moves across the other
-  // ligands' line without changing its direction from the centre.
-  // Translation and in-plane rotation preserve them; reflection reverses them. This may
-  // invalidate a harmless geometry edit too, which is safer than reusing the wrong enantiomer.
-  const parity = [...wedgedCenters].sort().map(id => {
-    const center = atomsById.get(id);
-    const adjacent = [...new Set(neighbors.get(id))].sort();
-    const turns: number[] = [];
-    for (let i = 0; i < adjacent.length; i++) {
-      for (let j = i + 1; j < adjacent.length; j++) {
-        const a = atomsById.get(adjacent[i]), b = atomsById.get(adjacent[j]);
-        if (!center || !a || !b) { turns.push(0); continue; }
-        const ax = a.x - center.x, ay = a.y - center.y;
-        const bx = b.x - center.x, by = b.y - center.y;
-        const cross = (ax * by - ay * bx) / (Math.hypot(ax, ay) * Math.hypot(bx, by));
-        turns.push(!Number.isFinite(cross) || Math.abs(cross) < 1e-8 ? 0 : Math.sign(cross));
-        for (let k = j + 1; k < adjacent.length; k++) {
-          const c = atomsById.get(adjacent[k]);
-          if (!c) { turns.push(0); continue; }
-          const abx = b.x - a.x, aby = b.y - a.y;
-          const acx = c.x - a.x, acy = c.y - a.y;
-          const triangle = (abx * acy - aby * acx) / (Math.hypot(abx, aby) * Math.hypot(acx, acy));
-          turns.push(!Number.isFinite(triangle) || Math.abs(triangle) < 1e-8 ? 0 : Math.sign(triangle));
-        }
-      }
-    }
-    return `${id}:${adjacent.join(",")}:${turns.join(",")}`;
-  });
-  return `${atoms}|${bonds}${parity.length ? `|wedge-turns:${parity.join(";")}` : ""}`;
+  return drawingGraphSignature(moleculeBeforeTilt(drawn));
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -26278,6 +26381,8 @@ export function exportPhase4Cdxml(
   document: ChemDraftDocument,
   options: CdxmlTextExportOptions = {}
 ): TextExportResult {
+  // CDXML holds the 2D drawing: a copy's crop grown for a 3D model it cannot hold is written as the drawing's own.
+  document = copyAsDrawingCrops.get(document)?.() ?? document;
   const result = exportDocumentToCdxmlText(document, options);
   return { ...result, warnings: [...nativeDocumentExportWarnings(document), ...result.warnings] };
 }
@@ -27040,6 +27145,9 @@ function copyAsOverflowBounds(object: DocumentObject, still: LayoutBounds): Layo
   return null;
 }
 
+/** For a picture crop grown for stored 3D models, the crop of the drawings alone (`copyAsScopedDocument`). */
+const copyAsDrawingCrops = new WeakMap<ChemDraftDocument, () => ChemDraftDocument>();
+
 /**
  * A temporary document holding only the copy scope, translated onto a page fitted to its bounds —
  * so a copied SVG/PNG/CDXML frames the selection instead of reproducing a mostly-empty page.
@@ -27049,6 +27157,12 @@ function copyAsOverflowBounds(object: DocumentObject, still: LayoutBounds): Layo
  * wide with its label drawn to 116). A side whose overflow stays at least `copyAsInkClearancePx` inside the crop
  * keeps it exactly, so a copy that fitted keeps its size and position to the bit; a side it comes closer to, or
  * crosses, moves out to `copyAsPagePaddingPx` past it.
+ *
+ * A stored 3D model the picture draws is held whole. Where it stands in for its drawing, the drawing, the marks
+ * left out with it and an arrow's stored frame there are not measured: a mechanism arrow is measured as painted,
+ * ending on the model. Copy As CDXML of such a crop (`exportPhase4Cdxml`) holds the 2D drawing, framed as if no
+ * model were drawn, so its bytes are those of the same copy without the model. A scope without a drawn model takes
+ * none of this.
  */
 export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocument {
   const page = firstPage(document);
@@ -27056,8 +27170,47 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
   if (objects.length === 0) {
     return document;
   }
+  // The scoped page is planned alone, so its models, marks and anchors are read from the scope.
+  const models = storedModel3dOnPage({ ...page, objects: [...objects] });
+  if (!models) return copyAsFramedDocument(document, page, objects);
+  const pictured = copyAsFramedDocument(document, page, objects, models);
+  let drawings: ChemDraftDocument | undefined;
+  copyAsDrawingCrops.set(pictured, () => drawings ??= copyAsFramedDocument(document, page, objects));
+  return pictured;
+}
 
-  const bounds = objects.map((object): ObjectBounds => {
+function copyAsFramedDocument(document: ChemDraftDocument, page: DocumentPage, objects: readonly DocumentObject[],
+  models?: NonNullable<ReturnType<typeof storedModel3dOnPage>>): ChemDraftDocument {
+  // A mark left out with a drawing, or an arrow that ends on its model, is not where its frame says.
+  const hiddenIds = new Set([...models?.models ?? []].flatMap(([object, model]) => model.hidesDrawing ? [object.id] : []));
+  const endsOnModel = (object: MechanismArrowObject) => [object.source, object.target].some(({ kind, objectId = "" }) =>
+    kind === "atom" || kind === "bond" ? hiddenIds.has(objectId) : kind === "object" && models!.hiddenMarkIds.has(objectId));
+  const turnedFrame = (object: DocumentObject, frame: LayoutBounds): ObjectBounds => {
+    // The non-graphic visual-bounds fallback does not rotate arrows, brackets or
+    // other stored frames. Transform their page-space corners about the SVG pivot.
+    const points = [
+      { x: frame.x, y: frame.y },
+      { x: frame.x + frame.width, y: frame.y },
+      { x: frame.x + frame.width, y: frame.y + frame.height },
+      { x: frame.x, y: frame.y + frame.height }
+    ].map((point) => transformPointForObject(object, point));
+    const x = Math.min(...points.map((point) => point.x));
+    const y = Math.min(...points.map((point) => point.y));
+    return { x, y,
+      width: Math.max(...points.map((point) => point.x)) - x,
+      height: Math.max(...points.map((point) => point.y)) - y };
+  };
+  const measured = models ? objects.filter(object => !models.hiddenMarkIds.has(object.id)) : objects;
+
+  const bounds = measured.map((object): ObjectBounds => {
+    if (models) {
+      const model = models.models.get(object);
+      if (model?.hidesDrawing) return model.bounds;
+      if (object.type === "mechanism-arrow" && endsOnModel(object)) {
+        const painted = documentObjectInteractionBounds(object, objects);
+        return object.rotation === 0 ? painted : turnedFrame(object, painted);
+      }
+    }
     // A plane tilt changes ellipse ink bounds even with zero in-plane rotation.
     if (object.type === "graphic" && object.graphicKind === "ellipse") {
       return documentObjectVisualBounds(object, page.objects);
@@ -27073,21 +27226,7 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
     if (object.type === "text") return textVisualBoundsForArrangement(object);
     if (object.type === "molecule") return moleculeVisualBoundsForArrangement(object);
     if (object.type === "table") return tableVisualBoundsForArrangement(object);
-
-    // The non-graphic visual-bounds fallback does not rotate arrows, brackets or
-    // other stored frames. Transform their page-space corners about the SVG pivot.
-    const frame = documentObjectVisualBounds(object, page.objects);
-    const points = [
-      { x: frame.x, y: frame.y },
-      { x: frame.x + frame.width, y: frame.y },
-      { x: frame.x + frame.width, y: frame.y + frame.height },
-      { x: frame.x, y: frame.y + frame.height }
-    ].map((point) => transformPointForObject(object, point));
-    const x = Math.min(...points.map((point) => point.x));
-    const y = Math.min(...points.map((point) => point.y));
-    return { x, y,
-      width: Math.max(...points.map((point) => point.x)) - x,
-      height: Math.max(...points.map((point) => point.y)) - y };
+    return turnedFrame(object, documentObjectVisualBounds(object, page.objects));
   });
   const minX = Math.min(...bounds.map((bound) => bound.x));
   const minY = Math.min(...bounds.map((bound) => bound.y));
@@ -27097,7 +27236,13 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
   // overflow stays `copyAsInkClearancePx` inside it.
   const stillReach = copyAsPagePaddingPx - copyAsInkClearancePx;
   const still = { x: minX - stillReach, y: minY - stillReach, width: maxX - minX + stillReach * 2, height: maxY - minY + stillReach * 2 };
-  const drawn = unionLayoutBounds(objects.flatMap((object) => copyAsOverflowBounds(object, still) ?? []));
+  // A model drawn over its drawing is ink past the drawing's frame; one standing in for it is the frame already.
+  const drawn = unionLayoutBounds(measured.flatMap((object) => {
+    const model = models?.models.get(object);
+    if (model?.hidesDrawing) return [];
+    const overflow = copyAsOverflowBounds(object, still);
+    return model ? [model.bounds, ...overflow ? [overflow] : []] : overflow ?? [];
+  }));
   const grow = (reach: number) => reach > stillReach + 1e-6 ? reach : 0;
   const growLeft = drawn ? grow(minX - drawn.x) : 0;
   const growTop = drawn ? grow(minY - drawn.y) : 0;
@@ -27723,10 +27868,18 @@ function mergeNativeMoleculeObjects(
   host = nativeMoleculeAtomsOnPage(host);
   absorbed = nativeMoleculeAtomsOnPage(absorbed);
   const { atoms, bonds, atomIdMap, bondIdMap } = mergedNativeGraph(host, absorbed);
+  const merged = { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
+    ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) };
+  // A stored 3D model must not vanish in a join: with none of its own the host takes the absorbed
+  // one, which reads outdated, so it can be offered for an update. Its atom ids follow the atoms, or
+  // the drawing's turn would be fitted to the host's.
+  // A damaged record comes through untouched: it must not stop a join.
+  const model = renameModel3dAtoms(absorbed.compatibility?.unknown?.[MODEL3D_KEY], id => atomIdMap.get(id));
+  const unknown = merged.compatibility?.unknown;
   return {
     molecule: withJoinedFlatDrawings(host, absorbed, atomIdMap, refreshNativeSingleBondGraph(
-      { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
-        ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) },
+      model === undefined || unknown?.[MODEL3D_KEY] !== undefined ? merged : { ...merged,
+        compatibility: { warnings: [], ...merged.compatibility, unknown: { ...unknown, [MODEL3D_KEY]: model } } },
       atoms,
       bonds
     )),

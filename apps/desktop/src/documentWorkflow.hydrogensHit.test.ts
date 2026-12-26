@@ -9,6 +9,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { SketchStylePreset, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
+import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
 import {
   atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomHitRadiusPx, planMoleculeAtomLabels, transformPointForObject,
   type AtomLabelLayoutRun, type AtomLabelPlan
@@ -108,9 +109,9 @@ describe.each(places)("with the H of a pasted pyrrole %s its N", place => {
     const found = nativeMoleculeCanvasHoverTarget(current, h);
     expect(found!.kind === "atom" && found!.distanceToPointer > nativeAtomHitRadiusPx).toBe(true);
     // The lookup names the atom beyond its circle (the sign's case), which the press reads as it does an atom at the letters ...
-    expect(nativeLabelPressTarget(current.pages[0], h, found)).toMatchObject(wanted);
+    expect(nativeLabelPressTarget(current.pages[0], h, found, STORED_MODEL_HIT_SCREEN_PX)).toMatchObject(wanted);
     // ... and where the lookup names nothing the letters do, as before.
-    expect(nativeLabelPressTarget(current.pages[0], h, undefined)).toMatchObject(wanted);
+    expect(nativeLabelPressTarget(current.pages[0], h, undefined, STORED_MODEL_HIT_SCREEN_PX)).toMatchObject(wanted);
   });
 
   it("is still read geometrically by the ring tools: no atom at the H, the N through its letters, and the ring aimed at the N", () => {
@@ -119,7 +120,7 @@ describe.each(places)("with the H of a pasted pyrrole %s its N", place => {
     const plan = nitrogenPlan(object);
     const h = middleOfH(plan);
     expect(nativeMoleculeTemplateHoverTarget(current, h)).toBeUndefined();
-    const press = nativeLabelPressTarget(current.pages[0], h, undefined);
+    const press = nativeLabelPressTarget(current.pages[0], h, undefined, STORED_MODEL_HIT_SCREEN_PX);
     expect(press).toMatchObject({ kind: "atom", atomId: plan.atom.id });
     expect(nativeTemplateAimPoint(current.pages[0], press, h)).toEqual({ x: plan.atom.x, y: plan.atom.y });
   });

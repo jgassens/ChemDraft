@@ -3,6 +3,7 @@ import type { MoleculeAtom, MoleculeBond } from "@chemdraft/chem-core";
 export { kekuleSearchWorkForTesting } from "./valence";
 export { hydrogenBondCases, withDashedSingleBonds, withHydrogenBonds, type HydrogenBondCase } from "./hydrogenBondCases.fixture";
 export { atomLabelReferenceInk } from "./atomLabelInk.fixture";
+export { storedModel3dMolecule, storedModel3dPage, type StoredModel3dFixture } from "./storedModel3d.fixture";
 export { atomLabelPlanningWorkForTesting, setAtomLabelSignRelocationForTesting } from "./atomLabelSignRelocation";
 export { setAtomLabelOvalClippingForTesting } from "./atomLabelOvalClipping";
 export { bondEndsFastPathWorkForTesting, setBondEndsFastPathForTesting } from "./bondEndsFastPath";
