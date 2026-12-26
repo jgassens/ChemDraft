@@ -34,8 +34,8 @@ pub(super) enum AppExitStop {
     KillNow,
 }
 
-/// A committed Linux session end ends every program at once, beside its document flush; an ordinary
-/// quit keeps the usual two-second grace.
+/// A committed Linux session end kills runs and probes at once, beside its document flush. An
+/// ordinary quit keeps the usual two-second grace, shortened to 500 ms for Linux sign-ins.
 pub(super) fn app_exit_stop(linux_session_end: bool) -> AppExitStop {
     if linux_session_end {
         AppExitStop::KillNow

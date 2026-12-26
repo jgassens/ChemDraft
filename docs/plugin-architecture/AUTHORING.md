@@ -958,8 +958,10 @@ install or run to be declined. Claude Code and Codex are available on macOS, Win
 
 Plugins send typed tool requests, never argv, environment variables, or file paths. Files the user added to
 an overlay request go by id (see [Files in an overlay request](#files-in-an-overlay-request-0132)). The host renders
-the fixed command line and owns installation, sign-in, process lifecycle, and output limits. A
-long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
+the fixed command line and owns installation, sign-in, process lifecycle, and output limits. For
+Codex it reads the selected executable's feature list once per program file and disables only the
+host-denied features that executable lists; if the list cannot be read, it keeps the pinned-version
+deny list. A long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
 try to cancel by ending the submitting command. Refusals from `tools.run`, `tools.poll`, `tools.cancel` and
 `tools.clearConversation` arrive as Errors: read `message`, and `code` where the refusal has one.

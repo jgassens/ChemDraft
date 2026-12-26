@@ -7,6 +7,9 @@ pub mod catalog;
 mod codex_auth;
 pub mod consent;
 pub mod env;
+mod feature_probe;
+#[cfg(test)]
+mod feature_tests;
 pub(crate) mod identity;
 pub mod install;
 #[cfg(test)]
@@ -559,6 +562,17 @@ fn status_impl(
                     );
                     status.models = answer.models;
                     status.models_pending = answer.pending;
+                    // Runs need this answer too. Start it beside the model read, but never make a
+                    // status wait for it; a run that needs it immediately joins the same process.
+                    let _ = state.probes.features.codex_features(
+                        &program,
+                        parent,
+                        &base.join("probes"),
+                        matches!(status.source, Some(ToolSource::Managed)),
+                        Some(&auth),
+                        refresh,
+                        Duration::ZERO,
+                    );
                 }
             }
         }
@@ -828,6 +842,11 @@ pub async fn external_tool_install<R: Runtime>(
                 .models
                 .stop_managed()
                 .map_err(InstallError::failed)?;
+            state
+                .probes
+                .features
+                .stop_managed()
+                .map_err(InstallError::failed)?;
         }
         let result = install::install(
             &base,
@@ -869,6 +888,7 @@ fn uninstall_impl(base: &Path, state: &ExternalToolsState, tool: ToolId) -> Resu
     state.sign_ins.stop_tool(tool)?;
     if tool == ToolId::Codex {
         state.probes.models.stop_managed()?;
+        state.probes.features.stop_managed()?;
     }
     let root = base.join(tool.as_str());
     // Never follow a substituted managed root into a user's installation.
@@ -1446,7 +1466,22 @@ fn run_start_impl(
         )
     })?;
     let managed = matches!(status.source, Some(ToolSource::Managed));
-    let rendered = catalog::render_run(
+    let codex_features = (request.tool == ToolId::Codex).then(|| {
+        let auth = codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
+            .tracked(&state.codex_processes);
+        state
+            .probes
+            .features
+            .for_run(
+                &spec.program,
+                parent,
+                &base.join("probes"),
+                managed,
+                Some(&auth),
+            )
+            .features
+    });
+    let rendered = catalog::render_run_with_features(
         &spec,
         catalog::ToolRunInputs {
             run_dir: &cwd,
@@ -1464,6 +1499,7 @@ fn run_start_impl(
             attachments: &request.attachments,
             block_web_fetch,
         },
+        codex_features.as_ref().and_then(Option::as_ref),
     )
     .map_err(|e| ExternalToolRunError::new(RunErrorCode::InvalidArgs, e))?;
     let mut rendered = rendered;

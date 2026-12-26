@@ -957,6 +957,10 @@ On each platform, stress the assistant's one-box controls:
   Change models in an existing conversation and confirm the next request uses the new model.
 - On Windows especially: open Setup and update or remove ChemDraft's own Codex at once, while its model list
   may still be read; the update or removal succeeds and the next status lists Codex's models again.
+- With a user Codex newer than ChemDraft's pinned copy, send a request immediately after the first
+  status and then resume it: neither run reports an unknown feature flag. Repeat with the pinned copy
+  and confirm its requests still start. Update or remove the pinned copy while a status is reading its
+  feature list, then check that the next status and request succeed.
 - With the Main palette docked at the drawing-area top, drag the chat's top edge and its whole
   header upward to the limit: the header stays at least 72 px below the drawing-area top. Shrink
   the window, quit/relaunch, and verify the saved height fits the current cap. Drag down to shrink;

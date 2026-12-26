@@ -421,7 +421,9 @@ pub(super) fn install_with_download(
         ))
     })?;
     check_cancel(cancel)?;
-    verify_version(&binary, &partial, pin, parent, cancel)?;
+    verify_version(&binary, &partial, pin, parent, cancel, |command| {
+        start_unpacked(command, cancel, || thread::sleep(BUSY_PAUSE))
+    })?;
     check_cancel(cancel)?;
     report(
         ToolInstallPhase::Installing,
@@ -524,12 +526,13 @@ fn retries_busy(kind: std::io::ErrorKind, tries: u32, linux: bool) -> bool {
     linux && tries < BUSY_RETRIES && kind == std::io::ErrorKind::ExecutableFileBusy
 }
 
-fn verify_version(
+pub(super) fn verify_version(
     binary: &Path,
     cwd: &Path,
     pin: &ToolPin,
     parent: &ParentEnv,
     cancel: &AtomicBool,
+    start: impl FnOnce(&mut Command) -> std::io::Result<Child>,
 ) -> Result<(), InstallError> {
     let run = ToolRun::spawn_starting_with(
         RenderedRun {
@@ -542,7 +545,7 @@ fn verify_version(
         &env::child_env(ProbePlatform::current(), parent, binary, cwd, true),
         Duration::from_secs(20),
         Some(64 * 1024),
-        |command| start_unpacked(command, cancel, || thread::sleep(BUSY_PAUSE)),
+        start,
     )
     .map_err(|error| {
         if cancel.load(Ordering::SeqCst) {

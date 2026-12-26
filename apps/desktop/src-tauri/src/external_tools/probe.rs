@@ -231,6 +231,7 @@ pub struct ProbeCache {
     entries: Mutex<ProbeEntries>,
     pub login_path: LoginShellPath,
     pub models: ModelCatalogCache,
+    pub features: super::feature_probe::FeatureCatalogCache,
 }
 
 pub(super) const CODEX_MODEL_FIRST_WAIT: Duration = Duration::from_secs(2);

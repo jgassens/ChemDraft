@@ -1,7 +1,7 @@
 use super::*;
 use catalog::{
-    render_run, ToolRunInputs, CODEX_FEATURES_DISABLE, CODEX_FEATURES_KEEP,
-    CODEX_FEATURES_PLATFORM_ONLY,
+    render_run, render_run_with_features, ToolRunInputs, CODEX_FEATURES_AFTER_PIN,
+    CODEX_FEATURES_DISABLE, CODEX_FEATURES_KEEP, CODEX_FEATURES_PLATFORM_ONLY,
 };
 use env::ParentEnv;
 use pins::ToolPlatform;
@@ -579,6 +579,14 @@ fn session_end_signals_runs_and_tracked_probes_before_shutdown_waits() {
     state.shutdown();
 }
 
+pub(super) fn pinned_disabled() -> Vec<&'static str> {
+    CODEX_FEATURES_DISABLE
+        .iter()
+        .filter(|feature| !CODEX_FEATURES_AFTER_PIN.contains(feature))
+        .copied()
+        .collect()
+}
+
 pub(super) fn inputs(resume_id: Option<&str>) -> ToolRunInputs<'_> {
     ToolRunInputs {
         run_dir: Path::new("/runs/conversation"),
@@ -858,7 +866,7 @@ fn run_templates_first_turn_and_resume() {
                     .filter(|pair| pair[0] == "--disable")
                     .map(|pair| pair[1].as_str())
                     .collect();
-                assert_eq!(disabled, CODEX_FEATURES_DISABLE);
+                assert_eq!(disabled, pinned_disabled());
                 for feature in ["code_mode", "code_mode_host", "code_mode_interrupt"] {
                     assert!(!disabled.contains(&feature));
                     assert!(CODEX_FEATURES_KEEP.contains(&feature));
@@ -971,7 +979,11 @@ fn print_codex_template_args() {
     spec.program = fs::canonicalize(value("binary")).unwrap();
     let mut parent: ParentEnv = serde_json::from_value(request["parentEnv"].clone()).unwrap();
     parent.insert("CODEX_HOME".into(), value("codexHome").into());
-    let rendered = render_run(
+    let listed = parity_probe(&spec, &["features", "list"], &parent, run_dir);
+    assert_eq!(listed.code, Some(0), "{}", listed.stderr);
+    let features = super::feature_probe::parse_codex_features(&listed.stdout)
+        .expect("pinned Codex must print its feature list");
+    let rendered = render_run_with_features(
         &spec,
         ToolRunInputs {
             run_dir,
@@ -986,6 +998,7 @@ fn print_codex_template_args() {
             attachments: &[],
             block_web_fetch: false,
         },
+        Some(&features),
     )
     .unwrap();
     let mut environment = env::child_env(
@@ -1513,12 +1526,14 @@ fn an_appdir_that_is_a_link_filters_entries_written_either_way_and_no_value_is_r
     let temp = TempDir::new();
     let real = temp.0.join("mounted").join("AppDir");
     fs::create_dir_all(real.join("usr/bin")).unwrap();
+    fs::create_dir_all(real.join("usr/share")).unwrap();
     let real = fs::canonicalize(&real).unwrap();
     let appdir = temp.0.join("linked-appdir");
     std::os::unix::fs::symlink(&real, &appdir).unwrap();
     // A value that is itself a link into the AppDir is compared as written, so it stays.
     let elsewhere = temp.0.join("elsewhere");
     std::os::unix::fs::symlink(real.join("usr"), &elsewhere).unwrap();
+    fs::create_dir_all(elsewhere.join("share")).unwrap();
     let mut parent = ParentEnv::new();
     let image = temp.0.join("ChemDraft.AppImage");
     parent.insert("APPIMAGE".into(), image.to_string_lossy().into_owned());
@@ -1671,9 +1686,10 @@ fn classify_codex_features_with_platform_only(
 ) -> Result<(), String> {
     for feature in keep.iter().chain(disable) {
         if !features.iter().any(|(name, _)| name == feature) {
-            if platform_only
-                .iter()
-                .any(|(name, platforms)| name == feature && !platforms.contains(&platform))
+            if CODEX_FEATURES_AFTER_PIN.contains(feature)
+                || platform_only
+                    .iter()
+                    .any(|(name, platforms)| name == feature && !platforms.contains(&platform))
             {
                 continue;
             }
@@ -1772,6 +1788,10 @@ fn pinned_codex_accepts_rendered_run() {
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     let features = codex_feature_rows(&output.stdout);
     assert!(!features.is_empty(), "features list must report features");
+    let available: std::collections::BTreeSet<String> = features
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
     let platform = current_platform().expect("pinned parity runs on a supported desktop platform");
     classify_codex_features(&features, platform).unwrap_or_else(|message| panic!("{message}"));
 
@@ -1796,7 +1816,7 @@ fn pinned_codex_accepts_rendered_run() {
         if restricted {
             input.attachments = &files;
         }
-        let mut rendered = render_run(&spec, input).unwrap();
+        let mut rendered = render_run_with_features(&spec, input, Some(&available)).unwrap();
         let search = if restricted {
             "web_search=\"cached\""
         } else {
@@ -1815,7 +1835,12 @@ fn pinned_codex_accepts_rendered_run() {
             .filter(|pair| pair[0] == "--disable")
             .map(|pair| pair[1].as_str())
             .collect();
-        assert_eq!(disabled, CODEX_FEATURES_DISABLE);
+        let expected: Vec<_> = CODEX_FEATURES_DISABLE
+            .iter()
+            .filter(|name| available.contains(**name))
+            .copied()
+            .collect();
+        assert_eq!(disabled, expected);
         // An undefined provider exits before ignored-setting diagnostics are emitted. Instead use a
         // valid local provider whose required key is absent from the scrubbed environment: config
         // validation completes, then authentication fails before any model request. Disable the MCP
@@ -2540,6 +2565,27 @@ fn main() {
    }
    fs::write("models-done","ready").unwrap();
   },
+  "features"=>{
+   assert_eq!(&args[1..],["features","list"]);
+   let calls=fs::read_to_string("features-calls").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0);
+   fs::write("features-calls",(calls+1).to_string()).unwrap();
+   fs::write("features-started","ready").unwrap();
+   let mode=fs::read_to_string("features-mode").unwrap_or_else(|_|"ok".into());
+   if mode=="hold" {
+    for _ in 0..12_000 {if fs::metadata("features-release").is_ok() {break;} thread::sleep(Duration::from_millis(10));}
+   }
+   match mode.as_str() {
+    "error"=>std::process::exit(7),
+    "garbage"=>println!("Codex feature output has no feature rows"),
+    "empty"=>{},
+    "too-much"=>println!("{}","x".repeat(128*1024)),
+    _=>{
+     let rows=fs::read_to_string("features.txt").unwrap_or_else(|_|"apps stable true\ncode_mode stable true\n".into());
+     print!("{rows}");
+    }
+   }
+   fs::write("features-done","ready").unwrap();
+  },
   "codex-refresh"|"codex-refresh-probe"=>{
     let home=std::path::PathBuf::from(env::var("CODEX_HOME").unwrap());
     let refreshed=if args[1]=="codex-refresh-probe" {
@@ -3084,7 +3130,7 @@ fn codex_without_mcp_keeps_restrictions_without_a_required_server() {
     input.mcp_url = "";
     let run = render_run(&ToolId::Codex.spec(), input).unwrap();
     assert!(!run.args.iter().any(|s| s.starts_with("mcp_servers.")));
-    for feature in CODEX_FEATURES_DISABLE {
+    for feature in pinned_disabled() {
         assert!(run
             .args
             .windows(2)

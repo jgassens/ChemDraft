@@ -80,7 +80,7 @@ pub fn sign_in_env(
     managed: bool,
 ) -> ParentEnv {
     let appdirs = appimage_dirs(platform, parent);
-    let mut environment = child_env_without(platform, parent, binary, dir, managed, &appdirs);
+    let mut environment = child_env_with_appdirs(platform, parent, binary, dir, managed, &appdirs);
     for (key, value) in environment.iter_mut() {
         if key.eq_ignore_ascii_case("CODEX_HOME") && !value.is_empty() {
             if let Ok(path) = std::path::absolute(&*value) {
@@ -220,10 +220,10 @@ pub fn child_env(
     managed: bool,
 ) -> ParentEnv {
     let appdirs = appimage_dirs(platform, parent);
-    child_env_without(platform, parent, binary, run_dir, managed, &appdirs)
+    child_env_with_appdirs(platform, parent, binary, run_dir, managed, &appdirs)
 }
 /// [`child_env`] without the AppImage's `appdirs`, resolved once by the caller.
-fn child_env_without(
+fn child_env_with_appdirs(
     platform: ProbePlatform,
     parent: &ParentEnv,
     binary: &Path,

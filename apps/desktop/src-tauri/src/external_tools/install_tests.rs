@@ -269,6 +269,38 @@ fn assert_clean(base: &Path) {
 }
 
 #[test]
+fn version_verification_uses_its_injected_unpacked_program_starter() {
+    let temp = Temp::new();
+    let body = stub();
+    let binary = temp.0.join(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    fs::write(&binary, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let pin = pin(body, ArchiveKind::Raw, "unused");
+    let mut starts = 0;
+    verify_version(
+        &binary,
+        &temp.0,
+        &pin,
+        &ParentEnv::new(),
+        &AtomicBool::new(false),
+        |command| {
+            starts += 1;
+            command.spawn()
+        },
+    )
+    .unwrap();
+    assert_eq!(starts, 1, "the injected starter did not launch the program");
+}
+
+#[test]
 fn raw_tar_and_zip_install_commit_receipt_and_retire_old_versions() {
     for (kind, body) in [
         (ArchiveKind::Raw, stub().to_vec()),
