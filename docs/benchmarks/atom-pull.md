@@ -353,3 +353,39 @@ draws its marks; MainWindow only forwards press, move, release, Esc and the over
 - Opening Interactive 3D for the molecule ends the pull session at once. While it is open or opening none of
   this runs: its tug, hit radius, queue of deferred presses and messages are as before.
 - Outside Interactive 3D, the page under the overlay is not hovered: its atoms are hidden there.
+
+## The 3D Workshop's live view
+
+`apps/desktop/src/model3d/liveModel.ts` shows a molecule's model live on the page and pulls its atoms with
+the same session. It draws every frame through the page's own `layoutStoredModel3d`, with the frame's
+shape and place given as a record, so a model at rest looks exactly as the page draws its record.
+
+**Hydrogens pressed together.** The engine's drag can press two hydrogens of one atom together for some
+frames (see the verdict above), and the live view shows added hydrogens. While a pull runs or settles, an
+atom whose hydrogens come closer than 0.7 Å is drawn with its hydrogens where they last stood apart,
+measured from the atom, so they travel with it (`PressedHydrogens` in `livePick.ts`). It is the simplest
+fix that hides the pressing: it needs no geometry of its own (no pushing apart along a direction that two
+nearly equal points do not define), it cannot make a hydrogen flicker in and out as hiding it would, and
+for the few frames it lasts the atom's bonds turn too little for the held hydrogens to look wrong. It
+changes only what is drawn: records, the engine and the stereo checks always get the engine's own
+positions, and every settle parted the hydrogens again.
+
+**Frame times.** Run with `LIVE_MODEL3D_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
+apps/desktop/src/model3d/liveModel.benchmark.real.test.ts --maxWorkers=1 --configLoader runner` (about 15
+seconds). Each molecule opens from its drawing (RDKit's embedded shape, the real engine module, hydrogens
+placed in this thread, the same stand-ins as above), then turns through 60 pointer moves in ball and stick
+and in space filling, all hydrogens shown. A frame is the live model's own work: the record-shaped input,
+the page's layout of the model and the picture handed to the surface. Painting the SVG in the webview is
+not in it and was not measured. Measured 2026-12-25 on macOS, Intel Core i7-10700K, Node 24, load
+average about 4.
+
+| Molecule | Drawn atoms / with H | Shape and engine start (ms) | Opening and settling (ms) | Opening frames, median / p95 / max (ms) | Turning, ball and stick (ms) | Turning, space filling (ms) |
+|---|---|---|---|---|---|---|
+| (S)-ibuprofen | 15 / 33 | 237 | 762 | 1.1 / 1.8 / 8.2 | 1.1 / 1.6 / 1.9 | 0.7 / 1.0 / 1.3 |
+| testosterone | 21 / 49 | 276 | 762 | 0.8 / 1.0 / 1.6 | 1.4 / 2.2 / 2.8 | 0.8 / 1.1 / 1.3 |
+| cyclosporin A | 86 / 199 | 3,865 | 2,132 | 2.7 / 3.4 / 4.0 | 5.2 / 6.2 / 6.7 | 3.0 / 3.3 / 3.7 |
+
+Opening frames use the default settings (hydrogens on N, O and S only). Ibuprofen and testosterone
+settle within the opening animation (0.75 s); cyclosporin A goes on settling on screen for about 1.4 s
+after it. Most of cyclosporin A's start is RDKit's embed. Windows, Linux, Apple silicon and the app's
+webviews were not measured.
