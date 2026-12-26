@@ -48,7 +48,7 @@ export interface AttachmentPasteEvent {
   stopPropagation(): void;
 }
 
-const attachmentPastes = new WeakMap<OverlayAttachments, Promise<void>>();
+const attachmentPastes = new WeakMap<OverlayAttachments, Promise<unknown>>();
 export const PASTE_NOTHING = "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window.";
 export const PASTE_READ_FAILURE = "The clipboard couldn't be read. Drag the file onto this window instead.";
 export const PASTE_READ_TOO_SLOW = "The clipboard couldn't be read in time. Drag the file onto this window instead.";
@@ -57,10 +57,11 @@ export const PASTE_PICTURE_FAILURE = "The pasted picture couldn't be added.";
 export const PASTE_READ_TIMEOUT_MS = 10_000;
 
 /** Queues one paste's effects behind the earlier ones; every link settles well whatever happens. */
-function queuePaste(store: OverlayAttachments, apply: () => void | Promise<void>): Promise<void> {
+function queuePaste<T>(store: OverlayAttachments, apply: () => T | Promise<T>): Promise<T | undefined> {
   const previous = attachmentPastes.get(store) ?? Promise.resolve();
   const applied = previous.then(apply).catch((error: unknown) => {
     console.error("A paste into the request's files failed.", error);
+    return undefined;
   });
   attachmentPastes.set(store, applied);
   return applied;
@@ -178,27 +179,37 @@ function imageSource(image: ClipboardImageItem) {
   return browserAttachmentSource(new File([bytes], "", { type: image.type }));
 }
 
-/** Reads start together, but their effects land in call order on the store that received each paste. */
-export function pasteNativeAttachment(store: OverlayAttachments, field: HTMLTextAreaElement): Promise<void> {
-  if (store.disposed) return Promise.resolve();
+/** What a native paste found: files the store took, text for the text box, a refusal the store shows, or nothing.
+ *  Undefined when applying it failed (the failure is logged). */
+export type NativeAttachmentPaste =
+  | { readonly kind: "files" }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "none" };
+
+/** Reads start together, but their effects land in call order on the store that received each paste. Files and
+ *  refusals go to the store here; text is returned, for `insertPastedText` in the window of the text box. */
+export function readNativeAttachmentPaste(store: OverlayAttachments): Promise<NativeAttachmentPaste | undefined> {
+  if (store.disposed) return Promise.resolve({ kind: "none" });
   const endPaste = store.beginPaste();
   // Send is free again when the time limit passes, even while an earlier paste is still applied.
   const reading = boundedClipboardRead(endPaste);
-  return queuePaste(store, async () => {
+  return queuePaste(store, async (): Promise<NativeAttachmentPaste> => {
     try {
       const read = await reading;
-      if (store.disposed) return;
+      if (store.disposed) return { kind: "none" };
       if ("failure" in read) {
         store.fail(read.failure);
-        return;
+        return { kind: "refused", message: read.failure };
       }
       const { payload } = read;
       const meaning = nativeMeaning(payload);
       const decision = attachmentPasteDecision(meaning);
       if (isFileCopy(payload, meaning.plainText)) {
         store.fail(PASTE_NOTHING);
+        return { kind: "refused", message: PASTE_NOTHING };
       } else if (decision === "text") {
-        if (field === field.ownerDocument.activeElement) field.ownerDocument.execCommand("insertText", false, meaning.plainText);
+        return { kind: "text", text: meaning.plainText };
       } else if (decision === "picture") {
         const images = payload.imageItems!;
         const image = images.find(item => item.type === "image/png") ?? images[0]!;
@@ -208,13 +219,32 @@ export function pasteNativeAttachment(store: OverlayAttachments, field: HTMLText
           store.fail(PASTE_PICTURE_FAILURE);
           throw error;
         }
+        return { kind: "files" };
       } else if (payload.types.length > 0 || payload.textItems.length > 0
         || payload.skippedImageItems?.length || payload.skippedItems?.length) {
-        store.fail(nativePasteRefusal(payload));
+        const message = nativePasteRefusal(payload);
+        store.fail(message);
+        return { kind: "refused", message };
       }
+      return { kind: "none" };
     } finally {
       endPaste();
     }
+  });
+}
+
+/** Types the text a paste found into the text box, while it still has focus. */
+export function insertPastedText(field: HTMLTextAreaElement, found: NativeAttachmentPaste | undefined): void {
+  if (found?.kind !== "text") return;
+  if (field === field.ownerDocument.activeElement) field.ownerDocument.execCommand("insertText", false, found.text);
+}
+
+/** Reads start together, but their effects land in call order on the store that received each paste. */
+export function pasteNativeAttachment(store: OverlayAttachments, field: HTMLTextAreaElement): Promise<void> {
+  // The text lands before a later paste's effects: those wait behind this paste's link of the queue.
+  return readNativeAttachmentPaste(store).then(found => {
+    try { insertPastedText(field, found); }
+    catch (error) { console.error("A paste into the request's files failed.", error); }
   });
 }
 
