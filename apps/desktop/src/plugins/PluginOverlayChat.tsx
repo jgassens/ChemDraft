@@ -147,7 +147,7 @@ function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasO
 
 function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
   onDraftChange, onDraftRestored, slots, notes, attachments, blockedReason, hint, panelLink, conversationRef, startRef, fitKey, conversationEmptiedKey,
-  rootRef, rootHandlers }: {
+  rootRef, rootHandlers, initialDraft, onDraftValue }: {
   section: CanvasOverlayPrompt;
   onAction: PluginPanelActionHandler;
   requestPending: boolean;
@@ -175,10 +175,12 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   /** Holds the text box and the chips. */
   rootRef: RefObject<HTMLDivElement | null>;
   rootHandlers: ChatRootHandlers;
+  initialDraft?: string;
+  onDraftValue?: (draft: string) => void;
 }) {
   const composer = usePromptComposer(section, { onAction, includeSelected: true, busyMessage: OVERLAY_BUSY_MESSAGE,
     disabledMessage: OVERLAY_PROMPT_DISABLED_MESSAGE, messageResetKey: documentState, requestPending,
-    draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason, conversationEmptiedKey });
+    draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason, conversationEmptiedKey, initialDraft, onDraftValue });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const stopShown = !!onStop;
   const rowRef = useRef<HTMLDivElement>(null);
@@ -278,7 +280,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
  * come through their port; the frame keeps the box's place, size, docking and the composition guard. */
 export function PluginOverlayChat({ overlay, expanded, hidden = false, layoutKey = "", finishingInput = false, status, statusSource,
   transcriptSource, contentSource, onAction, initializationError, onOpenPanel, panelTitle, onCollapse, onStop, stopCommandId,
-  documentKey, attachments, header }: {
+  documentKey, attachments, header, initialDraft, onDraftValue, onDraftRestored }: {
   overlay: PluginCanvasOverlayContribution;
   /** The box is open. */
   expanded: boolean;
@@ -311,6 +313,11 @@ export function PluginOverlayChat({ overlay, expanded, hidden = false, layoutKey
   attachments?: OverlayAttachmentsPort;
   /** The frame's drag area and double click on the header. */
   header?: OverlayChatHeaderProps;
+  /** The draft the composer starts with, and every change of it (a chat window keeps a copy over a reload). */
+  initialDraft?: string;
+  onDraftValue?: (draft: string) => void;
+  /** After the composer took a restore: whether its text went into the box. */
+  onDraftRestored?: (applied: boolean) => void;
 }) {
   const requestPending = onStop !== undefined;
   const [ownSubmit, setOwnSubmit] = useState(0);
@@ -532,7 +539,8 @@ export function PluginOverlayChat({ overlay, expanded, hidden = false, layoutKey
         contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id);
         attachments?.dismissNotice();
       }}
-      onDraftRestored={applied => attachments?.finishRestore(applied)}
+      onDraftRestored={applied => { attachments?.finishRestore(applied); onDraftRestored?.(applied); }}
+      initialDraft={initialDraft} onDraftValue={onDraftValue}
       slots={fileSlots} notes={fileNotes} attachments={attachments}
       blockedReason={files.blocked} hint={prompt.hint} panelLink={panelLink}
       conversationRef={conversationRef} startRef={startRef}

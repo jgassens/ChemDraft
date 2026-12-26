@@ -2,6 +2,8 @@ import { PluginCanvasOverlayHeaderSectionId, type PluginCanvasOverlayContributio
 
 export const OVERLAY_BUSY_MESSAGE = "Wait for the current request to finish, or press Stop.";
 export const OVERLAY_PROMPT_DISABLED_MESSAGE = "This prompt is unavailable. Check the controls above.";
+/** The icon's opening could not start the plugin (its opener failed). */
+export const OVERLAY_INITIALIZATION_ERROR = "The assistant could not be opened. Collapse and reopen it to try again.";
 export const ASSISTANT_STOP_COMMAND_ID = "plugin.assistant.stop";
 
 /** Allow the installed Assistant to clear its worker-side run state before host cancellation. */

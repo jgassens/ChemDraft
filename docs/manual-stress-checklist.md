@@ -1087,6 +1087,31 @@ Windows to confirm the listener is on `127.0.0.1` only, never a LAN address. Qui
 request: no Claude/Codex CLI process remains and the listener closes. Confirm web search works; its
 consent text must say that it does and that page content can leave the computer.
 
+## A plugin's chat box in its own window (macOS, Windows and Linux)
+
+On the desktop the open box is its own native window (docs/architecture/plugin-overlay-window.md); the web
+build keeps it in the page. With the Assistant or the Overlay Demo, on each platform:
+- Click the icon: the window opens beside the document window, already drawn (never blank, never at the
+  5 s fallback), with the keyboard in its text box. The icon stays in the drawing. Click it again while
+  the window is behind the document: it comes to the front with the keyboard in the text box.
+- Drag the header: the native window moves, also onto another display; its edges resize it. Light and dark:
+  the same look as the box had, with no box inside the window.
+- Type, Send, Stop, the header buttons, both lists, cards and the "Open …" link all work as in the box.
+  Send while a request runs: the refusal shows and the draft stays.
+- Minus, Escape and the native close (⌘W, Alt+F4) hide the window and give the keyboard back to the
+  drawing (a key such as Delete acts on the drawing at once). Reopen it: the draft is still there.
+- Undo in an untouched text box undoes the drawing; after typing, Undo undoes the typing only.
+- Ask the plugin to open the box with focus while a text label is being edited in the drawing: the
+  window opens and the keyboard stays in the label.
+- Open the window while a native question (Save changes?) or a number box is up: it appears, drawn, only
+  when that ends. Open it, then start a native question before it has painted, open it again during the
+  question, and end the question: the window appears drawn, not blank.
+- Reload the document window (development run): the chat window hides; reopening it shows the new state.
+  Reload the chat window itself (development tools): it comes back with its state and its draft.
+- Disable or uninstall the plugin while its window is open: the window hides.
+- Files are not taken in the window yet (a later step): check that a file dropped on it neither replaces
+  the page nor reaches the drawing.
+
 ## Plugin panel input and canvas overlay (macOS and Windows)
 
 On both platforms with a real mouse and Japanese IME, compose in the text tool and in the assistant/plugin overlay prompt and commit with ONE Return. Click the empty page: the composed text stays committed after that one Return, and canvas keyboard shortcuts work. Repeat after launch and after closing a dialog with nothing focused.

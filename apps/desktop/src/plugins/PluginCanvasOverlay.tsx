@@ -8,6 +8,7 @@ import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import type { OverlayAttachments } from "../assistantFiles/overlayAttachments";
 import { overlayAttachmentsPort } from "../assistantFiles/overlayAttachmentsPort";
 import { attachmentNotes, type PickAttachments } from "./PluginCanvasOverlayAttachments";
+import { OVERLAY_INITIALIZATION_ERROR } from "./pluginCanvasOverlayControls";
 import { PluginOverlayChat, type CanvasOverlayContentSource, type CanvasOverlayStatusSource, type CanvasOverlayTranscriptSource } from "./PluginOverlayChat";
 
 type Position = { x: number; y: number };
@@ -94,7 +95,8 @@ const subscribeNever = () => () => undefined;
  * guard) holds `PluginOverlayChat`, which draws everything inside the open box. */
 export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, status, onAction,
   overlayLayerRef, statusRowRef, statusSource, transcriptSource, contentSource, openSource, onInitialize, onOpenPanel, panelTitle,
-  onFocusDrawing, shortcutPlatform, onStop, stopCommandId, documentState, attachments, onPickAttachments, dockIndex = 0, dockCount = 1, windowId = window.name || "main" }: {
+  onFocusDrawing, shortcutPlatform, onStop, stopCommandId, documentState, attachments, onPickAttachments, dockIndex = 0, dockCount = 1, windowId = window.name || "main",
+  onOpenWindow, windowOpen = false }: {
   overlay: PluginCanvasOverlayContribution;
   dockIndex?: number;
   dockCount?: number;
@@ -128,7 +130,13 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   attachments?: OverlayAttachments;
   /** The native file window; without it the browser's file input is used. */
   onPickAttachments?: PickAttachments;
+  /** Desktop: the open box is its own native window (useOverlayWindows). The icon stays and opens it, or brings it
+   * to the front; the box in the page is never drawn, and the plugin's open requests go to that window. */
+  onOpenWindow?: () => void;
+  /** Desktop: that window is open. */
+  windowOpen?: boolean;
 }) {
+  const windowed = onOpenWindow !== undefined;
   const storageKey = `chemdraft:canvas-overlay:${windowId}:${overlay.id}`;
   const [size, setSize] = useState(() => readSize(`${storageKey}:size`));
   // Document listeners of a gesture outlive the render that started it.
@@ -244,7 +252,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     if (!expanded || gestureActive) endGesture();
   }, [expanded, gestureActive]);
   useLayoutEffect(() => {
-    if (!openRequest) return;
+    if (!openRequest || windowed) return;
     focusOnExpandRef.current = openRequest.focus;
     setExpanded(true);
   }, [openRequest]);
@@ -559,7 +567,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     initializing.current = true;
     setInitializationError(undefined);
     try { await onInitialize(); }
-    catch { setInitializationError("The assistant could not be opened. Collapse and reopen it to try again."); }
+    catch { setInitializationError(OVERLAY_INITIALIZATION_ERROR); }
     finally { initializing.current = false; }
   };
   const frameSize = expanded ? displaySize : undefined;
@@ -614,18 +622,19 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     }}
   >
     <button type="button" className="plugin-canvas-overlay-icon" hidden={expanded}
-      aria-label={overlay.title} aria-expanded={expanded}
+      aria-label={overlay.title} aria-expanded={windowed ? windowOpen : expanded}
       onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={stopDrag}
       onPointerCancel={stopDrag} onLostPointerCapture={stopDrag}
       onClick={event => {
         if (suppressClickRef.current && event.detail !== 0) { suppressClickRef.current = false; return; }
         suppressClickRef.current = false;
+        if (onOpenWindow) { onOpenWindow(); return; }
         focusOnExpandRef.current = true; setExpanded(true);
         void initialize();
       }}>
       <img src={overlay.icon} alt="" draggable={false} />
     </button>
-    <div className="plugin-canvas-overlay-chat" hidden={!expanded}>
+    {windowed ? null : <div className="plugin-canvas-overlay-chat" hidden={!expanded}>
       <div className="plugin-canvas-overlay-resize" data-edge="top" role="separator" aria-orientation="horizontal"
         aria-label="Resize height" tabIndex={0} aria-valuemin={Math.min(CANVAS_OVERLAY_MIN_HEIGHT, displaySize.maxHeight)}
         aria-valuemax={displaySize.maxHeight} aria-valuenow={displaySize.height}
@@ -647,6 +656,6 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
           ...gestureHandlers("move"),
           onDoubleClick: event => { clearChromeSelection(); if (!(event.target as Element).closest("button")) resetSize(); }
         }} />
-    </div>
+    </div>}
   </div>;
 }

@@ -220,6 +220,10 @@ export type PromptComposerOptions = {
    * the same defined value on the next render does nothing, so a caller may pass one constant while empty.
    */
   conversationEmptiedKey?: unknown;
+  /** The draft the box starts with (a chat window's copy after its page reloaded). */
+  initialDraft?: string;
+  /** Every change of the draft, for a copy that outlives the page. */
+  onDraftValue?: (draft: string) => void;
 };
 
 /** The overlay's second list: a pick is shown while its own command runs, and otherwise the plugin's value. */
@@ -254,12 +258,15 @@ function useSecondSelect(section: PromptSection, onAction: PluginPanelActionHand
 /** Draft, submission and select state shared by the panel prompt and the overlay composer. */
 export function usePromptComposer(section: PromptSection, { onAction, includeSelected = false, busyMessage, disabledMessage,
   messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason,
-  conversationEmptiedKey }: PromptComposerOptions) {
-  const [draft, setDraft] = useState("");
+  conversationEmptiedKey, initialDraft = "", onDraftValue }: PromptComposerOptions) {
+  const [draft, setDraft] = useState(initialDraft);
+  const draftValueRef = useRef(onDraftValue);
+  draftValueRef.current = onDraftValue;
+  useEffect(() => draftValueRef.current?.(draft), [draft]);
   // Whether the user typed, pasted, cut, dropped or deleted anything since the app last emptied the box
   // (Send, a cleared conversation) or created it. Empty, unedited and idle is `clean`: Undo and Redo there
   // belong to the drawing (`isCleanPromptComposer`); an edited box keeps its own text undo, even when empty.
-  const [edited, setEdited] = useState(false);
+  const [edited, setEdited] = useState(initialDraft.length > 0);
   const userEdits = useRef(0);
   useEffect(() => { if (conversationEmptiedKey !== undefined && draft.length === 0) setEdited(false); }, [conversationEmptiedKey]);
   const [message, setMessage] = useState<string>();

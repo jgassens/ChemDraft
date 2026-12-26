@@ -320,6 +320,7 @@ import {
 import { useNucleusSwitchVersion } from "./plugins/useNucleusSwitchVersion";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
+import { useOverlayWindows } from "./plugins/useOverlayWindows";
 import { assistantOverlayStopCommand, canvasOverlayActionReport, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./plugins/pluginPanelActionTypes";
 import { handleSpectrumWindowAction, saveBinaryFileHere, saveTextFileHere, spectrumToPdf } from "./plugins/spectrumExport";
@@ -1885,6 +1886,8 @@ export interface MainWindowProps {
    * window manager: no palette windows are reconciled, and no in-window palettes appear either.
    */
   nativePalette?: boolean;
+  /** A plugin's open chat box is its own native window (the desktop); off, it is a box in the page (the web build). */
+  overlayWindows?: boolean;
 }
 
 // Preview-capable command factories encode their final value after ':' (molecule
@@ -1981,7 +1984,8 @@ export function MainWindow({
   initialActiveToolCommandId,
   shortcutPlatform,
   tourMode,
-  nativePalette = shouldDefaultToNativePalettes()
+  nativePalette = shouldDefaultToNativePalettes(),
+  overlayWindows: overlayWindowsEnabled = isDesktopRuntime()
 }: MainWindowProps) {
   // First, so its window capture listeners see a press before one that may stop it.
   useEffect(() => installMainWindowOrderDiagnostics(), []);
@@ -16955,6 +16959,61 @@ export function MainWindow({
     if (accepted.ok && request.control === "button") await pluginCommandQueuesRef.current.get(queueKey)?.completion;
     return accepted;
   };
+  // The opener an icon runs while its overlay has no content, and the panel link: shared by the box and the window.
+  const overlayInitializer = (pluginId: string, overlayId: string) => {
+    const manifest = pluginRuntime.plugins.find(plugin => plugin.id === pluginId);
+    const openCommandId = manifest && pluginCanvasOverlayOpenCommand(manifest, overlayId);
+    return openCommandId ? async () => {
+      const queueKey = `command:${openCommandId}`;
+      if (!pluginCommandQueuesRef.current.has(queueKey)) await invokeCommandRef.current(openCommandId);
+      await pluginCommandQueuesRef.current.get(queueKey)?.completion;
+    } : undefined;
+  };
+  const overlayPanelOpener = (pluginId: string, overlay: { showPanelLink?: boolean }) => {
+    const panel = pluginRuntime.plugins.find(plugin => plugin.id === pluginId)?.contributes.panels[0];
+    return panel && overlay.showPanelLink !== false ? () => {
+      const manifest = pluginRuntime.runtime.host.getPlugin(pluginId)?.manifest;
+      const commandId = manifest && pluginPanelOpenCommand(manifest, panel.id);
+      if (commandId) void Promise.resolve(invokeCommandRef.current(commandId)).catch(() => undefined);
+      else if (pluginRuntime.runtime.panels.getDetachedPanels().some(item => item.pluginId === pluginId && item.panelId === panel.id)) {
+        if (isDesktopRuntime()) void openPluginPanelWindow({ pluginId, panelId: panel.id,
+          title: panel.title, ...panel.preferredWindowSize, focus: true }).catch(() => undefined);
+      } else setStatus(`The plugin has not supplied content or an open command for ${panel.title}.`);
+    } : undefined;
+  };
+  const declaredOverlay = (pluginId: string, overlayId: string) => pluginRuntime.runtime.listCanvasOverlays()
+    .find(entry => entry.pluginId === pluginId && entry.overlay.id === overlayId)?.overlay;
+  // Desktop: the open box is a native window; the document keeps the runtime and runs the same calls for it.
+  const overlayWindowHandle = useOverlayWindows(overlayWindowsEnabled, document, () => ({
+    runtime: pluginRuntime.runtime,
+    describe: (pluginId, overlayId) => {
+      const manifest = pluginRuntime.plugins.find(plugin => plugin.id === pluginId);
+      const overlay = declaredOverlay(pluginId, overlayId);
+      return { panelTitle: manifest?.contributes.panels[0]?.title, panelLink: !!overlay && !!overlayPanelOpener(pluginId, overlay),
+        requestPending: !!overlay && !!pluginCommandQueuesRef.current.get(`command:${overlay.commandId}`)?.stop,
+        stopCommandId: assistantOverlayStopCommand(manifest) };
+    },
+    dispatch: dispatchOverlayAction,
+    stop: (pluginId, overlayId) => {
+      const overlay = declaredOverlay(pluginId, overlayId);
+      if (overlay) stopOverlayRequest(pluginId, overlayId, overlay.commandId);
+    },
+    openPanel: (pluginId, overlayId) => {
+      const overlay = declaredOverlay(pluginId, overlayId);
+      if (overlay) overlayPanelOpener(pluginId, overlay)?.();
+    },
+    initialize: (pluginId, overlayId) => overlayInitializer(pluginId, overlayId)?.(),
+    finishRestore: (overlayId, applied) => pluginRuntime.runtime.attachments.get(overlayId)?.finishRestore(applied),
+    focusDrawing: () => {
+      canvasRegionRef.current?.focus({ preventScroll: true });
+      void focusCurrentWindowAndWebview({ onlyIfAppActive: true });
+    },
+    canvasTextEditing: () => {
+      const active = globalThis.document.activeElement;
+      return activeTextEditObjectIdRef.current !== undefined || (active instanceof HTMLElement && !!canvasRegionRef.current?.contains(active)
+        && (active.isContentEditable || active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement));
+    }
+  }));
 
   // Keep one subscription; identity comes from native IPC or the inline panel we rendered,
   // and control metadata comes synchronously from the controller, never a render/broadcast cache.
@@ -27527,7 +27586,6 @@ export function MainWindow({
           {canvasOverlayDockSlots(pluginRuntime.canvasOverlays).map(({ pluginId, overlay, dockIndex, dockCount }) => {
             const manifest = pluginRuntime.plugins.find(plugin => plugin.id === pluginId);
             const panel = manifest?.contributes.panels[0];
-            const openCommandId = manifest && pluginCanvasOverlayOpenCommand(manifest, overlay.id);
             return <PluginCanvasOverlay key={`${pluginId}:${overlay.id}`} overlay={overlay}
               dockIndex={dockIndex}
               dockCount={dockCount}
@@ -27547,22 +27605,12 @@ export function MainWindow({
               attachments={pluginRuntime.runtime.attachments.get(overlay.id)}
               onPickAttachments={isDesktopRuntime() ? pickAttachmentSources : undefined}
               onAction={request => dispatchOverlayAction(pluginId, overlay.id, request)}
-              onInitialize={openCommandId ? async () => {
-                const queueKey = `command:${openCommandId}`;
-                if (!pluginCommandQueuesRef.current.has(queueKey)) await invokeCommandRef.current(openCommandId);
-                await pluginCommandQueuesRef.current.get(queueKey)?.completion;
-              } : undefined}
+              onInitialize={overlayInitializer(pluginId, overlay.id)}
               onFocusDrawing={() => canvasRegionRef.current?.focus({ preventScroll: true })}
               panelTitle={panel?.title}
-              onOpenPanel={panel && overlay.showPanelLink !== false ? () => {
-                const manifest = pluginRuntime.runtime.host.getPlugin(pluginId)?.manifest;
-                const commandId = manifest && pluginPanelOpenCommand(manifest, panel.id);
-                if (commandId) void Promise.resolve(invokeCommandRef.current(commandId)).catch(() => undefined);
-                else if (pluginRuntime.runtime.panels.getDetachedPanels().some(item => item.pluginId === pluginId && item.panelId === panel.id)) {
-                  if (isDesktopRuntime()) void openPluginPanelWindow({ pluginId, panelId: panel.id,
-                    title: panel.title, ...panel.preferredWindowSize, focus: true }).catch(() => undefined);
-                } else setStatus(`The plugin has not supplied content or an open command for ${panel.title}.`);
-              } : undefined} />;
+              onOpenPanel={overlayPanelOpener(pluginId, overlay)}
+              onOpenWindow={overlayWindowHandle && (() => overlayWindowHandle.openFromIcon(pluginId, overlay.id))}
+              windowOpen={overlayWindowHandle?.isOpen(pluginId, overlay.id)} />;
           })}
         </div>
         </div>

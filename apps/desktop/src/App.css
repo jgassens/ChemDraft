@@ -999,6 +999,12 @@ textarea:focus-visible,
 .plugin-canvas-overlay[data-expanded="false"] { border: 0; opacity: 0.5; }
 .plugin-canvas-overlay[data-expanded="false"]:hover { opacity: 1; }
 .plugin-canvas-overlay[data-expanded="false"]:focus-within { opacity: 1; }
+/* The open box as its own native window (PluginOverlayWindow): the window is the box, so it fills it with no
+   second frame, corner or shadow of its own (the native window has those). */
+.plugin-canvas-overlay[data-window="true"] {
+  position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none;
+  border: 0; border-radius: 0; box-shadow: none;
+}
 /* Scrolls as a whole only in a drawing area too short for the header and composer together. */
 .plugin-canvas-overlay-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; }
 .plugin-canvas-overlay-chat[hidden] { display: none; }

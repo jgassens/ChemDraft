@@ -264,6 +264,44 @@ pub(super) fn first_reveal_takes_keyboard(
         && now.saturating_duration_since(open.asked_at) <= FIRST_REVEAL_FOCUS_LIMIT
 }
 
+/// The first reveal's decision, and its deferral to the suspension when a prompt is up. REQUESTS and then
+/// UTILITY_SUSPENSION (the order `forget` takes them in) are held over both, so a hide from the document
+/// either comes first (the decision is Skip) or after the deferral (and `forget` removes it): never between
+/// the two, where it would be lost. Nothing here calls into the window system.
+pub(super) fn decide_first_reveal(
+    requests: &Mutex<Requests>,
+    suspension: &Mutex<super::utility_suspension::UtilitySuspension>,
+    label: &str,
+    quitting: bool,
+    owner_ready: bool,
+    mut request: super::OpenPluginPanelRequest,
+) -> FirstReveal {
+    let requests = requests.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = suspension.lock().unwrap_or_else(PoisonError::into_inner);
+    let decision = first_reveal(
+        quitting,
+        requests.latest(label),
+        state.prompt_active(),
+        state.active(),
+        owner_ready,
+    );
+    if let FirstReveal::Defer(open) = decision {
+        // The suspension's resume reveals it (Reopen::Restore), never with focus.
+        request.overlay_request = open.id;
+        request._focus = false;
+        state.defer_panel(label.to_owned(), request);
+    }
+    decision
+}
+
+/// Whether the suspension's restore pass leaves `label` alone for its first reveal: a chat window that still
+/// waits for its first paint. An open that came during a native prompt enrols an existing window in the
+/// restore, which would otherwise show it before its page has painted, blank. The first reveal shows it, for
+/// the latest open.
+pub(super) fn restore_leaves_to_first_reveal(label: &str, waiting_for_first_paint: bool) -> bool {
+    waiting_for_first_paint && super::is_plugin_overlay_window_label(label)
+}
+
 /// What an open does for a chat window that already exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reopen {
@@ -416,29 +454,18 @@ pub(super) fn arm_first_reveal<R: Runtime>(
         FIRST_PAINT_FALLBACK,
         move |window| {
             let app = window.app_handle();
-            let latest = requests().latest(window.label());
+            // Read before any lock is taken: no call into the window system while one is held.
             let owner_ready = owner_ready(app);
-            let mut state = super::UTILITY_SUSPENSION
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            match first_reveal(
+            match decide_first_reveal(
+                &REQUESTS,
+                &super::UTILITY_SUSPENSION,
+                window.label(),
                 super::quit_in_progress(),
-                latest,
-                state.prompt_active(),
-                state.active(),
                 owner_ready,
+                request,
             ) {
-                FirstReveal::Skip => Ok(()),
-                FirstReveal::Defer(open) => {
-                    // The suspension's resume reveals it (Reopen::Restore), never with focus.
-                    let mut request = request;
-                    request.overlay_request = open.id;
-                    request._focus = false;
-                    state.defer_panel(window.label().to_owned(), request);
-                    Ok(())
-                }
+                FirstReveal::Skip | FirstReveal::Defer(_) => Ok(()),
                 FirstReveal::Reveal(open) => {
-                    drop(state);
                     let keyboard = first_reveal_takes_keyboard(
                         open,
                         super::foreground_belongs_to_app(),
@@ -601,6 +628,92 @@ mod tests {
         label
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'))
+    }
+
+    fn overlay_request(label: &str, id: u64) -> crate::OpenPluginPanelRequest {
+        let window_id = label.strip_prefix("plugin-panel-").unwrap().to_owned();
+        crate::OpenPluginPanelRequest::overlay(window_id, "Chat".into(), true, id)
+    }
+
+    #[test]
+    fn a_first_reveal_deferred_by_a_prompt_is_cancelled_by_a_later_hide() {
+        let label = window_label("a", "chat").unwrap();
+        let requests = Mutex::new(Requests::new());
+        let suspension = Mutex::new(crate::utility_suspension::UtilitySuspension::default());
+        suspension.lock().unwrap().begin([], None);
+        let id = requests.lock().unwrap().open(&label, Instant::now());
+        let decision = decide_first_reveal(
+            &requests,
+            &suspension,
+            &label,
+            false,
+            true,
+            overlay_request(&label, id),
+        );
+        assert!(matches!(decision, FirstReveal::Defer(open) if open.id == id));
+        assert!(suspension.lock().unwrap().has_deferred_panel(&label));
+        // The hide (`forget`): REQUESTS, then the suspension.
+        requests.lock().unwrap().cancel(&label);
+        suspension.lock().unwrap().closed(&label);
+        assert!(!suspension.lock().unwrap().has_deferred_panel(&label));
+        // A hide that came first leaves nothing to defer.
+        let decision = decide_first_reveal(
+            &requests,
+            &suspension,
+            &label,
+            false,
+            true,
+            overlay_request(&label, id),
+        );
+        assert_eq!(decision, FirstReveal::Skip);
+        assert!(!suspension.lock().unwrap().has_deferred_panel(&label));
+    }
+
+    #[test]
+    fn a_hide_cannot_fall_between_the_first_reveal_decision_and_its_deferral() {
+        let label = window_label("a", "chat").unwrap();
+        let requests = std::sync::Arc::new(Mutex::new(Requests::new()));
+        let suspension = std::sync::Arc::new(Mutex::new(
+            crate::utility_suspension::UtilitySuspension::default(),
+        ));
+        suspension.lock().unwrap().begin([], None);
+        let id = requests.lock().unwrap().open(&label, Instant::now());
+        // The decision holds REQUESTS until it has deferred: a hide waiting for REQUESTS comes after the
+        // deferral and removes it.
+        let held = suspension.lock().unwrap();
+        let reveal = {
+            let (requests, suspension, label) =
+                (requests.clone(), suspension.clone(), label.clone());
+            std::thread::spawn(move || {
+                decide_first_reveal(
+                    &requests,
+                    &suspension,
+                    &label,
+                    false,
+                    true,
+                    overlay_request(&label, id),
+                )
+            })
+        };
+        while requests.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        drop(held);
+        let decision = reveal.join().unwrap();
+        requests.lock().unwrap().cancel(&label);
+        suspension.lock().unwrap().closed(&label);
+        assert!(matches!(decision, FirstReveal::Defer(_)));
+        assert!(!suspension.lock().unwrap().has_deferred_panel(&label));
+    }
+
+    #[test]
+    fn the_restore_pass_leaves_a_chat_window_waiting_for_its_first_paint_to_that_reveal() {
+        let chat = window_label("a", "chat").unwrap();
+        let panel = plugin_panel_window_label("v1x61x62");
+        assert!(restore_leaves_to_first_reveal(&chat, true));
+        assert!(!restore_leaves_to_first_reveal(&chat, false));
+        assert!(!restore_leaves_to_first_reveal(&panel, true));
+        assert!(!restore_leaves_to_first_reveal("toolset-core-main", true));
     }
 
     #[test]
@@ -996,12 +1109,31 @@ mod tests {
         ));
         assert!(command.contains("OpenPluginPanelRequest::overlay(id, title, focus, request_id)"));
         let armed = body(source, "pub(super) fn arm_first_reveal<");
-        assert!(armed.contains("requests().latest(window.label())"));
-        assert!(armed.contains("state.prompt_active()"));
+        // The window system is asked before the locks are taken.
+        assert!(before(armed, "owner_ready(app)", "decide_first_reveal("));
+        assert!(armed.contains("&REQUESTS,") && armed.contains("&super::UTILITY_SUSPENSION,"));
         assert!(armed.contains("first_reveal_takes_keyboard("));
         assert!(armed.contains("document_focused(app)"));
-        assert!(armed.contains("request._focus = false;"));
         assert!(!armed.contains("reveal(window, open.focus)"));
+        let decide = body(source, "pub(super) fn decide_first_reveal(");
+        // REQUESTS, then the suspension, both held over the decision and the deferral.
+        assert!(before(decide, "requests.lock()", "suspension.lock()"));
+        assert!(decide.contains("requests.latest(label)"));
+        assert!(decide.contains("state.prompt_active()"));
+        assert!(before(
+            decide,
+            "request._focus = false;",
+            "state.defer_panel("
+        ));
+        assert!(!decide.contains("drop("));
+        // The restore pass leaves a chat window waiting for its first paint to that reveal.
+        let lib = include_str!("lib.rs");
+        let restore = body(lib, "fn restore_utility_labels<");
+        assert!(before(
+            restore,
+            "plugin_overlay_window::restore_leaves_to_first_reveal(",
+            "restore_utility_in_document_group(&window)"
+        ));
         let reopen = body(source, "pub(super) fn reopen<");
         assert!(reopen.contains("take_over(request, restoring)"));
         assert!(reopen.contains("super::first_paint::waiting_for(window.label())"));

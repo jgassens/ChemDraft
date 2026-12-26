@@ -22,6 +22,7 @@ const PaletteWindow = lazy(() => import("./PaletteWindow").then(m => ({ default:
 const PalettePopoverWindow = lazy(() => import("./PalettePopoverWindow").then(m => ({ default: m.PalettePopoverWindow })));
 const PaletteTooltipWindow = lazy(() => import("./PaletteTooltipWindow").then(m => ({ default: m.PaletteTooltipWindow })));
 const PluginPanelWindow = lazy(() => import("./plugins/PluginPanelWindow").then(m => ({ default: m.PluginPanelWindow })));
+const PluginOverlayWindow = lazy(() => import("./plugins/PluginOverlayWindow").then(m => ({ default: m.PluginOverlayWindow })));
 const Spin3dDebuggerWindow = lazy(() => import("./Spin3dDebuggerWindow").then(m => ({ default: m.Spin3dDebuggerWindow })));
 const PreferencesWindow = lazy(() => import("./PreferencesWindow").then(m => ({ default: m.PreferencesWindow })));
 const BrowserAboutWindow = lazy(() => import("./about/AboutWindow").then(m => ({ default: m.BrowserAboutWindow })));
@@ -44,6 +45,12 @@ export function App({ listenForAppHandoff }: { listenForAppHandoff?: ListenForAp
   }
   if (typeof window !== "undefined" && !isDesktopRuntime() && new URLSearchParams(window.location.search).get("window") === "about") {
     return <Suspense fallback={<p role="status">Opening About ChemDraft…</p>}><BrowserAboutWindow /></Suspense>;
+  }
+  // A plugin's chat box in its own window: desktop only (the web build keeps it in the page). It installs its
+  // own Undo route and reload guard, since this window has no toolset command grant.
+  const overlayWindowId = pluginOverlayRouteId();
+  if (overlayWindowId !== undefined) {
+    return <Suspense fallback={null}><PluginOverlayWindow windowId={overlayWindowId} /></Suspense>;
   }
   const dialog = dialogRoute();
   if (dialog !== undefined) {
@@ -128,6 +135,12 @@ function secondaryWindowContent(): ReactElement | undefined {
   }
 
   return undefined;
+}
+
+function pluginOverlayRouteId(): string | undefined {
+  if (typeof window === "undefined" || !isDesktopRuntime()) return undefined;
+  const params = new URLSearchParams(window.location.search);
+  return params.get("window") === "pluginOverlay" ? params.get("windowId") ?? "" : undefined;
 }
 
 function pluginPanelRouteId(): string | undefined {
