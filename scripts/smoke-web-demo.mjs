@@ -1169,3 +1169,8 @@ if (exitCode !== 2 && (results.length > 0 || crashed)) {
   process.stdout.write(`${results.length} checks, ${failed} failed${crashed ? ", and the run stopped early" : ""}\n`);
 }
 process.exitCode = exitCode === 2 ? 2 : crashed || failed > 0 || (results.length === 0 && !helpShown) ? 1 : 0;
+await Promise.all([
+  new Promise(resolve => process.stdout.write("", resolve)),
+  new Promise(resolve => process.stderr.write("", resolve))
+]);
+process.exit(process.exitCode);

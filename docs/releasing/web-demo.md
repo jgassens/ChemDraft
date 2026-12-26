@@ -328,6 +328,12 @@ reach `chemdraft.ai`, and the live file always does.
 
 ### Preview
 
+For an update only, save the live build once before step 2 replaces it. First make sure the folder is the live build:
+`node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/` (without `--release` when the live
+build's label is `preview`) must pass its first check, "the address serves the files of dist/web-demo-site" (a rejected
+preview may be there instead). Then copy `dist/web-demo-site` and `dist/web-demo-site.build.json` somewhere safe so
+[Undo it](#undo-it) can restore them. If the live build is no longer at hand, build its commit again.
+
 1. `git checkout <the release commit>`
 2. `node scripts/build-web-demo.mjs --release` (without `--release` while that version is not out)
 3. `node scripts/smoke-web-demo.mjs --release` (the same)
@@ -418,10 +424,14 @@ check that both show what they showed before the deploy.
 After undoing an **update** (case 2), the status and the title are the same for both versions, so they do not show which
 one is served. Also check that the version you put back is the one served:
 
-- `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` shows the noted id with all the traffic;
+- `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` shows the noted id with all the traffic:
+  that is the version set to get the traffic;
 - the whole version line at `https://chemdraft.ai/demo/?window=about` (reload it, after a minute) is the old one
-  written down in step 3, not the new build's. If both builds have the same line, only the version id above tells them
-  apart.
+  written down in step 3, not the new build's: that is what is really served. If both builds have the same line, it cannot
+  tell them apart. Move the new build's folder and record away, then put the old ones back at `dist/web-demo-site` and
+  `dist/web-demo-site.build.json`. Run `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
+  (without `--release` when the build's label is `preview`). It checks the folder against its record, then compares
+  every served file, which does not include `_headers`.
 
 (Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
 Workers.)
