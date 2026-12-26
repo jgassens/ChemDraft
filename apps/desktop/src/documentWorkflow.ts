@@ -1328,7 +1328,7 @@ export function nativeSingleBondPlacementDrag(
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
   // A turned molecule is not joined: the atom added to it would be read in its stored coordinates and move it.
   const joinPage = startDocument && { objects: firstPage(startDocument).objects.filter((object) => object.type !== "molecule" || object.rotation === 0) };
-  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end);
+  const endAtom = joinPage && nativeBondEndAtomByLabel(joinPage, start, end, undefined, options.modelSlack);
   const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
     atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end, endAtom,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
@@ -1336,7 +1336,7 @@ export function nativeSingleBondPlacementDrag(
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
     pageBounds: { x: 0, y: 0, width: page.width, height: page.height }
   });
-  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end) : [];
+  const others = joinPage ? otherMoleculeAtomsWithinReach(joinPage.objects, molecule, start, end, options.modelSlack) : [];
   const plan = planAmong(others);
   if (!plan) {
     // Planned without the other atoms, the bond fits: the page edge pushed its end onto one of them.
@@ -1499,12 +1499,15 @@ function settleNativeChainEnd(input: {
   const others = cover.atoms.filter((atom) => atom.moleculeId !== own?.moleculeId);
   // A chain from an atom starts on it; a free one starts at the press, which is judged like the rest.
   for (let index = own ? 1 : 0; index < vertices.length; index += 1) {
-    const atom = others
+    const hits = others
       .map((candidate) => ({ candidate, away: distance(candidate.point, vertices[index]) }))
       .filter((hit) => hit.away <= overlap)
-      .sort((left, right) => left.away - right.away)[0]?.candidate;
-    if (!atom) continue;
-    if (input.covers(atom)) return { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence, covered: true };
+      .sort((left, right) => left.away - right.away);
+    const atom = hits.find(hit => !input.covers(hit.candidate))?.candidate;
+    if (!atom) {
+      if (hits.length) return { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence, covered: true };
+      continue;
+    }
     return input.joinable && atom.joinable && index === vertices.length - 1
       ? { vertices: vertices.slice(0, index), join: { moleculeId: atom.moleculeId, atomId: atom.atomId } }
       : { vertices: vertices.slice(0, index), note: nativeChainStopsShortSentence };
@@ -12280,7 +12283,10 @@ function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMolecule
 }
 
 /** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */
-function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
+function nativeAtomCircleAt(
+  page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean,
+  takesTarget?: (target: NativeAtomPressTarget) => boolean
+): NativeAtomPressTarget | undefined {
   let nearest: NativeAtomPressTarget | undefined;
   for (const molecule of page.objects) {
     // A drawing the page shows as its 3D model alone has no atom to press.
@@ -12289,8 +12295,10 @@ function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart
       atoms: takesPart ? molecule.atoms.filter(takesPart) : molecule.atoms,
       point: inverseTransformPointForObject(molecule, point), hitRadius: atomHitRadius
     });
-    if (!hit || (nearest && hit.distance > nearest.distanceToPointer) || !isEditableNativeMoleculeGraph(molecule)) continue;
-    nearest = { objectId: molecule.id, kind: "atom", atomId: hit.atomId, distanceToPointer: hit.distance };
+    const target = hit && isEditableNativeMoleculeGraph(molecule)
+      ? { objectId: molecule.id, kind: "atom" as const, atomId: hit.atomId, distanceToPointer: hit.distance } : undefined;
+    if (!target || (nearest && target.distanceToPointer > nearest.distanceToPointer) || takesTarget && !takesTarget(target)) continue;
+    nearest = target;
   }
   return nearest;
 }
@@ -12299,12 +12307,17 @@ function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart
  * The drawn label at `point` in any molecule, of two there the better (`isBetterAtomLabelHit`).
  * (A stored `rotation`, which only very old files have, is left as it was: no label there is a target.)
  */
-function nativeLabelAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean) {
+function nativeLabelAt(
+  page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean,
+  takesTarget?: (target: NativeAtomPressTarget) => boolean
+) {
   let label: (AtomLabelHit & { objectId: string }) | undefined;
   for (const molecule of page.objects) {
     if (molecule.type !== "molecule" || molecule.rotation !== 0 || moleculeDrawingHidden(molecule)) continue;
     const hit = atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)), point, takesPart);
-    if (!hit || (label && !isBetterAtomLabelHit(hit, label)) || !isEditableNativeMoleculeGraph(molecule)) continue;
+    const target = hit && isEditableNativeMoleculeGraph(molecule)
+      ? { objectId: molecule.id, kind: "atom" as const, atomId: hit.atomId, distanceToPointer: hit.distance } : undefined;
+    if (!hit || !target || (label && !isBetterAtomLabelHit(hit, label)) || takesTarget && !takesTarget(target)) continue;
     label = { ...hit, objectId: molecule.id };
   }
   return label;
@@ -12315,9 +12328,12 @@ function nativeLabelAt(page: NativePageObjects, point: PagePoint, takesPart?: (a
  * molecule it is in, else the label's own (`nativeLabelAt`). Undefined off every label. Atoms that `takesPart`
  * refuses are left out from the start, their labels too.
  */
-function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
-  const label = nativeLabelAt(page, point, takesPart);
-  return label && (nativeAtomCircleAt(page, point, takesPart) ??
+function nativeAtomAtLabel(
+  page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean,
+  takesTarget?: (target: NativeAtomPressTarget) => boolean
+): NativeAtomPressTarget | undefined {
+  const label = nativeLabelAt(page, point, takesPart, takesTarget);
+  return label && (nativeAtomCircleAt(page, point, takesPart, takesTarget) ??
     { objectId: label.objectId, kind: "atom", atomId: label.atomId, distanceToPointer: label.distance });
 }
 
@@ -12335,8 +12351,8 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
 export function nativeLabelPressTarget(
   page: NativePageObjects,
   point: PagePoint,
-  target?: NativeMoleculeDeleteTarget,
-  modelSlack = STORED_MODEL_HIT_SCREEN_PX
+  target: NativeMoleculeDeleteTarget | undefined,
+  modelSlack: number
 ): NativeMoleculeDeleteTarget | undefined {
   // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
@@ -12360,8 +12376,13 @@ export function nativeLabelPressTarget(
  * takes (`nativeAtomAtLabel`). Neither the source nor an atom lying on it can be the end, so they are left out first.
  * Undefined where no other atom's label is: there the planner finds the end. `moleculeId`: the source's own molecule.
  */
-function nativeBondEndAtomByLabel(page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId?: string) {
-  const target = nativeAtomAtLabel(page, point, (atom) => distance(source, atom) >= freeformMinimumBondLength);
+function nativeBondEndAtomByLabel(
+  page: NativePageObjects, source: PagePoint, point: PagePoint, moleculeId?: string,
+  modelSlack = STORED_MODEL_HIT_SCREEN_PX
+) {
+  const target = nativeAtomAtLabel(page, point, atom => distance(source, atom) >= freeformMinimumBondLength,
+    candidate => !nativeModelCoversDragEnd(page.objects,
+      { moleculeId: candidate.objectId, atomId: candidate.atomId }, point, modelSlack));
   const atom = target && nativePageAtom(page, target);
   return atom && { id: atom.id, x: atom.x, y: atom.y, ...(target.objectId === moleculeId ? {} : { moleculeId: target.objectId }) };
 }
@@ -14302,19 +14323,24 @@ function otherMoleculeAtomsWithinReach(
   pageObjects: readonly DocumentObject[],
   molecule: MoleculeObject,
   source: PagePoint,
-  point: PagePoint
+  point: PagePoint,
+  modelSlack = STORED_MODEL_HIT_SCREEN_PX
 ): OtherMoleculeLayoutAtom[] {
   const bondLength = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
   // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
   const reach = Math.max(distance(source, point), bondLength) + Math.max(atomHitRadius, bondLength * atomOverlapFraction);
-  return pageObjects.flatMap((object) => {
+  const candidates = pageObjects.flatMap((object) => {
     // A drawing shown as its 3D model alone is not there to join.
     if (object.type !== "molecule" || object.id === molecule.id || moleculeDrawingHidden(object)) return [];
-    const near = object.atoms.filter((atom) => Math.abs(atom.x - source.x) <= reach && Math.abs(atom.y - source.y) <= reach);
+    const near = object.atoms.filter(atom => Math.abs(atom.x - source.x) <= reach && Math.abs(atom.y - source.y) <= reach);
     return near.length > 0 && isEditableNativeMoleculeGraph(object)
       ? near.map(({ id, x, y }) => ({ moleculeId: object.id, id, x, y }))
       : [];
   });
+  const reachable = candidates.filter(atom => !nativeModelCoversDragEnd(pageObjects,
+    { moleculeId: atom.moleculeId, atomId: atom.id }, point, modelSlack));
+  // With no reachable end the planner keeps the covered one, whose ordinary refusal says why nothing draws.
+  return reachable.length > 0 ? reachable : candidates;
 }
 
 function previewNativeMoleculeFreeformBondGrowthInBounds(
@@ -14339,10 +14365,10 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
     atoms: molecule.atoms,
     // Hydrogen bonds too: a drag along one edits it, as a click on it does.
     bonds: molecule.bonds,
-    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point),
+    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point, options.modelSlack),
     sourceAtomId,
     endPoint: point,
-    endAtom: nativeBondEndAtomByLabel({ objects: pageObjects }, sourceAtom, point, molecule.id),
+    endAtom: nativeBondEndAtomByLabel({ objects: pageObjects }, sourceAtom, point, molecule.id, options.modelSlack),
     bondLength: drawingStyle.bondLengthPx,
     pageBounds,
     minimumBondLength: freeformMinimumBondLength,

@@ -9,8 +9,10 @@ import {
 } from "./window-manager";
 import { installSecondaryWindowEditHistory } from "./editHistoryRouting";
 import { installBrowserReloadGuard } from "./browserReloadGuard";
+import { parsePluginPanelWindowId } from "./plugins/panelBridge";
 import { acknowledgeFirstPaintOnce } from "./paletteFirstPaint";
 import { runShortcutDefaultMigration } from "./shortcutDefaultMigration";
+import { WEB_DEMO } from "./webDemo/flag";
 
 // The document window mounts only after the one-time shortcut-default migration has resolved the
 // scheme and put it in the webview cache (or, where it must not persist, in memory for this launch),
@@ -22,6 +24,7 @@ const PaletteWindow = lazy(() => import("./PaletteWindow").then(m => ({ default:
 const PalettePopoverWindow = lazy(() => import("./PalettePopoverWindow").then(m => ({ default: m.PalettePopoverWindow })));
 const PaletteTooltipWindow = lazy(() => import("./PaletteTooltipWindow").then(m => ({ default: m.PaletteTooltipWindow })));
 const PluginPanelWindow = lazy(() => import("./plugins/PluginPanelWindow").then(m => ({ default: m.PluginPanelWindow })));
+const Workshop3dPanelWindow = lazy(() => import("./documentWindow/workshop3d/Workshop3dPanelWindow").then(m => ({ default: m.Workshop3dPanelWindow })));
 const Spin3dDebuggerWindow = lazy(() => import("./Spin3dDebuggerWindow").then(m => ({ default: m.Spin3dDebuggerWindow })));
 const PreferencesWindow = lazy(() => import("./PreferencesWindow").then(m => ({ default: m.PreferencesWindow })));
 const BrowserAboutWindow = lazy(() => import("./about/AboutWindow").then(m => ({ default: m.BrowserAboutWindow })));
@@ -124,6 +127,10 @@ function secondaryWindowContent(): ReactElement | undefined {
 
   const pluginPanelId = pluginPanelRouteId();
   if (pluginPanelId) {
+    const identity = parsePluginPanelWindowId(pluginPanelId);
+    if (!WEB_DEMO && identity?.pluginId === "core.workshop3d" && identity.panelId === "settings") {
+      return <Workshop3dPanelWindow />;
+    }
     return <PluginPanelWindow panelId={pluginPanelId} />;
   }
 

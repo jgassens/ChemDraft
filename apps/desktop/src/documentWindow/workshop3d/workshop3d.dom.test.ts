@@ -142,6 +142,36 @@ describe("3D Workshop controller", () => {
       .toBe("ball-stick");
   });
 
+  it("sends every panel setting and size to the model and record, batches a slider, and follows undo", async () => {
+    const t = setup();
+    await opened(t);
+    const choices = [
+      ["style", "stick"], ["look", "glossy"], ["hydrogens", "polar"], ["atomLabels", "heteroatoms"],
+      ["background", "card"]
+    ] as const;
+    for (const [key, value] of choices) {
+      t.controller.panel.setSetting(key, value);
+      expect(stored(t).settings[key]).toBe(value);
+      expect(t.controller.panel.snapshot().settings[key]).toBe(value);
+    }
+    t.controller.panel.beginSetting();
+    t.controller.panel.setSetting("perspective", 0.2);
+    t.controller.panel.setSetting("perspective", 0.7);
+    expect(stored(t).settings.perspective).toBe(0.2);
+    t.controller.panel.endSetting();
+    expect(stored(t).settings.perspective).toBe(0.7);
+    expect(t.labels.filter(label => label === "Change 3D perspective")).toHaveLength(1);
+
+    const center = stored(t).view.offset;
+    t.controller.panel.setSize(1.5);
+    expect(stored(t).view.offset).toEqual(center);
+    expect(t.controller.panel.snapshot().size).toBe(1.5);
+    const beforeUndo = t.document();
+    t.controller.panel.setSetting("style", "wireframe");
+    t.replace(beforeUndo);
+    expect(t.controller.panel.snapshot().settings.style).toBe("stick");
+  });
+
   it("ends on a structure change with the outdated record kept and no new write", async () => {
     const t = setup();
     await opened(t);
@@ -158,6 +188,7 @@ describe("3D Workshop controller", () => {
     t.replace({ ...t.document() });
     expect(t.statuses.filter(status => status === OUTDATED_STATUS)).toHaveLength(1);
     expect(t.controller.contextCommands("m").some(command => command.id === WORKSHOP3D_RENEW_COMMAND_ID)).toBe(true);
+    expect(t.controller.panel.snapshot()).toMatchObject({ modelStatus: "outdated", show: "2d" });
   });
 
   it("ends everything without committing an unfinished opening", async () => {

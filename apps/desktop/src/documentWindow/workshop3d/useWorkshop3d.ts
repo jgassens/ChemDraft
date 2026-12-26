@@ -59,6 +59,10 @@ export interface Workshop3dPanelState {
   live: LiveModel3dState;
   settings: Model3dSettings;
   size?: number;
+  show: Model3dShow;
+  modelStatus: Model3dReadResult["status"];
+  modelReason?: string;
+  status: string;
 }
 
 /** What a panel uses. Its state is worked out only when a subscriber reads it. */
@@ -68,6 +72,9 @@ export interface Workshop3dPanel {
   snapshot(): Workshop3dPanelState;
   setShow(id: string, show: Model3dShow): void;
   setSetting<K extends keyof Model3dSettings>(key: K, value: Model3dSettings[K]): void;
+  beginSetting(): void;
+  endSetting(): void;
+  setSize(size: number): void;
   renew(id: string): void;
 }
 
@@ -148,6 +155,7 @@ export class Workshop3dController {
   private blocked = false;
   private syncing = false;
   private selectedId?: string;
+  private panelStatus = "";
   private panelCache?: { revision: number; state: Workshop3dPanelState };
 
   constructor(private readonly createLive: Workshop3dLiveFactory = options => new LiveModel3d(options)) {}
@@ -229,14 +237,22 @@ export class Workshop3dController {
     if (selectedChanged || had > 0 || this.entries.size > 0) this.bump();
   }
 
+  private say(sync: Workshop3dSync, message: string): void {
+    this.panelStatus = message;
+    sync.setStatus(message);
+    this.bump();
+  }
+
   private held(): boolean {
     return Boolean(this.syncState?.drawingHeld || this.syncState?.gestureHeld?.());
   }
 
   /** After the edit's own words, a warning among them, never in their place. */
   private sayOutdated(sync: Workshop3dSync): void {
+    this.panelStatus = OUTDATED_STATUS;
     if (sync.appendStatus && sync.statusSerial?.() !== this.statusSeen) sync.appendStatus(OUTDATED_STATUS);
     else sync.setStatus(OUTDATED_STATUS);
+    this.bump();
   }
 
   /**
@@ -274,7 +290,7 @@ export class Workshop3dController {
     for (const { id, record, label } of this.deferred.splice(0)) {
       const molecule = sync.page.objects.find(object => object.id === id);
       if (molecule?.type !== "molecule" || model3dGraphSignature(molecule) !== record.graphSignature) {
-        sync.setStatus(`${label} was not kept: the drawing changed.`);
+        this.say(sync, `${label} was not kept: the drawing changed.`);
         continue;
       }
       this.store(id, record, label);
@@ -293,15 +309,15 @@ export class Workshop3dController {
     const selection = singleMoleculeSelection(sync.document,
       sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
     if (selection.objectIds.length === 0) {
-      sync.setStatus("Select a structure before opening 3D Workshop");
+      this.say(sync, "Select a structure before opening 3D Workshop");
       return;
     }
     if (selection.uncarriedMarkIds.length > 0) {
-      sync.setStatus(uncarriedMarksRefusal("3D Workshop", selection.uncarriedMarkIds.length));
+      this.say(sync, uncarriedMarksRefusal("3D Workshop", selection.uncarriedMarkIds.length));
       return;
     }
     if (selection.objectIds.length !== 1) {
-      sync.setStatus("Select a single structure for 3D Workshop");
+      this.say(sync, "Select a single structure for 3D Workshop");
       return;
     }
     this.request(selection.objectIds[0]!, "open");
@@ -313,7 +329,27 @@ export class Workshop3dController {
 
   readonly setSetting = <K extends keyof Model3dSettings>(key: K, value: Model3dSettings[K]): void => {
     const id = this.selectedId;
-    if (id) this.entries.get(id)?.live?.setSetting(key, value);
+    if (!id) return;
+    this.entries.get(id)?.live?.setSetting(key, value);
+    this.bump();
+  };
+
+  readonly beginSetting = (): void => {
+    const id = this.selectedId;
+    if (id) this.entries.get(id)?.live?.beginSetting();
+  };
+
+  readonly endSetting = (): void => {
+    const id = this.selectedId;
+    if (id) this.entries.get(id)?.live?.endSetting();
+    this.bump();
+  };
+
+  readonly setSize = (size: number): void => {
+    const id = this.selectedId;
+    if (!id) return;
+    this.entries.get(id)?.live?.setSize(size);
+    this.bump();
   };
 
   /** Ends every live model until the selection changes or one is asked for. */
@@ -372,12 +408,20 @@ export class Workshop3dController {
   panelState(): Workshop3dPanelState {
     const id = this.selectedId;
     const entry = id ? this.entries.get(id) : undefined;
-    const read = entry && readModel3d(entry.molecule);
+    const selected = id ? this.syncState?.page.objects.find(object => object.id === id) : undefined;
+    const molecule = entry?.molecule ?? (selected?.type === "molecule" ? selected : undefined);
+    const read = molecule ? readModel3d(molecule) : undefined;
+    const live = entry?.live;
     return {
       ...(id ? { selectedId: id } : {}),
-      live: entry?.live?.state() ?? IDLE,
-      settings: read?.status === "current" ? { ...read.model.settings } : { ...defaultModel3dSettings },
-      size: entry?.live?.size()
+      live: live?.state() ?? IDLE,
+      settings: live?.settings() ?? (read?.status === "current" || read?.status === "outdated"
+        ? { ...read.model.settings } : { ...defaultModel3dSettings }),
+      size: live?.size(),
+      show: live && live.state().phase !== "2d" ? live.state().show : read?.status === "current" ? read.model.show : "2d",
+      modelStatus: read?.status ?? "none",
+      ...(read?.status === "unreadable" || read?.status === "outdated" ? { modelReason: read.reason } : {}),
+      status: this.panelStatus
     };
   }
 
@@ -389,6 +433,9 @@ export class Workshop3dController {
     },
     setShow: this.setShow,
     setSetting: this.setSetting,
+    beginSetting: this.beginSetting,
+    endSetting: this.endSetting,
+    setSize: this.setSize,
     renew: this.renew
   };
 
@@ -458,7 +505,10 @@ export class Workshop3dController {
       molecule: entry.molecule,
       owner: {
         record: (record, label) => this.record(entry, record, label),
-        status: message => this.syncState?.setStatus(message),
+        status: message => {
+          const sync = this.syncState;
+          if (sync) this.say(sync, message);
+        },
         changed: () => {
           this.used(entry);
           this.bump();
@@ -500,11 +550,11 @@ export class Workshop3dController {
     const molecule = sync.page.objects.find(object => object.id === id);
     const refused = refusal(molecule);
     if (refused !== undefined || molecule?.type !== "molecule") {
-      sync.setStatus(refused ?? NOT_EDITABLE);
+      this.say(sync, refused ?? NOT_EDITABLE);
       return;
     }
     if (sync.modalDialogOpen()) {
-      sync.setStatus("Answer the open dialog first, then use 3D Workshop");
+      this.say(sync, "Answer the open dialog first, then use 3D Workshop");
       return;
     }
     const read = readModel3d(molecule);
@@ -516,7 +566,7 @@ export class Workshop3dController {
     } else if (what === "renew") {
       // A model shown as stored that can't be changed here reads as current, and only a new one changes it.
       if (read.status !== "outdated" && read.status !== "unreadable" && !this.displayOnly(id, molecule, read)) {
-        sync.setStatus(read.status === "none" ? "This molecule has no 3D model yet" : "This 3D model is up to date");
+        this.say(sync, read.status === "none" ? "This molecule has no 3D model yet" : "This 3D model is up to date");
         return;
       }
       ask = what;
@@ -533,7 +583,7 @@ export class Workshop3dController {
       }
       // An update is offered, never made unasked (docs/architecture/model3d-storage.md).
       if (what !== "2d" && (read.status === "outdated" || read.status === "unreadable")) {
-        sync.setStatus(read.status === "outdated"
+        this.say(sync, read.status === "outdated"
           ? "The drawing changed since this 3D model was made. Choose \u201cMake a new 3D model\u201d to update it."
           : `This 3D model can\u2019t be read: ${read.reason}. Choose \u201cMake a new 3D model\u201d to replace it.`);
         return;
@@ -609,7 +659,7 @@ export class Workshop3dController {
     }
     if (stored) return;
     this.entries.get(id)?.live?.refused();
-    sync.setStatus(`${label} was not kept: ${why}.`);
+    this.say(sync, `${label} was not kept: ${why}.`);
   }
 
   /** Whether the stored model of `molecule` is shown as stored but can't be changed here (`LiveModel3d` display-only). */

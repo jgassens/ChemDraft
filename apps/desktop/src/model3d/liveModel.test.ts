@@ -408,6 +408,34 @@ describe("one record per finished action", () => {
     t.time.frame(1000);
     expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D style", "Show 2D and 3D"]);
   });
+
+  it("paints a slider batch at once and records it once, and sizes about the model's middle without a new engine", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const sessions = t.sessions.length;
+    const before = t.owner.records[0]!.record;
+    t.live.beginSetting();
+    for (const value of [0.1, 0.4, 0.8]) {
+      t.live.setSetting("depthFade", value);
+      t.time.frame();
+      expect(t.live.settings()?.depthFade).toBe(value);
+      expect(t.owner.records).toHaveLength(1);
+    }
+    t.live.endSetting();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D depth fade"]);
+    expect(t.owner.records[1]!.record.settings.depthFade).toBe(0.8);
+
+    t.live.setSize(2);
+    const resized = t.owner.records.at(-1)!;
+    expect(resized.label).toBe("Resize 3D model");
+    expect(resized.record.view.unitsPerAngstrom).toBeCloseTo(before.view.unitsPerAngstrom * 2);
+    expect(resized.record.view.offset).toEqual(before.view.offset);
+    expect(resized.record.atoms).toEqual(before.atoms);
+    expect(t.live.size()).toBe(2);
+    t.live.setSize(1);
+    expect(t.owner.records.at(-1)!.record.view.unitsPerAngstrom).toBeCloseTo(before.view.unitsPerAngstrom);
+    expect(t.sessions).toHaveLength(sessions);
+  });
 });
 
 describe("pointers", () => {

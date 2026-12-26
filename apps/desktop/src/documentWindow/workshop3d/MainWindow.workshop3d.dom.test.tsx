@@ -395,6 +395,54 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.view.rotation).toEqual(first.view.rotation);
   });
 
+  it("uses the panel for live settings, one slider Undo step, close/reopen, and selection loss", async () => {
+    await mount();
+    await openWorkshop();
+    const panel = () => container.querySelector<HTMLElement>("[data-workshop3d-panel='browser']");
+    expect(panel()).not.toBeNull();
+    const select = panel()!.querySelector<HTMLSelectElement>("[data-setting='style']")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "wireframe");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("wireframe");
+
+    const slider = panel()!.querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    for (const value of [10, 40, 80]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
+        slider.dispatchEvent(new Event("input", { bubbles: true }));
+        slider.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    }
+    await act(async () => slider.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })));
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.8);
+    await command("edit.undo");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    expect(panel()!.textContent).toContain("Undid Change 3D depth fade");
+
+    await act(async () => panel()!.querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
+    expect(panel()).toBeNull();
+    expect(liveLayer()).not.toBeNull();
+    expect(record().status).toBe("current");
+    await command("structure.openInteractive3d");
+    expect(panel()).not.toBeNull();
+    await command("structure.openInteractive3d");
+    expect(panel()).toBeNull();
+    expect(liveLayer()).not.toBeNull();
+
+    await act(async () => window.__CHEMDRAFT_AGENT__!.click({ page: { x: 10, y: 10 } }));
+    await command("structure.openInteractive3d");
+    expect(panel()).toBeNull();
+    await command("edit.selectAll");
+    await command("structure.openInteractive3d");
+    expect(panel()).not.toBeNull();
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })));
+    expect(panel()!.textContent).toContain("Select a molecule");
+  });
+
   const drawingWrites = () => host.writeFile.mock.calls.filter(([path]) => path === "/tmp/workshop.chemdraft");
 
   it("saves the last finished record during opening and a held turn", async () => {
@@ -421,6 +469,28 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       pointer("pointerup", { x: at.x + 30, y: at.y + 15 }, true);
     });
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.view.rotation).not.toEqual(before.view.rotation);
+  });
+
+  it("keeps the model working and reports once when the native panel cannot open, then allows a retry", async () => {
+    host.desktop = true;
+    await mount();
+    let attempts = 0;
+    vi.mocked(invoke).mockImplementation(async name => {
+      if (name === "open_plugin_panel_window") {
+        attempts += 1;
+        throw new Error("window unavailable");
+      }
+      return name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined;
+    });
+    await openWorkshop();
+    expect(record().status).toBe("current");
+    expect(liveLayer()).not.toBeNull();
+    expect(attempts).toBe(1);
+    expect(status()).toContain("3D Workshop panel could not open: window unavailable");
+    expect(status().split("3D Workshop panel could not open")).toHaveLength(2);
+    await command("structure.openInteractive3d");
+    expect(attempts).toBe(2);
+    expect(record().status).toBe("current");
   });
 
   it("ends for another tool, a dialog, delete, tab close, a file opened over it, and unmount", async () => {

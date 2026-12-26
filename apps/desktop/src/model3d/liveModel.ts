@@ -291,6 +291,7 @@ export class LiveModel3d {
   private frameCancel?: () => void;
   private lastLayout?: Model3DLayout;
   private lastPose?: LivePose;
+  private settingBatch = false;
   private readonly pressedHydrogens = new PressedHydrogens();
   private disposed = false;
   private readonly lifetime = new AbortController();
@@ -346,6 +347,42 @@ export class LiveModel3d {
     if (!model) return undefined;
     const full = drawingScale(this.molecule, model.shape.drawn);
     return full > 0 ? model.place.unitsPerAngstrom / full : undefined;
+  }
+
+  /** Plain values for a settings window; the live view itself never crosses to it. */
+  settings(): Model3dSettings | undefined {
+    const settings = this.model?.settings ?? this.displayOnly?.settings;
+    return settings ? { ...settings } : undefined;
+  }
+
+  /** A slider paints every movement, but its finished drag is one record. */
+  beginSetting(): void {
+    if (!this.disposed) this.settingBatch = true;
+  }
+
+  endSetting(): void {
+    if (this.disposed || !this.settingBatch) return;
+    this.settingBatch = false;
+    this.handOut();
+  }
+
+  /** Sets the model's size about its own middle, leaving the drawing's size alone. */
+  setSize(size: number): void {
+    const model = this.model;
+    if (this.disposed || !model || !this.lastLayout || !Number.isFinite(size)) return;
+    const full = drawingScale(this.molecule, model.shape.drawn);
+    if (!(full > 0)) return;
+    const target = Math.min(LIVE_LARGEST, Math.max(LIVE_SMALLEST, size));
+    if (target === this.size()) return;
+    const center = this.center();
+    const resize = { units: model.place.unitsPerAngstrom, center, bounds: { ...this.lastLayout.bounds } };
+    model.place = this.resizedPlace(placeOf(model.place), resize, full * target, center);
+    this.restIsCommitted = false;
+    if (this.committed && !this.opensFresh) {
+      this.due.push({ label: "Resize 3D model", aspect: "place" });
+      this.handOut();
+    }
+    this.requestDraw();
   }
 
   // ── The document ─────────────────────────────────────────────────────────
@@ -1199,7 +1236,7 @@ export class LiveModel3d {
    * order it finished, unless nothing a record holds changed. At rest in 2D the engine session ends.
    */
   private handOut(): void {
-    if (this.disposed || !(this.phase === "rest" || this.phase === "2d") || this.morph || !this.shapeAtRest()) return;
+    if (this.disposed || this.settingBatch || !(this.phase === "rest" || this.phase === "2d") || this.morph || !this.shapeAtRest()) return;
     this.rest = this.restOf(this.model);
     const due = this.due.splice(0);
     if (due.length && this.model) this.store(this.snapshot(), due);
@@ -1326,6 +1363,7 @@ export class LiveModel3d {
 
   /** A record from outside replaces what is shown. Nothing else moves, and it is never answered. */
   private adopt(record: Model3dReadonly<Model3dRecordV1>): void {
+    this.settingBatch = false;
     // Settings chosen while a new shape was made were meant for it; the record from outside replaces both.
     const chosen = (Object.keys(this.freshSettings) as (keyof Model3dSettings)[]).map(settingLabel);
     this.dropDue("another change replaced the 3D model", chosen);

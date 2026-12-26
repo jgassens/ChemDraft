@@ -238,7 +238,7 @@ const AGENT_BRIDGE_ENV_VAR: &str = "CHEMDRAFT_AGENT_BRIDGE";
 const AGENT_BRIDGE_CLI_ARG: &str = "--chemdraft-agent-bridge";
 const ENGINE3D_PROTOCOL_VERSION: u32 = 3;
 const STRUCTURE_INTERACTIVE3D_COMMAND_ID: &str = "structure.openInteractive3d";
-const STRUCTURE_3D_WORKSHOP_MENU_TITLE: &str = "3D Workshop...";
+const STRUCTURE_3D_WORKSHOP_MENU_TITLE: &str = "3D Workshop…";
 /// `CHEMDRAFT_ENGINE3D_LOG=1` turns on the Interactive 3D diagnostic on stderr (`engine3d_log`).
 /// Off by default, and the same on every platform.
 const ENGINE3D_LOG_ENV_VAR: &str = "CHEMDRAFT_ENGINE3D_LOG";
@@ -5385,6 +5385,13 @@ fn validate_plugin_panel_event(
             Ok(())
         }
         "chemdraft://analysis-window-action" if payload.is_object() => Ok(()),
+        "chemdraft://workshop3d-panel-action" if payload.is_object() => Ok(()),
+        "chemdraft://workshop3d-panel-request"
+            if payload == &serde_json::json!({})
+                && label == plugin_panel_identity_window_label("core.workshop3d", "settings") =>
+        {
+            Ok(())
+        }
         "chemdraft://toolset-command-specs-request" if payload == &serde_json::json!({}) => Ok(()),
         "chemdraft://plugin-panel-shortcut" => PluginPanelShortcut::parse(payload).map(|_| ()),
         _ => Err("This event cannot be forwarded by a panel window.".into()),
@@ -5397,7 +5404,9 @@ fn authenticated_plugin_panel_event(
     mut payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     validate_plugin_panel_event(label, event, &payload)?;
-    if event == "chemdraft://analysis-window-action" {
+    if event == "chemdraft://analysis-window-action"
+        || event == "chemdraft://workshop3d-panel-action"
+    {
         payload["sourceLabel"] = serde_json::Value::String(label.into());
     }
     Ok(payload)
@@ -6014,6 +6023,31 @@ mod plugin_panel_label_tests {
     }
 
     #[test]
+    fn workshop_panel_messages_use_their_own_authenticated_window() {
+        use super::{authenticated_plugin_panel_event, validate_plugin_panel_event};
+        let label = super::plugin_panel_identity_window_label("core.workshop3d", "settings");
+        let action = authenticated_plugin_panel_event(
+            &label,
+            "chemdraft://workshop3d-panel-action",
+            serde_json::json!({"kind": "size", "size": 1.5, "sourceLabel": "forged"}),
+        )
+        .unwrap();
+        assert_eq!(action["sourceLabel"], label);
+        assert!(validate_plugin_panel_event(
+            &label,
+            "chemdraft://workshop3d-panel-request",
+            &serde_json::json!({})
+        )
+        .is_ok());
+        assert!(validate_plugin_panel_event(
+            &super::plugin_panel_identity_window_label("core.analysis", "settings"),
+            "chemdraft://workshop3d-panel-request",
+            &serde_json::json!({})
+        )
+        .is_err());
+    }
+
+    #[test]
     fn plugin_panel_publications_are_private_and_document_owned() {
         use super::{plugin_panel_publication_script, PluginPanelPublication};
         let state = std::sync::Mutex::new(super::utility_suspension::UtilitySuspension::default());
@@ -6034,6 +6068,7 @@ mod plugin_panel_label_tests {
             "chemdraft://plugin-panel-report-cleared",
             "chemdraft://plugin-panel-staleness",
             "chemdraft://analysis-window-snapshot",
+            "chemdraft://workshop3d-panel-snapshot",
             "chemdraft://analysis-window-action-result",
             "chemdraft://plugin-panel-action-result",
         ] {
@@ -6349,6 +6384,7 @@ fn plugin_panel_publication_script(
         | "chemdraft://plugin-panel-report-cleared"
         | "chemdraft://plugin-panel-staleness"
         | "chemdraft://analysis-window-snapshot"
+        | "chemdraft://workshop3d-panel-snapshot"
         | "chemdraft://analysis-window-action-result"
         | "chemdraft://plugin-panel-action-result" => {}
         _ => return Err("This event cannot be published to a panel.".into()),

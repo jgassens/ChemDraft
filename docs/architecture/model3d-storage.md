@@ -198,6 +198,24 @@ crowding limit and drawn space-filling, took 0.7 to 1.4 s at a load of 5 to 10. 
 was 2 s, for the cesium spots at a load near 12. A 1,000-atom nanotube and a graphite stack took under
 0.25 s.
 
+## The settings panel
+
+`structure.openInteractive3d` opens the 3D Workshop settings panel with the model, and closes only
+the panel when the model is already shown. Closing never ends the model. The panel follows the
+active tab and selection; it does not open merely because a selection changes. The desktop uses the
+existing detached-panel native window and its document ownership, utility focus routing, monitor
+placement and per-panel frame memory. The browser uses the same controls in a draggable in-page
+palette. `WEB_DEMO` keeps both forms off with the Workshop.
+
+The document window sends only a frame-throttled plain snapshot: selection, read state, live phase,
+settings, size and status. The window sends typed show, setting, slider-phase, size and renewal
+messages; no live view, engine session or drawing-view object crosses. Settings redraw immediately.
+A slider's begin/end phases batch its record into one Undo step, and a typed size changes the model
+about its middle (25 to 800 percent) without changing the drawing or restarting the engine. An
+outdated or unreadable record offers **Make a new 3D model**. A native-open failure leaves the model
+usable and is reported once; a later command retries. The empty slot below Size is reserved for the
+separate Draw 3D View command.
+
 ## Making the first shape
 
 `firstModel3dShape` uses `moleculeBeforeTilt` for the engine molfile, the opening fit, disconnected-fragment

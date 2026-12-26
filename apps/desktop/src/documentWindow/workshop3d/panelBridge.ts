@@ -1,0 +1,138 @@
+import type { Model3dSettings, Model3dShow } from "@chemdraft/chem-core";
+import { isDesktopRuntime } from "../../window-manager";
+import { listenTauriEvent } from "../../window-manager/tauriEvents";
+import { pluginPanelWindowLabel, type PluginPanelIdentity } from "../../plugins/panelBridge";
+import type { Workshop3dPanelState } from "./useWorkshop3d";
+
+/** A core panel using the existing detached-panel window and authenticated event forwarding. */
+export const WORKSHOP3D_PANEL_IDENTITY: PluginPanelIdentity = { pluginId: "core.workshop3d", panelId: "settings" };
+const SNAPSHOT_EVENT = "chemdraft://workshop3d-panel-snapshot";
+const REQUEST_EVENT = "chemdraft://workshop3d-panel-request";
+const ACTION_EVENT = "chemdraft://workshop3d-panel-action";
+
+export type Workshop3dPanelAction =
+  | { kind: "show"; show: Model3dShow }
+  | { kind: "setting"; key: keyof Model3dSettings; value: Model3dSettings[keyof Model3dSettings] }
+  | { kind: "settingPhase"; phase: "begin" | "end" }
+  | { kind: "size"; size: number }
+  | { kind: "renew" };
+
+export interface Workshop3dPanelSnapshot {
+  revision: number;
+  state: Workshop3dPanelState;
+}
+
+export interface PanelListener {
+  (): void;
+  readonly ready: Promise<void>;
+}
+
+export async function publishWorkshop3dPanelSnapshot(payload: Workshop3dPanelSnapshot): Promise<void> {
+  window.dispatchEvent(new CustomEvent(SNAPSHOT_EVENT, { detail: payload }));
+  if (!isDesktopRuntime()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_plugin_panel_window", { publication: {
+    targetLabel: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY), event: SNAPSHOT_EVENT, payload
+  } });
+}
+
+export function listenForWorkshop3dPanelSnapshots(handler: (payload: Workshop3dPanelSnapshot) => void): PanelListener {
+  return listen(SNAPSHOT_EVENT, isSnapshot, handler);
+}
+
+export async function requestWorkshop3dPanelSnapshot(): Promise<void> {
+  window.dispatchEvent(new CustomEvent(REQUEST_EVENT));
+  if (!isDesktopRuntime()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("plugin_panel_event_forward", { event: REQUEST_EVENT, payload: {} });
+}
+
+export function listenForWorkshop3dPanelRequests(handler: () => void): PanelListener {
+  return listen(REQUEST_EVENT, (payload): payload is Record<string, never> =>
+    typeof payload === "object" && payload !== null && Object.keys(payload).length === 0, handler);
+}
+
+export async function sendWorkshop3dPanelAction(action: Workshop3dPanelAction): Promise<void> {
+  window.dispatchEvent(new CustomEvent(ACTION_EVENT, { detail: action }));
+  if (!isDesktopRuntime()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("plugin_panel_event_forward", { event: ACTION_EVENT, payload: action });
+}
+
+export function listenForWorkshop3dPanelActions(
+  handler: (action: Workshop3dPanelAction, sourceLabel?: string) => void
+): PanelListener {
+  return listen(ACTION_EVENT, isAction, (action) => {
+    const sourceLabel = (action as Workshop3dPanelAction & { sourceLabel?: unknown }).sourceLabel;
+    handler(action, typeof sourceLabel === "string" ? sourceLabel : undefined);
+  });
+}
+
+function listen<T>(event: string, validate: (payload: unknown) => payload is T, handler: (payload: T) => void): PanelListener {
+  let stopped = false;
+  let nativeStop: (() => void) | undefined;
+  const dom = (event: Event) => {
+    const payload = (event as CustomEvent<unknown>).detail;
+    if (!stopped && validate(payload)) handler(payload);
+  };
+  window.addEventListener(event, dom);
+  const ready = isDesktopRuntime()
+    ? listenTauriEvent<unknown>(event, message => {
+      if (!stopped && validate(message.payload)) handler(message.payload);
+    }).then(stop => {
+      if (stopped) stop();
+      else nativeStop = stop;
+    })
+    : Promise.resolve();
+  void ready.catch(() => undefined);
+  const stop = () => {
+    stopped = true;
+    window.removeEventListener(event, dom);
+    nativeStop?.();
+  };
+  return Object.assign(stop, { ready });
+}
+
+function isSnapshot(payload: unknown): payload is Workshop3dPanelSnapshot {
+  if (!record(payload) || !Number.isInteger(payload.revision) || !record(payload.state)) return false;
+  const state = payload.state;
+  return (state.selectedId === undefined || typeof state.selectedId === "string") &&
+    record(state.live) && typeof state.live.phase === "string" && isShow(state.live.show) &&
+    record(state.settings) && isShow(state.show) && typeof state.modelStatus === "string" &&
+    (state.size === undefined || typeof state.size === "number") && typeof state.status === "string";
+}
+
+function isAction(payload: unknown): payload is Workshop3dPanelAction {
+  if (!record(payload)) return false;
+  switch (payload.kind) {
+    case "show": return isShow(payload.show);
+    case "setting": return isSettingKey(payload.key) && isSettingValue(payload.key, payload.value);
+    case "settingPhase": return payload.phase === "begin" || payload.phase === "end";
+    case "size": return typeof payload.size === "number" && Number.isFinite(payload.size);
+    case "renew": return true;
+    default: return false;
+  }
+}
+
+function isSettingKey(key: unknown): key is keyof Model3dSettings {
+  return ["style", "look", "hydrogens", "atomLabels", "depthFade", "perspective", "background"].includes(String(key));
+}
+
+function isSettingValue(key: keyof Model3dSettings, value: unknown): boolean {
+  if (key === "depthFade" || key === "perspective") {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+  }
+  const choices: Record<Exclude<keyof Model3dSettings, "depthFade" | "perspective">, readonly unknown[]> = {
+    style: ["ball-stick", "stick", "wireframe", "space-filling"], look: ["flat", "glossy"],
+    hydrogens: ["all", "polar", "none"], atomLabels: ["none", "heteroatoms", "all"], background: ["none", "card"]
+  };
+  return choices[key].includes(value);
+}
+
+function isShow(value: unknown): value is Model3dShow {
+  return value === "2d" || value === "3d" || value === "both";
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}

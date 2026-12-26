@@ -494,6 +494,40 @@ its painted, rotated bounds.
   model is current for it, and switching back to 3D shows the same picture. Check the page, Both, SVG, PDF and PNG
   at 25%, 100% and 400% zoom on macOS, Windows and Linux.
 
+## 3D Workshop panel (macOS, Windows and Linux)
+
+- Select a molecule and choose **Structure ▸ 3D Workshop…**. The model opens and, on desktop, a small
+  native 3D Workshop window appears without taking the page's keyboard or selection. In a browser,
+  the same panel floats in the page; drag its title and resize the browser, checking that its title
+  and Close control stay reachable. Selecting never opens it by itself. Run the command on a model
+  with the panel open: only the panel closes; the model stays live. Run it again to reopen.
+- Check 2D / 3D / Both, every Style, Look, Hydrogens, Atom labels and Background choice, Depth fade
+  and Perspective, and Size / 100%. The live picture changes at once and each finished choice is one
+  Undo step. Drag each slider slowly through many values: the picture follows throughout, with one
+  Undo step on release. Undo and Redo while the panel is focused update both its controls and its
+  status. Size grows and shrinks about the model's middle without resizing the drawing or restarting
+  the engine. Type 0, an empty value, 5000 and text: each is refused without a model change. Type
+  150 and use 100%: each valid change is one Undo step.
+- Switch tabs and selections, select several molecules, delete the selected molecule, close its
+  document, and reopen the panel. It follows the active selection and says **Select a molecule**
+  where appropriate. Change the structure of a stored model and damage a record in a test document:
+  the panel says the model is out of date or unreadable and **Make a new 3D model** renews it. With
+  no engine, the model still turns and the status explains why atoms cannot be pulled. If native
+  creation fails, the model remains usable and the document status names the failure once; the
+  command can open the panel again after a lost window.
+- Move the native window to another monitor, close and reopen it, and check its remembered position
+  and clamping to an existing work area. It hides and restores with the other utility windows and
+  closes with the document window. On Windows, verify document ownership, no taskbar or Alt-Tab
+  entry, and no menu attached. On macOS, check floating-panel stacking. On Linux, repeat under
+  GNOME and KDE, X11/XWayland and native Wayland where available.
+- Tab and Shift+Tab through every control; use arrows in the 2D / 3D / Both radio group, selects and
+  sliders, Enter in Size, and Escape to close. Undo, Redo, Delete and ordinary drawing shortcuts in
+  the panel behave as they do in other tool windows. Repeat in light and dark themes, at 125% and
+  150% display scaling and with larger text. Use mouse, trackpad, pen and touch for the model and
+  panel. On Windows and Linux, Alt used to turn the model is consumed on release so it does not open
+  the menu bar; pressing and releasing Alt alone can still focus that menu bar, and Escape or a
+  canvas click returns to the drawing.
+
 ## Spin 3D (macOS and Windows)
 
 Paste `c1ccccc1.CC(C)(C)C.OCCO` as one native molecule object; with RDKit and the OCL fallback,
