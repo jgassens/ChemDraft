@@ -164,9 +164,9 @@ export class Workshop3dController {
   private syncing = false;
   private selectedId?: string;
   private selectedObject?: MoleculeObject;
+  /** The one held-slider state; the live model only batches its records. */
   private settingId?: string;
-  private panelStatus = "";
-  private panelStatusId?: string;
+  private panelStatus?: { text: string; molecule: MoleculeObject; show: Model3dShow; selectToolActive: boolean };
   private panelCache?: { revision: number; state: Workshop3dPanelState };
 
   constructor(private readonly createLive: Workshop3dLiveFactory = options => new LiveModel3d(options)) {}
@@ -187,6 +187,8 @@ export class Workshop3dController {
   get waiting(): boolean {
     return this.postponed || this.unchecked || this.deferred.length > 0;
   }
+
+  get settingHeld(): boolean { return this.settingId !== undefined; }
 
   /** Called when the document, selection, tool, dialogs, page, paper or zoom changed. */
   sync(next: Workshop3dSync): void {
@@ -209,13 +211,17 @@ export class Workshop3dController {
     this.enabled = next.selectToolActive && !blocked;
     const selected = selectedMolecule(next);
     const selectedChanged = selected?.id !== this.selectedId;
-    const selectedObjectChanged = selectedChanged || selected !== this.selectedObject && selected !== undefined && holdsStoredModel3d(selected);
-    this.selectedObject = selected;
+    const selectedObjectChanged = selectedChanged || selected !== this.selectedObject &&
+      (selected !== undefined && holdsStoredModel3d(selected) || this.selectedObject !== undefined && holdsStoredModel3d(this.selectedObject));
     if (selectedChanged) {
-      if (this.settingId) this.endSetting(this.settingId);
-      this.panelStatus = "";
-      this.panelStatusId = undefined;
+      if (this.settingId) {
+        const molecule = next.page.objects.find(object => object.id === this.settingId);
+        // A combined selection/document edit must not commit onto a replacement object.
+        this.endSetting(this.settingId, molecule === this.selectedObject);
+      }
+      this.panelStatus = undefined;
     }
+    this.selectedObject = selected;
     this.selectedId = selected?.id;
     if (selectedChanged && selected) this.ended = false;
     const had = this.entries.size;
@@ -239,6 +245,10 @@ export class Workshop3dController {
       if (previous && previous.pxPerUnit !== next.pxPerUnit) entry.live?.viewportChanged();
       if (!this.wanted(entry)) this.remove(entry);
     }
+    const status = this.panelStatus;
+    const statusCleared = status !== undefined && (status.molecule !== selected ||
+      status.show !== (selected ? this.showOf(selected) : "2d") || status.selectToolActive !== next.selectToolActive);
+    if (statusCleared) this.panelStatus = undefined;
 
     // A press that selects may be a drag: the picture pressed stays the one that moves, and the live one takes over after.
     this.postponed = false;
@@ -254,31 +264,27 @@ export class Workshop3dController {
     this.unchecked = editing && this.readsSeen.size > 0 && next.page.objects !== this.seenObjects;
     if (!editing) {
       const outdated = this.newlyOutdated(next.page);
-      if (outdated) this.sayOutdated(next, outdated);
+      if (outdated) this.say(next, OUTDATED_STATUS, outdated, true);
       this.statusSeen = next.statusSerial?.();
     }
     if (!this.held() && this.deferred.length) this.flushDeferred(next);
-    if (selectedObjectChanged || had > 0 || this.entries.size > 0) this.bump();
+    if (selectedObjectChanged || statusCleared || previous !== undefined && previous.selectToolActive !== next.selectToolActive ||
+        had > 0 || this.entries.size > 0) this.bump();
   }
 
-  private say(sync: Workshop3dSync, message: string, id?: string): void {
-    this.panelStatus = message;
-    this.panelStatusId = id;
-    sync.setStatus(message);
+  private say(sync: Workshop3dSync, message: string, id?: string, afterEdit = false): void {
+    const object = id === undefined ? undefined : sync.page.objects.find(candidate => candidate.id === id);
+    this.panelStatus = object?.type === "molecule" ? {
+      text: message, molecule: object, show: this.showOf(object), selectToolActive: sync.selectToolActive
+    } : undefined;
+    // An edit's own warning follows its words; it never replaces them.
+    if (afterEdit && sync.appendStatus && sync.statusSerial?.() !== this.statusSeen) sync.appendStatus(message);
+    else sync.setStatus(message);
     this.bump();
   }
 
   private held(): boolean {
     return Boolean(this.syncState?.drawingHeld || this.syncState?.gestureHeld?.());
-  }
-
-  /** After the edit's own words, a warning among them, never in their place. */
-  private sayOutdated(sync: Workshop3dSync, id: string): void {
-    this.panelStatus = OUTDATED_STATUS;
-    this.panelStatusId = id;
-    if (sync.appendStatus && sync.statusSerial?.() !== this.statusSeen) sync.appendStatus(OUTDATED_STATUS);
-    else sync.setStatus(OUTDATED_STATUS);
-    this.bump();
   }
 
   /**
@@ -366,10 +372,10 @@ export class Workshop3dController {
     this.entries.get(id)?.live?.beginSetting();
   };
 
-  readonly endSetting = (id: string): void => {
+  readonly endSetting = (id: string, store = true): void => {
     if (this.settingId !== id) return;
     this.settingId = undefined;
-    this.entries.get(id)?.live?.endSetting();
+    this.entries.get(id)?.live?.endSetting(store);
     this.bump();
   };
 
@@ -472,18 +478,26 @@ export class Workshop3dController {
     const molecule = entry?.molecule ?? (selected?.type === "molecule" ? selected : undefined);
     const read = molecule ? this.readOf(molecule) : undefined;
     const live = entry?.live;
+    const show = molecule ? this.showOf(molecule, read) : "2d";
+    const selectToolActive = this.syncState?.selectToolActive ?? false;
+    const status = this.panelStatus;
     return {
       ...(id ? { selectedId: id } : {}),
       live: live?.state() ?? IDLE,
       settings: live?.settings() ?? (read?.status === "current" || read?.status === "outdated"
         ? { ...read.model.settings } : { ...defaultModel3dSettings }),
       size: live?.size(),
-      show: live && live.state().phase !== "2d" ? live.state().show : read?.status === "current" ? read.model.show : "2d",
+      show,
       modelStatus: read?.status ?? "none",
       ...(read?.status === "unreadable" || read?.status === "outdated" ? { modelReason: read.reason } : {}),
-      status: id !== undefined && this.panelStatusId === id ? this.panelStatus : "",
-      selectToolActive: this.syncState?.selectToolActive ?? false
+      status: status !== undefined && status.molecule === molecule && status.show === show && status.selectToolActive === selectToolActive ? status.text : "",
+      selectToolActive
     };
+  }
+
+  private showOf(molecule: MoleculeObject, read = this.readOf(molecule)): Model3dShow {
+    const live = this.entries.get(molecule.id)?.live;
+    return live && live.state().phase !== "2d" ? live.state().show : read.status === "current" ? read.model.show : "2d";
   }
 
   readonly panel: Workshop3dPanel = {

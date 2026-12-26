@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { invoke } from "@tauri-apps/api/core";
 import {
-  applyPatch, createEmptyDocument, readModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
+  applyPatch, createEmptyDocument, readModel3d, withModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
 import { structureTemplates } from "@chemdraft/template-library";
@@ -352,6 +352,27 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await act(async () => nativeRoot!.render(createElement(Workshop3dPanelWindow)));
   }
 
+  function sliderPointer(type: string, pointerId = 1) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1 });
+    Object.defineProperties(event, { pointerId: { value: pointerId }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+    return event;
+  }
+
+  async function key(target: Element | Window, type: "keydown" | "keyup", key: string, init: KeyboardEventInit = {}) {
+    await act(async () => target.dispatchEvent(new KeyboardEvent(type, {
+      bubbles: true, cancelable: true, key, code: key === "z" ? "KeyZ" : key, ...init
+    })));
+  }
+
+  async function historyKey(target: Element, direction: "undo" | "redo", platform: "macos" | "windows" | "linux") {
+    const modifier = platform === "macos" ? { metaKey: true } : { ctrlKey: true };
+    const shiftKey = direction === "redo";
+    await key(window, "keydown", "z", { ...modifier, shiftKey });
+    await key(target, "keyup", "z", { ...modifier, shiftKey });
+    if (shiftKey) await key(target, "keyup", "Shift", modifier);
+    await key(target, "keyup", platform === "macos" ? "Meta" : "Control");
+  }
+
   async function changeNative(element: Element, value: string) {
     await act(async () => {
       const prototype = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -361,10 +382,10 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     });
   }
 
-  async function mount(initial = drawing()) {
+  async function mount(initial = drawing(), shortcutPlatform: "macos" | "windows" | "linux" = "linux") {
     const main = createElement(MainWindow, {
       initialDocument: initial, initialActiveToolCommandId: "tool.select", initialPaletteMode: "hidden",
-      initialRulersVisible: false, initialCrosshairsVisible: false, nativePalette: true, shortcutPlatform: "linux"
+      initialRulersVisible: false, initialCrosshairsVisible: false, nativePalette: true, shortcutPlatform
     });
     const counted = createElement(Profiler, { id: "main", onRender: () => { renders += 1; } }, main);
     await act(async () => root.render(strict ? createElement(StrictMode, null, counted) : counted));
@@ -457,7 +478,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("wireframe");
 
     const slider = panel()!.querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
-    await act(async () => slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
     for (const value of [10, 40, 80]) {
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
@@ -466,7 +487,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       });
       expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
     }
-    await act(async () => slider.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })));
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerup")));
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.8);
     await command("edit.undo");
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
@@ -597,6 +618,9 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await mount();
     await mountNativePanel();
     await openWorkshop();
+    const size = nativePanel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
+    await changeNative(size, "150");
+    expect(size.value).toBe("150");
     await act(async () => nativePanel().querySelector<HTMLButtonElement>("[data-mode='2d']")!.click());
     expect(vi.mocked(invoke).mock.calls.some(([name, args]) => name === "plugin_panel_event_forward" &&
       (args as { event?: string; payload?: { kind?: string; show?: string } }).event === "chemdraft://workshop3d-panel-action" &&
@@ -604,6 +628,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
       (args as { payload: { show: string } }).payload.show === "2d")).toBe(true);
     await vi.waitFor(() => expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.disabled).toBe(true));
     expect(nativePanel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!.disabled).toBe(true);
+    expect(nativePanel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!.value).toBe("100");
     expect(nativePanel().querySelector<HTMLButtonElement>("[data-mode='3d']")!.disabled).toBe(false);
     expect(nativePanel().textContent).toContain("Choose 3D or Both to change how the model looks.");
   });
@@ -614,7 +639,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await mountNativePanel();
     await openWorkshop();
     const slider = () => nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
-    await act(async () => slider().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await act(async () => slider().dispatchEvent(sliderPointer("pointerdown")));
     await changeNative(slider(), "80");
     await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })));
     await vi.waitFor(() => expect(snapshot().pages[0]!.objects.some(object => object.id === "m")).toBe(false));
@@ -622,11 +647,11 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await command("structure.openInteractive3d");
     await finishOpening("other");
 
-    await act(async () => slider().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await act(async () => slider().dispatchEvent(sliderPointer("pointerdown")));
     await changeNative(slider(), "60");
     await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "settingPhase", phase: "end" }, "m", "closed-tab")); });
     expect((record("other") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
-    await act(async () => slider().dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })));
+    await act(async () => slider().dispatchEvent(sliderPointer("pointerup")));
     await vi.waitFor(() => expect((record("other") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.6));
   });
 
@@ -637,7 +662,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await openWorkshop();
     expect(installPluginPanelPointerFeed).toHaveBeenCalled();
     const slider = nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
-    await act(async () => slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
     await changeNative(slider, "70");
     const opens = () => vi.mocked(invoke).mock.calls.filter(([name, args]) =>
       name === "open_plugin_panel_window" && (args as { request?: unknown } | undefined)?.request).length;
@@ -648,6 +673,160 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.7));
     await command("structure.openInteractive3d");
     expect(opens()).toBe(before + 1);
+  });
+
+  it.each(["macos", "windows"] as const)("blocks Undo and Redo shortcuts during a pointer slider drag on %s", async platform => {
+    host.desktop = true;
+    await mount(drawing(), platform);
+    await mountNativePanel();
+    await openWorkshop();
+    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+    await command("edit.undo");
+    const before = snapshot();
+    const slider = nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
+    await changeNative(slider, "80");
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerup", 2)));
+    for (const direction of ["undo", "redo"] as const) {
+      await historyKey(slider, direction, platform);
+      expect(snapshot()).toBe(before);
+      expect(status()).toBe("Finish or cancel the current drag first");
+    }
+    await changeNative(slider, "60");
+    expect(snapshot()).toBe(before);
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerup")));
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.6));
+    await command("edit.undo");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    await command("edit.redo");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.6);
+  });
+
+  it("blocks history during an arrow-key drag and ends only for the key that began it", async () => {
+    host.desktop = true;
+    await mount(drawing(), "windows");
+    await mountNativePanel();
+    await openWorkshop();
+    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+    await command("edit.undo");
+    const before = snapshot();
+    const slider = nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await key(slider, "keydown", "ArrowRight");
+    await changeNative(slider, "70");
+    await key(slider, "keydown", "ArrowLeft");
+    await key(slider, "keyup", "ArrowLeft");
+    for (const direction of ["undo", "redo"] as const) {
+      await historyKey(slider, direction, "windows");
+      expect(snapshot()).toBe(before);
+      expect(status()).toBe("Finish or cancel the current drag first");
+    }
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerup")));
+    await changeNative(slider, "50");
+    expect(snapshot()).toBe(before);
+    await key(slider, "keyup", "ArrowRight");
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.5));
+    await command("edit.undo");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    await command("edit.redo");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.5);
+  });
+
+  it("continues a slider drag on an outside record and stores one later step", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    const slider = nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
+    await changeNative(slider, "80");
+    const model = (record() as { model: Model3dReadonly<Model3dRecordV1> }).model;
+    const outside = withModel3d(object(), { ...structuredClone(model), settings: { ...model.settings, depthFade: 0.1 } });
+    await act(async () => { commitUserEditForTests({ ...snapshot(), pages: [{ ...snapshot().pages[0]!, objects: [outside] }] }, "Outside model edit"); });
+    await changeNative(slider, "60");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.1);
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerup")));
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.6));
+    await command("edit.undo");
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.1);
+  });
+
+  it.each([
+    "pointerup", "pointercancel", "lostpointercapture", "blur", "hidden", "disabled", "removed",
+    "anotherMolecule", "anotherTab", "close", "lostWindow", "freshRequest"
+  ] as const)("ends a held slider by %s, after which Undo works", async ending => {
+    host.desktop = true;
+    await mount(drawing(ending === "anotherMolecule" ? [molecule(), molecule("other", 400)] : [molecule()]));
+    await mountNativePanel();
+    await openWorkshop();
+    const slider = nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
+    await changeNative(slider, "70");
+    switch (ending) {
+      case "pointerup": case "pointercancel": case "lostpointercapture":
+        await act(async () => slider.dispatchEvent(sliderPointer(ending)));
+        break;
+      case "blur":
+        await act(async () => window.dispatchEvent(new Event("blur")));
+        break;
+      case "hidden":
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+        Reflect.deleteProperty(document, "hidden");
+        break;
+      case "disabled":
+        await act(async () => nativePanel().querySelector<HTMLButtonElement>("[data-mode='2d']")!.click());
+        await vi.waitFor(() => expect(slider.disabled).toBe(true));
+        await act(async () => {
+          await settle();
+          host.times.forEach(time => { time.frame(0); time.frame(LIVE_OPEN_MS + 1); });
+          await settle();
+        });
+        break;
+      case "removed":
+        await act(async () => nativeRoot!.unmount());
+        nativeRoot = undefined;
+        nativeContainer?.remove();
+        nativeContainer = undefined;
+        break;
+      case "anotherMolecule":
+        await act(async () => { commitUserEditForTests(selectDocumentObject(snapshot(), "other"), "Select other structure"); });
+        break;
+      case "anotherTab":
+        await command("document.new");
+        await command("document.previousTab");
+        break;
+      case "close":
+        await act(async () => nativePanel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
+        break;
+      case "lostWindow":
+        await act(async () => window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, {
+          detail: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)
+        })));
+        break;
+      case "freshRequest":
+        vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.mocked(invoke) });
+        await act(async () => { await requestWorkshop3dPanelSnapshot(0); });
+        break;
+    }
+    await vi.waitFor(() => expect((record("m") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.7));
+    await command("edit.undo");
+    expect((record("m") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+  });
+
+  it("drops a drag when selection and replacement of its molecule arrive in one step", async () => {
+    host.desktop = true;
+    await mount(drawing([molecule(), molecule("other", 400)]));
+    await mountNativePanel();
+    await openWorkshop();
+    const slider = nativePanel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
+    await changeNative(slider, "80");
+    const moved = applyPatch(snapshot(), { op: "updateObject", objectId: "m", changes: { x: object().x + 20 } });
+    await act(async () => { commitUserEditForTests(selectDocumentObject(moved, "other"), "Move and select"); });
+    expect((record("m") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    await command("edit.undo");
+    expect((record("m") as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+    expect(snapshot().selection.objectIds).toEqual(["m"]);
   });
 
   it("sends no snapshot for a turn or zoom that leaves every displayed field unchanged", async () => {
@@ -698,6 +877,35 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await command("tool.bond");
     expect(status()).not.toBe("");
     expect(nativePanel().textContent).not.toContain(status());
+  });
+
+  it("retires a resize message with its molecule, then shows tool and 2D guidance", async () => {
+    host.desktop = true;
+    await mount();
+    await mountNativePanel();
+    await openWorkshop();
+    const outline = liveLayer()!.querySelector("[data-live-model3d-outline]")!;
+    const at = {
+      x: Number(outline.getAttribute("x")) + Number(outline.getAttribute("width")) - 2,
+      y: Number(outline.getAttribute("y")) + Number(outline.getAttribute("height")) - 2
+    };
+    await act(async () => pointer("pointerdown", at));
+    await act(async () => {
+      pointer("pointermove", { x: at.x + 30, y: at.y + 30 });
+      host.times.forEach(time => time.frame());
+    });
+    await vi.waitFor(() => expect(nativePanel().textContent).toContain("3D model:"));
+    await act(async () => pointer("pointerup", { x: at.x + 30, y: at.y + 30 }));
+    await vi.waitFor(() => expect(nativePanel().textContent).not.toContain("3D model:"));
+    await command("tool.bond");
+    await vi.waitFor(() => expect(nativePanel().textContent).toContain("Choose the Select tool to change how the model looks."));
+    await command("structure.model3d.show2d");
+    await act(async () => {
+      host.times.forEach(time => { time.frame(0); time.frame(LIVE_OPEN_MS + 1); });
+      await settle();
+    });
+    await vi.waitFor(() => expect(nativePanel().textContent).toContain("Choose 3D or Both to change how the model looks."));
+    expect(nativePanel().textContent).not.toContain("3D model:");
   });
 
   const drawingWrites = () => host.writeFile.mock.calls.filter(([path]) => path === "/tmp/workshop.chemdraft");

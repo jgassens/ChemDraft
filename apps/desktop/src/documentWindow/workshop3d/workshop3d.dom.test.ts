@@ -172,7 +172,7 @@ describe("3D Workshop controller", () => {
     expect(t.controller.panel.snapshot().settings.style).toBe("stick");
   });
 
-  it.each([false, true])("ignores the rest of a slider drag after an outside record, selection change: %s", async selectionChange => {
+  it("continues a slider drag from an outside record", async () => {
     for (const kind of ["Undo", "Redo", "an edit"] as const) {
       const t = setup();
       await opened(t);
@@ -194,22 +194,30 @@ describe("3D Workshop controller", () => {
       const expected = kind === "Undo" ? 0.2 : 0.1;
       expect(stored(t).settings.perspective, kind).toBe(expected);
       const labels = t.labels.length;
-      if (selectionChange) t.select([]);
       t.controller.panel.setSetting("m", "perspective", 0.8);
       t.controller.panel.endSetting("m");
-      expect(stored(t).settings.perspective, kind).toBe(expected);
-      expect(t.labels, kind).toHaveLength(labels);
+      expect(stored(t).settings.perspective, kind).toBe(0.8);
+      expect(t.labels, kind).toHaveLength(labels + 1);
 
-      if (selectionChange) {
-        t.select(["m"]);
-        attach(t);
-      }
       t.controller.panel.beginSetting("m");
-      t.controller.panel.setSetting("m", "perspective", 0.4);
       t.controller.panel.endSetting("m");
-      expect(stored(t).settings.perspective, kind).toBe(0.4);
       expect(t.labels, kind).toHaveLength(labels + 1);
     }
+  });
+
+  it.each([false, true])("stores a selection-ending drag only for the same molecule object (replaced: %s)", async replaced => {
+    const t = setup();
+    await opened(t);
+    t.controller.panel.beginSetting("m");
+    t.controller.panel.setSetting("m", "perspective", 0.8);
+    const old = first(t);
+    const next = replaced ? { ...old } : old;
+    const labels = t.labels.length;
+    t.replace({ ...t.document(), selection: { ...t.document().selection, objectIds: [] },
+      pages: [{ ...t.document().pages[0]!, objects: [next] }] });
+    expect(stored(t).settings.perspective).toBe(replaced ? 0.2 : 0.8);
+    expect(t.labels).toHaveLength(labels + (replaced ? 0 : 1));
+    expect(t.controller.settingHeld).toBe(false);
   });
 
   it("ends on a structure change with the outdated record kept and no new write", async () => {
@@ -239,6 +247,11 @@ describe("3D Workshop controller", () => {
     changeStructure(t);
     expect(t.controller.snapshot()).toBeGreaterThan(revision);
     expect(t.controller.panel.snapshot().modelStatus).toBe("outdated");
+
+    const beforeRemoval = t.controller.snapshot();
+    t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [withoutModel3d(first(t))] }] });
+    expect(t.controller.snapshot()).toBeGreaterThan(beforeRemoval);
+    expect(t.controller.panel.snapshot().modelStatus).toBe("none");
 
     const plain = setup();
     const plainRevision = plain.controller.snapshot();
@@ -297,6 +310,13 @@ describe("3D Workshop controller", () => {
     const withMetal = setup([metal]);
     withMetal.controller.open();
     expect(withMetal.statuses.at(-1)).toContain("3D Workshop can't model Pt");
+    expect(withMetal.controller.panel.snapshot().status).toContain("3D Workshop can't model Pt");
+    withMetal.window.selectTool = false;
+    withMetal.sync();
+    expect(withMetal.controller.panel.snapshot().status).toBe("");
+    withMetal.window.selectTool = true;
+    withMetal.sync();
+    expect(withMetal.controller.panel.snapshot().status).toBe("");
 
     const atoms = Array.from({ length: 1000 }, (_, index) => ({ ...molecule().atoms[0]!, id: `a${index}` }));
     const large = { ...molecule(), atoms };

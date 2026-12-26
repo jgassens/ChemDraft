@@ -221,19 +221,30 @@ Settings redraw immediately. Controls that change the model are disabled in 2D a
 model, then the Workshop's own latest refusal or failure. Only then does it ask for the Select tool when a drawing
 tool hides the live controls, or for 3D or Both when the molecule is shown in 2D.
 
-A slider's begin/end phases batch its record into one Undo step for one molecule. Pointer release, cancellation,
-capture or focus loss, removal of the slider, selection or tab changes, closing the panel and losing its native
-window all finish that molecule's batch. An outside record from Undo, Redo or an edit ends the batch instead; the
-rest of that drag changes and stores nothing until release and a new begin. A single setting change without a
-begin still commits normally. A size draft belongs to its tab and molecule and is discarded when the selection or
-tab changes. While it is being typed, changes in the model's raw size do not replace it. Blur or Enter commits only
-typed input that differs from the displayed whole percent; Escape discards the draft for the model's latest size
-without closing the panel, and a following Escape closes it. Whenever the field is not being edited, including
-immediately after a commit the model did not take, it shows the model's own size. A valid size changes the model
-about its middle (25 to 800 percent) without changing the drawing or restarting the engine. An outdated or
-unreadable record offers **Make a new 3D model**. A native-open failure leaves the model usable and is reported
-once; a destroyed window is reported as closed, so the next command opens a replacement directly. The empty slot
-below Size is reserved for the separate Draw 3D View command.
+A slider's begin/end phases batch its record into one Undo step, or none when the finished record is unchanged. The
+controller alone knows that a slider is held; the live model only keeps its batch open. MainWindow treats that hold
+like every other held drag: Undo and Redo by menu, shortcut or panel leave the document, both stacks and the drag
+unchanged and show the usual held-drag message. The pointer that began a drag ends it on release, cancellation or
+lost capture; the key that began one ends on its key-up, and no other key or pointer does. Blur, a hidden page, a
+disabled or removed slider, a selection or tab change, closing or losing the panel, and a freshly loaded panel's
+first snapshot request end either kind. A selection change stores the drag only when its original molecule object is
+still present unchanged; when that step also replaced or removed the molecule, the drag is dropped. An outside
+record from an agent, plugin or edit does not end the batch: later movement continues from that record, and release
+stores one step or none. A single setting change without a begin still commits normally.
+
+A Workshop status message belongs to the molecule object, the 2D / 3D / Both choice and the Select-tool state it was
+made with. It disappears when any of those changes and does not return on its own; there is no timer. A refusal thus
+stays until the context changes. A selected molecule whose record is removed also publishes a new panel snapshot.
+
+A size draft belongs to its tab and molecule and is discarded when the selection or tab changes. While it is being
+typed, changes in the model's raw size do not replace it. Blur or Enter commits only typed input that differs from
+the displayed whole percent; Escape discards the draft for the model's latest size without closing the panel, and a
+following Escape closes it. Whenever the field is not being edited, including immediately after a commit the model
+did not take, it shows the model's own size. A disabled field holds no draft and shows the model's own size or
+nothing. A valid size changes the model about its middle (25 to 800 percent) without changing the drawing or
+restarting the engine. An outdated or unreadable record offers **Make a new 3D model**. A native-open failure leaves
+the model usable and is reported once; a destroyed window is reported as closed, so the next command opens a
+replacement directly. The empty slot below Size is reserved for the separate Draw 3D View command.
 
 ## Making the first shape
 

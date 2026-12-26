@@ -100,17 +100,20 @@ function PercentSlider({ title, setting, value, disabled, onAction }: {
   title: string; setting: "depthFade" | "perspective"; value: number; disabled: boolean;
   onAction(action: Workshop3dPanelActionInput): void;
 }) {
-  const held = useRef(false);
-  const begin = useCallback(() => {
-    if (disabled || held.current) return;
-    held.current = true;
+  const pointer = useRef<number | undefined>(undefined);
+  const key = useRef<string | undefined>(undefined);
+  const begin = (pointerId?: number, keyName?: string) => {
+    if (disabled || pointer.current !== undefined || key.current !== undefined) return;
+    pointer.current = pointerId;
+    key.current = keyName;
     onAction({ kind: "settingPhase", phase: "begin" });
-  }, [disabled, onAction]);
+  };
   const end = useCallback(() => {
-    if (!held.current) return;
-    held.current = false;
+    if (pointer.current === undefined && key.current === undefined) return;
+    pointer.current = key.current = undefined;
     onAction({ kind: "settingPhase", phase: "end" });
   }, [onAction]);
+  const endPointer = (event: PointerEvent) => { if (pointer.current === event.pointerId) end(); };
   useEffect(() => {
     const hidden = () => { if (document.hidden) end(); };
     window.addEventListener("blur", end);
@@ -127,9 +130,12 @@ function PercentSlider({ title, setting, value, disabled, onAction }: {
     <label className="workshop3d-field workshop3d-range">
       <span>{title}<b>{percent}%</b></span>
       <input type="range" min={0} max={100} value={percent} data-setting={setting} aria-label={title} disabled={disabled}
-        onPointerDown={event => { if (event.button === 0) begin(); }} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onBlur={end}
-        onKeyDown={event => { if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") begin(); }}
-        onKeyUp={end}
+        onPointerDown={event => { if (event.button === 0) begin(event.pointerId); }}
+        onPointerUp={endPointer} onPointerCancel={endPointer} onLostPointerCapture={endPointer} onBlur={end}
+        onKeyDown={event => {
+          if (event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") begin(undefined, event.key);
+        }}
+        onKeyUp={event => { if (key.current === event.key) end(); }}
         onChange={event => { if (!disabled) onAction({ kind: "setting", key: setting, value: Number(event.target.value) / 100 }); }} />
     </label>
   );
@@ -144,9 +150,10 @@ function SizeField({ size, enabled, onAction }: {
   const [error, setError] = useState("");
   useEffect(() => {
     // Settling sizes and a refused commit leave the model's value, never an unfinished draft.
-    if (editing) return;
+    if (editing && enabled) return;
     setDraft(shown);
-  }, [shown, editing]);
+    setEditing(false);
+  }, [shown, editing, enabled]);
   const commit = () => {
     if (!editing) return;
     const value = Number(draft);

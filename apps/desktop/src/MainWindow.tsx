@@ -11943,7 +11943,8 @@ export function MainWindow({
     // while any drag is held, Undo and Redo (menu, shortcut and panel alike) leave the document,
     // both stacks, the preview and the gesture exactly as they are (C-00 review, round 2). A marquee
     // or lasso counts once it drags; a bare press on the page previews nothing and commits nothing.
-    if (interactionSessions.undoRedoIsBlockedBySession() ||
+    // A held Workshop panel slider is a drag too.
+    if (interactionSessions.undoRedoIsBlockedBySession() || workshop3d.settingHeld ||
         tableColumnHoldRef.current !== undefined || spin3dRotationHeld()) {
       setStatus(HELD_GESTURE_EDIT_STATUS);
       return;
@@ -12057,7 +12058,7 @@ export function MainWindow({
           : "Redid document change"
     );
   }, [assignHoveredNativeDeleteTarget, atomLabelHistorySnapshot, cancelSpin3dSession, endTableCellDraftForGesture, finishActiveNativeTextEdit,
-    installDocumentHistory, openSpin3dViewCanceledStatus, snapshotDragRefs, spin3dRotationHeld]);
+    installDocumentHistory, openSpin3dViewCanceledStatus, snapshotDragRefs, spin3dRotationHeld, workshop3d]);
 
   const cancelDocumentTabSessions = useCallback(() => {
     workshop3dEndRef.current();

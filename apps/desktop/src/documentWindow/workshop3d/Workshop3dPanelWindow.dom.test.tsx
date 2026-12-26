@@ -52,6 +52,11 @@ describe("the native 3D Workshop panel side", () => {
     await act(async () => { await publishWorkshop3dPanelSnapshot({ revision: ++revision, state: next }); });
   }
   const panel = () => container.querySelector<HTMLElement>("[data-workshop3d-panel='native']")!;
+  function sliderPointer(type: string, pointerId = 1) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1 });
+    Object.defineProperties(event, { pointerId: { value: pointerId }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+    return event;
+  }
   async function change(element: Element, value: string) {
     await act(async () => {
       const prototype = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -78,11 +83,11 @@ describe("the native 3D Workshop panel side", () => {
 
   it("batches slider movement, validates typed sizes, and applies valid sizes and 100%", async () => {
     const slider = panel().querySelector<HTMLInputElement>("[data-setting='perspective']")!;
-    await act(async () => slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerdown")));
     expect(actions.at(-1)).toMatchObject({ kind: "settingPhase", phase: "begin" });
     await change(slider, "65");
     expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.65 });
-    await act(async () => slider.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 })));
+    await act(async () => slider.dispatchEvent(sliderPointer("pointerup")));
     expect(actions.at(-1)).toMatchObject({ kind: "settingPhase", phase: "end" });
 
     for (const value of ["0", "", "5000", "text"]) {
@@ -126,6 +131,18 @@ describe("the native 3D Workshop panel side", () => {
     await act(async () => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
     expect(input().value).toBe("102");
     expect(actions.filter(action => action.kind === "size")).toEqual([]);
+  });
+
+  it("drops a size draft when disabled and shows the model's size or nothing", async () => {
+    const input = () => panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
+    await change(input(), "150");
+    await publish(state({ live: { phase: "2d", show: "2d", hidesDrawing: false, held: false }, size: undefined, show: "2d" }));
+    expect(input().disabled).toBe(true);
+    expect(input().value).toBe("");
+    await publish(state({ live: { phase: "2d", show: "2d", hidesDrawing: false, held: false }, size: 1.02, show: "2d" }));
+    expect(input().value).toBe("102");
+    await publish(state({ size: 1.03 }));
+    expect(input().value).toBe("103");
   });
 
   it("puts live work, display-only and Workshop reasons before tool and 2D guidance", async () => {

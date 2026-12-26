@@ -33,13 +33,8 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
   const revision = useRef(0);
   const frame = useRef<number | undefined>(undefined);
   const sent = useRef<Workshop3dPanelTargetState | undefined>(undefined);
-  const drag = useRef<{ workshop: Workshop3dController; tabId: string; moleculeId: string } | undefined>(undefined);
 
-  const endDrag = useCallback(() => {
-    const current = drag.current;
-    drag.current = undefined;
-    current?.workshop.panel.endSetting(current.moleculeId);
-  }, []);
+  const endDrag = useCallback(() => endWorkshop3dSetting(latest.current.workshop), []);
 
   const close = useCallback(() => {
     opening.current += 1;
@@ -92,19 +87,13 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
       case "show": workshop.panel.setShow(id, action.show); break;
       case "setting": workshop.panel.setSetting(id, action.key, action.value as never); break;
       case "settingPhase":
-        if (action.phase === "begin") {
-          if (drag.current && (drag.current.workshop !== workshop || drag.current.moleculeId !== id)) endDrag();
-          workshop.panel.beginSetting(id);
-          drag.current = { workshop, tabId, moleculeId: id };
-        } else {
-          workshop.panel.endSetting(id);
-          if (drag.current?.workshop === workshop && drag.current.moleculeId === id) drag.current = undefined;
-        }
+        if (action.phase === "begin") workshop.panel.beginSetting(id);
+        else workshop.panel.endSetting(id);
         break;
       case "size": workshop.panel.setSize(id, action.size); break;
       case "renew": workshop.panel.renew(id); break;
     }
-  }, [close, endDrag]);
+  }, [close]);
   const actionRef = useRef(action);
   actionRef.current = action;
 
@@ -117,6 +106,8 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
         close();
         return;
       }
+      // A fresh panel has no pointer or key that could still own the old drag.
+      endDrag();
       // The detached window may have survived a document reload with a higher counter.
       revision.current = Math.max(revision.current, request.after);
       publishRef.current(true);
@@ -133,14 +124,17 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
         frame.current = undefined;
       }
     };
-  }, [close, options.workshop, queue]);
+  }, [close, endDrag, options.workshop, queue]);
 
-  useEffect(() => endDrag, [endDrag, options.workshop]);
+  useEffect(() => {
+    const workshop = options.workshop;
+    return () => endWorkshop3dSetting(workshop);
+  }, [options.workshop]);
   useEffect(() => {
     sent.current = undefined;
     endDrag();
     publishRef.current(true);
-  }, [endDrag, options.tabId]);
+  }, [endDrag, options.workshop, options.tabId]);
 
   useEffect(() => {
     if (!open || !isDesktopRuntime() || WEB_DEMO) return;
@@ -178,6 +172,11 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     ? createElement(BrowserPanel, { workshop: options.workshop, tabId: options.tabId, action, close })
     : null;
   return { browserPanel, command, close };
+}
+
+function endWorkshop3dSetting(workshop: Workshop3dController): void {
+  const id = workshop.panel.snapshot().selectedId;
+  if (id) workshop.panel.endSetting(id);
 }
 
 function BrowserPanel({ workshop, tabId, action, close }: {
