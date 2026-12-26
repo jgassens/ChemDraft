@@ -385,7 +385,8 @@ pub(super) fn finish_catalog(run: &ToolRun) -> Result<Option<Vec<ToolModel>>, Ca
         RunStatus::Exited { .. } => Ok(None),
         RunStatus::Killed { .. } => Err(CatalogFailure::Stopped),
         RunStatus::Failed { .. } => Err(CatalogFailure::Start),
-        RunStatus::Running => unreachable!("capture_output drains a finished run"),
+        // Never expected after `capture_output`; a failed read, so the entry is never left reading.
+        RunStatus::Running => Err(CatalogFailure::Unreadable),
     }
 }
 
@@ -489,22 +490,7 @@ pub(super) fn probe_tool_tracked(
     if spec.tool == ToolId::Codex {
         require_codex_helper(path, ProbePlatform::current())?;
     }
-    let output = execute_in_home_tracked(
-        path,
-        spec.version_args,
-        (parent, codex_auth),
-        run_dir,
-        managed,
-        super::run::supervision_limit(Duration::from_secs(10)),
-        64 * 1024,
-        processes,
-    )?;
-    if output.code != Some(0) {
-        return Err("External tool --version failed.".into());
-    }
-    let version = spec
-        .parse_version(&output.stdout)
-        .ok_or("Unrecognized external tool version.")?;
+    let version = read_version(spec, path, parent, run_dir, managed, codex_auth, processes)?;
     if !spec.supports_version(&version) {
         return Err(format!(
             "{} requires version {} or later (found {version}).",
@@ -538,6 +524,36 @@ pub(super) fn probe_tool_tracked(
         auth,
         probed_at: chrono::Utc::now().to_rfc3339(),
     })
+}
+
+/// The version `path` reports for itself (`--version`), parsed. Also asked again by a run that
+/// falls back to the pinned feature list, so that the version is that of the file it starts.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_version(
+    spec: &ToolSpec,
+    path: &Path,
+    parent: &ParentEnv,
+    run_dir: &Path,
+    managed: bool,
+    codex_auth: Option<&CodexAuth>,
+    processes: Option<&Arc<CodexProcesses>>,
+) -> Result<String, String> {
+    let output = execute_in_home_tracked(
+        path,
+        spec.version_args,
+        (parent, codex_auth),
+        run_dir,
+        managed,
+        super::run::supervision_limit(Duration::from_secs(10)),
+        64 * 1024,
+        processes,
+    )?;
+    if output.code != Some(0) {
+        return Err("External tool --version failed.".into());
+    }
+    Ok(spec
+        .parse_version(&output.stdout)
+        .ok_or("Unrecognized external tool version.")?)
 }
 
 pub(super) fn codex_helper_name(platform: ProbePlatform) -> &'static str {

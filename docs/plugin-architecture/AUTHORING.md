@@ -976,8 +976,11 @@ Codex it reads the selected executable's feature list and disables only the host
 executable lists, whatever stage the list gives them (`deprecated` included). A list that was read is kept
 until the program file changes; a read that failed is repeated by the next request, by `refresh: true`, or
 when the program file changes. If the list cannot be read, only ChemDraft's pinned Codex version starts,
-with the pinned-version deny list; any other Codex version is refused with a sentence asking the user to
-send the request again, and that next request reads the list again. A long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
+with the pinned-version deny list, and only after that very file reports the pinned version again; any other
+Codex version is refused with a sentence asking the user to send the request again, and that next request
+reads the list again. A request waits up to 20 seconds for the list, which may take up to 90 seconds on a slow
+computer: a request that stops waiting is refused with a sentence saying Codex is still starting up, the read
+goes on, and the next request joins it or uses the finished list. A long-running command can poll with `tools.poll` (up to one second of waiting) while its submitting
 command remains active. Stopping a run is a separate plugin command that calls `tools.cancel`; do not
 try to cancel by ending the submitting command. Refusals from `tools.run`, `tools.poll`, `tools.cancel` and
 `tools.clearConversation` arrive as Errors: read `message`, and `code` where the refusal has one.

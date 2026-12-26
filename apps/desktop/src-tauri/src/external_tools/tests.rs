@@ -2543,7 +2543,9 @@ fn main() {
   "-l"=>{println!("__CHEMDRAFT_PATH__/usr/bin:/bin");},
   "--version"=>{
    if let Ok(ready)=fs::read_to_string("version-wait") {fs::write(ready,"ready").unwrap();thread::sleep(Duration::from_secs(600));}
-   if env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().starts_with("codex") {
+   if let Ok(version)=fs::read_to_string("version.txt") {
+    print!("{version}");
+   } else if env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().starts_with("codex") {
     println!("codex-cli 0.179.0");
    } else {
     println!("2.1.296 (Claude Code)");
