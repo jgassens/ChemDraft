@@ -6,6 +6,7 @@ import {
 import { callAssistantTool, listAssistantTools } from "./assistantTools";
 import { buildTableObject } from "@chemdraft/document-workflow-core";
 import { testContext } from "./tools/testContext";
+import { moveDistanceWords, turnWords } from "./writeBuilder";
 import type { AssistantToolContext } from "./AssistantToolContext";
 
 function current(context: AssistantToolContext, id: string): DocumentObject {
@@ -360,5 +361,36 @@ describe("what a tidying call counts as in the way", () => {
     expect(whole.isError, JSON.stringify(whole)).not.toBe(true);
     expect(current(context, "reaction")).toMatchObject({ x: 10 });
     expect(current(context, "part")).toMatchObject({ x: 110 });
+  });
+});
+
+describe("plain-word step summaries", () => {
+  it("describes exact moves in inches", () => {
+    expect(moveDistanceWords(0, 96)).toBe("1 inch down");
+    expect(moveDistanceWords(-48, -120)).toBe("0.5 inches left and 1.25 inches up");
+    expect(moveDistanceWords(100, 0)).toBe("1.04 inches right");
+    expect(moveDistanceWords(0.3, 0)).toBe("less than 0.01 inches right");
+    expect(moveDistanceWords(192, 0)).toBe("2 inches right");
+  });
+
+  it("describes turns in degrees and direction", () => {
+    expect(turnWords(90)).toBe("90° clockwise");
+    expect(turnWords(-45)).toBe("45° counterclockwise");
+    expect(turnWords(12.3456)).toBe("12.35° clockwise");
+  });
+
+  it("puts the words into the step the user reads", async () => {
+    const { context, molecule, replace } = testContext();
+    current33(context);
+    const move = await callAssistantTool(context, "move_objects", { objectIds: [molecule.id], to: { by: { dx: 0, dy: 96 } } });
+    expect(JSON.stringify(move)).toContain("Moved 2 objects 1 inch down");
+    const second = { ...molecule, id: "second", atoms: molecule.atoms.map(atom => ({ ...atom, id: `second-${atom.id}`, x: atom.x + 200 })),
+      bonds: molecule.bonds.map(bond => ({ ...bond, id: `second-${bond.id}`, fromAtomId: `second-${bond.fromAtomId}`, toAtomId: `second-${bond.toAtomId}` })) };
+    replace(applyPatch(context.getDocument()!, { op: "addObject", pageId: context.getDocument()!.pages[0]!.id, object: second }));
+    context.getSelectionAtSend = () => [molecule.id, second.id];
+    const turn = await callAssistantTool(context, "rotate_objects", { objectIds: [molecule.id, second.id], degrees: -45 });
+    expect(turn.isError, JSON.stringify(turn)).not.toBe(true);
+    expect(JSON.stringify(turn)).toContain("Turned 2 molecules 45° counterclockwise, each about its own centre");
+    expect(JSON.stringify(turn)).not.toContain("degrees (positive");
   });
 });
