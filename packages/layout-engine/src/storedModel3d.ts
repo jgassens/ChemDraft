@@ -1,14 +1,16 @@
 import {
-  MODEL3D_KEY, model3dDrawingCenter, model3dDrawingTurn, readModel3d,
+  MODEL3D_KEY, drawnLabelBondSide, model3dDrawingCenter, model3dDrawingTurn, nativeDrawingStyleFromObjectStyle, readModel3d,
   type DocumentObject, type DocumentPage, type ElectronMarkObject, type Model3dQuaternion, type Model3dReadonly,
   type Model3dRecordV1, type MoleculeAtom, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  electronMarkAssociationRadiusPx, transformPointForObject, type LayoutBounds, type LayoutPoint,
+  atomDisplayLabelPlacement, electronMarkAssociationRadiusPx, nativeBondOrderResolution,
+  recordedLabelBondSide, transformPointForObject, type LayoutBounds, type LayoutPoint,
   type PageSvgElementFragment, type PageSvgFragment, type PageSvgRenderWarning
 } from "./index";
 import { createModel3DProjection, layoutModel3D, type Model3DInput, type Model3DLayout, type Model3DView } from "./model3d";
 import { element } from "./model3d/elements";
+import { nativeAtomLabelReading, nativeAtomLabelStandIn, type AtomLabelAnchor } from "./labelGrammar";
 
 // Joins the 3D model stored in a molecule (chem-core model3d.ts) to the code that draws one (./model3d).
 // Positions, bonds and charges come from the record alone; nothing here computes chemistry.
@@ -171,10 +173,65 @@ function drawingPlacement(molecule: MoleculeObject, record: StoredModel3dRecord)
 
 const isHydrogen = (element: string) => element === "H" || element === "D" || element === "T";
 
+interface StandInLabel { text: string; charge?: string; anchor?: AtomLabelAnchor; unknown: boolean }
+const standInLabelMaps = new WeakMap<MoleculeObject, { record: StoredModel3dRecord; labels: ReadonlyMap<string, StandInLabel> }>();
+
+/** The drawing's label for each atom the engine could only simulate by another element. */
+function standInLabels(molecule: MoleculeObject, record: StoredModel3dRecord): ReadonlyMap<string, StandInLabel> {
+  const cached = standInLabelMaps.get(molecule);
+  if (cached?.record === record) return cached.labels;
+  const simulated = new Map(record.atoms.flatMap(atom => atom.id === undefined ? [] : [[atom.id, atom] as const]));
+  const recordedHydrogens = new Map<string, number>();
+  for (const atom of record.atoms) {
+    if (atom.element !== "H" || atom.parent === undefined) continue;
+    const id = record.atoms[atom.parent]?.id;
+    if (id) recordedHydrogens.set(id, (recordedHydrogens.get(id) ?? 0) + 1);
+  }
+  const found = new Map<string, StandInLabel>();
+  const atomById = new Map(molecule.atoms.map(atom => [atom.id, atom]));
+  const bondsByAtom = new Map<string, { neighbor: MoleculeAtom }[]>();
+  for (const bond of molecule.bonds) {
+    if (bond.order === "hydrogen") continue;
+    for (const [id, otherId] of [[bond.fromAtomId, bond.toAtomId], [bond.toAtomId, bond.fromAtomId]] as const) {
+      const neighbor = atomById.get(otherId);
+      if (!neighbor) continue;
+      const list = bondsByAtom.get(id);
+      if (list) list.push({ neighbor });
+      else bondsByAtom.set(id, [{ neighbor }]);
+    }
+  }
+  let resolution: ReturnType<typeof nativeBondOrderResolution> | undefined;
+  let style: ReturnType<typeof nativeDrawingStyleFromObjectStyle> | undefined;
+  for (const atom of molecule.atoms) {
+    const neighbors = (bondsByAtom.get(atom.id) ?? []).map(({ neighbor }) => neighbor);
+    const bondSide = recordedLabelBondSide(atom, neighbors.map(neighbor => neighbor.id)) ?? drawnLabelBondSide(atom, neighbors);
+    const reading = nativeAtomLabelReading(atom.element, {
+      bonded: neighbors.length > 0, bondSide, typed: atom.labelLiteral === true,
+      schemeAbbreviation: atom.schemeAbbreviation, ...(atom.labelAsGroup === true ? { labelAsGroup: true } : {})
+    });
+    const modelAtom = simulated.get(atom.id);
+    const standIn = nativeAtomLabelStandIn(reading, modelAtom?.element, recordedHydrogens.get(atom.id) ?? 0);
+    if (!standIn) continue;
+    resolution ??= nativeBondOrderResolution(molecule.atoms, molecule.bonds);
+    style ??= nativeDrawingStyleFromObjectStyle(molecule.style);
+    // A hidden mark's charge belongs on the model; in `both`, the visible drawing keeps that part.
+    const displayed = modelAtom && record.show === "3d"
+      ? { ...atom, formalCharge: modelAtom.formalCharge ?? 0, markCharge: 0 } : atom;
+    const placement = atomDisplayLabelPlacement(displayed, molecule.bonds, style, molecule.atoms, resolution);
+    const text = placement?.label ?? atom.element.trim();
+    if (text) found.set(atom.id, { text, ...(placement?.charge ? { charge: placement.charge } : {}),
+      ...(placement?.anchor ? { anchor: placement.anchor } : {}), unknown: standIn === "unknown" });
+  }
+  standInLabelMaps.set(molecule, { record, labels: found });
+  return found;
+}
+
 /** What the drawing code is given for a record. In it, an id is the atom's index in the record. */
-function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord, placement: NonNullable<ReturnType<typeof drawingPlacement>>,
+export function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord, placement: NonNullable<ReturnType<typeof drawingPlacement>>,
   paper: Readonly<Model3dPaper>): Model3DInput {
   const { atoms, bonds, coords3d, settings } = record;
+  const standIns = standInLabels(molecule, record);
+  const drawnAtoms = new Map(molecule.atoms.map(atom => [atom.id, atom]));
   const bonded = new Set<number>(), joined = new Set<string>();
   for (const [a, b, order] of bonds) {
     // A hydrogen bond is not what holds an H: one listed with no other still grows from its parent.
@@ -182,15 +239,22 @@ function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord, place
     joined.add(`${a} ${b}`).add(`${b} ${a}`);
   }
   return {
-    atoms: atoms.map((atom, index) => ({
-      id: String(index),
-      element: atom.element,
-      formalCharge: atom.formalCharge,
-      position: { x: coords3d[index * 3]!, y: coords3d[index * 3 + 1]!, z: coords3d[index * 3 + 2]! },
-      // The drawing code joins an H to its parent, so it gets none that would add a bond to one bonded elsewhere.
-      parentAtomId: atom.parent !== undefined && isHydrogen(atom.element) &&
-        (!bonded.has(index) || joined.has(`${index} ${atom.parent}`)) ? String(atom.parent) : undefined
-    })),
+    atoms: atoms.map((atom, index) => {
+      const standIn = atom.id === undefined ? undefined : standIns.get(atom.id);
+      const markCharge = record.show === "both" && atom.id ? drawnAtoms.get(atom.id)?.markCharge ?? 0 : 0;
+      return {
+        id: String(index),
+        element: atom.element,
+        // A record leaves out a charge of 0, so an own charge that cancels the mark's is stored as none.
+        formalCharge: atom.formalCharge === undefined && !markCharge ? undefined : (atom.formalCharge ?? 0) - markCharge,
+        position: { x: coords3d[index * 3]!, y: coords3d[index * 3 + 1]!, z: coords3d[index * 3 + 2]! },
+        ...(standIn ? { label: standIn.text, ...(standIn.charge ? { labelCharge: standIn.charge } : {}),
+          ...(standIn.anchor ? { labelAnchor: standIn.anchor } : {}), ...(standIn.unknown ? { neutral: true } : {}) } : {}),
+        // The drawing code joins an H to its parent, so it gets none that would add a bond to one bonded elsewhere.
+        parentAtomId: atom.parent !== undefined && isHydrogen(atom.element) &&
+          (!bonded.has(index) || joined.has(`${index} ${atom.parent}`)) ? String(atom.parent) : undefined
+      };
+    }),
     bonds: bonds.map(([a, b, order]) => ({ a: String(a), b: String(b), order })),
     // Hiding the hydrogens of H2 would leave nothing on the page.
     settings: atoms.every(atom => isHydrogen(atom.element)) ? { ...settings, hydrogens: "all" } : settings,
@@ -212,10 +276,21 @@ export function layoutStoredModel3d(molecule: MoleculeObject, record: StoredMode
   const placement = drawingPlacement(molecule, record);
   if (!placement) return undefined;
   const laidOut = layoutModel3D(modelInput(molecule, record, placement, paper));
-  const layout = { ...laidOut, fragments: withStableIds(laidOut.fragments, `model3d-${molecule.id}`) };
+  const layout = freezeForDevelopment({ ...laidOut, fragments: withStableIds(laidOut.fragments, `model3d-${molecule.id}`) });
   layouts.set(molecule, { record, color: paper.color, dark: paper.dark, layout });
   drawnBounds.set(molecule, { record, bounds: layout.bounds });
   return layout;
+}
+
+// Catch caller mutation in tests and browser development; command and server runs pay no freeze pass.
+function freezeForDevelopment<T>(value: T): T {
+  const development = typeof process !== "undefined"
+    ? process.env.NODE_ENV === "test" || process.env.NODE_ENV === "development"
+    : import.meta.env?.DEV === true;
+  if (!development || typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const child of Object.values(value)) freezeForDevelopment(child);
+  return value;
 }
 
 // The page draws a model, and code that measures the page asks for it again on the same white paper: the last

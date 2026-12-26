@@ -11,7 +11,7 @@ import {
 } from "@chemdraft/chem-core";
 import {
   graphicObjectVisualBounds, mechanismArrowGeometry, moleculeVisualBoundsForArrangement, objectFrameBoundsForPageFit,
-  storedModel3dOnPage, tableVisualBoundsForArrangement, textVisualBoundsForPageFit, unionLayoutBounds, type LayoutBounds
+  storedModel3dOnPage, tableVisualBoundsForArrangement, textVisualBoundsForPageFit, transformPointForObject, unionLayoutBounds, type LayoutBounds
 } from "@chemdraft/layout-engine";
 import type { PagePoint } from "./shared";
 
@@ -107,6 +107,17 @@ export function documentObjectInteractionBounds(object: DocumentObject, objects:
   return { x: object.x, y: object.y, width: object.width, height: object.height };
 }
 
+/** The page-space box of painted bounds, turned about the same pivot as the object's SVG. */
+function turnedObjectBounds(object: DocumentObject, bounds: LayoutBounds): LayoutBounds {
+  if (object.rotation === 0) return bounds;
+  const points = [
+    { x: bounds.x, y: bounds.y }, { x: bounds.x + bounds.width, y: bounds.y },
+    { x: bounds.x + bounds.width, y: bounds.y + bounds.height }, { x: bounds.x, y: bounds.y + bounds.height }
+  ].map(point => transformPointForObject(object, point));
+  const x = Math.min(...points.map(point => point.x)), y = Math.min(...points.map(point => point.y));
+  return { x, y, width: Math.max(...points.map(point => point.x)) - x, height: Math.max(...points.map(point => point.y)) - y };
+}
+
 /** Drawn bounds: a graphic's art ink (`graphicObjectVisualBounds`), otherwise its interaction frame. */
 export function documentObjectVisualBounds(object: DocumentObject, objects: readonly DocumentObject[] = [object]): LayoutBounds {
   return object.type === "graphic" ? graphicObjectVisualBounds(object) : documentObjectInteractionBounds(object, objects);
@@ -133,8 +144,15 @@ function moleculePageFitBounds(molecule: MoleculeObject): LayoutBounds {
 export function pageFitObjectVisualBounds(object: DocumentObject, objects: readonly DocumentObject[]): LayoutBounds {
   return object.type === "table" ? tableVisualBoundsForArrangement(object)
     : object.type === "text" ? textVisualBoundsForPageFit(object)
-    : object.type === "graphic" || object.type === "mechanism-arrow" ? documentObjectVisualBounds(object, objects)
+    : object.type === "graphic" ? documentObjectVisualBounds(object, objects)
+    : object.type === "mechanism-arrow" ? turnedObjectBounds(object, documentObjectVisualBounds(object, objects))
       : object.type === "molecule" ? moleculePageFitBounds(object) : objectFrameBoundsForPageFit(object);
+}
+
+/** The objects whose painted bounds count on a page, with the electron marks a stored model leaves out. */
+export function pageContentObjects(page: DocumentPage): DocumentObject[] {
+  const hiddenMarkIds = storedModel3dOnPage(page)?.hiddenMarkIds;
+  return page.objects.filter(object => object.type !== "group" && object.type !== "reaction" && !hiddenMarkIds?.has(object.id));
 }
 
 /**
@@ -142,9 +160,8 @@ export function pageFitObjectVisualBounds(object: DocumentObject, objects: reado
  * Electron marks a stored 3D model leaves out, with the drawing it stands in for, are not drawn, so not measured.
  */
 export function pageContentBounds(page: DocumentPage): LayoutBounds | null {
-  const hiddenMarkIds = storedModel3dOnPage(page)?.hiddenMarkIds;
-  return unionLayoutBounds(page.objects.filter(object => object.type !== "group" && object.type !== "reaction"
-    && !hiddenMarkIds?.has(object.id)).map(object => pageFitObjectVisualBounds(object, page.objects)));
+  const objects = page.objects;
+  return unionLayoutBounds(pageContentObjects(page).map(object => pageFitObjectVisualBounds(object, objects)));
 }
 
 /** Each path node of a graphic, its point and its controls, through `transformPoint`. */

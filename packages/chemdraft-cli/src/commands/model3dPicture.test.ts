@@ -100,14 +100,15 @@ describe("render-document crops to what a stored model draws", () => {
       expect.objectContaining({ code: "model3d-unreadable", severity: "warning", objectId: "bad",
         message: expect.stringContaining("The stored 3D model is not drawn.") })
     ];
-    expect(result.exportWarnings).toEqual(expect.arrayContaining(expected));
+    expect(result.exportWarnings).toEqual(expected);
+    expect(result.warnings).toHaveLength(2);
     expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining("The stored 3D model is out of date and is not drawn."),
       expect.stringContaining("The stored 3D model is not drawn.")]));
-    // Each also goes with its molecule.
+    // Each also goes with its molecule, once.
     expect(result.molecules.find((entry: { objectId: string }) => entry.objectId === "caffeine").exportWarnings)
-      .toEqual(expect.arrayContaining([expected[0]]));
+      .toEqual([expected[0]]);
     expect(result.molecules.find((entry: { objectId: string }) => entry.objectId === "bad").exportWarnings)
-      .toEqual(expect.arrayContaining([expected[1]]));
+      .toEqual([expected[1]]);
   }, 60_000);
 
   it("measures no hidden mark, and an arrow where it is drawn", () => {

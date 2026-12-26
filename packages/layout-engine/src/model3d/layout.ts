@@ -64,7 +64,10 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
         if (parent.parentAtomId === atom.id) joined.add(parent.id);
       }
     }
-    const { color, radius } = element(atom.element, settings.style, view?.dark);
+    const physical = element(atom.element, settings.style, view?.dark);
+    const { radius } = physical;
+    // The simulated element's color would claim that an unknown stand-in is that element: it takes the paper's.
+    const color = atom.neutral ? paint.backdrop : physical.color;
     let position = atom.position;
     let opacity = 1;
     if (parent) {
@@ -121,8 +124,10 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
       hidden.add(ball);
       continue;
     }
-    if (settings.style === "stick") drawJoint(paint, key, ball, neighbors);
-    else drawBall(paint, ball, key, contact);
+    // Stick and wireframe have no ball to hollow out: a stand-in is its dashed bond halves and its label.
+    const ballless = ball.atom.neutral && (settings.style === "stick" || settings.style === "wireframe");
+    if (settings.style === "stick" && !ballless) drawJoint(paint, key, ball, neighbors);
+    else if (!ballless) drawBall(paint, ball, key, contact);
     drawLabel(paint, ball, key + "-label", contact?.depth);
   }
   const projected = (hidden.size ? sorted.filter(ball => !hidden.has(ball)) : sorted).map(ball => ball.page);

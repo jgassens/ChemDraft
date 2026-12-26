@@ -1,7 +1,7 @@
 import { DOCUMENT_SAVE_EXTENSIONS, collapseRepeatedFileExtension } from "../../repeatedSaveExtension";
 import { CSS_PX_PER_INCH, type ChemDraftDocument, type DocumentPage } from "@chemdraft/chem-core";
 import type { ExportFormatId, ExportResult } from "@chemdraft/export-engine";
-import { documentObjectInteractionBounds, exportPageGrownToContent } from "@chemdraft/document-workflow-core";
+import { exportPageGrownToContent, pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
 import { storedModel3dOnPage } from "@chemdraft/layout-engine";
 import { copyAsScopedDocument, exportPhase4Cdxml, exportPhase4Pdf, exportPhase4Svg } from "../../documentWorkflow";
 import { exportStructureListSdf, exportStructureListSmi } from "../../structureListExport";
@@ -146,19 +146,21 @@ export async function createDialogExportPreview(document: ChemDraftDocument, opt
 
 /**
  * Whether an object reaches past the frame, by its stored frame. A stored 3D model counts as drawn: its own bounds,
- * without the drawing and marks it stands in for, and a mechanism arrow as painted, ending on it.
+ * without the drawing and marks it stands in for, and a mechanism arrow by the page fit's painted, turned bounds.
  */
 export function exportFrameClipsObjects(page: DocumentPage): boolean {
   const outside = (bounds: { x: number; y: number; width: number; height: number }) =>
     bounds.x < 0 || bounds.y < 0 || bounds.x + bounds.width > page.width || bounds.y + bounds.height > page.height;
   const models = storedModel3dOnPage(page);
-  if (!models) return page.objects.some(outside);
+  if (!models) return page.objects.some(object => outside(object.type === "mechanism-arrow"
+    ? pageFitObjectVisualBounds(object, page.objects) : object));
   return page.objects.some(object => {
     if (models.hiddenMarkIds.has(object.id)) return false;
     const model = models.models.get(object);
     if (model && outside(model.bounds)) return true;
     if (model?.hidesDrawing) return false;
-    return outside(object.type === "mechanism-arrow" ? documentObjectInteractionBounds(object, page.objects) : object);
+    if (object.type === "mechanism-arrow") return outside(pageFitObjectVisualBounds(object, page.objects));
+    return outside(object);
   });
 }
 

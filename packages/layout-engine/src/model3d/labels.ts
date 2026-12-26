@@ -1,6 +1,7 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { ATOM_LABEL_CHARGE_SIGN_SCALE, atomLabelChargeSignRaiseEm } from "../chargeSign";
-import { measureTextRun } from "../textMetrics";
+import { atomLabelParts, atomLabelRunIsChargeSign, type AtomLabelRun } from "../labelGrammar";
+import { measureTextRun, nativeTextScriptFontScale } from "../textMetrics";
 import type { Ball } from "./balls";
 import { isHydrogen } from "./elements";
 import { hex, svg, type Paint } from "./paint";
@@ -21,7 +22,59 @@ function prefersBlack(rgb: number) {
   return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0) > 0.179;
 }
 
+type StandInRun = AtomLabelRun & { charge: boolean };
+
+function drawStandInLabel(paint: Paint, ball: Ball, key: string, depth: number) {
+  const { label, labelCharge, labelAnchor } = ball.atom;
+  if (!label) return;
+  const parts = atomLabelParts(label, labelAnchor, labelCharge);
+  // Every raised sign is sized and raised as a charge, as on the page, not only the last run.
+  const runs: StandInRun[] = [...parts.bodyRuns.map(run => ({ ...run, charge: atomLabelRunIsChargeSign(run) })),
+    ...parts.chargeRun ? [{ ...parts.chargeRun, charge: true }] : []];
+  const { style } = paint.settings;
+  const { page, color, opacity } = ball;
+  const small = style === "stick" || style === "wireframe";
+  const scaleOf = (run: StandInRun) => run.charge ? ATOM_LABEL_CHARGE_SIGN_SCALE
+    : run.script === "normal" ? 1 : run.script === "superscript" ? 0.88 : nativeTextScriptFontScale;
+  const width = (run: StandInRun) => measureTextRun(run.text, { fontSizePx: 1, fontWeight: 700 }) * scaleOf(run);
+  const em = runs.reduce((sum, run) => sum + width(run), 0);
+  if (!(em > 0)) return;
+  const size = Math.min(0.34 * page.scale, small ? Infinity : 1.55 * page.radius / Math.max(em, 1));
+  const lightPage = prefersBlack(paint.backdrop);
+  const bright = small ? lightPage : prefersBlack(color);
+  const halo = small ? 0.24 : bright === lightPage ? 0.1 : 0.2;
+  const haloColor = small ? hex(paint.backdrop) : bright ? "#ffffff" : "#000000";
+  const baseline = page.y + 0.35 * size;
+  let left = page.x - size * em / 2;
+  const placed = runs.map((run, index) => {
+    const runSize = size * scaleOf(run);
+    const advance = size * width(run);
+    const y = run.charge ? baseline - size * atomLabelChargeSignRaiseEm(run.text)
+      : baseline + (run.script === "subscript" ? 0.34 : run.script === "superscript" ? -0.42 : 0) * size;
+    const placed = { run, index, x: left + advance / 2, y, size: runSize };
+    left += advance;
+    return placed;
+  });
+  const texts = (part: "halo" | "ink", paintAttrs: Record<string, string | number>) => placed.map(({ run, index, x, y, size: runSize }) =>
+    svg(`${key}-${part}-${index}`, "text", {
+      x, y, "text-anchor": "middle", "font-family": "Arial, sans-serif",
+      "font-weight": 700, "font-size": runSize, ...paintAttrs
+    }, [{ kind: "text", key: `${key}-${part}-${index}-text`, text: run.text }]));
+  const shape = svg(key, "g", {}, [
+    ...texts("halo", { fill: haloColor, stroke: haloColor, "stroke-width": size * halo, "stroke-linejoin": "round" }),
+    ...texts("ink", { fill: bright ? "#000000" : "#ffffff" })
+  ]);
+  // The lowered count reaches farther than an element label; reserve its halo too.
+  const w = size * (em / 2 + 0.25), h = size * 1.7;
+  paint.include(page, w, h);
+  paint.add(shape, paint.above(ball, w, h, depth), 2, opacity);
+}
+
 export function drawLabel(paint: Paint, ball: Ball, key: string, depth = ball.page.depth) {
+  if (ball.atom.label !== undefined) {
+    drawStandInLabel(paint, ball, key, depth);
+    return;
+  }
   const { atomLabels, style } = paint.settings;
   const { atom, page, color, opacity } = ball;
   if (!atom.element || atomLabels === "none" || (atomLabels === "heteroatoms" && (atom.element === "C" || isHydrogen(atom.element)))) return;

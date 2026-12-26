@@ -123,8 +123,27 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
   mark's atom moved. Only the painted arrow's anchored ends move: stored control points stay. Its
   frame for selection (`documentObjectInteractionBounds`) follows the painted arrow, so it ends on the
   model too.
-- Labels are two texts, a halo below the letter, and charges are raised plain characters, set as
-  the drawing sets them (some programs ignore `paint-order`; superscript characters change font).
+- Labels are separate halo and ink texts, with counts lowered and charges raised as plain characters, in the same
+  base, subscript and superscript roles as the drawing (some programs ignore `paint-order`; superscript characters
+  change font). With `3d`, the model label carries the full charge, including a hidden charge mark's. With `both`,
+  it carries only the atom's own charge and the drawing's visible mark carries the rest.
+  `modelInput`, exported from `storedModel3d.ts` and from the package index for the live view on its own branch, gives `layoutModel3D`
+  an optional `label` and `neutral` per atom. A label naming several atoms (`OMe`, `Ph`, `NO2`, `CO2H`) or one
+  the grammar cannot expand (`R1`, `X`, `OD`, `CD3`, unrecognized text) appears on its stand-in even
+  when `atomLabels` is `none`. A spelled label whose stated hydrogens are not all in the record was overfilled and
+  takes the same honest stand-in. Its text and direction come from the drawing's own label placement, so the record
+  does not store them. A known group's stand-in keeps the attachment element's color. An unknown one is told apart by form, not
+  color, since every color belongs to some element: in ball-and-stick and space-filling its ball is hollow (filled
+  with the paper's or card's color, so what lies behind it stays hidden), with a dashed outline in one magenta ink
+  that is clear on light and dark paper and on the card, and no gloss in either look. In stick and wireframe, which
+  have no ball, its half of each bond is a thin dashed line in that ink, and its label stands at the atom. The ink
+  fades with depth like every color. The dashes start at each bond's middle, since the PDF converter rounds a dash
+  offset to whole units. In the label, every raised `+` or `-` (`atomLabelRunIsChargeSign`) takes the page's charge
+  size and raise, not only the last run. With `both`, a charge the record leaves out counts as 0 before the mark is
+  subtracted, so an own -1 under a +1 mark still shows -1 on the model. Element labels, heavy hydrogen, one heavy
+  element with stated hydrogens (`OH`, `NH2`, `CH3`, `NH3+`, `O-`), and a one-atom group (`Me`) keep the
+  ordinary element rules. `OD` and `CD3` are dummy atoms replaced by carbon in today's producer, so
+  they take the neutral labeled stand-in; they are not stored as isotope-expanded atoms.
 - Hydrogens with a `parent` grow from it, at full growth. A hydrogen bonded to some other atom than
   its `parent` is drawn where it is, without a bond to the parent; a hydrogen bond does not count, so
   a hydrogen with no other bond keeps the one to its parent. A molecule of hydrogens alone always shows
@@ -136,8 +155,10 @@ joins the record to the drawing code in `packages/layout-engine/src/model3d`:
 - `storedModel3dOnPage(page)` tells code that measures a page what the plan shows: each model's
   bounds (laid out only when they are read), whether it hides its drawing, the marks left out and the
   page that anchors resolve against. `layoutStoredModel3d` keeps the last layout of each molecule, so
-  the page and the code that measures it lay a model out once. [Pictures of the page](#pictures-of-the-page)
-  lists the code that measures by it.
+  the page and the code that measures it lay a model out once. The cached layout and its fragments are
+  frozen in tests and in the browser's development build, so an accidental caller mutation fails instead of
+  spoiling a turn. Command-line and server runs do not freeze them, including when `NODE_ENV` is unset.
+  [Pictures of the page](#pictures-of-the-page) lists the code that measures by it.
 
 ### What is not drawn
 
@@ -172,18 +193,20 @@ frame around it, and every frame holds the model whole:
 - **Page export** (the Export dialog's Page crop, and the CLI's `render-document` PDF, and so the MCP
   server's): `exportPageGrownToContent` in `packages/document-workflow-core/src/pageGrowth.ts` grows
   the page where `pageContentBounds` reaches past it. That measures a model by its bounds, a drawing the
-  model stands in for (`3d`) and the marks left out with it not at all, and a mechanism arrow as painted.
-  The app and the CLI use this one rule; the CLI has no growth of its own.
+  model stands in for (`3d`) and the marks left out with it not at all, and a mechanism arrow as painted, with its
+  bounds turned about its SVG pivot. The app and the CLI use this one rule; the CLI has no growth of its own. On a
+  page without models, only a turned mechanism arrow that would have been cut makes the exported page larger.
 - **Page fit**: the question whether to enlarge the page after an edit (`planDocumentPageFit` in
-  `apps/desktop/src/pageEnlargement.ts`) measures each object by `pageFitObjectVisualBounds`, the same
-  measure without the hidden marks, which it cannot tell one object at a time. A move that takes a model
+  `apps/desktop/src/pageEnlargement.ts`) measures each object by `pageFitObjectVisualBounds` over the
+  same `pageContentObjects` list as `pageContentBounds`, hidden marks excluded and mechanism-arrow bounds turned.
+  A move that takes a model
   past the page asks, as a drawing does, rather than leave the page export to grow alone.
 - **Copies and the Content crop**: Copy, Copy As SVG and PNG (and the PDF that a copy carries on macOS)
   and the Export dialog's Content crop frame the selection with `copyAsScopedDocument` in
   `apps/desktop/src/documentWorkflow.ts`, for one molecule or several. A model is held with
   `copyAsPagePaddingPx` around it; a drawing it stands in for, its marks and an arrow's stored frame
   there take no room. The dialog's warning that objects reach past the frame counts a model the same
-  way (`exportFrameClipsObjects`).
+  way (`exportFrameClipsObjects`), including a mechanism arrow's bounds turned about its SVG pivot.
 - **The CLI's SVG and PNG** crop to `documentVisualBounds` in `packages/chemdraft-cli/src/document.ts`,
   which measures models the same way.
 - **The chemistry beside a picture** stays the 2D drawing's. Copy As CDXML of a crop grown for a model
@@ -204,7 +227,9 @@ frame around it, and every frame holds the model whole:
     style lost their 0.85, and a faded molecule's model lost the molecule's opacity. Each own opacity is
     made the product.
   - A faded group is not painted as one layer, so where two outline pieces overlapped they came out
-    darker. The pieces of such a group become one path.
+    darker. Consecutive pieces of equal opacity in an unfilled group become one path, preserving paint
+    order when opacities alternate. A group with a painted fill stays separate, so merging cannot cut
+    holes between its subpaths.
 
   What still differs from the page, seen in a PDF of all four styles, flat and glossy, with and without
   the card, rendered at about 900 dots per inch and compared pixel by pixel with the SVG: letters are set

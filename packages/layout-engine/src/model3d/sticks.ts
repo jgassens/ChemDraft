@@ -1,6 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { formatNumber as fmt } from "../formatNumber";
-import { drawBall, wireColor, type Ball } from "./balls";
+import { drawBall, drawStandInDash, drawStandInHalf, wireColor, type Ball } from "./balls";
 import { element, stickRadius } from "./elements";
 import type { Occluders } from "./occlusion";
 import type { Neighbors } from "./rails";
@@ -120,6 +120,11 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
   const multiple = style === "stick" && rail.radius < stickRadius;
   const sortDepth = (z: number) => style === "ball-stick" && !front ? Math.min(z, ball.page.depth) : z;
   const depth = sortDepth((a.depth + b.depth) / 2);
+  if (ball.atom.neutral) {
+    // Drawn whole: a dash pattern restarted at each depth cut would not line up.
+    drawStandInHalf(paint, key, ball, a, b, rail.radius * (a.scale + b.scale), depth, opacity);
+    return;
+  }
   const base = paint.base(ball.color, depth);
   // Split sloping bonds at intervening atom depths only where their projections overlap.
   const cuts: number[] = [];
@@ -252,6 +257,11 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
     const p = at(low), q = at(high);
     const depth = (p.depth + q.depth) / 2;
     const ball = i < count / 2 ? a : b;
+    if (ball.atom.neutral) {
+      drawStandInDash(paint, key + "-dash" + i + suffix, ball, p, q, (p.scale + q.scale) * rail.radius, depth,
+        opacity * Math.min(1, (high - low) / radius));
+      return;
+    }
     const base = paint.base(ball.color, depth);
     const part = key + "-dash" + i + suffix;
     const alpha = opacity * Math.min(1, (high - low) / radius);
@@ -310,7 +320,7 @@ export function drawJoint(paint: Paint, key: string, ball: Ball, neighbors: Neig
     const d = Math.min(p.radius * 0.75, Math.max(length / 4, Math.min(length, p.radius / 4))) / length;
     const end = { ...p, x: p.x + d * (q.x - p.x), y: p.y + d * (q.y - p.y) };
     cylinder(paint, key + "-" + i, p, end, stickRadius, paint.base(ball.color, p.depth), p.depth,
-      opacity, { cap: 1, closed: true });
+      opacity, { cap: 1, closed: true, owner: ball });
   });
 }
 

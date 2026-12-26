@@ -506,14 +506,21 @@ function lineStrokeOutline(line: Element): Element {
   return path;
 }
 
-/** A group's circles and paths that take all their paint from it, as one path for each opacity they have, in order. */
+/** Consecutive, same-opacity circles and paths of an unfilled group, merged without changing paint order. */
 function mergeUnpaintedOutlines(group: Element): void {
+  // Merging filled subpaths can change their winding holes; these groups are outlines only.
+  let unpainted = false;
+  for (let ancestor: Element | null = group; ancestor; ancestor = ancestor.parentElement) {
+    const fill = ancestor.getAttribute("fill");
+    if (fill === "none") { unpainted = true; break; }
+    if (fill !== null) return;
+  }
+  if (!unpainted) return;
   const pieces = Array.from(group.children);
   const geometry: Record<string, readonly string[]> = { circle: ["cx", "cy", "r", "opacity"], path: ["d", "opacity"] };
   if (pieces.length < 2 || !pieces.every(piece => piece.children.length === 0 && geometry[piece.localName]
     && Array.from(piece.attributes).every(attribute => geometry[piece.localName]!.includes(attribute.name)))) return;
-  const paths = new Map<string | null, string[]>();
-  for (const piece of pieces) {
+  const paths = pieces.map(piece => {
     let d = piece.getAttribute("d") ?? "";
     // A relative first move would start from the end of the piece before.
     if (piece.localName === "path" && !/^\s*M/.test(d)) return;
@@ -522,16 +529,24 @@ function mergeUnpaintedOutlines(group: Element): void {
       if (![cx, cy, r].every(Number.isFinite) || r! <= 0) return;
       d = `M${cx! - r!} ${cy}A${r} ${r} 0 1 0 ${cx! + r!} ${cy}A${r} ${r} 0 1 0 ${cx! - r!} ${cy}Z`;
     }
-    const opacity = piece.getAttribute("opacity");
-    paths.set(opacity, [...paths.get(opacity) ?? [], d]);
+    return { d, opacity: piece.getAttribute("opacity") };
+  });
+  if (paths.some(piece => piece === undefined)) return;
+  const merged: Element[] = [];
+  for (let first = 0; first < pieces.length;) {
+    const opacity = paths[first]!.opacity;
+    let end = first + 1;
+    while (end < pieces.length && paths[end]!.opacity === opacity) end++;
+    if (end === first + 1) merged.push(pieces[first]!);
+    else {
+      const path = group.ownerDocument.createElementNS(group.namespaceURI, "path");
+      path.setAttribute("d", paths.slice(first, end).map(piece => piece!.d).join(" "));
+      if (opacity !== null) path.setAttribute("opacity", opacity);
+      merged.push(path);
+    }
+    first = end;
   }
-  const document = group.ownerDocument;
-  group.replaceChildren(...[...paths].map(([opacity, parts]) => {
-    const path = document.createElementNS(group.namespaceURI, "path");
-    path.setAttribute("d", parts.join(" "));
-    if (opacity !== null) path.setAttribute("opacity", opacity);
-    return path;
-  }));
+  group.replaceChildren(...merged);
 }
 
 function isMappedPictureHref(element: Element, href: string, svgRoot: Element, pictureHrefs: ReadonlyMap<string, string>): boolean {

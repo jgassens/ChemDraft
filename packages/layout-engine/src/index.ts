@@ -75,7 +75,7 @@ import {
 } from "@chemdraft/chem-core";
 export * from "./arrowAttachments";
 export * from "./reactionConditionsLayout";
-export { layoutStoredModel3d, storedModel3dOnPage, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
+export { layoutStoredModel3d, modelInput, storedModel3dOnPage, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
 import { hiddenByStoredModels, layoutStoredModel3d, pageStoredModels, whiteModel3dPaper, type Model3dPaper, type StoredModel3dRecord } from "./storedModel3d";
 import { resolveArrowAttachments } from "./arrowAttachments";
 import {
@@ -146,7 +146,11 @@ export {
 } from "./textLayout";
 export * from "./textEditorLayout";
 import { nativeTextScriptFontScale, nativeTextSubscriptOffsetEm } from "./textMetrics";
-import { nativeAtomLabelReading as readAtomLabel, nativeGroupLabelDisplay, nativeSingleHeavyElementLabelValence as singleHeavyElementLabelValence, type AtomLabelAnchor } from "./labelGrammar";
+import {
+  atomLabelParts, nativeAtomLabelReading as readAtomLabel, nativeGroupLabelDisplay,
+  nativeSingleHeavyElementLabelValence as singleHeavyElementLabelValence, splitDrawnAtomLabelCharge,
+  type AtomLabelAnchor, type AtomLabelRun, type AtomLabelScript
+} from "./labelGrammar";
 import { atomOfDrawnLabel, bondPullSide, inChainLabelDisplay } from "./inChainLabel";
 export { atomOfDrawnLabel } from "./inChainLabel";
 import { moleculeSketchTickPath, type MoleculeSketchTick } from "./sketchTicks";
@@ -177,7 +181,11 @@ export {
 } from "./valence";
 
 export {
+  atomLabelParts,
+  splitDrawnAtomLabelCharge,
   type AtomLabelAnchor,
+  type AtomLabelRun,
+  type AtomLabelScript,
   nativeAtomLabelReading,
   nativeHoverAtomLabelCanContinue,
   nativeHoverAtomLabelCompletion,
@@ -10701,13 +10709,6 @@ export function atomLabelAnchorOffset(
   return { x: 0, y: 0 };
 }
 
-export type AtomLabelScript = "normal" | "subscript" | "superscript";
-
-export interface AtomLabelRun {
-  text: string;
-  script: AtomLabelScript;
-}
-
 export interface AtomLabelLayoutRun extends AtomLabelRun {
   x: number;
   y: number;
@@ -14354,52 +14355,6 @@ function segmentBoxDistance(a: LayoutPoint, b: LayoutPoint, box: { x: number; y:
   ].map(toSegment));
 }
 
-function atomLabelParts(label: string, anchor?: AtomLabelAnchor, knownCharge?: string): { bodyRuns: AtomLabelRun[]; chargeRun?: AtomLabelRun } {
-  const { body, charge } = anchor?.inChain
-    ? { body: label.slice(0, anchor.inChain.body), charge: label.slice(anchor.inChain.body) }
-    : splitDrawnAtomLabelCharge(label, knownCharge);
-  const runs = Array.from(body).reduce<AtomLabelRun[]>((currentRuns, character) => {
-    const script = atomLabelScript(character);
-    const previous = currentRuns[currentRuns.length - 1];
-    if (previous?.script === script) {
-      previous.text += character;
-      return currentRuns;
-    }
-
-    currentRuns.push({ text: character, script });
-    return currentRuns;
-  }, []);
-  // Digits BEFORE the first symbol are a mass number (a typed "13C", "2H"), and a mass number
-  // sits top-left as a superscript; only a count after a symbol ("CH3") is a subscript.
-  if (runs.length > 1 && runs[0]!.script === "subscript") {
-    runs[0] = { ...runs[0]!, script: "superscript" };
-  }
-
-  return {
-    bodyRuns: runs.length > 0 ? runs : [{ text: label, script: "normal" }],
-    chargeRun: charge ? { text: charge, script: "superscript" } : undefined
-  };
-}
-
-/** How a drawn label keeps a group's final count separate from its visible charge. */
-function splitDrawnAtomLabelCharge(label: string, charge?: string): Readonly<{ body: string; charge?: string }> {
-  if (charge) return { body: label.slice(0, -charge.length), charge };
-  const twoCharacterCharge = label.match(/^(.*?)(\d[+-])$/);
-  const beforeDigit = twoCharacterCharge?.[1] ?? "";
-  // A group's final digit is its count; an element's, a bracket's or another digit's final digit belongs to the charge.
-  const elementBeforeDigit = /^\d*[A-Z][a-z]?$/.test(beforeDigit) && !/^\d*H$/.test(beforeDigit);
-  if (twoCharacterCharge && beforeDigit && (/[\d\]]$/.test(beforeDigit) || elementBeforeDigit)) {
-    return { body: beforeDigit, charge: twoCharacterCharge[2] };
-  }
-
-  const oneCharacterCharge = label.match(/^(.*)([+-])$/);
-  if (oneCharacterCharge && oneCharacterCharge[1]) {
-    return { body: oneCharacterCharge[1], charge: oneCharacterCharge[2] };
-  }
-
-  return { body: label };
-}
-
 const atomLabelChargeSplits = new Map<string, Readonly<{ body: string; charge?: string }>>();
 
 /** How stored label text is split for parsing and persisted `labelEnds` records. */
@@ -14486,16 +14441,6 @@ function sansSerifRunAdvancePx(em: number, fontSize: number, drawingStyle: Nativ
   const weightFactor = drawingStyle.atomLabelFontWeight >= 600 ? 1.08 : 1;
   const italicFactor = drawingStyle.atomLabelFontStyle === "italic" ? 1.06 : 1;
   return em * fontSize * weightFactor * italicFactor;
-}
-
-function atomLabelScript(character: string): AtomLabelScript {
-  if (/\d/.test(character)) {
-    return "subscript";
-  }
-  if (character === "+" || character === "-") {
-    return "superscript";
-  }
-  return "normal";
 }
 
 /**
