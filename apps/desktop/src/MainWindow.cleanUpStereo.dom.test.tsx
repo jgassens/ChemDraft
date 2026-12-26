@@ -408,26 +408,34 @@ describe("Clean Up 2D stereo guard in the window", () => {
     }
   }, 20_000);
 
-  it("says nothing of a page-size question that got no answer once a repeated Clean Up superseded it", async () => {
+  // A repeated Clean Up is refused while the question is open, so the first run stays current; closing its tab ends it.
+  it("says nothing of a page-size question that got no answer once its tab was closed", async () => {
     let fail!: (error: Error) => void;
     const prompt = vi.fn(() => new Promise<string>((_, reject) => { fail = reject; }));
     const restorePrompt = setNativePromptProvider(prompt);
     try {
       await render(ringNeedingLargerPage());
-      const before = current();
+      const run = (commandId: string) => act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })));
+      // A second tab, so that the first can be closed.
+      await run("document.new");
+      await run("document.activateTab.initial");
+      expect(current().pages[0]!.width).toBe(20);
       await cleanUp();
       await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce(), { timeout: 10_000 });
-      await cleanUp();
-      await act(async () => {});
-      expect(status()).toBe("Finish the page size question before editing.");
+      // The tab has no unsaved change, so it closes at once.
+      await run("document.closeTab");
+      expect(getAssistantHistoryPort().read("initial")).toBeUndefined();
       const statuses = recordStatuses();
       try {
         await act(async () => fail(new Error("the question could not be shown")));
         await act(async () => {});
-        expect(current()).toBe(before);
-        // The first run is no longer current: its message would be outdated.
-        expect(statuses.seen).toEqual(["Finish the page size question before editing."]);
+        // The run's tab is gone: neither the failure nor anything else of it reaches the tab now shown.
+        expect(statuses.seen).toEqual([statuses.seen[0]]);
+        expect(status() ?? "").not.toContain("the question could not be shown");
       } finally { statuses.stop(); }
+      // The question is over: the next Clean Up is not told to finish it.
+      await cleanUp();
+      expect(status()).toBe("No selected structure to clean up");
     } finally {
       restorePrompt();
     }

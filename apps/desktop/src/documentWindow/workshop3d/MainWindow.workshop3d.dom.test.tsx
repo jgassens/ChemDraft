@@ -567,18 +567,20 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await vi.waitFor(() => expect(nativePanel().querySelector("[data-mode='3d']")).not.toBeNull());
   });
 
-  it("keeps revisions rising when the document window reloads beneath the native panel", async () => {
+  it("shows the new document's state in the native panel that survives a reload of the document window, and takes its next action", async () => {
     host.desktop = true;
     await mount();
     await mountNativePanel();
     await openWorkshop();
-    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
-    await vi.waitFor(() => expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("wireframe"));
+    const style = () => nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!;
+    await changeNative(style(), "wireframe");
+    await vi.waitFor(() => expect(style().value).toBe("wireframe"));
     const before = snapshotRevisions().at(-1)!;
 
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount(drawing());
+    // The reloaded document holds the panel closed: a request or action from the surviving window hides it and changes nothing.
     const hides = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "hide_plugin_panel_from_main").length;
     const closedHides = hides();
     await act(async () => { await requestWorkshop3dPanelSnapshot(before); });
@@ -586,9 +588,16 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     const requestedHides = hides();
     await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "setting", key: "style", value: "stick" })); });
     expect(hides()).toBeGreaterThan(requestedHides);
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(snapshotRevisions().at(-1)!).toBeGreaterThan(before));
-    expect(nativePanel().querySelector<HTMLSelectElement>("[data-setting='style']")!.value).toBe("ball-stick");
+    expect(record().status).toBe("none");
+
+    // Opened again, the same panel shows the new document's model, not the style it showed before the reload.
+    await openWorkshop();
+    await vi.waitFor(() => expect(style().value).toBe("ball-stick"));
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("ball-stick");
+    // And its next action, named for the new opening, reaches that model.
+    await changeNative(style(), "space-filling");
+    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.style).toBe("space-filling"));
+    await vi.waitFor(() => expect(style().value).toBe("space-filling"));
   });
 
   it("drops a native click whose molecule changed before its arrival and refreshes the panel", async () => {
@@ -1362,6 +1371,74 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
         expect(record().status).toBe("none");
       }
     });
+
+  it("draws nothing of the old page's last preview when the reloaded panel's first request comes before it", async () => {
+    await openWithPanel();
+    const forward = vi.mocked(invoke).getMockImplementation()!;
+    let holding = true;
+    const held: (() => void)[] = [];
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      const request = args as { event?: string; payload?: { kind?: string } } | undefined;
+      if (holding && name === "plugin_panel_event_forward" && request?.event === "chemdraft://workshop3d-panel-action" &&
+          request.payload?.kind === "preview") {
+        return new Promise(resolve => { held.push(() => resolve(forward(name, args))); });
+      }
+      return forward(name, args);
+    });
+    try {
+      await pointerDrag(55, 80);
+      const live = host.models.at(-1)!;
+      expect(held).toHaveLength(1);
+      // The page reloads without its pagehide, and the new page asks for its first state before the old preview arrives.
+      await act(async () => nativeRoot!.unmount());
+      nativeContainer!.remove();
+      await mountNativePanel();
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await later(10);
+      await vi.waitFor(() => expect(slider().value).toBe("30"));
+      holding = false;
+      await act(async () => { held.splice(0).forEach(arrive => arrive()); });
+      await later(10);
+      expect(previewOf(live)).toEqual({});
+      expect(slider().value).toBe("30");
+      expect(model().settings.depthFade).toBe(0.3);
+      await command("edit.undo");
+      expect(record().status).toBe("none");
+    } finally {
+      holding = false;
+      held.splice(0).forEach(arrive => arrive());
+      vi.mocked(invoke).mockImplementation(forward);
+    }
+  });
+
+  it("answers and keeps the first two stores of a panel page that starts anew after six stores", async () => {
+    await openWithPanel();
+    for (const value of [31, 32, 33, 34, 35, 36]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), String(value));
+        slider().dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await later(10);
+    }
+    expect(model().settings.depthFade).toBe(0.36);
+    expect(publishedStates().at(-1)!.state.handled).toBeGreaterThanOrEqual(6);
+    await act(async () => nativeRoot!.unmount());
+    nativeContainer!.remove();
+    await mountNativePanel();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await later(10);
+    await vi.waitFor(() => expect(slider().value).toBe("36"));
+    // A new page numbers its stores from 1 again.
+    for (const [seq, value, from] of [[1, 0.4, 0.36], [2, 0.5, 0.4]] as const) {
+      await act(async () => { await sendWorkshop3dPanelAction(targeted({ kind: "setting", key: "depthFade", value, from, seq })); });
+      await later(10);
+      expect(publishedStates().at(-1)!.state).toMatchObject({ handled: seq, settings: { depthFade: value } });
+    }
+    await command("edit.undo");
+    expect(model().settings.depthFade).toBe(0.4);
+    await command("edit.undo");
+    expect(model().settings.depthFade).toBe(0.36);
+  });
 
   it.each(["slow", "stuck"] as const)("sends the last value before closing with %s sends, and never hangs", async sends => {
     await openWithPanel();

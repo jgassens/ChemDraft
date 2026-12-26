@@ -74,7 +74,9 @@ describe("the native 3D Workshop panel's sliders under the real keyboard lease",
   const slider = () => container.querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
   const settings = () => actions.filter(action => action.kind === "setting");
   function pointer(type: string) {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerdown" ? 1 : 0 });
+    const event = new MouseEvent(type, {
+      bubbles: true, cancelable: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1
+    });
     Object.defineProperties(event, { pointerId: { value: 2 }, pointerType: { value: "pen" }, isPrimary: { value: true } });
     return event;
   }
@@ -83,6 +85,11 @@ describe("the native 3D Workshop panel's sliders under the real keyboard lease",
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), String(value));
       slider().dispatchEvent(new Event("input", { bubbles: true }));
     });
+  }
+  /** A drag step as a browser gives it: a movement with the button down, then the slider's `input`. */
+  async function drag(value: number) {
+    await act(async () => { slider().dispatchEvent(pointer("pointermove")); });
+    await move(value);
   }
   async function key(type: "keydown" | "keyup", name: string) {
     const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, key: name, code: name });
@@ -101,13 +108,14 @@ describe("the native 3D Workshop panel's sliders under the real keyboard lease",
 
   it("stores once at the native deactivation in mid-drag; the pointer still down previews, and its release stores", async () => {
     await press();
-    await move(40);
-    await move(65);
+    await drag(40);
+    await drag(65);
     expect(settings()).toEqual([]);
     await act(async () => native.focus!({ payload: { kind: "deactivated", generation: generation() } }));
     await flush();
     expect(settings()).toEqual([expect.objectContaining({ key: "depthFade", value: 0.65 })]);
-    await move(80);
+    // The same pen, still down, moves on: it holds the slider again.
+    await drag(80);
     expect(actions.at(-1)).toMatchObject({ kind: "preview", value: 0.8 });
     await act(async () => { slider().dispatchEvent(pointer("pointerup")); });
     await flush();

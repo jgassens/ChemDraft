@@ -208,11 +208,12 @@ placement and per-panel frame memory. The browser uses the same controls in a dr
 palette. `WEB_DEMO` keeps both forms off with the Workshop.
 
 The document window sends only a frame-throttled plain snapshot: active tab, selection, read state, live phase,
-settings, size, Select-tool state and Workshop-owned status. Revisions rise for the lifetime of either window; a
-snapshot request carries the panel's highest revision, so reloading the document window cannot make a hidden panel
-reject newer state. A show always requests a fresh snapshot, and unchanged fields send none. If the reloaded
-document holds the panel closed, a request or action from the surviving native window hides that window; the
-command then opens it afresh. The window sends typed show, setting, preview, size and renewal messages; every
+settings, size, Select-tool state and Workshop-owned status. Revisions rise only within one document window's
+lifetime: a reloaded one may repeat a revision the panel has seen. Its openings are numbered from the clock (`opened`),
+so a surviving panel meets a new number, compares it before the revision, and takes the new state. A show always
+requests a fresh snapshot, and unchanged fields send none. If the reloaded document holds the panel closed, a
+request or action from the surviving native window hides that window; the command then opens it afresh. The
+window sends typed show, setting, preview, size and renewal messages; every
 message names the tab and molecule it came from. The document applies it only while that tab and molecule are
 current, and otherwise drops it and answers with fresh state. The browser palette calls that targeted handler
 directly, without the native window event bridge. No live view, engine session or drawing-view object crosses.
@@ -232,18 +233,22 @@ quit) knows about sliders. No message says that a drag began or ended, and no ti
   model and the end of the live model take the preview away. A record from outside that leaves the key's value as it
   was keeps it, as the slider does.
 - A panel that asks for its first state (a request with `after` 0: new or reloaded) holds no slider, so the document
-  drops any preview left behind (`dropPreview`). A request from a panel that already has the newest revision gets no
-  copy.
+  drops any preview left behind (`dropPreview`), gives the opening a new number and sets `handled` to 0, since the new
+  page counts its stores from 1 again. An action its page of before still sends is then ignored. A request from a
+  panel that already has the newest revision gets no copy.
 - The slider (`PercentSlider`, gesture rules in `sliderGesture.ts`) holds only its gesture, its draft and its last
-  unanswered store. The gesture is the pointer pressed on it and not seen to let go, whether that pointer holds it now,
-  and which of its arrow, Page Up/Down, Home and End keys are down (without Ctrl, Alt or Meta). Release, cancel or a
-  movement without the button ends a pointer; lost capture, the panel's native deactivation (`listenPanelDeactivation`),
-  a hidden document, `pagehide`, closing, Escape and the slider being disabled only make it stop holding, and the same
-  pointer moving on with its button down holds again. While a pointer holds, another press is ignored unless it is
-  that pointer or the primary one of its kind. A blur stores nothing while a pointer holds and ends a key gesture. Keys
-  end when none is left, when one comes up that never went down (Fn let go before PageUp), or when Meta comes up. When
-  nothing holds any more, the draft is sent once as `setting`, the message a drop-down list sends; a change with
-  neither pointer nor key (assistive technology) is stored at once. Removing the slider stores nothing.
+  unanswered store. The gesture is its one holder: a pointer, a key, or nothing; it remembers no set of keys or
+  pointers, so a lost key-up or release never outlasts the next complete key press or drag. An arrow, Page Up/Down,
+  Home or End key going down without Ctrl, Alt or Meta holds; the key-up of any of them, or of Meta, ends it (Fn let go
+  before PageUp, and two arrows held together may make two steps). Any primary press takes the slider, whatever its
+  kind; a press that is not primary is ignored while a pointer holds (a palm). Release, cancel, lost capture or a
+  movement without the button ends the holding pointer; a slider key going down ends it too, as lost capture does.
+  The panel's native deactivation (`listenPanelDeactivation`), a hidden document, `pagehide`, closing, Escape and the
+  slider being disabled end any holder. While nothing holds, a movement with the button down makes that pointer the
+  holder, its press seen or not, so a drag that goes on is one more step, never one per movement. A blur stores nothing
+  while a pointer holds and ends a key gesture. Whenever a holder ends or another takes over, the draft is sent once as
+  `setting`, the message a drop-down list sends; a change with neither pointer nor key (assistive technology) is
+  stored at once. Removing the slider stores nothing.
 - Stores are numbered (`seq`, rising within one panel window) and carry `from`, the stored value the slider started
   from, as previews do. The document ignores both while it holds another value, so a release that an Undo overtook
   stores nothing and Redo survives. Its state carries `handled`, the highest number it has dealt with (stored, refused
@@ -252,13 +257,14 @@ quit) knows about sliders. No message says that a drag began or ended, and no ti
   store, else the state; once the store is answered, a stored value other than the draft's `from` drops the draft. It
   never compares values to recognize its own.
 - Actions carry the `opened` number of the state they answer; the document ignores those of another opening and
-  publishes. At a state with a new `opened` (compared before `revision`, which a reloaded document may repeat) the
-  panel drops its gesture, draft and unanswered store, and starts a new line for sending
+  publishes. A state of an older opening that arrives late is ignored. At a state with a newer `opened` (compared
+  before `revision`, which a reloaded document may repeat) the panel drops its gesture, draft and unanswered store, and starts a new line for sending
   (`restartWorkshop3dPanelActions`), so a send that never returned holds up nothing.
 - The panel sends its actions one after another in one queue (`sendWorkshop3dPanelAction`), so a preview never
   overtakes its setting. A waiting preview that a newer value of the same setting replaced is left out, and a failed
   send does not stop the queue. Closing waits for the queue, at most half a second
-  (`WORKSHOP3D_PANEL_CLOSE_WAIT_MS`), before it reports the closing and hides the window.
+  (`WORKSHOP3D_PANEL_CLOSE_WAIT_MS`), before it reports the closing and hides the window. If a state of a newer
+  opening arrives meanwhile, the panel is open again and does neither.
 - A native panel window that the command hides may never hear its slider let go, so closing also has the live model
   store what it only shows (`storePreview`).
 - A `setting` for another tab or molecule is dropped like any action: a slider that was not let go before the
@@ -267,7 +273,8 @@ quit) knows about sliders. No message says that a drag began or ended, and no ti
   change is not lost.
 
 "Finished" means that the document has received the change; the slider's own picture of it is not the measure. A
-key-up that never comes leaves the gesture open until the next press, blur or deactivation, and blocks nothing. Undo in
+key-up or release that never comes leaves the gesture open until the next key press, pointer press, blur or
+deactivation, and blocks nothing. Undo in
 the middle of a drag runs on the stored value. Like any change to the document, the step made on letting go also
 commits a color preview still open in another window, as its own step before it.
 

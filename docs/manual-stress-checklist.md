@@ -529,9 +529,10 @@ its painted, rotated bounds.
   work, and hiding the panel, Undo, reopening the panel and clicking a slider adds no step of its own beyond the
   click's own value.
 - Reload the panel window in the middle of a drag (in a development build): the panel, the picture and the document
-  show the same value, the stored one, or the value so far when the page could still send it on leaving. Close the
-  panel right after the last movement while the computer is busy: the last value is stored and closing never takes
-  longer than half a second.
+  show the same value, the stored one, or the value so far when the page could still send it on leaving before the
+  new page asked for its state. Close the panel right after the last movement while the computer is busy: the last
+  value is stored and closing never takes longer than half a second. Close it by its button while sends are that slow and
+  at once open it by the command (a second time if the first only hides it): it stays open with the current values.
 - Let an agent or plugin replace the model while a slider is held: its values stay, and letting go changes only that
   slider's setting. Open the system Colors panel, pick without confirming, then drag a slider: the pick is not
   committed while the slider moves; letting go commits it as its own step, as a drop-down choice does.
@@ -543,13 +544,15 @@ its painted, rotated bounds.
 - Click and drag a slider many times quickly with mouse, trackpad and pen (WebView2 and WebKit can blur it for a
   moment in mid-click): each click or drag is one Undo step, never two. With a palm or a second finger resting on the
   screen, drag a slider with another finger: one step, not one per movement. Touch a pen down on the slider during a
-  mouse drag: it is ignored, one step. With Fn held, press Up (PageUp) and let Fn go before Up: one step. Hold Up and
-  Right together and let them go one after the other: one step. On macOS hold Right, press Cmd, let Right go, then Cmd:
+  mouse drag: the mouse's drag so far is one step, the pen's drag another, and the mouse moving on after the pen lifts
+  one more, never one per movement. With Fn held, press Up (PageUp) and let Fn go before Up: one step. Hold Up and
+  Right together and let them go one after the other: one or two steps. On macOS hold Right, press Cmd, let Right go, then Cmd:
   one step, stored when Cmd comes up. Hold a slider and press Undo while the computer is busy, and let go before the
   panel shows the undone value: nothing of that drag is stored, closing the panel adds nothing, and Redo still works.
 - Press a slider and switch to another app before letting go (the value so far is stored), come back and let go
   elsewhere, then move the slider with an arrow key and with a screen reader: each is its own step, none is held up
-  by the abandoned press. Hide and show the panel while a send is slow: the slider works at once after reopening.
+  by the abandoned press. Likewise after a key-up or release that never came (an arrow held while another window
+  takes the keyboard, a release on another monitor): the next whole key press or drag stores again. Hide and show the panel while a send is slow: the slider works at once after reopening.
 - With a slider, list, check box or radio button of the panel focused, Ctrl or Cmd with X, C, V and A changes nothing
   in the drawing; Undo, Redo and Save act on the drawing once each. With no control focused, they all act on the
   drawing as before.
