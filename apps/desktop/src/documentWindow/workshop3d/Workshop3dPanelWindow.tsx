@@ -8,7 +8,7 @@ import {
   listenForWorkshop3dPanelSnapshots, requestWorkshop3dPanelSnapshot, sendWorkshop3dPanelAction,
   WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelAction, type Workshop3dPanelSnapshot
 } from "./panelBridge";
-import { Workshop3dPanelControls } from "./Workshop3dPanel";
+import { Workshop3dPanelControls, WORKSHOP3D_PANEL_CLOSING_EVENT } from "./Workshop3dPanel";
 
 /** A messenger only: the document window owns the model, selection, settings and history. */
 export function Workshop3dPanelWindow() {
@@ -49,6 +49,7 @@ export function Workshop3dPanelWindow() {
     };
   }, []);
   const close = useCallback(() => {
+    window.dispatchEvent(new Event(WORKSHOP3D_PANEL_CLOSING_EVENT));
     void notifyPluginPanelClosed(WORKSHOP3D_PANEL_IDENTITY).catch(() => undefined);
     void hideCurrentPanelWindow().catch(() => undefined);
   }, []);

@@ -1,6 +1,6 @@
 import type { Model3dSettings, Model3dShow } from "@chemdraft/chem-core";
 import {
-  useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent
+  useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent
 } from "react";
 import { detectDesktopShortcutPlatform } from "../../keyboardShortcuts";
 import { DRAW_MODEL3D_VIEW_LABEL } from "../../model3d/drawViewLabel";
@@ -21,6 +21,8 @@ const CHOICES: [
 const MODES: readonly (readonly [Model3dShow, string])[] = [["2d", "2D"], ["3d", "3D"], ["both", "Both"]];
 const OPTION = detectDesktopShortcutPlatform() === "macos" ? "Option" : "Alt";
 const NO_LIVE_MODEL = "Choose 3D or Both to change how the model looks.";
+/** The panel's own window is about to hide, which takes no slider down. */
+export const WORKSHOP3D_PANEL_CLOSING_EVENT = "workshop3d-panel-closing";
 
 export interface Workshop3dPanelControlsProps {
   state: Workshop3dPanelTargetState;
@@ -36,19 +38,13 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
   const enabled = state.live.phase !== "2d" && state.live.phase !== "closing" && state.size !== undefined;
   return (
     <div className="workshop3d-body">
-      {!id ? (
-        <>
-          <p className="workshop3d-hint">Select a molecule</p>
-          {state.status ? <p className="workshop3d-status" role="status">{state.status}</p> : null}
-        </>
-      ) : state.modelStatus === "outdated" || state.modelStatus === "unreadable" ? (
+      {!id ? <p className="workshop3d-hint">Select a molecule</p> : state.modelStatus === "outdated" || state.modelStatus === "unreadable" ? (
         <>
           <p className="workshop3d-status" role="status">
             {state.modelStatus === "outdated" ? "This 3D model is out of date." : `This 3D model can't be read${state.modelReason ? `: ${state.modelReason}` : "."}`}
           </p>
           <button type="button" className="workshop3d-renew" onClick={() => send({ kind: "renew" })}>Make a new 3D model</button>
           <DrawViewButton reason={state.drawViewReason} onAction={send} />
-          {state.status ? <p className="workshop3d-status" role="status" data-workshop3d-status="true">{state.status}</p> : null}
         </>
       ) : (
         <>
@@ -115,12 +111,47 @@ function PercentSlider({ title, setting, value, disabled, onAction }: {
   title: string; setting: "depthFade" | "perspective"; value: number; disabled: boolean;
   onAction(action: Workshop3dPanelActionInput): void;
 }) {
-  const percent = Math.round(value * 100);
+  const input = useRef<HTMLInputElement>(null);
+  /** The value moved to and not yet stored: only shown until the slider is let go. */
+  const unstored = useRef<number | undefined>(undefined);
+  const keyDown = useRef(false);
+  const latestAction = useRef(onAction);
+  latestAction.current = onAction;
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const store = useCallback(() => {
+    const moved = unstored.current;
+    if (moved === undefined) return;
+    unstored.current = undefined;
+    redraw();
+    latestAction.current({ kind: "setting", key: setting, value: moved / 100 });
+  }, [setting]);
+  const letGo = () => { keyDown.current = false; store(); };
+  useEffect(() => { if (disabled) store(); }, [disabled, store]);
+  useEffect(() => {
+    const node = input.current!;
+    // The browser's own event, which React's `onChange` is not: assistive technology ends a change with nothing else.
+    const changed = () => { if (!keyDown.current) store(); };
+    node.addEventListener("change", changed);
+    window.addEventListener(WORKSHOP3D_PANEL_CLOSING_EVENT, store);
+    return () => {
+      node.removeEventListener("change", changed);
+      window.removeEventListener(WORKSHOP3D_PANEL_CLOSING_EVENT, store);
+      store();
+    };
+  }, [store]);
+  const percent = unstored.current ?? Math.round(value * 100);
   return (
     <label className="workshop3d-field workshop3d-range">
       <span>{title}<b>{percent}%</b></span>
-      <input type="range" min={0} max={100} value={percent} data-setting={setting} aria-label={title} disabled={disabled}
-        onChange={event => onAction({ kind: "setting", key: setting, value: Number(event.target.value) / 100 })} />
+      <input ref={input} type="range" min={0} max={100} value={percent} data-setting={setting} aria-label={title} disabled={disabled}
+        onChange={event => {
+          unstored.current = Number(event.target.value);
+          redraw();
+          onAction({ kind: "preview", key: setting, value: unstored.current / 100 });
+        }}
+        // A press also stores what a key-up that never came left behind, as its own step.
+        onPointerDown={letGo} onPointerUp={store} onPointerCancel={store} onLostPointerCapture={store}
+        onKeyDown={() => { keyDown.current = true; }} onKeyUp={letGo} onBlur={letGo} />
     </label>
   );
 }

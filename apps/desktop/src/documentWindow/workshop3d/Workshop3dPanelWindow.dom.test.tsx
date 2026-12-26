@@ -81,22 +81,42 @@ describe("the native 3D Workshop panel side", () => {
     expect(native.invoke.mock.calls.some(([name]) => name === "hide_plugin_panel_window")).toBe(true);
   });
 
-  it("sends a slider's changes and nothing else, validates typed sizes, and applies valid sizes and 100%", async () => {
+  it("previews a moving slider and sends its setting when it is let go, also by the closing window", async () => {
     const slider = panel().querySelector<HTMLInputElement>("[data-setting='perspective']")!;
+    const move = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, value);
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     const sent = actions.length;
-    // No press, release, key or focus says anything: only the value does.
-    await act(async () => {
-      slider.dispatchEvent(sliderPointer("pointerdown"));
-      slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    });
-    await change(slider, "65");
-    await act(async () => {
-      slider.dispatchEvent(sliderPointer("pointerup"));
-      slider.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true }));
-      window.dispatchEvent(new Event("blur"));
-    });
-    expect(actions.slice(sent)).toEqual([expect.objectContaining({ kind: "setting", key: "perspective", value: 0.65 })]);
+    await act(async () => { slider.dispatchEvent(sliderPointer("pointerdown")); });
+    await move("40");
+    await move("65");
+    // The thumb stays where the hand is, though the document's snapshot has not caught up.
+    expect(slider.value).toBe("65");
+    await act(async () => { slider.dispatchEvent(sliderPointer("pointerup")); });
+    expect(actions.slice(sent)).toEqual([
+      expect.objectContaining({ kind: "preview", key: "perspective", value: 0.4 }),
+      expect.objectContaining({ kind: "preview", key: "perspective", value: 0.65 }),
+      expect.objectContaining({ kind: "setting", key: "perspective", value: 0.65, tabId: "tab", moleculeId: "m" })
+    ]);
+    await move("70");
+    await act(async () => panel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
+    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "perspective", value: 0.7 });
+  });
 
+  it("sends a slider that another molecule replaces with the old molecule's name", async () => {
+    const slider = panel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "90");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await publish(state({ selectedId: "other" }));
+    expect(actions.at(-1)).toMatchObject({ kind: "setting", key: "depthFade", value: 0.9, tabId: "tab", moleculeId: "m" });
+    expect(panel().querySelector<HTMLInputElement>("[data-setting='depthFade']")!.value)
+      .toBe(String(Math.round(defaultModel3dSettings.depthFade * 100)));
+  });
+
+  it("validates typed sizes, and applies valid sizes and 100%", async () => {
     for (const value of ["0", "", "5000", "text"]) {
       const input = panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
       const before = actions.length;

@@ -13,6 +13,7 @@ const ACTION_EVENT = "chemdraft://workshop3d-panel-action";
 export type Workshop3dPanelActionInput =
   | { kind: "show"; show: Model3dShow }
   | { kind: "setting"; key: keyof Model3dSettings; value: Model3dSettings[keyof Model3dSettings] }
+  | { kind: "preview"; key: "depthFade" | "perspective"; value: number }
   | { kind: "size"; size: number }
   | { kind: "renew" }
   | { kind: "drawView" };
@@ -122,6 +123,8 @@ function isAction(payload: unknown): payload is Workshop3dPanelAction {
   switch (payload.kind) {
     case "show": return isShow(payload.show);
     case "setting": return isSettingKey(payload.key) && isSettingValue(payload.key, payload.value);
+    case "preview": return (payload.key === "depthFade" || payload.key === "perspective") &&
+      isSettingValue(payload.key, payload.value);
     case "size": return typeof payload.size === "number" && Number.isFinite(payload.size);
     case "renew": case "drawView": return true;
     default: return false;

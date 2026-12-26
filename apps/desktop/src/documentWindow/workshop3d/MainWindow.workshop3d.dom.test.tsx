@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { invoke } from "@tauri-apps/api/core";
 import {
-  applyPatch, createEmptyDocument, readModel3d, withModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
+  applyPatch, createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
 import { structureTemplates } from "@chemdraft/template-library";
@@ -10,21 +10,22 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
 import {
-  attachSpin3dModelFromConformer, openNativeDocument, selectDocumentObject
+  applyChargeToolAtNativeAtom, attachSpin3dModelFromConformer, exportPhase4Svg, openNativeDocument, selectDocumentObject
 } from "../../documentWorkflow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
 import { DialogCoordinator, DIALOG_HOLDS_DOCUMENT } from "../../dialogs/DialogCoordinator";
 import { engineInstallFixture } from "../../dialogs/engineInstallTestFixtures";
 import { exportFixture } from "../../dialogs/exportTestFixtures";
 import { toolInstallFixture } from "../../dialogs/toolInstallTestFixtures";
-import type { DialogKind } from "../../dialogs/dialogProtocol";
-import { setNativePromptProvider } from "../../nativePrompt";
+import type { DialogMessage, DialogKind } from "../../dialogs/dialogProtocol";
+import type { DialogDelivery } from "../../dialogs/dialogTransport";
 import { saveAskToSaveBeforeQuit } from "../../quitSettings";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { commitUserEditForTests } from "../../testing/userEditCommit";
 import { MemoryStorage } from "../../testSupport/memoryStorage";
-import { DOM_COMMAND_EVENT } from "../../window-manager";
+import { DOM_COMMAND_EVENT, PALETTE_COMMAND_PREVIEW_EVENT } from "../../window-manager";
+import { moleculeStructureBondColorCommandId } from "../../commands";
 import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
 import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
@@ -41,11 +42,11 @@ const host = vi.hoisted(() => ({
   saveDialog: vi.fn<() => Promise<string | null>>(),
   openDialog: vi.fn<() => Promise<string | null>>(),
   quit: undefined as undefined | ((id: number) => void | Promise<void>),
-  quitFlush: undefined as undefined | ((phase: "committed", id: number) => void | Promise<void>),
-  saveSession: vi.fn<(session: { tabs?: { contents: string }[]; activeTabIndex?: number; updateRestart?: boolean }) => Promise<void>>(),
-  clipboard: vi.fn<(items: unknown) => void>(),
-  /** Held by a test until the update's download may finish. */
-  download: undefined as undefined | (() => Promise<void>),
+  saveSession: vi.fn<(session: { tabs?: { contents: string }[] }) => Promise<void>>(),
+  /** The native dialogs' messages back, and the snapshot of the one opened last. */
+  deliver: undefined as undefined | ((delivery: DialogDelivery) => void | Promise<void>),
+  dialogSnapshot: undefined as DialogMessage | undefined,
+  models: [] as LiveModel3d[],
   coordinators: [] as unknown[],
   dialogOpens: 0,
   commandSyncs: 0,
@@ -78,10 +79,14 @@ vi.mock("../../commands/coreCommandRegistrar", async original => {
 vi.mock("../../dialogs/dialogTransport", async original => ({
   ...await original<typeof import("../../dialogs/dialogTransport")>(),
   nativeDialogTransport: {
-    subscribe: async () => () => undefined,
-    open: async () => {
+    subscribe: async (deliver: NonNullable<typeof host.deliver>) => {
+      host.deliver = deliver;
+      return () => undefined;
+    },
+    open: async (snapshot: DialogMessage) => {
       host.dialogOpens += 1;
-      return { hostId: `host${host.dialogOpens}`, windowLabel: `dialog-${host.dialogOpens}` };
+      host.dialogSnapshot = snapshot;
+      return { hostId: `host${host.dialogOpens}`, windowLabel: `dialog-main-${snapshot.dialogKind}-${host.dialogOpens}` };
     },
     publish: async () => undefined,
     close: async () => undefined
@@ -115,6 +120,7 @@ vi.mock("../../model3d", async original => {
           ...options, clock: time.clock, scheduleFrame: time.schedule,
           firstShape: fakeFirstShape(), openPull: fakeOpenPull(host.sessions), stereoCheck: async () => () => undefined
         });
+        host.models.push(this);
       }
     }
   };
@@ -124,12 +130,6 @@ vi.mock("../../window-manager", async original => ({
   isDesktopRuntime: () => host.desktop,
   loadDocumentSession: async () => undefined,
   saveDocumentSession: host.saveSession,
-  listenForQuitFlushRequest: async (listener: NonNullable<typeof host.quitFlush>) => {
-    host.quitFlush = listener;
-    return () => { if (host.quitFlush === listener) host.quitFlush = undefined; };
-  },
-  confirmQuitAfterFlush: async () => undefined,
-  confirmPromptedQuit: async () => undefined,
   loadToolsetLayoutState: async () => undefined,
   listToolsetWindowStates: async () => [],
   setToolbarsMenu: async () => {},
@@ -170,33 +170,13 @@ vi.mock("@tauri-apps/plugin-fs", async original => ({
 }));
 vi.mock("../../clipboard", async original => ({
   ...await original<typeof import("../../clipboard")>(),
-  writeClipboardItems: async (items: unknown) => {
-    host.clipboard(items);
-    return { ok: true, written: ["text/plain"], failed: [], warnings: [] };
-  },
+  writeClipboardItems: async () => ({ ok: true, written: ["text/plain"], failed: [], warnings: [] }),
   writeClipboardText: async () => true,
   writeClipboardTextItems: async () => true
 }));
 vi.mock("@scena/react-ruler", () => ({ default: () => null }));
-vi.mock("../../appUpdates", async original => {
-  const actual = await original<typeof import("../../appUpdates")>();
-  return {
-    ...actual,
-    currentUpdateBuildInfo: async () => ({
-      isDesktop: true, platform: "windows" as const, identifier: actual.STABLE_APP_IDENTIFIER, isDevServer: false
-    }),
-    // The real flow, with its native edges faked: an update is there only while a test holds its download.
-    tauriUpdateFlowDeps: (app: Parameters<typeof actual.tauriUpdateFlowDeps>[0]) => ({
-      ...actual.tauriUpdateFlowDeps(app),
-      check: async () => host.download ? {
-        version: "9.9.9", currentVersion: "1.2.5", download: host.download, install: async () => {}, close: async () => {}
-      } : null,
-      showDocumentWindow: async () => {},
-      restart: async () => {}
-    })
-  };
-});
 
+type Slid = "depthFade" | "perspective";
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 type ActGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 const NS = "http://www.w3.org/2000/svg";
@@ -311,8 +291,8 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
 
   beforeEach(() => {
     host.desktop = false;
-    host.download = undefined;
-    host.clipboard.mockReset();
+    host.deliver = host.dialogSnapshot = undefined;
+    host.models.length = 0;
     host.saveSession.mockReset().mockResolvedValue();
     host.sessions.length = host.times.length = host.options.length = host.coordinators.length = 0;
     host.writeFile.mockReset().mockResolvedValue();
@@ -508,10 +488,15 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
 
     const slider = panel()!.querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
     for (const value of [10, 40, 80]) {
-      await changeNative(slider, String(value));
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
+        slider.dispatchEvent(new Event("input", { bubbles: true }));
+      });
       expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
+      expect(slider.value).toBe(String(value));
     }
-    await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.8));
+    await act(async () => slider.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.8);
     await command("edit.undo");
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade).toBe(0.3);
     expect(panel()!.textContent).not.toContain("Undid Change 3D depth fade");
@@ -659,15 +644,13 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
   const drawingWrites = () => host.writeFile.mock.calls.filter(([path]) => path === "/tmp/workshop.chemdraft");
   const model = (id = "m") => (record(id) as { model: Model3dReadonly<Model3dRecordV1> }).model;
   const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-  const slider = (setting: "depthFade" | "perspective" = "depthFade") =>
-    nativePanel().querySelector<HTMLInputElement>(`[data-setting='${setting}']`)!;
-  const move = (value: number, setting?: "depthFade" | "perspective") => changeNative(slider(setting), String(value));
+  const slider = (setting: Slid = "depthFade") => nativePanel().querySelector<HTMLInputElement>(`[data-setting='${setting}']`)!;
   const painted = () => act(async () => { await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined))); });
   const activeTabButton = (active: boolean) =>
     container.querySelector<HTMLButtonElement>(`[data-document-tab-id][data-active='${active}'] [role='tab']`)!;
   const saved = (contents: string) => readModel3d(openNativeDocument(contents).document!.pages[0]!.objects[0] as MoleculeObject);
-  const sessionRecord = () => saved(host.saveSession.mock.calls.at(-1)![0].tabs![0]!.contents);
-  const NOT_KEPT = "Change 3D depth fade was not kept: the drawing changed.";
+  const savedFade = (contents: string) => (saved(contents) as { model: Model3dReadonly<Model3dRecordV1> }).model.settings.depthFade;
+  const unsaved = () => window.__CHEMDRAFT_AGENT__!.snapshot().file.dirty;
 
   /** An open model and its native panel under the test's clock, with no save of the session waiting. */
   async function openWithPanel(initial = drawing(), platform: "macos" | "windows" | "linux" = "linux") {
@@ -679,324 +662,390 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await later(1_000);
   }
 
-  /** The slider has moved to 80% a moment ago, and the document still holds 30%. */
-  async function moved() {
-    await move(80);
-    await later(100);
+  /** What the browser does while a slider moves: an `input` event, and nothing that lets it go. */
+  async function drag(value: number, setting?: Slid) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(setting), String(value));
+      slider(setting).dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await later(10);
+  }
+
+  async function onSlider(type: string, setting?: Slid) {
+    await act(async () => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerdown" ? 1 : 0 });
+      Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "touch" }, isPrimary: { value: true } });
+      slider(setting).dispatchEvent(event);
+    });
+    await later(10);
+  }
+
+  async function sliderKey(type: "keydown" | "keyup", name: string) {
+    await key(slider(), type, name);
+    await later(10);
+  }
+
+  async function sliderChange() {
+    await act(async () => { slider().dispatchEvent(new Event("change", { bubbles: true })); });
+    await later(10);
+  }
+
+  async function pointerDrag(...values: number[]) {
+    await onSlider("pointerdown");
+    for (const value of values) await drag(value);
+  }
+
+  /** As a browser lets a range input go. */
+  async function letGo() {
+    await onSlider("pointerup");
+    await onSlider("lostpointercapture");
+    await sliderChange();
+  }
+
+  /** The newest step is the slider's and the only one it made: one Undo brings 30% back, the next takes the opening. */
+  async function expectOneStepTo(value: number) {
+    expect(model().settings.depthFade).toBe(value);
+    await command("edit.undo");
     expect(model().settings.depthFade).toBe(0.3);
+    await command("edit.undo");
+    expect(record().status).toBe("none");
   }
 
   it.each(["macos", "windows", "linux"] as const)(
-    "makes one Undo step of movements without a pause, whatever else happens to the window (%s)", async platform => {
+    "only shows a slider while it moves and stores one step when it is let go (%s)", async platform => {
       await openWithPanel(drawing(), platform);
-      await painted();
-      const older = vi.mocked(invoke).mock.calls.flatMap(([, args]) => {
-        const publication = (args as { publication?: { event?: string; payload?: unknown } } | undefined)?.publication;
-        return publication?.event === "chemdraft://workshop3d-panel-snapshot" ? [publication.payload] : [];
-      })[0];
-      expect(older).toBeDefined();
-      for (let movement = 0; movement < 10; movement += 1) {
-        await move(31 + movement);
-        if (movement === 1) await act(async () => {
-          window.dispatchEvent(new Event("blur"));
-          window.dispatchEvent(new Event("focus"));
-          document.dispatchEvent(new Event("visibilitychange"));
-        });
-        if (movement === 3) await act(async () => {
-          window.dispatchEvent(new CustomEvent("chemdraft://workshop3d-panel-snapshot", { detail: older }));
-        });
-        if (movement === 4) {
-          for (const name of ["Shift", "Meta", "Control", "Alt", "ArrowRight", "z"]) await key(slider(), "keyup", name);
-        }
-        if (movement === 6) await move(60, "perspective");
-        await painted();
-        await later(450);
-        expect(model().settings).toMatchObject({ depthFade: 0.3, perspective: 0.2 });
-      }
-      await later(50);
-      expect(model().settings).toMatchObject({ depthFade: 0.4, perspective: 0.6 });
-      await command("edit.undo");
-      expect(model().settings).toMatchObject({ depthFade: 0.3, perspective: 0.2 });
-      await command("edit.undo");
-      expect(record().status).toBe("none");
-    });
-
-  it("takes back with Undo what a drag has done so far, and makes a new step of what follows", async () => {
-    await openWithPanel();
-    await moved();
-    await command("edit.undo");
-    expect(model().settings.depthFade).toBe(0.3);
-    await command("edit.redo");
-    expect(model().settings.depthFade).toBe(0.8);
-    await command("edit.undo");
-    await move(60);
-    await later(500);
-    expect(model().settings.depthFade).toBe(0.6);
-    await command("edit.undo");
-    expect(model().settings.depthFade).toBe(0.3);
-  });
-
-  it("stores what is due before Redo, which the new step then leaves nothing for", async () => {
-    await openWithPanel();
-    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
-    await command("edit.undo");
-    await moved();
-    await command("edit.redo");
-    expect(model().settings).toMatchObject({ depthFade: 0.8, style: "ball-stick" });
-  });
-
-  it.each(["document.save", "document.saveAs"])("puts the slider's value in the file of %s", async id => {
-    await openWithPanel();
-    await moved();
-    await command(id);
-    expect(model().settings.depthFade).toBe(0.8);
-    await vi.waitFor(() => expect(drawingWrites()).not.toHaveLength(0));
-    const written = saved(drawingWrites().at(-1)![1]);
-    expect(written.status === "current" && written.model.settings.depthFade).toBe(0.8);
-  });
-
-  it.each(["export.open", "tool.bond"])("stores the slider's value before %s", async id => {
-    await openWithPanel();
-    await moved();
-    await command(id);
-    expect(model().settings.depthFade).toBe(0.8);
-  });
-
-  it.each(["clipboard.copy", "the page's copy", "clipboard.cut", "the page's cut"])(
-    "stores the slider's value before %s", async way => {
-      await openWithPanel();
-      await moved();
-      // The desktop copy draws a picture, which this document can't; the web copy writes the selection as text.
-      host.desktop = false;
-      let written: unknown;
-      if (way.startsWith("clipboard.")) {
-        await command(way);
-        await vi.waitFor(() => expect(host.clipboard).toHaveBeenCalled());
-        written = host.clipboard.mock.calls.at(-1)![0];
-      } else {
-        const setData = vi.fn();
-        const event = new Event(way.endsWith("cut") ? "cut" : "copy", { bubbles: true, cancelable: true });
-        Object.defineProperty(event, "clipboardData", { value: { setData, types: [] } });
-        await act(async () => { document.body.dispatchEvent(event); });
-        written = setData.mock.calls;
-      }
-      expect(JSON.stringify(written)).toMatch(/depthFade[\\"]*:0\.8/);
-      if (way.endsWith("cut")) {
-        await vi.waitFor(() => expect(snapshot().pages[0]!.objects).toHaveLength(0));
-        await command("edit.undo");
-      }
-      expect(model().settings.depthFade).toBe(0.8);
-    });
-
-  it.each(["a press on it", "an edit that selects it", "a press beside everything"] as const)(
-    "stores the slider's value in its own molecule when another is chosen by %s", async way => {
-      await openWithPanel(drawing([molecule(), molecule("other", 400)]));
-      await moved();
-      if (way === "an edit that selects it") {
-        await act(async () => { commitUserEditForTests(selectDocumentObject(snapshot(), "other"), "Select other structure"); });
-      } else if (way === "a press on it") {
-        const target = container.querySelector("[data-object-id='other']")!;
-        const press = (type: string) => {
-          const event = new MouseEvent(type, {
-            bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: 413, clientY: 100
-          });
-          Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
-          target.dispatchEvent(event);
-        };
-        await act(async () => press("pointerdown"));
-        await act(async () => press("pointerup"));
-      } else {
-        await act(async () => window.__CHEMDRAFT_AGENT__!.click({ page: { x: 10, y: 10 } }));
-      }
-      await vi.waitFor(() => expect(model().settings.depthFade).toBe(0.8));
-      expect(liveLayer()).toBeNull();
-      expect(record("other").status).toBe("none");
-      if (way !== "a press beside everything") {
-        await command("structure.openInteractive3d");
-        await finishOpening("other");
-        expect(record("other").status).toBe("current");
-      }
-    });
-
-  it.each(["the New command", "the tab strip"] as const)("stores the slider's value in its own tab before %s leaves it", async way => {
-    await openWithPanel();
-    await command("document.new");
-    await command("document.previousTab");
-    await finishOpening();
-    await later(1_000);
-    await moved();
-    if (way === "the New command") await command("document.new");
-    else await act(async () => activeTabButton(false).click());
-    expect(snapshot().pages[0]!.objects).toHaveLength(0);
-    await act(async () => container.querySelector<HTMLButtonElement>("[data-document-tab-id] [role='tab']")!.click());
-    expect(model().settings.depthFade).toBe(0.8);
-  });
-
-  it("stores the slider's value when the panel is closed", async () => {
-    await openWithPanel();
-    await moved();
-    await act(async () => nativePanel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
-    expect(model().settings.depthFade).toBe(0.8);
-  });
-
-  it("stores the value when the panel's window is lost, and reopens it with one command", async () => {
-    await openWithPanel();
-    await moved();
-    const opens = () => vi.mocked(invoke).mock.calls.filter(([name, args]) =>
-      name === "open_plugin_panel_window" && (args as { request?: unknown } | undefined)?.request).length;
-    const before = opens();
-    await act(async () => window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, {
-      detail: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)
-    })));
-    expect(model().settings.depthFade).toBe(0.8);
-    await command("structure.openInteractive3d");
-    expect(opens()).toBe(before + 1);
-  });
-
-  it("sees the unsaved drawing when its tab is closed within the pause", async () => {
-    await openWithPanel();
-    await command("document.save");
-    await later(1_000);
-    await moved();
-    await act(async () => container.querySelector<HTMLButtonElement>(".document-tab-close")!.click());
-    expect(model().settings.depthFade).toBe(0.8);
-    expect(container.querySelector("[aria-modal='true']")).not.toBeNull();
-  });
-
-  it("writes the slider's value into a session saved within the pause", async () => {
-    await openWithPanel();
-    // Another change's save of the session comes due while the slider is still within its pause.
-    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
-    await later(600);
-    await move(80);
-    host.saveSession.mockClear();
-    await later(250);
-    expect(host.saveSession).toHaveBeenCalled();
-    const written = sessionRecord();
-    expect(written.status === "current" && written.model.settings.depthFade).toBe(0.8);
-  });
-
-  it("writes the slider's value into the session of a system quit", async () => {
-    await openWithPanel();
-    await moved();
-    await act(async () => { await host.quitFlush!("committed", 3); });
-    const written = sessionRecord();
-    expect(written.status === "current" && written.model.settings.depthFade).toBe(0.8);
-  });
-
-  it("writes the slider's value into the session an update restarts from", async () => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
-    await openWithPanel(drawing(), "windows");
-    let finishDownload!: () => void;
-    host.download = () => new Promise<void>(resolve => { finishDownload = resolve; });
-    const restore = setNativePromptProvider(async prompt =>
-      prompt.choices.some(choice => choice.id === "update") ? "update" : prompt.choices.find(choice => choice.cancel)!.id);
-    try {
-      await command("app.checkForUpdates");
-      await vi.waitFor(() => expect(finishDownload).toBeDefined());
-      await later(1_000);
-      await moved();
+      await command("document.save");
+      await later(10);
+      // The session's save after that one is still waiting when the drag starts.
       host.saveSession.mockClear();
-      await act(async () => { finishDownload(); });
-      await vi.waitFor(() => expect(host.saveSession.mock.calls.some(([session]) => session.updateRestart)).toBe(true));
-      const written = saved(host.saveSession.mock.calls.find(([session]) => session.updateRestart)![0].tabs![0]!.contents);
-      expect(written.status === "current" && written.model.settings.depthFade).toBe(0.8);
-    } finally {
-      restore();
-    }
-  });
-
-  it("asks whether to save a drawing whose only change is still within the pause", async () => {
-    saveAskToSaveBeforeQuit(true);
-    await openWithPanel();
-    await command("document.save");
-    await later(1_000);
-    await moved();
-    await act(async () => { await host.quit?.(1); });
-    expect(model().settings.depthFade).toBe(0.8);
-    expect(container.querySelector("[aria-modal='true']")).not.toBeNull();
-  });
-
-  it("stores the value after the pause when the panel is loaded again in the middle", async () => {
-    await openWithPanel();
-    await moved();
-    await act(async () => nativeRoot!.unmount());
-    nativeContainer!.remove();
-    await mountNativePanel();
-    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.mocked(invoke) });
-    await act(async () => { await requestWorkshop3dPanelSnapshot(0); });
-    await painted();
-    expect(model().settings.depthFade).toBe(0.3);
-    await later(400);
-    expect(model().settings.depthFade).toBe(0.8);
-    await vi.waitFor(() => expect(slider().value).toBe("80"));
-  });
-
-  it("stores the value and then deletes when the molecule is deleted in the middle", async () => {
-    await openWithPanel();
-    await moved();
-    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })));
-    expect(snapshot().pages[0]!.objects).toHaveLength(0);
-    await command("edit.undo");
-    expect(model().settings.depthFade).toBe(0.8);
-  });
-
-  it("drops the change, and says why, when another writer deletes the molecule in the middle", async () => {
-    await openWithPanel();
-    await moved();
-    await act(async () => {
-      commitUserEditForTests({ ...snapshot(), pages: [{ ...snapshot().pages[0]!, objects: [] }],
-        selection: { ...snapshot().selection, objectIds: [] } }, "Outside delete");
-    });
-    expect(status()).toContain(NOT_KEPT);
-    await painted();
-    await vi.waitFor(() => expect(nativePanel().textContent).toContain(NOT_KEPT));
-    await later(1_000);
-    expect(snapshot().pages[0]!.objects).toHaveLength(0);
-    await command("edit.undo");
-    expect(model().settings.depthFade).toBe(0.3);
-  });
-
-  it.each(["a tool command", "another selection"] as const)(
-    "never stores over an outside record that arrives together with %s", async way => {
-      await openWithPanel(drawing([molecule(), molecule("other", 400)]));
-      await moved();
-      const before = model();
-      const outside = withModel3d(object(), { ...structuredClone(before), settings: { ...before.settings, depthFade: 0.1 } });
-      const edited = { ...snapshot(), pages: [{ ...snapshot().pages[0]!, objects: [outside, object("other")] }] };
-      await act(async () => {
-        commitUserEditForTests(way === "another selection" ? selectDocumentObject(edited, "other") : edited, "Outside model edit");
-        if (way === "a tool command") {
-          window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "tool.bond" } }));
-        }
-      });
+      const before = snapshot();
+      expect(unsaved()).toBe(false);
+      await onSlider("pointerdown");
+      for (let movement = 0; movement < 20; movement += 1) {
+        await drag(31 + movement);
+        if (movement === 5) await command("view.zoomPercent.125");
+        if (movement === 9) await command("view.zoomPercent.100");
+        await painted();
+        await later(60);
+        expect(snapshot()).toBe(before);
+        expect(unsaved()).toBe(false);
+        expect(slider().value).toBe(String(31 + movement));
+      }
+      // The pointer is still down when that save comes due.
       await later(1_000);
-      expect(model().settings.depthFade).toBe(0.1);
-      // The tool says its own words after the command; the selection leaves the reason on the status line.
-      if (way === "another selection") expect(status()).toContain("Change 3D depth fade was not kept");
+      expect(snapshot()).toBe(before);
+      expect(host.saveSession).toHaveBeenCalled();
+      expect(savedFade(host.saveSession.mock.calls.at(-1)![0].tabs![0]!.contents)).toBe(0.3);
+      await letGo();
+      expect(unsaved()).toBe(true);
+      await expectOneStepTo(0.5);
     });
 
-  it("keeps the reason for a dropped change in the panel until something changes again", async () => {
-    await openWithPanel(drawing([molecule(), molecule("other", 400)]));
-    await moved();
-    const changed = applyPatch(snapshot(), { op: "updateObject", objectId: "m", changes: { x: object().x + 20 } });
-    await act(async () => { commitUserEditForTests(selectDocumentObject(changed, "other"), "Move and select"); });
-    expect(model().settings.depthFade).toBe(0.3);
-    await vi.waitFor(() => expect(nativePanel().textContent).toContain(NOT_KEPT));
-    await later(1_000);
-    expect(model().settings.depthFade).toBe(0.3);
-    expect(nativePanel().textContent).toContain(NOT_KEPT);
-    await command("tool.bond");
-    await vi.waitFor(() => expect(nativePanel().textContent).not.toContain(NOT_KEPT));
+  it.each(["Undo", "Redo"] as const)("runs %s on the stored value in the middle of a drag, and one step follows", async way => {
+    await openWithPanel();
+    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+    await later(10);
+    if (way === "Redo") await command("edit.undo");
+    await pointerDrag(55, 80);
+    await command(way === "Undo" ? "edit.undo" : "edit.redo");
+    const style = way === "Undo" ? "ball-stick" : "wireframe";
+    expect(model().settings).toMatchObject({ depthFade: 0.3, style });
+    expect(slider().value).toBe("80");
+    await letGo();
+    expect(model().settings).toMatchObject({ depthFade: 0.8, style });
+    await command("edit.undo");
+    expect(model().settings).toMatchObject({ depthFade: 0.3, style });
   });
 
-  it("leaves nothing for the pause to do once the model has ended", async () => {
+  it.each(["document.save", "document.saveAs", "an autosave"] as const)(
+    "writes the stored value on %s in the middle of a drag, and one step follows", async way => {
+      await openWithPanel();
+      await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+      host.saveSession.mockClear();
+      await pointerDrag(80);
+      if (way === "an autosave") {
+        await later(1_000);
+        expect(savedFade(host.saveSession.mock.calls.at(-1)![0].tabs![0]!.contents)).toBe(0.3);
+      } else {
+        await command(way);
+        await vi.waitFor(() => expect(drawingWrites()).not.toHaveLength(0));
+        expect(savedFade(drawingWrites().at(-1)![1])).toBe(0.3);
+      }
+      await letGo();
+      expect(model().settings.depthFade).toBe(0.8);
+      await command("edit.undo");
+      expect(model().settings).toMatchObject({ depthFade: 0.3, style: "wireframe" });
+    });
+
+  it("exports the stored value from the native Export window in the middle of a drag, and one step follows", async () => {
     await openWithPanel();
-    await moved();
-    await command("tool.bond");
-    const ended = snapshot();
-    await later(2_000);
-    expect(snapshot()).toBe(ended);
+    await pointerDrag(80);
+    const stored = snapshot();
+    await command("export.open");
+    await later(10);
+    const dialog = host.dialogSnapshot!;
+    if (dialog.type !== "snapshot" || dialog.dialogKind !== "export") throw new Error("Missing Export snapshot");
+    const options = { ...dialog.data.options, format: "svg" as const, filename: "model.svg", destinationPath: undefined };
+    host.saveDialog.mockResolvedValue("/tmp/model.svg");
+    const windowLabel = `dialog-main-export-${host.dialogOpens}`;
+    const fromDialog = (type: "ready" | "action", data: unknown, requestId: string) => act(async () => host.deliver!({
+      senderWindowId: windowLabel, windowLabel, message: { ...dialog, type, data, requestId }
+    }));
+    await fromDialog("ready", {}, "export-ready");
+    await fromDialog("action", { action: "export", options }, "export-press");
+    await vi.waitFor(() => expect(host.writeFile.mock.calls.some(([path]) => path === "/tmp/model.svg")).toBe(true));
+    const expected = (await exportPhase4Svg(stored, options.svg)).contents;
+    expect(host.writeFile.mock.calls.find(([path]) => path === "/tmp/model.svg")![1]).toBe(expected);
+    await letGo();
+    await expectOneStepTo(0.8);
+  });
+
+  it("leaves an outside record that arrives in mid-drag, and letting go changes only the slider's own setting", async () => {
+    await openWithPanel();
+    await pointerDrag(60);
+    const outside = withModel3d(object(), {
+      ...structuredClone(model()), settings: { ...model().settings, depthFade: 0.1, perspective: 0.9, style: "wireframe" }
+    });
+    await act(async () => {
+      commitUserEditForTests({ ...snapshot(), pages: [{ ...snapshot().pages[0]!, objects: [outside] }] }, "Outside model edit");
+    });
+    await later(1_000);
+    expect(model().settings).toMatchObject({ depthFade: 0.1, perspective: 0.9, style: "wireframe" });
+    await drag(80);
+    await letGo();
+    expect(model().settings).toMatchObject({ depthFade: 0.8, perspective: 0.9, style: "wireframe" });
+    await command("edit.undo");
+    expect(model().settings).toMatchObject({ depthFade: 0.1, perspective: 0.9, style: "wireframe" });
+  });
+
+  it.each(["the slider", "a drop-down list"] as const)(
+    "does not commit an open color preview while a slider moves; a change by %s commits it as its own step", async way => {
+      await openWithPanel();
+      const color = () => object().style.bondColor;
+      const before = color();
+      await command("document.save");
+      await later(1_000);
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent(PALETTE_COMMAND_PREVIEW_EVENT, {
+          detail: { commandId: moleculeStructureBondColorCommandId("#0000ff") }
+        }));
+      });
+      await later(10);
+      expect(color()).toBe("#0000ff");
+      const previewed = snapshot();
+      await pointerDrag(40, 50, 60);
+      await later(1_000);
+      expect(snapshot()).toBe(previewed);
+      expect(unsaved()).toBe(false);
+      await command("document.save");
+      await later(10);
+      expect((openNativeDocument(drawingWrites().at(-1)![1]).document!.pages[0]!.objects[0] as MoleculeObject).style.bondColor)
+        .toBe(before);
+      if (way === "the slider") await letGo();
+      else {
+        await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+        await later(10);
+      }
+      // Any write commits the preview open at that moment, the panel's lists and sliders alike.
+      await command("edit.undo");
+      expect(color()).toBe("#0000ff");
+      expect(model().settings).toMatchObject({ depthFade: 0.3, style: "ball-stick" });
+      await command("edit.undo");
+      expect(color()).toBe(before);
+    });
+
+  const WAYS = {
+    "pointer up": async () => { await onSlider("pointerup"); },
+    "lost capture": async () => { await onSlider("lostpointercapture"); },
+    "pointer cancel": async () => { await onSlider("pointercancel"); },
+    "key up": async () => { await sliderKey("keyup", "Shift"); },
+    "blur": async () => { await act(async () => slider().blur()); await later(10); },
+    "a change with no key down": async () => { await sliderChange(); },
+    "Escape": async () => { await sliderKey("keydown", "Escape"); },
+    "the close button": async () => {
+      await act(async () => nativePanel().querySelector<HTMLButtonElement>("[aria-label='Close 3D Workshop']")!.click());
+      await later(10);
+    },
+    "the command": async () => { await command("structure.openInteractive3d"); await later(10); },
+    "the panel's window being lost": async () => {
+      await act(async () => window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, {
+        detail: pluginPanelWindowLabel(WORKSHOP3D_PANEL_IDENTITY)
+      })));
+      await later(10);
+    },
+    "the slider being removed": async () => { await act(async () => nativeRoot!.unmount()); nativeRoot = undefined; await later(10); }
+  };
+
+  it.each(Object.keys(WAYS) as (keyof typeof WAYS)[])("stores once by %s", async way => {
+    await openWithPanel();
+    await act(async () => slider().focus());
+    await pointerDrag(55, 80);
+    await WAYS[way]();
+    expect(model().settings.depthFade).toBe(0.8);
+    const after = snapshot();
+    if (nativeRoot) {
+      await onSlider("pointerup");
+      await onSlider("lostpointercapture");
+      await sliderKey("keyup", "ArrowRight");
+      await sliderChange();
+      await act(async () => slider().blur());
+    }
+    await later(1_000);
+    expect(snapshot()).toBe(after);
+    await expectOneStepTo(0.8);
+  });
+
+  it("stores once when the slider is disabled by the model folding into the drawing", async () => {
+    await openWithPanel();
+    await pointerDrag(55, 80);
+    await command("structure.model3d.show2d");
+    await painted();
+    await later(10);
+    expect(slider().disabled).toBe(true);
+    await onSlider("pointerup");
+    await act(async () => {
+      host.times.forEach(time => { time.frame(0); time.frame(LIVE_OPEN_MS + 1); });
+      await settled();
+    });
+    expect(model()).toMatchObject({ show: "2d", settings: { depthFade: 0.8 } });
+    await command("edit.undo");
+    expect(model()).toMatchObject({ show: "3d", settings: { depthFade: 0.3 } });
+  });
+
+  it("makes one step of a held arrow key", async () => {
+    await openWithPanel();
+    await act(async () => slider().focus());
+    const before = snapshot();
+    for (const value of [31, 32, 33, 34]) {
+      await sliderKey("keydown", "ArrowRight");
+      await drag(value);
+      await sliderChange();
+    }
+    expect(snapshot()).toBe(before);
+    await sliderKey("keyup", "ArrowRight");
+    await expectOneStepTo(0.34);
+  });
+
+  it.each(["with", "without"] as const)(
+    "blocks nothing when a key-up never comes, %s the window losing the keyboard before a pointer drag", async blurred => {
+      await openWithPanel();
+      await act(async () => slider().focus());
+      await sliderKey("keydown", "ArrowRight");
+      await drag(40);
+      await sliderChange();
+      expect(model().settings.depthFade).toBe(0.3);
+      if (blurred === "with") {
+        await act(async () => slider().blur());
+        await later(10);
+        expect(model().settings.depthFade).toBe(0.4);
+      }
+      await pointerDrag(60, 70);
+      await letGo();
+      expect(model().settings.depthFade).toBe(0.7);
+      await command("edit.undo");
+      expect(model().settings.depthFade).toBe(0.4);
+      await command("edit.undo");
+      expect(model().settings.depthFade).toBe(0.3);
+    });
+
+  it.each(["a press beside everything", "an edit that selects another", "a new tab", "the tab strip"] as const)(
+    "writes nothing anywhere when %s comes before the slider is let go", async way => {
+      await openWithPanel(drawing([molecule(), molecule("other", 400)]));
+      if (way === "the tab strip") {
+        await command("document.new");
+        await command("document.previousTab");
+        await finishOpening();
+        await later(1_000);
+      }
+      const stored = object();
+      await pointerDrag(80);
+      if (way === "a new tab") await command("document.new");
+      else if (way === "the tab strip") await act(async () => activeTabButton(false).click());
+      else if (way === "an edit that selects another") {
+        await act(async () => { commitUserEditForTests(selectDocumentObject(snapshot(), "other"), "Select other structure"); });
+      } else await act(async () => window.__CHEMDRAFT_AGENT__!.click({ page: { x: 10, y: 10 } }));
+      const after = snapshot();
+      await painted();
+      await later(10);
+      // The old slider is gone from the panel; whatever it still says is for a molecule that is not the selected one.
+      await later(1_000);
+      expect(snapshot()).toBe(after);
+      if (way === "a new tab") await command("document.previousTab");
+      if (way === "the tab strip") await act(async () => activeTabButton(false).click());
+      expect(object().atoms).toEqual(stored.atoms);
+      expect(model().settings.depthFade).toBe(0.3);
+      if (way !== "a new tab" && way !== "the tab strip") expect(record("other").status).toBe("none");
+    });
+
+  // Two waits that stay in 1.2.6: the document holds the last stored state, and only the waiting change can be lost.
+
+  /** Ethoxide turned on the page, with its charge mark: what a tab change must not lose. */
+  function markedDrawing(): ChemDraftDocument {
+    const plain = drawing([{ ...molecule(), rotation: 30 }]);
+    return selectDocumentObject(applyChargeToolAtNativeAtom(plain, -1,
+      { kind: "atom", objectId: "m", atomId: "c", distanceToPointer: 0 }), "m");
+  }
+  const drawn = (document: ChemDraftDocument) => document.pages[0]!.objects.map(item =>
+    item.type === "molecule" ? withoutModel3d(item) : item);
+
+  /** Save writes the last stored state, whole, and a tab away and back loses nothing of the drawing. */
+  async function expectSaveAndTabsKeepTheDrawing(stored: ChemDraftDocument, storedModel: Model3dReadonly<Model3dRecordV1>) {
+    await command("document.save");
+    await vi.waitFor(() => expect(drawingWrites()).not.toHaveLength(0));
+    const reopened = openNativeDocument(drawingWrites().at(-1)![1]).document!;
+    expect(drawn(reopened)).toEqual(drawn(stored));
+    expect(saved(drawingWrites().at(-1)![1])).toMatchObject({ status: "current", model: storedModel });
+    await command("document.new");
+    await later(1_000);
+    await command("document.previousTab");
+    await later(1_000);
+    expect(drawn(snapshot())).toEqual(drawn(stored));
+  }
+
+  it("keeps the drawing when a 3D change waits because the Rotate box is open", async () => {
+    await openWithPanel(markedDrawing());
+    expect(snapshot().pages[0]!.objects.map(item => item.type)).toContain("electron-mark");
+    const stored = snapshot();
+    const storedModel = model();
+    await command("layout.rotateMolecule");
+    await changeNative(container.querySelector('[aria-label="Z rotation degrees"]')!, "45");
+    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+    await later(1_000);
+    expect(model().settings.style).toBe("ball-stick");
+    await expectSaveAndTabsKeepTheDrawing(stored, storedModel);
+  });
+
+  /** An atom pulled and let go; the engine has not answered. */
+  async function pullAndLetGo() {
+    const live = host.models.at(-1)!;
+    const box = live.box()!;
+    let grab: { x: number; y: number } | undefined;
+    for (let x = box.x; x <= box.x + box.width && !grab; x += 1) {
+      for (let y = box.y; y <= box.y + box.height && !grab; y += 1) {
+        if (live.hitTest({ pointerId: 9, x, y, pointerType: "mouse" }) === "atom") grab = { x, y };
+      }
+    }
+    const to = { x: grab!.x + 20, y: grab!.y + 10 };
+    await act(async () => pointer("pointerdown", grab!));
+    await act(async () => {
+      pointer("pointermove", to);
+      host.times.forEach(time => time.frame());
+      host.sessions.at(-1)!.frame(0.3);
+      host.times.forEach(time => time.frame());
+    });
+    await act(async () => pointer("pointerup", to));
+    expect(host.sessions.at(-1)!.busy()).toBe(true);
+  }
+
+  it("keeps the drawing when a 3D change waits because a pull settles", async () => {
+    await openWithPanel(markedDrawing());
+    const stored = snapshot();
+    const storedModel = model();
+    await pullAndLetGo();
+    await changeNative(nativePanel().querySelector("[data-setting='style']")!, "wireframe");
+    await later(1_000);
+    expect(model().settings.style).toBe("ball-stick");
+    await expectSaveAndTabsKeepTheDrawing(stored, storedModel);
   });
 
   it("sends no snapshot for a turn or zoom that leaves every displayed field unchanged", async () => {

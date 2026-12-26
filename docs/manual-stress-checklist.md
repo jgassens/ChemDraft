@@ -503,25 +503,27 @@ its painted, rotated bounds.
   with the panel open: only the panel closes; the model stays live. Run it again to reopen.
 - Check 2D / 3D / Both, every Style, Look, Hydrogens, Atom labels and Background choice, Depth fade
   and Perspective, and Size / 100%. The live picture changes at once; each drop-down choice and size is one Undo
-  step. Drag each slider slowly through many values without resting half a second: the picture follows throughout and
-  one Undo step appears half a second after the last movement, or none if the value returned to its start. Do the same
-  with a held Arrow key, Home and End, a trackpad, a pen and a finger, and with another window or app taking the focus
-  in the middle: nothing stays held, and Undo is never refused because of a slider. Rest longer than half a second in
-  the middle of a drag: that makes two steps. A drag that starts within a second of an earlier change may also make
-  two, where the session's autosave falls inside it.
-- Within half a second of moving a slider, try each of these, and check that the new value is in the right molecule,
-  document, file or clipboard: Undo (it takes back the slider's change) and Redo, by menu and shortcut; Save and Save
-  As (open the file); Export; Copy and Cut, by menu and shortcut (paste, or paste into another window); clicking
-  another molecule; another tab; another tool; closing the panel; closing a saved tab (it asks to save); quitting with
-  a saved document (it asks to save; also with the question turned off, then reopen); waiting for autosave, ending the
-  app from the system and reopening. On Windows and Linux also check for updates and move a slider while the update
-  downloads: the restarted app holds the value. Move the slider again after an Undo in the middle of a drag: it is a
-  new step.
-- Reload the document window or delete the molecule just after moving a slider. If an agent or plugin replaces the
-  model, changes the structure or removes the molecule within that half second, the slider's change is dropped and the
-  panel says why, until the selection, view or tool changes; the other writer's change is never overwritten.
-- While a slider is held in the panel, Alt on Windows and Linux does what the window that has the keyboard does with it
-  (the panel window has no menu bar); the value is stored after the pause either way.
+  step.
+- Drag each slider slowly through many values, resting in the middle: the picture and the thumb follow, the tab's
+  unsaved mark does not change and Undo still names the step before. Let go: exactly one Undo step, or none when the
+  value is back where it began. Repeat with mouse, trackpad, pen and finger, in every panel window: the value is stored
+  on letting go, once, and never in the middle of a drag (watch WebKitGTK and WKWebView in particular, and a finger
+  drag that wanders up or down). Hold an Arrow key, then Home and End: a held key is one step. With a screen reader
+  (VoiceOver, Narrator, Orca), raise and lower the slider: each change is stored.
+- Hold a slider and, without letting go: switch to another app; press Escape; close the panel by its button and by
+  the command (each keeps the value shown, as one step); choose 2D; Undo and Redo by shortcut (they act on the stored
+  value, and letting go then adds one step); Save, Export and Copy (they hold the stored value); wait for autosave;
+  click another molecule, another tab or another tool (nothing is written, unless the value was already stored by the
+  panel window losing the keyboard). Afterwards nothing is stuck: the slider, Undo and Redo work, and reopening the
+  panel and clicking a slider adds no step of its own.
+- Let an agent or plugin replace the model while a slider is held: its values stay, and letting go changes only that
+  slider's setting. Open the system Colors panel, pick without confirming, then drag a slider: the pick is not
+  committed while the slider moves; letting go commits it as its own step, as a drop-down choice does.
+- On Windows and Linux, tap Alt while dragging a slider: the panel window has no menu bar, so nothing opens; the
+  release of any key, Alt included, stores the value so far as one step, and the drag goes on to a second.
+- With the Rotate or stretch box open, change the style in the panel, and separately change it while a pull settles;
+  Save and change tabs at that moment: the file opens with the drawing and the last stored model, and the drawing is
+  unchanged; only the waiting 3D change may be missing.
 - Resize a model until its size message appears in the panel. After the resize's record lands, choose a drawing tool
   and then 2D: the old message never hides the current Select-tool or 2D guidance. Repeat a modeling refusal and
   change the molecule, display mode or tool: the refusal stays until that change, then clears without a timer.
@@ -3431,8 +3433,8 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   so no reason shows). It comes back by itself when the model stops, and nothing else in the panel moves.
 - On Windows and Linux the panel window has no menu bar: Alt there does nothing, and a click with Alt held draws as
   any click does.
-- Drag Depth fade and at once press the panel's button, or right-click and choose Draw 3D View: the new value is
-  kept as its own Undo step before the drawing.
+- Drag Depth fade, let go and at once press the panel's button, or right-click and choose Draw 3D View: the new
+  value is kept as its own Undo step before the drawing.
 - The browser demo has no Draw 3D View anywhere.
 
 ## Art toolbar on a selected group (macOS, Windows and Linux)

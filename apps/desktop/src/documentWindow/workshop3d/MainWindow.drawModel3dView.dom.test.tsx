@@ -762,16 +762,6 @@ describe("Draw 3D View in MainWindow", () => {
     return () => act(async () => pointer("pointerup", { x: at.x + 30, y: at.y + 15 }));
   }
 
-  /** A depth fade the live model shows and has not stored yet. */
-  async function slideDepthFade(percent: number) {
-    const slider = panelElement().querySelector<HTMLInputElement>("[data-setting='depthFade']")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(percent));
-      slider.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(host.models.at(-1)!.hasDue()).toBe(true);
-  }
-
   for (const shown of ["3d", "both"] as const) {
     it(`draws the view shown as ${shown === "3d" ? "3D" : "Both"} from the panel's button, shows 2D, and one Undo brings all back`, async () => {
       await openWithPanel();
@@ -925,40 +915,6 @@ describe("Draw 3D View in MainWindow", () => {
       });
     }
   }
-
-  for (const entry of ["the panel's button", "the right-click menu"] as const) {
-    it(`stores a slider's waiting value as its own step before drawing from ${entry}`, async () => {
-      await openFor(entry);
-      const before = object();
-      const fade = stored().settings.depthFade;
-      await slideDepthFade(80);
-      if (entry === "the panel's button") await pressButton();
-      else await contextDraw();
-      await drawn(before);
-      await frames(4);
-      expect(stored().show).toBe("2d");
-      expect(stored().settings.depthFade).toBe(0.8);
-      expect(status()).toContain("Drew the 3D view");
-      expect(status()).not.toContain("not kept");
-      expect(host.models.at(-1)!.state().phase).toBe("2d");
-      await registryCommand("edit.undo");
-      expect(stored().show).toBe("3d");
-      expect(stored().settings.depthFade).toBe(0.8);
-      await registryCommand("edit.undo");
-      expect(stored().settings.depthFade).toBe(fade);
-    });
-  }
-
-  it("draws nothing when a slider's waiting value can't be stored, and leaves that message", async () => {
-    await openWithPanel();
-    const before = object();
-    await slideDepthFade(80);
-    host.writeFails = "the page is locked";
-    await menuCommand("structure.model3d.drawView");
-    await act(async () => { await settle(); });
-    expect(status()).toBe("Change 3D depth fade was not kept: the page is locked.");
-    expect(object()).toBe(before);
-  });
 
   it("writes nothing when the model moves while the page-size question is open", async () => {
     let answer!: (choice: string) => void;

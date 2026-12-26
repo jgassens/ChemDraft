@@ -144,7 +144,7 @@ describe("3D Workshop controller", () => {
       .toBe("ball-stick");
   });
 
-  it("sends every panel setting and size to the model and record, batches a slider, and follows undo", async () => {
+  it("sends every panel setting and size to the model and record, only shows a moving slider, and follows undo", async () => {
     const t = setup();
     await opened(t);
     const choices = [
@@ -156,14 +156,15 @@ describe("3D Workshop controller", () => {
       expect(stored(t).settings[key]).toBe(value);
       expect(t.controller.panel.snapshot().settings[key]).toBe(value);
     }
-    t.controller.panel.setSetting("m", "perspective", 0.3);
-    t.controller.panel.setSetting("m", "perspective", 0.7);
-    expect(stored(t).settings.perspective).toBe(0.2);
+    const moving = t.document();
+    t.controller.panel.preview("m", "perspective", 0.3);
+    t.controller.panel.preview("m", "perspective", 0.7);
+    t.controller.panel.preview("other", "perspective", 0.9);
+    expect(t.document()).toBe(moving);
     expect(t.controller.panel.snapshot().settings.perspective).toBe(0.7);
-    expect(t.controller.storeDue()).toBe(true);
+    t.controller.panel.setSetting("m", "perspective", 0.7);
     expect(stored(t).settings.perspective).toBe(0.7);
     expect(t.labels.filter(label => label === "Change 3D perspective")).toHaveLength(1);
-    expect(t.controller.storeDue()).toBe(false);
 
     const center = stored(t).view.offset;
     t.controller.panel.setSize("m", 1.5);
@@ -175,62 +176,22 @@ describe("3D Workshop controller", () => {
     expect(t.controller.panel.snapshot().settings.style).toBe("stick");
   });
 
-  it.each(["same molecule", "moved", "outside record", "deleted"] as const)(
-    "stores what is due at a model's end only onto the molecule it knows (%s), and says why not", async how => {
-      const t = setup();
+  it.each(["another selection", "another tool", "a deleted molecule"] as const)(
+    "writes nothing of a slider that was not let go when its model ends with %s", async how => {
+      const t = setup([molecule(), molecule("other", 400)]);
       await opened(t);
-      t.controller.panel.setSetting("m", "perspective", 0.8);
-      const old = first(t);
-      const model = stored(t);
-      const next = how === "moved" ? { ...old, x: old.x + 20 } : how === "outside record"
-        ? withModel3d(old, { ...structuredClone(model), settings: { ...model.settings, style: "wireframe" } }) : old;
+      t.controller.panel.preview("m", "perspective", 0.8);
+      const before = first(t);
       const labels = t.labels.length;
-      // With the tool, in one step.
-      t.window.selectTool = false;
-      t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: how === "deleted" ? [] : [next] }] });
-      const kept = how === "same molecule";
-      expect(t.labels).toHaveLength(labels + (kept ? 1 : 0));
-      if (how !== "deleted") {
-        expect(stored(t).settings.perspective).toBe(kept ? 0.8 : 0.2);
-        expect(stored(t).settings.style).toBe(how === "outside record" ? "wireframe" : "ball-stick");
-      }
-      const why = kept ? "" : "Change 3D perspective was not kept: the drawing changed.";
-      expect(t.controller.panel.snapshot().status).toBe(why);
-      // It stays until something changes again.
-      t.sync();
-      expect(t.controller.panel.snapshot().status).toBe(why);
-      t.window.selectTool = true;
-      t.sync();
-      expect(t.controller.panel.snapshot().status).toBe("");
+      if (how === "another selection") t.select(["other"]);
+      else if (how === "another tool") {
+        t.window.selectTool = false;
+        t.sync();
+      } else t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [molecule("other", 400)] }] });
+      t.controller.panel.setSetting("m", "perspective", 0.8);
+      if (how === "another tool") expect(first(t)).toBe(before);
+      expect(t.labels).toHaveLength(labels);
     });
-
-  it("leaves what is due to wait out a held gesture, which may move the molecule first", async () => {
-    const t = setup();
-    await opened(t);
-    t.controller.panel.setSetting("m", "perspective", 0.8);
-    t.window.drawingHeld = true;
-    t.sync();
-    expect(t.controller.storeDue()).toBe(false);
-    t.window.drawingHeld = false;
-    t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [{ ...first(t), x: 120 }] }] });
-    expect(t.controller.storeDue()).toBe(true);
-    expect(stored(t).settings.perspective).toBe(0.8);
-  });
-
-  it("does not store over a molecule it has not been shown yet when asked for what is due", async () => {
-    let document: ChemDraftDocument | undefined;
-    const t = setup();
-    await opened(t);
-    t.controller.panel.setSetting("m", "perspective", 0.8);
-    // An edit that has landed and has not been rendered: the controller's commit sees it first.
-    const model = stored(t);
-    const edited = withModel3d(first(t), { ...structuredClone(model), settings: { ...model.settings, style: "wireframe" } });
-    document = { ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [edited] }] };
-    t.land(document);
-    expect(t.controller.storeDue()).toBe(false);
-    expect(t.document()).toBe(document);
-    expect(t.statuses.at(-1)).toBe("Change 3D perspective was not kept: the drawing changed.");
-  });
 
   it("ends on a structure change with the outdated record kept and no new write", async () => {
     const t = setup();

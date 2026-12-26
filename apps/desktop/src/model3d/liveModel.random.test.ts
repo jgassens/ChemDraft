@@ -15,7 +15,7 @@ import type { AtomPullHydrogenPlacer, AtomPullState } from "../atomPull/atomPull
 import type { LiveShape } from "./liveFrame";
 import { drawSmiles } from "../atomPull/atomPullTestKit";
 import { layoutLiveRecord } from "./liveFrame";
-import { LIVE_PAUSE_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dPointer } from "./liveModel";
+import { LiveModel3d, type LiveModel3dHold, type LiveModel3dPointer } from "./liveModel";
 import {
   FakeSession, fakeFirstShape, fakeOpenPull, manualTime, rdkitHydrogens, recordingSurface, settle
 } from "./liveModelTestKit";
@@ -290,13 +290,7 @@ async function run(seed: number): Promise<string[]> {
         late.splice(0, 1).forEach(resolve => resolve());
         await settle();
         break;
-      case "tick": {
-        const ms = random.pick([0, 16, 16, 100, 300, 800]);
-        time.frame(ms);
-        // Long enough for a slider's pause, which the test's clock does not run: what is due is handed out.
-        if (ms >= LIVE_PAUSE_MS) live.storeDue();
-        break;
-      }
+      case "tick": time.frame(random.pick([0, 16, 16, 100, 300, 800])); break;
       case "store": store(); break;
       case "select": live.setSelected(random.next() < 0.5); break;
       case "double": {
@@ -339,7 +333,6 @@ async function run(seed: number): Promise<string[]> {
       each.converge();
     }
     for (let frame = 0; frame < 4; frame += 1) time.frame(1000);
-    live.storeDue();
     store();
     if (time.waiting() === 0 && late.length === 0 && queue.length === 0 && sessions.every(each => !each.busy())) break;
   }

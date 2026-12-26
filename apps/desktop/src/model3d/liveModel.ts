@@ -11,8 +11,6 @@
  *   order. A record is handed out only when it differs from the last one in what a record holds. None during an
  *   action, none for a click that changed nothing. A record from outside (undo, redo) replaces what is shown and is
  *   never answered.
- * - Depth fade and perspective come from sliders, many times a second: they are due at once and handed out after a
- *   pause (`LIVE_PAUSE_MS`), so that one drag is one record with nothing knowing whether a slider is held.
  * - No frame is asked for while nothing moves. Nothing it starts outlives `dispose()`.
  */
 import {
@@ -54,8 +52,6 @@ import { model3dDrawingView, storedModel3dView } from "./view";
 /** At least this long, so that a small molecule does not snap into 3D. */
 export const LIVE_OPEN_MS = 750;
 export const LIVE_CLOSE_MS = 600;
-/** How long a slider must rest before its change is handed out. */
-export const LIVE_PAUSE_MS = 500;
 /** Between 3D and Both the model travels to its place and back. */
 const MOVE_MS = 400;
 /** A settled pull eases in from where the pointer left it. */
@@ -299,7 +295,8 @@ export class LiveModel3d {
   private frameCancel?: () => void;
   private lastLayout?: Model3DLayout;
   private lastPose?: LivePose;
-  private pause?: ReturnType<typeof setTimeout>;
+  /** Where a moving slider is: drawn and reported by `settings()`, never part of the model or a record. */
+  private previewed: Partial<Model3dSettings> = {};
   private readonly pressedHydrogens = new PressedHydrogens();
   private disposed = false;
   private readonly lifetime = new AbortController();
@@ -359,18 +356,20 @@ export class LiveModel3d {
 
   /** Plain values for a settings window; the live view itself never crosses to it. */
   settings(): Model3dSettings | undefined {
-    const settings = this.model?.settings ?? this.displayOnly?.settings;
+    const settings = this.model ? this.shownSettings(this.model) : this.displayOnly?.settings;
     return settings ? { ...settings } : undefined;
   }
 
-  /** Something finished is not handed out yet. */
-  hasDue(): boolean {
-    return this.due.length > 0;
+  /** A slider that is still moving: its value is only shown, until `setSetting` stores one. */
+  preview(key: "depthFade" | "perspective", value: number): void {
+    if (this.disposed || !this.model) return;
+    this.previewed = { ...this.previewed, [key]: value };
+    this.requestDraw();
   }
 
-  /** Hands out what is due without waiting for a slider's pause: the document is about to be read. */
-  storeDue(): void {
-    this.handOut();
+  /** The settings window is closing and can no longer let its slider go: what is shown is stored. */
+  storePreview(): void {
+    for (const [key, value] of Object.entries(this.previewed)) this.setSetting(key as "depthFade" | "perspective", value as number);
   }
 
   /** Sets the model's size about its own middle, leaving the drawing's size alone. */
@@ -500,6 +499,10 @@ export class LiveModel3d {
 
   setSetting<K extends keyof Model3dSettings>(key: K, value: Model3dSettings[K]): void {
     if (this.disposed) return;
+    if (key in this.previewed) {
+      delete this.previewed[key];
+      this.requestDraw();
+    }
     if (this.phase === "preparing") {
       // No new model yet: it gets the setting when it is made, in its record.
       this.freshSettings = { ...this.freshSettings, [key]: value };
@@ -512,12 +515,7 @@ export class LiveModel3d {
     // A new shape's opening hands out the whole model; anything else is its own step.
     if (this.committed && !this.opensFresh) {
       this.due.push({ label: settingLabel(key), aspect: key });
-      if (key === "depthFade" || key === "perspective") {
-        clearTimeout(this.pause);
-        this.pause = setTimeout(() => this.handOut(), LIVE_PAUSE_MS);
-      } else {
-        this.handOut();
-      }
+      this.handOut();
     }
     this.requestDraw();
   }
@@ -553,13 +551,12 @@ export class LiveModel3d {
   }
 
   /**
-   * For a reader of the record (Draw 3D View), on a model at rest: a held press is let go and what a slider has due is
-   * stored without its pause. False when no record could be made of it.
+   * For a reader of the record (Draw 3D View), on a model at rest: a held press is let go, which stores what it did.
+   * False when no record could be made of it.
    */
   finish(): boolean {
     const before = this.unrecorded;
     if (this.gesture) this.release(this.gesture.pointerId);
-    this.handOut();
     return this.unrecorded === before;
   }
 
@@ -782,7 +779,7 @@ export class LiveModel3d {
     if (this.disposed) return;
     this.storeAtEnd();
     this.disposed = true;
-    clearTimeout(this.pause);
+    this.previewed = {};
     this.lifetime.abort();
     this.opening?.abort();
     this.sessionOpening?.abort();
@@ -883,6 +880,7 @@ export class LiveModel3d {
         ...(engine ? { engine } : {})
       };
       this.displayOnly = undefined;
+      this.previewed = {};
       // The shape was placed on the drawing as it was when this began; it may have been turned, scaled or moved since.
       if (this.molecule !== molecule) this.rebase(this.model, molecule, this.molecule);
       this.rest = { shape: liveShape, ...(engine ? { engine } : {}) };
@@ -1148,6 +1146,7 @@ export class LiveModel3d {
     this.placeBeforeOpening = undefined;
     this.openingSignature = undefined;
     this.freshSettings = {};
+    this.previewed = {};
     this.aloneOffset = undefined;
     this.phase = "2d";
     this.target = "2d";
@@ -1464,6 +1463,7 @@ export class LiveModel3d {
     // A new shape is judged anew; a session that stopped refused only its own shape.
     this.pullRefused = undefined;
     this.model = model;
+    this.previewed = {};
     this.rest = this.restOf(model);
     this.committed = model ? { model: cloneModel(model), record } : undefined;
     this.pending = [];
@@ -1799,10 +1799,11 @@ export class LiveModel3d {
         }
       }
       // At rest the record itself is drawn, exactly as the page draws it.
-      if (this.phase === "rest" && this.restIsCommitted && !this.ease && this.committed) record = this.committed.record;
+      const asStored = this.restIsCommitted && Object.keys(this.previewed).length === 0;
+      if (this.phase === "rest" && asStored && !this.ease && this.committed) record = this.committed.record;
     }
     if (!model) record = this.displayOnly;
-    else if (!record && pose) record = liveFrameRecord(this.molecule, model.topology, pose, model.settings, "3d");
+    else if (!record && pose) record = liveFrameRecord(this.molecule, model.topology, pose, this.shownSettings(model), "3d");
     const layout = record ? layoutLiveRecord(this.molecule, record, this.paper ?? WHITE) : undefined;
     this.lastLayout = layout;
     this.lastPose = pose;
@@ -1842,6 +1843,10 @@ export class LiveModel3d {
       }
     }
     return picture;
+  }
+
+  private shownSettings(model: ModelState): Model3dSettings {
+    return { ...model.settings, ...this.previewed };
   }
 
   /** What `model` looks like now: its shape as the engine has it, hydrogens a pull pressed together held apart. */

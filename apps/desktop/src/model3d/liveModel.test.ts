@@ -7,14 +7,14 @@ import { moleculeDrawnBounds, planPageSvgRender, transformPointForObject, type P
 import { normalizeNativeMoleculeGeometry, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drawSmiles, fakeEngineTransport, manualFrames, relabel } from "../atomPull/atomPullTestKit";
 import { openAtomPull, type AtomPullHydrogenPlacer, type AtomPullOptions } from "../atomPull/atomPullController";
 import type { FirstModel3dShapeOptions } from "./firstShape";
 import { cornerPoint, oppositeCorner, rectsMeet, type LiveCorner, type LiveRect } from "./liveBox";
 import { drawingScale, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords } from "./liveFrame";
 import {
-  LIVE_CLOSE_MS, LIVE_OPEN_MS, LIVE_PAUSE_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dOptions, type LiveModel3dPointer
+  LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dOptions, type LiveModel3dPointer
 } from "./liveModel";
 import {
   FakeSession, fakeFirstShape, fakeOpenPull, manualTime, rdkitHydrogens, recordingOwner, recordingSurface, settle
@@ -409,24 +409,20 @@ describe("one record per finished action", () => {
     expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D style", "Show 2D and 3D"]);
   });
 
-  it("paints a slider's movements at once and records them after a pause, and sizes about the model's middle without a new engine", LIMIT, async () => {
+  it("only shows a slider that moves, stores it once it is set, and sizes about the model's middle without a new engine", LIMIT, async () => {
     const t = setup();
-    await opened(t);
+    store(t, await opened(t));
     const sessions = t.sessions.length;
     const before = t.owner.records[0]!.record;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      for (const value of [0.1, 0.4, 0.8]) {
-        t.live.setSetting("depthFade", value);
-        t.time.frame();
-        expect(t.live.settings()?.depthFade).toBe(value);
-        vi.advanceTimersByTime(LIVE_PAUSE_MS - 1);
-        expect(t.owner.records).toHaveLength(1);
-      }
-      vi.advanceTimersByTime(1);
-    } finally {
-      vi.useRealTimers();
+    const atRest = t.drawing.last()!.model;
+    for (const value of [0.1, 0.4, 0.8]) {
+      t.live.preview("depthFade", value);
+      t.time.frame();
+      expect(t.live.settings()?.depthFade).toBe(value);
+      expect(t.owner.records).toHaveLength(1);
     }
+    expect(t.drawing.last()!.model).not.toEqual(atRest);
+    t.live.setSetting("depthFade", 0.8);
     expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Change 3D depth fade"]);
     expect(t.owner.records[1]!.record.settings.depthFade).toBe(0.8);
 
@@ -442,24 +438,63 @@ describe("one record per finished action", () => {
     expect(t.sessions).toHaveLength(sessions);
   });
 
-  it.each(["ends", "loses its record"] as const)("leaves the slider's timer nothing to do once the model %s", LIMIT, async how => {
+  it("stores a turn made while a slider's value is only shown without that value", LIMIT, async () => {
     const t = setup();
     store(t, await opened(t));
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      t.live.setSetting("perspective", 0.7);
-      expect(t.live.hasDue()).toBe(true);
-      if (how === "ends") t.live.dispose();
-      else t.live.update(withoutModel3d(t.molecule));
-      const handed = t.owner.records.length;
-      expect(handed).toBe(how === "ends" ? 2 : 1);
-      expect(t.live.hasDue()).toBe(false);
-      vi.advanceTimersByTime(LIVE_PAUSE_MS * 2);
+    const fade = t.live.settings()!.depthFade;
+    t.live.preview("depthFade", 0.9);
+    t.time.frame();
+    const spot = emptySpot(t);
+    drag(t, spot, { x: 30, y: 10 });
+    t.live.release(1);
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Turn 3D model"]);
+    expect(t.owner.records[1]!.record.settings.depthFade).toBe(fade);
+    store(t, t.owner.records[1]!.record);
+    expect(t.live.settings()?.depthFade).toBe(0.9);
+  });
+
+  it.each([
+    "the same setting set", "an outside record", "a new model", "the record taken away", "the end"
+  ] as const)("takes a slider's shown value away with %s", LIMIT, async how => {
+    const t = setup();
+    const opening = await opened(t);
+    store(t, opening);
+    const fade = opening.settings.depthFade;
+    t.live.preview("depthFade", 0.9);
+    t.time.frame();
+    const handed = t.owner.records.length;
+    if (how === "the same setting set") t.live.setSetting("depthFade", fade);
+    else if (how === "an outside record") store(t, { ...structuredClone(opening), settings: { ...opening.settings, style: "stick" } });
+    else if (how === "a new model") {
+      t.live.setShow("2d");
+      t.time.frame(0);
+      t.time.frame(LIVE_CLOSE_MS + 10);
+      store(t, t.owner.records.at(-1)!.record);
+      // Outdated, then renewed: another model.
+      t.molecule = { ...t.molecule, atoms: t.molecule.atoms.map(atom => atom.element === "N" ? { ...atom, element: "O" } : atom) };
+      t.live.update(t.molecule);
+      t.live.renew();
+      await settle();
+    } else if (how === "the record taken away") t.live.update(withoutModel3d(t.molecule));
+    else t.live.dispose();
+    t.time.frame();
+    expect(t.live.settings()?.depthFade ?? fade).toBe(fade);
+    if (how === "the same setting set") {
       expect(t.owner.records).toHaveLength(handed);
-      if (how === "ends") expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
+      expect(t.live.settings()?.depthFade).toBe(fade);
     }
+  });
+
+  it("stores what is only shown when its settings window closes, once", LIMIT, async () => {
+    const t = setup();
+    store(t, await opened(t));
+    t.live.preview("depthFade", 0.9);
+    t.live.preview("perspective", 0.6);
+    t.live.storePreview();
+    t.live.storePreview();
+    expect(t.owner.records.map(entry => entry.label))
+      .toEqual(["Show in 3D", "Change 3D depth fade", "Change 3D perspective"]);
+    expect(t.owner.records.at(-1)!.record.settings).toMatchObject({ depthFade: 0.9, perspective: 0.6 });
   });
 });
 

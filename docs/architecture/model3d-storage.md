@@ -212,7 +212,7 @@ settings, size, Select-tool state and Workshop-owned status. Revisions rise for 
 snapshot request carries the panel's highest revision, so reloading the document window cannot make a hidden panel
 reject newer state. A show always requests a fresh snapshot, and unchanged fields send none. If the reloaded
 document holds the panel closed, a request or action from the surviving native window hides that window; the
-command then opens it afresh. The window sends typed show, setting, size and renewal messages; every
+command then opens it afresh. The window sends typed show, setting, preview, size and renewal messages; every
 message names the tab and molecule it came from. The document applies it only while that tab and molecule are
 current, and otherwise drops it and answers with fresh state. The browser palette calls that targeted handler
 directly, without the native window event bridge. No live view, engine session or drawing-view object crosses.
@@ -221,38 +221,38 @@ Settings redraw immediately. Controls that change the model are disabled in 2D a
 model, then the Workshop's own latest refusal or failure. Only then does it ask for the Select tool when a drawing
 tool hides the live controls, or for 3D or Both when the molecule is shown in 2D.
 
-A slider is a plain range input: its changes send `setting`, like the drop-down lists, and nothing anywhere knows
-whether it is held. The live model shows a change of depth fade or perspective at once, notes it as due, and hands out
-the record once no such change has followed for half a second (`LIVE_PAUSE_MS`), so movements without a pause are one
-Undo step, or none when the value returns to where it began. The drop-down settings and the size are stored at once.
-Whatever else hands out a record in the meantime stores what is due with it, and may so split one drag into two steps.
+While a slider (depth fade, perspective) moves, its value is only shown; the document changes once, when it is let
+go. So nothing waits to be stored, and nothing that reads the document (autosave, Save, export, copy, Undo, quit)
+knows about sliders.
 
-During that half second the picture is ahead of the document, so `Workshop3dController.storeDue` runs before anything
-reads the document to take it elsewhere or to step through its history. It renders at once, so that the reader finds
-the record and the tab marked unsaved. The main window calls it from:
+- Each movement sends `preview`. The live model keeps the value apart from its settings: it is drawn and reported by
+  `settings()` (so the panel's slider does not jump), and no record holds it. A turn or pull that finishes meanwhile
+  stores the settings without it.
+- `setting` of that key, a record from outside (Undo and Redo among them), a new model and the end of the live model
+  take the preview away.
+- The slider keeps the value not yet stored in one variable and sends `setting` once, the same message a drop-down
+  list sends, at the first of: pointer up, lost capture, pointer cancel, key up (any key), blur, the browser's own
+  `change` event while no key is down (assistive technology), the panel closing, or the slider being removed or
+  disabled. A pointer press sends a value still waiting too, so that a key-up that never came stays its own step.
+  There is no message for the start of a drag.
+- A native panel window that the command hides may never hear its slider let go, so closing also has the live model
+  store what it only shows (`storePreview`).
+- A `setting` for another tab or molecule is dropped like any action: a slider that was not let go before the
+  selection, tab or tool changed writes nothing.
 
-- the command dispatcher (menu, shortcut, toolbar, tool and tab commands: Save, Save As, export, copy, cut and the
-  rest), which then runs the command again on the render that holds the record;
-- Undo and Redo, beside finishing an open text edit;
-- the tab snapshot (a tab switch or close, opening a file, the question whether to save at quit, and every session
-  write: autosave, app update and its restart);
-- Save itself, the export's write, the page's `copy` and `cut` events, the quit lock and the prompted quit;
-- the panel's close.
-
-Undo in the middle of a drag therefore takes back what the drag has done so far; moving on is a new step. A session
-write during a drag (the autosave of an earlier change) also splits it.
-
-When a molecule's live model ends (another selection, tab or tool, a dialog), and when `storeDue` asks, what is due is
-stored only if the very molecule object the model knows is still in the document. Otherwise it is dropped and said:
-"Change 3D depth fade was not kept: the drawing changed." An outside record from an agent, plugin or edit is so never
-overwritten; one that the live model takes up drops what was due, too. A model that has ended leaves its timer nothing
-to do.
+A key-up of another key in the middle of a drag stores one more step, never one per movement. A key-up that never
+comes leaves a preview until the next of those events, and blocks nothing. Undo in the middle of a drag runs on the
+stored value; letting go then makes one new step. Like any change to the document, the step made on letting go also
+commits a color preview still open in another window, as its own step before it.
 
 A Workshop status message belongs to the molecule object, the 2D / 3D / Both choice and the Select-tool state it was
-made with. One said while a new selection, document or tool is taken over belongs to the state at the end of that step,
-so that the reason a change was dropped stays in the panel, also with nothing selected. It disappears when any of those
-changes and does not return on its own; there is no timer. A refusal thus stays until the context changes. A selected
-molecule whose record is removed also publishes a new panel snapshot.
+made with. It disappears when any of those changes and does not return on its own; there is no timer. A refusal thus
+stays until the context changes. A selected molecule whose record is removed also publishes a new panel snapshot.
+
+Two waits remain in 1.2.6, both for a 3D change only; the drawing is never held back. While the Rotate or stretch
+box is open (or a drawing's handle is held) a record waits for it to close. While a pull settles, a change waits in
+the live model for the engine. Save in that moment writes the last stored state of drawing and model. Changing the
+tab loses nothing of the drawing; the waiting 3D change may be lost.
 
 A size draft belongs to its tab and molecule and is discarded when the selection or tab changes. While it is being
 typed, changes in the model's raw size do not replace it. Blur or Enter commits only typed input that differs from
@@ -375,10 +375,9 @@ The rules:
   optimizing, or settling a pull (one held by the pointer too), nothing happens and the reason is "The 3D shape
   is still settling. Choose Draw 3D View again when it has stopped moving." (`LiveModel3d.unsettled`). It is asked
   before the record, which a first model does not have yet, and the menus are asked again when it changes
-  (`Workshop3dController.unsettledKey`). A turn, move or resize held by the pointer or just let go, and a slider's
-  value still waiting for its pause, are finished and stored first, as their own Undo steps (`LiveModel3d.finish`).
-  When one of them can't be stored, nothing is drawn and the status line keeps the reason, so that an older view is
-  never drawn in place of the one on show. The command dispatcher therefore leaves this command's `storeDue` to it.
+  (`Workshop3dController.unsettledKey`). A turn, move or resize held by the pointer or just let go is finished and
+  stored first, as its own Undo step (`LiveModel3d.finish`). When it can't be stored, nothing is drawn and the status
+  line keeps the reason, so that an older view is never drawn in place of the one on show.
 - **One document.** After that the command reads one document and writes to no other. RDKit and OpenChemLib
   load as Spin 3D loads them; the status line says so, and a second press starts nothing. If an edit, Undo or a
   tab switch happens while they load, nothing is written and the status line says the document changed. When they

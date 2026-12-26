@@ -40,7 +40,8 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     opening.current += 1;
     openRef.current = false;
     setOpen(false);
-    latest.current.workshop.storeDue();
+    // A native window hidden in mid-drag may never hear the slider let go.
+    latest.current.workshop.panel.storePreview();
     if (frame.current !== undefined) {
       window.cancelAnimationFrame(frame.current);
       frame.current = undefined;
@@ -86,6 +87,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     switch (action.kind) {
       case "show": workshop.panel.setShow(id, action.show); break;
       case "setting": workshop.panel.setSetting(id, action.key, action.value as never); break;
+      case "preview": workshop.panel.preview(id, action.key, action.value); break;
       case "size": workshop.panel.setSize(id, action.size); break;
       case "renew": workshop.panel.renew(id); break;
       case "drawView": latest.current.drawView(); break;

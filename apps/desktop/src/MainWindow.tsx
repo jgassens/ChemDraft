@@ -2287,8 +2287,6 @@ export function MainWindow({
   // Flatten's own commit is exempt by the exact document it approved (`spinFlattenDocumentsRef`).
   const closeSpin3dForEditRef = useRef<(drawingChanged: boolean) => void>(() => undefined);
   const workshop3dEndRef = useRef<() => void>(() => undefined);
-  // Stores what a 3D slider has due before the document is read or stepped through (`Workshop3dController.storeDue`).
-  const workshop3dStoreDueRef = useRef<() => boolean>(() => false);
   const workshop3dDialogsChangedRef = useRef<() => void>(() => undefined);
   const spinFlattenDocumentsRef = useRef(new WeakSet<ChemDraftDocument>());
   const palettePreviewSettlingRef = useRef(false);
@@ -6662,7 +6660,6 @@ export function MainWindow({
   });
   workshop3dGestureEndedRef.current = workshop3dGestureEnded;
   workshop3dEndRef.current = workshop3d.end;
-  workshop3dStoreDueRef.current = workshop3d.storeDue;
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
   const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
     workshop: workshop3d, tabId: activeDocumentTabId, setStatus,
@@ -11974,7 +11971,6 @@ export function MainWindow({
     const textEditId = activeTextEditObjectIdRef.current ?? textEditHistorySnapshotRef.current?.objectId;
     if (textEditId) textPlacementsAwaitingAutoConversionRef.current.delete(textEditId);
     finishActiveNativeTextEdit();
-    workshop3dStoreDueRef.current();
     // Undo and Redo are writes (`userEditsRef`) based on the history they step through, read as they
     // commit: after the install has settled a preview still open (a palette or flyout choice, a typed
     // entry), which records the user's own edit first. They never wait (refused above while a drag is
@@ -12172,8 +12168,6 @@ export function MainWindow({
   const tabHoverRollbackRef = useRef(() => { cancelObjectStylePreview(); cancelMoleculeInspectorPreview(); });
   tabHoverRollbackRef.current = () => { cancelObjectStylePreview(); cancelMoleculeInspectorPreview(); };
   const snapshotDocumentTab = useCallback((finishDrafts = true, onRefused?: (message: string) => void) => {
-    // Before anything reads this tab: a switch or close, a session write, the question whether to save.
-    workshop3dStoreDueRef.current();
     // A switch is an edit-ending gesture. Finish drafts while their document is still active. An open chooser
     // preview (a live drag or a system Colors value not yet committed) is rolled back first, never committed:
     // finishing a draft writes, and any write commits the preview open at that moment (finding 4 of R-HD-03a
@@ -13344,7 +13338,6 @@ export function MainWindow({
 
   const lockCommittedQuit = useCallback(() => {
     if (quitCommittedRef.current) return;
-    workshop3dStoreDueRef.current();
     // Capture private drafts before the UI lock or dialog disposal can change editor focus.
     const tabId = activeDocumentTabIdRef.current;
     const current = interactionSessions.quitUnsavedBaselineDocument() ?? documentRef.current;
@@ -13793,7 +13786,6 @@ export function MainWindow({
     } : undefined);
   }, []);
   const saveDocumentTabById = useCallback(async (savingTabId: string, forceSaveAs: boolean): Promise<boolean> => {
-    workshop3dStoreDueRef.current();
     const active = savingTabId === activeDocumentTabIdRef.current;
     const snapshot = documentTabSnapshotsRef.current.get(savingTabId);
     const savingDocument = active ? documentRef.current : snapshot?.history.present;
@@ -13977,8 +13969,6 @@ export function MainWindow({
     const requestId = quitRequestRef.current;
     if (requestId === undefined || quitPromptBusyRef.current) return;
     quitPromptBusyRef.current = true;
-    // While an edit can still land, and before the unsaved flags are read.
-    workshop3dStoreDueRef.current();
     quitMutationFrozenRef.current = true;
     setQuitSaveBusy(true);
     try {
@@ -14138,7 +14128,6 @@ export function MainWindow({
       if (!live() || !documentTabsRef.current.some(tab => tab.id === tabId)) throw new Error("The originating drawing was closed or replaced.");
       const descriptor = getExportFormatDescriptor(options.format);
       if (descriptor.status !== "implemented") throw new Error(`${descriptor.menuLabel} export is not available yet`);
-      workshop3dStoreDueRef.current();
       // Snapshot at the press, including the current text draft. Inactive tabs were flushed
       // when switched away from; never export the document that happens to be active instead.
       const source = tabId === activeDocumentTabIdRef.current ? documentForFlush() : documentTabSnapshotsRef.current.get(tabId)?.history.present;
@@ -16680,11 +16669,6 @@ export function MainWindow({
       setStatus(HELD_GESTURE_EDIT_STATUS);
       return;
     }
-    // A 3D slider's change still waiting is stored first, and the command runs again on the render that holds it.
-    // Draw 3D View stores its own (`finishLive`), so that it stops when that fails.
-    if (commandId !== structureDrawModel3dViewCommandId && workshop3dStoreDueRef.current()) {
-      return invokeCommandRef.current(commandId, options);
-    }
     const tableDimensions = parseTableInsertCommandId(commandId);
     if (tableDimensions) {
       await insertTableFromDialogRef.current(activeDocumentTabIdRef.current, { ...tableDimensions, preset: "three-line" });
@@ -17511,7 +17495,6 @@ export function MainWindow({
         return false;
       }
 
-      workshop3dStoreDueRef.current();
       // The flush base, as copySelectionToClipboard reads it: a typed or hover preview is never copied.
       const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
       const cutOrigin = captureClipboardCutOrigin(source);
