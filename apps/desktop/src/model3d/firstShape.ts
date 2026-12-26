@@ -2,7 +2,7 @@ import type {
   Model3dEngine, Model3dReadonly, Model3dRecordV1, Model3dSettings, Model3dShow, MoleculeObject
 } from "@chemdraft/chem-core";
 import type { ConformerInput, Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
-import { readModel3d } from "@chemdraft/chem-core";
+import { moleculeBeforeTilt, readModel3d } from "@chemdraft/chem-core";
 import { getConformerWorkerClient, type ConformerWorkerClient } from "../conformerClient";
 import { SPIN3D_EMBED_CANDIDATES } from "../chemistry3d/settings";
 import { assertPullableAtoms, atomPullStandIns } from "../atomPull/engineInput";
@@ -63,7 +63,9 @@ const RECORD_KEYS = new Set(["kind", "graphSignature", "atoms", "bonds", "coords
 
 /** The Workshop's first shape: a current record, or RDKit's embed without its force-field refinement. */
 export async function firstModel3dShape(options: FirstModel3dShapeOptions): Promise<FirstModel3dShapeResult> {
-  const { molecule } = options;
+  const { molecule: shown } = options;
+  // As Spin 3D's opening fit: one untilted drawing for embedding, fragment placement, scale and stereo.
+  const molecule = moleculeBeforeTilt(shown);
   const signal = options.signal ?? new AbortController().signal;
   let storedNotUsed: string | undefined;
   try {
@@ -72,11 +74,11 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
     const molfile = serializeEngine3dMolfile(molecule, []);
     const standing = atomPullStandIns(molecule, molfile);
     assertPullableAtoms(molecule, standing.molfile);
-    const stored = readModel3d(molecule);
+    const stored = readModel3d(shown);
     if (options.fresh) {
       storedNotUsed = stored.status === "none" ? undefined : stored.status === "current" ? "a new shape was asked for" : stored.reason;
     } else if (stored.status === "current") {
-      return openStored(molecule, stored.model, options.checkStereo);
+      return openStored(shown, stored.model, options.checkStereo);
     } else if (stored.status === "unreadable") {
       return { status: "unavailable", reason: stored.reason, storedUnusable: true };
     } else if (stored.status === "outdated") {

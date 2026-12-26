@@ -58,7 +58,7 @@ export function isModel3dDrawingView(view: unknown): view is Model3dDrawingView 
  * finds the drawing has been since, the way the page draws it. Storing this again draws the same picture.
  */
 export function storedModel3dView(
-  molecule: Pick<MoleculeObject, "atoms">, record: Model3dReadonly<Pick<Model3dRecordV1, "atoms" | "view">>
+  molecule: MoleculeObject, record: Model3dReadonly<Pick<Model3dRecordV1, "atoms" | "view">>
 ): Model3dDrawingView {
   const { rotation: turn, scale } = model3dDrawingTurn(record, molecule);
   const { rotation, unitsPerAngstrom, offset } = record.view;

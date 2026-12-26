@@ -21046,7 +21046,7 @@ function withObjectsReplaced(document: ChemDraftDocument, page: DocumentPage, re
 export function showFlatDrawing(document: ChemDraftDocument, objectId: string): ChemDraftDocument {
   const page = pageContainingObject(document, objectId);
   return page ? withObjectsReplaced(document, page, (object) => object.id === objectId && object.type === "molecule" && isTilted(object)
-    ? refreshNativeCyclicDoubleBondSides(object, moleculeBeforeTilt(object)) : object) : document;
+    ? refreshNativeCyclicDoubleBondSides(object, withFlatDrawingOfTilt(object, moleculeBeforeTilt(object))) : object) : document;
 }
 
 /**

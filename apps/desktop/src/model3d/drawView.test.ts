@@ -7,7 +7,7 @@ import {
   MODEL3D_KEY, applyPatch, readModel3d, removeModel3d, resolveRepeatUnitAtomMembership, type ChemDraftDocument,
   type MechanismArrowObject, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeGeometryFromAtoms, stereoPerceptionMolfile, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { atomDisplayLabel, layoutStoredModel3d, transformPointForObject } from "@chemdraft/layout-engine";
 import { ensureRdkit } from "@chemdraft/rdkit-adapter";
 import { describe, expect, it } from "vitest";
@@ -67,6 +67,19 @@ const pageCentroid = (molecule: MoleculeObject) => {
 const middleOf = (points: readonly { x: number; y: number }[]) => points.reduce(
   (sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }), { x: 0, y: 0 });
 const turned = (shape: StoredShape, turn: Quaternion) => quatNormalize(quatMultiply(turn, shape.rotation));
+function tilt(molecule: MoleculeObject, axis: "x" | "y", degrees: number): MoleculeObject {
+  const flat = moleculeBeforeTilt(molecule);
+  const middle = flat.atoms.reduce((sum, atom) => ({ x: sum.x + atom.x / flat.atoms.length, y: sum.y + atom.y / flat.atoms.length }), { x: 0, y: 0 });
+  const angle = degrees * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+  return withFlatDrawingOfTilt(molecule, {
+    ...molecule, transform: { scaleX: 1, scaleY: 1, rotationDegrees: 0, ...molecule.transform,
+      tiltXDegrees: axis === "x" ? degrees : 0, tiltYDegrees: axis === "y" ? degrees : 0 },
+    atoms: molecule.atoms.map(atom => {
+      const distance = axis === "x" ? atom.y - middle.y : atom.x - middle.x;
+      return { ...atom, ...(axis === "x" ? { y: middle.y + distance * cos } : { x: middle.x + distance * cos }), z: distance * sin };
+    })
+  });
+}
 
 describe("the same drawing as Spin 3D", () => {
   it("from the same shape and angle: atoms, bonds, stored molfile, crossings and Spin 3D's own record", LIMIT, async () => {
@@ -630,5 +643,30 @@ describe("what Spin 3D's flatten carries, through this function", () => {
     const frame = moleculeGeometryFromAtoms(next.atoms);
     expect(frame.x).toBeGreaterThanOrEqual(0);
     expect(frame.x + frame.width).toBeLessThanOrEqual(page.width + 1e-6);
+  });
+});
+
+
+describe("a tilted source drawing", () => {
+  it("draws the same view as the untilted drawing, drops the old flat drawing and keeps a current model", LIMIT, async () => {
+    const drawing = { ...drawSmiles(await ensureRdkit(), "C/C=C/C"), rotation: 30 };
+    const shape = await storedShape(drawing);
+    const stored = storedDocument(drawing, shape, { show: "3d" });
+    const tilted = tilt(stored.molecule, "y", 60);
+    expect(readModel3d(tilted).status).toBe("current");
+    const document = applyPatch(stored.document, { op: "updateObject", objectId: stored.molecule.id, changes: {
+      atoms: tilted.atoms, x: tilted.x, y: tilted.y, width: tilted.width, height: tilted.height,
+      transform: tilted.transform, compatibility: tilted.compatibility
+    } });
+    const result = drawn(await draw(document, stored.molecule.id));
+    const expected = drawn(await draw(stored.document, stored.molecule.id));
+    const next = moleculeIn(result.document, stored.molecule.id), plain = moleculeIn(expected.document, stored.molecule.id);
+    expect(next.atoms).toEqual(plain.atoms);
+    expect(next.bonds).toEqual(plain.bonds);
+    expect(next.compatibility?.unknown[flatDrawingKey]).toBeUndefined();
+    expect(isTilted(next)).toBe(false);
+    expect(readModel3d(next).status).toBe("current");
+    expect(recordOf(next).graphSignature).toBe(recordOf(plain).graphSignature);
+    result.verify(result.document);
   });
 });

@@ -1,5 +1,5 @@
 import {
-  buildModel3dRecord, chemicalBonds, isDativeBond,
+  buildModel3dRecord, chemicalBonds, isDativeBond, moleculeBeforeTilt,
   type BuildModel3dInput, type Model3dAtom, type Model3dBond, type Model3dBondOrder, type Model3dEngine,
   type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
@@ -36,7 +36,7 @@ export function buildModel3dRecordFromSession(input: Model3dSessionRecordInput):
   if (state.drawn.length !== drawnCount * 3 || state.hydrogens.length !== state.hydrogenParents.length * 3) {
     throw new RangeError("The 3D session's coordinates do not match its atoms.");
   }
-  const standing = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, []));
+  const standing = atomPullStandIns(moleculeBeforeTilt(molecule), serializeEngine3dMolfile(molecule, []));
   // The engine's own atoms: a label ("OH", "Me", "OMe") is the element the engine simulated in its place,
   // never the label's text. D and T stay as drawn, for the renderer.
   const symbols = molfileAtomSymbols(standing.molfile);
@@ -83,7 +83,7 @@ export function model3dSessionSeed(
   molecule: MoleculeObject, record: Model3dReadonly<Model3dRecordV1>
 ): Model3dSessionSeed {
   if (record.coords3d.length !== record.atoms.length * 3) throw new RangeError("The stored model has incomplete coordinates.");
-  const standing = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, []));
+  const standing = atomPullStandIns(moleculeBeforeTilt(molecule), serializeEngine3dMolfile(molecule, []));
   const byId = new Map(record.atoms.flatMap((atom, index) => atom.id === undefined ? [] : [[atom.id, index] as const]));
   const recordIndex = molecule.atoms.map(atom => byId.get(atom.id));
   if (byId.size !== molecule.atoms.length || recordIndex.some(index => index === undefined)) {
