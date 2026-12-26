@@ -1033,6 +1033,9 @@ On each platform, stress the assistant's one-box controls:
   show them in full. Tab goes +, AI, effort, Send. Choosing an effort takes effect at once, is still shown
   after reopening the window, cannot be changed while a request runs, and the next request uses it for
   Claude Code and for Codex, up to "max". The empty text box still hands Cmd+Z (Ctrl+Z) to the drawing.
+  At the starting width (360 px) choose "Codex · GPT-6.1 Terra" and "Medium effort": both closed lists show
+  their whole name, what does not fit moves to a second line with Send (and Stop) at its right end, the text
+  box stays visible and usable at the smallest window and with larger text, and a wide window keeps one line.
 - The collapsed icon is half opaque until hovered or focused. Drag it, relaunch, and check that
   its position remains remembered and its hover/focus feedback still works.
 

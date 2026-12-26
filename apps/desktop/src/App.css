@@ -1211,18 +1211,20 @@ textarea:focus-visible,
   font: inherit; font-size: 14px; line-height: 1.5;
 }
 .plugin-canvas-overlay-composer textarea::placeholder { color: var(--cd-text-muted); }
+/* One wrapping line of controls: +, the lists and Send. A list that does not fit moves to the next
+   line instead of cutting its name; Send ends the last line. */
 .plugin-canvas-overlay-composer-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 6px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 6px 6px;
 }
-.plugin-canvas-overlay-composer-start { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.plugin-canvas-overlay-composer-start { display: contents; }
 .plugin-canvas-overlay-select {
-  height: 32px; min-width: 0; max-width: 100%; padding: 0 4px;
+  flex: 0 1 auto; height: 32px; min-width: 0; max-width: 100%; padding: 0 4px;
   border: 0; border-radius: 6px; color: var(--cd-text-secondary); background: transparent;
   font: inherit; text-overflow: ellipsis; cursor: pointer;
 }
 .plugin-canvas-overlay-select:not(:disabled):hover { background: var(--cd-bg-hover); }
 .plugin-canvas-overlay-select:disabled { color: var(--cd-text-disabled); cursor: default; }
-.plugin-canvas-overlay-composer-row > .plugin-report-action { flex-shrink: 0; padding: 0 16px; white-space: nowrap; }
+.plugin-canvas-overlay-composer-row > .plugin-report-action { flex-shrink: 0; margin-left: auto; padding: 0 16px; white-space: nowrap; }
 .plugin-canvas-overlay-counter { margin: 6px 2px 0; color: var(--cd-text-secondary); font-size: 12px; text-align: right; }
 .plugin-canvas-overlay-composer-error { margin: 7px 2px 0; color: var(--cd-danger-strong); font-size: 12px; overflow-wrap: anywhere; }
 .plugin-canvas-overlay-hint {

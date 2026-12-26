@@ -99,24 +99,34 @@ it("uses theme tokens, keeps text at 12 px or more and targets at 28 px or more,
   expect(css).toContain("@media print { .plugin-canvas-overlay-layer, .plugin-canvas-overlay { display: none !important; } }");
 });
 
-it("lets the lists in the text box's row shrink with an ellipsis, never Send", () => {
-  // The + button and Send keep their size; every list between them gives way. Shrinking takes a flex
-  // row, a zero minimum on the list and its group, and no rule anywhere that pins either one's size.
-  expect(rule(".plugin-canvas-overlay-composer-row")).toContain("display: flex");
-  expect(rule(".plugin-canvas-overlay-composer-start")).toContain("display: flex");
-  expect(rule(".plugin-canvas-overlay-composer-start")).toContain("min-width: 0");
-  expect(rule(".plugin-canvas-overlay-select")).toMatch(/min-width: 0; max-width: 100%;/);
+it("wraps the text box's row instead of cutting the lists' names, with Send at the end of the last line", () => {
+  // +, the lists and Send are items of one wrapping row: the group around + and the lists adds no box of
+  // its own. A list keeps its full width and moves to the next line when it does not fit; it shrinks,
+  // with an ellipsis, only when it alone is wider than the row. Send keeps its size and ends the line.
+  const row = rule(".plugin-canvas-overlay-composer-row");
+  expect(row).toContain("display: flex");
+  expect(row).toContain("flex-wrap: wrap");
+  expect(row).toContain("align-items: center");
+  expect(row).not.toContain("justify-content");
+  expect(rule(".plugin-canvas-overlay-composer-start")).toMatch(/\{ display: contents; $/);
+  expect(rule(".plugin-canvas-overlay-select")).toMatch(/flex: 0 1 auto; height: 32px; min-width: 0; max-width: 100%;/);
   expect(rule(".plugin-canvas-overlay-select")).toContain("text-overflow: ellipsis");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   for (const name of [".plugin-canvas-overlay-select", ".plugin-canvas-overlay-composer-start"]) {
     const own = rules.filter(([, selectors]) => selectors!.split(",").some(selector => selector.trim().endsWith(name)));
     expect(own.length).toBeGreaterThan(0);
+    // Only the one flex declaration above; nothing pins a width or a minimum that would cut a name.
+    const flex = own.flatMap(([, , body]) => body!.match(/(^|[\s;])flex(-shrink|-grow|-basis)?\s*:/g) ?? []);
+    expect(flex).toHaveLength(name.endsWith("select") ? 1 : 0);
     for (const [, , body] of own) {
-      expect(body).not.toMatch(/(^|[\s;])(flex|flex-shrink|width)\s*:/);
+      expect(body).not.toMatch(/(^|[\s;])width\s*:/);
       expect(body).not.toMatch(/min-width\s*:(?!\s*0\s*(;|$))/);
     }
   }
-  expect(rule(".plugin-canvas-overlay-composer-row > .plugin-report-action")).toContain("flex-shrink: 0");
+  const send = rule(".plugin-canvas-overlay-composer-row > .plugin-report-action");
+  expect(send).toContain("flex-shrink: 0");
+  expect(send).toContain("margin-left: auto");
+  expect(send).toContain("white-space: nowrap");
   expect(rule(".plugin-canvas-overlay-add-files")).toContain("flex-shrink: 0");
 });
 

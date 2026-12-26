@@ -246,6 +246,7 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
     disabledMessage: OVERLAY_PROMPT_DISABLED_MESSAGE, messageResetKey: documentState, requestPending,
     draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason, conversationEmptiedKey });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const stopShown = !!onStop;
   // Grow with the draft to 190 px, then scroll inside; never push the composer out of the window.
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
@@ -254,6 +255,8 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
     const scrollTop = conversation?.scrollTop ?? 0;
     const following = !!conversation && !startRef.current && scrollTop > 0 && isScrolledToBottom(conversation);
     textarea.style.height = "auto";
+    // The conversation's height already leaves room for the row below the text box, which wraps onto a
+    // second line when the lists do not fit beside each other; the lists, Stop and Send are dependencies.
     let limit = COMPOSER_MAX_HEIGHT;
     // A refusal can leave the conversation no height at all; only an unmeasurable text box is not laid out.
     if (conversation && textarea.offsetHeight > 0) {
@@ -266,7 +269,8 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
       const next = following ? conversation.scrollHeight : scrollTop;
       if (conversation.scrollTop !== next) conversation.scrollTop = next;
     }
-  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef, startRef]);
+  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef, startRef,
+    section.select, section.secondSelect, section.submitLabel, stopShown]);
   const { select, secondSelect } = section;
   const errorId = `plugin-prompt-${section.id}-error`;
   const blockedId = `plugin-prompt-${section.id}-blocked`;

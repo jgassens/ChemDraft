@@ -1901,6 +1901,8 @@ describe("PluginCanvasOverlay", () => {
     expect(stop.textContent).toBe("Stop");
     expect(container.querySelector(".plugin-canvas-overlay-send")).toBeNull();
     expect(stop.parentElement!.classList.contains("plugin-canvas-overlay-composer-row")).toBe(true);
+    // Stop takes Send's place at the end of the row's last line.
+    expect(stop.parentElement!.lastElementChild).toBe(stop);
     expect(textarea.disabled).toBe(false);
     expect(container.querySelector("select")!.disabled).toBe(true);
     await act(async () => stop.click());
@@ -2107,6 +2109,33 @@ describe("PluginCanvasOverlay", () => {
         .toEqual(["Add images or documents", "AI", "Effort", "Send"]);
       // Tab follows that order; only the hidden file input of the + button says anything about it.
       expect(row.querySelectorAll('[tabindex]:not(input[type="file"][hidden])')).toHaveLength(0);
+      // One wrapping line of controls: the group around + and the lists draws no box of its own, and Send
+      // comes last, so it ends the last line (the widths themselves are checked in the app).
+      const [start, send, ...rest] = [...row.children];
+      expect(rest).toEqual([]);
+      expect(start!.className).toBe("plugin-canvas-overlay-composer-start");
+      expect([...start!.querySelectorAll("button, select")].map(control => control.getAttribute("aria-label")))
+        .toEqual(["Add images or documents", "AI", "Effort"]);
+      expect(send!.textContent).toBe("Send");
+    });
+
+    it("measures the text box again when the row gains a list and wraps onto a second line", async () => {
+      await expand();
+      await show({ select: first });
+      const textarea = container.querySelector("textarea")!;
+      let conversationHeight = 164;
+      Object.defineProperty(container.querySelector(".plugin-canvas-overlay-conversation")!, "offsetHeight",
+        { configurable: true, get: () => conversationHeight });
+      Object.defineProperties(textarea, { scrollHeight: { configurable: true, value: 400 }, offsetHeight: { configurable: true, value: 56 } });
+      await act(async () => enterText("A long request ".repeat(40)));
+      expect(textarea.style.height).toBe("156px");
+      // The effort list does not fit beside the AI list: the row takes a second line from the conversation.
+      conversationHeight = 128;
+      await show({ select: first, secondSelect });
+      expect(textarea.style.height).toBe("120px");
+      conversationHeight = 164;
+      await show({ select: first });
+      expect(textarea.style.height).toBe("156px");
     });
 
     it("is drawn without a first list, keeps the declared first list when content omits it, and goes when left out or null", async () => {
