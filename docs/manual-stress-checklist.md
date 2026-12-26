@@ -1763,6 +1763,7 @@ caption must use the atom-label size. Existing structures on the page must not c
   splitting text may also wrap at its spaces), and no row runs over the panel's edge.
 - Predict a molecule with wedges, a wavy bond and a crossed double bond: the NMR window draws those
   bonds and reads the same R/S as the molecule on the page.
+- Draw a ring carbon with OH on a wedge and its drawn H on a hash opposite it, and a norbornanone with the bridge wedged inside the ring and the bridgehead H hashed outside: right-click shows the same R/S as the SMILES from Copy As, also after turning the drawing, and an exported MOL file still has both marks.
 - Click in the panel and press Cmd+W on macOS or Alt+F4 on Windows and Linux: only the panel closes.
   Reopen it, click a panel button, then use a drawing shortcut: it reaches the document.
 - Use Copy and paste into Word and another rich-text editor; check the size is sensible. Open Export
@@ -2748,12 +2749,12 @@ seconds after a launch the check may still be starting, and the status then ends
 starting; try again in a moment."; so after each launch wait about ten seconds before the first
 edit. Where a step expects an Undo step and the build refuses the edit instead, write the status
 beside the step. A refusal is a defect when it blocks a move, a turn in the page, a corner
-(uniform) resize, or a 3D tilt of a molecule with no stereo element at all (no wedge, hash or wavy
-bond and no E/Z double bond, for example methylcyclohexane): none of these changes the chemistry,
-so report it as a defect, never as the expected result of the step. A side-handle (non-uniform)
-resize, or a 3D tilt, of a molecule with an E/Z double bond may be refused by the chemistry guard
-with a "Cannot" status that names the bond; record that refusal with the status text. It is not a
-defect.
+(uniform) resize, or a 3D tilt of any molecule, with or without stereochemistry: none of these
+changes the chemistry, so report it as a defect, never as the expected result of the step. (A tilt
+of a molecule with a saved Spin 3D model runs Spin 3D's own checks, which may refuse.) A side-handle
+(non-uniform) resize of a molecule with an E/Z double bond that was never tilted may be refused by
+the chemistry guard with a "Cannot" status that names the bond; record that refusal with the status
+text. It is not a defect.
 
 - A key pressed while a mouse button is held needs real input. Agent-bridge events do not prove it.
 - Claude computer use cannot send Escape (it is its stop key; see
@@ -2963,9 +2964,8 @@ marquee and lasso, which add no document history, the next drag changes the sele
 is added). Press Escape again after the release: it does what Escape
 does with no gesture, not a second cancel. For the 3D-tilt handle, **Record** whether that next
 drag adds one Undo step or is refused, and write down the status. Use a molecule with no stereo
-element, for example methylcyclohexane: a refused tilt of it is a defect, so report it as a defect
-with the steps and the build stamp. Repeat on a molecule with an E/Z double bond: a refusal with a
-"Cannot" status naming the bond is recorded and is not a defect.
+element, for example methylcyclohexane, and repeat on one with an E/Z double bond: a refused tilt of
+either is a defect, so report it as a defect with the steps and the build stamp.
 
 Release outside the window: start each gesture, press Escape, move the pointer off the ChemDraft
 window and release over the desktop or another app. Come back without pressing: hover highlights
@@ -3109,6 +3109,55 @@ closing the window saves the session as before and the relaunch restores it.
   file warnings window opened for the first time is in front of the toolbars too. With several
   toolbars saved as open, start the app twice: they stack the same way both times, the one opened
   last in front.
+
+Tilt past the edge (macOS, Windows, Linux): draw a carbon with F, Cl and a wedged CH3, open the 3D
+rotate box (hold Shift, double-click its handle) and type Y 120. It is applied, though the picture
+now shows the other hand. Copy As SMILES before and after: the same text, and the status after says
+"Molecule 1 is tilted; written from the drawing before the tilt." Copy As MOL and Copy As CDXML say
+that other programs may read R/S or E/Z differently. Repeat with X 90 and Y 90 and with only some
+atoms selected: never a "Cannot" status. Then, each time from the tilted molecule: Undo and Redo;
+Clean Up (the hand comes back as drawn); move, turn in the page, corner resize, Duplicate, Copy and
+Paste, then Copy As SMILES (the same text); Flip Horizontal (the mirror image); save as .chemdraft,
+close and reopen, then Copy As SMILES (the same text, no open warning). Start it right after launch
+too: a tilt never waits for the chemistry check.
+Draw E-but-2-ene, tilt it by Y 60 and by Y 88, and choose Use the other geometry on its double bond:
+Copy As SMILES changes from E to Z each time, and back when it is chosen again.
+
+Move a tilted picture (macOS, Windows, Linux): tilt E-but-2-ene by X 20 and drag a CH3 across the double bond:
+refused with "Cannot ... would read Z instead of E", as on the flat drawing. Tilt the F, Cl, wedged CH3 carbon to
+Y 120 (it gets a (!)) and drag one of its atoms: accepted. Tilt by X 20, drag an atom sideways, type 0 and 0: the
+"is tilted" line is gone. Flip a tilted molecule and type 0 and 0: flat. Open the X/Y box over a (!) and press
+in a field: no window opens.
+
+The (!) of a tilted molecule (macOS, Windows, Linux): tilt the F, Cl, wedged CH3 carbon to Y 120. A
+moment later a (!) stands by the center and the status says that the picture reads differently at 1
+place; tilt E-but-2-ene to X 90 and it stands beside the double bond. While the tilt handle is dragged,
+or the box is open, no new (!) appears. Tilt back to Y 20: it goes. Undo and redo: it comes and goes at
+once. Tilt a molecule without a wedge or an E/Z double bond to X 90: no (!), ever.
+Click the (!), also with a bond tool active and with the molecule selected so that its handles lie
+around it: the Atom problem window opens, and nothing is drawn, moved or resized. Reach it with Tab and
+press Enter and Space; let VoiceOver, Narrator or Orca read it. Press "Show the flat drawing again": the
+drawing is back and selected, the window closes, and one Undo restores the tilt and the (!). On Windows
+and Linux check too that the canvas keeps the keyboard after a click on the (!) and that the button
+works, since the window's action goes through the native host.
+At X 90 and Y 90, at 25%, 100% and 400% zoom: every (!) is clear of all letters, signs and other (!),
+and the 3D rotate handle can still be reached (tilt back with it).
+With a (!) showing: retype Cl as Br, and the (!) stays with the same sentence; Undo. Save, and
+the status says that other programs may read it differently. Export and copy a picture, and print a PDF: no (!) in any of them. Close, reopen, duplicate, copy and paste, and resize: the (!) is there again.
+In the first tilt after launch the status may say "Checking how the picture reads…" while RDKit starts;
+drawing goes on meanwhile. Tilt a molecule of some 500 atoms: the release is as quick as without stereo.
+
+Edit a tilted molecule (macOS, Windows, Linux): tilt a wedged center with a short chain, and beside it
+E-pent-2-ene, each by Y 120. On the first retype an atom, add a bond, a chain and a ring to the chain end, and
+delete an atom; then draw a bond from it to the second, once from each side. After each step Copy As SMILES:
+R/S and E/Z are those the same edit gives on the untilted drawing (Undo, press "Show the flat drawing again",
+repeat to compare). A bond drawn from a center itself takes its side from the picture, so there compare what is
+drawn. Undo, redo, save and reopen keep them. Then start Spin 3D on a tilted molecule with a (!), also one with
+a charge and a lone pair: it opens with the hand that was drawn, and after a release Copy As SMILES is unchanged
+and each mark is beside its atom.
+A turned-over picture (macOS, Windows, Linux): tilt a wedged center by Y 100, 120 and 180 and bond-tool each
+carbon; press "Show the flat drawing again": no atom lies on another. At Y 90 use Rotate 90°, Flip Vertical and
+a resize at once, before the (!) appears: none is refused.
 
 ## Art toolbar on a selected group (macOS, Windows and Linux)
 

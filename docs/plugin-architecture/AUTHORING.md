@@ -184,6 +184,9 @@ arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a mole
 (arrow or dashed), nor change the chemistry of a molecule holding one, the direction of an arrow included:
 the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
 Plugins that read or write these should declare `^0.1.31`.
+Molfiles handed to plugins may also leave out one mark at a center drawn with a wedge on one bond and a
+hash on its drawn H (or the reverse), so that readers agree (`readerMolfile` in `chem-core` holds the
+rule); the document keeps both marks.
 API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, cards, and
 list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132)),
 files the user attaches to an overlay request (see [Files in an overlay request](#files-in-an-overlay-request-0132)),

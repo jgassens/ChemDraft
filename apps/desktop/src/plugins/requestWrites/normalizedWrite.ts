@@ -1,7 +1,8 @@
 import {
-  ATOM_MAPS_WRITE_REFUSAL_REASON, changedElectronMarkOwners, moleculeSmiles, nativeSingleBondGraphMetadata,
+  ATOM_MAPS_WRITE_REFUSAL_REASON, changedElectronMarkOwners, isTilted, moleculeSmiles, nativeSingleBondGraphMetadata,
   nativeSingleBondGraphSmiles, smilesAtomMapNumbers
 } from "@chemdraft/document-workflow-core";
+import { loadCommitStereoEngine, tiltedPictureRefusal } from "../../commitChemistryGuard";
 import { adoptDerivedDocument, type ChemDraftDocument, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { retainedCtabCompatibility, RequestWriteError, type RequestHistory } from "@chemdraft/plugin-host";
 import { normalizeCommittedDocument } from "../../documentWorkflow";
@@ -146,15 +147,18 @@ export async function verifyNormalizedWrite(context: StructureInspectionContext,
       if (expected === undefined || unchangedGraph) {
         const identity = (object: MoleculeObject) => stableRecord(withoutGeometry({ ...object, chemistry: original.chemistry }));
         const prior = identity(original);
-        if (!unchangedGraph || prior !== identity(authored) || prior !== identity(molecule) ||
+        // A tilted molecule's graph is read from its flat drawing, which moving atoms leaves alone: the picture counts too.
+        const pictureChanged = isTilted(original) && isTilted(molecule) &&
+          tiltedPictureRefusal(original, molecule, await loadCommitStereoEngine()) !== undefined;
+        if (!unchangedGraph || pictureChanged || prior !== identity(authored) || prior !== identity(molecule) ||
             stableRecord(authored.chemistry) !== stableRecord(molecule.chemistry)) {
           throw new Error(`The edit would change the chemistry or retained annotations of "${id}" without a matching chemical edit.`);
         }
         await verifyStoredSources(context, original, { replacementIdentity: expected === undefined ? undefined : graph.identitySmiles });
         // The patch already updated the native coordinates. Keep the complete stored source.
-        const compatibility = retainedCtabCompatibility(original, molecule);
+        const compatibility = retainedCtabCompatibility({ ...original, compatibility: molecule.compatibility }, molecule);
         if (stableRecord(original.chemistry) === stableRecord(authored.chemistry)) {
-          if (compatibility !== original.compatibility) stored.set(id, { ...molecule, compatibility });
+          if (compatibility !== molecule.compatibility) stored.set(id, { ...molecule, compatibility });
           continue;
         }
         // Some style patches also submit a formula cache. Retain the original cache only if

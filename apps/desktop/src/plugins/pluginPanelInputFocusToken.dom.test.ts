@@ -225,3 +225,46 @@ it.each(["macos", "windows"] as const)("forwards shortcuts from the live host ca
     listen.mockRestore();
   }
 });
+
+it("panel sends selectInteraction in the real IPC payload only for a Windows press on a dropdown select", async () => {
+  vi.resetModules();
+  const { installPluginPanelInputFocus } = await import("./pluginPanelInputFocus");
+  invoke.mockReset();
+  invoke.mockImplementation(async (command: string, args?: { editing: boolean }) =>
+    command === "register_plugin_panel_input_focus" ? "tok" : args?.editing);
+  const shortcuts = { resolve: () => undefined, forward: () => undefined };
+  const sent = async (platform: "windows" | "macos" | "linux", html: string, selector: string) => {
+    const shell = document.createElement("aside");
+    shell.innerHTML = html;
+    document.body.append(shell);
+    const listen = vi.spyOn(shell, "addEventListener");
+    const stop = installPluginPanelInputFocus(shell, undefined, platform, async () => () => undefined, shortcuts);
+    await flush();
+    invoke.mockClear();
+    const handler = listen.mock.calls.find(([type]) => type === "pointerdown")![1] as EventListener;
+    handler({ target: shell.querySelector(selector), button: 0, isTrusted: true } as unknown as Event);
+    await flush();
+    const payload = invoke.mock.calls.find(([command]) => command === "set_plugin_panel_input_focus")![1];
+    stop();
+    await flush();
+    shell.remove();
+    return payload;
+  };
+  const select = "<select><option>One</option></select>";
+  expect(await sent("windows", select, "select")).toEqual({
+    editing: true, generation: expect.any(Number), pageToken: "tok", selectInteraction: true
+  });
+  for (const [platform, html, selector] of [
+    ["windows", "<input>", "input"], ["windows", "<select multiple><option>One</option></select>", "select"],
+    ["windows", "<select disabled><option>One</option></select>", "select"],
+    ["windows", `<label><span>Pick</span>${select}</label>`, "span"],
+    ["macos", select, "select"]
+  ] as const) {
+    const payload = await sent(platform, html, selector);
+    expect(payload, `${platform} ${html}`).toEqual({ editing: true, generation: expect.any(Number), pageToken: "tok" });
+    expect(Object.keys(payload)).toEqual(["editing", "generation", "pageToken"]);
+  }
+  const linux = await sent("linux", select, "select");
+  expect(Object.keys(linux)).toEqual(["editing", "generation", "pageToken", "pointerBefore"]);
+  vi.restoreAllMocks();
+});

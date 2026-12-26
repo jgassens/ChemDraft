@@ -547,12 +547,17 @@ export function listenPanelDeactivation(listener: () => void): () => void {
   return () => { deactivationListeners.delete(listener); };
 }
 
-async function requestNativeInputFocus(editing: boolean, generation: number, pointerBefore?: number): Promise<boolean> {
+/** `selectInteraction` is sent only for a Windows press on a dropdown select: native code then records
+ * the acquisition without refocusing the web view, which would dismiss the list that press opened. */
+async function requestNativeInputFocus(
+  editing: boolean, generation: number, pointerBefore?: number, selectInteraction = false
+): Promise<boolean> {
   if (!isDesktopRuntime()) return editing;
   const token = await registerNativeInputFocus();
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<boolean>("set_plugin_panel_input_focus", { editing, generation, pageToken: token,
-    ...(pointerBefore === undefined ? {} : { pointerBefore }) });
+    ...(pointerBefore === undefined ? {} : { pointerBefore }),
+    ...(selectInteraction ? { selectInteraction: true } : {}) });
 }
 
 export interface PanelShortcutHandler {
@@ -619,9 +624,9 @@ export function installPluginPanelInputFocus(
   let disposed = false;
   let pending = Promise.resolve();
   const consumedKeys = new Set<string>();
-  // When a select was last pressed: its list may be opening, and a refusal must not blur it (Linux).
+  // When a select was last pressed: its list may be opening, and a refusal must not blur it (Linux, Windows).
   let selectPressAt: number | undefined;
-  const setFocused = (next: boolean, pointerBefore?: number): void => {
+  const setFocused = (next: boolean, pointerBefore?: number, selectInteraction = false): void => {
     focused = next;
     acquired = false;
     const generation = revision = ++nextGeneration;
@@ -630,7 +635,9 @@ export function installPluginPanelInputFocus(
       if (revision !== generation) return;
       let granted: boolean;
       try {
-        granted = pointerBefore === undefined ? await requestFocus(next, generation)
+        // Arguments stay exactly as before except for a Windows select press.
+        granted = selectInteraction ? await requestFocus(next, generation, pointerBefore, true)
+          : pointerBefore === undefined ? await requestFocus(next, generation)
           : await requestFocus(next, generation, pointerBefore);
       } catch (error) {
         if (revision === generation) {
@@ -695,10 +702,14 @@ export function installPluginPanelInputFocus(
   }
   const pointerDown = (event: PointerEvent): void => {
     if (!event.isTrusted || !shell.contains(event.target as Node)) return;
-    selectPressAt = opensDropdownMenu(panelEditableControl(event.target)) ? Date.now() : undefined;
+    // The press must be on the select itself: label text that merely belongs to it opens no list.
+    const pressedSelect = event.target instanceof Element ? event.target.closest("select") : null;
+    const control = panelEditableControl(event.target);
+    selectPressAt = opensDropdownMenu(control) ? Date.now() : undefined;
+    const windowsSelectPress = platform === "windows" && opensDropdownMenu(control) && control === pressedSelect;
     // Fence off the previous episode before its replies arrive. GTK also needs the
     // click time captured here, before IPC can be queued behind another acquisition.
-    setFocused(true, platform === "linux" ? Date.now() : undefined);
+    setFocused(true, platform === "linux" ? Date.now() : undefined, windowsSelectPress);
   };
   const hasReportSelection = (): boolean => {
     const selection = document.getSelection();

@@ -1,6 +1,6 @@
 import type { ChemDraftDocument, DocumentObject } from "@chemdraft/chem-core";
 import type { DocumentSessionEnvelope } from "./documentSession";
-import { IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE } from "@chemdraft/document-workflow-core";
+import { FLAT_DRAWING_DROPPED_CODE, IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE } from "@chemdraft/document-workflow-core";
 
 /**
  * The open report's code for a molecule whose lone-H (H•) cache the refresh
@@ -70,10 +70,10 @@ export function restoreSessionWarningReports(
 
 /**
  * Warnings only a read of the document reports, which a save report never carries: the lone-H
- * refresh runs on open and restore, never on save, so its declined-refresh warning exists only in
- * the read's report.
+ * refresh and the check of a tilted structure's flat drawing run on open and restore, never on save,
+ * so their warnings exist only in the read's report.
  */
-const readOnlyWarningCodes: ReadonlySet<string> = new Set([IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE]);
+const readOnlyWarningCodes: ReadonlySet<string> = new Set([IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, FLAT_DRAWING_DROPPED_CODE]);
 
 /** `report` limited to `readOnlyWarningCodes`, or nothing when none is left. */
 function readOnlyWarnings(report: OpenWarningsReport | undefined): OpenWarningsReport | undefined {

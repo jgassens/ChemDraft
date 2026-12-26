@@ -21,6 +21,7 @@ import {
   perceiveStereoCentersFromMolfile,
   perceiveUnrepresentableStereo
 } from "@chemdraft/ocl-adapter";
+import { readerMolfile } from "@chemdraft/chem-core";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
 
 export interface StereoJob {
@@ -119,7 +120,7 @@ export interface DoubleBondStereo {
 export async function perceiveDoubleBondStereo(molfile: string, warnings: string[] = []): Promise<DoubleBondStereo[]> {
   const OCL = await loadOpenChemLib();
   const graph = parseMolfileGraph(molfile);
-  const parsed = OCL.Molecule.fromMolfileWithAtomMap(molfile);
+  const parsed = OCL.Molecule.fromMolfileWithAtomMap(readerMolfile(molfile));
   const molecule = parsed.molecule;
   molecule.ensureHelperArrays(OCL.Molecule.cHelperCIP);
   // OCL compacts explicit H atoms, changing engine bond indices. Report input molfile
