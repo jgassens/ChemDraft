@@ -10,9 +10,9 @@ afterEach(() => { demo.on = false; });
 const missing = { available: false } as NonNullable<Parameters<typeof sessionUnavailableCommandIds>[0]>;
 
 describe("commands a build cannot provide for the whole session", () => {
-  it("are Interactive 3D without a 3D engine or without a desktop, and none otherwise", () => {
-    expect(sessionUnavailableCommandIds(undefined, false)).toEqual(new Set([structureInteractive3dCommandId]));
-    expect(sessionUnavailableCommandIds(missing, true)).toEqual(new Set([structureInteractive3dCommandId]));
+  it("are none in the ordinary build, with or without a 3D engine or a desktop", () => {
+    expect(sessionUnavailableCommandIds(undefined, false).size).toBe(0);
+    expect(sessionUnavailableCommandIds(missing, true).size).toBe(0);
     expect(sessionUnavailableCommandIds(undefined, true).size).toBe(0);
   });
 

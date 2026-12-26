@@ -2721,7 +2721,7 @@ export function MainWindow({
     structureSearchController.current = createStructureSearchController({ enabled: () => structureSearchEnabledRef.current });
   }
   const directElectronMarkEditing = useDirectElectronMarkEditing();
-  const [unfilteredToolsetRegistry, setToolsetRegistry] = useState<DesktopToolsetRegistry>(() => desktopToolsetRegistry);
+  const [unfilteredToolsetRegistry, setToolsetRegistry] = useState<DesktopToolsetRegistry>(() => WEB_DEMO ? createToolbarCatalog().registry() : desktopToolsetRegistry);
   const toolsetRegistry = useMemo(() => sessionAvailableRegistry(
     compoundLayoutRegistry(unfilteredToolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings, isDesktopRuntime()),
     unavailableCommandIds
@@ -15267,7 +15267,8 @@ export function MainWindow({
         }
 
         if (tool.id === structureInteractive3dCommandId) {
-          if (shouldUseLegacyInteractive3dWorkspace()) void openInteractive3dWorkspace();
+          // The old window and a live model are never on the page together.
+          if (shouldUseLegacyInteractive3dWorkspace()) { workshop3dEndRef.current(); void openInteractive3dWorkspace(); }
           else workshop3d.open();
           return;
         }

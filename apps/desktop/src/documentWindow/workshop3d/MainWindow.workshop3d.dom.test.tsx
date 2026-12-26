@@ -511,6 +511,19 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(host.sessions.at(-1)?.closed).toBe(true);
   });
 
+  it("ends the live model before the old 3D window of a development build opens", async () => {
+    await mount();
+    await openWorkshop();
+    expect(liveLayer()).not.toBeNull();
+    window.localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
+    try {
+      await command("structure.openInteractive3d");
+      expect(liveLayer()).toBeNull();
+    } finally {
+      window.localStorage.removeItem("chemdraft.legacyInteractive3d");
+    }
+  });
+
   it("offers 2D, 3D, Both and renewal in the molecule context menu", async () => {
     await mount();
     await openWorkshop();
