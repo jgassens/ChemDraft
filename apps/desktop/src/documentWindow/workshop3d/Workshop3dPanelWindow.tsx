@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import { detectDesktopShortcutPlatform } from "../../keyboardShortcuts";
 import { installPluginPanelInputFocus } from "../../plugins/pluginPanelInputFocus";
 import { installPluginPanelPointerFeed } from "../../plugins/pluginPanelPointerFeed";
 import { hideCurrentPanelWindow } from "../../plugins/panelWindowControls";
@@ -11,12 +13,15 @@ import {
 import { Workshop3dPanelControls, WORKSHOP3D_PANEL_CLOSING_EVENT } from "./Workshop3dPanel";
 
 /** A messenger only: the document window owns the model, selection, settings and history. */
-export function Workshop3dPanelWindow() {
+export function Workshop3dPanelWindow({ platform = detectDesktopShortcutPlatform() }: { platform?: ShortcutPlatform } = {}) {
   const [snapshot, setSnapshot] = useState<Workshop3dPanelSnapshot>();
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const dragPointer = useRef<number | undefined>(undefined);
-  useEffect(() => installPluginPanelInputFocus(document.body), []);
+  // No control here holds a selection worth keeping, so Undo, Redo and Save on a slider or list mean the drawing.
+  // Edit ▸ Undo and Redo from the menu are forwarded by App's SecondaryWindowEditHistory.
+  useEffect(() => installPluginPanelInputFocus(document.body, undefined, platform, undefined, undefined, undefined,
+    { nonTextControlShortcuts: true }), [platform]);
   useEffect(() => installPluginPanelPointerFeed(pluginPanelWindowId(
     WORKSHOP3D_PANEL_IDENTITY.pluginId, WORKSHOP3D_PANEL_IDENTITY.panelId)), []);
   useEffect(() => {

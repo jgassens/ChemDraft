@@ -7,6 +7,7 @@ import { isTextEditingElement } from "../editHistoryRouting";
 import { isDocumentWindowCommandId } from "../windowCommands";
 import { isDisabledPaletteTypingKey, isPendingPaletteEditingKey, listenPaletteClickPending } from "../palettePendingKeys";
 import { keepsSelectMenuOpen, opensDropdownMenu } from "./selectMenuFocus";
+import { forwardPluginPanelShortcut } from "./panelShortcutForward";
 
 /** Form controls borrow the keyboard; command buttons never do. Labels count as their control. */
 export function panelEditableControl(target: EventTarget | null, includeDisabled = false): HTMLElement | undefined {
@@ -598,6 +599,34 @@ function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
     });
 }
 
+export interface PluginPanelInputFocusOptions {
+  /**
+   * A Ctrl or Cmd shortcut pressed on a slider, single drop-down list, check box or radio button is
+   * resolved as if pressed beside it. Only the 3D Workshop's window sets this: in a plugin panel, a
+   * selection in the report owns the keys on purpose, and those panels keep their behavior.
+   */
+  nonTextControlShortcuts?: boolean;
+}
+
+const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "AltGraph", "OS"];
+
+/** The control holds no text, so no Ctrl or Cmd chord edits it: Undo, Redo and Save mean the drawing. */
+function isShortcutBesideControl(control: HTMLElement, event: KeyboardEvent): boolean {
+  const noText = (control instanceof HTMLSelectElement && !control.multiple) ||
+    (control instanceof HTMLInputElement && ["range", "checkbox", "radio"].includes(control.type));
+  // AltGr reports Ctrl+Alt on Windows; it types a character and is never a shortcut.
+  return noText && (event.ctrlKey || event.metaKey) && !event.getModifierState?.("AltGraph") &&
+    !MODIFIER_KEYS.includes(event.key) && !["Escape", "Enter", "Tab"].includes(event.key);
+}
+
+/** The registry ignores form-control targets. A copy of the key with no target reads as pressed beside it. */
+function besideControlEvent(event: KeyboardEvent): KeyboardEvent {
+  return new KeyboardEvent("keydown", {
+    key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+    altKey: event.altKey, shiftKey: event.shiftKey, repeat: event.repeat
+  });
+}
+
 /** WebKitGTK reports Shift+Tab as an unidentified key with the Tab code. */
 function isWrapTabKey(event: KeyboardEvent, platform: ShortcutPlatform): boolean {
   return event.key === "Tab" ||
@@ -612,7 +641,8 @@ export function installPluginPanelInputFocus(
   subscribeFocus: (listener: (event: NativePanelFocusEvent) => void) => Promise<() => void> = listenNativePanelFocus,
   shortcuts?: PanelShortcutHandler,
   /** Where true, Tab from the last stop goes to the first and Shift+Tab from the first to the last. */
-  wrapTab: () => boolean = () => false
+  wrapTab: () => boolean = () => false,
+  options: PluginPanelInputFocusOptions = {}
 ): () => void {
   if (requestFocus === requestNativeInputFocus && isDesktopRuntime()) {
     void registerNativeInputFocus().catch((error: unknown) =>
@@ -677,11 +707,8 @@ export function installPluginPanelInputFocus(
   const shortcutHandler = shortcuts ?? {
     resolve: (event: KeyboardEvent) => registry?.resolve(event),
     forward: (commandId: string, event?: KeyboardEvent) => {
-      void import("@tauri-apps/api/core").then(({ invoke }) =>
-        invoke("plugin_panel_event_forward", {
-          event: "chemdraft://plugin-panel-shortcut", payload: { commandId,
-            key: event?.key, metaKey: event?.metaKey ?? false, ctrlKey: event?.ctrlKey ?? false, altKey: event?.altKey ?? false }
-        })).catch((error: unknown) => console.error("Could not forward panel shortcut:", error));
+      void forwardPluginPanelShortcut(commandId, event)
+        .catch((error: unknown) => console.error("Could not forward panel shortcut:", error));
     }
   };
   let unsubscribeCommands: (() => void) | undefined;
@@ -753,7 +780,9 @@ export function installPluginPanelInputFocus(
     const menu = shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]');
     const reload = event.key === "F5" || event.key === "BrowserRefresh" ||
       (!event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r");
-    if (reload && (control || menu || hasReportSelection())) {
+    // Such a key goes on below like one pressed beside the control, and is forwarded at most once there.
+    const besideControl = !!control && !!options.nonTextControlShortcuts && isShortcutBesideControl(control, event);
+    if (reload && ((control && !besideControl) || menu || hasReportSelection())) {
       event.preventDefault();
       return;
     }
@@ -761,7 +790,7 @@ export function installPluginPanelInputFocus(
     if ((platform === "macos" && event.metaKey && event.key.toLowerCase() === "w") ||
       (platform === "windows" && event.altKey && event.key === "F4")) return;
     if (menu) return;
-    if (control) {
+    if (control && !besideControl) {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -824,7 +853,7 @@ export function installPluginPanelInputFocus(
       if (reload) event.preventDefault();
       return;
     }
-    const commandId = shortcutHandler.resolve(event);
+    const commandId = shortcutHandler.resolve(besideControl ? besideControlEvent(event) : event);
     if (commandId && commandId !== "document.closeTab" && !commandId.startsWith("document.closeTab.")) {
       event.preventDefault();
       if (shortcuts) shortcuts.forward(commandId);

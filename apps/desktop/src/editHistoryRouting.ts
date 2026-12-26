@@ -21,7 +21,9 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
  * Rust delivers the two commands to whichever window is key, as AppKit's predefined items did. A
  * secondary window (palette, popover, preferences, plugin panel) answers with its own field's text
  * undo, or forwards to the main window's document history when no text draft is focused
- * (`installSecondaryWindowEditHistory`).
+ * (`installSecondaryWindowEditHistory`). A plugin panel window may not route toolset commands: the
+ * 3D Workshop's window forwards over the panel shortcut event (`forwardPluginPanelEditHistoryCommand`),
+ * and the command does nothing in other plugin panels.
  */
 export type EditHistoryDirection = "undo" | "redo";
 
@@ -199,7 +201,8 @@ export function performFocusedFieldSelectAll(doc: Document, platform: ShortcutPl
  * a palette's color hex box or the customize gallery's search gets its own text undo — the drawing
  * is not touched. With no text field focused, or a clean inspector number or prompt box focused, ⌘Z
  * means the drawing, so the command is forwarded to the main window. Undo and Redo keys pressed in a
- * clean prompt box are forwarded the same way (`cleanPromptHistoryKey`). Returns the uninstaller.
+ * clean prompt box are forwarded the same way (`cleanPromptHistoryKey`). `forwardToMain` is the window's
+ * permitted route to the document (see `SecondaryWindowEditHistory` in App.tsx). Returns the uninstaller.
  */
 export function installSecondaryWindowEditHistory(options: {
   target?: Window;
