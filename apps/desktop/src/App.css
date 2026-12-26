@@ -52,7 +52,8 @@
   --cd-radius-window: 0;
   --cd-control-height: 24px;
   --cd-tool-size: 24px;
-  --cd-focus-ring: 0 0 0 2px rgb(29 127 104 / 28%);
+  --cd-focus-ring-color: rgb(29 127 104 / 28%);
+  --cd-focus-ring: 0 0 0 2px var(--cd-focus-ring-color);
   --cd-shadow-floating: 0 8px 18px rgb(34 40 44 / 14%);
   --cd-shadow-panel: 0 10px 24px rgb(34 40 44 / 16%);
   --cd-panel-edge-highlight: var(--cd-bg-control-translucent);
@@ -7205,6 +7206,16 @@ body.file-warnings-window {
   overflow-x: auto;
 }
 
+/* A box that scrolls, when the keyboard is on it: the ring stands inside its edge, so that nothing cuts it, and
+   over what is in it. */
+.plugin-panel-content:focus-visible,
+.plugin-panel > .plugin-report:focus-visible,
+.plugin-report-table-scroll:focus-visible,
+.nmr-shifts-scroll:focus-visible {
+  outline: 2px solid var(--cd-focus-ring-color);
+  outline-offset: -2px;
+}
+
 .plugin-report-table table {
   width: 100%;
   border-collapse: collapse;
@@ -8202,13 +8213,13 @@ body.file-warnings-window {
 
 /* Estimation quality: a shift's color tells the reader how much to trust it. */
 .lf-shift-label.is-good {
-  fill: #2f6fed;
+  fill: var(--nmr-good, #2f6fed);
 }
 .lf-shift-label.is-medium {
-  fill: #c026a8;
+  fill: var(--nmr-medium, #c026a8);
 }
 .lf-shift-label.is-rough {
-  fill: #d0421b;
+  fill: var(--nmr-rough, #d0421b);
 }
 
 .lf-shift-alternative {
@@ -8782,6 +8793,9 @@ body.file-warnings-window {
   --nmr-structure-shift-size: 15.5px;
   --nmr-structure-atom-size: 16px;
   --nmr-menu-size: 18px;
+  --nmr-good: #2563c9;
+  --nmr-medium: #a21caf;
+  --nmr-rough: #c81e1e;
   --nmr-frame-gap: 6px;
   --nmr-radius: 8px;
   font-size: var(--nmr-text-size);
@@ -9369,15 +9383,14 @@ body.file-warnings-window {
   background: currentColor;
 }
 
-.nmr-key-item.is-good { color: #2f6fed; }
-.nmr-key-item.is-medium { color: #c026a8; }
-.nmr-key-item.is-rough { color: #d0421b; }
+.nmr-key-item.is-good { color: var(--nmr-good); }
+.nmr-key-item.is-medium { color: var(--nmr-medium); }
+.nmr-key-item.is-rough { color: var(--nmr-rough); }
 
 /* The spectrum's drawing. The size of each text is set by the drawing, which measures it. */
-.nmr-grid {
-  stroke: var(--cd-border-subtle);
+.nmr-axis-tick {
+  stroke: #6f7f85;
   stroke-width: 1;
-  opacity: 0.8;
 }
 
 .nmr-curve-fill {
@@ -9424,6 +9437,18 @@ body.file-warnings-window {
 
 .nmr-strip-label.is-alternative {
   font-style: normal;
+}
+
+.nmr-strip-split {
+  font-weight: 500;
+}
+
+/* A label takes the color of its peak's confidence, "est." with it. A hovered label keeps the hover color. */
+.nmr-strip-label.is-good { fill: var(--nmr-good); }
+.nmr-strip-label.is-medium { fill: var(--nmr-medium); }
+.nmr-strip-label.is-rough { fill: var(--nmr-rough); }
+.nmr-strip-label:is(.is-good, .is-medium, .is-rough) .nmr-strip-est {
+  fill: inherit;
 }
 
 .nmr-omitted-note {
@@ -9593,9 +9618,9 @@ body.file-warnings-window {
   font-weight: 600;
 }
 
-.nmr-tier.is-good { color: #2f6fed; }
-.nmr-tier.is-medium { color: #c026a8; }
-.nmr-tier.is-rough { color: #d0421b; }
+.nmr-tier.is-good { color: var(--nmr-good); }
+.nmr-tier.is-medium { color: var(--nmr-medium); }
+.nmr-tier.is-rough { color: var(--nmr-rough); }
 
 .nmr-more {
   margin-top: var(--cd-space-4);

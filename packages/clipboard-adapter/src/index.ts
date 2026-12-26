@@ -19,6 +19,11 @@ export interface ClipboardImageItem {
   pixelsPerMeter?: { x: number; y: number };
   pixelWidth?: number;
   pixelHeight?: number;
+  /**
+   * The picture is the one ChemDraft itself copied. Only the app's browser read sets this, after matching
+   * the tab's own record; no clipboard or paste event carries it.
+   */
+  ownCopy?: true;
 }
 
 export interface ClipboardSkippedImageItem {

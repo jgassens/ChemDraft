@@ -1,3 +1,4 @@
+import { isNmrSpectrumSelection, scaleNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
 import { bondDrawingToolCommandId } from "./bondToolCommands";
 import { mergeMoleculeLabelBackgroundStyle, withoutDeletedPartRecords } from "@chemdraft/chem-core";
 import { canvasFontFallback } from "./canvasHandwritingFont";
@@ -7242,6 +7243,31 @@ export type ClipboardMolReader = "release" | "strict";
 
 const outsideMolPasteKit: OutsideMolPasteKit = { createNativeMolfileMolecule, createVerified3dMolPaste, insertCreatedMolfileMolecule, getSelectedMolecule, molfileRadicalAndValenceStatus };
 
+/**
+ * A picture ChemDraft itself copied that is wider than the page between its left and right margins (the whole
+ * page when they leave nothing) is drawn exactly that wide, between them, in its proportions. Its data stays
+ * as it is.
+ */
+function withinPrintableWidth(picture: GraphicObject, page: DocumentPage): GraphicObject {
+  const between = page.width - page.margin.left - page.margin.right;
+  const width = between > 0 ? between : page.width;
+  if (picture.width <= width) return picture;
+  const height = picture.height * (width / picture.width);
+  return { ...picture, x: between > 0 ? page.margin.left : 0, y: picture.y + (picture.height - height) / 2, width, height };
+}
+
+/**
+ * A copied spectrum (the objects ChemDraft's own Copy of the NMR window makes) lands at the size its picture would:
+ * 680 units wide, or, where the page between its margins is narrower, scaled down to exactly that width with its text
+ * sizes and line widths in proportion. Never enlarged. Any other selection is returned as it is.
+ */
+export function fitSpectrumSelectionToPage(payload: ChemDraftSelectionClipboardPayload, page: DocumentPage): ChemDraftSelectionClipboardPayload {
+  if (!isNmrSpectrumSelection(payload)) return payload;
+  const between = page.width - page.margin.left - page.margin.right;
+  const width = between > 0 ? between : page.width;
+  return payload.bounds.width <= width ? payload : scaleNmrSpectrumSelection(payload, width / payload.bounds.width);
+}
+
 export function applyClipboardPastePayload(
   document: ChemDraftDocument,
   payload: ClipboardDetectedPayload,
@@ -7256,11 +7282,12 @@ export function applyClipboardPastePayload(
   if (payload.kind === "image") {
     try {
       const page = firstPage(document);
-      const { type, bytesBase64, ...metadata } = payload.image;
-      const object = createImageGraphicObject({
+      const { type, bytesBase64, ownCopy, ...metadata } = payload.image;
+      const picture = createImageGraphicObject({
         ...metadata, id: nextObjectId(document, "image"), mimeType: type,
         dataBase64: bytesBase64, center: point
       });
+      const object = ownCopy ? withinPrintableWidth(picture, page) : picture;
       return {
         document: applyPatches(document, [
           { op: "addObject", pageId: page.id, object },
@@ -8037,6 +8064,31 @@ export function selectedGraphicObjectIds(document: ChemDraftDocument): string[] 
   );
 }
 
+/**
+ * The graphic objects the art style controls (paint, none, swap, gradient, width, dash, cap, join,
+ * opacity, effects) act on and the toolbar reads its values from: every selected graphic, plus
+ * every graphic inside a selected group at any depth. One list for the commands and the shown
+ * values, so they cannot disagree. An object reached twice counts once; a group that contains
+ * itself (a damaged file) is entered once. Molecules, text and the rest are never listed: this is
+ * the art parts only. Page order.
+ */
+export function graphicObjectsUnderSelection(document: ChemDraftDocument): GraphicObject[] {
+  if (document.selection.objectIds.length === 0) {
+    return [];
+  }
+
+  return document.pages.flatMap((page) => {
+    const reachedIds = new Set(resolveGroupedDocumentObjectIds(page.objects, document.selection.objectIds));
+    return page.objects.filter((object): object is GraphicObject =>
+      object.type === "graphic" && reachedIds.has(object.id)
+    );
+  });
+}
+
+export function graphicObjectIdsUnderSelection(document: ChemDraftDocument): string[] {
+  return graphicObjectsUnderSelection(document).map((object) => object.id);
+}
+
 export function selectedMoleculeObjectIds(document: ChemDraftDocument): string[] {
   const selectedIds = new Set(document.selection.objectIds);
   if (selectedIds.size === 0) {
@@ -8510,11 +8562,14 @@ export function selectedVisualEffectObjectIds(
     return [];
   }
 
+  // Graphics inside a selected group join the selected objects; a molecule counts only when it is
+  // selected itself.
+  const groupedGraphicIds = new Set(graphicObjectIdsUnderSelection(document));
   return document.pages.flatMap((page) =>
     page.objects
       .filter((object): object is GraphicObject | MoleculeObject =>
         (object.type === "graphic" || object.type === "molecule") &&
-        selectedIds.has(object.id) &&
+        (selectedIds.has(object.id) || groupedGraphicIds.has(object.id)) &&
         !options.excludeMoleculeObjectIds?.has(object.id)
       )
       .map((object) => object.id)

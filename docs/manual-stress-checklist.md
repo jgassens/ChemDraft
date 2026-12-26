@@ -1683,6 +1683,15 @@ caption must use the atom-label size. Existing structures on the page must not c
   and use its menu by keyboard: it stays open and each choice works. Export JCAMP-DX, PNG, SVG and
   PDF and open each file; in the copy and the pictures the note at the top is complete, on two lines
   where needed.
+- Click Copy in the panel, then paste with Cmd/Ctrl+V and with Edit > Paste, with the pointer over
+  the page and away from it, on a wide page and on a narrow one, and with the view scrolled down:
+  the spectrum arrives as one selected group of editable objects in the middle of the view when
+  that is free, else in free space above or below, never in the page's top left corner or beside the
+  pointer. On the narrow page its left edge is exactly on the left margin and it fits between the
+  margins. A second paste lands beside the first, not on it. One Undo removes the whole spectrum, Redo brings
+  it back. Ungroup it, recolor the curve and one label, delete one label and keep working; Undo
+  steps back one change at a time. Save, close and reopen: the spectrum is the same, and it exports
+  to SVG, PDF and CDXML with its text.
 - Paste valid SVG with and without xmlns: each becomes a picture with “Pasted picture”. Malformed or
   sanitizer-refused SVG shows the specific “Couldn't paste the SVG: ...” message. SVG never becomes a
   text box.
@@ -2305,6 +2314,37 @@ Run under KDE Plasma (Wayland session) with GPaste 51 installed and its picture 
   clipboard back from the other app's copy.
 - With GPaste stopped, or with Klipper as the only manager, a copy and paste works as before and
   stderr shows no retake line.
+
+## Linux: a copy survives quitting
+
+Run the .deb and the AppImage on an X11 session and on KDE Plasma in a Wayland session (the app uses
+XWayland). Start from a terminal so stderr is visible.
+
+- Copy a molecule, quit with File > Exit (and once more with the window's close button), then paste
+  it into ChemDraft started again (editable) and into LibreOffice Draw (picture). A molecule copy
+  offers no plain text, so for a text editor copy a ChemDraft text box instead. The quit looks as
+  quick as before. On X11 the window disappears at once; in a Wayland session it stays until the
+  hand-over is over (at most two seconds). `pgrep -af chemdraft-keep-clipboard` shows one process.
+- Copy something else in any app: your newer copy pastes, never the molecule, and within about
+  three seconds the process is gone. One exception: in KDE's Wayland session, after a copy in a
+  native Wayland program, the newer copy pastes at once but the process stays until an X11 program
+  is next used.
+- Copy a molecule in ChemDraft, copy text in another app, then quit ChemDraft: no keeper starts,
+  and the text still pastes.
+- In KDE's Wayland session copy a molecule, copy text in a native program, close ChemDraft from the
+  taskbar: the text still pastes.
+- On KDE Plasma 5 in a Wayland session, copy a molecule and quit: it pastes into a native Wayland
+  program.
+- In a Wayland session copy a molecule, then quit right as a ChemDraft dialog closes (answer the
+  unsaved-changes question with "Don't Save"): the copy is kept.
+- Quit twice in a row with a different molecule each time: at most one keeper remains, and it holds
+  the newest copy.
+- Copy a large picture (a page of structures), quit, and paste it: it pastes whole. While a paste
+  is running, copy something else: the paste finishes.
+- Close the X session or `kill -TERM` ChemDraft right after a copy: the quit is bounded, and no
+  window or tray icon appears from the keeper.
+- Start ChemDraft with `GDK_BACKEND=wayland` on a native Wayland session: a copy does not survive
+  the quit, and no keeper process starts. Quitting still works.
 
 ## Image drag and drop (macOS and Windows, 1.2.3)
 
@@ -3031,3 +3071,15 @@ and each mark is beside its atom.
 A turned-over picture (macOS, Windows, Linux): tilt a wedged center by Y 100, 120 and 180 and bond-tool each
 carbon; press "Show the flat drawing again": no atom lies on another. At Y 90 use Rotate 90°, Flip Vertical and
 a resize at once, before the (!) appears: none is refused.
+
+## Art toolbar on a selected group (macOS, Windows and Linux)
+
+- Draw a molecule, an arrow and a rectangle, select all and choose Group. With the group selected,
+  set the Art toolbar's line color, fill, width and dash one at a time: the arrow and the rectangle
+  change, the molecule and any text in the group stay exactly as they were, and each choice is one
+  Undo step. Nest the group in another group and repeat: the parts inside still change. When one
+  part is filled and another is not, the paint type list says Mixed. For parts of different color,
+  width or dash the toolbar shows its starting values (black, 1.5px, Solid), a known limit that does
+  not change the parts. In the color chooser, Escape puts the old color back only while the mouse
+  button is still down. A group of only a molecule and text leaves the controls with nothing to
+  change.

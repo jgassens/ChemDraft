@@ -279,7 +279,10 @@ describe("MainWindow nucleus switch (in-page panel)", () => {
     await flush();
     await choose("13C");
     await flush();
-    expect(line()).toBe(OTHER_TAB_REASON);
+    // The line over the report says why, so the menu draws no box of its own and goes back to the spectrum shown.
+    expect(line()).toBeUndefined();
+    expect(container!.querySelector('[data-testid="plugin-panel-stale"]')!.textContent).toBe(OTHER_TAB_REASON);
+    expect(select()!.value).toBe("1H");
     expect(reads).toEqual([["m1"]]);
     await invoke("document.previousTab");
     await flush();
@@ -506,7 +509,7 @@ describe("MainWindow Run again (in-page panel)", () => {
     }
   });
 
-  it("refuses from another tab with the nucleus menu's line", async () => {
+  it("refuses from another tab and says why once, in the line over the report", async () => {
     await renderWith(documentWith(["m1"]));
     const { reads } = registerPredictor();
     await act(async () => { await captured.runtime!.invokeCommand(NUCLEUS_COMMANDS["1H"]); });
@@ -514,7 +517,8 @@ describe("MainWindow Run again (in-page panel)", () => {
     await act(async () => { await captured.runtime!.invokeCommand("document.new"); });
     await flush();
     await click(runAgainButton()!);
-    expect(problem()).toBe(OTHER_TAB_REASON);
+    expect(problem()).toBeUndefined();
+    expect(container!.querySelector('[data-testid="plugin-panel-stale"]')!.textContent).toBe(OTHER_TAB_REASON);
     expect(reads).toEqual([["m1"]]);
     expect(figureTitle()).toBe("Predicted 1H NMR");
   });
