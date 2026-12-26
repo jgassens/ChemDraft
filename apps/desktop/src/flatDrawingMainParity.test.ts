@@ -4,7 +4,7 @@ import {
   MODEL3D_KEY, applyPatches, attachModel3d, buildModel3dRecord, model3dDrawingCenter, readModel3d,
   type ChemDraftDocument, type Model3dBond, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { normalizeNativeMoleculeGeometry } from "@chemdraft/document-workflow-core";
+import { moleculeBeforeTilt, normalizeNativeMoleculeGeometry } from "@chemdraft/document-workflow-core";
 import { layoutStoredModel3d, modelInput, transformPointForObject } from "@chemdraft/layout-engine";
 import { layoutModel3D } from "@chemdraft/layout-engine/model3d";
 import { describe, expect, it } from "vitest";
@@ -226,6 +226,28 @@ function snapshot(molecule: MoleculeObject) {
   });
 }
 
+function expectedJoinSnapshot(host: string, rotation: number, tilted: MoleculeObject): unknown {
+  const expected = structuredClone(mainSnapshots[`join:${rotation}:${host}`]!.joined);
+  if (rotation === 0) return expected;
+  const flat = (expected as { compatibility: { unknown: { flatDrawing: {
+    atoms: Record<string, [number, number]>; joined: Record<string, [number, number]>[];
+  } } } }).compatibility.unknown.flatDrawing;
+  // Unlike main, a rotated tilted molecule's flat drawing follows its picture through a join.
+  const angle = radians(rotation), cos = Math.cos(angle), sin = Math.sin(angle);
+  for (const [index, point] of Object.values(host === "mol" ? flat.atoms : flat.joined[0]!).entries()) {
+    if (host === "other") {
+      const at = transformPointForObject(tilted, moleculeBeforeTilt(tilted).atoms[index]!);
+      point[0] = at.x;
+      point[1] = at.y;
+    } else {
+      const [x, y] = point;
+      point[0] = x * cos - y * sin;
+      point[1] = x * sin + y * cos;
+    }
+  }
+  return rounded(expected);
+}
+
 function modelDescribing(molecule: MoleculeObject): Model3dRecordV1 {
   const ids = molecule.atoms.map(atom => atom.id);
   return buildModel3dRecord({
@@ -272,10 +294,11 @@ describe("main parity without a model", () => {
 
   it.each([0, 37, 90, 180])("join at rotation %i, from either molecule", rotation => {
     for (const host of ["mol", "other"]) {
-      const initial = initialTilt(documentOf([drawing("mol", rotation), drawing("other", rotation, 300)]), "single");
+      const objects = [drawing("mol", rotation), drawing("other", rotation, 300)];
+      const initial = initialTilt(documentOf(objects), "single");
       const from = moleculeOf(initial, host), target = moleculeOf(initial, host === "mol" ? "other" : "mol").atoms[0]!;
       const joined = applyFreeformSingleBondToolAtPoint(initial, host, from.atoms[0]!.id, target);
-      expect(snapshot(moleculeOf(joined, host)), `${rotation} from ${host}`).toEqual(mainSnapshots[`join:${rotation}:${host}`]!.joined);
+      expect(snapshot(moleculeOf(joined, host)), `${rotation} from ${host}`).toEqual(expectedJoinSnapshot(host, rotation, moleculeOf(initial)));
     }
   });
 });

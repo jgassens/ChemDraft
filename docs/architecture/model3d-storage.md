@@ -455,9 +455,9 @@ It is also outdated after a flip of a drawing with wedges or a closed CDXML grou
 image), and on any molecule it was not made for: joined, split or partly copied. A join keeps the
 host's model, or the absorbed molecule's when the host has none, so that an update can be offered.
 The join gives the absorbed atoms new ids, and `renameModel3dAtoms` passes the record's atom ids
-through the same map, so that the model still turns with its own atoms. When the join bakes an object's
-rotation into the picture, `withModel3dRecordOnPage` bakes it into the model's view and `drawnAt` too;
-the flat-drawing record keeps its main-branch coordinates. An atom the absorbed molecule
+through the same map, so that the model still turns with its own atoms. It leaves the record's view and
+`drawnAt` untouched. Baking an object's rotation into the picture also carries its flat drawing along,
+so the model's place continues to follow the drawing. An atom the absorbed molecule
 had already lost gets a short id that no drawing has. The signature still spells the old ids, so
 `renameModel3dAtoms` ends it with a mark that no drawing's signature has: a model carried from the
 absorbed molecule stays outdated, whatever is deleted or undone later, until it is stored again

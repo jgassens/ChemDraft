@@ -40,7 +40,6 @@ import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
 import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
   storedModelAtPoint } from "@chemdraft/document-workflow-core";
-import { withModel3dRecordOnPage } from "./model3d/view";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
@@ -2247,16 +2246,16 @@ function nativeOrbitalAtomAtPoint(
   return atom ? { molecule, atom } : undefined;
 }
 
-/** Atoms and model view where the page draws them, with the frame turn baked in; unchanged at rotation 0. */
+/** Atoms where the page draws them, with the frame turn baked in; unchanged at rotation 0. */
 function nativeMoleculeAtomsOnPage(molecule: MoleculeObject): MoleculeObject {
   if (molecule.rotation === 0) {
     return molecule;
   }
-  return withModel3dRecordOnPage(molecule, {
+  return withFlatDrawingMoved(molecule, {
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom) => ({ ...atom, ...transformPointForObject(molecule, atom) }))
-  });
+  }, { turnDegrees: molecule.rotation });
 }
 
 /** Bearings (radians, sorted) from an atom to each bonded neighbour. */
@@ -21047,7 +21046,7 @@ function withObjectsReplaced(document: ChemDraftDocument, page: DocumentPage, re
 export function showFlatDrawing(document: ChemDraftDocument, objectId: string): ChemDraftDocument {
   const page = pageContainingObject(document, objectId);
   return page ? withObjectsReplaced(document, page, (object) => object.id === objectId && object.type === "molecule" && isTilted(object)
-    ? refreshNativeCyclicDoubleBondSides(object, withFlatDrawingOfTilt(object, moleculeBeforeTilt(object))) : object) : document;
+    ? refreshNativeCyclicDoubleBondSides(object, moleculeBeforeTilt(object)) : object) : document;
 }
 
 /**
@@ -27804,7 +27803,7 @@ function mergeNativeMoleculeObjects(
   // one, which reads outdated, so it can be offered for an update. Its atom ids follow the atoms, or
   // the drawing's turn would be fitted to the host's.
   // A damaged record comes through untouched: it must not stop a join.
-  const model = renameModel3dAtoms(absorbed.compatibility?.unknown[MODEL3D_KEY], id => atomIdMap.get(id));
+  const model = renameModel3dAtoms(absorbed.compatibility?.unknown?.[MODEL3D_KEY], id => atomIdMap.get(id));
   const unknown = merged.compatibility?.unknown;
   return {
     molecule: withJoinedFlatDrawings(host, absorbed, atomIdMap, refreshNativeSingleBondGraph(
