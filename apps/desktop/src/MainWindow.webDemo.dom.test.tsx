@@ -170,6 +170,11 @@ describe("the demo window at the start", () => {
     expect(opened).toHaveBeenCalledTimes(1);
     const url = new URL(String(opened.mock.calls[0]![0]));
     expect([url.searchParams.get("window"), url.searchParams.get("buildStamp")]).toEqual(["about", stamp]);
+    // About alone adds the build code; the corner keeps the line it had.
+    vi.stubGlobal("__WEB_DEMO_BUILD__", "1fcdf383");
+    await command("help.about");
+    expect(new URL(String(opened.mock.calls[1]![0])).searchParams.get("buildStamp")).toBe(`${stamp} · build 1fcdf383`);
+    expect(corner.textContent).toBe(stamp);
   });
 
   it("announces the first object, not an empty page", async () => {
@@ -234,6 +239,71 @@ describe("reports and copying in the demo", () => {
   });
 });
 
+describe("Paste from the menu bar", () => {
+  // In the menu bar's open menu, and over the drawing area too, which the menu lies on.
+  const MENU = { x: 100, y: 40 };
+  const hover = (at: { x: number; y: number }) => act(async () => pointer(container.querySelector(".page")!, "pointermove", at.x, at.y, 0));
+  const click = (selector: string) => act(async () => {
+    container.querySelector<HTMLButtonElement>(selector)!.click();
+    await vi.dynamicImportSettled();
+  });
+  async function pasteFromMenuBar() {
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".menu-section-button")]
+      .find(button => button.textContent === "Edit")!.click());
+    await click('[role="menuitem"][data-command-id="clipboard.paste"]');
+  }
+  /** Where each object on the page is drawn, in the order they were added. */
+  const places = () => [...container.querySelectorAll<HTMLElement>("[data-object-id]")].map(element => element.getAttribute("style"));
+  /** A window with its one molecule copied, laid out so that the middle of the visible page is at 396, 306. */
+  async function copied() {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount();
+    layOutPage();
+    const canvas = container.querySelector(".canvas-region")!;
+    Object.defineProperties(canvas, { clientWidth: { value: 792 }, clientHeight: { value: 612 } });
+    await command("edit.selectAll");
+    await command("clipboard.copy");
+  }
+
+  it("lands in the middle of the page, as with no pointer, not under the open menu; the second beside the first", async () => {
+    await copied();
+    await pasteFromMenuBar();
+    await pasteFromMenuBar();
+    const unpointed = places();
+    expect(unpointed).toHaveLength(3);
+    expect(new Set(unpointed).size).toBe(3);
+
+    await copied();
+    await hover(MENU);
+    await pasteFromMenuBar();
+    await hover(MENU);
+    await pasteFromMenuBar();
+    expect(places()).toEqual(unpointed);
+  });
+
+  it("leaves Paste by key and from a right click where the pointer is", async () => {
+    await copied();
+    await pasteFromMenuBar();
+    const middle = places()[1];
+
+    await copied();
+    await hover(MENU);
+    const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }),
+      { clipboardData: { getData: () => "", items: [], types: [], files: [] } });
+    await act(async () => { window.dispatchEvent(event); await vi.dynamicImportSettled(); });
+    expect(places()).toHaveLength(2);
+    expect(places()[1]).not.toBe(middle);
+
+    await copied();
+    await act(async () => { container.querySelector(".page")!.dispatchEvent(new MouseEvent("contextmenu",
+      { bubbles: true, cancelable: true, clientX: 600, clientY: 450 })); });
+    await click('[role="menu"] [data-command-id="clipboard.paste"]');
+    expect(places()).toHaveLength(2);
+    expect(places()[1]).not.toBe(middle);
+  });
+});
+
 describe("closing the page with unsaved work", () => {
   const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   const mark = () => container.querySelector('[aria-label="Unsaved changes"]');
@@ -245,7 +315,7 @@ describe("closing the page with unsaved work", () => {
     expect(closing()).toBe(false);
   });
 
-  it("asks for the open tab, not after Save, and again after the next change", async () => {
+  it("asks for the open tab, not once Save has started the download, and again after the next change", async () => {
     await mount();
     await command("edit.selectAll");
     await command("layout.duplicate");

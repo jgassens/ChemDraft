@@ -640,6 +640,7 @@ async function main() {
       // An old build in the folder must not pass for the new one: the record says what the folder was built as.
       const { record, problem } = checkFolderAgainstRecord({ folder: siteFolder, recordFile, release: options.release, repoRoot });
       if (problem) throw new Error(problem);
+      builtRecord = record;
       info(`checking ChemDraft ${record.version} (${record.label || "release, no label"}) at commit ${String(record.commit).slice(0, 12)}`);
       server = await serveSite(siteFolder);
       demoUrl = new URL("/demo/", server.origin);
@@ -1074,6 +1075,18 @@ async function main() {
       await shot("about");
       const problems = await pluginHeaderProblems(origin, pin.notices.map(notice => `/demo/${pluginFolder(pin)}${notice.file}`));
       return problems.length ? problems[0] : true;
+    });
+
+    await check("About shows the build code of the commit in the build record", async () => {
+      if (!builtRecord) {
+        info("no build record: the build code in About was not compared with a commit");
+        return true;
+      }
+      await page.navigate(`${url}?window=about`);
+      await page.waitFor("!!document.querySelector('.about-version')", { timeout: 60_000, what: "About's version line" });
+      const line = await page.evaluate("document.querySelector('.about-version').textContent");
+      const wanted = `· build ${String(builtRecord.commit).slice(0, 8)}`;
+      return line.endsWith(wanted) ? true : `About says "${line}", which does not end with "${wanted}"`;
     });
 
     // ---- window sizes

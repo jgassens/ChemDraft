@@ -656,6 +656,17 @@ describe("the panel title bar and its close button", () => {
     expect(dragStarted).toHaveBeenCalledTimes(1);
   });
 
+  it("gives a title that a narrow toolbar cuts in full on hover, as the normal build does", async () => {
+    const host = await mount(<DemoPaletteTitle label="Molecular Inspector" />);
+    expect(host.querySelector<HTMLElement>(".palette-title-label")!.title).toBe("Molecular Inspector");
+  });
+
+  it("ends the floating panels above the status line, and leaves Main and a toolbar in a row alone", () => {
+    const panels = '.app-shell .web-floating-palette:not([data-toolset-id="core.main"])';
+    expect(demoCss).toContain(`${panels} { max-height: calc(100vh - var(--palette-y) - 28px); }`);
+    expect(demoCss).toContain(`${panels} .tool-palette.floating:not(.horizontal) { max-height: calc(100vh - var(--palette-y) - 58px); }`);
+  });
+
   it("has a hover style and a keyboard focus style", () => {
     for (const state of ["hover", "focus-visible"]) {
       expect(demoCss, state).toMatch(new RegExp(`\\.web-demo-palette-close:${state} \\{[^}]*(?:background|outline): `));
@@ -772,6 +783,19 @@ describe("About, reports and the tour", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Copy Version")!.click(); });
     expect(writeText).toHaveBeenCalledWith(stamp);
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+
+  it("ends About's line, and what Copy Version copies, with the build code", async () => {
+    vi.stubGlobal("__ABOUT_PROVENANCE__", { components: [], licenseTexts: {} });
+    vi.stubGlobal("__WEB_DEMO_BUILD__", "1fcdf383");
+    const host = await mount(<BrowserAboutWindow />);
+    const line = `ChemDraft ${packageInfo.version} preview · browser demo · build 1fcdf383`;
+    expect(host.querySelector(".about-version")?.textContent).toBe(line);
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Copy Version")!.click(); });
+    expect(writeText).toHaveBeenCalledWith(line);
     delete (navigator as { clipboard?: unknown }).clipboard;
   });
 

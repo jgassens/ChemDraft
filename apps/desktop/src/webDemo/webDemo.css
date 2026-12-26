@@ -187,6 +187,12 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
 .app-shell .web-floating-palette .molecule-inspector-palette, .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-tab-panel { grid-template-rows: minmax(0, 1fr); }
 .app-shell .web-floating-palette .molecule-inspector-controls, .app-shell .web-floating-palette .molecule-inspector-panel-body { height: 100%; max-height: 100%; }
 
+/* The status line lies over the bottom of the window and covered the last line of a panel that reaches it. The panels
+   (not Main) end 28px above the bottom instead of 8px: the line's 8px, its one row of text and a small gap. The list of
+   tools inside ends 30px higher still, under the title bar, as in App.css. A toolbar in a row keeps its own height. */
+.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) { max-height: calc(100vh - var(--palette-y) - 28px); }
+.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) .tool-palette.floating:not(.horizontal) { max-height: calc(100vh - var(--palette-y) - 58px); }
+
 /* The close button at the right end of a panel's title bar (DemoPaletteTitle.tsx). Main has none. The red is the
    Windows close convention, the same as the app's own close control there. The title leaves room for it. */
 .app-shell .web-floating-palette .palette-title:has(> .web-demo-palette-close) {
