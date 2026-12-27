@@ -5259,6 +5259,19 @@ struct OpenPluginPanelRequest {
     /// Left out: centered over the document window, as every panel opened before.
     #[serde(default)]
     first_placement: Option<PanelFirstPlacement>,
+    /// Sent with `first_placement`: where the document window's page has its bars.
+    #[serde(default)]
+    first_placement_bars: Option<PanelPageBars>,
+}
+
+/// The document window's page in CSS pixels (`firstPlacementBars` in panelBridge.ts): how far down
+/// it the canvas starts, below its bars, and its own size.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PanelPageBars {
+    top: f64,
+    page_width: f64,
+    page_height: f64,
 }
 
 /// A panel's first place, asked for by the host (the 3D Workshop's panel), never by a plugin.
@@ -5827,8 +5840,9 @@ fn utility_window_has_document_parent(label: &str) -> bool {
 mod plugin_panel_label_tests {
     use super::{
         choose_analysis_window_position, choose_panel_first_frame, is_plugin_panel_window_label,
-        is_valid_plugin_storage_id, logical_frame_placement, plugin_panel_refocuses_webview,
-        plugin_panel_window_label, OpenPluginPanelRequest, PanelFirstPlacement, ScreenRect,
+        is_valid_plugin_storage_id, logical_frame_placement, page_bars_strip,
+        plugin_panel_refocuses_webview, plugin_panel_window_label, OpenPluginPanelRequest,
+        PanelFirstPlacement, PanelPageBars, ScreenRect,
     };
 
     #[test]
@@ -6397,6 +6411,107 @@ mod plugin_panel_label_tests {
             beside.first_placement,
             Some(PanelFirstPlacement::BesideMain)
         );
+        assert_eq!(beside.first_placement_bars, None);
+        let with_bars: OpenPluginPanelRequest = serde_json::from_value(serde_json::json!({
+            "panelId": "p", "title": "3D Workshop", "firstPlacement": "besideMain",
+            "firstPlacementBars": { "top": 40.5, "pageWidth": 1600, "pageHeight": 838 }
+        }))
+        .unwrap();
+        assert_eq!(
+            with_bars.first_placement_bars,
+            Some(page_bars(40.5, 1600.0, 838.0))
+        );
+    }
+
+    fn page_bars(top: f64, page_width: f64, page_height: f64) -> PanelPageBars {
+        PanelPageBars {
+            top,
+            page_width,
+            page_height,
+        }
+    }
+
+    /// The panel's first frame with the page's bars as one more toolbar.
+    fn frame_below_bars(
+        main: ScreenRect,
+        area: ScreenRect,
+        client_top: f64,
+        bars: PanelPageBars,
+        palettes: &[ScreenRect],
+    ) -> (ScreenRect, ScreenRect) {
+        let strip = page_bars_strip(main, client_top, bars).expect("a strip");
+        let mut covering = palettes.to_vec();
+        covering.push(strip);
+        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &covering);
+        (frame, strip)
+    }
+
+    #[test]
+    fn workshop_panel_leaves_the_menu_bar_and_tabs_of_a_maximized_window_free() {
+        // Linux, maximized on 1600 x 900: a 37 px title bar, then GTK's menu bar (25 px) inside
+        // the window above the page, whose tabs end 40 px down.
+        let area = ScreenRect::new(0.0, 0.0, 1600.0, 900.0);
+        let main = ScreenRect::new(0.0, 0.0, 1600.0, 863.0);
+        let bars = page_bars(40.0, 1600.0, 838.0);
+        // Tool palettes down the right side and at the lower left put the panel at the top left,
+        // over the menu bar.
+        let palettes = [
+            ScreenRect::new(1300.0, 100.0, 300.0, 800.0),
+            ScreenRect::new(0.0, 700.0, 60.0, 200.0),
+        ];
+        let before = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &palettes);
+        assert_eq!((before.x, before.y), (16.0, 48.0));
+        let (frame, strip) = frame_below_bars(main, area, 37.0, bars, &palettes);
+        assert_eq!(strip, ScreenRect::new(0.0, 0.0, 1600.0, 102.0));
+        assert_eq!((frame.x, frame.y), (16.0, 110.0));
+        assert_within(frame, area);
+        // With nothing floating it takes a corner that is clear of the bars.
+        let (frame, strip) = frame_below_bars(main, area, 37.0, bars, &[]);
+        assert_eq!(frame.overlap_area(&strip), 0.0, "{frame:?}");
+        assert_within(frame, area);
+    }
+
+    #[test]
+    fn workshop_panel_stays_on_a_screen_too_low_to_clear_the_bars() {
+        let area = ScreenRect::new(0.0, 0.0, 1366.0, 728.0);
+        let main = ScreenRect::new(-8.0, -8.0, 1366.0, 685.0);
+        // Windows: the page fills the window's inside, below the title and menu bars at 43; its
+        // tabs end at 83.
+        let (frame, strip) =
+            frame_below_bars(main, area, 43.0, page_bars(40.0, 1366.0, 685.0), &[]);
+        assert_eq!(strip.y + strip.height, 83.0);
+        assert_within(frame, area);
+        // As low as the screen lets it: the least of the bars is covered.
+        assert_eq!((frame.y, frame.height), (78.0, 650.0));
+    }
+
+    #[test]
+    fn workshop_panel_beside_the_main_window_is_where_it_was_with_the_bars_known() {
+        let monitor = ScreenRect::new(0.0, 0.0, 2560.0, 1440.0);
+        let main = ScreenRect::new(401.0, 134.0, 1280.0, 820.0);
+        let bars = page_bars(40.0, 1280.0, 820.0);
+        let (frame, _) = frame_below_bars(main, monitor, 165.0, bars, &[]);
+        assert_eq!(frame, ScreenRect::new(1697.0, 182.0, 256.0, 650.0));
+    }
+
+    #[test]
+    fn page_bars_are_measured_from_the_bottom_of_the_window_in_the_pages_own_scale() {
+        let main = ScreenRect::new(0.0, 0.0, 1600.0, 900.0);
+        // A page drawn at twice the window's unit (a zoom or a font scale).
+        assert_eq!(
+            page_bars_strip(main, 30.0, page_bars(40.0, 800.0, 435.0)),
+            Some(ScreenRect::new(0.0, 0.0, 1600.0, 140.0))
+        );
+        for bars in [
+            page_bars(0.0, 800.0, 435.0),
+            page_bars(436.0, 800.0, 435.0),
+            page_bars(40.0, 0.0, 435.0),
+            page_bars(40.0, 800.0, 0.0),
+            page_bars(f64::NAN, 800.0, 435.0),
+            page_bars(40.0, f64::INFINITY, 435.0),
+        ] {
+            assert_eq!(page_bars_strip(main, 30.0, bars), None, "{bars:?}");
+        }
     }
 
     #[test]
@@ -6942,7 +7057,7 @@ fn plugin_panel_initial_geometry<R: Runtime>(
     let placement = match saved.as_ref() {
         Some(frame) => plugin_panel_saved_placement(app, frame),
         None if request.first_placement == Some(PanelFirstPlacement::BesideMain) => {
-            plugin_panel_beside_main_placement(app, width, height)
+            plugin_panel_beside_main_placement(app, width, height, request.first_placement_bars)
         }
         None => plugin_panel_first_placement(app, (width, height)),
     }
@@ -6957,6 +7072,7 @@ fn plugin_panel_beside_main_placement<R: Runtime>(
     app: &tauri::AppHandle<R>,
     width: f64,
     height: f64,
+    bars: Option<PanelPageBars>,
 ) -> Option<panel_window_frame::Placement> {
     let main = app.get_webview_window(MAIN_WINDOW_LABEL)?;
     let monitor = monitor_query::current_monitor(&main).ok().flatten()?;
@@ -6964,18 +7080,18 @@ fn plugin_panel_beside_main_placement<R: Runtime>(
     let scale = main.scale_factor().ok()?;
     let main_position = main.outer_position().ok()?.to_logical::<f64>(scale);
     let main_size = main.inner_size().ok()?.to_logical::<f64>(scale);
-    let frame = choose_panel_first_frame(
-        ScreenRect::new(
-            main_position.x,
-            main_position.y,
-            main_size.width,
-            main_size.height,
-        ),
-        work_area,
-        width,
-        height,
-        &visible_palette_frames(app),
+    let main_frame = ScreenRect::new(
+        main_position.x,
+        main_position.y,
+        main_size.width,
+        main_size.height,
     );
+    let mut covering = visible_palette_frames(app);
+    covering.extend(bars.and_then(|bars| {
+        let client = main.inner_position().ok()?.to_logical::<f64>(scale);
+        page_bars_strip(main_frame, client.y, bars)
+    }));
+    let frame = choose_panel_first_frame(main_frame, work_area, width, height, &covering);
     Some(logical_frame_placement(frame, monitor.scale_factor()))
 }
 
@@ -7464,6 +7580,28 @@ fn choose_panel_first_frame(
         .or_else(|| least_covered(candidates.iter().copied(), covered))
         .unwrap_or((monitor.x, monitor.y));
     ScreenRect::new(x, y, width, height)
+}
+
+/// The strip across the top of the document window `main` that holds its title, menu and tabs, for
+/// [`choose_panel_first_frame`] to treat as one more toolbar. `client_top` is where the window's
+/// inside starts on the screen. Measured up from the window's bottom edge: GTK's menu bar (Linux)
+/// lies inside the window above the page, so the page's top is not the window's. The page's width
+/// gives its pixel's size in the window's units, whatever zoom or font scale draws it.
+fn page_bars_strip(main: ScreenRect, client_top: f64, bars: PanelPageBars) -> Option<ScreenRect> {
+    let PanelPageBars {
+        top,
+        page_width,
+        page_height,
+    } = bars;
+    let usable = [top, page_width, page_height]
+        .iter()
+        .all(|value| value.is_finite() && *value > 0.0);
+    if !usable || top > page_height {
+        return None;
+    }
+    let below_bars = (page_height - top) * (main.width / page_width);
+    let height = client_top + main.height - below_bars - main.y;
+    (height > 0.0).then(|| ScreenRect::new(main.x, main.y, main.width, height))
 }
 
 /// Order the panel front without making it key. Called on the UI thread.

@@ -170,7 +170,8 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     sent.current = undefined;
     // Not over the model it changes: beside the document window, or where the floating palettes leave its title clear.
     void openPluginPanelWindow({
-      ...WORKSHOP3D_PANEL_IDENTITY, title: "3D Workshop", width: 256, height: 650, focus: false, firstPlacement: "besideMain"
+      ...WORKSHOP3D_PANEL_IDENTITY, title: "3D Workshop", width: 256, height: 650, focus: false, firstPlacement: "besideMain",
+      firstPlacementBars: pageBars()
     })
       .then(() => { if (generation === opening.current) publishRef.current(true); })
       .catch((error: unknown) => {
@@ -205,6 +206,12 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     ? createElement(BrowserPanel, { workshop: options.workshop, tabId: options.tabId, action, close })
     : null;
   return { browserPanel, command, close };
+}
+
+/** Where the canvas starts in this page: the menu bar and document tabs lie above it, and the panel is to leave them. */
+function pageBars(): { top: number; pageWidth: number; pageHeight: number } | undefined {
+  const top = document.querySelector(".canvas-region")?.getBoundingClientRect().top;
+  return top !== undefined && top > 0 ? { top, pageWidth: window.innerWidth, pageHeight: window.innerHeight } : undefined;
 }
 
 function BrowserPanel({ workshop, tabId, action, close }: {

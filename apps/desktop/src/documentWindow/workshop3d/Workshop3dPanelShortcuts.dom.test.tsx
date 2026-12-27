@@ -331,11 +331,12 @@ describe.each(PLATFORMS)("a press on a slider of the 3D Workshop's window on %s"
    * A press as WebKit gives it: a range input is not focused, and the default action of the press puts the focus on
    * `body` (a field focused before loses it). Chromium focuses the slider itself; that case is the one above.
    */
+  function pressAsWebKit(slider: HTMLElement) {
+    slider.dispatchEvent(pointer("pointerdown"));
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
   async function webkitPress(slider: HTMLElement) {
-    await act(async () => {
-      slider.dispatchEvent(pointer("pointerdown"));
-      (document.activeElement as HTMLElement | null)?.blur();
-    });
+    await act(async () => { pressAsWebKit(slider); });
   }
   async function release(over: Element) {
     await act(async () => { over.dispatchEvent(pointer("pointerup")); });
@@ -429,16 +430,20 @@ describe.each(PLATFORMS)("a press on a slider of the 3D Workshop's window on %s"
     const panel = await mountPanelWindow(platform);
     const slider = panel.q<HTMLInputElement>("[data-setting='depthFade']");
     const list = panel.q<HTMLSelectElement>("[data-setting='style']");
-    await webkitPress(slider);
+    // The press gives the slider the keyboard a task later. What is to cancel that comes in the press's own task: in
+    // between two `act` calls a busy computer can run the timer first, and then nothing is left to cancel.
     await act(async () => {
+      pressAsWebKit(slider);
       list.dispatchEvent(pointer("pointerdown"));
       list.focus();
     });
     await settled();
     expect(document.activeElement).toBe(list);
 
-    await webkitPress(slider);
-    await act(async () => { window.dispatchEvent(new Event(WORKSHOP3D_PANEL_STORE_EVENT)); });
+    await act(async () => {
+      pressAsWebKit(slider);
+      window.dispatchEvent(new Event(WORKSHOP3D_PANEL_STORE_EVENT));
+    });
     await settled();
     expect(document.activeElement).toBe(document.body);
   });

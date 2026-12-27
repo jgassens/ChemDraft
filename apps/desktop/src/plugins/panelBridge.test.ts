@@ -140,6 +140,19 @@ describe("plugin panel action bridge", () => {
     } });
   });
 
+  it("sends the page's bars only beside a first place that was asked for", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    native.invoke.mockResolvedValue(undefined);
+    const identity = { pluginId: "org.example", panelId: "panel.example.result" };
+    const firstPlacementBars = { top: 71, pageWidth: 1600, pageHeight: 838 };
+    await bridge.openPluginPanelWindow({ ...identity, title: "Spectrum", firstPlacement: "besideMain", firstPlacementBars });
+    await bridge.openPluginPanelWindow({ ...identity, title: "Spectrum", firstPlacementBars });
+    expect(native.invoke.mock.calls.map(([, args]) => args.request)).toEqual([
+      expect.objectContaining({ firstPlacement: "besideMain", firstPlacementBars }),
+      expect.not.objectContaining({ firstPlacementBars: expect.anything() })
+    ]);
+  });
+
   it("round-trips every waiting analysis button through private native delivery", async () => {
     vi.stubGlobal("__TAURI_INTERNALS__", {});
     window.history.replaceState(null, "", "/?window=pluginPanel");

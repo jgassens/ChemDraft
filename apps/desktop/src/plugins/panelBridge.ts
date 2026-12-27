@@ -304,6 +304,11 @@ export interface OpenPluginPanelRequest extends PluginPanelIdentity {
    * floating palettes cover least, as an analysis window opens. A saved place always wins.
    */
   firstPlacement?: "besideMain";
+  /**
+   * The document window's page: how far down it the canvas starts (below its bars) and its own size, in CSS pixels.
+   * Sent with `firstPlacement`, whose corner inside the window then opens below the bars where the screen is high enough.
+   */
+  firstPlacementBars?: { top: number; pageWidth: number; pageHeight: number };
 }
 
 export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Promise<void> {
@@ -325,7 +330,10 @@ export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Pr
       width: request.width,
       height: request.height,
       // Sent only when asked for: every other panel's request stays exactly as it was.
-      ...(request.firstPlacement ? { firstPlacement: request.firstPlacement } : {})
+      ...(request.firstPlacement ? {
+        firstPlacement: request.firstPlacement,
+        ...(request.firstPlacementBars ? { firstPlacementBars: request.firstPlacementBars } : {})
+      } : {})
     }
   });
 }
