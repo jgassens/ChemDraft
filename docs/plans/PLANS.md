@@ -306,10 +306,9 @@ and the assistant tools and local tool server with #192. This section holds only
 
 No dates are promised.
 
-- Pasting pictures into a request.
-- A separate check of drawings, and a warning for unbalanced reactions.
 - A card in Setup says that credits from Inat, a nonprofit, through OpenRouter are coming; a button
-  follows only once the server for it exists.
+  follows only once the server for it exists. The connection itself, with Inat as a third AI beside
+  Claude Code and Codex, is planned for 1.2.7.
 
 ---
 

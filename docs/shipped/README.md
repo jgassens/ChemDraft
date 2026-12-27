@@ -12,19 +12,24 @@ emptied text box undoes the answer on the page. Plugin authors get header button
 actions, a live AI list, hint and placeholder, files in a request (names, kinds and sizes, never
 contents or paths), background sign-in, whether a request changed the document, and whether saved
 settings could be read. The effort list, the levels `xhigh` and `max`, and the programs' model lists
-belong to plugin API 0.1.33 and are planned for 1.3. API 0.1.33 also limits an assistant session to 1–16
+belong to plugin API 0.1.33 and ship in 1.2.6 too. API 0.1.33 also limits an assistant session to 1–16
 named ChemDraft tools plus its own extra tools, adds exact-distance moves and whole-molecule rotations, and
 keeps both sessions of a request in the same write scope and undo step. The host refuses new or growing
 overlaps and verifies unchanged chemistry. Plugins for 0.1.32 or older retain the legacy catalog and schemas.
+On the desktop the open chat box is its own native window
+([plugin-overlay-window.md](../architecture/plugin-overlay-window.md)). Files can also be pasted.
+Claude Code and Codex can be found and installed on Linux x64. A reaction drawn with atoms missing
+carries a warning. New drawings are placed beside the chat window.
 
 The code is in `apps/desktop/src/plugins/`, `apps/desktop/src/assistantFiles/`,
 `apps/desktop/src/externalTools/`, `apps/desktop/src-tauri/src/external_tools/` and
 `packages/plugin-api`. See the [authoring guide](../plugin-architecture/AUTHORING.md) and the
 [manual checklist](../manual-stress-checklist.md).
 
-Tests ran on macOS, and in CI on Windows and Linux (where the Rust tests of `external_tools::` and
-`naming_engine::` are skipped). By hand it was checked only on an Intel Mac. Browser
-sign-in, Windows and Linux were not checked by hand. On Linux the AI programs are not supported yet.
+Tests ran on macOS, and in CI on Windows and Linux (where only the Rust tests of `naming_engine::`
+are skipped). By hand it was checked only on an Intel Mac. Browser
+sign-in, Windows and Linux were not checked by hand, so no real Linux computer has run the AI
+programs yet.
 What is left is in `docs/plans/PLANS.md`.
 
 ## MainWindow split, stages 0 and 1 (2026-12-07)
