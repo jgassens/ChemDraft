@@ -85,7 +85,7 @@ h1 { margin-bottom: 0; font-family: var(--font-display); font-size: clamp(2.8rem
 h2 { margin-bottom: 0; font-family: var(--font-display); font-size: clamp(1.8rem, 4vw, 3.3rem); font-weight: 500; line-height: 1; }
 .lead { max-width: 680px; margin-bottom: 0; color: var(--muted); font-size: 1.05rem; }
 
-.download-box {
+.download-box, .demo-button {
   display: inline-grid; width: fit-content; min-width: 220px; min-height: 56px; place-items: center;
   padding: 0.9rem 1.25rem; border: 2px solid var(--line-dark); background: var(--signal);
   box-shadow: 8px 8px 0 var(--line-dark); color: var(--surface); font-family: var(--font-ui);
@@ -105,6 +105,9 @@ h2 { margin-bottom: 0; font-family: var(--font-display); font-size: clamp(1.8rem
 .download-sub { margin: 0; color: var(--muted); font-family: var(--font-ui); font-size: 0.85rem; }
 .download-option .release-meta { margin: 0; }
 .download-sub a[hidden] { display: none; }
+.demo-option { display: grid; gap: 0.5rem; justify-items: start; min-width: 0; }
+.demo-button { max-width: 100%; box-sizing: border-box; text-align: center; background: var(--surface); color: var(--ink); box-shadow: 4px 4px 0 var(--line-dark); }
+.demo-button:hover { box-shadow: 2px 2px 0 var(--line-dark); transform: translate(2px, 2px); }
 .report-bugs { max-width: 680px; margin: 0; color: var(--text); font-size: 0.92rem; }
 .download-box:hover { box-shadow: 5px 5px 0 var(--line-dark); transform: translate(2px, 2px); }
 .download-box:focus-visible, a:focus-visible { outline: 3px solid var(--signal); outline-offset: 4px; }
