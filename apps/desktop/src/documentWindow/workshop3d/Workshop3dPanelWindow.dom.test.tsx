@@ -9,6 +9,9 @@ import {
 } from "./panelBridge";
 import { PLUGIN_PANEL_CLOSED_EVENT } from "../../plugins/panelBridge";
 import { Workshop3dPanelWindow, WORKSHOP3D_PANEL_CLOSE_WAIT_MS } from "./Workshop3dPanelWindow";
+import { Workshop3dBrowserPanel } from "./Workshop3dPanel";
+import { useWorkshop3dPanel } from "./useWorkshop3dPanel";
+import type { Workshop3dController } from "./useWorkshop3d";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -399,6 +402,39 @@ describe("the native 3D Workshop panel side", () => {
       .toBe(String(Math.round(defaultModel3dSettings.depthFade * 100)));
   });
 
+  const sizeBox = () => panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
+
+  it("scrolls the panel for a wheel over the focused Size box, and changes no number, draft or focus", async () => {
+    const scroller = panel().querySelector<HTMLElement>(".workshop3d-native-content")!;
+    const top = scrollable(scroller, 100);
+    await change(sizeBox(), "150");
+    sizeBox().focus();
+    const sent = actions.length;
+    // Not passive, and prevented: the browser would step the number instead of scrolling.
+    expect(wheel(sizeBox(), { deltaY: 100 }).defaultPrevented).toBe(true);
+    expect(top()).toBe(200);
+    // By lines and by pages, as `deltaMode` says.
+    wheel(sizeBox(), { deltaY: -3, deltaMode: WheelEvent.DOM_DELTA_LINE });
+    expect(top()).toBe(152);
+    wheel(sizeBox(), { deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE });
+    expect(top()).toBe(452);
+    // A pinch on a trackpad (a wheel with Ctrl) scrolls nothing anywhere in the panel, and steps nothing.
+    expect(wheel(sizeBox(), { deltaY: 100, ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(top()).toBe(452);
+    expect(sizeBox().value).toBe("150");
+    expect(document.activeElement).toBe(sizeBox());
+    expect(actions.slice(sent)).toEqual([]);
+  });
+
+  it("leaves a wheel over the Size box to the browser while the keyboard is elsewhere, and listens no more once gone", async () => {
+    const box = sizeBox();
+    expect(wheel(box, { deltaY: 100 }).defaultPrevented).toBe(false);
+    const remove = vi.spyOn(box, "removeEventListener");
+    await publish(state({ selectedId: undefined }));
+    expect(box.isConnected).toBe(false);
+    expect(remove.mock.calls.map(([type]) => type)).toContain("wheel");
+  });
+
   it("validates typed sizes, and applies valid sizes and 100%", async () => {
     for (const value of ["0", "", "5000", "text"]) {
       const input = panel().querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
@@ -510,5 +546,86 @@ describe("the native 3D Workshop panel side", () => {
     await publish(state({ live: { phase: "rest", show: "3d", hidesDrawing: true, held: false, pullRefused: "the 3D engine stopped." } }));
     expect(panel().querySelector("[data-workshop3d-status]")?.textContent)
       .toBe("Atoms can't be pulled. Dragging turns the model. The 3D engine stopped.");
+  });
+});
+
+/** jsdom lays nothing out and keeps `scrollTop` at 0: the element is given one that holds what it is set to. */
+function scrollable(element: HTMLElement, start: number): () => number {
+  let top = start;
+  Object.defineProperty(element, "scrollTop", { configurable: true, get: () => top, set: (next: number) => { top = next; } });
+  Object.defineProperty(element, "clientHeight", { configurable: true, value: 300 });
+  return () => top;
+}
+
+function wheel(target: Element, init: WheelEventInit): WheelEvent {
+  const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe("the browser 3D Workshop panel", () => {
+  it("scrolls its body for a wheel over the focused Size box", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onAction = vi.fn();
+    await act(async () => {
+      root.render(createElement(Workshop3dBrowserPanel, { state: state(), onAction, onClose: () => undefined }));
+    });
+    const input = container.querySelector<HTMLInputElement>("[aria-label='Size in percent']")!;
+    const top = scrollable(container.querySelector<HTMLElement>(".workshop3d-body")!, 40);
+    input.focus();
+    expect(wheel(input, { deltaY: -25 }).defaultPrevented).toBe(true);
+    expect(top()).toBe(15);
+    expect(input.value).toBe("100");
+    expect(onAction).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+    container.remove();
+  });
+});
+
+describe("the document side's request for the 3D Workshop's window", () => {
+  /** Opens the panel from a document window whose canvas starts `canvasTop` pixels down its page. */
+  async function requested(canvasTop: number | undefined) {
+    native.invoke.mockClear();
+    const canvas = document.createElement("section");
+    canvas.className = "canvas-region";
+    if (canvasTop !== undefined) {
+      canvas.getBoundingClientRect = () => ({ top: canvasTop }) as DOMRect;
+      document.body.append(canvas);
+    }
+    const workshop = {
+      open: vi.fn(), subscribe: () => () => undefined,
+      panel: { snapshot: () => state(), storePreview: vi.fn(), dropPreview: vi.fn() }
+    } as unknown as Workshop3dController;
+    let command!: () => void;
+    function Host() {
+      command = useWorkshop3dPanel({ workshop, tabId: "tab", setStatus: () => undefined, drawView: () => undefined }).command;
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(createElement(Host)); });
+    await act(async () => { command(); });
+    const opened = () => native.invoke.mock.calls.flatMap(([name, args]) => {
+      const request = (args as { request?: Record<string, unknown> } | undefined)?.request;
+      return name === "open_plugin_panel_window" && request ? [request] : [];
+    });
+    await vi.waitFor(() => expect(opened()).toHaveLength(1));
+    await act(async () => root.unmount());
+    canvas.remove();
+    return opened()[0]!;
+  }
+
+  it("names the height of the page's bars beside the first place it asks for", async () => {
+    expect(await requested(71)).toMatchObject({
+      firstPlacement: "besideMain",
+      firstPlacementBars: { top: 71, pageWidth: window.innerWidth, pageHeight: window.innerHeight }
+    });
+  });
+
+  it("sends no bars where the page shows no canvas", async () => {
+    const request = await requested(undefined);
+    expect(request).toMatchObject({ firstPlacement: "besideMain" });
+    expect(request).not.toHaveProperty("firstPlacementBars");
   });
 });

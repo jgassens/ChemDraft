@@ -288,6 +288,8 @@ function SizeField({ size, enabled, onAction }: {
   const [draft, setDraft] = useState(shown);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => scrollPanelByWheel(box.current!), []);
   useEffect(() => {
     // Settling sizes and a refused commit leave the model's value, never an unfinished draft.
     if (editing && enabled) return;
@@ -312,7 +314,7 @@ function SizeField({ size, enabled, onAction }: {
       <div className="workshop3d-size-row">
         <label className="workshop3d-field">
           <span>Size</span>
-          <span className="workshop3d-size-input"><input type="number" min={25} max={800} step={1} value={draft}
+          <span className="workshop3d-size-input"><input ref={box} type="number" min={25} max={800} step={1} value={draft}
             disabled={!enabled} aria-label="Size in percent" inputMode="decimal"
             onChange={event => { setDraft(event.target.value); setEditing(true); setError(""); }}
             onBlur={commit} onKeyDown={event => {
@@ -332,6 +334,28 @@ function SizeField({ size, enabled, onAction }: {
       {error ? <p className="workshop3d-status" role="alert">{error}</p> : null}
     </div>
   );
+}
+
+/**
+ * WebView2 and browsers step a focused number box by the wheel; here it scrolls the panel, as everywhere else in it.
+ * Attached by hand, since React's `onWheel` is passive and cannot prevent the step. Returns what takes it off again.
+ */
+function scrollPanelByWheel(box: HTMLInputElement): () => void {
+  const wheel = (event: WheelEvent) => {
+    // Without the keyboard the box steps nothing, and the browser's own scrolling is left alone.
+    if (document.activeElement !== box) return;
+    event.preventDefault();
+    // A trackpad pinch arrives as a wheel with Ctrl: it scrolls nothing.
+    if (event.ctrlKey) return;
+    // The native window's content scrolls; in the browser panel its body does.
+    const panel = box.closest<HTMLElement>(".workshop3d-native-content") ?? box.closest<HTMLElement>(".workshop3d-body");
+    if (!panel) return;
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 :
+      event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? panel.clientHeight : 1;
+    panel.scrollTop += event.deltaY * unit;
+  };
+  box.addEventListener("wheel", wheel, { passive: false });
+  return () => box.removeEventListener("wheel", wheel);
 }
 
 function WorkshopStatus({ state }: { state: Workshop3dPanelState }) {

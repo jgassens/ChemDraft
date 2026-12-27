@@ -608,6 +608,9 @@ its painted, rotated bounds.
   a second monitor, and at 125% and 150% scaling (Windows) or a Retina and a non-Retina display (macOS). A remembered
   place still wins; other plugin panels and the analysis windows open where they always did. Native Wayland places
   the window itself: note where it lands, nothing more. In a browser, the panel's first place is wholly visible.
+- Again with no remembered place and the document window maximized (Windows, Linux, macOS; on Linux and Windows also
+  at 150% scaling): the panel opens below the menu bar and document tabs, covering neither. On a screen too low for
+  that it stays wholly on the screen, as low as it can.
 - Move the native window to another monitor, close and reopen it, and check its remembered position
   and clamping to an existing work area. It hides and restores with the other utility windows and
   closes with the document window. On Windows, verify document ownership, no taskbar or Alt-Tab
@@ -624,6 +627,10 @@ its painted, rotated bounds.
   a slider, a list, the Size box and lower down: the panel scrolls, and no value changes. On macOS this already
   worked and must still; check WebView2 on Windows and WebKitGTK on Linux in particular. The browser panel scrolls by
   its one box as before.
+- Click into the Size box, type part of a new value and turn the wheel (and two-finger scroll) over the box, in the
+  native panel and in the browser panel: the panel scrolls at about its usual pace, and the typed text, the model and
+  the keyboard's place stay as they are. Pinch over it: nothing changes. Arrow keys and the box's small arrows still
+  change the number.
 - With a live model selected and the document unsaved, close its tab and choose Cancel; quit and choose Cancel;
   close it, choose Save and give up the file dialog, then Cancel: each time the model, its box, the panel's Size and
   view are as before, nothing is written, and Undo names the step before the question. **Don't Save** closes the tab.
