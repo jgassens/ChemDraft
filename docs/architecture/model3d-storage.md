@@ -296,7 +296,7 @@ drawing, or a session that had worked and then stopped, is judged anew.
 
 The words that a shape is being made or settles belong to the tab where it is made: they are written to that tab, and
 taken off it when it is left, so neither tab keeps them once no shape is made there. A status write that changes
-nothing is not taken for newer words. The message about a drawing past the page's edge is said only for a 2D or Both
+nothing is not taken for newer words. The message that a new model was not finished stays on that tab. The message about a drawing past the page's edge is said only for a 2D or Both
 choice that changes what is shown and is kept. A quit request while a tab's save question is open leaves the live
 model stopped until no save question is left.
 
@@ -305,7 +305,8 @@ box is open (or a drawing's handle is held) a record waits for it to close. Whil
 the live model for the engine. Save in that moment writes the last stored state of drawing and model. Changing the
 tab loses nothing of the drawing; the waiting 3D change may be lost.
 
-A new model is stored only once the engine has finished it. While it settles (the engine still optimizes the shape
+A new model is stored once the engine has finished it, or when the user leaves it while it
+[settles](#leaving-a-model-that-is-still-made). While it settles (the engine still optimizes the shape
 it opened on, shown or not), Save writes the drawing without the new model, or with the model stored before, if
 there was one. When the engine finishes, the model's record is stored as a step of its own, and the document is
 then changed against its file: closing asks whether to save, and the next Save writes the model
@@ -315,6 +316,39 @@ frames and without drawing, every chunk checked as before, and the finished shap
 the engine's own or one of the existing reasons, so the stored model is settled as far as on a page that draws in
 time; a press on the model still ends the settle with the last checked shape
 ([measurement](../benchmarks/atom-pull.md#how-a-chunk-is-sized-and-the-time-limit)).
+
+### Leaving a model that is still made
+
+A click on empty paper or on another molecule, another tool, a dialog, another tab, closing the tab and quitting
+all end the live model. What happens to a new one (opened, or made with **Make a new 3D model**) goes by how far
+it is (`documentWindow/workshop3d/leaveSettling.dom.test.tsx`, `model3d/liveModel.test.ts`):
+
+- **Settling** (the opening animation is over, the engine still optimizes): the last shape that passed the checks
+  is stored, as a press on the model stores it (`LiveModel3d.keepSettling`): the same label, one record, one Undo
+  step, with the engine that made that shape. Nothing waits for a chunk the engine still holds. A chunk just
+  refused changes nothing: the shape shown before it is the one stored.
+- **Before that** (preparing, or the opening animation): the drawing comes back, or the stored model if one is
+  shown, and the status line says "The 3D model was not finished, so the drawing was kept. Choose 3D Workshop
+  again." (or "... so the earlier 3D model was kept.").
+  A stored model opened again from 2D is not a new one: it needs no new shape, so leaving its opening keeps the
+  record as it was and says nothing.
+- **2D** is the user's own choice: nothing is stored or said. Nothing is said either when the molecule was deleted
+  or cut.
+
+**Nothing is stored over a change of the document.** A model may also end because of an Undo, Redo, paste or an
+edit by a plugin or the assistant. A record made then would be a new step: it would take Redo away, or bring back
+what was undone. So a record is made only while the page holds the very same objects as before the model ended.
+Otherwise nothing is stored, and a new model lost this way is said so once, after the edit's own words. A record
+made on leaving that waits for a held pointer is stored after the release. It may follow a drag of what that press
+selected; any other change meanwhile drops it. An Undo or Redo that leaves the model live ends nothing, so a model that
+finishes or is left afterwards is stored as usual.
+
+The record goes into the model's own tab, never another. It is stored before the question whether to save that
+tab, so closing or quitting asks even when the document was unchanged until then, what is saved holds the model,
+and Cancel shows the same model again. While a drag or the Rotate or stretch box is under way at that moment,
+nothing is stored, because writing would keep its preview. A quit that shows no question (**Ask to save before
+quitting** off, or a quit by the system) does not end the live models: the session it saves does not hold an
+unfinished one.
 
 A size draft belongs to its tab and molecule and is discarded when the selection or tab changes. While it is being
 typed, changes in the model's raw size do not replace it. Blur or Enter commits only typed input that differs from

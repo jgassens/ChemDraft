@@ -14,6 +14,7 @@ import {
   createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode,
   type RefObject
 } from "react";
+import { flushSync } from "react-dom";
 import { engine3dMoleculeSizeLimitReason } from "../../engine3dSidecar";
 import {
   formatElementList, nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal
@@ -61,6 +62,12 @@ interface Entry {
   folding?: boolean;
 }
 
+/** A record waiting to be stored. `left` is the page its model was left on: stored only over that very drawing. */
+interface Waiting { id: string; record: Model3dRecordV1; label: string; left?: DocumentPage }
+
+/** What models that are ending hand out and say, until they are gone. */
+interface Leaving { records: Waiting[]; words: { id: string; text: string }[] }
+
 export interface Workshop3dPanelState {
   selectedId?: string;
   live: LiveModel3dState;
@@ -101,6 +108,8 @@ export interface Workshop3dSync {
   paper: Model3dPaper;
   pxPerUnit: number;
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string): boolean;
+  /** Runs `run` and shows what it changed at once: a tab about to be closed or quit is then seen as changed. */
+  atOnce?(run: () => void): void;
   setStatus(message: string): void;
   /** Takes `text` off this tab's status line if the line still says just that. */
   clearStatus?(text: string): void;
@@ -165,7 +174,9 @@ export class Workshop3dController {
   private unchecked = false;
   private seenObjects?: readonly DocumentPage["objects"][number][];
   /** Records handed out while a drawing's handle was held, stored in order once it is let go. */
-  private deferred: { id: string; record: Model3dRecordV1; label: string }[] = [];
+  private deferred: Waiting[] = [];
+  /** Set while models are ending: what they hand out and say is kept here until they are gone. */
+  private leaving?: Leaving;
   /** Records that were not kept, so that Draw 3D View never draws an older view than the one on show. */
   private lostCount = 0;
   private revision = 0;
@@ -237,19 +248,26 @@ export class Workshop3dController {
     this.selectedId = selected?.id;
     if (selectedChanged && selected) this.ended = this.paused = false;
     const had = this.entries.size;
+    // Read before anything is written here: whether an edit (an Undo, a tool) has spoken since the last call.
+    const serial = next.statusSerial?.();
+    const ownWords = this.progress !== undefined && !this.progress.quiet && this.progress.serial === serial;
+    const spoken = !ownWords && serial !== this.statusSeen;
+    const leaving: Leaving = { records: [], words: [] };
+    // Only the selection, the tool, a dialog or the tab changed: else a record would be a step over that change.
+    const drawingKept = had > 0 && previous !== undefined && sameDrawing(previous.page, next.page);
 
     for (const entry of [...this.entries.values()]) {
       const molecule = selected?.id === entry.id ? selected : undefined;
       // A request made from another tool waits for the Select tool; choosing another tool or a dialog drops it.
       if (!molecule || (!this.enabled && (wasEnabled || blocked || entry.live !== undefined))) {
-        this.remove(entry);
+        this.leave(entry, next.page, drawingKept, "the drawing changed", leaving);
         continue;
       }
       const graphChanged = entry.molecule !== molecule && model3dGraphSignature(entry.molecule) !== model3dGraphSignature(molecule);
       if (graphChanged) entry.ask = undefined;
       const redrawn = entry.molecule !== molecule;
       entry.molecule = molecule;
-      entry.live?.update(molecule);
+      this.follow(entry, molecule, next.page, leaving);
       if (entry.fold && redrawn) this.foldIntoNewDrawing(entry);
       // A committed move takes its preview off in this frame: the live picture is there with it.
       if (redrawn) entry.live?.drawNow();
@@ -257,6 +275,7 @@ export class Workshop3dController {
       if (previous && previous.pxPerUnit !== next.pxPerUnit) entry.live?.viewportChanged();
       if (!this.wanted(entry)) this.remove(entry);
     }
+    this.deferred.push(...leaving.records);
     const status = this.panelStatus;
     const statusCleared = status !== undefined && (status.molecule !== selected ||
       status.show !== (selected ? this.showOf(selected) : "2d") || status.selectToolActive !== next.selectToolActive);
@@ -271,12 +290,13 @@ export class Workshop3dController {
         else this.ensure(selected);
       }
     }
+    for (const { id, text } of leaving.words) this.say(next, text, id, spoken);
     // Said after the edit's own words: not while a label is typed or a drag previews the edit.
     const editing = this.held() || next.draftOpen?.() === true;
     this.unchecked = editing && this.readsSeen.size > 0 && next.page.objects !== this.seenObjects;
     if (!editing) {
       const outdated = this.newlyOutdated(next.page);
-      if (outdated) this.say(next, OUTDATED_STATUS, outdated, true);
+      if (outdated) this.say(next, OUTDATED_STATUS, outdated, next.statusSerial?.() !== this.statusSeen);
       this.statusSeen = next.statusSerial?.();
     }
     if (!this.held() && this.deferred.length) this.flushDeferred(next);
@@ -290,7 +310,7 @@ export class Workshop3dController {
       text: message, molecule: object, show: this.showOf(object), selectToolActive: sync.selectToolActive
     } : undefined;
     // An edit's own warning follows its words; it never replaces them.
-    if (afterEdit && sync.appendStatus && sync.statusSerial?.() !== this.statusSeen) sync.appendStatus(message);
+    if (afterEdit && sync.appendStatus) sync.appendStatus(message);
     else sync.setStatus(message);
     this.spoke();
     this.bump();
@@ -332,15 +352,56 @@ export class Workshop3dController {
 
   /** Records that waited for a drawing's handle, stored now, each its own Undo step, unless the structure changed. */
   private flushDeferred(sync: Workshop3dSync): void {
-    for (const { id, record, label } of this.deferred.splice(0)) {
-      const molecule = sync.page.objects.find(object => object.id === id);
-      if (molecule?.type !== "molecule" || model3dGraphSignature(molecule) !== record.graphSignature) {
-        this.lostCount += 1;
-        this.say(sync, `${label} was not kept: the drawing changed.`, id);
-        continue;
-      }
-      this.store(id, record, label);
+    for (const waiting of this.deferred.splice(0)) this.storeWaiting(sync, waiting);
+  }
+
+  private storeWaiting(sync: Workshop3dSync, { id, record, label, left }: Waiting): void {
+    const molecule = sync.page.objects.find(object => object.id === id);
+    if (molecule?.type !== "molecule" || model3dGraphSignature(molecule) !== record.graphSignature) {
+      this.lostCount += 1;
+      this.say(sync, `${label} was not kept: the drawing changed.`, id);
+      return;
     }
+    this.store(id, record, label, left);
+  }
+
+  /**
+   * Ends a model the user did not put back to 2D. With the drawing as it was, a new shape that only settles is kept.
+   * With the drawing changed, nothing is stored: a record now would be a new step, taking Redo away or bringing back
+   * what was undone. A new model lost either way is said to be, unless its molecule went.
+   */
+  private leave(entry: Entry, page: DocumentPage, drawingKept: boolean, why: string, leaving: Leaving): void {
+    this.ending(entry, page, leaving, () => {
+      if (drawingKept) entry.live?.keepSettling();
+      else entry.live?.discardDue(why);
+      this.remove(entry);
+    });
+  }
+
+  /** The live model is told of the molecule as it is now, which may end a new shape: said as `leave` says it. */
+  private follow(entry: Entry, molecule: MoleculeObject, page: DocumentPage, leaving: Leaving): void {
+    const live = entry.live;
+    if (!live?.unfinished()) live?.update(molecule);
+    else this.ending(entry, page, leaving, () => live.update(molecule), () => live.unfinished());
+  }
+
+  private ending(
+    entry: Entry, page: DocumentPage, leaving: Leaving, run: () => void, goesOn: () => boolean = () => false
+  ): void {
+    const fresh = entry.live?.unfinished() === true;
+    const handedOut = leaving.records.length;
+    const said = leaving.words.length;
+    this.leaving = leaving;
+    try {
+      run();
+    } finally {
+      this.leaving = undefined;
+    }
+    if (!fresh || goesOn() || leaving.records.length > handedOut) return;
+    // One sentence says it: whatever the ending model said of its parts is dropped.
+    leaving.words.length = said;
+    const molecule = page.objects.find(object => object.id === entry.id);
+    if (molecule?.type === "molecule") leaving.words.push({ id: entry.id, text: notFinishedStatus(molecule) });
   }
 
   /** A dialog opened or closed: the same view, judged again. */
@@ -424,8 +485,22 @@ export class Workshop3dController {
 
   private stop(): void {
     this.ended = true;
-    if (this.entries.size === 0) return;
-    for (const entry of [...this.entries.values()]) this.remove(entry);
+    const sync = this.syncState;
+    if (!sync || this.entries.size === 0 && this.deferred.length === 0) return;
+    // A drag or a typed entry under way has its preview in the document: a write now would keep it.
+    const clear = !this.held();
+    const leaving: Leaving = { records: [], words: [] };
+    for (const entry of [...this.entries.values()]) {
+      this.leave(entry, sync.page, clear, "the drawing was being changed", leaving);
+    }
+    for (const { id, text } of leaving.words) this.say(sync, text, id);
+    // Stored before this returns: whether to ask about saving the tab is decided right after.
+    const waiting = clear ? [...this.deferred.splice(0), ...leaving.records] : [];
+    if (waiting.length) {
+      const store = () => { for (const next of waiting) this.storeWaiting(sync, next); };
+      if (sync.atOnce) sync.atOnce(store);
+      else store();
+    }
     this.bump();
   }
 
@@ -631,7 +706,8 @@ export class Workshop3dController {
         record: (record, label) => this.record(entry, record, label),
         status: message => {
           const sync = this.syncState;
-          if (sync) this.say(sync, message, id);
+          if (this.leaving) this.leaving.words.push({ id, text: message });
+          else if (sync) this.say(sync, message, id);
         },
         changed: () => {
           this.used(entry);
@@ -784,6 +860,10 @@ export class Workshop3dController {
     const sync = this.syncState;
     if (!sync || this.entries.get(entry.id) !== entry) return;
     entry.ask = undefined;
+    if (this.leaving) {
+      this.leaving.records.push({ id: entry.id, record, label, left: sync.page });
+      return;
+    }
     // The gesture's own change lands first; this record, made for the drawing as it was, turns with it (drawnAt).
     if (this.held() && !this.finishing) {
       this.deferred.push({ id: entry.id, record, label });
@@ -793,13 +873,24 @@ export class Workshop3dController {
     this.store(entry.id, record, label);
   }
 
-  private store(id: string, record: Model3dRecordV1, label: string): void {
+  private store(id: string, record: Model3dRecordV1, label: string, left?: DocumentPage): void {
     const sync = this.syncState;
     if (!sync) return;
     let stored = false;
     let why = "the drawing couldn\u2019t be changed";
     try {
-      stored = sync.commit(current => attachModel3d(current, id, record), label);
+      stored = sync.commit(current => {
+        if (left) {
+          // A press that left the model may have gone on to drag what it selected: that is the user's own step.
+          const moved = new Set(current.selection.objectIds);
+          moved.delete(id);
+          if (!sameDrawing(left, current.pages[0]!, moved)) {
+            why = "the drawing changed";
+            return current;
+          }
+        }
+        return attachModel3d(current, id, record);
+      }, label);
     } catch (error) {
       why = withoutFullStop(error instanceof Error ? error.message : String(error));
     }
@@ -977,6 +1068,10 @@ const NOT_EDITABLE = "3D Workshop needs an editable native molecule";
 /** The status line while a new shape is made, and while it settles. */
 export const MAKING_SHAPE_STATUS = "Making the 3D shape\u2026";
 export const SETTLING_SHAPE_STATUS = "The 3D shape is settling\u2026";
+/** Said when a new model ended before it was kept, with the drawing shown instead, or an earlier model. */
+export const NOT_FINISHED_STATUS =
+  "The 3D model was not finished, so the drawing was kept. Choose 3D Workshop again.";
+export const NOT_FINISHED_EARLIER_STATUS = "The 3D model was not finished, so the earlier 3D model was kept.";
 /** Said when 2D or Both is chosen for a drawing that lies partly or wholly past the page's edge. */
 export const PAST_PAGE_STATUS = "The 2D drawing lies past the page\u2019s edge. Press an arrow key to bring it back.";
 
@@ -1020,6 +1115,21 @@ function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] |
   }
   const tooLarge = engine3dMoleculeSizeLimitReason(object);
   return tooLarge ? workshop3dSizeLimitStatus(tooLarge) : undefined;
+}
+
+/** Whether the page holds the very same objects as `before`, but for any named in `moved`. */
+function sameDrawing(before: DocumentPage, after: DocumentPage, moved?: ReadonlySet<string>): boolean {
+  return before.width === after.width && before.height === after.height && before.objects.length === after.objects.length &&
+    before.objects.every((object, index) => {
+      const now = after.objects[index]!;
+      return now === object || now.id === object.id && moved?.has(object.id) === true;
+    });
+}
+
+/** What the status line says of a new model that ended before it was kept, going by what the page shows instead. */
+function notFinishedStatus(molecule: MoleculeObject): string {
+  const read = readModel3d(molecule);
+  return read.status === "current" && read.model.show !== "2d" ? NOT_FINISHED_EARLIER_STATUS : NOT_FINISHED_STATUS;
 }
 
 function selectedMolecule(sync: Workshop3dSync): MoleculeObject | undefined {
@@ -1131,7 +1241,9 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
     const tab = latest.current.tabId;
     controller.sync({
       document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
-      commit: (update, label) => latest.current.commit(update, label),
+      // Never into another tab's document.
+      commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
+      atOnce: run => flushSync(run),
       setStatus: message => {
         const { setTabStatus, setStatus } = latest.current;
         if (setTabStatus) setTabStatus(tab, message);

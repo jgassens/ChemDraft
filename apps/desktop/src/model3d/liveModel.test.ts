@@ -2234,3 +2234,99 @@ describe("a drawing changed while its model is made", () => {
     expect(rectsMeet(t.live.box()!, moleculeDrawnBounds(changed)!)).toBeDefined();
   });
 });
+
+describe("a new model ended while it settles", () => {
+  /** The opening's animation is over and the engine still optimizes. */
+  async function settling(t: Live) {
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 10);
+    expect(t.live.state().phase).toBe("settling");
+    expect(t.owner.records).toHaveLength(0);
+    return t.sessions.at(-1)!;
+  }
+
+  /** The record holds the drawn atoms of `shape`, to its four decimals, made by the engine that gave them. */
+  function holds(record: Model3dRecordV1, shape: ArrayLike<number>) {
+    Array.from(shape).forEach((value, index) => expect(Math.abs(record.coords3d[index]! - value)).toBeLessThan(1e-4));
+    expect(record.engine?.name).toBe(MODEL3D_ENGINE.name);
+  }
+
+  it("with a chunk still out: the last accepted shape, one record, and the session closed without waiting", LIMIT, async () => {
+    const t = setup();
+    const session = await settling(t);
+    session.chunk(0.3);
+    const checked = session.state.drawn.slice();
+    expect(session.sendChunk()).toBe(true);
+    expect(t.live.unfinished()).toBe(true);
+    t.live.keepSettling();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D"]);
+    holds(t.owner.records[0]!.record, checked);
+    expect(session.closed).toBe(true);
+    expect(t.live.state().phase).toBe("rest");
+    expect(t.live.unfinished()).toBe(false);
+    session.chunk(0.3);
+    t.live.dispose();
+    expect(t.owner.records).toHaveLength(1);
+  });
+
+  it("with a chunk just refused: the shape shown before it, never the one it opened on", LIMIT, async () => {
+    const t = setup();
+    const session = await settling(t);
+    session.chunk(0.3);
+    const checked = session.state.drawn.slice();
+    expect(session.refuseChunk()).toBe(true);
+    // The engine is still taking the shape again, so the record waits; the model ends before it has.
+    expect(t.owner.records).toHaveLength(0);
+    expect(t.live.unfinished()).toBe(true);
+    t.live.keepSettling();
+    t.live.dispose();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D"]);
+    holds(t.owner.records[0]!.record, checked);
+  });
+
+  it("keeps nothing before the opening animation is over, chunks and all", LIMIT, async () => {
+    for (const frames of [false, true]) {
+      const t = setup();
+      t.live.setShow("3d");
+      if (frames) {
+        await settle();
+        t.time.frame(0);
+        t.sessions.at(-1)!.chunk(0.3);
+      }
+      expect(t.live.unfinished()).toBe(true);
+      expect(t.live.state().phase).toBe(frames ? "opening" : "preparing");
+      t.live.keepSettling();
+      t.live.dispose();
+      expect(t.owner.records).toHaveLength(0);
+    }
+  });
+
+  it("is no unfinished model once 2D was chosen, or once it rests", LIMIT, async () => {
+    const t = setup();
+    await settling(t);
+    t.live.setShow("2d");
+    expect(t.live.unfinished()).toBe(false);
+    t.live.keepSettling();
+    expect(t.owner.records).toHaveLength(0);
+    const other = setup();
+    await opened(other);
+    expect(other.live.unfinished()).toBe(false);
+  });
+
+  it("a new model for an outdated record is kept as an update", LIMIT, async () => {
+    const first = setup();
+    const record = await opened(first);
+    const molecule = withModel3d(alanine, record);
+    const outdated = { ...molecule, atoms: molecule.atoms.map((atom, index) => index === 0 ? { ...atom, element: "N" } : atom) };
+    const t = setup({ molecule: outdated });
+    t.live.renew();
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 10);
+    expect(t.live.state().phase).toBe("settling");
+    t.live.keepSettling();
+    expect(t.owner.records.map(entry => entry.label)).toEqual(["Update 3D model"]);
+  });
+});

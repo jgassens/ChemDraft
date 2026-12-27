@@ -800,6 +800,28 @@ export class LiveModel3d {
     return true;
   }
 
+  /** A new shape with no record yet, lost if the model ends now. Not one folding back because the user chose 2D. */
+  unfinished(): boolean {
+    return !this.disposed && (this.opensFresh && this.phase !== "closing" || this.due.some(entry => entry.aspect === "model"));
+  }
+
+  /**
+   * The user is leaving the model: a new shape that only settles is kept as a press on it keeps it (`endOpening`), with
+   * the last shape that passed the checks. The engine may still hold a chunk; the model is about to end, so nothing
+   * waits for it.
+   */
+  keepSettling(): void {
+    if (this.disposed || this.phase !== "settling" || !this.opensFresh) return;
+    this.optimizing = false;
+    this.closeSession();
+    this.finishOpening();
+  }
+
+  /** The drawing changed under a model that is about to end: a record stored now would be a step over that change. */
+  discardDue(why: string): void {
+    if (!this.disposed) this.dropDue(why);
+  }
+
   /**
    * Ends everything: no frame, session, wait or listener of this model is left. What finished and is still due
    * is handed out first, with the last shape at rest: a pull whose settle had not come back is said to be lost.
@@ -1037,6 +1059,9 @@ export class LiveModel3d {
     if (!model) return;
     model.show = this.target;
     this.restIsCommitted = false;
+    // Every chunk shown passed the checks. The engine may still be taking the shape again after a refused one: a model
+    // ended then must store this shape, not the one it opened on.
+    if (this.pull === "none") this.rest = this.restOf(model);
     this.due.push({ label, aspect });
     this.handOut();
     this.report();
