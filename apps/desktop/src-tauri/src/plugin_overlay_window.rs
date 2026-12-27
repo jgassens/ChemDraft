@@ -1045,6 +1045,71 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_open_is_held_while_the_windows_are_hidden_and_built_at_once_after_the_restore() {
+        let mut requests = Requests::new();
+        let suspension =
+            std::sync::Mutex::new(crate::utility_suspension::UtilitySuspension::default());
+        suspension.lock().unwrap().begin([], None);
+        // Asked for while the windows are hidden: held back, never built.
+        let held = requests.open(CHAT, Instant::now(), true);
+        crate::dispatch_plugin_panel_open(&suspension, chat_request(held, true), false, |_| {
+            panic!("a chat open asked for while the windows are hidden builds nothing")
+        })
+        .unwrap();
+        assert!(suspension.lock().unwrap().has_deferred_panel(CHAT));
+        // Released, but the restore is not finished: still held back.
+        suspension.lock().unwrap().release(false);
+        let waiting = requests.open(CHAT, Instant::now(), true);
+        crate::dispatch_plugin_panel_open(&suspension, chat_request(waiting, true), false, |_| {
+            panic!("a chat open asked for before the restore finished builds nothing")
+        })
+        .unwrap();
+        // The restore finishes by building what was held (the latest of the two, without the keyboard).
+        suspension.lock().unwrap().start_restore();
+        let mut resumed = 0;
+        crate::resume_deferred_plugin_panels(
+            &suspension,
+            || false,
+            |request| {
+                assert_eq!(request.overlay_request, waiting);
+                assert!(!request._focus, "a resumed open never takes the keyboard");
+                resumed += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(resumed, 0, "the restore transaction is still running");
+        suspension.lock().unwrap().finish_restore();
+        crate::resume_deferred_plugin_panels(
+            &suspension,
+            || false,
+            |request| {
+                assert_eq!(request.overlay_request, waiting);
+                assert!(!request._focus, "a resumed open never takes the keyboard");
+                resumed += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(resumed, 1);
+        assert!(!suspension.lock().unwrap().active());
+        // The same open asked for after the restore is built at once, with its wish kept.
+        let id = requests.open(CHAT, Instant::now(), true);
+        let mut builds = 0;
+        crate::dispatch_plugin_panel_open(&suspension, chat_request(id, true), false, |request| {
+            assert_eq!(request.overlay_request, id);
+            assert!(request._focus, "the open still asks for the keyboard");
+            builds += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(builds, 1);
+        assert!(requests.take_over(CHAT, id, false));
+        let open = requests.latest(CHAT).unwrap();
+        assert!(open.wants_focus && open.focus);
+    }
+
+    #[test]
     fn a_deferred_first_open_waits_for_its_first_paint_and_shows_without_focus() {
         let mut requests = Requests::new();
         let mut state = crate::utility_suspension::UtilitySuspension::default();
