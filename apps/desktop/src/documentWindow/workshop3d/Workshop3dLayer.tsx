@@ -86,7 +86,8 @@ function hiddenPaintRules(models: readonly Workshop3dLayerModel[]): string {
       }
     }
     if (model.hidesStoredModel) {
-      rules.push(`[data-model3d-style][data-object-id="${id}"],[data-page-svg-object-visual="${id}"] [data-model3d-style]${HIDDEN}`);
+      // By the stored picture's layer: its drawn group carries no object id.
+      rules.push(`[data-model3d-layer="${id}"] [data-model3d-style]${HIDDEN}`);
     }
     return rules;
   }).join("\n");

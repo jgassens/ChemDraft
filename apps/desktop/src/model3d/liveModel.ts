@@ -878,6 +878,7 @@ export class LiveModel3d {
       if (first.status !== "ready") {
         this.sayStatus(withReason("No 3D model: ", first.reason));
         this.openingFailed();
+        this.requestDraw();
         this.report();
         return;
       }
