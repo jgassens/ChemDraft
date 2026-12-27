@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ChemDraftDocument, DocumentObject } from "@chemdraft/chem-core";
+import { withoutModel3d, type ChemDraftDocument, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
+import { storedModel3dOnPage } from "@chemdraft/layout-engine";
+import { storedModel3dMolecule as stored, storedModel3dPage } from "@chemdraft/layout-engine/testing";
 import type { AssistantRect, AssistantToolContext } from "./AssistantToolContext";
 import { callAssistantTool } from "./assistantTools";
 import { ASSISTANT_GAP, RELATIVE_GAP, objectRect, overlaps, unionRects } from "./placement";
@@ -316,6 +318,100 @@ describe("assistant drawings keep clear of floating windows", () => {
     const { bounds } = await insert(context, "insert_text", { text: "Zoomed" });
     expect(overlaps(bounds, window)).toBe(false);
     expectInside(bounds, viewport);
+  });
+});
+
+// A stored 3D model can be moved away from its drawing; the page draws it there, so new drawings keep off it.
+// Every caffeine drawing below sits at the bottom right of the page content, its model moved elsewhere.
+const AT_BOTTOM_RIGHT = { x: 450, y: 650 };
+const modelBounds = (molecule: MoleculeObject) => storedModel3dOnPage(storedModel3dPage([molecule]))!.models.get(molecule)!.bounds;
+const items = [{ kind: "molecule", smiles: "CC" }, { kind: "molecule", smiles: "CC" }, { kind: "molecule", smiles: "CC" }];
+// One structure goes first to the middle of the view, the cells of a grid from its top left: the model is moved
+// there, or (with a window covering that first spot) just past the window, where the move clear of it goes first.
+const writes = [
+  { name: "one structure", input: { items: items.slice(0, 1) }, model: { x: -140, y: -225 },
+    window: { x: 0, y: 0, width: 330, height: 792 }, modelPastWindow: { x: -40, y: -225 } },
+  { name: "a grid of several", input: { items, arrangement: "grid" }, model: { x: -345, y: -529 },
+    window: { x: 0, y: 0, width: 180, height: 220 }, modelPastWindow: { x: -185, y: -529 } }
+] as const;
+
+describe("assistant drawings keep clear of stored 3D models", () => {
+  for (const write of writes) {
+    it(`places ${write.name} off a model moved beside its drawing`, async () => {
+      const molecule = stored("caffeine", { ...AT_BOTTOM_RIGHT, view: { offset: write.model }, show: "both" });
+      const model = modelBounds(molecule);
+      expectInside(model, { x: 36, y: 36, width: 540, height: 720 });
+      // Measured by its drawing alone (as before), the first spot is on the model.
+      const before = (await insert(setup({ objects: () => [withoutModel3d(molecule)] }).context, "insert_structures", write.input)).added;
+      expect(before.some(object => overlaps(objectRect(object), model))).toBe(true);
+      const { context } = setup({ objects: () => [molecule] });
+      const { added } = await insert(context, "insert_structures", write.input);
+      expect(added.length).toBe(write.input.items.length);
+      for (const object of added) {
+        expect(overlaps(objectRect(object), model)).toBe(false);
+        expect(overlaps(objectRect(object), objectRect(molecule))).toBe(false);
+      }
+    });
+
+    it(`moves ${write.name} clear of a window and off a model beside its drawing`, async () => {
+      const molecule = stored("caffeine", { ...AT_BOTTOM_RIGHT, view: { offset: write.modelPastWindow }, show: "both" });
+      const model = modelBounds(molecule);
+      const corner = write.window;
+      expect(overlaps(model, corner)).toBe(false);
+      // The first spot is under the window, and measured by its drawing alone the move clear of it lands on the model.
+      const today = (await insert(setup({ objects: () => [molecule] }).context, "insert_structures", write.input)).added;
+      expect(today.some(object => overlaps(objectRect(object), corner))).toBe(true);
+      const before = (await insert(setup({ objects: () => [withoutModel3d(molecule)], windows: [corner] }).context,
+        "insert_structures", write.input)).added;
+      expect(before.some(object => overlaps(objectRect(object), model))).toBe(true);
+      const { context, getCoveredRects } = setup({ objects: () => [molecule], windows: [corner] });
+      const { added } = await insert(context, "insert_structures", write.input);
+      expect(getCoveredRects).toHaveBeenCalledTimes(1);
+      for (const object of added) {
+        expect(overlaps(objectRect(object), corner)).toBe(false);
+        expect(overlaps(objectRect(object), model)).toBe(false);
+        expect(overlaps(objectRect(object), objectRect(molecule))).toBe(false);
+      }
+    });
+  }
+
+  it("counts a model that stands in for its drawing by the model's place", async () => {
+    // The model is drawn in the middle of the view and its drawing, at the bottom right, is hidden.
+    const atModel = stored("caffeine", { ...AT_BOTTOM_RIGHT, view: { offset: writes[0].model } });
+    expect(storedModel3dOnPage(storedModel3dPage([atModel]))!.models.get(atModel)!.hidesDrawing).toBe(true);
+    const { context } = setup({ objects: () => [atModel] });
+    const { added } = await insert(context, "insert_structures", { items: items.slice(0, 1) });
+    expect(overlaps(objectRect(added[0]!), modelBounds(atModel))).toBe(false);
+    // The model's place counts: measured by its hidden drawing, the write would have landed on the model.
+    const before = (await insert(setup({ objects: () => [withoutModel3d(atModel)] }).context, "insert_structures",
+      { items: items.slice(0, 1) })).bounds;
+    expect(overlaps(before, modelBounds(atModel))).toBe(true);
+    // A hidden drawing in the middle of the view takes no room: the write lands where it lands on an empty page.
+    const hidden = stored("caffeine", { x: 306, y: 400, view: { offset: { x: 159, y: 281 } } });
+    expect(overlaps(modelBounds(hidden), objectRect(hidden))).toBe(false);
+    const empty = (await insert(setup().context, "insert_structures", { items: items.slice(0, 1) })).bounds;
+    expect(overlaps(empty, objectRect(hidden))).toBe(true);
+    expect((await insert(setup({ objects: () => [hidden] }).context, "insert_structures", { items: items.slice(0, 1) })).bounds)
+      .toEqual(empty);
+  });
+
+  it("places as before on a page with no model drawn", async () => {
+    // A molecule without a model, or with one not drawn, takes exactly its objectRect, as a plain box of that size does.
+    const plain = withoutModel3d(stored("caffeine", { x: 150, y: 120 }));
+    const flat = stored("caffeine", { x: 150, y: 120, view: { offset: { x: 200, y: 300 } }, show: "2d" });
+    const rect = objectRect(plain);
+    const box: DocumentObject = { id: "box", type: "graphic", graphicKind: "rect", ...rect, rotation: 0, style: {}, data: {} };
+    expect(objectRect(box)).toEqual(rect);
+    for (const windows of [undefined, [MIDDLE]]) {
+      for (const write of writes) {
+        const expected = (await insert(setup({ objects: () => [box], windows }).context, "insert_structures", write.input)).added
+          .map(objectRect);
+        for (const molecule of [plain, flat]) {
+          const { added } = await insert(setup({ objects: () => [molecule], windows }).context, "insert_structures", write.input);
+          expect(added.map(objectRect)).toEqual(expected);
+        }
+      }
+    }
   });
 });
 
