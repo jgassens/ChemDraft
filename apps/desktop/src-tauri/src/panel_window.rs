@@ -1372,9 +1372,11 @@ mod tests {
         assert!(crate::is_plugin_panel_window_label(&panel));
         assert!(!crate::is_plugin_overlay_window_label(&panel));
         for label in [&chat, &panel] {
-            WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
-                .build()
-                .expect("a mock window");
+            let window =
+                WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+                    .build()
+                    .expect("a mock window");
+            crate::disable_default_context_menus(&window);
             super::end_for_hide(app.handle(), label);
         }
         let leases = app.state::<super::PanelFocusState>();

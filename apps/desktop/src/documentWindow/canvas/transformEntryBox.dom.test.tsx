@@ -581,8 +581,9 @@ describe("the rotate and stretch boxes in the page", () => {
       await mount(createElement(Box, { kind: "rotate", input: rotationInput() }));
       await flush();
       expect(hides()).toBe(0);
-      const stop = registerTransformEntryEnder(() => { order.push("box ends"); void unmount(); });
-      await act(async () => { await chatOpen(); });
+      let gone: Promise<void> | undefined;
+      const stop = registerTransformEntryEnder(() => { order.push("box ends"); gone = unmount(); });
+      await act(async () => { await chatOpen(); await gone; });
       stop();
       expect(order).toEqual(["box ends", "chat opens"]);
       expect(hides()).toBe(0);
@@ -604,8 +605,9 @@ describe("the rotate and stretch boxes in the page", () => {
       });
       await mount(createElement(Box, { kind: "rotate", input: rotationInput() }));
       await flush();
-      const stop = registerTransformEntryEnder(() => { order.push("box ends"); void unmount(); });
-      await act(async () => { await chatOpen(); });
+      let gone: Promise<void> | undefined;
+      const stop = registerTransformEntryEnder(() => { order.push("box ends"); gone = unmount(); });
+      await act(async () => { await chatOpen(); await gone; });
       stop();
       expect(order).toEqual(["hide", "box ends", "windows back", "chat opens"]);
       expect(restores()).toBe(1);
