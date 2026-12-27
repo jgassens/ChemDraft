@@ -13,6 +13,7 @@ import { cleanUpNativeIdentityRefusal, cleanUpSkipStatus, loadCleanUpStereoReade
 import { RequestWriteError } from "@chemdraft/plugin-host";
 import { createRequestHistory } from "./plugins/requestWrites/requestHistory";
 import { isNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
+import { drawingTextEditing } from "./plugins/drawingTextEditing";
 import "./electronMarkInteraction";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { BracketLabelEditor, type BracketLabelEditorHandle } from "./BracketLabelEditor";
@@ -16426,11 +16427,8 @@ export function MainWindow({
       canvasRegionRef.current?.focus({ preventScroll: true });
       void focusCurrentWindowAndWebview({ onlyIfAppActive: true });
     },
-    canvasTextEditing: () => {
-      const active = globalThis.document.activeElement;
-      return activeTextEditObjectIdRef.current !== undefined || (active instanceof HTMLElement && !!canvasRegionRef.current?.contains(active)
-        && (active.isContentEditable || active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement));
-    }
+    canvasTextEditing: () => drawingTextEditing(
+      activeTextEditObjectIdRef.current !== undefined, globalThis.document.activeElement, canvasRegionRef.current)
   }));
 
   // Keep one subscription; identity comes from native IPC or the inline panel we rendered,

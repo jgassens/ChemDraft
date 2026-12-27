@@ -422,7 +422,7 @@ are in it with the dialogs and panels (toolbars are not: an insert may go under 
 The icon stays in the drawing: a click opens the window, or brings an open one to the front, with the
 keyboard in its text box, and runs the plugin's opener while the overlay has no content, as the box in the page does. The
 plugin's `overlays.open` opens the window, with the keyboard only if it asked for it, no text edit is
-open in the drawing, and the document window or this chat window is focused (Rust checks the last). Collapse and a native close mark it closed and give the keyboard back to the
+open in the drawing (an open rotate or stretch box does not count: the open ends it first), and the document window or this chat window is focused (Rust checks the last). Collapse and a native close mark it closed and give the keyboard back to the
 drawing; an overlay that goes away (plugin disabled or uninstalled) hides its window. The box in the page
 is never drawn on the desktop, and the plugin cannot tell any of this apart from the box.
 
