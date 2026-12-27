@@ -5,8 +5,8 @@ open box is its own native window, so the user can drag it anywhere, onto anothe
 (AGENTS.md §12). The icon stays in the drawing, and the web build keeps the box in the page. This page
 covers the Rust side (`apps/desktop/src-tauri/src/plugin_overlay_window.rs`), the page
 (`/?window=pluginOverlay`, `apps/desktop/src/plugins/PluginOverlayWindow.tsx`) and the messages between
-it and the document window (`apps/desktop/src/plugins/overlayWindowBridge.ts`). Files in the window come in
-a later step: until then the window takes none (`attachments` is left undefined there).
+it and the document window (`apps/desktop/src/plugins/overlayWindowBridge.ts`). The request's files stay in the
+document window (see [Files](#files)).
 
 ## Opening
 
@@ -64,7 +64,9 @@ acts only while its open is still the latest (`take_over`). An open that comes w
 still waits for its first paint takes the pending reveal over, with its own `focus`. An open without
 focus keeps the keyboard wish of the open it supersedes while that one is still valid, timed from
 when that one was asked for: the icon's click asks for the keyboard and the plugin's opener then calls
-`overlays.open` without focus, and the window must still get the keyboard. A hide, a close or a document
+`overlays.open` without focus, and the window must still get the keyboard. When the open it supersedes was already
+carried out with focus, the new open may take the keyboard from its start, so a first reveal that fires between
+the new open's command and its `take_over` still takes it. A hide, a close or a document
 load in between removes the earlier open and its wish; a deferred open drops it. This also
 covers the reloaded page that reopens a window the old page opened. The restore pass after a prompt
 leaves a chat window that still waits for its first paint alone (`restore_leaves_to_first_reveal`): an
@@ -160,15 +162,17 @@ double click does nothing.
   toolset command grant.
 - **The chat's own keys** (`overlayChatKeys` in `PluginOverlayWindow.tsx`, the one place the rule lives),
   on every platform: Copy, Cut, Paste and Select All in every form (their bound shortcut, Cmd/Ctrl+C, X,
-  V, A, Ctrl/Shift+Insert, and the menu) belong to the chat window and never reach the drawing. So do
+  V, A without Shift or Alt, Ctrl/Shift+Insert, and the menu) belong to the chat window and never reach the
+  drawing; with Alt or Shift those letters are other shortcuts and go to the drawing as from a panel window
+  (Ctrl+Alt+C, Ctrl+Alt+Shift+V). So do
   plain keys (no Cmd or Ctrl), arrows, Delete, Backspace, Enter, Tab and Escape. The rule is the chat's
   configuration of the panels' shortcut bridge (`installPluginPanelInputFocus`'s `keepsKey`); plugin panel
   windows pass none and are unchanged.
-- **The menu bar.** When the chat window is key, Rust sends the text-editing menu commands to it
-  (`menu_command_target_label`): on macOS Cut, Copy and Paste go to its first responder, on Linux to its
-  web view, and Select All arrives as a command in the page. With no field focused, Select All selects the
-  conversation instead of being forwarded to the drawing; Undo and Redo are forwarded as above. Windows has
-  no menu outside the document window.
+- **The menu bar.** On macOS the menu bar is app-wide: when the chat window is key, Rust sends the text-editing
+  menu commands to it (`menu_command_target_label`): Cut, Copy and Paste go to its first responder, and Select All
+  arrives as a command in the page. With no field focused, Select All selects the conversation instead of being
+  forwarded to the drawing; Undo and Redo are forwarded as above. On Windows and Linux the menu bar belongs to the
+  document window only, so its items are not a way to act in the chat there.
 - **Other Cmd/Ctrl shortcuts** behave as in a plugin panel window (with its focus granted at once, since
   the chat window is outside the panel lease).
 - **Minus and Escape** hide the window at once (`hide_plugin_panel_window`) and send `collapse`. Escape
@@ -192,12 +196,18 @@ Both ends are in `overlayWindowBridge.ts`; every message is checked on arrival.
   meanwhile is sent, newest only, once that one is through. An open's window is shown only after the
   state messages before it are through.
 - **The keyboard wish.** An open that asked for the keyboard sets a wish on the host's window record, and
-  every complete message carries `focus` until one that answered the page's request for everything has
-  carried it: the first open's own message is published before the page exists and is lost. An open
-  without focus leaves the wish alone; closing the window drops it. The page puts the keyboard in the
-  text box when a message with `focus` arrives.
+  every complete message carries `focus` until a living page has it: the page acknowledges a message with
+  `focus` (`focusTaken` with its revision, which ends the wish only if that message came after the open that
+  set it), or a message answering the page's request for everything carried it (the first open's own message is
+  published before the page exists and is lost). So an open without focus, and a resync after a lost message,
+  never move the keyboard once it has been carried. An open without focus leaves the wish alone; closing the
+  window drops it. The page puts the keyboard in the text box when a message with `focus` arrives.
+- **Lost publications.** A state message, an open or a hide that has not returned after 4 s
+  (`OVERLAY_PUBLISH_TIMEOUT_MS`) is taken as lost: a complete state follows (while the window is open) and later
+  messages, opens and hides go on, so one stuck call never stops the window's updates. A record removed while a
+  state message was on its way (plugin disabled) publishes nothing more and carries out no queued open.
 - **Chat → document**: `chemdraft://plugin-overlay-action` (send, buttons, both lists, header actions,
-  Stop, collapse, open panel, draft restored), each with an id, and `chemdraft://plugin-overlay-sync`
+  Stop, collapse, open panel, draft restored, the keyboard wish taken, files), each with an id, and `chemdraft://plugin-overlay-sync`
   ("send me everything"), both through `plugin_panel_event_forward`, which stamps the caller's label.
   The document accepts them only from the label of a registered overlay, and only with its current
   epoch; every check stays in `dispatchOverlayAction`. Every action is answered with its id
@@ -221,6 +231,154 @@ Both ends are in `overlayWindowBridge.ts`; every message is checked on arrival.
   clears that restore only if the token is still the one offered. Typing drops an offered restore
   once. A repeated or old token does nothing.
 
+## Files
+
+The document window keeps the request's files: `OverlayAttachments` in the plugin runtime's
+`OverlayAttachmentRegistry`, which reads each file and the clipboard and has every limit and refusal it has for
+the box in the page. One request can reach 20 MiB, so no file bytes go to the chat window, and no path or
+clipboard content goes to it or to any other window, except the text a paste found (a pasted file copy's paths
+included: they stay in the document window).
+
+- **The snapshot.** The state message has one more part, `attachments`: the accepted kinds and the store's
+  snapshot field by field (names, kinds, states, the small `data:image/` previews, the notices, why Send waits,
+  and the drop look), or `null` for an overlay that takes no files. The host follows the store and sends the
+  part only when it changed (compared as text, skipped while the store's snapshot is the same object).
+- **The port.** The chat uses an `OverlayAttachmentsPort` as the box in the page does; in the window it is
+  `remoteOverlayAttachmentsPort` (`assistantFiles/overlayAttachmentsPort.ts`), made from the bridge, and
+  `PluginOverlayChat` cannot tell the two apart. Every change is an action (`files`): `pick`, `remove`,
+  `dismissNotice` (sent only while there is a notice, once per snapshot, though typing calls it on every key),
+  `paste` and `dropEnd`. A draft restore's files follow the token the chat reports (`draftRestored`), as before;
+  the port's own `finishRestore` does nothing. `addFiles` (file contents from the browser's file input) belongs
+  to the web build only.
+- **The + button.** The document calls `pickAttachmentSources`, the system's file window, which tauri-plugin-dialog
+  parents to the calling window: the document window. While it is up the utility suspension hides the chat
+  window with the palettes, as for every native file window, on macOS (a sheet on the document window), Windows
+  (owned by the document window) and Linux (the GTK chooser Rust parents to the document window). When it closes the
+  suspension shows the chat window again, and the host opens it once more with focus (only if it is still open),
+  so the keyboard is back in its text box. The answer has no time limit; files chosen after the window was closed
+  are kept and are there when it opens again.
+- **Drops.** Tauri's own drag-and-drop handler takes a file dragged over the chat window, so the page never
+  navigates and the drawing never sees it. Rust's window-event handler sends a chat label's drag phase and drop
+  (`file_drop::on_chat_drag`) to the document window only, as a DOM event evaluated in that page
+  (`chemdraft://plugin-overlay-file-drag` `{ sourceLabel, phase }` and `chemdraft://plugin-overlay-file-drop`
+  `{ sourceLabel, paths }`), with the label stamped from the window the event came from. None of ChemDraft's own
+  events that another page could listen to carries them. (Tauri itself also emits `tauri://drag-drop` with the paths
+  for the chat window, as for every window, and it reaches listeners for any target in every page; no ChemDraft
+  page listens for it.) tauri-plugin-fs adds dropped paths to its
+  app-wide scope on the `RunEvent` for every window, before the window listeners run, so the document can read
+  them. The document accepts a drop or a drag only for a registered overlay that takes files, then adds the
+  paths through `nativeAttachmentSource`; the whole window is the drop target and shows the same "Drop to add to
+  your request" look. A lost drag end leaves no look behind: the chat sends `dropEnd` at its next pointer input
+  (pointer events do not reach a page during a drag), the document's own pointer input clears every overlay's
+  look, and on Linux pointer input on the chat's webview ends its drag in Rust too.
+- **Linux.** WebKitGTK refuses a file drag on a page that does not accept it, so the chat webview gets the
+  document page's acceptance (`linux_file_drop::install_chat`: COPY once wry has the file list, and the keeper).
+  For the document page's miss watch it is another window, as `install_elsewhere` treats one: reaching it cancels
+  a pending miss, crossing it is remembered, and pointer input on it ends the page's drag. Its file motion opens
+  the native-Wayland pass-through as the page's does; a miss on the chat is logged only. The four palette kinds are
+  treated exactly as before. The chat page's own drop guard (`main.tsx`, `windowDropOptions`) answers a file drag in its DOM as the
+  document page does, "copy", while its overlay takes files (the page reports that from its state), and "none"
+  otherwise: on WebKitGTK that answer reaches the drag's source.
+- **Paste.** The decision stays `attachmentPasteDecision`, made in the chat (`takeAttachmentPaste`). Ordinary text
+  is the web view's own paste into the text box. For "files" and "native" the chat sends `paste`; the document
+  reads the clipboard natively (`readNativeAttachmentPaste`): files and refusals go to the store, text comes back in
+  the answer (`text`) and is typed in at the caret (`insertPastedText`), only while the text box is still its page's
+  active element and that page has the focus (`document.hasFocus()`: the active element stays the text box when the
+  user clicks into the drawing or another program). Send stays held from the paste until that text is in the box or
+  the paste failed (`Wait until the clipboard has been read.`), not only until the document's read ends. The answer's 10 s limit covers the whole
+  way; a late answer is dropped and the notice says the clipboard could not be read in time. Pastes land in order.
+- **A file copy.** Files copied in Finder, Explorer or a Linux file manager are added as dropped files: the paste
+  event in the chat window carries no files a page there could read, so the document asks Rust for the system
+  clipboard's file list inside the same read and the same 10 s limit, and adds the files through the store, several
+  at once and in order, with its every limit, name rule and refusal. Two commands in
+  `src-tauri/src/clipboard_files.rs`, both the document window's only: their capability
+  (`capabilities/clipboard-file-paste.json`) is for `main`, and Rust also checks the caller's label before anything
+  else. Neither takes a path from any page.
+  - `read_clipboard_file_paths` reads the list when the document asks, for a paste in the document window or in a
+    plugin's chat window whose window is open (the chat's host refuses a paste request from a chat whose window is
+    not open). Rust does not check which window is focused: on Windows `is_focused` is false while the keyboard is
+    in the web view, so it would refuse every honest paste there. It allows nothing. It answers `{ list, entries }`: a number, and
+    for each path whether it is a `file`, a `folder` or `missing` (gone, or the system would not say). Rust keeps
+    the paths under that number; a new read drops the list kept before, and a read that a newer one overtook keeps
+    nothing, so a read the page gave up on leaves nothing a later paste could mix up.
+  - `grant_clipboard_files(list, positions)` takes that number and positions in the list, never a path, and allows
+    exactly the files there that are still regular files, each by itself (`allow_file`, by its resolved path), as
+    tauri-plugin-fs allows a dropped file. A folder is never allowed. The list is used up by the call, refused or not; an old or unknown number
+    is refused.
+
+  The document asks for the grant only after it has decided that the paste is files (not text or a picture), and only
+  for the entries it is about to add (`filesToAllow`): files, never a folder or a missing path, of a kind the store
+  takes, in order, no more than the count limit leaves room for. Every entry still goes to the store in order: a folder
+  is refused with the dropped folder's sentence without being examined (Rust said what it is), a kind the store does
+  not take with its sentence, a missing file with the reader's. Every entry after the room counted at the grant is used
+  up is refused at once with the count limit's sentence and never waits for a place, so no file gets a place freed
+  later without having been allowed (drops and the + button still wait for a place as before). A file Rust did
+  not allow is still added; its read then works only where the document window's own file permissions reach. The list
+  is read in the paste's queued step, after the earlier pastes are applied, so each paste grants from the list it read.
+
+  The grant goes into tauri-plugin-fs's app-wide scope until the app quits, as a dropped or opened file does (that
+  scope is shared by every window with file permissions and every file command). There is no simpler way in this code
+  for the document to read a file outside its own permissions: dropped files reach the same scope through
+  tauri-plugin-fs, and an opened document through `allow_opened_document_in_scope`, so the grant is narrowed to the
+  files being added instead.
+
+  Both commands are asynchronous on every platform. Only taking the list off the clipboard runs on the main thread,
+  where the system needs it (`run_on_main_thread` and a channel); every question to the disk (what each path is,
+  resolving a file reference URL, resolving a path before it is allowed) runs on a detached thread, so a network
+  volume that does not answer freezes no window and quitting never waits for it. At most four such threads may be
+  unfinished at once; past that a command fails at once (the page shows its existing sentence), so pastes from a dead
+  volume do not pile up stuck threads. `allow_file` resolves the path on disk again while it holds the fs scope's lock,
+  which every file command and a drop on the main thread wait for. The grant therefore resolves the path
+  (`canonicalize`) and checks that it is a regular file first, on its thread and without the lock, and allows only
+  then: the lookup under the lock is one the system has just answered. That leaves a very short moment, not none, in
+  which a volume that dies would hold the lock.
+  - macOS: the `public.file-url` of every pasteboard item, on the main thread. A file reference URL
+    (`file:///.file/id=…`) asks the file system for the path of a file id, so `NSURL.filePathURL`, a thread-safe
+    Foundation call, resolves it off the main thread. A reference whose file is gone is left out.
+  - Windows: `CF_HDROP`, the UTF-16 `DROPFILES` list (an ANSI one through `DragQueryFileW`), all of it off the main
+    thread (the Win32 clipboard is opened per thread). The payload reader reports `CF_HDROP` among the types, so text
+    beside a file list is decided as on macOS and Linux.
+  - Linux: through GTK's clipboard on X11 and Wayland, `text/uri-list`, else `x-special/gnome-copied-files`, else
+    `application/x-kde4-urilist`, on the main thread. Target names are read with `target_names`, which survives a
+    foreign owner's atoms.
+
+  Only local `file:` URLs count. Another scheme, a fragment, a broken percent code or an encoded NUL is left out. Unlike
+  GLib's `g_filename_from_uri`, a host other than none or `localhost` is left out (GLib returns it beside the path),
+  and an encoded slash (`%2F`) is decoded into a slash, so it separates parts of the path (GLib refuses that URL).
+
+  Nothing reaches the chat page, the plugin or another window but `{ kind: "files" }`. The list is read only when the
+  payload may be a file copy: text beside a file list type (`public.file-url`, `CF_HDROP`, `text/uri-list`, GNOME's
+  or KDE's list) or a `file:` URL item, or a clipboard that would otherwise be refused. Text, pictures and both
+  together keep their decisions. With text beside the list, the copy is files when every listed path's name (or path)
+  is a whole line of the text; other lines are tolerated beside a file list type, because macOS leaves a gone or
+  renamed file out of the list while its name stays in the text. So "see a.png" beside a.png is text, and text that is
+  a `file:` address is text. With text blank, a picture still wins. If the list cannot be read, or nothing is left of
+  the copy (a Finder copy whose files are all gone, or a copy whose text is only its file URLs' names), the notice is
+  "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window." and never types the names.
+  The document reads the payload first and the file list after it, so a clipboard that changes between the two reads
+  gives the newer file list or none.
+- **Every way to paste.** Cmd/Ctrl+V and Shift+Insert are the web view's own paste. On macOS Edit > Paste goes to
+  the chat window's first responder (`menu_command_target_label`); on Windows and Linux the menu bar belongs to the
+  document window only, so Edit > Paste is not a way to paste into the chat there. The text box has no context
+  menu, as the box in the page had none (every utility window suppresses the web view's own). Each of these raises
+  a paste event in the text box. A user's own shortcut for Paste, Copy, Cut or Select All, pressed in the text box,
+  is carried out by the chat (`overlayControlCommand`, through the panels' shortcut bridge's `controlCommand`, which
+  plugin panels do not pass; the bridge resolves the chord alone, since the shortcut engine ignores keys typed in a
+  field): Paste asks the document as above, a file copy included (a chat without files gets
+  the clipboard's text), Copy and Cut use the web view's own commands, Select All selects the text box. Typing stays the
+  text box's (`isChatControlChord`): a shortcut without Cmd or Ctrl (a plain letter, Shift and a letter, Enter), one on
+  the text box's own keys (arrows, Enter, Tab, Delete, Backspace, Escape), and on Windows and Linux AltGr (Ctrl and Alt
+  together, or the AltGraph modifier) is never carried out as one of these commands. None of
+  these reaches the document window: the chat keeps its clipboard commands from the shortcut bridge, and
+  MainWindow's paste command only runs for a command of its own window, whose focused field it reads.
+  That command, for an overlay text box in the document page, is the same route (`pasteNativeAttachment`, which calls
+  `readNativeAttachmentPaste`), so Edit > Paste and a custom Paste shortcut there add a file copy too, and keep every
+  other decision. The web build has no file list (`readClipboardFileList` answers nothing without asking anything),
+  so it keeps the existing sentence.
+- **Closing and reloading.** Closing the chat window loses nothing: the store lives in the document, and files
+  still being read are there when the window opens again. A reload of the chat page asks for everything and gets
+  the snapshot again; a reload of the document window behaves as before (its files go with its page).
+
 ## The document's end
 
 `useOverlayWindows` (MainWindow) loads the bridge on the desktop only and runs one `OverlayWindowHost`.
@@ -237,5 +395,7 @@ is never drawn on the desktop, and the plugin cannot tell any of this apart from
 - Screen readers announce live regions reliably only in the focused window.
 - On Linux, a shortcut pressed in the chat window with no field focused is forwarded only after a click
   in the window (the panels' rule); with the text box focused, shortcuts stay with the box as in a panel.
+- A palette or panel above the chat window takes a drop there (refused), as over the page; on native Wayland the
+  palettes let it through.
 - WKWebView hover feedback in a chat window that is not the key window is not fed (panels get a native
   pointer feed; the chat window, which becomes key on a click, does not).

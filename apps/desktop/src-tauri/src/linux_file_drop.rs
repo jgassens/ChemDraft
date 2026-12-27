@@ -38,6 +38,14 @@
 //! can land. A state-owned timer restores their input shapes after the destination has been absent
 //! for [`PASS_THROUGH_ABSENCE`] or no qualifying file motion has arrived for
 //! [`PASS_THROUGH_INACTIVITY`], even if every drag, pointer and focus signal is lost.
+//!
+//! A plugin's chat window (`plugin_overlay_window.rs`) takes file drops too, anywhere on it, so its
+//! webview gets the same acceptance as the page ([`install_chat`]): without it WebKitGTK refuses the
+//! drag there and nothing can be dropped on X11. For the page's watches it is another window, as
+//! `install_elsewhere` treats one (reaching it cancels a pending miss, crossing it is remembered,
+//! pointer input on it ends the page's drag and forgets the crossing), and its own file motion opens
+//! the native-Wayland pass-through as the page's does, so a palette over the chat lets a drop through.
+//! A miss on the chat window is logged only. Palettes are treated exactly as before.
 
 #[cfg(target_os = "linux")]
 use std::io::Write as _;
@@ -766,6 +774,20 @@ mod gtk_side {
 /// `webview_recovery::plugin`.
 #[cfg(target_os = "linux")]
 pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
+    install_page(webview, false);
+}
+
+/// Installed on each plugin chat window's webview by the ready hook in `webview_recovery::plugin`:
+/// the page's acceptance, so a file dropped anywhere on the chat window reaches wry and, through
+/// `file_drop::on_chat_drag`, the document window.
+#[cfg(target_os = "linux")]
+pub(super) fn install_chat<R: tauri::Runtime>(webview: tauri::Webview<R>) {
+    install_page(webview, true);
+}
+
+/// The document page's drop acceptance and miss watch, or (`chat`) a chat window's acceptance.
+#[cfg(target_os = "linux")]
+fn install_page<R: tauri::Runtime>(webview: tauri::Webview<R>, chat: bool) {
     use gtk::{gdk, glib, prelude::*};
     use gtk_side::{carries_files, trace, Document};
     use std::{
@@ -780,15 +802,23 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
     let trace_enabled = gtk_side::trace_enabled();
     let document = webview.clone();
     let drag_page = webview.clone();
+    let view_name = if chat { "chat" } else { "document" };
     if let Err(error) = webview.with_webview(move |platform| {
         let view = platform.inner();
         let backend = gtk_side::backend();
         if trace_enabled {
-            trace(&format!("signal=install view=document backend={backend:?}"));
+            trace(&format!("signal=install view={view_name} backend={backend:?}"));
         }
-        let state = Rc::new(Document {
-            watch: RefCell::new(DropWatch::<gdk::DragContext>::new(backend)),
-            missed: Box::new(move |why: &str| {
+        let missed: Box<dyn Fn(&str)> = if chat {
+            // The chat window shows no status for it: a line in the log only.
+            Box::new(move |why: &str| {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "ChemDraft: a dragged file was not dropped on a chat window ({why})"
+                );
+            })
+        } else {
+            Box::new(move |why: &str| {
                 let _ = writeln!(
                     std::io::stderr(),
                     "ChemDraft: a dragged file was not dropped on the document window ({why})"
@@ -801,10 +831,23 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
                         "ChemDraft: could not report a missed file drop: {error}"
                     );
                 }
-            }),
-            drag_ended: Box::new(move || crate::file_drop::close_document_drag(&drag_page)),
+            })
+        };
+        let drag_ended: Box<dyn Fn()> = if chat {
+            Box::new(move || crate::file_drop::close_chat_drag(&drag_page))
+        } else {
+            Box::new(move || crate::file_drop::close_document_drag(&drag_page))
+        };
+        let state = Rc::new(Document {
+            watch: RefCell::new(DropWatch::<gdk::DragContext>::new(backend)),
+            missed,
+            drag_ended,
         });
-        gtk_side::register(&state);
+        // Only document pages are watched by the other windows' handlers; for them a chat window is
+        // another window (below).
+        if !chat {
+            gtk_side::register(&state);
+        }
 
         // Keeps COPY as the answer while an accepted drag is over the page: every KEEP_PERIOD it
         // sends COPY again if something else (WebKit's late answer) changed it. One timer at a
@@ -911,7 +954,11 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
             let stop_keeper = stop_keeper.clone();
             move |_| {
                 stop_keeper("destroy");
-                gtk_side::close("document-destroy");
+                gtk_side::close(if chat {
+                    "chat-destroy"
+                } else {
+                    "document-destroy"
+                });
             }
         });
 
@@ -930,7 +977,18 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
                 let mut handled = false;
                 if carries_files(context) {
                     // Switch on before the acceptance fast path can return true to WebKitGTK.
-                    gtk_side::open(context, backend, true, "page-motion");
+                    gtk_side::open(
+                        context,
+                        backend,
+                        true,
+                        if chat { "chat-motion" } else { "page-motion" },
+                    );
+                    if chat {
+                        // The drag reached another window than the page: no miss there.
+                        gtk_side::each_document(|document| {
+                            document.watch.borrow_mut().toolbar_reached();
+                        });
+                    }
                     let is_accepted = state.watch.borrow_mut().position(
                         context.clone(),
                         f64::from(x),
@@ -992,6 +1050,16 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
             move |_, context, _| {
                 let for_drop = gtk_side::leave_is_for_drop();
                 gtk_side::leave(for_drop);
+                if chat && !for_drop && carries_files(context) {
+                    // As install_elsewhere does: the page remembers the crossing.
+                    let now = Instant::now();
+                    gtk_side::each_document(|document| {
+                        document
+                            .watch
+                            .borrow_mut()
+                            .toolbar_left(CrossedWindow::Other, now);
+                    });
+                }
                 // The last answer the keeper left in place.
                 let kept = context.selected_action();
                 stop_keeper("drag-leave");
@@ -1063,8 +1131,15 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
         // Pointer input does not reach the page during a drag: while one is over the page this
         // means it ended here (reported at its leave), otherwise it may follow a drag's leave.
         let returned = Rc::new(move |signal: &str| {
-            gtk_side::close("page-pointer");
+            gtk_side::close(if chat { "chat-pointer" } else { "page-pointer" });
             (state.drag_ended)();
+            if chat {
+                // As on another window: a drag that crossed the chat ended, so the page's ends too.
+                gtk_side::each_document(|document| {
+                    (document.drag_ended)();
+                    document.watch.borrow_mut().toolbar_pointer();
+                });
+            }
             let (miss, remembered) = {
                 let mut watch = state.watch.borrow_mut();
                 let miss = watch.pointer_returned(Instant::now());
@@ -1093,7 +1168,7 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
     }) {
         let _ = writeln!(
             std::io::stderr(),
-            "ChemDraft: could not watch file drags on the document window: {error}"
+            "ChemDraft: could not watch file drags on the {view_name} window: {error}"
         );
     }
 }
@@ -2207,6 +2282,42 @@ mod tests {
         );
         assert!(!is_external_file_drag(false, ["text/plain", "text/html"]));
         assert!(!is_external_file_drag::<&str>(false, []));
+    }
+
+    /// A chat window gets the page's acceptance and is another window for the page's watch; palettes
+    /// keep their own treatment. Read from the source: the GTK half is compiled on Linux only.
+    #[test]
+    fn a_chat_window_accepts_drops_like_the_page_and_palettes_are_unchanged() {
+        let chat = "plugin-panel-v1o61x63686174";
+        assert!(!is_pass_through_label(chat));
+        assert_eq!(crossed_window(chat), CrossedWindow::Other);
+        let squash = |source: &str| source.split_whitespace().collect::<Vec<_>>().join(" ");
+        let hook = squash(include_str!("webview_recovery.rs"));
+        assert!(hook.contains(
+            "if crate::is_document_window(webview.label()) { install(webview.clone()); // Accepts a file drag once wry has its file list, so a quick release is not lost. crate::linux_file_drop::install(webview); } else if crate::is_plugin_overlay_window_label(webview.label()) {"
+        ));
+        assert!(hook.contains("crate::linux_file_drop::install_chat(webview); } else {"));
+        let source = squash(include_str!("linux_file_drop.rs"));
+        let page = source
+            .split("fn install_page<R: tauri::Runtime>(webview: tauri::Webview<R>, chat: bool) {")
+            .nth(1)
+            .unwrap()
+            .split("pub(super) fn install_elsewhere<R: tauri::Runtime>(")
+            .next()
+            .unwrap();
+        // Only document pages join the list the other windows' handlers act on.
+        assert!(page.contains("if !chat { gtk_side::register(&state); }"));
+        // A chat window's drag ends through file_drop's chat path, never the document's.
+        assert!(page.contains("Box::new(move || crate::file_drop::close_chat_drag(&drag_page))"));
+        // Its miss is logged; only the document's page is told of one.
+        let chat_missed = page
+            .split("let missed: Box<dyn Fn(&str)> = if chat {")
+            .nth(1)
+            .unwrap()
+            .split("} else {")
+            .next()
+            .unwrap();
+        assert!(!chat_missed.contains("emit"));
     }
 
     // Checks only that both languages spell the event name alike, not that anything receives it.

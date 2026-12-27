@@ -65,7 +65,8 @@ pub(super) const FIRST_REVEAL_FOCUS_LIMIT: Duration = Duration::from_secs(2);
 pub(super) struct Open {
     pub(super) id: u64,
     /// Whether this open may take the keyboard. False until the open is carried out without a
-    /// deferral ([`Requests::take_over`]), so a deferred open never takes it.
+    /// deferral ([`Requests::take_over`]), so a deferred open never takes it; an open that keeps the
+    /// wish of an earlier open already carried out starts with that one's (see [`Requests::open`]).
     pub(super) focus: bool,
     /// When the keyboard was asked for, for [`FIRST_REVEAL_FOCUS_LIMIT`]: by this open, or by the
     /// earlier open whose wish it keeps (see `wants_focus`). Without a wish, when this open was
@@ -96,7 +97,9 @@ impl Requests {
     }
 
     /// An open was asked for, with `focus` or without: it is now the latest request for `label`.
-    /// An open without focus keeps the wish of the open it supersedes, if that one had one.
+    /// An open without focus keeps the wish of the open it supersedes, if that one had one. A wish
+    /// that the superseded open had already carried out (its `focus`) stays carried out until this
+    /// open's own `take_over`, so a first reveal that fires in between still takes the keyboard.
     /// Returns its id.
     pub(super) fn open(&mut self, label: &str, now: Instant, focus: bool) -> u64 {
         self.next += 1;
@@ -104,15 +107,16 @@ impl Requests {
             .latest
             .get(label)
             .filter(|open| open.wants_focus)
-            .map(|open| open.asked_at);
-        let (wants_focus, asked_at) = match earlier {
-            _ if focus => (true, now),
-            Some(asked_at) => (true, asked_at),
-            None => (false, now),
+            .map(|open| (open.asked_at, open.focus));
+        let (wants_focus, asked_at, carried) = match earlier {
+            Some((_, carried)) if focus => (true, now, carried),
+            None if focus => (true, now, false),
+            Some((asked_at, carried)) => (true, asked_at, carried),
+            None => (false, now, false),
         };
         let open = Open {
             id: self.next,
-            focus: false,
+            focus: carried,
             asked_at,
             wants_focus,
         };
@@ -1128,6 +1132,42 @@ mod tests {
         let third = requests.open(CHAT, clicked + Duration::from_millis(200), false);
         assert!(requests.take_over(CHAT, third, false));
         assert!(requests.latest(CHAT).unwrap().focus);
+    }
+
+    #[test]
+    fn a_first_reveal_between_a_second_open_and_its_take_over_keeps_the_keyboard() {
+        let mut requests = Requests::new();
+        let state = crate::utility_suspension::UtilitySuspension::default();
+        let clicked = Instant::now();
+        // The icon's open is carried out with focus while the page is still painting...
+        let icon = requests.open(CHAT, clicked, true);
+        assert!(requests.take_over(CHAT, icon, false));
+        // ...then the plugin's opener opens it again without focus, and the first paint arrives
+        // before that second open's take_over: the reveal still takes the keyboard.
+        let opener = requests.open(CHAT, clicked + Duration::from_millis(80), false);
+        let FirstReveal::Reveal(open) = fires(&requests, &state) else {
+            panic!("the window is shown");
+        };
+        assert_eq!(open.id, opener);
+        assert!(open.focus && open.asked_at == clicked);
+        assert!(first_reveal_takes_keyboard(
+            open,
+            true,
+            true,
+            clicked + Duration::from_millis(300)
+        ));
+        // A second open with focus of its own keeps the carried focus too, timed from itself.
+        let again = requests.open(CHAT, clicked + Duration::from_millis(120), true);
+        let latest = requests.latest(CHAT).unwrap();
+        assert!(latest.id == again && latest.focus);
+        // Deferred after all: no keyboard, and no wish handed on.
+        assert!(requests.take_over(CHAT, again, true));
+        assert!(!requests.latest(CHAT).unwrap().focus);
+        // An open that superseded an open which was never carried out takes nothing early.
+        let mut fresh = Requests::new();
+        fresh.open(CHAT, clicked, true);
+        fresh.open(CHAT, clicked, false);
+        assert!(!fresh.latest(CHAT).unwrap().focus);
     }
 
     #[test]

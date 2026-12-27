@@ -4,12 +4,24 @@
  * conversation and the composer, drawn by the same `PluginOverlayChat` and classes as the box in the page.
  * It holds no plugin code and no document: its state comes from the document window over
  * `overlayWindowBridge`, and every action goes back there. Only the desktop loads it (App.tsx).
+ *
+ * Files: the document window keeps the request's files. The chat shows their snapshot through a remote port
+ * (`remoteOverlayAttachmentsPort`) and asks the document for every change: the + button opens the system's file
+ * window there, a paste that holds files or needs the native clipboard is read there (its text comes back and is
+ * typed in here), and a file dropped anywhere on this window goes from Rust to the document.
  */
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import type { AssistantFileKind } from "../assistantFiles/assistantFileTypes";
+import { insertPastedText } from "../assistantFiles/attachmentPaste";
+import type { OverlayAttachmentsSnapshot } from "../assistantFiles/overlayAttachments";
+import { remoteOverlayAttachmentsPort, type RemoteOverlayAttachmentsPort } from "../assistantFiles/overlayAttachmentsPort";
 import { installBrowserReloadGuard } from "../browserReloadGuard";
 import { installSecondaryWindowEditHistory, stripForcedDocumentHistorySuffix } from "../editHistoryRouting";
 import { ackFirstPaint, type FirstPaintEnvironment } from "../firstPaint";
+import { setOverlayWindowTakesFiles } from "../imageDrop/windowDropOptions";
+import { detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import { startPaletteWindowDrag } from "../window-manager";
 import { forwardOverlayShortcut, OverlayWindowClient, parseOverlayWindowId, tauriOverlayChatTransport, type OverlayChatTransport } from "./overlayWindowBridge";
 import { hideCurrentPanelWindow } from "./panelWindowControls";
@@ -52,11 +64,63 @@ const CHAT_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "D
  */
 export const overlayChatKeys = {
   keepsCommand: (commandId: string | undefined) => commandId !== undefined && CHAT_COMMANDS.has(commandId),
-  keepsKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey">, commandId: string | undefined): boolean {
+  keepsKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">, commandId: string | undefined): boolean {
     if (overlayChatKeys.keepsCommand(commandId) || (!event.ctrlKey && !event.metaKey) || CHAT_KEYS.has(event.key)) return true;
-    return ["c", "x", "v", "a", "insert"].includes(event.key.toLowerCase());
+    return isSystemEditChord(event);
   }
 };
+
+/** The system's own Copy, Cut, Paste and Select All chords: Cmd/Ctrl+C, X, V, A with neither Shift nor Alt, and
+ * Ctrl/Shift+Insert and Shift+Delete. With Alt or Shift a C, X, V or A is another shortcut (Ctrl+Alt+C goes to the
+ * drawing as from a panel window). */
+export function isSystemEditChord(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">): boolean {
+  if (event.altKey) return false;
+  const key = event.key.toLowerCase();
+  if (["c", "x", "v", "a"].includes(key)) return (event.ctrlKey || event.metaKey) && !event.shiftKey;
+  return (key === "insert" && (event.ctrlKey || event.metaKey || event.shiftKey)) || (key === "delete" && event.shiftKey);
+}
+
+type ControlChord = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"> &
+  Partial<Pick<KeyboardEvent, "getModifierState">>;
+
+/**
+ * Whether a key pressed in a field of the chat may be a user's own shortcut there at all. Typing stays the field's:
+ * a key without Cmd or Ctrl (a plain letter, Shift and a letter, Enter), the text box's own keys (arrows, Enter, Tab,
+ * Delete, Backspace, Escape) with any modifier, and on Windows and Linux AltGr, which arrives as Ctrl and Alt together
+ * or as the AltGraph modifier and types a character on many layouts.
+ */
+export function isChatControlChord(event: ControlChord, platform: ShortcutPlatform): boolean {
+  if (!event.ctrlKey && !event.metaKey) return false;
+  if (CHAT_KEYS.has(event.key)) return false;
+  return platform === "macos" || !((event.ctrlKey && event.altKey) || event.getModifierState?.("AltGraph") === true);
+}
+
+/**
+ * A user's own shortcut for Paste, Copy, Cut or Select All, pressed in the chat's text box (or another field): the
+ * chat carries it out, as the document window does for its own fields; the system chords stay the web view's own,
+ * and so does typing (`isChatControlChord`). Paste asks the document to read the clipboard natively, through the
+ * files' port when the overlay takes files.
+ */
+export function overlayControlCommand(
+  paste: (field: HTMLTextAreaElement) => void, doc: Document = document,
+  platform: ShortcutPlatform = detectDesktopShortcutPlatform()
+) {
+  return (event: ControlChord, commandId: string, control: HTMLElement): boolean => {
+    if (!CHAT_COMMANDS.has(commandId) || isSystemEditChord(event) || !isChatControlChord(event, platform)) return false;
+    if (commandId === "clipboard.paste") {
+      if (!(control instanceof HTMLTextAreaElement)) return false;
+      paste(control);
+    } else if (commandId === "edit.selectAll") {
+      if (control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement) control.select();
+      else return false;
+    } else doc.execCommand(commandId === "clipboard.cut" ? "cut" : "copy");
+    return true;
+  };
+}
+
+const NO_FILES: OverlayAttachmentsSnapshot = Object.freeze({ items: [], notAdded: [], notAddedCount: 0, refusals: [], dropping: false });
+/** Pointer events do not reach a page during a drag, so one means a drag over the window has ended. */
+const POINTER_EVENTS = ["pointermove", "pointerdown", "pointerup", "pointerover"] as const;
 
 /** Select All with nothing to type in: the conversation's text, never the drawing. */
 function selectConversation(doc: Document) {
@@ -93,6 +157,28 @@ export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint
   forwardRef.current = forwardShortcut;
 
   useEffect(() => client?.start(), [client]);
+  // The document's files of this overlay, through a port the chat cannot tell from the page's.
+  const kindsKey = state?.attachments ? JSON.stringify(state.attachments.kinds) : undefined;
+  const port = useMemo((): RemoteOverlayAttachmentsPort | undefined => client && kindsKey !== undefined ? remoteOverlayAttachmentsPort({
+    kinds: JSON.parse(kindsKey) as AssistantFileKind[],
+    getSnapshot: () => client.getState()?.attachments?.snapshot ?? NO_FILES,
+    subscribe: client.subscribe,
+    request: client.filesRequest
+  }) : undefined, [client, kindsKey]);
+  const portRef = useRef(port);
+  portRef.current = port;
+  // The page's own drop guard (main.tsx) answers a file drag as the document page does while this overlay takes files.
+  const takesFiles = kindsKey !== undefined;
+  useEffect(() => {
+    setOverlayWindowTakesFiles(takesFiles);
+    return () => setOverlayWindowTakesFiles(false);
+  }, [takesFiles]);
+  // A drag whose end was lost leaves no drop look behind: the next pointer input on this window ends it.
+  useEffect(() => {
+    const end = () => portRef.current?.endDrag();
+    for (const type of POINTER_EVENTS) window.addEventListener(type, end, { capture: true, passive: true });
+    return () => { for (const type of POINTER_EVENTS) window.removeEventListener(type, end, true); };
+  }, []);
   useEffect(() => {
     document.documentElement.classList.add("palette-window-html");
     document.body.classList.add("palette-window-body");
@@ -116,7 +202,13 @@ export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint
   // (`overlayChatKeys`). The chat window is an ordinary key window, outside the panels' input lease: its focus is
   // granted at once and no native lease events come.
   useEffect(() => installPluginPanelInputFocus(document.body, async editing => editing, undefined, async () => () => undefined,
-    undefined, undefined, overlayChatKeys.keepsKey), []);
+    undefined, undefined, overlayChatKeys.keepsKey, overlayControlCommand(field => {
+      if (portRef.current) portRef.current.pasteFromClipboard(field);
+      // An overlay without files: the document reads the clipboard's text.
+      else if (client) void client.filesRequest({ op: "paste" }).then(answer => {
+        if (answer.ok && answer.text !== undefined) insertPastedText(field, { kind: "text", text: answer.text });
+      });
+    })), [client]);
   // Escape collapses the chat, also with nothing in it focused (the chat's own handler covers its parts), and
   // never during text composition. On a focused list it only leaves the list (closing it if it is open), as in a
   // panel, so one Escape never both closes a list and collapses the chat.
@@ -173,8 +265,7 @@ export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint
         onStop={rest.requestPending ? () => void client.action({ kind: "stop" }) : undefined}
         stopCommandId={rest.stopCommandId}
         documentKey={rest.documentKey}
-        // Files come in the next step (drop, paste and the file window through the document): none yet here.
-        attachments={undefined}
+        attachments={port}
         header={{ onPointerDown: startDrag, onDoubleClick: () => undefined }}
         initialDraft={initialDraft} onDraftValue={draft => writeDraft(windowId, draft)}
         onDraftRestored={client.draftRestored} />

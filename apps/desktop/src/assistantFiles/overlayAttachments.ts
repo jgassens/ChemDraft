@@ -75,6 +75,11 @@ interface Submitted {
   answered: boolean;
 }
 
+/** Why Send waits while the clipboard is read for a paste. */
+export const PASTE_WAIT = "Wait until the clipboard has been read.";
+/** Said when the system's file window could not be opened. */
+export const PICK_FAILURE = "The file window couldn't be opened. Drag the files onto this window instead.";
+
 /** Refusals kept word for word; a user can drop thousands of files. */
 export const MAX_LISTED_REFUSALS = 100;
 const NO_REFUSALS: readonly string[] = Object.freeze([]);
@@ -132,11 +137,18 @@ export class OverlayAttachments {
     return new Set([...this.#entries, ...this.#submitted?.entries ?? []].flatMap(entry => entry.file ?? [])).size;
   }
 
-  /** Adds or refuses each file by itself, in order. */
-  add(sources: readonly AttachmentSource[]): void {
+  /** How many more files the draft takes now, by the count limit: those added past it are refused. */
+  get room(): number {
+    return this.#disposed ? 0 : Math.max(0, MAX_ASSISTANT_FILES - this.#entries.length - this.#waiting.length);
+  }
+
+  /** Adds or refuses each file by itself, in order. The sources from `fits` on are refused at once by the count limit
+   *  and never wait for a place (a pasted file copy past the room its files were allowed for). */
+  add(sources: readonly AttachmentSource[], fits = sources.length): void {
     if (this.#disposed || sources.length === 0) return;
     this.#clearNotices();
-    this.#waiting.push(...sources.map(source => ({ source, name: attachmentName(source.name) })));
+    this.#waiting.push(...sources.slice(0, fits).map(source => ({ source, name: attachmentName(source.name) })));
+    for (const source of sources.slice(fits)) this.#refuse(countRefusal(attachmentName(source.name)));
     this.#pump();
   }
 
@@ -366,7 +378,7 @@ export class OverlayAttachments {
     const files = items.filter(item => item.state === "reading").length;
     const reading = files + this.#pasteReads.size;
     const blocked = refusals[0] ?? (reading === 0 ? undefined
-      : files === 0 ? "Wait until the clipboard has been read."
+      : files === 0 ? PASTE_WAIT
         : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
     this.#snapshot = Object.freeze({
       items: Object.freeze(items), notAdded: this.#notAdded, notAddedCount: this.#notAddedCount,

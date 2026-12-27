@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import {
-  applyOverlayState, OVERLAY_ACTION_EVENT, OVERLAY_ANSWER_TIMEOUT_MS, OVERLAY_GONE, OVERLAY_NO_ANSWER, OVERLAY_RELOADED,
+  applyOverlayState, OVERLAY_ACTION_EVENT, OVERLAY_ANSWER_TIMEOUT_MS, OVERLAY_GONE, OVERLAY_NO_ANSWER, OVERLAY_PUBLISH_TIMEOUT_MS, OVERLAY_RELOADED,
   OVERLAY_RESULT_EVENT, OVERLAY_STATE_EVENT, OVERLAY_SYNC_EVENT, OVERLAY_TOO_LATE, OverlayWindowClient, overlayWindowLabel, parseOverlayActionMessage,
   parseOverlayStateMessage, parseOverlayWindowId, type OverlayChatState, type OverlayStateMessage
 } from "./overlayWindowBridge";
@@ -127,7 +127,7 @@ describe("ordering and epochs", () => {
     toHost(OVERLAY_ACTION_EVENT, { ...A, id: "old", epoch: 1, sentAt: Date.now(), action: { kind: "request", request: { sectionId: "message", control: "prompt", text: "hi" } }, sourceLabel: labelA });
     await flush();
     expect(context.dispatch).not.toHaveBeenCalled();
-    expect(published.find(entry => entry.event === OVERLAY_RESULT_EVENT)?.payload)
+    expect(published.find(entry => entry.event === OVERLAY_RESULT_EVENT && entry.payload.id === "old")?.payload)
       .toMatchObject({ id: "old", result: { ok: false, message: OVERLAY_RELOADED } });
     stop();
   });
@@ -202,7 +202,8 @@ describe("actions", () => {
     toHost(OVERLAY_ACTION_EVENT, { ...A, id: "x3", epoch: host.epoch, sentAt: Date.now(), action: request, sourceLabel: "plugin-panel-v1x61x62" });
     await flush();
     expect(context.dispatch).not.toHaveBeenCalled();
-    const results = published.filter(entry => entry.event === OVERLAY_RESULT_EVENT);
+    // The chat's own acknowledgement of the keyboard wish is answered too; only the forged ones are looked at here.
+    const results = published.filter(entry => entry.event === OVERLAY_RESULT_EVENT && /^x\d$/.test(String(entry.payload.id)));
     expect(results.map(entry => [entry.label, entry.payload.id, (entry.payload.result as { message?: string }).message])).toEqual([
       [labelB, "x1", OVERLAY_GONE],
       [overlayWindowLabel({ pluginId: "org.gone", overlayId: "overlay.gone" }), "x2", OVERLAY_GONE]
@@ -518,6 +519,127 @@ describe("streaming", () => {
     expect(last.parts.rest).toMatchObject({ requestPending: true });
     expect(last.parts.rest!.overlay.icon).toBeUndefined();
     expect(clientA.getState()?.rest.overlay.icon).toBe(testOverlay(A.overlayId).icon);
+    stop();
+  });
+});
+
+describe("leftovers of the window's third step", () => {
+  const last = (published: Parameters<typeof states>[0], label: string) => states(published, label).at(-1)!;
+
+  it("ends the keyboard wish once a living page has it: a later open without focus and a resync move nothing", async () => {
+    const { host, runtime, clientA, published, labelA, stop } = setup();
+    // The page lives already (a window shown before and hidden), so it never asks for everything again.
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(last(published, labelA)).toMatchObject({ complete: true, focus: true });
+    const taken = clientA.getState()!.focusRevision;
+    expect(taken).toBeDefined();
+    await flush();
+    // The plugin's own open without focus, and a resync after a lost message.
+    runtime.requestOpen(A.overlayId, false);
+    await flush();
+    expect(last(published, labelA)).toMatchObject({ complete: true });
+    expect(last(published, labelA).focus).toBeUndefined();
+    clientA.sync();
+    await flush();
+    expect(last(published, labelA).focus).toBeUndefined();
+    expect(clientA.getState()!.focusRevision).toBe(taken);
+    // A new open that asks for the keyboard asks again.
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(last(published, labelA)).toMatchObject({ focus: true });
+    stop();
+  });
+
+  it("keeps a wish that only an earlier message could have carried", async () => {
+    const { host, toHost, published, labelA, startClient, stop } = setupLatePage();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    // An acknowledgement of the first open's message does not end the second open's wish.
+    toHost(OVERLAY_ACTION_EVENT, { ...A, id: "ack", epoch: host.epoch, sentAt: Date.now(), action: { kind: "focusTaken", revision: 1 }, sourceLabel: labelA });
+    await flush();
+    const client = startClient();
+    await flush();
+    expect(last(published, labelA)).toMatchObject({ complete: true, focus: true });
+    expect(client.getState()?.focusRevision).toBeDefined();
+    stop();
+  });
+
+  it("publishes nothing more for a record removed while a state message was on its way", async () => {
+    const { host, runtime, published, opened, labelA, setGate, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    let release!: () => void;
+    setGate(entry => entry.event === OVERLAY_STATE_EVENT ? new Promise<void>(resolve => { release = resolve; }) : undefined);
+    runtime.setStatus(A.overlayId, "on its way");
+    await vi.advanceTimersByTimeAsync(60);
+    // An open queues a complete message and its window behind it; then the plugin is disabled.
+    host.openFromIcon(A.pluginId, A.overlayId);
+    runtime.overlays.splice(0, 1);
+    host.refresh();
+    setGate(undefined);
+    release();
+    await vi.advanceTimersByTimeAsync(OVERLAY_PUBLISH_TIMEOUT_MS * 2);
+    expect(states(published, labelA)).toHaveLength(2);
+    expect(opened).toHaveLength(1);
+    stop();
+  });
+
+  it("takes a state message that never returns as lost after a few seconds, and sends a complete one", async () => {
+    const { host, runtime, clientA, published, labelA, setGate, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    setGate(entry => entry.event === OVERLAY_STATE_EVENT ? new Promise<void>(() => undefined) : undefined);
+    runtime.setStatus(A.overlayId, "stuck");
+    await vi.advanceTimersByTimeAsync(60);
+    setGate(undefined);
+    runtime.setStatus(A.overlayId, "after");
+    await vi.advanceTimersByTimeAsync(60);
+    expect(states(published, labelA)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(OVERLAY_PUBLISH_TIMEOUT_MS);
+    expect(last(published, labelA)).toMatchObject({ complete: true, revision: 3, parts: { status: "after" } });
+    expect(clientA.getState()).toMatchObject({ revision: 3, status: "after" });
+    // And the window's updates go on.
+    runtime.setStatus(A.overlayId, "flowing");
+    await vi.advanceTimersByTimeAsync(60);
+    expect(last(published, labelA)).toMatchObject({ complete: false, revision: 4, parts: { status: "flowing" } });
+    stop();
+  });
+
+  it("does not let an open that never returns hold up the window's later opens", async () => {
+    const { host, opened, published, labelA, setOpenGate, stop } = setup();
+    setOpenGate(() => new Promise<void>(() => undefined));
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    setOpenGate(undefined);
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened).toHaveLength(1);
+    const before = states(published, labelA).length;
+    await vi.advanceTimersByTimeAsync(OVERLAY_PUBLISH_TIMEOUT_MS);
+    expect(opened).toHaveLength(2);
+    // What the lost open may have shown gets everything again.
+    expect(states(published, labelA).slice(before).some(message => message.complete)).toBe(true);
+    stop();
+  });
+
+  it("does not let a hide that never returns hold up the window's later opens", async () => {
+    const { host, clientA, opened, hidden, labelA, setHideGate, stop } = setup();
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened).toHaveLength(1);
+    setHideGate(() => new Promise<void>(() => undefined));
+    await Promise.all([clientA.action({ kind: "collapse" }), flush()]);
+    expect(hidden).toEqual([labelA]);
+    setHideGate(undefined);
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(OVERLAY_PUBLISH_TIMEOUT_MS);
+    expect(opened).toHaveLength(2);
+    expect(host.isOpen(A.pluginId, A.overlayId)).toBe(true);
     stop();
   });
 });

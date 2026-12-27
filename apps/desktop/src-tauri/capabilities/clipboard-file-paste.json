@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "clipboard-file-paste",
+  "description": "Allow only the document window to read the file list of a file copy on the system clipboard (pasted into a plugin's chat window) and to have the files it adds allowed for reading. Rust reads the list itself, takes no path from any page, refuses any other caller, allows nothing while listing, and later allows exactly the files at the positions the document names in the list it read last, each by itself and never a folder.",
+  "windows": ["main"],
+  "permissions": ["allow-read-clipboard-file-paths", "allow-grant-clipboard-files"]
+}

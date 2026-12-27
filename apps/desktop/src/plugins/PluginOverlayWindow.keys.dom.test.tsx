@@ -72,7 +72,7 @@ afterEach(async () => {
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 
 /** The window's page started only after the open was asked for, as in reality. */
-async function openThenStartPage() {
+async function openThenStartPage(commands: CommandSpec[] = catalog) {
   const harness = overlayBridgeHarness([{ pluginId: A.pluginId, overlay }]);
   const stopHost = harness.host.start();
   harness.runtime.setTranscript(A.overlayId, [{ role: "assistant", text: "Benzene has six carbons." }]);
@@ -85,7 +85,7 @@ async function openThenStartPage() {
   await act(async () => root!.render(<PluginOverlayWindow windowId={overlayWindowId(A)} transport={harness.chatTransport(A)}
     acknowledgeFirstPaint={() => undefined} forwardShortcut={forwardShortcut} hideWindow={hideWindow} />));
   await settle();
-  await act(async () => native.notify!(catalog));
+  await act(async () => native.notify!(commands));
   const handler = (type: string) => listen.mock.calls.filter(([name]) => name === type).at(-1)![1] as (event: unknown) => void;
   // A click in the window, which the bridge needs on Linux before it forwards anything.
   handler("pointerdown")({ target: container.querySelector(".plugin-canvas-overlay-conversation"), button: 0, isTrusted: true });
@@ -174,14 +174,60 @@ describe("the chat window's keys", () => {
     stopHost();
   });
 
+  it("carries out the user's own Paste shortcut in the text box: the document's clipboard text is typed there", async () => {
+    // Paste rebound to Cmd/Ctrl+Shift+V in Preferences: the live catalog carries it to the window's shortcut bridge.
+    const rebound = catalog.map(command => command.id === "clipboard.paste" ? { ...command, shortcut: "CmdOrCtrl+Shift+V" } : command);
+    const { context, press, shortcuts, stopHost } = await openThenStartPage(rebound);
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+    try {
+      vi.mocked(context.pasteText).mockResolvedValueOnce("CCO");
+      const field = container.querySelector<HTMLTextAreaElement>(".plugin-canvas-overlay-composer textarea")!;
+      expect(document.activeElement).toBe(field);
+      const event = press({ key: "V", shiftKey: true, ...mod }, field);
+      expect(event.preventDefault).toHaveBeenCalled();
+      await settle();
+      await settle();
+      expect(context.pasteText).toHaveBeenCalledOnce();
+      expect(execCommand).toHaveBeenCalledWith("insertText", false, "CCO");
+      // The system chord stays the web view's own paste, and neither reaches the drawing.
+      expect(press({ key: "v", ...mod }, field).preventDefault).not.toHaveBeenCalled();
+      await settle();
+      expect(context.pasteText).toHaveBeenCalledOnce();
+      expect(shortcuts()).toEqual([]);
+    } finally { Reflect.deleteProperty(document, "execCommand"); }
+    stopHost();
+  });
+
   it("states the rule in one place", () => {
+    const key = (event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey?: boolean; shiftKey?: boolean }) =>
+      ({ altKey: false, shiftKey: false, ...event });
     expect(overlayChatKeys.keepsCommand("clipboard.copy")).toBe(true);
     expect(overlayChatKeys.keepsCommand("edit.undo")).toBe(false);
-    expect(overlayChatKeys.keepsKey({ key: "q", metaKey: false, ctrlKey: false }, "tool.bond")).toBe(true);
-    expect(overlayChatKeys.keepsKey({ key: "Escape", metaKey: true, ctrlKey: false }, undefined)).toBe(true);
+    expect(overlayChatKeys.keepsKey(key({ key: "q", metaKey: false, ctrlKey: false }), "tool.bond")).toBe(true);
+    expect(overlayChatKeys.keepsKey(key({ key: "Escape", metaKey: true, ctrlKey: false }), undefined)).toBe(true);
     // A Copy rebound to another chord is still the window's.
-    expect(overlayChatKeys.keepsKey({ key: "k", metaKey: true, ctrlKey: true }, "clipboard.copy")).toBe(true);
-    expect(overlayChatKeys.keepsKey({ key: "g", metaKey: false, ctrlKey: true }, "layout.group")).toBe(false);
-    expect(overlayChatKeys.keepsKey({ key: "z", metaKey: true, ctrlKey: false }, "edit.undo")).toBe(false);
+    expect(overlayChatKeys.keepsKey(key({ key: "k", metaKey: true, ctrlKey: true }), "clipboard.copy")).toBe(true);
+    expect(overlayChatKeys.keepsKey(key({ key: "g", metaKey: false, ctrlKey: true }), "layout.group")).toBe(false);
+    expect(overlayChatKeys.keepsKey(key({ key: "z", metaKey: true, ctrlKey: false }), "edit.undo")).toBe(false);
+  });
+
+  it("keeps only the system's own C, X, V and A chords: with Alt or Shift they go to the drawing as from a panel", () => {
+    const chord = (key: string, extra: { altKey?: boolean; shiftKey?: boolean; metaKey?: boolean } = {}) =>
+      ({ key, ctrlKey: !extra.metaKey, metaKey: false, altKey: false, shiftKey: false, ...extra });
+    for (const key of ["c", "x", "v", "a", "C", "V"]) {
+      expect(overlayChatKeys.keepsKey(chord(key), undefined), key).toBe(true);
+      expect(overlayChatKeys.keepsKey(chord(key, { metaKey: true }), undefined), key).toBe(true);
+    }
+    // Windows and Linux: Ctrl+Alt+C, Ctrl+Alt+Shift+C and Ctrl+Alt+Shift+V are other shortcuts.
+    expect(overlayChatKeys.keepsKey(chord("c", { altKey: true }), "layout.centre")).toBe(false);
+    expect(overlayChatKeys.keepsKey(chord("C", { altKey: true, shiftKey: true }), "layout.centre")).toBe(false);
+    expect(overlayChatKeys.keepsKey(chord("V", { altKey: true, shiftKey: true }), "view.something")).toBe(false);
+    expect(overlayChatKeys.keepsKey(chord("A", { shiftKey: true }), "edit.selectNone")).toBe(false);
+    // Ctrl/Shift+Insert stay the system's.
+    expect(overlayChatKeys.keepsKey(chord("Insert"), undefined)).toBe(true);
+    expect(overlayChatKeys.keepsKey({ ...chord("Insert"), ctrlKey: false, shiftKey: true }, undefined)).toBe(true);
+    // A command bound to one of those chords that is the chat's own stays the chat's.
+    expect(overlayChatKeys.keepsKey(chord("v", { altKey: true }), "clipboard.paste")).toBe(true);
   });
 });

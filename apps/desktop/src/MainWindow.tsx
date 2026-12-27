@@ -1039,8 +1039,8 @@ import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserR
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
 import { useFileDrops } from "./imageDrop/useFileDrops";
 import { useAttachmentDrops } from "./assistantFiles/attachmentDrop";
-import { attachmentStoreForField, pasteNativeAttachment } from "./assistantFiles/attachmentPaste";
-import { pickAttachmentSources } from "./assistantFiles/attachmentSources";
+import { attachmentStoreForField, pasteNativeAttachment, readNativeAttachmentPaste } from "./assistantFiles/attachmentPaste";
+import { nativeAttachmentSource, pickAttachmentSources } from "./assistantFiles/attachmentSources";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
 import { documentMolecules, tiltedCdxmlWarnings } from "./tiltedPictureReaders";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
@@ -17020,6 +17020,16 @@ export function MainWindow({
     },
     initialize: (pluginId, overlayId) => overlayInitializer(pluginId, overlayId)?.(),
     finishRestore: (overlayId, applied) => pluginRuntime.runtime.attachments.get(overlayId)?.finishRestore(applied),
+    // A chat window's files are kept, read and limited here, as the box in the page's were.
+    attachments: (pluginId, overlayId) => declaredOverlay(pluginId, overlayId)?.attachments
+      ? pluginRuntime.runtime.attachments.get(overlayId) : undefined,
+    pickAttachments: kinds => pickAttachmentSources(kinds),
+    pasteAttachments: store => readNativeAttachmentPaste(store),
+    pasteText: async () => {
+      try { return (await readClipboardPayload()).textItems?.find(item => item.type === "text/plain")?.text; }
+      catch { return undefined; }
+    },
+    droppedAttachments: paths => paths.map(nativeAttachmentSource),
     focusDrawing: () => {
       canvasRegionRef.current?.focus({ preventScroll: true });
       void focusCurrentWindowAndWebview({ onlyIfAppActive: true });

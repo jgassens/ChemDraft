@@ -105,6 +105,8 @@ fn main() {
             "set_palette_command_hit_boxes",
             "sync_plugin_menu_items",
             "read_clipboard_payload",
+            "read_clipboard_file_paths",
+            "grant_clipboard_files",
             "write_clipboard_items",
             "replace_clipboard_copy",
             "write_clipboard_text_items",

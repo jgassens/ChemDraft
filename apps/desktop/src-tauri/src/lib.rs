@@ -9,6 +9,7 @@ mod appimage_single_instance;
 mod assistant_mcp;
 mod canvas_context_menu;
 mod canvas_occlusion;
+mod clipboard_files;
 mod clipboard_formats;
 mod clipboard_images;
 mod clipboard_limits;
@@ -1751,6 +1752,15 @@ pub fn run() {
                 return;
             }
 
+            // Files dragged onto or dropped on a plugin's chat window: their paths and the drag's
+            // phase go to the document window with this window's label, never to the chat's page
+            // (file_drop.rs). tauri-plugin-fs has already added the paths to its scope.
+            if let WindowEvent::DragDrop(drag) = event {
+                if is_plugin_overlay_window_label(window.label()) {
+                    file_drop::on_chat_drag(window, drag);
+                }
+            }
+
             if window.label().starts_with("toolset-popover-")
                 && matches!(event, WindowEvent::Destroyed)
             {
@@ -2120,6 +2130,8 @@ pub fn run() {
             set_palette_command_hit_boxes,
             sync_plugin_menu_items,
             read_clipboard_payload,
+            clipboard_files::read_clipboard_file_paths,
+            clipboard_files::grant_clipboard_files,
             write_clipboard_items,
             replace_clipboard_copy,
             write_clipboard_text_items,

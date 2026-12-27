@@ -22,6 +22,15 @@ export function nativeAttachmentSource(path: string): AttachmentSource {
   };
 }
 
+/**
+ * One path of a file copy's list. Rust said whether it is a folder when it read the list, so a folder is refused with
+ * a dropped folder's sentence without being examined (it is never allowed for reading); a file is read as a dropped
+ * one, and a file that is gone fails with the reader's sentence.
+ */
+export function clipboardFileSource({ path, kind }: { path: string; kind: "file" | "folder" | "missing" }): AttachmentSource {
+  return { ...nativeDroppedImageSource(path), isFolder: async () => kind === "folder" };
+}
+
 export function browserAttachmentSource(file: File, folder = false): AttachmentSource {
   return { ...browserDroppedImageSource(file), ...(file.type ? { mediaType: file.type } : {}), isFolder: async () => folder };
 }
