@@ -12,6 +12,7 @@ import { DOM_COMMAND_EVENT } from "../../window-manager";
 import {
   listenForWorkshop3dPanelActions, publishWorkshop3dPanelSnapshot, type Workshop3dPanelAction, type Workshop3dPanelTargetState
 } from "./panelBridge";
+import { WORKSHOP3D_PANEL_STORE_EVENT } from "./Workshop3dPanel";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,7 +28,10 @@ const host = vi.hoisted(() => ({
     { id: "clipboard.copy", title: "Copy", icon: "copy", shortcut: "CmdOrCtrl+C" },
     { id: "clipboard.paste", title: "Paste", icon: "paste", shortcut: "CmdOrCtrl+V" },
     { id: "document.save", title: "Save", icon: "save", shortcut: "CmdOrCtrl+S" },
-    { id: "tool.bond", title: "Bond", icon: "bond", shortcut: "b" }
+    { id: "tool.bond", title: "Bond", icon: "bond", shortcut: "b" },
+    // The drawing's own arrow keys: they move what is selected.
+    { id: "selection.nudge.right", title: "Nudge right", icon: "select", shortcut: "ArrowRight" },
+    { id: "selection.nudge.left", title: "Nudge left", icon: "select", shortcut: "ArrowLeft" }
   ] as CommandSpec[]
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: host.invoke }));
@@ -309,6 +313,134 @@ describe.each(PLATFORMS)("the 3D Workshop's own window on %s", (platform) => {
     // Letting go of the keys stores the move once, as a step of its own after the Undo.
     expect(stored).toEqual([expect.objectContaining({ key: "perspective", value: 0.61 })]);
     expect(panel.delivered()).toEqual(["edit.undo"]);
+  });
+});
+
+describe.each(PLATFORMS)("a press on a slider of the 3D Workshop's window on %s", (platform) => {
+  function pointer(type: string) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1 });
+    Object.defineProperties(event, { pointerId: { value: 4 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+    return event;
+  }
+  /** After the browser's own handling of a press or release (a task later). */
+  const settled = async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await flush();
+  };
+  /**
+   * A press as WebKit gives it: a range input is not focused, and the default action of the press puts the focus on
+   * `body` (a field focused before loses it). Chromium focuses the slider itself; that case is the one above.
+   */
+  async function webkitPress(slider: HTMLElement) {
+    await act(async () => {
+      slider.dispatchEvent(pointer("pointerdown"));
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+  }
+  async function release(over: Element) {
+    await act(async () => { over.dispatchEvent(pointer("pointerup")); });
+    await settled();
+  }
+  async function slide(slider: HTMLInputElement, value: number) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const stores = (actions: Workshop3dPanelAction[]) => actions.filter(action => action.kind === "setting");
+
+  it.each(["on the slider", "beside it"] as const)(
+    "gives the slider the keyboard, released %s: the next arrow moves the slider, one step, and the drawing gets nothing", async where => {
+      const panel = await mountPanelWindow(platform);
+      // Pressed beside every control, an arrow is the drawing's: it moves the molecule.
+      await panel.point(panel.q(".workshop3d-hint"));
+      expect((await panel.press(document.body, "ArrowRight", {})).defaultPrevented).toBe(true);
+      expect(panel.delivered()).toEqual(["selection.nudge.right"]);
+      host.invoke.mockClear();
+
+      const slider = panel.q<HTMLInputElement>("[data-setting='depthFade']");
+      const focus = vi.spyOn(HTMLElement.prototype, "focus");
+      await webkitPress(slider);
+      await release(where === "on the slider" ? slider : panel.q(".workshop3d-hint"));
+      expect(document.activeElement).toBe(slider);
+      // Never scrolls the panel to the slider.
+      expect(focus.mock.calls.filter((_, index) => focus.mock.contexts[index] === slider))
+        .toEqual(expect.arrayContaining([[{ preventScroll: true }]]));
+      const before = panel.actions.length;
+      const arrow = await panel.press(document.activeElement!, "ArrowRight", {});
+      expect(arrow.defaultPrevented).toBe(false);
+      await slide(slider, 31);
+      await panel.release(slider, "ArrowRight");
+      expect(stores(panel.actions.slice(before))).toEqual([expect.objectContaining({ key: "depthFade", value: 0.31 })]);
+      expect(panel.delivered()).toEqual([]);
+    });
+
+  it("still sends Undo and Redo by keys after a press to the drawing", async () => {
+    const panel = await mountPanelWindow(platform);
+    const slider = panel.q<HTMLInputElement>("[data-setting='perspective']");
+    await webkitPress(slider);
+    await release(slider);
+    expect(document.activeElement).toBe(slider);
+    expect((await panel.press(slider, "z")).defaultPrevented).toBe(true);
+    expect(panel.delivered()).toEqual(["edit.undo"]);
+    for (const [key, init] of REDO[platform]) {
+      host.invoke.mockClear();
+      expect((await panel.press(slider, key, init)).defaultPrevented).toBe(true);
+      expect(panel.delivered()).toEqual(["edit.redo"]);
+    }
+  });
+
+  it("takes Escape after a press off the slider first, and the next Escape closes the panel", async () => {
+    const panel = await mountPanelWindow(platform);
+    const slider = panel.q<HTMLInputElement>("[data-setting='depthFade']");
+    await webkitPress(slider);
+    await slide(slider, 45);
+    await release(slider);
+    expect(stores(panel.actions)).toEqual([expect.objectContaining({ value: 0.45 })]);
+    expect((await panel.press(slider, "Escape", {})).defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(slider);
+    await settled();
+    expect(host.invoke.mock.calls.some(([name]) => name === "hide_plugin_panel_window")).toBe(false);
+    await panel.press(document.body, "Escape", {});
+    await vi.waitFor(() => expect(host.invoke.mock.calls.some(([name]) => name === "hide_plugin_panel_window")).toBe(true));
+    expect(stores(panel.actions)).toHaveLength(1);
+    expect(panel.delivered()).toEqual([]);
+  });
+
+  it.each([["stores", "150", { kind: "size", size: 1.5 }], ["refuses", "900", undefined]] as const)(
+    "%s a typed Size once when a slider is pressed, as when the focus leaves it any other way", async (_way, typed, sent) => {
+      const panel = await mountPanelWindow(platform);
+      const size = panel.q<HTMLInputElement>("[aria-label='Size in percent']");
+      await panel.point(size);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(size, typed);
+        size.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const slider = panel.q<HTMLInputElement>("[data-setting='depthFade']");
+      await webkitPress(slider);
+      await release(slider);
+      expect(document.activeElement).toBe(slider);
+      expect(panel.actions.filter(action => action.kind === "size")).toEqual(sent ? [expect.objectContaining(sent)] : []);
+      expect(panel.q(".workshop3d-size-block").textContent).toContain(sent ? "" : "Size is 25 to 800%.");
+      if (sent) expect(panel.q(".workshop3d-size-block [role='alert']")).toBeNull();
+    });
+
+  it("never gives the slider the keyboard after another control was pressed or the panel closed", async () => {
+    const panel = await mountPanelWindow(platform);
+    const slider = panel.q<HTMLInputElement>("[data-setting='depthFade']");
+    const list = panel.q<HTMLSelectElement>("[data-setting='style']");
+    await webkitPress(slider);
+    await act(async () => {
+      list.dispatchEvent(pointer("pointerdown"));
+      list.focus();
+    });
+    await settled();
+    expect(document.activeElement).toBe(list);
+
+    await webkitPress(slider);
+    await act(async () => { window.dispatchEvent(new Event(WORKSHOP3D_PANEL_STORE_EVENT)); });
+    await settled();
+    expect(document.activeElement).toBe(document.body);
   });
 });
 
