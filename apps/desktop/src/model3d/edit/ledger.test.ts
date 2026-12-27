@@ -72,3 +72,11 @@ it("reads each explicit double bond in an alternating six-ring", () => {
   expect([...sides(ring(false), shape).values()]).toEqual(["cis", "cis", "cis"]);
   expect(sides(ring(true), shape).size).toBe(0);
 });
+
+it("allows flat ring nitrogen but refuses a readable inversion", () => {
+  const g = graph(["N", "C", "C", "C", "C", "C"], [[0, 1], [0, 2], [0, 3], [1, 4], [4, 2], [2, 5], [5, 3]]);
+  const read = (z: number) => sides(g, [0, 0, z, 1, 0, 0, -0.5, 0.866, 0, -0.5, -0.866, 0, 2, 1, 0, -2, 0, 0]);
+  expect(ledgerChange(read(-0.18), read(0.18))).toMatch(/nitrogen N1/);
+  expect(ledgerChange(read(0), read(0.18))).toBeUndefined();
+  expect(ledgerChange(read(0.18), read(0))).toBeUndefined();
+});

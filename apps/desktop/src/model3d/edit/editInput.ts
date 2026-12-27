@@ -2,7 +2,7 @@ import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import { moleculeSourceHasAtomMaps } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts } from "../../atomPull/engineInput";
-import { dihedral, orderOf, protectedAxis, type EditGraph } from "./geometry";
+import { dihedral, orderOf, protectedAxis, ringThrough, type EditGraph } from "./geometry";
 import { engineMolecule, whole, type EditShape } from "./editEngine";
 
 function hasGroups(molecule: MoleculeObject): boolean {
@@ -46,6 +46,8 @@ export function openingEngine(molecule: MoleculeObject, shape: EditShape, change
 export function transRing(graph: EditGraph, shape: Float64Array): string | undefined {
   for (const { a, b, order } of graph.bonds) {
     if (order !== "double") continue;
+    const ring = ringThrough(graph, a, b);
+    if (ring.length >= 3 && ring.length <= 7) continue;
     for (const p of graph.neighbors[a]!) {
       if (p === b || graph.neighbors[p]!.length < 2) continue;
       const away = new Map([[p, 0]]);

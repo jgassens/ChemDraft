@@ -419,3 +419,11 @@ it.each([8, 12, 13])("checks a trans bond in a ring of %i atoms at the door", as
   if (size <= 12) expect(reason).toMatch(/trans double bond/);
   else expect(reason).toBeUndefined();
 });
+
+it("accepts bent sulfur dioxide but rejects bent allene", () => {
+  const bonds = [{ a: 0, b: 1, order: "double" }, { a: 0, b: 2, order: "double" }];
+  const angle = 119 * Math.PI / 180;
+  const shape = (r: number) => [0, 0, 0, r, 0, 0, r * Math.cos(angle), r * Math.sin(angle), 0];
+  expect(soundShape(editGraph(["S", "O", "O"], bonds), shape(1.51))).toBeUndefined();
+  expect(soundShape(editGraph(["C", "C", "C"], bonds), shape(1.34))).toMatch(/crushed/);
+});

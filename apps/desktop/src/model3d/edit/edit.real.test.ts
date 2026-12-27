@@ -408,3 +408,9 @@ it("refuses closing a ring that would give an old wedge a meaning", async () => 
     fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[7]!.id });
   expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/wedge/) });
 });
+
+it("grows the methyl of 1-methylnaphthalene", LIMIT, async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "Cc1cccc2ccccc12");
+  const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, settle: true, timeLimitMs: SLOW });
+  expect(result.status).toBe("grown");
+});

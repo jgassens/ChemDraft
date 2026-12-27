@@ -127,18 +127,20 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     };
     const aim = (s: Float64Array) => face(face(s, a, ha, b), b, hb, a);
     let first = aim(toward);
-    // Across a ring there is no free end to turn. Aim the remaining H away from the new bond.
-    if (first === full) {
-      for (const [end, partner, lost] of [[a, b, ha], [b, a, hb]] as const) {
-        const near = before.graph.neighbors[end]!.filter(i => i !== lost);
-        const h = near.find(i => i >= n);
-        if (h === undefined || near.length !== 3) continue;
-        const origin = at(full, end);
-        const direction = [...near.filter(i => i !== h), partner].reduce((sum, i) =>
-          add(sum, unit(sub(origin, at(full, i)))), [0, 0, 0] as [number, number, number]);
-        if (first === full) first = full.slice();
-        first.set(add(origin, unit(direction), 1.09), h * 3);
-      }
+    // Aim an unturnable end on the current shape.
+    for (const [end, partner, lost] of [[a, b, ha], [b, a, hb]] as const) {
+      const next = before.graph.neighbors[end]!.find(onPath)!;
+      if (orderOf(before.graph, end, next) === "single" && !ringThrough(before.graph, end, next).length &&
+          before.graph.neighbors[end]!.length === 4) continue;
+      const near = before.graph.neighbors[end]!.filter(i => i !== lost);
+      const hydrogens = near.filter(i => i >= n);
+      if (hydrogens.length !== 1 || near.length !== 3) continue;
+      const h = hydrogens[0]!;
+      const origin = at(first, end);
+      const direction = [...near.filter(i => i !== h), partner].reduce((sum, i) =>
+        add(sum, unit(sub(origin, at(first, i)))), [0, 0, 0] as [number, number, number]);
+      first = first.slice();
+      first.set(add(origin, unit(direction), 1.09), h * 3);
     }
     // Reserve the original shape and spend the turns on bonds closest to either end.
     const distance = (i: number) => Math.min(away[i]!, awayB[i]!);

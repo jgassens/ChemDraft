@@ -1,5 +1,5 @@
 import {
-  amideBonds, at, cross, dot, norm, orderOf, protectedAxis, sub, unit, type EditGraph
+  amideBonds, at, cross, dot, norm, orderOf, protectedAxis, ringThrough, sub, unit, type EditGraph
 } from "./geometry";
 
 type Side = "+" | "-" | "cis" | "trans" | "unreadable";
@@ -7,30 +7,6 @@ type Ledger = ReadonlyMap<string, Side>;
 
 function sign(value: number, threshold: number): Side {
   return value > threshold ? "+" : value < -threshold ? "-" : "unreadable";
-}
-
-// A shared path must start at N. A route through the third ligand just combines two rings.
-function lockedNitrogen(near: readonly number[][], n: number): boolean {
-  const ligands = near[n]!;
-  if (ligands.some(a => near[a]!.some(b => ligands.includes(b)))) return true;
-  const way = (from: number, to: number) => {
-    const third = ligands.find(i => i !== from && i !== to);
-    const distances = new Map([[to, 0]]);
-    for (const [atom, distance] of distances) {
-      if (distance >= 10 || distances.has(from)) break;
-      for (const i of near[atom]!) {
-        if (i !== n && i !== third && !distances.has(i)) distances.set(i, distance + 1);
-      }
-    }
-    const length = distances.get(from) ?? Infinity;
-    return { length, starts: near[from]!.filter(i => distances.get(i) === length - 1) };
-  };
-  return ligands.some(a => {
-    const [b, c] = ligands.filter(i => i !== a);
-    const ab = way(a, b!), ac = way(a, c!);
-    return ab.starts.some(i => ac.starts.includes(i)) &&
-      Math.abs(ab.length - ac.length) <= way(b!, c!).length;
-  });
 }
 
 function projection(shape: ArrayLike<number>, a: number, b: number, p: number, q: number, twist: boolean): number {
@@ -51,11 +27,11 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
   for (const [i, list] of near.entries()) {
     const e = graph.elements[i]!;
     if (list.length === 3) {
-      if (e === "N" ? !lockedNitrogen(near, i) : !["S", "Se", "P", "As", "Sb"].includes(e)) continue;
+      if (e === "N" ? !(list.every(n => ringThrough(graph, i, n).length > 0) || list.some(n => ringThrough(graph, i, n).length === 3)) : !["S", "Se", "P", "As", "Sb"].includes(e)) continue;
     } else if (list.length !== 4) continue;
     const origin = at(shape, list[3] ?? i);
     const [a, b, c] = list.map(n => unit(sub(at(shape, n), origin)));
-    result.set(`center ${name(i)}`, sign(dot(cross(a!, b!), c!), 0.06));
+    result.set(`${e === "N" && list.length === 3 ? "nitrogen" : "center"} ${name(i)}`, sign(dot(cross(a!, b!), c!), 0.06));
   }
 
   const read = (kind: "axis" | "double bond" | "amide", a: number, b: number, left: number[], right: number[]) => {
@@ -99,6 +75,7 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
 export function ledgerChange(before: Ledger, after: Ledger): string | undefined {
   for (const [key, side] of before) {
     const now = after.get(key);
+    if (key.startsWith("nitrogen ") && now && (now === "unreadable" || side === "unreadable")) continue;
     if (!now || now === "unreadable" || side === "unreadable") return `can't tell the side of ${key}`;
     if (now !== side) return `the side of ${key} would change`;
   }

@@ -62,7 +62,7 @@ const hydrogen = (e: string) => ["H", "D", "T"].includes(e);
 export function angleFloor(graph: EditGraph, center: number, a: number, b: number): number {
   // Two-coordinate cumulenes are linear. A sulfone also has two double bonds.
   const orders = graph.neighbors[center]!.map(n => orderOf(graph, center, n));
-  if (orders.includes("triple") || (orders.length === 2 && orders.every(order => order === "double"))) return 140;
+  if (orders.includes("triple") || (["C", "N"].includes(graph.elements[center]!) && orders.length === 2 && orders.every(order => order === "double"))) return 140;
   const near = graph.neighbors[a]!;
   if (near.includes(b)) return 38;
   return near.some(n => n !== center && graph.neighbors[b]!.includes(n)) ? 65 : 80;
