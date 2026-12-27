@@ -125,7 +125,7 @@ export function branchedAlkane(backbone: number, every: number): { smiles: strin
 /** The chain `atoms` set all-anti, turning each bond's far side: the stretched shape a ring has to close from. */
 export function stretched(molecule: MoleculeObject, shape: EditShape, chain: readonly number[]): EditShape {
   const engine = engineMolecule(molecule, shape.hydrogenParents);
-  let full = whole(shape);
+  let full: Float64Array = whole(shape);
   for (let k = 1; k + 2 < chain.length; k++) {
     const [a, b, c, d] = chain.slice(k - 1, k + 3) as [number, number, number, number];
     const moving = sideBeyond(engine.graph.neighbors, c, b);
