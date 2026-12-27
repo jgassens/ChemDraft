@@ -271,6 +271,10 @@ import {
   unrestoredTabContents,
   unrestoredTabDisplayName,
   unrestoredTabsNotice,
+  RESTORED_AFTER_UPDATE_STATUS,
+  restoredAfterUpdateStatus,
+  sessionIsFromOtherVersion,
+  sessionTabIsUntouchedBlank,
   type DocumentSessionEnvelope
 } from "./documentSession";
 import { createPersistentPluginStorage } from "./plugins/pluginStorage";
@@ -1115,6 +1119,7 @@ import {
   writeRuntimeBuildStatus
 } from "./runtimeBuildStatus";
 import { CURRENT_BUILD_STAMP } from "./buildStamp";
+import { runningAppVersion } from "./appVersion";
 import { attachSpin3dTraceConsole } from "./conformerTraceConsole";
 import {
   conformerOptionsForSpin3d,
@@ -3061,6 +3066,13 @@ export function MainWindow({
   const skippedRecoveryTabCountRef = useRef(0);
   // Flips true once the startup session read/restore attempt has resolved; autosave waits for it.
   const documentSessionHydratedRef = useRef(false);
+  // Set later than the flag above: the restored notices are answered too. Startup file opens wait for this.
+  const sessionStartupFinishedRef = useRef(false);
+  // The startup's file opens: whether the first drain of the native open queue is still to finish, the last batch
+  // it delivered, and whether that batch's status still has to say that the drawings are back.
+  const nativeStartupDrainRef = useRef(true);
+  const nativeStartupBatchRef = useRef<Promise<unknown> | undefined>(undefined);
+  const updateStatusOwedRef = useRef(false);
   const [sessionStartupCompleted, setSessionStartupCompleted] = useState(false);
   // Autosave writes the session file only after a clean read of it. A failed read leaves this false
   // so the blank startup document can never replace a session we merely failed to decode.
@@ -11660,7 +11672,7 @@ export function MainWindow({
   ) => {
     assertDocumentSize(contents.length);
     const waitUntilReady = async () => {
-      while (closeTabPromptRef.current || quitInteractionRef.current || keptDrawingsPromptRef.current || (isDesktopRuntime() && !documentSessionHydratedRef.current)) {
+      while (closeTabPromptRef.current || quitInteractionRef.current || keptDrawingsPromptRef.current || (isDesktopRuntime() && !sessionStartupFinishedRef.current)) {
         // Keep this open's original queue slot while a prompt or startup restore blocks it.
         // Releasing the slot and re-enqueuing would put later batch members ahead of it.
         perfHook(() => reportOutcome?.("queued"));
@@ -11819,7 +11831,7 @@ export function MainWindow({
   }, [openDocumentContents]);
 
   useEffect(() => {
-    if (closeTabPrompt || quitInteractionRef.current || keptDrawingsPrompt || !documentSessionHydratedRef.current) return;
+    if (closeTabPrompt || quitInteractionRef.current || keptDrawingsPrompt || !sessionStartupFinishedRef.current) return;
     for (const resume of pendingDocumentOpensRef.current.splice(0)) resume();
   }, [closeTabPrompt, keptDrawingsPrompt, quitPromptOpen]);
 
@@ -12220,7 +12232,17 @@ export function MainWindow({
           return [{ contents: async () => { throw error; }, displayName: payload.displayName, path: payload.path, receipt: payload.receipt }];
         }
       });
-      void openDocumentBatch(requests);
+      const startup = nativeStartupDrainRef.current && requests.length > 0;
+      const batch = openDocumentBatch(requests);
+      if (!startup) return;
+      nativeStartupBatchRef.current = batch;
+      // The open's own status, or the batch summary, has replaced the restored tab's: say it after that, once.
+      void batch.then(() => {
+        if (nativeStartupBatchRef.current !== batch || !updateStatusOwedRef.current) return;
+        updateStatusOwedRef.current = false;
+        setStatus(current => current.includes(RESTORED_AFTER_UPDATE_STATUS) ? current
+          : `${current.replace(/\.$/, "")}. ${RESTORED_AFTER_UPDATE_STATUS}`);
+      });
     };
 
     return listenAndDrainNativeOpenQueue({
@@ -12232,7 +12254,10 @@ export function MainWindow({
       }),
       drain: takePendingNativeOpenDocuments,
       consumeBatch: openNativePayloads,
-      onDrainActivity: busy => { nativeOpenDrainBusyRef.current = busy; },
+      onDrainActivity: busy => {
+        nativeOpenDrainBusyRef.current = busy;
+        if (!busy) nativeStartupDrainRef.current = false;
+      },
       onError: error => setStatus(`Could not check pending open files: ${error instanceof Error ? error.message : String(error)}`)
     });
   }, [openDocumentBatch]);
@@ -12240,18 +12265,39 @@ export function MainWindow({
   // Restore every tab before processing startup file opens (see documentSession.ts). If a user
   // already started editing while the read was pending, keep that work active and append the restored
   // tabs. Unreadable tabs stay in the envelope; an unreadable envelope keeps autosave closed.
+  //
+  // "Start with a fresh document" opens one blank tab and leaves the old session on disk, with two
+  // exceptions that bring the saved tabs back this once: an app update's restart wrote `updateRestart`, or
+  // another ChemDraft wrote the session (`sessionIsFromOtherVersion`: 1.2.5 and older name no version, and
+  // Sparkle and hand installs write no mark). For another version, tabs that are blank, have no file and no
+  // unsaved changes, and were never edited stay out, and if none is left the start is fresh as before.
+  // "Once" holds in every order: the old file is only replaced by a write made after its tabs are
+  // installed. That write is made at once, so the file then carries the running version and the next start
+  // is fresh again; if it fails or the process dies first, the old file is
+  // untouched and the next start brings the tabs back again. Unreadable tabs stay in `unrestoredTabs`.
+  // Preference off, an unreadable session and a session of this version behave as they always did.
+  //
+  // The restore is done as soon as its tabs are installed: hydrated and autosaving before the first notice, so
+  // that a rerun of this effect (editing under an open notice reruns it) never installs them again. The run
+  // that installed them still finishes (notices, kept-drawings prompt, waiting file opens) unless unmounted.
   useEffect(() => {
     if (documentSessionHydratedRef.current) {
       return undefined;
     }
     if (!isDesktopRuntime()) {
       documentSessionHydratedRef.current = true;
+      sessionStartupFinishedRef.current = true;
       perfHook(() => perfCanvasReady());
       return undefined;
     }
 
     let active = true;
+    // Set once this run installs the restored tabs; from then on only an unmount stops it.
+    let installed = false;
+    let announceRestored: (() => Promise<void>) | undefined;
     let startFresh = startWithFreshDocument;
+    // The saved tabs came back because another version wrote them (with or without the mark).
+    let restoredForOtherVersion = false;
     void loadDocumentSession()
       .then(async (raw) => {
         if (!active) {
@@ -12265,12 +12311,26 @@ export function MainWindow({
             if (raw !== undefined && raw !== null) throw new Error("Unreadable session envelope");
             return;
           }
+          // Tabs of this session that a bring-back of another version's session leaves out, by candidate index.
+          const leftOut = new Set<number>();
+          if (startFresh && sessionIsFromOtherVersion(envelope.savedByVersion, runningAppVersion())) {
+            // The envelope's tabs, or the old single-document form as its own tab.
+            const sessionTabs = envelope.tabs ?? ("contents" in envelope ? [envelope] : []);
+            sessionTabs.forEach((tab, index) => { if (sessionTabIsUntouchedBlank(tab)) leftOut.add(index); });
+            if (envelope.updateRestart) {
+              // The mark promises every tab, blank ones too, and keeps the rule it always had for what is worth restoring.
+              leftOut.clear();
+              restoredForOtherVersion = shouldRestoreDocumentSession(envelope);
+            } else {
+              // Something to bring back: a tab that is not left out.
+              restoredForOtherVersion = leftOut.size < sessionTabs.length;
+            }
+            if (restoredForOtherVersion) startFresh = false;
+          }
           // An update that restarted ChemDraft promised to reopen the work: this launch restores it all.
           if (envelope.updateRestart) startFresh = false;
           skippedSessionRestoreRef.current = startFresh;
-          if (!shouldRestoreDocumentSession(envelope)) return;
-          const shellOpenFailure = shellOpenFailureRef.current;
-          shellOpenFailureRef.current = undefined;
+          if (!restoredForOtherVersion && !shouldRestoreDocumentSession(envelope)) return;
           const skipped: unknown[] = [];
           const restored = [];
           for (const [candidateIndex, rawTab] of documentSessionRestoreCandidates(envelope).entries()) {
@@ -12280,6 +12340,7 @@ export function MainWindow({
               skipped.push(rawTab);
               continue;
             }
+            if (leftOut.has(candidateIndex)) continue;
             try {
               const session = parseDocumentSessionEnvelope(rawTab, true);
               if (!session) throw new Error("Unreadable tab envelope");
@@ -12329,6 +12390,16 @@ export function MainWindow({
             title: session.path ? await resolveNativePathBasename(session.path) : session.displayName
           })));
           if (!active) return;
+          // Nothing below waits before the tabs are in, so no rerun can start a second restore from here on.
+          installed = true;
+          documentSessionHydratedRef.current = true;
+          // Taken only here: a run a rerun abandoned must leave it for the run that installs.
+          const shellOpenFailure = shellOpenFailureRef.current;
+          shellOpenFailureRef.current = undefined;
+          // Untouched blank tabs alone (the update's mark keeps them) are no drawings to announce.
+          const announceUpdate = restoredForOtherVersion
+            && restored.some(({ session }) => !sessionTabIsUntouchedBlank(session));
+          updateStatusOwedRef.current = announceUpdate;
           const pristine = documentTabsRef.current.length === 1
             && !nonPristineTabsRef.current.has(activeDocumentTabIdRef.current)
             && !fileStateRef.current.path
@@ -12362,7 +12433,9 @@ export function MainWindow({
               ...(session.view ? restingView(session.view) : { viewport: createViewportState(), scrollLeft: 0, scrollTop: 0 }), parts: [],
               warnings: reports.warnings,
               saveWarnings: reports.saveWarnings,
-              status: `${shellOpenFailure ? `${shellOpenFailure} — ` : ""}Restored last session — ${session.displayName}${session.dirty ? " (unsaved changes)" : ""}${restoreNotice}${savePathNotice ? `. ${savePathNotice}` : ""}`
+              status: `${shellOpenFailure ? `${shellOpenFailure} — ` : ""}${announceUpdate
+                ? restoredAfterUpdateStatus(restoreNotice, savePathNotice)
+                : `Restored last session — ${session.displayName}${session.dirty ? " (unsaved changes)" : ""}${restoreNotice}${savePathNotice ? `. ${savePathNotice}` : ""}`}`
             });
           }
           documentTabsRef.current = tabs;
@@ -12370,25 +12443,42 @@ export function MainWindow({
           if (pristine) {
             const selected = restored.find(({ candidateIndex }) => candidateIndex === (envelope.activeTabIndex ?? 0)) ?? restored[0]!;
             installDocumentTab(selected.id);
+          } else if (announceUpdate) {
+            setStatus(`${shellOpenFailure ? `${shellOpenFailure} — ` : ""}${restoredAfterUpdateStatus(restoreNotice)}`);
           } else if (restoreNotice) setStatus((current) => current + restoreNotice);
-          for (const { opened, resolved } of restored) {
-            if (!active) break;
-            await notifyInstalledDocumentCompatibility(opened, resolved.document);
-          }
+          const toAnnounce = [...restored];
+          announceRestored = async () => {
+            for (const { opened, resolved } of toAnnounce) {
+              if (!mountedRef.current) break;
+              await notifyInstalledDocumentCompatibility(opened, resolved.document);
+            }
+          };
         };
         await restore();
-        if (!active) return;
+        if (!installed && !active) return;
+        // Autosave opens with the tabs in, before any notice. A session of another version is written at
+        // once, not at the debounce, so the file carries this version (and no mark) and the next start is an
+        // ordinary one. Not awaited; a failed write leaves the old file, and the next start restores again.
+        documentSessionHydratedRef.current = true;
         documentSessionSaveEnabledRef.current = true;
+        if (restoredForOtherVersion) void writeDocumentSessionNowRef.current();
+        await announceRestored?.();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        // Only a notice can fail once autosave is open, and the restored tabs are saved all the same.
+        if (installed && documentSessionSaveEnabledRef.current) {
+          console.warn("Could not show a notice about a restored tab", error);
+          return;
+        }
         // Read or parse failed: the file may hold a real session we simply could not decode, so
         // autosave stays disabled for this run rather than overwriting it with the blank startup
         // document. Editing is unaffected; only the session file is left alone.
         setStatus("Could not read the last session; this session will not be autosaved");
       })
       .finally(async () => {
-        if (active) {
+        if (installed ? mountedRef.current : active) {
           documentSessionHydratedRef.current = true;
+          sessionStartupFinishedRef.current = true;
           if (startFresh) setSessionStartupCompleted(true);
           perfHook(() => perfCanvasReady());
           if (unrestoredSessionTabsRef.current.length && !startFresh) {
@@ -12428,6 +12518,7 @@ export function MainWindow({
     setStatus(AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS);
   }, []);
 
+  const writeDocumentSessionNowRef = useRef<() => Promise<void>>(async () => {});
   const writeDocumentSessionNow = useCallback(async (options?: {
     strict?: boolean; save?: (session: DocumentSessionEnvelope, options: { strict?: boolean }) => Promise<void>;
   }) => {
@@ -12513,6 +12604,8 @@ export function MainWindow({
       // Background autosave leaves the previous session in place if a write fails.
     }
   }, [documentForFlush, interactionSessions, reportAutosaveDroppedDraft, snapshotDocumentTab]);
+
+  writeDocumentSessionNowRef.current = () => writeDocumentSessionNow();
 
   // Autosave (debounced) so a relaunch — or a crash — resumes the last edited state with no
   // explicit save.
@@ -13653,7 +13746,7 @@ export function MainWindow({
 
   const tour = useGuidedTour({
     coordinator: () => dialogCoordinatorRef.current,
-    readyAndIdle: () => documentSessionHydratedRef.current
+    readyAndIdle: () => sessionStartupFinishedRef.current
       && (!isDesktopRuntime() || (!nativeOpenDrainBusyRef.current && (!effectiveNativePalette || nativeToolsetStartupReady)))
       && queuedDocumentOpensRef.current === 0 && !keptDrawingsPromptRef.current
       && !nativeDocumentNoticeOpenRef.current && !closeTabPromptRef.current

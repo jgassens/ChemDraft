@@ -191,7 +191,7 @@ describe("the session MainWindow writes after two drops of a 1.7 MB photo", { ti
     console.info(`session after two drops of a ${PHOTO.length}-byte photo: ${text.length} bytes`);
     // Each picture's data once: no top-level copy of the active tab, no CDXML envelope around it.
     const file = JSON.parse(text) as { tabs: Array<{ contents: string }>; contents?: string };
-    expect(Object.keys(file).sort()).toEqual(["activeTabIndex", "savedAt", "tabs", "version"]);
+    expect(Object.keys(file).sort()).toEqual(["activeTabIndex", "savedAt", "savedByVersion", "tabs", "version"]);
     expect(file.tabs).toHaveLength(1);
     expect(file.tabs[0]!.contents.startsWith("{")).toBe(true);
     expect(occurrences(text, dropped[0]!.data.image!.dataBase64.slice(0, 400))).toBe(2);

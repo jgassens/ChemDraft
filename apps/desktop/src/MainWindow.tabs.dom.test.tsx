@@ -31,6 +31,7 @@ import { MemoryStorage } from "./testSupport/memoryStorage";
 import { createViewportState } from "@chemdraft/viewport-engine";
 import { DOM_COMMAND_EVENT, broadcastExportPreviewSettings, setToolbarsMenu, type QuitFlushPhase, type ToolsetWindowState } from "./window-manager";
 import { buildDocumentSessionEnvelope, buildDocumentTabsSession, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS, parseDocumentSessionEnvelope } from "./documentSession";
+import { runningAppVersion } from "./appVersion";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { applyPatches, type DocumentPatch, type MoleculeObject } from "@chemdraft/chem-core";
 import { AssistantCapabilityPermissions, type PluginCommandContext } from "@chemdraft/plugin-api";
@@ -3976,12 +3977,15 @@ describe("documents in one window", () => {
     });
   });
 
+  // A session this app wrote, so it names the running version as every written session does: "Start with a
+  // fresh document" starts fresh over it. (One without a version, or with another, comes back once; see
+  // MainWindow.updateRestart.dom.test.tsx.)
   function threeTabSession() {
-    return buildDocumentTabsSession(["First", "Second", "Third"].map((name) => ({
+    return Object.assign(buildDocumentTabsSession(["First", "Second", "Third"].map((name) => ({
       ...buildDocumentSessionEnvelope(createNativeSavePayload(createPhase4Document(name)),
         { path: `/tmp/${name}.chemdraft`, dirty: true }, name, true),
       view: { viewport: createViewportState(), scrollLeft: 0, scrollTop: 0 }
-    })), 1);
+    })), 1), { savedByVersion: runningAppVersion() });
   }
 
   function sessionWithUnrestoredTabs(names = ["First.chemdraft", "Second.cdxml", "Third.chemdraft"]) {

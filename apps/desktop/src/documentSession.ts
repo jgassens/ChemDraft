@@ -4,6 +4,15 @@
  * The envelope carries every open tab, its file association and view, and the active tab index so a
  * relaunch resumes the working drawings — including unsaved changes — with no explicit save involved.
  * Version-1 fields remain at the top level for compatibility with old single-document sessions.
+ *
+ * The outer envelope also names the app that wrote it (`savedByVersion`, the plain version such as
+ * "1.2.6") and, for an app update's restart, carries `updateRestart`. Both are additive outer fields
+ * under the same `DOCUMENT_SESSION_VERSION` 1: ChemDraft 1.2.5 and older read only `version`, `tabs`,
+ * `activeTabIndex` and `unrestoredTabs` of the outer envelope (in `parseDocumentSessionEnvelope` and in
+ * `document_session.rs`) and ignore any other, so they still open a session with them. The new rule
+ * runs on the other side: a session that does not name the running version (`sessionIsFromOtherVersion`)
+ * comes back once at startup even with "Start with a fresh document" on, because an app that did not write
+ * the mark (a Sparkle update, a hand install, 1.2.5) cannot say it restarted for an update.
  * MainWindow writes it (debounced) on every document/file-state change and restores it at startup;
  * `document-session.json` in the app data dir is the Rust-persisted storage.
  *
@@ -32,6 +41,7 @@ import {
 } from "@chemdraft/chem-core";
 import { sha256Utf8Hex } from "@chemdraft/cdx-compat";
 import type { OpenWarningsReport } from "./openWarnings";
+import { runningAppVersion } from "./appVersion";
 
 export const DOCUMENT_SESSION_VERSION = 1;
 export const DOCUMENT_SESSION_SAVE_DEBOUNCE_MS = 800;
@@ -72,6 +82,12 @@ export interface DocumentSessionEnvelope {
    * way has it, so it lasts one launch.
    */
   updateRestart?: true;
+  /**
+   * Outer envelope only: the plain version of the app that wrote this session ("1.2.6"). Every written
+   * session has it (`documentTabsSessionFile` takes it from `runningAppVersion()`); this field is what a
+   * parsed session read back, and is absent when the file has none or not a string (1.2.5 and older).
+   */
+  savedByVersion?: string;
   /** Once edited or saved, an Untitled can never be replaced by Open. */
   pristine?: boolean;
   view?: DocumentSessionView;
@@ -97,6 +113,7 @@ export interface UnrestoredDocumentTabsSession {
   activeTabIndex: 0;
   unrestoredTabs: unknown[];
   updateRestart?: true;
+  savedByVersion?: string;
 }
 
 type ParsedDocumentSession = DocumentSessionEnvelope | UnrestoredDocumentTabsSession;
@@ -142,10 +159,14 @@ function parseSessionWarnings(raw: unknown): OpenWarningsReport | undefined {
  * The session as it is written (`toJSON`, which the Tauri IPC's `JSON.stringify` honours): each tab
  * once, with only the outer fields a reader needs to find them. Every release since 1.0.0, and the
  * native restore (`document_session.rs`), reads `tabs` and never the top-level copy of the active tab.
+ * `savedByVersion` is always written, from the build-time version of the running app, so no written
+ * session lacks it; `updateRestart` only while an app update's restart is under way. A reader that does
+ * not know an outer field ignores it (1.2.5 does), so neither changes `DOCUMENT_SESSION_VERSION`.
  */
 function documentTabsSessionFile(this: DocumentSessionEnvelope) {
   return {
     version: this.version,
+    savedByVersion: runningAppVersion(),
     savedAt: this.savedAt,
     tabs: this.tabs,
     activeTabIndex: this.activeTabIndex,
@@ -158,7 +179,7 @@ function documentTabsSessionFile(this: DocumentSessionEnvelope) {
  * The multi-tab session. In memory its top level also describes the active tab, as version-1
  * readers expect; when serialized it holds each document once (`documentTabsSessionFile`). The
  * written form reads `unrestoredTabs` and `updateRestart` when it is serialized, so assigning them
- * afterwards is kept.
+ * afterwards is kept, and it names the running app's version (`savedByVersion`) by itself.
  */
 export function buildDocumentTabsSession(
   tabs: DocumentSessionEnvelope[], activeTabIndex: number
@@ -174,13 +195,45 @@ export function buildDocumentTabsSession(
 /**
  * The work a session stores, to compare with a later one: every tab's drawing, file, unsaved state and
  * reports, the tab order, the active tab and the kept drawings. Not the view position or a time stamp:
- * including an open draft stamps the document's `updatedAt` anew each time a session is built.
+ * including an open draft stamps the document's `updatedAt` anew each time a session is built. The outer
+ * fields `savedByVersion` and `updateRestart` are not work either: every session an app writes carries the
+ * same version, and the update flow sets the mark for all its writes alike.
  */
 export function documentSessionWork({ tabs = [], activeTabIndex, unrestoredTabs }: DocumentSessionEnvelope): string {
   const contents = tabs.map(tab => tab.contents.replace(/"updatedAt":"[^"]*"/, '"updatedAt":""'));
   const rest = tabs.map(({ contents: _contents, payloadHash: _hash, savedAt: _savedAt, view: _view, ...tab }) => tab);
   return [JSON.stringify([activeTabIndex, unrestoredTabs, rest]), ...contents].join("\n");
 }
+
+/**
+ * Whether a session was written by another ChemDraft than the one running: its `savedByVersion` is missing
+ * (1.2.5 and older, also the old single-document form), is not a string, or is not the running app's plain
+ * version, by exact text ("1.2.6", never the build stamp). An older or a newer version both count. Pure, so
+ * one rule serves every platform and every kind of update: Sparkle never writes `updateRestart`, and people
+ * install by hand.
+ */
+export function sessionIsFromOtherVersion(savedByVersion: unknown, runningVersion: string): boolean {
+  return typeof savedByVersion !== "string" || savedByVersion !== runningVersion;
+}
+
+/**
+ * A tab with nothing in it worth bringing back: blank, no file, no unsaved changes, and never edited
+ * (`pristine` true or missing). Only a startup's bring-back of another version's session leaves such tabs out.
+ */
+export function sessionTabIsUntouchedBlank(tab: Pick<DocumentSessionEnvelope, "blank" | "path" | "dirty" | "pristine">): boolean {
+  return tab.blank && tab.path === undefined && !tab.dirty && tab.pristine !== false;
+}
+
+/**
+ * The status of the tab shown when the saved tabs came back because another version wrote them. It replaces
+ * the "Restored last session — name" part only; `keptNotice` (`unrestoredTabsNotice`) and `extra` (the
+ * restored file's save-path notice) still follow, as their own sentences.
+ */
+export function restoredAfterUpdateStatus(keptNotice = "", extra?: string): string {
+  const kept = keptNotice.replace(/^; /, "");
+  return `${RESTORED_AFTER_UPDATE_STATUS}${kept ? ` ${kept[0]!.toUpperCase()}${kept.slice(1)}.` : ""}${extra ? ` ${extra}` : ""}`;
+}
+export const RESTORED_AFTER_UPDATE_STATUS = "Your drawings from before the update are back.";
 
 /** What the session keeps of one document: its contents and the hash of its native JSON. */
 export interface DocumentSessionContents {
@@ -310,11 +363,13 @@ export function parseDocumentSessionEnvelope(raw: unknown, nested = false): Pars
     });
     // Exactly `true`, or it is no mark: a damaged one restores as an ordinary session.
     const updateRestart = candidate.updateRestart === true ? { updateRestart: true as const } : {};
+    // The file's own version, kept apart from the running app's: absent when missing or not a string.
+    const savedByVersion = typeof candidate.savedByVersion === "string" ? { savedByVersion: candidate.savedByVersion } : {};
     if (!tabs.length) return {
-      version: DOCUMENT_SESSION_VERSION, tabs: [], activeTabIndex: 0, unrestoredTabs, ...updateRestart
+      version: DOCUMENT_SESSION_VERSION, tabs: [], activeTabIndex: 0, unrestoredTabs, ...updateRestart, ...savedByVersion
     };
     return { ...buildDocumentTabsSession(tabs, activeTabIndex),
-      ...(unrestoredTabs.length ? { unrestoredTabs } : {}), ...updateRestart };
+      ...(unrestoredTabs.length ? { unrestoredTabs } : {}), ...updateRestart, ...savedByVersion };
   }
   if (
     candidate.version !== DOCUMENT_SESSION_VERSION ||
@@ -337,6 +392,9 @@ export function parseDocumentSessionEnvelope(raw: unknown, nested = false): Pars
   if (candidate.unrestoredTabs !== undefined && !Array.isArray(candidate.unrestoredTabs)) return undefined;
   const parsed: DocumentSessionEnvelope = {
     version: DOCUMENT_SESSION_VERSION,
+    // Only the outer envelope (or the old single-document form, which is its own) names a version; a tab's
+    // own copy would otherwise reach the outer one through the active tab's top-level copy.
+    ...(!nested && typeof candidate.savedByVersion === "string" ? { savedByVersion: candidate.savedByVersion } : {}),
     contents: candidate.contents,
     payloadHash: candidate.payloadHash,
     blank: candidate.blank,

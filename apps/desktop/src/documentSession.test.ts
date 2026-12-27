@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { createEmptyDocument } from "@chemdraft/chem-core";
 import { createViewportState } from "@chemdraft/viewport-engine";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { APP_VERSION_FALLBACK, runningAppVersion } from "./appVersion";
 import {
   DOCUMENT_SESSION_VERSION,
   type DocumentSessionEnvelope,
@@ -11,6 +13,9 @@ import {
   documentSessionRestoreCandidates,
   documentSessionWork,
   parseDocumentSessionEnvelope,
+  restoredAfterUpdateStatus,
+  sessionIsFromOtherVersion,
+  sessionTabIsUntouchedBlank,
   restoredDocumentFileState,
   restoredSavePathNotice,
   unrestoredTabContents,
@@ -206,7 +211,10 @@ describe("multi-document session extension", () => {
   });
 
   it("retains blank tabs and the active index while preserving the version-1 active envelope", () => {
-    expect(parseDocumentSessionEnvelope(JSON.parse(JSON.stringify(session)))).toEqual(session);
+    // The file also names the app that wrote it; the top-level copy of the active tab is not written.
+    const parsed = parseDocumentSessionEnvelope(JSON.parse(JSON.stringify(session)))!;
+    expect(parsed).toEqual({ ...session, savedByVersion: runningAppVersion() });
+    expect(parsed.tabs).toEqual(session.tabs);
     expect(session.contents).toBe(session.tabs![1]!.contents);
     expect(shouldRestoreDocumentSession(buildDocumentTabsSession([blank, blank], 0))).toBe(true);
   });
@@ -232,7 +240,8 @@ describe("multi-document session extension", () => {
     }
     const unreadable = { ...blank, version: 99 };
     expect(parseDocumentSessionEnvelope({ ...onDisk(marked), tabs: [unreadable], activeTabIndex: 0 }))
-      .toEqual({ version: 1, tabs: [], activeTabIndex: 0, unrestoredTabs: [unreadable], updateRestart: true });
+      .toEqual({ version: 1, tabs: [], activeTabIndex: 0, unrestoredTabs: [unreadable], updateRestart: true,
+        savedByVersion: runningAppVersion() });
   });
 
   it("compares the work two sessions store, without the view position and the time stamps", () => {
@@ -357,5 +366,155 @@ describe("strict session flush (before the updater's installer ends the process)
     expect(strictSessionFlushRefusal({ ...open, saveEnabled: false, blank: true, fileState: { dirty: false } })).toBeUndefined();
     expect(strictSessionFlushRefusal({ ...open, saveEnabled: false, fileState: { path: "C:/a.cdxml", dirty: false } }))
       .toBeUndefined();
+  });
+});
+
+describe("the version a session names (savedByVersion)", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const blank = buildDocumentSessionEnvelope(payload, { dirty: false }, "Untitled", true);
+  const written = (tabs = [blank, { ...blank, dirty: true }], active = 1) =>
+    JSON.parse(JSON.stringify(buildDocumentTabsSession(tabs, active))) as Record<string, unknown>;
+
+  // Without the define every build would name the fallback, and never notice an update.
+  it("is defined by the desktop build as the version the installers carry", async () => {
+    const { default: config } = await import("../vite.config");
+    const installers = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")) as { version: string };
+    const defined = JSON.parse(String(config.define?.__APP_VERSION__ ?? "null")) as unknown;
+    expect(defined).toBe(installers.version);
+    vi.stubGlobal("__APP_VERSION__", defined);
+    expect(runningAppVersion()).toBe(installers.version);
+  }, 30_000);
+
+  it("is in every written session, from the build-time version, with no lookup", () => {
+    vi.stubGlobal("__APP_VERSION__", "1.2.6");
+    expect(runningAppVersion()).toBe("1.2.6");
+    expect(written().savedByVersion).toBe("1.2.6");
+    // Also with the other outer fields, a single tab, and a session built with nothing but kept drawings.
+    const marked = buildDocumentTabsSession([blank], 0);
+    marked.updateRestart = true;
+    marked.unrestoredTabs = [{ kept: 1 }];
+    expect(JSON.parse(JSON.stringify(marked))).toMatchObject({ savedByVersion: "1.2.6", updateRestart: true, unrestoredTabs: [{ kept: 1 }] });
+    vi.stubGlobal("__APP_VERSION__", "1.2.7");
+    expect(written().savedByVersion, "read when it is written, not when the session was built").toBe("1.2.7");
+  });
+
+  it.each([undefined, "", "  ", 7, null])("falls back to a non-empty version where the define is missing or unusable: %j", defined => {
+    if (defined === undefined) vi.unstubAllGlobals(); else vi.stubGlobal("__APP_VERSION__", defined);
+    expect(runningAppVersion()).toBe(APP_VERSION_FALLBACK);
+    expect(APP_VERSION_FALLBACK.length).toBeGreaterThan(0);
+    expect(written().savedByVersion).toBe(APP_VERSION_FALLBACK);
+  });
+
+  it("reads back the file's own version, not the running one, and none from a tab or a non-string", () => {
+    vi.stubGlobal("__APP_VERSION__", "1.2.6");
+    const file = written();
+    expect(parseDocumentSessionEnvelope({ ...file, savedByVersion: "1.2.5" })!.savedByVersion).toBe("1.2.5");
+    for (const other of [undefined, 126, null, ["1.2.6"], {}, true]) {
+      const parsed = parseDocumentSessionEnvelope({ ...file, savedByVersion: other })!;
+      expect(parsed.savedByVersion, JSON.stringify(other)).toBeUndefined();
+      expect(parsed.tabs, "a damaged version loses no tab").toHaveLength(2);
+    }
+    const { savedByVersion: _own, ...oldFile } = file;
+    expect(parseDocumentSessionEnvelope(oldFile)!.savedByVersion, "a session of 1.2.5 names no version").toBeUndefined();
+    // Not a tab's: the one outer field says it, and a tab's own text is ignored.
+    expect(parseDocumentSessionEnvelope({ ...oldFile, tabs: [{ ...blank, savedByVersion: "1.2.6" }], activeTabIndex: 0 })!
+      .savedByVersion).toBeUndefined();
+    expect(parseDocumentSessionEnvelope({ ...oldFile, tabs: [{ ...blank, version: 99 }], activeTabIndex: 0 }))
+      .toEqual({ version: 1, tabs: [], activeTabIndex: 0, unrestoredTabs: [{ ...blank, version: 99 }] });
+    expect(parseDocumentSessionEnvelope({ ...file, savedByVersion: "1.2.5", tabs: [{ ...blank, version: 99 }], activeTabIndex: 0 }))
+      .toMatchObject({ tabs: [], savedByVersion: "1.2.5" });
+    // The old single-document form has the outer fields of its own tab.
+    expect(parseDocumentSessionEnvelope({ ...blank, savedByVersion: "1.2.5" })).toMatchObject({ savedByVersion: "1.2.5" });
+    expect(parseDocumentSessionEnvelope({ ...blank })).not.toHaveProperty("savedByVersion");
+  });
+
+  it("is no work: two sessions of different versions store the same work", () => {
+    vi.stubGlobal("__APP_VERSION__", "1.2.6");
+    const now = documentSessionWork(parseDocumentSessionEnvelope(written())! as DocumentSessionEnvelope);
+    expect(documentSessionWork(parseDocumentSessionEnvelope({ ...written(), savedByVersion: "1.2.5" })! as DocumentSessionEnvelope)).toBe(now);
+    expect(documentSessionWork(buildDocumentTabsSession([blank, { ...blank, dirty: true }], 1))).toBe(now);
+  });
+
+  describe("the rule that brings the saved tabs back once", () => {
+    it.each<[string, unknown, string, boolean]>([
+      ["missing (1.2.5 and older)", undefined, "1.2.6", true],
+      ["older", "1.2.5", "1.2.6", true],
+      ["newer (a downgrade)", "1.2.7", "1.2.6", true],
+      ["the same", "1.2.6", "1.2.6", false],
+      ["not a string", 126, "1.2.6", true],
+      ["null", null, "1.2.6", true],
+      ["an empty string", "", "1.2.6", true],
+      ["the same with a prerelease suffix on one side", "1.2.6-rc1", "1.2.6", true],
+      ["the same with a space", "1.2.6 ", "1.2.6", true],
+      ["the build stamp is not the version", "06.12.10.30-agent", "1.2.6", true],
+      ["the fallback, the same", APP_VERSION_FALLBACK, APP_VERSION_FALLBACK, false]
+    ])("%s: other version = %s", (_what, saved, running, other) => {
+      expect(sessionIsFromOtherVersion(saved, running)).toBe(other);
+    });
+
+    it("combined with the preference: only a start fresh of another version's session brings tabs back", () => {
+      // The caller asks only while the preference is on; with it off nothing consults the rule.
+      const bringsBack = (startFresh: boolean, saved: unknown) => startFresh && sessionIsFromOtherVersion(saved, "1.2.6");
+      expect([undefined, "1.2.5", "1.2.7", "1.2.6"].map(saved => [bringsBack(true, saved), bringsBack(false, saved)]))
+        .toEqual([[true, false], [true, false], [true, false], [false, false]]);
+    });
+  });
+
+  it("leaves a blank tab out only when nothing was ever done in it", () => {
+    const tab = { ...blank, pristine: true };
+    expect(sessionTabIsUntouchedBlank(tab)).toBe(true);
+    expect(sessionTabIsUntouchedBlank({ ...blank }), "pristine missing: an old session").toBe(true);
+    expect(sessionTabIsUntouchedBlank({ ...tab, pristine: false }), "edited, then erased").toBe(false);
+    expect(sessionTabIsUntouchedBlank({ ...tab, dirty: true })).toBe(false);
+    expect(sessionTabIsUntouchedBlank({ ...tab, path: "/tmp/empty.chemdraft" })).toBe(false);
+    expect(sessionTabIsUntouchedBlank({ ...tab, blank: false })).toBe(false);
+  });
+
+  it("says plainly that the drawings are back, then the notices that follow", () => {
+    expect(restoredAfterUpdateStatus()).toBe("Your drawings from before the update are back.");
+    expect(restoredAfterUpdateStatus(unrestoredTabsNotice(2))).toBe(
+      "Your drawings from before the update are back. 2 drawings are kept for later.");
+    expect(restoredAfterUpdateStatus(unrestoredTabsNotice(1), "Cannot save to the restored file \"/a.cdxml\": no. Choose a location with Save As.")).toBe(
+      "Your drawings from before the update are back. 1 drawing is kept for later. Cannot save to the restored file \"/a.cdxml\": no. Choose a location with Save As.");
+  });
+
+  /**
+   * What ChemDraft 1.2.5 asks of the outer envelope, transcribed from `git show v1.2.5:apps/desktop/src/
+   * documentSession.ts` (`parseDocumentSessionEnvelope`, the `tabs` branch) and `...src-tauri/src/
+   * document_session.rs` (`restore_file_scopes`): only these four outer fields are read, and every other is
+   * ignored. Neither file changed in these rules since, and this is the proof they read the new file.
+   */
+  function v125OuterRules(raw: unknown): { opens: boolean; outerFieldsRead: string[] } {
+    const read: string[] = [];
+    const candidate = raw as Record<string, unknown>;
+    const field = (key: string) => { read.push(key); return candidate[key]; };
+    const tabs = field("tabs");
+    const opens = tabs !== undefined && field("version") === 1 && Array.isArray(tabs) && tabs.length > 0 &&
+      Number.isInteger(field("activeTabIndex")) && (candidate.activeTabIndex as number) >= 0 &&
+      (candidate.activeTabIndex as number) < tabs.length &&
+      (field("unrestoredTabs") === undefined || Array.isArray(candidate.unrestoredTabs));
+    return { opens, outerFieldsRead: [...new Set(read)].sort() };
+  }
+
+  it("is read by ChemDraft 1.2.5 by the rules it applies: it ignores the new outer field", () => {
+    vi.stubGlobal("__APP_VERSION__", "1.2.6");
+    const marked = buildDocumentTabsSession([blank, { ...blank, dirty: true }], 1);
+    marked.updateRestart = true;
+    marked.unrestoredTabs = [{ kept: 1 }];
+    for (const file of [written(), JSON.parse(JSON.stringify(marked)) as Record<string, unknown>]) {
+      expect(file.version).toBe(DOCUMENT_SESSION_VERSION);
+      expect(file.savedByVersion).toBe("1.2.6");
+      const rules = v125OuterRules(file);
+      expect(rules.opens).toBe(true);
+      expect(rules.outerFieldsRead).toEqual(["activeTabIndex", "tabs", "unrestoredTabs", "version"]);
+      // The tabs are the nested envelopes of every release since 1.0.0, whose own fields did not change.
+      const { savedByVersion: _version, updateRestart: _mark, ...asWrittenBefore } = file;
+      expect(Object.keys(file).filter(key => !(key in asWrittenBefore)).sort()).toEqual(
+        ["savedByVersion", ...("updateRestart" in file ? ["updateRestart"] : [])].sort());
+      expect(v125OuterRules(asWrittenBefore).opens).toBe(true);
+      expect(file.tabs).toEqual(asWrittenBefore.tabs);
+    }
+    // And a reader 1.2.5 would refuse, it still refuses: the new field makes nothing valid or invalid.
+    expect(v125OuterRules({ ...written(), version: 2 }).opens).toBe(false);
   });
 });
